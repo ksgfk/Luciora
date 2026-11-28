@@ -154,11 +154,11 @@ class BenchmarkCompletionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             jar_path = root / 'bad-profiler.jar'
-            shader = (Path(__file__).resolve().parents[2] / 'src/client/resources/assets/raynium/shaderpacks/default.rnsp').read_bytes()
+            repo = Path(__file__).resolve().parents[2]
             dll_bytes = b'fake-dll'
             lic_bytes = b'MIT'
             manifest = {
-                'schemaVersion': 1,
+                'schemaVersion': 2,
                 'platform': 'windows-x86_64',
                 'abiVersion': native_tool.ABI_VERSION,
                 'abiInfoSize': 240,
@@ -169,11 +169,15 @@ class BenchmarkCompletionTest(unittest.TestCase):
                 'buildId': '0' * 64,
                 'radrayCommit': 'a' * 40,
                 'files': [{'path': 'rayniumruntime.dll', 'size': len(dll_bytes), 'sha256': hashlib.sha256(dll_bytes).hexdigest()}],
-                'licenses': [{'path': 'licenses/RadRay/LICENSE', 'size': len(lic_bytes), 'sha256': hashlib.sha256(lic_bytes).hexdigest()}],
+                'companions': [{'path': 'dxcompiler.dll', 'size': len(dll_bytes), 'sha256': hashlib.sha256(dll_bytes).hexdigest()}],
+                'licenses': [{'path': 'licenses/' + path, 'size': len(lic_bytes), 'sha256': hashlib.sha256(lic_bytes).hexdigest()}
+                             for path in ('RadRay/LICENSE', 'radray_dxc/LICENSE.TXT', 'radray_dxc/ThirdPartyNotices.txt')],
             }
             with zipfile.ZipFile(jar_path, 'w') as zf:
                 zf.writestr('fabric.mod.json', json.dumps({'id': 'raynium'}))
-                zf.writestr(native_tool.RESOURCE_PATH, shader)
+                zf.write(repo / 'native/shaders/common/per_view.hlsli', native_tool.PER_VIEW_PATH)
+                for resource in (native_tool.INPUT_INDEX_PATH, native_tool.SRP_DEFAULT_PATH, native_tool.SRP_PROGRAMS_PATH):
+                    zf.write(repo / 'src/client/resources' / resource, resource)
                 zf.writestr('natives/windows-x86_64/native-manifest.json', json.dumps(manifest))
                 zf.writestr('natives/windows-x86_64/rayniumruntime.dll', dll_bytes)
                 zf.writestr('META-INF/licenses/raynium-native/RadRay/LICENSE', lic_bytes)

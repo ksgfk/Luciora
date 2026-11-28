@@ -149,6 +149,31 @@ bool ValidateOutputShader(const radray::shader::ShaderArtifactView& artifact) {
     return true;
 }
 
+namespace {
+struct FrameMember {
+    const char* Name;
+    uint32_t Offset, Size, Scalar, Rows;
+};
+constexpr FrameMember kFrameMembers[]{
+    {"Projection", 0, 64, 1, 4}, {"View", 64, 64, 1, 4}, {"CameraBlock", 128, 16, 2, 1},
+    {"CameraFraction", 144, 16, 1, 1}, {"FogColor", 160, 16, 1, 1}, {"FogDistances", 176, 16, 1, 1},
+    {"AtlasSizeAndInverse", 192, 16, 1, 1}, {"TerrainFade", 208, 16, 3, 1},
+};
+}  // namespace
+
+bool ValidateTerrainFrameLayout(std::span<const radray::shader::ShaderTypeRecord> types, uint32_t root) {
+    if (root >= types.size() || types[root].Size != 224) return false;
+    using K = radray::shader::ShaderTypeKind;
+    for (const auto& m : kFrameMembers) {
+        const auto member = radray::shader::FindShaderTypeMember(types, root, m.Name);
+        if (!member || member->AbsoluteOffset != m.Offset || member->Size != m.Size || member->ElementSize != m.Size ||
+            member->ArrayStride || member->MatrixStride != (m.Rows == 4 ? 16u : 0u) || uint32_t(member->ScalarKind) != m.Scalar ||
+            member->RowCount != m.Rows || member->ColumnCount != 4 || member->ElementCount != 1 ||
+            member->RowMajor || member->Kind != (m.Rows == 4 ? K::Matrix : K::Vector)) return false;
+    }
+    return true;
+}
+
 bool ValidateTerrainShader(const radray::shader::ShaderArtifactView& artifact, std::string_view program) {
     if (artifact.Entries().size() != 2 ||
         !artifact.FindStageBytecode(radray::shader::ShaderStage::Vertex) ||
@@ -208,24 +233,7 @@ bool ValidateTerrainShader(const radray::shader::ShaderArtifactView& artifact, s
             RADRAY_ERR_LOG("{}: Terrain Frame constant size is incompatible", program);
             return false;
         }
-        struct Member {
-            const char* Name;
-            uint32_t Offset;
-            uint32_t Size;
-            uint32_t Scalar;
-            uint32_t Rows;
-        };
-        const Member members[]{
-            {"Projection", 0, 64, 1, 4},
-            {"View", 64, 64, 1, 4},
-            {"CameraBlock", 128, 16, 2, 1},
-            {"CameraFraction", 144, 16, 1, 1},
-            {"FogColor", 160, 16, 1, 1},
-            {"FogDistances", 176, 16, 1, 1},
-            {"AtlasSizeAndInverse", 192, 16, 1, 1},
-            {"TerrainFade", 208, 16, 3, 1},
-        };
-        for (const auto& member : members) {
+        for (const auto& member : kFrameMembers) {
             auto found = std::find_if(types.begin(), types.end(), [&](const auto& type) {
                 return type.ParentIndex == root && artifact.GetName(type.Name) == member.Name;
             });

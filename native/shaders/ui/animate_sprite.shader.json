@@ -1,0 +1,13 @@
+{
+  "id": "raynium:animate_sprite",
+  "tags": { "raynium:draw_bases": "d3d12" },
+  "passes": [{
+    "lightMode": "raynium:immediate",
+    "source": "ui/animate_sprite.hlsl",
+    "minecraftVariants": {
+      "ANIMATION=BLIT": "ANIMATE_SPRITE_BLIT",
+      "ANIMATION=INTERPOLATE": "ANIMATE_SPRITE_INTERPOLATE"
+    }
+  }],
+  "minecraft": { "attributes": { "IMMEDIATE": [] } }
+}

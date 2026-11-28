@@ -6,19 +6,24 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from shader_pack import verify_shader_pack, PROGRAMS
+from shader_pack import verify_shader_pack, verify_srp_default, SRP_PROGRAMS_PATH, SRP_DEFAULT_PATH, PROGRAMS
 
 
 class ShaderPackTest(unittest.TestCase):
     def setUp(self):
         self.data = bytearray((Path(__file__).resolve().parents[2] /
-            'src/client/resources/assets/raynium/shaderpacks/default.rnsp').read_bytes())
+            'src/test/resources/assets/raynium/shaderpacks/default.rnsp').read_bytes())
 
     def test_dual_backend_pack(self):
         programs = set(PROGRAMS)
         source_index = json.loads((Path(__file__).resolve().parents[2] /
-            'src/client/resources/assets/raynium/shaderpacks/default.json').read_text(encoding='utf-8'))
-        self.assertEqual(4, sum(entry.get('instanced', {}).get('mode') == 'shadow' for entry in source_index.values()))
+            'src/test/resources/assets/raynium/shaderpacks/default.json').read_text(encoding='utf-8'))
+        root = Path(__file__).resolve().parents[2] / 'src/client/resources'
+        srp = (root / SRP_PROGRAMS_PATH).read_bytes()
+        verify_srp_default((root / SRP_DEFAULT_PATH).read_bytes(), srp)
+        shadows = {key for key, entry in json.loads(srp).items() if entry.get('instanced', {}).get('mode') == 'shadow'}
+        self.assertEqual(4, len(shadows))
+        self.assertTrue(shadows <= source_index.keys())
         for key, entry in source_index.items():
             self.assertRegex(key, r'^p_[0-9a-f]{64}$')
             self.assertEqual(key[:58], entry['program'])
@@ -31,7 +36,7 @@ class ShaderPackTest(unittest.TestCase):
         self.assertEqual({(name.encode(), target) for name in programs for target in (0, 1)}, verify_shader_pack(self.data))
 
     def test_packed_bindings_are_covered_by_each_program_interface(self):
-        resource_root = Path(__file__).resolve().parents[2] / 'src/client/resources/assets/raynium/shaderpacks'
+        resource_root = Path(__file__).resolve().parents[2] / 'src/test/resources/assets/raynium/shaderpacks'
         catalog = {}
         for entry in json.loads((resource_root/'default.json').read_text()).values():
             catalog[entry['program']] = entry

@@ -5,16 +5,20 @@ import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
 import java.nio.ByteBuffer;
 
-/** Zero-allocation no-op StagingBuffer used by SectionRenderDispatcher when retained terrain is active. */
+/** Carries upload sizes for the Minecraft address allocator while native owns the vertex and index bytes. */
 public final class NoopTerrainStagingBuffer extends StagingBuffer {
-    private final BufferHandle handle = new BufferHandle(0, 0) {
-        @Override
-        public void close() {}
-    };
+    private BufferHandle last;
 
     @Override
     public BufferHandle tryAppend(ByteBuffer buffer) {
-        return handle;
+        int size = buffer.remaining();
+        if (last == null || last.size() != size) {
+            last = new BufferHandle(0, size) {
+                @Override
+                public void close() {}
+            };
+        }
+        return last;
     }
 
     @Override

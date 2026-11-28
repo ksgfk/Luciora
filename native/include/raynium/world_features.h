@@ -54,21 +54,24 @@ public:
         std::span<const radray::byte> bindingSpan,
         std::span<const radray::byte> pushData,
         rn_renderer* owner,
-        std::span<const radray::gpu::TextureFormat> colors,
-        const radray::Rect& area);
+        const RasterPassTargets& targets,
+        const radray::Rect& area, ImmediatePipeline* selected = nullptr);
     void Import(radray::RDGBuilder& graph, FrameTextureImports& imports);
     void Declare(radray::RDGRasterPassBuilder& pass) const;
-    bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth);
+    bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth,
+                 radray::RDGBufferHandle terrainFrame = {}, radray::RDGBufferHandle originalQuads = {});
     bool Bind(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache) const noexcept;
     size_t BindingCount() const noexcept;
 
+    const RasterPassTargets* Targets{};
     ImmediatePipeline* Pipeline{};
     const radray::byte* BindingBytes{};
     std::span<Resource> Resources;
     std::span<const radray::byte> Push;
     radray::Rect Scissor{};
+    radray::RDGBufferHandle WorldView;
     radray::gpu::GraphicsPipelineState* Pso{};
-    radray::array<radray::gpu::ShaderParameterSet*, 2> Sets{};
+    radray::array<radray::gpu::ShaderParameterSet*, kRasterBindingGroups> Sets{};
 };
 
 class InstancedGeometryFeature final {
@@ -90,8 +93,8 @@ public:
         rn_renderer* owner,
         const StaticGeometryRegistry& staticGeometry,
         const TerrainResidency& terrain,
-        std::span<const radray::gpu::TextureFormat> colors,
-        const radray::Rect& area);
+        const RasterPassTargets& targets,
+        const radray::Rect& area, ImmediatePipeline* selected = nullptr);
     bool DecodeRuns(
         std::pmr::memory_resource& memory,
         std::span<const radray::byte> runs,

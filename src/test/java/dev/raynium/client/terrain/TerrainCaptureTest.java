@@ -203,6 +203,9 @@ class TerrainCaptureTest {
             var second = staging.tryAppend(data);
             assertNotNull(first);
             assertSame(first, second);
+            assertEquals(256, first.size());
+            assertEquals(100, staging.tryAppend(data.slice(42, 100)).size());
+            assertEquals(256, first.size());
             assertEquals(0, data.position());
             first.close();
             try (var uploader = staging.startUploading(null)) {

@@ -1,4 +1,5 @@
 #include <raynium/shader_pack.h>
+#include <raynium/shader_pack_compiler.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -27,6 +28,15 @@ void Require(bool condition, std::string_view message, std::source_location loca
 }
 
 bool Verify(std::span<const radray::byte> data, std::string_view standalone) {
+    if (data.size() >= 8) {
+        uint32_t version;
+        std::memcpy(&version, data.data() + 4, sizeof(version));
+        if (version == 2) {
+            raynium::SrpShaderPack pack;
+            return raynium::ReadSrpShaderPack(data, pack) && (standalone.empty() ||
+                   (pack.Shaders.size() == 1 && pack.Shaders.front().Id == standalone));
+        }
+    }
     radray::vector<raynium::ShaderPackEntry> entries;
     if (!raynium::ReadShaderPack(data, entries)) return false;
     bool required[raynium::kTerrainPrograms.size()][2]{};
@@ -82,6 +92,7 @@ int main(int argc, char** argv) {
         std::filesystem::path root;
         std::filesystem::path output;
         std::filesystem::path verify;
+        radray::vector<radray::string> descriptors;
         radray::string standalone;
         radray::vector<std::filesystem::path> includes;
         radray::vector<Program> programs;
@@ -97,6 +108,11 @@ int main(int argc, char** argv) {
                 standalone = value;
             else if (key == "--verify")
                 verify = value;
+            else if (key == "--descriptor") {
+                auto bytes = radray::ReadBinaryFile(std::filesystem::path(value));
+                Require(bytes && !bytes->empty(), "Cannot read .shader.json descriptor");
+                descriptors.emplace_back(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+            }
             else if (key == "--include")
                 includes.emplace_back(value);
             else if (key == "--program-list") {
@@ -125,13 +141,19 @@ int main(int argc, char** argv) {
             std::puts("Shader pack artifacts and terrain interfaces OK");
             return 0;
         }
-        Require(
-            !root.empty() && !output.empty() && !programs.empty(),
-            "usage: raynium_shader_pack --root <dir> --include <dir> --program <name=source.hlsl>... --output <file.rnsp> | --verify <file.rnsp>");
+        Require(!root.empty() && !output.empty() && (programs.empty() != descriptors.empty()),
+                "Specify --root and --output with --descriptor <file.shader.json>... or --program <name=source.hlsl>...");
         includes.insert(includes.begin(), root);
         std::sort(programs.begin(), programs.end(), [](const auto& a, const auto& b) { return a.Name < b.Name; });
         radray::shader::Client compiler;
         Require(compiler.IsAvailable(), "Pinned RadRay DXC compiler is unavailable; restore the SDK and add its bin directory to PATH");
+        if (!descriptors.empty()) {
+            radray::vector<std::string_view> views(descriptors.begin(), descriptors.end());
+            radray::vector<radray::byte> bytes;
+            if (!raynium::CompileShaderPack(compiler, {views, {}, includes, root}, bytes) || !Verify(bytes, standalone)) return 1;
+            Require(radray::WriteBinaryFile(output, bytes), "Cannot write shader pack");
+            return 0;
+        }
         radray::vector<Compiled> compiled;
         for (const auto& program : programs) {
             Require(program.Name.size() < 64 && radray::shader::IsLogicalSourceName(program.Source), "Invalid program name or logical source path");

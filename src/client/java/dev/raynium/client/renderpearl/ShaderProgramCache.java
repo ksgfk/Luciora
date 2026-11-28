@@ -2,133 +2,188 @@ package dev.raynium.client.renderpearl;
 
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
-import com.google.common.util.concurrent.ExecutionError;
 import com.google.common.util.concurrent.UncheckedExecutionException;
 import com.google.gson.Gson;
-import com.google.gson.JsonParser;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
-import java.io.DataInputStream;
+import com.mojang.renderpearl.api.pipeline.UniformType;
+import dev.raynium.bridge.NativeEnvironment;
+import dev.raynium.bridge.NativeShaderPack;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Optional;
+import java.util.TreeMap;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Supplier;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
-/** CPU-side shader artifacts. Only the render thread creates the corresponding native pipeline. */
+import java.util.zip.ZipOutputStream;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.SharedLibrary;
+import org.lwjgl.util.shaderc.Shaderc;
+import org.lwjgl.util.spvc.Spvc;
+
 final class ShaderProgramCache {
-    record Artifact(RayniumPrograms.Program program, byte[] pack) {}
+    record Artifact(RayniumPrograms.Program program, NativeShaderPack pack, RayniumPrograms.Program resident) {}
+    private static final Gson JSON = new Gson();
+    private static final Supplier<Map<String, String>> GLSL_LIBRARIES = com.google.common.base.Suppliers.memoize(() ->
+        Map.of("shaderc.library", libraryDigest(Shaderc.getLibrary()), "spvc.library", libraryDigest(Spvc.getLibrary())));
+    private final NativeEnvironment environment;
     private final Path directory;
-    private final Optional<Path> shaderToolsDir;
-    private final Cache<String, Artifact> compiled = CacheBuilder.newBuilder().maximumWeight(16L << 20).weigher((String key, Artifact artifact) -> Math.max(256, artifact.pack.length)).build();
+    private final Cache<String, Artifact> compiled = CacheBuilder.newBuilder().maximumWeight(16L << 20)
+        .weigher((String key, Artifact value) -> Math.max(256, value.pack().size())).build();
 
-    ShaderProgramCache(Path gameDirectory, Optional<Path> shaderToolsDir) {
-        this.directory = gameDirectory.resolve(".raynium/shader-cache/v2");
-        this.shaderToolsDir = Objects.requireNonNull(shaderToolsDir, "shaderToolsDir");
+    ShaderProgramCache(Path gameDirectory, NativeEnvironment environment) {
+        this.environment = environment;
+        directory = gameDirectory.resolve(".raynium/shader-cache/v3");
     }
 
-    Artifact resolve(String key, String vertex, String fragment, RenderPipeline pipeline) {
+    private static String libraryDigest(SharedLibrary library) {
         try {
-            return compiled.get(key, () -> loadOrCompile(key, vertex, fragment, pipeline));
-        } catch (ExecutionException | UncheckedExecutionException | ExecutionError failure) {
-            if (failure.getCause() instanceof RuntimeException cause)
-                throw cause;
-            if (failure.getCause() instanceof Error cause)
-                throw cause;
-            throw new IllegalStateException("Could not prepare shader " + key, failure.getCause());
+            var file = Path.of(library.getPath()).toFile();
+            return com.google.common.io.Files.asByteSource(file).hash(com.google.common.hash.Hashing.sha256()).toString();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Reading shader compiler " + library.getName(), e);
         }
     }
 
-    private Artifact loadOrCompile(String key, String vertex, String fragment, RenderPipeline pipeline) {
-        Path path = directory.resolve(key + ".zip");
-        Path tools = shaderToolsDir.orElse(null);
-        if (Files.isRegularFile(path)) {
-            try {
-                return read(path, key);
-            } catch (IOException | RuntimeException corrupt) {
-                if (tools == null)
-                    throw new IllegalStateException("Invalid cached shader " + path, corrupt);
-            }
-        }
-        if (tools == null)
-            throw new IllegalArgumentException("Missing compiled program for " + pipeline.getLocation() + " (" + key + ")");
+    Artifact resolve(RenderPipeline pipeline, ShaderSource source, String vertex, String fragment, boolean terrain) {
+        var inputs = GlslInputs.preprocess(pipeline, source, vertex, fragment);
+        String key = key(pipeline, vertex, fragment, inputs, terrain);
         try {
-            Files.createDirectories(directory);
-            Path work = Files.createTempDirectory(directory, "compile-");
-            Path request = work.resolve("request.json"), output = work.resolve("program.zip"), log = work.resolve("compiler.log");
-            try {
-                var stages = pipeline.getShaders();
-                var defines = pipeline.getShaderDefines();
-                var uniforms = BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()).stream().filter(u -> u.gpuFormat() != null).map(u -> Map.of("name", u.name(), "type", u.type().name(), "gpuFormat", u.gpuFormat().name())).toList();
-                var identity = Map.of("shaders", Map.of("VERTEX", stages.get(ShaderType.VERTEX).toString(), "FRAGMENT", stages.get(ShaderType.FRAGMENT).toString()),
-                                      "defineFlags", defines.flags(), "defineValues", defines.values(), "uniforms", uniforms);
-                Files.writeString(request, new Gson().toJson(Map.of("key", key, "identity", identity, "expanded", Map.of("VERTEX", vertex, "FRAGMENT", fragment))));
-                Path script = tools.toAbsolutePath().resolve("compile_shader_override.py");
-                var process = new ProcessBuilder("python", "-B", script.toString(), request.toAbsolutePath().toString(), output.toAbsolutePath().toString())
-                                  .redirectErrorStream(true)
-                                  .redirectOutput(log.toFile())
-                                  .start();
-                try {
-                    if (process.waitFor() != 0)
-                        throw new IOException("Shader compilation failed for " + key + "\n" + Files.readString(log));
-                } catch (InterruptedException interrupted) {
-                    process.destroyForcibly();
-                    Thread.currentThread().interrupt();
-                    throw new IOException("Shader compilation interrupted", interrupted);
-                }
-                Artifact artifact = read(output, key);
-                try {
-                    Files.move(output, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                } catch (FileAlreadyExistsException race) {
-                    return read(path, key);
-                }
-                return artifact;
-            } finally {
-                Files.deleteIfExists(request);
-                Files.deleteIfExists(output);
-                Files.deleteIfExists(log);
-                Files.deleteIfExists(work);
-            }
-        } catch (IOException failure) {
-            throw new UncheckedIOException(failure);
+            return compiled.get(key, () -> loadOrCompile(key, inputs, pipeline, terrain));
+        } catch (ExecutionException | UncheckedExecutionException failure) {
+            if (failure.getCause() instanceof RuntimeException cause) throw cause;
+            if (failure.getCause() instanceof IOException cause) throw new UncheckedIOException(cause);
+            throw new IllegalStateException("Could not prepare GLSL " + key, failure.getCause());
         }
     }
 
-    private static Artifact read(Path path, String key) throws IOException {
-        try (var zip = new ZipFile(path.toFile())) {
-            var metadata = zip.getEntry("program.json");
+    private String key(RenderPipeline pipeline, String vertex, String fragment, GlslInputs inputs, boolean terrain) {
+        var digest = ShaderPackResources.sha256();
+        var manifest = environment.manifest();
+        var fields = new TreeMap<String, String>();
+        fields.put("policy", ShaderPackResources.POLICY + ";glsl-wrapper7;shaderc-vulkan1.2-debug-performance-auto-bind;spvc-hlsl60");
+        fields.put("residentTerrain", Boolean.toString(terrain));
+        fields.put("points", Boolean.toString(pipeline.getPrimitiveTopology() == com.mojang.renderpearl.api.pipeline.PrimitiveTopology.POINTS));
+        fields.put("toolchain", Long.toHexString(NativeShaderPack.TOOLCHAIN_IDENTITY));
+        fields.put("library", manifest.library().sha256());
+        fields.put("dxc", manifest.compiler().sha256());
+        fields.put("lwjgl", org.lwjgl.Version.getVersion());
+        fields.putAll(GLSL_LIBRARIES.get());
+        try (var stack = MemoryStack.stackPush()) {
+            var a = stack.mallocInt(1); var b = stack.mallocInt(1); var c = stack.mallocInt(1);
+            Shaderc.shaderc_get_spv_version(a, b);
+            fields.put("shaderc.spv", a.get(0) + "." + b.get(0));
+            Spvc.spvc_get_version(a, b, c);
+            fields.put("spvc", a.get(0) + "." + b.get(0) + "." + c.get(0));
+        }
+        fields.put("vs.id", pipeline.getShaders().get(ShaderType.VERTEX).toString());
+        fields.put("fs.id", pipeline.getShaders().get(ShaderType.FRAGMENT).toString());
+        fields.put("vs.main", vertex);
+        fields.put("fs.main", fragment);
+        fields.put("engine.defines", "RENDERPEARL_DEPTH_IS_ZERO_TO_ONE");
+        pipeline.getShaderDefines().flags().forEach(flag -> fields.put("flag." + flag, ""));
+        pipeline.getShaderDefines().values().forEach((name, value) -> fields.put("define." + name, value));
+        inputs.includes().forEach((id, hash) -> fields.put("include." + id, hash));
+        for (var uniform : BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()))
+            if (uniform.type() == UniformType.TEXEL_BUFFER) fields.put("texel." + uniform.name(), uniform.gpuFormat().name());
+        fields.forEach((name, value) -> { ShaderPackResources.field(digest, name); ShaderPackResources.field(digest, value); });
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private Artifact loadOrCompile(String key, GlslInputs inputs, RenderPipeline pipeline, boolean terrain) throws IOException {
+        Path target = directory.resolve(key + ".zip");
+        if (Files.isRegularFile(target)) {
+            try { return read(target, key); }
+            catch (IOException | RuntimeException invalid) { /* Replace the archive after a successful compile. */ }
+        }
+        var result = GlslTranslator.translate(inputs, pipeline, terrain);
+        byte[] hints = JSON.toJson(result.hints()).getBytes(StandardCharsets.UTF_8);
+        String shader = shaderId(key, hints);
+        var pass = new java.util.LinkedHashMap<String, Object>();
+        pass.put("lightMode", GlslTranslator.MODE);
+        pass.put("source", "translated.hlsl");
+        if (result.hints().pushBytes() > 0) pass.put("pushConstants", List.of("RnPush"));
+        var sources = new java.util.LinkedHashMap<String, byte[]>();
+        sources.put("translated.hlsl", result.hlsl().getBytes(StandardCharsets.UTF_8));
+        var passes = new java.util.ArrayList<Map<String, Object>>();
+        passes.add(pass);
+        var compat = new java.util.LinkedHashMap<>(pass);
+        compat.put("lightMode", GlslTranslator.COMPAT_MODE);
+        passes.add(compat);
+        if (result.hints().resident()) {
+            sources.put("resident.hlsl", ("#define RN_RESIDENT_TERRAIN\n" + result.hlsl()).getBytes(StandardCharsets.UTF_8));
+            passes.add(Map.of("lightMode", GlslTranslator.COMPAT_MODE, "keywordMask", GlslTranslator.RESIDENT_MASK, "source", "resident.hlsl"));
+        }
+        var descriptor = JSON.toJson(Map.of("id", shader, "tags", Map.of("raynium:draw_bases", "d3d12"), "passes", passes));
+        Files.createDirectories(directory);
+        var work = Files.createTempDirectory(directory, ".glsl-");
+        var packed = work.resolve("program.rnsp");
+        var archive = work.resolve("program.zip");
+        try {
+            var pack = environment.compileShaderPack(descriptor, sources, List.of(), packed);
+            var artifact = artifact(result.hints(), shader, pack);
+            try (var zip = new ZipOutputStream(Files.newOutputStream(archive))) {
+                zip.putNextEntry(new ZipEntry("program.rnsp"));
+                Files.copy(packed, zip);
+                zip.closeEntry();
+                zip.putNextEntry(new ZipEntry("interface.json"));
+                zip.write(hints);
+                zip.closeEntry();
+            }
+            try {
+                Files.move(archive, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (FileSystemException race) {
+                if (!Files.isRegularFile(target)) throw race;
+                return read(target, key);
+            }
+            return artifact;
+        } finally {
+            Files.deleteIfExists(archive);
+            Files.deleteIfExists(packed);
+            Files.deleteIfExists(work);
+        }
+    }
+
+    private Artifact artifact(GlslTranslator.Interface hints, String shader, NativeShaderPack pack) {
+        var immediate = hints.program(shader, pack, environment.backend(), GlslTranslator.MODE, 0);
+        var compatible = hints.program(shader, pack, environment.backend(), GlslTranslator.COMPAT_MODE, 0);
+        if (!immediate.inputs().equals(compatible.inputs()) || !immediate.resources().equals(compatible.resources()) ||
+            immediate.pushBytes() != compatible.pushBytes()) throw new IllegalArgumentException("Incompatible ordinary world GLSL pass");
+        return new Artifact(immediate, pack, hints.resident() ?
+            hints.program(shader, pack, environment.backend(), GlslTranslator.COMPAT_MODE, GlslTranslator.RESIDENT_MASK) : null);
+    }
+
+    private static String shaderId(String key, byte[] hints) {
+        return "raynium:glsl/" + key + "/" + HexFormat.of().formatHex(ShaderPackResources.sha256().digest(hints));
+    }
+
+    private Artifact read(Path target, String key) throws IOException {
+        try (var zip = new ZipFile(target.toFile())) {
             var binary = zip.getEntry("program.rnsp");
-            if (zip.size() != 2 || metadata == null || binary == null || metadata.getSize() < 1 || metadata.getSize() > 1 << 20 ||
-                binary.getSize() < 24 || binary.getSize() > 64L << 20)
-                throw new IOException("Invalid program archive");
-            var json = JsonParser.parseString(new String(readEntry(zip, metadata), StandardCharsets.UTF_8)).getAsJsonObject();
-            byte[] bytes = readEntry(zip, binary);
-            if (!key.equals(json.get("key").getAsString()) || !key.substring(0, 58).equals(json.get("program").getAsString()) ||
-                !HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)).equals(json.get("packHash").getAsString()))
-                throw new IOException("Shader cache identity mismatch");
-            return new Artifact(new Gson().fromJson(json, RayniumPrograms.Program.class), bytes);
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new AssertionError(impossible);
+            var metadata = zip.getEntry("interface.json");
+            if (zip.size() != 2 || binary == null || binary.getSize() > NativeShaderPack.MAX_SIZE ||
+                metadata == null || metadata.getSize() <= 0 || metadata.getSize() > 1 << 20) throw new IOException("Invalid cached GLSL artifact");
+            try (var input = zip.getInputStream(binary); var sidecar = zip.getInputStream(metadata)) {
+                var pack = NativeShaderPack.readSrp(input);
+                byte[] hints = sidecar.readNBytes((int)metadata.getSize());
+                if (hints.length != metadata.getSize() || sidecar.read() != -1) throw new IOException("Invalid GLSL metadata size");
+                var crc = new java.util.zip.CRC32();
+                crc.update(hints);
+                if (crc.getValue() != metadata.getCrc()) throw new IOException("Invalid GLSL metadata checksum");
+                var metadataValue = JSON.fromJson(new String(hints, StandardCharsets.UTF_8), GlslTranslator.Interface.class);
+                return artifact(metadataValue, shaderId(key, hints), pack);
+            }
         }
-    }
-    private static byte[] readEntry(ZipFile zip, ZipEntry entry) throws IOException {
-        byte[] bytes = new byte[Math.toIntExact(entry.getSize())];
-        try (var input = new DataInputStream(zip.getInputStream(entry))) {
-            input.readFully(bytes);
-            if (input.read() != -1)
-                throw new IOException("Incorrect program entry size: " + entry.getName());
-        }
-        return bytes;
     }
 }

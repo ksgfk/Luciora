@@ -11,10 +11,10 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from shader_pack import RESOURCE_PATH, verify_shader_pack
+from shader_pack import INPUT_INDEX_PATH, LEGACY_RESOURCE_PATHS, PER_VIEW_PATH, SRP_DEFAULT_PATH, SRP_PROGRAMS_PATH, verify_srp_default, verify_vanilla_inputs
 
 
-ABI_VERSION = 27
+ABI_VERSION = 30
 
 
 def digest(path):
@@ -89,15 +89,20 @@ def msvc_environment():
 def checked_dependencies(dll, environment):
     exports = run(['dumpbin', '/nologo', '/exports', str(dll)], dll.parent, environment, True).stdout
     actual = set(re.findall(r'\b(rn_\w+)\b', exports))
-    expected = {'rn_get_abi_version', 'rn_query_abi', 'rn_init_env', 'rn_destroy_env',
+    expected = {'rn_get_abi_version', 'rn_query_abi', 'rn_init_env', 'rn_destroy_env', 'rn_compile_shader_pack',
                 'rn_create_runtime', 'rn_destroy_runtime', 'rn_create_renderer', 'rn_destroy_renderer',
-                'rn_register_pipeline', 'rn_destroy_pipeline', 'rn_create_buffer', 'rn_destroy_buffer', 'rn_create_query_pool', 'rn_destroy_query_pool', 'rn_sync_query_pool',
+                'rn_replace_shader_packs', 'rn_intern_tag', 'rn_register_world_renderer', 'rn_set_active_world_renderer',
+                'rn_register_material', 'rn_destroy_material', 'rn_register_pipeline', 'rn_destroy_pipeline', 'rn_create_buffer', 'rn_destroy_buffer', 'rn_create_query_pool', 'rn_destroy_query_pool', 'rn_sync_query_pool',
                 'rn_query_device_info', 'rn_wait_submit', 'rn_submit_frame', 'rn_flush_renderer', 'rn_drain_telemetry',
                 'rn_create_swapchain', 'rn_resize_swapchain', 'rn_destroy_swapchain',
                 'rn_create_texture', 'rn_upload_texture', 'rn_destroy_texture', 'rn_poll_capture',
                 'rn_upsert_model_mesh', 'rn_remove_model_mesh'}
     if actual != expected:
         raise RuntimeError(f'ABI {ABI_VERSION} export mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}')
+    return classify_dependencies(dll, environment)
+
+
+def classify_dependencies(dll, environment, *, compiler=False):
     text = run(['dumpbin', '/nologo', '/dependents', str(dll)], dll.parent, environment, True).stdout
     names = sorted(set(re.findall(r'^\s*([\w.-]+\.dll)\s*$', text, re.MULTILINE | re.IGNORECASE)))
     if not names:
@@ -109,6 +114,8 @@ def checked_dependencies(dll, environment):
               'psapi.dll', 'dbghelp.dll', 'dwmapi.dll', 'imm32.dll', 'wintrust.dll'}
     for name in names:
         lower = name.lower()
+        if compiler and (lower in {'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'} or lower.startswith('api-ms-win-crt-')):
+            continue
         if lower.startswith(('vcruntime', 'msvcp', 'ucrtbase', 'api-ms-win-crt-')):
             raise RuntimeError(f'{name} is a dynamic CRT dependency; rebuild with /MTd (Debug) or /MT (Release).')
         if lower not in system and not lower.startswith(('api-ms-win-', 'ext-ms-win-')):
@@ -125,6 +132,7 @@ def collect_licenses(radray, destination, profiler=False):
              'pugixml', 'mimalloc', 'Vulkan-Headers', 'volk', 'VulkanMemoryAllocator',
              'DirectX-Headers', 'D3D12MemoryAllocator')
     roots = [('RadRay', radray), *[(name, radray / 'third_party' / name) for name in names]]
+    roots.append(('radray_dxc', Path(__file__).resolve().parents[1] / 'native/licenses/radray_dxc'))
     if profiler:
         roots.append(('tracy', radray / 'third_party/tracy'))
     files = []
@@ -132,7 +140,7 @@ def collect_licenses(radray, destination, profiler=False):
         if not source.is_dir():
             raise RuntimeError(f'Missing license source {source}; explicitly restore RadRay third-party sources first.')
         candidates = [path for path in source.iterdir() if path.is_file() and
-                      path.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'COPYRIGHT', 'NOTICE'))]
+                      path.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'COPYRIGHT', 'NOTICE', 'THIRDPARTYNOTICES'))]
         for directory_name in ('LICENSES', 'licenses'):
             directory = source / directory_name
             if directory.is_dir():
@@ -149,7 +157,7 @@ def collect_licenses(radray, destination, profiler=False):
 
 
 def check_manifest(manifest):
-    if (manifest.get('schemaVersion') != 1 or manifest.get('platform') != 'windows-x86_64'
+    if (manifest.get('schemaVersion') != 2 or manifest.get('platform') != 'windows-x86_64'
             or manifest.get('abiVersion') != ABI_VERSION or manifest.get('abiInfoSize') != 240
             or manifest.get('configuration') not in ('Debug', 'Release')
             or manifest.get('crt') != ('MTd' if manifest.get('configuration') == 'Debug' else 'MT')
@@ -159,11 +167,13 @@ def check_manifest(manifest):
         if not re.fullmatch('[0-9a-f]{' + str(length) + '}', manifest.get(key, '')):
             raise RuntimeError(f'Invalid native manifest {key}.')
     if [entry['path'] for entry in manifest.get('files', [])] != ['rayniumruntime.dll']:
-        raise RuntimeError('The current payload must contain exactly rayniumruntime.dll.')
+        raise RuntimeError('Expected rayniumruntime.dll as the main library.')
+    if [entry['path'] for entry in manifest.get('companions', [])] != ['dxcompiler.dll']:
+        raise RuntimeError('Expected dxcompiler.dll in the companion list.')
     if not manifest.get('licenses'):
         raise RuntimeError('Native license files are missing.')
     seen = set()
-    for entry in manifest['files'] + manifest['licenses']:
+    for entry in manifest['files'] + manifest['companions'] + manifest['licenses']:
         path = entry['path']
         if (not isinstance(path, str) or '\\' in path or ':' in path or path.startswith('/')
                 or any(part in ('', '.', '..') for part in path.split('/')) or path.casefold() in seen
@@ -173,12 +183,15 @@ def check_manifest(manifest):
         seen.add(path.casefold())
     if any(not entry['path'].startswith('licenses/') for entry in manifest['licenses']):
         raise RuntimeError('License entries must be inside licenses/.')
+    required = {'licenses/radray_dxc/license.txt', 'licenses/radray_dxc/thirdpartynotices.txt'}
+    if not required <= seen:
+        raise RuntimeError('Missing DXC license or third-party notices.')
 
 
 def verify_snapshot(snapshot):
     manifest = read_json(snapshot / 'native-manifest.json')
     check_manifest(manifest)
-    for entry in manifest['files'] + manifest['licenses']:
+    for entry in manifest['files'] + manifest['companions'] + manifest['licenses']:
         path = snapshot / entry['path']
         if not path.is_file() or path.stat().st_size != entry['size'] or digest(path) != entry['sha256']:
             raise RuntimeError(f'Native payload mismatch: {path}')
@@ -204,12 +217,17 @@ def stage_native(root, binary, radray, config, environment):
     if metadata.get('radrayCommit') != revision or metadata.get('radrayDirty') != dirty or metadata.get('configuration') != config:
         raise RuntimeError('Native source identity changed; configure and build before staging.')
     dependencies = checked_dependencies(dll, environment)
+    compiler = binary / 'bin/dxcompiler.dll'
+    compiler_dependencies = classify_dependencies(compiler, environment, compiler=True)
     stage = root / 'build/native/stage/windows-x86_64' / config
     stage.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.stage-', dir=stage) as directory:
         temporary = Path(directory)
         shutil.copyfile(dll, temporary / dll.name)
         metadata['files'] = [file_entry(temporary, temporary / dll.name)]
+        shutil.copyfile(compiler, temporary / compiler.name)
+        metadata['companions'] = [file_entry(temporary, temporary / compiler.name)]
+        metadata['companionDependencies'] = {compiler.name: compiler_dependencies}
         metadata['licenses'] = collect_licenses(radray, temporary, metadata.get('profilerEnabled', False))
         metadata['systemDependencies'] = dependencies
         write_json(temporary / 'native-manifest.json', metadata)
@@ -244,7 +262,6 @@ def package_mod(root, input_jar, output_jar):
     with tempfile.TemporaryDirectory(prefix='.package-', dir=output_jar.parent) as directory:
         temporary = Path(directory) / output_jar.name
         with zipfile.ZipFile(input_jar) as source, zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as target:
-            verify_shader_pack(source.read(RESOURCE_PATH))
             names = set()
             for item in source.infolist():
                 if item.filename in names or item.filename.startswith(('natives/', 'META-INF/licenses/raynium-native/')):
@@ -256,7 +273,7 @@ def package_mod(root, input_jar, output_jar):
             if 'fabric.mod.json' not in names:
                 raise RuntimeError('Input is not a Fabric mod JAR.')
             target.write(snapshot / 'native-manifest.json', 'natives/windows-x86_64/native-manifest.json')
-            for entry in manifest['files']:
+            for entry in manifest['files'] + manifest['companions']:
                 target.write(snapshot / entry['path'], 'natives/windows-x86_64/' + entry['path'])
             for entry in manifest['licenses']:
                 target.write(snapshot / entry['path'], 'META-INF/licenses/raynium-native/' + entry['path'][len('licenses/'):])
@@ -267,7 +284,12 @@ def package_mod(root, input_jar, output_jar):
 
 def verify_package(path):
     with zipfile.ZipFile(path) as archive:
-        verify_shader_pack(archive.read(RESOURCE_PATH))
+        if not archive.read(PER_VIEW_PATH).strip():
+            raise RuntimeError('The packaged PerView include is empty.')
+        verify_vanilla_inputs(archive.read(INPUT_INDEX_PATH), archive.read(SRP_PROGRAMS_PATH))
+        if any(name in archive.namelist() for name in LEGACY_RESOURCE_PATHS):
+            raise RuntimeError('The client JAR includes a v1 shader test fixture.')
+        verify_srp_default(archive.read(SRP_DEFAULT_PATH), archive.read(SRP_PROGRAMS_PATH))
         names = archive.namelist()
         if len(names) != len(set(names)) or 'fabric.mod.json' not in names:
             raise RuntimeError('Invalid or duplicate mod JAR entries.')
@@ -277,7 +299,7 @@ def verify_package(path):
         check_manifest(manifest)
         if manifest['configuration'] != 'Release' or manifest['radrayDirty'] or manifest.get('profilerEnabled') is not False:
             raise RuntimeError('Packaged native payload is not a clean Release build without profiler instrumentation.')
-        for entry in manifest['files'] + manifest['licenses']:
+        for entry in manifest['files'] + manifest['companions'] + manifest['licenses']:
             name = ('META-INF/licenses/raynium-native/' + entry['path'][len('licenses/'):]
                     if entry['path'].startswith('licenses/') else 'natives/windows-x86_64/' + entry['path'])
             data = archive.read(name)
@@ -302,7 +324,7 @@ def build_vulkan_test_layer(root, radray, environment):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('configure', 'build', 'stage', 'package', 'verify', 'vulkan-test-layer'))
+    parser.add_argument('command', choices=('configure', 'build', 'stage', 'package', 'verify', 'vulkan-test-layer', 'd3d12-test-gate'))
     parser.add_argument('--config', choices=('Debug', 'Release'), default='Debug')
     parser.add_argument('--parallel', type=int, default=8)
     parser.add_argument('--radray-source', type=Path)
@@ -330,8 +352,9 @@ def main():
         if args.command == 'configure':
             run(['cmake', '--preset', 'win-x64-' + args.config.lower(), '-DRADRAY_SOURCE_DIR=' + str(radray),
                  '-DRAYNIUM_ENABLE_PROFILER=' + ('ON' if args.profiler else 'OFF')], root / 'native', environment)
-        elif args.command == 'build':
-            run(['cmake', '--build', str(binary), '--target', 'rayniumruntime', '--parallel', str(args.parallel)], root, environment)
+        elif args.command in ('build', 'd3d12-test-gate'):
+            target = 'rayniumruntime' if args.command == 'build' else 'raynium_d3d12_queue_gate'
+            run(['cmake', '--build', str(binary), '--target', target, '--parallel', str(args.parallel)], root, environment)
         else:
             stage_native(root, binary, radray, args.config, environment)
 

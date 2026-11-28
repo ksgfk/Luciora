@@ -1,0 +1,16 @@
+{
+  "id": "raynium:oit_fullscreen",
+  "tags": { "raynium:draw_bases": "d3d12" },
+  "passes": [{
+    "lightMode": "raynium:immediate",
+    "source": "vanilla/oit_fullscreen.hlsl",
+    "minecraftVariants": {
+      "OPERATION=BLIT_COLOR": "BLIT_DEPTH_BOUNDS",
+      "OPERATION=BLIT_DEPTH": "BLIT_DEPTH",
+      "OPERATION=INTEGRATE_DEPTH": "INTEGRATE_DEPTH",
+      "OPERATION=CULL_BOUNDS": "OIT_DEPTH_BOUNDS_CULL",
+      "OPERATION=COMPOSITE": "OIT_COMPOSITE"
+    }
+  }],
+  "minecraft": { "attributes": { "IMMEDIATE": [] } }
+}

@@ -12,10 +12,18 @@ def verifyShaderPack = tasks.register('verifyShaderPack', Exec) {
     group = 'verification'
     description = 'Check the committed shader pack without loading DXC or building native code'
     workingDir layout.projectDirectory.asFile
-    commandLine nativePython, 'tools/shader_pack.py', 'src/client/resources/assets/raynium/shaderpacks/default.rnsp'
-    inputs.files('tools/shader_pack.py', 'src/client/resources/assets/raynium/shaderpacks/default.rnsp')
+    def output = 'src/client/resources/assets/raynium/raynium/shaders/default.rnsp'
+    def programs = 'src/client/resources/assets/raynium/shaderpacks/srp-programs.json'
+    def origins = 'src/client/resources/assets/raynium/shaderpacks/vanilla-inputs.json'
+    commandLine nativePython, 'tools/shader_pack.py', '--srp-output', output, '--srp-programs', programs, '--vanilla-inputs', origins
+    inputs.files('tools/shader_pack.py', 'tools/srp_shader_pack.py', 'tools/vanilla_srp.py', output, programs, origins)
 }
-tasks.named('processClientResources') { dependsOn verifyShaderPack }
+tasks.named('processClientResources') {
+    dependsOn verifyShaderPack
+    from('native/shaders/common/per_view.hlsli') {
+        into 'assets/raynium/raynium/shaders/common'
+    }
+}
 
 tasks.register('testShaderPackTools', Exec) {
     group = 'verification'
@@ -106,6 +114,10 @@ def buildFaultLayer = tasks.register('buildVulkanSurfaceTestLayer', Exec) {
 
 def registerNativeTestPair = { String configuration, TaskProvider stageTask ->
     def stageDir = layout.buildDirectory.dir("native/stage/windows-x86_64/${configuration}").get().asFile.absolutePath
+    def triplet = configuration == 'Debug' ? 'windows-x64-msvc-mtd' : 'windows-x64-msvc-staticcrt'
+    def d3dGate = layout.buildDirectory.file("native/${triplet}/${configuration}/tests/raynium_d3d12_queue_gate.dll").get().asFile
+    def buildGate = registerNative("buildD3D12TestGate${configuration}", 'd3d12-test-gate', configuration)
+    buildGate.configure { dependsOn stageTask }
     def faultName = "vulkanSurfaceTest${configuration}"
     def testName = "nativeTest${configuration}"
 
@@ -135,7 +147,7 @@ def registerNativeTestPair = { String configuration, TaskProvider stageTask ->
     def nativeTask = tasks.register(testName, Test) {
         group = 'verification'
         description = "Run JUnit tests against the staged ${configuration} DLL and real D3D12/Vulkan devices (requires GPU drivers)"
-        dependsOn tasks.named('testClasses'), stageTask, faultTask
+        dependsOn tasks.named('testClasses'), buildGate, faultTask
         shouldRunAfter tasks.named('test')
         testClassesDirs = sourceSets.test.output.classesDirs
         classpath = sourceSets.test.runtimeClasspath
@@ -150,6 +162,7 @@ def registerNativeTestPair = { String configuration, TaskProvider stageTask ->
         systemProperty 'junit.jupiter.execution.parallel.enabled', 'false'
         systemProperty 'raynium.native.dir', stageDir
         // GPU/driver state is external to Gradle's inputs; explicit invocations always run.
+        systemProperty 'raynium.test.d3d12-queue-gate', d3dGate.absolutePath
         outputs.upToDateWhen { false }
         outputs.cacheIf { false }
     }

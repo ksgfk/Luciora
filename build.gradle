@@ -152,5 +152,7 @@ tasks.register('exportVanillaPipelines', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'dev.raynium.tools.ExportVanillaPipelines'
+    workingDir layout.buildDirectory
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
     args layout.buildDirectory.file('vanilla/pipelines.json').get().asFile.absolutePath
 }

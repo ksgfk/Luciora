@@ -17,6 +17,7 @@ final class TerrainFixture extends NativeRenderer.Frame {
     List<Index> indices = List.of();
     List<Visible> visible = List.of();
     List<Instance> instances = List.of();
+    int[] logicalDrawIds;
     long[] removedMeshes = {};
     long terrainAlbedoTexture, terrainLightTexture;
     MemorySegment marshal(NativeFrameBuffer buffer) {
@@ -45,6 +46,7 @@ final class TerrainFixture extends NativeRenderer.Frame {
             }
             for (var item : visible)
                 buffer.visible(item.mesh, item.mask, item.sortKey, item.first, item.count);
+            if (logicalDrawIds != null) buffer.setVisibleDrawIds(logicalDrawIds);
             for (var item : instances)
                 buffer.instance(item.x, item.y, item.z, item.fadeStartMs);
             for (long id : removedMeshes)

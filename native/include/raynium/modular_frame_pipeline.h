@@ -10,7 +10,9 @@
 #include <radray/types.h>
 #include <raynium/command_tape.h>
 #include <raynium/output_pass.h>
-#include <raynium/render_program.h>
+#include <raynium/legacy_shader_programs.h>
+#include <raynium/srp_shader_library.h>
+#include <raynium/scriptable_renderer.h>
 #include <raynium/terrain_residency.h>
 
 namespace raynium {
@@ -19,11 +21,14 @@ public:
     static bool Create(
         radray::DeviceContext& device,
         std::span<const radray::byte> shaders,
+        const radray::shared_ptr<const SrpPackSource>& defaults,
         bool indirect,
         radray::unique_ptr<ModularFramePipeline>& out);
     bool UsesIndirect() const noexcept;
     MeshPassResources& Resources() noexcept;
-    RenderProgramLibrary& Programs() noexcept;
+    LegacyShaderPrograms* LegacyPrograms(bool hasExternalPack);
+    SrpShaderLibrary& ShaderLibrary() noexcept;
+    WorldRendererRegistry& WorldRenderers() noexcept { return _worldRenderers; }
     void SetTape(const TerrainFrame& input, FrameTapePlan& tape, bool hasCaptures) noexcept;
     void ClearInput() noexcept;
     uint64_t SubmittedSequence() const noexcept;
@@ -63,9 +68,10 @@ private:
 
     ModularFramePipeline(
         radray::DeviceContext& device,
+        radray::unique_ptr<SrpShaderLibrary> shaders,
         radray::unique_ptr<MeshPassResources> resources,
         radray::unique_ptr<OutputPassResources> output,
-        radray::unique_ptr<RenderProgramLibrary> programs,
+        radray::unique_ptr<LegacyShaderPrograms> programs,
         radray::unique_ptr<radray::gpu::Fence> completion,
         bool indirect);
 
@@ -74,9 +80,11 @@ private:
     void SetupGraph(radray::RDGBuilder& graph, radray::FrameSlot& slot) noexcept override;
     bool SubmitFrame(radray::FrameSlot& slot, radray::RDGSubmitPlan& plan) noexcept override;
 
+    radray::unique_ptr<SrpShaderLibrary> _shaders;
+    WorldRendererRegistry _worldRenderers;
     radray::unique_ptr<MeshPassResources> _resources;
     radray::unique_ptr<OutputPassResources> _output;
-    radray::unique_ptr<RenderProgramLibrary> _programs;
+    radray::unique_ptr<LegacyShaderPrograms> _programs;
     radray::array<SlotResources, 2> _slots;
     radray::unique_ptr<radray::gpu::Fence> _completion;
     std::mutex _readbackMutex;

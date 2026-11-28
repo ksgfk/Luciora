@@ -1,0 +1,9 @@
+{
+  "id": "raynium:output",
+  "passes": [
+    {
+      "lightMode": "raynium:immediate",
+      "source": "ui/output.hlsl"
+    }
+  ]
+}

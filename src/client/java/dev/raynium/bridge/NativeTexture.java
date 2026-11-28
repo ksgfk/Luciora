@@ -80,7 +80,7 @@ public final class NativeTexture implements GpuTexture {
             };
         }
     }
-    public static final int CUBE = 1, ATTACHMENT = 2, READBACK = 4;
+    public static final int CUBE = 1, ATTACHMENT = 2, READBACK = 4, FRAME_LOCAL = 8;
     private final NativeRenderer owner;
     private final long handle;
     private final int width, height, mips, layers, flags;

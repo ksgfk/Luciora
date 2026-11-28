@@ -9,13 +9,19 @@
 #include <radray/runtime/rdg.h>
 #include <radray/runtime/readback_queue.h>
 #include <raynium/bridge.h>
+#include <raynium/data_driven_blit_pass.h>
+#include <raynium/frame_blackboard.h>
 #include <raynium/frame_readbacks.h>
 #include <raynium/immediate_pass.h>
 #include <raynium/resource_uploads.h>
 #include <raynium/timestamp_queries.h>
+#include <raynium/world_draw_stream.h>
 
 namespace raynium {
 class OutputPassResources;
+class SrpShaderLibrary;
+struct ScriptableRenderer;
+struct WorldImagePass;
 
 class FrameTapePlan {
 public:
@@ -24,7 +30,8 @@ public:
         radray::RDGBuilder& graph,
         FrameTextureImports& imports,
         radray::AsyncReadbackQueue& queue,
-        const OutputPassResources& output,
+        const OutputPassResources* legacyOutput,
+        SrpShaderLibrary& shaders,
         const FrameTimestamps& timestamps,
         const FrameReadbacks& readbacks,
         radray::RDGTextureHandle backBuffer);
@@ -91,7 +98,34 @@ protected:
         Region Destination;
     };
 
-    using TapeOp = FrameOp<Clear, Capture, Upload, Copy, Blit, Timestamp, WriteBuffer, CopyBuffer, TextureBuffer, RasterPassPlan>;
+    struct WorldEvent { int32_t First, Last; };
+    struct VanillaStep { RasterPassPlan* Draw; WorldEvent Event; };
+    struct ExecuteWorldPipeline {
+        WorldDrawStream Stream;
+        struct Pass {
+            RasterPassPlan* Draw{};
+            const WorldImagePass* Image{};
+        };
+        std::span<Pass> Passes;
+        std::pmr::memory_resource* Memory{};
+        std::span<VanillaStep> VanillaSteps{};
+    };
+    struct WorldFrame;
+    struct ImageStep { const WorldImagePass* Pass{}; };
+    using TapeOp = FrameOp<Clear, Capture, Upload, Copy, Blit, Timestamp, WriteBuffer, CopyBuffer, TextureBuffer, RasterPassPlan,
+                           DataDrivenBlitPass, ExecuteWorldPipeline, WorldFrame, ImageStep, WorldEvent>;
+    struct WorldFrame {
+        RasterPassPlan* Main{};
+        std::span<TapeOp> Steps;
+        std::pmr::memory_resource* Memory{};
+        FrameBlackboard::Attachments Attachments{};
+        const rn_world_state* View{};
+    };
+    static void MeasureCommands(std::span<const TapeOp> commands, rn_frame_metrics& metrics);
+    static void ScheduleVanillaEvents(std::pmr::vector<TapeOp>& steps, std::span<const TapeOp> commands,
+                                      const ScriptableRenderer& renderer, size_t builtin);
+    static WorldFrame ScheduleWorldFrame(RasterPassPlan& main, std::span<const TapeOp> commands, const ScriptableRenderer& renderer,
+                                         std::pmr::memory_resource& scratch, std::pmr::memory_resource& memory);
 
     void ReplayTextureBuffer(
         radray::RDGBuilder& graph,
@@ -120,6 +154,8 @@ public:
     bool Compile(
         const rn_batch_desc& batch,
         rn_renderer* owner,
+        const SrpShaderLibrary& shaders,
+        const ScriptableRenderer& worldRenderer,
         const StaticGeometryRegistry& staticGeometry,
         const TerrainResidency& terrain,
         FrameReadbacks& frame,

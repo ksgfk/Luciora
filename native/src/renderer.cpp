@@ -28,10 +28,6 @@ Renderer::Renderer(
       _staticGeometry(std::move(staticGeometry)),
       _pipeline(pipeline) {}
 
-RenderProgramLibrary& Renderer::Programs() noexcept {
-    return _pipeline->Programs();
-}
-
 ModularFramePipeline& Renderer::Pipeline() noexcept {
     return *_pipeline;
 }
@@ -68,6 +64,7 @@ radray::DeviceContext& Renderer::Runtime() noexcept {
 bool Renderer::Create(
     radray::DeviceContext& device,
     std::span<const radray::byte> shaders,
+    const radray::shared_ptr<const SrpPackSource>& defaults,
     uint32_t flags,
     radray::unique_ptr<Renderer>& out) {
     RADRAY_PROFILE_SCOPE_N("Raynium.Renderer.Create");
@@ -85,7 +82,7 @@ bool Renderer::Create(
         radray::VertexInputAttribute{0, 16, "TEXCOORD", 0, radray::gpu::VertexFormat::FLOAT32X2},
         radray::VertexInputAttribute{0, 24, "TEXCOORD", 1, radray::gpu::VertexFormat::UINT16X2},
         radray::VertexInputAttribute{1, 0, "TEXCOORD", 2, radray::gpu::VertexFormat::SINT32X3},
-        radray::VertexInputAttribute{1, 12, "TEXCOORD", 3, radray::gpu::VertexFormat::FLOAT32},
+        radray::VertexInputAttribute{1, 12, "TEXCOORD", 3, radray::gpu::VertexFormat::UINT32},
     };
     constexpr uint64_t kTargetPageBytes = 512ull << 20;
     const auto pageBytes = caps.Limits.MaxBufferSize ? std::min(kTargetPageBytes, caps.Limits.MaxBufferSize) : kTargetPageBytes;
@@ -123,7 +120,7 @@ bool Renderer::Create(
     radray::unique_ptr<StaticGeometryRegistry> staticGeometry;
     if (!StaticGeometryRegistry::Create(device.GetDevice(), staticGeometry)) return false;
     radray::unique_ptr<ModularFramePipeline> pipeline;
-    if (!ModularFramePipeline::Create(device, shaders, indirect, pipeline)) return false;
+    if (!ModularFramePipeline::Create(device, shaders, defaults, indirect, pipeline)) return false;
     auto* borrowed = pipeline.get();
     auto scheduler = radray::FrameScheduler::Create(device, std::move(pipeline), 2).Release();
     if (!scheduler) return false;
@@ -185,6 +182,10 @@ bool Renderer::SubmitFrame(
     const auto waited = now();
     if (device.IsDeviceLost()) return fail();
     if (!collect()) return fail();
+    if (!envelope.Resources.MaterialChanges.empty()) {
+        _pipeline->ShaderLibrary().Apply(envelope.Resources.MaterialChanges, slot);
+        if (device.IsDeviceLost()) return fail();
+    }
     _pipeline->MeasureBatch(slot, measure);
     auto& tape = *slot.Emplace<TapeCompiler>(slot);
     for (auto id : envelope.Resources.RemovedModelMeshes) RemoveModelMesh(id);
@@ -252,6 +253,19 @@ bool Renderer::SubmitFrame(
     notifySubmitted(result.Sequence);
     auto record = radray::MakeScopeGuard([&]() noexcept {
         if (measure) {
+            const auto usage = slot.GetMemoryUsage();
+            const auto pages = _pipeline->GetUploadPageUsage(slot);
+            auto& metrics = result.Metrics;
+            metrics.slot_index = slot.GetIndex();
+            metrics.linear_initial_bytes = usage.InitialBytes;
+            metrics.linear_overflow_calls = usage.LinearOverflow.Calls;
+            metrics.linear_overflow_bytes = usage.LinearOverflow.Bytes;
+            metrics.scratch_growth_calls = usage.ScratchGrowth.Calls;
+            metrics.scratch_growth_bytes = usage.ScratchGrowth.Bytes;
+            metrics.staging_used = pages.StagingUsed;
+            metrics.staging_capacity = pages.StagingCapacity;
+            metrics.dynamic_used = pages.DynamicUsed;
+            metrics.dynamic_capacity = pages.DynamicCapacity;
             result.WaitNs = waited - start;
             result.PrepareNs = prepared - waited;
             result.RdgNs = submitted - prepared;

@@ -64,6 +64,7 @@ public final class NativeFrameBuffer implements AutoCloseable {
     private final Storage[] arrays = new Storage[5];
     private final Storage instanceSlots = new Storage();
     private boolean useInstancePool;
+    private boolean hasDrawIds;
     private final Storage layouts = new Storage();
     private final Storage upload = new Storage();
     private final int[] counts = new int[5];
@@ -125,11 +126,12 @@ public final class NativeFrameBuffer implements AutoCloseable {
         arrays[0].reserve(24L * indexCapacity);
         arrays[1].reserve((long)MESH_UPDATE_STRIDE * meshCapacity);
         arrays[2].reserve(8L * Math.max(256, removedCapacity));
-        arrays[3].reserve(24L * Math.max(1024, visibleCapacity));
+        arrays[3].reserve(32L * Math.max(1024, visibleCapacity));
         arrays[4].reserve(16L * Math.max(1024, instanceCapacity));
         layouts.reserve((long)MESH_LAYOUT_STRIDE * meshCapacity);
         upload.reserve(uploadBytes);
         useInstancePool = false;
+        hasDrawIds = false;
         Arrays.fill(counts, 0);
         layoutCount = 0;
         uploadCursor = 0;
@@ -298,6 +300,13 @@ public final class NativeFrameBuffer implements AutoCloseable {
     public int visibleCount() {
         return counts[3];
     }
+    public void setVisibleDrawIds(int[] baseAndInstance) {
+        int count = visibleCount();
+        if (baseAndInstance.length < 2L * count || 32L * count > arrays[3].segment.byteSize())
+            throw new IllegalArgumentException("Incomplete terrain draw IDs");
+        MemorySegment.copy(baseAndInstance, 0, arrays[3].segment, JAVA_INT, count * 24L, count * 2);
+        hasDrawIds = true;
+    }
     private static void floats(MemorySegment target, long offset, float[] values, int count) {
         if (values.length != count)
             throw new IllegalArgumentException("Expected " + count + " floats");
@@ -307,7 +316,7 @@ public final class NativeFrameBuffer implements AutoCloseable {
     public MemorySegment finish(NativeRenderer.Frame frame) {
         var s = descriptor;
         s.set(JAVA_INT, 0, BYTE_SIZE);
-        s.set(JAVA_INT, 4, frame.flags | (useInstancePool ? NativeRenderer.INSTANCE_POOL : 0));
+        s.set(JAVA_INT, 4, frame.flags | (useInstancePool ? NativeRenderer.INSTANCE_POOL : 0) | (hasDrawIds ? 16384 : 0));
         s.set(ADDRESS, 312, useInstancePool && counts[4] != 0 ? instanceSlots.segment : MemorySegment.NULL);
         s.set(JAVA_LONG, 8, frame.epoch);
         s.set(JAVA_LONG, 16, frame.outputSequence);

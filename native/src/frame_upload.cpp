@@ -1,11 +1,23 @@
 #include <raynium/frame_upload.h>
 
 #include <algorithm>
+#include <cstring>
 
 #include <radray/logger.h>
 #include <raynium/frame_plan.h>
 
 namespace raynium {
+radray::RDGBufferHandle FrameConstantBuffer(radray::RDGBuilder& graph, std::span<const radray::byte> bytes) {
+    const auto size = (bytes.size() + 255) & ~size_t{255};
+    return graph.CreateDynamicBuffer({.MaxSize = size, .Usage = radray::gpu::BufferUse::CBuffer},
+        radray::RDGUploadSource::Generated(size, bytes, +[](const std::span<const radray::byte>& source, radray::RDGUploadWriteContext& ctx) noexcept {
+            std::memcpy(ctx.Bytes.data(), source.data(), source.size());
+            std::fill(ctx.Bytes.begin() + source.size(), ctx.Bytes.end(), radray::byte{});
+            return true;
+        }));
+}
+
+
 radray::DynamicBufferResidency StreamResidency(size_t bytes) noexcept {
     constexpr size_t kDeviceResidencyLimit = 64u << 10;
     return bytes > kDeviceResidencyLimit ? radray::DynamicBufferResidency::HostOnly : radray::DynamicBufferResidency::PreferDevice;
@@ -26,8 +38,11 @@ FrameParameterBindings::FrameParameterBindings(radray::FrameSlot& slot)
       _groups{
           std::pmr::vector<radray::TransientParameterBinding>(&_memory),
           std::pmr::vector<radray::TransientParameterBinding>(&_memory),
+          std::pmr::vector<radray::TransientParameterBinding>(&_memory),
+          std::pmr::vector<radray::TransientParameterBinding>(&_memory),
       } {
-    for (auto& group : _groups) group.reserve(16);
+    _groups[0].reserve(16);
+    _groups[1].reserve(16);
 }
 
 std::pmr::vector<radray::TransientParameterBinding>& FrameParameterBindings::Group(size_t index) noexcept {

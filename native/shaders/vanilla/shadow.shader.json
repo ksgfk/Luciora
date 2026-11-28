@@ -1,0 +1,55 @@
+{
+  "id": "raynium:entity_shadow",
+  "tags": {
+    "raynium:domain": "raynium:shadow"
+  },
+  "passes": [
+    {
+      "lightMode": "raynium:vanilla_forward",
+      "source": "vanilla/shadow.hlsl",
+      "stripRules": [
+        { "PHASE": "BOUNDS" },
+        { "PHASE": "TRANSMITTANCE" },
+        { "PHASE": "ACCUMULATE" }
+      ],
+      "minecraftField": "ENTITY_SHADOW"
+    },
+    {
+      "lightMode": "raynium:oit_bounds",
+      "source": "vanilla/shadow.hlsl",
+      "stripRules": [
+        { "PHASE": "FORWARD" },
+        { "PHASE": "TRANSMITTANCE" },
+        { "PHASE": "ACCUMULATE" }
+      ],
+      "minecraftField": "OIT_ENTITY_SHADOW/DEPTH_BOUNDS"
+    },
+    {
+      "lightMode": "raynium:oit_transmittance",
+      "source": "vanilla/shadow.hlsl",
+      "stripRules": [
+        { "PHASE": "FORWARD" },
+        { "PHASE": "BOUNDS" },
+        { "PHASE": "ACCUMULATE" }
+      ],
+      "minecraftField": "OIT_ENTITY_SHADOW/TRANSMITTANCE"
+    },
+    {
+      "lightMode": "raynium:oit_accumulate",
+      "source": "vanilla/shadow.hlsl",
+      "stripRules": [
+        { "PHASE": "FORWARD" },
+        { "PHASE": "BOUNDS" },
+        { "PHASE": "TRANSMITTANCE" }
+      ],
+      "minecraftField": "OIT_ENTITY_SHADOW/ACCUMULATE"
+    }
+  ],
+  "minecraft": {
+    "attributes": {
+      "IMMEDIATE": ["Position", "Color", "UV0"],
+      "INSTANCED": ["LocalPos", "InstOriginU0", "InstEdgeXU1", "InstEdgeZV0", "InstV1", "InstColor"]
+    },
+    "instanceMode": "shadow"
+  }
+}

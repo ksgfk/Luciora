@@ -12,7 +12,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class NativeManifestTest {
     private JsonObject manifest(String configuration) {
         JsonObject object = new JsonObject();
-        object.addProperty("schemaVersion", 1);
+        object.addProperty("schemaVersion", 2);
         object.addProperty("abiVersion", NativeManifest.ABI_VERSION);
         object.addProperty("abiInfoSize", 240);
         object.addProperty("platform", "windows-x86_64");
@@ -22,15 +22,15 @@ class NativeManifestTest {
         object.addProperty("radrayCommit", "b".repeat(40));
         object.addProperty("radrayDirty", false);
         object.addProperty("toolchain", "MSVC-test");
-        JsonArray files = new JsonArray(1);
-        for (String name : new String[] {"rayniumruntime.dll"}) {
+        for (String name : new String[] {"rayniumruntime.dll", "dxcompiler.dll"}) {
+            JsonArray files = new JsonArray(1);
             JsonObject entry = new JsonObject();
             entry.addProperty("path", name);
             entry.addProperty("size", 1);
             entry.addProperty("sha256", "c".repeat(64));
             files.add(entry);
+            object.add(name.equals("dxcompiler.dll") ? "companions" : "files", files);
         }
-        object.add("files", files);
         return object;
     }
 
@@ -43,17 +43,20 @@ class NativeManifestTest {
     void acceptsMatchingCrtAndCompletePayload(String configuration) {
         var parsed = parse(manifest(configuration));
         assertEquals("rayniumruntime.dll", parsed.library().path());
+        assertEquals("dxcompiler.dll", parsed.compiler().path());
         assertEquals(configuration.equals("Debug") ? "MTd" : "MT", parsed.crt());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"schema", "old-abi", "MD", "MDd", "MTd", "debug-mt", "missing", "extra", "path", "hash"})
+    @ValueSource(strings = {"schema", "old-abi", "MD", "MDd", "MTd", "debug-mt", "missing", "extra", "path", "hash", "missing-compiler", "compiler-path"})
     void rejectsIncompatibleOrUnsafePayload(String mutation) {
         var object = manifest("Release");
         var files = object.getAsJsonArray("files");
         switch (mutation) {
             case "old-abi" -> object.addProperty("abiVersion", 18);
-            case "schema" -> object.addProperty("schemaVersion", 2);
+            case "schema" -> object.addProperty("schemaVersion", 1);
+            case "missing-compiler" -> object.remove("companions");
+            case "compiler-path" -> object.getAsJsonArray("companions").get(0).getAsJsonObject().addProperty("path", "../dxcompiler.dll");
             case "MD", "MDd", "MTd" -> object.addProperty("crt", mutation);
             case "debug-mt" -> object.addProperty("configuration", "Debug");
             case "missing" -> files.remove(0);

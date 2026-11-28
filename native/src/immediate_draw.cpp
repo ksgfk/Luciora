@@ -20,8 +20,8 @@ bool ImmediateDraw::Decode(
     std::pmr::memory_resource& memory,
     std::span<const radray::byte> bytes,
     rn_renderer* owner,
-    std::span<const radray::gpu::TextureFormat> colors,
-    const radray::Rect& area) {
+    const RasterPassTargets& targets,
+    const radray::Rect& area, ImmediatePipeline* selected) {
     static_assert(sizeof(Binding) == 48);
     wire::Draw h{};
     if (!wire::ReadRasterHeader(bytes, h) || h.Scissor.X < area.X || h.Scissor.Y < area.Y ||
@@ -30,11 +30,9 @@ bool ImmediateDraw::Decode(
         return false;
     }
     auto* pipeline = ResolveHandle(owner, h.Pipeline);
-    _pipeline = pipeline ? pipeline->Impl.get() : nullptr;
-    if (!_pipeline || colors.size() != _pipeline->State.Colors.size()) return false;
-    for (size_t i = 0; i < colors.size(); ++i) {
-        if (colors[i] != _pipeline->State.Colors[i].Format) return false;
-    }
+    _pipeline = pipeline ? (selected ? selected : pipeline->Impl.get()) : nullptr;
+    if (!_pipeline || !_pipeline->ResolveProgram() || !_pipeline->Accepts(targets)) return false;
+    _targets = &targets;
     _kind = h.Kind;
     _count = h.Count;
     _instances = h.Instances;
@@ -53,8 +51,8 @@ bool ImmediateDraw::Decode(
         r.Kind = b.Kind;
         if (b.Kind == 5) {
             auto* image = ResolveHandle(owner, reinterpret_cast<rn_texture*>(b.Resource));
-            if (!image || !b.Sampling.mip_count || b.Sampling.base_mip >= image->Desc.mip_levels ||
-                b.Sampling.mip_count > image->Desc.mip_levels - b.Sampling.base_mip) {
+            if (!image || !b.Sampling.mip_count || b.Sampling.base_mip >= image->Desc.MipLevels ||
+                b.Sampling.mip_count > image->Desc.MipLevels - b.Sampling.base_mip) {
                 return false;
             }
             r.Texture = image;
@@ -81,6 +79,7 @@ bool ImmediateDraw::Decode(
 }
 
 void ImmediateDraw::Import(radray::RDGBuilder& graph, FrameTextureImports& imports) {
+    if (_targets->World && _pipeline->Program->PerViewSlot) _worldView = imports.WorldViewBuffer();
     for (auto& r : _resources) {
         if (r.Kind == 5)
             r.ImageHandle = imports.Import(r.Texture);
@@ -182,13 +181,14 @@ void ImmediateDraw::Declare(radray::RDGRasterPassBuilder& pass) const {
             pass.ReadBuffer(r.BufferHandle, kStates[r.Kind]);
     }
     if (_drawBases.IsValid()) pass.ReadBuffer(_drawBases, radray::gpu::BufferState::CBuffer);
+    if (_worldView.IsValid()) pass.ReadBuffer(_worldView, radray::gpu::BufferState::CBuffer);
     if (_fan.IsValid()) pass.ReadBuffer(_fan, radray::gpu::BufferState::Index);
 }
 
 bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) {
     auto& slot = ctx.GetSlot();
     auto& device = slot.GetDevice();
-    _pso = _pipeline->Resolve(device, depth);
+    _pso = _pipeline->Resolve(device, depth, *_targets);
     if (!_pso) return false;
     const auto& program = *_pipeline->Program;
     FrameParameterBindings bindings(slot);
@@ -200,33 +200,26 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
         const auto& r = _resources[i];
         const auto b = ReadBinding(_bindingBytes, i);
         if (r.Kind == 5) {
-            if (program.RequiresBinding(1, b.Slot)) {
-                auto* view = GetSamplingView(device, *r.Texture->Texture, b.Sampling);
-                if (!view) return false;
-                bindings.Group(1).push_back({b.Slot, 0, view});
-            }
-            if (program.HasSampler(b.Slot + 1u)) {
-                auto* sampler = GetTextureSampler(device, b.Format, b.Sampling);
-                if (!sampler) return false;
-                bindings.Group(1).push_back({b.Slot + 1u, 0, sampler});
-            }
+            if (!program.BindTexture(bindings, ctx, *r.Texture, r.ImageHandle, b.Slot, b.Reserved, b.Format, b.Sampling)) return false;
             continue;
         }
+        const uint32_t group = program.ReflectedGroups ? b.Reserved & 0xffffu : uint32_t(r.Kind != 3);
+        if (group >= program.Groups.size()) return false;
         if (r.Kind == 3) {
-            if (program.RequiresBinding(0, b.Slot)) {
+            if (program.RequiresBinding(group, b.Slot)) {
                 auto slice = ctx.ResolveBuffer(r.BufferHandle);
                 slice.Offset += b.Offset;
                 slice.Size = b.Size;
-                bindings.Group(0).push_back(FrameConstantBinding(b.Slot, slice));
+                bindings.Group(group).push_back(FrameConstantBinding(b.Slot, slice));
             }
             continue;
         }
         if (r.Kind == 4) {
-            if (program.RequiresBinding(1, b.Slot)) {
+            if (program.RequiresBinding(group, b.Slot)) {
                 auto slice = ctx.ResolveBuffer(r.BufferHandle);
                 slice.Offset += b.Offset;
                 slice.Size = b.Size;
-                bindings.Group(1).push_back({
+                bindings.Group(group).push_back({
                     b.Slot,
                     0,
                     radray::gpu::ShaderTexelBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, ToTextureFormat(rn_pixel_format(b.Format))},
@@ -252,17 +245,18 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
         slice.Size = 256;
         _drawBaseSets = FrameArray<radray::gpu::ShaderParameterSet*>(slot.GetMemoryResource(), count);
         for (uint32_t i = 0; i < count; ++i, slice.Offset += 256) {
-            auto binding = FrameConstantBinding(0, slice);
+            auto binding = FrameConstantBinding(program.DrawBasesSlot, slice);
             auto set = slot.AcquireParameterSet(program.DrawBasesLayout, {&binding, 1});
             if (!set) return false;
             _drawBaseSets[i] = set.Get();
         }
     }
+    if (!program.BindWorldView(bindings, ctx, _worldView)) return false;
     if (_fan.IsValid()) _indices = FrameIndexView(ctx.ResolveBuffer(_fan));
     if (((_kind == 1 || _kind == 3 || _kind == 4) && !_indices.Target) || ((_kind == 2 || _kind == 3) && !_indirect.Buffer)) {
         return false;
     }
-    for (uint32_t i = 0; i < 2; ++i) {
+    for (uint32_t i = 0; i < program.Groups.size(); ++i) {
         if (program.Groups[i]) {
             auto& group = bindings.Group(i);
             EnsureOrderedBindings(group);
@@ -277,16 +271,16 @@ bool ImmediateDraw::Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePa
     cache.BindPipeline(enc, _pso);
     cache.SetScissor(enc, _scissor);
     cache.SetStencil(enc, 0);
-    for (uint32_t i = 0; i < 2; ++i) {
+    for (uint32_t i = 0; i < _sets.size(); ++i) {
         if (_sets[i]) cache.BindParameterSet(enc, i, _sets[i]);
     }
-    if (!_push.empty() && !enc.SetPushConstants(0, 0, {_push.data(), _push.size()})) return false;
+    if (!_push.empty() && !enc.SetPushConstants(_pipeline->Program->PushId, 0, {_push.data(), _push.size()})) return false;
     if (!_vertices.empty()) enc.BindVertexBuffers({_vertices.data(), _vertices.size()});
     if (_indices.Target) cache.BindIndexBuffer(enc, _indices);
     if (!_drawBaseSets.empty()) {
         if (_kind == 2 || _kind == 3) {
             for (uint32_t i = 0; i < _count; ++i) {
-                enc.BindShaderParameterSet(2, _drawBaseSets[i]);
+                enc.BindShaderParameterSet(_pipeline->Program->DrawBasesGroup, _drawBaseSets[i]);
                 if (_kind == 2)
                     enc.DrawIndirect(_indirect.Buffer.Get(), _indirect.Offset + uint64_t(i) * 16, 1);
                 else
@@ -294,7 +288,7 @@ bool ImmediateDraw::Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePa
             }
             return enc.IsValid();
         }
-        enc.BindShaderParameterSet(2, _drawBaseSets.front());
+        enc.BindShaderParameterSet(_pipeline->Program->DrawBasesGroup, _drawBaseSets.front());
     }
     switch (_kind) {
         case 0: enc.Draw(_count, _instances, _first, _firstInstance); break;

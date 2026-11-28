@@ -5,7 +5,7 @@ Generated sources and their interface manifest are build artifacts, not runtime 
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
+from shader_pack import program_key
 import json
 from pathlib import Path
 import re
@@ -19,7 +19,7 @@ def run(command):
     return result.stdout
 
 
-def expand(path, root, stack=()):
+def expand(path, root, stack=(), mark=None):
     path = path.resolve()
     if path in stack:
         raise ValueError(f'Cyclic shader include: {path}')
@@ -28,8 +28,16 @@ def expand(path, root, stack=()):
         namespace, name = match[1].split(':', 1)
         if namespace != 'minecraft' or '..' in Path(name).parts:
             raise ValueError(f'Unsupported built-in include: {match[1]}')
-        return expand(root / 'include' / name, root, (*stack, path))
+        content = expand(root / 'include' / name, root, (*stack, path), mark)
+        return mark(name, content) if mark else content
     return re.sub(r'^\s*#include\s+<([^>]+)>\s*$', include, source, flags=re.M)
+
+
+def apply_vanilla_defines(source, identity):
+    defines = ['#define RENDERPEARL_DEPTH_IS_ZERO_TO_ONE']
+    defines.extend(f'#define {key} {value}' for key, value in sorted(identity['defineValues'].items()))
+    defines.extend(f'#define {flag}' for flag in sorted(identity['defineFlags']))
+    return re.sub(r'#version\s+\d+', lambda _: '#version 450\n' + '\n'.join(defines), source)
 
 
 def raw_block(name, body, register):
@@ -98,13 +106,6 @@ def link_varyings(vertex, pixel):
     for name in removed:
         vertex = re.sub(r'\s*stage_output\.'+re.escape(name)+r'\s*=\s*[^;]+;', '', vertex)
     return vertex
-
-
-def program_key(sources, identity):
-    stages = [hashlib.sha256(sources[stage].encode('utf-8')).hexdigest() for stage in ('VERTEX', 'FRAGMENT')]
-    defines = {**dict.fromkeys(identity['defineFlags'], ''), **identity['defineValues']}
-    fields = stages + [field for pair in sorted(defines.items()) for field in pair]
-    return 'p_' + hashlib.sha256(chr(0).join(fields).encode('utf-8')).hexdigest()
 
 
 def instanced_entity_vertex_source(source):
@@ -214,11 +215,7 @@ def convert_program(sources, identity, name, destination, glslang, cross):
     texel_formats = {u['name']: u['gpuFormat'] for u in identity.get('uniforms', []) if u['type'] == 'TEXEL_BUFFER'}
     inputs, resources, push_size = {}, {}, 0
     for stage, suffix, namespace in [('VERTEX', 'vert', 'VertexStage'), ('FRAGMENT', 'frag', 'PixelStage')]:
-        source = sources[stage]
-        defines = '#define RENDERPEARL_DEPTH_IS_ZERO_TO_ONE\n'
-        defines += '\n'.join(f'#define {key} {value}' for key, value in sorted(identity['defineValues'].items()))
-        defines += '\n' + '\n'.join(f'#define {value}' for value in sorted(identity['defineFlags']))
-        source = re.sub(r'#version\s+\d+', '#version 450\n'+defines, source)
+        source = apply_vanilla_defines(sources[stage], identity)
         source = re.sub(r'layout\(std140\)\s+uniform\s+(\w+)',
             lambda m: f'layout(std140,set=0,binding={block_ids[m[1]]}) uniform {m[1]}', source)
         source = re.sub(r'uniform\s+([iu]?sampler\w+)\s+(\w+)\s*;',

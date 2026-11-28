@@ -3,6 +3,7 @@ package dev.raynium.tools;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonPrimitive;
 import com.google.gson.JsonSerializer;
+import dev.raynium.client.renderpearl.ExportVanillaShaderInputs;
 import dev.raynium.harness.catalog.VanillaPipelineCatalog;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,7 +15,8 @@ public final class ExportVanillaPipelines {
     public static void main(String[] arguments) throws Exception {
         if (arguments.length != 1)
             throw new IllegalArgumentException("Expected output path");
-        var entries = VanillaPipelineCatalog.create().entries().stream().map(entry -> {
+        var pipelines = VanillaPipelineCatalog.create().entries();
+        var entries = pipelines.stream().map(entry -> {
                                                                             var value = LinkedHashMap.<String, Object>newLinkedHashMap(5);
                                                                             value.put("id", entry.id());
                                                                             value.put("names", entry.names());
@@ -32,6 +34,8 @@ public final class ExportVanillaPipelines {
                                             (JsonSerializer<Identifier>)(value, type, context) -> new JsonPrimitive(value.toString()))
                        .create();
         Files.writeString(output, gson.toJson(entries));
-        System.out.println("Exported " + entries.size() + " vanilla pipeline variants to " + output);
+        Path inputs = output.resolveSibling("vanilla-inputs.json");
+        ExportVanillaShaderInputs.write(pipelines, inputs);
+        System.out.println("Exported " + entries.size() + " vanilla pipeline variants to " + output + " and shader inputs to " + inputs);
     }
 }

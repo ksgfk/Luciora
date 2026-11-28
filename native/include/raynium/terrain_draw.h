@@ -38,6 +38,7 @@ bool BuildPreanalyzedTerrainMeshLayout(
     TerrainMeshLayout& layout);
 bool WriteQuadIndices(std::span<radray::byte> destination, uint32_t vertexCount) noexcept;
 bool WriteWireframeIndices(std::span<radray::byte> destination, const TerrainMeshLayout& layout, uint32_t mask) noexcept;
+bool WriteOriginalQuadMap(std::span<uint32_t> destination, const TerrainMeshLayout& layout) noexcept;
 bool WriteLineIndices(std::span<radray::byte> destination, uint32_t vertexCount) noexcept;
 TerrainEye ComputeTerrainEye(const rn_terrain_view_desc& frame) noexcept;
 uint32_t TerrainVisibleMask(

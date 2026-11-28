@@ -33,9 +33,11 @@ import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ReadOnlyBufferException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -179,6 +181,16 @@ class VulkanSurfaceFaultTest {
                 assertFalse(mesh.hasVertices());
                 assertNull(indices.directBuffer());
             }
+        }
+    }
+
+    @Test
+    void reloadsMaterialsWhilePreviousDrawIsHeldOnGpu() throws Throwable {
+        try (var arena = Arena.ofConfined()) {
+            var library = SymbolLookup.libraryLookup(Path.of(System.getProperty("raynium.test.surface-layer")), arena);
+            var gate = Linker.nativeLinker().downcallHandle(library.find("gateGpuBatch").orElseThrow(), FunctionDescriptor.of(JAVA_INT, JAVA_INT));
+            NativeShaderResourcesTest.checkInFlightReload(directory, NativeEnvironment.Backend.VULKAN,
+                (runtime, hold) -> assertEquals(0, (int)gate.invokeExact(hold ? 1 : 0)));
         }
     }
 
@@ -558,7 +570,7 @@ class VulkanSurfaceFaultTest {
                 assertTrue(renderer.awaitSubmission(second, -1));
                 // WaitIdle visits slot zero (the newer batch) before slot one.
                 renderer.flush();
-                var records = arena.allocate(304, 8);
+                var records = arena.allocate(2L * NativeBindings.TELEMETRY_BYTES, 8);
                 var count = arena.allocate(JAVA_INT);
                 var handle = NativeTestSupport.handle(renderer);
                 assertEquals(0, (int)renderer.bindings.drainTelemetry.invokeExact(handle, records, 2, count));
@@ -566,7 +578,7 @@ class VulkanSurfaceFaultTest {
                 assertTrue(probe.count(0) > 0);
                 assertEquals(first, records.get(ValueLayout.JAVA_LONG, 0));
                 assertEquals(1, records.get(JAVA_INT, 8));
-                assertEquals(second, records.get(ValueLayout.JAVA_LONG, 152));
+                assertEquals(second, records.get(ValueLayout.JAVA_LONG, NativeBindings.TELEMETRY_BYTES));
                 assertEquals(0, records.get(JAVA_INT, 160));
                 assertEquals(0, records.get(ValueLayout.JAVA_LONG, 168));
             } finally {

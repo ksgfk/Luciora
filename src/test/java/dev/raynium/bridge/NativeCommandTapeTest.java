@@ -70,6 +70,40 @@ class NativeCommandTapeTest {
 
     @ParameterizedTest
     @EnumSource(NativeEnvironment.Backend.class)
+    void measuresOffscreenSlotGrowthAndUploadPagesAcrossReuse(NativeEnvironment.Backend backend) throws Exception {
+        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
+             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+             var target = renderer.createTexture(4, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
+             var arena = Arena.ofConfined()) {
+            var upload = arena.allocate(56, 8);
+            upload.set(ValueLayout.JAVA_INT, 0, 4);
+            upload.set(ValueLayout.JAVA_INT, 4, 56);
+            upload.set(ValueLayout.JAVA_LONG, 8, target.handle());
+            upload.set(ValueLayout.JAVA_INT, 32, 4);
+            upload.set(ValueLayout.JAVA_INT, 36, 4);
+            upload.set(ValueLayout.JAVA_INT, 40, 16);
+            var rgba = arena.allocate(64, 8);
+            for (int i = 0; i < 4; ++i)
+                assertTrue(renderer.submitFrame(upload, rgba, MemorySegment.NULL, null, List.of(), true).success());
+            renderer.flush();
+            var samples = new ArrayList<long[]>();
+            renderer.drainTelemetry(record -> samples.add(record.asSlice(152).toArray(ValueLayout.JAVA_LONG)));
+            assertEquals(4, samples.size());
+            for (int i = 0; i < samples.size(); ++i) {
+                var sample = samples.get(i);
+                assertEquals(i % 2, sample[0]);
+                assertEquals(i < 2 ? 128 * 1024 : 0, sample[1]);
+                assertEquals(0, sample[2]);
+                assertEquals(0, sample[3]);
+                assertTrue(sample[6] >= 64);
+                assertTrue(sample[7] >= 8L * 1024 * 1024 && sample[7] >= sample[6]);
+                assertTrue(sample[8] <= sample[9]);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(NativeEnvironment.Backend.class)
     void offscreenAndPresentedBatchesRetireSeparatelyAtAbiStride(NativeEnvironment.Backend backend) throws Throwable {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode()); var arena = Arena.ofConfined();
@@ -92,12 +126,12 @@ class NativeCommandTapeTest {
             var blit = arena.allocateFrom(ValueLayout.JAVA_LONG, (24L << 32) | 6, color.handle(), 0);
             assertEquals(3, renderer.submitFrame(blit, empty, empty, chain, List.of(), true).sequence());
             renderer.flush();
-            var records = arena.allocate(2L * 152, 8);
+            var records = arena.allocate(2L * NativeBindings.TELEMETRY_BYTES, 8);
             var count = arena.allocate(ValueLayout.JAVA_INT);
             assertEquals(0, (int)renderer.bindings.drainTelemetry.invokeExact(handle, records, 2, count));
             assertEquals(2, count.get(ValueLayout.JAVA_INT, 0));
             for (int i = 0; i < 2; i++) {
-                var record = records.asSlice(i * 152L, 152);
+                var record = records.asSlice((long)i * NativeBindings.TELEMETRY_BYTES, NativeBindings.TELEMETRY_BYTES);
                 assertEquals(2 + i, record.get(ValueLayout.JAVA_LONG, 0));
                 assertEquals(0, record.get(ValueLayout.JAVA_INT, 8) & ~1);
                 assertEquals(0, record.get(ValueLayout.JAVA_INT, 12));

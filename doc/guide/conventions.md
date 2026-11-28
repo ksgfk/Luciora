@@ -23,25 +23,25 @@
 ## 配置、属性与本机环境
 
 - `RayniumConfig` 使用 Gson 严格解析 `<gameDir>/config/raynium.json`。加载 Raynium 后端时，文件缺失会写出默认配置。遇到未知键、重复键、错误类型、非法枚举、尾随内容或格式损坏会报错。
-  - JSON 只接受三个字段。字符串 `backend` 可取 `d3d12`（默认）或 `vulkan`，布尔值 `rhiValidation` 默认 `false`，字符串 `terrainSubmission` 可取 `auto`（默认）、`direct` 或 `indirect`。缺省字段使用默认值。
-- 下列 JVM 属性只作用于本次游戏进程。前三项覆盖 JSON 中对应的配置值。
+  - JSON 接受四个字段。`backend` 可取 `d3d12`（默认）或 `vulkan`，`rhiValidation` 为布尔值，默认 `false`。`terrainSubmission` 可取 `auto`（默认）、`direct` 或 `indirect`。`renderPipeline` 保存带命名空间的世界渲染器 ID，默认 `raynium:vanilla`。已有配置文件缺省的字段使用默认值。
+- 下列 JVM 属性只作用于本次游戏进程。前四项覆盖 JSON 中对应的配置值。
   - `-Draynium.rhi.backend=d3d12|vulkan`
   - `-Draynium.rhi.validation=true|false`
   - `-Draynium.terrain.submission=auto|direct|indirect`
-  - `-Draynium.shader.tools-dir=<目录>` 单独指定资源包着色器编译工具，仅从 JVM 属性读取。相对路径按游戏 JVM 的工作目录解析。
+  - `-Draynium.render.pipeline=<命名空间:路径>`
   - `-Draynium.native.dir=<目录>` 由 `NativeLibraryLocator` 单独读取，可指向 stage 根目录或带清单的快照目录。
 - **测试与 Harness 内部属性**：
   - `-Draynium.test.surface-layer=<path>`
   - `-Draynium.benchmark.config=<path>`
   - `-Draynium.validation.config=<path>`
-- 无参构造的 `RayniumGpuBackend` 在 `loadLibrary()` 读取 `RayniumConfig`，将后端与校验标志传给 `NativeEnvironment`，将地形模式传给 `createRenderer`。工具目录经 `RayniumGpuDevice` 和 `RayniumPrograms` 传入 `ShaderProgramCache`。
+- 无参构造的 `RayniumGpuBackend` 在 `loadLibrary()` 读取 `RayniumConfig`。它将后端和校验标志传给 `NativeEnvironment`，创建 renderer 时应用地形提交模式，安装扩展注册的世界渲染器并按 ID 选择。设备创建时若找不到该 ID 会报错。
 - 本机配置存放在 Git 忽略的 `local.properties` 中，模板为 `local.properties.example`。构建工具、本机源码和目录的配置优先级见[开发环境](dev-environment.md)。
 - **Gradle 构建变体属性**：Native 构建只保留单一变体开关 `-Praynium.build.profiler=true`（默认 `false`）；Debug/Release 由对称任务名区分。
 
 ## Java 包结构、导入与 Mixin 规范
 
 - **包划分**：
-  - 核心 Mixin 按子系统划分在 `dev.raynium.client.mixin.{backend,terrain,world}`，不使用 MixinPlugin，全部 26 项注册于 `src/client/resources/raynium.client.mixins.json`。
+  - 核心 Mixin 按子系统划分在 `dev.raynium.client.mixin.{backend,terrain,world}`，注册清单为 `src/client/resources/raynium.client.mixins.json`。
   - Harness Mixin 划分在 `dev.raynium.harness.mixin.{benchmark,validation}`，注册于 `src/harness/resources/raynium-harness.mixins.json`，由 `HarnessMixinPlugin` 按是否启用 benchmark/validation 配置决定加载；Mixin 新增字段与辅助方法使用 `rayniumHarness$` 前缀，Accessor 接口统一以 `*Accessor` 命名。
   - `BuiltinShaderPack` 归属 `dev.raynium.client.renderpearl`。
 - **导入与类名**：

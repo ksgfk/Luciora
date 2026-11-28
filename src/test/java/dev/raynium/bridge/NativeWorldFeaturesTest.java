@@ -9,6 +9,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
@@ -46,7 +47,7 @@ class NativeWorldFeaturesTest {
     @EnumSource(NativeEnvironment.Backend.class)
     void reuploadUsesTheRealPageWhileTheRemovedMeshIsRetained(NativeEnvironment.Backend backend) throws IOException {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
-             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var tape = new CommandTape(renderer)) {
             int vertices = 400_000; // Two such meshes cannot share the 16 MiB page.
             var data = new byte[vertices * 24];
@@ -61,7 +62,7 @@ class NativeWorldFeaturesTest {
         }
     }
 
-    private static GpuBuffer makeUbo(RayniumGpuDevice device, int bytes, Consumer<Std140Builder> writer) {
+    static GpuBuffer makeUbo(RayniumGpuDevice device, int bytes, Consumer<Std140Builder> writer) {
         ByteBuffer buf = ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder());
         writer.accept(Std140Builder.intoBuffer(buf));
         buf.flip();
@@ -89,7 +90,7 @@ class NativeWorldFeaturesTest {
         List<String> logs = new ArrayList<>();
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(logs));
              var runtime = env.createRuntime();
-             var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true, directory);
              var sources = new NativeRenderPearlTest.Sources();
              var executor = Executors.newSingleThreadExecutor()) {
@@ -119,7 +120,9 @@ class NativeWorldFeaturesTest {
             assertTrue(device.supportsInstanced(RenderPipelines.ENTITY_SHADOW, "shadow"));
             try (entityPipeline; particlePipeline; shadowPipeline;
                  var colorTex = device.createTexture("world-color", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 4, 4, 1, 1);
-                 var depthTex = device.createTexture("world-depth", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, 4, 4, 1, 1);
+                 var depthTex = device.createTexture("world-depth", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.D32_FLOAT, 4, 4, 1, 1);
+                 var otherDepth = device.createTexture("second world depth", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.D32_FLOAT, 4, 4, 1, 1);
+                 var otherDepthView = device.createTextureView(otherDepth);
                  var whiteTex = device.createTexture("white", GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, 1, 1, 1, 1);
                  var colorView = device.createTextureView(colorTex);
                  var depthView = device.createTextureView(depthTex);
@@ -129,12 +132,13 @@ class NativeWorldFeaturesTest {
                  var dynamicUbo = makeUbo(device, 192, b -> b.putMat4f(new Matrix4f().identity()).putMat4f(new Matrix4f().identity()).putVec4(1, 1, 1, 1).putVec3(0, 0, 0));
                  var fogUbo = makeUbo(device, 48, b -> b.putVec4(0, 0, 0, 0).putFloat(1000).putFloat(2000).putFloat(1000).putFloat(2000).putFloat(1000).putFloat(2000));
                  var lightingUbo = makeUbo(device, 32, b -> b.putVec3(0, 0, 1).putVec3(0, 0, 1));
-                 var readback = device.createBuffer(() -> "readback", GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 4 * 4 * 4)) {
+                 var readback = device.createBuffer(() -> "readback", GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 3 * 4 * 4 * 4)) {
                 var encoder = device.createCommandEncoder();
                 ByteBuffer whitePixel = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).putInt(0xFFFFFFFF).flip();
                 encoder.writeToTexture(whiteTex, whitePixel, 0, 0, 0, 0, 1, 1);
 
-                try (RenderPass pass = encoder.createRenderPass(() -> "mixed-world-pass", colorView, Optional.of(new Vector4f(0, 0, 0, 1)), depthView, OptionalDouble.of(0.0))) {
+                var area = new RenderPass.RenderArea(0, 0, 4, 4);
+                var modelStream = device.collectWorldDraws(area, pass -> {
                     CommandTape tape = RayniumGpuDevice.activeTape(pass);
 
                     // The model instances cover the top two rows.
@@ -164,7 +168,12 @@ class NativeWorldFeaturesTest {
                     assertTrue(RayniumGpuDevice.recordInstancedGeometry(pass, "entity", modelOffset, 2, 80, new int[] {16, 18}, new int[] {0, 1}, new int[] {1, 1}, 2));
                     // Re-submit same uploadOffset to exercise zero-copy BorrowedBytes OIT slice reuse (P2.1).
                     assertTrue(RayniumGpuDevice.recordInstancedGeometry(pass, "entity", modelOffset, 2, 80, new int[] {16, 18}, new int[] {0, 1}, new int[] {1, 1}, 2));
-                }
+                });
+                var target = RenderPassDescriptor.builder(() -> "model stream").withColorAttachment(colorView, Optional.of(new Vector4f(0)));
+                device.currentBatch().executeWorldPipeline(modelStream, target.withDepthAttachment(otherDepthView, OptionalDouble.of(0)).build());
+                encoder.copyTextureToBuffer(otherDepth, readback, 64, () -> {}, 0);
+                device.currentBatch().executeWorldPipeline(modelStream, target.withDepthAttachment(depthView, OptionalDouble.of(0)).build());
+                encoder.copyTextureToBuffer(depthTex, readback, 128, () -> {}, 0);
                 try (var transfer = device.createBuffer(() -> "interleaved upload", GpuBuffer.USAGE_COPY_DST, 2 << 20)) {
                     encoder.writeToBuffer(transfer.slice(), ByteBuffer.allocateDirect(2 << 20));
                     encoder.writeToTexture(whiteTex, whitePixel.duplicate(), 0, 0, 0, 0, 1, 1);
@@ -207,6 +216,9 @@ class NativeWorldFeaturesTest {
                     int topRight = mapped.data().getInt(3 * 4);
                     int botLeft = mapped.data().getInt(3 * 16);
                     int botRight = mapped.data().getInt(3 * 16 + 3 * 4);
+                    assertTrue(mapped.data().getFloat(64) > 0, "model wrote reverse depth");
+                    for (int pixel = 0; pixel < 16; ++pixel)
+                        assertEquals(mapped.data().getInt(64 + pixel * 4), mapped.data().getInt(128 + pixel * 4), "depth bits " + pixel);
                     // RGBA8 little-endian: byte0=R, byte1=G, byte2=B, byte3=A.
                     // ENTITY_SOLID applies diffuse lighting (strictly >0 on red/green channels) and white texture.
                     assertTrue((topLeft & 0xFF) > 100 && ((topLeft >>> 8) & 0xFF) == 0 && ((topLeft >>> 16) & 0xFF) == 0,

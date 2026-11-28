@@ -5,6 +5,7 @@
 
 #include <radray/gpu/types.h>
 #include <radray/nullable.h>
+#include <radray/runtime/pso_cache.h>
 #include <radray/types.h>
 #include <raynium/render_resources.h>
 #include <raynium/resource_uploads.h>
@@ -21,22 +22,41 @@ enum TerrainPass : uint32_t {
     Wireframe = 6
 };
 
+class SrpShaderLibrary;
+struct MaterialArchetype;
+
+enum class TerrainInput { Frame, Atlas, Lightmap, AtlasSampler, LightSampler, DepthBounds, Coeff0, Coeff1 };
+
+struct TerrainBindingGroup {
+    struct Binding {
+        TerrainInput Input;
+        uint32_t Id;
+    };
+    radray::shared_ptr<radray::gpu::BindingGroupLayout> Layout;
+    radray::vector<Binding> Bindings;
+};
+
 class MeshPassResources final {
 public:
-    static bool Create(
+    static bool CreateLegacy(
         radray::gpu::Device& device,
         std::span<const radray::byte> shaders,
         radray::unique_ptr<MeshPassResources>& output,
         radray::Nullable<radray::gpu::PipelineCache*> cache = nullptr);
-    const radray::shared_ptr<radray::gpu::BindingGroupLayout>& PassGroupLayout() const noexcept;
-    radray::gpu::GraphicsPipelineState* Pipeline() const noexcept;
+    static bool Create(radray::gpu::Device& device, SrpShaderLibrary& library, const MaterialArchetype& terrain,
+                       radray::unique_ptr<MeshPassResources>& output);
+    std::span<const TerrainBindingGroup> Groups(uint32_t stage) const noexcept;
     bool SupportsWireframe() const noexcept;
     radray::gpu::GraphicsPipelineState* WireframePipeline() const noexcept;
     radray::gpu::GraphicsPipelineState* Pipeline(uint32_t pass, bool wireframe = false) const noexcept;
-    const radray::shared_ptr<radray::gpu::BindingGroupLayout>& OitGroupLayout() const noexcept;
-    const radray::shared_ptr<radray::gpu::BindingGroupLayout>& MaterialGroupLayout() const noexcept;
 
 private:
+    static bool SupportsTerrainTargets(radray::gpu::Device& device);
+    static radray::GraphicsPsoKey TerrainRasterState(uint32_t stage, bool wireframe);
+    static radray::unique_ptr<radray::gpu::GraphicsPipelineState> CreateLegacyTerrainPipeline(
+        radray::gpu::Device& device, const ShaderProgram& program, radray::gpu::Shader* vs, radray::gpu::Shader* ps,
+        radray::gpu::PipelineLayout* layout, uint32_t stage, bool wireframe, radray::Nullable<radray::gpu::PipelineCache*> cache);
+
     struct Program {
         radray::unique_ptr<ShaderProgram> Shader;
         radray::unique_ptr<radray::gpu::PipelineLayout> PipelineLayout;
@@ -45,12 +65,18 @@ private:
         radray::unique_ptr<radray::gpu::GraphicsPipelineState> Pipeline;
     };
 
-    struct Objects {
+    struct LegacyObjects {
         radray::shared_ptr<radray::gpu::BindingGroupLayout> PassGroupLayout;
         radray::shared_ptr<radray::gpu::BindingGroupLayout> MaterialGroupLayout;
         radray::shared_ptr<radray::gpu::BindingGroupLayout> OitGroupLayout;
         radray::array<Program, 6> Programs;
         radray::unique_ptr<radray::gpu::GraphicsPipelineState> Wireframe;
+    };
+
+    struct Objects {
+        radray::unique_ptr<LegacyObjects> Legacy;
+        radray::array<radray::array<TerrainBindingGroup, 3>, 6> Groups;
+        radray::array<radray::gpu::GraphicsPipelineState*, 7> States{};
     };
 
     explicit MeshPassResources(radray::unique_ptr<Objects> objects);

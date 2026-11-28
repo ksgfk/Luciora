@@ -30,6 +30,10 @@ public final class NativeRuntime implements AutoCloseable {
     public NativeEnvironment.Backend backend() {
         return environment.backend();
     }
+
+    public NativeEnvironment environment() {
+        return environment;
+    }
     public NativeDeviceInfo deviceInfo() {
         checkOpen();
         try (var arena = Arena.ofConfined()) {
@@ -39,10 +43,22 @@ public final class NativeRuntime implements AutoCloseable {
         }
     }
     public NativeRenderer createRenderer(NativeShaderPack shaders, NativeRenderer.SubmissionMode submission) {
+        return createRenderer(shaders, NativeShaderPack.builtinSrp(), submission);
+    }
+
+    public NativeRenderer createRenderer(NativeShaderPack shaders, NativeShaderPack defaultSrp, NativeRenderer.SubmissionMode submission) {
+        return openRenderer(Objects.requireNonNull(shaders), defaultSrp, submission);
+    }
+
+    public NativeRenderer createSrpRenderer(NativeShaderPack defaultSrp, NativeRenderer.SubmissionMode submission) {
+        return openRenderer(null, defaultSrp, submission);
+    }
+
+    private NativeRenderer openRenderer(NativeShaderPack legacy, NativeShaderPack defaultSrp, NativeRenderer.SubmissionMode submission) {
         checkOpen();
         if (renderer != null)
             throw new IllegalStateException("Runtime already has a renderer");
-        renderer = NativeRenderer.create(this, bindings, handle, Objects.requireNonNull(shaders), Objects.requireNonNull(submission));
+        renderer = NativeRenderer.create(this, bindings, handle, legacy, Objects.requireNonNull(defaultSrp), Objects.requireNonNull(submission));
         return renderer;
     }
     void releasedRenderer(NativeRenderer value) {

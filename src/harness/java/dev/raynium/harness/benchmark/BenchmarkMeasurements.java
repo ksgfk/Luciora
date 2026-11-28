@@ -8,6 +8,7 @@ import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.function.IntToLongFunction;
 /** Chunked storage for opt-in sampling; sorting and file output happen after the measured route. */
 final class BenchmarkMeasurements {
@@ -39,6 +40,11 @@ final class BenchmarkMeasurements {
 
     private final Column[] frames = new Column[COLUMNS.length];
     private final Column gpu;
+    private static final String[] SLOT_COLUMNS = {"frame", "sequence", "slot", "linearInitialBytes", "linearOverflowCalls",
+        "linearOverflowBytes", "scratchGrowthCalls", "scratchGrowthBytes", "stagingUsedBytes", "stagingCapacityBytes", "dynamicUsedBytes", "dynamicCapacityBytes"};
+    private static final int SLOT_ROWS = 1024;
+    private final ArrayList<long[]> slotPages = new ArrayList<>();
+    private int slotSamples;
     private static final class FrameSamples {
         final int row;
         int expected, received;
@@ -99,6 +105,19 @@ final class BenchmarkMeasurements {
             long value = record.get(ValueLayout.JAVA_LONG, 24L + (column - 6) * 8L);
             frames[column].set(row, column <= 18 ? Math.max(0, frames[column].get(row)) + value : value);
         }
+        int index = slotSamples % SLOT_ROWS;
+        if (index == 0) slotPages.add(new long[SLOT_ROWS * SLOT_COLUMNS.length]);
+        int start = index * SLOT_COLUMNS.length;
+        var page = slotPages.getLast();
+        page[start] = row;
+        page[start + 1] = record.get(ValueLayout.JAVA_LONG, 0);
+        for (int field = 2; field < SLOT_COLUMNS.length; ++field)
+            page[start + field] = record.get(ValueLayout.JAVA_LONG, 152L + 8L * (field - 2));
+        ++slotSamples;
+    }
+
+    private long slotValue(int sample, int column) {
+        return slotPages.get(sample / SLOT_ROWS)[(sample % SLOT_ROWS) * SLOT_COLUMNS.length + column];
     }
     void gpu(long nanos) {
         if (nanos < 0 || gpuCount == gpu.capacity)
@@ -148,6 +167,20 @@ final class BenchmarkMeasurements {
             cpu += Math.max(0, frames[3].get(i));
         result.addProperty("coarseRenderThreadCpuTotalNs", cpu);
         result.add("gpuFrameNs", distribution(gpu::get, gpuCount, true));
+        if (slotSamples > 0) {
+            result.add("linearOverflowCallsPerBatch", distribution(i -> slotValue(i, 4), slotSamples, false));
+            try (var writer = Files.newBufferedWriter(directory.resolve("frame-slot-memory.csv"))) {
+                writer.write(String.join(",", SLOT_COLUMNS));
+                writer.newLine();
+                for (int sample = 0; sample < slotSamples; ++sample) {
+                    for (int field = 0; field < SLOT_COLUMNS.length; ++field) {
+                        if (field > 0) writer.write(',');
+                        writer.write(Long.toString(slotValue(sample, field)));
+                    }
+                    writer.newLine();
+                }
+            }
+        }
         try (var writer = Files.newBufferedWriter(directory.resolve("frames.csv"))) {
             writer.write(String.join(",", COLUMNS));
             writer.newLine();

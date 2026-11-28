@@ -20,8 +20,8 @@ public:
         std::pmr::memory_resource& memory,
         std::span<const radray::byte> bytes,
         rn_renderer* owner,
-        std::span<const radray::gpu::TextureFormat> colors,
-        const radray::Rect& area);
+        const RasterPassTargets& targets,
+        const radray::Rect& area, ImmediatePipeline* selected = nullptr);
     void Import(radray::RDGBuilder& graph, FrameTextureImports& imports);
     void Declare(radray::RDGRasterPassBuilder& pass) const;
     bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth);
@@ -55,6 +55,7 @@ private:
 
     static Binding ReadBinding(const radray::byte* base, size_t index) noexcept;
 
+    const RasterPassTargets* _targets{};
     ImmediatePipeline* _pipeline{};
     const radray::byte* _bindingBytes{};
     std::span<Resource> _resources;
@@ -67,12 +68,13 @@ private:
     uint32_t _firstInstance{};
     int32_t _base{};
     radray::gpu::GraphicsPipelineState* _pso{};
-    radray::array<radray::gpu::ShaderParameterSet*, 2> _sets{};
+    radray::array<radray::gpu::ShaderParameterSet*, kRasterBindingGroups> _sets{};
     std::span<radray::gpu::VertexBufferBinding> _vertices;
     radray::gpu::IndexBufferView _indices{};
     radray::RDGBufferSlice _indirect{};
     radray::RDGBufferHandle _fan;
     radray::RDGBufferHandle _drawBases;
+    radray::RDGBufferHandle _worldView;
     std::span<radray::gpu::ShaderParameterSet*> _drawBaseSets;
 };
 }  // namespace raynium

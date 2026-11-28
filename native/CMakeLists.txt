@@ -137,6 +137,7 @@ set(RADRAY_BUILD_SHADER ON)
 if(NOT RADRAY_DXC_ROOT)
     set(RADRAY_DXC_ROOT "${RADRAY_SOURCE_DIR}/SDKs/radray_dxc/extracted")
 endif()
+configure_file("${RADRAY_DXC_ROOT}/bin/dxcompiler.dll" "${CMAKE_CURRENT_BINARY_DIR}/bin/dxcompiler.dll" COPYONLY)
 set(RADRAY_BUILD_SHADER_TOOLS OFF)
 set(RADRAY_ENABLE_MIMALLOC ON)
 set(RADRAY_ENABLE_PROFILER ${RAYNIUM_ENABLE_PROFILER})
@@ -147,6 +148,8 @@ set(RADRAY_ENABLE_AUTO_OPTIMIZATION OFF)
 set(RADRAY_INSTALL OFF)
 
 add_subdirectory("${RADRAY_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/radray")
+include(cmake/radray-frame-memory.cmake)
+find_package(yyjson CONFIG REQUIRED)
 
 if(NOT TARGET RadRay::runtime)
     message(FATAL_ERROR "RadRay::runtime is required. Use a RadRay checkout containing modules/runtime with -DRADRAY_SOURCE_DIR=<path>.")
@@ -154,6 +157,13 @@ endif()
 
 add_library(rayniumruntime SHARED
     src/bridge.cpp include/raynium/bridge.h
+    src/lazy_shader_compiler.cpp include/raynium/lazy_shader_compiler.h
+    src/srp_shader_pack.cpp include/raynium/srp_shader_pack.h
+    src/srp_shader_library.cpp include/raynium/srp_shader_library.h
+    src/scriptable_renderer.cpp include/raynium/scriptable_renderer.h include/raynium/world_draw_stream.h
+    src/frame_blackboard.cpp include/raynium/frame_blackboard.h
+    src/data_driven_blit_pass.cpp include/raynium/data_driven_blit_pass.h
+    src/shader_pack_compiler.cpp include/raynium/shader_pack_compiler.h
     src/exception.cpp include/raynium/exception.h
     src/resource_handles.cpp include/raynium/resource_handles.h
     src/render_channel.cpp include/raynium/render_channel.h
@@ -179,6 +189,7 @@ add_library(rayniumruntime SHARED
     src/device_info.cpp include/raynium/device_info.h
     src/resource_uploads.cpp include/raynium/resource_uploads.h
     src/output_pass.cpp include/raynium/output_pass.h
+    src/legacy_shader_programs.cpp include/raynium/legacy_shader_programs.h
     src/render_program.cpp include/raynium/render_program.h
     src/mesh_pass.cpp include/raynium/mesh_pass.h
     src/shader_pack.cpp include/raynium/shader_pack.h)
@@ -186,7 +197,7 @@ target_compile_features(rayniumruntime PRIVATE cxx_std_20)
 target_include_directories(rayniumruntime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(rayniumruntime PRIVATE RAYNIUM_RUNTIME_EXPORTS)
 target_compile_options(rayniumruntime PRIVATE /W4 /permissive- /Zc:preprocessor /utf-8)
-target_link_libraries(rayniumruntime PRIVATE RadRay::runtime RadRay::shader dxgi user32)
+target_link_libraries(rayniumruntime PRIVATE RadRay::runtime RadRay::shader yyjson::yyjson dxgi user32)
 set_target_properties(rayniumruntime PROPERTIES
     CXX_EXTENSIONS OFF
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
@@ -195,7 +206,14 @@ set_target_properties(rayniumruntime PROPERTIES
 )
 
 install(TARGETS rayniumruntime RUNTIME DESTINATION . COMPONENT runtime)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/bin/native-build.json" DESTINATION . COMPONENT runtime)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/bin/native-build.json" "${CMAKE_CURRENT_BINARY_DIR}/bin/dxcompiler.dll" DESTINATION . COMPONENT runtime)
+
+add_library(raynium_d3d12_queue_gate SHARED EXCLUDE_FROM_ALL tests/d3d12_queue_gate.cpp)
+target_compile_features(raynium_d3d12_queue_gate PRIVATE cxx_std_20)
+target_include_directories(raynium_d3d12_queue_gate PRIVATE include)
+target_compile_options(raynium_d3d12_queue_gate PRIVATE /W4 /permissive- /Zc:preprocessor /utf-8)
+target_link_libraries(raynium_d3d12_queue_gate PRIVATE RadRay::runtime dxgi d3d12)
+set_target_properties(raynium_d3d12_queue_gate PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
 
 if(RAYNIUM_BUILD_TESTS)
     list(APPEND CMAKE_PREFIX_PATH "${RADRAY_SOURCE_DIR}/SDKs/googletest/${RADRAY_DEPENDENCY_TRIPLET}/${CMAKE_BUILD_TYPE}")
@@ -218,12 +236,15 @@ if(RAYNIUM_BUILD_TESTS)
         src/world_features.cpp
         src/buffer_pool.cpp
         src/immediate_pipeline.cpp
+        src/legacy_shader_programs.cpp
         src/render_program.cpp
+        src/srp_shader_library.cpp
+        src/srp_shader_pack.cpp
         src/shader_pack.cpp
         src/resource_uploads.cpp
         src/render_resources.cpp)
     target_compile_features(test_raynium_terrain PRIVATE cxx_std_20)
-    target_compile_definitions(test_raynium_terrain PRIVATE RAYNIUM_SHADER_PACK_PATH="${RAYNIUM_ROOT}/src/client/resources/assets/raynium/shaderpacks/default.rnsp")
+    target_compile_definitions(test_raynium_terrain PRIVATE RAYNIUM_SHADER_PACK_PATH="${RAYNIUM_ROOT}/src/test/resources/assets/raynium/shaderpacks/default.rnsp")
     target_include_directories(test_raynium_terrain PRIVATE include "${RADRAY_SOURCE_DIR}/modules/runtime/tests")
     target_compile_options(test_raynium_terrain PRIVATE /W4 /permissive- /Zc:preprocessor /utf-8)
     target_link_libraries(test_raynium_terrain PRIVATE RadRay::runtime RadRay::shader GTest::gtest)
@@ -231,9 +252,9 @@ if(RAYNIUM_BUILD_TESTS)
 endif()
 
 if(RAYNIUM_BUILD_SHADER_TOOLS)
-    add_executable(raynium_shader_pack tools/shader_pack.cpp src/shader_pack.cpp src/exception.cpp)
+    add_executable(raynium_shader_pack tools/shader_pack.cpp src/shader_pack.cpp src/srp_shader_pack.cpp src/shader_pack_compiler.cpp src/exception.cpp)
     target_include_directories(raynium_shader_pack PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-    target_link_libraries(raynium_shader_pack PRIVATE RadRay::shader)
+    target_link_libraries(raynium_shader_pack PRIVATE RadRay::shader yyjson::yyjson)
     target_compile_features(raynium_shader_pack PRIVATE cxx_std_20)
     target_compile_options(raynium_shader_pack PRIVATE /W4 /permissive- /Zc:preprocessor /utf-8)
     set_target_properties(raynium_shader_pack PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

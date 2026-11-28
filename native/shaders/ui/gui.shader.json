@@ -1,0 +1,18 @@
+{
+  "id": "raynium:gui",
+  "passes": [
+    {
+      "lightMode": "raynium:immediate",
+      "source": "ui/gui.hlsl",
+      "minecraftVariants": {
+        "TEXTURE=SOLID": "GUI",
+        "TEXTURE=SAMPLED": "GUI_TEXTURED"
+      }
+    }
+  ],
+  "minecraft": {
+    "attributes": {
+      "IMMEDIATE": ["Position", "Color", "UV0"]
+    }
+  }
+}

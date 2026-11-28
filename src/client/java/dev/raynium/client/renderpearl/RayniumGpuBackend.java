@@ -7,6 +7,7 @@ import com.mojang.renderpearl.api.device.GpuDevice;
 import dev.raynium.bridge.NativeEnvironment;
 import dev.raynium.bridge.NativeLibraryLocator;
 import dev.raynium.client.config.RayniumConfig;
+import dev.raynium.client.pipeline.WorldPipelines;
 import java.io.IOException;
 import net.fabricmc.loader.api.FabricLoader;
 import org.lwjgl.sdl.SDLVideo;
@@ -46,9 +47,10 @@ public final class RayniumGpuBackend implements GpuBackend {
     public GpuDevice createDevice(GpuDebugOptions options) {
         var runtime = environment.createRuntime();
         try {
-            var renderer = runtime.createRenderer(BuiltinShaderPack.load(), config.terrainSubmission());
+            var renderer = runtime.createSrpRenderer(BuiltinShaderPack.load(), config.terrainSubmission());
             try {
-                return new RayniumGpuDevice(runtime, renderer, options.useLabels(), FabricLoader.getInstance().getGameDir(), config.shaderToolsDir());
+                WorldPipelines.install(renderer, config.renderPipeline());
+                return new RayniumGpuDevice(runtime, renderer, options.useLabels(), FabricLoader.getInstance().getGameDir());
             } catch (RuntimeException | Error failure) {
                 renderer.close();
                 throw failure;

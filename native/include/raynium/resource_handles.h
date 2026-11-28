@@ -80,7 +80,8 @@ struct rn_query_pool : raynium::ResourceHandle<rn_query_pool> {
 };
 
 struct rn_texture : raynium::ResourceHandle<rn_texture> {
-    rn_texture_desc Desc{};
+    radray::GpuTextureDescriptor Desc{};
+    uint32_t Flags{};
     radray::IntrusivePtr<radray::GpuTexture> Texture;
 };
 

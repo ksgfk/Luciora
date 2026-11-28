@@ -1,0 +1,73 @@
+{
+  "id": "raynium:terrain",
+  "passes": [
+    {
+      "lightMode": "raynium:vanilla_forward",
+      "source": "vanilla/terrain/forward.hlsl",
+      "minecraftVariants": {
+        "SOURCE=SECTION,SURFACE=SOLID": "SOLID_TERRAIN",
+        "SOURCE=SECTION,SURFACE=CUTOUT": "CUTOUT_TERRAIN",
+        "SOURCE=SECTION,SURFACE=TRANSLUCENT": "TRANSLUCENT_TERRAIN",
+        "SOURCE=MULTIDRAW,SURFACE=SOLID": "SOLID_TERRAIN_MULTIDRAW",
+        "SOURCE=MULTIDRAW,SURFACE=CUTOUT": "CUTOUT_TERRAIN_MULTIDRAW",
+        "SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT": "TRANSLUCENT_TERRAIN_MULTIDRAW"
+      }
+    },
+    {
+      "lightMode": "raynium:oit_bounds",
+      "source": "vanilla/terrain/bounds.hlsl",
+      "minecraftVariants": {
+        "SOURCE=SECTION": "OIT_TERRAIN/DEPTH_BOUNDS",
+        "SOURCE=MULTIDRAW": "OIT_TERRAIN_MULTIDRAW/DEPTH_BOUNDS"
+      }
+    },
+    {
+      "lightMode": "raynium:oit_transmittance",
+      "source": "vanilla/terrain/transmittance.hlsl",
+      "minecraftVariants": {
+        "SOURCE=SECTION": "OIT_TERRAIN/TRANSMITTANCE",
+        "SOURCE=MULTIDRAW": "OIT_TERRAIN_MULTIDRAW/TRANSMITTANCE"
+      }
+    },
+    {
+      "lightMode": "raynium:oit_accumulate",
+      "source": "vanilla/terrain/accumulate.hlsl",
+      "minecraftVariants": {
+        "SOURCE=SECTION": "OIT_TERRAIN/ACCUMULATE",
+        "SOURCE=MULTIDRAW": "OIT_TERRAIN_MULTIDRAW/ACCUMULATE"
+      }
+    },
+    {
+      "lightMode": "raynium:vanilla_forward",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_forward.hlsl"
+    },
+    {
+      "lightMode": "raynium:oit_bounds",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_bounds.hlsl"
+    },
+    {
+      "lightMode": "raynium:oit_transmittance",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_transmittance.hlsl"
+    },
+    {
+      "lightMode": "raynium:oit_accumulate",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_accumulate.hlsl"
+    }
+  ],
+  "minecraft": {
+    "attributes": {
+      "IMMEDIATE": [
+        "Position",
+        "Color",
+        "UV0",
+        "UV2",
+        "ChunkPosition",
+        "ChunkVisibility"
+      ]
+    }
+  }
+}

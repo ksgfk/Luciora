@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <span>
 #include <string_view>
 
@@ -119,18 +120,9 @@ bool WriteQuadIndices(std::span<radray::byte> destination, uint32_t vertexCount)
     return true;
 }
 
-bool WriteWireframeIndices(std::span<radray::byte> destination, const TerrainMeshLayout& layout, uint32_t mask) noexcept {
-    if (layout.Ranges.size() > 7 || layout.VertexCount % 4 || layout.Layer == RN_MATERIAL_TRANSLUCENT ||
-        (mask & ~((1u << layout.Ranges.size()) - 1))) {
-        return false;
-    }
-    uint64_t count = 0;
-    for (size_t n = 0; n < layout.Ranges.size(); ++n) {
-        if (mask & (1u << n)) count += layout.Ranges[n].Count;
-    }
-    if (destination.size() != count * 4) return false;
-    if (!count) return true;
-    if (layout.Ranges.size() <= 1) return WriteQuadIndices(destination, layout.VertexCount);
+namespace {
+template<class Visitor>
+bool VisitGroupedQuads(const TerrainMeshLayout& layout, Visitor visit) noexcept {
     const size_t quads = layout.VertexCount / 4;
     if (layout.OriginalQuadGroups.size() != (quads * 3 + 7) / 8) return false;
     radray::array<uint32_t, 7> positions{};
@@ -142,7 +134,6 @@ bool WriteWireframeIndices(std::span<radray::byte> destination, const TerrainMes
             positions[g] = layout.Ranges[range].First / 6;
         }
     }
-    size_t output = 0;
     for (size_t q = 0; q < quads; ++q) {
         const size_t bit = q * 3;
         const size_t byte = bit / 8;
@@ -151,15 +142,46 @@ bool WriteWireframeIndices(std::span<radray::byte> destination, const TerrainMes
         if (shift > 5) packed |= uint32_t(layout.OriginalQuadGroups[byte + 1]) << 8;
         const auto group = (packed >> shift) & 7u;
         if (group >= 7 || !layout.GroupBits[group]) return false;
-        if (positions[group] >= quads) return false;
-        const auto v = positions[group]++ * 4;
-        if (!(layout.GroupBits[group] & mask)) continue;
+        const auto& range = layout.Ranges[std::countr_zero(layout.GroupBits[group])];
+        if (positions[group] >= quads || positions[group] >= (uint64_t(range.First) + range.Count) / 6 ||
+            !visit(uint32_t(q), positions[group]++, layout.GroupBits[group])) return false;
+    }
+    return true;
+}
+}  // namespace
+
+bool WriteOriginalQuadMap(std::span<uint32_t> destination, const TerrainMeshLayout& layout) noexcept {
+    if (layout.VertexCount % 4 || destination.size() != layout.VertexCount / 4) return false;
+    if (layout.Ranges.size() <= 1) {
+        std::iota(destination.begin(), destination.end(), 0u);
+        return true;
+    }
+    return VisitGroupedQuads(layout, [&](uint32_t original, uint32_t packed, uint32_t) {
+        destination[packed] = original;
+        return true;
+    });
+}
+
+bool WriteWireframeIndices(std::span<radray::byte> destination, const TerrainMeshLayout& layout, uint32_t mask) noexcept {
+    if (layout.Ranges.size() > 7 || layout.VertexCount % 4 || layout.Layer == RN_MATERIAL_TRANSLUCENT ||
+        (mask & ~((1u << layout.Ranges.size()) - 1))) return false;
+    uint64_t count = 0;
+    for (size_t n = 0; n < layout.Ranges.size(); ++n) {
+        if (mask & (1u << n)) count += layout.Ranges[n].Count;
+    }
+    if (destination.size() != count * 4) return false;
+    if (!count) return true;
+    if (layout.Ranges.size() <= 1) return WriteQuadIndices(destination, layout.VertexCount);
+    size_t output = 0;
+    return VisitGroupedQuads(layout, [&](uint32_t, uint32_t packed, uint32_t groupBit) {
+        if (!(groupBit & mask)) return true;
         if (output + 24 > destination.size()) return false;
+        const auto v = packed * 4;
         const radray::array<uint32_t, 6> quad{v, v + 1, v + 2, v + 2, v + 3, v};
         std::memcpy(destination.data() + output, quad.data(), 24);
         output += 24;
-    }
-    return output == destination.size();
+        return true;
+    }) && output == destination.size();
 }
 
 bool WriteLineIndices(std::span<radray::byte> destination, uint32_t vertexCount) noexcept {

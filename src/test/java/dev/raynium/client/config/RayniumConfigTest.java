@@ -12,7 +12,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
-import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -30,6 +29,7 @@ class RayniumConfigTest {
         assertTrue(written.contains("\"backend\": \"d3d12\""));
         assertTrue(written.contains("\"rhiValidation\": false"));
         assertTrue(written.contains("\"terrainSubmission\": \"auto\""));
+        assertTrue(written.contains("\"renderPipeline\": \"raynium:vanilla\""));
         assertEquals(config, RayniumConfig.load(gameDir, key -> null));
     }
 
@@ -44,19 +44,18 @@ class RayniumConfigTest {
         assertEquals(NativeEnvironment.Backend.VULKAN, fromFile.backend());
         assertFalse(fromFile.rhiValidation());
         assertEquals(NativeRenderer.SubmissionMode.AUTO, fromFile.terrainSubmission());
-        assertEquals(Optional.empty(), fromFile.shaderToolsDir());
+        assertEquals("raynium:vanilla", fromFile.renderPipeline());
 
-        Path toolsDir = gameDir.resolve("tools");
         Map<String, String> props = Map.of(
             RayniumConfig.PROPERTY_BACKEND, "d3d12",
             RayniumConfig.PROPERTY_VALIDATION, "true",
             RayniumConfig.PROPERTY_TERRAIN_SUBMISSION, "indirect",
-            RayniumConfig.PROPERTY_SHADER_TOOLS_DIR, toolsDir.toString());
+            RayniumConfig.PROPERTY_RENDER_PIPELINE, "fixture:world/forward");
         RayniumConfig overridden = RayniumConfig.load(gameDir, props::get);
         assertEquals(NativeEnvironment.Backend.D3D12, overridden.backend());
         assertTrue(overridden.rhiValidation());
         assertEquals(NativeRenderer.SubmissionMode.INDIRECT, overridden.terrainSubmission());
-        assertEquals(Optional.of(toolsDir.toAbsolutePath().normalize()), overridden.shaderToolsDir());
+        assertEquals("fixture:world/forward", overridden.renderPipeline());
         assertEquals(original, Files.readString(file, StandardCharsets.UTF_8));
     }
 
@@ -72,24 +71,29 @@ class RayniumConfigTest {
                  "{\"backend\": null}",
                  "{\"rhiValidation\": \"true\"}",
                  "{\"terrainSubmission\": \"DIRECT\"}",
+                 "{\"renderPipeline\": true}",
+                 "{\"renderPipeline\": \"Vanilla\"}",
+                 "{\"renderPipeline\": \"fixture:world:forward\"}",
                  "{\"backend\": \"d3d12\", \"backend\": \"vulkan\"}",
                  "[]",
                  "{broken",
                  "{\"backend\": \"d3d12\"} trailing"}) {
             Files.writeString(file, invalid, StandardCharsets.UTF_8);
             assertThrows(IllegalArgumentException.class, () -> RayniumConfig.load(gameDir, key -> null), invalid);
+            assertThrows(IllegalArgumentException.class,
+                () -> RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_RENDER_PIPELINE, "fixture:valid")::get), invalid);
         }
     }
 
     @Test
     void failsFastOnInvalidPropertyOverrides() throws IOException {
         assertThrows(IllegalArgumentException.class,
+                     () -> RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_RENDER_PIPELINE, "unqualified")::get));
+        assertThrows(IllegalArgumentException.class,
                      () -> RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_BACKEND, "opengl")::get));
         assertThrows(IllegalArgumentException.class,
                      () -> RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_VALIDATION, "yes")::get));
         assertThrows(IllegalArgumentException.class,
                      () -> RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_TERRAIN_SUBMISSION, "fast")::get));
-        assertThrows(IllegalArgumentException.class,
-                     () -> RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_SHADER_TOOLS_DIR, "   ")::get));
     }
 }

@@ -1,0 +1,27 @@
+{
+  "id": "raynium:item",
+  "tags": { "raynium:domain": "raynium:entity" },
+  "passes": [
+    {
+      "lightMode": "raynium:vanilla_forward",
+      "source": "vanilla/entity/item_forward.hlsl",
+      "minecraftVariants": {
+        "STYLE=CUTOUT": "ITEM_CUTOUT",
+        "STYLE=CUTOUT_GLINT": "ITEM_CUTOUT_GLINT",
+        "STYLE=CUTOUT_GLINT_SPECIAL": "ITEM_CUTOUT_GLINT_SPECIAL"
+      }
+    },
+    { "lightMode": "raynium:oit_bounds", "source": "vanilla/entity/item_bounds.hlsl", "minecraftField": "OIT_ITEM/DEPTH_BOUNDS" },
+    { "lightMode": "raynium:oit_transmittance", "source": "vanilla/entity/item_transmittance.hlsl", "minecraftField": "OIT_ITEM/TRANSMITTANCE" },
+    {
+      "lightMode": "raynium:oit_accumulate",
+      "source": "vanilla/entity/item_accumulate.hlsl",
+      "minecraftVariants": {
+        "STYLE=CUTOUT": "OIT_ITEM/ACCUMULATE",
+        "STYLE=CUTOUT_GLINT": "OIT_ITEM_GLINT/ACCUMULATE",
+        "STYLE=CUTOUT_GLINT_SPECIAL": "OIT_ITEM_GLINT_SPECIAL/ACCUMULATE"
+      }
+    }
+  ],
+  "minecraft": { "attributes": { "IMMEDIATE": ["Position", "Color", "UV0", "UV1", "UV2", "Normal", "UV3"] } }
+}

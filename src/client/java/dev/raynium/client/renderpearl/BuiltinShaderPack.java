@@ -10,13 +10,14 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.packs.resources.IoSupplier;
 
 public final class BuiltinShaderPack {
-    public static final String DEFAULT = "assets/raynium/shaderpacks/default.rnsp";
+    public static final String DEFAULT = NativeShaderPack.DEFAULT_SRP;
     record Source(String modId, IoSupplier<InputStream> input) {}
     private BuiltinShaderPack() {}
 
     public static NativeShaderPack load() {
         return load(FabricLoader.getInstance().getAllMods().stream().map(mod -> new Source(mod.getMetadata().getId(), () -> Files.newInputStream(mod.findPath(DEFAULT).orElseThrow(() -> new IllegalStateException("Missing Raynium built-in shader pack " + DEFAULT))))));
     }
+
     static NativeShaderPack load(Stream<Source> sources) {
         try (sources) {
             for (var source : sources.filter(entry -> entry.modId().equals("raynium")).toList()) {
@@ -24,7 +25,7 @@ public final class BuiltinShaderPack {
                 if (supplier == null)
                     continue;
                 try (var input = supplier.get()) {
-                    return NativeShaderPack.read(input);
+                    return NativeShaderPack.readSrp(input);
                 } catch (IOException failure) {
                     throw new UncheckedIOException("Reading Raynium built-in shader pack " + DEFAULT, failure);
                 }

@@ -63,7 +63,9 @@ bool FreezeView(std::pmr::memory_resource& arena, rn_terrain_view_desc& view, bo
         }
     }
     view.removed_meshes = Copy(arena, view.removed_meshes, view.removed_mesh_count);
-    view.visible = Copy(arena, view.visible, view.visible_count);
+    const size_t visibleStride = sizeof(rn_visible_item) + ((view.flags & RN_FRAME_TERRAIN_VISIBLE_IDS) ? sizeof(rn_terrain_draw_ids) : 0);
+    view.visible = reinterpret_cast<const rn_visible_item*>(Copy(arena, reinterpret_cast<const radray::byte*>(view.visible),
+                                                                visibleStride * view.visible_count, alignof(rn_visible_item)));
     view.instances = Copy(arena, view.instances, view.instance_count);
     return true;
 }

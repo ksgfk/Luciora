@@ -28,7 +28,7 @@ class NativeTerrainFadeTest {
     @EnumSource(NativeEnvironment.Backend.class)
     void sectionFadeMatchesCpuColorsAcrossTerrainStages(NativeEnvironment.Backend backend) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
-             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var atlas = renderer.createTexture(1, 1, 1, 1, NativeTexture.Format.RGBA8);
              var light = renderer.createTexture(1, 1, 1, 1, NativeTexture.Format.RGBA8)) {
             atlas.upload(0, 0, 0, 1, 1, new byte[] {-1, -1, -1, (byte)192});

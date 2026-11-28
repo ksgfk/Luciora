@@ -3,12 +3,15 @@
 #include <atomic>
 #include <cstddef>
 #include <cstring>
+#include <shared_mutex>
 #include <span>
 #include <string_view>
 #include <type_traits>
 #include <utility>
 
 #include <radray/logger.h>
+#include <radray/file.h>
+#include <radray/text_encoding.h>
 #include <radray/profiler.h>
 #include <radray/runtime/gpu_device.h>
 #include <radray/runtime/gpu_env.h>
@@ -17,8 +20,12 @@
 #include <raynium/build_info.h>
 #include <raynium/device_info.h>
 #include <raynium/exception.h>
+#include <raynium/lazy_shader_compiler.h>
+#include <raynium/shader_pack_compiler.h>
+#include <raynium/shader_pack.h>
 #include <raynium/renderer.h>
 #include <raynium/renderer_frontend.h>
+#include <raynium/runtime_handle.h>
 
 #if defined(RADRAY_ENABLE_PROFILER) && (!defined(TRACY_DELAYED_INIT) || !defined(TRACY_MANUAL_LIFETIME))
 #error "The unloadable bridge requires an explicitly managed Tracy lifetime"
@@ -44,8 +51,17 @@ static_assert(sizeof(RAYNIUM_BUILD_ID) <= sizeof(rn_abi_info::build_id));
 static_assert(sizeof(RAYNIUM_RADRAY_REVISION) <= sizeof(rn_abi_info::radray_commit));
 static_assert(sizeof(RAYNIUM_CONFIGURATION) <= sizeof(rn_abi_info::configuration));
 static_assert(sizeof(RAYNIUM_TOOLCHAIN) <= sizeof(rn_abi_info::toolchain));
-static_assert(sizeof(rn_env_desc) == 12);
-static_assert(alignof(rn_env_desc) == 4);
+static_assert(sizeof(rn_renderer_srp_desc) == 40 && offsetof(rn_renderer_srp_desc, default_pack) == 24);
+static_assert(sizeof(rn_material_pipeline_desc) == 72 && offsetof(rn_material_pipeline_desc, material) == 40);
+static_assert(sizeof(rn_env_desc) == 24 && alignof(rn_env_desc) == 8);
+static_assert(offsetof(rn_env_desc, compiler_dll_path) == 16);
+static_assert(sizeof(rn_shader_pack_compile_desc) == 48 && offsetof(rn_shader_pack_compile_desc, output_path) == 40);
+static_assert(sizeof(rn_shader_source) == 24);
+static_assert(sizeof(rn_world_renderer_desc) == 32 && offsetof(rn_world_renderer_desc, pass_stride) == 24);
+static_assert(sizeof(rn_world_draw_pass_desc) == 48 && offsetof(rn_world_draw_pass_desc, tags) == 40);
+static_assert(sizeof(rn_world_pass_ref) == 16 && sizeof(rn_world_image_input) == 32);
+static_assert(sizeof(rn_world_image_pass_desc) == 80 && offsetof(rn_world_image_pass_desc, inputs) == 72);
+static_assert(sizeof(rn_shader_pack_bytes) == 16);
 static_assert(sizeof(rn_runtime_desc) == 8);
 static_assert(alignof(rn_runtime_desc) == 4);
 static_assert(!std::is_default_constructible_v<radray::DeviceContext>);
@@ -54,7 +70,8 @@ static_assert(sizeof(rn_swapchain_desc) == 24 && offsetof(rn_swapchain_desc, hwn
 static_assert(sizeof(rn_wait_result) == 48 && offsetof(rn_wait_result, submitted_sequence) == 8 && offsetof(rn_wait_result, completed_sequence) == 16 &&
               offsetof(rn_wait_result, presented_frames) == 24 && offsetof(rn_wait_result, surface_generation) == 32 &&
               offsetof(rn_wait_result, surface_recovery_state) == 36 && offsetof(rn_wait_result, last_present_outcome) == 40 && offsetof(rn_wait_result, flags) == 44);
-static_assert(sizeof(rn_batch_telemetry) == 152 && offsetof(rn_batch_telemetry, flags) == 8 && offsetof(rn_batch_telemetry, reserved) == 12 &&
+static_assert(sizeof(rn_batch_telemetry) == 232 && offsetof(rn_frame_metrics, slot_index) == 96 && offsetof(rn_frame_metrics, dynamic_capacity) == 168);
+static_assert(offsetof(rn_batch_telemetry, flags) == 8 && offsetof(rn_batch_telemetry, reserved) == 12 &&
               offsetof(rn_batch_telemetry, gpu_ns) == 16 && offsetof(rn_batch_telemetry, wait_ns) == 24 && offsetof(rn_batch_telemetry, prepare_ns) == 32 &&
               offsetof(rn_batch_telemetry, rdg_ns) == 40 && offsetof(rn_batch_telemetry, present_ns) == 48 && offsetof(rn_batch_telemetry, metrics) == 56);
 static_assert(sizeof(rn_capture_info) == 32 && offsetof(rn_capture_info, byte_size) == 16);
@@ -88,12 +105,6 @@ static_assert(offsetof(rn_terrain_view_desc, instance_slots) == 312 && offsetof(
 static_assert(sizeof(rn_instance) == 16 && offsetof(rn_instance, fade_start_ms) == 12);
 static_assert(!std::is_default_constructible_v<raynium::Renderer>);
 
-struct rn_runtime {
-    radray::unique_ptr<radray::DeviceContext> Runtime;
-    rn_renderer* Renderer{};
-    rn_device_info Info{};
-};
-
 struct rn_renderer {
     rn_runtime* Owner{};
     radray::unique_ptr<raynium::Renderer> Renderer;
@@ -112,6 +123,8 @@ namespace {
 std::atomic_flag claimed = ATOMIC_FLAG_INIT;
 thread_local raynium::RenderChannel* frontend = nullptr;
 radray::unique_ptr<radray::Environment> environment;
+std::shared_mutex compilerLifetime;
+radray::unique_ptr<raynium::LazyShaderCompiler> shaderCompiler;
 rn_runtime* activeRuntime = nullptr;
 
 template <class Action>
@@ -188,7 +201,7 @@ rn_status rn_query_abi(rn_abi_info* info, uint32_t capacity) noexcept {
 rn_status rn_init_env(const rn_env_desc* desc) noexcept {
     return Invoke("rn_init_env", [&] {
         if (!desc || desc->struct_size != sizeof(rn_env_desc)) {
-            RADRAY_ERR_LOG("Invalid rn_env_desc; expected 12 bytes");
+            RADRAY_ERR_LOG("Invalid rn_env_desc; expected {} bytes", sizeof(rn_env_desc));
             return false;
         }
         if (desc->flags & ~static_cast<uint32_t>(RN_ENV_VALIDATION)) {
@@ -216,6 +229,8 @@ rn_status rn_init_env(const rn_env_desc* desc) noexcept {
             if (!frontend) tracy::ShutdownProfiler();
         });
 #endif
+        auto compiler = raynium::LazyShaderCompiler::Create(desc->compiler_dll_path ? desc->compiler_dll_path : "");
+        if (!compiler) return false;
         auto session = raynium::RenderChannel::Create();
         if (!session) return false;
         const bool started = session->Barrier([&] {
@@ -224,8 +239,64 @@ rn_status rn_init_env(const rn_env_desc* desc) noexcept {
             environment = radray::Environment::Create(backend, (desc->flags & RN_ENV_VALIDATION) != 0, "Raynium").Release();
             return static_cast<bool>(environment);
         });
-        if (started) frontend = session.release();
+        if (started) {
+            std::unique_lock lock(compilerLifetime);
+            shaderCompiler = std::move(compiler);
+            frontend = session.release();
+        }
         return started;
+    });
+}
+
+rn_status rn_compile_shader_pack(const rn_shader_pack_compile_desc* desc) noexcept {
+    return Invoke("rn_compile_shader_pack", [&] {
+        if (!desc || desc->struct_size != sizeof(*desc) || desc->reserved || !desc->descriptor_json ||
+            !desc->source_count || !desc->sources || (desc->include_count && !desc->include_dirs) || !desc->output_path) {
+            RADRAY_ERR_LOG("Invalid shader pack compilation descriptor");
+            return false;
+        }
+        std::shared_lock lock(compilerLifetime);
+        if (!shaderCompiler) {
+            RADRAY_ERR_LOG("Cannot compile a shader pack without an active environment");
+            return false;
+        }
+        auto outputName = radray::ToWideChar(desc->output_path);
+        if (!outputName || !std::filesystem::path(outputName->c_str()).is_absolute()) {
+            RADRAY_ERR_LOG("Shader pack output path must be absolute UTF-8");
+            return false;
+        }
+        radray::vector<raynium::ShaderSourceInput> sources;
+        radray::set<std::string_view> names;
+        for (const auto& src : std::span{desc->sources, desc->source_count}) {
+            if (!src.logical_name || !radray::shader::IsLogicalSourceName(src.logical_name) || !names.insert(src.logical_name).second ||
+                !src.data || !src.size || src.size > raynium::kShaderPackMaxSize) {
+                RADRAY_ERR_LOG("Invalid HLSL source input");
+                return false;
+            }
+            sources.push_back({src.logical_name, std::as_bytes(std::span{src.data, size_t(src.size)})});
+        }
+        radray::vector<std::filesystem::path> includes;
+        for (auto dir : std::span{desc->include_dirs, desc->include_count}) {
+            auto wide = dir ? radray::ToWideChar(dir) : std::nullopt;
+            if (!wide || !std::filesystem::path(wide->c_str()).is_absolute()) {
+                RADRAY_ERR_LOG("Shader include path must be absolute UTF-8");
+                return false;
+            }
+            includes.emplace_back(wide->c_str());
+        }
+        const auto* client = shaderCompiler->Get();
+        if (!client) {
+            RADRAY_ERR_LOG("Staged shader compiler is unavailable");
+            return false;
+        }
+        const std::string_view descriptor{desc->descriptor_json};
+        radray::vector<radray::byte> bytes;
+        if (!raynium::CompileShaderPack(*client, {{&descriptor, 1}, sources, includes, {}}, bytes)) return false;
+        if (!radray::WriteBinaryFile(std::filesystem::path(outputName->c_str()), bytes)) {
+            RADRAY_ERR_LOG("Cannot write compiled shader pack");
+            return false;
+        }
+        return true;
     });
 }
 
@@ -241,6 +312,10 @@ rn_status rn_destroy_env(void) noexcept {
             return false;
         }
         radray::unique_ptr<raynium::RenderChannel> session(std::exchange(frontend, nullptr));
+        {
+            std::unique_lock lock(compilerLifetime);
+            shaderCompiler.reset();
+        }
         session->Barrier([] {
             RADRAY_PROFILE_SCOPE_N("Raynium.Environment.Destroy");
             environment.reset();
@@ -312,8 +387,8 @@ rn_status rn_create_renderer(rn_runtime* runtime, const rn_renderer_desc* desc, 
     auto* session = frontend;
     return Barrier("rn_create_renderer", [&] {
         if (!runtime || runtime != activeRuntime || !environment || runtime->Renderer ||
-            !desc || desc->struct_size != sizeof(*desc) || !desc->shader_pack ||
-            !desc->shader_pack_size || desc->shader_pack_size > raynium::kShaderPackMaxSize || !output) {
+            !desc || (desc->struct_size != sizeof(*desc) && desc->struct_size != sizeof(rn_renderer_srp_desc)) ||
+            (bool(desc->shader_pack) != bool(desc->shader_pack_size)) || (!desc->shader_pack && desc->struct_size == sizeof(*desc)) || desc->shader_pack_size > raynium::kShaderPackMaxSize || !output) {
             RADRAY_ERR_LOG("Invalid renderer descriptor or owner/shader pack");
             return false;
         }
@@ -323,8 +398,23 @@ rn_status rn_create_renderer(rn_runtime* runtime, const rn_renderer_desc* desc, 
         }
         auto owned = radray::unique_ptr<rn_renderer>(new rn_renderer{runtime, {}, {}});
         const std::span shaders{static_cast<const radray::byte*>(desc->shader_pack), size_t(desc->shader_pack_size)};
-        if (!raynium::Renderer::Create(*runtime->Runtime, shaders, desc->flags, owned->Renderer)) return false;
-        owned->Frames = radray::make_unique<raynium::RendererFrontend>(owned.get(), *session, *owned->Renderer);
+        radray::shared_ptr<const raynium::SrpPackSource> defaults;
+        if (shaders.empty()) {
+            const auto& srp = reinterpret_cast<const rn_renderer_srp_desc&>(*desc);
+            if (!srp.default_pack || !srp.default_pack_size || srp.default_pack_size > raynium::kShaderPackMaxSize) return false;
+            auto source = radray::make_shared<raynium::SrpPackSource>();
+            const std::span bytes{static_cast<const radray::byte*>(srp.default_pack), size_t(srp.default_pack_size)};
+            if (!raynium::ReadSrpShaderPack(bytes, source->Pack)) return false;
+            source->Bytes.assign(bytes.begin(), bytes.end());
+            defaults = std::move(source);
+        }
+        if (!raynium::Renderer::Create(*runtime->Runtime, shaders, defaults, desc->flags, owned->Renderer)) return false;
+        owned->Frames = radray::make_unique<raynium::RendererFrontend>(owned.get(), *session, *owned->Renderer, defaults);
+        if (desc->struct_size == sizeof(rn_renderer_srp_desc)) {
+            const auto& srp = reinterpret_cast<const rn_renderer_srp_desc&>(*desc);
+            const rn_shader_pack_bytes pack{srp.default_pack, srp.default_pack_size};
+            if (!owned->Frames->ReplaceShaderPacks({&pack, 1})) return false;
+        }
         owned->Wireframe = owned->Renderer->SupportsWireframe();
         runtime->Renderer = owned.release();
         *output = runtime->Renderer;
@@ -418,6 +508,61 @@ rn_status rn_destroy_swapchain(rn_swapchain* chain) noexcept {
         chain->Owner->Swapchain = nullptr;
         delete chain;
         return true;
+    });
+}
+
+rn_status rn_replace_shader_packs(rn_renderer* renderer, const rn_shader_pack_bytes* packs, uint32_t count) noexcept {
+    return Invoke("rn_replace_shader_packs", [&] {
+        return FrontOwner(renderer) && (!count || packs) && renderer->Frames->ReplaceShaderPacks({packs, count});
+    });
+}
+
+rn_status rn_intern_tag(rn_renderer* renderer, const char* text, uint32_t* id) noexcept {
+    if (id) *id = 0;
+    return Barrier("rn_intern_tag", [&] {
+        if (!Owner(renderer) || !renderer->Frames->Open() || !text || !*text || !id) {
+            RADRAY_ERR_LOG("Invalid material tag registration");
+            return false;
+        }
+        const auto tag = renderer->Renderer->Pipeline().ShaderLibrary().InternTag(text);
+        if (!tag) {
+            RADRAY_ERR_LOG("Cannot register material tag");
+            return false;
+        }
+        *id = tag->Value;
+        return true;
+    });
+}
+
+rn_status rn_register_world_renderer(rn_renderer* renderer, const rn_world_renderer_desc* desc) noexcept {
+    return Barrier("rn_register_world_renderer", [&] {
+        if (!Owner(renderer) || !desc || !renderer->Frames->Open()) return false;
+        auto& pipeline = renderer->Renderer->Pipeline();
+        if (pipeline.WorldRenderers().Register(*desc, pipeline.ShaderLibrary())) return true;
+        RADRAY_ERR_LOG("Invalid or duplicate world renderer registration");
+        return false;
+    });
+}
+
+rn_status rn_set_active_world_renderer(rn_renderer* renderer, const char* id) noexcept {
+    return Barrier("rn_set_active_world_renderer", [&] {
+        if (!Owner(renderer) || !id || !renderer->Frames->Open()) return false;
+        if (renderer->Renderer->SetActiveWorldRenderer(id)) return true;
+        RADRAY_ERR_LOG("Unregistered world renderer {}", id);
+        return false;
+    });
+}
+
+rn_status rn_register_material(rn_renderer* renderer, const char* shader, uint64_t* handle) noexcept {
+    if (handle) *handle = 0;
+    return Invoke("rn_register_material", [&] {
+        return FrontOwner(renderer) && shader && handle && renderer->Frames->RegisterMaterial(shader, *handle);
+    });
+}
+
+rn_status rn_destroy_material(rn_renderer* renderer, uint64_t handle) noexcept {
+    return Invoke("rn_destroy_material", [&] {
+        return FrontOwner(renderer) && renderer->Frames->RemoveMaterial(handle);
     });
 }
 

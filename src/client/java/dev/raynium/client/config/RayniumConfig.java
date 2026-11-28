@@ -8,6 +8,8 @@ import com.google.gson.stream.JsonToken;
 import com.google.gson.stream.MalformedJsonException;
 import dev.raynium.bridge.NativeEnvironment;
 import dev.raynium.bridge.NativeRenderer;
+import dev.raynium.client.pipeline.WorldPipelines;
+import dev.raynium.bridge.WorldDrawPass;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.StringReader;
@@ -16,32 +18,29 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.function.Function;
 
 /** Immutable client configuration loaded from <gameDir>/config/raynium.json with in-memory -Draynium.* overrides. */
 public record RayniumConfig(
     NativeEnvironment.Backend backend,
     boolean rhiValidation,
-    NativeRenderer.SubmissionMode terrainSubmission,
-    Optional<Path> shaderToolsDir) {
+    NativeRenderer.SubmissionMode terrainSubmission, String renderPipeline) {
     public static final RayniumConfig DEFAULT = new RayniumConfig(
         NativeEnvironment.Backend.D3D12,
         false,
-        NativeRenderer.SubmissionMode.AUTO,
-        Optional.empty());
+        NativeRenderer.SubmissionMode.AUTO, WorldPipelines.VANILLA);
 
     public static final String PROPERTY_BACKEND = "raynium.rhi.backend";
     public static final String PROPERTY_VALIDATION = "raynium.rhi.validation";
     public static final String PROPERTY_TERRAIN_SUBMISSION = "raynium.terrain.submission";
-    public static final String PROPERTY_SHADER_TOOLS_DIR = "raynium.shader.tools-dir";
+    public static final String PROPERTY_RENDER_PIPELINE = "raynium.render.pipeline";
 
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public RayniumConfig {
         Objects.requireNonNull(backend, "backend");
         Objects.requireNonNull(terrainSubmission, "terrainSubmission");
-        Objects.requireNonNull(shaderToolsDir, "shaderToolsDir");
+        WorldDrawPass.requireId(renderPipeline);
     }
 
     public static Path configPath(Path gameDirectory) {
@@ -58,6 +57,7 @@ public record RayniumConfig(
         NativeEnvironment.Backend backend = DEFAULT.backend();
         boolean rhiValidation = DEFAULT.rhiValidation();
         NativeRenderer.SubmissionMode terrainSubmission = DEFAULT.terrainSubmission();
+        String renderPipeline = DEFAULT.renderPipeline();
 
         if (Files.notExists(path)) {
             writeDefault(path);
@@ -67,6 +67,7 @@ public record RayniumConfig(
             backend = parsed.backend();
             rhiValidation = parsed.rhiValidation();
             terrainSubmission = parsed.terrainSubmission();
+            renderPipeline = parsed.renderPipeline();
         }
 
         String backendOverride = properties.apply(PROPERTY_BACKEND);
@@ -81,15 +82,8 @@ public record RayniumConfig(
         if (submissionOverride != null) {
             terrainSubmission = NativeRenderer.SubmissionMode.fromProperty(submissionOverride);
         }
-        Optional<Path> shaderToolsDir = Optional.empty();
-        String toolsOverride = properties.apply(PROPERTY_SHADER_TOOLS_DIR);
-        if (toolsOverride != null) {
-            if (toolsOverride.isBlank()) {
-                throw new IllegalArgumentException("Invalid " + PROPERTY_SHADER_TOOLS_DIR + ": must not be blank");
-            }
-            shaderToolsDir = Optional.of(Path.of(toolsOverride).toAbsolutePath().normalize());
-        }
-        return new RayniumConfig(backend, rhiValidation, terrainSubmission, shaderToolsDir);
+        String pipelineOverride = properties.apply(PROPERTY_RENDER_PIPELINE);
+        return new RayniumConfig(backend, rhiValidation, terrainSubmission, pipelineOverride == null ? renderPipeline : pipelineOverride);
     }
 
     private static void writeDefault(Path path) throws IOException {
@@ -101,6 +95,7 @@ public record RayniumConfig(
         root.addProperty("backend", DEFAULT.backend().propertyValue());
         root.addProperty("rhiValidation", DEFAULT.rhiValidation());
         root.addProperty("terrainSubmission", DEFAULT.terrainSubmission().propertyValue());
+        root.addProperty("renderPipeline", DEFAULT.renderPipeline());
         Files.writeString(path, PRETTY_GSON.toJson(root) + "\n", StandardCharsets.UTF_8);
     }
 
@@ -108,6 +103,7 @@ public record RayniumConfig(
         NativeEnvironment.Backend backend = DEFAULT.backend();
         boolean rhiValidation = DEFAULT.rhiValidation();
         NativeRenderer.SubmissionMode terrainSubmission = DEFAULT.terrainSubmission();
+        String renderPipeline = DEFAULT.renderPipeline();
         var seen = new HashSet<String>(4);
         try (var reader = new JsonReader(new StringReader(content))) {
             if (reader.peek() != JsonToken.BEGIN_OBJECT) {
@@ -138,6 +134,10 @@ public record RayniumConfig(
                         }
                         terrainSubmission = NativeRenderer.SubmissionMode.fromProperty(reader.nextString());
                     }
+                    case "renderPipeline" -> {
+                        if (reader.peek() != JsonToken.STRING) throw new IllegalArgumentException("Field 'renderPipeline' must be a string");
+                        renderPipeline = reader.nextString();
+                    }
                     default -> throw new IllegalArgumentException("Unknown field in raynium.json: '" + name + "'");
                 }
             }
@@ -150,7 +150,7 @@ public record RayniumConfig(
         } catch (IOException failure) {
             throw new IllegalStateException("Failed to read Raynium config string: " + path, failure);
         }
-        return new RayniumConfig(backend, rhiValidation, terrainSubmission, Optional.empty());
+        return new RayniumConfig(backend, rhiValidation, terrainSubmission, renderPipeline);
     }
 
     private static boolean parseStrictBoolean(String value, String propertyName) {

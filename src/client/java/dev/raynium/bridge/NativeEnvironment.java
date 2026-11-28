@@ -1,6 +1,11 @@
 package dev.raynium.bridge;
 
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.slf4j.Logger;
 
 /** Owns the DLL and its singleton environment until all device sessions are closed. */
@@ -35,7 +40,9 @@ public final class NativeEnvironment implements AutoCloseable {
 
     private final Thread owner = Thread.currentThread();
     private final Backend backend;
+    private final NativeManifest manifest;
     private final NativeLibrary library;
+    private final ReentrantReadWriteLock compilerLifetime = new ReentrantReadWriteLock();
     private final Logger logger;
     private NativeRuntime runtime;
     private boolean closed;
@@ -43,9 +50,10 @@ public final class NativeEnvironment implements AutoCloseable {
     public NativeEnvironment(NativeLibraryLocator.Payload payload, Backend backend, boolean validation, Logger logger) {
         this.backend = Objects.requireNonNull(backend, "backend");
         this.logger = Objects.requireNonNull(logger, "logger");
+        manifest = payload.manifest();
         library = new NativeLibrary(payload, logger);
         try {
-            library.bindings().initEnvironment(backend, validation);
+            library.bindings().initEnvironment(backend, validation, NativeLibrary.windowsLibraryPath(payload.compilerPath()));
         } catch (RuntimeException | Error failure) {
             // A failed init never acquires the singleton, including duplicate init.
             library.close();
@@ -56,6 +64,23 @@ public final class NativeEnvironment implements AutoCloseable {
 
     public Backend backend() {
         return backend;
+    }
+
+    public NativeManifest manifest() {
+        return manifest;
+    }
+
+    /** Compiles CPU shader assets on the calling executor and atomically publishes the pack. */
+    public NativeShaderPack compileShaderPack(String descriptor, Map<String, byte[]> sources, List<Path> includeDirs, Path destination) throws IOException {
+        var lock = compilerLifetime.readLock();
+        lock.lock();
+        try {
+            if (closed)
+                throw new IllegalStateException("Native environment is closed");
+            return NativeShaderPack.compile(library.bindings(), descriptor, sources, includeDirs, destination);
+        } finally {
+            lock.unlock();
+        }
     }
 
     public NativeRuntime createRuntime() {
@@ -94,10 +119,16 @@ public final class NativeEnvironment implements AutoCloseable {
             return;
         if (runtime != null)
             throw new IllegalStateException("Close the runtime before closing the native environment");
-        library.bindings().destroyEnvironment();
-        logger.info("Raynium native environment destroyed");
-        library.close();
-        closed = true;
+        var lock = compilerLifetime.writeLock();
+        lock.lock();
+        try {
+            library.bindings().destroyEnvironment();
+            logger.info("Raynium native environment destroyed");
+            library.close();
+            closed = true;
+        } finally {
+            lock.unlock();
+        }
         logger.info("Raynium native library closed");
     }
 }

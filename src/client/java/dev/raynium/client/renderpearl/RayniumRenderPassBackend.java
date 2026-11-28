@@ -9,7 +9,7 @@ import static java.lang.foreign.ValueLayout.JAVA_SHORT;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.GpuQueryPool;
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
@@ -58,11 +58,10 @@ final class RayniumRenderPassBackend implements RenderPassBackend {
         indexType = null;
         tape = null;
     }
-    RayniumRenderPassBackend open(CommandTape tape, RenderPassDescriptor descriptor) {
+    RayniumRenderPassBackend open(CommandTape tape, RenderPass.RenderArea area) {
         if (isOpen())
             throw new IllegalStateException("Render pass already open");
         this.tape = tape;
-        var area = descriptor.renderArea();
         areaX = area.x();
         areaY = area.y();
         areaW = area.width();
@@ -75,7 +74,7 @@ final class RayniumRenderPassBackend implements RenderPassBackend {
         if (!(value instanceof RayniumPipeline selected) || selected.isClosed())
             throw new IllegalArgumentException("Invalid render pipeline");
         pipeline = selected;
-        int count = selected.routes.size();
+        int count = selected.uniformCount;
         if (uniformCount > 0)
             Arrays.fill(uniforms, 0, uniformCount, null);
         if (uniforms.length < count)
@@ -145,8 +144,18 @@ final class RayniumRenderPassBackend implements RenderPassBackend {
     }
 
     void terrain(CommandTape.TerrainView view, int stage, TextureViewAndSampler atlas, TextureViewAndSampler light,
-                 GpuTextureView bounds, GpuTextureView transmittance0, GpuTextureView transmittance1) {
-        tape().terrain(view, stage, scissorX, scissorY, scissorW, scissorH, atlas, light, bounds, transmittance0, transmittance1);
+                 GpuTextureView bounds, GpuTextureView transmittance0, GpuTextureView transmittance1, boolean useOverride) {
+        var record = tape().terrain(view, stage, scissorX, scissorY, scissorW, scissorH, atlas, light, bounds, transmittance0, transmittance1,
+                                    useOverride ? java.util.Objects.requireNonNull(pipeline) : null);
+        if (useOverride) {
+            try {
+                writeUniforms(record, 144, pipeline.instancedRoutes, pipeline.instancedUniformMap);
+                tape.markTerrainOverride(view, stage, pipeline.logicalTerrainIds);
+            } catch (RuntimeException | Error failure) {
+                tape.discardLastRecord(record);
+                throw failure;
+            }
+        }
     }
 
     private static void binding(MemorySegment record, long at, long handle, int kind, int slot, int format, long offset, long size) {
@@ -209,6 +218,7 @@ final class RayniumRenderPassBackend implements RenderPassBackend {
                     ;
                 }
             }
+            record.set(JAVA_INT, at + 28, route.group() | ((route.sampler() + 1) << 16));
         }
     }
     boolean instancedGeometry(String mode, long uploadOffset, int instanceCount, int instanceStride, int[] runMeshIds, int[] runFirstInstances, int[] runInstanceCounts, int runCount) {
@@ -218,15 +228,31 @@ final class RayniumRenderPassBackend implements RenderPassBackend {
             return true;
         if (runCount > runMeshIds.length || runCount > runFirstInstances.length || runCount > runInstanceCounts.length)
             throw new IllegalArgumentException("Instanced run table is shorter than run count");
-        int bindingCount = pipeline.instancedRoutes.size();
-        var record = tape.beginInstancedGeometry(pipeline, uploadOffset, instanceCount, instanceStride, runCount,
-                                                 scissorX, scissorY, scissorW, scissorH, bindingCount, push, pushLength);
+        long checkpoint = tape.drawCheckpoint();
         try {
-            writeUniforms(record, 64, pipeline.instancedRoutes, pipeline.instancedUniformMap);
+            recordGeometry(pipeline, uploadOffset, instanceCount, instanceStride, runMeshIds, runFirstInstances, runInstanceCounts, runCount);
+            if (tape.collectingWorldDraws()) for (var stage : pipeline.worldStages) {
+                if (stage.supportsInstanced(mode) && allBound(stage.instancedUniformMap))
+                    recordGeometry(stage, uploadOffset, instanceCount, instanceStride, runMeshIds, runFirstInstances, runInstanceCounts, runCount);
+            }
         } catch (RuntimeException | Error failure) {
-            tape.discardLastRecord(record);
+            tape.discardDrawGroup(checkpoint);
             throw failure;
         }
+        return true;
+    }
+
+    private boolean allBound(int[] map) {
+        for (int index : map) if (uniforms[index] == null) return false;
+        return true;
+    }
+
+    private void recordGeometry(RayniumPipeline selected, long uploadOffset, int instanceCount, int instanceStride,
+                                int[] runMeshIds, int[] runFirstInstances, int[] runInstanceCounts, int runCount) {
+        int bindingCount = selected.instancedRoutes.size();
+        var record = tape.beginInstancedGeometry(selected, uploadOffset, instanceCount, instanceStride, runCount,
+                                                 scissorX, scissorY, scissorW, scissorH, bindingCount, push, pushLength);
+        writeUniforms(record, 64, selected.instancedRoutes, selected.instancedUniformMap);
         long runAt = 64 + 48L * bindingCount;
         for (int i = 0; i < runCount; ++i) {
             record.set(JAVA_INT, runAt, runMeshIds[i])
@@ -239,7 +265,6 @@ final class RayniumRenderPassBackend implements RenderPassBackend {
             ;
             runAt += 16;
         }
-        return true;
     }
 
     private void drawCommand(int kind, int count, int instances, int first, int baseVertex, int firstInstance, GpuBufferSlice indirect) {
@@ -268,28 +293,38 @@ final class RayniumRenderPassBackend implements RenderPassBackend {
         boolean indexed = kind == 1 || kind == 3;
         if (indexed && indexBuffer == null)
             throw new IllegalStateException("Index buffer required");
-        int bindings = Integer.bitCount(vertexMask) + (indexed ? 1 : 0) + (indirect != null ? 1 : 0) + uniformCount;
-        var record = tape.beginDraw(pipeline, kind, count, instances, first, firstInstance, baseVertex, scissorX, scissorY, scissorW, scissorH, bindings, push, pushLength);
+        long checkpoint = tape.drawCheckpoint();
         try {
-            long at = 64;
-            for (int mask = vertexMask; mask != 0; mask &= mask - 1) {
-                int slot = Integer.numberOfTrailingZeros(mask);
-                writeSlice(record, at, 0, slot, vertices[slot], 0, GpuBuffer.USAGE_VERTEX);
-                at += 48;
+            recordDraw(pipeline, kind, count, instances, first, baseVertex, firstInstance, indirect, indexed);
+            if (tape.collectingWorldDraws()) for (var stage : pipeline.worldStages) {
+                if (allBound(stage.uniformMap))
+                    recordDraw(stage, kind, count, instances, first, baseVertex, firstInstance, indirect, indexed);
             }
-            if (indexed) {
-                writeBuffer(record, at, 1, 0, indexBuffer, 0, indexBuffer.size(), indexType.bytes, GpuBuffer.USAGE_INDEX);
-                at += 48;
-            }
-            if (indirect != null) {
-                writeSlice(record, at, 2, 0, indirect, 0, GpuBuffer.USAGE_INDIRECT_PARAMETERS);
-                at += 48;
-            }
-            writeUniforms(record, at, pipeline.routes, null);
         } catch (RuntimeException | Error failure) {
-            tape.discardLastRecord(record);
+            tape.discardDrawGroup(checkpoint);
             throw failure;
         }
+    }
+
+    private void recordDraw(RayniumPipeline selected, int kind, int count, int instances, int first, int baseVertex,
+                            int firstInstance, GpuBufferSlice indirect, boolean indexed) {
+        int bindings = Integer.bitCount(vertexMask) + (indexed ? 1 : 0) + (indirect != null ? 1 : 0) + selected.routes.size();
+        var record = tape.beginDraw(selected, kind, count, instances, first, firstInstance, baseVertex, scissorX, scissorY, scissorW, scissorH, bindings, push, pushLength);
+        long at = 64;
+        for (int mask = vertexMask; mask != 0; mask &= mask - 1) {
+            int slot = Integer.numberOfTrailingZeros(mask);
+            writeSlice(record, at, 0, slot, vertices[slot], 0, GpuBuffer.USAGE_VERTEX);
+            at += 48;
+        }
+        if (indexed) {
+            writeBuffer(record, at, 1, 0, indexBuffer, 0, indexBuffer.size(), indexType.bytes, GpuBuffer.USAGE_INDEX);
+            at += 48;
+        }
+        if (indirect != null) {
+            writeSlice(record, at, 2, 0, indirect, 0, GpuBuffer.USAGE_INDIRECT_PARAMETERS);
+            at += 48;
+        }
+        writeUniforms(record, at, selected.routes, selected.uniformMap);
     }
     @Override
     public void draw(int count, int instances, int first, int firstInstance) {

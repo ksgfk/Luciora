@@ -1,0 +1,36 @@
+{
+  "id": "raynium:text",
+  "passes": [
+    {
+      "lightMode": "raynium:immediate",
+      "source": "ui/text/gui.hlsl",
+      "minecraftVariants": { "GLYPH=BITMAP": "GUI_TEXT", "GLYPH=GRAYSCALE": "GUI_TEXT_GRAYSCALE" }
+    },
+    {
+      "lightMode": "raynium:vanilla_forward",
+      "source": "ui/text/forward.hlsl",
+      "minecraftVariants": {
+        "GLYPH=BITMAP,LIGHT=WORLD": "TEXT",
+        "GLYPH=GRAYSCALE,LIGHT=WORLD": "TEXT_GRAYSCALE",
+        "GLYPH=BITMAP,LIGHT=SEE_THROUGH": "TEXT_SEE_THROUGH",
+        "GLYPH=GRAYSCALE,LIGHT=SEE_THROUGH": "TEXT_GRAYSCALE_SEE_THROUGH"
+      }
+    },
+    {
+      "lightMode": "raynium:oit_bounds",
+      "source": "ui/text/bounds.hlsl",
+      "minecraftVariants": { "GLYPH=BITMAP": "OIT_TEXT/DEPTH_BOUNDS", "GLYPH=GRAYSCALE": "OIT_TEXT_GRAYSCALE/DEPTH_BOUNDS" }
+    },
+    {
+      "lightMode": "raynium:oit_transmittance",
+      "source": "ui/text/transmittance.hlsl",
+      "minecraftVariants": { "GLYPH=BITMAP": "OIT_TEXT/TRANSMITTANCE", "GLYPH=GRAYSCALE": "OIT_TEXT_GRAYSCALE/TRANSMITTANCE" }
+    },
+    {
+      "lightMode": "raynium:oit_accumulate",
+      "source": "ui/text/accumulate.hlsl",
+      "minecraftVariants": { "GLYPH=BITMAP": "OIT_TEXT/ACCUMULATE", "GLYPH=GRAYSCALE": "OIT_TEXT_GRAYSCALE/ACCUMULATE" }
+    }
+  ],
+  "minecraft": { "attributes": { "IMMEDIATE": ["Position", "Color", "UV0", "UV2"] } }
+}

@@ -10,7 +10,7 @@ RasterPassPlan* RasterPassPlan::Decode(
     std::pmr::memory_resource& memory,
     std::span<const radray::byte> record,
     rn_renderer* owner,
-    uint32_t maxColors) {
+    uint32_t maxColors, bool world) {
     struct Wire {
         rn_texture* Id;
         uint32_t Mip;
@@ -32,17 +32,17 @@ RasterPassPlan* RasterPassPlan::Decode(
         const bool depth = i == header.Colors;
         if (!wire.Id && !depth) continue;
         auto* texture = ResolveHandle(owner, wire.Id);
-        if (!texture || !(texture->Desc.flags & RN_TEXTURE_ATTACHMENT) ||
-            wire.Clear > 1 || wire.Mip >= texture->Desc.mip_levels || wire.Layer >= texture->Desc.array_layers ||
-            depth != radray::gpu::IsDepthStencilFormat(texture->Texture->GetDesc().Format) ||
+        if (!texture || !(texture->Flags & RN_TEXTURE_ATTACHMENT) ||
+            wire.Clear > 1 || wire.Mip >= texture->Desc.MipLevels || wire.Layer >= texture->Desc.ArrayLayers ||
+            depth != radray::gpu::IsDepthStencilFormat(texture->Desc.Format) ||
             (depth && wire.Clear && !(wire.Value.Value[0] >= 0 && wire.Value.Value[0] <= 1))) {
             return nullptr;
         }
         for (const auto& previous : result->_colors) {
             if (previous.Texture == texture) return nullptr;
         }
-        const uint32_t w = std::max(1u, texture->Desc.width >> wire.Mip);
-        const uint32_t h = std::max(1u, texture->Desc.height >> wire.Mip);
+        const uint32_t w = std::max(1u, texture->Desc.Width >> wire.Mip);
+        const uint32_t h = std::max(1u, texture->Desc.Height >> wire.Mip);
         if (result->_width && (result->_width != w || result->_height != h)) return nullptr;
         result->_width = w;
         result->_height = h;
@@ -52,10 +52,11 @@ RasterPassPlan* RasterPassPlan::Decode(
         uint64_t(header.Area.Y) + header.Area.Height > result->_height) {
         return nullptr;
     }
-    result->_colorFormats = FrameArray<radray::gpu::TextureFormat>(memory, header.Colors);
+    auto formats = FrameArray<radray::gpu::TextureFormat>(memory, header.Colors);
+    result->_targets = {formats, world};
     for (size_t i = 0; i < header.Colors; ++i) {
         auto* texture = result->_colors[i].Texture;
-        result->_colorFormats[i] = texture ? texture->Texture->GetDesc().Format : radray::gpu::TextureFormat::UNKNOWN;
+        formats[i] = texture ? texture->Desc.Format : radray::gpu::TextureFormat::UNKNOWN;
     }
     return result;
 }
@@ -72,8 +73,8 @@ bool RasterPassPlan::TryFoldClear(
         a.Value = value;
         return true;
     };
-    if (radray::gpu::IsDepthStencilFormat(texture->Texture->GetDesc().Format)) {
-        return !(radray::gpu::GetTextureFormatAspects(texture->Texture->GetDesc().Format) & radray::gpu::TextureAspect::Stencil) &&
+    if (radray::gpu::IsDepthStencilFormat(texture->Desc.Format)) {
+        return !(radray::gpu::GetTextureFormatAspects(texture->Desc.Format) & radray::gpu::TextureAspect::Stencil) &&
                fold(_depth);
     }
     for (auto& color : _colors) {
@@ -87,9 +88,9 @@ bool RasterPassPlan::AddTerrain(
     std::pmr::vector<RasterOp>& ops,
     std::span<const radray::byte> bytes,
     std::span<TerrainView> views,
-    rn_renderer* owner) {
+    rn_renderer* owner, ImmediatePipeline* selected) {
     auto* terrain = FrameArray<TerrainFeature>(memory, 1).data();
-    if (!terrain->Decode(bytes, views, owner, _area)) return false;
+    if (!terrain->Decode(memory, bytes, views, owner, _targets, _area, selected)) return false;
     const uint32_t layer = std::min(terrain->Stage, uint32_t(Translucent));
     if (terrain->View->Draws->Layers[layer].RecordCount) {
         if (layer == Translucent)
@@ -107,9 +108,9 @@ bool RasterPassPlan::AddDraw(
     std::pmr::memory_resource& memory,
     std::pmr::vector<RasterOp>& ops,
     std::span<const radray::byte> bytes,
-    rn_renderer* owner) {
+    rn_renderer* owner, ImmediatePipeline* selected) {
     auto* draw = FrameArray<ImmediateDraw>(memory, 1).data();
-    if (!draw->Decode(memory, bytes, owner, {_colorFormats.data(), _colorFormats.size()}, _area)) return false;
+    if (!draw->Decode(memory, bytes, owner, _targets, _area, selected)) return false;
     ops.emplace_back(draw);
     return true;
 }
@@ -124,7 +125,7 @@ bool RasterPassPlan::AddInstancedGeometry(
     uint32_t indirectLimit,
     rn_renderer* owner,
     const StaticGeometryRegistry& staticGeometry,
-    const TerrainResidency& terrain) {
+    const TerrainResidency& terrain, ImmediatePipeline* selected) {
     auto* feature = FrameArray<InstancedGeometryFeature>(memory, 1).data();
     if (!feature->Decode(
             memory,
@@ -136,8 +137,8 @@ bool RasterPassPlan::AddInstancedGeometry(
             owner,
             staticGeometry,
             terrain,
-            {_colorFormats.data(), _colorFormats.size()},
-            _area)) {
+            _targets,
+            _area, selected)) {
         return false;
     }
     _staticVertices = feature->StaticVertexPool();
@@ -196,7 +197,7 @@ void RasterPassPlan::Replay(
         depth = imports.Import(
             _depth.Texture,
             _depth.Clear && full &&
-                !(radray::gpu::GetTextureFormatAspects(_depth.Texture->Texture->GetDesc().Format) & radray::gpu::TextureAspect::Stencil));
+                !(radray::gpu::GetTextureFormatAspects(_depth.Texture->Desc.Format) & radray::gpu::TextureAspect::Stencil));
     }
     for (auto& command : _commands) {
         if (auto* draw = command.Get<ImmediateDraw>())
@@ -240,10 +241,10 @@ void RasterPassPlan::Replay(
         },
         +[](Data& data, radray::RDGPrepareContext& ctx) noexcept {
             const auto& depthTex = data.Pass->_depth.Texture;
-            const auto format = depthTex ? depthTex->Texture->GetDesc().Format : radray::gpu::TextureFormat::UNKNOWN;
+            const auto format = depthTex ? depthTex->Desc.Format : radray::gpu::TextureFormat::UNKNOWN;
             for (auto& cmd : data.Pass->_commands) {
                 if (auto* draw = cmd.Get<ImmediateDraw>(); draw && !draw->Prepare(ctx, format)) return false;
-                if (auto* terrain = cmd.Get<TerrainFeature>(); terrain && !terrain->Prepare(ctx)) return false;
+                if (auto* terrain = cmd.Get<TerrainFeature>(); terrain && !terrain->Prepare(ctx, format)) return false;
                 if (auto* staticGeometry = cmd.Get<InstancedGeometryFeature>(); staticGeometry && !staticGeometry->Prepare(ctx, format)) {
                     return false;
                 }
@@ -276,12 +277,12 @@ void RasterPassPlan::Replay(
                 radray::gpu::StoreAction::Store,
                 a.Value,
                 radray::RDGAttachmentSlice{a.Mip, a.Layer, 1});
-            graph.MarkOutput(_colors[i].Handle);
+            if (a.Texture->Texture) graph.MarkOutput(a.Handle);
         }
     }
     if (depth.IsValid()) {
         const auto& a = _depth;
-        const auto aspects = radray::gpu::GetTextureFormatAspects(a.Texture->Texture->GetDesc().Format);
+        const auto aspects = radray::gpu::GetTextureFormatAspects(a.Texture->Desc.Format);
         pass.SetDepthStencil(
             depth,
             radray::gpu::TextureState::DepthWrite,
@@ -291,7 +292,7 @@ void RasterPassPlan::Replay(
             aspects & radray::gpu::TextureAspect::Stencil ? radray::gpu::StoreAction::Store : radray::gpu::StoreAction::Discard,
             {a.Value.Value[0], 0},
             radray::RDGAttachmentSlice{a.Mip, a.Layer, 1});
-        graph.MarkOutput(depth);
+        if (a.Texture->Texture) graph.MarkOutput(depth);
     }
     if (_containsTimestamp) {
         pass.NeverCull();

@@ -22,6 +22,33 @@
 
 namespace raynium {
 namespace {
+TEST(FrameSlotMemory, SeparatesInitialOverflowAndScratchAtTheAllocator) {
+    radray::test::FakeGpu gpu;
+    radray::test::CallbackPipeline* pipeline{};
+    auto scheduler = radray::test::CreateScheduler(gpu.Context, pipeline, 1);
+    ASSERT_TRUE(scheduler);
+    auto& slot = scheduler->BeginFrame();
+    auto& linear = slot.GetMemoryResource();
+    EXPECT_EQ(slot.GetMemoryUsage().InitialBytes, 128u * 1024);
+    EXPECT_EQ(slot.GetMemoryUsage().LinearOverflow.Calls, 0u);
+    auto* large = linear.allocate(256 * 1024);
+    auto overflow = slot.GetMemoryUsage();
+    EXPECT_EQ(overflow.LinearOverflow.Calls, 1u);
+    EXPECT_GE(overflow.LinearOverflow.Bytes, 256u * 1024);
+    EXPECT_EQ(overflow.ScratchGrowth.Calls, 0u);
+    linear.deallocate(large, 256 * 1024);
+    ASSERT_TRUE(scheduler->RunFrame());
+    auto& next = scheduler->BeginFrame();
+    auto& scratch = next.GetScratchMemoryResource();
+    auto* temporary = scratch.allocate(96 * 1024);
+    auto growth = next.GetMemoryUsage();
+    EXPECT_EQ(growth.InitialBytes, 0u);
+    EXPECT_EQ(growth.LinearOverflow.Calls, 0u);
+    EXPECT_GT(growth.ScratchGrowth.Calls, 0u);
+    EXPECT_GE(growth.ScratchGrowth.Bytes, 96u * 1024);
+    scratch.deallocate(temporary, 96 * 1024);
+}
+
 class BufferProbe final : public radray::gpu::Buffer {
 public:
     explicit BufferProbe(
@@ -320,7 +347,7 @@ void WithTerrainViews(Test test) {
     auto fakeDevice = radray::make_shared<TerrainFakeDevice>();
     radray::DeviceContext context{fakeDevice, &fakeDevice->Queue};
     radray::unique_ptr<MeshPassResources> resources;
-    ASSERT_TRUE(MeshPassResources::Create(context.GetDevice(), packBytes, resources));
+    ASSERT_TRUE(MeshPassResources::CreateLegacy(context.GetDevice(), packBytes, resources));
 
     const radray::array layouts{
         radray::gpu::VertexBufferLayout{0, 28, radray::gpu::VertexStepMode::Vertex},
@@ -496,6 +523,66 @@ TEST(TerrainResidencyCache, SparseInstancesFollowFirstVisiblePageInEachLayer) {
         ASSERT_TRUE(runFrame(view, frame));
         EXPECT_NE(buffer.Get(), frame.PersistentInstances.Get());
         EXPECT_EQ(residency.View(0).Instances[3].fade_start_ms, 0u);
+    });
+}
+
+TEST(TerrainResidencyCache, ClassicOverrideKeepsCrossPageOrderUntilRemoved) {
+    WithTerrainViews([](TerrainResidency&, auto makeView, auto runFrame, rn_instance initial) {
+        auto view = makeView(1, 1, 1, 1, &initial, true);
+        radray::array meshes{view.meshes[0], view.meshes[0]};
+        meshes[1].id = 2;
+        for (auto& mesh : meshes) mesh.layer = RN_MATERIAL_TRANSLUCENT;
+        const radray::array<uint32_t, 6> quad{0, 1, 2, 2, 3, 0};
+        const radray::array indices{rn_index_update{1, quad.data(), 6, 0}, rn_index_update{2, quad.data(), 6, 0}};
+        const radray::array instances{initial, rn_instance{{10, 0, 0}, 0}, rn_instance{{20, 0, 0}, 0}};
+        struct {
+            radray::array<rn_visible_item, 3> Items;
+            radray::array<rn_terrain_draw_ids, 3> Ids;
+        } table{{rn_visible_item{1, UINT32_MAX, 1, 0, 1}, rn_visible_item{2, UINT32_MAX, 2, 1, 1}, rn_visible_item{1, UINT32_MAX, 3, 2, 1}},
+                {rn_terrain_draw_ids{40, 9}, rn_terrain_draw_ids{80, 11}, rn_terrain_draw_ids{40, 17}}};
+        auto& visible = table.Items;
+        view.meshes = meshes.data();
+        view.mesh_count = uint32_t(meshes.size());
+        view.indices = indices.data();
+        view.index_count = uint32_t(indices.size());
+        view.visible = visible.data();
+        view.visible_count = uint32_t(visible.size());
+        view.instances = instances.data();
+        view.instance_count = uint32_t(instances.size());
+        TerrainFrame frame{};
+        auto check = [&](uint32_t flags, uint32_t second, uint32_t third, size_t batches) {
+            view.flags = flags;
+            ASSERT_TRUE(runFrame(view, frame));
+            ++view.output_sequence;
+            const auto& draws = frame.Draws->Layers[Translucent].Prepared;
+            ASSERT_EQ(draws.IndexedArguments.size(), 3u);
+            EXPECT_EQ(draws.IndexedArguments[0].FirstInstance, 0u);
+            EXPECT_EQ(draws.IndexedArguments[1].FirstInstance, second);
+            EXPECT_EQ(draws.IndexedArguments[2].FirstInstance, third);
+            EXPECT_EQ(draws.Batches.size(), batches);
+        };
+        check(0, 2, 1, 2);
+        view.mesh_count = view.index_count = 0;
+        check(RN_FRAME_TERRAIN_COMPAT_TRANSLUCENT, 1, 2, 3);
+        // Equal application keys must retain input order even though two items share a page.
+        for (auto& item : visible) item.sort_key = 1;
+        ++view.visible_version;
+        check(RN_FRAME_TERRAIN_COMPAT_TRANSLUCENT, 1, 2, 3);
+        check(RN_FRAME_TERRAIN_COMPAT_TRANSLUCENT | RN_FRAME_TERRAIN_VISIBLE_IDS | RN_FRAME_TERRAIN_LOGICAL_TRANSLUCENT, 1, 2, 3);
+        const auto ids = frame.LogicalInstances[Translucent];
+        ASSERT_EQ(ids.size(), table.Ids.size());
+        for (size_t i = 0; i < ids.size(); ++i) {
+            EXPECT_EQ(ids[i].OriginalVertex, table.Ids[i].base_vertex);
+            EXPECT_EQ(ids[i].OriginalInstance, table.Ids[i].first_instance);
+            EXPECT_EQ(ids[i].PhysicalVertex, 0u);
+            EXPECT_EQ(ids[i].QuadOffset, UINT32_MAX);
+        }
+        check(0, 2, 1, 2);
+        EXPECT_TRUE(frame.LogicalInstances[Translucent].empty());
+        visible[2].first_instance = visible[0].first_instance;
+        ++view.visible_version;
+        view.flags = RN_FRAME_TERRAIN_COMPAT_TRANSLUCENT | RN_FRAME_TERRAIN_VISIBLE_IDS | RN_FRAME_TERRAIN_LOGICAL_TRANSLUCENT;
+        EXPECT_FALSE(runFrame(view, frame));  // One physical slot would expose two different MC instance numbers.
     });
 }
 

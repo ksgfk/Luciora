@@ -12,6 +12,8 @@
 #include <raynium/terrain_residency.h>
 
 namespace raynium {
+struct RasterPassTargets;
+class ImmediatePipeline;
 bool SubmitPreparedTerrainDirectDraws(
     radray::gpu::GraphicsCommandEncoder& encoder,
     std::span<const radray::VisibleMeshDrawCommand> reps,
@@ -30,6 +32,8 @@ public:
     std::pmr::vector<GeometryUpload> Uploads;
     radray::RDGBufferHandle ConstantsBuffer;
     radray::RDGBufferHandle Instances;
+    radray::array<radray::RDGBufferHandle, 3> LogicalInstances;
+    radray::array<radray::RDGBufferHandle, 3> OriginalQuads;
     radray::array<radray::RDGBufferHandle, 3> IndirectByLayer;
     const MeshPassResources* Mesh{};
     const radray::VertexBufferPool* VertexPool{};
@@ -44,6 +48,8 @@ public:
     radray::gpu::GpuBackend Backend{};
 };
 
+class ShaderResourceBindings;
+
 class TerrainFeature final {
 public:
     struct MaterialBinding {
@@ -53,25 +59,27 @@ public:
         radray::RDGTextureHandle Handle;
     };
 
-    bool Decode(std::span<const radray::byte> bytes, std::span<TerrainView> views, rn_renderer* owner, const radray::Rect& area);
+    bool Decode(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, std::span<TerrainView> views,
+                rn_renderer* owner, const RasterPassTargets& targets, const radray::Rect& area, ImmediatePipeline* selected = nullptr);
     void Import(radray::RDGBuilder& graph, FrameTextureImports& imports);
     void Declare(radray::RDGRasterPassBuilder& pass) const;
-    bool Prepare(radray::RDGPrepareContext& ctx);
+    bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth);
     bool Record(radray::gpu::GraphicsCommandEncoder& enc) const;
 
     TerrainView* View{};
+    ShaderResourceBindings* Compat{};
+    std::span<const radray::VisibleMeshDrawCommand> Reps;
     uint32_t Stage{};
     radray::Rect Scissor{};
     radray::array<const rn_texture*, 3> Sources{};
     radray::array<uint32_t, 3> Mips{};
     radray::array<radray::RDGTextureHandle, 3> Reads;
     radray::RDGBufferHandle FrameConstants;
+    radray::RDGBufferHandle InstanceInput, QuadInput;
     radray::array<MaterialBinding, 2> Materials;
     radray::RDGBufferSlice InstanceSlice{};
     radray::RDGBufferSlice IndirectSlice{};
-    radray::gpu::ShaderParameterSet* Constants{};
-    radray::gpu::ShaderParameterSet* Material{};
-    radray::gpu::ShaderParameterSet* Oit{};
+    radray::array<radray::gpu::ShaderParameterSet*, 3> ParameterSets{};
     bool Active{};
 };
 }  // namespace raynium

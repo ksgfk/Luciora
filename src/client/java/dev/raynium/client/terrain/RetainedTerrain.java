@@ -69,6 +69,8 @@ public final class RetainedTerrain {
         return view;
     }
     public interface ViewOwner {
-        void raynium$setView(CommandTape.TerrainView view);
+        void raynium$setView(CommandTape.TerrainView view, org.joml.Matrix4fc modelView);
+        CommandTape.TerrainView raynium$view();
+        org.joml.Matrix4fc raynium$modelView();
     }
 }

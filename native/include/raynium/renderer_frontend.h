@@ -12,7 +12,7 @@
 namespace raynium {
 class RendererFrontend final {
 public:
-    RendererFrontend(rn_renderer* owner, RenderChannel& session, Renderer& renderer);
+    RendererFrontend(rn_renderer* owner, RenderChannel& session, Renderer& renderer, const radray::shared_ptr<const SrpPackSource>& defaults);
     ~RendererFrontend();
     bool Submit(const rn_batch_desc& desc, Swapchain* target, rn_submit_result& out);
     bool Wait(uint64_t sequence, int64_t timeoutNs, rn_wait_result& out);
@@ -25,6 +25,9 @@ public:
     bool RemoveTexture(rn_texture* texture);
     bool UploadTexture(const rn_texture_upload_desc& desc);
     bool RegisterPipeline(const rn_pipeline_desc& desc, rn_pipeline*& out);
+    bool ReplaceShaderPacks(std::span<const rn_shader_pack_bytes> blobs);
+    bool RegisterMaterial(std::string_view shader, uint64_t& handle);
+    bool RemoveMaterial(uint64_t handle);
     bool RemovePipeline(rn_pipeline* pipeline);
     bool RemoveQueryPool(rn_query_pool* pool);
     bool Query(rn_query_pool* pool, uint32_t first, std::span<rn_query_sample> samples, rn_wait_result& out);
@@ -56,6 +59,7 @@ private:
     void SampleProgress();
     void Advance(uint64_t done);
     void SettleDeviceLoss();
+    radray::shared_ptr<const SrpPackSource> DecodePack(const rn_shader_pack_bytes& blob);
     void Present(rn_present_outcome outcome);
     bool FailInput(rn_submit_result& out);
 
@@ -80,6 +84,10 @@ private:
     radray::deque<uint64_t> _readbacks;
     radray::array<BatchEnvelope, 2> _envelopes;
     PendingResourceOps _pending;
+    uint64_t _shaderGeneration{};
+    radray::vector<radray::weak_ptr<const SrpPackSource>> _packSources;
+    radray::set<radray::string, std::less<>> _shaderIds;
+    radray::unordered_set<uint64_t> _materialHandles;
     HandleList<rn_texture> _textures;
     HandleList<rn_buffer> _buffers;
     HandleList<rn_pipeline> _pipelines;

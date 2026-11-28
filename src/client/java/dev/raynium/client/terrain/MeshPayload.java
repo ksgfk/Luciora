@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
     /** Render-thread dense slot ID (1..maxSlot) assigned by TerrainResidency while staged/resident; 0 when unassigned. */
     public int slotId;
+    public int logicalBaseVertex;
     public final long epoch;
     private final PinnedBytes vertices;
     public final int vertexCount;

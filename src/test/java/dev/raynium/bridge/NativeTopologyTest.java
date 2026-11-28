@@ -83,7 +83,7 @@ class NativeTopologyTest {
     void rendersTriangleFansLinesStripsAndPixelSizedPoints(NativeEnvironment.Backend api) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime();
-             var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true);
              var source = new NativeRenderPearlTest.Sources();
              var executor = Executors.newSingleThreadExecutor();

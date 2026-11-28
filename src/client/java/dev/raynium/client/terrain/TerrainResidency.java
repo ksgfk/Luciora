@@ -33,6 +33,7 @@ final class TerrainResidency {
     private final ObjectArrayList<SectionPayload> dirtyIndicesScratch = new ObjectArrayList<>();
     private int[] instScratch = new int[4096 * 4];
     private int[] visScratch = new int[4096 * 6];
+    private int[] drawIds = new int[4096 * 2];
     private final BitSet populatedInstances = new BitSet();
     private TerrainCapture.Buffer capture;
     private long epoch, frameId;
@@ -114,6 +115,7 @@ final class TerrainResidency {
             while (cap < neededVis)
                 cap = Math.multiplyExact(cap, 2);
             visScratch = new int[cap];
+            drawIds = new int[cap / 3];
         }
     }
     private static <T> void swapPop(ObjectArrayList<T> list, int index) {
@@ -185,6 +187,7 @@ final class TerrainResidency {
             dirtyIndicesScratch.clear();
             frame.begin(0, 0, 0, indexUploads.size(), 0);
             frame.instancePool(nextInstanceSlot, baseVersion, 0);
+            frame.setVisibleDrawIds(drawIds);
             frame.terrain(albedo, lightmap, capture.anisotropy);
             emitIndexUploads(frame);
             lastReuseFlags = NativeRenderer.REUSE_VISIBLE | NativeRenderer.REUSE_INSTANCES;
@@ -290,9 +293,12 @@ final class TerrainResidency {
         final int[] visArr = visScratch;
         int visCount = 0;
         int visOff = 0;
+        int nextSectionInfo = 0;
         for (int i = 0; i < count; i++) {
             var p = payloads[i];
             int mask = elementMask[i];
+            // Minecraft numbers drawable sections before the native upload budget selects this frame's meshes.
+            int sectionInfo = mask != 0 ? nextSectionInfo++ : -1;
             if (p.uploadedEpoch != epoch && p.stagedFrame != frameId) {
                 long key = SectionPos.asLong(originX[i] >> 4, originY[i] >> 4, originZ[i] >> 4);
                 p = residentBySection.get(key);
@@ -338,6 +344,7 @@ final class TerrainResidency {
                 visArr[visOff + 3] = 0;
                 visArr[visOff + 4] = instance;
                 visArr[visOff + 5] = 1;
+                visibleChanged |= setDrawIds(visCount, l0, sectionInfo);
                 visOff += 6;
                 visCount++;
             }
@@ -352,6 +359,7 @@ final class TerrainResidency {
                 visArr[visOff + 3] = 0;
                 visArr[visOff + 4] = instance;
                 visArr[visOff + 5] = 1;
+                visibleChanged |= setDrawIds(visCount, l1, sectionInfo);
                 visOff += 6;
                 visCount++;
             }
@@ -367,6 +375,7 @@ final class TerrainResidency {
                 visArr[visOff + 3] = sortKey;
                 visArr[visOff + 4] = instance;
                 visArr[visOff + 5] = 1;
+                visibleChanged |= setDrawIds(visCount, l2, sectionInfo);
                 visOff += 6;
                 visCount++;
             }
@@ -391,6 +400,7 @@ final class TerrainResidency {
         if (visCount > 0)
             MemorySegment.copy(visArr, 0, frame.visibleSegment(), JAVA_INT, 0, visOff);
         frame.setVisibleCount(visCount);
+        frame.setVisibleDrawIds(drawIds);
         if (visibleChanged || lastVisCount != visCount || !evicting.isEmpty())
             visibleVersion = frameId;
         if (originsChanged || lastInstanceCapacity != nextInstanceSlot)
@@ -400,6 +410,13 @@ final class TerrainResidency {
         frame.versions(visibleVersion, originsVersion, instancesVersion);
         lastVisCount = visCount;
         lastInstanceCapacity = nextInstanceSlot;
+    }
+    private boolean setDrawIds(int item, MeshPayload mesh, int sectionInfo) {
+        int at = 2 * item;
+        boolean changed = drawIds[at] != mesh.logicalBaseVertex || drawIds[at + 1] != sectionInfo;
+        drawIds[at] = mesh.logicalBaseVertex;
+        drawIds[at + 1] = sectionInfo;
+        return changed;
     }
     record ViewTransition(Runnable submitted, Runnable rollback) {}
     void commit() {

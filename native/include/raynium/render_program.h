@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include <radray/gpu/types.h>
+#include <radray/shader/shader_layout.h>
 #include <radray/types.h>
 #include <raynium/frame_upload.h>
 #include <raynium/resource_uploads.h>
@@ -23,36 +24,32 @@ struct RasterPipelineState {
 class RasterProgram final {
 public:
     radray::vector<radray::byte> ExternalBytes;
+    uint32_t PushId{};
     uint32_t PushBytes{};
     radray::unique_ptr<ShaderProgram> Program;
     radray::unique_ptr<radray::gpu::Shader> Vs;
     radray::unique_ptr<radray::gpu::Shader> Ps;
-    radray::array<radray::shared_ptr<radray::gpu::BindingGroupLayout>, 2> Groups;
+    radray::array<radray::shared_ptr<radray::gpu::BindingGroupLayout>, kRasterBindingGroups> Groups;
     radray::shared_ptr<radray::gpu::BindingGroupLayout> DrawBasesLayout;
+    uint32_t DrawBasesGroup{2};
+    uint32_t DrawBasesSlot{};
     radray::unique_ptr<radray::gpu::PipelineLayout> Layout;
-    radray::array<radray::vector<uint32_t>, 2> Required;
+    radray::array<radray::vector<uint32_t>, kRasterBindingGroups> Required;
     radray::vector<uint32_t> Samplers;
-    radray::array<uint64_t, 2> RequiredMask{};
+    radray::array<uint64_t, kRasterBindingGroups> RequiredMask{};
     uint64_t SamplerMask{};
     bool HasHighBindings{};
+    std::optional<radray::shader::ShaderBindingReference> ResidentFrame;
+    std::optional<radray::shader::ShaderBindingReference> OriginalQuads;
+    bool ReflectedGroups{};
+    std::optional<uint32_t> PerViewSlot;
+    bool BindWorldView(FrameParameterBindings& bindings, radray::RDGPrepareContext& ctx, radray::RDGBufferHandle handle) const;
+
+    bool BindTexture(FrameParameterBindings& groups, radray::RDGPrepareContext& ctx, const rn_texture& texture, radray::RDGTextureHandle handle,
+                     uint16_t slot, uint32_t routing, uint8_t flags, const rn_texture_sampling& sampling) const;
 
     bool RequiresBinding(uint32_t group, uint32_t slot) const noexcept;
     bool HasSampler(uint32_t slot) const noexcept;
 };
 
-class RenderProgramLibrary final {
-public:
-    static bool Create(std::span<const radray::byte> bytes, radray::unique_ptr<RenderProgramLibrary>& result);
-    RasterProgram* GetProgram(
-        radray::gpu::Device& device,
-        std::string_view name,
-        std::span<const radray::byte> external = {});
-
-private:
-    explicit RenderProgramLibrary(radray::vector<radray::byte> bytes);
-
-    radray::vector<radray::byte> _bytes;
-    radray::vector<ShaderPackEntry> _entries;
-    radray::unordered_map<radray::string, radray::unique_ptr<RasterProgram>> _programs;
-};
 }  // namespace raynium

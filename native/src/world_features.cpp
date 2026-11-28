@@ -27,8 +27,8 @@ bool ShaderResourceBindings::Decode(
     std::span<const radray::byte> bindingSpan,
     std::span<const radray::byte> pushData,
     rn_renderer* owner,
-    std::span<const radray::gpu::TextureFormat> colors,
-    const radray::Rect& area) {
+    const RasterPassTargets& targets,
+    const radray::Rect& area, ImmediatePipeline* selected) {
     if (bindingCount > 256 || pushBytes % 4 || bindingSpan.size() != uint64_t(bindingCount) * sizeof(Binding) ||
         pushData.size() < pushBytes || scissorRect.X < area.X || scissorRect.Y < area.Y ||
         uint64_t(scissorRect.X) + scissorRect.Width > uint64_t(area.X) + area.Width ||
@@ -36,11 +36,9 @@ bool ShaderResourceBindings::Decode(
         return false;
     }
     auto* handle = ResolveHandle(owner, pipelineId);
-    Pipeline = handle ? handle->Impl.get() : nullptr;
-    if (!Pipeline || Pipeline->Program->DrawBasesLayout || colors.size() != Pipeline->State.Colors.size()) return false;
-    for (size_t i = 0; i < colors.size(); ++i) {
-        if (colors[i] != Pipeline->State.Colors[i].Format) return false;
-    }
+    Pipeline = handle ? (selected ? selected : handle->Impl.get()) : nullptr;
+    if (!Pipeline || !Pipeline->ResolveProgram() || Pipeline->Program->DrawBasesLayout || !Pipeline->Accepts(targets)) return false;
+    Targets = &targets;
     Scissor = scissorRect;
     BindingBytes = bindingSpan.data();
     Resources = FrameArray<Resource>(memory, bindingCount);
@@ -50,8 +48,8 @@ bool ShaderResourceBindings::Decode(
         r.Kind = b.Kind;
         if (b.Kind == 5) {
             auto* image = ResolveHandle(owner, reinterpret_cast<rn_texture*>(b.Resource));
-            if (!image || !b.Sampling.mip_count || b.Sampling.base_mip >= image->Desc.mip_levels ||
-                b.Sampling.mip_count > image->Desc.mip_levels - b.Sampling.base_mip) {
+            if (!image || !b.Sampling.mip_count || b.Sampling.base_mip >= image->Desc.MipLevels ||
+                b.Sampling.mip_count > image->Desc.MipLevels - b.Sampling.base_mip) {
                 return false;
             }
             r.Texture = image;
@@ -68,6 +66,7 @@ bool ShaderResourceBindings::Decode(
 }
 
 void ShaderResourceBindings::Import(radray::RDGBuilder& graph, FrameTextureImports& imports) {
+    if (Targets->World && Pipeline->Program->PerViewSlot) WorldView = imports.WorldViewBuffer();
     for (auto& r : Resources) {
         if (r.Kind == 5)
             r.ImageHandle = imports.Import(r.Texture);
@@ -77,6 +76,7 @@ void ShaderResourceBindings::Import(radray::RDGBuilder& graph, FrameTextureImpor
 }
 
 void ShaderResourceBindings::Declare(radray::RDGRasterPassBuilder& pass) const {
+    if (WorldView.IsValid()) pass.ReadBuffer(WorldView, radray::gpu::BufferState::CBuffer);
     for (const auto& r : Resources) {
         if (r.Kind == 5)
             pass.ReadTexture(r.ImageHandle);
@@ -85,48 +85,55 @@ void ShaderResourceBindings::Declare(radray::RDGRasterPassBuilder& pass) const {
     }
 }
 
-bool ShaderResourceBindings::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) {
+bool ShaderResourceBindings::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth,
+                                     radray::RDGBufferHandle terrainFrame, radray::RDGBufferHandle originalQuads) {
     auto& slot = ctx.GetSlot();
     auto& device = slot.GetDevice();
-    Pso = Pipeline->Resolve(device, depth);
+    Pso = Pipeline->Resolve(device, depth, *Targets);
     if (!Pso) return false;
     const auto& program = *Pipeline->Program;
     FrameParameterBindings bindings(slot);
+    if (program.ResidentFrame) {
+        if (!terrainFrame.IsValid()) return false;
+        const auto ref = *program.ResidentFrame;
+        bindings.Group(ref.GroupSlot).push_back(FrameConstantBinding(ref.BindingId, ctx.ResolveBuffer(terrainFrame)));
+    }
+    if (program.OriginalQuads) {
+        if (!originalQuads.IsValid()) return false;
+        const auto ref = *program.OriginalQuads;
+        const auto slice = ctx.ResolveBuffer(originalQuads);
+        bindings.Group(ref.GroupSlot).push_back({
+            ref.BindingId, 0, radray::gpu::ShaderTexelBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, radray::gpu::TextureFormat::R32_UINT}});
+    }
     for (size_t i = 0; i < Resources.size(); ++i) {
         const auto& r = Resources[i];
         const auto b = ReadBinding(BindingBytes, i);
         if (r.Kind == 5) {
-            if (program.RequiresBinding(1, b.Slot)) {
-                auto* view = GetSamplingView(device, *r.Texture->Texture, b.Sampling);
-                if (!view) return false;
-                bindings.Group(1).push_back({b.Slot, 0, view});
-            }
-            if (program.HasSampler(b.Slot + 1u)) {
-                auto* sampler = GetTextureSampler(device, b.Format, b.Sampling);
-                if (!sampler) return false;
-                bindings.Group(1).push_back({b.Slot + 1u, 0, sampler});
-            }
+            if (!program.BindTexture(bindings, ctx, *r.Texture, r.ImageHandle, b.Slot, b.Reserved, b.Format, b.Sampling)) return false;
             continue;
         }
+        const uint32_t group = program.ReflectedGroups ? b.Reserved & 0xffffu : uint32_t(r.Kind != 3);
+        if (group >= program.Groups.size()) return false;
         if (r.Kind == 3) {
-            if (program.RequiresBinding(0, b.Slot)) {
+            if (program.RequiresBinding(group, b.Slot)) {
                 auto slice = ctx.ResolveBuffer(r.BufferHandle);
                 slice.Offset += b.Offset;
                 slice.Size = b.Size;
-                bindings.Group(0).push_back(FrameConstantBinding(b.Slot, slice));
+                bindings.Group(group).push_back(FrameConstantBinding(b.Slot, slice));
             }
-        } else if (program.RequiresBinding(1, b.Slot)) {
+        } else if (program.RequiresBinding(group, b.Slot)) {
             auto slice = ctx.ResolveBuffer(r.BufferHandle);
             slice.Offset += b.Offset;
             slice.Size = b.Size;
-            bindings.Group(1).push_back({
+            bindings.Group(group).push_back({
                 b.Slot,
                 0,
                 radray::gpu::ShaderTexelBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, ToTextureFormat(rn_pixel_format(b.Format))},
             });
         }
     }
-    for (uint32_t i = 0; i < 2; ++i) {
+    if (!program.BindWorldView(bindings, ctx, WorldView)) return false;
+    for (uint32_t i = 0; i < program.Groups.size(); ++i) {
         if (!program.Groups[i]) continue;
         auto& group = bindings.Group(i);
         EnsureOrderedBindings(group);
@@ -140,10 +147,10 @@ bool ShaderResourceBindings::Bind(radray::gpu::GraphicsCommandEncoder& enc, Imme
     cache.BindPipeline(enc, Pso);
     cache.SetScissor(enc, Scissor);
     cache.SetStencil(enc, 0);
-    for (uint32_t i = 0; i < 2; ++i) {
+    for (uint32_t i = 0; i < Sets.size(); ++i) {
         if (Sets[i]) cache.BindParameterSet(enc, i, Sets[i]);
     }
-    if (!Push.empty() && !enc.SetPushConstants(0, 0, {Push.data(), Push.size()})) return false;
+    if (!Push.empty() && !enc.SetPushConstants(Pipeline->Program->PushId, 0, {Push.data(), Push.size()})) return false;
     return true;
 }
 
@@ -173,8 +180,8 @@ bool InstancedGeometryFeature::Decode(
     rn_renderer* owner,
     const StaticGeometryRegistry& staticGeometry,
     const TerrainResidency& terrain,
-    std::span<const radray::gpu::TextureFormat> colors,
-    const radray::Rect& area) {
+    const RasterPassTargets& targets,
+    const radray::Rect& area, ImmediatePipeline* selected) {
     static_assert(sizeof(WireRun) == 16);
     wire::Geometry h{};
     if (!wire::ReadRasterHeader(bytes, h) || h.UploadOffset > instanceUploads.size() ||
@@ -187,7 +194,7 @@ bool InstancedGeometryFeature::Decode(
     const auto bindingSpan = bytes.subspan(sizeof(h), size_t(bindingBytes));
     const auto runSpan = bytes.subspan(sizeof(h) + size_t(bindingBytes), size_t(runBytes));
     const auto pushSpan = bytes.subspan(sizeof(h) + size_t(bindingBytes) + size_t(runBytes), size_t(pushAligned));
-    if (!_shader.Decode(memory, h.Pipeline, h.Scissor, h.Bindings, h.Push, bindingSpan, pushSpan, owner, colors, area)) return false;
+    if (!_shader.Decode(memory, h.Pipeline, h.Scissor, h.Bindings, h.Push, bindingSpan, pushSpan, owner, targets, area, selected)) return false;
     _indexPool = &terrain.QuadIndexPool();
     return DecodeRuns(
         memory,

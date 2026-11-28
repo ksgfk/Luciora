@@ -12,11 +12,14 @@
 
 namespace raynium {
 radray::DynamicBufferResidency StreamResidency(size_t bytes) noexcept;
+radray::RDGBufferHandle FrameConstantBuffer(radray::RDGBuilder& graph, std::span<const radray::byte> bytes);
 
 std::span<const radray::byte> FramePushConstants(
     std::pmr::memory_resource& memory,
     std::span<const radray::byte> bytes,
     size_t required);
+
+inline constexpr size_t kRasterBindingGroups = 4;
 
 class FrameParameterBindings final {
 public:
@@ -26,7 +29,7 @@ public:
 private:
     alignas(radray::TransientParameterBinding) radray::array<radray::byte, 32 * sizeof(radray::TransientParameterBinding)> _storage;
     std::pmr::monotonic_buffer_resource _memory;
-    radray::array<std::pmr::vector<radray::TransientParameterBinding>, 2> _groups;
+    radray::array<std::pmr::vector<radray::TransientParameterBinding>, kRasterBindingGroups> _groups;
 };
 
 class ImmediatePassStateCache final {
@@ -44,7 +47,7 @@ private:
     radray::gpu::PipelineLayout* _layout{};
     radray::Rect _scissor{-1, -1, 0, 0};
     uint32_t _stencil{UINT32_MAX};
-    radray::array<radray::gpu::ShaderParameterSet*, 2> _sets{};
+    radray::array<radray::gpu::ShaderParameterSet*, kRasterBindingGroups> _sets{};
     radray::gpu::IndexBufferView _indexView{};
     bool _hasIndexView{};
 };

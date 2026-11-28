@@ -1,65 +1,54 @@
 #include <raynium/output_pass.h>
 
+#include <algorithm>
 #include <cstring>
 #include <utility>
 
 #include <radray/logger.h>
 #include <raynium/frame_upload.h>
+#include <raynium/srp_shader_library.h>
 
 namespace raynium {
-OutputPassResources::OutputPassResources(radray::unique_ptr<Objects> objects)
-    : _objects(std::move(objects)) {}
-
-bool OutputPassResources::Create(
-    radray::gpu::Device& device,
-    std::span<const radray::byte> shaders,
-    radray::unique_ptr<OutputPassResources>& out,
-    radray::Nullable<radray::gpu::PipelineCache*> cache) {
-    if (out) RADRAY_ABORT("Output pass resource output occupied");
-    auto objects = radray::make_unique<Objects>();
-    auto& p = *objects;
-    const bool vk = device.GetBackend() == radray::gpu::GpuBackend::Vulkan;
-    if (!ShaderProgram::Create(shaders, "output", vk ? radray::shader::ShaderTarget::SPIRV : radray::shader::ShaderTarget::DXIL, p.Program)) return false;
-    const auto& artifact = p.Program->Artifact();
-    if (!ValidateOutputShader(artifact)) return false;
-    const radray::gpu::BindingDescriptor bindings[]{
-        {0, radray::gpu::BindingKind::Texture, 1, radray::gpu::ShaderStage::Pixel, radray::gpu::D3D12BindingDescriptor{radray::gpu::BindingRegisterClass::SRV, 0, 0}, radray::gpu::VulkanBindingDescriptor{0, 0}},
-        {1, radray::gpu::BindingKind::CBuffer, 1, radray::gpu::ShaderStage::Pixel, radray::gpu::D3D12BindingDescriptor{radray::gpu::BindingRegisterClass::CBV, 1, 0}, radray::gpu::VulkanBindingDescriptor{0, 1}},
-    };
-    p.Bindings = device.CreateBindingGroupLayout({bindings}).Release();
-    if (!p.Bindings) return false;
-    const radray::gpu::PipelineLayoutGroupDescriptor group{0, p.Bindings.get()};
-    p.Layout = device.CreatePipelineLayout({{&group, 1}, {}}).Release();
-    const auto blob = vk ? radray::gpu::ShaderBlobCategory::SPIRV : radray::gpu::ShaderBlobCategory::DXIL;
-    p.Vs = device.CreateShader({*artifact.FindStageBytecode(radray::shader::ShaderStage::Vertex), blob, radray::gpu::ShaderStage::Vertex}).Release();
-    p.Ps = device.CreateShader({*artifact.FindStageBytecode(radray::shader::ShaderStage::Pixel), blob, radray::gpu::ShaderStage::Pixel}).Release();
-    if (!p.Layout || !p.Vs || !p.Ps) return false;
-    auto primitive = radray::gpu::PrimitiveState::Default();
-    primitive.Cull = radray::gpu::CullMode::None;
-    const auto target = radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::BGRA8_UNORM);
-    p.Pipeline = device.CreateGraphicsPipelineState({
-                                                        .PipelineLayout = p.Layout.get(),
-                                                        .VS = radray::gpu::ShaderEntry{p.Vs.get(), p.Program->Entry(radray::shader::ShaderStage::Vertex)},
-                                                        .PS = radray::gpu::ShaderEntry{p.Ps.get(), p.Program->Entry(radray::shader::ShaderStage::Pixel)},
-                                                        .Primitive = primitive,
-                                                        .MultiSample = radray::gpu::MultiSampleState::Default(),
-                                                        .ColorTargets = {&target, 1},
-                                                        .Cache = cache,
-                                                    })
-                     .Release();
-    if (!p.Pipeline) return false;
-    out = radray::unique_ptr<OutputPassResources>{new OutputPassResources(std::move(objects))};
+bool OutputPassResources::Accepts(const radray::shader::ShaderFamilyLayoutDesc& family) {
+    const auto variant = std::find_if(family.Variants.begin(), family.Variants.end(), [](const auto& v) { return v.Name == "Default"; });
+    if (variant == family.Variants.end() || !variant->DXIL || !variant->SPIRV) return false;
+    const auto& layout = family.SharedLayout;
+    std::optional<radray::shader::ShaderBindingReference> scene, parameters;
+    for (const auto& group : layout.Groups) {
+        for (const auto& entry : group.Bindings) {
+            const auto& binding = entry.Binding;
+            if (binding.Count != 1) continue;
+            const radray::shader::ShaderBindingReference ref{group.GroupSlot, binding.BindingId};
+            if (entry.Name == "SceneColor" && binding.Kind == radray::gpu::BindingKind::Texture) scene = ref;
+            if (entry.Name == "OutputParameters" && binding.Kind == radray::gpu::BindingKind::CBuffer &&
+                entry.BufferByteSize >= 16 && entry.BufferByteSize <= 256 && entry.TypeIndex) {
+                auto field = radray::shader::FindShaderTypeMember(layout.Types, *entry.TypeIndex, "OutputRegion");
+                if (field && field->AbsoluteOffset == 0 && field->Size == 16 &&
+                    field->Kind == radray::shader::ShaderTypeKind::Vector && field->ScalarKind == radray::shader::ShaderScalarKind::SignedInteger)
+                    parameters = ref;
+            }
+        }
+    }
+    if (!scene || !parameters || scene->GroupSlot != parameters->GroupSlot) return false;
+    for (auto* iface : {&*variant->DXIL, &*variant->SPIRV}) {
+        const auto& bindings = iface->ActiveBindings;
+        if (iface->Stages != radray::gpu::ShaderStage::Graphics || !iface->VertexInputs.empty() || !iface->ActivePushConstants.empty() ||
+            bindings.size() != 2 || std::find(bindings.begin(), bindings.end(), *scene) == bindings.end() ||
+            std::find(bindings.begin(), bindings.end(), *parameters) == bindings.end()) return false;
+    }
     return true;
 }
 
 void OutputPassResources::AddPass(
     radray::RDGBuilder& graph,
+    SrpShaderLibrary& shaders,
+    const OutputPassResources* legacy,
     radray::RDGTextureHandle source,
     radray::RDGTextureHandle destination,
     uint32_t width,
     uint32_t height,
     uint32_t sourceMip,
-    bool flip) const {
+    bool flip) {
     const auto constants = graph.CreateDynamicBuffer(
         {.MaxSize = 256, .Usage = radray::gpu::BufferUse::CBuffer},
         radray::RDGUploadSource::Generated(
@@ -77,17 +66,20 @@ void OutputPassResources::AddPass(
         uint32_t Height;
         uint32_t Mip;
         radray::RDGBufferHandle Constants;
+        SrpShaderLibrary* Shaders;
+        radray::gpu::GraphicsPipelineState* Pipeline{};
+        uint32_t Group{};
         radray::gpu::ShaderParameterSet* Parameters{};
     };
     graph.AddRasterPass(
              "Raynium Output",
-             Data{_objects.get(), source, width, height, sourceMip, constants},
+             Data{legacy ? legacy->_objects.get() : nullptr, source, width, height, sourceMip, constants, &shaders},
              +[](const Data& data, radray::RDGRasterPassContext& context) noexcept {
                  auto& encoder = context.GetEncoder();
                  encoder.SetViewport({0, 0, float(data.Width), float(data.Height), 0, 1});
                  encoder.SetScissor({0, 0, data.Width, data.Height});
-                 encoder.BindGraphicsPipelineState(data.PassObjects->Pipeline.get());
-                 encoder.BindShaderParameterSet(0, data.Parameters);
+                 encoder.BindGraphicsPipelineState(data.Pipeline);
+                 encoder.BindShaderParameterSet(data.Group, data.Parameters);
                  encoder.Draw(3, 1, 0, 0);
                  return encoder.IsValid();
              },
@@ -98,11 +90,45 @@ void OutputPassResources::AddPass(
                                                                   .Usage = radray::gpu::TextureViewUsage::Resource,
                                                               });
                  if (!view) return false;
+                 radray::shared_ptr<radray::gpu::BindingGroupLayout> group;
+                 uint32_t sceneId = 0, parametersId = 1;
+                 const auto* pass = data.Shaders->Find("raynium:output", "raynium:immediate");
+                 if (!pass) {
+                     if (const auto* builtin = data.Shaders->Builtin("raynium:output"))
+                         pass = builtin->Find("raynium:immediate", 0);
+                 }
+                 if (pass) {
+                     const auto* asset = pass->Shader.Get().Get();
+                     auto scene = asset->FindBinding("SceneColor");
+                     auto parameters = asset->FindBinding("OutputParameters");
+                     if (!scene || !parameters || scene->Kind != radray::gpu::BindingKind::Texture ||
+                         parameters->Kind != radray::gpu::BindingKind::CBuffer || parameters->BufferByteSize > 256 ||
+                         scene->Reference.GroupSlot != parameters->Reference.GroupSlot) return false;
+                     const auto variant = pass->FindVariant("Default");
+                     if (!variant) return false;
+                     auto layout = data.Shaders->Layout(*pass, *variant).Release();
+                     if (!layout) return false;
+                     data.Group = scene->Reference.GroupSlot;
+                     group = layout->GetGroupLayout(data.Group).Release();
+                     sceneId = scene->Reference.BindingId;
+                     parametersId = parameters->Reference.BindingId;
+                     radray::GraphicsPsoKey key{};
+                     key.Shader = pass->Shader.GetHandle();
+                     key.Variant = *variant;
+                     key.ExplicitLayout = std::move(layout);
+                     key.Primitive.Cull = radray::gpu::CullMode::None;
+                     key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::BGRA8_UNORM));
+                     data.Pipeline = data.Shaders->Graphics(key).Get();
+                 } else if (data.PassObjects) {
+                     group = data.PassObjects->Bindings;
+                     data.Pipeline = data.PassObjects->Pipeline.get();
+                 }
+                 if (!group || !data.Pipeline) return false;
                  const radray::TransientParameterBinding bindings[]{
-                     {0, 0, view.Get()},
-                     FrameConstantBinding(1, context.ResolveBuffer(data.Constants)),
+                     {sceneId, 0, view.Get()},
+                     FrameConstantBinding(parametersId, context.ResolveBuffer(data.Constants)),
                  };
-                 data.Parameters = context.GetSlot().AcquireParameterSet(data.PassObjects->Bindings, bindings).Get();
+                 data.Parameters = context.GetSlot().AcquireParameterSet(group, bindings).Get();
                  return data.Parameters != nullptr;
              })
         .ReadBuffer(constants, radray::gpu::BufferState::CBuffer)

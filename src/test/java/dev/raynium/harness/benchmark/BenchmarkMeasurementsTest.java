@@ -48,9 +48,12 @@ class BenchmarkMeasurementsTest {
         long[] times = new long[19];
         Arrays.fill(times, -1);
         try (var arena = Arena.ofConfined()) {
-            var records = arena.allocate(3L * 152, 8);
+            int stride = 232;
+            var records = arena.allocate(3L * stride, 8);
             for (int i = 0; i < 3; ++i) {
-                var record = records.asSlice(152L * i, 152);
+                var record = records.asSlice((long)stride * i, stride);
+                record.set(ValueLayout.JAVA_LONG, 152, i % 2);
+                record.set(ValueLayout.JAVA_LONG, 168, i);
                 record.set(ValueLayout.JAVA_LONG, 0, i + 1L)
                 ;
                 record.set(ValueLayout.JAVA_INT, 8, i == 1 ? 0 : 1)
@@ -64,9 +67,9 @@ class BenchmarkMeasurementsTest {
             measurements.expect(2);
             measurements.frame(0, 1, 2, 3, times);
             measurements.expect(3);
-            measurements.receive(records.asSlice(0, 152));
-            measurements.receive(records.asSlice(152, 152));
-            measurements.receive(records.asSlice(304, 152));
+            measurements.receive(records.asSlice(0, stride));
+            measurements.receive(records.asSlice(stride, stride));
+            measurements.receive(records.asSlice(2L * stride, stride));
             measurements.frame(1, 1, 2, 3, times);
         }
         var stats = measurements.finish(directory);
@@ -75,6 +78,10 @@ class BenchmarkMeasurementsTest {
         var lines = Files.readAllLines(directory.resolve("frames.csv"));
         assertEquals("300", lines.get(1).split(",")[6]);
         assertEquals("300", lines.get(2).split(",")[6]);
+        var slotRecords = Files.readAllLines(directory.resolve("frame-slot-memory.csv"));
+        assertTrue(slotRecords.get(2).startsWith("0,2,1,0,1,"));
+        assertTrue(slotRecords.get(3).startsWith("1,3,0,0,2,"));
+        assertEquals(3, stats.getAsJsonObject("linearOverflowCallsPerBatch").get("sum").getAsLong());
     }
 
     @Test

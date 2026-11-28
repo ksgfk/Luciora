@@ -1,0 +1,55 @@
+{
+  "id": "raynium:particle",
+  "tags": {
+    "raynium:domain": "raynium:particle"
+  },
+  "passes": [
+    {
+      "lightMode": "raynium:vanilla_forward",
+      "source": "vanilla/particle.hlsl",
+      "stripRules": [
+        { "PHASE": "BOUNDS" },
+        { "PHASE": "TRANSMITTANCE" },
+        { "PHASE": "ACCUMULATE" }
+      ],
+      "minecraftField": "OPAQUE_PARTICLE"
+    },
+    {
+      "lightMode": "raynium:oit_bounds",
+      "source": "vanilla/particle.hlsl",
+      "stripRules": [
+        { "PHASE": "FORWARD" },
+        { "PHASE": "TRANSMITTANCE" },
+        { "PHASE": "ACCUMULATE" }
+      ],
+      "minecraftField": "OIT_PARTICLE/DEPTH_BOUNDS"
+    },
+    {
+      "lightMode": "raynium:oit_transmittance",
+      "source": "vanilla/particle.hlsl",
+      "stripRules": [
+        { "PHASE": "FORWARD" },
+        { "PHASE": "BOUNDS" },
+        { "PHASE": "ACCUMULATE" }
+      ],
+      "minecraftField": "OIT_PARTICLE/TRANSMITTANCE"
+    },
+    {
+      "lightMode": "raynium:oit_accumulate",
+      "source": "vanilla/particle.hlsl",
+      "stripRules": [
+        { "PHASE": "FORWARD" },
+        { "PHASE": "BOUNDS" },
+        { "PHASE": "TRANSMITTANCE" }
+      ],
+      "minecraftField": "OIT_PARTICLE/ACCUMULATE"
+    }
+  ],
+  "minecraft": {
+    "attributes": {
+      "IMMEDIATE": ["Position", "UV0", "Color", "UV2"],
+      "INSTANCED": ["CornerPos", "CornerUvMask", "InstPosScale", "InstRot", "InstUvRect", "InstColor", "InstUV2"]
+    },
+    "instanceMode": "particle"
+  }
+}

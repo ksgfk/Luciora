@@ -156,6 +156,7 @@ public:
     radray::array<radray::vector<radray::VisibleMeshDrawCommand>, 3> OitIndirectReps;
     bool Oit{};
     bool Wireframe{};
+    uint32_t CompatLayers{};
     bool HasAnyDraws{};
     uint32_t TotalIndirectArguments{};
 
@@ -195,6 +196,8 @@ public:
     bool PooledInstances{};
     radray::array<SlotPromotedBuffer, 3> ArgumentBuffers;
     radray::vector<rn_visible_item> Visible;
+    radray::vector<rn_terrain_draw_ids> DrawIds;
+    bool HasDrawIds{};
     radray::vector<rn_instance> Instances;
     radray::array<radray::vector<uint32_t>, 3> LayerItems;
     uint64_t MaxInstanceEnd{};
@@ -218,6 +221,13 @@ struct SlotUploads {
 
 // ABI payloads are borrowed until synchronous RDG Prepare; no borrow is used by Wait or cleanup.
 struct TerrainFrame {
+    struct LogicalInstance {
+        rn_instance Instance;
+        uint32_t OriginalInstance, OriginalVertex, PhysicalVertex, QuadOffset;
+    };
+    static_assert(sizeof(LogicalInstance) == 32);
+    radray::array<std::span<const LogicalInstance>, 3> LogicalInstances;
+    radray::array<std::span<const uint32_t>, 3> OriginalQuads;
     const TerrainViewDrawData* Draws{};
     std::pmr::vector<GeometryUpload>* Geometry{};
     std::span<const rn_instance> Instances;
@@ -270,6 +280,7 @@ public:
     bool ResyncQuadMeshes();
 
 private:
+    bool BuildLogicalInputs(uint32_t layer, SlotUploads slot, TerrainFrame& frame) const;
     struct RetiredTerrainAllocations {
         radray::vector<radray::VertexBufferSubAllocation> Vertices;
         radray::vector<radray::IndexBufferSubAllocation> Indices;

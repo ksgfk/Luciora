@@ -1,0 +1,111 @@
+--- a/include/radray/runtime/frame_slot.h
++++ b/include/radray/runtime/frame_slot.h
+@@ -94,6 +94,10 @@
+         }
+     }
+ 
++    struct AllocationCounts { uint64_t Calls{}, Bytes{}; };
++    struct MemoryUsage { uint64_t InitialBytes{}; AllocationCounts LinearOverflow, ScratchGrowth; };
++    MemoryUsage GetMemoryUsage() const noexcept { return {_initialBytes, _linearUpstream.Counts, _scratchUpstream.Counts}; }
++
+     // 帧内线性存储，首次访问按需申请初始缓冲；外部容器须在帧对象清理前销毁。
+     // 不得 release 此资源；槽回收先析构对象再重置存储，保留初始缓冲；下一帧重新获取资源引用。
+     std::pmr::memory_resource& GetMemoryResource();
+@@ -141,6 +145,23 @@
+     vector<unique_ptr<gpu::CommandBuffer>> _commands;
+     HeapMemoryResource _memoryHeap;
+     std::pmr::memory_resource& _memoryUpstream;
++    class CountingResource final : public std::pmr::memory_resource {
++    public:
++        explicit CountingResource(std::pmr::memory_resource& upstream) noexcept : _upstream(upstream) {}
++        AllocationCounts Counts{};
++    private:
++        void* do_allocate(size_t bytes, size_t alignment) override {
++            void* result = _upstream.allocate(bytes, alignment);
++            ++Counts.Calls;
++            Counts.Bytes += bytes;
++            return result;
++        }
++        void do_deallocate(void* data, size_t bytes, size_t alignment) override { _upstream.deallocate(data, bytes, alignment); }
++        bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
++        std::pmr::memory_resource& _upstream;
++    };
++    CountingResource _linearUpstream{_memoryUpstream}, _scratchUpstream{_memoryUpstream};
++    uint64_t _initialBytes{};
+     std::pmr::unsynchronized_pool_resource _scratchPool;
+     const size_t _initialCapacity{128 * 1024};
+     Nullable<void*> _initialBuffer{nullptr};
+--- a/src/frame_slot.cpp
++++ b/src/frame_slot.cpp
+@@ -110,7 +110,7 @@
+ FrameSlot::FrameSlot(DeviceContext& device, uint32_t index, unique_ptr<gpu::CommandAllocator> allocator, Nullable<std::pmr::memory_resource*> memoryUpstream)
+     : _device(device), _allocator(std::move(allocator)), _parameterSets(device.GetDevice()),
+       _memoryUpstream(memoryUpstream ? *memoryUpstream : _memoryHeap),
+-      _scratchPool(std::pmr::pool_options{.max_blocks_per_chunk = 4096, .largest_required_pool_block = 64 * 1024}, &_memoryUpstream), _index(index) {}
++      _scratchPool(std::pmr::pool_options{.max_blocks_per_chunk = 4096, .largest_required_pool_block = 64 * 1024}, &_scratchUpstream), _index(index) {}
+ 
+ FrameSlot::~FrameSlot() noexcept {
+     ResetCommandStorage();
+@@ -142,8 +142,9 @@
+     if (!_memory) {
+         auto* buffer = _memoryUpstream.allocate(_initialCapacity, alignof(std::max_align_t));
+         auto cleanup = MakeScopeGuard([&]() noexcept { _memoryUpstream.deallocate(buffer, _initialCapacity, alignof(std::max_align_t)); });
+-        _memory.emplace(buffer, _initialCapacity, &_memoryUpstream);
++        _memory.emplace(buffer, _initialCapacity, &_linearUpstream);
+         _initialBuffer = buffer;
++        _initialBytes = _initialCapacity;
+         cleanup.Dismiss();
+     }
+     return *_memory;
+@@ -194,7 +195,10 @@
+             object->Destroy(object);
+         }
+     }
+-    if (_memory) _memory.emplace(_initialBuffer.Get(), _initialCapacity, &_memoryUpstream);
++    _initialBytes = 0;
++    _linearUpstream.Counts = {};
++    _scratchUpstream.Counts = {};
++    if (_memory) _memory.emplace(_initialBuffer.Get(), _initialCapacity, &_linearUpstream);
+ }
+ 
+ MeshPassSortMode MeshPassFrameDrawList::GetSortMode() const noexcept {
+--- a/include/radray/runtime/mapped_buffer_pages.h
++++ b/include/radray/runtime/mapped_buffer_pages.h
+@@ -43,6 +43,11 @@
+     // 只能在包含这些页的命令正常提交后调用。
+     void CommitSubmittedStates() noexcept;
+     uint64_t GetCapacity() const noexcept;
++    uint64_t GetUsedBytes() const noexcept {
++        uint64_t used = 0;
++        for (const auto& page : _pages) used += page.Cursor;
++        return used;
++    }
+     gpu::Device& GetDevice() const noexcept;
+ 
+ protected:
+--- a/include/radray/runtime/render_graph_pipeline.h
++++ b/include/radray/runtime/render_graph_pipeline.h
+@@ -38,6 +38,9 @@
+     void Record(FrameSlot& slot) noexcept final;
+     bool Submit(FrameSlot& slot) noexcept final;
+     void OnSlotRetired(FrameSlot& slot, bool deviceLost) noexcept final;
++    struct UploadPageUsage { uint64_t StagingUsed, StagingCapacity, DynamicUsed, DynamicCapacity; };
++    UploadPageUsage GetUploadPageUsage(const FrameSlot& slot) const noexcept;
++
+     // BeginFrame 后设置，仅应用于本次提交。
+     void SetGpuProfiling(FrameSlot& slot, RDGGpuProfilingMode mode, uint64_t userSequence) noexcept;
+     // 快照属于已完成的槽，有效至该槽下一次 Prepare。
+--- a/src/render_graph_pipeline.cpp
++++ b/src/render_graph_pipeline.cpp
+@@ -92,6 +92,11 @@
+         ReadbackState = gpu::BufferState::Undefined;
+     }
+     QueryCount = count;
++}
++
++RenderGraphFramePipeline::UploadPageUsage RenderGraphFramePipeline::GetUploadPageUsage(const FrameSlot& slot) const noexcept {
++    const auto& state = *_slotStates[slot.GetIndex()];
++    return {state.Staging.GetUsedBytes(), state.Staging.GetCapacity(), state.Dynamic.GetUsedBytes(), state.Dynamic.GetCapacity()};
+ }
+ 
+ void RenderGraphFramePipeline::SetGpuProfiling(FrameSlot& slot, RDGGpuProfilingMode mode, uint64_t sequence) noexcept {

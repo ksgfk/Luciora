@@ -1,11 +1,32 @@
 accessWidener v2 official
+accessible field com/mojang/blaze3d/framegraph/FrameGraphBuilder passes Ljava/util/List;
+accessible class com/mojang/blaze3d/framegraph/FrameGraphBuilder$Handle
+accessible field com/mojang/blaze3d/framegraph/FrameGraphBuilder$Handle holder Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder$VirtualResource;
+accessible class com/mojang/blaze3d/framegraph/FrameGraphBuilder$VirtualResource
+accessible class com/mojang/blaze3d/framegraph/FrameGraphBuilder$InternalVirtualResource
+accessible field com/mojang/blaze3d/framegraph/FrameGraphBuilder$InternalVirtualResource id I
+accessible field com/mojang/blaze3d/framegraph/FrameGraphBuilder$InternalVirtualResource descriptor Lcom/mojang/blaze3d/resource/ResourceDescriptor;
+accessible field com/mojang/blaze3d/framegraph/FrameGraphBuilder$InternalVirtualResource physicalResource Ljava/lang/Object;
+accessible class com/mojang/blaze3d/framegraph/FrameGraphBuilder$Pass
+accessible field com/mojang/blaze3d/framegraph/FrameGraphBuilder$Pass resourcesToAcquire Ljava/util/List;
+accessible field com/mojang/blaze3d/framegraph/FrameGraphBuilder$Pass resourcesToRelease Ljava/util/BitSet;
+accessible field com/mojang/blaze3d/framegraph/FrameGraphBuilder$Pass requiredResourceIds Ljava/util/BitSet;
+accessible field com/mojang/blaze3d/framegraph/FrameGraphBuilder$Pass task Ljava/lang/Runnable;
+accessible field net/minecraft/server/packs/VanillaPackResources resourceLayers Ljava/util/List;
 accessible class com/mojang/blaze3d/vertex/UberGpuBuffer$StagedAllocationEntry
+accessible class net/minecraft/client/renderer/chunk/SectionRenderDispatcher$SectionUberBuffers
 accessible field com/mojang/renderpearl/frontend/FrontendGpuSurface hasImageAcquired Z
 accessible field com/mojang/renderpearl/frontend/FrontendGpuSurface hasBlittedTexture Z
 accessible field com/mojang/renderpearl/frontend/FrontendRenderPass backend Lcom/mojang/renderpearl/backend/api/RenderPassBackend;
 accessible field com/mojang/renderpearl/frontend/FrontendRenderPass isClosed Z
+accessible field com/mojang/renderpearl/frontend/FrontendRenderPass boundPipeline Lcom/mojang/renderpearl/frontend/FrontendRenderPipeline;
+accessible field com/mojang/renderpearl/frontend/FrontendRenderPass constantsPushed Z
+accessible field com/mojang/renderpearl/frontend/FrontendRenderPass pushedDebugGroups I
+accessible field com/mojang/renderpearl/frontend/FrontendRenderPass vertexBuffers [Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;
 accessible field net/minecraft/client/renderer/oit/OitRenderPassProvider$Parameters depthBoundsTargetView Lcom/mojang/renderpearl/api/textures/GpuTextureView;
 accessible field net/minecraft/client/renderer/oit/OitRenderPassProvider$Parameters transmittanceTargetViews [Lcom/mojang/renderpearl/api/textures/GpuTextureView;
+accessible field net/minecraft/client/renderer/oit/OitRenderPassProvider$Parameters accumulateTargetView Lcom/mojang/renderpearl/api/textures/GpuTextureView;
+accessible field net/minecraft/client/renderer/oit/OitRenderPassProvider$Parameters depthTextureView Lcom/mojang/renderpearl/api/textures/GpuTextureView;
 accessible class net/minecraft/client/renderer/feature/RenderTypeFeatureRenderer$Group
 accessible class net/minecraft/client/renderer/feature/QuadParticleFeatureRenderer$PreparedGroup
 accessible method net/minecraft/client/renderer/feature/QuadParticleFeatureRenderer$PreparedGroup <init> (Ljava/util/Map;Ljava/util/Map;Z)V
@@ -14,4 +35,5 @@ accessible field net/minecraft/client/renderer/state/level/QuadParticleRenderSta
 accessible field net/minecraft/client/renderer/state/level/QuadParticleRenderState$Storage intValues [I
 accessible field net/minecraft/client/renderer/state/level/QuadParticleRenderState$Storage currentParticleIndex I
 accessible class net/minecraft/client/resources/model/ModelManager$ReloadState
+accessible class net/minecraft/client/renderer/ShaderManager$PendingResults
 accessible field net/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection uploadedTime J

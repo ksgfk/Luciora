@@ -30,10 +30,11 @@ public:
     static bool Create(
         radray::DeviceContext& device,
         std::span<const radray::byte> shaders,
+        const radray::shared_ptr<const SrpPackSource>& defaults,
         uint32_t flags,
         radray::unique_ptr<Renderer>& out);
-    RenderProgramLibrary& Programs() noexcept;
     ModularFramePipeline& Pipeline() noexcept;
+    bool SetActiveWorldRenderer(std::string_view id) { return _pipeline->WorldRenderers().SetActive(id); }
     BufferPool& Buffers() noexcept;
     bool SubmitFrame(
         rn_renderer* owner,

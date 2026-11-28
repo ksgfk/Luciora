@@ -200,6 +200,7 @@ public final class TerrainCapture {
             hasProjection = true;
         }
     }
+    public static org.joml.Matrix4fc worldProjection() { return hasProjection ? capturedProjection : null; }
     public static void removed(SectionPayload payload) {
         var current = events;
         if (active && payload != null && payload.epoch == current.epoch)

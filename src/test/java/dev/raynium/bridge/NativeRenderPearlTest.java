@@ -32,10 +32,12 @@ import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
 import dev.raynium.client.renderpearl.CommandTape;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
+import dev.raynium.client.renderpearl.ShaderOrigins;
 import dev.raynium.client.renderpearl.TerrainTestPass;
 import dev.raynium.harness.catalog.VanillaPipelineCatalog;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.JarURLConnection;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -43,6 +45,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -55,6 +58,8 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.jar.JarEntry;
+import net.minecraft.client.renderer.BindGroupLayouts;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import org.joml.Matrix4f;
@@ -70,7 +75,31 @@ class NativeRenderPearlTest {
 
     static final class Sources implements ShaderSource {
         private final Map<Identifier, CachedIncludeSource> includes = new ConcurrentHashMap<>();
-        private String load(Identifier id, String path) {
+        private final Map<Identifier, String> overrides;
+
+        Sources() { this(Map.of()); }
+
+        Sources(Map<Identifier, String> overrides) {
+            this.overrides = overrides;
+            try {
+                var url = Objects.requireNonNull(getClass().getResource("/assets/minecraft/shaders/core/entity.vsh"));
+                var connection = (JarURLConnection)url.openConnection();
+                connection.setUseCaches(false);
+                try (var jar = connection.getJarFile()) {
+                    var files = new HashSet<Identifier>();
+                    jar.stream().filter(entry -> !entry.isDirectory()).map(JarEntry::getName).filter(name -> name.startsWith("assets/minecraft/shaders/"))
+                        .map(name -> Identifier.withDefaultNamespace(name.substring("assets/minecraft/".length())))
+                        .filter(file -> !overrides.containsKey(file)).forEach(files::add);
+                    ShaderOrigins.attach(this, files);
+                }
+            } catch (IOException failure) {
+                throw new UncheckedIOException(failure);
+            }
+        }
+
+        String load(Identifier id, String path) {
+            var override = overrides.get(Identifier.fromNamespaceAndPath(id.getNamespace(), "shaders/" + path));
+            if (override != null) return override;
             String resource = "/assets/" + id.getNamespace() + "/shaders/" + path;
             try (var stream = getClass().getResourceAsStream(resource)) {
                 if (stream == null)
@@ -94,7 +123,7 @@ class NativeRenderPearlTest {
         }
     }
 
-    private static final ShaderSource PUSH_SHADER = new ShaderSource() {
+    static final ShaderSource PUSH_SHADER = new ShaderSource() {
         public String getShader(Identifier id, ShaderType stage) {
             return stage == ShaderType.VERTEX ? "#version 450\nvoid main(){vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}" : "#version 450\nlayout(push_constant) uniform Push {vec4 tint;} pc;layout(location=0) out vec4 color;void main(){color=pc.tint;}";
         }
@@ -104,23 +133,19 @@ class NativeRenderPearlTest {
         public void close() {}
     };
 
+    static RenderPipeline.Builder pushPipeline() {
+        var id = Identifier.parse("raynium:push");
+        return RenderPipeline.builder().withLocation(Identifier.parse("raynium:test_push")).withVertexShader(id).withFragmentShader(id)
+            .withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withColorTargetState(ColorTargetState.DEFAULT);
+    }
+
     @ParameterizedTest
     @EnumSource(NativeEnvironment.Backend.class)
     void cachedOverrideAndPushConstantsReachEveryPixel(NativeEnvironment.Backend api) throws Exception {
-        var tools = Path.of(System.getProperty("raynium.shader.tools-dir", "build/phase2-shader-tools"));
-        boolean compile = Files.isRegularFile(tools.resolve("compile_shader_override.py"));
-        Optional<Path> shaderToolsDir = compile ? Optional.of(tools.toAbsolutePath()) : Optional.empty();
-        if (!compile) {
-            var file = directory.resolve(".raynium/shader-cache/v2/p_d779a21df300c379715d535179c58a0b72dd8f3e6e06f792d266448ca3c0fa91.zip");
-            Files.createDirectories(file.getParent());
-            try (var in = getClass().getResourceAsStream("/shaders/push-color.zip")) {
-                Files.copy(Objects.requireNonNull(in), file);
-            }
-        }
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
-             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var device = new RayniumGpuDevice(runtime, renderer, true, directory, shaderToolsDir); var executor = Executors.newSingleThreadExecutor()) {
-            var builder = RenderPipeline.builder().withLocation(Identifier.parse("raynium:test_push")).withVertexShader(Identifier.parse("raynium:push")).withFragmentShader(Identifier.parse("raynium:push")).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withColorTargetState(ColorTargetState.DEFAULT);
+             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+             var device = new RayniumGpuDevice(runtime, renderer, true, directory); var executor = Executors.newSingleThreadExecutor()) {
+            var builder = pushPipeline();
             assertNull(device.compilePipeline(builder.withPushConstantSize(4).build(), PUSH_SHADER, executor).join().finishCompile());
             var pending = device.compilePipeline(builder.withPushConstantSize(16).build(), PUSH_SHADER, executor).join();
             var wrongThread = executor.submit(() -> assertThrows(IllegalStateException.class, pending::finishCompile));
@@ -247,16 +272,11 @@ class NativeRenderPearlTest {
     @ParameterizedTest
     @EnumSource(NativeEnvironment.Backend.class)
     void preservesFragmentCoordinatesFacingAndSignedTexels(NativeEnvironment.Backend api) throws Exception {
-        var cached = directory.resolve(".raynium/shader-cache/v2/p_49cf3552c9aea8388d4a100678886d6bf2f552a31d2bf77425cc03aba0fbc5a8.zip");
-        Files.createDirectories(cached.getParent());
-        try (var in = getClass().getResourceAsStream("/shaders/coordinates.zip")) {
-            Files.copy(Objects.requireNonNull(in), cached);
-        }
         var layout = BindGroupLayout.builder().withUniform("Rows", UniformType.COMBINED_IMAGE_SAMPLER).withUniform("Faces", UniformType.TEXEL_BUFFER, GpuFormat.R8_SINT).build();
         var id = Identifier.parse("raynium:coordinates");
         var builder = RenderPipeline.builder().withLocation(id).withVertexShader(id).withFragmentShader(id).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withColorTargetState(ColorTargetState.DEFAULT);
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
-             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true, directory); var sources = new Sources(); var executor = Executors.newSingleThreadExecutor()) {
             assertNull(device.compilePipeline(builder.build(), sources, executor).join().finishCompile());
             var wrongLayout = BindGroupLayout.builder().withUniform("Rows", UniformType.COMBINED_IMAGE_SAMPLER).withUniform("Faces", UniformType.TEXEL_BUFFER, GpuFormat.R8_UINT).build();
@@ -340,7 +360,7 @@ class NativeRenderPearlTest {
         var mipOne = spriteConstants(1);
         var mipZero = spriteConstants(0);
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
-             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true); var sources = new Sources(); var executor = Executors.newSingleThreadExecutor();
              var shader = device.compilePipeline(RenderPipelines.ANIMATE_SPRITE_BLIT, sources, executor).join().finishCompile();
              var image = renderer.createTexture(4, 4, 2, NativeTexture.Format.RGBA8);
@@ -387,6 +407,238 @@ class NativeRenderPearlTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(NativeEnvironment.Backend.class)
+    void interpolatesAtlasFramesFromNonzeroFirstVertexAfterShaderOverride(NativeEnvironment.Backend api) throws IOException {
+        var pipeline = RenderPipelines.ANIMATE_SPRITE_INTERPOLATE;
+        var vertex = pipeline.getShaders().get(ShaderType.VERTEX);
+        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
+             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+             var device = new RayniumGpuDevice(runtime, renderer, true, directory); var sources = new Sources();
+             var override = new Sources(Map.of(ShaderType.VERTEX.idConverter().idToFile(vertex), sources.getShader(vertex, ShaderType.VERTEX) + "\n// GLSL atlas override\n"));
+             var baked = device.compilePipeline(pipeline, sources, Runnable::run).join().finishCompile();
+             var translated = device.compilePipeline(pipeline, override, Runnable::run).join().finishCompile();
+             var current = renderer.createTexture(1, 1, 1, NativeTexture.Format.RGBA8); var currentView = device.createTextureView(current);
+             var next = renderer.createTexture(1, 1, 1, NativeTexture.Format.RGBA8); var nextView = device.createTextureView(next);
+             var target = device.createTexture("sprite animation", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 4, 1, 1, 1);
+             var output = device.createTextureView(target);
+             var sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty());
+             var info = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM, spriteConstants(0));
+             var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 16)) {
+            current.upload(0, 0, 0, 1, 1, new byte[]{(byte) 200, 0, 0, -1});
+            next.upload(0, 0, 0, 1, 1, new byte[]{0, (byte) 200, 0, -1});
+            var encoder = device.createCommandEncoder();
+            try (var pass = encoder.createRenderPass(() -> "atlas interpolation", output, Optional.of(new Vector4f(0)))) {
+                for (int x = 0; x < 4; ++x) {
+                    pass.setPipeline(x < 2 ? baked : translated);
+                    pass.setUniform("SpriteAnimationInfo", info);
+                    pass.setUniform("CurrentSprite", currentView, sampler);
+                    pass.setUniform("NextSprite", nextView, sampler);
+                    pass.enableScissor(x, 0, 1, 1);
+                    int progress = x % 2 == 0 ? 250 : 750;
+                    pass.draw(6, 1, progress << 3, 0);
+                }
+            }
+            encoder.copyTextureToBuffer(target, read, 0, () -> {}, 0);
+            try (var fence = encoder.createFence()) {
+                encoder.submit();
+                assertTrue(fence.awaitCompletion(-1));
+            }
+            try (var mapped = read.slice().map(true, false)) {
+                for (int x = 0; x < 4; ++x)
+                    assertEquals(x % 2 == 0 ? 0xff003296 : 0xff009632, mapped.data().getInt(4 * x), "sprite pixel " + x);
+            }
+        }
+    }
+
+    private static ByteBuffer guiTriangle(boolean textured, int color) {
+        var data = ByteBuffer.allocateDirect(3 * (textured ? 24 : 16)).order(ByteOrder.nativeOrder());
+        for (float[] xy : new float[][] {{-1, -1}, {3, -1}, {-1, 3}}) {
+            data.putFloat(xy[0]).putFloat(xy[1]).putFloat(0);
+            if (textured) data.putFloat(xy[0]).putFloat(0.5f);
+            data.putInt(color);
+        }
+        return data.flip();
+    }
+
+    @ParameterizedTest
+    @EnumSource(NativeEnvironment.Backend.class)
+    void guiReplacementUsesItsActiveUniformGroup(NativeEnvironment.Backend api) throws Exception {
+        String descriptor = """
+            {"id":"raynium:gui","passes":[{"lightMode":"raynium:immediate","source":"gui.hlsl"}]}
+            """;
+        String hlsl = """
+            #pragma radray_keyword_group TEXTURE "SOLID" "SAMPLED"
+            [[vk::binding(6,0)]] cbuffer DynamicTransforms : register(b6,space0) { float4 Tint; };
+            [shader("vertex")] float4 VSMain(float3 pos:TEXCOORD0):SV_Position { return float4(pos,1); }
+            [shader("pixel")] float4 PSMain():SV_Target0 { return Tint; }
+            """;
+        var pipeline = RenderPipeline.builder(RenderPipelines.GUI_SNIPPET).withLocation(Identifier.parse("fixture:gui_layout"))
+            .withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
+        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), org.slf4j.LoggerFactory.getLogger("gui-layout"));
+             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+             var device = new RayniumGpuDevice(runtime, renderer, true, directory); var vanilla = new Sources()) {
+            var pack = env.compileShaderPack(descriptor, Map.of("gui.hlsl", hlsl.getBytes(StandardCharsets.UTF_8)), List.of(), directory.resolve("gui.rnsp"));
+            device.replaceShaderPacks(List.of(pack));
+            try (var shader = device.compilePipeline(pipeline, vanilla, Runnable::run).join().finishCompile();
+                 var tint = NativeWorldFeaturesTest.makeUbo(device, 16, b -> b.putVec4(0, 1, 0, 1));
+                 var vertices = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, guiTriangle(false, 0xff0000ff));
+                 var target = device.createTexture("GUI override", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 1, 1, 1, 1);
+                 var view = device.createTextureView(target); var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 4)) {
+                assertNotNull(shader);
+                var encoder = device.createCommandEncoder();
+                try (var pass = encoder.createRenderPass(() -> "GUI override", view, Optional.of(new Vector4f(1, 0, 0, 1)))) {
+                    pass.setPipeline(shader);
+                    pass.setUniform("DynamicTransforms", tint);
+                    pass.setVertexBuffer(0, vertices.slice());
+                    pass.draw(3, 1, 0, 0);
+                }
+                encoder.copyTextureToBuffer(target, read, 0, () -> {}, 0);
+                try (var fence = encoder.createFence()) {
+                    encoder.submit();
+                    assertTrue(fence.awaitCompletion(-1));
+                }
+                try (var mapped = read.slice().map(true, false)) {
+                    assertEquals(0xff00ff00, mapped.data().order(ByteOrder.LITTLE_ENDIAN).getInt(0));
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(NativeEnvironment.Backend.class)
+    void glslIncludesAndSharedUniformsSurviveDiskReload(NativeEnvironment.Backend api) throws Exception {
+        var id = Identifier.parse("fixture:gui");
+        var pipeline = RenderPipeline.builder(RenderPipelines.GUI_SNIPPET).withLocation(id).withVertexShader(id).withFragmentShader(id)
+            .withShaderDefine("TINT").withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
+        String header = "layout(std140) uniform DynamicTransforms { mat4 transform; vec4 tint; };\n";
+        var leaf = Identifier.parse("fixture:shaders/include/leaf.glsl");
+        var files = new java.util.HashMap<>(Map.of(
+            Identifier.parse("fixture:shaders/gui.vsh"), """
+                #version 450
+                #include <fixture:block.glsl>
+                layout(location=3) in vec3 Position;
+                layout(location=7) in vec4 Color;
+                layout(location=5) out vec4 varyingColor;
+                void main(){ gl_Position=transform*vec4(Position,1); varyingColor=Color; }
+                """,
+            Identifier.parse("fixture:shaders/gui.fsh"), """
+                #version 450
+                #include <fixture:block.glsl>
+                #ifdef TINT
+                #include <fixture:tint.glsl>
+                #else
+                #include <fixture:missing.glsl>
+                #endif
+                layout(location=5) in vec4 interpolated;
+                layout(location=0) out vec4 FragColor;
+                void main(){ FragColor=interpolated*tint*CHANNEL; }
+                """,
+            Identifier.parse("fixture:shaders/include/block.glsl"), header,
+            Identifier.parse("fixture:shaders/include/tint.glsl"), "#include <fixture:leaf.glsl>\n",
+            leaf, "#define CHANNEL vec4(1,0,0,1)\n"));
+        Path cache = directory.resolve(".raynium/shader-cache/v3");
+        var payload = NativeTestSupport.locate(directory);
+        for (int run = 0; run < 4; ++run) {
+            if (run == 2) {
+                try (var archives = Files.list(cache)) {
+                    Files.write(archives.findFirst().orElseThrow(), new byte[] {1, 2, 3});
+                }
+            }
+            if (run == 3) files.put(leaf, "#define CHANNEL vec4(0,1,0,1)\n");
+            try (var env = new NativeEnvironment(payload, api, NativeTestSupport.validation(), org.slf4j.LoggerFactory.getLogger("glsl-include-test"));
+                 var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+                 var device = new RayniumGpuDevice(runtime, renderer, true, directory); var sources = new Sources(files);
+                 var shader = device.compilePipeline(pipeline, sources, Runnable::run).join().finishCompile();
+                 var ubo = NativeWorldFeaturesTest.makeUbo(device, 80, b -> b.putMat4f(new Matrix4f()).putVec4(1f / 3, 2f / 3, 1, 1));
+                 var vertices = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, guiTriangle(false, 0xffffffff));
+                 var target = device.createTexture("GLSL", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 2, 1, 1, 1);
+                 var view = device.createTextureView(target); var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 8)) {
+                assertNotNull(shader);
+                var encoder = device.createCommandEncoder();
+                try (var pass = encoder.createRenderPass(() -> "shared uniform", view, Optional.of(new Vector4f(0, 0, 1, 1)))) {
+                    pass.setPipeline(shader);
+                    pass.setUniform("DynamicTransforms", ubo);
+                    pass.setVertexBuffer(0, vertices.slice());
+                    pass.draw(3, 1, 0, 0);
+                }
+                encoder.copyTextureToBuffer(target, read, 0, () -> {}, 0);
+                try (var fence = encoder.createFence()) {
+                    encoder.submit();
+                    assertTrue(fence.awaitCompletion(-1));
+                }
+                try (var mapped = read.slice().map(true, false)) {
+                    int expected = run == 3 ? 0xff00aa00 : 0xff000055;
+                    for (int offset : List.of(0, 4)) assertEquals(expected, mapped.data().order(ByteOrder.LITTLE_ENDIAN).getInt(offset));
+                }
+                try (var archives = Files.list(cache)) {
+                    assertEquals(run == 3 ? 2 : 1, archives.filter(p -> p.toString().endsWith(".zip")).count());
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(NativeEnvironment.Backend.class)
+    void guiFamilySamplesModulatesAndDiscards(NativeEnvironment.Backend api) throws Exception {
+        var solid = RenderPipeline.builder(RenderPipelines.GUI_SNIPPET).withLocation(Identifier.parse("raynium:gui_solid_test"))
+            .withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
+        var textured = RenderPipeline.builder(RenderPipelines.GUI_TEXTURED_SNIPPET).withLocation(Identifier.parse("raynium:gui_texture_test"))
+            .withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
+        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), org.slf4j.LoggerFactory.getLogger("gui-test"));
+             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+             var device = new RayniumGpuDevice(runtime, renderer, true); var sources = new Sources(); var executor = Executors.newSingleThreadExecutor();
+             var solidPipeline = device.compilePipeline(solid, sources, executor).join().finishCompile();
+             var texturePipeline = device.compilePipeline(textured, sources, executor).join().finishCompile();
+             var projection = NativeWorldFeaturesTest.makeUbo(device, 64, b -> b.putMat4f(new Matrix4f()));
+             var transforms = NativeWorldFeaturesTest.makeUbo(device, 192, b -> b.putMat4f(new Matrix4f()).putMat4f(new Matrix4f()).putVec4(0.5f, 1, 0.5f, 1).putVec3(0, 0, 0));
+             var opaque = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, guiTriangle(false, 0xff8040c0));
+             var transparent = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, guiTriangle(false, 0x008040c0));
+             var sampled = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, guiTriangle(true, 0xff8040c0));
+             var image = renderer.createTexture(2, 1, 1, NativeTexture.Format.RGBA8); var imageView = device.createTextureView(image);
+             var sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty());
+             var target = device.createTexture("GUI", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 4, 1, 1, 1);
+             var view = device.createTextureView(target); var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 16)) {
+            assertNotNull(solidPipeline);
+            assertNotNull(texturePipeline);
+            device.replaceShaderPacks(List.of());
+            assertNull(device.compilePipeline(solid, sources, executor).join().finishCompile());
+            assertNull(device.compilePipeline(textured, sources, executor).join().finishCompile());
+            image.upload(0, 0, 0, 2, 1, new byte[] {(byte)128, -1, 0, -1, -1, -1, -1, 0});
+            var encoder = device.createCommandEncoder();
+            try (var pass = encoder.createRenderPass(() -> "GUI variants", view, Optional.of(new Vector4f(1, 0, 1, 1)))) {
+                pass.setPipeline(solidPipeline);
+                pass.setUniform("Projection", projection);
+                pass.setUniform("DynamicTransforms", transforms);
+                pass.enableScissor(0, 0, 1, 1);
+                pass.setVertexBuffer(0, opaque.slice());
+                pass.draw(3, 1, 0, 0);
+                pass.enableScissor(1, 0, 1, 1);
+                pass.setVertexBuffer(0, transparent.slice());
+                pass.draw(3, 1, 0, 0);
+                pass.setPipeline(texturePipeline);
+                pass.setUniform("Projection", projection);
+                pass.setUniform("DynamicTransforms", transforms);
+                pass.setUniform("Sampler0", imageView, sampler);
+                pass.enableScissor(2, 0, 2, 1);
+                pass.setVertexBuffer(0, sampled.slice());
+                pass.draw(3, 1, 0, 0);
+            }
+            encoder.copyTextureToBuffer(target, read, 0, () -> {}, 0);
+            try (var fence = encoder.createFence()) {
+                encoder.submit();
+                assertTrue(fence.awaitCompletion(-1));
+            }
+            try (var mapped = read.slice().map(true, false)) {
+                var pixels = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
+                assertEquals(0xff404060, pixels.getInt(0), () -> String.format("GUI readback %08x %08x %08x %08x", pixels.getInt(0), pixels.getInt(4), pixels.getInt(8), pixels.getInt(12)));
+                assertEquals(0xffff00ff, pixels.getInt(4));
+                assertEquals(0xff004030, pixels.getInt(8));
+                assertEquals(0xffff00ff, pixels.getInt(12));
+            }
+        }
+    }
+
     static ByteBuffer constants(boolean green) {
         var bytes = ByteBuffer.allocateDirect(256).order(ByteOrder.nativeOrder());
         for (int i = 0; i < 4; ++i) {
@@ -400,9 +652,49 @@ class NativeRenderPearlTest {
 
     @ParameterizedTest
     @EnumSource(NativeEnvironment.Backend.class)
+    void fastTrackRequiresOriginalPipelineAndActiveResourceOwners(NativeEnvironment.Backend api) throws Exception {
+        var original = RenderPipelines.ENTITY_SOLID;
+        var clone = RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET).withLocation(original.getLocation())
+                        .withBindGroupLayout(BindGroupLayouts.SAMPLER1)
+                        .withColorTargetState(ColorTargetState.DEFAULT).build();
+        var nestedBounds = Identifier.withDefaultNamespace("shaders/include/oit_depth_bounds.glsl");
+        var bounds = RenderPipelines.OIT_ENTITY.depthBoundsPipeline();
+        var accumulation = RenderPipelines.OIT_ENTITY.accumulatePipeline();
+        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, true, NativeTestSupport.recordingLogger(new ArrayList<>()));
+             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+             var device = new RayniumGpuDevice(runtime, renderer, true, directory); var vanilla = new Sources();
+             var identical = new Sources(Map.of(nestedBounds, vanilla.load(nestedBounds, "include/oit_depth_bounds.glsl")));
+             var inactive = new Sources(Map.of(nestedBounds, "#error inactive header must not be read"));
+             var executor = Executors.newSingleThreadExecutor()) {
+            RenderPipelines.register(clone);
+            try (var a = device.compilePipeline(original, vanilla, executor).join().finishCompile();
+                 var b = device.compilePipeline(clone, vanilla, executor).join().finishCompile()) {
+                assertNotNull(a);
+                assertNotNull(b);
+                assertTrue(device.supportsInstanced(original, "entity"));
+                assertFalse(device.supportsInstanced(clone, "entity"));
+            } finally {
+                RenderPipelines.register(original);
+            }
+            try (var a = device.compilePipeline(bounds, identical, executor).join().finishCompile();
+                 var b = device.compilePipeline(accumulation, inactive, executor).join().finishCompile()) {
+                assertNotNull(a);
+                assertNotNull(b);
+                assertFalse(device.supportsInstanced(bounds, "entity"));
+                assertTrue(device.supportsInstanced(accumulation, "entity"));
+            }
+            try (var restored = device.compilePipeline(bounds, vanilla, executor).join().finishCompile()) {
+                assertNotNull(restored);
+                assertTrue(device.supportsInstanced(bounds, "entity"));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(NativeEnvironment.Backend.class)
     void registersVanillaPipelinesAndReplaysDrawsThroughTheFrontend(NativeEnvironment.Backend api) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
-             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true); var sources = new Sources(); var executor = Executors.newSingleThreadExecutor()) {
             var limits = device.getDeviceInfo().limits();
             assertTrue(limits.maxMemoryAllocationSize() > 0);

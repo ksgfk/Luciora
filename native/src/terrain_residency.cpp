@@ -6,6 +6,7 @@
 #include <cstring>
 #include <limits>
 #include <span>
+#include <unordered_map>
 #include <utility>
 
 #include <Eigen/Core>
@@ -332,6 +333,7 @@ void TerrainViewDrawData::Clear() noexcept {
     for (auto& reps : OitIndirectReps) reps.clear();
     Oit = false;
     Wireframe = false;
+    CompatLayers = 0;
     HasAnyDraws = false;
     TotalIndirectArguments = 0;
 }
@@ -739,6 +741,52 @@ bool UpdateInstancePool(const rn_terrain_view_desc& view, TerrainViewCacheSlot& 
 }
 }  // namespace
 
+bool TerrainResidency::BuildLogicalInputs(uint32_t layer, SlotUploads slot, TerrainFrame& frame) const {
+    const auto& cache = slot.Cache;
+    if (!cache.HasDrawIds || cache.DrawIds.size() != cache.Visible.size()) return false;
+    auto& memory = slot.Frame.GetMemoryResource();
+    auto& scratch = slot.Frame.GetScratchMemoryResource();
+    auto records = FrameArray<TerrainFrame::LogicalInstance>(memory, frame.Instances.size());
+    std::pmr::vector<uint8_t> assigned(records.size(), 0, &scratch);
+    std::pmr::unordered_map<uint32_t, uint32_t> offsets(&scratch);
+    std::pmr::vector<uint32_t> quads(&scratch);
+    for (uint32_t itemIndex : cache.LayerItems[layer]) {
+        const auto& item = cache.Visible[itemIndex];
+        const auto ids = cache.DrawIds[itemIndex];
+        if (ids.first_instance == UINT32_MAX) continue;
+        const auto& mesh = _state.MeshesBySlot[item.mesh];
+        const auto& hot = _hotSlots[item.mesh];
+        if (ids.first_instance > INT32_MAX || uint64_t(ids.base_vertex) + mesh.Layout.VertexCount > uint64_t(INT32_MAX) + 1 ||
+            item.instance_count - 1 > INT32_MAX - ids.first_instance) return false;
+        uint32_t offset = UINT32_MAX;
+        if (mesh.Layout.Ranges.size() > 1) {
+            auto [it, inserted] = offsets.try_emplace(uint32_t(item.mesh), uint32_t(quads.size()));
+            offset = it->second;
+            if (inserted) {
+                const uint32_t count = mesh.Layout.VertexCount / 4;
+                if (quads.size() + count > UINT32_MAX / sizeof(uint32_t)) return false;
+                quads.resize(quads.size() + count);
+                if (!WriteOriginalQuadMap(std::span(quads).subspan(offset), mesh.Layout)) return false;
+            }
+        }
+        for (uint32_t j = 0; j < item.instance_count; ++j) {
+            const auto physical = item.first_instance + j;
+            auto& record = records[physical];
+            if (assigned[physical] && (record.OriginalInstance != ids.first_instance + j || record.OriginalVertex != ids.base_vertex ||
+                                       record.PhysicalVertex != hot.FirstVertex || record.QuadOffset != offset)) {
+                RADRAY_ERR_LOG("Conflicting terrain draw IDs for instance slot {} in layer {}", physical, layer);
+                return false;
+            }
+            record = {frame.Instances[physical], ids.first_instance + j, ids.base_vertex, hot.FirstVertex, offset};
+            assigned[physical] = 1;
+        }
+    }
+    if (quads.empty()) quads.push_back(0);
+    frame.OriginalQuads[layer] = FreezeFrameArray(memory, quads);
+    frame.LogicalInstances[layer] = records;
+    return true;
+}
+
 bool TerrainResidency::PrepareFrame(
     rn_renderer* renderer,
     const rn_terrain_view_desc& f,
@@ -748,7 +796,9 @@ bool TerrainResidency::PrepareFrame(
     RADRAY_PROFILE_SCOPE_N("Raynium.Terrain.Prepare");
 
     constexpr uint32_t kAllowedFlags = RN_FRAME_RGSS | RN_FRAME_IMPROVED_TRANSPARENCY | RN_FRAME_WIREFRAME |
-                                       RN_FRAME_REUSE_VISIBLE | RN_FRAME_REUSE_INSTANCES | RN_FRAME_INSTANCE_POOL;
+                                       RN_FRAME_REUSE_VISIBLE | RN_FRAME_REUSE_INSTANCES | RN_FRAME_INSTANCE_POOL |
+                                       RN_FRAME_TERRAIN_COMPAT_SOLID | RN_FRAME_TERRAIN_COMPAT_CUTOUT | RN_FRAME_TERRAIN_COMPAT_TRANSLUCENT |
+                                       RN_FRAME_TERRAIN_VISIBLE_IDS | RN_FRAME_TERRAIN_LOGICAL_SOLID | RN_FRAME_TERRAIN_LOGICAL_CUTOUT | RN_FRAME_TERRAIN_LOGICAL_TRANSLUCENT;
     if (f.struct_size != sizeof(f) || (f.flags & ~kAllowedFlags) || !f.epoch || f.epoch < _state.Epoch ||
         !Array(f.indices, f.index_count, 65536) || !Array(f.meshes, f.mesh_count, 65536) ||
         !Array(f.removed_meshes, f.removed_mesh_count) || !Array(f.visible, f.visible_count) || !Array(f.instances, f.instance_count)) {
@@ -757,6 +807,11 @@ bool TerrainResidency::PrepareFrame(
     }
     const bool wireframe = (f.flags & RN_FRAME_WIREFRAME) != 0;
     const bool oit = (f.flags & RN_FRAME_IMPROVED_TRANSPARENCY) != 0;
+    const uint32_t compatLayers = (f.flags / RN_FRAME_TERRAIN_COMPAT_SOLID) & 7u;
+    const bool translucentOverride = (compatLayers & (1u << Translucent)) != 0;
+    const bool hasDrawIds = (f.flags & RN_FRAME_TERRAIN_VISIBLE_IDS) != 0;
+    const uint32_t logicalLayers = (f.flags / RN_FRAME_TERRAIN_LOGICAL_SOLID) & 7u;
+    if ((logicalLayers & ~compatLayers) || (logicalLayers && !hasDrawIds)) return false;
     const bool pooled = (f.flags & RN_FRAME_INSTANCE_POOL) != 0;
     const bool reuseVisible = (f.flags & RN_FRAME_REUSE_VISIBLE) != 0;
     const bool reuseInstances = (f.flags & RN_FRAME_REUSE_INSTANCES) != 0;
@@ -772,7 +827,7 @@ bool TerrainResidency::PrepareFrame(
     auto& draws = cache.Draws;
     const bool warm = cache.Epoch == f.epoch;
     if (reuseVisible) {
-        if (pooled != cache.PooledInstances || !warm || f.epoch != _state.Epoch ||
+        if (pooled != cache.PooledInstances || hasDrawIds != cache.HasDrawIds || !warm || f.epoch != _state.Epoch ||
             f.visible_count || f.mesh_count || f.removed_mesh_count) {
             RADRAY_ERR_LOG(
                 "Invalid RN_FRAME_REUSE_VISIBLE usage: cached={} epoch={} vis={} meshes={} removed={}",
@@ -944,7 +999,7 @@ bool TerrainResidency::PrepareFrame(
     std::span<const rn_visible_item> activeVisible;
     std::span<const rn_instance> activeInstances;
     const bool sameMode = pooled == cache.PooledInstances;
-    const bool visibleIdentical = reuseVisible || (sameMode && cache.MatchesVisible(f));
+    const bool visibleIdentical = reuseVisible || (sameMode && hasDrawIds == cache.HasDrawIds && cache.MatchesVisible(f));
     const bool originsIdentical = pooled
                                       ? f.instance_base_version && f.origins_version && f.origins_version == cache.OriginsVersion
                                       : sameMode && (reuseInstances || cache.MatchesOrigins(f));
@@ -954,6 +1009,12 @@ bool TerrainResidency::PrepareFrame(
             cache.Visible.assign(f.visible, f.visible + f.visible_count);
         else
             cache.Visible.clear();
+        cache.HasDrawIds = hasDrawIds;
+        cache.DrawIds.clear();
+        if (hasDrawIds && f.visible_count) {
+            const auto* ids = reinterpret_cast<const rn_terrain_draw_ids*>(f.visible + f.visible_count);
+            cache.DrawIds.assign(ids, ids + f.visible_count);
+        }
         cache.PartitionVersion = 0;
     }
     if (!reuseVisible) cache.VisibleVersion = f.visible_version;
@@ -993,7 +1054,8 @@ bool TerrainResidency::PrepareFrame(
         const bool fracEyeFinite = eye.Valid && std::isfinite(fracEye[0]) && std::isfinite(fracEye[1]) && std::isfinite(fracEye[2]);
 
         bool classicReordered = false;
-        const bool canReuseCache = warm && draws.Oit == oit && draws.Wireframe == wireframe && visibleIdentical && cache.PartitionVersion == _partitionVersion;
+        const bool sameDrawPolicy = warm && draws.Oit == oit && draws.Wireframe == wireframe && draws.CompatLayers == compatLayers;
+        const bool canReuseCache = sameDrawPolicy && visibleIdentical && cache.PartitionVersion == _partitionVersion;
         if (visibleIdentical && cache.PartitionVersion == _partitionVersion && cache.MaxInstanceEnd > activeInstances.size()) {
             RADRAY_ERR_LOG("Cached visible instance range exceeds current instance count");
             return false;
@@ -1003,12 +1065,12 @@ bool TerrainResidency::PrepareFrame(
             for (uint32_t layer = 0; layer < 2; ++layer) {
                 layerHit[layer] = originsIdentical && cache.Layers[layer].Valid &&
                                   cache.Layers[layer].GeometryVersion == _layerGeometryVersion[layer] &&
-                                  cache.Layers[layer].Crossing.Matches(camBlock, fracEye, fracEyeFinite, _hotSlots, activeInstances);
+                                  ((compatLayers & (1u << layer)) || cache.Layers[layer].Crossing.Matches(camBlock, fracEye, fracEyeFinite, _hotSlots, activeInstances));
             }
             layerHit[2] = cache.Layers[2].Valid && cache.Layers[2].GeometryVersion == _layerGeometryVersion[2];
         }
 
-        if (!warm || draws.Oit != oit || draws.Wireframe != wireframe) {
+        if (!sameDrawPolicy) {
             draws.Clear();
             layerHit = {false, false, false};
         } else {
@@ -1022,6 +1084,7 @@ bool TerrainResidency::PrepareFrame(
         }
         draws.Oit = oit;
         draws.Wireframe = wireframe;
+        draws.CompatLayers = compatLayers;
 
         for (uint32_t layer = 0; layer < 3; ++layer) {
             if (layerHit[layer]) visibleCounts[layer] = cache.Layers[layer].VisibleCount;
@@ -1061,9 +1124,12 @@ bool TerrainResidency::PrepareFrame(
             radray::array<radray::InlineVector<uint32_t, 16>, 2> activePages;
             bool preparedItems = true;
             const auto processItem = [&](const rn_visible_item& item, const TerrainHotSlot& hot, uint32_t layer) {
+                if (hasDrawIds && (compatLayers & (1u << layer)) &&
+                    cache.DrawIds[size_t(&item - cache.Visible.data())].first_instance == UINT32_MAX) return;
                 const uint32_t requested = item.element_mask == UINT32_MAX ? uint32_t(hot.FullMask) : item.element_mask;
                 if (layer < 2u) {
-                    const uint32_t mask = cache.Layers[layer].Crossing.Capture(item, hot, {instancesData + item.first_instance, item.instance_count});
+                    const uint32_t mask = (compatLayers & (1u << layer)) ? requested & hot.ValidMask :
+                        cache.Layers[layer].Crossing.Capture(item, hot, {instancesData + item.first_instance, item.instance_count});
                     if (!mask) return;
                     draws.Layers[layer].SelectedGroups += std::popcount(mask);
                     ++visibleCounts[layer];
@@ -1134,7 +1200,7 @@ bool TerrainResidency::PrepareFrame(
                         target->HasNonZeroFirstInstance |= (item.first_instance != 0u);
                         target->Args.push_back(arg);
                     } else {
-                        const uint64_t sortKey = (uint64_t(item.sort_key) << 32) | uint64_t(hot.VertexPageId);
+                        const uint64_t sortKey = (uint64_t(item.sort_key) << 32) | (translucentOverride ? 0u : hot.VertexPageId);
                         _fastClassicTranslucent.push_back({sortKey, item.sort_key, uint32_t(item.mesh), hot.VertexPageId, hot.IndexPageId, arg});
                     }
                 }
@@ -1309,7 +1375,7 @@ bool TerrainResidency::PrepareFrame(
                                     });
                             }
                         }
-                        classicReordered = GroupDisjointClassicItems(activeInstances, f);
+                        if (!translucentOverride) classicReordered = GroupDisjointClassicItems(activeInstances, f);
                         if (_fastClassicTranslucent.size() > UINT32_MAX) {
                             RADRAY_ERR_LOG("Terrain indirect argument count overflow");
                             return false;
@@ -1414,6 +1480,9 @@ bool TerrainResidency::PrepareFrame(
     }
 
     frame.HasTranslucent = draws.Layers[RN_MATERIAL_TRANSLUCENT].RecordCount != 0;
+    for (uint32_t layer = 0; layer < 3; ++layer) {
+        if ((logicalLayers & (1u << layer)) && draws.Layers[layer].RecordCount && !BuildLogicalInputs(layer, slot, frame)) return false;
+    }
     RADRAY_PROFILE_PLOT("Raynium.Visible.Solid", double(visibleCounts[0]));
     RADRAY_PROFILE_PLOT("Raynium.Visible.Cutout", double(visibleCounts[1]));
     RADRAY_PROFILE_PLOT("Raynium.Visible.Translucent", double(visibleCounts[2]));

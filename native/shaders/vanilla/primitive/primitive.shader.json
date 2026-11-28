@@ -1,0 +1,60 @@
+{
+  "id": "raynium:primitive",
+  "passes": [
+    {
+      "lightMode": "raynium:vanilla_forward",
+      "source": "vanilla/primitive/forward.hlsl",
+      "minecraftVariants": {
+        "EFFECT=COLOR_ONLY": "DEBUG_FILLED_BOX",
+        "EFFECT=TEXTURE_ONLY": "CELESTIAL",
+        "EFFECT=OUTLINE": "OUTLINE_CULL",
+        "EFFECT=WATER_MASK": "WATER_MASK",
+        "EFFECT=CRUMBLING": "CRUMBLING",
+        "EFFECT=BEACON": "BEACON_BEAM_OPAQUE",
+        "EFFECT=LIGHTNING": "DRAGON_RAYS",
+        "EFFECT=LEASH": "LEASH",
+        "EFFECT=GLINT": "GLINT"
+      }
+    },
+    {
+      "lightMode": "raynium:oit_bounds",
+      "source": "vanilla/primitive/bounds.hlsl",
+      "minecraftVariants": {
+        "EFFECT=COLOR_ONLY": "OIT_DEBUG_FILLED_BOX/DEPTH_BOUNDS",
+        "EFFECT=CRUMBLING": "OIT_CRUMBLING/DEPTH_BOUNDS",
+        "EFFECT=BEACON": "OIT_BEACON_BEAM/DEPTH_BOUNDS",
+        "EFFECT=LIGHTNING": "OIT_DRAGON_RAYS/DEPTH_BOUNDS"
+      }
+    },
+    {
+      "lightMode": "raynium:oit_transmittance",
+      "source": "vanilla/primitive/transmittance.hlsl",
+      "minecraftVariants": {
+        "EFFECT=COLOR_ONLY": "OIT_DEBUG_FILLED_BOX/TRANSMITTANCE",
+        "EFFECT=CRUMBLING": "OIT_CRUMBLING/TRANSMITTANCE",
+        "EFFECT=BEACON": "OIT_BEACON_BEAM/TRANSMITTANCE",
+        "EFFECT=LIGHTNING": "OIT_DRAGON_RAYS/TRANSMITTANCE"
+      }
+    },
+    {
+      "lightMode": "raynium:oit_accumulate",
+      "source": "vanilla/primitive/accumulate.hlsl",
+      "minecraftVariants": {
+        "EFFECT=COLOR_ONLY": "OIT_DEBUG_FILLED_BOX/ACCUMULATE",
+        "EFFECT=CRUMBLING": "OIT_CRUMBLING/ACCUMULATE",
+        "EFFECT=BEACON": "OIT_BEACON_BEAM/ACCUMULATE",
+        "EFFECT=LIGHTNING": "OIT_DRAGON_RAYS/ACCUMULATE"
+      }
+    }
+  ],
+  "minecraft": {
+    "attributes": {
+      "IMMEDIATE": [
+        "Position",
+        "Color",
+        "UV0",
+        "UV2"
+      ]
+    }
+  }
+}

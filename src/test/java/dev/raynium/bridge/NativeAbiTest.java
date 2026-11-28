@@ -49,7 +49,7 @@ class NativeAbiTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {0, 8, 16})
+    @ValueSource(ints = {0, 8, 12, 16})
     void environmentRejectsIncorrectDescriptorSize(int size) throws Throwable {
         abi.envDesc.set(ValueLayout.JAVA_INT, 0, size);
         assertEquals(1, abi.initEnv(abi.envDesc));

@@ -1,9 +1,18 @@
 #include "frame.hlsli"
+#ifdef RESIDENT_SRP
+[[vk::binding(0, 2)]] Texture2D<float4> Atlas : register(t0, space2);
+[[vk::binding(1, 2)]] SamplerState AtlasSampler : register(s1, space2);
+#ifndef ALPHA_ONLY
+[[vk::binding(2, 2)]] Texture2D<float4> Lightmap : register(t2, space2);
+[[vk::binding(3, 2)]] SamplerState LightSampler : register(s3, space2);
+#endif
+#else
 [[vk::binding(1, 1)]] Texture2D<float4> Atlas : register(t0, space1);
 [[vk::binding(3, 1)]] SamplerState AtlasSampler : register(s0, space1);
 #ifndef ALPHA_ONLY
 [[vk::binding(2, 1)]] Texture2D<float4> Lightmap : register(t1, space1);
 [[vk::binding(4, 1)]] SamplerState LightSampler : register(s1, space1);
+#endif
 #endif
 struct Vertex {
     float3 position : POSITION;
@@ -51,25 +60,9 @@ Pixel terrainVertex(Vertex input) {
 float linearFog(float distance, float start, float end) {
     return distance <= start ? 0 : distance >= end ? 1 : (distance - start) / (end - start);
 }
-float4 sampleAtlas(float2 uv) {
-    float2 pixel=AtlasSizeAndInverse.zw,du=ddx(uv),dv=ddy(uv);
-    float2 screen=max(sqrt(du*du+dv*dv),1e-20);
-    float2 texel=uv*AtlasSizeAndInverse.xy,center=round(texel)-0.5;
-    float2 offset=saturate((texel-center-0.5)*pixel/screen+0.5);
-    float4 nearest=Atlas.SampleGrad(AtlasSampler,(center+offset)*pixel,du,dv);
-    if(CameraBlock.w==0) return nearest;
-    float minimumPixel=min(pixel.x,pixel.y);
-    float lod=max(0,log2(max(1e-20,sqrt(length(du)*length(dv)))/minimumPixel));
-    const float2 offsets[4]={float2(.125,.375),float2(-.125,-.375),float2(.375,-.125),float2(-.375,.125)};
-    float4 low=0,high=0;
-    for(int i=0;i<4;i++) {
-        low+=Atlas.SampleLevel(AtlasSampler,uv+offsets[i]*pixel,floor(lod));
-        high+=Atlas.SampleLevel(AtlasSampler,uv+offsets[i]*pixel,floor(lod)+1);
-    }
-    return lerp(nearest,lerp(low,high,frac(lod))*.25,smoothstep(minimumPixel,2*minimumPixel,max(screen.x,screen.y)));
-}
+#include "common/mc_atlas.hlsli"
 float4 terrainColor(Pixel input) {
-    float4 color=sampleAtlas(input.uv)*input.color;
+    float4 color=mcSampleAtlas(Atlas, AtlasSampler, input.uv, AtlasSizeAndInverse.xy, AtlasSizeAndInverse.zw, CameraBlock.w != 0)*input.color;
 #ifndef ALPHA_ONLY
     color=lerp(FogColor*float4(1,1,1,color.a),color,input.fog.z);
 #endif

@@ -22,7 +22,11 @@ import java.util.Optional;
 import net.fabricmc.loader.api.ModContainer;
 
 public final class NativeLibraryLocator {
-    public record Payload(Path libraryPath, NativeManifest manifest, String source) {}
+    public record Payload(Path libraryPath, NativeManifest manifest, String source) {
+        public Path compilerPath() {
+            return libraryPath.resolveSibling(manifest.compiler().path());
+        }
+    }
 
     private final Path gameDirectory;
     private final ModContainer mod;
@@ -79,7 +83,8 @@ public final class NativeLibraryLocator {
             } else {
                 Path temporary = Files.createTempDirectory(cacheRoot, ".extract-");
                 try {
-                    copyLibrary(sourceDirectory.resolve(manifest.library().path()), temporary.resolve(manifest.library().path()), manifest.library());
+                    for (var entry : manifest.payloadFiles())
+                        copyLibrary(sourceDirectory.resolve(entry.path()), temporary.resolve(entry.path()), entry);
                     Files.write(temporary.resolve("native-manifest.json"), manifestBytes, StandardOpenOption.CREATE_NEW);
                     verifyCache(temporary, manifest, content);
                     try {
@@ -88,9 +93,9 @@ public final class NativeLibraryLocator {
                         Files.move(temporary, destination);
                     }
                 } finally {
-                    // Only these two files are ever created in this uniquely owned staging directory.
                     if (Files.exists(temporary, LinkOption.NOFOLLOW_LINKS)) {
-                        Files.deleteIfExists(temporary.resolve(manifest.library().path()));
+                        for (var entry : manifest.payloadFiles())
+                            Files.deleteIfExists(temporary.resolve(entry.path()));
                         Files.deleteIfExists(temporary.resolve("native-manifest.json"));
                         Files.delete(temporary);
                     }
@@ -101,9 +106,13 @@ public final class NativeLibraryLocator {
     }
 
     private void verifyCache(Path directory, NativeManifest manifest, String content) throws IOException {
-        Path file = directory.resolve(manifest.library().path());
-        if (Files.isSymbolicLink(directory) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != manifest.library().size() || !sha256(file).equals(manifest.library().sha256()) || !sha256(directory.resolve("native-manifest.json")).equals(content)) {
+        if (Files.isSymbolicLink(directory) || !sha256(directory.resolve("native-manifest.json")).equals(content)) {
             throw new IOException("Native cache is incomplete or changed: " + directory + "; remove it only after all clients have stopped");
+        }
+        for (var entry : manifest.payloadFiles()) {
+            Path file = directory.resolve(entry.path());
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != entry.size() || !sha256(file).equals(entry.sha256()))
+                throw new IOException("Native cache is incomplete or changed: " + file);
         }
     }
 

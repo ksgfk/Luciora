@@ -1,13 +1,14 @@
 #pragma once
 
 #include <stdint.h>
+#include <stddef.h>
 
 #if defined(RAYNIUM_RUNTIME_EXPORTS)
 #define RAYNIUM_API __declspec(dllexport)
 #else
 #define RAYNIUM_API __declspec(dllimport)
 #endif
-#define RN_ABI_VERSION 27u
+#define RN_ABI_VERSION 30u
 
 enum rn_submit_flags : uint32_t { RN_SUBMIT_FLAG_DEVICE_LOST = 1u,
                                   RN_SUBMIT_FLAG_TERMINAL_ERROR = 2u };
@@ -56,10 +57,71 @@ struct rn_env_desc {
     uint32_t struct_size;
     rn_backend backend;
     rn_env_flags flags;
+    const char* compiler_dll_path;
 };
 
 struct rn_runtime_desc {
     uint32_t struct_size, reserved;
+};
+
+struct rn_shader_source {
+    const char* logical_name;
+    const uint8_t* data;
+    uint64_t size;
+};
+
+struct rn_shader_pack_bytes {
+    const void* data;
+    uint64_t size;
+};
+
+struct rn_material_tag { uint32_t key, value; };
+struct rn_world_draw_pass_desc {
+    const char* light_mode; // Null selects the recorded stage.
+    int32_t event;
+    uint32_t default_pass, first_queue, last_queue, rendering_layer_mask;
+    uint32_t required_count, excluded_count, claimed_count;
+    const rn_material_tag* tags; // Required, excluded, then claimed.
+};
+enum rn_world_pass_kind : uint32_t { RN_WORLD_DRAW, RN_WORLD_BLIT, RN_WORLD_COMPUTE };
+struct rn_world_pass_ref {
+    uint32_t kind, reserved;
+    const void* desc;
+};
+struct rn_world_image_input {
+    const char* binding;
+    const char* texture;
+    const void* constants;
+    uint32_t constant_bytes, reserved;
+};
+struct rn_world_image_pass_desc {
+    int32_t event;
+    uint32_t input_count;
+    const char* shader;
+    const char* light_mode;
+    const char* variant;
+    uint64_t keyword_mask;
+    const char* output;
+    const char* output_binding;
+    uint32_t groups_x, groups_y, groups_z, reserved;
+    const rn_world_image_input* inputs;
+};
+struct rn_world_renderer_desc {
+    uint32_t struct_size, pass_count;
+    const char* id;
+    const rn_world_pass_ref* passes;
+    uint32_t pass_stride, reserved;
+};
+
+struct rn_shader_pack_compile_desc {
+    uint32_t struct_size;
+    uint32_t source_count;
+    const char* descriptor_json;
+    const rn_shader_source* sources;
+    const char* const* include_dirs;
+    uint32_t include_count;
+    uint32_t reserved;
+    const char* output_path;  // Caller-owned temporary file, published after success.
 };
 
 enum rn_frame_flags : uint32_t {
@@ -68,7 +130,15 @@ enum rn_frame_flags : uint32_t {
     RN_FRAME_WIREFRAME = 128,
     RN_FRAME_REUSE_VISIBLE = 256,
     RN_FRAME_REUSE_INSTANCES = 512,
-    RN_FRAME_INSTANCE_POOL = 1024
+    RN_FRAME_INSTANCE_POOL = 1024,
+    // One bit per layer whose vertex shader can move geometry outside the baked face bounds.
+    RN_FRAME_TERRAIN_COMPAT_SOLID = 2048,
+    RN_FRAME_TERRAIN_COMPAT_CUTOUT = 4096,
+    RN_FRAME_TERRAIN_COMPAT_TRANSLUCENT = 8192,
+    RN_FRAME_TERRAIN_VISIBLE_IDS = 16384,
+    RN_FRAME_TERRAIN_LOGICAL_SOLID = 32768,
+    RN_FRAME_TERRAIN_LOGICAL_CUTOUT = 65536,
+    RN_FRAME_TERRAIN_LOGICAL_TRANSLUCENT = 131072
 };
 // Zero selects auto. Forced direct and indirect are mutually exclusive.
 enum rn_renderer_flags : uint32_t { RN_RENDERER_DIRECT = 1,
@@ -78,6 +148,12 @@ struct rn_renderer_desc {
     uint32_t struct_size, flags;
     const void* shader_pack;
     uint64_t shader_pack_size;
+};
+// A null/zero base pack selects the v2-only renderer with native resident terrain and output from default_pack.
+struct rn_renderer_srp_desc {
+    rn_renderer_desc base;
+    const void* default_pack;
+    uint64_t default_pack_size;
 };
 enum rn_present_mode : uint32_t { RN_PRESENT_IMMEDIATE = 0,
                                   RN_PRESENT_FIFO = 1 };
@@ -97,6 +173,8 @@ struct rn_frame_metrics {
     uint64_t terrain_upload_bytes{}, texture_upload_bytes{}, scene_upload_bytes{}, gui_upload_bytes{};
     uint64_t terrain_records{}, terrain_calls{}, scene_calls{}, gui_calls{}, bind_calls{};
     uint64_t vertex_capacity{}, index_capacity{}, geometry_allocated{};
+    uint64_t slot_index{}, linear_initial_bytes{}, linear_overflow_calls{}, linear_overflow_bytes{}, scratch_growth_calls{}, scratch_growth_bytes{};
+    uint64_t staging_used{}, staging_capacity{}, dynamic_used{}, dynamic_capacity{};
 };
 // Capture pixels are packed RGBA8, top row first. A successful non-null read consumes the capture.
 struct rn_capture_info {
@@ -175,7 +253,8 @@ enum rn_pixel_format : uint32_t {
 };
 enum rn_texture_flags : uint32_t { RN_TEXTURE_CUBE = 1,
                                    RN_TEXTURE_ATTACHMENT = 2,
-                                   RN_TEXTURE_READBACK = 4 };
+                                   RN_TEXTURE_READBACK = 4,
+                                   RN_TEXTURE_FRAME_LOCAL = 8 };
 struct rn_texture_desc {
     uint32_t struct_size, width, height, mip_levels;
     rn_pixel_format format;
@@ -226,11 +305,27 @@ struct rn_visible_item {
     uint64_t mesh;
     uint32_t element_mask, sort_key, first_instance, instance_count;
 };
+// With RN_FRAME_TERRAIN_VISIBLE_IDS the visible array is followed by one ID pair per item. UINT32_MAX first_instance marks a section with no current MC draw.
+struct rn_terrain_draw_ids {
+    uint32_t base_vertex, first_instance;
+};
 struct rn_texture_sampling {
     uint32_t base_mip, mip_count;
     float max_lod;
     uint32_t max_anisotropy;
 };
+// World tape opcode 29 payload, column-major shader constants in common/per_view.hlsli.
+struct rn_world_state {
+    float projection[16], view_rotation[16], inverse_view_rotation[16];
+    int32_t camera_block[3];
+    uint32_t flags;
+    float camera_fraction[3], partial_tick;
+    float fog_color[4], fog_distances[4], clear_color[4], sky_angles[4], weather[4], relative_border[4];
+    uint32_t cloud_color, border_tint, cloud_range, weather_radius;
+    float sky_color_flash[4];
+};
+static_assert(sizeof(rn_world_state) == 352 && offsetof(rn_world_state, flags) == 204);
+
 struct rn_terrain_view_desc {
     uint32_t struct_size, flags;
     uint64_t epoch, output_sequence;
@@ -266,6 +361,7 @@ RAYNIUM_API rn_status rn_query_abi(rn_abi_info* info, uint32_t capacity) noexcep
 // Creates no GPU device. D3D12 validation requires initialization before host graphics.
 // All lifecycle calls are serialized on the environment's initializing thread.
 RAYNIUM_API rn_status rn_init_env(const rn_env_desc* desc) noexcept;
+RAYNIUM_API rn_status rn_compile_shader_pack(const rn_shader_pack_compile_desc* desc) noexcept;
 
 // Fails and preserves the environment while a runtime is live. Uninitialized is OK.
 // Success releases the factory/instance, but does not disable the D3D12 debug layer.
@@ -287,6 +383,15 @@ RAYNIUM_API rn_status rn_destroy_runtime(rn_runtime* runtime) noexcept;
 // Calls are serialized on the runtime owner thread. Failed creation clears the output handle.
 RAYNIUM_API rn_status rn_create_renderer(rn_runtime*, const rn_renderer_desc*, rn_renderer**) noexcept;
 RAYNIUM_API rn_status rn_destroy_renderer(rn_renderer*) noexcept;
+// Replaces the renderer extension set at its next batch boundary. Input bytes are borrowed for this call.
+RAYNIUM_API rn_status rn_replace_shader_packs(rn_renderer*, const rn_shader_pack_bytes*, uint32_t count) noexcept;
+// Tag IDs are case-sensitive, nonzero, and local to one renderer. Reloading packs preserves the table.
+RAYNIUM_API rn_status rn_intern_tag(rn_renderer*, const char* text, uint32_t* id) noexcept;
+RAYNIUM_API rn_status rn_register_world_renderer(rn_renderer*, const rn_world_renderer_desc*) noexcept;
+RAYNIUM_API rn_status rn_set_active_world_renderer(rn_renderer*, const char* id) noexcept;
+// A material selects the currently staged definition. Release it after all tape references have been consumed.
+RAYNIUM_API rn_status rn_register_material(rn_renderer*, const char* shader_id, uint64_t* handle) noexcept;
+RAYNIUM_API rn_status rn_destroy_material(rn_renderer*, uint64_t handle) noexcept;
 // Query failure leaves info unchanged. The buffer capacity is in bytes.
 RAYNIUM_API rn_status rn_query_device_info(rn_runtime*, rn_device_info*, uint32_t) noexcept;
 RAYNIUM_API rn_status rn_create_swapchain(rn_renderer*, const rn_swapchain_desc*, rn_swapchain**) noexcept;
@@ -324,6 +429,15 @@ struct rn_pipeline_desc {
     const uint32_t* words;
     const void* shader_pack;
     uint64_t shader_pack_size;
+};
+// A successfully registered pipeline retains its material version until pipeline retirement.
+// With material zero, base.shader_pack supplies the v2 snapshot and base.program its shader ID.
+struct rn_material_pipeline_desc {
+    rn_pipeline_desc base;
+    uint64_t material;
+    const char* light_mode;
+    const char* variant;
+    uint64_t keyword_mask;
 };
 RAYNIUM_API rn_status rn_register_pipeline(rn_renderer*, const rn_pipeline_desc*, rn_pipeline**) noexcept;
 RAYNIUM_API rn_status rn_destroy_pipeline(rn_renderer*, rn_pipeline*) noexcept;

@@ -1,0 +1,8 @@
+{
+  "id": "raynium:panorama",
+  "passes": [{ "lightMode": "raynium:immediate", "source": "ui/panorama.hlsl", "minecraftField": "PANORAMA" }],
+  "minecraft": {
+    "attributes": { "IMMEDIATE": ["Position"] },
+    "resourceTypes": { "Sampler0": { "type": "samplerCube" } }
+  }
+}

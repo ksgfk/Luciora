@@ -12,12 +12,42 @@ import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Proxy;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 /** Owns raw C ABI handles so assertion failures cannot unload a DLL with live runtimes. */
 final class NativeTestSupport implements AutoCloseable {
+    /** Executes a test that needs process-local Minecraft or native state. */
+    static void runIsolated(Class<?> main, Path directory, String name, List<String> args, boolean selectNativeDirectory) throws Exception {
+        var paths = new LinkedHashSet<String>();
+        for (var loader = main.getClassLoader(); loader != null; loader = loader.getParent()) {
+            if (loader instanceof URLClassLoader urls) {
+                for (var url : urls.getURLs()) if (url.getProtocol().equals("file")) paths.add(Path.of(url.toURI()).toString());
+            }
+        }
+        paths.add(System.getProperty("java.class.path"));
+        Path arguments = directory.resolve("child.args"), output = directory.resolve(name + ".log");
+        Files.writeString(arguments, "-classpath\n\"" + String.join(java.io.File.pathSeparator, paths).replace('\\', '/') + "\"\n");
+        var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(),
+            "--enable-native-access=ALL-UNNAMED", "-Draynium.rhi.validation=" + validation()));
+        if (selectNativeDirectory) command.add("-Draynium.native.dir=" + System.getProperty("raynium.native.dir"));
+        command.add("@" + arguments);
+        command.add(main.getName());
+        command.addAll(args);
+        var child = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output.toFile()).start();
+        try {
+            if (!child.waitFor(60, TimeUnit.SECONDS)) throw new AssertionError(name + " timed out");
+            if (child.exitValue() != 0) throw new AssertionError(new String(Files.readAllBytes(output), java.nio.charset.StandardCharsets.UTF_8));
+        } finally {
+            if (child.isAlive()) child.destroyForcibly().waitFor();
+        }
+    }
+
     static boolean validation() {
         return Boolean.getBoolean("raynium.rhi.validation");
     }
@@ -90,8 +120,9 @@ final class NativeTestSupport implements AutoCloseable {
                                             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
             createRenderer = linker.downcallHandle(symbols.find("rn_create_renderer").orElseThrow(),
                                                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-            envDesc = arena.allocate(12, 4);
-            envDesc.set(ValueLayout.JAVA_INT, 0, 12);
+            envDesc = arena.allocate(24, 8);
+            envDesc.set(ValueLayout.JAVA_INT, 0, 24);
+            envDesc.set(ValueLayout.ADDRESS, 16, arena.allocateFrom(NativeLibrary.windowsLibraryPath(payload.compilerPath())));
             envDesc.set(ValueLayout.JAVA_INT, 4, 1);
             envDesc.set(ValueLayout.JAVA_INT, 8, Boolean.getBoolean("raynium.rhi.validation") ? 1 : 0);
             desc = arena.allocate(8, 4);

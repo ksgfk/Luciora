@@ -24,10 +24,12 @@ final class NativeBindings {
     private final MethodHandle version;
     private final MethodHandle query;
     private final MethodHandle initEnvironment;
+    final MethodHandle compileShaderPack, replaceShaderPacks, internTag, registerMaterial, destroyMaterial;
+    final MethodHandle registerWorldRenderer, setActiveWorldRenderer;
     private final MethodHandle destroyEnvironment;
     private final MethodHandle create;
     private final MethodHandle destroy;
-    static final int BATCH_BYTES = 128, WAIT_BYTES = 48, SUBMIT_BYTES = 56, TELEMETRY_BYTES = 152;
+    static final int BATCH_BYTES = 128, WAIT_BYTES = 48, SUBMIT_BYTES = 56, TELEMETRY_BYTES = 232;
     final MethodHandle createRenderer, destroyRenderer, flushRenderer, drainTelemetry;
     final MethodHandle queryDeviceInfo, createSwapchain, resizeSwapchain, destroySwapchain;
     final MethodHandle createBuffer, destroyBuffer, registerPipeline, destroyPipeline;
@@ -42,6 +44,14 @@ final class NativeBindings {
         query = bind(linker, library, "rn_query_abi", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         initEnvironment = bind(linker, library, "rn_init_env",
                                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        compileShaderPack = bind(linker, library, "rn_compile_shader_pack", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        replaceShaderPacks = bind(linker, library, "rn_replace_shader_packs",
+                                  FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        registerMaterial = bind(linker, library, "rn_register_material", signature(3));
+        internTag = bind(linker, library, "rn_intern_tag", signature(3));
+        registerWorldRenderer = bind(linker, library, "rn_register_world_renderer", signature(2));
+        setActiveWorldRenderer = bind(linker, library, "rn_set_active_world_renderer", signature(2));
+        destroyMaterial = bind(linker, library, "rn_destroy_material", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
         destroyEnvironment = bind(linker, library, "rn_destroy_env",
                                   scalar);
         create = bind(linker, library, "rn_create_runtime", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
@@ -106,12 +116,13 @@ final class NativeBindings {
         }
     }
 
-    void initEnvironment(NativeEnvironment.Backend backend, boolean validation) {
+    void initEnvironment(NativeEnvironment.Backend backend, boolean validation, String compilerPath) {
         try (Arena scratch = Arena.ofConfined()) {
-            MemorySegment desc = scratch.allocate(12, 4);
-            desc.set(ValueLayout.JAVA_INT, 0, 12);
+            MemorySegment desc = scratch.allocate(24, 8);
+            desc.set(ValueLayout.JAVA_INT, 0, 24);
             desc.set(ValueLayout.JAVA_INT, 4, backend.nativeValue());
             desc.set(ValueLayout.JAVA_INT, 8, validation ? 1 : 0);
+            desc.set(ValueLayout.ADDRESS, 16, scratch.allocateFrom(compilerPath));
             int status = (int)initEnvironment.invokeExact(desc);
             checkStatus("rn_init_env", status);
         } catch (RuntimeException | Error failure) {
@@ -161,7 +172,7 @@ final class NativeBindings {
         Arrays.fill(layouts, ValueLayout.ADDRESS);
         return FunctionDescriptor.of(ValueLayout.JAVA_INT, layouts);
     }
-    private static void checkStatus(String operation, int status) {
+    static void checkStatus(String operation, int status) {
         if (status != 0)
             throw new IllegalStateException(operation + " failed, status=" + status);
     }

@@ -7,15 +7,92 @@
 
 #include <radray/logger.h>
 #include <radray/profiler.h>
+#include <raynium/output_pass.h>
 
 namespace raynium {
-RendererFrontend::RendererFrontend(rn_renderer* owner, RenderChannel& session, Renderer& renderer)
+namespace {
+uint64_t NextMaterialHandle() {
+    static std::atomic<uint64_t> nextHandle{1};
+    const uint64_t id = nextHandle.fetch_add(1, std::memory_order_relaxed);
+    if (!id) RADRAY_ABORT("Material handle space exhausted");
+    return id;
+}
+}  // namespace
+
+RendererFrontend::RendererFrontend(rn_renderer* owner, RenderChannel& session, Renderer& renderer, const radray::shared_ptr<const SrpPackSource>& defaults)
     : _owner(owner), _session(session), _renderer(renderer) {
+    if (defaults) _packSources.push_back(defaults);
     _session.SetIdlePoll([this] { return !_readbacks.empty() && Collect() && !_readbacks.empty(); });
 }
 
 RendererFrontend::~RendererFrontend() {
     _session.SetIdlePoll({});
+}
+
+radray::shared_ptr<const SrpPackSource> RendererFrontend::DecodePack(const rn_shader_pack_bytes& blob) {
+    if (!blob.data || !blob.size || blob.size > kShaderPackMaxSize) return {};
+    const std::span bytes{static_cast<const radray::byte*>(blob.data), size_t(blob.size)};
+    std::erase_if(_packSources, [](const auto& source) { return source.expired(); });
+    for (const auto& weak : _packSources) {
+        if (auto source = weak.lock(); source && std::ranges::equal(source->Bytes, bytes)) return source;
+    }
+    auto source = radray::make_shared<SrpPackSource>();
+    if (!ReadSrpShaderPack(bytes, source->Pack)) return {};
+    source->Bytes.assign(bytes.begin(), bytes.end());
+    _packSources.push_back(source);
+    return source;
+}
+
+bool RendererFrontend::ReplaceShaderPacks(std::span<const rn_shader_pack_bytes> blobs) {
+    if (!Open()) return false;
+    radray::vector<radray::shared_ptr<const SrpPackSource>> packs;
+    decltype(_shaderIds) ids;
+    for (auto blob : blobs) {
+        auto source = DecodePack(blob);
+        if (!source) return false;
+        packs.push_back(source);
+        for (const auto& shader : source->Pack.Shaders) {
+            if (shader.Id == "raynium:output") {
+                for (const auto& pass : shader.Passes) {
+                    if (pass.LightMode == "raynium:immediate" && pass.KeywordMask == 0 &&
+                        !OutputPassResources::Accepts(source->Pack.Families[pass.Family])) {
+                        RADRAY_ERR_LOG("Mounted raynium:output does not match the fullscreen output interface");
+                        return false;
+                    }
+                }
+            }
+            if (!ids.insert(shader.Id).second) {
+                RADRAY_ERR_LOG("Duplicate mounted shader {}", shader.Id);
+                return false;
+            }
+        }
+    }
+    auto& changes = _pending.MaterialChanges;
+    if (!changes.empty() && std::holds_alternative<MountShaderPacks>(changes.back())) changes.pop_back();
+    changes.emplace_back(MountShaderPacks{++_shaderGeneration, std::move(packs)});
+    _shaderIds.swap(ids);
+    return true;
+}
+
+bool RendererFrontend::RegisterMaterial(std::string_view shader, uint64_t& handle) {
+    if (!Open() || !_shaderIds.contains(shader)) {
+        RADRAY_ERR_LOG("Cannot register unmounted material {}", shader);
+        return false;
+    }
+    const uint64_t id = NextMaterialHandle();
+    _pending.MaterialChanges.emplace_back(raynium::RegisterMaterial{id, _shaderGeneration, radray::string(shader)});
+    _materialHandles.insert(id);
+    handle = id;
+    return true;
+}
+
+bool RendererFrontend::RemoveMaterial(uint64_t handle) {
+    if (!_materialHandles.erase(handle)) {
+        RADRAY_ERR_LOG("Material handle does not belong to this renderer or has already been released");
+        return false;
+    }
+    _pending.MaterialChanges.emplace_back(ReleaseMaterial{handle});
+    return true;
 }
 
 bool RendererFrontend::Open() {
@@ -305,14 +382,16 @@ bool RendererFrontend::Query(rn_query_pool* pool, uint32_t first, std::span<rn_q
 bool RendererFrontend::CreateTexture(const rn_texture_desc& desc, rn_texture*& out) {
     auto& device = _renderer.Runtime().GetDevice();
     if (!Open() || !ValidateTextureDesc(device.GetCapabilities(), desc)) return false;
-    auto gpu = CreateSceneTexture(device, desc);
-    if (!gpu) {
-        SettleDeviceLoss();
-        return false;
-    }
     auto texture = radray::make_unique<rn_texture>();
-    texture->Desc = desc;
-    texture->Texture = std::move(gpu);
+    texture->Desc = DescribeSceneTexture(desc);
+    texture->Flags = desc.flags;
+    if (!(desc.flags & RN_TEXTURE_FRAME_LOCAL)) {
+        texture->Texture = radray::GpuTexture::Create(device, texture->Desc).Release();
+        if (!texture->Texture) {
+            SettleDeviceLoss();
+            return false;
+        }
+    }
     out = _textures.Insert(_owner, std::move(texture));
     return true;
 }
@@ -334,12 +413,46 @@ bool RendererFrontend::UploadTexture(const rn_texture_upload_desc& desc) {
 bool RendererFrontend::RegisterPipeline(const rn_pipeline_desc& desc, rn_pipeline*& out) {
     if (!Open()) return false;
     auto& runtime = _renderer.Runtime();
-    auto impl = ImmediatePipeline::Create(runtime.GetDevice(), _renderer.Programs(), desc, runtime.GetPipelineCache());
+    rn_material_pipeline_desc material{};
+    const rn_pipeline_desc* source = &desc;
+    uint64_t originalHandle{};
+    radray::shared_ptr<const SrpPackSource> pack;
+    if (desc.struct_size == sizeof(material)) {
+        material = reinterpret_cast<const rn_material_pipeline_desc&>(desc);
+        originalHandle = material.material;
+        if (originalHandle) {
+            if (desc.shader_pack || desc.shader_pack_size || !_materialHandles.contains(originalHandle)) return false;
+        } else {
+            pack = DecodePack({desc.shader_pack, desc.shader_pack_size});
+            if (!pack || !desc.program || !material.light_mode || !material.variant) return false;
+            const auto shader = std::ranges::find(pack->Pack.Shaders, std::string_view(desc.program), &SrpShaderRecord::Id);
+            if (shader == pack->Pack.Shaders.end()) return false;
+            const auto pass = std::ranges::find_if(shader->Passes, [&](const auto& p) {
+                return p.LightMode == material.light_mode && p.KeywordMask == material.keyword_mask;
+            });
+            if (pass == shader->Passes.end() || !std::ranges::any_of(pack->Pack.Families[pass->Family].Variants,
+                [&](const auto& v) { return v.Name == material.variant; })) return false;
+            material.base.shader_pack = nullptr;
+            material.base.shader_pack_size = 0;
+        }
+        material.material = NextMaterialHandle();
+        source = &material.base;
+    }
+    auto& pipelineResources = _renderer.Pipeline();
+    auto* legacy = source->struct_size == sizeof(rn_pipeline_desc) ? pipelineResources.LegacyPrograms(source->shader_pack_size != 0) : nullptr;
+    auto impl = ImmediatePipeline::Create(runtime.GetDevice(), legacy, *source, pipelineResources.ShaderLibrary(), runtime.GetPipelineCache());
     if (!impl) {
         SettleDeviceLoss();
         return false;
     }
     auto pipeline = radray::make_unique<rn_pipeline>();
+    if (pack) {
+        _pending.MaterialChanges.emplace_back(RegisterPackMaterial{material.material, std::move(pack), desc.program});
+        pipeline->MaterialHandle = material.material;
+    } else if (originalHandle) {
+        _pending.MaterialChanges.emplace_back(RetainMaterial{material.material, originalHandle});
+        pipeline->MaterialHandle = material.material;
+    }
     pipeline->Impl = std::move(impl);
     out = _pipelines.Insert(_owner, std::move(pipeline));
     return true;
@@ -347,6 +460,7 @@ bool RendererFrontend::RegisterPipeline(const rn_pipeline_desc& desc, rn_pipelin
 
 bool RendererFrontend::RemovePipeline(rn_pipeline* pipeline) {
     if (!ResolveHandle(_owner, pipeline)) return false;
+    if (pipeline->MaterialHandle) _pending.MaterialChanges.emplace_back(ReleaseMaterial{pipeline->MaterialHandle});
     if (_enqueued > _completed.load()) _retired.push_back({_enqueued, std::move(pipeline->Impl)});
     delete _pipelines.Remove(pipeline);
     return true;

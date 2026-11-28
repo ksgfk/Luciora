@@ -677,6 +677,8 @@ class TerrainResidencyTest {
             var residency = new TerrainResidency();
             residency.reset(NativeRenderer.nextFrameId());
             var a = new SectionPayload(1, new MeshPayload(1, ByteBuffer.allocate(112), 0), new MeshPayload(1, ByteBuffer.allocate(112), 1));
+            a.layers[0].logicalBaseVertex = 40;
+            a.layers[1].logicalBaseVertex = 96;
             var b = mesh(112);
             var c = capture();
             put(c, 0, a, 0, 1, 0x0101);
@@ -688,6 +690,7 @@ class TerrainResidencyTest {
             assertEquals(a.instanceSlot, frame.visibleSegment().get(JAVA_INT, 16));
             assertEquals(a.instanceSlot, frame.visibleSegment().get(JAVA_INT, 24 + 16));
             assertEquals(b.instanceSlot, frame.visibleSegment().get(JAVA_INT, 48 + 16));
+            assertArrayEquals(new int[]{40, 0, 96, 0, 0, 1}, frame.visibleSegment().asSlice(72, 24).toArray(JAVA_INT));
             long initial = descriptor(frame).get(JAVA_LONG, 304);
             residency.commit();
             put(c, 0, b, 16, 1, 1);
@@ -696,6 +699,7 @@ class TerrainResidencyTest {
             assertEquals(initial, descriptor(frame).get(JAVA_LONG, 328));
             assertEquals(0, count(frame, 4));
             assertEquals(b.instanceSlot, frame.visibleSegment().get(JAVA_INT, 16));
+            assertArrayEquals(new int[]{0, 0, 40, 1, 96, 1}, frame.visibleSegment().asSlice(72, 24).toArray(JAVA_INT));
             residency.commit();
             c.fastReused = false;
             c.fadeStart[0] = 12345;

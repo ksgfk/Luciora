@@ -20,11 +20,17 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder;
 import com.mojang.renderpearl.frontend.FrontendRenderPass;
+import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
 import dev.raynium.bridge.NativeBuffer;
 import dev.raynium.bridge.NativeEnvironment;
 import dev.raynium.bridge.NativeRenderer;
 import dev.raynium.bridge.NativeRuntime;
+import dev.raynium.bridge.NativeShaderPack;
+import dev.raynium.client.pipeline.WorldAttachment;
+import dev.raynium.client.pipeline.WorldViewState;
+import dev.raynium.client.pipeline.RenderPassEvent;
+import dev.raynium.client.pipeline.WorldDrawMetadata;
 import dev.raynium.client.terrain.RetainedTerrain;
 import dev.raynium.client.terrain.TerrainCapture;
 import dev.raynium.client.world.RetainedModelManager;
@@ -32,27 +38,84 @@ import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import net.minecraft.client.renderer.LevelRenderer;
 import org.slf4j.LoggerFactory;
 public final class RayniumGpuDevice implements GpuDevice, AutoCloseable {
     private final RayniumGpuDeviceBackend backend;
     private final RayniumPrograms programs;
+    private final ShaderPackResources shaderPacks;
+    private volatile ShaderPackReloader.Snapshot activePacks;
+
+    ShaderPackResources shaderPacks() {
+        return shaderPacks;
+    }
+
+    public void replaceShaderPacks(List<NativeShaderPack> packs) {
+        replaceShaderPacks(ShaderPackReloader.Snapshot.of(packs));
+    }
+
+    void publishShaderReload(ShaderOrigins.Reload reload) {
+        replaceShaderPacks(reload.packs());
+        compiledPipelines = reload.pipelines();
+    }
+
+    private void replaceShaderPacks(ShaderPackReloader.Snapshot next) {
+        // Freeze draws that still reference the current materials before staging the next generation.
+        encoder.submit();
+        backend.renderer.replaceShaderPacks(next.packs());
+        activePacks = next;
+    }
+
     private final FrontendCommandEncoder encoder;
     private final RetainedTerrain terrain = new RetainedTerrain();
     // The bundled catalog has 192 registered required/optional pipelines before custom additions.
     private static final int EXPECTED_COMPILED_PIPELINES = 192;
-    private final IdentityHashMap<RenderPipeline, RayniumPipeline> compiledPipelines = new IdentityHashMap<>(EXPECTED_COMPILED_PIPELINES);
+    private IdentityHashMap<RenderPipeline, RayniumPipeline> compiledPipelines = new IdentityHashMap<>(EXPECTED_COMPILED_PIPELINES);
     public CommandTape currentBatch() {
         return backend.encoder.tape();
     }
+
+    /** Borrows a reusable pass for the callback. Its draws can be replayed until this batch is submitted. */
+    public CommandTape.WorldDrawStream collectWorldDraws(RenderPass.RenderArea area, Consumer<RenderPass> draws) {
+        return backend.encoder.collectWorldDraws(backend, area, draws);
+    }
+    public void recordWorldFrame(RenderPassDescriptor main, Runnable stages) {
+        recordWorldFrame(main, Map.of(), stages);
+    }
+    public void recordWorldFrame(RenderPassDescriptor main, Map<WorldAttachment, GpuTexture> attachments, Runnable stages) {
+        recordWorldFrame(main, attachments, null, stages);
+    }
+    public void recordWorldFrame(RenderPassDescriptor main, Map<WorldAttachment, GpuTexture> attachments, WorldViewState view, Runnable stages) {
+        recordWorldFrame(main, attachments, view, null, true, stages);
+    }
+    public void recordWorldFrame(RenderPassDescriptor main, Map<WorldAttachment, GpuTexture> attachments, WorldViewState view,
+                                 RenderPassEvent.Timeline events, boolean finalGroup, Runnable stages) {
+        backend.encoder.recordWorldFrame(main, Map.copyOf(attachments), view, events, finalGroup, stages);
+    }
+    public void advanceWorldEvent(RenderPassEvent event) { backend.encoder.advanceWorldEvent(event.value()); }
+    public RenderPassDescriptor activeWorldMain() { return backend.encoder.activeWorldMain(); }
+
+    /** A deferred world attachment uses the same render area as the main world view. */
+    public RenderPass openWorldStage(Supplier<RenderPassDescriptor> target) {
+        return backend.encoder.openWorldStage(backend, target, null);
+    }
+
+    public RenderPass openWorldStage(RenderPassDescriptor target) {
+        return backend.encoder.openWorldStage(backend, () -> target, target.renderArea());
+    }
     public NativeRenderer nativeRenderer() {
         return backend.renderer;
+    }
+    public void setActiveWorldRenderer(String id) {
+        encoder.submit();
+        backend.renderer.setActiveWorldRenderer(id);
     }
     public NativeEnvironment.Backend backend() {
         return backend.runtime.backend();
@@ -74,6 +137,10 @@ public final class RayniumGpuDevice implements GpuDevice, AutoCloseable {
             throw new IllegalArgumentException("Invalid Raynium render pass");
         return recorder.tape();
     }
+    public static void markWorldQueue(RenderPass pass, WorldDrawMetadata metadata) {
+        var recorder = recorder(pass);
+        if (recorder != null && recorder.tape().collectingWorldDraws()) recorder.tape().setWorldDrawMetadata(metadata);
+    }
     public static boolean recordInstancedGeometry(RenderPass pass, String mode, long uploadOffset, int instanceCount, int instanceStride,
                                                   int[] runMeshIds, int[] runFirstInstances, int[] runInstanceCounts, int runCount) {
         var recorder = recorder(pass);
@@ -92,22 +159,30 @@ public final class RayniumGpuDevice implements GpuDevice, AutoCloseable {
         recordTerrainStage(pass, view, stage, atlas, light, inputs.length > 0 ? inputs[0] : null,
                            inputs.length == 3 ? inputs[1] : null, inputs.length == 3 ? inputs[2] : null);
     }
+    public static boolean hasResidentTerrain(CompiledRenderPipeline compiled) {
+        return compiled instanceof FrontendRenderPipeline frontend &&
+               frontend.backendRenderPipeline() instanceof RayniumPipeline pipeline && pipeline.supportsInstanced("terrain");
+    }
     public static void recordTerrainStage(RenderPass pass, CommandTape.TerrainView view, int stage,
                                           TextureViewAndSampler atlas, TextureViewAndSampler light,
                                           GpuTextureView bounds, GpuTextureView transmittance0, GpuTextureView transmittance1) {
+        recordTerrainStage(pass, view, stage, atlas, light, bounds, transmittance0, transmittance1, false);
+    }
+    public static void recordTerrainStage(RenderPass pass, CommandTape.TerrainView view, int stage,
+                                          TextureViewAndSampler atlas, TextureViewAndSampler light,
+                                          GpuTextureView bounds, GpuTextureView transmittance0, GpuTextureView transmittance1, boolean useOverride) {
         var recorder = recorder(pass);
         if (recorder == null)
             throw new IllegalArgumentException("Invalid terrain render pass");
-        recorder.terrain(view, stage, atlas, light, bounds, transmittance0, transmittance1);
+        recorder.terrain(view, stage, atlas, light, bounds, transmittance0, transmittance1, useOverride);
     }
     public RayniumGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug) {
-        this(runtime, renderer, debug, Path.of("."), Optional.empty());
+        this(runtime, renderer, debug, Path.of("."));
     }
     public RayniumGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory) {
-        this(runtime, renderer, debug, gameDirectory, Optional.empty());
-    }
-    public RayniumGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory, Optional<Path> shaderToolsDir) {
-        programs = new RayniumPrograms(gameDirectory, shaderToolsDir);
+        activePacks = ShaderPackReloader.Snapshot.of(List.of(renderer.initialSrpPack()));
+        programs = new RayniumPrograms(gameDirectory, runtime.environment(), activePacks);
+        shaderPacks = new ShaderPackResources(runtime.environment(), gameDirectory);
         backend = new RayniumGpuDeviceBackend(runtime, renderer, debug);
         TerrainCapture.invalidate();
         TerrainCapture.activate(true);
@@ -191,8 +266,19 @@ public final class RayniumGpuDevice implements GpuDevice, AutoCloseable {
                 int pushBytes = pipeline.pushConstantSize();
                 if (pushBytes < 0 || pushBytes % 4 != 0 || pushBytes > backend.maxPushBytes)
                     throw new IllegalArgumentException("Unsupported push constant range " + pushBytes);
-                var prepared = programs.prepare(pipeline, source);
-                return () -> RayniumPipeline.register(backend.renderer, pipeline, prepared, compiledPipelines::put, (p, rp) -> { if(compiledPipelines.get(p)==rp) compiledPipelines.remove(p); });
+                var reload = ShaderOrigins.reload(source);
+                var packs = reload != null && reload.packs() != null ? reload.packs() : activePacks;
+                var prepared = programs.prepare(pipeline, source, packs);
+                return () -> {
+                    backend.renderer.checkOpen();
+                    var registry = reload != null && reload.packs() != null ? reload.pipelines() : compiledPipelines;
+                    try {
+                        return RayniumPipeline.register(backend.renderer, pipeline, prepared, registry::put, registry::remove);
+                    } catch (RuntimeException failure) {
+                        LoggerFactory.getLogger("raynium").error("Cannot register pipeline {}", pipeline.getLocation(), failure);
+                        return null;
+                    }
+                };
             } catch (RuntimeException failure) {
                 LoggerFactory.getLogger("raynium").error("Cannot prepare pipeline {}", pipeline.getLocation(), failure);
                 return CompiledRenderPipeline.Pending.NULL;

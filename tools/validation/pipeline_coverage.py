@@ -1,5 +1,6 @@
 """Join the current vanilla catalog, implementation routes, shader artifacts and captured selections."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -7,17 +8,17 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-from shader_pack import verify_shader_pack
+from shader_pack import INPUT_INDEX_PATH, SRP_DEFAULT_PATH, SRP_PROGRAMS_PATH, program_key, verify_srp_default, verify_vanilla_inputs
 
 JAVA = 'src/client/java/dev/raynium/client/'
 IMMEDIATE_JAVA = [JAVA+'renderpearl/RayniumRenderPassBackend.java', JAVA+'renderpearl/RayniumPrograms.java']
 IMMEDIATE_NATIVE = ['native/src/immediate_pass.cpp', 'native/src/immediate_draw.cpp']
-TERRAIN_JAVA = [JAVA+'mixin/terrain/TerrainAnchorMixin.java', JAVA+'terrain/RetainedTerrain.java']
-TERRAIN_NATIVE = ['native/src/terrain_feature.cpp', 'native/src/terrain_residency.cpp', 'native/src/terrain_draw.cpp']
+TERRAIN_JAVA = [JAVA+'terrain/WorldTerrainCollector.java', JAVA+'terrain/RetainedTerrain.java']
+TERRAIN_NATIVE = ['native/src/terrain_feature.cpp', 'native/src/terrain_residency.cpp', 'native/src/terrain_draw.cpp', 'native/src/mesh_pass.cpp']
 MODEL_JAVA = [JAVA+'world/RetainedModelManager.java', JAVA+'world/ModelFastTrack.java']
 PARTICLE_JAVA = [JAVA+'world/ParticleFastTrack.java']
 WORLD_NATIVE = ['native/src/static_geometry_registry.cpp', 'native/src/world_features.cpp']
-TERRAIN_PROGRAMS = ['terrain','terrain_cutout','terrain_translucent','terrain_oit_bounds','terrain_oit_transmittance','terrain_oit_accumulate']
+SHADOW_JAVA = [JAVA+'world/ShadowFastTrack.java']
 
 
 def read(path):
@@ -79,17 +80,47 @@ def observed(paths):
     return selections, effects
 
 
+def matched_program(identity, variants, programs):
+    signature = program_key(identity['shaders'], identity)
+    key = variants[signature]['program']
+    return key, programs[key]
+
+
+def artifact(material, variant):
+    return {**material, 'variant': variant}
+
+
+def post_definitions(path):
+    data = read(path)
+    if isinstance(data, dict):
+        return data
+    # Previously exported lists carried synthetic IDs on the chain and each pass.
+    result = {}
+    for chain in data:
+        definition = {k: v for k, v in chain.items() if k not in ('name', 'id')}
+        definition['passes'] = [{k: v for k, v in stage.items() if k != 'pipeline'} for stage in chain['passes']]
+        result['minecraft:' + chain['name']] = definition
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--catalog', type=Path, default=ROOT/'build/vanilla/pipelines.json')
     parser.add_argument('--minecraft-source', type=Path, required=True)
-    parser.add_argument('--shaders', type=Path, default=ROOT/'build/vanilla/immediate')
+    parser.add_argument('--shaders', type=Path, help='Directory containing exported post-chains.json (defaults to the catalog directory)')
     parser.add_argument('--captures', nargs='*', type=Path, default=[])
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     catalog = read(args.catalog)
-    interfaces = {p['id']: p for p in read(args.shaders/'interfaces.json')}
-    packed = verify_shader_pack((ROOT/'src/client/resources/assets/raynium/shaderpacks/default.rnsp').read_bytes())
+    resources = ROOT/'src/client/resources'
+    inputs = (resources/INPUT_INDEX_PATH).read_bytes()
+    catalog_bytes = (resources/SRP_PROGRAMS_PATH).read_bytes()
+    verify_vanilla_inputs(inputs, catalog_bytes)
+    verify_srp_default((resources/SRP_DEFAULT_PATH).read_bytes(), catalog_bytes)
+    index, programs = json.loads(inputs), json.loads(catalog_bytes)
+    fields = {name.split('/')[0] for entry in catalog for name in entry['names'] if ':' not in name}
+    if fields != set(index['fields']):
+        raise ValueError('Exported Minecraft fields differ from the packaged input index')
     consumers = references(args.minecraft_source)
     selections, effects = observed(args.captures)
     rows = []
@@ -98,35 +129,46 @@ def main():
         origins = consumers.get(name, [])
         kind = route(name, origins)
         adapters, native = (TERRAIN_JAVA, TERRAIN_NATIVE) if kind == "terrain" else (IMMEDIATE_JAVA, IMMEDIATE_NATIVE)
-        interface = interfaces[entry['id']]
-        if interface['names'] != entry['names']:
-            raise ValueError('Catalog/interface identity mismatch: '+name)
-        programs = TERRAIN_PROGRAMS if kind == 'terrain' else [interface['program']]
+        key, interface = matched_program(entry['identity'], index['variants'], programs)
+        material = interface['material']
+        artifacts = [artifact(material, interface['program'])]
+        if kind == 'terrain':
+            if material['shader'] != 'raynium:terrain':
+                raise ValueError('Terrain adapter uses an unrelated material: ' + name)
+            keywords = dict(pair.split('=', 1) for pair in interface['program'].split(','))
+            variant = 'SURFACE=' + keywords['SURFACE'] if material['mode'] == 'raynium:vanilla_forward' else 'Default'
+            artifacts.append(artifact({**material, 'mask': 1}, variant))
         instanced = interface.get('instanced')
         if instanced:
-            programs = [*programs, instanced['program']]
-            extra_java = MODEL_JAVA if instanced['mode'] == 'entity' else PARTICLE_JAVA
+            artifacts.append(artifact(material, instanced['program']))
+            extra_java = {'entity': MODEL_JAVA, 'particle': PARTICLE_JAVA, 'shadow': SHADOW_JAVA}[instanced['mode']]
             adapters = [*adapters, *extra_java]
             native = [*native, *WORLD_NATIVE]
-        for program in programs + [interface['program']]:
-            for backend in (0, 1):
-                if (program.encode(), backend) not in packed:
-                    raise ValueError('Missing packed backend artifact: '+program)
         require_sources(adapters + native)
         rows.append({**entry, 'minecraftConsumers': origins, 'adapter': kind, 'javaSources': adapters, 'nativeSources': native,
                      'execution': 'native-raster',
-                     'convertedProgram': interface['program'], 'executedProgramFamily': programs,
+                     'sourceProgramKey': key, 'artifacts': artifacts,
                      'selectedInCaptures': selections.get(entry['id'], []), 'visualAcceptance': 'requires-review'})
     posts = []
-    for chain in read(args.shaders/'post-chains.json'):
-        java_source, native_source = IMMEDIATE_JAVA[0], IMMEDIATE_NATIVE[0]
-        require_sources((java_source, native_source))
-        posts.append({**chain, 'javaSource': java_source, 'nativeSource': native_source,
-                      'requestedInCaptures': effects.get('minecraft:'+chain['name'], []), 'visualAcceptance': 'requires-review'})
-    report = {'minecraft': '26.3', 'status': 'implementation-inventory-with-selection-evidence',
+    definitions = post_definitions((args.shaders or args.catalog.parent)/'post-chains.json')
+    if definitions.keys() != index['chains'].keys():
+        raise ValueError('Exported post effects differ from the packaged input index')
+    for name, chain in definitions.items():
+        compact = json.dumps(chain, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        if hashlib.sha256(compact).hexdigest() != index['chains'][name]:
+            raise ValueError('Post effect definition differs from the packaged input index: ' + name)
+        passes = []
+        for stage in chain['passes']:
+            shaders = {'VERTEX': stage['vertex_shader'], 'FRAGMENT': stage['fragment_shader']}
+            key, program = matched_program({'shaders': shaders, 'defineFlags': [], 'defineValues': {}}, index['variants'], programs)
+            passes.append({**stage, 'sourceProgramKey': key, 'artifact': artifact(program['material'], program['program'])})
+        posts.append({**chain, 'name': name, 'passes': passes, 'javaSource': IMMEDIATE_JAVA[0], 'nativeSource': IMMEDIATE_NATIVE[0],
+                      'requestedInCaptures': effects.get(name, []), 'visualAcceptance': 'requires-review'})
+    report = {'minecraft': '26.3', 'status': 'implementation-inventory-with-selection-evidence' if args.captures else 'implementation-inventory',
+              'captureCount': len(args.captures),
               'notes': ['Selection and image review are recorded independently.',
                         'Retained terrain binds its stage-specific program at the vanilla terrain draw.',
-                        'RenderPearl replays all other pipelines, including atlas animation, lightmaps and post effects.'],
+                        'Rows identify the baked material and any eligible resident or instanced companion.'],
               'pipelines': rows, 'postEffects': posts}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')

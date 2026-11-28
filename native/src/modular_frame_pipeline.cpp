@@ -13,12 +13,14 @@
 namespace raynium {
 ModularFramePipeline::ModularFramePipeline(
     radray::DeviceContext& device,
+    radray::unique_ptr<SrpShaderLibrary> shaders,
     radray::unique_ptr<MeshPassResources> resources,
     radray::unique_ptr<OutputPassResources> output,
-    radray::unique_ptr<RenderProgramLibrary> programs,
+    radray::unique_ptr<LegacyShaderPrograms> programs,
     radray::unique_ptr<radray::gpu::Fence> completion,
     bool indirect)
     : RenderGraphFramePipeline(device, 2, 8u << 20),
+      _shaders(std::move(shaders)),
       _resources(std::move(resources)),
       _output(std::move(output)),
       _programs(std::move(programs)),
@@ -30,12 +32,17 @@ bool ModularFramePipeline::UsesIndirect() const noexcept {
     return _indirect;
 }
 
+SrpShaderLibrary& ModularFramePipeline::ShaderLibrary() noexcept {
+    return *_shaders;
+}
+
 MeshPassResources& ModularFramePipeline::Resources() noexcept {
     return *_resources;
 }
 
-RenderProgramLibrary& ModularFramePipeline::Programs() noexcept {
-    return *_programs;
+LegacyShaderPrograms* ModularFramePipeline::LegacyPrograms(bool hasExternalPack) {
+    if (!_programs && hasExternalPack && !LegacyShaderPrograms::Create({}, _programs)) return nullptr;
+    return _programs.get();
 }
 
 void ModularFramePipeline::SetTape(const TerrainFrame& input, FrameTapePlan& tape, bool hasCaptures) noexcept {
@@ -65,6 +72,8 @@ bool ModularFramePipeline::CompileTape(
     return compiler.Compile(
         batch,
         owner,
+        *_shaders,
+        _worldRenderers.Active(),
         meshes,
         terrain,
         resources.Readbacks,
@@ -87,25 +96,38 @@ std::unique_lock<std::mutex> ModularFramePipeline::LockReadbacks() {
 bool ModularFramePipeline::Create(
     radray::DeviceContext& device,
     std::span<const radray::byte> shaders,
+    const radray::shared_ptr<const SrpPackSource>& defaults,
     bool indirect,
     radray::unique_ptr<ModularFramePipeline>& out) {
     RADRAY_PROFILE_SCOPE_N("Raynium.Pipeline.Create");
     if (out) RADRAY_ABORT("Frame pipeline output occupied");
     auto& d = device.GetDevice();
     auto cache = device.GetPipelineCache();
+    auto library = radray::make_unique<SrpShaderLibrary>(device);
     radray::unique_ptr<MeshPassResources> resources;
-    if (!MeshPassResources::Create(d, shaders, resources, cache)) return false;
     radray::unique_ptr<OutputPassResources> output;
-    if (!OutputPassResources::Create(d, shaders, output, cache)) return false;
-    radray::unique_ptr<RenderProgramLibrary> scene;
-    if (!RenderProgramLibrary::Create(shaders, scene)) return false;
+    radray::unique_ptr<LegacyShaderPrograms> scene;
+    if (defaults) {
+        if (!library->LoadDefaults(defaults)) return false;
+        const auto* terrain = library->Builtin("raynium:terrain");
+        const auto* outputMaterial = library->Builtin("raynium:output");
+        const auto* pass = outputMaterial ? outputMaterial->Find("raynium:immediate", 0) : nullptr;
+        if (!pass || !OutputPassResources::Accepts(pass->Shader.Get()->GetFamilyDesc()) || !terrain ||
+            !MeshPassResources::Create(d, *library, *terrain, resources)) {
+            RADRAY_ERR_LOG("Default SRP pack lacks a usable output or resident terrain interface");
+            return false;
+        }
+    } else if (!MeshPassResources::CreateLegacy(d, shaders, resources, cache) ||
+               !OutputPassResources::CreateLegacy(d, shaders, output, cache) || !LegacyShaderPrograms::Create(shaders, scene)) {
+        return false;
+    }
     auto completion = d.CreateFence().Release();
     if (!completion) {
         RADRAY_ERR_LOG("Cannot create terrain completion fence");
         return false;
     }
     out = radray::unique_ptr<ModularFramePipeline>(new ModularFramePipeline(
-        device, std::move(resources), std::move(output), std::move(scene), std::move(completion), indirect));
+        device, std::move(library), std::move(resources), std::move(output), std::move(scene), std::move(completion), indirect));
     return true;
 }
 
@@ -186,7 +208,7 @@ void ModularFramePipeline::SetupGraph(radray::RDGBuilder& graph, radray::FrameSl
     FrameTextureImports imports{graph, slot.GetScratchMemoryResource(), &limits};
     _pending->Uploads->AddUploads(graph, imports, _pending->ShadowWrites);
     const auto backBuffer = _pending->SurfaceFrame ? graph.ImportBackBuffer(*_pending->SurfaceFrame) : radray::RDGTextureHandle{};
-    _tape->Replay(graph, imports, _readback, *_output, resources.Timestamps, resources.Readbacks, backBuffer);
+    _tape->Replay(graph, imports, _readback, _output.get(), *_shaders, resources.Timestamps, resources.Readbacks, backBuffer);
     resources.Timestamps.Resolve(graph);
 }
 

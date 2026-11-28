@@ -6,26 +6,31 @@
 #include <radray/nullable.h>
 #include <radray/runtime/frame_slot.h>
 #include <radray/runtime/rdg.h>
+#include <radray/shader/shader_layout.h>
 #include <radray/types.h>
 #include <raynium/resource_uploads.h>
 #include <raynium/shader_pack.h>
 
 namespace raynium {
+class SrpShaderLibrary;
 class OutputPassResources final {
 public:
-    static bool Create(
+    static bool Accepts(const radray::shader::ShaderFamilyLayoutDesc& family);
+    static bool CreateLegacy(
         radray::gpu::Device& device,
         std::span<const radray::byte> shaders,
         radray::unique_ptr<OutputPassResources>& out,
         radray::Nullable<radray::gpu::PipelineCache*> cache = nullptr);
-    void AddPass(
+    static void AddPass(
         radray::RDGBuilder& graph,
+        SrpShaderLibrary& shaders,
+        const OutputPassResources* legacy,
         radray::RDGTextureHandle source,
         radray::RDGTextureHandle destination,
         uint32_t width,
         uint32_t height,
         uint32_t sourceMip = 0,
-        bool flip = false) const;
+        bool flip = false);
 
 private:
     struct Objects {

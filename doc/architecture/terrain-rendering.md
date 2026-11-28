@@ -13,7 +13,7 @@
 `RenderSectionIndicesMixin` 将透明 uint16/uint32 索引直接归一为 uint32 并写入 `DirectUploadPool` 提供的 `DirectByteBuffer`，在对应原版上传回调确认采用后发布快照，同时把受影响的 `SectionPayload` 登记到脏索引队列。
 透明索引校验使用固定 `vertexCount`，上传后释放并归还顶点缓冲不影响后续排序更新。
 
-`SectionUploadMixin` 在 dispatcher 构造时用 `NoopTerrainStagingBuffer` 替代原版 98 MiB 暂存缓冲。`UberBufferDrainMixin` 在排出时执行已采用分配的回调并清理条目，保留原版编译状态与透明排序流程。暂存表达到 4096 项后，若连续 120 次排空各至多处理 256 项，会在清理条目后收缩两张哈希表。
+`SectionUploadMixin` 在 dispatcher 构造时用 `NoopTerrainStagingBuffer` 替代原版 98 MiB 暂存缓冲。顶点缓冲排出时，`UberBufferDrainMixin` 先释放本轮待替换条目的旧分配，再按暂存表迭代顺序为已采用的条目分配地址、保存 MC 起始顶点并执行原版回调。`TerrainVertexAddresses` 在 CPU 使用 MC 的 TLSF 分配器，沿用各顶点缓冲的堆大小和对齐，每次排出至多回收一个空堆。暂存句柄只记录大小，顶点数据由驻留路径上传。暂存表达到 4096 项后，若连续 120 次排空各至多处理 256 项，会在清理条目后收缩两张哈希表。
 `LevelTerrainHookMixin` 在 `LevelRenderer.prepareChunkRenders` 与 `prepareChunkRendersIndirect` 入口完成 Raynium 视图准备后直接返回仅携带视图句柄的占位 `ChunkSectionsToRender`，避免原版二次加锁遍历可见区块并构造未消费的绘制列表。
 `CompiledSectionMeshMixin` 维护层就绪位掩码，`RenderSectionStateMixin` 在 `setSectionMesh` 与 `reset` 时将 `SectionPayload` 与就绪位掩码直接缓存到 `RenderSection` 并将变更区块加入并发脏队列；`LevelTerrainHookMixin`（`clearVisibleSections`）与 `SectionOcclusionGraphMixin`（`addSectionsInFrustum`）推进 `VISIBLE_LIST_VERSION`。
 
@@ -64,7 +64,9 @@ Native 按视图求逆 projection × view，变换 (0,0,1,0) 得到有效视点�
 
 ## 绘制与 OIT
 
-`TerrainAnchorMixin` 从原版 `renderLayers` 调用捕获当前三层或 OIT 阶段以及该次绑定的 atlas、lightmap、mip 范围、采样器和 OIT 视图。命令引用本批地形视图的索引。专用地形 shader 从 Frame 常量读取图集尺寸和视图时间，相同尺寸的连续绘制复用常量切片。native 在所属 `RasterPassPlan` 内按需对 `TerrainVertices`、`TranslucentVertices`、`QuadIndices` 与 `TranslucentIndices` 执行单次去重池级读依赖声明（`AddPassReadAccess`），不逐命令或逐网格重复声明屏障，同时按层声明间接参数缓冲与实例/常量/纹理访问，按原版附件与 scissor 内联录制。附件加载和清屏合并规则见[Native runtime](native-runtime.md)。
+生效的 MULTIDRAW 地形覆盖按层记录到地形视图。Solid 或 Cutout 的覆盖绘制提交可见项请求的全部有效面组；经典透明覆盖按排序键稳定绘制，键相同的区块保持输入顺序，合批仅合并相邻兼容项。层的覆盖状态变化时重新准备命令。帧槽为覆盖复制每批的代表命令，使用实际材质的 PSO 和参数集，复用驻留网格与实例流。[采集入口](../../src/client/java/dev/raynium/client/terrain/WorldTerrainCollector.java) · [面组与透明排序](../../native/src/terrain_residency.cpp) · [地形绘制](../../native/src/terrain_feature.cpp)
+
+`ChunkSectionsViewOwnerMixin` 保存本次地形视图与变换矩阵。`WorldTerrainCollector` 从该宿主读取视图，在普通组与 OIT 的公开绘制入口记录当前层、atlas、lightmap、mip 范围、采样器和各阶段的 OIT 视图。命令引用本批地形视图的索引。专用地形 shader 从 Frame 常量读取图集尺寸和视图时间，相同尺寸的连续绘制复用常量切片。native 在所属 `RasterPassPlan` 内按需对 `TerrainVertices`、`TranslucentVertices`、`QuadIndices` 与 `TranslucentIndices` 执行单次去重池级读依赖声明（`AddPassReadAccess`），不逐命令或逐网格重复声明屏障，同时按层声明间接参数缓冲与实例/常量/纹理访问，按原版附件与 scissor 内联录制。附件加载和清屏合并规则见[Native runtime](native-runtime.md)。
 
 SOLID 与 CUTOUT 使用反向 Z，普通透明按原版可见顺序并使用透明索引。启用改进透明度后，原版控制范围、裁剪、透射率、颜色累积和合成的顺序与附件。OIT 三个几何阶段（范围、透射率、颜色累积）复用同一份 `PreparedMeshPassIndirectDraws` 与第 2 层的间接参数缓冲，只上传一次参数；专用地形程序承担带区块几何的阶段，全屏裁剪与合成经即时绘制路径执行。绘制完地形后，`RasterPassPlan` 立即使 Pass 级 RHI 状态缓存失效，确保下一条即时 draw 按自身状态重新绑定。
 

@@ -15,23 +15,38 @@ using RasterOp = FrameOp<uint32_t, ImmediateDraw, TerrainFeature, InstancedGeome
 
 class RasterPassPlan final {
 public:
+    struct TargetView { const rn_texture* Texture{}; uint32_t Mip{}, Layer{}; };
+    TargetView Color(uint32_t slot) const noexcept {
+        if (slot >= _colors.size()) return {};
+        const auto& color = _colors[slot];
+        return {color.Texture, color.Mip, color.Layer};
+    }
+    TargetView Depth() const noexcept { return {_depth.Texture, _depth.Mip, _depth.Layer}; }
     static RasterPassPlan* Decode(
         std::pmr::memory_resource& memory,
         std::span<const radray::byte> record,
         rn_renderer* owner,
-        uint32_t maxColors);
+        uint32_t maxColors, bool world = false);
     bool TryFoldClear(const rn_texture* texture, uint32_t mip, uint32_t layer, const radray::gpu::ColorClearValue& value) noexcept;
+    bool HasClear() const noexcept {
+        for (const auto& color : _colors) if (color.Clear) return true;
+        return _depth.Clear;
+    }
+    void LoadAttachments() noexcept {
+        for (auto& color : _colors) color.Clear = false;
+        _depth.Clear = false;
+    }
     bool AddTerrain(
         std::pmr::memory_resource& memory,
         std::pmr::vector<RasterOp>& ops,
         std::span<const radray::byte> bytes,
         std::span<TerrainView> views,
-        rn_renderer* owner);
+        rn_renderer* owner, ImmediatePipeline* selected = nullptr);
     bool AddDraw(
         std::pmr::memory_resource& memory,
         std::pmr::vector<RasterOp>& ops,
         std::span<const radray::byte> bytes,
-        rn_renderer* owner);
+        rn_renderer* owner, ImmediatePipeline* selected = nullptr);
     bool AddInstancedGeometry(
         std::pmr::memory_resource& memory,
         std::pmr::vector<RasterOp>& ops,
@@ -42,7 +57,7 @@ public:
         uint32_t indirectLimit,
         rn_renderer* owner,
         const StaticGeometryRegistry& staticGeometry,
-        const TerrainResidency& terrain);
+        const TerrainResidency& terrain, ImmediatePipeline* selected = nullptr);
     void Measure(rn_frame_metrics& metrics) const;
     void WriteTimestamp(std::pmr::vector<RasterOp>& ops, uint32_t physicalIndex);
     void Finish(std::pmr::memory_resource& memory, const std::pmr::vector<RasterOp>& ops);
@@ -67,7 +82,7 @@ private:
     uint32_t _width{};
     uint32_t _height{};
     std::span<Attachment> _colors;
-    std::span<radray::gpu::TextureFormat> _colorFormats;
+    RasterPassTargets _targets;
     Attachment _depth;
     std::span<RasterOp> _commands;
     const radray::VertexBufferPool* _terrainVertices{};

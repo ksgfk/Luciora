@@ -1,4 +1,5 @@
 #include <raynium/resource_uploads.h>
+#include <raynium/frame_upload.h>
 
 #include <algorithm>
 #include <cmath>
@@ -10,6 +11,48 @@
 #include <radray/types.h>
 
 namespace raynium {
+void CopyRegion(
+    radray::RDGBuilder& graph,
+    radray::RDGTextureHandle source,
+    const radray::gpu::TextureRegion2D& from,
+    radray::RDGTextureHandle destination,
+    const radray::gpu::TextureRegion2D& to) {
+    struct Pass {
+        radray::RDGTextureHandle Source;
+        radray::RDGTextureHandle Destination;
+        radray::gpu::TextureCopyDescriptor Copy;
+    };
+    graph.AddCopyPass(
+             "Raynium texture copy",
+             Pass{
+                 source,
+                 destination,
+                 {
+                     .DestinationMipLevel = to.MipLevel,
+                     .DestinationArrayLayer = to.ArrayLayer,
+                     .DestinationX = to.X,
+                     .DestinationY = to.Y,
+                     .SourceMipLevel = from.MipLevel,
+                     .SourceArrayLayer = from.ArrayLayer,
+                     .SourceX = from.X,
+                     .SourceY = from.Y,
+                     .Width = from.Width,
+                     .Height = from.Height,
+                 },
+             },
+             +[](const Pass& pass, radray::RDGCopyPassContext& context) noexcept {
+                 context.GetCommandBuffer().CopyTextureToTexture(pass.Copy);
+                 return context.GetCommandBuffer().IsValid();
+             },
+             +[](Pass& pass, radray::RDGPrepareContext& context) noexcept {
+                 pass.Copy.Source = &context.Resolve(pass.Source);
+                 pass.Copy.Destination = &context.Resolve(pass.Destination);
+                 return true;
+             })
+        .ReadTexture(source)
+        .WriteTexture(destination);
+}
+
 radray::gpu::TextureFormat ToTextureFormat(rn_pixel_format format) noexcept {
     switch (format) {
         case RN_PIXEL_RGBA8: return radray::gpu::TextureFormat::RGBA8_UNORM;
@@ -59,7 +102,7 @@ radray::gpu::TextureFormat ToTextureFormat(rn_pixel_format format) noexcept {
     }
 }
 
-radray::IntrusivePtr<radray::GpuTexture> CreateSceneTexture(radray::gpu::Device& device, const rn_texture_desc& desc) {
+radray::GpuTextureDescriptor DescribeSceneTexture(const rn_texture_desc& desc) {
     const auto format = ToTextureFormat(desc.format);
     auto dimension = desc.array_layers == 1 ? radray::gpu::TextureDimension::Dim2D : radray::gpu::TextureDimension::Dim2DArray;
     if (desc.flags & RN_TEXTURE_CUBE) dimension = desc.array_layers == 6 ? radray::gpu::TextureDimension::Cube : radray::gpu::TextureDimension::CubeArray;
@@ -67,20 +110,21 @@ radray::IntrusivePtr<radray::GpuTexture> CreateSceneTexture(radray::gpu::Device&
     if (desc.flags & RN_TEXTURE_READBACK) usage |= radray::gpu::TextureUse::CopySource;
     if (desc.flags & RN_TEXTURE_ATTACHMENT) {
         if (radray::gpu::IsDepthStencilFormat(format))
-            usage |= radray::gpu::TextureUse::DepthStencilRead | radray::gpu::TextureUse::DepthStencilWrite;
+            usage |= radray::gpu::TextureUse::DepthStencilRead | radray::gpu::TextureUse::DepthStencilWrite | radray::gpu::TextureUse::CopySource;
         else
-            usage |= radray::gpu::TextureUse::RenderTarget;
+            usage |= radray::gpu::TextureUse::RenderTarget | radray::gpu::TextureUse::CopySource;
     }
-    return radray::GpuTexture::Create(device, {
-                                                  .Dim = dimension,
-                                                  .Width = desc.width,
-                                                  .Height = desc.height,
-                                                  .ArrayLayers = desc.array_layers,
-                                                  .MipLevels = desc.mip_levels,
-                                                  .Format = format,
-                                                  .Usage = usage,
-                                              })
-        .Release();
+    return {.Dim = dimension, .Width = desc.width, .Height = desc.height, .ArrayLayers = desc.array_layers,
+            .MipLevels = desc.mip_levels, .Format = format, .Usage = usage};
+}
+
+radray::gpu::TextureView* GetSamplingView(radray::RDGPrepareContext& ctx, const rn_texture& texture,
+                                          radray::RDGTextureHandle handle, const rn_texture_sampling& sampling) {
+    if (texture.Texture) return GetSamplingView(ctx.GetSlot().GetDevice(), *texture.Texture, sampling);
+    if (sampling.base_mip || sampling.mip_count > 1) return nullptr;
+    return ctx.ResolveView(handle, {.Dim = radray::gpu::TextureDimension::Dim2D, .Format = texture.Desc.Format,
+        .Range = {0, 1, 0, 1, radray::gpu::IsDepthStencilFormat(texture.Desc.Format) ? radray::gpu::TextureAspect::Depth : radray::gpu::TextureAspect::Color},
+        .Usage = radray::gpu::TextureViewUsage::Resource}).Get();
 }
 
 radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::GpuTexture& owner, const rn_texture_sampling& sampling) {
@@ -128,10 +172,27 @@ FrameTextureImports::FrameTextureImports(
     radray::RDGBuilder& graph,
     std::pmr::memory_resource& scratch,
     const radray::gpu::DeviceLimits* limits)
-    : _graph(graph), _limits(limits), _cleared(&scratch) {}
+    : _graph(graph), _limits(limits), _cleared(&scratch), _local(&scratch) {}
 
 radray::RDGTextureHandle FrameTextureImports::Import(const rn_texture* texture, bool overwrite) {
-    return Import(texture->Texture, overwrite);
+    if (texture->Texture) return Import(texture->Texture, overwrite);
+    auto [it, fresh] = _local.try_emplace(texture);
+    if (fresh) {
+        const auto& desc = texture->Desc;
+        it->second = _graph.CreateTexture({.Dim = desc.Dim, .Width = desc.Width, .Height = desc.Height,
+            .DepthOrArraySize = 1, .MipLevels = 1, .SampleCount = 1, .Format = desc.Format, .Usage = desc.Usage});
+        if (!overwrite) {
+            if (radray::gpu::IsDepthStencilFormat(desc.Format))
+                _graph.AddClearDepthStencil(it->second, {0, 0}, true, bool(radray::gpu::GetTextureFormatAspects(desc.Format) & radray::gpu::TextureAspect::Stencil));
+            else _graph.AddClearColor(it->second, {});
+        }
+    }
+    return it->second;
+}
+
+radray::RDGBufferHandle FrameTextureImports::WorldViewBuffer() {
+    if (!_viewBuffer.IsValid() && _view) _viewBuffer = FrameConstantBuffer(_graph, std::as_bytes(std::span{_view, 1}));
+    return _viewBuffer;
 }
 
 std::pmr::memory_resource* FrameTextureImports::Scratch() const noexcept {
@@ -213,7 +274,8 @@ bool ValidateTextureDesc(const radray::gpu::GpuDeviceCapabilities& caps, const r
     uint32_t levels = 1;
     for (uint32_t side = std::max(desc.width, desc.height); side > 1; side >>= 1) ++levels;
     if (desc.struct_size != sizeof(desc) || desc.reserved || ToTextureFormat(desc.format) == radray::gpu::TextureFormat::UNKNOWN ||
-        !desc.width || !desc.height || !desc.array_layers || desc.array_layers > caps.Limits.MaxTextureArrayLayers || (desc.flags & ~7u) ||
+        !desc.width || !desc.height || !desc.array_layers || desc.array_layers > caps.Limits.MaxTextureArrayLayers || (desc.flags & ~15u) ||
+        ((desc.flags & RN_TEXTURE_FRAME_LOCAL) && (!(desc.flags & RN_TEXTURE_ATTACHMENT) || desc.array_layers != 1 || desc.mip_levels != 1)) ||
         ((desc.flags & RN_TEXTURE_CUBE) && (desc.array_layers % 6 || desc.width != desc.height)) ||
         desc.width > caps.Limits.MaxTexture2DDimension ||
         desc.height > caps.Limits.MaxTexture2DDimension || !desc.mip_levels || desc.mip_levels > levels) {
@@ -225,17 +287,17 @@ bool ValidateTextureDesc(const radray::gpu::GpuDeviceCapabilities& caps, const r
 
 bool PrepareTextureUpload(const rn_texture& handle, const rn_texture_upload_desc& desc, PendingTextureUpload& pending) {
     const auto& texture = handle.Desc;
-    if (desc.struct_size != sizeof(desc) || !desc.pixels || desc.array_layer >= texture.array_layers || desc.mip_level >= texture.mip_levels || !desc.width || !desc.height) {
+    if (!handle.Texture || desc.struct_size != sizeof(desc) || !desc.pixels || desc.array_layer >= texture.ArrayLayers || desc.mip_level >= texture.MipLevels || !desc.width || !desc.height) {
         RADRAY_ERR_LOG("Invalid upload descriptor or missing texture: mip={}", desc.mip_level);
         return false;
     }
-    const uint32_t width = std::max(1u, texture.width >> desc.mip_level);
-    const uint32_t height = std::max(1u, texture.height >> desc.mip_level);
-    if (radray::gpu::IsDepthStencilFormat(ToTextureFormat(texture.format))) {
+    const uint32_t width = std::max(1u, texture.Width >> desc.mip_level);
+    const uint32_t height = std::max(1u, texture.Height >> desc.mip_level);
+    if (radray::gpu::IsDepthStencilFormat(texture.Format)) {
         RADRAY_ERR_LOG("CPU depth texture upload is unsupported");
         return false;
     }
-    const uint64_t rowBytes = uint64_t(desc.width) * radray::gpu::GetTextureFormatBytesPerPixel(ToTextureFormat(texture.format));
+    const uint64_t rowBytes = uint64_t(desc.width) * radray::gpu::GetTextureFormatBytesPerPixel(texture.Format);
     const uint64_t pitch = desc.row_pitch ? desc.row_pitch : rowBytes;
     if (uint64_t(desc.x) + desc.width > width || uint64_t(desc.y) + desc.height > height || pitch < rowBytes ||
         desc.byte_size < pitch * (desc.height - 1) + rowBytes) {
@@ -281,5 +343,6 @@ void PendingResourceOps::Clear() noexcept {
     TextureUploads.clear();
     BufferUploads.clear();
     RemovedModelMeshes.clear();
+    MaterialChanges.clear();
 }
 }  // namespace raynium

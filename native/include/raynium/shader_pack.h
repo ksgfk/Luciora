@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include <radray/shader/shader_artifact.h>
+#include <radray/shader/shader_layout.h>
 #include <radray/types.h>
 
 // See doc/architecture/shader-pack.md for the persisted container and loading contract.
@@ -52,6 +53,7 @@ inline constexpr radray::array<std::string_view, 6> kTerrainPrograms{
 };
 
 bool ValidateTerrainShader(const radray::shader::ShaderArtifactView& artifact, std::string_view program);
+bool ValidateTerrainFrameLayout(std::span<const radray::shader::ShaderTypeRecord> types, uint32_t root);
 bool ValidateOutputShader(const radray::shader::ShaderArtifactView& artifact);
 
 class ShaderProgram final {
