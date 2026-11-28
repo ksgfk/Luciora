@@ -148,7 +148,6 @@ set(RADRAY_ENABLE_AUTO_OPTIMIZATION OFF)
 set(RADRAY_INSTALL OFF)
 
 add_subdirectory("${RADRAY_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/radray")
-include(cmake/radray-frame-memory.cmake)
 find_package(yyjson CONFIG REQUIRED)
 
 if(NOT TARGET RadRay::runtime)
