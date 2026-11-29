@@ -1,6 +1,6 @@
 > - 适用: 修改三层地形采集、native 光栅、上传纹理及其生命周期
 > - 权威: 本文记录地形采集、绘制与上传协议；设备与交换链见 native-runtime，通用加载见 interop
-> - 锚点: `native/src/renderer.cpp`, `native/src/terrain_residency.cpp`, `native/src/terrain_draw.cpp`, `native/src/terrain_feature.cpp`, `native/src/mesh_pass.cpp`, `native/shaders/terrain.hlsl`, `src/client/java/dev/raynium/client/terrain/*.java`, `native/include/raynium/bridge.h`
+> - 锚点: `native/src/session/renderer.cpp`, `native/src/scene/terrain_residency.cpp`, `native/src/scene/terrain_draw.cpp`, `native/src/scene/terrain_feature.cpp`, `native/src/scene/mesh_pass.cpp`, `native/shaders/terrain.hlsl`, `src/client/java/dev/raynium/client/terrain/*.java`, `native/include/raynium/bridge.h`
 
 # 区块地形渲染
 
@@ -8,16 +8,16 @@
 
 ## 采集与采用
 
-`SectionCompilerMixin` 在 MC `MeshData` 释放前构造 `MeshPayload`：在工作线程上对 SOLID/CUTOUT 按精确轴向平面与双三角形叉积完成六轴向加 general 分组重排、AABB 计算及多面组 3 位原始 quad 组号打包，并将顶点直接写入由 `DirectUploadPool`（4 KiB–8 MiB 无锁 2 的幂次桶，上限 64 MiB）复用的原生字节序 `DirectByteBuffer`；TRANSLUCENT 保持原始 quad 顺序，仅计算包围盒并块拷贝进池化 `DirectByteBuffer`。
+`SectionCompilerMixin` 在 MC `MeshData` 释放前构造 `MeshPayload`，在工作线程计算 AABB，并将顶点写入 `DirectUploadPool` 提供的原生字节序 `DirectByteBuffer`（4 KiB–8 MiB 无锁 2 的幂次桶，上限 64 MiB）。SOLID 按精确轴向平面与双三角形叉积分为六个轴向组和 general 组。CUTOUT 与 TRANSLUCENT 直接块拷贝并保留原始 quad 顺序，维持同一网格内等深度镂空面的覆盖顺序和透明索引的原始顶点地址。
 `SectionPayload` 保存同一编译结果中实际生成的各层 `MeshPayload`。顶点在编译返回时采集。待 MC 采用编译结果后，绘制使用各层顶点与索引的就绪掩码。
 `RenderSectionIndicesMixin` 将透明 uint16/uint32 索引直接归一为 uint32 并写入 `DirectUploadPool` 提供的 `DirectByteBuffer`，在对应原版上传回调确认采用后发布快照，同时把受影响的 `SectionPayload` 登记到脏索引队列。
 透明索引校验使用固定 `vertexCount`，上传后释放并归还顶点缓冲不影响后续排序更新。
 
 `SectionUploadMixin` 在 dispatcher 构造时用 `NoopTerrainStagingBuffer` 替代原版 98 MiB 暂存缓冲。顶点缓冲排出时，`UberBufferDrainMixin` 先释放本轮待替换条目的旧分配，再按暂存表迭代顺序为已采用的条目分配地址、保存 MC 起始顶点并执行原版回调。`TerrainVertexAddresses` 在 CPU 使用 MC 的 TLSF 分配器，沿用各顶点缓冲的堆大小和对齐，每次排出至多回收一个空堆。暂存句柄只记录大小，顶点数据由驻留路径上传。暂存表达到 4096 项后，若连续 120 次排空各至多处理 256 项，会在清理条目后收缩两张哈希表。
-`LevelTerrainHookMixin` 在 `LevelRenderer.prepareChunkRenders` 与 `prepareChunkRendersIndirect` 入口完成 Raynium 视图准备后直接返回仅携带视图句柄的占位 `ChunkSectionsToRender`，避免原版二次加锁遍历可见区块并构造未消费的绘制列表。
+`LevelTerrainHookMixin` 在 `LevelRenderer.prepareChunkRenders` 与 `prepareChunkRendersIndirect` 入口返回持有 `LevelRenderer` 和变换的占位 `ChunkSectionsToRender`，跳过原版二次加锁遍历和绘制列表构造。`ChunkSectionsViewOwnerMixin` 首次采集地形时为当前批次准备视图，随后各阶段复用它。外部 `FramePass` 在主场景前提交时，地形仍进入消费它的批次。
 `CompiledSectionMeshMixin` 维护层就绪位掩码，`RenderSectionStateMixin` 在 `setSectionMesh` 与 `reset` 时将 `SectionPayload` 与就绪位掩码直接缓存到 `RenderSection` 并将变更区块加入并发脏队列；`LevelTerrainHookMixin`（`clearVisibleSections`）与 `SectionOcclusionGraphMixin`（`addSectionsInFrustum`）推进 `VISIBLE_LIST_VERSION`。
 
-`TerrainCapture` 复用扁平数组并跨连续活跃帧保留热快照；`LevelRenderer` 实例、地形 epoch 和可见列表版本匹配时，采集器按世代和槽号定位变更区块。区块替换和透明索引更新按槽号世代戳去重，每次最多就地处理 `max(256, 可见槽数 / 4)` 个通知。可见区块在空与非空之间切换、脏项超限或快照失效时，在 dispatcher 锁内采集区块状态、原点和上传起点，解锁后筛选上传候选。每个视图独立采样当前时间与淡入时长。时间推进和设置变化均可复用快照。投影包含受伤、摇晃与反胃变换；每帧由 Native 进行朝向剔除。普通透明保持原版反向 section 顺序；其他层按原版可见遍历顺序送入，由 Native 按页分桶组织。一帧内没有捕获时，下一次 `beginFrame` 释放热快照引用。失效或停用也会清理快照。关闭的 section 进入当前世界的延迟回收队列。退出世界、地形代际失效或停用后端时更换快照、驻留状态和空闲上传池。按旧代际编译的载荷及迟到的归还不会进入新代际的队列或空闲池。
+`TerrainCapture` 复用扁平数组并跨连续活跃帧保留热快照；`LevelRenderer` 实例、地形 epoch 和可见列表版本匹配时，采集器按世代和槽号定位变更区块。区块替换和透明索引更新按槽号世代戳去重，每次最多就地处理 `max(256, 可见槽数 / 4)` 个通知。可见区块在空与非空之间切换、脏项超限或快照失效时，在 dispatcher 锁内采集区块状态、原点和上传起点，解锁后筛选上传候选。每个视图独立采样当前时间与淡入时长。时间推进和设置变化均可复用快照。投影包含受伤、摇晃与反胃变换。普通透明保持原版反向 section 顺序；其他层按原版可见遍历顺序送入，由 Native 按页分桶组织。一帧内没有捕获时，下一次 `beginFrame` 释放热快照引用。失效或停用也会清理快照。关闭的 section 进入当前世界的延迟回收队列。退出世界、地形代际失效或停用后端时更换快照、驻留状态和空闲上传池。按旧代际编译的载荷及迟到的归还不会进入新代际的队列或空闲池。
 
 区块首次上传时间与视图时钟相对于 `TerrainCapture` 初始化时的 `Util.getMillis()` 编码。相对毫秒下限取零后加一，原版上传时间为零时保留零哨兵。相对时间达到 `0xffff_fffe` 毫秒时，视图时钟返回零，所有区块全可见。顶点着色器按无符号毫秒差计算进度，起点晚于当前时刻时进度为零，零起点或零时长表示全可见。距离相机 16 方块内免淡入，16 至 32 方块间按距离过渡。
 
@@ -39,12 +39,14 @@ MC 26.3 调用 `LevelRenderer.invalidateCompiledGeometry`、`resetLevelRenderDat
 ## Native 分组与保守剔除
 
 `rn_mesh_update.layout` 必须指向预分析布局。Java 的 `MeshPayload` 完成顶点分组。Native 通过 `BuildPreanalyzedTerrainMeshLayout` 校验七组 quad 计数、包围盒及线框组号负载长度，并借用分组后的连续顶点用于上传。
-分组规则为：SOLID/CUTOUT 检查精确轴向平面及两个三角形绕序，记录六轴向加 general 的分组与偏移，按实际顶点计算 AABB（允许模型超出 section），非平面、退化、绕序不一致进入 general，非有限数据保守可见；非空组映射到紧凑 submesh 位；TRANSLUCENT 保持原 quad 顺序与单 submesh。
+Java 把 SOLID 的非平面、退化和绕序不一致的 quad 放入 general。CUTOUT 与 TRANSLUCENT 整层写入 general，使用一个 submesh。AABB 取实际顶点范围，允许模型超出 section。Native 将非空组映射到紧凑 submesh 位，并保守绘制包含非有限顶点的网格。
 共享 Quad 索引由 Native 管理；透明索引归对应 mesh，mesh 删除时同时退役。
 
-多面组的 SOLID/CUTOUT 另外保留每个原始 quad 的 3 位面组号；单组及透明网格不保留此映射。
+多面组布局携带每个原始 quad 的 3 位面组号。Java 的单组布局直接以原 quad 顺序上传。
 线框首次绘制时按显式面掩码生成独立索引，在已分组顶点上恢复原始 quad 顺序，保持共享边的覆盖顺序；索引按网格和掩码缓存，不随相机朝向重复上传。
 线框使用完整请求面组交给 GPU 背面剔除；CPU 仍可跳过全部面组均不可见的网格。
+实心和镂空线框按可见项原序提交，只合并相邻且共用顶点与索引页的绘制，使深度相同的边保持覆盖顺序。
+直接使用 D3D12 设备且驱动支持 `RasterizerDesc2` 和窄四边形线时，驻留线框 PSO 复用地形着色器、根布局和深度状态，并启用原生一像素四边形线。Vulkan、RadRay RHI 校验包装设备及缺少相关能力的适配器使用通用线框 PSO。PSO 按着色器资产和创建路径缓存，资产失效时随帧槽退役。[着色器库](../../native/src/shader/srp_shader_library.cpp) · [DirectX 线光栅化规范](https://microsoft.github.io/DirectX-Specs/d3d/VulkanOn12.html)
 关闭线框、替换或删除网格、共享索引增长及 epoch 切换时，当前帧槽按需创建一个对象集中持有退役的顶点与索引子分配。网格布局随替换释放。
 
 Native 按视图求逆 projection × view，变换 (0,0,1,0) 得到有效视点偏移。
@@ -52,9 +54,11 @@ Native 按视图求逆 projection × view，变换 (0,0,1,0) 得到有效视点�
 单实例的三个轴向边界均落在区块内且相机分量绝对值至多 1.5 时，通过整数坐标差 ≤ −4 或 ≥ 20 直接选取该轴的朝向。其余情况按实际 AABB 及 0.001 容差计算轴向组；general 始终保留。多实例取可见组并集，再与显式请求掩码和有效元素位求交。
 计算得到零掩码正常跳过绘制；显式非法掩码失败。Native 寿命与批次规则见[Native runtime](native-runtime.md)。
 
-`TerrainResidency` 通过按 `slotId` 索引的平坦数组（`MeshesBySlot`，上限 `kMaxMeshSlot`）和 64 字节对齐热数组（`_hotSlots`）实现 $O(1)$ 寻址。几何池均开启 `BufferUse::Resource`，实心与镂空层共用 `TerrainVertices`，透明层使用独立的 `TranslucentVertices`。两池页容量取 512 MiB 与设备单缓冲上限的较小值，向下取整为完整的 28 B 顶点。实心与镂空各层按页内首次可见项的遍历顺序发出批次。共享四边形使用 16 MiB 索引页，透明与线框使用 128 MiB 索引页。帧槽回收后可释放空闲页。
+`TerrainResidency` 通过按 `slotId` 索引的平坦数组（`MeshesBySlot`，上限 `kMaxMeshSlot`）和 64 字节对齐热数组（`_hotSlots`）实现 $O(1)$ 寻址。几何池均开启 `BufferUse::Resource`，实心与镂空层共用 `TerrainVertices`，透明层使用独立的 `TranslucentVertices`。两池页容量取 512 MiB 与设备单缓冲上限的较小值，向下取整为完整的 28 B 顶点。实心与镂空的填充绘制按页内首次可见项的遍历顺序发出批次。共享四边形使用 16 MiB 索引页，透明与线框使用 128 MiB 索引页。帧槽回收后可释放空闲页。
 
-每个视图按层缓存实例、可见列表、分页代表命令及索引绘制参数。Java 在重扫时分别比对可见项、区块坐标和完整实例（含淡入起点）并维护三组单调版本号：仅可见集变化或发生网格增删时更新 `visible_version`，仅区块坐标或实例池逻辑容量变化时更新 `origins_version`，任一实例坐标、淡入起点或实例池逻辑容量变化时更新 `instances_version`；epoch 重置时三者一并清零。Native 按视图、epoch 和版本复用可见列表及原点相关的面剔除结果。Solid 和 Cutout 在有效视点各轴 ±1 方块内记录可能跨越可见平面的区块及其有效面掩码。视点在盒内移动且触及候选平面时，只复查这些候选。相同视点和未触及平面的位移直接复用绘制参数。有效掩码翻转、离开盒子或几何版本变化会触发重建。线框对多面组使用按请求掩码生成的原序索引。经典透明以排序键为初始顺序，跨页时在八项窗口内仅将投影包围盒与所有被跨越项严格分离的单实例调到同页项旁。包围盒无效或穿过视点时维持原序。发生交换的绘制参数在下个视图重建。OIT 按顶点和索引页合批。
+新网格和透明索引的多区间上传按最多 8 MiB 的连续源数据打包。一个 RDG Copy Pass 读取同一暂存切片，依次写入各几何页预分配的区间。旧区间由帧槽保活。帧图在上传之后依赖目标几何页，单一更新仍使用普通缓冲上传。[分组与复制](../../native/src/scene/terrain_residency.cpp)
+
+每个视图按层缓存实例、可见列表、分页代表命令及索引绘制参数。Java 在重扫时分别比对可见项、区块坐标和完整实例（含淡入起点）并维护三组单调版本号：仅可见集变化或发生网格增删时更新 `visible_version`，仅区块坐标或实例池逻辑容量变化时更新 `origins_version`，任一实例坐标、淡入起点或实例池逻辑容量变化时更新 `instances_version`；epoch 重置时三者一并清零。Native 按视图、epoch 和版本复用可见列表及原点相关的面剔除结果。对于轴向分组，Native 在有效视点各轴 ±1 方块内记录可能跨越可见平面的区块及其有效面掩码。视点在盒内移动且触及候选平面时，只复查这些候选。相同视点和未触及平面的位移直接复用绘制参数。有效掩码翻转、离开盒子或几何版本变化会触发重建。线框对多面组使用按请求掩码生成的原序索引。经典透明以排序键为初始顺序，跨页时在八项窗口内仅将投影包围盒与所有被跨越项严格分离的单实例调到同页项旁。包围盒无效或穿过视点时维持原序。发生交换的绘制参数在下个视图重建。OIT 按顶点和索引页合批。
 
 受控地形视图使用 GPU 常驻实例表。Java 首次提交、丢弃批次后的重建及附加视图发送当前可见槽的完整取值，后续主视图仅发送新增或变化的槽。Native 先将更新写入完整 CPU 镜像。重置、GPU 缓冲扩容或更新条目超过逻辑容量的一半时整表上传。其余更新按槽排序，纳入逻辑扩容的尾段，间隔至多 64 B（四个槽）的区间合并，间隙取镜像中的当前值。单个区间直接上传。多个区间打包到同一暂存切片，在一个 RDG Copy Pass 内按目标偏移拷贝。逻辑容量和槽值均无变化的稳态帧只导入常驻缓冲。
 
@@ -64,14 +68,16 @@ Native 按视图求逆 projection × view，变换 (0,0,1,0) 得到有效视点�
 
 ## 绘制与 OIT
 
-生效的 MULTIDRAW 地形覆盖按层记录到地形视图。Solid 或 Cutout 的覆盖绘制提交可见项请求的全部有效面组；经典透明覆盖按排序键稳定绘制，键相同的区块保持输入顺序，合批仅合并相邻兼容项。层的覆盖状态变化时重新准备命令。帧槽为覆盖复制每批的代表命令，使用实际材质的 PSO 和参数集，复用驻留网格与实例流。[采集入口](../../src/client/java/dev/raynium/client/terrain/WorldTerrainCollector.java) · [面组与透明排序](../../native/src/terrain_residency.cpp) · [地形绘制](../../native/src/terrain_feature.cpp)
+生效的 MULTIDRAW 地形覆盖按层记录到地形视图。Solid 或 Cutout 的覆盖绘制提交可见项请求的全部有效面组；经典透明覆盖按排序键稳定绘制，键相同的区块保持输入顺序，合批仅合并相邻兼容项。层的覆盖状态变化时重新准备命令。帧槽为覆盖复制每批的代表命令，使用实际材质的 PSO 和参数集，复用驻留网格与实例流。[采集入口](../../src/client/java/dev/raynium/client/terrain/WorldTerrainCollector.java) · [面组与透明排序](../../native/src/scene/terrain_residency.cpp) · [地形绘制](../../native/src/scene/terrain_feature.cpp)
 
 `ChunkSectionsViewOwnerMixin` 保存本次地形视图与变换矩阵。`WorldTerrainCollector` 从该宿主读取视图，在普通组与 OIT 的公开绘制入口记录当前层、atlas、lightmap、mip 范围、采样器和各阶段的 OIT 视图。命令引用本批地形视图的索引。专用地形 shader 从 Frame 常量读取图集尺寸和视图时间，相同尺寸的连续绘制复用常量切片。native 在所属 `RasterPassPlan` 内按需对 `TerrainVertices`、`TranslucentVertices`、`QuadIndices` 与 `TranslucentIndices` 执行单次去重池级读依赖声明（`AddPassReadAccess`），不逐命令或逐网格重复声明屏障，同时按层声明间接参数缓冲与实例/常量/纹理访问，按原版附件与 scissor 内联录制。附件加载和清屏合并规则见[Native runtime](native-runtime.md)。
 
-SOLID 与 CUTOUT 使用反向 Z，普通透明按原版可见顺序并使用透明索引。启用改进透明度后，原版控制范围、裁剪、透射率、颜色累积和合成的顺序与附件。OIT 三个几何阶段（范围、透射率、颜色累积）复用同一份 `PreparedMeshPassIndirectDraws` 与第 2 层的间接参数缓冲，只上传一次参数；专用地形程序承担带区块几何的阶段，全屏裁剪与合成经即时绘制路径执行。绘制完地形后，`RasterPassPlan` 立即使 Pass 级 RHI 状态缓存失效，确保下一条即时 draw 按自身状态重新绑定。
+地形顶点着色器输出球形雾距、柱形雾距、颜色、图集坐标和淡入量供光栅化插值。D3D12 的驻留与即时地形共用显式乘加函数，依次应用视图和投影矩阵，再按目标坐标约定调整裁剪空间 Y。Vulkan 驻留地形先组合视图和投影矩阵，即时地形依次应用两者。驻留与即时地形共用图集取样，使用归一化坐标除以单个 texel 的尺寸，以图集坐标导数计算过滤范围。D3D12 使用细粒度屏幕导数计算纹素覆盖范围，并把同一组导数传给图集采样器。
+
+SOLID 与 CUTOUT 使用反向 Z，普通透明按原版可见顺序并使用透明索引。启用改进透明度后，`VanillaOitFeature` 按原版的范围、裁剪、透射率、颜色累积和合成顺序编排附件。OIT 三个几何阶段（范围、透射率、颜色累积）复用同一份 `PreparedMeshPassIndirectDraws` 与第 2 层的间接参数缓冲，只上传一次参数。专用地形程序承担带区块几何的阶段，全屏裁剪与合成经即时绘制路径执行。绘制完地形后，`RasterPassPlan` 立即使 Pass 级 RHI 状态缓存失效，确保下一条即时 draw 按自身状态重新绑定。
 
 ## 纹理、ABI 与测试
 
 原版维护并更新图集、光照和采样器。每次准备产生独立的视图描述，输入数据的归池和驻留回调分别使用消费、提交水位。资源重载后新 epoch 重新采集编译产物。[互操作与加载](interop.md#提交布局)
 
-CPU 用例覆盖网格、面组和索引排序；双后端原生测试检查 direct/indirect 线框、显式面掩码、缓存与跨页扩容。基准与视觉工具分别通过世界帧计数及实际截图检验游戏路径。[构建与测试](../guide/build-test.md)
+CPU 用例覆盖网格、面组、索引排序和线框跨页提交顺序。双后端原生测试检查 direct/indirect 线框、显式面掩码、缓存与跨页扩容。基准与视觉工具分别通过世界帧计数及实际截图检验游戏路径。[构建与测试](../guide/build-test.md)

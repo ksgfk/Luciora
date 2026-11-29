@@ -5,7 +5,7 @@
 
 #include <bit>
 #include <radray/gpu/external_resource.h>
-#include <raynium/runtime_handle.h>
+#include <raynium/abi/runtime_handle.h>
 
 namespace {
 struct QueueGate {

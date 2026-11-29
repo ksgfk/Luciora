@@ -1,26 +1,27 @@
+#include <core/platform.hlsli>
 #pragma radray_keyword_group TEXTURE "SOLID" "SAMPLED"
 #define SOLID 0
 #define SAMPLED 1
 #include "common/mc_transforms.hlsli"
 
 #if TEXTURE == SAMPLED
-[[vk::binding(2, 2)]] Texture2D<float4> Sampler0 : register(t2, space2);
-[[vk::binding(3, 2)]] SamplerState Sampler0State : register(s3, space2);
+VK_BINDING(2, 2) Texture2D<float4> Sampler0 : register(t2, space2);
+VK_BINDING(3, 2) SamplerState Sampler0State : register(s3, space2);
 #endif
 
 struct Vertex {
-    float3 position : TEXCOORD0;
-    float4 color : TEXCOORD1;
+    VK_LOCATION(0) float3 position : TEXCOORD0;
+    VK_LOCATION(1) float4 color : TEXCOORD1;
 #if TEXTURE == SAMPLED
-    float2 uv : TEXCOORD2;
+    VK_LOCATION(2) float2 uv : TEXCOORD2;
 #endif
 };
 
 struct Pixel {
     float4 position : SV_Position;
-    float4 color : COLOR;
+    VK_LOCATION(0) float4 color : COLOR;
 #if TEXTURE == SAMPLED
-    float2 uv : TEXCOORD0;
+    VK_LOCATION(1) float2 uv : TEXCOORD0;
 #endif
 };
 

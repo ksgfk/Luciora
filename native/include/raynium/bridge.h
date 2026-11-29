@@ -8,7 +8,7 @@
 #else
 #define RAYNIUM_API __declspec(dllimport)
 #endif
-#define RN_ABI_VERSION 30u
+#define RN_ABI_VERSION 31u
 
 enum rn_submit_flags : uint32_t { RN_SUBMIT_FLAG_DEVICE_LOST = 1u,
                                   RN_SUBMIT_FLAG_TERMINAL_ERROR = 2u };
@@ -75,44 +75,6 @@ struct rn_shader_pack_bytes {
     uint64_t size;
 };
 
-struct rn_material_tag { uint32_t key, value; };
-struct rn_world_draw_pass_desc {
-    const char* light_mode; // Null selects the recorded stage.
-    int32_t event;
-    uint32_t default_pass, first_queue, last_queue, rendering_layer_mask;
-    uint32_t required_count, excluded_count, claimed_count;
-    const rn_material_tag* tags; // Required, excluded, then claimed.
-};
-enum rn_world_pass_kind : uint32_t { RN_WORLD_DRAW, RN_WORLD_BLIT, RN_WORLD_COMPUTE };
-struct rn_world_pass_ref {
-    uint32_t kind, reserved;
-    const void* desc;
-};
-struct rn_world_image_input {
-    const char* binding;
-    const char* texture;
-    const void* constants;
-    uint32_t constant_bytes, reserved;
-};
-struct rn_world_image_pass_desc {
-    int32_t event;
-    uint32_t input_count;
-    const char* shader;
-    const char* light_mode;
-    const char* variant;
-    uint64_t keyword_mask;
-    const char* output;
-    const char* output_binding;
-    uint32_t groups_x, groups_y, groups_z, reserved;
-    const rn_world_image_input* inputs;
-};
-struct rn_world_renderer_desc {
-    uint32_t struct_size, pass_count;
-    const char* id;
-    const rn_world_pass_ref* passes;
-    uint32_t pass_stride, reserved;
-};
-
 struct rn_shader_pack_compile_desc {
     uint32_t struct_size;
     uint32_t source_count;
@@ -148,12 +110,6 @@ struct rn_renderer_desc {
     uint32_t struct_size, flags;
     const void* shader_pack;
     uint64_t shader_pack_size;
-};
-// A null/zero base pack selects the v2-only renderer with native resident terrain and output from default_pack.
-struct rn_renderer_srp_desc {
-    rn_renderer_desc base;
-    const void* default_pack;
-    uint64_t default_pack_size;
 };
 enum rn_present_mode : uint32_t { RN_PRESENT_IMMEDIATE = 0,
                                   RN_PRESENT_FIFO = 1 };
@@ -314,7 +270,17 @@ struct rn_texture_sampling {
     float max_lod;
     uint32_t max_anisotropy;
 };
-// World tape opcode 29 payload, column-major shader constants in common/per_view.hlsli.
+// Column-major shader constants in common/per_view.hlsli.
+enum rn_world_view_flags : uint32_t {
+    RN_WORLD_VIEW_SKY = 1,
+    RN_WORLD_VIEW_OIT = 2,
+    RN_WORLD_VIEW_WATER = 4,
+    RN_WORLD_VIEW_OUTLINE = 8,
+    RN_WORLD_VIEW_GIZMO_DEPTH = 16,
+    RN_WORLD_VIEW_CLOUDS = 32,
+    RN_WORLD_VIEW_WIREFRAME = 64
+};
+
 struct rn_world_state {
     float projection[16], view_rotation[16], inverse_view_rotation[16];
     int32_t camera_block[3];
@@ -386,8 +352,6 @@ RAYNIUM_API rn_status rn_destroy_renderer(rn_renderer*) noexcept;
 // Replaces the renderer extension set at its next batch boundary. Input bytes are borrowed for this call.
 RAYNIUM_API rn_status rn_replace_shader_packs(rn_renderer*, const rn_shader_pack_bytes*, uint32_t count) noexcept;
 // Tag IDs are case-sensitive, nonzero, and local to one renderer. Reloading packs preserves the table.
-RAYNIUM_API rn_status rn_intern_tag(rn_renderer*, const char* text, uint32_t* id) noexcept;
-RAYNIUM_API rn_status rn_register_world_renderer(rn_renderer*, const rn_world_renderer_desc*) noexcept;
 RAYNIUM_API rn_status rn_set_active_world_renderer(rn_renderer*, const char* id) noexcept;
 // A material selects the currently staged definition. Release it after all tape references have been consumed.
 RAYNIUM_API rn_status rn_register_material(rn_renderer*, const char* shader_id, uint64_t* handle) noexcept;
@@ -429,15 +393,11 @@ struct rn_pipeline_desc {
     const uint32_t* words;
     const void* shader_pack;
     uint64_t shader_pack_size;
-};
-// A successfully registered pipeline retains its material version until pipeline retirement.
-// With material zero, base.shader_pack supplies the v2 snapshot and base.program its shader ID.
-struct rn_material_pipeline_desc {
-    rn_pipeline_desc base;
     uint64_t material;
     const char* light_mode;
     const char* variant;
     uint64_t keyword_mask;
+    rn_pipeline* world_source;
 };
 RAYNIUM_API rn_status rn_register_pipeline(rn_renderer*, const rn_pipeline_desc*, rn_pipeline**) noexcept;
 RAYNIUM_API rn_status rn_destroy_pipeline(rn_renderer*, rn_pipeline*) noexcept;
@@ -447,6 +407,145 @@ struct rn_timestamp_write {
     rn_query_pool* pool;
     uint32_t slot, reserved;
 };
+
+struct rn_world_rect {
+    int32_t x, y;
+    uint32_t width, height;
+};
+
+struct rn_world_target {
+    rn_texture* texture;
+    uint32_t mip, layer;
+};
+
+struct rn_world_binding {
+    uint64_t resource, offset, size;
+    uint8_t kind, format;
+    uint16_t slot;
+    uint32_t routing;
+    rn_texture_sampling sampling;
+};
+
+struct rn_world_bindings {
+    const rn_world_binding* entries;
+    const uint8_t* push;
+    uint32_t count, push_bytes;
+};
+
+struct rn_world_dynamic_draw {
+    rn_pipeline* pipeline;
+    rn_world_bindings bindings;
+    rn_world_rect scissor;
+    uint32_t kind, count, instances, first, first_instance;
+    int32_t base_vertex;
+};
+
+struct rn_world_mesh_run {
+    int32_t mesh_id;
+    uint32_t first_instance, instance_count, reserved;
+};
+
+enum rn_world_instance_domain : uint32_t {
+    RN_WORLD_ENTITY,
+    RN_WORLD_PARTICLE,
+    RN_WORLD_SHADOW
+};
+
+struct rn_world_instance_batch {
+    rn_pipeline* pipeline;
+    rn_world_bindings bindings;
+    rn_world_rect scissor;
+    const rn_world_mesh_run* runs;
+    uint64_t upload_offset;
+    uint32_t run_count, instance_count, instance_stride;
+    rn_world_instance_domain domain;
+    uint32_t oit_stage_mask, reserved;
+};
+
+enum rn_world_item_kind : uint32_t {
+    RN_WORLD_DYNAMIC_DRAW,
+    RN_WORLD_INSTANCE_BATCH
+};
+
+enum rn_world_draw_origin : uint32_t {
+    RN_WORLD_ORIGIN_NATIVE,
+    RN_WORLD_ORIGIN_VANILLA,
+    RN_WORLD_ORIGIN_OVERRIDDEN_VANILLA,
+    RN_WORLD_ORIGIN_CUSTOM
+};
+
+// The order of entries within one queue is the order in which they were collected.
+struct rn_ordered_world_item {
+    rn_world_item_kind kind;
+    uint32_t index, queue;
+    rn_world_draw_origin origin;
+};
+
+struct rn_world_terrain_sampler {
+    rn_texture* texture;
+    rn_texture_sampling sampling;
+    uint32_t sampler_flags, reserved;
+};
+
+// Indexed by terrain stage (solid, cutout, translucent and the three OIT stages).
+struct rn_world_terrain_override {
+    rn_pipeline* pipeline;
+    rn_world_bindings bindings;
+};
+
+struct rn_world_terrain {
+    rn_world_terrain_sampler atlas, light;
+    rn_world_terrain_override stages[6];
+    uint32_t view_index, stage_mask;
+    rn_world_rect scissor;
+};
+
+enum rn_world_attachment : uint32_t {
+    RN_WORLD_DEPTH_BOUNDS,
+    RN_WORLD_DEPTH_BOUNDS_CULLED,
+    RN_WORLD_TRANSMITTANCE_0,
+    RN_WORLD_TRANSMITTANCE_1,
+    RN_WORLD_ACCUMULATION,
+    RN_WORLD_CLOUD_DEPTH,
+    RN_WORLD_WATER_DEPTH,
+    RN_WORLD_GIZMO_DEPTH,
+    RN_WORLD_ENTITY_OUTLINE,
+    RN_WORLD_ATTACHMENT_COUNT
+};
+
+enum rn_world_frame_flags : uint32_t {
+    RN_WORLD_CLEAR = 1,
+    RN_WORLD_SKY = 2,
+    RN_WORLD_MAIN = 4
+};
+
+struct rn_world_helpers {
+    struct Pass {
+        rn_pipeline* pipeline;
+        rn_world_bindings bindings;
+    };
+    Pass blit_depth;
+    Pass blit_depth_during_depth_bounds;
+    Pass blit_depth_bounds;
+    Pass oit_depth_bounds_cull;
+    Pass oit_composite;
+    Pass integrate_depth;
+};
+
+struct rn_world_frame_desc {
+    uint32_t struct_size, flags;
+    rn_world_rect area;
+    rn_world_target color, depth;
+    rn_world_target attachments[RN_WORLD_ATTACHMENT_COUNT];
+    rn_world_helpers helpers;
+    const rn_world_state* view;
+    const rn_world_terrain* terrain;
+    const rn_world_dynamic_draw* draws;
+    const rn_world_instance_batch* instances;
+    const rn_ordered_world_item* items;
+    uint32_t draw_count, instance_count, item_count, reserved;
+};
+
 struct rn_batch_desc {
     uint32_t struct_size, flags;
     rn_swapchain* surface;
@@ -464,6 +563,8 @@ struct rn_batch_desc {
     uint32_t capture_count, capture_reserved;
     const rn_timestamp_write* queries;
     uint32_t query_count, query_reserved;
+    const rn_world_frame_desc* worlds;
+    uint32_t world_count, world_reserved;
 };
 enum rn_batch_flags : uint32_t { RN_BATCH_MEASURE = 1,
                                  RN_BATCH_BORROW_POOLED = 2 };
@@ -482,7 +583,7 @@ RAYNIUM_API rn_status rn_flush_renderer(rn_renderer*, rn_wait_result*) noexcept;
 RAYNIUM_API rn_status rn_drain_telemetry(rn_renderer*, rn_batch_telemetry*, uint32_t capacity, uint32_t* out_count) noexcept;
 // Command records are eight-byte aligned. Batch, view and dirty-range descriptors are copied on submission.
 // Payloads are copied by default. With RN_BATCH_BORROW_POOLED, keep commands, uploads, instance uploads,
-// and all arrays and bytes referenced by views alive and unchanged until consumed_sequence reaches the returned sequence.
+// and all payloads referenced by views and worlds alive and unchanged until consumed_sequence reaches the returned sequence.
 RAYNIUM_API rn_status rn_submit_frame(rn_renderer*, const rn_batch_desc*, rn_submit_result*) noexcept;
 struct rn_query_sample {
     uint64_t sequence, ticks;

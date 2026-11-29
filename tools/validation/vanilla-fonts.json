@@ -10,7 +10,8 @@
     {
       "name": "world-grayscale-fonts",
       "commands": [
-        "kill @e[type=!minecraft:player]", "clear @s", "gamemode creative",
+        "summon minecraft:marker ~ ~ ~", "kill @e[type=!minecraft:player]",
+        "give @s minecraft:stone", "clear @s", "gamemode creative",
         "weather clear", "time set 6000", "worldborder center 0 0", "worldborder set 512",
         "fill -12 179 -8 12 179 6 minecraft:smooth_stone",
         "fill -2 180 -1 2 182 -1 minecraft:blue_stained_glass",
@@ -22,7 +23,11 @@
         "item replace entity @s weapon.mainhand with minecraft:compass[enchantment_glint_override=true]",
         "tick freeze", "tick step 80"
       ],
-      "requiredEntities": ["minecraft:text_display", "minecraft:item_display"]
+      "requiredEntities": ["minecraft:text_display", "minecraft:item_display"],
+      "requiredSolidTerrain": [
+        [-4, 179, -4, "minecraft:smooth_stone"], [4, 179, -4, "minecraft:smooth_stone"],
+        [-4, 179, 1, "minecraft:smooth_stone"], [4, 179, 1, "minecraft:smooth_stone"]
+      ]
     },
     {"name": "world-grayscale-fonts-oit", "oit": true},
     {"name": "translucent-special-glint", "hideHud": false},

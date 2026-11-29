@@ -44,7 +44,7 @@ final class TerrainResidency {
     private int lastReuseFlags;
     private boolean hasDeferredUploads;
     private boolean lastFrameCommitted;
-    private boolean uncommittedPrepare, pendingAllowReuse;
+    private boolean uncommittedPrepare, pendingAllowReuse, lastDrawIds;
     long uploadBytes;
 
     void reset(long epoch) {
@@ -141,6 +141,11 @@ final class TerrainResidency {
         prepare(capture, frame, albedo, lightmap, false);
     }
     void prepare(TerrainCapture.Buffer capture, NativeFrameBuffer frame, long albedo, long lightmap, boolean allowReuse) {
+        prepare(capture, frame, albedo, lightmap, allowReuse, false);
+    }
+    void prepare(TerrainCapture.Buffer capture, NativeFrameBuffer frame, long albedo, long lightmap, boolean allowReuse, boolean needsDrawIds) {
+        boolean idsChanged = needsDrawIds != lastDrawIds;
+        lastDrawIds = needsDrawIds;
         if (uncommittedPrepare) {
             lastFrameCommitted = false;
         }
@@ -158,7 +163,7 @@ final class TerrainResidency {
         long baseVersion = allowReuse && lastFrameCommitted ? instancesVersion : 0;
         if (baseVersion == 0)
             populatedInstances.clear();
-        boolean canReuse = allowReuse && capture.fastReused && lastFrameCommitted && !hasDeferredUploads && pendingRemovals.isEmpty();
+        boolean canReuse = !idsChanged && allowReuse && capture.fastReused && lastFrameCommitted && !hasDeferredUploads && pendingRemovals.isEmpty();
         if (canReuse) {
             dirtyIndicesScratch.clear();
             TerrainCapture.drainDirtyIndices(dirtyIndicesScratch);
@@ -187,7 +192,8 @@ final class TerrainResidency {
             dirtyIndicesScratch.clear();
             frame.begin(0, 0, 0, indexUploads.size(), 0);
             frame.instancePool(nextInstanceSlot, baseVersion, 0);
-            frame.setVisibleDrawIds(drawIds);
+            if (needsDrawIds)
+                frame.setVisibleDrawIds(drawIds);
             frame.terrain(albedo, lightmap, capture.anisotropy);
             emitIndexUploads(frame);
             lastReuseFlags = NativeRenderer.REUSE_VISIBLE | NativeRenderer.REUSE_INSTANCES;
@@ -288,7 +294,7 @@ final class TerrainResidency {
         ensureScratchCapacity(count);
         boolean originsChanged = originsVersion == 0;
         boolean instancesChanged = instancesVersion == 0;
-        boolean visibleChanged = previousVisible != visScratch || visibleVersion == 0 || !staged.isEmpty();
+        boolean visibleChanged = idsChanged || previousVisible != visScratch || visibleVersion == 0 || !staged.isEmpty();
         final int[] instArr = instScratch;
         final int[] visArr = visScratch;
         int visCount = 0;
@@ -344,7 +350,8 @@ final class TerrainResidency {
                 visArr[visOff + 3] = 0;
                 visArr[visOff + 4] = instance;
                 visArr[visOff + 5] = 1;
-                visibleChanged |= setDrawIds(visCount, l0, sectionInfo);
+                if (needsDrawIds)
+                    visibleChanged |= setDrawIds(visCount, l0, sectionInfo);
                 visOff += 6;
                 visCount++;
             }
@@ -359,7 +366,8 @@ final class TerrainResidency {
                 visArr[visOff + 3] = 0;
                 visArr[visOff + 4] = instance;
                 visArr[visOff + 5] = 1;
-                visibleChanged |= setDrawIds(visCount, l1, sectionInfo);
+                if (needsDrawIds)
+                    visibleChanged |= setDrawIds(visCount, l1, sectionInfo);
                 visOff += 6;
                 visCount++;
             }
@@ -375,7 +383,8 @@ final class TerrainResidency {
                 visArr[visOff + 3] = sortKey;
                 visArr[visOff + 4] = instance;
                 visArr[visOff + 5] = 1;
-                visibleChanged |= setDrawIds(visCount, l2, sectionInfo);
+                if (needsDrawIds)
+                    visibleChanged |= setDrawIds(visCount, l2, sectionInfo);
                 visOff += 6;
                 visCount++;
             }
@@ -400,7 +409,8 @@ final class TerrainResidency {
         if (visCount > 0)
             MemorySegment.copy(visArr, 0, frame.visibleSegment(), JAVA_INT, 0, visOff);
         frame.setVisibleCount(visCount);
-        frame.setVisibleDrawIds(drawIds);
+        if (needsDrawIds)
+            frame.setVisibleDrawIds(drawIds);
         if (visibleChanged || lastVisCount != visCount || !evicting.isEmpty())
             visibleVersion = frameId;
         if (originsChanged || lastInstanceCapacity != nextInstanceSlot)

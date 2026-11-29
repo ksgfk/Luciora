@@ -1,14 +1,14 @@
 package dev.raynium.client.mixin.backend;
 
 import com.google.gson.JsonElement;
-import com.mojang.blaze3d.pipeline.PipelineCache;
-import com.mojang.renderpearl.api.device.GpuDevice;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.sugar.Local;
 import com.llamalad7.mixinextras.sugar.Share;
 import com.llamalad7.mixinextras.sugar.ref.LocalRef;
-import dev.raynium.client.renderpearl.ShaderOrigins;
+import com.mojang.blaze3d.pipeline.PipelineCache;
+import com.mojang.renderpearl.api.device.GpuDevice;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
+import dev.raynium.client.renderpearl.ShaderOrigins;
 import dev.raynium.client.renderpearl.ShaderPackReloader;
 import java.util.HashSet;
 import java.util.Map;
@@ -23,25 +23,25 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(ShaderManager.class)
 abstract class ShaderManagerMixin {
-    @ModifyArg(method = "loadPostChain", at = @At(value = "INVOKE",
-        target = "Lcom/google/common/collect/ImmutableMap$Builder;put(Ljava/lang/Object;Ljava/lang/Object;)Lcom/google/common/collect/ImmutableMap$Builder;"), index = 1)
+    @ModifyArg(method = "loadPostChain", at = @At(value = "INVOKE", target = "Lcom/google/common/collect/ImmutableMap$Builder;put(Ljava/lang/Object;Ljava/lang/Object;)Lcom/google/common/collect/ImmutableMap$Builder;"), index = 1)
     private static Object raynium$postDefinition(Object definition, @Local JsonElement json) {
         ShaderOrigins.recordDefinition((PostChainConfig)definition, json);
         return definition;
     }
 
     @ModifyExpressionValue(method = "loadConfigs", at = {
-        @At(value = "INVOKE", target = "Lnet/minecraft/server/packs/resources/ResourceManager;listResources(Ljava/lang/String;Lnet/minecraft/server/packs/resources/ResourceManager$Selector;)Ljava/util/Map;"),
-        @At(value = "INVOKE", target = "Lnet/minecraft/resources/FileToIdConverter;listMatchingResources(Lnet/minecraft/server/packs/resources/ResourceManager;)Ljava/util/Map;")
+        @At(value = "INVOKE", target = "Lnet/minecraft/server/packs/resources/ResourceManager;listResources(Ljava/lang/String;Lnet/minecraft/server/packs/resources/ResourceManager$Selector;)Ljava/util/Map;")
+        ,
+            @At(value = "INVOKE", target = "Lnet/minecraft/resources/FileToIdConverter;listMatchingResources(Lnet/minecraft/server/packs/resources/ResourceManager;)Ljava/util/Map;")
     }, require = 2)
-    private static Map<Identifier, Resource> raynium$resourceOwners(Map<Identifier, Resource> selected,
-            @Share("vanillaFiles") LocalRef<Set<Identifier>> files) {
-        if (files.get() == null) files.set(new HashSet<>());
+    private static Map<Identifier, Resource> raynium$resourceOwners(Map<Identifier, Resource> selected, @Share("vanillaFiles") LocalRef<Set<Identifier>> files) {
+        if (files.get() == null)
+            files.set(new HashSet<>());
         var vanilla = Minecraft.getInstance().getVanillaPackResources();
         selected.forEach((file, resource) -> {
             var pack = resource.source();
@@ -53,7 +53,7 @@ abstract class ShaderManagerMixin {
 
     @Inject(method = "loadConfigs", at = @At("RETURN"))
     private static void raynium$attachOrigins(ResourceManager manager, CallbackInfoReturnable<ShaderManager.Configs> result,
-            @Share("vanillaFiles") LocalRef<Set<Identifier>> files) {
+                                              @Share("vanillaFiles") LocalRef<Set<Identifier>> files) {
         ShaderPackReloader.prepare(result.getReturnValue(), files.get(), manager);
     }
 

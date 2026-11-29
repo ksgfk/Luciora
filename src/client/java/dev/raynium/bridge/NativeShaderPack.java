@@ -2,6 +2,7 @@ package dev.raynium.bridge;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -12,62 +13,77 @@ import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.List;
-import java.util.ArrayList;
-import java.util.Map;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.zip.CRC32;
 /** Immutable CPU asset; native creation borrows a temporary copy for one call. */
 public final class NativeShaderPack {
     public static final String DEFAULT_SRP = "assets/raynium/raynium/shaders/default.rnsp";
 
     static NativeShaderPack builtinSrp() {
-        try (var in = java.util.Objects.requireNonNull(NativeShaderPack.class.getResourceAsStream("/" + DEFAULT_SRP))) {
+        try (var in = Objects.requireNonNull(NativeShaderPack.class.getResourceAsStream("/" + DEFAULT_SRP))) {
             return readSrp(in);
         } catch (IOException error) {
-            throw new java.io.UncheckedIOException("Reading " + DEFAULT_SRP, error);
+            throw new UncheckedIOException("Reading " + DEFAULT_SRP, error);
         }
+    }
+
+    private static final class PlatformHeader {
+        static final String SOURCE = load();
+        private static String load() {
+            try (var input = NativeShaderPack.class.getResourceAsStream("/assets/radray/raynium/shaders/core/platform.hlsli")) {
+                if (input == null)
+                    throw new IllegalStateException("Missing packaged RadRay platform header");
+                return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+            } catch (IOException failure) {
+                throw new UncheckedIOException(failure);
+            }
+        }
+    }
+
+    public static String platformHeader() {
+        return PlatformHeader.SOURCE;
     }
 
     public static final int MAX_SIZE = 64 << 20;
     public static final long TOOLCHAIN_IDENTITY = 0x1090216L;
     private final byte[] bytes;
     private record WorldKey(String shader, long mask) {}
-    private final java.util.concurrent.ConcurrentMap<WorldKey, List<String>> worldModes = new java.util.concurrent.ConcurrentHashMap<>();
-    private final java.util.concurrent.ConcurrentMap<SrpShaderInterface.Key, SrpShaderInterface> interfaces = new java.util.concurrent.ConcurrentHashMap<>();
+    private final ConcurrentMap<WorldKey, Boolean> urpModes = new ConcurrentHashMap<>();
+    private final ConcurrentMap<SrpShaderInterface.Key, SrpShaderInterface> interfaces = new ConcurrentHashMap<>();
 
     public SrpShaderInterface shaderInterface(String shader, String mode, long mask, String variant, NativeEnvironment.Backend backend) {
         return interfaces.computeIfAbsent(new SrpShaderInterface.Key(shader, mode, mask, variant, backend), key -> SrpShaderInterface.read(bytes, key));
     }
 
-    /** URP passes explicitly declared by this family at the requested keyword mask. */
-    public List<String> worldModes(String shader, long mask) {
-        return worldModes.computeIfAbsent(new WorldKey(shader, mask), key -> {
+    public boolean hasUrpForward(String shader, long mask) {
+        return urpModes.computeIfAbsent(new WorldKey(shader, mask), key -> {
             var header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
             var names = section(header, 32);
             var shaders = section(header, 40);
             var passes = section(header, 48);
             while (shaders.hasRemaining()) {
                 int id = shaders.getInt(), first = shaders.getInt(), count = shaders.getInt(), tags = shaders.getInt();
-                if (tags < 0 || tags > shaders.remaining() / 8) throw new IllegalArgumentException("Invalid shader tags");
+                if (tags < 0 || tags > shaders.remaining() / 8)
+                    throw new IllegalArgumentException("Invalid shader tags");
                 shaders.position(shaders.position() + tags * 8);
-                if (!SrpShaderInterface.matches(names, id, key.shader())) continue;
-                if (first < 0 || count < 0 || (long)first + count > passes.limit() / 24) throw new IllegalArgumentException("Invalid shader passes");
-                var result = new ArrayList<String>();
+                if (!SrpShaderInterface.matches(names, id, key.shader()))
+                    continue;
+                if (first < 0 || count < 0 || (long)first + count > passes.limit() / 24)
+                    throw new IllegalArgumentException("Invalid shader passes");
                 for (int i = first; i < first + count; ++i) {
                     int at = i * 24;
-                    if (passes.getLong(at + 16) != key.mask()) continue;
-                    int start = passes.getInt(at), end = start;
-                    if (start < 0 || start >= names.limit() || (start > 0 && names.get(start - 1) != 0)) throw new IllegalArgumentException("Invalid light mode name");
-                    while (end < names.limit() && names.get(end) != 0) ++end;
-                    if (end == names.limit()) throw new IllegalArgumentException("Unterminated light mode name");
-                    var mode = new String(bytes, names.arrayOffset() + start, end - start, StandardCharsets.UTF_8);
-                    if (mode.startsWith("raynium:urp_")) result.add(mode);
+                    if (passes.getLong(at + 16) == key.mask() && SrpShaderInterface.matches(names, passes.getInt(at), "raynium:urp_forward"))
+                        return true;
                 }
-                return List.copyOf(result);
+                return false;
             }
-            return List.of();
+            return false;
         });
     }
 
@@ -91,17 +107,22 @@ public final class NativeShaderPack {
     static NativeShaderPack compile(NativeBindings bindings, String descriptor, Map<String, byte[]> sources, List<Path> includeDirs, Path target) throws IOException {
         Path destination = target.toAbsolutePath().normalize();
         Files.createDirectories(destination.getParent());
-        Path temp = Files.createTempFile(destination.getParent(), ".compile-", ".rnsp");
+        Path scratch = Files.createTempDirectory(destination.getParent(), ".compile-");
+        Path core = scratch.resolve("core");
+        Path header = core.resolve("platform.hlsli");
+        Path temp = scratch.resolve("program.rnsp");
         try (Arena arena = Arena.ofConfined()) {
+            Files.createDirectory(core);
+            Files.writeString(header, platformHeader(), StandardCharsets.UTF_8);
             var args = arena.allocate(48, 8);
             var input = arena.allocate(24L * sources.size(), 8);
-            var includes = arena.allocate(ValueLayout.ADDRESS, includeDirs.size());
+            var includes = arena.allocate(ValueLayout.ADDRESS, includeDirs.size() + 1);
             args.set(ValueLayout.JAVA_INT, 0, 48);
             args.set(ValueLayout.JAVA_INT, 4, sources.size());
             args.set(ValueLayout.ADDRESS, 8, arena.allocateFrom(descriptor));
             args.set(ValueLayout.ADDRESS, 16, input);
             args.set(ValueLayout.ADDRESS, 24, includes);
-            args.set(ValueLayout.JAVA_INT, 32, includeDirs.size());
+            args.set(ValueLayout.JAVA_INT, 32, includeDirs.size() + 1);
             args.set(ValueLayout.ADDRESS, 40, arena.allocateFrom(NativeLibrary.windowsLibraryPath(temp)));
             long offset = 0;
             for (var entry : sources.entrySet()) {
@@ -113,6 +134,7 @@ public final class NativeShaderPack {
             }
             for (int i = 0; i < includeDirs.size(); ++i)
                 includes.setAtIndex(ValueLayout.ADDRESS, i, arena.allocateFrom(NativeLibrary.windowsLibraryPath(includeDirs.get(i))));
+            includes.setAtIndex(ValueLayout.ADDRESS, includeDirs.size(), arena.allocateFrom(NativeLibrary.windowsLibraryPath(scratch)));
             try {
                 NativeBindings.checkStatus("rn_compile_shader_pack", (int)bindings.compileShaderPack.invokeExact(args));
             } catch (RuntimeException | Error failure) {
@@ -128,11 +150,15 @@ public final class NativeShaderPack {
                 Files.move(temp, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (FileSystemException conflict) {
                 // Windows may refuse to replace a concurrently published file while it is open.
-                if (!Files.isRegularFile(destination) || Files.mismatch(temp, destination) != -1) throw conflict;
+                if (!Files.isRegularFile(destination) || Files.mismatch(temp, destination) != -1)
+                    throw conflict;
             }
             return pack;
         } finally {
             Files.deleteIfExists(temp);
+            Files.deleteIfExists(header);
+            Files.deleteIfExists(core);
+            Files.deleteIfExists(scratch);
         }
     }
 
@@ -155,27 +181,33 @@ public final class NativeShaderPack {
     /** Read the shader IDs needed for CPU routing. Native registration validates the complete container. */
     public Set<String> shaderIds() {
         var header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-        if (bytes.length < 80 || header.getInt(4) != 2) throw new IllegalArgumentException("Expected RNSP v2");
+        if (bytes.length < 80 || header.getInt(4) != 2)
+            throw new IllegalArgumentException("Expected RNSP v2");
         var names = section(header, 32);
         var shaders = section(header, 40);
         var ids = new HashSet<String>();
         int nameBudget = MAX_SIZE;
         while (shaders.hasRemaining()) {
-            if (shaders.remaining() < 16) throw new IllegalArgumentException("Truncated shader record");
+            if (shaders.remaining() < 16)
+                throw new IllegalArgumentException("Truncated shader record");
             int start = shaders.getInt();
             if (start < 0 || start >= names.limit() || (start != 0 && names.get(start - 1) != 0))
                 throw new IllegalArgumentException("Invalid shader ID offset");
             int end = start;
             while (end < names.limit() && names.get(end) != 0) {
-                if (--nameBudget < 0) throw new IllegalArgumentException("Excessive shader ID bytes");
+                if (--nameBudget < 0)
+                    throw new IllegalArgumentException("Excessive shader ID bytes");
                 ++end;
             }
-            if (start == end || end == names.limit()) throw new IllegalArgumentException("Invalid shader ID");
+            if (start == end || end == names.limit())
+                throw new IllegalArgumentException("Invalid shader ID");
             String id = new String(bytes, names.arrayOffset() + start, end - start, StandardCharsets.UTF_8);
-            if (!ids.add(id)) throw new IllegalArgumentException("Duplicate shader " + id);
+            if (!ids.add(id))
+                throw new IllegalArgumentException("Duplicate shader " + id);
             shaders.position(shaders.position() + 8);
             int tags = shaders.getInt();
-            if (tags < 0 || tags > shaders.remaining() / 8) throw new IllegalArgumentException("Invalid shader tags");
+            if (tags < 0 || tags > shaders.remaining() / 8)
+                throw new IllegalArgumentException("Invalid shader tags");
             shaders.position(shaders.position() + tags * 8);
         }
         return Set.copyOf(ids);
@@ -183,7 +215,8 @@ public final class NativeShaderPack {
 
     static ByteBuffer section(ByteBuffer header, int directoryOffset) {
         int start = header.getInt(directoryOffset), size = header.getInt(directoryOffset + 4);
-        if (start < 80 || size <= 0 || start > header.limit() - size) throw new IllegalArgumentException("Invalid shader pack section");
+        if (start < 80 || size <= 0 || start > header.limit() - size)
+            throw new IllegalArgumentException("Invalid shader pack section");
         return header.slice(start, size).order(ByteOrder.LITTLE_ENDIAN);
     }
 

@@ -190,7 +190,7 @@ class VulkanSurfaceFaultTest {
             var library = SymbolLookup.libraryLookup(Path.of(System.getProperty("raynium.test.surface-layer")), arena);
             var gate = Linker.nativeLinker().downcallHandle(library.find("gateGpuBatch").orElseThrow(), FunctionDescriptor.of(JAVA_INT, JAVA_INT));
             NativeShaderResourcesTest.checkInFlightReload(directory, NativeEnvironment.Backend.VULKAN,
-                (runtime, hold) -> assertEquals(0, (int)gate.invokeExact(hold ? 1 : 0)));
+                                                          (runtime, hold) -> assertEquals(0, (int)gate.invokeExact(hold ? 1 : 0)));
         }
     }
 
@@ -579,8 +579,8 @@ class VulkanSurfaceFaultTest {
                 assertEquals(first, records.get(ValueLayout.JAVA_LONG, 0));
                 assertEquals(1, records.get(JAVA_INT, 8));
                 assertEquals(second, records.get(ValueLayout.JAVA_LONG, NativeBindings.TELEMETRY_BYTES));
-                assertEquals(0, records.get(JAVA_INT, 160));
-                assertEquals(0, records.get(ValueLayout.JAVA_LONG, 168));
+                assertEquals(0, records.get(JAVA_INT, NativeBindings.TELEMETRY_BYTES + 8));
+                assertEquals(0, records.get(ValueLayout.JAVA_LONG, NativeBindings.TELEMETRY_BYTES + 16));
             } finally {
                 probe.inject(9, 0);
                 probe.inject(0, 0);

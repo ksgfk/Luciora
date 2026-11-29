@@ -28,7 +28,8 @@ public final class TerrainVertexAddresses<T> {
         TlsfAllocator.Allocation allocation = null;
         for (var heap : heaps) {
             allocation = heap.allocator.allocate(bytes, stride);
-            if (allocation != null) break;
+            if (allocation != null)
+                break;
         }
         if (allocation == null) {
             var heap = new Heap(heapSize);
@@ -36,14 +37,16 @@ public final class TerrainVertexAddresses<T> {
             grew = true;
             allocation = heap.allocator.allocate(bytes, stride);
         }
-        if (allocation == null) return -1;
+        if (allocation == null)
+            return -1;
         allocations.put(key, allocation);
         return Math.toIntExact(allocation.getOffsetFromHeap() / stride);
     }
 
     public void remove(T key) {
         var allocation = allocations.remove(key);
-        if (allocation != null) ((Heap)allocation.getHeap()).allocator.free(allocation);
+        if (allocation != null)
+            ((Heap)allocation.getHeap()).allocator.free(allocation);
     }
 
     public boolean finishDrain() {

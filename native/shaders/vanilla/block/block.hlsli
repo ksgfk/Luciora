@@ -1,3 +1,4 @@
+#include <core/platform.hlsli>
 #define FORWARD 0
 #define BOUNDS 1
 #define TRANSMITTANCE 2
@@ -8,15 +9,15 @@
 #include "common/mc_fog_oit.hlsli"
 
 #if PHASE == FORWARD || PHASE == ACCUMULATE
-[[vk::binding(5, 2)]] Texture2D<float4> Sampler2 : register(t5, space2);
-[[vk::binding(6, 2)]] SamplerState Sampler2State : register(s6, space2);
+VK_BINDING(5, 2) Texture2D<float4> Sampler2 : register(t5, space2);
+VK_BINDING(6, 2) SamplerState Sampler2State : register(s6, space2);
 #endif
 struct BlockVertex {
-    float3 position : TEXCOORD0;
-    float4 color : TEXCOORD1;
-    float2 uv : TEXCOORD2;
+    VK_LOCATION(0) float3 position : TEXCOORD0;
+    VK_LOCATION(1) float4 color : TEXCOORD1;
+    VK_LOCATION(2) float2 uv : TEXCOORD2;
 #if PHASE == FORWARD || PHASE == ACCUMULATE
-    int2 light : TEXCOORD3;
+    VK_LOCATION(3) int2 light : TEXCOORD3;
 #endif
 };
 

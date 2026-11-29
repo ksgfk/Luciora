@@ -3,8 +3,8 @@ package dev.raynium.client.renderpearl;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
-import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
+import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
@@ -43,13 +43,13 @@ final class ShadowReloadProbe {
         var transforms = bytes(192);
         identity.get(0, transforms);
         identity.get(64, transforms);
-        for (int i = 0; i < 4; ++i) transforms.putFloat(128 + i * 4, 1);
+        for (int i = 0; i < 4; ++i)
+            transforms.putFloat(128 + i * 4, 1);
         try (var projection = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM, matrix);
              var dynamic = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM, transforms);
              var fog = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM, bytes(48));
              var vb = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, vertices());
-             var ib = device.createBuffer(null, GpuBuffer.USAGE_INDEX, bytes(12).putShort((short)0).putShort((short)1).putShort((short)2)
-                 .putShort((short)2).putShort((short)3).putShort((short)0).flip());
+             var ib = device.createBuffer(null, GpuBuffer.USAGE_INDEX, bytes(12).putShort((short)0).putShort((short)1).putShort((short)2).putShort((short)2).putShort((short)3).putShort((short)0).flip());
              var red = (NativeTexture)device.createTexture("reload source", USAGE, GpuFormat.RGBA8_UNORM, 1, 1, 1, 1);
              var image = (NativeTexture)device.createTexture("reload shadow", USAGE, GpuFormat.RGBA8_UNORM, 1, 1, 1, 1);
              var output = (NativeTexture)device.createTexture("reload output", USAGE, GpuFormat.RGBA8_UNORM, 1, 1, 1, 1);

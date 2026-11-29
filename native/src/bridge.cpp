@@ -18,14 +18,13 @@
 #include <radray/scope_guard.h>
 #include <radray/types.h>
 #include <raynium/build_info.h>
-#include <raynium/device_info.h>
-#include <raynium/exception.h>
-#include <raynium/lazy_shader_compiler.h>
-#include <raynium/shader_pack_compiler.h>
-#include <raynium/shader_pack.h>
-#include <raynium/renderer.h>
-#include <raynium/renderer_frontend.h>
-#include <raynium/runtime_handle.h>
+#include <raynium/abi/device_info.h>
+#include <raynium/abi/exception.h>
+#include <raynium/shader/lazy_shader_compiler.h>
+#include <raynium/shader/shader_pack_compiler.h>
+#include <raynium/session/renderer.h>
+#include <raynium/session/renderer_frontend.h>
+#include <raynium/abi/runtime_handle.h>
 
 #if defined(RADRAY_ENABLE_PROFILER) && (!defined(TRACY_DELAYED_INIT) || !defined(TRACY_MANUAL_LIFETIME))
 #error "The unloadable bridge requires an explicitly managed Tracy lifetime"
@@ -51,16 +50,11 @@ static_assert(sizeof(RAYNIUM_BUILD_ID) <= sizeof(rn_abi_info::build_id));
 static_assert(sizeof(RAYNIUM_RADRAY_REVISION) <= sizeof(rn_abi_info::radray_commit));
 static_assert(sizeof(RAYNIUM_CONFIGURATION) <= sizeof(rn_abi_info::configuration));
 static_assert(sizeof(RAYNIUM_TOOLCHAIN) <= sizeof(rn_abi_info::toolchain));
-static_assert(sizeof(rn_renderer_srp_desc) == 40 && offsetof(rn_renderer_srp_desc, default_pack) == 24);
-static_assert(sizeof(rn_material_pipeline_desc) == 72 && offsetof(rn_material_pipeline_desc, material) == 40);
+static_assert(sizeof(rn_pipeline_desc) == 80 && offsetof(rn_pipeline_desc, material) == 40);
 static_assert(sizeof(rn_env_desc) == 24 && alignof(rn_env_desc) == 8);
 static_assert(offsetof(rn_env_desc, compiler_dll_path) == 16);
 static_assert(sizeof(rn_shader_pack_compile_desc) == 48 && offsetof(rn_shader_pack_compile_desc, output_path) == 40);
 static_assert(sizeof(rn_shader_source) == 24);
-static_assert(sizeof(rn_world_renderer_desc) == 32 && offsetof(rn_world_renderer_desc, pass_stride) == 24);
-static_assert(sizeof(rn_world_draw_pass_desc) == 48 && offsetof(rn_world_draw_pass_desc, tags) == 40);
-static_assert(sizeof(rn_world_pass_ref) == 16 && sizeof(rn_world_image_input) == 32);
-static_assert(sizeof(rn_world_image_pass_desc) == 80 && offsetof(rn_world_image_pass_desc, inputs) == 72);
 static_assert(sizeof(rn_shader_pack_bytes) == 16);
 static_assert(sizeof(rn_runtime_desc) == 8);
 static_assert(alignof(rn_runtime_desc) == 4);
@@ -387,8 +381,8 @@ rn_status rn_create_renderer(rn_runtime* runtime, const rn_renderer_desc* desc, 
     auto* session = frontend;
     return Barrier("rn_create_renderer", [&] {
         if (!runtime || runtime != activeRuntime || !environment || runtime->Renderer ||
-            !desc || (desc->struct_size != sizeof(*desc) && desc->struct_size != sizeof(rn_renderer_srp_desc)) ||
-            (bool(desc->shader_pack) != bool(desc->shader_pack_size)) || (!desc->shader_pack && desc->struct_size == sizeof(*desc)) || desc->shader_pack_size > raynium::kShaderPackMaxSize || !output) {
+            !desc || desc->struct_size != sizeof(*desc) || !desc->shader_pack || !desc->shader_pack_size ||
+            desc->shader_pack_size > raynium::kShaderPackMaxSize || !output) {
             RADRAY_ERR_LOG("Invalid renderer descriptor or owner/shader pack");
             return false;
         }
@@ -398,23 +392,13 @@ rn_status rn_create_renderer(rn_runtime* runtime, const rn_renderer_desc* desc, 
         }
         auto owned = radray::unique_ptr<rn_renderer>(new rn_renderer{runtime, {}, {}});
         const std::span shaders{static_cast<const radray::byte*>(desc->shader_pack), size_t(desc->shader_pack_size)};
-        radray::shared_ptr<const raynium::SrpPackSource> defaults;
-        if (shaders.empty()) {
-            const auto& srp = reinterpret_cast<const rn_renderer_srp_desc&>(*desc);
-            if (!srp.default_pack || !srp.default_pack_size || srp.default_pack_size > raynium::kShaderPackMaxSize) return false;
-            auto source = radray::make_shared<raynium::SrpPackSource>();
-            const std::span bytes{static_cast<const radray::byte*>(srp.default_pack), size_t(srp.default_pack_size)};
-            if (!raynium::ReadSrpShaderPack(bytes, source->Pack)) return false;
-            source->Bytes.assign(bytes.begin(), bytes.end());
-            defaults = std::move(source);
-        }
-        if (!raynium::Renderer::Create(*runtime->Runtime, shaders, defaults, desc->flags, owned->Renderer)) return false;
+        auto defaults = radray::make_shared<raynium::SrpPackSource>();
+        if (!raynium::ReadSrpShaderPack(shaders, defaults->Pack)) return false;
+        defaults->Bytes.assign(shaders.begin(), shaders.end());
+        if (!raynium::Renderer::Create(*runtime->Runtime, defaults, desc->flags, owned->Renderer)) return false;
         owned->Frames = radray::make_unique<raynium::RendererFrontend>(owned.get(), *session, *owned->Renderer, defaults);
-        if (desc->struct_size == sizeof(rn_renderer_srp_desc)) {
-            const auto& srp = reinterpret_cast<const rn_renderer_srp_desc&>(*desc);
-            const rn_shader_pack_bytes pack{srp.default_pack, srp.default_pack_size};
-            if (!owned->Frames->ReplaceShaderPacks({&pack, 1})) return false;
-        }
+        const rn_shader_pack_bytes pack{desc->shader_pack, desc->shader_pack_size};
+        if (!owned->Frames->ReplaceShaderPacks({&pack, 1})) return false;
         owned->Wireframe = owned->Renderer->SupportsWireframe();
         runtime->Renderer = owned.release();
         *output = runtime->Renderer;
@@ -517,38 +501,11 @@ rn_status rn_replace_shader_packs(rn_renderer* renderer, const rn_shader_pack_by
     });
 }
 
-rn_status rn_intern_tag(rn_renderer* renderer, const char* text, uint32_t* id) noexcept {
-    if (id) *id = 0;
-    return Barrier("rn_intern_tag", [&] {
-        if (!Owner(renderer) || !renderer->Frames->Open() || !text || !*text || !id) {
-            RADRAY_ERR_LOG("Invalid material tag registration");
-            return false;
-        }
-        const auto tag = renderer->Renderer->Pipeline().ShaderLibrary().InternTag(text);
-        if (!tag) {
-            RADRAY_ERR_LOG("Cannot register material tag");
-            return false;
-        }
-        *id = tag->Value;
-        return true;
-    });
-}
-
-rn_status rn_register_world_renderer(rn_renderer* renderer, const rn_world_renderer_desc* desc) noexcept {
-    return Barrier("rn_register_world_renderer", [&] {
-        if (!Owner(renderer) || !desc || !renderer->Frames->Open()) return false;
-        auto& pipeline = renderer->Renderer->Pipeline();
-        if (pipeline.WorldRenderers().Register(*desc, pipeline.ShaderLibrary())) return true;
-        RADRAY_ERR_LOG("Invalid or duplicate world renderer registration");
-        return false;
-    });
-}
-
 rn_status rn_set_active_world_renderer(rn_renderer* renderer, const char* id) noexcept {
     return Barrier("rn_set_active_world_renderer", [&] {
         if (!Owner(renderer) || !id || !renderer->Frames->Open()) return false;
         if (renderer->Renderer->SetActiveWorldRenderer(id)) return true;
-        RADRAY_ERR_LOG("Unregistered world renderer {}", id);
+        RADRAY_ERR_LOG("Unknown built-in world renderer {}", id);
         return false;
     });
 }
@@ -675,7 +632,12 @@ rn_status rn_destroy_buffer(rn_renderer* renderer, rn_buffer* id) noexcept {
 }
 
 static_assert(sizeof(rn_buffer_desc) == 24 && sizeof(rn_buffer_result) == 16 && sizeof(rn_mapped_range) == 24);
-static_assert(sizeof(rn_batch_desc) == 128 && sizeof(rn_submit_result) == 56 && offsetof(rn_submit_result, progress) == 8);
+static_assert(sizeof(rn_world_binding) == 48 && sizeof(rn_world_bindings) == 24 &&
+              sizeof(rn_world_dynamic_draw) == 72 && sizeof(rn_world_instance_batch) == 88 &&
+              sizeof(rn_ordered_world_item) == 16 && sizeof(rn_world_terrain) == 280 &&
+              sizeof(rn_world_helpers::Pass) == 32 && sizeof(rn_world_frame_desc) == 448 &&
+              offsetof(rn_world_frame_desc, helpers) == 200 && offsetof(rn_world_frame_desc, view) == 392);
+static_assert(sizeof(rn_batch_desc) == 144 && sizeof(rn_submit_result) == 56 && offsetof(rn_submit_result, progress) == 8);
 static_assert(offsetof(rn_batch_desc, instance_uploads) == 48 && offsetof(rn_batch_desc, dirty_ranges) == 64 && offsetof(rn_batch_desc, views) == 80);
 
 rn_status rn_submit_frame(rn_renderer* renderer, const rn_batch_desc* batch, rn_submit_result* result) noexcept {

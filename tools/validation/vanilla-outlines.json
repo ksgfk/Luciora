@@ -20,7 +20,8 @@
     {
       "name": "high-contrast-stone",
       "commands": [
-        "kill @e[type=!minecraft:player]", "weather clear", "time set 6000", "gamemode creative",
+        "summon minecraft:marker ~ ~ ~", "kill @e[type=!minecraft:player]",
+        "weather clear", "time set 6000", "gamemode creative",
         "fill -8 179 -8 8 179 10 minecraft:smooth_stone", "setblock 0 181 6 minecraft:stone",
         "summon minecraft:falling_block -2 181 6 {NoGravity:1b,Time:1,Glowing:1b,BlockState:\"minecraft:stone\"}",
         "tick freeze"

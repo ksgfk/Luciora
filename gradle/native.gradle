@@ -20,6 +20,9 @@ def verifyShaderPack = tasks.register('verifyShaderPack', Exec) {
 }
 tasks.named('processClientResources') {
     dependsOn verifyShaderPack
+    from(new File(radraySource ?: 'external/RadRay', 'shaderlib')) {
+        into 'assets/radray/raynium/shaders'
+    }
     from('native/shaders/common/per_view.hlsli') {
         into 'assets/raynium/raynium/shaders/common'
     }

@@ -52,6 +52,23 @@
 
 | 记录日期 | 内容 |
 | --- | --- |
+| 2026-11-29 | [三层世界渲染与 Native 模块化实施记录](2026-11-29-three-tier-world-rdg-implementation.md) 记录 ABI 31、六子域、真实游戏探针、原存档零线性溢出和仍待验收的像素门槛。 |
+| 2026-11-29 | [三层世界渲染视觉验收复查](2026-11-29-three-tier-world-rdg-visual-followup.md) 记录风灵待机动画与 GUI 图集夹具补采，以及苦力怕后处理和世界边界差分。 |
+| 2026-11-29 | [三层世界渲染镂空地形顺序复查](2026-11-29-three-tier-world-rdg-cutout-order.md) 记录 CUTOUT 保序、两后端全量截图及 Tideworn 原存档复测。 |
+| 2026-11-29 | [三层世界渲染特殊实体与实例顶点精度复查](2026-11-29-three-tier-world-rdg-instance-precision.md) 记录确定性夹具、实例顶点舍入、真实游戏经典透明顺序与双后端验收。 |
+| 2026-11-29 | [三层世界渲染折跃门投影与线框复查](2026-11-29-three-tier-world-rdg-gateway-projection.md) 记录 Vulkan 齐次投影修正、驻留地形启动对照、全量像素矩阵和原存档基准。 |
+| 2026-11-29 | [三层世界渲染地形线框与场景就绪复采](2026-11-29-three-tier-world-rdg-terrain-wireframe.md) 记录跨页线框提交顺序、字体场景就绪检查和双后端复采。 |
+| 2026-11-29 | [三层世界渲染图集导数与线条投影复查](2026-11-29-three-tier-world-rdg-atlas-derivative.md) 记录 D3D12 图集细导数、碰撞箱和地形线框对照、最终图像矩阵与原存档跑图。 |
+| 2026-11-29 | [三层世界渲染线框采集就绪与光栅化复查](2026-11-29-three-tier-world-rdg-wireframe-readiness.md) 记录正式线框预热、双后端矩阵、D3D12 窄线和片元对照。 |
+| 2026-11-29 | [三层世界渲染线框片元与碰撞箱复采](2026-11-29-three-tier-world-rdg-fragment-reproduction.md) 记录窄线片元读回、碰撞箱进程间差分和图集单轴导数。 |
+| 2026-11-29 | [三层世界渲染 D3D12 镂空采样复查](2026-11-29-three-tier-world-rdg-d3d12-cutout-sampling.md) 记录边界与特殊材质的 alpha 读回、图集坐标与线框投影对照。 |
+| 2026-11-29 | [三层世界渲染 D3D12 保守光栅线框对照](2026-11-29-three-tier-world-rdg-d3d12-conservative-wire.md) 记录锁定依赖上的线框原型及光束顶点对照。 |
+| 2026-11-29 | [三层世界渲染 D3D12 地形投影与线框读回](2026-11-29-three-tier-world-rdg-d3d12-terrain-projection.md) 记录地形顶点乘加修正、全量视觉矩阵、线框深度与覆盖读回及原存档基准。 |
+| 2026-11-29 | [三层世界渲染线框视口裁剪与插值对照](2026-11-29-three-tier-world-rdg-wireframe-viewport.md) 记录保守光栅裁剪、动态视口和图集采样读回。 |
+| 2026-11-29 | [三层世界渲染线框图集重映射与硬件插值对照](2026-11-29-three-tier-world-rdg-wireframe-atlas-hardware.md) 记录零导数读回、单位宽矩形覆盖和硬件插值探针。 |
+| 2026-11-29 | [三层世界渲染线框导数与独立材质 Pass](2026-11-29-three-tier-world-rdg-wireframe-standalone-pass.md) 记录精确 UV 和细导数读回、独立 Pass 的世界组对照及正式载荷复核。 |
+| 2026-11-29 | [三层世界渲染线框端点与片元组重放](2026-11-29-three-tier-world-rdg-wireframe-endpoint-replay.md) 记录实机端点与邻点读回、双后端独立光栅对照和量化角点的权重重建。 |
+| 2026-11-29 | [三层世界渲染窄四边形线与发行验证](2026-11-29-three-tier-world-rdg-native-narrow-release.md) 记录窄线 PSO 接入、完整双后端视觉矩阵、驱动校验门禁和原存档跑图。 |
 | 2026-11-25 | [专用渲染线程实施与验证](2026-11-25-dedicated-render-thread-implementation.md) 记录实现中发现的问题、修正和实测结果。 |
 | 2026-11-22 | [阶段三实施、问题排查与验证记录](2026-11-22-phase3-mdi-retained-world-notes.md)：R3.1–R3.5 落地摘要、ABI 20 冻结、12 项执行问题与解决方案（含 `TerrainResidency` 4 项性能优化与息屏 D3D12 `DXGI_STATUS_OCCLUDED` 边界说明）、86 场景视觉回归及 Release Vulkan 性能对照 |
 | 2026-11-21 | [阶段二控制面、命令流与双后端验收记录](2026-11-21-phase2-command-tape-implementation-notes.md) |

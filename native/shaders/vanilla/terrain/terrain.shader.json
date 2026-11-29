@@ -56,6 +56,11 @@
       "lightMode": "raynium:oit_accumulate",
       "keywordMask": 1,
       "source": "vanilla/terrain/resident_accumulate.hlsl"
+    },
+    {
+      "lightMode": "raynium:urp_forward",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_forward.hlsl"
     }
   ],
   "minecraft": {

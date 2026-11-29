@@ -33,13 +33,24 @@ Raynium 客户端需要 native payload。普通 `runClient` 不依赖 stage 任�
 
 视觉驱动通过 `-Draynium.validation.config=<JSON 路径>` 显式开启，不能与 `-Draynium.benchmark.config` 同时使用。参考场景配置见 [vanilla-scenes.json](../../tools/validation/vanilla-scenes.json)，包含平台布置、实体、物品、普通透明/OIT、GUI、重载、线框与雨天。配置中的命令会修改测试存档，须使用专用测试存档。
 `VisualValidation` 位于 `src/harness`。参考模式和 Raynium 模式的视觉 runner 都挂载该模组并传入场景配置。服务端命令完成后，驱动设置相机，等待指定帧数、时长和区块编译，再经原版截图入口保存 PNG。可指定 `gameTime`、`animationMillis`、`partialTick`、`rain`/`thunder`、`vignetteBrightness`、`wireframe`、`reload`、`postEffect` 和 `screen`，并支持顶层 `defaults`。视觉模式固定 GUI 鼠标位置及光照闪烁；动画时钟作用于附魔、sprite、世界边界、实体 `tickCount` 及末地水晶，`gameTime` 固定世界年龄与末地闪光状态。维度有默认世界时钟时，服务端将它暂停在同一刻，截图时核对客户端读数并写入 `worldClockTicks`；切换场景或结束验证时恢复该时钟先前的运行状态。产物写入配置目录，包括各场景 PNG、设置和 `visual-result.json`。驱动在场景开始以及命令完成、进入稳定等待时分别重置五分钟超时，验证结束后关闭游戏。测试驱动完成不代表图像差异已获接受。
+
+`requiredSolidTerrain` 可列出 `[x, y, z, 方块 ID]`。驱动在执行场景命令前等待对应区块到达客户端，截图前检查指定方块和所在区块分段的可见性与实心层网格上传。字体组用此检查等待首场平台就绪。
+
+线框场景在固定相机处临时关闭智能遮挡剔除，让视野内可编译的区段完成编译、网格上传和淡入。驱动恢复原先的剔除设置并重建遮挡图，等待区块列数量和有序区段绘制列表连续 24 帧稳定后截图。结果记录 `loadedTerrainColumns` 和 `visibleTerrainSections`。原版参考与 Raynium 使用同一流程。
+
+含 `debugEntries` 的场景在截图前等待期间将暂存线条批次按两个顶点对齐。线条着色器以顶点编号的奇偶性选择扩展方向，原版参考和 Raynium 的线条批次均从偶数顶点开始。
 设置 `animationMillis` 的场景在命令和资源重载完成后显式调用一次原版纹理 tick，使冻结世界也应用目标 sprite 帧与插值时刻；正常游戏与性能路线不启用此行为。
+设置 `guiGlyphs` 的场景在采集前重置原版字体图集。驱动解析列表中的本地化文本，按 Unicode 码点固定预烘焙顺序。当前暂停菜单和标题全景使用该配置。
 [validate_visual.py](../../tools/validate_visual.py) 在模式循环前仅调用一次 Gradle 完成构建并写出 `launch-spec.json`，默认复制存档并依次运行 `reference`/`d3d12`/`vulkan`，输出原图和放大差分图，并按 64 像素区域统计差异；差分步骤依赖 Pillow 和 NumPy，可用 `--compare-only` 重建差分。在 Windows 上指定 `--in-place-world` 时，各会话独立保存世界和玩家元数据，通过目录联接读取原存档的区块、实体和 POI 文件。脚本在会话期间持有原存档的 `session.lock`，并给游戏传入 `-DMC_DEBUG_ENABLED=true -DMC_DEBUG_DONT_SAVE_WORLD=true` 以禁用世界保存。`--tracy-images` 会向游戏传入 `--tracy`。[vanilla-effects.json](../../tools/validation/vanilla-effects.json) 包含特殊材质、内置后处理、屏幕覆盖与维度切换。
 `particles` 显式列出原版 `ParticleOptions` codec 数据、位置、速度及数量；配合 `particleSeed`/`particleTicks`，在场景稳定后通过原版粒子工厂和 tick 生成固定状态，并停用该场景的自动粒子添加与推进。种子覆盖粒子实例、引擎以及 `SpellParticle` 的静态随机源。未指定 `particles` 时保留原版粒子行为。`blockAnimations` 按方块位置设置附魔台 `time`/`flip`/`open`/`rotation` 或折跃门 `age`/`cooldown`，原版渲染器继续提取这些固定输入。`panorama` 和 `textureExports` 调用原版全景截图及纹理导出入口，等待 PNG 写完后推进场景；差分工具同时比较这些导出图像。结果中的 `selectedVanillaPipelines` 记录场景选择过的目录管线，供覆盖核对，不代表每个像素或管线变体已获验收。
 
 [vanilla-interactions.json](../../tools/validation/vanilla-interactions.json) 固定物品使用、图腾激活、调试线、地图和方块裂纹输入。`useItemTicks`/`useItemHand` 设置原版当前物品的使用时刻与手；`activationTicks` 固定图腾激活的 0–39 tick；`debugEntries` 指定原版调试项，`breakingBlock` 指定位置和阶段。`mapPattern` 创建并锁定原版地图保存数据、固定颜色并通过原版更新包交给客户端；`screen=title` 打开标题全景。`clearNotifications` 仅在显式配置的视觉场景中清除异步聊天和 toast，避免它们的实际到达时间干扰世界像素比较。
 
-[vanilla-specials.json](../../tools/validation/vanilla-specials.json) 提供风灵、狼盔甲、纹饰、拴绳、临时方块、闪电及龙的输入。`animationMillis` 同时固定实体 tick 和闪电几何种子；`entityHurtTicks`/`dragonDeathTicks` 固定对应提取状态。`visualLightning` 使用原版闪电的仅视觉标志，避免随机点火改变场景光照；`clouds` 选择 `fast`/`fancy`/`off`；`requiredEntities` 在截图时检查客户端实体已到达，结果保存实体类型计数。runner 拒绝 MC 场景解码警告、native abort 和 GPU validation 错误，防止原版将无效输入回退为默认内容后仍通过采集。
+[vanilla-specials.json](../../tools/validation/vanilla-specials.json) 提供风灵、狼盔甲、纹饰、拴绳、临时方块、闪电及龙的输入。`discardEntities` 在场景命令执行前从测试存档的玩家所在维度移除已加载的非玩家实体，防止冻结世界中的死亡动画延续到下一场。`animationMillis` 同时固定实体 tick 和闪电几何种子。`breezeIdleTicks` 配合 `animationMillis` 固定风灵待机动画的已播放 tick。`guardianPose` 固定守卫者的尾摆和尖刺，`phantomFlapTime` 固定幻翼振翅相位，幻翼自身的火焰由召唤命令中的 `Fire` 指定。`entityHurtTicks`/`dragonDeathTicks` 固定对应提取状态。`visualLightning` 使用原版闪电的仅视觉标志，避免随机点火改变场景光照。`clouds` 选择 `fast`/`fancy`/`off`。`requiredEntities` 在截图时检查客户端实体已到达，结果保存实体类型计数。runner 拒绝 MC 场景解码警告、native abort 和 GPU validation 错误，防止原版将无效输入回退为默认内容后仍通过采集。
+
+世界与交互组的首场用 `disableMobSpawning` 关闭测试世界的自然刷怪，并在召唤场景指定的实体前丢弃已加载的非玩家实体。[世界场景](../../tools/validation/vanilla-scenes.json) · [交互场景](../../tools/validation/vanilla-interactions.json)
+
+特殊实体配置在顶层启用 `stableFeatureBatches`。视觉驱动按批次键的插入顺序遍历原版 `SimpleFeatureRenderPhase` 的分组，使折跃门光束与龙死亡光线重叠时使用固定的经典透明绘制顺序。原版参考、D3D12 和 Vulkan 使用相同的设置。
 
 `tools/validation/create_resource_pack.py` 生成隔离的模型、不同尺寸纹理、插值动画和 bitmap 字体输入；使用其输出的 `options.txt` 时，视觉 runner 同时复制相邻 `resourcepacks`。`--truetype-font <本地字体路径>` 将字体复制到生成的测试包以覆盖灰度字形，`--oversized-gui-item` 将钻石 GUI 模型放大并设置 `oversized_in_gui`，触发原版超尺寸物品绘制；字体文件不加入源码。`--translucent-compass` 修改原版指南针纹理的 alpha，由原版材质分析选择透明特殊闪光变体。
 [vanilla-gallery.json](../../tools/validation/vanilla-gallery.json) 的 `screen=gallery` 使用原版提取 API 绘制皮肤、书本、旗帜、图表和物品，`galleryPhase` 固定皮肤旋转与翻书状态，场景包含重复帧和连续资源重载。该夹具按 640×360 GUI 布局使用，1280×720 窗口选 `guiScale=2`，并配合上述超尺寸物品测试包。
@@ -51,6 +62,12 @@ Raynium 客户端需要 native payload。普通 `runClient` 不依赖 stage 任�
 [vanilla-outlines.json](../../tools/validation/vanilla-outlines.json) 使用 `highContrastBlockOutline:true` 的 `options.txt`，覆盖实心/透明方块选中框及移动方块的发光轮廓，包含普通透明/OIT；相机对准可拾取的目标方块。
 [vanilla-resource-animation.json](../../tools/validation/vanilla-resource-animation.json) 配合生成的模型/纹理测试包，固定两个动画关键帧及中间插值，连续重载两次，并为每个场景导出方块 atlas 的所有 mip。
 `tools/validation/pipeline_coverage.py --minecraft-source <MC 客户端源码目录> --captures <visual-result.json...> --output <构建目录中的 JSON>` 使用 `exportVanillaPipelines` 导出的管线与后处理链，核对发行 v2 包和程序目录，按材质、LightMode、掩码及变体列出即时、实例化与驻留地形路径。可省略 `--captures` 生成静态清单。报告将采集到的管线选择和视觉审查状态分别保存。
+
+[世界节点探针](../../tools/test_world_integration.py) 在真实 `LevelRenderer.render` 入口运行，默认使用 Release、D3D12 和 Vulkan，并开启驱动校验。探针检查冷启动的编译调用和 DXC 模块。经典透明队列依次接收刚体实例、即时回退、阴影实例和刚体实例。探针还检查船体水遮罩、三个云层 OIT 阶段、七个帧局部 OIT 目标、外部 Pass 的执行顺序与主目标替换和共享透射率，以及 `test_urp` 跳过 OIT 后的 `CUSTOM` 深度测试。它还热重载地形和 OIT 合成着色器并核对读回像素。传入专用测试存档与 `options.txt`。
+
+```powershell
+python tools/test_world_integration.py --world <测试存档目录> --options <options.txt>
+```
 
 ## 显式准备依赖
 
@@ -93,15 +110,7 @@ python tools/compile_shader_pack.py
 .\gradlew.bat verifyShaderPack
 ```
 
-构建脚本调用 `exportVanillaPipelines`，直接从锁定的 MC 类和客户端 JAR 导出管线、活跃 include 及后处理链定义。它用 DXC 编译 `native/shaders/` 中的 HLSL，校验后写入 v2 家族包、`srp-programs.json` 与 `vanilla-inputs.json`。`verifyShaderPack` 核对 v2 包中的双目标接口、原版程序键和驻留地形阶段。发行 JAR 只包含 v2 默认包，另含资源包 HLSL 可引用的 `common/per_view.hlsli`。[构建脚本](../../tools/compile_shader_pack.py) · [原版输入导出](../../src/test/java/dev/raynium/client/renderpearl/ExportVanillaShaderInputs.java) · [包与目录校验](../../tools/shader_pack.py)
-
-需要重建 `src/test/resources/` 下的 v1 兼容测试包时，将客户端 JAR 的 `assets/minecraft/shaders` 与同级 `post_effect` 解包到 `build/vanilla/assets/minecraft/`，并在 PATH 上提供 `glslangValidator` 和 `spirv-cross`。运行以下命令。
-
-```powershell
-.\gradlew.bat exportVanillaPipelines
-python tools/convert_vanilla_shaders.py --catalog build/vanilla/pipelines.json --shaders build/vanilla/assets/minecraft/shaders --glslang glslangValidator --spirv-cross spirv-cross --output build/vanilla/immediate
-python tools/compile_shader_pack.py --legacy
-```
+构建脚本调用 `exportVanillaPipelines`，直接从锁定的 MC 类和客户端 JAR 导出管线、活跃 include 及后处理链定义。它用 DXC 编译 `native/shaders/` 中的 HLSL，校验后写入 v2 家族包、`srp-programs.json` 与 `vanilla-inputs.json`。`verifyShaderPack` 核对 v2 包中的双目标接口、原版程序键和驻留地形阶段。发行 JAR 只包含 v2 默认包，另含 `common/per_view.hlsli` 和锁定 RadRay 的完整 `shaderlib/`。[构建脚本](../../tools/compile_shader_pack.py) · [原版输入导出](../../src/test/java/dev/raynium/client/renderpearl/ExportVanillaShaderInputs.java) · [包与目录校验](../../tools/shader_pack.py)
 
 在仓库根运行 `python tools/test_shader_origins.py`。脚本使用 Release 着色器工具和 RadRay DXC 生成两份有不同颜色标记的 v2 包，并在独立 Fabric 游戏目录启动 D3D12 与 Vulkan。它依次加载默认资源、两个同路径 ZIP 覆盖，再恢复默认资源。用例检查管线和五条后处理链的来源，执行实体阴影 `prepareFrame` 与三个 OIT 阶段，核对每阶段的绘制次数和即时或实例化路径，并读回必需管线、懒创建管线及按名上屏材质的离屏颜色。`--backends vulkan` 只运行一个后端，游戏日志位于 `build/verification/shader-origins-*/`。[启动脚本](../../tools/test_shader_origins.py)
 
@@ -139,13 +148,13 @@ CMake 子进程使用隐藏控制台，使本地化 MSVC `/showIncludes` 与 Nin
 
 `backend` 默认 `d3d12`，支持 `d3d12|vulkan`；正式启动器可在 `config/raynium.json` 配置或传 `-Draynium.rhi.backend=vulkan`，不自动切换后端。
 `terrainSubmission`（`-Draynium.terrain.submission=auto|direct|indirect`）在 renderer 创建时生效。
-`renderPipeline` 选择已注册的世界渲染器，默认 `raynium:vanilla`。可用 `-Draynium.render.pipeline=<命名空间:路径>` 覆盖本次启动的选择。[管线注册与作用范围](../architecture/native-runtime.md#即时绘制与地形)
+`renderPipeline` 选择 `raynium:vanilla`（默认）或 `raynium:test_urp`。可用 `-Draynium.render.pipeline=raynium:test_urp` 覆盖本次启动的选择。[管线注册与作用范围](../architecture/native-runtime.md#即时绘制与地形)
 Raynium 后端通过游戏的 RenderPearl 入口创建窗口与设备；原版参考客户端沿用 Vulkan。[Minecraft 接入](../architecture/minecraft-integration.md)
 
 Debug 默认启用 RadRay RHI 检查。`rhiValidation`（`-Draynium.rhi.validation=true`）显式启用 native 驱动诊断，默认 `false`；性能对比应记录配置且固定视点、RT 尺寸和场景。
 图形后端加载时通过 `rn_init_env` 准备环境。D3D12 在此创建 factory，并在请求驱动诊断时启用调试层。也可通过 `.\gradlew.bat nativeTestDebug '-Draynium.rhi.validation=true'` 验证。
 启动日志中的 `Raynium native loaded from` 报告来源和实际 DLL 路径，`Native ABI=` 开头的一行记录 ABI、build ID、RadRay 身份、dirty、配置、CRT 与工具链。
-Debug CRT 为 MTd，Release 为 MT；静态分配器随 bridge 加载与卸载。当前要求 ABI 30，导出清单见 `tools/native.py`。
+Debug CRT 为 MTd，Release 为 MT；静态分配器随 bridge 加载与卸载。当前要求 ABI 31，导出清单见 `tools/native.py`。
 `Raynium runtime created` 表示设备与队列完成。GUI 和世界的实际显示须通过窗口观察；F2 使用原版文件写入保存 native 主颜色目标，全景入口通过独立尺寸离屏帧输出，纹理导出使用按子资源请求读回。
 
 ## 自动跑图与性能采样
@@ -209,7 +218,7 @@ ABI 参数检查及资源寿命保护始终执行。
 `Raynium.Frame.AcquireNext` 标出取得交换链图像的调用，`Raynium.Frame.Present` 覆盖提交呈现与结果检查。测量批次的统计工作记为 `Raynium.Benchmark.BatchMetrics`，可通过首末标记定位正式路线。
 `Raynium.Frame.QueueSubmit` 覆盖队列提交。槽回收时由 `RadRay.RDG.GpuNanoseconds` 发布单批 GPU 时间。`Raynium.Frontend.Freeze` 包含主线程冻结输入与入队，其中 `Raynium.Frontend.QueueCapacity` 记录等待队列腾位的区间。
 `Raynium.Terrain.Prepare` 覆盖驻留更新、可见解析及参数构建；`Raynium.Terrain.Sort`、`BuildArguments` 分别记录排序和参数构建，`Raynium.Terrain.Record` 记录几何 pass 的内联录制；没有逐 draw profiling scope。上传字节的复制与生成计入 `RadRay.RDG.FillUploads`。
-每次执行 `Raynium terrain instance copies` 时，`Raynium.Terrain.InstanceCopies.ResolveBuffers` 记录源与目标缓冲的解析耗时，`Raynium.Terrain.InstanceCopies.RecordRanges` 记录整批 `CopyBufferToBuffer` 循环的 CPU 耗时。
+每次执行 `Raynium packed terrain uploads` 时，`Raynium.Terrain.InstanceCopies.ResolveBuffers` 记录各目标缓冲的解析耗时，`Raynium.Terrain.InstanceCopies.RecordRanges` 记录各目标的 `CopyBufferToBuffer` 循环耗时。该 Pass 承载地形顶点、透明索引和实例更新的多区间拷贝。
 同一父区间结束前，`Raynium.Terrain.InstanceCopies.RangeCount` 和 `Raynium.Terrain.InstanceCopies.Bytes` 各采样一次，分别给出合并后的拷贝段数和实际拷贝总字节数（含合并带入的间隙）。可按段数分组、对照字节数比较两端的录制耗时。采样单位是执行的多段拷贝 pass，走单段上传或跳过上传的帧没有该项样本。
 锁定 RadRay 的 `CompiledRDG::Record` 按 Upload execution group 记录一个 `RDG UploadBatch` GPU 计时区，逐上传节点保留 CPU zone。D3D12 的光栅 GPU 区间覆盖整个原生 render pass，合并组使用首个 RDG 光栅 pass 名。该上传 GPU 区间包含组内拷贝和重叠写屏障，不包含组入口屏障；完整 native GPU 耗时仍读取上述帧外围 timestamp，不能用上传子区间之和替代。实现来源为 RadRay `modules/runtime/src/rdg.cpp`。
 `Raynium.Visible.Solid/Cutout/Translucent` 记录各层输入项；`Raynium.Terrain.<层>.SelectedGroups/Records/Batches` 记录各层选中面组、参数记录及批次。

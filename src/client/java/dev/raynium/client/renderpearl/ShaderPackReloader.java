@@ -18,7 +18,8 @@ public final class ShaderPackReloader {
             var shaders = new HashMap<String, NativeShaderPack>();
             for (var pack : packs) {
                 for (String id : pack.shaderIds()) {
-                    if (shaders.putIfAbsent(id, pack) != null) throw new IllegalArgumentException("Duplicate shader " + id);
+                    if (shaders.putIfAbsent(id, pack) != null)
+                        throw new IllegalArgumentException("Duplicate shader " + id);
                 }
             }
             return new Snapshot(List.copyOf(packs), Map.copyOf(shaders));
@@ -28,7 +29,8 @@ public final class ShaderPackReloader {
     private ShaderPackReloader() {}
 
     public static void prepare(ShaderSource source, Set<Identifier> vanillaFiles, ResourceManager manager) {
-        if (!(RenderSystem.getDevice() instanceof RayniumGpuDevice device)) return;
+        if (!(RenderSystem.getDevice() instanceof RayniumGpuDevice device))
+            return;
         try {
             prepare(source, vanillaFiles, device.shaderPacks().prepare(manager));
         } catch (IOException error) {

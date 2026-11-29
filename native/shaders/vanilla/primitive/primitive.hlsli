@@ -1,3 +1,4 @@
+#include <core/platform.hlsli>
 #define FORWARD 0
 #define BOUNDS 1
 #define TRANSMITTANCE 2
@@ -27,29 +28,41 @@
 #include "common/mc_fog_oit.hlsli"
 
 #if EFFECT == LEASH
-[[vk::binding(5, 2)]] Texture2D<float4> Sampler2 : register(t5, space2);
-[[vk::binding(6, 2)]] SamplerState Sampler2State : register(s6, space2);
+VK_BINDING(5, 2) Texture2D<float4> Sampler2 : register(t5, space2);
+VK_BINDING(6, 2) SamplerState Sampler2State : register(s6, space2);
 #elif EFFECT == GLINT
-[[vk::binding(7, 2)]] cbuffer Globals : register(b7, space2) { float GlintAlpha : packoffset(c0.w); };
+VK_BINDING(7, 2) cbuffer Globals : register(b7, space2) { float GlintAlpha : packoffset(c0.w); };
 #endif
 
 struct PrimitiveVertex {
-    float3 position : TEXCOORD0;
+    VK_LOCATION(0) float3 position : TEXCOORD0;
 #if HAS_COLOR
-    float4 color : TEXCOORD1;
+    VK_LOCATION(1) float4 color : TEXCOORD1;
 #endif
 #if HAS_UV
-    float2 uv : TEXCOORD2;
+    VK_LOCATION(2) float2 uv : TEXCOORD2;
 #endif
 #if EFFECT == LEASH
-    int2 light : TEXCOORD3;
+    VK_LOCATION(3) int2 light : TEXCOORD3;
 #endif
 };
 
 [shader("vertex")]
 Pixel VSMain(PrimitiveVertex input) {
     Pixel output = (Pixel)0;
+#if EFFECT == BEACON && !defined(__spirv__)
+    float4 position = float4(input.position, 1);
+    float4 view = mul(ModelViewMat, position);
+    precise float4 viewYProducts = ModelViewMat[1] * position;
+    precise float viewY = (viewYProducts.x + viewYProducts.y) + (viewYProducts.z + viewYProducts.w);
+    view.y = viewY;
+    float4 clip = mul(ProjMat, view);
+    precise float4 clipYProducts = ProjMat[1] * view;
+    precise float clipY = (clipYProducts.x + clipYProducts.y) + (clipYProducts.z + clipYProducts.w);
+    output.position = float4(clip.x, -clipY, clip.zw);
+#else
     output.position = mcClipPosition(input.position);
+#endif
 #if HAS_COLOR
     output.color = input.color;
 #endif

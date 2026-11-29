@@ -156,46 +156,49 @@ endif()
 
 add_library(rayniumruntime SHARED
     src/bridge.cpp include/raynium/bridge.h
-    src/lazy_shader_compiler.cpp include/raynium/lazy_shader_compiler.h
-    src/srp_shader_pack.cpp include/raynium/srp_shader_pack.h
-    src/srp_shader_library.cpp include/raynium/srp_shader_library.h
-    src/scriptable_renderer.cpp include/raynium/scriptable_renderer.h include/raynium/world_draw_stream.h
-    src/frame_blackboard.cpp include/raynium/frame_blackboard.h
-    src/data_driven_blit_pass.cpp include/raynium/data_driven_blit_pass.h
-    src/shader_pack_compiler.cpp include/raynium/shader_pack_compiler.h
-    src/exception.cpp include/raynium/exception.h
-    src/resource_handles.cpp include/raynium/resource_handles.h
-    src/render_channel.cpp include/raynium/render_channel.h
-    src/batch_envelope.cpp include/raynium/batch_envelope.h
-    src/renderer_frontend.cpp include/raynium/renderer_frontend.h
-    src/surface_submission.cpp include/raynium/surface_submission.h
-    src/buffer_pool.cpp include/raynium/buffer_pool.h
-    src/frame_readbacks.cpp include/raynium/frame_readbacks.h
-    src/timestamp_queries.cpp include/raynium/timestamp_queries.h
-    src/terrain_feature.cpp include/raynium/terrain_feature.h
-    src/static_geometry_registry.cpp include/raynium/static_geometry_registry.h
-    src/world_features.cpp include/raynium/world_features.h
-    src/immediate_draw.cpp include/raynium/immediate_draw.h
-    src/immediate_pipeline.cpp include/raynium/immediate_pipeline.h
-    src/immediate_pass.cpp include/raynium/immediate_pass.h
-    src/command_tape.cpp include/raynium/command_tape.h include/raynium/raster_records.h
-    src/renderer.cpp include/raynium/renderer.h
-    src/terrain_residency.cpp include/raynium/terrain_residency.h
-    src/terrain_draw.cpp include/raynium/terrain_draw.h
-    src/modular_frame_pipeline.cpp include/raynium/modular_frame_pipeline.h
-    src/frame_upload.cpp include/raynium/frame_upload.h include/raynium/frame_plan.h
-    src/render_resources.cpp include/raynium/render_resources.h
-    src/device_info.cpp include/raynium/device_info.h
-    src/resource_uploads.cpp include/raynium/resource_uploads.h
-    src/output_pass.cpp include/raynium/output_pass.h
-    src/legacy_shader_programs.cpp include/raynium/legacy_shader_programs.h
-    src/render_program.cpp include/raynium/render_program.h
-    src/mesh_pass.cpp include/raynium/mesh_pass.h
-    src/shader_pack.cpp include/raynium/shader_pack.h)
+    src/shader/lazy_shader_compiler.cpp include/raynium/shader/lazy_shader_compiler.h
+    src/shader/srp_shader_pack.cpp include/raynium/shader/srp_shader_pack.h
+    src/shader/srp_shader_library.cpp include/raynium/shader/srp_shader_library.h
+    src/pipeline/scriptable_renderer.cpp include/raynium/pipeline/scriptable_renderer.h
+    src/pipeline/vanilla_renderer.cpp include/raynium/pipeline/vanilla_renderer.h
+    src/pipeline/vanilla_oit_feature.cpp include/raynium/pipeline/vanilla_oit_feature.h
+    src/pipeline/test_urp_renderer.cpp include/raynium/pipeline/test_urp_renderer.h
+    src/pipeline/world_draw_list.cpp include/raynium/pipeline/world_draw_list.h
+    src/pipeline/frame_blackboard.cpp include/raynium/pipeline/frame_blackboard.h
+    src/pipeline/data_driven_blit_pass.cpp include/raynium/pipeline/data_driven_blit_pass.h
+    src/shader/shader_pack_compiler.cpp include/raynium/shader/shader_pack_compiler.h
+    src/abi/exception.cpp include/raynium/abi/exception.h
+    src/abi/resource_handles.cpp include/raynium/abi/resource_handles.h
+    src/session/render_channel.cpp include/raynium/session/render_channel.h
+    src/session/batch_envelope.cpp include/raynium/session/batch_envelope.h
+    src/session/renderer_frontend.cpp include/raynium/session/renderer_frontend.h
+    src/session/surface_submission.cpp include/raynium/session/surface_submission.h
+    src/session/buffer_pool.cpp include/raynium/session/buffer_pool.h
+    src/session/frame_readbacks.cpp include/raynium/session/frame_readbacks.h
+    src/session/timestamp_queries.cpp include/raynium/session/timestamp_queries.h
+    src/scene/terrain_feature.cpp include/raynium/scene/terrain_feature.h
+    src/scene/static_geometry_registry.cpp include/raynium/scene/static_geometry_registry.h
+    src/scene/world_features.cpp include/raynium/scene/world_features.h
+    src/tape/immediate_draw.cpp include/raynium/tape/immediate_draw.h
+    src/tape/immediate_pipeline.cpp include/raynium/tape/immediate_pipeline.h
+    src/tape/immediate_pass.cpp include/raynium/tape/immediate_pass.h
+    src/tape/command_tape.cpp include/raynium/tape/command_tape.h include/raynium/tape/raster_records.h
+    src/session/renderer.cpp include/raynium/session/renderer.h
+    src/scene/terrain_residency.cpp include/raynium/scene/terrain_residency.h
+    src/scene/terrain_draw.cpp include/raynium/scene/terrain_draw.h
+    src/session/modular_frame_pipeline.cpp include/raynium/session/modular_frame_pipeline.h
+    src/session/frame_upload.cpp include/raynium/session/frame_upload.h include/raynium/session/frame_plan.h
+    src/session/render_resources.cpp include/raynium/session/render_resources.h
+    src/abi/device_info.cpp include/raynium/abi/device_info.h
+    src/session/resource_uploads.cpp include/raynium/session/resource_uploads.h
+    src/tape/output_pass.cpp include/raynium/tape/output_pass.h
+    src/shader/render_program.cpp include/raynium/shader/render_program.h
+    src/scene/mesh_pass.cpp include/raynium/scene/mesh_pass.h
+)
 target_compile_features(rayniumruntime PRIVATE cxx_std_20)
 target_include_directories(rayniumruntime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(rayniumruntime PRIVATE RAYNIUM_RUNTIME_EXPORTS)
-target_compile_options(rayniumruntime PRIVATE /W4 /permissive- /Zc:preprocessor /utf-8)
+target_compile_options(rayniumruntime PRIVATE /EHsc /W4 /permissive- /Zc:preprocessor /utf-8)
 target_link_libraries(rayniumruntime PRIVATE RadRay::runtime RadRay::shader yyjson::yyjson dxgi user32)
 set_target_properties(rayniumruntime PROPERTIES
     CXX_EXTENSIONS OFF
@@ -210,7 +213,7 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/bin/native-build.json" "${CMAKE_CURRE
 add_library(raynium_d3d12_queue_gate SHARED EXCLUDE_FROM_ALL tests/d3d12_queue_gate.cpp)
 target_compile_features(raynium_d3d12_queue_gate PRIVATE cxx_std_20)
 target_include_directories(raynium_d3d12_queue_gate PRIVATE include)
-target_compile_options(raynium_d3d12_queue_gate PRIVATE /W4 /permissive- /Zc:preprocessor /utf-8)
+target_compile_options(raynium_d3d12_queue_gate PRIVATE /EHsc /W4 /permissive- /Zc:preprocessor /utf-8)
 target_link_libraries(raynium_d3d12_queue_gate PRIVATE RadRay::runtime dxgi d3d12)
 set_target_properties(raynium_d3d12_queue_gate PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
 
@@ -223,38 +226,36 @@ if(RAYNIUM_BUILD_TESTS)
         "${RADRAY_SOURCE_DIR}/modules/runtime/tests/test_fakes.cpp"
         tests/test_terrain_draw.cpp
         tests/test_surface_submission.cpp
-        src/exception.cpp
-        src/resource_handles.cpp
-        src/surface_submission.cpp
-        src/terrain_draw.cpp
-        src/frame_upload.cpp
-        src/terrain_residency.cpp
-        src/terrain_feature.cpp
-        src/mesh_pass.cpp
-        src/static_geometry_registry.cpp
-        src/world_features.cpp
-        src/buffer_pool.cpp
-        src/immediate_pipeline.cpp
-        src/legacy_shader_programs.cpp
-        src/render_program.cpp
-        src/srp_shader_library.cpp
-        src/srp_shader_pack.cpp
-        src/shader_pack.cpp
-        src/resource_uploads.cpp
-        src/render_resources.cpp)
+        src/abi/exception.cpp
+        src/abi/resource_handles.cpp
+        src/session/surface_submission.cpp
+        src/scene/terrain_draw.cpp
+        src/session/frame_upload.cpp
+        src/scene/terrain_residency.cpp
+        src/scene/terrain_feature.cpp
+        src/scene/mesh_pass.cpp
+        src/scene/static_geometry_registry.cpp
+        src/scene/world_features.cpp
+        src/session/buffer_pool.cpp
+        src/tape/immediate_pipeline.cpp
+        src/shader/render_program.cpp
+        src/shader/srp_shader_library.cpp
+        src/shader/srp_shader_pack.cpp
+        src/session/resource_uploads.cpp
+        src/session/render_resources.cpp)
     target_compile_features(test_raynium_terrain PRIVATE cxx_std_20)
-    target_compile_definitions(test_raynium_terrain PRIVATE RAYNIUM_SHADER_PACK_PATH="${RAYNIUM_ROOT}/src/test/resources/assets/raynium/shaderpacks/default.rnsp")
+    target_compile_definitions(test_raynium_terrain PRIVATE RAYNIUM_SHADER_PACK_PATH="${RAYNIUM_ROOT}/src/client/resources/assets/raynium/raynium/shaders/default.rnsp")
     target_include_directories(test_raynium_terrain PRIVATE include "${RADRAY_SOURCE_DIR}/modules/runtime/tests")
-    target_compile_options(test_raynium_terrain PRIVATE /W4 /permissive- /Zc:preprocessor /utf-8)
+    target_compile_options(test_raynium_terrain PRIVATE /EHsc /W4 /permissive- /Zc:preprocessor /utf-8)
     target_link_libraries(test_raynium_terrain PRIVATE RadRay::runtime RadRay::shader GTest::gtest)
     gtest_discover_tests(test_raynium_terrain)
 endif()
 
 if(RAYNIUM_BUILD_SHADER_TOOLS)
-    add_executable(raynium_shader_pack tools/shader_pack.cpp src/shader_pack.cpp src/srp_shader_pack.cpp src/shader_pack_compiler.cpp src/exception.cpp)
+    add_executable(raynium_shader_pack tools/shader_pack.cpp src/shader/srp_shader_pack.cpp src/shader/shader_pack_compiler.cpp src/abi/exception.cpp)
     target_include_directories(raynium_shader_pack PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_link_libraries(raynium_shader_pack PRIVATE RadRay::shader yyjson::yyjson)
     target_compile_features(raynium_shader_pack PRIVATE cxx_std_20)
-    target_compile_options(raynium_shader_pack PRIVATE /W4 /permissive- /Zc:preprocessor /utf-8)
+    target_compile_options(raynium_shader_pack PRIVATE /EHsc /W4 /permissive- /Zc:preprocessor /utf-8)
     set_target_properties(raynium_shader_pack PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 endif()

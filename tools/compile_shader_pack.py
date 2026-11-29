@@ -1,16 +1,14 @@
 """Explicitly build the offline RadRay compiler tool and regenerate the committed shader pack."""
 import argparse
+import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import json
-import shutil
-import hashlib
+from pathlib import Path
 
 from native import msvc_environment, run
-from shader_pack import SRP_DEFAULT_PATH, SRP_PROGRAMS_PATH, INPUT_INDEX_PATH, PROGRAMS, verify_srp_default, verify_vanilla_inputs
+from shader_pack import SRP_DEFAULT_PATH, SRP_PROGRAMS_PATH, INPUT_INDEX_PATH, verify_srp_default, verify_vanilla_inputs
 from vanilla_srp import build_programs
 from srp_shader_pack import read_pack
 
@@ -71,14 +69,10 @@ def main():
     parser.add_argument('--output', type=Path)
     sources = parser.add_mutually_exclusive_group()
     sources.add_argument('--srp-only', action='store_true', help='Regenerate the default v2 pack and its Minecraft program catalog')
-    sources.add_argument('--legacy', action='store_true', help='Regenerate the ABI compatibility v1 pack from converted vanilla HLSL')
-    sources.add_argument('--program', action='append', help='Program name=logical/source.hlsl; repeat for multiple programs')
     sources.add_argument('--descriptor', action='append', type=Path, help='Compile .shader.json descriptors into one v2 pack')
     parser.add_argument('--shader-root', type=Path, help='Source and include root for --descriptor')
-    parser.add_argument('--vanilla-shaders', type=Path, help='Converted vanilla HLSL directory for the v1 pack (default: build/vanilla/immediate)')
-    parser.add_argument('--install-tools', type=Path, help='Copy the standalone v1 GLSL conversion tools into this directory')
     args = parser.parse_args()
-    if args.srp_only and args.output is not None:
+    if not args.descriptor and args.output is not None:
         parser.error('--srp-only writes the default pack and its matching catalog')
     if args.descriptor and args.output is None:
         parser.error('--descriptor requires --output')
@@ -99,67 +93,13 @@ def main():
          '-DRAYNIUM_BUILD_SHADER_TOOLS=ON', '-DRAYNIUM_ENABLE_PROFILER=OFF'], root / 'native', env)
     run(['cmake', '--build', str(binary), '--target', 'raynium_shader_pack', '--parallel', str(args.parallel),
          *(['--clean-first'] if args.clean else [])], root, env)
-    if args.install_tools:
-        target = args.install_tools.resolve()
-        target.mkdir(parents=True, exist_ok=True)
-        for name in ('glslangValidator', 'spirv-cross'):
-            exe = shutil.which(name)
-            if not exe:
-                raise ValueError('Missing shader tool: ' + name)
-            shutil.copy2(exe, target / (name + '.exe'))
-        for file in (binary / 'bin/raynium_shader_pack.exe', sdk / 'bin/dxcompiler.dll', sdk / 'bin/dxil.dll',
-                     root / 'tools/compile_shader_override.py', root / 'tools/convert_vanilla_shaders.py', root / 'tools/shader_pack.py'):
-            shutil.copy2(file, target / file.name)
     tool = binary / 'bin/raynium_shader_pack.exe'
-    if args.srp_only or not (args.legacy or args.descriptor or args.program or args.output or args.vanilla_shaders or args.install_tools):
+    if not args.descriptor:
         compile_default_srp(tool, root, radray, env)
         return
     if args.descriptor:
         compile_descriptors(tool, root, radray, args.descriptor, args.output.resolve(), env, args.shader_root and args.shader_root.resolve())
         return
-    output = (args.output or root / 'src/test/resources/assets/raynium/shaderpacks/default.rnsp').resolve()
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='.shader-pack-', dir=output.parent) as directory:
-        temporary = Path(directory) / output.name
-        command = [str(binary / 'bin/raynium_shader_pack.exe'), '--root', str(root if not args.program else root / 'native/shaders'),
-                   '--include', str(root / 'native/shaders'), '--include', str(radray / 'shaderlib'), '--output', str(temporary)]
-        programs = args.program
-        if programs is not None and len(programs) == 1:
-            command.extend(['--standalone', programs[0].split('=', 1)[0]])
-        if programs is None:
-            immediate = args.vanilla_shaders or root / 'build/vanilla/immediate'
-            programs = [name+'=native/shaders/'+name+'.hlsl' for name in PROGRAMS]
-            catalog = {}
-            for filename in ('interfaces.json', 'post-interfaces.json'):
-                for entry in json.loads((immediate / filename).read_text(encoding='utf-8')):
-                    key = entry['key']
-                    record = {k: entry[k] for k in ('program', 'resources', 'inputs', 'pushBytes')}
-                    if 'instanced' in entry:
-                        record['instanced'] = entry['instanced']
-                    catalog[key] = record
-            identities = {e['id']: e['identity'] for e in json.loads((immediate.parent/'pipelines.json').read_text(encoding='utf-8'))}
-            terrain = {}
-            for entry in json.loads((immediate/'interfaces.json').read_text(encoding='utf-8')):
-                identity = identities[entry['id']]
-                if all(stage == 'minecraft:core/terrain' for stage in identity['shaders'].values()):
-                    defines = {**dict.fromkeys(identity['defineFlags'], ''), **identity['defineValues']}
-                    fields = [field for pair in sorted(defines.items()) for field in pair]
-                    terrain[hashlib.sha256(chr(0).join(fields).encode('utf-8')).hexdigest()] = entry['key']
-            prefix = immediate.resolve().relative_to(root).as_posix()
-            programs += [f"{e['program']}={prefix}/{e['program']}.hlsl" for e in catalog.values()]
-            programs += [f"{e['instanced']['program']}={prefix}/{e['instanced']['program']}.hlsl" for e in catalog.values() if 'instanced' in e]
-        manifest_path = Path(directory) / 'program-list.txt'
-        manifest_path.write_text('\n'.join(programs), encoding='utf-8')
-        command.extend(['--program-list', str(manifest_path)])
-        run(command, root, env)
-        if not output.exists() or output.read_bytes() != temporary.read_bytes():
-            os.replace(temporary, output)
-        if args.program is None:
-            output.with_name('terrain-programs.json').write_text(json.dumps(terrain, sort_keys=True)+'\n', encoding='utf-8', newline='\n')
-            output.with_suffix('.json').write_text(json.dumps(catalog, sort_keys=True, separators=(',', ':'))+'\n', encoding='utf-8', newline='\n')
-    print(f'Shader pack ready: {output}')
-
-
 if __name__ == '__main__':
     try:
         main()

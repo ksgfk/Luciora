@@ -1,17 +1,19 @@
 package dev.raynium.bridge;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.blaze3d.vertex.UberGpuBuffer;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
-import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.IndexType;
+import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
+import dev.raynium.client.pipeline.WorldFrameGraph;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
 import dev.raynium.client.terrain.NoopTerrainStagingBuffer;
 import dev.raynium.client.terrain.TerrainVertexAddresses;
@@ -31,10 +33,12 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.slf4j.LoggerFactory;
 
 @Tag("native")
 class NativeTerrainOverrideTest {
-    @TempDir Path directory;
+    @TempDir
+    Path directory;
 
     private static void compareMinecraftAllocations(RayniumGpuDevice device) {
         var logical = new TerrainVertexAddresses<Integer>(512, 28);
@@ -86,18 +90,18 @@ class NativeTerrainOverrideTest {
     void residentDrawUsesLiveGlobalsTransformAndFade(NativeEnvironment.Backend backend) throws Exception {
         var terrain = Identifier.parse("minecraft:core/terrain");
         for (var policy : List.of(NativeRenderer.SubmissionMode.DIRECT, NativeRenderer.SubmissionMode.INDIRECT)) {
-            try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), org.slf4j.LoggerFactory.getLogger("terrain-override"));
-                 var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), policy);
+            try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), LoggerFactory.getLogger("terrain-override"));
+                 var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), policy);
                  var device = new RayniumGpuDevice(runtime, renderer, false, directory);
                  var sources = new NativeRenderPearlTest.Sources(Map.of(ShaderType.VERTEX.idConverter().idToFile(terrain), VERTEX,
-                     ShaderType.FRAGMENT.idConverter().idToFile(terrain), FRAGMENT));
+                                                                        ShaderType.FRAGMENT.idConverter().idToFile(terrain), FRAGMENT));
                  var pipeline = device.compilePipeline(RenderPipelines.SOLID_TERRAIN_MULTIDRAW, sources, Runnable::run).join().finishCompile();
                  var atlas = renderer.createTexture(1, 1, 1, 1, NativeTexture.Format.RGBA8);
                  var tex = device.createTextureView(atlas);
                  var sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty());
                  var projection = NativeWorldFeaturesTest.makeUbo(device, 64, b -> b.putMat4f(new Matrix4f()));
                  var transform = NativeWorldFeaturesTest.makeUbo(device, 80, b -> b.putMat4f(new Matrix4f().translation(-24, 0, 0)).putInt(12).putInt(1));
-                 var globals = NativeWorldFeaturesTest.makeUbo(device, 48, b -> b.putVec4(0,0,0,0).putVec4(0,0,0,0.25f).putVec4(4,4,0,0));
+                 var globals = NativeWorldFeaturesTest.makeUbo(device, 48, b -> b.putVec4(0, 0, 0, 0).putVec4(0, 0, 0, 0.25f).putVec4(4, 4, 0, 0));
                  var color = device.createTexture("override", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 4, 4, 1, 1);
                  var colorView = device.createTextureView(color);
                  var depth = device.createTexture("depth", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, 4, 4, 1, 1);
@@ -118,32 +122,40 @@ class NativeTerrainOverrideTest {
                 frame.meshes = List.of(new TerrainFixture.Mesh(1, Arrays.copyOf(faces, 4 * 28), 4, 0), new TerrainFixture.Mesh(2, reversed, 8, 0));
                 frame.instances = List.of(new TerrainFixture.Instance(64, 0, 0, 0), new TerrainFixture.Instance(24, 0, 0, 1000));
                 frame.visible = List.of(new TerrainFixture.Visible(2, -1, 0, 1, 1));
-                frame.logicalDrawIds = new int[]{80, 9};
+                frame.logicalDrawIds = new int[] {80, 9};
                 var batch = device.currentBatch();
                 var storage = batch.acquireViewStorage();
                 var view = batch.addView(storage, frame.marshal(storage), atlas, atlas);
                 var enc = device.createCommandEncoder();
-                try (var pass = enc.createRenderPass(RenderPassDescriptor.builder(() -> "resident override")
-                        .withColorAttachment(colorView, Optional.of(new Vector4f())).withDepthAttachment(depthView, OptionalDouble.of(0)).build())) {
-                    pass.setPipeline(pipeline);
-                    pass.setUniform("Projection", projection);
-                    pass.setUniform("TerrainUniform", transform);
-                    pass.setUniform("Globals", globals);
-                    var material = new TextureViewAndSampler(tex, sampler);
-                    RayniumGpuDevice.recordTerrainStage(pass, view, 0, material, material, null, null, null, true);
-                }
+                var node = RenderPassDescriptor.builder(() -> "resident override")
+                               .withColorAttachment(colorView, Optional.of(new Vector4f()))
+                               .withDepthAttachment(depthView, OptionalDouble.of(0))
+                               .build();
+                device.recordWorldNode(node, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
+                    try (var pass = device.openWorldStage(node)) {
+                        pass.setPipeline(pipeline);
+                        pass.setUniform("Projection", projection);
+                        pass.setUniform("TerrainUniform", transform);
+                        pass.setUniform("Globals", globals);
+                        var material = new TextureViewAndSampler(tex, sampler);
+                        RayniumGpuDevice.recordTerrainStage(pass, view, 0, material, material, null, null, null, true);
+                    }
+                });
                 enc.copyTextureToBuffer(color, read, 0, () -> {}, 0);
                 var originalVertices = ByteBuffer.allocateDirect(88 * 28).order(ByteOrder.nativeOrder());
                 originalVertices.position(80 * 28).put(reversed).flip();
                 var originalInstances = ByteBuffer.allocateDirect(10 * 16).order(ByteOrder.nativeOrder());
                 originalInstances.position(9 * 16).putInt(24).putInt(0).putInt(0).putFloat(0.5f).flip();
                 var originalIndices = ByteBuffer.allocateDirect(24).order(ByteOrder.nativeOrder());
-                for (short index : new short[]{0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4}) originalIndices.putShort(index);
+                for (short index : new short[] {0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4})
+                    originalIndices.putShort(index);
                 try (var vertices = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, originalVertices);
                      var instances = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, originalInstances);
                      var indices = device.createBuffer(null, GpuBuffer.USAGE_INDEX, originalIndices.flip());
                      var pass = enc.createRenderPass(RenderPassDescriptor.builder(() -> "original multidraw IDs")
-                         .withColorAttachment(colorView, Optional.of(new Vector4f())).withDepthAttachment(depthView, OptionalDouble.of(0)).build())) {
+                                                         .withColorAttachment(colorView, Optional.of(new Vector4f()))
+                                                         .withDepthAttachment(depthView, OptionalDouble.of(0))
+                                                         .build())) {
                     pass.setPipeline(pipeline);
                     pass.setUniform("Projection", projection);
                     pass.setUniform("TerrainUniform", transform);
@@ -193,11 +205,11 @@ class NativeTerrainOverrideTest {
             void main() { color = vec4(tint, 0.5); }
             """;
         for (var policy : List.of(NativeRenderer.SubmissionMode.DIRECT, NativeRenderer.SubmissionMode.INDIRECT)) {
-            try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), org.slf4j.LoggerFactory.getLogger("terrain-order"));
-                 var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), policy);
+            try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), LoggerFactory.getLogger("terrain-order"));
+                 var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), policy);
                  var device = new RayniumGpuDevice(runtime, renderer, false, directory);
                  var sources = new NativeRenderPearlTest.Sources(Map.of(ShaderType.VERTEX.idConverter().idToFile(terrain), vertex,
-                     ShaderType.FRAGMENT.idConverter().idToFile(terrain), fragment));
+                                                                        ShaderType.FRAGMENT.idConverter().idToFile(terrain), fragment));
                  var pipeline = device.compilePipeline(RenderPipelines.TRANSLUCENT_TERRAIN_MULTIDRAW, sources, Runnable::run).join().finishCompile();
                  var atlas = renderer.createTexture(1, 1, 1, 1, NativeTexture.Format.RGBA8);
                  var tex = device.createTextureView(atlas);
@@ -223,11 +235,16 @@ class NativeTerrainOverrideTest {
                     var storage = batch.acquireViewStorage();
                     var view = batch.addView(storage, frame.marshal(storage), atlas, atlas);
                     var enc = device.createCommandEncoder();
-                    try (var pass = enc.createRenderPass(RenderPassDescriptor.builder(() -> "overlapping sections")
-                             .withColorAttachment(colorView, Optional.of(new Vector4f(0))).withDepthAttachment(depthView, OptionalDouble.of(0)).build())) {
-                        pass.setPipeline(pipeline);
-                        RayniumGpuDevice.recordTerrainStage(pass, view, 2, material, material, null, null, null, true);
-                    }
+                    var node = RenderPassDescriptor.builder(() -> "overlapping sections")
+                                   .withColorAttachment(colorView, Optional.of(new Vector4f(0)))
+                                   .withDepthAttachment(depthView, OptionalDouble.of(0))
+                                   .build();
+                    device.recordWorldNode(node, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
+                        try (var pass = device.openWorldStage(node)) {
+                            pass.setPipeline(pipeline);
+                            RayniumGpuDevice.recordTerrainStage(pass, view, 2, material, material, null, null, null, true);
+                        }
+                    });
                     enc.copyTextureToBuffer(color, read, 0, () -> {}, 0);
                     try (var fence = enc.createFence()) {
                         enc.submit();

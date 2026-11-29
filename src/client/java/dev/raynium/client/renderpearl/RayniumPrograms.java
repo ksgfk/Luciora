@@ -11,9 +11,9 @@ import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
-import dev.raynium.bridge.NativeTexture;
 import dev.raynium.bridge.NativeEnvironment;
 import dev.raynium.bridge.NativeShaderPack;
+import dev.raynium.bridge.NativeTexture;
 import dev.raynium.bridge.SrpShaderInterface;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntList;
@@ -46,7 +46,7 @@ final class RayniumPrograms {
     record Route(int group, int binding, int sampler, UniformType type, GpuFormat format, boolean cube) {}
     record InstancedPreparation(String mode, MaterialPass pass, String name, int[] words, List<Route> routes, List<String> uniforms, boolean logicalDrawIds) {}
     record Preparation(String name, int[] words, List<Route> routes, List<String> uniforms, NativeShaderPack pack, InstancedPreparation instanced,
-                       ShaderOrigins.Kind origin, MaterialPass material, List<Preparation> worldStages) {}
+                       ShaderOrigins.Kind origin, MaterialPass material, Preparation urpSource) {}
     private final Map<String, Program> programs;
 
     private final AtomicBoolean warnedTerrain = new AtomicBoolean();
@@ -71,7 +71,8 @@ final class RayniumPrograms {
 
     static String include(ShaderSource shaders, Identifier id) {
         var entry = shaders.getInclude(id);
-        if (entry == null) throw new IllegalArgumentException("Missing shader include " + id);
+        if (entry == null)
+            throw new IllegalArgumentException("Missing shader include " + id);
         return includeText(entry);
     }
 
@@ -109,46 +110,46 @@ final class RayniumPrograms {
 
     Preparation prepare(RenderPipeline pipeline, ShaderSource source, ShaderPackReloader.Snapshot packs) {
         var base = prepareBase(pipeline, source, packs);
-        if (base.origin() == ShaderOrigins.Kind.CUSTOM) return base;
+        if (base.origin() == ShaderOrigins.Kind.CUSTOM)
+            return base;
         var original = VanillaShaderInputs.INSTANCE.variant(pipeline);
-        if (original == null) return base;
+        if (original == null)
+            return base;
         var canonical = programs.get(original.program());
         var family = canonical.material();
+        if (family.mode().startsWith("raynium:oit_"))
+            return base;
         var pack = packs.shaders().get(family.shader());
-        if (pack == null) return base;
-        var modes = pack.worldModes(family.shader(), family.mask());
-        if (modes.isEmpty()) return base;
-        var stages = new ArrayList<Preparation>(modes.size());
-        for (var mode : modes) {
-            var pass = new MaterialPass(family.shader(), mode, family.mask());
-            String variant = canonical.program();
-            SrpShaderInterface iface;
+        if (pack == null || !pack.hasUrpForward(family.shader(), family.mask()))
+            return base;
+        var pass = new MaterialPass(family.shader(), "raynium:urp_forward", family.mask());
+        String variant = canonical.program();
+        SrpShaderInterface iface;
+        try {
+            iface = pack.shaderInterface(pass.shader(), pass.mode(), pass.mask(), variant, backend);
+        } catch (SrpShaderInterface.MissingVariant missing) {
+            variant = "Default";
             try {
-                iface = pack.shaderInterface(pass.shader(), mode, pass.mask(), variant, backend);
-            } catch (SrpShaderInterface.MissingVariant missing) {
-                variant = "Default";
-                try {
-                    iface = pack.shaderInterface(pass.shader(), mode, pass.mask(), variant, backend);
-                } catch (SrpShaderInterface.MissingVariant unavailable) { continue; }
+                iface = pack.shaderInterface(pass.shader(), pass.mode(), pass.mask(), variant, backend);
+            } catch (SrpShaderInterface.MissingVariant unavailable) {
+                return base;
             }
-            var routes = ShaderVariantRoutes.fromCatalog(iface, canonical.inputs(), canonical.resources(), true);
-            var active = new Program(variant, routes.inputs(), routes.resources(), routes.pushBytes(), null, pass);
-            var stage = prepare(pipeline, active, pack, base.origin());
-            var fast = canonical.instanced();
-            if (base.instanced() != null && fast != null) {
-                try {
-                    var inst = pack.shaderInterface(pass.shader(), mode, pass.mask(), fast.program(), backend);
-                    var bindings = ShaderVariantRoutes.fromCatalog(inst, fast.inputs(), fast.resources(), true);
-                    var fastProgram = new InstancedProgram(fast.mode(), fast.program(), bindings.inputs(), bindings.resources(), bindings.pushBytes());
-                    var prepared = prepareInstanced(pipeline, BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()), fastProgram, pass);
-                    stage = new Preparation(stage.name(), stage.words(), stage.routes(), stage.uniforms(), pack, prepared, base.origin(), pass, List.of());
-                } catch (SrpShaderInterface.MissingVariant unavailable) {
-                    // Only the ordinary vertex layout is declared for this pass.
-                }
-            }
-            stages.add(stage);
         }
-        return new Preparation(base.name(), base.words(), base.routes(), base.uniforms(), base.pack(), base.instanced(), base.origin(), base.material(), List.copyOf(stages));
+        var routes = ShaderVariantRoutes.fromCatalog(iface, canonical.inputs(), canonical.resources(), true);
+        var stage = prepare(pipeline, new Program(variant, routes.inputs(), routes.resources(), routes.pushBytes(), null, pass), pack, base.origin());
+        var fast = canonical.instanced();
+        if (fast != null && pipeline.getPrimitiveTopology() == PrimitiveTopology.QUADS) {
+            try {
+                var inst = pack.shaderInterface(pass.shader(), pass.mode(), pass.mask(), fast.program(), backend);
+                var bindings = ShaderVariantRoutes.fromCatalog(inst, fast.inputs(), fast.resources(), true);
+                var fastProgram = new InstancedProgram(fast.mode(), fast.program(), bindings.inputs(), bindings.resources(), bindings.pushBytes());
+                var prepared = prepareInstanced(pipeline, BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()), fastProgram, pass);
+                stage = new Preparation(stage.name(), stage.words(), stage.routes(), stage.uniforms(), pack, prepared, base.origin(), pass, null);
+            } catch (SrpShaderInterface.MissingVariant unavailable) {
+                // The pass is also valid with the original immediate vertex stream.
+            }
+        }
+        return new Preparation(base.name(), base.words(), base.routes(), base.uniforms(), base.pack(), base.instanced(), base.origin(), base.material(), stage);
     }
 
     private Preparation prepareBase(RenderPipeline pipeline, ShaderSource source, ShaderPackReloader.Snapshot packs) {
@@ -181,7 +182,8 @@ final class RayniumPrograms {
             boolean resident = terrainFallback && defines.flags().contains("MULTIDRAW_TERRAIN");
             var external = cache.resolve(pipeline, source, vertex, fragment, resident);
             var immediate = prepare(pipeline, external.program(), external.pack(), origin);
-            if (!resident) return immediate;
+            if (!resident)
+                return immediate;
             if (external.resident() == null) {
                 if (warnedTerrain.compareAndSet(false, true))
                     LoggerFactory.getLogger("raynium").warn("Using packaged resident terrain for unsupported push constants in {}", pipeline.getLocation());
@@ -189,8 +191,8 @@ final class RayniumPrograms {
             }
             var adapted = prepare(pipeline, external.resident(), external.pack(), origin);
             var companion = new InstancedPreparation("terrain", adapted.material(), adapted.name(), adapted.words(), adapted.routes(), adapted.uniforms(),
-                external.resident().inputs().containsKey(GlslTranslator.LOGICAL_DRAW));
-            return new Preparation(immediate.name(), immediate.words(), immediate.routes(), immediate.uniforms(), immediate.pack(), companion, origin, immediate.material(), List.of());
+                                                     external.resident().inputs().containsKey(GlslTranslator.LOGICAL_DRAW));
+            return new Preparation(immediate.name(), immediate.words(), immediate.routes(), immediate.uniforms(), immediate.pack(), companion, origin, immediate.material(), null);
         } catch (IllegalArgumentException | IllegalStateException | UncheckedIOException error) {
             if (terrainFallback) {
                 if (warnedTerrain.compareAndSet(false, true))
@@ -204,7 +206,8 @@ final class RayniumPrograms {
     private Preparation fromCatalog(RenderPipeline pipeline, Program program, ShaderPackReloader.Snapshot packs, ShaderOrigins.Kind origin) {
         var pass = program.material();
         var pack = packs.shaders().get(pass.shader());
-        if (pack == null) throw new IllegalArgumentException("Missing shader " + pass.shader());
+        if (pack == null)
+            throw new IllegalArgumentException("Missing shader " + pass.shader());
         var iface = pack.shaderInterface(pass.shader(), pass.mode(), pass.mask(), program.program(), backend);
         var routes = ShaderVariantRoutes.fromCatalog(iface, program.inputs(), program.resources());
         InstancedProgram instanced = null;
@@ -277,11 +280,13 @@ final class RayniumPrograms {
         if (origin == ShaderOrigins.Kind.VANILLA && program.instanced() != null && pipeline.getPrimitiveTopology() == PrimitiveTopology.QUADS) {
             instanced = prepareInstanced(pipeline, declared, program.instanced(), program.material());
         }
-        return new Preparation(program.program(), words, List.copyOf(routes), List.copyOf(names), pack, instanced, origin, program.material(), List.of());
+        return new Preparation(program.program(), words, List.copyOf(routes), List.copyOf(names), pack, instanced, origin, program.material(), null);
     }
 
     private static final class TexelFormatMismatch extends IllegalArgumentException {
-        TexelFormatMismatch(String uniform) { super("Texel buffer format mismatch for " + uniform); }
+        TexelFormatMismatch(String uniform) {
+            super("Texel buffer format mismatch for " + uniform);
+        }
     }
 
     private static void resolveResources(List<BindGroupLayout.UniformDescription> declared, Map<String, Resource> resources,

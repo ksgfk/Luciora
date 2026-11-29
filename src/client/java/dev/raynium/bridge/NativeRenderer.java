@@ -14,9 +14,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -25,6 +23,7 @@ import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 /** Owner-thread frontend for the renderer and its asynchronous submission stream. */
 public final class NativeRenderer implements AutoCloseable {
+    public static final int WORLD_FRAME_BYTES = 448;
     /** Renderer creation policy; auto requires native multi-record indirect and nonzero firstInstance. */
     public enum SubmissionMode {
         AUTO(0, "auto"),
@@ -141,11 +140,7 @@ public final class NativeRenderer implements AutoCloseable {
 
     private Runnable releaseAcquiredSurface;
     private final Set<NativeBuffer> buffers = new HashSet<>();
-    private final Map<String, Set<String>> worldRendererModes = new HashMap<>();
-    private final Set<String> isolatedWorldRenderers = new HashSet<>();
-    private String isolatedWorldRenderer;
     private boolean vanillaWorld = true;
-    private Set<String> activeWorldModes = Set.of();
     private final List<NativeBuffer> writableBuffers = new ArrayList<>();
     private final Arena scratch = Arena.ofConfined();
     private final MemorySegment waitResult = scratch.allocate(NativeBindings.WAIT_BYTES, 8), batchDesc = scratch.allocate(NativeBindings.BATCH_BYTES, 8), submitResult = scratch.allocate(NativeBindings.SUBMIT_BYTES, 8);
@@ -194,19 +189,17 @@ public final class NativeRenderer implements AutoCloseable {
         this.bindings = bindings;
         this.initialSrpPack = initialSrpPack;
     }
-    public NativeShaderPack initialSrpPack() { return initialSrpPack; }
-    static NativeRenderer create(NativeRuntime owner, NativeBindings bindings, MemorySegment runtime, NativeShaderPack shaders, NativeShaderPack defaultSrp, SubmissionMode submission) {
+    public NativeShaderPack initialSrpPack() {
+        return initialSrpPack;
+    }
+    static NativeRenderer create(NativeRuntime owner, NativeBindings bindings, MemorySegment runtime, NativeShaderPack defaultSrp, SubmissionMode submission) {
         var renderer = new NativeRenderer(owner, bindings, defaultSrp);
         try (var arena = Arena.ofConfined()) {
-            var desc = arena.allocate(40, 8);
-            desc.set(JAVA_INT, 0, 40);
+            var desc = arena.allocate(24, 8);
+            desc.set(JAVA_INT, 0, 24);
             desc.set(JAVA_INT, 4, submission.flags());
-            desc.set(ADDRESS, 24, defaultSrp.copyTo(arena));
-            desc.set(JAVA_LONG, 32, defaultSrp.size());
-            if (shaders != null) {
-                desc.set(ADDRESS, 8, shaders.copyTo(arena));
-                desc.set(JAVA_LONG, 16, shaders.size());
-            }
+            desc.set(ADDRESS, 8, defaultSrp.copyTo(arena));
+            desc.set(JAVA_LONG, 16, defaultSrp.size());
             var output = arena.allocate(ADDRESS);
             NativeBindings.call(bindings.createRenderer, "create renderer", runtime, desc, output);
             renderer.handle = output.get(ADDRESS, 0);
@@ -230,125 +223,18 @@ public final class NativeRenderer implements AutoCloseable {
     }
 
     /** Returns a tag ID scoped to this renderer, stable across shader reloads. */
-    public int internTag(String text) {
-        checkOpen();
-        if (text.isEmpty() || text.indexOf('\0') >= 0)
-            throw new IllegalArgumentException("Invalid material tag");
-        try (var arena = Arena.ofConfined()) {
-            var out = arena.allocate(JAVA_INT);
-            NativeBindings.call(bindings.internTag, "intern material tag", handle, arena.allocateFrom(text), out);
-            return out.get(JAVA_INT, 0);
-        }
-    }
-
-    public void registerWorldRenderer(String id, List<? extends WorldPass> worldPasses) {
-        checkOpen();
-        WorldDrawPass.requireId(id);
-        var passes = List.copyOf(worldPasses);
-        if (passes.isEmpty() || passes.size() > 4096) throw new IllegalArgumentException("Invalid world pass count");
-        var modes = new HashSet<String>();
-        try (var arena = Arena.ofConfined()) {
-            var table = arena.allocate(16L * passes.size(), 8);
-            for (int i = 0; i < passes.size(); ++i) {
-                var entry = table.asSlice(16L * i, 16);
-                if (passes.get(i) instanceof WorldImagePass image) {
-                    entry.set(JAVA_INT, 0, image.dispatch() == null ? 1 : 2);
-                    entry.set(ADDRESS, 8, worldImageDescriptor(arena, image));
-                    continue;
-                }
-                var pass = (WorldDrawPass)passes.get(i);
-                if (pass.lightMode() != null) modes.add(pass.lightMode());
-                var filter = pass.filter();
-                var row = arena.allocate(48, 8);
-                entry.set(ADDRESS, 8, row);
-                if (pass.lightMode() != null) row.set(ADDRESS, 0, arena.allocateFrom(pass.lightMode()));
-                row.set(JAVA_INT, 8, pass.event());
-                row.set(JAVA_INT, 12, pass.defaultPass() ? 1 : 0);
-                row.set(JAVA_INT, 16, filter.firstQueue());
-                row.set(JAVA_INT, 20, filter.lastQueue());
-                row.set(JAVA_INT, 24, filter.renderingLayerMask());
-                row.set(JAVA_INT, 28, filter.requiredTags().size());
-                row.set(JAVA_INT, 32, filter.excludedTags().size());
-                row.set(JAVA_INT, 36, pass.claimedTags().size());
-                long count = (long)filter.requiredTags().size() + filter.excludedTags().size() + pass.claimedTags().size();
-                if (count != 0) {
-                    var tags = arena.allocate(8 * count, 4);
-                    long at = 0;
-                    for (var list : List.of(filter.requiredTags(), filter.excludedTags(), pass.claimedTags())) {
-                        for (var tag : list) {
-                            tags.set(JAVA_INT, at, tag.key());
-                            tags.set(JAVA_INT, at + 4, tag.value());
-                            at += 8;
-                        }
-                    }
-                    row.set(ADDRESS, 40, tags);
-                }
-            }
-            var desc = arena.allocate(32, 8);
-            desc.set(JAVA_INT, 0, 32);
-            desc.set(JAVA_INT, 4, passes.size());
-            desc.set(ADDRESS, 8, arena.allocateFrom(id));
-            desc.set(ADDRESS, 16, table);
-            desc.set(JAVA_INT, 24, 16);
-            NativeBindings.call(bindings.registerWorldRenderer, "register world renderer", handle, desc);
-            worldRendererModes.put(id, Set.copyOf(modes));
-            var drawModes = passes.stream().filter(WorldDrawPass.class::isInstance).map(WorldDrawPass.class::cast).toList();
-            if (!id.equals("raynium:vanilla") && !drawModes.isEmpty() && drawModes.stream().allMatch(pass -> pass.lightMode() != null && pass.lightMode().startsWith("raynium:urp_")))
-                isolatedWorldRenderers.add(id);
-        }
-    }
-
-    private static MemorySegment worldImageDescriptor(Arena arena, WorldImagePass image) {
-        var row = arena.allocate(80, 8);
-        int count = Math.addExact(image.textures().size(), image.constants().size());
-        row.set(JAVA_INT, 0, image.event());
-        row.set(JAVA_INT, 4, count);
-        row.set(ADDRESS, 8, arena.allocateFrom(image.shader()));
-        row.set(ADDRESS, 16, arena.allocateFrom(image.lightMode()));
-        row.set(ADDRESS, 24, arena.allocateFrom(image.variant()));
-        row.set(JAVA_LONG, 32, image.keywordMask());
-        row.set(ADDRESS, 40, arena.allocateFrom(image.output()));
-        var dispatch = image.dispatch();
-        if (dispatch != null) {
-            row.set(ADDRESS, 48, arena.allocateFrom(dispatch.outputBinding()));
-            row.set(JAVA_INT, 56, dispatch.groupsX());
-            row.set(JAVA_INT, 60, dispatch.groupsY());
-            row.set(JAVA_INT, 64, dispatch.groupsZ());
-        }
-        if (count > 0) {
-            var bindings = arena.allocate(32L * count, 8);
-            row.set(ADDRESS, 72, bindings);
-            long offset = 0;
-            for (var entry : image.textures().entrySet()) {
-                bindings.set(ADDRESS, offset, arena.allocateFrom(entry.getKey()));
-                bindings.set(ADDRESS, offset + 8, arena.allocateFrom(entry.getValue()));
-                offset += 32;
-            }
-            for (var entry : image.constants()) {
-                var bytes = entry.bytes();
-                bindings.set(ADDRESS, offset, arena.allocateFrom(entry.binding()));
-                bindings.set(ADDRESS, offset + 16, arena.allocateFrom(JAVA_BYTE, bytes));
-                bindings.set(JAVA_INT, offset + 24, bytes.length);
-                offset += 32;
-            }
-        }
-        return row;
-    }
-
     public void setActiveWorldRenderer(String id) {
         checkOpen();
-        WorldDrawPass.requireId(id);
+        Objects.requireNonNull(id);
         try (var arena = Arena.ofConfined()) {
             NativeBindings.call(bindings.setActiveWorldRenderer, "select world renderer", handle, arena.allocateFrom(id));
             vanillaWorld = id.equals("raynium:vanilla");
-            activeWorldModes = worldRendererModes.getOrDefault(id, Set.of());
-            isolatedWorldRenderer = isolatedWorldRenderers.contains(id) ? id : null;
         }
     }
 
-    public boolean requestsWorldMode(String mode) { return activeWorldModes.contains(mode); }
-    public String isolatedWorldRenderer() { return isolatedWorldRenderer; }
-    public boolean usesVanillaEvents() { return vanillaWorld && worldRendererModes.containsKey("raynium:vanilla"); }
+    public boolean usesVanillaWorld() {
+        return vanillaWorld;
+    }
 
     /** Registers the staged shader definition, keeping this version available through later pack replacements. */
     public NativeMaterial registerMaterial(String shaderId) {
@@ -410,7 +296,7 @@ public final class NativeRenderer implements AutoCloseable {
     public NativeTexture createFrameAttachment(String label, GpuFormat format, int width, int height) {
         int usage = NativeTexture.USAGE_TEXTURE_BINDING | NativeTexture.USAGE_RENDER_ATTACHMENT | NativeTexture.USAGE_COPY_SRC | NativeTexture.USAGE_COPY_DST;
         return createTexture(width, height, 1, 1, NativeTexture.Format.from(format),
-            NativeTexture.FRAME_LOCAL | NativeTexture.ATTACHMENT | NativeTexture.READBACK, usage, label);
+                             NativeTexture.FRAME_LOCAL | NativeTexture.ATTACHMENT | NativeTexture.READBACK, usage, label);
     }
     private NativeTexture createTexture(int width, int height, int mips, int layers, NativeTexture.Format format, int flags, int usage, String label) {
         checkOpen();
@@ -486,40 +372,36 @@ public final class NativeRenderer implements AutoCloseable {
         checkOpen();
         return GENERATIONS.incrementAndGet();
     }
-    public long registerPipeline(String program, int[] words, byte[] external) {
-        return registerPipeline(program, words, external, null, null, null, null, 0);
-    }
-
     public long registerMaterialPipeline(NativeMaterial material, String mode, String variant, long mask, int[] words) {
         Objects.requireNonNull(material);
-        return registerPipeline(variant, words, null, material, null, mode, variant, mask);
+        return registerPipeline(variant, words, material, null, mode, variant, mask, 0);
     }
 
     public long registerMaterialPipeline(NativeShaderPack source, String shader, String mode, String variant, long mask, int[] words) {
-        return registerPipeline(shader, words, null, null, Objects.requireNonNull(source), mode, variant, mask);
+        return registerMaterialPipeline(source, shader, mode, variant, mask, words, 0);
     }
 
-    private long registerPipeline(String program, int[] words, byte[] external, NativeMaterial material, NativeShaderPack source, String mode, String variant, long mask) {
+    public long registerMaterialPipeline(NativeShaderPack source, String shader, String mode, String variant, long mask, int[] words,
+                                         long worldSource) {
+        return registerPipeline(shader, words, null, Objects.requireNonNull(source), mode, variant, mask, worldSource);
+    }
+
+    private long registerPipeline(String program, int[] words, NativeMaterial material, NativeShaderPack source, String mode, String variant,
+                                  long mask, long worldSource) {
         checkOpen();
         try (var arena = Arena.ofConfined()) {
-            int size = material == null && source == null ? 40 : 72;
-            var desc = arena.allocate(size, 8);
+            var desc = arena.allocate(80, 8);
             var out = arena.allocate(JAVA_LONG);
-            desc.set(JAVA_INT, 0, size);
-            if (size == 72) {
-                desc.set(JAVA_LONG, 40, material == null ? 0 : material.recordingHandle(this));
-                desc.set(ADDRESS, 48, arena.allocateFrom(mode));
-                desc.set(ADDRESS, 56, arena.allocateFrom(variant));
-                desc.set(JAVA_LONG, 64, mask);
-            }
+            desc.set(JAVA_INT, 0, 80);
+            desc.set(JAVA_LONG, 40, material == null ? 0 : material.recordingHandle(this));
+            desc.set(ADDRESS, 48, arena.allocateFrom(mode));
+            desc.set(ADDRESS, 56, arena.allocateFrom(variant));
+            desc.set(JAVA_LONG, 64, mask);
+            desc.set(JAVA_LONG, 72, worldSource);
             desc.set(JAVA_INT, 4, words.length);
             if (source != null) {
                 desc.set(ADDRESS, 24, source.copyTo(arena));
                 desc.set(JAVA_LONG, 32, source.size());
-            }
-            if (external != null) {
-                desc.set(ADDRESS, 24, arena.allocateFrom(JAVA_BYTE, external));
-                desc.set(JAVA_LONG, 32, external.length);
             }
             desc.set(ADDRESS, 8, arena.allocateFrom(program));
             desc.set(ADDRESS, 16, arena.allocateFrom(JAVA_INT, words));
@@ -734,9 +616,16 @@ public final class NativeRenderer implements AutoCloseable {
     public PendingSubmit enqueueFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, NativeSwapchain surface,
                                       List<MemorySegment> views, boolean measure, boolean borrow,
                                       MemorySegment captures, MemorySegment queries) {
+        return enqueueFrame(commands, uploads, instanceUploads, surface, views, measure, borrow, captures, queries, MemorySegment.NULL);
+    }
+    public PendingSubmit enqueueFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, NativeSwapchain surface,
+                                      List<MemorySegment> views, boolean measure, boolean borrow,
+                                      MemorySegment captures, MemorySegment queries, MemorySegment worlds) {
         checkOpen();
         if (surface != null && surface != swapchain)
             throw new IllegalArgumentException("Invalid submit surface");
+        if (worlds.byteSize() % WORLD_FRAME_BYTES != 0)
+            throw new IllegalArgumentException("Invalid world frame table size");
         var batch = freeSubmits.pollFirst();
         if (batch == null)
             batch = new PendingSubmit();
@@ -750,6 +639,8 @@ public final class NativeRenderer implements AutoCloseable {
             desc.set(JAVA_INT, 104, Math.toIntExact(captures.byteSize() / 8));
             desc.set(ADDRESS, 112, queries);
             desc.set(JAVA_INT, 120, Math.toIntExact(queries.byteSize() / 16));
+            desc.set(ADDRESS, 128, worlds);
+            desc.set(JAVA_INT, 136, Math.toIntExact(worlds.byteSize() / WORLD_FRAME_BYTES));
             desc.set(ADDRESS, 80, records);
             desc.set(JAVA_INT, 88, views.size());
             if (!views.isEmpty()) {

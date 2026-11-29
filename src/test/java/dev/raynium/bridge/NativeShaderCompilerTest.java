@@ -1,6 +1,9 @@
 package dev.raynium.bridge;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -24,7 +27,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 @Tag("native")
 class NativeShaderCompilerTest {
-    @TempDir Path game;
+    @TempDir
+    Path game;
     private static final String DESCRIPTOR = """
         {"id":"test:shader","tags":{"raynium:domain":"test:fixture"},"stripRules":[{"QUALITY":"low"}],
          "passes":[{"source":"test.hlsl","lightMode":"test:first"},{"source":"test.hlsl","lightMode":"test:second","state":{"depthWrite":true}}]}
@@ -69,9 +73,8 @@ class NativeShaderCompilerTest {
                 assertNotEquals(passes.getInt(0), passes.getInt(24)); // Independent LightMode names.
                 assertNotEquals(passes.getInt(4), passes.getInt(28)); // Independent render state.
                 assertEquals(passes.getInt(8), passes.getInt(32));    // Shared compiled family.
-                assertEquals(4 * 20, buffer.getInt(76)); // One retained variant, two stages, two targets.
-                assertThrows(IllegalStateException.class, () -> env.compileShaderPack(DESCRIPTOR,
-                    Map.of("test.hlsl", new byte[]{0}), List.of(), output));
+                assertEquals(4 * 20, buffer.getInt(76));              // One retained variant, two stages, two targets.
+                assertThrows(IllegalStateException.class, () -> env.compileShaderPack(DESCRIPTOR, Map.of("test.hlsl", new byte[] {0}), List.of(), output));
                 assertArrayEquals(bytes, Files.readAllBytes(output));
             }
             assertEquals(MemorySegment.NULL, (MemorySegment)getModule.invokeExact(dll));

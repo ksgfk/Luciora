@@ -12,12 +12,12 @@ from shader_pack import INPUT_INDEX_PATH, SRP_DEFAULT_PATH, SRP_PROGRAMS_PATH, p
 
 JAVA = 'src/client/java/dev/raynium/client/'
 IMMEDIATE_JAVA = [JAVA+'renderpearl/RayniumRenderPassBackend.java', JAVA+'renderpearl/RayniumPrograms.java']
-IMMEDIATE_NATIVE = ['native/src/immediate_pass.cpp', 'native/src/immediate_draw.cpp']
+IMMEDIATE_NATIVE = ['native/src/tape/immediate_pass.cpp', 'native/src/tape/immediate_draw.cpp']
 TERRAIN_JAVA = [JAVA+'terrain/WorldTerrainCollector.java', JAVA+'terrain/RetainedTerrain.java']
-TERRAIN_NATIVE = ['native/src/terrain_feature.cpp', 'native/src/terrain_residency.cpp', 'native/src/terrain_draw.cpp', 'native/src/mesh_pass.cpp']
+TERRAIN_NATIVE = ['native/src/scene/terrain_feature.cpp', 'native/src/scene/terrain_residency.cpp', 'native/src/scene/terrain_draw.cpp', 'native/src/scene/mesh_pass.cpp']
 MODEL_JAVA = [JAVA+'world/RetainedModelManager.java', JAVA+'world/ModelFastTrack.java']
 PARTICLE_JAVA = [JAVA+'world/ParticleFastTrack.java']
-WORLD_NATIVE = ['native/src/static_geometry_registry.cpp', 'native/src/world_features.cpp']
+WORLD_NATIVE = ['native/src/scene/static_geometry_registry.cpp', 'native/src/scene/world_features.cpp']
 SHADOW_JAVA = [JAVA+'world/ShadowFastTrack.java']
 
 

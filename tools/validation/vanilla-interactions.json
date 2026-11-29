@@ -89,6 +89,8 @@
   "scenes": [
     {
       "name": "materials-classic",
+      "discardEntities": true,
+      "disableMobSpawning": true,
       "commands": [
         "weather clear",
         "time set 6000",
@@ -265,7 +267,16 @@
     },
     {
       "name": "title-panorama",
-      "screen": "title"
+      "screen": "title",
+      "guiGlyphs": [
+        "menu.singleplayer",
+        "menu.multiplayer",
+        "menu.online",
+        "menu.options",
+        "menu.quit",
+        "title.credits",
+        "Minecraft 26.3 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+      ]
     }
   ]
 }

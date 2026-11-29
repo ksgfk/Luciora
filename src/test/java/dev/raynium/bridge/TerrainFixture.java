@@ -46,7 +46,8 @@ final class TerrainFixture extends NativeRenderer.Frame {
             }
             for (var item : visible)
                 buffer.visible(item.mesh, item.mask, item.sortKey, item.first, item.count);
-            if (logicalDrawIds != null) buffer.setVisibleDrawIds(logicalDrawIds);
+            if (logicalDrawIds != null)
+                buffer.setVisibleDrawIds(logicalDrawIds);
             for (var item : instances)
                 buffer.instance(item.x, item.y, item.z, item.fadeStartMs);
             for (long id : removedMeshes)

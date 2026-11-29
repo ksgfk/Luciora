@@ -13,18 +13,14 @@ import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import dev.raynium.bridge.NativeBuffer;
 import dev.raynium.bridge.NativeRenderer;
 import dev.raynium.bridge.NativeTexture;
-import dev.raynium.client.pipeline.WorldRenderPassScope;
-import dev.raynium.client.pipeline.RenderPassEvent;
 import dev.raynium.client.pipeline.WorldAttachment;
 import dev.raynium.client.pipeline.WorldViewState;
 import dev.raynium.diagnostics.RayniumTelemetry;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
-import java.util.Objects;
 import java.util.Map;
-import java.util.function.Consumer;
-import java.util.function.Supplier;
+import java.util.Objects;
 import org.joml.Vector4fc;
 
 final class RayniumCommandEncoderBackend implements CommandEncoderBackend, AutoCloseable {
@@ -35,12 +31,8 @@ final class RayniumCommandEncoderBackend implements CommandEncoderBackend, AutoC
     private final ArrayDeque<CommandTape.Storage> freeStorage = new ArrayDeque<>(CommandTape.MAX_IDLE_ITEMS);
     private CommandTape tape;
     private RayniumRenderPassBackend activePass;
-    private WorldCollectorRenderPass collector;
-    private RenderPassDescriptor worldTarget;
+    private WorldDrawCollector collector;
     private RenderPassDescriptor worldFrame;
-    private Map<WorldAttachment, GpuTexture> worldAttachments;
-    private WorldViewState worldView;
-    private RenderPassEvent.Timeline worldEvents;
 
     RayniumCommandEncoderBackend(NativeRenderer renderer, long hostCoherentAtomSize) {
         this.renderer = renderer;
@@ -56,44 +48,40 @@ final class RayniumCommandEncoderBackend implements CommandEncoderBackend, AutoC
         tape.writeBuffer(target, offset, source);
     }
 
-    void recordWorldFrame(RenderPassDescriptor main, Map<WorldAttachment, GpuTexture> attachments, WorldViewState view,
-                          RenderPassEvent.Timeline events, boolean finalGroup, Runnable stages) {
-        tape.beginWorldFrame(main, attachments, view);
-        if (renderer.usesVanillaEvents()) {
-            worldEvents = events == null ? new RenderPassEvent.Timeline() : events;
-            tape.worldEvent(1, 0);
-        }
+    void recordWorldNode(RenderPassDescriptor main, Map<WorldAttachment, GpuTexture> attachments, WorldViewState view,
+                         int flags, Runnable stages) {
+        tape.beginWorldNode(main, attachments, view, flags);
         worldFrame = main;
-        worldAttachments = attachments;
-        worldView = view;
         try {
             stages.run();
-            if (finalGroup) advanceWorldEvent(Integer.MAX_VALUE);
+            tape.finishWorldNode();
+        } catch (RuntimeException | Error failure) {
+            if (activePass != null) {
+                if (collector != null)
+                    collector.reset();
+                activePass.close();
+                activePass = null;
+            }
+            tape.cancelWorldNode();
+            throw failure;
         } finally {
-            worldEvents = null;
             worldFrame = null;
-            worldAttachments = null;
-            worldView = null;
-            tape.finishWorldFrame();
         }
     }
 
     @Override
     public void submit() {
+        if (tape.recordingWorldNode())
+            throw new IllegalStateException("Cannot submit inside a world frame graph node");
         if (activePass != null)
             throw new IllegalStateException("Close the render pass before submission");
         boolean measuring = RayniumTelemetry.isMeasuring();
         long start = measuring ? System.nanoTime() : 0;
         var submitting = tape;
         memory.seal(submitting);
-        if (worldFrame != null) submitting.finishWorldFrame();
         tape = new CommandTape(renderer, freeViews, freeStorage);
         long sealed = measuring ? System.nanoTime() : 0;
         long sequence = submitting.submitSequence(measuring);
-        if (worldFrame != null) {
-            tape.beginWorldFrame(worldFrame, worldAttachments, worldView);
-            if (worldEvents != null) tape.worldEvent(1, 0);
-        }
         if (measuring)
             RayniumTelemetry.onBatchSubmitted(renderer, sequence, sealed - start, System.nanoTime() - sealed);
         renderer.pollCompleted();
@@ -108,9 +96,8 @@ final class RayniumCommandEncoderBackend implements CommandEncoderBackend, AutoC
     public RenderPassBackend createRenderPass(RenderPassDescriptor descriptor) {
         if (activePass != null)
             throw new IllegalStateException("A render pass is already open");
-        if (WorldRenderPassScope.collecting()) {
-            tape.beginWorldDraws();
-            worldTarget = descriptor;
+        if (tape.recordingWorldNode()) {
+            tape.beginWorldNodeStage();
         } else {
             tape.beginRaster(descriptor);
         }
@@ -118,51 +105,22 @@ final class RayniumCommandEncoderBackend implements CommandEncoderBackend, AutoC
         return activePass;
     }
 
-    CommandTape.WorldDrawStream collectWorldDraws(RayniumGpuDeviceBackend device, RenderPass.RenderArea area, Consumer<RenderPass> draws) {
-        Objects.requireNonNull(draws);
-        if (activePass != null) throw new IllegalStateException("A render pass is already open");
-        if (area.x() < 0 || area.y() < 0 || area.width() < 1 || area.height() < 1)
-            throw new IllegalArgumentException("Invalid world render area");
-        if (collector == null) collector = new WorldCollectorRenderPass(recorder, device);
-        tape.beginWorldDraws();
-        try {
-            activePass = recorder.open(tape, area);
-            collector.open(area, null);
-            draws.accept(collector);
-            collector.close();
-            return tape.finishWorldDraws();
-        } catch (RuntimeException | Error failure) {
-            tape.discardWorldDraws();
-            throw failure;
-        } finally {
-            collector.reset();
-            recorder.close();
-            activePass = null;
-        }
+    RenderPassDescriptor activeWorldMain() {
+        return worldFrame;
     }
 
-    void advanceWorldEvent(int last) {
-        if (worldEvents == null) return;
-        long first = worldEvents.advanceThrough(last);
-        if (first <= last) tape.worldEvent((int)first, last);
-    }
-
-    RenderPassDescriptor activeWorldMain() { return worldFrame; }
-
-    RenderPass openWorldStage(RayniumGpuDeviceBackend device, Supplier<RenderPassDescriptor> target, RenderPass.RenderArea targetArea) {
-        if (worldFrame == null || activePass != null) throw new IllegalStateException("World stage requires an open world frame and a free encoder");
-        if (collector == null) collector = new WorldCollectorRenderPass(recorder, device);
-        var area = targetArea == null ? worldFrame.renderArea() : targetArea;
-        tape.beginWorldDraws();
-        activePass = recorder.open(tape, area);
-        collector.open(area, valid -> {
+    RenderPass openWorldStage(RayniumGpuDeviceBackend device, RenderPass.RenderArea area) {
+        if (worldFrame == null || activePass != null)
+            throw new IllegalStateException("World stage requires an open world frame and a free encoder");
+        if (collector == null)
+            collector = new WorldDrawCollector(recorder, device);
+        var renderArea = area == null ? worldFrame.renderArea() : area;
+        tape.beginWorldNodeStage();
+        activePass = recorder.open(tape, renderArea);
+        collector.open(renderArea, () -> {
             try {
-                if (valid) {
-                    var descriptor = target.get();
-                    tape.executeWorldPipeline(tape.finishWorldDraws(), descriptor);
-                } else tape.discardWorldDraws();
+                tape.finishWorldNodeStage();
             } finally {
-                if (tape.collectingWorldDraws()) tape.discardWorldDraws();
                 collector.reset();
                 recorder.close();
                 activePass = null;
@@ -176,10 +134,11 @@ final class RayniumCommandEncoderBackend implements CommandEncoderBackend, AutoC
         if (activePass == null)
             throw new IllegalStateException("No open render pass");
         try {
-            if (worldTarget == null) tape.endRaster();
-            else tape.executeWorldPipeline(tape.finishWorldDraws(), worldTarget);
+            if (tape.recordingWorldNode())
+                tape.finishWorldNodeStage();
+            else
+                tape.endRaster();
         } finally {
-            worldTarget = null;
             activePass.close();
             activePass = null;
         }

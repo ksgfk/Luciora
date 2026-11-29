@@ -24,12 +24,12 @@ final class NativeBindings {
     private final MethodHandle version;
     private final MethodHandle query;
     private final MethodHandle initEnvironment;
-    final MethodHandle compileShaderPack, replaceShaderPacks, internTag, registerMaterial, destroyMaterial;
-    final MethodHandle registerWorldRenderer, setActiveWorldRenderer;
+    final MethodHandle compileShaderPack, replaceShaderPacks, registerMaterial, destroyMaterial;
+    final MethodHandle setActiveWorldRenderer;
     private final MethodHandle destroyEnvironment;
     private final MethodHandle create;
     private final MethodHandle destroy;
-    static final int BATCH_BYTES = 128, WAIT_BYTES = 48, SUBMIT_BYTES = 56, TELEMETRY_BYTES = 232;
+    static final int BATCH_BYTES = 144, WAIT_BYTES = 48, SUBMIT_BYTES = 56, TELEMETRY_BYTES = 232;
     final MethodHandle createRenderer, destroyRenderer, flushRenderer, drainTelemetry;
     final MethodHandle queryDeviceInfo, createSwapchain, resizeSwapchain, destroySwapchain;
     final MethodHandle createBuffer, destroyBuffer, registerPipeline, destroyPipeline;
@@ -48,8 +48,6 @@ final class NativeBindings {
         replaceShaderPacks = bind(linker, library, "rn_replace_shader_packs",
                                   FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         registerMaterial = bind(linker, library, "rn_register_material", signature(3));
-        internTag = bind(linker, library, "rn_intern_tag", signature(3));
-        registerWorldRenderer = bind(linker, library, "rn_register_world_renderer", signature(2));
         setActiveWorldRenderer = bind(linker, library, "rn_set_active_world_renderer", signature(2));
         destroyMaterial = bind(linker, library, "rn_destroy_material", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
         destroyEnvironment = bind(linker, library, "rn_destroy_env",

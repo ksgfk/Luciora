@@ -43,8 +43,7 @@ public final class ShaderPackResources {
 
     public List<NativeShaderPack> prepare(ResourceManager manager) throws IOException {
         var files = new TreeMap<Identifier, IoSupplier<InputStream>>();
-        manager.listResources("raynium/shaders", id -> true).forEach((id, resource) ->
-            files.put(Identifier.fromNamespaceAndPath(id.getNamespace(), id.getPath().substring(ROOT.length())), resource::open));
+        manager.listResources("raynium/shaders", id -> true).forEach((id, resource) -> files.put(Identifier.fromNamespaceAndPath(id.getNamespace(), id.getPath().substring(ROOT.length())), resource::open));
         return prepare(files);
     }
 
@@ -77,9 +76,13 @@ public final class ShaderPackResources {
         var rewritten = new HashMap<Identifier, String>();
         while (!pending.isEmpty()) {
             var id = pending.removeFirst();
-            if (sources.containsKey(id)) continue;
+            if (sources.containsKey(id))
+                continue;
             var file = files.get(id);
-            if (file == null) throw new IOException("Missing HLSL root " + id + " for " + descriptorId);
+            if (file == null)
+                file = systemHeader(id);
+            if (file == null)
+                throw new IOException("Missing HLSL root " + id + " for " + descriptorId);
             String source = read(file);
             sources.put(id, source);
             rewritten.put(id, rewriteIncludes(id, source, files, pending));
@@ -93,7 +96,8 @@ public final class ShaderPackResources {
         } catch (NoSuchFileException missing) {
             // The first successful compiler atomically publishes this key.
         } catch (IOException invalid) {
-            if (!Files.isRegularFile(output)) throw invalid;
+            if (!Files.isRegularFile(output))
+                throw invalid;
             // A failed replacement leaves the previous file intact.
         }
 
@@ -110,7 +114,8 @@ public final class ShaderPackResources {
             roots.forEach((path, id) -> input.put(path, rewritten.get(id).getBytes(StandardCharsets.UTF_8)));
             return environment.compileShaderPack(descriptor, input, List.of(snapshot), output);
         } finally {
-            for (var file : staged) Files.deleteIfExists(file);
+            for (var file : staged)
+                Files.deleteIfExists(file);
             Files.deleteIfExists(snapshot);
         }
     }
@@ -131,7 +136,8 @@ public final class ShaderPackResources {
     private static String read(IoSupplier<InputStream> open) throws IOException {
         try (var input = open.get()) {
             byte[] bytes = input.readNBytes(NativeShaderPack.MAX_SIZE + 1);
-            if (bytes.length > NativeShaderPack.MAX_SIZE) throw new IOException("Shader source exceeds the pack size limit");
+            if (bytes.length > NativeShaderPack.MAX_SIZE)
+                throw new IOException("Shader source exceeds the pack size limit");
             return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         }
     }
@@ -139,8 +145,9 @@ public final class ShaderPackResources {
     private static String rewriteIncludes(Identifier source, String text, Map<Identifier, ?> files, ArrayDeque<Identifier> pending) throws IOException {
         // Splice logical lines before discarding comments. Preserve physical newlines in multiline comments for diagnostics.
         String spliced = text.replace("\r\n", "\n").replace('\r', '\n').replace("\\\n", "");
-        String clean = COMMENTS.matcher(spliced).replaceAll(token -> Matcher.quoteReplacement(
-            token.group().startsWith("/") ? " " + "\n".repeat((int)token.group().chars().filter(c -> c == '\n').count()) : token.group()));
+        String clean = COMMENTS.matcher(spliced).replaceAll(token -> Matcher.quoteReplacement(token.group().startsWith("/") ? " "
+                                                                                                                                  + "\n".repeat((int)token.group().chars().filter(c -> c == '\n').count())
+                                                                                                                            : token.group()));
         var directives = INCLUDE.matcher(clean);
         var output = new StringBuilder();
         while (directives.find()) {
@@ -153,14 +160,18 @@ public final class ShaderPackResources {
                 throw new IOException("Invalid shader resource include " + name);
             Identifier target;
             if (name.contains(":")) {
-                target = Identifier.parse(name);
+                var explicit = Identifier.parse(name);
+                target = resourcePath(explicit.getNamespace(), explicit.getPath());
             } else {
                 String dir = source.getPath().substring(0, source.getPath().lastIndexOf('/') + 1);
                 target = resourcePath(source.getNamespace(), relative ? dir + name : name);
-                if (relative && !files.containsKey(target)) target = resourcePath(source.getNamespace(), name);
+                if (relative && !files.containsKey(target) && systemHeader(target) == null)
+                    target = resourcePath(source.getNamespace(), name);
+                if (!relative && !files.containsKey(target))
+                    target = resourcePath("radray", name);
             }
             String replacement;
-            if (files.containsKey(target)) {
+            if (files.containsKey(target) || systemHeader(target) != null) {
                 pending.addLast(target);
                 replacement = "#include <" + includeName(target) + ">";
             } else {
@@ -172,15 +183,25 @@ public final class ShaderPackResources {
         return directives.appendTail(output).toString();
     }
 
+    private static IoSupplier<InputStream> systemHeader(Identifier id) {
+        if (!id.getNamespace().equals("radray"))
+            return null;
+        var resource = ShaderPackResources.class.getResource("/assets/radray/" + ROOT + id.getPath());
+        return resource == null ? null : resource::openStream;
+    }
+
     private static Identifier resourcePath(String namespace, String name) throws IOException {
         var parts = new ArrayDeque<String>();
         for (String segment : name.split("/", -1)) {
-            if (segment.equals(".")) continue;
+            if (segment.equals("."))
+                continue;
             if (segment.equals("..")) {
-                if (parts.isEmpty()) throw new IOException("Include escapes shader resource root: " + name);
+                if (parts.isEmpty())
+                    throw new IOException("Include escapes shader resource root: " + name);
                 parts.removeLast();
             } else {
-                if (segment.isEmpty()) throw new IOException("Empty shader path segment: " + name);
+                if (segment.isEmpty())
+                    throw new IOException("Empty shader path segment: " + name);
                 parts.addLast(segment);
             }
         }

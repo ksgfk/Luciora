@@ -72,7 +72,7 @@ class NativeCommandTapeTest {
     @EnumSource(NativeEnvironment.Backend.class)
     void measuresOffscreenSlotGrowthAndUploadPagesAcrossReuse(NativeEnvironment.Backend backend) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
-             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var target = renderer.createTexture(4, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var arena = Arena.ofConfined()) {
             var upload = arena.allocate(56, 8);
@@ -110,9 +110,9 @@ class NativeCommandTapeTest {
              var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.hwnd, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
              var color = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.READBACK | NativeTexture.ATTACHMENT)) {
             var handle = NativeTestSupport.handle(renderer);
-            var batch = arena.allocate(128, 8);
+            var batch = arena.allocate(NativeBindings.BATCH_BYTES, 8);
             var result = arena.allocate(56, 8);
-            batch.set(ValueLayout.JAVA_INT, 0, 128);
+            batch.set(ValueLayout.JAVA_INT, 0, NativeBindings.BATCH_BYTES);
             assertEquals(0, (int)renderer.bindings.submitFrame.invokeExact(handle, batch, result)); // Unmeasured warmup.
             var clear = arena.allocate(56, 8);
             clear.set(ValueLayout.JAVA_INT, 0, 1);
@@ -155,10 +155,10 @@ class NativeCommandTapeTest {
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode()); var arena = Arena.ofConfined()) {
             var raw = renderer.bindings.submitFrame;
             var handle = NativeTestSupport.handle(renderer);
-            var batch = arena.allocate(128, 8);
+            var batch = arena.allocate(NativeBindings.BATCH_BYTES, 8);
             var result = arena.allocate(56, 8);
             assertEquals(1, (int)raw.invokeExact(handle, batch, result));
-            batch.set(ValueLayout.JAVA_INT, 0, 128);
+            batch.set(ValueLayout.JAVA_INT, 0, NativeBindings.BATCH_BYTES);
             batch.set(ValueLayout.ADDRESS, 8, handle);
             assertEquals(1, (int)raw.invokeExact(handle, batch, result));
             batch.set(ValueLayout.ADDRESS, 8, MemorySegment.NULL);
@@ -328,8 +328,8 @@ class NativeCommandTapeTest {
             commands.set(ValueLayout.JAVA_INT, 28, 8);
             commands.set(ValueLayout.JAVA_INT, 32, 13);
             commands.set(ValueLayout.JAVA_INT, 36, 8);
-            var desc = arena.allocate(128, 8);
-            desc.set(ValueLayout.JAVA_INT, 0, 128);
+            var desc = arena.allocate(NativeBindings.BATCH_BYTES, 8);
+            desc.set(ValueLayout.JAVA_INT, 0, NativeBindings.BATCH_BYTES);
             desc.set(ValueLayout.ADDRESS, 16, commands);
             desc.set(ValueLayout.JAVA_LONG, 24, commands.byteSize());
             var result = arena.allocate(56, 8);

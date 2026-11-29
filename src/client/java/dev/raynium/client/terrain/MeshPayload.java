@@ -8,8 +8,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Off-heap pre-analyzed terrain mesh payload.
- * Solid/Cutout quads are classified into 6 directional groups + general (7th) and reordered on the
- * worker thread into a pooled DirectByteBuffer so the render thread uploads via zero-copy pointers.
+ * Solid quads are classified into six directional groups and one general group.
+ * Cutout and translucent quads retain their source order in the upload buffer.
  */
 public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
     /** Render-thread dense slot ID (1..maxSlot) assigned by TerrainResidency while staged/resident; 0 when unassigned. */
@@ -135,8 +135,8 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
         float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
         float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
 
-        if (mode == 2) {
-            // Translucent preserves compiler quad order; only compute bounds and copy into direct buffer.
+        if (mode != 0) {
+            // Preserve cutout order at equal depth and the original vertex addresses for translucent indices.
             for (int q = 0; q < quadCount; q++) {
                 int base = q * 112;
                 for (int v = 0; v < 4; v++) {

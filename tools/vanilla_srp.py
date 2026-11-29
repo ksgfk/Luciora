@@ -90,6 +90,8 @@ def build_programs(pack, descriptors, pipelines, vanilla_inputs):
         families = {(mode, mask): family for mode, _, family, mask in shaders[shader]}
         for definition in descriptor['passes']:
             mode, mask = definition['lightMode'], definition.get('keywordMask', 0)
+            if mode == 'raynium:urp_forward':
+                continue  # Selected by the native world renderer, outside the Minecraft pipeline catalog.
             if shader == 'raynium:terrain' and mask == 1:
                 continue  # The resident mesh has its own native vertex stream and bindings.
             family = families[mode, mask]

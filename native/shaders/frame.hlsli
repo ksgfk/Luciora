@@ -1,4 +1,5 @@
-[[vk::binding(0, 0)]] cbuffer Frame : register(b0, space0) {
+#include <core/platform.hlsli>
+VK_BINDING(0, 0) cbuffer Frame : register(b0, space0) {
     float4x4 Projection;
     float4x4 View;
     int4 CameraBlock;

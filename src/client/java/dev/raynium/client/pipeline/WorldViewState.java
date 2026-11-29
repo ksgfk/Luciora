@@ -21,14 +21,14 @@ public final class WorldViewState {
         var data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
         // JOML uses column-major matrices. Absolute element access also works with heap-backed buffers.
         var rotation = camera.viewRotationMatrix;
-        for (int column = 0; column < 4; ++column) for (int row = 0; row < 4; ++row) {
-            int offset = 4 * (4 * column + row);
-            data.putFloat(offset, projection.get(column, row));
-            data.putFloat(64 + offset, rotation.get(column, row));
-            data.putFloat(128 + offset, rotation.get(row, column));
-        }
-        int flags = (sky ? 1 : 0) | (oit ? 2 : 0) | (waterMask ? 4 : 0) | (outline ? 8 : 0) | (independentGizmoDepth ? 16 : 0)
-            | (options.cloudStatus != CloudStatus.OFF && ARGB.alpha(level.cloudColor) > 0 ? 32 : 0) | (level.renderWireframeTerrain ? 64 : 0);
+        for (int column = 0; column < 4; ++column)
+            for (int row = 0; row < 4; ++row) {
+                int offset = 4 * (4 * column + row);
+                data.putFloat(offset, projection.get(column, row));
+                data.putFloat(64 + offset, rotation.get(column, row));
+                data.putFloat(128 + offset, rotation.get(row, column));
+            }
+        int flags = (sky ? 1 : 0) | (oit ? 2 : 0) | (waterMask ? 4 : 0) | (outline ? 8 : 0) | (independentGizmoDepth ? 16 : 0) | (options.cloudStatus != CloudStatus.OFF && ARGB.alpha(level.cloudColor) > 0 ? 32 : 0) | (level.renderWireframeTerrain ? 64 : 0);
         var block = camera.blockPos;
         var pos = camera.pos;
         var fog = camera.fogData;
@@ -49,5 +49,7 @@ public final class WorldViewState {
         data.putFloat(color == null ? 0 : color.x()).putFloat(color == null ? 0 : color.y()).putFloat(color == null ? 0 : color.z()).putFloat(skyState.endFlashIntensity);
     }
 
-    public void writeTo(MemorySegment destination) { destination.copyFrom(MemorySegment.ofArray(bytes)); }
+    public void writeTo(MemorySegment destination) {
+        destination.copyFrom(MemorySegment.ofArray(bytes));
+    }
 }

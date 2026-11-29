@@ -7,8 +7,8 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.function.IntToLongFunction;
 /** Chunked storage for opt-in sampling; sorting and file output happen after the measured route. */
 final class BenchmarkMeasurements {
@@ -41,7 +41,7 @@ final class BenchmarkMeasurements {
     private final Column[] frames = new Column[COLUMNS.length];
     private final Column gpu;
     private static final String[] SLOT_COLUMNS = {"frame", "sequence", "slot", "linearInitialBytes", "linearOverflowCalls",
-        "linearOverflowBytes", "scratchGrowthCalls", "scratchGrowthBytes", "stagingUsedBytes", "stagingCapacityBytes", "dynamicUsedBytes", "dynamicCapacityBytes"};
+                                                  "linearOverflowBytes", "scratchGrowthCalls", "scratchGrowthBytes", "stagingUsedBytes", "stagingCapacityBytes", "dynamicUsedBytes", "dynamicCapacityBytes"};
     private static final int SLOT_ROWS = 1024;
     private final ArrayList<long[]> slotPages = new ArrayList<>();
     private int slotSamples;
@@ -106,7 +106,8 @@ final class BenchmarkMeasurements {
             frames[column].set(row, column <= 18 ? Math.max(0, frames[column].get(row)) + value : value);
         }
         int index = slotSamples % SLOT_ROWS;
-        if (index == 0) slotPages.add(new long[SLOT_ROWS * SLOT_COLUMNS.length]);
+        if (index == 0)
+            slotPages.add(new long[SLOT_ROWS * SLOT_COLUMNS.length]);
         int start = index * SLOT_COLUMNS.length;
         var page = slotPages.getLast();
         page[start] = row;
@@ -174,7 +175,8 @@ final class BenchmarkMeasurements {
                 writer.newLine();
                 for (int sample = 0; sample < slotSamples; ++sample) {
                     for (int field = 0; field < SLOT_COLUMNS.length; ++field) {
-                        if (field > 0) writer.write(',');
+                        if (field > 0)
+                            writer.write(',');
                         writer.write(Long.toString(slotValue(sample, field)));
                     }
                     writer.newLine();

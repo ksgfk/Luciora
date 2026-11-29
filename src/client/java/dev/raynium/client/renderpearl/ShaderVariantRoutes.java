@@ -13,7 +13,8 @@ record ShaderVariantRoutes(Map<String, RayniumPrograms.Input> inputs, Map<String
     }
 
     private static ShaderVariantRoutes resolve(SrpShaderInterface iface, Map<Integer, String> attributes, Map<String, Uniform> names, boolean world) {
-        if (iface.stages() != 3 || iface.constants().size() > 1) throw new IllegalArgumentException("Incompatible Minecraft raster interface");
+        if (iface.stages() != 3 || iface.constants().size() > 1)
+            throw new IllegalArgumentException("Incompatible Minecraft raster interface");
         var inputs = new HashMap<String, RayniumPrograms.Input>();
         for (var v : iface.vertices()) {
             String name = attributes.get(v.index());
@@ -29,28 +30,37 @@ record ShaderVariantRoutes(Map<String, RayniumPrograms.Input> inputs, Map<String
                 throw new IllegalArgumentException("Duplicate Minecraft vertex input " + name);
         }
         var samplers = new HashMap<String, SrpShaderInterface.Binding>();
-        for (var b : iface.bindings()) if (b.kind() == 9) samplers.put(b.name(), b);
+        for (var b : iface.bindings())
+            if (b.kind() == 9)
+                samplers.put(b.name(), b);
         var resources = new HashMap<String, RayniumPrograms.Resource>();
         for (var b : iface.bindings()) {
-            if (b.kind() == 9) continue;
-            if (world && b.name().equals("PerView") && b.kind() == 0 && b.group() == 0 && b.count() == 1) continue;
-            if (iface.d3d12DrawBases() && b.name().equals("RnDrawBases") && b.group() == 3 && b.kind() == 0) continue;
+            if (b.kind() == 9)
+                continue;
+            if (world && b.name().equals("PerView") && b.kind() == 0 && b.group() == 0 && b.count() == 1)
+                continue;
+            if (iface.d3d12DrawBases() && b.name().equals("RnDrawBases") && b.group() == 3 && b.kind() == 0)
+                continue;
             var u = names.get(b.name());
-            if (u == null || b.count() != 1) throw new IllegalArgumentException("Unknown Minecraft binding " + b);
+            if (u == null || b.count() != 1)
+                throw new IllegalArgumentException("Unknown Minecraft binding " + b);
             int kind = switch (u.type()) {
                 case "ubo" -> 0;
                 case "samplerBuffer" -> 5;
                 case "sampler2D", "samplerCube" -> 7;
                 default -> throw new IllegalArgumentException("Unsupported Minecraft uniform " + u);
             };
-            if (kind != b.kind()) throw new IllegalArgumentException("Resource kind mismatch for " + u.name());
+            if (kind != b.kind())
+                throw new IllegalArgumentException("Resource kind mismatch for " + u.name());
             var sampler = samplers.remove(b.name() + "State");
             if (sampler != null && (kind != 7 || sampler.group() != b.group() || sampler.count() != 1))
                 throw new IllegalArgumentException("Incompatible sampler for " + b.name());
             var route = new RayniumPrograms.Resource(b.group(), b.slot(), u.type(), sampler == null ? -1 : sampler.slot(), u.format());
-            if (resources.put(u.name(), route) != null) throw new IllegalArgumentException("Duplicate Minecraft uniform " + u.name());
+            if (resources.put(u.name(), route) != null)
+                throw new IllegalArgumentException("Duplicate Minecraft uniform " + u.name());
         }
-        if (!samplers.isEmpty()) throw new IllegalArgumentException("Unpaired Minecraft samplers " + samplers.keySet());
+        if (!samplers.isEmpty())
+            throw new IllegalArgumentException("Unpaired Minecraft samplers " + samplers.keySet());
         return new ShaderVariantRoutes(Map.copyOf(inputs), Map.copyOf(resources), iface.constants().isEmpty() ? 0 : iface.constants().getFirst().bytes());
     }
 

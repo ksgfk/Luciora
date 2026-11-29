@@ -1,6 +1,10 @@
 package dev.raynium.bridge;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import com.google.gson.JsonParser;
 import com.mojang.blaze3d.buffers.Std140SizeCalculator;
@@ -33,10 +37,12 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.slf4j.LoggerFactory;
 
 @Tag("native")
 class NativePostEffectsTest {
-    @TempDir Path directory;
+    @TempDir
+    Path directory;
 
     static List<PostChainConfig.Pass> vanillaStages() throws Exception {
         var stages = new ArrayList<PostChainConfig.Pass>();
@@ -53,8 +59,8 @@ class NativePostEffectsTest {
     @EnumSource(NativeEnvironment.Backend.class)
     void comparesPackagedStagesWithVanillaGlsl(NativeEnvironment.Backend api) throws Exception {
         var stages = vanillaStages();
-        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), org.slf4j.LoggerFactory.getLogger("post-test"));
-             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), LoggerFactory.getLogger("post-test"));
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true, directory); var vanilla = new NativeRenderPearlTest.Sources()) {
             var changed = new HashMap<Identifier, String>();
             for (var stage : stages) {
@@ -63,7 +69,8 @@ class NativePostEffectsTest {
             }
             assertEquals(8, changed.size());
             try (var external = new NativeRenderPearlTest.Sources(changed)) {
-                for (var stage : stages) compareStage(device, renderer, stage, vanilla, external);
+                for (var stage : stages)
+                    compareStage(device, renderer, stage, vanilla, external);
             }
             device.replaceShaderPacks(List.of());
             for (var stage : stages)
@@ -73,10 +80,11 @@ class NativePostEffectsTest {
 
     static RenderPipeline pipeline(PostChainConfig.Pass stage) {
         var layout = BindGroupLayout.builder().withUniform("SamplerInfo", UniformType.UNIFORM_BUFFER);
-        for (var input : stage.inputs()) layout.withUniform(input.samplerName() + "Sampler", UniformType.COMBINED_IMAGE_SAMPLER);
-        for (String name : stage.uniforms().keySet()) layout.withUniform(name, UniformType.UNIFORM_BUFFER);
-        return RenderPipeline.builder(RenderPipelines.POST_PROCESSING_SNIPPET).withLocation(stage.fragmentShaderId()).withVertexShader(stage.vertexShaderId())
-            .withFragmentShader(stage.fragmentShaderId()).withBindGroupLayout(layout.build()).withColorTargetState(ColorTargetState.DEFAULT).build();
+        for (var input : stage.inputs())
+            layout.withUniform(input.samplerName() + "Sampler", UniformType.COMBINED_IMAGE_SAMPLER);
+        for (String name : stage.uniforms().keySet())
+            layout.withUniform(name, UniformType.UNIFORM_BUFFER);
+        return RenderPipeline.builder(RenderPipelines.POST_PROCESSING_SNIPPET).withLocation(stage.fragmentShaderId()).withVertexShader(stage.vertexShaderId()).withFragmentShader(stage.fragmentShaderId()).withBindGroupLayout(layout.build()).withColorTargetState(ColorTargetState.DEFAULT).build();
     }
 
     private static void compareStage(RayniumGpuDevice device, NativeRenderer renderer, PostChainConfig.Pass stage,
@@ -95,15 +103,18 @@ class NativePostEffectsTest {
             assertNotNull(baked, stage.fragmentShaderId().toString());
             assertNotNull(reference, stage.fragmentShaderId().toString());
             var pixels = new byte[bytes];
-            for (int i = 0; i < bytes; ++i) pixels[i] = (byte)(13 * i + 5 * (i / (4 * width)));
+            for (int i = 0; i < bytes; ++i)
+                pixels[i] = (byte)(13 * i + 5 * (i / (4 * width)));
             main.upload(0, 0, 0, width, height, pixels);
-            for (int i = 0; i < bytes; ++i) pixels[i] = (byte)~pixels[i];
+            for (int i = 0; i < bytes; ++i)
+                pixels[i] = (byte)~pixels[i];
             blur.upload(0, 0, 0, width, height, pixels);
             uniforms.put("SamplerInfo", NativeWorldFeaturesTest.makeUbo(device, 8 * (1 + stage.inputs().size()), b -> {
                 b.putVec2(width, height);
-                for (var input : stage.inputs()) b.putVec2(width, height);
+                for (var input : stage.inputs())
+                    b.putVec2(width, height);
             }));
-            uniforms.put("Globals", NativeWorldFeaturesTest.makeUbo(device, 48, b -> b.putVec4(0,0,0,0).putVec4(0,0,0,0).putVec2(width,height).putInt(2).putInt(0)));
+            uniforms.put("Globals", NativeWorldFeaturesTest.makeUbo(device, 48, b -> b.putVec4(0, 0, 0, 0).putVec4(0, 0, 0, 0).putVec2(width, height).putInt(2).putInt(0)));
             stage.uniforms().forEach((name, values) -> {
                 var size = new Std140SizeCalculator();
                 values.forEach(v -> v.addSize(size));

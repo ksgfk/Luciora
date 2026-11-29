@@ -1,42 +1,36 @@
+#include <core/platform.hlsli>
 #include "common/mc_transforms.hlsli"
-[[vk::binding(2, 2)]] cbuffer Fog : register(b2, space2) {
+VK_BINDING(2, 2) cbuffer Fog : register(b2, space2) {
     float4 FogColor;
     float4 FogDistances;
     float FogSkyEnd;
     float FogCloudsEnd;
 };
-[[vk::binding(3, 2)]] Texture2D<float4> Sampler0 : register(t3, space2);
-[[vk::binding(4, 2)]] SamplerState Sampler0State : register(s4, space2);
+VK_BINDING(3, 2) Texture2D<float4> Sampler0 : register(t3, space2);
+VK_BINDING(4, 2) SamplerState Sampler0State : register(s4, space2);
 
 #if PHASE == TRANSMITTANCE || PHASE == ACCUMULATE
-[[vk::binding(0, 1)]] Texture2D<float4> DepthBoundsSampler : register(t0, space1);
+VK_BINDING(0, 1) Texture2D<float4> DepthBoundsSampler : register(t0, space1);
 #endif
 #if PHASE == ACCUMULATE
-[[vk::binding(1, 1)]] Texture2D<float4> Coeff0 : register(t1, space1);
-[[vk::binding(2, 1)]] Texture2D<float4> Coeff1 : register(t2, space1);
+VK_BINDING(1, 1) Texture2D<float4> Coeff0 : register(t1, space1);
+VK_BINDING(2, 1) Texture2D<float4> Coeff1 : register(t2, space1);
 #endif
 
 struct Pixel {
     float4 position : SV_Position;
+    VK_LOCATION(0)
 #ifdef MC_FLAT_COLOR
     nointerpolation
 #endif
     float4 color : COLOR;
-    float2 uv : TEXCOORD0;
+    VK_LOCATION(1) float2 uv : TEXCOORD0;
 #if PHASE == FORWARD || PHASE == ACCUMULATE || defined(MC_PIXEL_FOG_DISTANCE)
-    float2 fogDistance : TEXCOORD1;
+    VK_LOCATION(2) float2 fogDistance : TEXCOORD1;
 #endif
 };
 
-float2 mcLightmapUV(int2 light) {
-    return clamp(float2(light) / 256.0 + 0.5 / 16.0, 0.5 / 16.0, 15.5 / 16.0);
-}
-
-float linearFogValue(float distance, float start, float end) {
-    if (distance <= start) return 0;
-    if (distance >= end) return 1;
-    return (distance - start) / (end - start);
-}
+#include "common/mc_lighting.hlsli"
 
 float mcFogValue(float2 distances) {
     return max(linearFogValue(distances.x, FogDistances.x, FogDistances.y),

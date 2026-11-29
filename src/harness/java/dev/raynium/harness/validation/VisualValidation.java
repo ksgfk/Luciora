@@ -10,6 +10,7 @@ import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.serialization.JsonOps;
 import dev.raynium.harness.RayniumHarnessBridge;
 import dev.raynium.harness.catalog.VanillaPipelineCatalog;
+import dev.raynium.harness.mixin.validation.VisualValidationFontAccessor;
 import dev.raynium.harness.mixin.validation.VisualValidationGatewayAccessor;
 import dev.raynium.harness.mixin.validation.VisualValidationPanoramaAccessor;
 import dev.raynium.harness.mixin.validation.VisualValidationSpellAccessor;
@@ -39,29 +40,38 @@ import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.player.ClientInput;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
+import net.minecraft.client.renderer.entity.state.GuardianRenderState;
 import net.minecraft.client.renderer.state.gui.pip.PictureInPictureRenderState;
 import net.minecraft.client.renderer.texture.Dumpable;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.Util;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LightningBolt;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
+import net.minecraft.world.entity.monster.breeze.Breeze;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.MapItem;
 import net.minecraft.world.level.block.entity.EnchantingTableBlockEntity;
 import net.minecraft.world.level.block.entity.TheEndGatewayBlockEntity;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.LoggerFactory;
 
@@ -69,6 +79,7 @@ import org.slf4j.LoggerFactory;
 public final class VisualValidation {
     private static VisualValidation active;
     private final boolean rayniumLoaded;
+    private final boolean stableFeatureBatches;
     private final Path directory;
     private final JsonArray scenes;
     private final JsonArray results;
@@ -79,6 +90,8 @@ public final class VisualValidation {
     private String phase = "loading";
     private CompletableFuture<Void> work;
     private JsonObject scene;
+    private String pendingTerrain;
+    private WireframeTerrainWarmup wireframeTerrain;
     private boolean particlesPrepared;
     private boolean buildingParticles;
     private boolean texturesPrepared;
@@ -93,6 +106,7 @@ public final class VisualValidation {
         this.rayniumLoaded = rayniumLoaded;
         directory = config.toAbsolutePath().getParent();
         var root = JsonParser.parseString(Files.readString(config)).getAsJsonObject();
+        stableFeatureBatches = root.has("stableFeatureBatches") && root.get("stableFeatureBatches").getAsBoolean();
         scenes = root.getAsJsonArray("scenes");
         if (scenes == null || scenes.isEmpty()) {
             throw new IllegalArgumentException("Visual validation needs scenes");
@@ -145,8 +159,20 @@ public final class VisualValidation {
         }
     }
 
+    public interface TerrainTasks {
+        boolean rayniumHarness$hasActiveTerrainTasks();
+    }
+
     public static boolean controlsScene() {
         return active != null && active.scene != null && !active.phase.equals("finished");
+    }
+
+    public static boolean settlingDebugLines() {
+        return controlsScene() && active.scene.has("debugEntries") && active.phase.equals("settling") && active.work.isDone() && active.texturesPrepared;
+    }
+
+    public static boolean stableFeatureBatches() {
+        return active != null && active.stableFeatureBatches;
     }
 
     public static long animationMillis(long original) {
@@ -189,6 +215,18 @@ public final class VisualValidation {
 
     public static long nextParticleSeed() {
         return active.particleSeed++;
+    }
+
+    public static void applyGuardianPose(GuardianRenderState state) {
+        if (controlsScene() && active.scene.has("guardianPose")) {
+            var pose = active.scene.getAsJsonObject("guardianPose");
+            state.tailAnimation = (float)number(pose, "tail");
+            state.spikesAnimation = (float)number(pose, "spikes");
+        }
+    }
+
+    public static float phantomFlapTime(float original) {
+        return controlsScene() && active.scene.has("phantomFlapTime") ? (float)number(active.scene, "phantomFlapTime") : original;
     }
 
     public static void pipeline(RenderPipeline pipeline) {
@@ -268,7 +306,7 @@ public final class VisualValidation {
         }
         try {
             if ((System.nanoTime() - stepStarted) / 1e9 > 300) {
-                throw new IllegalStateException("Scene timed out in " + phase);
+                throw new IllegalStateException("Scene timed out in " + phase + (pendingTerrain == null ? "" : " waiting for " + pendingTerrain));
             }
             if (client.player == null || client.level == null || client.gui.overlay() != null || !client.player.connection.hasClientLoaded()) {
                 return;
@@ -280,9 +318,13 @@ public final class VisualValidation {
                     finish(client, null);
                     return;
                 }
-                scene = scenes.get(index).getAsJsonObject();
+                var nextScene = scenes.get(index).getAsJsonObject();
+                if (!requiredSolidTerrainChunksReady(client, nextScene))
+                    return;
+                scene = nextScene;
                 stepStarted = System.nanoTime();
                 frames = 0;
+                wireframeTerrain = null;
                 particlesPrepared = false;
                 texturesPrepared = false;
                 selectedPipelines.clear();
@@ -325,6 +367,17 @@ public final class VisualValidation {
                     restoreWorldClock();
                     var player = server.getPlayerList().getPlayer(playerId);
                     var source = server.createCommandSourceStack().withEntity(player).withLevel(player.level()).withPosition(player.position()).withSuppressedOutput();
+                    if (scene.has("disableMobSpawning") && scene.get("disableMobSpawning").getAsBoolean()) {
+                        player.level().getGameRules().set(GameRules.SPAWN_MOBS, false, server);
+                    }
+                    if (scene.has("discardEntities") && scene.get("discardEntities").getAsBoolean()) {
+                        var entities = new ArrayList<Entity>();
+                        for (var entity : player.level().getAllEntities()) {
+                            if (!(entity instanceof Player))
+                                entities.add(entity);
+                        }
+                        entities.forEach(Entity::discard);
+                    }
                     if (scene.has("commands")) {
                         for (var command : scene.getAsJsonArray("commands")) {
                             var failure = new AtomicBoolean();
@@ -472,10 +525,14 @@ public final class VisualValidation {
                     }
                 }
                 if (scene.has("animationMillis")) {
+                    int animationTick = (int)(scene.get("animationMillis").getAsLong() / 50);
                     for (var entity : client.level.entitiesForRendering()) {
-                        entity.tickCount = (int)(scene.get("animationMillis").getAsLong() / 50);
+                        entity.tickCount = animationTick;
                         if (entity instanceof EndCrystal crystal) {
-                            crystal.time = entity.tickCount;
+                            crystal.time = animationTick;
+                        }
+                        if (scene.has("breezeIdleTicks") && entity instanceof Breeze breeze) {
+                            breeze.idle.start(animationTick - scene.get("breezeIdleTicks").getAsInt());
                         }
                         if (entity instanceof LightningBolt bolt) {
                             bolt.seed = 149521;
@@ -518,6 +575,19 @@ public final class VisualValidation {
                 }
                 if (!texturesPrepared && phase.equals("settling") && work.isDone()) {
                     work.join();
+                    if (scene.has("guiGlyphs")) {
+                        ((VisualValidationFontAccessor)client).rayniumHarness$resetFontAtlases();
+                        var glyphs = new TreeSet<Integer>();
+                        for (var key : scene.getAsJsonArray("guiGlyphs")) {
+                            Component.translatable(key.getAsString()).getString().codePoints().forEach(glyphs::add);
+                        }
+                        // Width measurement bakes these glyphs in atlas order before the first captured frame.
+                        for (int point : glyphs) {
+                            String glyph = Character.toString(point);
+                            client.font.width(glyph);
+                            client.fontFilterFishy.width(glyph);
+                        }
+                    }
                     // Frozen worlds do not tick textures; apply the explicit fixture time after reload completes.
                     if (scene.has("animationMillis")) {
                         client.getTextureManager().tick();
@@ -539,7 +609,7 @@ public final class VisualValidation {
     private static double number(JsonObject object, String key) {
         double value = object.get(key).getAsDouble();
         if (!Double.isFinite(value)) {
-            throw new IllegalArgumentException("Non-finite camera field: " + key);
+            throw new IllegalArgumentException("Non-finite visual validation field: " + key);
         }
         return value;
     }
@@ -603,6 +673,61 @@ public final class VisualValidation {
         result.add("exports", files);
     }
 
+    private boolean requiredSolidTerrainChunksReady(Minecraft client, JsonObject settings) {
+        pendingTerrain = null;
+        if (settings.has("requiredSolidTerrain")) {
+            for (var requirement : settings.getAsJsonArray("requiredSolidTerrain")) {
+                var values = requirement.getAsJsonArray();
+                int x = SectionPos.blockToSectionCoord(values.get(0).getAsInt());
+                int z = SectionPos.blockToSectionCoord(values.get(2).getAsInt());
+                if (!client.level.hasChunk(x, z)) {
+                    pendingTerrain = "fixture chunk " + x + ", " + z;
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private boolean requiredSolidTerrainReady(Minecraft client) {
+        pendingTerrain = null;
+        if (!scene.has("requiredSolidTerrain"))
+            return true;
+        var renderer = client.levelRenderer;
+        var dispatcher = renderer.sectionRenderDispatcher();
+        if (dispatcher == null)
+            return false;
+        dispatcher.lock();
+        try {
+            for (var requirement : scene.getAsJsonArray("requiredSolidTerrain")) {
+                var values = requirement.getAsJsonArray();
+                var position = new BlockPos(values.get(0).getAsInt(), values.get(1).getAsInt(), values.get(2).getAsInt());
+                var block = BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(position).getBlock());
+                if (!block.toString().equals(values.get(3).getAsString())) {
+                    pendingTerrain = "fixture block " + values.get(3).getAsString() + " at " + position;
+                    return false;
+                }
+                var origin = SectionPos.of(position).origin();
+                boolean uploaded = false;
+                for (var section : renderer.visibleSections()) {
+                    if (section.getRenderOrigin().equals(origin) && section.getSectionMesh() instanceof CompiledSectionMesh mesh) {
+                        var draw = mesh.getSectionDraw(ChunkSectionLayer.SOLID);
+                        uploaded = draw != null && mesh.isVertexBufferUploaded(ChunkSectionLayer.SOLID) &&
+                                   (!draw.hasCustomIndexBuffer() || mesh.isIndexBufferUploaded(ChunkSectionLayer.SOLID));
+                        break;
+                    }
+                }
+                if (!uploaded) {
+                    pendingTerrain = "visible uploaded solid mesh at " + origin;
+                    return false;
+                }
+            }
+            return true;
+        } finally {
+            dispatcher.unlock();
+        }
+    }
+
     private void capture(Minecraft client) {
         if (!phase.equals("settling") || client.gui.overlay() != null || !work.isDone() || !texturesPrepared) {
             return;
@@ -615,8 +740,17 @@ public final class VisualValidation {
             if (frames < required || (System.nanoTime() - stepStarted) / 1e9 < seconds || !client.levelRenderer.hasRenderedAllSections()) {
                 return;
             }
-            if (controlsParticles() && !particlesPrepared) {
+            if ((controlsParticles() && !particlesPrepared) || !requiredSolidTerrainReady(client)) {
                 return;
+            }
+            if (client.wireframe) {
+                if (wireframeTerrain == null) {
+                    wireframeTerrain = new WireframeTerrainWarmup(client);
+                }
+                if (!wireframeTerrain.ready(client)) {
+                    pendingTerrain = wireframeTerrain.waitingFor();
+                    return;
+                }
             }
             var entities = new TreeMap<String, Integer>();
             for (var entity : client.level.entitiesForRendering()) {
@@ -654,6 +788,10 @@ public final class VisualValidation {
             result.addProperty("oit", client.options.improvedTransparency().get());
             results.add(result);
             result.addProperty("wireframe", client.wireframe);
+            if (wireframeTerrain != null) {
+                result.addProperty("loadedTerrainColumns", wireframeTerrain.loadedColumns());
+                result.addProperty("visibleTerrainSections", wireframeTerrain.visibleSectionCount());
+            }
             result.add("settings", scene.deepCopy());
             result.add("postEffects", new Gson().toJsonTree(client.gameRenderer.gameRenderState().requestedPostEffects.stream().map(Object::toString).toList()));
             result.addProperty("particles", client.particleEngine.countParticles());
@@ -690,6 +828,9 @@ public final class VisualValidation {
     }
 
     private void finish(Minecraft client, Exception failure) {
+        if (wireframeTerrain != null) {
+            wireframeTerrain.restore(client);
+        }
         var server = client.getSingleplayerServer();
         if (server != null) {
             server.execute(this::restoreWorldClock);

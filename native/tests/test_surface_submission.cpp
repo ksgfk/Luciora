@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include <raynium/surface_submission.h>
+#include <raynium/session/surface_submission.h>
 
 namespace raynium {
 TEST(SurfaceSubmission, AcquireAndPresentKeepRetryRecreateAndSurfaceLossDistinct) {

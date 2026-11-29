@@ -13,6 +13,7 @@ import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
+import dev.raynium.client.pipeline.WorldFrameGraph;
 import dev.raynium.client.renderpearl.CommandTape;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
 import dev.raynium.client.world.ParticleFastTrack;
@@ -25,6 +26,7 @@ import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -47,7 +49,7 @@ class NativeWorldFeaturesTest {
     @EnumSource(NativeEnvironment.Backend.class)
     void reuploadUsesTheRealPageWhileTheRemovedMeshIsRetained(NativeEnvironment.Backend backend) throws IOException {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
-             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var tape = new CommandTape(renderer)) {
             int vertices = 400_000; // Two such meshes cannot share the 16 MiB page.
             var data = new byte[vertices * 24];
@@ -90,7 +92,7 @@ class NativeWorldFeaturesTest {
         List<String> logs = new ArrayList<>();
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(logs));
              var runtime = env.createRuntime();
-             var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+             var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true, directory);
              var sources = new NativeRenderPearlTest.Sources();
              var executor = Executors.newSingleThreadExecutor()) {
@@ -137,8 +139,8 @@ class NativeWorldFeaturesTest {
                 ByteBuffer whitePixel = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).putInt(0xFFFFFFFF).flip();
                 encoder.writeToTexture(whiteTex, whitePixel, 0, 0, 0, 0, 1, 1);
 
-                var area = new RenderPass.RenderArea(0, 0, 4, 4);
-                var modelStream = device.collectWorldDraws(area, pass -> {
+                long[] recordedOffset = {-1};
+                Consumer<RenderPass> models = pass -> {
                     CommandTape tape = RayniumGpuDevice.activeTape(pass);
 
                     // The model instances cover the top two rows.
@@ -153,8 +155,12 @@ class NativeWorldFeaturesTest {
                     rightPose.translate(0.5F, -0.5F, 0.5F);
                     RetainedModelManager.packInstance(rightPose.last(), 0xFF00FF00, 0, 0x00F000F0, modelInts, RetainedModelManager.INSTANCE_INTS, scratch);
 
-                    long modelOffset = tape.reserveInstanceUpload(2L * RetainedModelManager.INSTANCE_BYTES, 8);
-                    MemorySegment.copy(modelInts, 0, tape.instanceUploadSlice(modelOffset, 2L * RetainedModelManager.INSTANCE_BYTES), ValueLayout.JAVA_INT, 0, modelInts.length);
+                    if (recordedOffset[0] < 0) {
+                        recordedOffset[0] = tape.reserveInstanceUpload(2L * RetainedModelManager.INSTANCE_BYTES, 8);
+                        MemorySegment.copy(modelInts, 0, tape.instanceUploadSlice(recordedOffset[0], 2L * RetainedModelManager.INSTANCE_BYTES),
+                                           ValueLayout.JAVA_INT, 0, modelInts.length);
+                    }
+                    long modelOffset = recordedOffset[0];
 
                     pass.setPipeline(entityPipeline);
                     pass.setUniform("Projection", projectionUbo.slice());
@@ -168,42 +174,48 @@ class NativeWorldFeaturesTest {
                     assertTrue(RayniumGpuDevice.recordInstancedGeometry(pass, "entity", modelOffset, 2, 80, new int[] {16, 18}, new int[] {0, 1}, new int[] {1, 1}, 2));
                     // Re-submit same uploadOffset to exercise zero-copy BorrowedBytes OIT slice reuse (P2.1).
                     assertTrue(RayniumGpuDevice.recordInstancedGeometry(pass, "entity", modelOffset, 2, 80, new int[] {16, 18}, new int[] {0, 1}, new int[] {1, 1}, 2));
-                });
-                var target = RenderPassDescriptor.builder(() -> "model stream").withColorAttachment(colorView, Optional.of(new Vector4f(0)));
-                device.currentBatch().executeWorldPipeline(modelStream, target.withDepthAttachment(otherDepthView, OptionalDouble.of(0)).build());
-                encoder.copyTextureToBuffer(otherDepth, readback, 64, () -> {}, 0);
-                device.currentBatch().executeWorldPipeline(modelStream, target.withDepthAttachment(depthView, OptionalDouble.of(0)).build());
-                encoder.copyTextureToBuffer(depthTex, readback, 128, () -> {}, 0);
+                };
+                for (var outputDepth : List.of(otherDepthView, depthView)) {
+                    var target = RenderPassDescriptor.builder(() -> "model world").withColorAttachment(colorView).withDepthAttachment(outputDepth).build();
+                    device.recordWorldNode(target, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
+                        try (var pass = device.openWorldStage(target)) {
+                            models.accept(pass);
+                        }
+                    });
+                    encoder.copyTextureToBuffer(outputDepth.texture(), readback, outputDepth == otherDepthView ? 64 : 128, () -> {}, 0);
+                }
                 try (var transfer = device.createBuffer(() -> "interleaved upload", GpuBuffer.USAGE_COPY_DST, 2 << 20)) {
                     encoder.writeToBuffer(transfer.slice(), ByteBuffer.allocateDirect(2 << 20));
                     encoder.writeToTexture(whiteTex, whitePixel.duplicate(), 0, 0, 0, 0, 1, 1);
                 }
-                try (RenderPass pass = encoder.createRenderPass(() -> "particles", colorView, Optional.empty(), depthView, OptionalDouble.empty())) {
-                    CommandTape tape = RayniumGpuDevice.activeTape(pass);
-                    // The particle instances cover the bottom two rows.
-                    // Bottom-left: pure blue (ARGB 0xFF0000FF); Bottom-right: pure yellow (ARGB 0xFFFFFF00).
-                    float[] particleFloats = new float[] {
-                        -0.5F, 0.5F, 0.5F, 0, 0, 0, 1, 0.5F, 0, 1, 0, 1,
-                        0.5F, 0.5F, 0.5F, 0, 0, 0, 1, 0.5F, 0, 1, 0, 1};
-                    int[] particleColorsLight = new int[] {
-                        0xFF0000FF, 0x00F000F0,
-                        0xFFFFFF00, 0x00F000F0};
-                    int[] particleInts = new int[2 * ParticleFastTrack.INSTANCE_INTS];
-                    ParticleFastTrack.packParticles(particleFloats, particleColorsLight, 2, particleInts, 0);
-                    long particleOffset = tape.reserveInstanceUpload(2L * ParticleFastTrack.INSTANCE_BYTES, 8);
-                    assertEquals(2L * RetainedModelManager.INSTANCE_BYTES, particleOffset);
-                    MemorySegment.copy(particleInts, 0, tape.instanceUploadSlice(particleOffset, 2L * ParticleFastTrack.INSTANCE_BYTES), ValueLayout.JAVA_INT, 0, particleInts.length);
+                var particleTarget = RenderPassDescriptor.builder(() -> "particles").withColorAttachment(colorView).withDepthAttachment(depthView).build();
+                device.recordWorldNode(particleTarget, Map.of(), null, WorldFrameGraph.MAIN, () -> {
+                    try (var pass = device.openWorldStage(particleTarget)) {
+                        CommandTape tape = RayniumGpuDevice.activeTape(pass);
+                        // The particle instances cover the bottom two rows.
+                        // Bottom-left: pure blue (ARGB 0xFF0000FF); Bottom-right: pure yellow (ARGB 0xFFFFFF00).
+                        float[] particleFloats = new float[] {
+                            -0.5F, 0.5F, 0.5F, 0, 0, 0, 1, 0.5F, 0, 1, 0, 1,
+                            0.5F, 0.5F, 0.5F, 0, 0, 0, 1, 0.5F, 0, 1, 0, 1};
+                        int[] particleColorsLight = new int[] {
+                            0xFF0000FF, 0x00F000F0,
+                            0xFFFFFF00, 0x00F000F0};
+                        int[] particleInts = new int[2 * ParticleFastTrack.INSTANCE_INTS];
+                        ParticleFastTrack.packParticles(particleFloats, particleColorsLight, 2, particleInts, 0);
+                        long particleOffset = tape.reserveInstanceUpload(2L * ParticleFastTrack.INSTANCE_BYTES, 8);
+                        assertEquals(2L * RetainedModelManager.INSTANCE_BYTES, particleOffset);
+                        MemorySegment.copy(particleInts, 0, tape.instanceUploadSlice(particleOffset, 2L * ParticleFastTrack.INSTANCE_BYTES), ValueLayout.JAVA_INT, 0, particleInts.length);
 
-                    pass.setPipeline(particlePipeline);
-                    pass.setUniform("Projection", projectionUbo.slice());
-                    pass.setUniform("DynamicTransforms", dynamicUbo.slice());
-                    pass.setUniform("Fog", fogUbo.slice());
-                    pass.setUniform("Sampler0", whiteView, sampler);
-                    pass.setUniform("Sampler2", whiteView, sampler);
-                    assertTrue(RayniumGpuDevice.recordInstancedGeometry(pass, "particle", particleOffset, 2, 56, new int[] {1}, new int[] {0}, new int[] {2}, 1));
-                    assertTrue(RayniumGpuDevice.recordInstancedGeometry(pass, "particle", particleOffset, 2, 56, new int[] {1}, new int[] {0}, new int[] {2}, 1));
-                }
-
+                        pass.setPipeline(particlePipeline);
+                        pass.setUniform("Projection", projectionUbo.slice());
+                        pass.setUniform("DynamicTransforms", dynamicUbo.slice());
+                        pass.setUniform("Fog", fogUbo.slice());
+                        pass.setUniform("Sampler0", whiteView, sampler);
+                        pass.setUniform("Sampler2", whiteView, sampler);
+                        assertTrue(RayniumGpuDevice.recordInstancedGeometry(pass, "particle", particleOffset, 2, 56, new int[] {1}, new int[] {0}, new int[] {2}, 1));
+                        assertTrue(RayniumGpuDevice.recordInstancedGeometry(pass, "particle", particleOffset, 2, 56, new int[] {1}, new int[] {0}, new int[] {2}, 1));
+                    }
+                });
                 encoder.copyTextureToBuffer(colorTex, readback, 0, () -> {}, 0);
                 try (var fence = encoder.createFence()) {
                     encoder.submit();
@@ -229,21 +241,24 @@ class NativeWorldFeaturesTest {
                     assertEquals(0xFFFF0000, botLeft, "Expected blue particle in bottom-left");
                     assertEquals(0xFF00FFFF, botRight, "Expected yellow particle in bottom-right");
                 }
-                try (RenderPass pass = encoder.createRenderPass(() -> "shadow", colorView, Optional.of(new Vector4f(0, 0, 0, 1)), depthView, OptionalDouble.of(0.0))) {
-                    var tape = RayniumGpuDevice.activeTape(pass);
-                    long offset = tape.reserveInstanceUpload(56, 8);
-                    var bytes = tape.instanceUploadSlice(offset, 56);
-                    float[] corners = {-1, 1, 0.5f, 0, 2, 0, 0, 1, 0, -2, 0, 0, 1};
-                    MemorySegment.copy(corners, 0, bytes, ValueLayout.JAVA_FLOAT, 0, corners.length);
-                    bytes.set(ValueLayout.JAVA_INT, 52, 0x80ffffff);
-                    pass.setPipeline(shadowPipeline);
-                    pass.setUniform("DynamicTransforms", dynamicUbo.slice());
-                    pass.setUniform("Projection", projectionUbo.slice());
-                    pass.setUniform("Fog", fogUbo.slice());
-                    pass.setUniform("Sampler0", whiteView, sampler);
-                    assertTrue(RayniumGpuDevice.recordInstancedGeometry(pass, "shadow", offset, 1, 56,
-                                                                        new int[] {2}, new int[] {0}, new int[] {1}, 1));
-                }
+                var shadowTarget = RenderPassDescriptor.builder(() -> "shadow").withColorAttachment(colorView).withDepthAttachment(depthView).build();
+                device.recordWorldNode(shadowTarget, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
+                    try (var pass = device.openWorldStage(shadowTarget)) {
+                        var tape = RayniumGpuDevice.activeTape(pass);
+                        long offset = tape.reserveInstanceUpload(56, 8);
+                        var bytes = tape.instanceUploadSlice(offset, 56);
+                        float[] corners = {-1, 1, 0.5f, 0, 2, 0, 0, 1, 0, -2, 0, 0, 1};
+                        MemorySegment.copy(corners, 0, bytes, ValueLayout.JAVA_FLOAT, 0, corners.length);
+                        bytes.set(ValueLayout.JAVA_INT, 52, 0x80ffffff);
+                        pass.setPipeline(shadowPipeline);
+                        pass.setUniform("DynamicTransforms", dynamicUbo.slice());
+                        pass.setUniform("Projection", projectionUbo.slice());
+                        pass.setUniform("Fog", fogUbo.slice());
+                        pass.setUniform("Sampler0", whiteView, sampler);
+                        assertTrue(RayniumGpuDevice.recordInstancedGeometry(pass, "shadow", offset, 1, 56,
+                                                                            new int[] {2}, new int[] {0}, new int[] {1}, 1));
+                    }
+                });
                 encoder.copyTextureToBuffer(colorTex, readback, 0, () -> {}, 0);
                 try (var fence = encoder.createFence()) {
                     encoder.submit();

@@ -11,10 +11,13 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from shader_pack import INPUT_INDEX_PATH, LEGACY_RESOURCE_PATHS, PER_VIEW_PATH, SRP_DEFAULT_PATH, SRP_PROGRAMS_PATH, verify_srp_default, verify_vanilla_inputs
+from shader_pack import INPUT_INDEX_PATH, PER_VIEW_PATH, SRP_DEFAULT_PATH, SRP_PROGRAMS_PATH, verify_srp_default, verify_vanilla_inputs
+from srp_shader_pack import read_pack
 
 
-ABI_VERSION = 30
+ABI_VERSION = 31
+RADRAY_SHADER_HEADERS = ('core/platform', 'core/math', 'core/frame', 'core/color', 'lighting/lights',
+                         'bsdf/fresnel', 'bsdf/principled', 'bsdf/microfacet')
 
 
 def digest(path):
@@ -91,7 +94,7 @@ def checked_dependencies(dll, environment):
     actual = set(re.findall(r'\b(rn_\w+)\b', exports))
     expected = {'rn_get_abi_version', 'rn_query_abi', 'rn_init_env', 'rn_destroy_env', 'rn_compile_shader_pack',
                 'rn_create_runtime', 'rn_destroy_runtime', 'rn_create_renderer', 'rn_destroy_renderer',
-                'rn_replace_shader_packs', 'rn_intern_tag', 'rn_register_world_renderer', 'rn_set_active_world_renderer',
+                'rn_replace_shader_packs', 'rn_set_active_world_renderer',
                 'rn_register_material', 'rn_destroy_material', 'rn_register_pipeline', 'rn_destroy_pipeline', 'rn_create_buffer', 'rn_destroy_buffer', 'rn_create_query_pool', 'rn_destroy_query_pool', 'rn_sync_query_pool',
                 'rn_query_device_info', 'rn_wait_submit', 'rn_submit_frame', 'rn_flush_renderer', 'rn_drain_telemetry',
                 'rn_create_swapchain', 'rn_resize_swapchain', 'rn_destroy_swapchain',
@@ -284,13 +287,18 @@ def package_mod(root, input_jar, output_jar):
 
 def verify_package(path):
     with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        for header in RADRAY_SHADER_HEADERS:
+            include = f'assets/radray/raynium/shaders/{header}.hlsli'
+            if include not in names or not archive.read(include).strip():
+                raise RuntimeError(f'Missing or empty packaged RadRay shader include: {header}')
         if not archive.read(PER_VIEW_PATH).strip():
             raise RuntimeError('The packaged PerView include is empty.')
         verify_vanilla_inputs(archive.read(INPUT_INDEX_PATH), archive.read(SRP_PROGRAMS_PATH))
-        if any(name in archive.namelist() for name in LEGACY_RESOURCE_PATHS):
-            raise RuntimeError('The client JAR includes a v1 shader test fixture.')
         verify_srp_default(archive.read(SRP_DEFAULT_PATH), archive.read(SRP_PROGRAMS_PATH))
-        names = archive.namelist()
+        for name in names:
+            if name.endswith('.rnsp') and name != SRP_DEFAULT_PATH:
+                read_pack(archive.read(name))
         if len(names) != len(set(names)) or 'fabric.mod.json' not in names:
             raise RuntimeError('Invalid or duplicate mod JAR entries.')
         if json.loads(archive.read('fabric.mod.json'))['id'] != 'raynium':

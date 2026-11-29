@@ -1,3 +1,4 @@
+#include <core/platform.hlsli>
 #pragma radray_keyword_group GEOMETRY "IMMEDIATE" "INSTANCED"
 #pragma radray_keyword_group PHASE "FORWARD" "BOUNDS" "TRANSMITTANCE" "ACCUMULATE"
 #define IMMEDIATE 0
@@ -11,16 +12,16 @@
 
 struct Vertex {
 #if GEOMETRY == INSTANCED
-    float3 local : TEXCOORD0;
-    float4 originU0 : TEXCOORD1;
-    float4 edgeXU1 : TEXCOORD2;
-    float4 edgeZV0 : TEXCOORD3;
-    float v1 : TEXCOORD4;
-    float4 color : TEXCOORD5;
+    VK_LOCATION(0) float3 local : TEXCOORD0;
+    VK_LOCATION(1) float4 originU0 : TEXCOORD1;
+    VK_LOCATION(2) float4 edgeXU1 : TEXCOORD2;
+    VK_LOCATION(3) float4 edgeZV0 : TEXCOORD3;
+    VK_LOCATION(4) float v1 : TEXCOORD4;
+    VK_LOCATION(5) float4 color : TEXCOORD5;
 #else
-    float3 position : TEXCOORD0;
-    float4 color : TEXCOORD1;
-    float2 uv : TEXCOORD2;
+    VK_LOCATION(0) float3 position : TEXCOORD0;
+    VK_LOCATION(1) float4 color : TEXCOORD1;
+    VK_LOCATION(2) float2 uv : TEXCOORD2;
 #endif
 };
 

@@ -19,7 +19,8 @@
       "name": "boat-water-mask",
       "requiredEntities": ["minecraft:oak_boat"],
       "commands": [
-        "kill @e[type=!minecraft:player]", "weather clear", "time set 6000", "gamemode creative",
+        "summon minecraft:marker ~ ~ ~", "kill @e[type=!minecraft:player]",
+        "weather clear", "time set 6000", "gamemode creative",
         "worldborder center 0 0", "worldborder set 512",
         "fill -8 178 -8 8 178 6 minecraft:smooth_stone",
         "fill -8 179 -8 8 179 6 minecraft:water",

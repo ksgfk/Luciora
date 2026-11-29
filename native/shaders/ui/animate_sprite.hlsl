@@ -1,8 +1,9 @@
+#include <core/platform.hlsli>
 #pragma radray_keyword_group ANIMATION "BLIT" "INTERPOLATE"
 #define BLIT 0
 #define INTERPOLATE 1
 
-[[vk::binding(0, 2)]] cbuffer SpriteAnimationInfo : register(b0, space2) {
+VK_BINDING(0, 2) cbuffer SpriteAnimationInfo : register(b0, space2) {
     column_major float4x4 ProjectionMatrix;
     column_major float4x4 SpriteMatrix;
     float2 Padding;
@@ -12,20 +13,20 @@
 cbuffer RnDrawBases : register(b1, space3) { int RnFirstVertex; uint RnFirstInstance; };
 #endif
 #if ANIMATION == BLIT
-[[vk::binding(1, 2)]] Texture2D<float4> Sprite : register(t1, space2);
-[[vk::binding(2, 2)]] SamplerState SpriteState : register(s2, space2);
+VK_BINDING(1, 2) Texture2D<float4> Sprite : register(t1, space2);
+VK_BINDING(2, 2) SamplerState SpriteState : register(s2, space2);
 #else
-[[vk::binding(3, 2)]] Texture2D<float4> CurrentSprite : register(t3, space2);
-[[vk::binding(4, 2)]] SamplerState CurrentSpriteState : register(s4, space2);
-[[vk::binding(5, 2)]] Texture2D<float4> NextSprite : register(t5, space2);
-[[vk::binding(6, 2)]] SamplerState NextSpriteState : register(s6, space2);
+VK_BINDING(3, 2) Texture2D<float4> CurrentSprite : register(t3, space2);
+VK_BINDING(4, 2) SamplerState CurrentSpriteState : register(s4, space2);
+VK_BINDING(5, 2) Texture2D<float4> NextSprite : register(t5, space2);
+VK_BINDING(6, 2) SamplerState NextSpriteState : register(s6, space2);
 #endif
 
 struct SpritePixel {
     float4 position : SV_Position;
-    float2 uv : TEXCOORD0;
+    VK_LOCATION(0) float2 uv : TEXCOORD0;
 #if ANIMATION == INTERPOLATE
-    float progress : TEXCOORD1;
+    VK_LOCATION(1) float progress : TEXCOORD1;
 #endif
 };
 

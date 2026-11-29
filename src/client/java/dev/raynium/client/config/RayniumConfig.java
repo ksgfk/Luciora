@@ -8,8 +8,6 @@ import com.google.gson.stream.JsonToken;
 import com.google.gson.stream.MalformedJsonException;
 import dev.raynium.bridge.NativeEnvironment;
 import dev.raynium.bridge.NativeRenderer;
-import dev.raynium.client.pipeline.WorldPipelines;
-import dev.raynium.bridge.WorldDrawPass;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.StringReader;
@@ -28,7 +26,7 @@ public record RayniumConfig(
     public static final RayniumConfig DEFAULT = new RayniumConfig(
         NativeEnvironment.Backend.D3D12,
         false,
-        NativeRenderer.SubmissionMode.AUTO, WorldPipelines.VANILLA);
+        NativeRenderer.SubmissionMode.AUTO, "raynium:vanilla");
 
     public static final String PROPERTY_BACKEND = "raynium.rhi.backend";
     public static final String PROPERTY_VALIDATION = "raynium.rhi.validation";
@@ -40,7 +38,8 @@ public record RayniumConfig(
     public RayniumConfig {
         Objects.requireNonNull(backend, "backend");
         Objects.requireNonNull(terrainSubmission, "terrainSubmission");
-        WorldDrawPass.requireId(renderPipeline);
+        if (!renderPipeline.matches("[a-z0-9_.-]+:[a-z0-9/_.-]+"))
+            throw new IllegalArgumentException("Invalid render pipeline " + renderPipeline);
     }
 
     public static Path configPath(Path gameDirectory) {
@@ -135,7 +134,8 @@ public record RayniumConfig(
                         terrainSubmission = NativeRenderer.SubmissionMode.fromProperty(reader.nextString());
                     }
                     case "renderPipeline" -> {
-                        if (reader.peek() != JsonToken.STRING) throw new IllegalArgumentException("Field 'renderPipeline' must be a string");
+                        if (reader.peek() != JsonToken.STRING)
+                            throw new IllegalArgumentException("Field 'renderPipeline' must be a string");
                         renderPipeline = reader.nextString();
                     }
                     default -> throw new IllegalArgumentException("Unknown field in raynium.json: '" + name + "'");

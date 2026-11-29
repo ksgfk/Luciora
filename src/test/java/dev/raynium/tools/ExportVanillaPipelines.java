@@ -17,14 +17,14 @@ public final class ExportVanillaPipelines {
             throw new IllegalArgumentException("Expected output path");
         var pipelines = VanillaPipelineCatalog.create().entries();
         var entries = pipelines.stream().map(entry -> {
-                                                                            var value = LinkedHashMap.<String, Object>newLinkedHashMap(5);
-                                                                            value.put("id", entry.id());
-                                                                            value.put("names", entry.names());
-                                                                            value.put("location", entry.pipeline().getLocation().toString());
-                                                                            value.put("optional", entry.optional());
-                                                                            value.put("identity", entry.identity());
-                                                                            return value;
-                                                                        })
+                                            var value = LinkedHashMap.<String, Object>newLinkedHashMap(5);
+                                            value.put("id", entry.id());
+                                            value.put("names", entry.names());
+                                            value.put("location", entry.pipeline().getLocation().toString());
+                                            value.put("optional", entry.optional());
+                                            value.put("identity", entry.identity());
+                                            return value;
+                                        })
                           .toList();
         Path output = Path.of(arguments[0]);
         Files.createDirectories(output.toAbsolutePath().getParent());

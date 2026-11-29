@@ -1,6 +1,7 @@
 package dev.raynium.bridge;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.blaze3d.framegraph.FrameGraphBuilder;
 import com.mojang.blaze3d.pipeline.PipelineCache;
@@ -10,6 +11,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import dev.raynium.client.pipeline.WorldFrameGraph;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
 import java.net.JarURLConnection;
 import java.nio.ByteOrder;
@@ -22,11 +24,20 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
-import net.minecraft.client.renderer.*;
+import net.minecraft.client.renderer.LevelTargetBundle;
+import net.minecraft.client.renderer.PostChain;
+import net.minecraft.client.renderer.Projection;
+import net.minecraft.client.renderer.ProjectionMatrixBuffer;
+import net.minecraft.client.renderer.ShaderManager;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
-import net.minecraft.server.packs.*;
-import net.minecraft.server.packs.repository.*;
+import net.minecraft.server.packs.FilePackResources;
+import net.minecraft.server.packs.PackLocationInfo;
+import net.minecraft.server.packs.PackResources;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.repository.Pack;
+import net.minecraft.server.packs.repository.PackCompatibility;
+import net.minecraft.server.packs.repository.PackSource;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.flag.FeatureFlagSet;
@@ -35,10 +46,12 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.slf4j.LoggerFactory;
 
 @Tag("native")
 class NativeOutlineChainTest {
-    @TempDir Path directory;
+    @TempDir
+    Path directory;
     private static final Identifier OUTLINE = Identifier.withDefaultNamespace("entity_outline");
 
     @ParameterizedTest
@@ -91,8 +104,8 @@ class NativeOutlineChainTest {
             assertEquals(Identifier.parse("fixture:marker"), original.postChains().get(Identifier.parse("fixture:entity_outline")).passes().getFirst().fragmentShaderId());
         }
         var api = NativeEnvironment.Backend.valueOf(args[1]);
-        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), org.slf4j.LoggerFactory.getLogger("outline"));
-             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode())) {
+        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), LoggerFactory.getLogger("outline"));
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode())) {
             var device = new RayniumGpuDevice(runtime, renderer, true, directory);
             RenderSystem.initRenderThread();
             RenderSystem.initRenderer(device);
@@ -105,7 +118,9 @@ class NativeOutlineChainTest {
                      var chain = PostChain.load(configs.postChains().get(OUTLINE), null, LevelTargetBundle.OUTLINE_TARGETS, OUTLINE, projection, buffer)) {
                     render(device, chain);
                 }
-            } finally { RenderSystem.shutdownRenderer(); }
+            } finally {
+                RenderSystem.shutdownRenderer();
+            }
         }
     }
 
@@ -124,13 +139,12 @@ class NativeOutlineChainTest {
             var world = graph.addPass("world");
             targets.main = world.readsAndWrites(targets.main);
             targets.entityOutline = world.readsAndWrites(targets.entityOutline);
-            world.executes(() -> device.recordWorldFrame(RenderPassDescriptor.builder(() -> "world")
-                .withColorAttachment(main.getColorTextureView()).withDepthAttachment(main.getDepthTextureView()).build(), () -> {
-                    encoder.copyTextureToBuffer(main.getColorTexture(), read, 0, () -> {}, 0);
-                    encoder.clearColorTexture(main.getColorTexture(), new Vector4f(0, 0, 1, 1));
-                    encoder.clearColorTexture(mask.getColorTexture(), new Vector4f(0));
-                    encoder.clearColorAndDepthTextures(mask.getColorTexture(), new Vector4f(1), mask.getDepthTexture(), 0, 1, 0, 1, 1, 0);
-                }));
+            world.executes(() -> device.recordWorldNode(RenderPassDescriptor.builder(() -> "world").withColorAttachment(main.getColorTextureView()).withDepthAttachment(main.getDepthTextureView()).build(), Map.of(), null, WorldFrameGraph.MAIN, () -> {
+                encoder.copyTextureToBuffer(main.getColorTexture(), read, 0, () -> {}, 0);
+                encoder.clearColorTexture(main.getColorTexture(), new Vector4f(0, 0, 1, 1));
+                encoder.clearColorTexture(mask.getColorTexture(), new Vector4f(0));
+                encoder.clearColorAndDepthTextures(mask.getColorTexture(), new Vector4f(1), mask.getDepthTexture(), 0, 1, 0, 1, 1, 0);
+            }));
             var beforeChain = graph.addPass("before outline");
             beforeChain.reads(targets.main);
             beforeChain.disableCulling();
@@ -142,15 +156,22 @@ class NativeOutlineChainTest {
             after.executes(() -> encoder.copyTextureToBuffer(main.getColorTexture(), read, 1024, () -> {}, 0));
             var order = new ArrayList<String>();
             graph.execute(GraphicsResourceAllocator.UNPOOLED, new FrameGraphBuilder.Inspector() {
-                @Override public void beforeExecutePass(String name) { order.add(name); }
+                @Override
+                public void beforeExecutePass(String name) {
+                    order.add(name);
+                }
             });
             assertEquals(List.of("before world", "world", "before outline", "minecraft:entity_outline/0", "after outline"), order);
-            try (var fence = encoder.createFence()) { encoder.submit(); assertTrue(fence.awaitCompletion(-1)); }
+            try (var fence = encoder.createFence()) {
+                encoder.submit();
+                assertTrue(fence.awaitCompletion(-1));
+            }
             try (var mapped = read.slice().map(true, false)) {
                 var pixels = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
                 int red = 0xff0000ff, blue = 0xffff0000, green = 0xff00ff00;
                 int[] expected = {red, red, blue, blue, blue, green};
-                for (int i = 0; i < expected.length; ++i) assertEquals(expected[i], pixels.getInt(i / 2 * 512 + i % 2 * 4), "sample " + i);
+                for (int i = 0; i < expected.length; ++i)
+                    assertEquals(expected[i], pixels.getInt(i / 2 * 512 + i % 2 * 4), "sample " + i);
             }
         } finally {
             mask.destroyBuffers();

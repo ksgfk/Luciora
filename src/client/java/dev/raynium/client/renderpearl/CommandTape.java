@@ -18,9 +18,6 @@ import dev.raynium.bridge.NativeMaterial;
 import dev.raynium.bridge.NativeRenderer;
 import dev.raynium.bridge.NativeSwapchain;
 import dev.raynium.bridge.NativeTexture;
-import dev.raynium.bridge.FilteringSettings;
-import dev.raynium.bridge.MaterialTag;
-import dev.raynium.client.pipeline.WorldDrawMetadata;
 import dev.raynium.client.pipeline.WorldAttachment;
 import dev.raynium.client.pipeline.WorldViewState;
 import dev.raynium.diagnostics.TerrainFrameEvent;
@@ -53,21 +50,14 @@ public final class CommandTape implements AutoCloseable {
         private boolean depth() {
             return texture.format().gpu().hasDepthAspect();
         }
-        private void write(MemorySegment record, long offset) {
-            record.set(JAVA_LONG, offset, texture.handle())
-            ;
-            record.set(JAVA_INT, offset + 8, mip)
-            ;
-            record.set(JAVA_INT, offset + 12, layer)
-            ;
-            record.set(JAVA_INT, offset + 16, x)
-            ;
-            record.set(JAVA_INT, offset + 20, y)
-            ;
-            record.set(JAVA_INT, offset + 24, width)
-            ;
-            record.set(JAVA_INT, offset + 28, height)
-            ;
+        private void write(MemorySegment entry, long offset) {
+            entry.set(JAVA_LONG, offset, texture.handle());
+            entry.set(JAVA_INT, offset + 8, mip);
+            entry.set(JAVA_INT, offset + 12, layer);
+            entry.set(JAVA_INT, offset + 16, x);
+            entry.set(JAVA_INT, offset + 20, y);
+            entry.set(JAVA_INT, offset + 24, width);
+            entry.set(JAVA_INT, offset + 28, height);
         }
     }
     static final int MAX_IDLE_ITEMS = 2;
@@ -84,6 +74,7 @@ public final class CommandTape implements AutoCloseable {
         final Stream commands;
         final Stream uploads;
         final Stream instanceUploads;
+        final WorldFrameRecording worlds = new WorldFrameRecording();
         final Stream captureIds = new Stream(64), queryWrites = new Stream(128);
 
         final ObjectArrayList<NativeTexture> references = new ObjectArrayList<>();
@@ -106,7 +97,7 @@ public final class CommandTape implements AutoCloseable {
             this.instanceUploads = new Stream(initialUploads);
         }
         boolean fitsIdlePool() {
-            long bytes = commands.storage.byteSize() + uploads.storage.byteSize() + instanceUploads.storage.byteSize() + captureIds.storage.byteSize() + queryWrites.storage.byteSize();
+            long bytes = commands.storage.byteSize() + uploads.storage.byteSize() + instanceUploads.storage.byteSize() + captureIds.storage.byteSize() + queryWrites.storage.byteSize() + worlds.byteCapacity();
             long slots = (long)capacity(references) + capacity(materials) + capacity(bufferReferences) + capacity(queryReferences) + capacity(pipelines) + capacity(modelReferences) + capacity(views) + capacity(viewStorage) + capacity(acquiredViews) + capacity(rollbacks);
             return bytes <= MAX_IDLE_BYTES && slots + callbacks.submitted.size() + callbacks.completed.size() + callbacks.recyclers.size() <= MAX_IDLE_REFERENCES;
         }
@@ -116,6 +107,7 @@ public final class CommandTape implements AutoCloseable {
             instanceUploads.reset();
             captureIds.reset();
             queryWrites.reset();
+            worlds.reset();
             references.clear();
             materials.clear();
             queryReferences.clear();
@@ -127,7 +119,7 @@ public final class CommandTape implements AutoCloseable {
         }
         @Override
         public void close() {
-            try (commands; uploads; instanceUploads; captureIds; queryWrites) {
+            try (commands; uploads; instanceUploads; captureIds; queryWrites; worlds) {
             }
         }
     }
@@ -140,6 +132,15 @@ public final class CommandTape implements AutoCloseable {
 
         Stream(long initialCapacity) {
             this.initialCapacity = initialCapacity;
+        }
+        long position() {
+            return used;
+        }
+        long capacity() {
+            return storage.byteSize();
+        }
+        void truncate(long position) {
+            used = position;
         }
         MemorySegment append(long bytes) {
             long size = Math.addExact(used, bytes);
@@ -241,10 +242,7 @@ public final class CommandTape implements AutoCloseable {
         for (int i = 0; i < count; i++)
             models.add(owners[ownerIndices[i]]);
     }
-    private boolean finalized, rasterOpen, worldFrameOpen;
-    private long worldStart = -1, worldInstanceStart;
-    private int worldStreams;
-    private ShaderOrigins.Kind worldOrigin;
+    private boolean finalized, rasterOpen;
     private TerrainFrameEvent terrainEvent;
 
     public TerrainFrameEvent measureTerrain() {
@@ -272,17 +270,16 @@ public final class CommandTape implements AutoCloseable {
     }
     private void checkOutsideWorldDraws() {
         checkRecording();
-        if (worldStart >= 0) throw new IllegalStateException("Finish world draw collection before recording this operation");
+        if (collectingWorldDraws())
+            throw new IllegalStateException("Finish world draw collection before recording this operation");
     }
     private MemorySegment command(int opcode, int size, Region region) {
-        var record = storage.commands.append(size);
+        var entry = storage.commands.append(size);
         retain(region.texture);
-        record.set(JAVA_INT, 0, opcode)
-        ;
-        record.set(JAVA_INT, 4, size)
-        ;
-        region.write(record, 8);
-        return record;
+        entry.set(JAVA_INT, 0, opcode);
+        entry.set(JAVA_INT, 4, size);
+        region.write(entry, 8);
+        return entry;
     }
     void validateAttachment(Region target, boolean depth) {
         checkOutsideWorldDraws();
@@ -292,29 +289,21 @@ public final class CommandTape implements AutoCloseable {
     }
     public void clearColor(Region target, float red, float green, float blue, float alpha) {
         validateAttachment(target, false);
-        var record = command(1, 56, target);
-        record.set(JAVA_FLOAT, 40, red)
-        ;
-        record.set(JAVA_FLOAT, 44, green)
-        ;
-        record.set(JAVA_FLOAT, 48, blue)
-        ;
-        record.set(JAVA_FLOAT, 52, alpha)
-        ;
+        var entry = command(1, 56, target);
+        entry.set(JAVA_FLOAT, 40, red);
+        entry.set(JAVA_FLOAT, 44, green);
+        entry.set(JAVA_FLOAT, 48, blue);
+        entry.set(JAVA_FLOAT, 52, alpha);
     }
     public void clearDepth(Region target, float depth) {
         validateAttachment(target, true);
         if (!(depth >= 0 && depth <= 1))
             throw new IllegalArgumentException("Invalid depth");
-        var record = command(2, 56, target);
-        record.set(JAVA_FLOAT, 40, depth)
-        ;
-        record.set(JAVA_FLOAT, 44, 0f)
-        ;
-        record.set(JAVA_FLOAT, 48, 0f)
-        ;
-        record.set(JAVA_FLOAT, 52, 0f)
-        ;
+        var entry = command(2, 56, target);
+        entry.set(JAVA_FLOAT, 40, depth);
+        entry.set(JAVA_FLOAT, 44, 0f);
+        entry.set(JAVA_FLOAT, 48, 0f);
+        entry.set(JAVA_FLOAT, 52, 0f);
     }
     public void captureColor(Region source, long id) {
         checkOutsideWorldDraws();
@@ -327,9 +316,8 @@ public final class CommandTape implements AutoCloseable {
             if (ids.get(JAVA_LONG, at) == id)
                 throw new IllegalArgumentException("Duplicate capture ID");
         storage.captureIds.append(8).set(JAVA_LONG, 0, id);
-        var record = command(3, 48, source);
-        record.set(JAVA_LONG, 40, id)
-        ;
+        var entry = command(3, 48, source);
+        entry.set(JAVA_LONG, 40, id);
     }
     public void uploadTexture(Region target, int pitch, MemorySegment pixels) {
         checkOutsideWorldDraws();
@@ -342,13 +330,10 @@ public final class CommandTape implements AutoCloseable {
             throw new IllegalArgumentException("Invalid upload row pitch or size");
         long offset = storage.uploads.used;
         storage.uploads.append(size).copyFrom(pixels.asSlice(0, size));
-        var record = command(4, 56, target);
-        record.set(JAVA_INT, 40, pitch)
-        ;
-        record.set(JAVA_INT, 44, 0)
-        ;
-        record.set(JAVA_LONG, 48, offset)
-        ;
+        var entry = command(4, 56, target);
+        entry.set(JAVA_INT, 40, pitch);
+        entry.set(JAVA_INT, 44, 0);
+        entry.set(JAVA_LONG, 48, offset);
     }
     public void copyTexture(Region source, Region destination) {
         checkOutsideWorldDraws();
@@ -363,9 +348,9 @@ public final class CommandTape implements AutoCloseable {
             source.x < destination.x + destination.width && destination.x < source.x + source.width &&
             source.y < destination.y + destination.height && destination.y < source.y + source.height)
             throw new IllegalArgumentException("Overlapping texture copy");
-        var record = command(5, 72, source);
+        var entry = command(5, 72, source);
         retain(destination.texture);
-        destination.write(record, 40);
+        destination.write(entry, 40);
     }
     public record BlitTexture(String name, NativeTexture texture) {}
     public record BlitConstants(String name, byte[] bytes) {}
@@ -409,18 +394,21 @@ public final class CommandTape implements AutoCloseable {
             names[next++] = blitName(input.name());
             size += input.bytes().length;
         }
-        for (var name : names) size += 4L + name.length;
+        for (var name : names)
+            size += 4L + name.length;
         int aligned = Math.toIntExact((size + 7) & ~7L);
         var wire = storage.commands.append(aligned).asByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
         retain(destination);
         wire.putInt(material == null ? 17 : 18).putInt(aligned).putLong(destination.handle()).putLong(keywordMask).putInt(textures.size()).putInt(constants.size());
         if (material != null) {
-            if (material.retainRecording(tapeId)) storage.materials.add(material);
+            if (material.retainRecording(tapeId))
+                storage.materials.add(material);
             wire.putLong(handle);
         } else {
             wire.putInt(shader.length).put(shader);
         }
-        for (int i = 0; i < 2; ++i) wire.putInt(names[i].length).put(names[i]);
+        for (int i = 0; i < 2; ++i)
+            wire.putInt(names[i].length).put(names[i]);
         next = 2;
         for (var input : textures) {
             retain(input.texture());
@@ -431,7 +419,8 @@ public final class CommandTape implements AutoCloseable {
             byte[] name = names[next++];
             wire.putInt(name.length).put(name).putInt(input.bytes().length).put(input.bytes());
         }
-        while (wire.hasRemaining()) wire.put((byte)0);
+        while (wire.hasRemaining())
+            wire.put((byte)0);
     }
 
     private static byte[] blitName(String name) {
@@ -450,18 +439,13 @@ public final class CommandTape implements AutoCloseable {
         if (surface != null || baseMip < 0 || baseMip >= source.mipLevels() || source.arrayLayers() != 1 ||
             !source.format().supportsFloatBlit() || (source.flags() & NativeTexture.READBACK) == 0)
             throw new IllegalArgumentException("Invalid surface blit");
-        var record = storage.commands.append(24);
+        var entry = storage.commands.append(24);
         retain(source);
-        record.set(JAVA_INT, 0, 6)
-        ;
-        record.set(JAVA_INT, 4, 24)
-        ;
-        record.set(JAVA_LONG, 8, source.handle())
-        ;
-        record.set(JAVA_INT, 16, baseMip)
-        ;
-        record.set(JAVA_INT, 20, 0)
-        ;
+        entry.set(JAVA_INT, 0, 6);
+        entry.set(JAVA_INT, 4, 24);
+        entry.set(JAVA_LONG, 8, source.handle());
+        entry.set(JAVA_INT, 16, baseMip);
+        entry.set(JAVA_INT, 20, 0);
         surface = target;
         this.presentation = presentation;
     }
@@ -508,156 +492,88 @@ public final class CommandTape implements AutoCloseable {
             throw new IllegalArgumentException("Invalid render pass attachment");
         return image;
     }
-    private NativeTexture putAttachment(MemorySegment record, long at, GpuTextureView view, boolean clear) {
+    private NativeTexture putAttachment(MemorySegment entry, long at, GpuTextureView view, boolean clear) {
         var texture = (NativeTexture)view.texture();
         retain(texture);
-        record.set(JAVA_LONG, at, texture.handle())
-        ;
-        record.set(JAVA_INT, at + 8, view.baseMipLevel())
-        ;
-        record.set(JAVA_INT, at + 12, 0)
-        ;
-        record.set(JAVA_INT, at + 16, clear ? 1 : 0)
-        ;
-        record.set(JAVA_INT, at + 20, 0)
-        ;
+        entry.set(JAVA_LONG, at, texture.handle());
+        entry.set(JAVA_INT, at + 8, view.baseMipLevel());
+        entry.set(JAVA_INT, at + 12, 0);
+        entry.set(JAVA_INT, at + 16, clear ? 1 : 0);
+        entry.set(JAVA_INT, at + 20, 0);
         return texture;
     }
     void beginRaster(RenderPassDescriptor desc) {
-        writeRasterTarget(12, desc, -1, FilteringSettings.ALL);
+        writeRasterTarget(desc);
         rasterOpen = true;
     }
 
-    void beginWorldFrame(RenderPassDescriptor main, Map<WorldAttachment, GpuTexture> attachments, WorldViewState view) {
-        if (worldFrameOpen) throw new IllegalStateException("A world frame is already open");
-        for (var entry : attachments.entrySet()) {
-            if (!(entry.getValue() instanceof NativeTexture texture) || (texture.flags() & NativeTexture.ATTACHMENT) == 0 ||
-                texture.arrayLayers() != 1 || texture.getFormat().hasDepthAspect() != entry.getKey().depth)
-                throw new IllegalArgumentException("Invalid world attachment " + entry.getKey());
-            texture.checkRecordingOwner(renderer);
-        }
-        writeRasterTarget(26, main, -1, FilteringSettings.ALL);
-        if (view != null) {
-            int size = 8 + WorldViewState.BYTES;
-            var record = storage.commands.append(size);
-            record.set(JAVA_INT, 0, 29);
-            record.set(JAVA_INT, 4, size);
-            view.writeTo(record.asSlice(8));
-        }
-        for (var entry : attachments.entrySet()) {
-            var texture = (NativeTexture)entry.getValue();
-            retain(texture);
-            var record = storage.commands.append(24);
-            record.set(JAVA_INT, 0, 28);
-            record.set(JAVA_INT, 4, 24);
-            record.set(JAVA_INT, 8, entry.getKey().ordinal());
-            record.set(JAVA_INT, 12, 0);
-            record.set(JAVA_LONG, 16, texture.handle());
-        }
-        worldFrameOpen = true;
-    }
-
-    void worldEvent(int first, int last) {
+    void beginWorldNode(RenderPassDescriptor main, Map<WorldAttachment, GpuTexture> attachments, WorldViewState view, int flags) {
         checkRecording();
-        if (!worldFrameOpen || (rasterOpen && !collectingWorldDraws())) throw new IllegalStateException("World event outside a world stage");
-        var record = storage.commands.append(16);
-        record.set(JAVA_INT, 0, 30);
-        record.set(JAVA_INT, 4, 16);
-        record.set(JAVA_INT, 8, first);
-        record.set(JAVA_INT, 12, last);
-    }
-
-    void finishWorldFrame() {
-        checkRecording();
-        if (!worldFrameOpen || rasterOpen) throw new IllegalStateException("World frame has an unfinished pass");
-        var record = storage.commands.append(8);
-        record.set(JAVA_INT, 0, 27);
-        record.set(JAVA_INT, 4, 8);
-        worldFrameOpen = false;
-    }
-
-    public record WorldDrawStream(CommandTape batch, int index) {}
-
-    public void setWorldDrawMetadata(WorldDrawMetadata metadata) {
-        checkRecording();
-        if (worldStart < 0) throw new IllegalStateException("World draw collection is closed");
-        int size = Math.addExact(16, Math.multiplyExact(8, metadata.tags().size()));
-        var record = storage.commands.append(size);
-        record.set(JAVA_INT, 0, 22);
-        record.set(JAVA_INT, 4, size);
-        record.set(JAVA_INT, 8, metadata.queue());
-        record.set(JAVA_INT, 12, metadata.renderingLayerMask());
-        writeTags(record, 16, metadata.tags());
-    }
-
-    private static int writeTags(MemorySegment record, int at, List<MaterialTag> tags) {
-        for (var tag : tags) {
-            record.set(JAVA_INT, at, tag.key());
-            record.set(JAVA_INT, at + 4, tag.value());
-            at += 8;
+        if (rasterOpen || recordingWorldNode())
+            throw new IllegalStateException("A pass is already open");
+        try {
+            storage.worlds.begin(this, main, attachments, view, flags);
+        } catch (RuntimeException | Error failure) {
+            storage.worlds.cancel();
+            throw failure;
         }
-        return at;
     }
 
-    void beginWorldDraws() {
-        checkRecording();
-        if (rasterOpen) throw new IllegalStateException("A render pass is already open");
-        worldStart = storage.commands.used;
-        worldOrigin = null;
-        worldInstanceStart = storage.instanceUploads.used;
-        var record = storage.commands.append(8);
-        record.set(JAVA_INT, 0, 19);
-        record.set(JAVA_INT, 4, 8);
+    void cancelWorldNode() {
+        storage.worlds.cancel();
+        rasterOpen = false;
+    }
+
+    void finishWorldNode() {
+        if (!storage.worlds.active() || rasterOpen)
+            throw new IllegalStateException("World node has an unfinished stage");
+        var entry = storage.commands.append(16);
+        entry.set(JAVA_INT, 0, 19);
+        entry.set(JAVA_INT, 4, 16);
+        entry.set(JAVA_INT, 8, storage.worlds.finish());
+        entry.set(JAVA_INT, 12, 0);
+    }
+
+    boolean recordingWorldNode() {
+        return storage.worlds.active();
+    }
+
+    void beginWorldNodeStage() {
+        if (rasterOpen || !recordingWorldNode())
+            throw new IllegalStateException("World collector cannot open a stage");
+        storage.worlds.beginStage();
         rasterOpen = true;
     }
 
-    WorldDrawStream finishWorldDraws() {
-        var record = storage.commands.append(8);
-        record.set(JAVA_INT, 0, 20);
-        record.set(JAVA_INT, 4, 8);
-        rasterOpen = false;
-        worldStart = -1;
-        return new WorldDrawStream(this, worldStreams++);
-    }
-
-    void discardWorldDraws() {
-        storage.commands.used = worldStart;
-        storage.instanceUploads.used = worldInstanceStart;
-        worldStart = -1;
+    void finishWorldNodeStage() {
+        if (!rasterOpen || !recordingWorldNode())
+            throw new IllegalStateException("World collector has no open stage");
         rasterOpen = false;
     }
 
-    private void worldOrigin(RayniumPipeline pipeline) {
-        if (worldStart < 0) return;
-        var origin = pipeline == null ? ShaderOrigins.Kind.VANILLA : pipeline.origin;
-        if (worldOrigin == origin) return;
-        var record = storage.commands.append(16);
-        record.set(JAVA_INT, 0, 23);
-        record.set(JAVA_INT, 4, 16);
-        record.set(JAVA_LONG, 8, switch (origin) { case VANILLA -> 1; case OVERRIDDEN_VANILLA -> 2; case CUSTOM -> 3; });
-        worldOrigin = origin;
+    void setWorldQueue(int queue) {
+        if (!collectingWorldDraws())
+            throw new IllegalStateException("World draw collection is closed");
+        storage.worlds.queue(queue);
     }
 
-    boolean collectingWorldDraws() { return worldStart >= 0; }
+    boolean collectingWorldDraws() {
+        return recordingWorldNode() && rasterOpen;
+    }
 
-    long drawCheckpoint() { return storage.commands.used; }
+    long drawCheckpoint() {
+        if (recordingWorldNode())
+            storage.worlds.checkpoint();
+        return storage.commands.used;
+    }
 
     void discardDrawGroup(long checkpoint) {
+        if (recordingWorldNode())
+            storage.worlds.rollback();
         storage.commands.used = checkpoint;
-        worldOrigin = null;
     }
 
-    public void executeWorldPipeline(WorldDrawStream stream, RenderPassDescriptor target) {
-        executeWorldPipeline(stream, target, FilteringSettings.ALL);
-    }
-
-    public void executeWorldPipeline(WorldDrawStream stream, RenderPassDescriptor target, FilteringSettings filter) {
-        if (stream.batch != this || stream.index < 0 || stream.index >= worldStreams)
-            throw new IllegalArgumentException("World draw stream belongs to another batch");
-        writeRasterTarget(21, target, stream.index, filter);
-    }
-
-    private void writeRasterTarget(int opcode, RenderPassDescriptor desc, int worldStream, FilteringSettings filter) {
+    private void writeRasterTarget(RenderPassDescriptor desc) {
         checkRecording();
         if (rasterOpen)
             throw new IllegalStateException("A render pass is already open");
@@ -668,93 +584,56 @@ public final class CommandTape implements AutoCloseable {
         if (desc.depthAttachment() != null)
             ((NativeTexture)desc.depthAttachment().textureView().texture()).checkRecordingOwner(renderer);
         int count = desc.colorAttachments().size(), depth = desc.depthAttachment() == null ? 0 : 1;
-        int targetBytes = 32 + 40 * (count + depth);
-        int size = targetBytes;
-        if (worldStream >= 0) {
-            int tags = Math.addExact(filter.requiredTags().size(), filter.excludedTags().size());
-            size = Math.addExact(targetBytes + 24, Math.multiplyExact(8, tags));
-        }
-        var record = storage.commands.append(size);
-        record.set(JAVA_INT, 0, opcode);
-        record.set(JAVA_INT, 4, size)
-        ;
-        record.set(JAVA_INT, 8, count)
-        ;
-        record.set(JAVA_INT, 12, depth)
-        ;
+        int size = 32 + 40 * (count + depth);
+        var entry = storage.commands.append(size);
+        entry.set(JAVA_INT, 0, 12);
+        entry.set(JAVA_INT, 4, size);
+        entry.set(JAVA_INT, 8, count);
+        entry.set(JAVA_INT, 12, depth);
         var area = desc.renderArea();
-        record.set(JAVA_INT, 16, area.x())
-        ;
-        record.set(JAVA_INT, 20, area.y())
-        ;
-        record.set(JAVA_INT, 24, area.width())
-        ;
-        record.set(JAVA_INT, 28, area.height())
-        ;
+        entry.set(JAVA_INT, 16, area.x());
+        entry.set(JAVA_INT, 20, area.y());
+        entry.set(JAVA_INT, 24, area.width());
+        entry.set(JAVA_INT, 28, area.height());
         for (int i = 0; i < count; ++i) {
             var a = desc.colorAttachments().get(i);
             int at = 32 + 40 * i;
             if (a == null) {
-                record.set(JAVA_LONG, at, 0)
-                ;
+                entry.set(JAVA_LONG, at, 0);
                 continue;
             }
             var clearValue = a.clearValue();
-            putAttachment(record, at, a.textureView(), clearValue.isPresent());
+            putAttachment(entry, at, a.textureView(), clearValue.isPresent());
             if (clearValue.isPresent()) {
                 var c = clearValue.get();
-                record.set(JAVA_FLOAT, at + 24, c.x())
-                ;
-                record.set(JAVA_FLOAT, at + 28, c.y())
-                ;
-                record.set(JAVA_FLOAT, at + 32, c.z())
-                ;
-                record.set(JAVA_FLOAT, at + 36, c.w())
-                ;
+                entry.set(JAVA_FLOAT, at + 24, c.x());
+                entry.set(JAVA_FLOAT, at + 28, c.y());
+                entry.set(JAVA_FLOAT, at + 32, c.z());
+                entry.set(JAVA_FLOAT, at + 36, c.w());
             } else {
-                record.set(JAVA_FLOAT, at + 24, 0f)
-                ;
-                record.set(JAVA_FLOAT, at + 28, 0f)
-                ;
-                record.set(JAVA_FLOAT, at + 32, 0f)
-                ;
-                record.set(JAVA_FLOAT, at + 36, 0f)
-                ;
+                entry.set(JAVA_FLOAT, at + 24, 0f);
+                entry.set(JAVA_FLOAT, at + 28, 0f);
+                entry.set(JAVA_FLOAT, at + 32, 0f);
+                entry.set(JAVA_FLOAT, at + 36, 0f);
             }
         }
         if (depth != 0) {
             var a = desc.depthAttachment();
             int at = 32 + 40 * count;
-            putAttachment(record, at, a.textureView(), a.clearValue().isPresent());
-            record.set(JAVA_FLOAT, at + 24, (float)a.clearValue().orElse(0))
-            ;
-            record.set(JAVA_FLOAT, at + 28, 0f)
-            ;
-            record.set(JAVA_FLOAT, at + 32, 0f)
-            ;
-            record.set(JAVA_FLOAT, at + 36, 0f)
-            ;
-        }
-        if (worldStream >= 0) {
-            int at = writeTags(record, targetBytes, filter.requiredTags());
-            at = writeTags(record, at, filter.excludedTags());
-            record.set(JAVA_INT, at, worldStream);
-            record.set(JAVA_INT, at + 4, filter.firstQueue());
-            record.set(JAVA_INT, at + 8, filter.lastQueue());
-            record.set(JAVA_INT, at + 12, filter.renderingLayerMask());
-            record.set(JAVA_INT, at + 16, filter.requiredTags().size());
-            record.set(JAVA_INT, at + 20, filter.excludedTags().size());
+            putAttachment(entry, at, a.textureView(), a.clearValue().isPresent());
+            entry.set(JAVA_FLOAT, at + 24, (float)a.clearValue().orElse(0));
+            entry.set(JAVA_FLOAT, at + 28, 0f);
+            entry.set(JAVA_FLOAT, at + 32, 0f);
+            entry.set(JAVA_FLOAT, at + 36, 0f);
         }
     }
     void endRaster() {
         checkRecording();
         if (!rasterOpen)
             throw new IllegalStateException("No render pass is open");
-        var record = storage.commands.append(8);
-        record.set(JAVA_INT, 0, 13)
-        ;
-        record.set(JAVA_INT, 4, 8)
-        ;
+        var entry = storage.commands.append(8);
+        entry.set(JAVA_INT, 0, 13);
+        entry.set(JAVA_INT, 4, 8);
         rasterOpen = false;
     }
     public record TerrainView(CommandTape batch, int id) {}
@@ -824,55 +703,11 @@ public final class CommandTape implements AutoCloseable {
         }
         if (compat != null && (compat.owner != renderer || !compat.supportsInstanced("terrain")))
             throw new IllegalArgumentException("Invalid resident terrain pipeline");
-        int size = compat == null ? 136 : 144 + Math.multiplyExact(48, compat.instancedRoutes.size());
-        worldOrigin(compat);
-        var record = storage.commands.append(size);
-        if (compat != null) {
-            record.set(JAVA_LONG, 136, compat.instancedHandle);
+        if (!collectingWorldDraws())
+            throw new IllegalStateException("Terrain requires an open world collector");
+        if (compat != null)
             retain(compat);
-        }
-        record.set(JAVA_INT, 0, 15)
-        ;
-        record.set(JAVA_INT, 4, size)
-        ;
-        record.set(JAVA_INT, 68, 0)
-        ;
-        record.set(JAVA_INT, 8, view.id())
-        ;
-        record.set(JAVA_INT, 12, stage)
-        ;
-        record.set(JAVA_INT, 16, scissorX)
-        ;
-        record.set(JAVA_INT, 20, scissorY)
-        ;
-        record.set(JAVA_INT, 24, scissorW)
-        ;
-        record.set(JAVA_INT, 28, scissorH)
-        ;
-        for (int i = 0; i < 2; ++i) {
-            var pair = i == 0 ? atlas : light;
-            var image = (NativeTexture)pair.view().texture();
-            long at = 72 + 32L * i;
-            record.set(JAVA_LONG, at, image.handle())
-            ;
-            record.set(JAVA_INT, at + 12, 0)
-            ;
-            record.set(JAVA_INT, at + 8, RayniumSampler.flags(pair.sampler()))
-            ;
-            record.set(JAVA_INT, at + 16, pair.view().baseMipLevel())
-            ;
-            record.set(JAVA_INT, at + 20, pair.view().mipLevels())
-            ;
-            record.set(JAVA_FLOAT, at + 24, (float)pair.sampler().getMaxLod().orElse(1000))
-            ;
-            record.set(JAVA_INT, at + 28, pair.sampler().getMaxAnisotropy())
-            ;
-            retain(image);
-        }
-        writeTerrainInput(record, 0, bounds);
-        writeTerrainInput(record, 1, transmittance0);
-        writeTerrainInput(record, 2, transmittance1);
-        return record;
+        return storage.worlds.terrain(this, view.id(), stage, scissorX, scissorY, scissorW, scissorH, atlas, light, compat);
     }
 
     void markTerrainOverride(TerrainView view, int stage, boolean logicalIds) {
@@ -885,15 +720,6 @@ public final class CommandTape implements AutoCloseable {
             throw new IllegalArgumentException("Invalid terrain stage input");
         if (input != null)
             ((NativeTexture)input.texture()).checkRecordingOwner(renderer);
-    }
-    private void writeTerrainInput(MemorySegment record, int index, GpuTextureView input) {
-        var image = input == null ? null : (NativeTexture)input.texture();
-        record.set(JAVA_LONG, 32 + index * 8L, image == null ? 0 : image.handle())
-        ;
-        record.set(JAVA_INT, 56 + index * 4L, input == null ? 0 : input.baseMipLevel())
-        ;
-        if (image != null)
-            retain(image);
     }
     public long reserveInstanceUpload(long bytes, int alignment) {
         checkRecording();
@@ -917,43 +743,13 @@ public final class CommandTape implements AutoCloseable {
             throw new IllegalStateException("Invalid instanced geometry pipeline");
         if (instanceCount <= 0 || instanceStride <= 0 || runCount <= 0 || uploadOffset < 0 || pushLength < 0 || pushLength > push.length)
             throw new IllegalArgumentException("Invalid instanced geometry arguments");
-        int headerAndData = Math.addExact(64, Math.addExact(Math.multiplyExact(48, bindings), Math.multiplyExact(16, runCount)));
-        int size = (Math.addExact(headerAndData, pushLength) + 7) & ~7;
-        worldOrigin(pipeline);
-        var record = storage.commands.append(size);
+        if (!collectingWorldDraws())
+            throw new IllegalStateException("Instance batches require an open world collector");
         retain(pipeline);
-        record.set(JAVA_INT, 0, pipeline.worldAlternative ? 25 : 16)
-        ;
-        record.set(JAVA_INT, 4, size)
-        ;
-        record.set(JAVA_LONG, 8, pipeline.instancedHandle)
-        ;
-        record.set(JAVA_INT, 16, bindings)
-        ;
-        record.set(JAVA_INT, 20, runCount)
-        ;
-        record.set(JAVA_INT, 24, instanceCount)
-        ;
-        record.set(JAVA_INT, 28, instanceStride)
-        ;
-        record.set(JAVA_INT, 32, pushLength)
-        ;
-        record.set(JAVA_INT, 36, 0)
-        ;
-        record.set(JAVA_LONG, 40, uploadOffset)
-        ;
-        record.set(JAVA_INT, 48, x)
-        ;
-        record.set(JAVA_INT, 52, y)
-        ;
-        record.set(JAVA_INT, 56, width)
-        ;
-        record.set(JAVA_INT, 60, height)
-        ;
-        if (pushLength > 0)
-            MemorySegment.copy(push, 0, record, JAVA_BYTE, headerAndData, pushLength);
-        return record;
+        return storage.worlds.instances(pipeline, uploadOffset, instanceCount, instanceStride, runCount,
+                                        x, y, width, height, bindings, push, pushLength);
     }
+
     MemorySegment beginDraw(RayniumPipeline pipeline, int kind, int count, int instances, int first, int firstInstance, int baseVertex,
                             int x, int y, int width, int height, int bindings, byte[] push, int pushLength) {
         checkRecording();
@@ -961,46 +757,32 @@ public final class CommandTape implements AutoCloseable {
             throw new IllegalStateException("Invalid draw pipeline");
         if (pushLength < 0 || pushLength > push.length)
             throw new IllegalArgumentException("Invalid push constant length");
+        if (recordingWorldNode()) {
+            retain(pipeline);
+            return storage.worlds.draw(pipeline, kind, count, instances, first, firstInstance, baseVertex,
+                                       x, y, width, height, bindings, push, pushLength);
+        }
         int size = (Math.addExact(64 + Math.multiplyExact(48, bindings), pushLength) + 7) & ~7;
-        worldOrigin(pipeline);
-        var record = storage.commands.append(size);
+        var entry = storage.commands.append(size);
         retain(pipeline);
-        record.set(JAVA_INT, 0, pipeline.worldAlternative ? 24 : 14)
-        ;
-        record.set(JAVA_INT, 4, size)
-        ;
-        record.set(JAVA_LONG, 8, pipeline.handle)
-        ;
-        record.set(JAVA_INT, 16, kind)
-        ;
-        record.set(JAVA_INT, 20, count)
-        ;
-        record.set(JAVA_INT, 24, instances)
-        ;
-        record.set(JAVA_INT, 28, first)
-        ;
-        record.set(JAVA_INT, 32, firstInstance)
-        ;
-        record.set(JAVA_INT, 36, baseVertex)
-        ;
-        record.set(JAVA_INT, 40, x)
-        ;
-        record.set(JAVA_INT, 44, y)
-        ;
-        record.set(JAVA_INT, 48, width)
-        ;
-        record.set(JAVA_INT, 52, height)
-        ;
-        record.set(JAVA_INT, 56, bindings)
-        ;
-        record.set(JAVA_INT, 60, pushLength)
-        ;
+        entry.set(JAVA_INT, 0, 14);
+        entry.set(JAVA_INT, 4, size);
+        entry.set(JAVA_LONG, 8, pipeline.handle);
+        entry.set(JAVA_INT, 16, kind);
+        entry.set(JAVA_INT, 20, count);
+        entry.set(JAVA_INT, 24, instances);
+        entry.set(JAVA_INT, 28, first);
+        entry.set(JAVA_INT, 32, firstInstance);
+        entry.set(JAVA_INT, 36, baseVertex);
+        entry.set(JAVA_INT, 40, x);
+        entry.set(JAVA_INT, 44, y);
+        entry.set(JAVA_INT, 48, width);
+        entry.set(JAVA_INT, 52, height);
+        entry.set(JAVA_INT, 56, bindings);
+        entry.set(JAVA_INT, 60, pushLength);
         if (pushLength > 0)
-            MemorySegment.copy(push, 0, record, JAVA_BYTE, 64 + 48L * bindings, pushLength);
-        return record;
-    }
-    void discardLastRecord(MemorySegment record) {
-        storage.commands.used -= record.byteSize();
+            MemorySegment.copy(push, 0, entry, JAVA_BYTE, 64 + 48L * bindings, pushLength);
+        return entry.asSlice(64);
     }
     void validateBuffer(NativeBuffer buffer, long offset, long length, int uses) {
         buffer.checkRange(renderer, offset, length, uses);
@@ -1042,19 +824,13 @@ public final class CommandTape implements AutoCloseable {
         target.checkRange(renderer, offset, size, GpuBuffer.USAGE_COPY_DST);
         long upload = storage.uploads.used;
         storage.uploads.append(size).copyFrom(bytes);
-        var record = storage.commands.append(40);
-        record.set(JAVA_INT, 0, 8)
-        ;
-        record.set(JAVA_INT, 4, 40)
-        ;
-        record.set(JAVA_LONG, 8, target.handle())
-        ;
-        record.set(JAVA_LONG, 16, offset)
-        ;
-        record.set(JAVA_LONG, 24, size)
-        ;
-        record.set(JAVA_LONG, 32, upload)
-        ;
+        var entry = storage.commands.append(40);
+        entry.set(JAVA_INT, 0, 8);
+        entry.set(JAVA_INT, 4, 40);
+        entry.set(JAVA_LONG, 8, target.handle());
+        entry.set(JAVA_LONG, 16, offset);
+        entry.set(JAVA_LONG, 24, size);
+        entry.set(JAVA_LONG, 32, upload);
         retain(target);
     }
     public void copyBuffer(NativeBuffer source, long srcOffset, NativeBuffer target, long dstOffset, long size) {
@@ -1063,21 +839,14 @@ public final class CommandTape implements AutoCloseable {
         target.checkRange(renderer, dstOffset, size, GpuBuffer.USAGE_COPY_DST);
         if (source == target && srcOffset < dstOffset + size && dstOffset < srcOffset + size)
             throw new IllegalArgumentException("Overlapping buffer copy");
-        var record = storage.commands.append(48);
-        record.set(JAVA_INT, 0, 9)
-        ;
-        record.set(JAVA_INT, 4, 48)
-        ;
-        record.set(JAVA_LONG, 8, source.handle())
-        ;
-        record.set(JAVA_LONG, 16, target.handle())
-        ;
-        record.set(JAVA_LONG, 24, srcOffset)
-        ;
-        record.set(JAVA_LONG, 32, dstOffset)
-        ;
-        record.set(JAVA_LONG, 40, size)
-        ;
+        var entry = storage.commands.append(48);
+        entry.set(JAVA_INT, 0, 9);
+        entry.set(JAVA_INT, 4, 48);
+        entry.set(JAVA_LONG, 8, source.handle());
+        entry.set(JAVA_LONG, 16, target.handle());
+        entry.set(JAVA_LONG, 24, srcOffset);
+        entry.set(JAVA_LONG, 32, dstOffset);
+        entry.set(JAVA_LONG, 40, size);
         retain(source);
         retain(target);
     }
@@ -1104,30 +873,22 @@ public final class CommandTape implements AutoCloseable {
         if (pitch < row)
             throw new IllegalArgumentException("Invalid texture row pitch");
         buffer.checkRange(renderer, offset, (long)pitch * (image.height - 1) + row, toImage ? GpuBuffer.USAGE_COPY_SRC : GpuBuffer.USAGE_COPY_DST);
-        var record = command(toImage ? 10 : 11, 64, image);
-        record.set(JAVA_LONG, 40, buffer.handle())
-        ;
-        record.set(JAVA_LONG, 48, offset)
-        ;
-        record.set(JAVA_LONG, 56, pitch)
-        ;
+        var entry = command(toImage ? 10 : 11, 64, image);
+        entry.set(JAVA_LONG, 40, buffer.handle());
+        entry.set(JAVA_LONG, 48, offset);
+        entry.set(JAVA_LONG, 56, pitch);
         retain(buffer);
     }
     public void writeTimestamp(RayniumQueryPool pool, int index) {
         checkOutsideWorldDraws();
         pool.validateWrite(renderer, index);
-        var record = storage.commands.append(24);
-        record.set(JAVA_INT, 0, 7)
-        ;
-        record.set(JAVA_INT, 4, 24)
-        ;
-        record.set(JAVA_LONG, 8, pool.handle())
-        ;
-        record.set(JAVA_INT, 16, index)
-        ;
-        record.set(JAVA_INT, 20, 0)
-        ;
-        storage.queryWrites.append(16).copyFrom(record.asSlice(8, 16));
+        var entry = storage.commands.append(24);
+        entry.set(JAVA_INT, 0, 7);
+        entry.set(JAVA_INT, 4, 24);
+        entry.set(JAVA_LONG, 8, pool.handle());
+        entry.set(JAVA_INT, 16, index);
+        entry.set(JAVA_INT, 20, 0);
+        storage.queryWrites.append(16).copyFrom(entry.asSlice(8, 16));
         retain(pool);
         pool.written(index, submission);
     }
@@ -1147,14 +908,15 @@ public final class CommandTape implements AutoCloseable {
     }
     private NativeRenderer.PendingSubmit enqueue(boolean measure) {
         checkRecording();
-        if (worldFrameOpen) throw new IllegalStateException("Finish the world frame before submitting its tape");
+        if (recordingWorldNode())
+            throw new IllegalStateException("Finish the world frame before submitting its tape");
         if (rasterOpen)
             throw new IllegalStateException("Close the render pass before submission");
         boolean borrow = freeStorage != null && !externalView;
         NativeRenderer.PendingSubmit result;
         long start = terrainEvent == null ? 0 : System.nanoTime();
         try {
-            result = renderer.enqueueFrame(storage.commands.contents(), storage.uploads.contents(), storage.instanceUploads.contents(), surface, storage.views, measure, borrow, storage.captureIds.contents(), storage.queryWrites.contents());
+            result = renderer.enqueueFrame(storage.commands.contents(), storage.uploads.contents(), storage.instanceUploads.contents(), surface, storage.views, measure, borrow, storage.captureIds.contents(), storage.queryWrites.contents(), storage.worlds.freeze());
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;

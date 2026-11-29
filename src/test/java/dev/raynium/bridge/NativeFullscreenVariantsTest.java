@@ -1,6 +1,8 @@
 package dev.raynium.bridge;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
@@ -14,6 +16,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
 import dev.raynium.harness.catalog.VanillaPipelineCatalog;
+import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.HashSet;
@@ -28,6 +31,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.slf4j.LoggerFactory;
 
 @Tag("native")
 class NativeFullscreenVariantsTest {
@@ -35,13 +39,14 @@ class NativeFullscreenVariantsTest {
     private static final int PIXELS = SIZE * SIZE;
     private static final int STRIDE = PIXELS * 16;
     private static final float CLEAR_DEPTH = 0.125f;
-    @TempDir Path directory;
+    @TempDir
+    Path directory;
 
     @ParameterizedTest
     @EnumSource(NativeEnvironment.Backend.class)
     void comparesFullscreenColorAndDepthWithGlsl(NativeEnvironment.Backend api) throws Exception {
-        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), org.slf4j.LoggerFactory.getLogger("fullscreen"));
-             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), LoggerFactory.getLogger("fullscreen"));
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true, directory); var vanilla = new NativeRenderPearlTest.Sources();
              var incoming = texture(renderer, x -> (x % 3 == 0 ? 0 : 0x60000040) | 0x00102000);
              var bounds = texture(renderer, x -> 0xc080e010);
@@ -51,8 +56,7 @@ class NativeFullscreenVariantsTest {
              var incomingView = device.createTextureView(incoming); var boundsView = device.createTextureView(bounds);
              var accumulatedView = device.createTextureView(accumulated); var coeffView = device.createTextureView(coefficients); var zeroView = device.createTextureView(zeros);
              var projection = NativeWorldFeaturesTest.makeUbo(device, 64, b -> b.putMat4f(new Matrix4f().translation(0, 0, 0.5f)));
-             var lighting = NativeWorldFeaturesTest.makeUbo(device, 96, b -> b.putVec4(0.8f, 0.6f, 0.3f, 0.02f).putVec4(0.3f, 0.4f, 0, 0)
-                 .putVec4(1, 0.7f, 0.2f, 0).putVec4(0.4f, 0.7f, 1, 0).putVec4(0.07f, 0.1f, 0.14f, 0).putVec4(0.9f, 0.2f, 0.4f, 0));
+             var lighting = NativeWorldFeaturesTest.makeUbo(device, 96, b -> b.putVec4(0.8f, 0.6f, 0.3f, 0.02f).putVec4(0.3f, 0.4f, 0, 0).putVec4(1, 0.7f, 0.2f, 0).putVec4(0.4f, 0.7f, 1, 0).putVec4(0.07f, 0.1f, 0.14f, 0).putVec4(0.9f, 0.2f, 0.4f, 0));
              var sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty())) {
             var names = Set.of("BLIT_DEPTH", "BLIT_DEPTH_DURING_DEPTH_BOUNDS", "BLIT_DEPTH_BOUNDS", "INTEGRATE_DEPTH", "OIT_COMPOSITE", "OIT_DEPTH_BOUNDS_CULL", "LIGHTMAP");
             var seen = new HashSet<String>();
@@ -69,8 +73,9 @@ class NativeFullscreenVariantsTest {
     }
 
     private static NativeTexture texture(NativeRenderer renderer, IntUnaryOperator rgba) {
-        var data = java.nio.ByteBuffer.allocate(PIXELS * 4).order(ByteOrder.LITTLE_ENDIAN);
-        for (int i = 0; i < PIXELS; ++i) data.putInt(rgba.applyAsInt(i % SIZE));
+        var data = ByteBuffer.allocate(PIXELS * 4).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < PIXELS; ++i)
+            data.putInt(rgba.applyAsInt(i % SIZE));
         var texture = renderer.createTexture(SIZE, SIZE, 1, NativeTexture.Format.RGBA8);
         texture.upload(0, 0, 0, SIZE, SIZE, data.array());
         return texture;
@@ -93,8 +98,10 @@ class NativeFullscreenVariantsTest {
             var encoder = device.createCommandEncoder();
             for (int lane = 0; lane < 2; ++lane) {
                 var desc = RenderPassDescriptor.builder(() -> name);
-                if (hasColor) desc.withColorAttachment(colorView, Optional.of(new Vector4f(0)));
-                if (hasDepth) desc.withDepthAttachment(depthView, OptionalDouble.of(CLEAR_DEPTH));
+                if (hasColor)
+                    desc.withColorAttachment(colorView, Optional.of(new Vector4f(0)));
+                if (hasDepth)
+                    desc.withDepthAttachment(depthView, OptionalDouble.of(CLEAR_DEPTH));
                 try (var pass = encoder.createRenderPass(desc.build())) {
                     pass.setPipeline(lane == 0 ? reference : baked);
                     pass.setUniform("Projection", projection);
@@ -102,8 +109,10 @@ class NativeFullscreenVariantsTest {
                     images.forEach((key, view) -> pass.setUniform(key, view, sampler));
                     pass.draw(3, 1, 0, 0);
                 }
-                if (hasColor) encoder.copyTextureToBuffer(color, read, (2 * lane) * STRIDE, () -> {}, 0);
-                if (hasDepth) encoder.copyTextureToBuffer(depth, read, (2 * lane + 1) * STRIDE, () -> {}, 0);
+                if (hasColor)
+                    encoder.copyTextureToBuffer(color, read, (2 * lane) * STRIDE, () -> {}, 0);
+                if (hasDepth)
+                    encoder.copyTextureToBuffer(depth, read, (2 * lane + 1) * STRIDE, () -> {}, 0);
             }
             try (var fence = encoder.createFence()) {
                 encoder.submit();
@@ -127,8 +136,10 @@ class NativeFullscreenVariantsTest {
                         wrote |= a != CLEAR_DEPTH;
                     }
                     float first = bytes.getFloat(STRIDE);
-                    if (name.startsWith("BLIT_DEPTH")) assertEquals(0, first);
-                    if (name.equals("INTEGRATE_DEPTH") || name.equals("OIT_COMPOSITE")) assertEquals(CLEAR_DEPTH, first);
+                    if (name.startsWith("BLIT_DEPTH"))
+                        assertEquals(0, first);
+                    if (name.equals("INTEGRATE_DEPTH") || name.equals("OIT_COMPOSITE"))
+                        assertEquals(CLEAR_DEPTH, first);
                 }
                 assertTrue(wrote, name);
             }

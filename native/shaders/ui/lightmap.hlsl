@@ -1,6 +1,7 @@
+#include <core/platform.hlsli>
 #include "common/mc_screenquad.hlsli"
 
-[[vk::binding(0, 2)]] cbuffer LightmapInfo : register(b0, space2) {
+VK_BINDING(0, 2) cbuffer LightmapInfo : register(b0, space2) {
     float SkyFactor;
     float BlockFactor;
     float NightVisionFactor;
@@ -13,7 +14,7 @@
     float3 NightVisionColor;
 };
 
-struct LightmapPixel { float4 position : SV_Position; float2 uv : TEXCOORD0; };
+struct LightmapPixel { float4 position : SV_Position; VK_LOCATION(0) float2 uv : TEXCOORD0; };
 [shader("vertex")]
 LightmapPixel VSMain(uint vertex : SV_VertexID) {
     LightmapPixel output;
@@ -34,5 +35,5 @@ float4 PSMain(LightmapPixel input) : SV_Target0 {
     float peak = max(color.r, max(color.g, color.b));
     float inverse = 1 - peak;
     float scaled = 1 - inverse * inverse * inverse * inverse;
-    return float4(lerp(color, color * (scaled / peak), BrightnessFactor), 1);
+    return float4(lerp(color, color * (peak > 0 ? scaled / peak : 0), BrightnessFactor), 1);
 }

@@ -17,17 +17,19 @@ import org.spongepowered.asm.mixin.injection.At;
 @Mixin(PostChain.class)
 abstract class PostChainMixin {
     @WrapOperation(method = "load", at = @At(value = "INVOKE",
-        target = "Lnet/minecraft/client/renderer/PostChain;createPass(Lnet/minecraft/client/renderer/texture/TextureManager;Lnet/minecraft/client/renderer/PostChainConfig$Pass;Lnet/minecraft/resources/Identifier;)Lnet/minecraft/client/renderer/PostPass;"))
-    private static PostPass raynium$buildStage(TextureManager textures, PostChainConfig.Pass pass, Identifier location,
-            Operation<PostPass> original, @Local(argsOnly = true) PostChainConfig definition,
-            @Local(argsOnly = true) Identifier chain, @Local int index) {
+                                             target = "Lnet/minecraft/client/renderer/PostChain;createPass(Lnet/minecraft/client/renderer/texture/TextureManager;Lnet/minecraft/client/renderer/PostChainConfig$Pass;Lnet/minecraft/resources/Identifier;)Lnet/minecraft/client/renderer/PostPass;"))
+    private static PostPass
+    raynium$buildStage(TextureManager textures, PostChainConfig.Pass pass, Identifier location,
+                       Operation<PostPass> original, @Local(argsOnly = true) PostChainConfig definition,
+                       @Local(argsOnly = true) Identifier chain, @Local int index) {
         return ScopedValue.where(ShaderOrigins.BUILDING_POST_STAGE, new ShaderOrigins.PostStage(chain, definition, index))
             .call(() -> original.call(textures, pass, location));
     }
 
     @ModifyExpressionValue(method = "createPass", at = @At(value = "INVOKE",
-        target = "Lcom/mojang/renderpearl/api/pipeline/RenderPipeline$Builder;build()Lcom/mojang/renderpearl/api/pipeline/RenderPipeline;"))
-    private static RenderPipeline raynium$identifyStage(RenderPipeline pipeline, @Local(argsOnly = true) PostChainConfig.Pass pass) {
+                                                           target = "Lcom/mojang/renderpearl/api/pipeline/RenderPipeline$Builder;build()Lcom/mojang/renderpearl/api/pipeline/RenderPipeline;"))
+    private static RenderPipeline
+    raynium$identifyStage(RenderPipeline pipeline, @Local(argsOnly = true) PostChainConfig.Pass pass) {
         ShaderOrigins.recordPostPipeline(pipeline, pass);
         return pipeline;
     }

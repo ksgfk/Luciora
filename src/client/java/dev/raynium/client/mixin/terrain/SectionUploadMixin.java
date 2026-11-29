@@ -20,7 +20,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(SectionRenderDispatcher.class)
 abstract class SectionUploadMixin {
-    @Shadow @Final private Map<ChunkSectionLayer, SectionRenderDispatcher.SectionUberBuffers> chunkUberBuffers;
+    @Shadow
+    @Final
+    private Map<ChunkSectionLayer, SectionRenderDispatcher.SectionUberBuffers> chunkUberBuffers;
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void raynium$trackVertexAddresses(CallbackInfo ci) {

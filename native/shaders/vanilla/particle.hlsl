@@ -1,3 +1,4 @@
+#include <core/platform.hlsli>
 #pragma radray_keyword_group GEOMETRY "IMMEDIATE" "INSTANCED"
 #pragma radray_keyword_group PHASE "FORWARD" "BOUNDS" "TRANSMITTANCE" "ACCUMULATE"
 #define IMMEDIATE 0
@@ -8,23 +9,23 @@
 #define ACCUMULATE 3
 
 #include "common/mc_fog_oit.hlsli"
-[[vk::binding(5, 2)]] Texture2D<float4> Sampler2 : register(t5, space2);
-[[vk::binding(6, 2)]] SamplerState Sampler2State : register(s6, space2);
+VK_BINDING(5, 2) Texture2D<float4> Sampler2 : register(t5, space2);
+VK_BINDING(6, 2) SamplerState Sampler2State : register(s6, space2);
 
 struct Vertex {
 #if GEOMETRY == INSTANCED
-    float2 corner : TEXCOORD0;
-    float2 uvMask : TEXCOORD1;
-    float4 posScale : TEXCOORD2;
-    float4 rotation : TEXCOORD3;
-    float4 uvRect : TEXCOORD4;
-    float4 color : TEXCOORD5;
-    int2 light : TEXCOORD6;
+    VK_LOCATION(0) float2 corner : TEXCOORD0;
+    VK_LOCATION(1) float2 uvMask : TEXCOORD1;
+    VK_LOCATION(2) float4 posScale : TEXCOORD2;
+    VK_LOCATION(3) float4 rotation : TEXCOORD3;
+    VK_LOCATION(4) float4 uvRect : TEXCOORD4;
+    VK_LOCATION(5) float4 color : TEXCOORD5;
+    VK_LOCATION(6) int2 light : TEXCOORD6;
 #else
-    float3 position : TEXCOORD0;
-    float2 uv : TEXCOORD1;
-    float4 color : TEXCOORD2;
-    int2 light : TEXCOORD3;
+    VK_LOCATION(0) float3 position : TEXCOORD0;
+    VK_LOCATION(1) float2 uv : TEXCOORD1;
+    VK_LOCATION(2) float4 color : TEXCOORD2;
+    VK_LOCATION(3) int2 light : TEXCOORD3;
 #endif
 };
 

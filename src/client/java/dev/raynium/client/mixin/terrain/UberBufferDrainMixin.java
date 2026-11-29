@@ -2,8 +2,8 @@ package dev.raynium.client.mixin.terrain;
 
 import com.mojang.blaze3d.vertex.StagingBuffer;
 import com.mojang.blaze3d.vertex.UberGpuBuffer;
-import dev.raynium.client.terrain.TerrainDrain;
 import dev.raynium.client.terrain.PayloadOwner;
+import dev.raynium.client.terrain.TerrainDrain;
 import dev.raynium.client.terrain.TerrainVertexAddresses;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
@@ -20,8 +20,12 @@ abstract class UberBufferDrainMixin<T> implements TerrainDrain {
     @Shadow
     @Final
     private StagingBuffer stagingBuffer;
-    @Shadow @Final private int heapSize;
-    @Shadow @Final private int alignSize;
+    @Shadow
+    @Final
+    private int heapSize;
+    @Shadow
+    @Final
+    private int alignSize;
     @Shadow
     @Final
     private Object2ObjectOpenHashMap<T, UberGpuBuffer.StagedAllocationEntry<? extends T>> stagedAllocations;
@@ -36,8 +40,10 @@ abstract class UberBufferDrainMixin<T> implements TerrainDrain {
     private boolean raynium$largeTables;
     @Unique
     private int raynium$quietDrains;
-    @Unique private TerrainVertexAddresses<T> raynium$addresses;
-    @Unique private int raynium$layer;
+    @Unique
+    private TerrainVertexAddresses<T> raynium$addresses;
+    @Unique
+    private int raynium$layer;
 
     @Override
     public void raynium$trackVertices(int layer) {
@@ -47,7 +53,8 @@ abstract class UberBufferDrainMixin<T> implements TerrainDrain {
 
     @Inject(method = "removeAllocation", at = @At("HEAD"))
     private void raynium$removeAddress(T key, CallbackInfo ci) {
-        if (raynium$addresses != null) raynium$addresses.remove(key);
+        if (raynium$addresses != null)
+            raynium$addresses.remove(key);
     }
 
     @Inject(method = "close", at = @At("RETURN"))
@@ -78,18 +85,22 @@ abstract class UberBufferDrainMixin<T> implements TerrainDrain {
             raynium$clearTables(entries);
             return raynium$addresses != null && raynium$addresses.finishDrain();
         }
-        if (raynium$addresses != null) stagedAllocations.keySet().forEach(raynium$addresses::remove);
+        if (raynium$addresses != null)
+            stagedAllocations.keySet().forEach(raynium$addresses::remove);
         try {
             for (var entry : stagedAllocations.entrySet())
                 try (var staged = entry.getValue()) {
                     var key = entry.getKey();
-                    if (skippedStagedAllocations.contains(key)) continue;
+                    if (skippedStagedAllocations.contains(key))
+                        continue;
                     if (raynium$addresses != null) {
                         int base = raynium$addresses.allocate(key, staged.buffer().size());
-                        if (base < 0) continue;
+                        if (base < 0)
+                            continue;
                         if (key instanceof PayloadOwner owner && owner.raynium$payload() != null) {
                             var mesh = owner.raynium$payload().layers[raynium$layer];
-                            if (mesh != null) mesh.logicalBaseVertex = base;
+                            if (mesh != null)
+                                mesh.logicalBaseVertex = base;
                         }
                     }
                     runCallbackUnchecked(key, staged);

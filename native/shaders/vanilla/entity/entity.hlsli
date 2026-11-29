@@ -1,3 +1,4 @@
+#include <core/platform.hlsli>
 #define IMMEDIATE 0
 #define INSTANCED 1
 #define FORWARD 0
@@ -34,60 +35,60 @@
 
 #include "common/mc_fog_oit.hlsli"
 #if LIT
-[[vk::binding(5, 2)]] cbuffer Lighting : register(b5, space2) { float4 Light0; float4 Light1; };
+VK_BINDING(5, 2) cbuffer Lighting : register(b5, space2) { float4 Light0; float4 Light1; };
 #endif
 #if LIGHTMAP
-[[vk::binding(6, 2)]] Texture2D<float4> Sampler2 : register(t6, space2);
-[[vk::binding(7, 2)]] SamplerState Sampler2State : register(s7, space2);
+VK_BINDING(6, 2) Texture2D<float4> Sampler2 : register(t6, space2);
+VK_BINDING(7, 2) SamplerState Sampler2State : register(s7, space2);
 #endif
 #if OVERLAY
-[[vk::binding(8, 2)]] Texture2D<float4> Sampler1 : register(t8, space2);
+VK_BINDING(8, 2) Texture2D<float4> Sampler1 : register(t8, space2);
 #endif
 #if STYLE == DISSOLVING
-[[vk::binding(9, 2)]] Texture2D<float4> DissolveMaskSampler : register(t9, space2);
-[[vk::binding(10, 2)]] SamplerState DissolveMaskSamplerState : register(s10, space2);
+VK_BINDING(9, 2) Texture2D<float4> DissolveMaskSampler : register(t9, space2);
+VK_BINDING(10, 2) SamplerState DissolveMaskSamplerState : register(s10, space2);
 #endif
 #if GLINT
-[[vk::binding(11, 2)]] cbuffer Globals : register(b11, space2) { float GlintAlpha : packoffset(c0.w); };
-[[vk::binding(12, 2)]] Texture2D<float4> GlintSampler : register(t12, space2);
-[[vk::binding(13, 2)]] SamplerState GlintSamplerState : register(s13, space2);
+VK_BINDING(11, 2) cbuffer Globals : register(b11, space2) { float GlintAlpha : packoffset(c0.w); };
+VK_BINDING(12, 2) Texture2D<float4> GlintSampler : register(t12, space2);
+VK_BINDING(13, 2) SamplerState GlintSamplerState : register(s13, space2);
 #endif
 
 struct EntityVertex {
 #if GEOMETRY == INSTANCED
-    float3 local : TEXCOORD0;
-    float2 uv : TEXCOORD1;
-    float4 row0 : TEXCOORD3;
-    float4 row1 : TEXCOORD4;
-    float4 row2 : TEXCOORD5;
-    float4 color : TEXCOORD6;
+    VK_LOCATION(0) float3 local : TEXCOORD0;
+    VK_LOCATION(1) float2 uv : TEXCOORD1;
+    VK_LOCATION(3) float4 row0 : TEXCOORD3;
+    VK_LOCATION(4) float4 row1 : TEXCOORD4;
+    VK_LOCATION(5) float4 row2 : TEXCOORD5;
+    VK_LOCATION(6) float4 color : TEXCOORD6;
 #if LIT
-    float4 localNormal : TEXCOORD2;
-    float4 normalX : TEXCOORD9;
-    float4 normalY : TEXCOORD10;
-    float4 normalZ : TEXCOORD11;
+    VK_LOCATION(2) float4 localNormal : TEXCOORD2;
+    VK_LOCATION(9) float4 normalX : TEXCOORD9;
+    VK_LOCATION(10) float4 normalY : TEXCOORD10;
+    VK_LOCATION(11) float4 normalZ : TEXCOORD11;
 #endif
 #if OVERLAY
-    int2 overlay : TEXCOORD7;
+    VK_LOCATION(7) int2 overlay : TEXCOORD7;
 #endif
 #if LIGHTMAP
-    int2 light : TEXCOORD8;
+    VK_LOCATION(8) int2 light : TEXCOORD8;
 #endif
 #else
-    float3 position : TEXCOORD0;
-    float4 color : TEXCOORD1;
-    float2 uv : TEXCOORD2;
+    VK_LOCATION(0) float3 position : TEXCOORD0;
+    VK_LOCATION(1) float4 color : TEXCOORD1;
+    VK_LOCATION(2) float2 uv : TEXCOORD2;
 #if OVERLAY
-    int2 overlay : TEXCOORD3;
+    VK_LOCATION(3) int2 overlay : TEXCOORD3;
 #endif
 #if LIGHTMAP
-    int2 light : TEXCOORD4;
+    VK_LOCATION(4) int2 light : TEXCOORD4;
 #endif
 #if LIT
-    float3 normal : TEXCOORD5;
+    VK_LOCATION(5) float3 normal : TEXCOORD5;
 #endif
 #if STYLE == CUTOUT_GLINT_SPECIAL
-    float2 glintUv : TEXCOORD6;
+    VK_LOCATION(6) float2 glintUv : TEXCOORD6;
 #endif
 #endif
 };
@@ -95,16 +96,16 @@ struct EntityVertex {
 struct EntityPixel {
     Pixel base;
 #if PER_FACE
-    float4 backColor : TEXCOORD2;
+    VK_LOCATION(3) float4 backColor : TEXCOORD2;
 #endif
 #if LIGHTMAP
-    float4 light : TEXCOORD3;
+    VK_LOCATION(4) float4 light : TEXCOORD3;
 #endif
 #if OVERLAY
-    float4 overlay : TEXCOORD4;
+    VK_LOCATION(5) float4 overlay : TEXCOORD4;
 #endif
 #if GLINT
-    float2 glintUv : TEXCOORD5;
+    VK_LOCATION(6) float2 glintUv : TEXCOORD5;
 #endif
 };
 
@@ -117,8 +118,11 @@ float4 litColor(float2 light, float4 color) {
 EntityPixel VSMain(EntityVertex input) {
     EntityPixel output;
 #if GEOMETRY == INSTANCED
-    float4 local = float4(input.local, 1);
-    float3 position = float3(dot(input.row0, local), dot(input.row1, local), dot(input.row2, local));
+    // Match the rounded steps of the default JOML position transform before projection.
+    precise float3 position = float3(
+        input.row0.x * input.local.x + (input.row0.y * input.local.y + (input.row0.z * input.local.z + input.row0.w)),
+        input.row1.x * input.local.x + (input.row1.y * input.local.y + (input.row1.z * input.local.z + input.row1.w)),
+        input.row2.x * input.local.x + (input.row2.y * input.local.y + (input.row2.z * input.local.z + input.row2.w)));
 #if LIT
     float3 normal = input.localNormal.x * input.normalX.xyz + input.localNormal.y * input.normalY.xyz + input.localNormal.z * input.normalZ.xyz;
 #endif

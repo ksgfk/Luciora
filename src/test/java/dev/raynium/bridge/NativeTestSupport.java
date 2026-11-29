@@ -1,6 +1,7 @@
 package dev.raynium.bridge;
 
 import dev.raynium.client.renderpearl.CommandTape;
+import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
@@ -13,6 +14,7 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Proxy;
 import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -27,24 +29,30 @@ final class NativeTestSupport implements AutoCloseable {
         var paths = new LinkedHashSet<String>();
         for (var loader = main.getClassLoader(); loader != null; loader = loader.getParent()) {
             if (loader instanceof URLClassLoader urls) {
-                for (var url : urls.getURLs()) if (url.getProtocol().equals("file")) paths.add(Path.of(url.toURI()).toString());
+                for (var url : urls.getURLs())
+                    if (url.getProtocol().equals("file"))
+                        paths.add(Path.of(url.toURI()).toString());
             }
         }
         paths.add(System.getProperty("java.class.path"));
         Path arguments = directory.resolve("child.args"), output = directory.resolve(name + ".log");
-        Files.writeString(arguments, "-classpath\n\"" + String.join(java.io.File.pathSeparator, paths).replace('\\', '/') + "\"\n");
+        Files.writeString(arguments, "-classpath\n\"" + String.join(File.pathSeparator, paths).replace('\\', '/') + "\"\n");
         var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(),
-            "--enable-native-access=ALL-UNNAMED", "-Draynium.rhi.validation=" + validation()));
-        if (selectNativeDirectory) command.add("-Draynium.native.dir=" + System.getProperty("raynium.native.dir"));
+                                              "--enable-native-access=ALL-UNNAMED", "-Draynium.rhi.validation=" + validation()));
+        if (selectNativeDirectory)
+            command.add("-Draynium.native.dir=" + System.getProperty("raynium.native.dir"));
         command.add("@" + arguments);
         command.add(main.getName());
         command.addAll(args);
         var child = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output.toFile()).start();
         try {
-            if (!child.waitFor(60, TimeUnit.SECONDS)) throw new AssertionError(name + " timed out");
-            if (child.exitValue() != 0) throw new AssertionError(new String(Files.readAllBytes(output), java.nio.charset.StandardCharsets.UTF_8));
+            if (!child.waitFor(60, TimeUnit.SECONDS))
+                throw new AssertionError(name + " timed out");
+            if (child.exitValue() != 0)
+                throw new AssertionError(new String(Files.readAllBytes(output), StandardCharsets.UTF_8));
         } finally {
-            if (child.isAlive()) child.destroyForcibly().waitFor();
+            if (child.isAlive())
+                child.destroyForcibly().waitFor();
         }
     }
 
@@ -63,7 +71,7 @@ final class NativeTestSupport implements AutoCloseable {
     }
 
     static NativeShaderPack shaders() {
-        try (var input = NativeTestSupport.class.getResourceAsStream("/assets/raynium/shaderpacks/default.rnsp")) {
+        try (var input = NativeTestSupport.class.getResourceAsStream("/" + NativeShaderPack.DEFAULT_SRP)) {
             if (input == null)
                 throw new IllegalStateException("Missing test shader pack");
             return NativeShaderPack.read(input);

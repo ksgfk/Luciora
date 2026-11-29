@@ -1,6 +1,8 @@
 package dev.raynium.bridge;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.blaze3d.framegraph.FrameGraphBuilder;
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
@@ -13,7 +15,6 @@ import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.raynium.client.pipeline.WorldFrameGraph;
-import dev.raynium.client.pipeline.WorldRenderPassScope;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
 import java.nio.ByteOrder;
 import java.nio.file.Path;
@@ -32,14 +33,19 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 @Tag("native")
 class NativeWorldFrameGraphTest {
-    @TempDir Path directory;
+    @TempDir
+    Path directory;
     private static final int USAGE = GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC |
                                      GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING;
 
     private static ResourceHandle<GpuTexture> target(String name, GpuFormat format, FrameGraphBuilder graph, WorldFrameGraph world, RayniumGpuDevice device) {
         var descriptor = new ResourceDescriptor<GpuTexture>() {
-            public GpuTexture allocate() { return device.createTexture(name, USAGE, format, 2, 1, 1, 1); }
-            public void free(GpuTexture texture) { texture.close(); }
+            public GpuTexture allocate() {
+                return device.createTexture(name, USAGE, format, 2, 1, 1, 1);
+            }
+            public void free(GpuTexture texture) {
+                texture.close();
+            }
         };
         var handle = graph.createInternal(name, descriptor);
         world.offerLocal(handle, descriptor, () -> device.nativeRenderer().createFrameAttachment(name, format, 2, 1));
@@ -51,7 +57,7 @@ class NativeWorldFrameGraphTest {
     void localColorAndDepthAreSampledWhileSharedOitSurvivesExternalFence(NativeEnvironment.Backend api) throws Exception {
         var depthShader = Identifier.withDefaultNamespace("shaders/core/blit_depth.fsh");
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
-             var runtime = env.createRuntime(); var renderer = runtime.createSrpRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true, directory); var vanilla = new NativeRenderPearlTest.Sources();
              var override = new NativeRenderPearlTest.Sources(Map.of(depthShader, "#version 450\nvoid main(){gl_FragDepth=0.625;}"));
              var writeDepth = device.compilePipeline(RenderPipelines.BLIT_DEPTH, override, Runnable::run).join().finishCompile();
@@ -62,7 +68,9 @@ class NativeWorldFrameGraphTest {
              var mainView = device.createTextureView(color); var depthView = device.createTextureView(depth);
              var sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty());
              var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 4096)) {
-            assertNotNull(writeDepth); assertNotNull(sampleDepth); assertNotNull(sampleColor);
+            assertNotNull(writeDepth);
+            assertNotNull(sampleDepth);
+            assertNotNull(sampleColor);
             var graph = new FrameGraphBuilder();
             var world = new WorldFrameGraph(graph);
             var encoder = device.createCommandEncoder();
@@ -85,36 +93,55 @@ class NativeWorldFrameGraphTest {
                 assertEquals(0, ((NativeTexture)coeff.get()).flags() & NativeTexture.FRAME_LOCAL);
                 encoder.clearColorTexture(input.get(), new Vector4f(0.75f, 0.5f, 0.25f, 1));
                 try (var boundsView = device.createTextureView(input.get()); var patchView = device.createTextureView(patch.get())) {
-                    try (var pass = WorldRenderPassScope.open(() -> encoder.createRenderPass(RenderPassDescriptor.builder(() -> "private bounds").withColorAttachment(mainView, Optional.empty()).build()))) {
-                        pass.setPipeline(sampleColor); pass.setUniform("InSampler", boundsView, sampler); pass.draw(3, 1, 0, 0);
+                    var descriptor = RenderPassDescriptor.builder(() -> "private bounds").withColorAttachment(mainView, Optional.empty()).build();
+                    try (var pass = encoder.createRenderPass(descriptor)) {
+                        pass.setPipeline(sampleColor);
+                        pass.setUniform("InSampler", boundsView, sampler);
+                        pass.draw(3, 1, 0, 0);
                     }
                     encoder.copyTextureToTexture(drawn.get(), coeff.get(), 0, 0, 0, 0, 0, 1, 1);
                     try (var pass = encoder.createRenderPass(RenderPassDescriptor.builder(() -> "resource pack water patch")
-                            .withDepthAttachment(patchView, OptionalDouble.of(0)).build())) {
-                        pass.setPipeline(writeDepth); pass.draw(3, 1, 0, 0);
+                                                                 .withDepthAttachment(patchView, OptionalDouble.of(0))
+                                                                 .build())) {
+                        pass.setPipeline(writeDepth);
+                        pass.draw(3, 1, 0, 0);
                     }
                     try (var pass = encoder.createRenderPass(RenderPassDescriptor.builder(() -> "read water patch")
-                            .withDepthAttachment(depthView, OptionalDouble.of(0)).build())) {
-                        pass.setPipeline(sampleDepth); pass.setUniform("InSampler", patchView, sampler); pass.draw(3, 1, 0, 0);
+                                                                 .withDepthAttachment(depthView, OptionalDouble.of(0))
+                                                                 .build())) {
+                        pass.setPipeline(sampleDepth);
+                        pass.setUniform("InSampler", patchView, sampler);
+                        pass.draw(3, 1, 0, 0);
                     }
                 }
             });
-            stage.executes(() -> device.recordWorldFrame(RenderPassDescriptor.builder(() -> "world").withColorAttachment(mainView).withDepthAttachment(depthView).build(), stages));
+            stage.executes(stages);
             var after = graph.addPass("external reader");
-            after.reads(drawn); after.reads(coeff);
+            after.reads(drawn);
+            after.reads(coeff);
             var destination = after.readsAndWrites(sink);
             after.executes(() -> {
                 for (int batch = 0; batch < 2; ++batch) {
                     encoder.copyTextureToBuffer(drawn.get(), destination.get(), batch * 1536, () -> {}, 0);
                     encoder.copyTextureToBuffer(coeff.get(), destination.get(), batch * 1536 + 512, () -> {}, 0);
                     encoder.copyTextureToBuffer(depth, destination.get(), batch * 1536 + 1024, () -> {}, 0);
-                    try (var fence = encoder.createFence()) { encoder.submit(); assertTrue(fence.awaitCompletion(-1)); }
+                    try (var fence = encoder.createFence()) {
+                        encoder.submit();
+                        assertTrue(fence.awaitCompletion(-1));
+                    }
                 }
             });
             var acquired = new ArrayList<String>();
             graph.execute(GraphicsResourceAllocator.UNPOOLED, new FrameGraphBuilder.Inspector() {
-                @Override public void beforeExecutePass(String name) { if (name.equals("external writer")) world.bindLocalAttachments(); }
-                @Override public void acquireResource(String name) { acquired.add(name); }
+                @Override
+                public void beforeExecutePass(String name) {
+                    if (name.equals("external writer"))
+                        world.bindLocalAttachments();
+                }
+                @Override
+                public void acquireResource(String name) {
+                    acquired.add(name);
+                }
             });
             assertEquals(List.of("transmittance"), acquired);
             try (var mapped = read.slice().map(true, false)) {

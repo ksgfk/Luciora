@@ -1,7 +1,8 @@
+#include <core/platform.hlsli>
 #include "screen.hlsli"
 
-[[vk::binding(0, 2)]] Texture2D<float4> SceneColor : register(t0, space2);
-[[vk::binding(1, 2)]] cbuffer OutputParameters : register(b1, space2) {
+VK_BINDING(0, 2) Texture2D<float4> SceneColor : register(t0, space2);
+VK_BINDING(1, 2) cbuffer OutputParameters : register(b1, space2) {
     int4 OutputRegion;
 };
 

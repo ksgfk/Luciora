@@ -1,10 +1,11 @@
+#include <core/platform.hlsli>
 #include "common/mc_transforms.hlsli"
-[[vk::binding(2, 2)]] TextureCube<float4> Sampler0 : register(t2, space2);
-[[vk::binding(3, 2)]] SamplerState Sampler0State : register(s3, space2);
-struct PanoramaPixel { float4 position : SV_Position; float3 direction : TEXCOORD0; };
+VK_BINDING(2, 2) TextureCube<float4> Sampler0 : register(t2, space2);
+VK_BINDING(3, 2) SamplerState Sampler0State : register(s3, space2);
+struct PanoramaPixel { float4 position : SV_Position; VK_LOCATION(0) float3 direction : TEXCOORD0; };
 
 [shader("vertex")]
-PanoramaPixel VSMain(float3 position : TEXCOORD0) {
+PanoramaPixel VSMain(VK_LOCATION(0) float3 position : TEXCOORD0) {
     PanoramaPixel output;
     output.position = mcClipPosition(position);
     output.direction = position;

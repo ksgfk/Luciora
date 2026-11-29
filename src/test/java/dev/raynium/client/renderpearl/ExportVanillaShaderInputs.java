@@ -48,7 +48,8 @@ public final class ExportVanillaShaderInputs implements ShaderSource {
             var fields = new TreeSet<String>();
             for (var entry : entries) {
                 for (String name : entry.names()) {
-                    if (!name.contains(":")) fields.add(name.split("/", 2)[0]);
+                    if (!name.contains(":"))
+                        fields.add(name.split("/", 2)[0]);
                 }
                 source.index(entry.pipeline());
             }
@@ -66,8 +67,7 @@ public final class ExportVanillaShaderInputs implements ShaderSource {
                         var stage = pass.getAsJsonObject();
                         var fs = Identifier.parse(stage.get("fragment_shader").getAsString());
                         var vs = Identifier.parse(stage.get("vertex_shader").getAsString());
-                        source.index(RenderPipeline.builder(RenderPipelines.POST_PROCESSING_SNIPPET).withLocation(fs)
-                            .withVertexShader(vs).withFragmentShader(fs).withColorTargetState(ColorTargetState.DEFAULT).build());
+                        source.index(RenderPipeline.builder(RenderPipelines.POST_PROCESSING_SNIPPET).withLocation(fs).withVertexShader(vs).withFragmentShader(fs).withColorTargetState(ColorTargetState.DEFAULT).build());
                     }
                 }
             }
@@ -89,10 +89,11 @@ public final class ExportVanillaShaderInputs implements ShaderSource {
     // Program keys include the full expanded stages. The shaderc callbacks below track only active includes.
     private String expand(Identifier file, Set<Identifier> stack) {
         String cached = expanded.get(file);
-        if (cached != null) return cached;
-        if (!stack.add(file)) throw new IllegalArgumentException("Recursive include at " + file);
-        String result = INCLUDE.matcher(read(file)).replaceAll(m -> Matcher.quoteReplacement(
-            expand(Identifier.parse(m.group(1)).withPrefix("shaders/include/"), stack)));
+        if (cached != null)
+            return cached;
+        if (!stack.add(file))
+            throw new IllegalArgumentException("Recursive include at " + file);
+        String result = INCLUDE.matcher(read(file)).replaceAll(m -> Matcher.quoteReplacement(expand(Identifier.parse(m.group(1)).withPrefix("shaders/include/"), stack)));
         stack.remove(file);
         expanded.put(file, result);
         return result;
@@ -103,7 +104,8 @@ public final class ExportVanillaShaderInputs implements ShaderSource {
         var fs = pipeline.getShaders().get(ShaderType.FRAGMENT);
         var defines = pipeline.getShaderDefines();
         String signature = RayniumPrograms.key(vs.toString(), fs.toString(), defines);
-        if (variants.containsKey(signature)) return;
+        if (variants.containsKey(signature))
+            return;
         String vertex = getShader(vs, ShaderType.VERTEX), fragment = getShader(fs, ShaderType.FRAGMENT);
         var active = GlslInputs.preprocess(pipeline, this, vertex, fragment).includes();
         var vsFile = ShaderType.VERTEX.idConverter().idToFile(vs);

@@ -1,3 +1,4 @@
+#include <core/platform.hlsli>
 #define FORWARD 0
 #define BOUNDS 1
 #define TRANSMITTANCE 2
@@ -5,15 +6,13 @@
 #define MC_UNFOGGED
 #define MC_PIXEL_FOG_DISTANCE
 #include "common/mc_fog_oit.hlsli"
-[[vk::binding(5, 2)]] cbuffer CloudInfo : register(b5, space2) {
+VK_BINDING(5, 2) cbuffer CloudInfo : register(b5, space2) {
     float4 CloudColor;
     float3 CloudOffset;
     float3 CellSize;
 };
-#ifdef __spirv__
-[[vk::image_format("r8i")]]
-#endif
-[[vk::binding(6, 2)]] Buffer<int> CloudFaces : register(t6, space2);
+VK_IMAGE_FORMAT("r8i")
+VK_BINDING(6, 2) Buffer<int> CloudFaces : register(t6, space2);
 #ifndef __spirv__
 cbuffer RnDrawBases : register(b1, space3) { int RnFirstVertex; uint RnFirstInstance; };
 #endif

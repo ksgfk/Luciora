@@ -13,6 +13,7 @@ import net.minecraft.client.renderer.state.OptionsRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.util.Util;
 import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 public final class TerrainCapture {
     private static final long TIME_ORIGIN_MS = Util.getMillis();
     private static final class Events {
@@ -200,7 +201,9 @@ public final class TerrainCapture {
             hasProjection = true;
         }
     }
-    public static org.joml.Matrix4fc worldProjection() { return hasProjection ? capturedProjection : null; }
+    public static Matrix4fc worldProjection() {
+        return hasProjection ? capturedProjection : null;
+    }
     public static void removed(SectionPayload payload) {
         var current = events;
         if (active && payload != null && payload.epoch == current.epoch)

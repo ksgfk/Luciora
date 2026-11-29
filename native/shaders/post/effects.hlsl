@@ -1,3 +1,4 @@
+#include <core/platform.hlsli>
 #pragma radray_keyword_group EFFECT "BITS" "BLIT" "BOX_BLUR" "COLOR_CONVOLVE" "OUTLINE_BLUR" "SOBEL" "INVERT" "SPIDERCLIP"
 #define BITS 0
 #define BLIT 1
@@ -8,39 +9,39 @@
 #define INVERT 6
 #define SPIDERCLIP 7
 
-[[vk::binding(0, 2)]] Texture2D<float4> InSampler : register(t0, space2);
-[[vk::binding(1, 2)]] SamplerState InSamplerState : register(s1, space2);
-[[vk::binding(2, 2)]] cbuffer SamplerInfo : register(b2, space2) {
+VK_BINDING(0, 2) Texture2D<float4> InSampler : register(t0, space2);
+VK_BINDING(1, 2) SamplerState InSamplerState : register(s1, space2);
+VK_BINDING(2, 2) cbuffer SamplerInfo : register(b2, space2) {
     float2 OutSize;
     float2 InSize;
 };
 #include "common/mc_screenquad.hlsli"
 
 #if EFFECT == BITS
-[[vk::binding(3, 2)]] cbuffer BitsConfig : register(b3, space2) { float Resolution; float MosaicSize; };
+VK_BINDING(3, 2) cbuffer BitsConfig : register(b3, space2) { float Resolution; float MosaicSize; };
 #elif EFFECT == BLIT
-[[vk::binding(4, 2)]] cbuffer BlitConfig : register(b4, space2) { float4 ColorModulate; };
+VK_BINDING(4, 2) cbuffer BlitConfig : register(b4, space2) { float4 ColorModulate; };
 #elif EFFECT == BOX_BLUR || EFFECT == OUTLINE_BLUR
-[[vk::binding(5, 2)]] cbuffer BlurConfig : register(b5, space2) { float2 BlurDir; float Radius; };
+VK_BINDING(5, 2) cbuffer BlurConfig : register(b5, space2) { float2 BlurDir; float Radius; };
 #if EFFECT == BOX_BLUR
-[[vk::binding(6, 2)]] cbuffer Globals : register(b6, space2) { int MenuBlurRadius : packoffset(c2.z); };
+VK_BINDING(6, 2) cbuffer Globals : register(b6, space2) { int MenuBlurRadius : packoffset(c2.z); };
 #endif
 #elif EFFECT == COLOR_CONVOLVE
-[[vk::binding(7, 2)]] cbuffer ColorConfig : register(b7, space2) { float4 RedMatrix; float4 GreenMatrix; float4 BlueMatrix; };
+VK_BINDING(7, 2) cbuffer ColorConfig : register(b7, space2) { float4 RedMatrix; float4 GreenMatrix; float4 BlueMatrix; };
 #elif EFFECT == INVERT
-[[vk::binding(8, 2)]] cbuffer InvertConfig : register(b8, space2) { float InverseAmount; };
+VK_BINDING(8, 2) cbuffer InvertConfig : register(b8, space2) { float InverseAmount; };
 #elif EFFECT == SPIDERCLIP
-[[vk::binding(9, 2)]] Texture2D<float4> BlurSampler : register(t9, space2);
-[[vk::binding(10, 2)]] SamplerState BlurSamplerState : register(s10, space2);
-[[vk::binding(11, 2)]] cbuffer RotScaleConfig : register(b11, space2) { float2 InScale; float2 InOffset; float InRotation; };
-[[vk::binding(12, 2)]] cbuffer SpiderConfig : register(b12, space2) { float4 Scissor; float4 Vignette; };
+VK_BINDING(9, 2) Texture2D<float4> BlurSampler : register(t9, space2);
+VK_BINDING(10, 2) SamplerState BlurSamplerState : register(s10, space2);
+VK_BINDING(11, 2) cbuffer RotScaleConfig : register(b11, space2) { float2 InScale; float2 InOffset; float InRotation; };
+VK_BINDING(12, 2) cbuffer SpiderConfig : register(b12, space2) { float4 Scissor; float4 Vignette; };
 #endif
 
 struct PostPixel {
     float4 position : SV_Position;
-    float2 uv : TEXCOORD0;
+    VK_LOCATION(0) float2 uv : TEXCOORD0;
 #if EFFECT == SPIDERCLIP
-    float2 scaled : TEXCOORD1;
+    VK_LOCATION(1) float2 scaled : TEXCOORD1;
 #endif
 };
 

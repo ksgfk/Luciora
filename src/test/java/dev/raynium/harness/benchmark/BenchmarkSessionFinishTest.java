@@ -61,7 +61,7 @@ class BenchmarkSessionFinishTest {
     void failedRendererStillWritesResultAndStops(Failure fault) throws IOException {
         var payload = new NativeLibraryLocator(directory, null).locate().orElseThrow();
         var session = session();
-        try (var input = getClass().getResourceAsStream("/assets/raynium/shaderpacks/default.rnsp");
+        try (var input = getClass().getResourceAsStream("/" + NativeShaderPack.DEFAULT_SRP);
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, Boolean.getBoolean("raynium.rhi.validation"), LoggerFactory.getLogger(getClass()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.read(input), NativeRenderer.SubmissionMode.AUTO);
              var arena = Arena.ofConfined(); var tape = new CommandTape(renderer)) {

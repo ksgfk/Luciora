@@ -3,17 +3,24 @@ package dev.raynium.client.renderpearl;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.GpuFormat;
-import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
+import dev.raynium.client.pipeline.WorldAttachment;
+import dev.raynium.client.pipeline.WorldFrameGraph;
+import dev.raynium.client.pipeline.WorldOitCollector;
+import dev.raynium.client.pipeline.WorldRenderQueue;
 import dev.raynium.client.world.WorldModelCaptureScope;
 import java.io.IOException;
-import java.lang.foreign.ValueLayout;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -31,6 +38,7 @@ import net.minecraft.client.renderer.oit.OitRenderPassProvider;
 import net.minecraft.client.renderer.oit.OitStage;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.shapes.Shapes;
+import org.joml.Vector4f;
 
 /** Loaded as a separate Fabric mod by tools/test_shader_origins.py. */
 public final class ShaderOriginsGameProbe implements ClientModInitializer {
@@ -42,7 +50,8 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (!client.isGameLoadFinished() || started) return;
+            if (!client.isGameLoadFinished() || started)
+                return;
             started = true;
             try {
                 var registered = RenderPipelines.register(cloneEntity("registered"));
@@ -55,24 +64,24 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
                 repository.reload();
                 require(repository.addPack(BLUE_PACK), "select blue ZIP");
                 client.reloadResourcePacks().thenComposeAsync(ignored -> {
-                    verify(client, registered, lazy, true);
-                    verifyMarker(1, 0x0000ff);
-                    require(repository.removePack(BLUE_PACK) && repository.addPack(GREEN_PACK), "select green ZIP");
-                    return client.reloadResourcePacks();
-                }, client).thenComposeAsync(ignored -> {
-                    verify(client, registered, lazy, true);
-                    verifyMarker(2, 0x00ff00);
-                    require(repository.removePack(GREEN_PACK), "deselect ZIP");
-                    return client.reloadResourcePacks();
-                }, client).thenAcceptAsync(ignored -> {
-                    verify(client, registered, lazy, false);
-                    verifyMarker(3, 0xff0000);
-                    try {
-                        Files.writeString(client.gameDirectory.toPath().resolve("shader-origins.ok"), "default red, ZIP blue, ZIP green, restored red");
-                    } catch (IOException e) {
-                        throw new IllegalStateException(e);
-                    }
-                }, client).whenCompleteAsync((ignored, error) -> finish(client, error), client);
+                                                verify(client, registered, lazy, true);
+                                                verifyMarker(1, 0x0000ff);
+                                                require(repository.removePack(BLUE_PACK) && repository.addPack(GREEN_PACK), "select green ZIP");
+                                                return client.reloadResourcePacks();
+                                            }, client).thenComposeAsync(ignored -> {
+                                                          verify(client, registered, lazy, true);
+                                                          verifyMarker(2, 0x00ff00);
+                                                          require(repository.removePack(GREEN_PACK), "deselect ZIP");
+                                                          return client.reloadResourcePacks();
+                                                      }, client).thenAcceptAsync(ignored -> {
+                                                                    verify(client, registered, lazy, false);
+                                                                    verifyMarker(3, 0xff0000);
+                                                                    try {
+                                                                        Files.writeString(client.gameDirectory.toPath().resolve("shader-origins.ok"), "default red, ZIP blue, ZIP green, restored red");
+                                                                    } catch (IOException e) {
+                                                                        throw new IllegalStateException(e);
+                                                                    }
+                                                                }, client).whenCompleteAsync((ignored, error) -> finish(client, error), client);
             } catch (Throwable error) {
                 finish(client, error);
             }
@@ -80,8 +89,7 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
     }
 
     private static RenderPipeline cloneEntity(String name) {
-        return RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET).withLocation(Identifier.fromNamespaceAndPath("raynium_origin_test", name))
-            .withBindGroupLayout(BindGroupLayouts.SAMPLER1).withColorTargetState(ColorTargetState.DEFAULT).build();
+        return RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET).withLocation(Identifier.fromNamespaceAndPath("raynium_origin_test", name)).withBindGroupLayout(BindGroupLayouts.SAMPLER1).withColorTargetState(ColorTargetState.DEFAULT).build();
     }
 
     private static void verify(Minecraft client, RenderPipeline registered, RenderPipeline lazy, boolean overridden) {
@@ -116,7 +124,9 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
         var nodes = new SubmitNodeStorage();
         nodes.setUseImprovedTransparency(true);
         nodes.submitShadow(new PoseStack(), 1, List.of(new EntityRenderState.ShadowPiece(0, 0, 0, Shapes.block(), 0.5f)));
-        try (var bounds = target(device, GpuFormat.RGBA32_FLOAT); var boundsView = device.createTextureView(bounds);
+        try (var main = target(device, GpuFormat.RGBA8_UNORM); var mainView = device.createTextureView(main);
+             var culled = target(device, GpuFormat.RGBA32_FLOAT); var culledView = device.createTextureView(culled);
+             var bounds = target(device, GpuFormat.RGBA32_FLOAT); var boundsView = device.createTextureView(bounds);
              var coefficients0 = target(device, GpuFormat.RGBA16_FLOAT); var view0 = device.createTextureView(coefficients0);
              var coefficients1 = target(device, GpuFormat.RGBA16_FLOAT); var view1 = device.createTextureView(coefficients1);
              var accumulation = target(device, GpuFormat.RGBA16_FLOAT); var accumulationView = device.createTextureView(accumulation);
@@ -131,24 +141,43 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
             }
             try (frame) {
                 RenderSystem.resizeAllAutoStorageIndexBuffers();
-                for (var stage : OitStage.values()) {
-                    try (var pass = OitRenderPassProvider.createRenderPass(stage, () -> "Shadow group fixture", parameters)) {
-                        var tape = RayniumGpuDevice.activeTape(pass);
-                        var commands = ((CommandTape.Storage)field(tape, "storage")).commands;
-                        long start = commands.contents().byteSize();
-                        frame.executeOit(stage, pass);
-                        var recorded = commands.contents();
-                        int draws = 0;
-                        for (long at = start; at < recorded.byteSize(); at += recorded.get(ValueLayout.JAVA_INT, at + 4)) {
-                            int opcode = recorded.get(ValueLayout.JAVA_INT, at);
-                            if (opcode == 14 || opcode == 16) {
-                                require(opcode == (overridden ? 14 : 16), stage + " shadow draw path");
-                                ++draws;
-                            }
-                        }
-                        require(draws == 1, stage + " shadow draw count");
+                var encoder = device.createCommandEncoder();
+                encoder.clearColorTexture(bounds, new Vector4f(-Float.MAX_VALUE, 0, 0, 0));
+                var target = RenderPassDescriptor.builder(() -> "Shadow group fixture").withColorAttachment(mainView).withDepthAttachment(depthView).build();
+                var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+                var worlds = ((CommandTape.Storage)field(device.currentBatch(), "storage")).worlds;
+                var draws = (CommandTape.Stream)field(worlds, "draws");
+                var instances = (CommandTape.Stream)field(worlds, "instances");
+                var attachments = Map.of(WorldAttachment.DEPTH_BOUNDS, bounds, WorldAttachment.CULLED_BOUNDS, culled,
+                                         WorldAttachment.TRANSMITTANCE_0, coefficients0, WorldAttachment.TRANSMITTANCE_1, coefficients1,
+                                         WorldAttachment.ACCUMULATION, accumulation);
+                device.recordWorldNode(target, attachments, null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
+                    try (var pass = device.openWorldStage()) {
+                        RenderSystem.bindDefaultUniforms(pass);
+                        pass.setPipeline(RenderSystem.getCompiledPipeline(RenderPipelines.BLIT_DEPTH_BOUNDS));
+                        pass.setUniform("InSampler", boundsView, nearest);
+                        pass.draw(3, 1, 0, 0);
+                        pass.setPipeline(RenderSystem.getCompiledPipeline(RenderPipelines.OIT_DEPTH_BOUNDS_CULL));
+                        pass.setUniform("DepthBoundsSampler", boundsView, nearest);
+                        pass.draw(3, 1, 0, 0);
+                        pass.setPipeline(RenderSystem.getCompiledPipeline(RenderPipelines.OIT_COMPOSITE));
+                        pass.setUniform("Sampler0", accumulationView, nearest);
+                        pass.setUniform("Coeff0", view0, nearest);
+                        pass.setUniform("Coeff1", view1, nearest);
+                        pass.draw(3, 1, 0, 0);
                     }
-                }
+                    for (var stage : OitStage.values()) {
+                        long drawStart = draws.position(), instanceStart = instances.position();
+                        try (var pass = WorldOitCollector.open(device, stage, stage::name, parameters, RenderSystem::bindDefaultUniforms, nearest)) {
+                            WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass, stage);
+                            frame.executeOit(stage, pass);
+                        }
+                        require((draws.position() - drawStart) / 72 == (overridden ? 1 : 0), stage + " shadow draw count");
+                        require((instances.position() - instanceStart) / 88 == (overridden ? 0 : 1), stage + " shadow instance count");
+                        if (stage == OitStage.DEPTH_BOUNDS)
+                            parameters.setDepthBoundsTargetView(culledView);
+                    }
+                });
             }
             var encoder = device.createCommandEncoder();
             try (var fence = encoder.createFence()) {
@@ -163,7 +192,7 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
     }
 
     private static GpuTexture target(RayniumGpuDevice device, GpuFormat format) {
-        return device.createTexture("Shadow probe " + format, GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING,
+        return device.createTexture("Shadow probe " + format, GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST,
                                     format, 4, 4, 1, 1);
     }
 
@@ -192,20 +221,23 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
         var device = (RayniumGpuDevice)RenderSystem.getDevice();
         long base = 800000 + 10L * round;
         var lazy = RenderPipeline.builder(RenderPipelines.ENTITY_SHADOW_SNIPPET)
-            .withLocation(Identifier.fromNamespaceAndPath("raynium_origin_test", "shadow_" + round))
-            .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT)).build();
+                       .withLocation(Identifier.fromNamespaceAndPath("raynium_origin_test", "shadow_" + round))
+                       .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
+                       .build();
         var required = RenderSystem.getCompiledPipeline(RenderPipelines.ENTITY_SHADOW);
         ShadowReloadProbe.record(device, required, base, base + 1);
         ShadowReloadProbe.record(device, RenderSystem.getCompiledPipeline(lazy), base + 2, base + 3);
         device.createCommandEncoder().submit();
         device.nativeRenderer().flush();
-        for (int i = 0; i < 4; ++i) ShadowReloadProbe.check(device, base + i, rgb);
+        for (int i = 0; i < 4; ++i)
+            ShadowReloadProbe.check(device, base + i, rgb);
         if (round > 0) {
             int previous = switch (round) { case 1 -> 0xff0000; case 2 -> 0x0000ff; default -> 0x00ff00; };
             ShadowReloadProbe.check(device, base - 6, previous);
             ShadowReloadProbe.check(device, base - 5, previous);
         }
-        if (round < 3) ShadowReloadProbe.record(device, required, base + 4, base + 5);
+        if (round < 3)
+            ShadowReloadProbe.record(device, required, base + 4, base + 5);
     }
 
     private static void writeOverride(Minecraft client, String swizzle) throws IOException {
@@ -213,7 +245,7 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
         Files.createDirectories(dir);
         try (var zip = new ZipOutputStream(Files.newOutputStream(dir.resolve("raynium-origin-" + swizzle + ".zip")))) {
             zip.putNextEntry(new ZipEntry("pack.mcmeta"));
-            zip.write("{\"pack\":{\"description\":\"Raynium origin test\",\"min_format\":[97,1],\"max_format\":[97,1]}}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            zip.write("{\"pack\":{\"description\":\"Raynium origin test\",\"min_format\":[97,1],\"max_format\":[97,1]}}".getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
             zip.putNextEntry(new ZipEntry("assets/raynium/raynium/shaders/default.rnsp"));
             try (var pack = Objects.requireNonNull(ShaderOriginsGameProbe.class.getResourceAsStream("/fixtures/" + swizzle + ".rnsp"))) {
@@ -231,11 +263,13 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
     }
 
     private static void require(boolean condition, String message) {
-        if (!condition) throw new AssertionError(message);
+        if (!condition)
+            throw new AssertionError(message);
     }
 
     private static void finish(Minecraft client, Throwable error) {
-        if (error != null) error.printStackTrace(System.err);
+        if (error != null)
+            error.printStackTrace(System.err);
         client.stop();
     }
 }

@@ -12,8 +12,9 @@ import org.spongepowered.asm.mixin.injection.At;
 @Mixin(CloudRenderer.class)
 abstract class CloudWorldQueueMixin {
     @ModifyExpressionValue(method = "renderOit", at = @At(value = "INVOKE",
-        target = "Lnet/minecraft/client/renderer/oit/OitRenderPassProvider;createRenderPass(Lnet/minecraft/client/renderer/oit/OitStage;Ljava/util/function/Supplier;Lnet/minecraft/client/renderer/oit/OitRenderPassProvider$Parameters;)Lcom/mojang/renderpearl/api/commands/RenderPass;"))
-    private RenderPass raynium$clouds(RenderPass pass, @Local(argsOnly = true) OitStage stage) {
+                                                          target = "Lnet/minecraft/client/renderer/oit/OitRenderPassProvider;createRenderPass(Lnet/minecraft/client/renderer/oit/OitStage;Ljava/util/function/Supplier;Lnet/minecraft/client/renderer/oit/OitRenderPassProvider$Parameters;)Lcom/mojang/renderpearl/api/commands/RenderPass;"))
+    private RenderPass
+    raynium$clouds(RenderPass pass, @Local(argsOnly = true) OitStage stage) {
         WorldRenderQueue.CLOUDS.mark(pass, stage);
         return pass;
     }

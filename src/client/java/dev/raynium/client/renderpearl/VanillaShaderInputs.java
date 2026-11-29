@@ -37,7 +37,8 @@ final class VanillaShaderInputs {
             for (String name : catalog.fields()) {
                 Object field = RenderPipelines.class.getField(name).get(null);
                 if (field instanceof OitPipelineSet set) {
-                    for (var stage : OitStage.values()) originalPipelines.add(set.getPipeline(stage));
+                    for (var stage : OitStage.values())
+                        originalPipelines.add(set.getPipeline(stage));
                 } else {
                     originalPipelines.add((RenderPipeline)field);
                 }
@@ -62,16 +63,19 @@ final class VanillaShaderInputs {
         var stages = pipeline.getShaders();
         var vs = stages.get(ShaderType.VERTEX);
         var fs = stages.get(ShaderType.FRAGMENT);
-        if (variant == null) return null;
+        if (variant == null)
+            return null;
         var reload = ShaderOrigins.reload(source);
         var vertexFile = ShaderType.VERTEX.idConverter().idToFile(vs);
         var fragmentFile = ShaderType.FRAGMENT.idConverter().idToFile(fs);
-        if (!matches(reload, vertexFile, () -> vertex) || !matches(reload, fragmentFile, () -> fragment)) return null;
+        if (!matches(reload, vertexFile, () -> vertex) || !matches(reload, fragmentFile, () -> fragment))
+            return null;
         boolean vanilla = reload != null && reload.vanillaFiles().contains(vertexFile) && reload.vanillaFiles().contains(fragmentFile);
         for (String name : variant.includes()) {
             var id = Identifier.parse(name);
             var file = id.withPrefix("shaders/include/");
-            if (!matches(reload, file, () -> RayniumPrograms.include(source, id))) return null;
+            if (!matches(reload, file, () -> RayniumPrograms.include(source, id)))
+                return null;
             vanilla &= reload != null && reload.vanillaFiles().contains(file);
         }
         var origin = isOriginal(pipeline, source) ? (vanilla ? ShaderOrigins.Kind.VANILLA : ShaderOrigins.Kind.OVERRIDDEN_VANILLA) : ShaderOrigins.Kind.CUSTOM;
@@ -79,7 +83,8 @@ final class VanillaShaderInputs {
     }
 
     private boolean matches(ShaderOrigins.Reload reload, Identifier file, Supplier<String> content) {
-        if (reload == null) return matches(file, content.get());
+        if (reload == null)
+            return matches(file, content.get());
         return reload.matchingFiles().computeIfAbsent(file, id -> matches(id, content.get()));
     }
 

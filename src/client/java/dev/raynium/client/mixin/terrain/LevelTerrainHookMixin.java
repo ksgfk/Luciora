@@ -22,9 +22,8 @@ abstract class LevelTerrainHookMixin {
     private void raynium$captureSeparate(Matrix4fc modelView, boolean respectTranslucentOrder, CallbackInfoReturnable<ChunkSectionsToRender> cir) {
         if (!TerrainCapture.active())
             return;
-        var device = (RayniumGpuDevice)RenderSystem.getDevice();
         ChunkSectionsToRender placeholder = new ChunkSectionsToRender.DrawSeparate(null, Map.of(), 0, null);
-        ((RetainedTerrain.ViewOwner)placeholder).raynium$setView(device.captureTerrain((LevelRenderer)(Object)this), modelView);
+        ((RetainedTerrain.ViewOwner)placeholder).raynium$setViewSource((LevelRenderer)(Object)this, modelView);
         cir.setReturnValue(placeholder);
     }
 
@@ -32,9 +31,8 @@ abstract class LevelTerrainHookMixin {
     private void raynium$captureIndirect(Matrix4fc modelView, boolean respectTranslucentOrder, CallbackInfoReturnable<ChunkSectionsToRender> cir) {
         if (!TerrainCapture.active())
             return;
-        var device = (RayniumGpuDevice)RenderSystem.getDevice();
         ChunkSectionsToRender placeholder = new ChunkSectionsToRender.DrawIndirect(null, new EnumMap<>(ChunkSectionLayer.class), 0, null);
-        ((RetainedTerrain.ViewOwner)placeholder).raynium$setView(device.captureTerrain((LevelRenderer)(Object)this), modelView);
+        ((RetainedTerrain.ViewOwner)placeholder).raynium$setViewSource((LevelRenderer)(Object)this, modelView);
         cir.setReturnValue(placeholder);
     }
 

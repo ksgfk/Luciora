@@ -15,15 +15,19 @@ public final class NativeMaterial implements AutoCloseable {
 
     public long recordingHandle(NativeRenderer renderer) {
         owner.checkOpen();
-        if (closed) throw new IllegalStateException("Material is closed");
-        if (owner != renderer) throw new IllegalArgumentException("Material belongs to a different renderer");
+        if (closed)
+            throw new IllegalStateException("Material is closed");
+        if (owner != renderer)
+            throw new IllegalArgumentException("Material belongs to a different renderer");
         return handle;
     }
 
     public boolean retainRecording(long tape) {
         owner.checkOpen();
-        if (closed) throw new IllegalStateException("Material is closed");
-        if (tape == lastTape) return false;
+        if (closed)
+            throw new IllegalStateException("Material is closed");
+        if (tape == lastTape)
+            return false;
         recordings = Math.incrementExact(recordings);
         lastTape = tape;
         return true;
@@ -31,15 +35,19 @@ public final class NativeMaterial implements AutoCloseable {
 
     public void releaseRecording() {
         owner.checkThread();
-        if (recordings <= 0) throw new IllegalStateException("Unbalanced material recording reference");
-        if (--recordings == 0 && closed) owner.destroyMaterial(handle);
+        if (recordings <= 0)
+            throw new IllegalStateException("Unbalanced material recording reference");
+        if (--recordings == 0 && closed)
+            owner.destroyMaterial(handle);
     }
 
     @Override
     public void close() {
         owner.checkThread();
-        if (closed) return;
-        if (recordings == 0) owner.destroyMaterial(handle);
+        if (closed)
+            return;
+        if (recordings == 0)
+            owner.destroyMaterial(handle);
         closed = true;
     }
 }

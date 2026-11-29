@@ -4,7 +4,7 @@
 
 # 互操作与加载
 
-Java 25 用 FFM 的 `SymbolLookup.libraryLookup` 加载 `rayniumruntime.dll`。当前 ABI 为 30，共有 36 个导出入口，包含原生着色器编译、挂载、材质原型注册与释放、世界管线注册与选择、窗口交换链输出、常驻网格及异步像素读回。
+Java 25 用 FFM 的 `SymbolLookup.libraryLookup` 加载 `rayniumruntime.dll`。当前 ABI 为 31，共有 34 个导出入口，包含原生着色器编译、挂载、材质原型注册与释放、内置世界渲染器选择、窗口交换链输出、常驻网格及异步像素读回。
 设备、帧槽与完成序号见 [Native runtime](native-runtime.md)，操作入口见[构建与测试](../guide/build-test.md)。
 
 ## 当前 C ABI
@@ -14,27 +14,22 @@ Java 在解析其余导出前调用 `rn_get_abi_version` 核对版本。随后�
 
 `rn_register_material` 从该 renderer 当前已接受的包组中按 shader ID 注册，返回非零 64 位句柄。前端按调用顺序移交包替换、注册和释放操作。C 调用方在引用该句柄的批次被消费后调用 `rn_destroy_material`。Java 的 `NativeMaterial.close()` 立即关闭录制入口，最后一条引用它的命令带被消费或丢弃时才发出 native 释放。GPU 资产随安全帧槽退役。[材质与包版本](shader-pack.md#v2-资源包与松散-hlsl)
 
-`rn_intern_tag` 在渲染工作线程上将 UTF-8 文本登记到 shader 包使用的同一张 `MaterialTagTable`。键和值均可登记，区分大小写。非零的 32 位 ID 仅属于创建它的 renderer，在资源包重载后保持有效。
+`rn_set_active_world_renderer` 在 `raynium:vanilla` 与 `raynium:test_urp` 之间切换。每个 renderer 各自保存选择，切换按工作线程的批次顺序生效。
 
-`rn_register_world_renderer` 在工作线程上复制完整的 Pass 表，成功后才能通过 `rn_set_active_world_renderer` 按 ID 切换。每个 renderer 各自持有注册表。切换按工作线程的批次顺序生效，Java 设备入口在切换前提交当前命令带。
-
-`rn_texture_desc.flags` 的 `RN_TEXTURE_FRAME_LOCAL` 要求二维、单层、单 mip 的可渲染附件。该句柄只保存描述符，每个 native 帧图首次引用时各自创建 RDG 纹理。命令带可以读写、采样和复制它，内容仅在该批内有效。立即上传入口要求有持久 GPU 存储的纹理。[纹理实现](../../native/src/resource_uploads.cpp)
+`rn_texture_desc.flags` 的 `RN_TEXTURE_FRAME_LOCAL` 要求二维、单层、单 mip 的可渲染附件。该句柄只保存描述符，每个 native 帧图首次引用时各自创建 RDG 纹理。命令带可以读写、采样和复制它，内容仅在该批内有效。立即上传入口要求有持久 GPU 存储的纹理。[纹理实现](../../native/src/session/resource_uploads.cpp)
 
 ## 提交布局
 
 | 结构 | Windows x64 大小 | 内容 |
 | --- | ---: | --- |
-| `rn_world_renderer_desc` / `rn_world_pass_ref` | 32 / 16 B | 注册描述含 ID、Pass 数量、数组地址和步长。数组项保存种类（0 Draw、1 Blit、2 Compute）和描述符地址。调用方也可传 24 B 的注册描述，此时数组元素是连续的 Draw 描述符。 |
-| `rn_world_draw_pass_desc` | 48 B | LightMode、事件值、默认 Pass 标志、队列区间、层掩码和标签数。偏移 40 指向连续的必需、排除、接管标签对，每对 8 B。 |
-| `rn_world_image_pass_desc` / `rn_world_image_input` | 80 / 32 B | Blit 和 Compute 共享事件值、shader ID、LightMode、变体、关键词掩码、输出纹理名和输入数组。每个输入以反射绑定名指定纹理名或常量字节。Compute 另指定输出绑定名及三个方向的工作组数量。工作线程在注册返回前复制字符串、数组和常量。 |
 | `rn_env_desc` / `rn_shader_pack_compile_desc` / `rn_shader_pack_bytes` | 24 / 48 / 16 B | 环境描述在偏移 16 传入 UTF-8 编译器绝对路径。编译描述借用 JSON、内存源数组、包含目录及输出路径直至调用返回。挂载数组的每项记录包地址和字节数。 |
-| `rn_renderer_desc` / `rn_renderer_srp_desc` | 24 / 40 B | `rn_create_renderer` 按 `struct_size` 区分两种布局。扩展结构在偏移 24、32 传入初始 v2 包的指针和字节数。基础结构的包地址和长度同时为零时，地形与默认上屏均从初始 v2 包取材质。显式提供 v1 包时走兼容创建入口。包字节只借用至调用返回。 |
-| `rn_pipeline_desc` / `rn_material_pipeline_desc` | 40 / 72 B | 扩展结构在偏移 40、48、56、64 传入材质句柄、模式、变体和 Pass 掩码。给定句柄时，管线持有该材质版本的独立引用。句柄为零时，基础结构的 `program` 和 `shader_pack` 指定 shader ID 与 v2 包快照。两种形式均可在首次绘制前注册，管线销毁后在安全帧槽退役其资产。 |
+| `rn_renderer_desc` | 24 B | 偏移 8、16 是默认 v2 包的地址与长度。创建时解码并固定驻留地形和上屏材质，输入字节借用至调用返回。 |
+| `rn_pipeline_desc` | 80 B | 在偏移 40、48、56、64 传入材质句柄、模式、变体和 Pass 掩码。给定句柄时，管线持有该材质版本的独立引用。句柄为零时，描述符的 `program` 和 `shader_pack` 指定 shader ID 与 v2 包快照。偏移 72 的可选管线句柄提供用于世界 URP 模式的原版材质来源。注册时持有独立材质版本，管线销毁后在安全帧槽退役其资产。 |
 | `rn_abi_info` / `rn_device_info` | 240 / 600 B | 构建身份与真实设备的限制、特性和时间戳标定。末尾偏移 592 的 64 位字段 `host_coherent_atom_size` 给出主机缓存同步的原子大小。Java 对超出有符号范围的无符号容量做饱和转换。 |
 | `rn_terrain_view_desc` | 344 B | epoch、网格变更、可见项、实例、可见集/实例原点/完整实例三组版本号、相机、变换、雾以及实例槽号数组、逻辑容量、增量基准版本，以及偏移 336、340 的无符号当前时间与淡入时长（毫秒）；支持 `RN_FRAME_REUSE_VISIBLE`/`RN_FRAME_REUSE_INSTANCES` 视图复用标志。批次中可以有多个视图。 |
 | `rn_instance` | 16 B | 三个有符号区块原点坐标，偏移 12 的 `uint32_t fade_start_ms` 保存进程相对毫秒编码。零表示全可见。 |
 | `rn_mesh_update` / `rn_terrain_mesh_layout` | 32 / 72 B | 网格更新句柄、顶点指针与必填的预分析布局头，包含每组 quad 计数、包围盒及多面组 3 位线框组号。 |
-| `rn_batch_desc` | 128 B | 命令、传输字节、实例字节、脏映射区间、视图数组、surface、测量开关，以及按命令顺序登记的截图编号与时间戳写入。描述符、视图头、脏区间和两组登记项在返回前复制。默认复制负载。设置 `RN_BATCH_BORROW_POOLED` 时，调用方须保持命令、上传数据及视图引用的数组和字节地址有效、内容不变，直至 `consumed_sequence` 达到该批序号。 |
+| `rn_batch_desc` | 144 B | 命令、传输字节、实例字节、脏映射区间、视图数组、surface、测量开关，按命令顺序登记的截图编号与时间戳写入，以及世界帧描述符数组。描述符、视图头、世界帧头、脏区间和两组登记项在返回前复制。默认复制负载。设置 `RN_BATCH_BORROW_POOLED` 时，调用方须保持命令、上传数据及视图和世界帧引用的数组和字节地址有效、内容不变，直至 `consumed_sequence` 达到该批序号。 |
 | `rn_submit_result` | 56 B | 偏移 0 为本批入队序号，偏移 8 为完整进度快照。 |
 | `rn_wait_result` / `rn_query_sample` | 48 / 16 B | 进度快照保存消费、提交、完成水位，累计呈现帧数，交换链代数、恢复态、最近呈现结果与终态位。查询样本保存提交序号与设备 ticks。 |
 | `rn_batch_telemetry` | 232 B | 单个测量批次的序号、GPU 样本有效位与耗时、四项 CPU 时间和 176 B 的帧指标。尾部 80 B 按槽记录索引、线性初始分配字节、线性溢出与 scratch 扩容各自的次数和字节，以及 staging 和动态上传页各自的已用字节与容量。`rn_drain_telemetry` 按序弹出记录。 |
@@ -44,15 +39,11 @@ Java 在解析其余导出前调用 `rn_get_abi_version` 核对版本。随后�
 
 设置 `RN_FRAME_TERRAIN_VISIBLE_IDS` 时，连续的 24 B 可见项数组后紧跟等长的 8 B `rn_terrain_draw_ids` 数组。每对编号均为 MC 的 `base_vertex` 与 `first_instance`。后者为 `UINT32_MAX` 表示该可见项在本次 MC 遍历没有对应绘制，覆盖路径跳过该项。两段共享同一可见集版本与批次负载寿命。读取绘制编号的层同时设置对应的 `RN_FRAME_TERRAIN_COMPAT_*` 与 `RN_FRAME_TERRAIN_LOGICAL_*` 标志。
 
-`commands` 中的 Opcode 16（`InstancedGeometry`）携带 64 B 命令头、48 B/项的绑定、16 B/run 的网格与实例区间，以及按 8 字节对齐的 Push Constant。实例偏移从独立的 `instance_uploads` 起算。地形之外的纹理与缓冲传输使用 `uploads`。原生解码核对槽 1 的实例步长和实例区间。
+`ExecuteWorld`（Opcode 19）共 16 B，命令头后为本批世界帧数组索引及保留字段。锚点与数组一一对应，按索引递增。每条 `rn_world_frame_desc` 为 448 B，包含阶段标志、渲染区域、主颜色与主深度附件、具名附件、全屏辅助绑定，以及指向视图、驻留地形、动态几何、实例批和保序项的描述符切片。
 
-世界流命令在同一批次内引用数据。Opcode 19 和 20 包围采集段。Opcode 22 携带队列、层掩码和随后各 8 B 的标签键值对。Opcode 23 更新后续绘制的来源。Opcode 24 和 25 紧随对应的普通或实例化绘制，保存同一几何在原版家族 URP Pass 下的管线与反射绑定。Opcode 21 依次保存光栅附件、必需标签、排除标签及 24 B 尾部。尾部六个无符号 32 位字段依次为流序号、队列下界、队列上界、层掩码、必需标签数和排除标签数。一个批次可多次执行已关闭的采集段。[命令解码](../../native/src/command_tape.cpp)
+`rn_world_state` 为 352 B。三张矩阵按列存放，随后依次写入相机整块坐标与标志、块内偏移与部分 tick、雾和环境数据。实例批的上传偏移从独立的 `instance_uploads` 起算，绑定和网格 run 分别使用 48 B 和 16 B 条目。[协议布局](../../native/include/raynium/bridge.h) · [Java 写入](../../src/client/java/dev/raynium/client/renderpearl/WorldFrameRecording.java)
 
-Opcode 26 打开世界节点并指定主附件，28 按角色登记该节点的附加附件，27 结束节点并调度所选管线。可选的 Opcode 29 由 8 B 命令头和 352 B 的 `rn_world_state` 组成，每个节点至多写一次。三张矩阵按列存放，随后依次写入相机整块坐标与标志、块内偏移与部分 tick、雾和环境数据。[协议布局](../../native/include/raynium/bridge.h) · [Java 写入](../../src/client/java/dev/raynium/client/pipeline/WorldViewState.java)
-
-Opcode 30 占 16 B，在命令头后用两个 `int32` 给出本次处理的事件值闭区间。已扩展的原版节点先写空区间 `[1, 0]`，随后在对应 MC 回调处发出有效区间。记录可出现在节点顶层或几何采集流内。后者将同一附件上的绘制分成前后两段，扩展 Pass 在两段之间执行。[事件与节点重放](native-runtime.md#即时绘制与地形)
-
-v2 材质管线的 48 B 绑定记录在偏移 28 处编码反射信息。低 16 位是逻辑组号，高 16 位是配对采样器的绑定号加一；高位为零表示该资源无需单独绑定采样器。[Java 编码](../../src/client/java/dev/raynium/client/renderpearl/RayniumRenderPassBackend.java) · [即时绘制解码](../../native/src/immediate_draw.cpp)
+v2 材质管线的 48 B 绑定记录在偏移 28 处编码反射信息。低 16 位是逻辑组号，高 16 位是配对采样器的绑定号加一；高位为零表示该资源无需单独绑定采样器。[Java 编码](../../src/client/java/dev/raynium/client/renderpearl/RayniumRenderPassBackend.java) · [即时绘制解码](../../native/src/tape/immediate_draw.cpp)
 
 ## Java 包装与所有权
 
@@ -107,7 +98,7 @@ loader 的选择顺序为：显式开发目录 `-Draynium.native.dir=...`，否�
 2. 对清单原始字节计算 SHA-256，以此确定游戏目录下的 `.raynium/natives/windows-x86_64/<manifest-sha256>/` 和对应文件锁。
 3. 持锁校验已有副本。首次加载时，将 DLL 和清单写入临时目录，核对 DLL 大小、DLL 与清单的摘要后发布。许可证保存在 stage 或 JAR 内。
 4. 后端加载阶段检查游戏 JVM native access 权限，将规范化的绝对路径转换为 Windows 扩展路径（含 UNC），使用 `SymbolLookup.libraryLookup(String, Arena)` 加载 bridge；保留长路径前缀，避免 Path 重解析后触发 Windows 路径长度限制。
-5. 先调用版本入口核对 ABI 30，再用 `rn_query_abi` 检查布局与构建身份。
+5. 先调用版本入口核对 ABI 31，再用 `rn_query_abi` 检查布局与构建身份。
 6. 游戏后端在 `loadLibrary` 中创建环境，`createDevice` 创建 runtime 与 renderer。`createSurface` 从 SDL 窗口取得 HWND，首次配置表面时才创建交换链。
 
 所有内容路径落在 loader 自己的根目录内，只接受固定 DLL 文件名并验证大小和哈希。已有损坏缓存直接报错，不覆盖、不删除；暂未实现旧缓存自动清理。

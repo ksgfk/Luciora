@@ -2,57 +2,11 @@
 import hashlib
 import json
 import re
-import struct
-import zlib
 
-RESOURCE_PATH = 'assets/raynium/shaderpacks/default.rnsp'
 INPUT_INDEX_PATH = 'assets/raynium/shaderpacks/vanilla-inputs.json'
-LEGACY_RESOURCE_PATHS = (RESOURCE_PATH, 'assets/raynium/shaderpacks/default.json', 'assets/raynium/shaderpacks/terrain-programs.json')
 SRP_DEFAULT_PATH = 'assets/raynium/raynium/shaders/default.rnsp'
 PER_VIEW_PATH = 'assets/raynium/raynium/shaders/common/per_view.hlsli'
 SRP_PROGRAMS_PATH = 'assets/raynium/shaderpacks/srp-programs.json'
-TERRAIN_PROGRAMS = ('terrain', 'terrain_cutout', 'terrain_translucent', 'terrain_oit_bounds',
-                    'terrain_oit_transmittance', 'terrain_oit_accumulate')
-PROGRAMS = TERRAIN_PROGRAMS + ('output',)
-HEADER = struct.Struct('<6I')
-RECORD = struct.Struct('<64s4I16s')
-
-
-def verify_shader_pack(data):
-    def require(condition, message):
-        if not condition:
-            raise ValueError('Invalid shader pack: ' + message)
-
-    require(HEADER.size <= len(data) <= 64 << 20, 'size')
-    magic, version, size, count, directory, reserved = HEADER.unpack_from(data)
-    require(magic == 0x50534e52 and version == 1 and size == len(data)
-            and directory == HEADER.size and reserved == 0 and 0 < count <= 4096, 'header/version')
-    end = directory + count * RECORD.size
-    require(end <= len(data), 'truncated directory')
-    keys, ranges = set(), []
-    for index in range(count):
-        raw_name, target, offset, length, checksum, identity = RECORD.unpack_from(data, directory + index * RECORD.size)
-        name, separator, padding = raw_name.partition(b'\0')
-        require(separator and not any(padding) and re.fullmatch(rb'[a-z0-9_./-]+', name), 'program name')
-        require(target in (0, 1) and (name, target) not in keys, 'target/duplicate entry')
-        keys.add((name, target))
-        require(offset >= end and offset % 8 == 0 and length >= 152 and offset + length <= len(data), 'artifact range')
-        ranges.append((offset, offset + length))
-        artifact = data[offset:offset + length]
-        require(zlib.crc32(artifact) == checksum, 'artifact checksum')
-        artifact_magic, schema, header_size, artifact_size, artifact_target = struct.unpack_from('<IHHIB', artifact)
-        require(artifact_magic == 0x59524452 and schema == 10 and header_size == 152
-                and artifact_size == length and artifact_target == target, 'artifact envelope')
-        require(artifact[136:152] == identity, 'artifact identity')
-        for section in range(16, 80, 8):
-            start, extent = struct.unpack_from('<II', artifact, section)
-            require(start + extent <= length and (not extent or start >= header_size), 'artifact section range')
-    ranges.sort()
-    require(all(a[1] <= b[0] for a, b in zip(ranges, ranges[1:])), 'overlapping artifacts')
-    require({(name.encode('ascii'), target) for name in PROGRAMS for target in (0, 1)} <= keys, 'missing required program/backend')
-    return keys
-
-
 def program_key(sources, identity):
     stages = [hashlib.sha256(sources[stage].encode('utf-8')).hexdigest() for stage in ('VERTEX', 'FRAGMENT')]
     defines = {**dict.fromkeys(identity['defineFlags'], ''), **identity['defineValues']}
@@ -160,7 +114,7 @@ def verify_srp_default(data, catalog):
                    'raynium:clouds', 'raynium:strokes', 'raynium:terrain'):
         expected = phases | {('raynium:immediate', 0)} if shader == 'raynium:text' else phases
         if shader == 'raynium:terrain':
-            expected = expected | {(mode, 1) for mode, _ in phases}
+            expected = expected | {(mode, 1) for mode, _ in phases} | {('raynium:urp_forward', 1)}
         if set(shaders.get(shader, {})) != expected:
             raise ValueError(f'Incomplete vanilla pass coverage for {shader}')
     for shader, passes in shaders.items():
@@ -169,14 +123,14 @@ def verify_srp_default(data, catalog):
         for (mode, mask), family in passes.items():
             if shader == 'raynium:terrain' and mask == 1:
                 resident = dict(family_interfaces(pack.families[family]))
-                expected = {'SURFACE=SOLID', 'SURFACE=CUTOUT', 'SURFACE=TRANSLUCENT'} if mode == 'raynium:vanilla_forward' else {'Default'}
+                expected = {'SURFACE=SOLID', 'SURFACE=CUTOUT', 'SURFACE=TRANSLUCENT'} if mode in ('raynium:vanilla_forward', 'raynium:urp_forward') else {'Default'}
                 if set(resident) != expected:
                     raise ValueError(f'Missing resident terrain variant in {mode}')
                 for lanes in resident.values():
                     for stages, inputs, bindings, pushes in lanes:
                         names = {name: (kind, group) for name, kind, group, _ in bindings}
                         required = {'Frame': (0, 0), 'Atlas': (7, 2), 'AtlasSampler': (9, 2)}
-                        shaded = mode in ('raynium:vanilla_forward', 'raynium:oit_accumulate')
+                        shaded = mode in ('raynium:vanilla_forward', 'raynium:urp_forward', 'raynium:oit_accumulate')
                         if shaded:
                             required.update(Lightmap=(7, 2), LightSampler=(9, 2))
                         if mode in ('raynium:oit_transmittance', 'raynium:oit_accumulate'):
@@ -185,6 +139,11 @@ def verify_srp_default(data, catalog):
                             required.update(Coeff0=(7, 1), Coeff1=(7, 1))
                         if stages != 3 or pushes or len(inputs) != (6 if shaded else 4) or names != required:
                             raise ValueError(f'Invalid resident terrain interface in {mode}')
+                continue
+            if mode == 'raynium:urp_forward':
+                vanilla = passes['raynium:vanilla_forward', mask]
+                if list(family_interfaces(pack.families[family])) != list(family_interfaces(pack.families[vanilla])):
+                    raise ValueError(f'URP forward interface differs from {shader} forward')
                 continue
             for variant, _ in family_interfaces(pack.families[family]):
                 if (shader, mode, mask, variant) not in mapped_variants:
@@ -204,15 +163,10 @@ if __name__ == '__main__':
     import argparse
     from pathlib import Path
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('pack', type=Path, nargs='?', help='Optional v1 compatibility fixture')
-    parser.add_argument('--srp-output', type=Path)
+    parser.add_argument('--srp-output', type=Path, required=True)
     parser.add_argument('--srp-programs', type=Path)
     parser.add_argument('--vanilla-inputs', type=Path)
     args = parser.parse_args()
-    if not (args.pack or args.srp_output):
-        parser.error('supply a v1 pack or --srp-output')
-    if args.pack:
-        verify_shader_pack(args.pack.read_bytes())
     if args.vanilla_inputs:
         if not args.srp_programs:
             parser.error('--vanilla-inputs requires --srp-programs')

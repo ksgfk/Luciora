@@ -6,6 +6,7 @@ import dev.raynium.client.renderpearl.CommandTape;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.texture.TextureAtlas;
+import org.joml.Matrix4fc;
 
 public final class RetainedTerrain {
     private TerrainResidency residency;
@@ -19,7 +20,7 @@ public final class RetainedTerrain {
         captureEpoch = renderEpoch = 0;
     }
 
-    public CommandTape.TerrainView capture(LevelRenderer level, NativeRenderer renderer, CommandTape batch) {
+    public CommandTape.TerrainView capture(LevelRenderer level, NativeRenderer renderer, CommandTape batch, boolean needsDrawIds) {
         var event = batch.measureTerrain();
         long start = event == null ? 0 : System.nanoTime();
         var client = Minecraft.getInstance();
@@ -44,7 +45,7 @@ public final class RetainedTerrain {
         try {
             TerrainCapture.drainRemoved(residency.pendingRemovals);
             boolean allowReuse = batch.viewCount() == 0;
-            residency.prepare(snapshot, storage, atlas.handle(), light.handle(), allowReuse);
+            residency.prepare(snapshot, storage, atlas.handle(), light.handle(), allowReuse, needsDrawIds);
             var f = snapshot.frame;
             f.epoch = renderEpoch;
             f.outputSequence = NativeRenderer.nextFrameId();
@@ -69,8 +70,8 @@ public final class RetainedTerrain {
         return view;
     }
     public interface ViewOwner {
-        void raynium$setView(CommandTape.TerrainView view, org.joml.Matrix4fc modelView);
+        void raynium$setViewSource(LevelRenderer level, Matrix4fc modelView);
         CommandTape.TerrainView raynium$view();
-        org.joml.Matrix4fc raynium$modelView();
+        Matrix4fc raynium$modelView();
     }
 }

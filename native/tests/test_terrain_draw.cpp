@@ -11,13 +11,13 @@
 #include <gtest/gtest.h>
 #include <radray/profiler.h>
 #include <radray/types.h>
-#include <raynium/buffer_pool.h>
-#include <raynium/frame_plan.h>
-#include <raynium/frame_upload.h>
-#include <raynium/terrain_draw.h>
-#include <raynium/terrain_feature.h>
-#include <raynium/terrain_residency.h>
-#include <raynium/world_features.h>
+#include <raynium/session/buffer_pool.h>
+#include <raynium/session/frame_plan.h>
+#include <raynium/session/frame_upload.h>
+#include <raynium/scene/terrain_draw.h>
+#include <raynium/scene/terrain_feature.h>
+#include <raynium/scene/terrain_residency.h>
+#include <raynium/scene/world_features.h>
 #include "test_fakes.h"
 
 namespace raynium {
@@ -347,7 +347,13 @@ void WithTerrainViews(Test test) {
     auto fakeDevice = radray::make_shared<TerrainFakeDevice>();
     radray::DeviceContext context{fakeDevice, &fakeDevice->Queue};
     radray::unique_ptr<MeshPassResources> resources;
-    ASSERT_TRUE(MeshPassResources::CreateLegacy(context.GetDevice(), packBytes, resources));
+    auto source = radray::make_shared<SrpPackSource>();
+    ASSERT_TRUE(ReadSrpShaderPack(packBytes, source->Pack));
+    SrpShaderLibrary library(context);
+    ASSERT_TRUE(library.LoadDefaults(source));
+    const auto* terrain = library.Builtin("raynium:terrain");
+    ASSERT_NE(terrain, nullptr);
+    ASSERT_TRUE(MeshPassResources::Create(context.GetDevice(), library, *terrain, resources));
 
     const radray::array layouts{
         radray::gpu::VertexBufferLayout{0, 28, radray::gpu::VertexStepMode::Vertex},
@@ -526,6 +532,37 @@ TEST(TerrainResidencyCache, SparseInstancesFollowFirstVisiblePageInEachLayer) {
     });
 }
 
+TEST(TerrainResidencyCache, WireframeCoalescesOnlyConsecutivePageDraws) {
+    WithTerrainViews([](TerrainResidency&, auto makeView, auto runFrame, rn_instance initial) {
+        auto view = makeView(1, 1, 1, 1, &initial, true);
+        radray::array meshes{view.meshes[0], view.meshes[0]};
+        meshes[1].id = 2;
+        const radray::array instances{initial, initial, initial, initial};
+        const radray::array visible{
+            rn_visible_item{1, UINT32_MAX, 0, 0, 1},
+            rn_visible_item{2, UINT32_MAX, 0, 1, 1},
+            rn_visible_item{1, UINT32_MAX, 0, 2, 1},
+            rn_visible_item{1, UINT32_MAX, 0, 3, 1},
+        };
+        view.flags = RN_FRAME_WIREFRAME;
+        view.meshes = meshes.data();
+        view.mesh_count = uint32_t(meshes.size());
+        view.visible = visible.data();
+        view.visible_count = uint32_t(visible.size());
+        view.instances = instances.data();
+        view.instance_count = uint32_t(instances.size());
+        TerrainFrame frame{};
+        ASSERT_TRUE(runFrame(view, frame));
+        const auto& draws = frame.Draws->Layers[Solid].Prepared;
+        ASSERT_EQ(draws.IndexedArguments.size(), visible.size());
+        for (size_t i = 0; i < visible.size(); ++i) EXPECT_EQ(draws.IndexedArguments[i].FirstInstance, visible[i].first_instance);
+        ASSERT_EQ(draws.Batches.size(), 3u);
+        EXPECT_EQ(draws.Batches[0].ArgumentCount, 1u);
+        EXPECT_EQ(draws.Batches[1].ArgumentCount, 1u);
+        EXPECT_EQ(draws.Batches[2].ArgumentCount, 2u);
+    });
+}
+
 TEST(TerrainResidencyCache, ClassicOverrideKeepsCrossPageOrderUntilRemoved) {
     WithTerrainViews([](TerrainResidency&, auto makeView, auto runFrame, rn_instance initial) {
         auto view = makeView(1, 1, 1, 1, &initial, true);
@@ -572,10 +609,10 @@ TEST(TerrainResidencyCache, ClassicOverrideKeepsCrossPageOrderUntilRemoved) {
         const auto ids = frame.LogicalInstances[Translucent];
         ASSERT_EQ(ids.size(), table.Ids.size());
         for (size_t i = 0; i < ids.size(); ++i) {
-            EXPECT_EQ(ids[i].OriginalVertex, table.Ids[i].base_vertex);
-            EXPECT_EQ(ids[i].OriginalInstance, table.Ids[i].first_instance);
-            EXPECT_EQ(ids[i].PhysicalVertex, 0u);
-            EXPECT_EQ(ids[i].QuadOffset, UINT32_MAX);
+            EXPECT_EQ(ids[i].Value.OriginalVertex, table.Ids[ids[i].Slot].base_vertex);
+            EXPECT_EQ(ids[i].Value.OriginalInstance, table.Ids[ids[i].Slot].first_instance);
+            EXPECT_EQ(ids[i].Value.PhysicalVertex, 0u);
+            EXPECT_EQ(ids[i].Value.QuadOffset, UINT32_MAX);
         }
         check(0, 2, 1, 2);
         EXPECT_TRUE(frame.LogicalInstances[Translucent].empty());
@@ -616,11 +653,14 @@ TEST(TerrainResidencyCache, ScatteredUpdatesAndNewTailShareOnePackedUpload) {
         ASSERT_TRUE(runFrame(view, frame, [&](std::span<GeometryUpload> uploads) {
             ASSERT_EQ(uploads.size(), 1u);
             auto& upload = uploads.front();
-            EXPECT_EQ(upload.Target.Get(), pool.Get());
-            ASSERT_EQ(upload.CopyRanges.size(), kCount + 1);
-            EXPECT_EQ(upload.CopyRanges.front().Size, 4 * sizeof(rn_instance));
-            EXPECT_EQ(upload.CopyRanges.back().Offset, kCapacity * sizeof(rn_instance));
-            EXPECT_EQ(upload.CopyRanges.back().Size, 2 * sizeof(rn_instance));
+            ASSERT_EQ(upload.Destinations.size(), 1u);
+            const auto& destination = upload.Destinations.front();
+            EXPECT_EQ(destination.Buffer.Get(), pool.Get());
+            const auto ranges = destination.Ranges;
+            ASSERT_EQ(ranges.size(), kCount + 1);
+            EXPECT_EQ(ranges.front().Size, 4 * sizeof(rn_instance));
+            EXPECT_EQ(ranges.back().Offset, kCapacity * sizeof(rn_instance));
+            EXPECT_EQ(ranges.back().Size, 2 * sizeof(rn_instance));
             radray::vector<rn_instance> packed(kCount + 5);
             auto bytes = std::as_writable_bytes(std::span(packed));
             ASSERT_EQ(upload.Source.GetMaxSize(), bytes.size());

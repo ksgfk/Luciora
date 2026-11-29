@@ -34,7 +34,7 @@
   - `-Draynium.test.surface-layer=<path>`
   - `-Draynium.benchmark.config=<path>`
   - `-Draynium.validation.config=<path>`
-- 无参构造的 `RayniumGpuBackend` 在 `loadLibrary()` 读取 `RayniumConfig`。它将后端和校验标志传给 `NativeEnvironment`，创建 renderer 时应用地形提交模式，安装扩展注册的世界渲染器并按 ID 选择。设备创建时若找不到该 ID 会报错。
+- 无参构造的 `RayniumGpuBackend` 在 `loadLibrary()` 读取 `RayniumConfig`。它将后端和校验标志传给 `NativeEnvironment`，创建 renderer 时应用地形提交模式，按 ID 选择内置世界渲染器。设备创建时若找不到该 ID 会报错。
 - 本机配置存放在 Git 忽略的 `local.properties` 中，模板为 `local.properties.example`。构建工具、本机源码和目录的配置优先级见[开发环境](dev-environment.md)。
 - **Gradle 构建变体属性**：Native 构建只保留单一变体开关 `-Praynium.build.profiler=true`（默认 `false`）；Debug/Release 由对称任务名区分。
 
@@ -60,7 +60,7 @@
   - 类型与函数/方法使用 `PascalCase`，编译期 `constexpr` 常量使用 `kPascalCase`。
   - 禁止默认构造后再调 `Init()` 的二段式构造；可失败构造统一使用 `static Create(...)`。
 - **文件配对与外提**：
-  - `.h` 与 `.cpp` 保持同名 1:1 配对（`device_info.{h,cpp}`、`exception.{h,cpp}`、`resource_handles.{h,cpp}` 等）；`frame_plan.h` 与 `raster_records.h` 为纯模板/协议数据头。
+  - `.h` 与 `.cpp` 保持同名 1:1 配对（`device_info.{h,cpp}`、`exception.{h,cpp}`、`resource_handles.{h,cpp}` 等）；`abi/runtime_handle.h`、`session/frame_plan.h` 与 `tape/raster_records.h` 为纯模板/协议数据头。
   - 头文件自包含所需 `#include`；非模板、非 `constexpr`、非 `= default` 的函数与方法统一外提至同名 `.cpp`。
   - 避免在函数内引入共享 `static const` 对象（如临时 `GpuDeviceCapabilities` 直接栈上默认构造）。
 

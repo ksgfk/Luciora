@@ -13,6 +13,7 @@ import java.util.List;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
+import org.joml.Math;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
@@ -76,8 +77,8 @@ public final class RetainedModelManager {
         }
         if (quadCount == 0)
             return null;
-        int vertexCount = Math.multiplyExact(quadCount, 4);
-        byte[] out = new byte[Math.multiplyExact(vertexCount, LOCAL_VERTEX_BYTES)];
+        int vertexCount = java.lang.Math.multiplyExact(quadCount, 4);
+        byte[] out = new byte[java.lang.Math.multiplyExact(vertexCount, LOCAL_VERTEX_BYTES)];
         ByteBuffer buf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN);
         for (int c = 0; c < cubes.size(); ++c) {
             for (ModelPart.Polygon polygon : cubes.get(c).polygons) {
@@ -126,7 +127,7 @@ public final class RetainedModelManager {
     }
 
     private static int packNormalizedColumn(float x, float y, float z) {
-        float inverse = org.joml.Math.invsqrt(org.joml.Math.fma(x, x, org.joml.Math.fma(y, y, z * z)));
+        float inverse = Math.invsqrt(Math.fma(x, x, Math.fma(y, y, z * z)));
         return packNormalByte4(x * inverse, y * inverse, z * inverse);
     }
 
@@ -166,9 +167,9 @@ public final class RetainedModelManager {
                                               int colorArgb, int overlayCoords, int lightCoords, int[] dst, int intOffset, Vector3f scratch) {
         packInstance(pose, colorArgb, overlayCoords, lightCoords, dst, intOffset, scratch);
         Matrix4f m = pose.pose();
-        float m30 = org.joml.Math.fma(m.m00(), tx, org.joml.Math.fma(m.m10(), ty, org.joml.Math.fma(m.m20(), tz, m.m30())));
-        float m31 = org.joml.Math.fma(m.m01(), tx, org.joml.Math.fma(m.m11(), ty, org.joml.Math.fma(m.m21(), tz, m.m31())));
-        float m32 = org.joml.Math.fma(m.m02(), tx, org.joml.Math.fma(m.m12(), ty, org.joml.Math.fma(m.m22(), tz, m.m32())));
+        float m30 = Math.fma(m.m00(), tx, Math.fma(m.m10(), ty, Math.fma(m.m20(), tz, m.m30())));
+        float m31 = Math.fma(m.m01(), tx, Math.fma(m.m11(), ty, Math.fma(m.m21(), tz, m.m31())));
+        float m32 = Math.fma(m.m02(), tx, Math.fma(m.m12(), ty, Math.fma(m.m22(), tz, m.m32())));
         dst[intOffset + 3] = Float.floatToRawIntBits(m30);
         dst[intOffset + 7] = Float.floatToRawIntBits(m31);
         dst[intOffset + 11] = Float.floatToRawIntBits(m32);

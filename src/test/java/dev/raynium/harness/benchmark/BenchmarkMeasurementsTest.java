@@ -51,17 +51,13 @@ class BenchmarkMeasurementsTest {
             int stride = 232;
             var records = arena.allocate(3L * stride, 8);
             for (int i = 0; i < 3; ++i) {
-                var record = records.asSlice((long)stride * i, stride);
-                record.set(ValueLayout.JAVA_LONG, 152, i % 2);
-                record.set(ValueLayout.JAVA_LONG, 168, i);
-                record.set(ValueLayout.JAVA_LONG, 0, i + 1L)
-                ;
-                record.set(ValueLayout.JAVA_INT, 8, i == 1 ? 0 : 1)
-                ;
-                record.set(ValueLayout.JAVA_LONG, 16, i == 1 ? 0 : 3_000_000L + i)
-                ;
-                record.set(ValueLayout.JAVA_LONG, 24, (i + 1) * 100L)
-                ;
+                var entry = records.asSlice((long)stride * i, stride);
+                entry.set(ValueLayout.JAVA_LONG, 152, i % 2);
+                entry.set(ValueLayout.JAVA_LONG, 168, i);
+                entry.set(ValueLayout.JAVA_LONG, 0, i + 1L);
+                entry.set(ValueLayout.JAVA_INT, 8, i == 1 ? 0 : 1);
+                entry.set(ValueLayout.JAVA_LONG, 16, i == 1 ? 0 : 3_000_000L + i);
+                entry.set(ValueLayout.JAVA_LONG, 24, (i + 1) * 100L);
             }
             measurements.expect(1);
             measurements.expect(2);

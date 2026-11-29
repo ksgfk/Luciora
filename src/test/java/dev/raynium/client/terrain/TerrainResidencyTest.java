@@ -503,6 +503,27 @@ class TerrainResidencyTest {
         mesh.releaseVertices();
         assertTrue(DirectUploadPool.pooledBytes() >= 4096);
     }
+
+    @Test
+    void cutoutMeshPreservesTheCompilerQuadOrder() {
+        int[] order = {5, 0, 2};
+        var source = ByteBuffer.allocate(order.length * 112).order(ByteOrder.nativeOrder());
+        for (int i = 0; i < order.length; ++i)
+            source.put(makeQuad(order[i], i));
+        source.flip();
+        var mesh = new MeshPayload(TerrainCapture.epoch(), source, 1);
+        try {
+            assertArrayEquals(new int[] {0, 0, 0, 0, 0, 0, order.length}, mesh.uploadLayout().groupQuadCounts);
+            assertEquals(NativeFrameBuffer.LAYOUT_FLAG_FINITE_BOUNDS, mesh.layoutFlags);
+            assertNull(mesh.uploadLayout().originalQuadGroups);
+            var vertices = mesh.directVertices();
+            for (int i = 0; i < order.length; ++i)
+                assertEquals(0x12340000 + order[i], vertices.getInt(i * 112 + 12));
+        } finally {
+            mesh.releaseVertices();
+        }
+    }
+
     @Test
     void partialRefreshKeepsTheLastCommittedSortAfterItsDirectBufferReturnsToThePool() {
         TerrainCapture.activate(true);
@@ -683,33 +704,33 @@ class TerrainResidencyTest {
             var c = capture();
             put(c, 0, a, 0, 1, 0x0101);
             put(c, 1, b, 16, 2, 1);
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, 16, 17, true, true);
             assertEquals(2, descriptor(frame).get(JAVA_INT, 320));
             assertEquals(0, a.instanceSlot);
             assertEquals(1, b.instanceSlot);
             assertEquals(a.instanceSlot, frame.visibleSegment().get(JAVA_INT, 16));
             assertEquals(a.instanceSlot, frame.visibleSegment().get(JAVA_INT, 24 + 16));
             assertEquals(b.instanceSlot, frame.visibleSegment().get(JAVA_INT, 48 + 16));
-            assertArrayEquals(new int[]{40, 0, 96, 0, 0, 1}, frame.visibleSegment().asSlice(72, 24).toArray(JAVA_INT));
+            assertArrayEquals(new int[] {40, 0, 96, 0, 0, 1}, frame.visibleSegment().asSlice(72, 24).toArray(JAVA_INT));
             long initial = descriptor(frame).get(JAVA_LONG, 304);
             residency.commit();
             put(c, 0, b, 16, 1, 1);
             put(c, 1, a, 0, 2, 0x0101);
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, 16, 17, true, true);
             assertEquals(initial, descriptor(frame).get(JAVA_LONG, 328));
             assertEquals(0, count(frame, 4));
             assertEquals(b.instanceSlot, frame.visibleSegment().get(JAVA_INT, 16));
-            assertArrayEquals(new int[]{0, 0, 40, 1, 96, 1}, frame.visibleSegment().asSlice(72, 24).toArray(JAVA_INT));
+            assertArrayEquals(new int[] {0, 0, 40, 1, 96, 1}, frame.visibleSegment().asSlice(72, 24).toArray(JAVA_INT));
             residency.commit();
             c.fastReused = false;
             c.fadeStart[0] = 12345;
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, 16, 17, true, true);
             assertEquals(1, count(frame, 4));
             assertEquals(b.instanceSlot, descriptor(frame).get(ADDRESS, 312).reinterpret(4).get(JAVA_INT, 0));
             long updated = descriptor(frame).get(JAVA_LONG, 304);
             residency.commit();
             c.finish(1);
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, 16, 17, true, true);
             assertEquals(0, count(frame, 4));
             assertEquals(updated, descriptor(frame).get(JAVA_LONG, 304));
             assertEquals(updated, descriptor(frame).get(JAVA_LONG, 328));

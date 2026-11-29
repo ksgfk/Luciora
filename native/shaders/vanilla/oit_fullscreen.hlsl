@@ -1,3 +1,4 @@
+#include <core/platform.hlsli>
 #pragma radray_keyword_group OPERATION "BLIT_COLOR" "BLIT_DEPTH" "INTEGRATE_DEPTH" "CULL_BOUNDS" "COMPOSITE"
 #define BLIT_COLOR 0
 #define BLIT_DEPTH 1
@@ -9,15 +10,15 @@
 #include "common/oit_wavelet.hlsli"
 #endif
 
-[[vk::binding(0, 1)]] Texture2D<float4> InSampler : register(t0, space1);
-[[vk::binding(1, 1)]] SamplerState InSamplerState : register(s1, space1);
-[[vk::binding(2, 1)]] Texture2D<float4> DepthBoundsSampler : register(t2, space1);
-[[vk::binding(3, 1)]] Texture2D<float4> Sampler0 : register(t3, space1);
-[[vk::binding(4, 1)]] Texture2D<float4> Coeff0 : register(t4, space1);
-[[vk::binding(5, 1)]] Texture2D<float4> Coeff1 : register(t5, space1);
-[[vk::binding(0, 2)]] cbuffer Projection : register(b0, space2) { column_major float4x4 ProjMat; };
+VK_BINDING(0, 1) Texture2D<float4> InSampler : register(t0, space1);
+VK_BINDING(1, 1) SamplerState InSamplerState : register(s1, space1);
+VK_BINDING(2, 1) Texture2D<float4> DepthBoundsSampler : register(t2, space1);
+VK_BINDING(3, 1) Texture2D<float4> Sampler0 : register(t3, space1);
+VK_BINDING(4, 1) Texture2D<float4> Coeff0 : register(t4, space1);
+VK_BINDING(5, 1) Texture2D<float4> Coeff1 : register(t5, space1);
+VK_BINDING(0, 2) cbuffer Projection : register(b0, space2) { column_major float4x4 ProjMat; };
 
-struct ScreenPixel { float4 position : SV_Position; float2 uv : TEXCOORD0; };
+struct ScreenPixel { float4 position : SV_Position; VK_LOCATION(0) float2 uv : TEXCOORD0; };
 [shader("vertex")]
 ScreenPixel VSMain(uint vertex : SV_VertexID) {
     ScreenPixel output;

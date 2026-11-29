@@ -7,9 +7,10 @@ import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.raynium.bridge.NativeRenderer;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.BiConsumer;
+import net.minecraft.client.renderer.RenderPipelines;
 final class RayniumPipeline implements BackendRenderPipeline {
     final NativeRenderer owner;
     final long handle;
@@ -22,9 +23,8 @@ final class RayniumPipeline implements BackendRenderPipeline {
     final List<RayniumPrograms.Route> routes;
     final int[] uniformMap;
     final int uniformCount;
-    final List<RayniumPipeline> worldStages;
-    final boolean worldAlternative;
-    private final String lightMode;
+    final RayniumPipeline urpSource;
+    final int worldHelper;
     final PrimitiveTopology topology;
     final boolean logicalTerrainIds;
     private final Runnable onClose;
@@ -33,64 +33,66 @@ final class RayniumPipeline implements BackendRenderPipeline {
     private boolean closed;
 
     private RayniumPipeline(NativeRenderer owner, RayniumPrograms.Preparation prepared, RenderPipeline pipeline,
-                            Object2IntOpenHashMap<String> baseIndices, Runnable onClose, boolean worldAlternative) {
+                            Object2IntOpenHashMap<String> baseIndices, Runnable onClose, boolean linkedVariant) {
         this.owner = owner;
         this.topology = pipeline.getPrimitiveTopology();
         this.pushBytes = pipeline.pushConstantSize();
         this.origin = prepared.origin();
         this.routes = prepared.routes();
-        this.worldAlternative = worldAlternative;
-        this.lightMode = prepared.material().mode();
+        worldHelper = getWorldHelper(pipeline);
         this.uniformCount = baseIndices.size();
-        this.uniformMap = worldAlternative ? prepared.uniforms().stream().mapToInt(baseIndices::getInt).toArray() : null;
+        this.uniformMap = linkedVariant ? prepared.uniforms().stream().mapToInt(baseIndices::getInt).toArray() : null;
         this.onClose = onClose;
-        var material = prepared.pack();
-        this.handle = owner.registerMaterialPipeline(material, prepared.material().shader(), prepared.material().mode(), prepared.name(), prepared.material().mask(), prepared.words());
-        var inst = prepared.instanced();
-        logicalTerrainIds = inst != null && inst.logicalDrawIds();
-        if (inst != null) {
-            int[] map = new int[inst.uniforms().size()];
-            boolean allMapped = true;
-            for (int i = 0; i < map.length; ++i) {
-                int baseIndex = baseIndices.getInt(inst.uniforms().get(i));
-                if (baseIndex < 0) {
-                    allMapped = false;
-                    break;
-                }
-                map[i] = baseIndex;
-            }
-            if (allMapped) {
-                try {
-                    this.instancedHandle = owner.registerMaterialPipeline(material, inst.pass().shader(), inst.pass().mode(), inst.name(), inst.pass().mask(), inst.words());
-                } catch (RuntimeException | Error failure) {
-                    owner.destroyPipeline(handle);
-                    throw failure;
-                }
-                this.instancedMode = inst.mode();
-                this.instancedRoutes = inst.routes();
-                this.instancedUniformMap = map;
-            } else {
-                this.instancedHandle = 0;
-                this.instancedMode = null;
-                this.instancedRoutes = List.of();
-                this.instancedUniformMap = new int[0];
-            }
-        } else {
-            this.instancedHandle = 0;
-            this.instancedMode = null;
-            this.instancedRoutes = List.of();
-            this.instancedUniformMap = new int[0];
-        }
-        var stages = new ArrayList<RayniumPipeline>(prepared.worldStages().size());
+        urpSource = prepared.urpSource() == null ? null : new RayniumPipeline(owner, prepared.urpSource(), pipeline, baseIndices, null, true);
+        long primary = 0;
+        long resident = 0;
         try {
-            for (var stage : prepared.worldStages()) stages.add(new RayniumPipeline(owner, stage, pipeline, baseIndices, null, true));
-            worldStages = List.copyOf(stages);
+            var material = prepared.pack();
+            var pass = prepared.material();
+            primary = owner.registerMaterialPipeline(material, pass.shader(), pass.mode(), prepared.name(), pass.mask(), prepared.words(),
+                                                     urpSource == null ? 0 : urpSource.handle);
+
+            var inst = prepared.instanced();
+            logicalTerrainIds = inst != null && inst.logicalDrawIds();
+            int[] map = inst == null ? new int[0] : inst.uniforms().stream().mapToInt(baseIndices::getInt).toArray();
+            if (inst != null && Arrays.stream(map).allMatch(index -> index >= 0)) {
+                resident = owner.registerMaterialPipeline(material, inst.pass().shader(), inst.pass().mode(), inst.name(),
+                                                          inst.pass().mask(), inst.words(), urpSource == null ? 0 : urpSource.instancedHandle);
+                instancedMode = inst.mode();
+                instancedRoutes = inst.routes();
+                instancedUniformMap = map;
+            } else {
+                instancedMode = null;
+                instancedRoutes = List.of();
+                instancedUniformMap = new int[0];
+            }
+            handle = primary;
+            instancedHandle = resident;
         } catch (RuntimeException | Error failure) {
-            stages.forEach(RayniumPipeline::close);
-            if (instancedHandle != 0) owner.destroyPipeline(instancedHandle);
-            owner.destroyPipeline(handle);
+            if (resident != 0)
+                owner.destroyPipeline(resident);
+            if (primary != 0)
+                owner.destroyPipeline(primary);
+            if (urpSource != null)
+                urpSource.close();
             throw failure;
         }
+    }
+
+    private static int getWorldHelper(RenderPipeline pipeline) {
+        if (pipeline == RenderPipelines.BLIT_DEPTH)
+            return 0;
+        if (pipeline == RenderPipelines.BLIT_DEPTH_DURING_DEPTH_BOUNDS)
+            return 1;
+        if (pipeline == RenderPipelines.BLIT_DEPTH_BOUNDS)
+            return 2;
+        if (pipeline == RenderPipelines.OIT_DEPTH_BOUNDS_CULL)
+            return 3;
+        if (pipeline == RenderPipelines.OIT_COMPOSITE)
+            return 4;
+        if (pipeline == RenderPipelines.INTEGRATE_DEPTH)
+            return 5;
+        return -1;
     }
 
     static FrontendRenderPipeline register(NativeRenderer owner, RenderPipeline pipeline, RayniumPrograms.Preparation prepared,
@@ -100,10 +102,13 @@ final class RayniumPipeline implements BackendRenderPipeline {
         indices.defaultReturnValue(-1);
         for (var name : prepared.uniforms())
             indices.put(name, indices.size());
-        for (var stage : prepared.worldStages()) {
-            for (var name : stage.uniforms()) indices.putIfAbsent(name, indices.size());
+        var stage = prepared.urpSource();
+        if (stage != null) {
+            for (var name : stage.uniforms())
+                indices.putIfAbsent(name, indices.size());
             if (stage.instanced() != null)
-                for (var name : stage.instanced().uniforms()) indices.putIfAbsent(name, indices.size());
+                for (var name : stage.instanced().uniforms())
+                    indices.putIfAbsent(name, indices.size());
         }
         var ref = new RayniumPipeline[1];
         var backend = new RayniumPipeline(owner, prepared, pipeline, indices, () -> { if(onRelease!=null) onRelease.accept(pipeline,ref[0]); }, false);
@@ -116,10 +121,8 @@ final class RayniumPipeline implements BackendRenderPipeline {
     }
 
     boolean supportsInstanced(String mode) {
-        if (closed || instancedHandle == 0 || !mode.equals(instancedMode)) return false;
-        for (var stage : worldStages)
-            if (stage.instancedHandle == 0 && owner.requestsWorldMode(stage.lightMode)) return false;
-        return true;
+        var source = !owner.usesVanillaWorld() && urpSource != null ? urpSource : this;
+        return !closed && source.instancedHandle != 0 && mode.equals(source.instancedMode);
     }
 
     void retain() {
@@ -134,10 +137,11 @@ final class RayniumPipeline implements BackendRenderPipeline {
     }
 
     private void destroyNative() {
-        worldStages.forEach(RayniumPipeline::close);
         owner.destroyPipeline(handle);
         if (instancedHandle != 0)
             owner.destroyPipeline(instancedHandle);
+        if (urpSource != null)
+            urpSource.close();
     }
 
     @Override

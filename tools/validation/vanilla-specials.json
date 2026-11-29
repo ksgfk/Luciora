@@ -1,4 +1,5 @@
 {
+  "stableFeatureBatches": true,
   "defaults": {
     "camera": {
       "x": 0.5,
@@ -85,6 +86,9 @@
       }
     ],
     "clearNotifications": true,
+    "breezeIdleTicks": 10,
+    "guardianPose": {"tail": 18.5, "spikes": 0.95},
+    "phantomFlapTime": 257,
     "entityHurtTicks": 0,
     "dragonDeathTicks": 0,
     "visualLightning": true
@@ -92,7 +96,11 @@
   "scenes": [
     {
       "name": "materials-classic",
+      "discardEntities": true,
       "commands": [
+        "gamerule spawn_mobs false",
+        "gamerule mob_drops false",
+        "gamerule entity_drops false",
         "weather clear",
         "time set 6000",
         "gamemode creative",
@@ -113,14 +121,14 @@
         "summon minecraft:pig -3 180 -1 {NoAI:1b,NoGravity:1b,Silent:1b,Rotation:[0f,0f]}",
         "summon minecraft:sheep 0 180 -1 {NoAI:1b,NoGravity:1b,Silent:1b,Color:14b,Rotation:[0f,0f]}",
         "summon minecraft:armor_stand 3 180 -1 {NoGravity:1b,ShowArms:1b}",
-        "give @s minecraft:diamond_sword",
-        "give @s minecraft:diamond_pickaxe",
-        "give @s minecraft:oak_planks",
-        "give @s minecraft:enchanted_book",
-        "give @s minecraft:filled_map",
-        "give @s minecraft:shield",
-        "give @s minecraft:apple",
-        "give @s minecraft:bow",
+        "item replace entity @s hotbar.0 with minecraft:diamond_sword",
+        "item replace entity @s hotbar.1 with minecraft:diamond_pickaxe",
+        "item replace entity @s hotbar.2 with minecraft:oak_planks",
+        "item replace entity @s hotbar.3 with minecraft:enchanted_book",
+        "item replace entity @s hotbar.4 with minecraft:filled_map",
+        "item replace entity @s hotbar.5 with minecraft:shield",
+        "item replace entity @s hotbar.6 with minecraft:apple",
+        "item replace entity @s hotbar.7 with minecraft:bow",
         "data merge block -1 180 1 {front_text:{messages:[\"Raynium\",\"Text and fonts\",\"0123456789\",\"Unicode: 世界\"],color:\"black\",has_glowing_text:1b}}",
         "data merge block 1 180 1 {patterns:[{pattern:\"minecraft:stripe_center\",color:\"blue\"},{pattern:\"minecraft:cross\",color:\"red\"}]}",
         "item replace entity @e[type=minecraft:armor_stand,limit=1,sort=nearest] armor.head with minecraft:diamond_helmet[enchantments={protection:1}]",
@@ -140,15 +148,15 @@
     },
     {
       "name": "rare-materials",
+      "discardEntities": true,
       "commands": [
         "fill -24 179 -24 24 179 24 minecraft:smooth_stone",
-        "kill @e[type=!minecraft:player]",
         "setblock -4 180 4 minecraft:oak_fence",
         "summon minecraft:breeze -8 180 0 {NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b,PersistenceRequired:1b,Rotation:[0f,0f]}",
         "summon minecraft:wolf -4 180 0 {NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b,PersistenceRequired:1b,Rotation:[0f,0f],variant:\"minecraft:pale\"}",
         "summon minecraft:slime 0 180 0 {NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b,PersistenceRequired:1b,Rotation:[0f,0f],Size:2}",
         "summon minecraft:wither 6 180 -3 {NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b,PersistenceRequired:1b,Rotation:[0f,0f]}",
-        "summon minecraft:phantom -8 180 -8 {NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b,PersistenceRequired:1b,Rotation:[0f,0f]}",
+        "summon minecraft:phantom -8 180 -8 {NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b,PersistenceRequired:1b,Fire:200s,Rotation:[0f,0f]}",
         "summon minecraft:allay -4 180 -8 {NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b,PersistenceRequired:1b,Rotation:[0f,0f]}",
         "summon minecraft:guardian 0 180 -8 {NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b,PersistenceRequired:1b,Rotation:[0f,0f]}",
         "summon minecraft:armor_stand 6 180 2 {NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b,PersistenceRequired:1b,Rotation:[0f,0f],ShowArms:1b}",
@@ -190,8 +198,8 @@
     },
     {
       "name": "dragon",
+      "discardEntities": true,
       "commands": [
-        "kill @e[type=!minecraft:player]",
         "summon minecraft:ender_dragon 0 188 -6 {NoAI:1b,NoGravity:1b,Silent:1b,Rotation:[0f,0f]}",
         "tick step 10"
       ],

@@ -81,7 +81,7 @@ class RayniumConfigTest {
             Files.writeString(file, invalid, StandardCharsets.UTF_8);
             assertThrows(IllegalArgumentException.class, () -> RayniumConfig.load(gameDir, key -> null), invalid);
             assertThrows(IllegalArgumentException.class,
-                () -> RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_RENDER_PIPELINE, "fixture:valid")::get), invalid);
+                         () -> RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_RENDER_PIPELINE, "fixture:valid")::get), invalid);
         }
     }
 

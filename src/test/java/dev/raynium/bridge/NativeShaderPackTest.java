@@ -28,28 +28,17 @@ class NativeShaderPackTest {
     @TempDir
     Path gameDirectory;
     private static byte[] bytes() throws IOException {
-        try (var input = NativeShaderPackTest.class.getResourceAsStream("/assets/raynium/shaderpacks/default.rnsp")) {
+        try (var input = NativeShaderPackTest.class.getResourceAsStream("/" + NativeShaderPack.DEFAULT_SRP)) {
             assertNotNull(input);
             return input.readAllBytes();
         }
     }
-    private static int record(byte[] data, String name, int target) {
-        var b = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
-        for (int i = 0; i < b.getInt(12); i++) {
-            int offset = 24 + i * 96, end = offset;
-            while (data[end] != 0)
-                end++;
-            if (new String(data, offset, end - offset, StandardCharsets.US_ASCII).equals(name) && b.getInt(offset + 64) == target)
-                return offset;
-        }
-        throw new AssertionError("Missing program " + name);
-    }
-    private static void checksum(byte[] data, int record) {
+    private static void checksum(byte[] data) {
         var buffer = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
-        int offset = buffer.getInt(record + 68), size = buffer.getInt(record + 72);
+        buffer.putInt(12, 0);
         var crc = new CRC32();
-        crc.update(data, offset, size);
-        buffer.putInt(record + 76, (int)crc.getValue());
+        crc.update(data);
+        buffer.putInt(12, (int)crc.getValue());
     }
     @ParameterizedTest
     @EnumSource(NativeEnvironment.Backend.class)
@@ -57,59 +46,23 @@ class NativeShaderPackTest {
         try (var environment = new NativeEnvironment(NativeTestSupport.locate(gameDirectory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = environment.createRuntime()) {
             byte[] original = bytes();
-            for (String mutation : new String[] {"version", "truncated", "range", "overlap", "duplicate", "missing", "checksum", "identity", "schema", "toolchain", "binding", "vertex", "constants"}) {
+            for (String mutation : new String[] {"version", "truncated", "range", "overlap", "checksum", "toolchain", "family", "code", "stage"}) {
                 byte[] changed = original.clone();
                 var b = ByteBuffer.wrap(changed).order(ByteOrder.LITTLE_ENDIAN);
-                int record = record(changed, "terrain", backend == NativeEnvironment.Backend.VULKAN ? 1 : 0), offset = b.getInt(record + 68);
                 switch (mutation) {
-                    case "version" -> b.putInt(4, 2);
+                    case "version" -> b.putInt(4, 1);
                     case "truncated" -> changed = Arrays.copyOf(changed, changed.length - 1);
-                    case "range" -> b.putInt(record + 68, Integer.MAX_VALUE);
-                    case "overlap" -> {
-                        b.putInt(24 + 96 + 68, b.getInt(24 + 68));
-                        b.putInt(24 + 96 + 72, b.getInt(24 + 72));
-                        b.putInt(24 + 96 + 76, b.getInt(24 + 76));
-                    }
-                    case "duplicate" -> b.putInt(24 + 96 + 64, 0);
-                    case "missing" -> {
-                        changed[record] = 'x';
-                    }
+                    case "range" -> b.putInt(32, Integer.MAX_VALUE);
+                    case "overlap" -> b.putInt(40, b.getInt(32));
                     case "checksum" -> changed[changed.length - 1] ^= 1;
-                    case "identity" -> changed[record + 80] ^= 1;
-                    case "schema" -> {
-                        b.putShort(offset + 4, (short)7);
-                        checksum(changed, record);
-                    }
-                    case "toolchain" -> {
-                        b.putLong(offset + 80, 0);
-                        checksum(changed, record);
-                    }
-                    case "binding" -> {
-                        int bindings = b.getInt(offset + 24);
-                        b.putInt(offset + bindings + 12, 99);
-                        checksum(changed, record);
-                    }
-                    case "vertex" -> {
-                        int inputs = b.getInt(offset + 48);
-                        int packed = offset + inputs + 16;
-                        b.putInt(packed, (b.getInt(packed) & ~28) | (1 << 2));
-                        checksum(changed, record);
-                    }
-                    case "constants" -> {
-                        int types = b.getInt(offset + 32);
-                        int count = b.getInt(offset + 36) / 44;
-                        boolean mutated = false;
-                        for (int i = 0; i < count; i++)
-                            if (b.getInt(offset + types + i * 44 + 24) == 224) {
-                                b.putInt(offset + types + i * 44 + 24, 192);
-                                mutated = true;
-                                break;
-                            }
-                        assertTrue(mutated, "Missing 224-byte Frame layout in shader fixture");
-                        checksum(changed, record);
-                    }
+                    case "toolchain" -> b.putLong(16, 0);
+                    case "family" -> b.putInt(b.getInt(48) + 8, -1);
+                    case "code" -> b.putInt(b.getInt(64), 3);
+                    case "stage" -> b.putInt(b.getInt(72) + 16, -1);
                     default -> throw new AssertionError(mutation);
                 }
+                if (!mutation.equals("checksum"))
+                    checksum(changed);
                 var pack = NativeShaderPack.fromBytes(changed);
                 var failure = assertThrows(IllegalStateException.class, () -> runtime.createRenderer(pack, NativeTestSupport.submissionMode()), mutation);
                 assertFalse(failure.getMessage().isBlank());
@@ -126,25 +79,22 @@ class NativeShaderPackTest {
     }
     @ParameterizedTest
     @EnumSource(NativeEnvironment.Backend.class)
-    void everyRequiredProgramValidatesItsOwnInterface(NativeEnvironment.Backend backend) throws Exception {
+    void requiresTerrainAndOutputFamiliesAndBindings(NativeEnvironment.Backend backend) throws Exception {
         try (var environment = new NativeEnvironment(NativeTestSupport.locate(gameDirectory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = environment.createRuntime()) {
-            for (String program : new String[] {"terrain", "terrain_cutout", "terrain_translucent", "terrain_oit_bounds",
-                                                "terrain_oit_transmittance", "terrain_oit_accumulate", "output"}) {
-                for (boolean missing : new boolean[] {true, false}) {
-                    byte[] data = bytes();
-                    var b = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
-                    int record = record(data, program, backend == NativeEnvironment.Backend.VULKAN ? 1 : 0);
-                    if (missing)
-                        data[record] = 'x';
-                    else {
-                        int offset = b.getInt(record + 68), bindings = b.getInt(offset + 24);
-                        b.putInt(offset + bindings + 12, 99);
-                        checksum(data, record);
+            for (String required : new String[] {"raynium:terrain", "raynium:output", "SceneColor"}) {
+                byte[] data = bytes();
+                byte[] needle = (required + "\0").getBytes(StandardCharsets.UTF_8);
+                boolean found = false;
+                for (int i = 0; i <= data.length - needle.length; i++) {
+                    if (Arrays.equals(data, i, i + needle.length, needle, 0, needle.length)) {
+                        data[i] = 'X';
+                        found = true;
                     }
-                    var failure = assertThrows(IllegalStateException.class, () -> runtime.createRenderer(NativeShaderPack.fromBytes(data), NativeTestSupport.submissionMode()), program);
-                    assertFalse(failure.getMessage().isBlank());
                 }
+                assertTrue(found, required);
+                checksum(data);
+                assertThrows(IllegalStateException.class, () -> runtime.createRenderer(NativeShaderPack.fromBytes(data), NativeTestSupport.submissionMode()), required);
             }
             try (var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode())) {
                 assertNotNull(renderer);

@@ -10,6 +10,7 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 
@@ -20,8 +21,7 @@ class BuiltinShaderPackTest {
         var inputClosed = new AtomicBoolean();
         var user = new BuiltinShaderPack.Source("user-pack", () -> { throw new AssertionError("User pack must not be read"); });
         var other = new BuiltinShaderPack.Source("other", () -> { throw new AssertionError("Other mod must not be read"); });
-        var own = new BuiltinShaderPack.Source("raynium", () -> new FilterInputStream(java.util.Objects.requireNonNull(
-            getClass().getResourceAsStream("/" + BuiltinShaderPack.DEFAULT))) {
+        var own = new BuiltinShaderPack.Source("raynium", () -> new FilterInputStream(Objects.requireNonNull(getClass().getResourceAsStream("/" + BuiltinShaderPack.DEFAULT))) {
             @Override
             public void close() throws IOException {
                 super.close();

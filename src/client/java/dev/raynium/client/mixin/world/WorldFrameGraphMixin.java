@@ -10,16 +10,19 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(FrameGraphBuilder.class)
 abstract class WorldFrameGraphMixin implements WorldFrameGraph.Owner {
-    @Unique private WorldFrameGraph raynium$world;
+    @Unique
+    private WorldFrameGraph raynium$world;
 
     @Override
     public WorldFrameGraph raynium$worldGraph() {
-        if (raynium$world == null) raynium$world = new WorldFrameGraph((FrameGraphBuilder)(Object)this);
+        if (raynium$world == null)
+            raynium$world = new WorldFrameGraph((FrameGraphBuilder)(Object)this);
         return raynium$world;
     }
 
     @Inject(method = "assignResourceLifetimes", at = @At("RETURN"))
     private void raynium$assignWorldTargets(CallbackInfo ci) {
-        if (raynium$world != null) raynium$world.bindLocalAttachments();
+        if (raynium$world != null)
+            raynium$world.bindLocalAttachments();
     }
 }
