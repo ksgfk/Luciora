@@ -52,7 +52,22 @@ bool ImmediatePipeline::ResolveProgram() {
             view->BufferByteSize <= sizeof(rn_world_state) && std::ranges::find(iface->ActiveBindings, view->Reference) != iface->ActiveBindings.end())
             program->PerViewSlot = view->Reference.BindingId;
     }
-    auto drawBases = asset->FindBinding("RnDrawBases");
+    auto drawBases = asset->FindBinding("RnDrawParams");
+    const bool extended = bool(drawBases);
+    if (!drawBases) drawBases = asset->FindBinding("RnDrawBases");
+    if (State.Points) {
+        auto slot = [&](std::string_view name, radray::gpu::BindingKind kind) -> std::optional<uint32_t> {
+            auto b = asset->FindBinding(name);
+            if (!b || b->Reference.GroupSlot != 3 || b->Kind != kind || b->Count != 1 ||
+                std::ranges::find(iface->ActiveBindings, b->Reference) == iface->ActiveBindings.end())
+                return {};
+            return b->Reference.BindingId;
+        };
+        program->PointParams = slot("RnDrawParams", radray::gpu::BindingKind::CBuffer);
+        program->PointIndices = slot("RnPointIndices", radray::gpu::BindingKind::RawBuffer);
+        for (size_t i = 0; i < program->PointVertices.size(); ++i)
+            program->PointVertices[i] = slot(radray::format("RnPointVertex{}", i), radray::gpu::BindingKind::RawBuffer);
+    }
     if (_mode == "raynium:vanilla_compat" && _mask == 1) {
         const auto frame = asset->FindBinding("RnTerrainFrame");
         if (frame && std::ranges::find(iface->ActiveBindings, frame->Reference) != iface->ActiveBindings.end()) {
@@ -74,10 +89,11 @@ bool ImmediatePipeline::ResolveProgram() {
     }
     for (auto ref : iface->ActiveBindings) {
         if (ref.GroupSlot >= program->Groups.size()) return false;
-        if (pass->UsesD3D12DrawBases && drawBases && drawBases->Reference == ref && ref.GroupSlot == 3 &&
+        if (!State.Points && pass->UsesD3D12DrawBases && drawBases && drawBases->Reference == ref && ref.GroupSlot == 3 &&
             asset->GetBackend() == radray::gpu::GpuBackend::D3D12) {
-            if (drawBases->Kind != radray::gpu::BindingKind::CBuffer || drawBases->BufferByteSize > 16 ||
-                std::ranges::count(iface->ActiveBindings, ref.GroupSlot, &radray::shader::ShaderBindingReference::GroupSlot) != 1) return false;
+            if (drawBases->Kind != radray::gpu::BindingKind::CBuffer || drawBases->BufferByteSize > (extended ? 96u : 16u) ||
+                std::ranges::count(iface->ActiveBindings, ref.GroupSlot, &radray::shader::ShaderBindingReference::GroupSlot) != 1)
+                return false;
             program->DrawBasesGroup = ref.GroupSlot;
             program->DrawBasesSlot = ref.BindingId;
             program->DrawBasesLayout = layout->GetGroupLayout(ref.GroupSlot).Release();
@@ -190,8 +206,7 @@ radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
     const uint32_t bindings = w[6];
     const uint32_t attributes = w[7];
     const uint32_t colors = w[8];
-    if (topology > 3 || flags > 3 || compare > 8 || w[3] > 1 ||
-        bindings > device.GetCapabilities().Limits.MaxVertexInputBindings ||
+    if (topology > 3 || flags > 7 || compare > 8 || w[3] > 1 || bindings > device.GetCapabilities().Limits.MaxVertexInputBindings ||
         attributes > 32 || colors > device.GetCapabilities().Limits.MaxColorAttachments ||
         desc.word_count != 9ull + 3ull * bindings + 4ull * attributes + 9ull * colors) {
         return {};
@@ -213,6 +228,8 @@ radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
         radray::gpu::PrimitiveTopology::LineStrip,
         radray::gpu::PrimitiveTopology::TriangleStrip,
     };
+    state.Points = (flags & 4u) != 0;
+    if (state.Points && (topology || attributes || bindings)) return {};
     state.Primitive.Topology = kModes[topology];
     state.Primitive.StripIndexFormat.reset();
     state.Primitive.UnclippedDepth = false;

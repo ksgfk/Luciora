@@ -35,6 +35,8 @@ public:
     radray::RDGTextureHandle Import(const rn_texture* texture, bool overwrite = false);
     void RegisterTextureWrite(const radray::GpuTexture* texture);
     radray::RDGTextureHandle ImportSample(const rn_texture& texture);
+    uint64_t PointBufferAlignment() const noexcept;
+    radray::RDGBufferHandle EmptyPointIndices();
     DrawBaseBinding DrawBaseBuffer(uint32_t first, uint32_t instance);
     std::pmr::memory_resource* Scratch() const noexcept;
     void SetWorldView(const rn_world_state* view);
@@ -46,6 +48,7 @@ private:
     const radray::gpu::DeviceLimits& _limits;
     const rn_world_state* _view{};
     radray::RDGBufferHandle _viewBuffer;
+    radray::RDGBufferHandle _emptyPointIndices;
     radray::RDGBufferHandle _packedDrawBases;
     radray::vector<uint64_t>* _drawBaseValues{};
     std::pmr::unordered_map<uint64_t, DrawBaseBinding> _drawBases;
@@ -57,9 +60,10 @@ private:
 };
 
 radray::GpuTextureDescriptor DescribeSceneTexture(const rn_texture_desc& desc);
-radray::gpu::TextureView* GetSamplingView(radray::RDGPrepareContext& ctx, const rn_texture& texture,
-                                          radray::RDGTextureHandle handle, const rn_texture_sampling& sampling);
-radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::GpuTexture& owner, const rn_texture_sampling& sampling);
+radray::gpu::TextureView* GetSamplingView(radray::RDGPrepareContext& ctx, const rn_texture& texture, radray::RDGTextureHandle handle,
+                                          const rn_texture_sampling& sampling, bool arrayView = false);
+radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::GpuTexture& owner, const rn_texture_sampling& sampling,
+                                          bool arrayView = false);
 radray::gpu::Sampler* GetTextureSampler(radray::gpu::Device& device, uint32_t bits, const rn_texture_sampling& sampling);
 
 struct PendingTextureUpload {

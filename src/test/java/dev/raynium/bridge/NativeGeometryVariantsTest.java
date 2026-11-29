@@ -205,7 +205,7 @@ class NativeGeometryVariantsTest {
                 compare(device, wideClouds, vanilla, glsl, null, indices, null, buffers, image, aux, oitView, sampler, false);
             }
             variants.forEach((id, count) -> assertEquals(count.intValue(), seen.getOrDefault(id, Set.of()).size(), id.toString()));
-            try (var files = Files.list(directory.resolve(".raynium/shader-cache/v3"))) {
+            try (var files = Files.list(directory.resolve(".raynium/shader-cache/v4"))) {
                 int wideCloudVariants = 2;
                 int offscreenOitHelpers = 3;
                 assertEquals(wideCloudVariants + offscreenOitHelpers + variants.values().stream().mapToLong(Integer::longValue).sum(),

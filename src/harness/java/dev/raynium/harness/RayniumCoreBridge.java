@@ -16,6 +16,10 @@ final class RayniumCoreBridge {
     private RayniumCoreBridge() {
     }
 
+    static boolean isModelSink(Object consumer) {
+        return consumer instanceof dev.raynium.client.world.ModelFastTrack.ModelSink;
+    }
+
     static boolean isTerrainReady() {
         return TerrainCapture.active();
     }

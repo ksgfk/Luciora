@@ -47,7 +47,7 @@ class NativeShaderCompilerTest {
             MethodHandle getModule = Linker.nativeLinker().downcallHandle(
                 SymbolLookup.libraryLookup("kernel32.dll", arena).find("GetModuleHandleW").orElseThrow(),
                 FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-            Path output = game.resolve("shader-cache/v3/test.rnsp");
+            Path output = game.resolve("test.rnsp");
             try (var env = new NativeEnvironment(payload, NativeEnvironment.Backend.D3D12, false, NativeTestSupport.recordingLogger(new ArrayList<>()));
                  var workers = Executors.newFixedThreadPool(2)) {
                 assertEquals(MemorySegment.NULL, (MemorySegment)getModule.invokeExact(dll));
@@ -75,6 +75,24 @@ class NativeShaderCompilerTest {
                 assertEquals(passes.getInt(8), passes.getInt(32));    // Shared compiled family.
                 assertEquals(4 * 20, buffer.getInt(76));              // One retained variant, two stages, two targets.
                 assertThrows(IllegalStateException.class, () -> env.compileShaderPack(DESCRIPTOR, Map.of("test.hlsl", new byte[] {0}), List.of(), output));
+                var mixed = """
+                    {"id":"test:mixed","passes":[{"source":"simple.hlsl","lightMode":"test:draw",
+                    "spirv":{"vertex":"vertex.spv","pixel":"fragment.spv"}}]}
+                    """;
+                byte[] simple = HLSL.substring(HLSL.indexOf("[shader")).getBytes(StandardCharsets.UTF_8);
+                for (byte[] invalid : List.of(new byte[] {3}, new byte[20],
+                                              ByteBuffer.allocate(24)
+                                                  .order(ByteOrder.LITTLE_ENDIAN)
+                                                  .putInt(0x07230203)
+                                                  .putInt(0x10500)
+                                                  .putInt(0)
+                                                  .putInt(2)
+                                                  .putInt(0)
+                                                  .putInt(3 << 16)
+                                                  .array())) {
+                    var malformed = Map.of("simple.hlsl", simple, "vertex.spv", invalid, "fragment.spv", invalid);
+                    assertThrows(IllegalStateException.class, () -> env.compileShaderPack(mixed, malformed, List.of(), output));
+                }
                 assertArrayEquals(bytes, Files.readAllBytes(output));
             }
             assertEquals(MemorySegment.NULL, (MemorySegment)getModule.invokeExact(dll));

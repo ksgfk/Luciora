@@ -7,9 +7,10 @@
 #include <raynium/session/frame_plan.h>
 
 namespace raynium {
-radray::RDGBufferHandle FrameConstantBuffer(radray::RDGBuilder& graph, std::span<const radray::byte> bytes) {
+radray::RDGBufferHandle FrameConstantBuffer(radray::RDGBuilder& graph, std::span<const radray::byte> bytes,
+                                            radray::DynamicBufferResidency residency) {
     const auto size = (bytes.size() + 255) & ~size_t{255};
-    return graph.CreateDynamicBuffer({.MaxSize = size, .Usage = radray::gpu::BufferUse::CBuffer},
+    return graph.CreateDynamicBuffer({.MaxSize = size, .Usage = radray::gpu::BufferUse::CBuffer, .Residency = residency},
                                      radray::RDGUploadSource::Generated(size, bytes, +[](const std::span<const radray::byte>& source, radray::RDGUploadWriteContext& ctx) noexcept {
             std::memcpy(ctx.Bytes.data(), source.data(), source.size());
             std::fill(ctx.Bytes.begin() + source.size(), ctx.Bytes.end(), radray::byte{});

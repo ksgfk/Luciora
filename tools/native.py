@@ -135,7 +135,8 @@ def collect_licenses(radray, destination, profiler=False):
              'pugixml', 'mimalloc', 'Vulkan-Headers', 'volk', 'VulkanMemoryAllocator',
              'DirectX-Headers', 'D3D12MemoryAllocator')
     roots = [('RadRay', radray), *[(name, radray / 'third_party' / name) for name in names]]
-    roots.append(('radray_dxc', Path(__file__).resolve().parents[1] / 'native/licenses/radray_dxc'))
+    license_dir = Path(__file__).resolve().parents[1] / 'native/licenses'
+    roots.extend((name, license_dir / name) for name in ('radray_dxc', 'spirv_reflect'))
     if profiler:
         roots.append(('tracy', radray / 'third_party/tracy'))
     files = []

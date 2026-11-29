@@ -108,7 +108,8 @@ class VisualComparisonTest(unittest.TestCase):
         self.assertEqual(('passed', 1, []), (report['status'], report['passedImages'], report['failedImages']))
         self.assertTrue(image['passed'])
         self.assertEqual((16, 16, 0), (image['pixelsAbove2'], image['edgeJitterPixels'], image['outlierPixels']))
-        self.assertEqual([{'x': 64, 'y': 0, 'max': 255, 'pixelsAbove2': 16, 'edgeJitterPixels': 16, 'outlierPixels': 0}], image['tiles'])
+        self.assertEqual([{'x': 64, 'y': 0, 'max': 255, 'pixelsAbove2': 16, 'edgeJitterPixels': 16,
+                           'texelBoundaryPixels': 0, 'outlierPixels': 0}], image['tiles'])
         for limit, code in [(16, 0), (15, 1), (0, 1)]:
             command = [sys.executable, str(Path(__file__).resolve().parents[1] / 'validate_visual.py'),
                        '--compare-only', '--modes', 'vulkan', '--output', str(self.root), '--enforce-gate', '--max-edge-jitter', str(limit)]
@@ -119,6 +120,50 @@ class VisualComparisonTest(unittest.TestCase):
                 report = json.loads((self.root / 'vulkan/differences/report.json').read_bytes())
                 self.assertEqual(('failed', limit, 1, 0, ['edge']), (report['status'], report['maxEdgeJitter'], report['totalImages'],
                                                                      report['passedImages'], report['failedImages']))
+
+    def texel_pair(self, centers=(64,), before=(104, 70, 160, 255), after=(128, 76, 168, 255)):
+        from PIL import Image
+        left = Image.new('RGBA', (73, 4), (32, 32, 32, 255))
+        for x in centers:
+            left.putpixel((x, 0), before)
+            left.putpixel((x - 2, 1), before)
+            left.putpixel((x - 3, 0), after)
+        right = left.copy()
+        for x in centers:
+            right.putpixel((x, 0), after)
+        return left, right
+
+    def test_single_texel_uses_shared_colors_across_tile_boundary_and_counts_toward_limit(self):
+        left, right = self.texel_pair()
+        for reference, candidate in ((left, right), (right, left)):
+            image, = self.measure(reference, candidate, limit=1)['images']
+            self.assertTrue(image['passed'])
+            self.assertEqual((1, 1, 1, 0), (image['pixelsAbove2'], image['edgeJitterPixels'],
+                                            image['texelBoundaryPixels'], image['outlierPixels']))
+            self.assertEqual(1, image['tiles'][0]['texelBoundaryPixels'])
+            self.assertFalse(self.measure(reference, candidate, limit=0)['images'][0]['passed'])
+
+    def test_texel_exception_requires_one_isolated_rgb_difference_with_both_colors_supported(self):
+        unsupported = self.texel_pair()
+        for image in unsupported:
+            image.putpixel((61, 0), (32, 32, 32, 255))
+        adjacent = self.texel_pair()
+        for image in adjacent:
+            image.putpixel((66, 0), (32, 32, 32, 245))
+        adjacent[0].putpixel((65, 0), (32, 32, 32, 245))
+        cases = {
+            'one color missing': unsupported,
+            'adjacent mismatching pixel': adjacent,
+            'two isolated pixels in separate tiles': self.texel_pair(centers=(3, 67)),
+            'large RGB jump': self.texel_pair(after=(160, 76, 168, 255)),
+            'alpha change': self.texel_pair(after=(118, 76, 168, 240)),
+        }
+        for label, (left, right) in cases.items():
+            with self.subTest(label=label):
+                image, = self.measure(left, right)['images']
+                self.assertFalse(image['passed'])
+                self.assertEqual(0, image['texelBoundaryPixels'])
+                self.assertGreater(image['outlierPixels'], 0)
 
     def test_isolated_alpha_change_is_an_outlier_in_both_directions(self):
         from PIL import Image

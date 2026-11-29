@@ -12,7 +12,8 @@
 
 namespace raynium {
 radray::DynamicBufferResidency StreamResidency(size_t bytes) noexcept;
-radray::RDGBufferHandle FrameConstantBuffer(radray::RDGBuilder& graph, std::span<const radray::byte> bytes);
+radray::RDGBufferHandle FrameConstantBuffer(radray::RDGBuilder& graph, std::span<const radray::byte> bytes,
+                                            radray::DynamicBufferResidency residency = radray::DynamicBufferResidency::PreferDevice);
 
 std::span<const radray::byte> FramePushConstants(
     std::pmr::memory_resource& memory,

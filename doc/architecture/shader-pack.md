@@ -29,9 +29,8 @@
 | [后处理](../../native/shaders/post/effects.shader.json) | 8 | 五条内置链共用八种 VS/FS 组合。蜘蛛视角的裁切阶段使用旋转缩放顶点着色器，其余使用全屏三角形。 |
 | [上屏](../../native/shaders/ui/output.shader.json) | 0 | 渲染器按 `raynium:output` 名称查找。 |
 
-末地传送门和折跃门按原版各层相位采样。D3D12 使用保留原版单精度弧度舍入的预计算旋转值。Vulkan 直接计算 `sincos`，在齐次坐标上应用各层变换后进行投影除法。[环境着色器](../../native/shaders/vanilla/environment/environment.hlsli)
+末地传送门和折跃门在两种后端使用同一组预计算旋转值，在齐次坐标上应用逐层变换后进行投影除法。[环境着色器](../../native/shaders/vanilla/environment/environment.hlsli)
 
-D3D12 的信标与折跃门光束在模型视图和投影变换中用显式成对求和计算 Y 分量，固定透视插值所用裁剪坐标的浮点运算顺序。[基础几何着色器](../../native/shaders/vanilla/primitive/primitive.hlsli)
 
 `exportVanillaPipelines` 从锁定的 MC 类导出管线身份，直接读取同一版本客户端 JAR 中的着色器及后处理链。它使用与外部 GLSL 运行时相同的 shaderc include 回调记录各宏组合实际读取的头文件。离线构建器将这些输入对应到手写 HLSL 描述符与 DXC 的双目标反射。发行校验核对原版输入索引和 v2 目录的程序键、包内 Pass 与变体接口。[构建与测试](../guide/build-test.md)
 
@@ -61,15 +60,17 @@ MC 接受必需管线后，`ShaderManager.apply` 在切换管线缓存前提交�
 
 ## 原版 GLSL 资源包着色器
 
-转译器生成的 HLSL 引入 `<core/platform.hlsli>`。随包平台头的内容参与转译缓存键。
-
 MC 26.3 的 `ShaderManager.loadConfigs` 读取生效的着色器、include 和后处理链。Raynium 按实际提供资源的原版 pack 对象记录文件，记录随这次加载返回的 `ShaderSource` 使用。离线索引保存原版静态管线的字段名、各变体经宏预处理实际读取的头文件及源码摘要。运行时从这些静态字段及其 OIT 阶段对象取得静态管线的原版身份。Mod 注册同位置对象或懒创建新对象时，即使能共享内置程序，也使用普通绘制。[离线输入导出](../../src/test/java/dev/raynium/client/renderpearl/ExportVanillaShaderInputs.java) · [资源来源](../../src/client/java/dev/raynium/client/mixin/backend/ShaderManagerMixin.java) · [原版管线判定](../../src/client/java/dev/raynium/client/renderpearl/VanillaShaderInputs.java)
 
 对候选内置程序，逐项核对根源码和活跃 include 的摘要。原版对象只有在这些文件均由原版提供时才有实例化资格。外部包逐字节覆盖活跃头时仍可复用内置程序，该对象按普通路径绘制。未选中的条件分支对该变体没有影响。动态 `PostChain` 阶段在首次编译前关联链 ID、本轮解析的定义和阶段序号，同时核对原版定义摘要及链 JSON 来源。[管线路由](../../src/client/java/dev/raynium/client/renderpearl/RayniumPrograms.java) · [后处理阶段](../../src/client/java/dev/raynium/client/mixin/backend/PostChainMixin.java)
 
-即时管线未命中内置程序时，shaderc 用本轮 `ShaderSource` 和宏预处理 VS、FS。v3 缓存键包含两阶段的 ID 和根源码、实际读取的递归 include、系统平台头及摘要、宏、图元拓扑、纹素缓冲格式、工具链身份、编译选项以及 shaderc、SPIRV-Cross、主库和 DXC 的库文件摘要。进程内缓存按包字节数计权，单项至少 256，总上限为 16 MiB。同键请求共享加载结果。磁盘缓存在游戏目录 `.raynium/shader-cache/v3/<键>.zip`，包含双目标 v2 包和 GLSL 接口名称映射。包内 shader ID 包含输入键和名称映射的摘要。[输入预处理](../../src/client/java/dev/raynium/client/renderpearl/GlslInputs.java) · [缓存与原子发布](../../src/client/java/dev/raynium/client/renderpearl/ShaderProgramCache.java)
+即时管线未命中内置程序时，shaderc 用本轮 `ShaderSource` 和宏预处理 VS、FS。v4 缓存键包含根源码及 ID、实际读取的 include、平台头、宏、图元拓扑、纹素缓冲格式、工具链和编译选项，以及 shaderc、SPIRV-Cross、主库和 DXC 的摘要。点图元还将槽号、步进、步长、属性名、格式与偏移计入键。进程内缓存按包字节数计权，单项至少 256，总上限为 16 MiB。同键请求共享加载结果。磁盘缓存位于游戏目录 `.raynium/shader-cache/v4/<键>.zip`，含双目标 v2 包和 GLSL 接口名称映射。[输入预处理](../../src/client/java/dev/raynium/client/renderpearl/GlslInputs.java) · [缓存与原子发布](../../src/client/java/dev/raynium/client/renderpearl/ShaderProgramCache.java)
 
-缓存缺失或损坏时，编译任务在进程内用 shaderc 生成 SPIR-V，经 SPIRV-Cross 转为 HLSL，再由随包 DXC 编译为 DXIL 和 SPIR-V。命中磁盘缓存时，直接使用当前后端变体反射的活跃输入、资源和推送常量。命中内置源码键但活跃纹素缓冲格式不同的管线，使用实际声明重新转译，例如 `CloudFaces` 可从 `R8_SINT` 切换为 `R32_SINT`。外部即时程序支持 2D、Cube 采样器、纹素缓冲，以及由 32 位数值标量、向量和矩阵组成的常量块。使用顶点或实例编号的 DXIL 变体由绘制命令补入起点。点图元通过实例展开为两个三角形，使用 `Globals.ScreenSize` 将点宽换算为裁剪坐标。地形以外的即时管线准备失败时返回 `CompiledRenderPipeline.Pending.NULL`。覆盖后的模型、粒子和阴影使用普通绘制。
+shaderc 生成 Vulkan 1.2 SPIR-V。Java 按跨阶段位置裁剪输出、拆分图像与采样器，按 SPIR-V 成员偏移、数组和矩阵步长将常量块读取改写为 `uint4[]` 读取。固定数组支持动态下标，行主序和列主序矩阵按修饰符重建。顶点入口负责点展开、地形逻辑编号和目标坐标。Vulkan 直接使用变换后的阶段字节码，D3D12 使用 SPIRV-Cross 生成 HLSL，由随包 DXC 编译为 DXIL。[IL 变换入口](../../src/client/java/dev/raynium/client/renderpearl/spirv/SpirvPipelineTransformer.java) · [常量块读取](../../src/client/java/dev/raynium/client/renderpearl/spirv/RawBlockLoadLowerer.java)
+
+内存编译描述符的 Pass 可在 `spirv.vertex` 和 `spirv.pixel` 中引用源数组内的两个预编译阶段，同时用 `source` 提供 DXIL 的 HLSL 输入。该路径接受单变体，核对唯一入口、执行模型、顶点签名、活跃绑定和推送常量，再合并两个目标的布局。各后端使用各自实际活跃的接口。[混合包编译](../../native/src/shader/shader_pack_compiler.cpp) · [Vulkan 阶段反射](../../native/src/shader/spirv_reflection.cpp)
+
+外部即时程序支持浮点、归一化、有符号整数和无符号整数的 2D、2DArray、Cube、CubeArray 采样以及带声明格式的纹素缓冲；浮点采样器可以读取深度。整数纹理校验分量符号和最近邻过滤。单层二维数组及单元素立方体数组按绑定维度创建视图。地形以外的即时管线准备失败时返回 `CompiledRenderPipeline.Pending.NULL`。[资源路由](../../src/client/java/dev/raynium/client/renderpearl/ShaderVariantRoutes.java) · [绘制绑定](../../src/client/java/dev/raynium/client/renderpearl/RayniumRenderPassBackend.java)
 
 原版地形优先编译生效的覆盖。驻留路径使用通过接口检查的 MULTIDRAW `raynium:vanilla_compat` Pass，绑定该次绘制的 MC uniform 和采样器。16 B 实例包含区块位置与淡入起点，着色器用本视图时间恢复浮点可见度。覆盖读取 `gl_VertexIndex` 或 `gl_InstanceIndex` 时，实例扩展到 32 B，记录 MC 实例号、MC 起始顶点、驻留页内起始顶点和四边形映射偏移。顶点编号按原始四边形及其角点重建，多面组的逆映射通过 `R32_UINT` 缓冲提供。需要额外推送常量的覆盖沿用内置驻留地形。地形覆盖编译或接口准备失败时使用设备创建时固定的 v2 变体，并按设备告警。[进程内转译](../../src/client/java/dev/raynium/client/renderpearl/GlslTranslator.java) · [活跃接口](../../src/client/java/dev/raynium/bridge/SrpShaderInterface.java) · [绘制参数](../../native/src/tape/immediate_draw.cpp)
 

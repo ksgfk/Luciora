@@ -18,9 +18,13 @@ abstract class GlslInputsProbeMixin {
 
 @Mixin(targets = "dev.raynium.client.renderpearl.GlslTranslator", remap = false)
 abstract class GlslTranslatorProbeMixin {
-    @Inject(method = "stage", at = @At("HEAD"))
-    private void rayniumProbe$translate(CallbackInfoReturnable<String> ci) {
+    @Inject(method = "compile", at = @At("HEAD"))
+    private static void rayniumProbe$compileSpirv(CallbackInfoReturnable<byte[]> ci) {
         WorldIntegrationProbe.shadercCall();
+    }
+
+    @Inject(method = "hlsl", at = @At("HEAD"))
+    private static void rayniumProbe$crossCompile(CallbackInfoReturnable<String> ci) {
         WorldIntegrationProbe.spirvCrossCall();
     }
 }

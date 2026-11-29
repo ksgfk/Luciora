@@ -194,11 +194,22 @@ final class RayniumRenderPassBackend implements RenderPassBackend {
                     var view = pair.view();
                     var sampler = pair.sampler();
                     if (view.isClosed() || sampler.isClosed() || !(view.texture() instanceof NativeTexture image) ||
-                        route.cube() != ((image.flags() & NativeTexture.CUBE) != 0))
+                        ((route.dimension() & 2) != 0) != ((image.flags() & NativeTexture.CUBE) != 0) ||
+                        (route.dimension() & 1) == 0 && image.arrayLayers() != (route.dimension() == 2 ? 6 : 1))
                         throw new IllegalArgumentException("Invalid sampled texture");
                     tape.validateTexture(image);
                     tape.retain(image);
-                    binding(entry, at, image.handle(), 5, route.binding(), RayniumSampler.flags(sampler), 0, 0);
+                    int flags = RayniumSampler.flags(sampler);
+                    var format = image.getFormat();
+                    char sampleType = !format.hasColorAspect()          ? 's'
+                                      : format.name().endsWith("_SINT") ? 'i'
+                                      : format.name().endsWith("_UINT") ? 'u'
+                                                                        : 's';
+                    if (route.sampleType() != sampleType || sampleType != 's' && ((flags & 12) != 0 || sampler.getMaxAnisotropy() != 1))
+                        throw new IllegalArgumentException("Incompatible sampled texture format or filter for " + format);
+                    if (sampleType != 's')
+                        flags &= ~16;
+                    binding(entry, at, image.handle(), 5, route.binding(), flags | route.dimension() << 6, 0, 0);
                     entry.set(JAVA_INT, at + 32, view.baseMipLevel());
                     entry.set(JAVA_INT, at + 36, view.mipLevels());
                     entry.set(JAVA_FLOAT, at + 40, (float)sampler.getMaxLod().orElse(1000));
@@ -249,16 +260,9 @@ final class RayniumRenderPassBackend implements RenderPassBackend {
             throw new IllegalArgumentException("Invalid draw arguments");
         if (count == 0 || instances == 0)
             return;
-        if (indirect == null && pipeline.topology == PrimitiveTopology.POINTS) {
-            if (instances != 1 || firstInstance != 0)
-                throw new IllegalArgumentException("Instanced point expansion");
-            firstInstance = Math.addExact(first, baseVertex);
-            if (firstInstance < 0)
-                throw new IllegalArgumentException("Negative point offset");
-            instances = count;
-            count = 6;
-            first = baseVertex = kind = 0;
-        } else if (indirect == null && pipeline.topology == PrimitiveTopology.TRIANGLE_FAN) {
+        if (pipeline.topology == PrimitiveTopology.POINTS && (indirect != null || count > Integer.MAX_VALUE / 6))
+            throw new IllegalArgumentException("Unsupported indirect or oversized point draw");
+        if (indirect == null && pipeline.topology == PrimitiveTopology.TRIANGLE_FAN) {
             if (count < 3)
                 return;
             baseVertex = Math.addExact(baseVertex, first);

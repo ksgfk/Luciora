@@ -1726,20 +1726,7 @@
     }
   },
   "p_304f831e792e20cfb022f234d619ab79f03e8b616cf03b4ab15edbbb7d7e04ac": {
-    "inputs": {
-      "Color": {
-        "location": 1,
-        "type": "vec4"
-      },
-      "LineWidth": {
-        "location": 2,
-        "type": "float"
-      },
-      "Position": {
-        "location": 0,
-        "type": "vec3"
-      }
-    },
+    "inputs": {},
     "material": {
       "mask": 0,
       "mode": "raynium:oit_transmittance",
@@ -1756,12 +1743,6 @@
       },
       "DynamicTransforms": {
         "binding": 0,
-        "group": 2,
-        "sampler": -1,
-        "type": "ubo"
-      },
-      "Globals": {
-        "binding": 1,
         "group": 2,
         "sampler": -1,
         "type": "ubo"
@@ -6066,20 +6047,7 @@
     }
   },
   "p_8d19242bc4c18941436f69d83ce56c48b77a0cff26a127ee9122c881967dd1e3": {
-    "inputs": {
-      "Color": {
-        "location": 1,
-        "type": "vec4"
-      },
-      "LineWidth": {
-        "location": 2,
-        "type": "float"
-      },
-      "Position": {
-        "location": 0,
-        "type": "vec3"
-      }
-    },
+    "inputs": {},
     "material": {
       "mask": 0,
       "mode": "raynium:oit_bounds",
@@ -6090,12 +6058,6 @@
     "resources": {
       "DynamicTransforms": {
         "binding": 0,
-        "group": 2,
-        "sampler": -1,
-        "type": "ubo"
-      },
-      "Globals": {
-        "binding": 1,
         "group": 2,
         "sampler": -1,
         "type": "ubo"
@@ -7578,20 +7540,7 @@
     }
   },
   "p_cb0f8978741889e7920f453b01fe0cf85afbab7d590fa4699bfca98c3eb43f4f": {
-    "inputs": {
-      "Color": {
-        "location": 1,
-        "type": "vec4"
-      },
-      "LineWidth": {
-        "location": 2,
-        "type": "float"
-      },
-      "Position": {
-        "location": 0,
-        "type": "vec3"
-      }
-    },
+    "inputs": {},
     "material": {
       "mask": 0,
       "mode": "raynium:oit_accumulate",
@@ -7620,12 +7569,6 @@
       },
       "DynamicTransforms": {
         "binding": 0,
-        "group": 2,
-        "sampler": -1,
-        "type": "ubo"
-      },
-      "Globals": {
-        "binding": 2,
         "group": 2,
         "sampler": -1,
         "type": "ubo"
@@ -8623,20 +8566,7 @@
     }
   },
   "p_e65351d9fe74394c7b964613ce8cafb94b26ab0c3bf7684534393ed7825766ad": {
-    "inputs": {
-      "Color": {
-        "location": 1,
-        "type": "vec4"
-      },
-      "LineWidth": {
-        "location": 2,
-        "type": "float"
-      },
-      "Position": {
-        "location": 0,
-        "type": "vec3"
-      }
-    },
+    "inputs": {},
     "material": {
       "mask": 0,
       "mode": "raynium:vanilla_forward",
@@ -8647,12 +8577,6 @@
     "resources": {
       "DynamicTransforms": {
         "binding": 0,
-        "group": 2,
-        "sampler": -1,
-        "type": "ubo"
-      },
-      "Globals": {
-        "binding": 2,
         "group": 2,
         "sampler": -1,
         "type": "ubo"

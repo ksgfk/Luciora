@@ -26,6 +26,8 @@
 
 ## 即时绘制与地形
 
+内置和外部 `POINTS` 管线以三角形列表绘制，每点展开六个顶点。组 3 的 `RnDrawParams` 记录绘制起点、实例起点、当前附件 mip 的尺寸倒数及各缓冲切片的对齐余数。索引和顶点槽各自使用只读原始缓冲视图。线性绘制使用空索引视图，索引绘制读取实际 16/32 位索引后叠加基址；每个槽按顶点或实例步进。顶点着色器写出的点宽作用于实际目标，片元读取的 `gl_PointCoord` 从左上角起算。此路径接受直接绘制和直接索引绘制。[绘制准备](../../native/src/tape/immediate_draw.cpp) · [点顶点拉取](../../src/client/java/dev/raynium/client/renderpearl/spirv/PointSpriteWrapper.java)
+
 世界外的光栅、传输、读回、查询和上屏由命令带录制。世界节点结束时，Java 在该节点的执行位置写一条 `ExecuteWorld`，引用同批次的世界帧描述符。工作线程为这条锚点调用当前内置的 `ScriptableRenderer`，与前后命令共享同一个 RDG。切换渲染器时，Java 先提交当前批次，工作线程先消费已入队的工作。[锚点解码](../../native/src/tape/command_tape.cpp) · [内置注册表](../../native/src/pipeline/scriptable_renderer.cpp)
 
 驻留地形从世界描述符取得视图索引、图集和光照图采样，以及需要覆盖的地形阶段绑定。刚体模型、粒子和阴影快轨共用一段实例上传，在 `rn_world_instance_batch` 中提供网格 run、实例区间、管线与绑定。动态几何由无附件的 `WorldDrawCollector` 捕获。Native 的 `WorldDrawList` 在编图前按队列建立切片，同一队列中的实例和动态项沿用采集顺序。世界节点的视图在着色器首次请求时创建为 RDG 常量缓冲，供同一节点内的绘制复用。[Java 采集器](../../src/client/java/dev/raynium/client/renderpearl/WorldDrawCollector.java) · [编图输入](../../native/include/raynium/pipeline/world_draw_list.h)
@@ -35,6 +37,8 @@
 `raynium:test_urp` 在主 Pass 使用材质的 `raynium:urp_forward` 模式。原版 GLSL 覆盖使用注册时关联的原版家族及其反射绑定。随后复用主颜色和主深度，将来源为 `CUSTOM` 的几何通过 `ForwardCompatOverlayPass` 绘制。[URP 编排](../../native/src/pipeline/test_urp_renderer.cpp)
 
 `TapeCompiler` 在帧槽内生成 `FrameTapePlan`。`FrameOp` 将不大于指针宽度的平凡载荷（如时间戳索引）直接内联存储，其余操作对象分配在帧槽内；`ImmediateDraw` 与 `ShaderResourceBindings` 在帧槽仅保存 16 B/项的紧凑资源句柄条目并原位借用批次中的 48 B 绑定字节，Push Constant 直接借用批次字节，需要补零时在槽内分配。`RasterPassPlan` 可将全幅清屏折入下一次光栅 Pass 对同一纹理、mip 和层的全幅附件加载操作。中间的纯缓冲写入和缓冲间复制保持原序，允许清屏继续等待合并。纹理传输、读回纹理、时间戳、部分清屏及含模板的深度清屏都会先执行待合并的清屏。上屏全屏绘制以 `DontCare` 加载后备缓冲。编译器根据附件和 render area 建图，并在 Pass 级对 `TerrainVertices`、`TranslucentVertices`、`StaticVertices`、`QuadIndices`、`TranslucentIndices` 几何池读访问及共享实例和间接参数缓冲做单次去重声明。`ImmediateDraw` 保存实际管线、资源切片、纹理视图和绘制参数，在当前图形编码器上绑定并绘制；`ImmediateDraw::Prepare` 与 `ShaderResourceBindings::Prepare` 使用 `RasterProgram` 预计算的 64 位槽位掩码与以栈缓冲为初始存储的 PMR 绑定列表过滤并按 `BindingId` 升序组装参数绑定以命中 RadRay 有序快轨。录制期 `ImmediateDraw` 与 `InstancedGeometryFeature` 共享栈上 `ImmediatePassStateCache` 去重 PSO、Scissor、Stencil、同布局参数组与索引缓冲绑定；`TerrainFeature` 内联回放后立即重置该状态缓存，确保后续绘制完整恢复绑定。
+
+材质管线由 runtime 的 PSO 缓存复用。Vulkan 还使用设备的原生管线缓存；D3D12 直接创建首次遇到的 PSO，后续绘制复用该对象。[管线缓存](../../native/src/shader/srp_shader_library.cpp)
 
 `StaticGeometryRegistry` 在 16 MiB 的顶点页中保存内建四边形和用户网格，通过句柄直接索引。替换和删除的子分配由帧槽保活，槽回收后可释放整张空页。`InstancedGeometryFeature` 将连续同页的多个 run 合并为间接绘制，并按设备上限拆批。单 run 或设备缺少所需间接绘制能力时直接调用 `DrawIndexed`。
 

@@ -599,7 +599,7 @@ class NativeRenderPearlTest {
             Identifier.parse("fixture:shaders/include/block.glsl"), header,
             Identifier.parse("fixture:shaders/include/tint.glsl"), "#include <fixture:leaf.glsl>\n",
             leaf, "#define CHANNEL vec4(1,0,0,1)\n"));
-        Path cache = directory.resolve(".raynium/shader-cache/v3");
+        Path cache = directory.resolve(".raynium/shader-cache/v4");
         var payload = NativeTestSupport.locate(directory);
         for (int run = 0; run < 4; ++run) {
             if (run == 2) {

@@ -23,9 +23,10 @@ radray::unique_ptr<rn_buffer> BufferPool::Allocate(radray::gpu::Device& gpu, uin
     if (uses & RN_BUFFER_VERTEX) gpuUses |= radray::gpu::BufferUse::Vertex;
     if (uses & RN_BUFFER_INDEX) gpuUses |= radray::gpu::BufferUse::Index;
     if (uses & RN_BUFFER_UNIFORM) gpuUses |= radray::gpu::BufferUse::CBuffer;
-    if (uses & RN_BUFFER_TEXEL) gpuUses |= radray::gpu::BufferUse::Resource;
+    if (uses & (RN_BUFFER_TEXEL | RN_BUFFER_VERTEX | RN_BUFFER_INDEX)) gpuUses |= radray::gpu::BufferUse::Resource;
     if (uses & RN_BUFFER_INDIRECT) gpuUses |= radray::gpu::BufferUse::Indirect | radray::gpu::BufferUse::CopySource;
     if (uses & RN_BUFFER_MAP_READ) return entry;
+    if (uses & (RN_BUFFER_VERTEX | RN_BUFFER_INDEX)) size = (size + 3u) & ~uint64_t{3};
     if (uses & RN_BUFFER_FENCE_ROTATED) {
         // A map-only allocation still needs a valid upload-buffer binding.
         if (!gpuUses) gpuUses = radray::gpu::BufferUse::CopySource;

@@ -97,11 +97,14 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
         list(PREPEND CMAKE_PREFIX_PATH "${debug_dependency_root}/sdk/${package_name}")
     endforeach()
 endif()
+find_path(RAYNIUM_SPIRV_REFLECT_SOURCE spirv_reflect.c HINTS "$ENV{VULKAN_SDK}/Source/SPIRV-Reflect" REQUIRED)
 file(GLOB_RECURSE identity_files CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/*" "${CMAKE_CURRENT_SOURCE_DIR}/src/*" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/*" "${RADRAY_SOURCE_DIR}/modules/*"
     "${RADRAY_SOURCE_DIR}/cmake/*")
-list(APPEND identity_files "${CMAKE_CURRENT_LIST_FILE}" "${CMAKE_CURRENT_SOURCE_DIR}/CMakePresets.json"
+list(APPEND identity_files "${RAYNIUM_SPIRV_REFLECT_SOURCE}/spirv_reflect.c"
+    "${RAYNIUM_SPIRV_REFLECT_SOURCE}/spirv_reflect.h" "${RAYNIUM_SPIRV_REFLECT_SOURCE}/include/spirv/unified1/spirv.h"
+    "${CMAKE_CURRENT_LIST_FILE}" "${CMAKE_CURRENT_SOURCE_DIR}/CMakePresets.json"
     "${RAYNIUM_ROOT}/tools/build_debug_dependencies.py"
     "${RAYNIUM_ROOT}/tools/build_profiler_dependencies.py"
     "${CMAKE_CURRENT_SOURCE_DIR}/radray.lock.json" "${RADRAY_SOURCE_DIR}/CMakeLists.txt"
@@ -149,6 +152,8 @@ set(RADRAY_INSTALL OFF)
 
 add_subdirectory("${RADRAY_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/radray")
 find_package(yyjson CONFIG REQUIRED)
+add_library(raynium_spirv_reflect STATIC "${RAYNIUM_SPIRV_REFLECT_SOURCE}/spirv_reflect.c")
+target_include_directories(raynium_spirv_reflect PUBLIC "${RAYNIUM_SPIRV_REFLECT_SOURCE}")
 
 if(NOT TARGET RadRay::runtime)
     message(FATAL_ERROR "RadRay::runtime is required. Use a RadRay checkout containing modules/runtime with -DRADRAY_SOURCE_DIR=<path>.")
@@ -166,6 +171,7 @@ add_library(rayniumruntime SHARED
     src/pipeline/world_draw_list.cpp include/raynium/pipeline/world_draw_list.h
     src/pipeline/frame_blackboard.cpp include/raynium/pipeline/frame_blackboard.h
     src/pipeline/data_driven_blit_pass.cpp include/raynium/pipeline/data_driven_blit_pass.h
+    src/shader/spirv_reflection.cpp include/raynium/shader/spirv_reflection.h
     src/shader/shader_pack_compiler.cpp include/raynium/shader/shader_pack_compiler.h
     src/abi/exception.cpp include/raynium/abi/exception.h
     src/abi/resource_handles.cpp include/raynium/abi/resource_handles.h
@@ -199,7 +205,7 @@ target_compile_features(rayniumruntime PRIVATE cxx_std_20)
 target_include_directories(rayniumruntime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(rayniumruntime PRIVATE RAYNIUM_RUNTIME_EXPORTS)
 target_compile_options(rayniumruntime PRIVATE /EHsc /W4 /permissive- /Zc:preprocessor /utf-8)
-target_link_libraries(rayniumruntime PRIVATE RadRay::runtime RadRay::shader yyjson::yyjson dxgi user32)
+target_link_libraries(rayniumruntime PRIVATE RadRay::runtime RadRay::shader raynium_spirv_reflect yyjson::yyjson dxgi user32)
 set_target_properties(rayniumruntime PROPERTIES
     CXX_EXTENSIONS OFF
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
@@ -256,9 +262,9 @@ if(RAYNIUM_BUILD_TESTS)
 endif()
 
 if(RAYNIUM_BUILD_SHADER_TOOLS)
-    add_executable(raynium_shader_pack tools/shader_pack.cpp src/shader/srp_shader_pack.cpp src/shader/shader_pack_compiler.cpp src/abi/exception.cpp)
+    add_executable(raynium_shader_pack tools/shader_pack.cpp src/shader/srp_shader_pack.cpp src/shader/shader_pack_compiler.cpp src/shader/spirv_reflection.cpp src/abi/exception.cpp)
     target_include_directories(raynium_shader_pack PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-    target_link_libraries(raynium_shader_pack PRIVATE RadRay::shader yyjson::yyjson)
+    target_link_libraries(raynium_shader_pack PRIVATE RadRay::shader raynium_spirv_reflect yyjson::yyjson)
     target_compile_features(raynium_shader_pack PRIVATE cxx_std_20)
     target_compile_options(raynium_shader_pack PRIVATE /EHsc /W4 /permissive- /Zc:preprocessor /utf-8)
     set_target_properties(raynium_shader_pack PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

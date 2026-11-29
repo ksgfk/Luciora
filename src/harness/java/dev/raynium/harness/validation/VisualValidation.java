@@ -6,6 +6,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.serialization.JsonOps;
 import dev.raynium.harness.RayniumHarnessBridge;
@@ -90,6 +91,7 @@ public final class VisualValidation {
     private String phase = "loading";
     private CompletableFuture<Void> work;
     private JsonObject scene;
+    private int customVertices;
     private String pendingTerrain;
     private WireframeTerrainWarmup wireframeTerrain;
     private boolean particlesPrepared;
@@ -171,6 +173,16 @@ public final class VisualValidation {
         return controlsScene() && active.scene.has("debugEntries") && active.phase.equals("settling") && active.work.isDone() && active.texturesPrepared;
     }
 
+    public static VertexConsumer customModelConsumer(VertexConsumer original) {
+        if (!controlsScene() || !active.scene.has("customModelConsumer") || !active.scene.get("customModelConsumer").getAsBoolean() ||
+            original instanceof ValidationModelConsumer)
+            return original;
+        var run = active;
+        if (run.rayniumLoaded && !RayniumHarnessBridge.isModelSink(original))
+            return original;
+        return new ValidationModelConsumer(original, () -> run.customVertices++);
+    }
+
     public static boolean stableFeatureBatches() {
         return active != null && active.stableFeatureBatches;
     }
@@ -197,6 +209,10 @@ public final class VisualValidation {
 
     public static float partialTick(float original) {
         return controlsScene() && active.scene.has("partialTick") ? active.scene.get("partialTick").getAsFloat() : original;
+    }
+
+    public static int waterVisionTicks(int original) {
+        return controlsScene() && active.scene.has("waterVisionTicks") ? active.scene.get("waterVisionTicks").getAsInt() : original;
     }
 
     public static Identifier postEffect() {
@@ -322,6 +338,7 @@ public final class VisualValidation {
                 if (!requiredSolidTerrainChunksReady(client, nextScene))
                     return;
                 scene = nextScene;
+                customVertices = 0;
                 stepStarted = System.nanoTime();
                 frames = 0;
                 wireframeTerrain = null;
@@ -773,6 +790,9 @@ public final class VisualValidation {
             var result = new JsonObject();
             String name = scene.get("name").getAsString();
             result.addProperty("name", name);
+            if (scene.has("waterVisionTicks")) {
+                result.addProperty("waterVision", client.player.getWaterVision());
+            }
             if (scene.has("gameTime")) {
                 client.level.dimensionType().defaultClock().ifPresent(clock -> {
                     var observed = client.level.clockManager().getInstance(clock);
@@ -795,6 +815,11 @@ public final class VisualValidation {
             result.add("settings", scene.deepCopy());
             result.add("postEffects", new Gson().toJsonTree(client.gameRenderer.gameRenderState().requestedPostEffects.stream().map(Object::toString).toList()));
             result.addProperty("particles", client.particleEngine.countParticles());
+            if (scene.has("customModelConsumer") && scene.get("customModelConsumer").getAsBoolean()) {
+                if (customVertices == 0)
+                    throw new IllegalStateException("Custom model consumer emitted no dynamic vertices");
+                result.addProperty("customModelVertices", customVertices);
+            }
             result.add("selectedVanillaPipelines", selectedPipelines());
             result.add("pictureInPictureTypes", new Gson().toJsonTree(pictureInPictureTypes));
             var light = client.gameRenderer.gameRenderState().lightmapRenderState;

@@ -35,10 +35,19 @@ def spirv_images(blob):
             if var in sets and var in bindings and pointers.get(ptr) in images}
 
 
-def program_interface(variant, lanes, attributes, draw_bases=False, resource_types=None):
-    if draw_bases:
+def program_interface(variant, lanes, attributes, draw_bases=False, resource_types=None, point_pull=False):
+    if point_pull:
+        system = {'RnDrawParams': 0, 'RnPointIndices': 3, 'RnPointVertex0': 3}
+        filtered = []
+        for stages, inputs, bindings, constants in lanes:
+            slots = {name: kind for name, kind, group, _ in bindings if group == 3}
+            if slots != system or inputs:
+                raise ValueError(f'Invalid point pull interface in {variant}')
+            filtered.append((stages, inputs, [b for b in bindings if b[2] != 3], constants))
+        lanes = filtered
+    elif draw_bases:
         stages, inputs, bindings, constants = lanes[0]
-        private = [b for b in bindings if b[0] == 'RnDrawBases']
+        private = [b for b in bindings if b[0] in ('RnDrawBases', 'RnDrawParams')]
         if len(private) != 1 or private[0][1:3] != (0, 3):
             raise ValueError(f'Missing D3D12 draw bases in {variant}')
         lanes = [(stages, inputs, [b for b in bindings if b not in private], constants), lanes[1]]
@@ -108,7 +117,8 @@ def build_programs(pack, descriptors, pipelines, vanilla_inputs):
                 if geometry in compiled:
                     raise ValueError(f'Ambiguous geometry variant for {field} in {shader} / {mode}')
                 draw_bases = descriptor.get('tags', {}).get('raynium:draw_bases') == 'd3d12'
-                compiled[geometry] = program_interface(variant, lanes, mapping['attributes'][geometry], draw_bases, mapping.get('resourceTypes'))
+                compiled[geometry] = program_interface(variant, lanes, mapping['attributes'][geometry], draw_bases, mapping.get('resourceTypes'),
+                                                       variant == descriptor.get('tags', {}).get('raynium:point_variant'))
             for field, compiled in by_field.items():
                 entry = compiled.pop('IMMEDIATE')
                 entry['material'] = {'shader': shader, 'mode': mode, 'mask': mask}

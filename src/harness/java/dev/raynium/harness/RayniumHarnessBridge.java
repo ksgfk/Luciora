@@ -26,6 +26,10 @@ public final class RayniumHarnessBridge {
         return FabricLoader.getInstance().isModLoaded("raynium");
     }
 
+    public static boolean isModelSink(Object consumer) {
+        return isRayniumLoaded() && RayniumCoreBridge.isModelSink(consumer);
+    }
+
     public static boolean isTerrainReady() {
         return !isRayniumLoaded() || RayniumCoreBridge.isTerrainReady();
     }

@@ -11,6 +11,7 @@
     "benchmark.BenchmarkReferenceTimerMixin",
     "validation.VisualValidationBorderClockMixin",
     "validation.VisualValidationClockMixin",
+    "validation.VisualValidationConsumerMixin",
     "validation.VisualValidationFeatureBatchesMixin",
     "validation.VisualValidationFontAccessor",
     "validation.VisualValidationGatewayAccessor",
@@ -34,7 +35,8 @@
     "validation.VisualValidationStagedVerticesMixin",
     "validation.VisualValidationTerrainTasksMixin",
     "validation.VisualValidationTitleAccessor",
-    "validation.VisualValidationUseItemAccessor"
+    "validation.VisualValidationUseItemAccessor",
+    "validation.VisualValidationWaterVisionMixin"
   ],
   "injectors": {
     "defaultRequire": 1

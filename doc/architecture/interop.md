@@ -43,7 +43,7 @@ Java 在解析其余导出前调用 `rn_get_abi_version` 核对版本。随后�
 
 `rn_world_state` 为 352 B。三张矩阵按列存放，随后依次写入相机整块坐标与标志、块内偏移与部分 tick、雾和环境数据。实例批的上传偏移从独立的 `instance_uploads` 起算，绑定和网格 run 分别使用 48 B 和 16 B 条目。[协议布局](../../native/include/raynium/bridge.h) · [Java 写入](../../src/client/java/dev/raynium/client/renderpearl/WorldFrameRecording.java)
 
-v2 材质管线的 48 B 绑定记录在偏移 28 处编码反射信息。低 16 位是逻辑组号，高 16 位是配对采样器的绑定号加一；高位为零表示该资源无需单独绑定采样器。[Java 编码](../../src/client/java/dev/raynium/client/renderpearl/RayniumRenderPassBackend.java) · [即时绘制解码](../../native/src/tape/immediate_draw.cpp)
+v2 材质管线的 48 B `rn_world_binding` 在偏移 25 的 `format` 字节中编码纹理绑定的采样标志。低 6 位保存采样状态，高 2 位按 0 至 3 表示 2D、2DArray、Cube、CubeArray。缓冲绑定使用同一字节保存其原有格式。偏移 28 的 `routing` 编码反射信息。低 16 位是逻辑组号，高 16 位是配对采样器的绑定号加一；高位为零表示该资源无需单独绑定采样器。[Java 编码](../../src/client/java/dev/raynium/client/renderpearl/RayniumRenderPassBackend.java) · [即时绘制解码](../../native/src/tape/immediate_draw.cpp)
 
 ## Java 包装与所有权
 

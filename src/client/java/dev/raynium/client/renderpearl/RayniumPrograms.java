@@ -43,7 +43,7 @@ final class RayniumPrograms {
     record InstancedProgram(String mode, String program, Map<String, Input> inputs, Map<String, Resource> resources, int pushBytes) {}
     record MaterialPass(String shader, String mode, long mask) {}
     record Program(String program, Map<String, Input> inputs, Map<String, Resource> resources, int pushBytes, InstancedProgram instanced, MaterialPass material) {}
-    record Route(int group, int binding, int sampler, UniformType type, GpuFormat format, boolean cube) {}
+    record Route(int group, int binding, int sampler, UniformType type, GpuFormat format, int dimension, char sampleType) {}
     record InstancedPreparation(String mode, MaterialPass pass, String name, int[] words, List<Route> routes, List<String> uniforms, boolean logicalDrawIds) {}
     record Preparation(String name, int[] words, List<Route> routes, List<String> uniforms, NativeShaderPack pack, InstancedPreparation instanced,
                        ShaderOrigins.Kind origin, MaterialPass material, Preparation urpSource) {}
@@ -172,7 +172,7 @@ final class RayniumPrograms {
             } else if (vertex != null && fragment != null) {
                 candidate = programs.get(key(vertex, fragment, defines));
             }
-            if (candidate != null) {
+            if (candidate != null && acceptsCatalogTopology(candidate, pipeline)) {
                 try {
                     return fromCatalog(pipeline, candidate, packs, origin);
                 } catch (TexelFormatMismatch mismatch) {
@@ -201,6 +201,14 @@ final class RayniumPrograms {
             }
             throw error;
         }
+    }
+
+    private static boolean acceptsCatalogTopology(Program candidate, RenderPipeline pipeline) {
+        boolean points = pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS;
+        boolean pointVariant = candidate.material().shader().equals("raynium:strokes") && candidate.program().equals("STROKE=POINT");
+        if (points != pointVariant)
+            return false;
+        return !points || GlslTranslator.pointLayout(pipeline).equals(GlslTranslator.pointLayout(net.minecraft.client.renderer.RenderPipelines.DEBUG_POINTS));
     }
 
     private Preparation fromCatalog(RenderPipeline pipeline, Program program, ShaderPackReloader.Snapshot packs, ShaderOrigins.Kind origin) {
@@ -249,7 +257,7 @@ final class RayniumPrograms {
                 continue;
             bindings.add(slot);
             bindings.add(slot == 1 && logical != null ? 32 : format.getVertexSize());
-            bindings.add(pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS && slot == 0 ? 1 : format.getStepRate());
+            bindings.add(format.getStepRate());
             for (var element : format.getElements()) {
                 var input = program.inputs().get(element.name());
                 if (input == null)
@@ -275,6 +283,10 @@ final class RayniumPrograms {
         }
         if (used.size() != program.inputs().size())
             throw new IllegalArgumentException("Missing active vertex input");
+        if (pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS) {
+            bindings.clear();
+            attributes.clear();
+        }
         int[] words = encodeStateWords(pipeline, bindings, attributes);
         InstancedPreparation instanced = null;
         if (origin == ShaderOrigins.Kind.VANILLA && program.instanced() != null && pipeline.getPrimitiveTopology() == PrimitiveTopology.QUADS) {
@@ -294,9 +306,10 @@ final class RayniumPrograms {
         for (var entry : new TreeMap<>(resources).entrySet()) {
             var r = entry.getValue();
             var uniform = declared.stream().filter(u -> u.name().equals(entry.getKey())).findFirst().orElseThrow(() -> new IllegalArgumentException("Missing shader resource " + entry.getKey()));
-            var type = switch (r.type().replaceFirst("^[iu]sampler", "sampler")) {
+            String shape = ShaderVariantRoutes.shape(r.type());
+            var type = switch (shape) {
                 case "ubo" -> UniformType.UNIFORM_BUFFER;
-                case "sampler2D", "samplerCube", "sampler2DRect" -> UniformType.COMBINED_IMAGE_SAMPLER;
+                case "sampler2D", "samplerCube", "sampler2DRect", "sampler2DArray", "samplerCubeArray" -> UniformType.COMBINED_IMAGE_SAMPLER;
                 case "samplerBuffer" -> UniformType.TEXEL_BUFFER;
                 default -> throw new IllegalArgumentException("Unsupported shader resource type " + r.type());
             };
@@ -308,7 +321,9 @@ final class RayniumPrograms {
                     throw new TexelFormatMismatch(uniform.name());
             }
             names.add(uniform.name());
-            routes.add(new Route(r.group(), r.binding(), type == UniformType.COMBINED_IMAGE_SAMPLER ? r.sampler() : -1, type, uniform.gpuFormat(), r.type().endsWith("Cube")));
+            routes.add(new Route(r.group(), r.binding(), type == UniformType.COMBINED_IMAGE_SAMPLER ? r.sampler() : -1, type,
+                                 uniform.gpuFormat(), (shape.startsWith("samplerCube") ? 2 : 0) | (shape.endsWith("Array") ? 1 : 0),
+                                 r.type().charAt(0)));
         }
     }
 
@@ -403,7 +418,8 @@ final class RayniumPrograms {
         var colors = pipeline.getColorTargetStates();
         int[] words = new int[9 + bindings.size() + attributes.size() + 9 * colors.size()];
         words[0] = topology;
-        words[1] = (pipeline.isCull() ? 1 : 0) | (pipeline.getPolygonMode() == PolygonMode.WIREFRAME ? 2 : 0);
+        words[1] = (pipeline.isCull() ? 1 : 0) | (pipeline.getPolygonMode() == PolygonMode.WIREFRAME ? 2 : 0) |
+                   (pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS ? 4 : 0);
         words[2] = compare;
         words[3] = depth != null && depth.writeDepth() ? 1 : 0;
         words[4] = depth == null ? 0 : Float.floatToIntBits(depth.depthBiasConstant());

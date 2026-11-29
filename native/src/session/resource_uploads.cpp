@@ -118,14 +118,22 @@ radray::GpuTextureDescriptor DescribeSceneTexture(const rn_texture_desc& desc) {
     return {.Dim = dimension, .Width = desc.width, .Height = desc.height, .ArrayLayers = desc.array_layers, .MipLevels = desc.mip_levels, .Format = format, .Usage = usage};
 }
 
-radray::gpu::TextureView* GetSamplingView(radray::RDGPrepareContext& ctx, const rn_texture& texture,
-                                          radray::RDGTextureHandle handle, const rn_texture_sampling& sampling) {
-    if (texture.Texture) return GetSamplingView(ctx.GetSlot().GetDevice(), *texture.Texture, sampling);
+radray::gpu::TextureView* GetSamplingView(radray::RDGPrepareContext& ctx, const rn_texture& texture, radray::RDGTextureHandle handle,
+                                          const rn_texture_sampling& sampling, bool arrayView) {
+    if (texture.Texture) return GetSamplingView(ctx.GetSlot().GetDevice(), *texture.Texture, sampling, arrayView);
     if (sampling.base_mip || sampling.mip_count > 1) return nullptr;
-    return ctx.ResolveView(handle, {.Dim = radray::gpu::TextureDimension::Dim2D, .Format = texture.Desc.Format, .Range = {0, 1, 0, 1, radray::gpu::IsDepthStencilFormat(texture.Desc.Format) ? radray::gpu::TextureAspect::Depth : radray::gpu::TextureAspect::Color}, .Usage = radray::gpu::TextureViewUsage::Resource}).Get();
+    return ctx
+        .ResolveView(handle, {.Dim = arrayView ? radray::gpu::TextureDimension::Dim2DArray : radray::gpu::TextureDimension::Dim2D,
+                              .Format = texture.Desc.Format,
+                              .Range = {0, 1, 0, 1,
+                                        radray::gpu::IsDepthStencilFormat(texture.Desc.Format) ? radray::gpu::TextureAspect::Depth
+                                                                                               : radray::gpu::TextureAspect::Color},
+                              .Usage = radray::gpu::TextureViewUsage::Resource})
+        .Get();
 }
 
-radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::GpuTexture& owner, const rn_texture_sampling& sampling) {
+radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::GpuTexture& owner, const rn_texture_sampling& sampling,
+                                          bool arrayView) {
     auto* texture = owner.GetTexture();
     const auto& desc = texture->GetDesc();
     if (sampling.base_mip >= desc.MipLevels || sampling.mip_count > desc.MipLevels - sampling.base_mip) {
@@ -133,15 +141,22 @@ radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::G
         return nullptr;
     }
     const uint32_t count = sampling.mip_count ? sampling.mip_count : desc.MipLevels - sampling.base_mip;
-    if (!sampling.base_mip && count == desc.MipLevels) {
+    auto dimension = desc.Dim;
+    if (arrayView && dimension == radray::gpu::TextureDimension::Dim2D) dimension = radray::gpu::TextureDimension::Dim2DArray;
+    if (arrayView && dimension == radray::gpu::TextureDimension::Cube) dimension = radray::gpu::TextureDimension::CubeArray;
+    if (dimension == desc.Dim && !radray::gpu::IsDepthStencilFormat(desc.Format) && !sampling.base_mip && count == desc.MipLevels) {
         if (auto view = owner.GetDefaultView()) return view.Get();
     }
-    return owner.GetOrCreateView(device, {
-                                             .Dim = desc.Dim,
-                                             .Format = desc.Format,
-                                             .Range = {0, desc.DepthOrArraySize, sampling.base_mip, count, radray::gpu::IsDepthStencilFormat(desc.Format) ? radray::gpu::TextureAspect::Depth : radray::gpu::TextureAspect::Color},
-                                             .Usage = radray::gpu::TextureViewUsage::Resource,
-                                         })
+    return owner
+        .GetOrCreateView(device,
+                         {
+                             .Dim = dimension,
+                             .Format = desc.Format,
+                             .Range = {0, desc.DepthOrArraySize, sampling.base_mip, count,
+                                       radray::gpu::IsDepthStencilFormat(desc.Format) ? radray::gpu::TextureAspect::Depth
+                                                                                      : radray::gpu::TextureAspect::Color},
+                             .Usage = radray::gpu::TextureViewUsage::Resource,
+                         })
         .Get();
 }
 
@@ -209,6 +224,21 @@ radray::RDGTextureHandle FrameTextureImports::Import(const rn_texture* texture, 
 radray::RDGBufferHandle FrameTextureImports::WorldViewBuffer() {
     if (!_viewBuffer.IsValid() && _view) _viewBuffer = FrameConstantBuffer(_graph, std::as_bytes(std::span{_view, 1}));
     return _viewBuffer;
+}
+
+uint64_t FrameTextureImports::PointBufferAlignment() const noexcept { return std::max(uint64_t{16}, _limits.StorageBufferOffsetAlignment); }
+
+radray::RDGBufferHandle FrameTextureImports::EmptyPointIndices() {
+    if (!_emptyPointIndices.IsValid()) {
+        _emptyPointIndices =
+            _graph.CreateDynamicBuffer({.MaxSize = 4, .Usage = radray::gpu::BufferUse::Resource, .Alignment = PointBufferAlignment(), .Residency = radray::DynamicBufferResidency::HostOnly},
+                                       radray::RDGUploadSource::Generated(
+                                           4, 0u, +[](const uint32_t&, radray::RDGUploadWriteContext& ctx) noexcept {
+                                               std::fill(ctx.Bytes.begin(), ctx.Bytes.end(), radray::byte{});
+                                               return true;
+                                           }));
+    }
+    return _emptyPointIndices;
 }
 
 FrameTextureImports::DrawBaseBinding FrameTextureImports::DrawBaseBuffer(uint32_t first, uint32_t instance) {

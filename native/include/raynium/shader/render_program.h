@@ -13,6 +13,7 @@
 
 namespace raynium {
 struct RasterPipelineState {
+    bool Points{};
     radray::vector<radray::gpu::VertexBufferLayout> Vertices;
     radray::gpu::PrimitiveState Primitive = radray::gpu::PrimitiveState::Default();
     std::optional<radray::gpu::DepthStencilState> Depth;
@@ -23,6 +24,8 @@ class RasterProgram final {
 public:
     uint32_t PushId{};
     uint32_t PushBytes{};
+    std::optional<uint32_t> PointParams, PointIndices;
+    radray::array<std::optional<uint32_t>, 16> PointVertices{};
     radray::array<radray::shared_ptr<radray::gpu::BindingGroupLayout>, kRasterBindingGroups> Groups;
     radray::shared_ptr<radray::gpu::BindingGroupLayout> DrawBasesLayout;
     uint32_t DrawBasesGroup{2};

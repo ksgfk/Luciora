@@ -31,6 +31,7 @@ final class RayniumGpuDeviceBackend implements GpuDeviceBackend {
     final RayniumCommandEncoderBackend encoder;
     final DeviceInfo info;
     final int maxPushBytes;
+    private final int maxArrayLayers;
     private final boolean debug;
     RayniumGpuDeviceBackend(NativeRuntime runtime, NativeRenderer renderer, boolean debug) {
         this.runtime = runtime;
@@ -39,6 +40,7 @@ final class RayniumGpuDeviceBackend implements GpuDeviceBackend {
         var data = runtime.deviceInfo();
         var caps = data.transfer();
         maxPushBytes = caps.maxPushConstantBytes();
+        maxArrayLayers = caps.maxArrayLayers();
         int indirect = (int)Math.min(Integer.MAX_VALUE, caps.maxIndirectDrawCount());
         boolean canIndirect = (data.flags() & 2) != 0;
         var limits = new DeviceLimits(Math.max(1, (int)data.maxAnisotropy()), Math.toIntExact(data.uniformOffsetAlignment()), data.maxTextureSize(),
@@ -63,8 +65,8 @@ final class RayniumGpuDeviceBackend implements GpuDeviceBackend {
             mips > 32 - Integer.numberOfLeadingZeros(Math.max(w, h)) || layers <= 0)
             throw new IllegalArgumentException("Invalid texture dimensions");
         boolean cube = (usage & GpuTexture.USAGE_CUBEMAP_COMPATIBLE) != 0;
-        if (cube && (layers != 6 || w != h) || !cube && layers != 1)
-            throw new UnsupportedOperationException("Unsupported RenderPearl texture dimension");
+        if (layers > maxArrayLayers || cube && (layers % 6 != 0 || w != h))
+            throw new IllegalArgumentException("Invalid texture array dimensions");
         return renderer.createTexture(label, usage, format, w, h, layers, mips);
     }
     @Override

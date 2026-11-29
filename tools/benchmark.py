@@ -36,13 +36,14 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
 
-def write_raynium_config(game_dir, *, backend, rhi_validation, terrain_submission='auto'):
+def write_raynium_config(game_dir, *, backend, rhi_validation, terrain_submission='auto', render_pipeline=None):
     config_path = Path(game_dir) / 'config/raynium.json'
     config_path.parent.mkdir(parents=True, exist_ok=True)
     write_json(config_path, {
         'backend': backend,
         'rhiValidation': bool(rhi_validation),
         'terrainSubmission': terrain_submission,
+        **({'renderPipeline': render_pipeline} if render_pipeline else {}),
     })
     return config_path
 

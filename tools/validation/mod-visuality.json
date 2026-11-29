@@ -1,0 +1,43 @@
+{
+  "defaults": {
+    "camera": {"x": 0.5, "y": 181.5, "z": 7.5, "yaw": 180, "pitch": 6},
+    "hideHud": true,
+    "oit": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "clearNotifications": true,
+    "particleSeed": 14321,
+    "particleTicks": 1,
+    "requiredEntities": ["minecraft:pig"]
+  },
+  "scenes": [
+    {
+      "name": "models",
+      "commands": [
+        "weather clear", "time set 6000", "gamemode creative",
+        "fill -9 179 -9 9 179 9 minecraft:smooth_stone",
+        "summon minecraft:pig 0.5 180 1.5 {NoAI:1b,NoGravity:1b,Silent:1b,Rotation:[0f,0f]}",
+        "tick freeze", "tick step 20"
+      ],
+      "settleSeconds": 4,
+      "particles": []
+    },
+    {
+      "name": "custom-consumer",
+      "customModelConsumer": true,
+      "particles": []
+    },
+    {
+      "name": "visuality-particles",
+      "customModelConsumer": true,
+      "particles": [
+        {"type": {"type": "visuality:sparkle"}, "x": -0.5, "y": 181.8, "z": 3.5},
+        {"type": {"type": "visuality:bone"}, "x": 0.5, "y": 181.8, "z": 3.5},
+        {"type": {"type": "visuality:emerald"}, "x": 1.5, "y": 181.8, "z": 3.5}
+      ]
+    }
+  ]
+}

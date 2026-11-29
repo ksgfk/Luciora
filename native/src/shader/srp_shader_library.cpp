@@ -61,7 +61,10 @@ std::optional<uint32_t> SrpMaterialPass::FindVariant(std::string_view name) cons
 }
 
 SrpShaderLibrary::SrpShaderLibrary(radray::DeviceContext& device)
-    : _device(device.GetDevice()), _nativeCache(device.GetPipelineCache()), _layouts(_device), _pipelines(_device, _assets, _layouts, _nativeCache) {}
+    : _device(device.GetDevice()),
+      // D3D12 starts with an empty driver library. The runtime PSO cache already retains every state created here.
+      _nativeCache(_device.GetBackend() == radray::gpu::GpuBackend::D3D12 ? nullptr : device.GetPipelineCache()),
+      _layouts(_device), _pipelines(_device, _assets, _layouts, _nativeCache) {}
 
 radray::shared_ptr<const SrpShaderLibrary::CompiledPack> SrpShaderLibrary::ResolvePack(const radray::shared_ptr<const SrpPackSource>& source) {
     std::erase_if(_packs, [](const auto& pack) { return pack.expired(); });

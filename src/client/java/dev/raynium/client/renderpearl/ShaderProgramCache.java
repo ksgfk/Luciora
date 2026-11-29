@@ -49,7 +49,7 @@ final class ShaderProgramCache {
 
     ShaderProgramCache(Path gameDirectory, NativeEnvironment environment) {
         this.environment = environment;
-        directory = gameDirectory.resolve(".raynium/shader-cache/v3");
+        directory = gameDirectory.resolve(".raynium/shader-cache/v4");
     }
 
     private static String libraryDigest(SharedLibrary library) {
@@ -80,9 +80,11 @@ final class ShaderProgramCache {
         var manifest = environment.manifest();
         var fields = new TreeMap<String, String>();
         fields.put("core/platform.hlsli", NativeShaderPack.platformHeader());
-        fields.put("policy", ShaderPackResources.POLICY + ";glsl-wrapper8;shaderc-vulkan1.2-debug-performance-auto-bind;spvc-hlsl60");
+        fields.put("policy", ShaderPackResources.POLICY + ";spirv-il-v1;shaderc-vulkan1.2-debug-performance-auto-bind;spvc-hlsl60");
         fields.put("residentTerrain", Boolean.toString(terrain));
         fields.put("points", Boolean.toString(pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS));
+        if (pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS)
+            fields.put("pointLayout", GlslTranslator.pointLayout(pipeline).toString());
         fields.put("toolchain", Long.toHexString(NativeShaderPack.TOOLCHAIN_IDENTITY));
         fields.put("library", manifest.library().sha256());
         fields.put("dxc", manifest.compiler().sha256());
@@ -126,18 +128,24 @@ final class ShaderProgramCache {
         var pass = new LinkedHashMap<String, Object>();
         pass.put("lightMode", GlslTranslator.MODE);
         pass.put("source", "translated.hlsl");
+        pass.put("spirv", Map.of("vertex", "ordinary.vs.spv", "pixel", "ordinary.fs.spv"));
         if (result.hints().pushBytes() > 0)
             pass.put("pushConstants", List.of("RnPush"));
         var sources = new LinkedHashMap<String, byte[]>();
-        sources.put("translated.hlsl", result.hlsl().getBytes(StandardCharsets.UTF_8));
+        sources.put("translated.hlsl", result.ordinary().hlsl().getBytes(StandardCharsets.UTF_8));
+        sources.put("ordinary.vs.spv", result.ordinary().vertex());
+        sources.put("ordinary.fs.spv", result.ordinary().fragment());
         var passes = new ArrayList<Map<String, Object>>();
         passes.add(pass);
         var compat = new LinkedHashMap<>(pass);
         compat.put("lightMode", GlslTranslator.COMPAT_MODE);
         passes.add(compat);
         if (result.hints().resident()) {
-            sources.put("resident.hlsl", ("#define RN_RESIDENT_TERRAIN\n" + result.hlsl()).getBytes(StandardCharsets.UTF_8));
-            passes.add(Map.of("lightMode", GlslTranslator.COMPAT_MODE, "keywordMask", GlslTranslator.RESIDENT_MASK, "source", "resident.hlsl"));
+            sources.put("resident.hlsl", result.resident().hlsl().getBytes(StandardCharsets.UTF_8));
+            sources.put("resident.vs.spv", result.resident().vertex());
+            sources.put("resident.fs.spv", result.resident().fragment());
+            passes.add(Map.of("lightMode", GlslTranslator.COMPAT_MODE, "keywordMask", GlslTranslator.RESIDENT_MASK, "source", "resident.hlsl",
+                              "spirv", Map.of("vertex", "resident.vs.spv", "pixel", "resident.fs.spv")));
         }
         var descriptor = JSON.toJson(Map.of("id", shader, "tags", Map.of("raynium:draw_bases", "d3d12"), "passes", passes));
         Files.createDirectories(directory);

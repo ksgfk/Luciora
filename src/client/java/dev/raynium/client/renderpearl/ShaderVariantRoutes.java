@@ -8,6 +8,10 @@ import java.util.Map;
 record ShaderVariantRoutes(Map<String, RayniumPrograms.Input> inputs, Map<String, RayniumPrograms.Resource> resources, int pushBytes) {
     record Uniform(String name, String type, String format) {}
 
+    static String shape(String type) {
+        return type.startsWith("isampler") || type.startsWith("usampler") ? type.substring(1) : type;
+    }
+
     static ShaderVariantRoutes resolve(SrpShaderInterface iface, Map<Integer, String> attributes, Map<String, Uniform> names) {
         return resolve(iface, attributes, names, false);
     }
@@ -41,13 +45,16 @@ record ShaderVariantRoutes(Map<String, RayniumPrograms.Input> inputs, Map<String
                 continue;
             if (iface.d3d12DrawBases() && b.name().equals("RnDrawBases") && b.group() == 3 && b.kind() == 0)
                 continue;
+            if (b.group() == 3 && (b.kind() == 0 && b.name().equals("RnDrawParams") ||
+                                   b.kind() == 3 && (b.name().equals("RnPointIndices") || b.name().startsWith("RnPointVertex"))))
+                continue;
             var u = names.get(b.name());
             if (u == null || b.count() != 1)
                 throw new IllegalArgumentException("Unknown Minecraft binding " + b);
-            int kind = switch (u.type()) {
+            int kind = switch (shape(u.type())) {
                 case "ubo" -> 0;
                 case "samplerBuffer" -> 5;
-                case "sampler2D", "samplerCube" -> 7;
+                case "sampler2D", "samplerCube", "sampler2DArray", "samplerCubeArray" -> 7;
                 default -> throw new IllegalArgumentException("Unsupported Minecraft uniform " + u);
             };
             if (kind != b.kind())

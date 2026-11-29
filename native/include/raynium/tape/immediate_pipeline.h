@@ -12,6 +12,7 @@ namespace raynium {
 struct RasterPassTargets {
     std::span<const radray::gpu::TextureFormat> Formats;
     bool World{};
+    uint32_t Width{}, Height{};
 };
 
 class ImmediatePipeline final {

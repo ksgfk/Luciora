@@ -73,6 +73,7 @@ def verify_srp_default(data, catalog):
         'raynium:post_effect': {f'EFFECT={name}' for name in ('BITS', 'BLIT', 'BOX_BLUR', 'COLOR_CONVOLVE', 'OUTLINE_BLUR', 'SOBEL', 'INVERT', 'SPIDERCLIP')},
     }
     mapped_immediate = {shader: set() for shader in immediate}
+    point_variants = {name: dict(tags).get('raynium:point_variant') for name, tags, _ in pack.shaders}
     draw_bases = {name for name, tags, _ in pack.shaders if dict(tags).get('raynium:draw_bases') == 'd3d12'}
     for key, program in json.loads(catalog).items():
         if not re.fullmatch(r'p_[a-f0-9]{64}', key):
@@ -85,7 +86,8 @@ def verify_srp_default(data, catalog):
             mapped_variants.add((material['shader'], mode, mask, item['program']))
             attributes = {v['location']: k for k, v in item['inputs'].items()}
             variant_id, lanes = variants[item['program']]
-            reflected = program_interface(item['program'], lanes, attributes, material['shader'] in draw_bases, item['resources'])
+            reflected = program_interface(item['program'], lanes, attributes, material['shader'] in draw_bases, item['resources'],
+                                          item['program'] == point_variants[material['shader']])
             if any(item[k] != v for k, v in reflected.items()):
                 raise ValueError('Vanilla SRP program differs from the reflected variant')
             images = image_types[family_id, variant_id]

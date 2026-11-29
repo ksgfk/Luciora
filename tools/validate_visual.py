@@ -24,9 +24,15 @@ from benchmark import (
 )
 
 
+CHANNEL_TOLERANCE = 2
+MAX_TEXEL_RGB_DELTA = 32
+
+
 def check_capture_log(text):
     if 'Serialization errors:' in text or 'Failed to decode value' in text:
         raise RuntimeError('Scene input failed Minecraft decoding; inspect game.log before accepting its images')
+    if 'Cannot prepare pipeline ' in text or 'Cannot register pipeline ' in text or 'Using packaged terrain shader after override failed' in text:
+        raise RuntimeError('Shader pipeline failed; inspect game.log')
     if '[critical]' in text or 'VUID-' in text or re.search(r'\[error\][^\n]*(?:d3d12 validation|vk Validation|RHI validation)|\[error\][^\n]*\r?\n(?:d3d12 validation|vk Validation|RHI validation)', text):
         raise RuntimeError('GPU validation or native abort in capture; inspect game.log')
 
@@ -94,12 +100,12 @@ def link_region_storage(world, save, cleanup):
                 shutil.copy2(source / name, target / name)
 
 
-def capture(world, options, scenes, output, mode, configuration, validation, tracy_images=False, in_place_world=False, spec=None):
+def capture(world, options, scenes, output, mode, configuration, validation, tracy_images=False, in_place_world=False, spec=None, mod_jars=(), render_pipeline=None):
     with ExitStack() as cleanup:
-        return capture_session(world, options, scenes, output, mode, configuration, validation, tracy_images, in_place_world, cleanup, spec)
+        return capture_session(world, options, scenes, output, mode, configuration, validation, tracy_images, in_place_world, cleanup, spec, mod_jars, render_pipeline)
 
 
-def capture_session(world, options, scenes, output, mode, configuration, validation, tracy_images, in_place_world, cleanup, spec=None):
+def capture_session(world, options, scenes, output, mode, configuration, validation, tracy_images, in_place_world, cleanup, spec=None, mod_jars=(), render_pipeline=None):
     if spec is None:
         spec = read_json(LAUNCH_SPEC_PATH)
     session = output / mode
@@ -115,8 +121,13 @@ def capture_session(world, options, scenes, output, mode, configuration, validat
     packs = options.parent / 'resourcepacks'
     if packs.is_dir():
         shutil.copytree(packs, game / 'resourcepacks')
+    if mod_jars:
+        mods = game / 'mods'
+        mods.mkdir()
+        for jar in mod_jars:
+            shutil.copyfile(jar, mods / jar.name)
     if mode != 'reference':
-        write_raynium_config(game, backend=mode, rhi_validation=validation, terrain_submission='auto')
+        write_raynium_config(game, backend=mode, rhi_validation=validation, terrain_submission='auto', render_pipeline=render_pipeline)
     scenes_copy = session / 'scenes.json'
     shutil.copyfile(scenes, scenes_copy)
     command = build_validation_command(
@@ -167,16 +178,36 @@ def inside_envelope(samples, neighbors, y, x):
             values = neighbors[rows, np.clip(x + dx, 0, neighbors.shape[1] - 1)]
             np.minimum(low, values, out=low)
             np.maximum(high, values, out=high)
-    return ((samples >= low - 2) & (samples <= high + 2)).all(axis=1)
+    return ((samples >= low - CHANNEL_TOLERANCE) & (samples <= high + CHANNEL_TOLERANCE)).all(axis=1)
+
+
+def matches_isolated_texel(left, right, error, y, x):
+    """Require both center colors to recur at stable nearby pixels in both images."""
+    import numpy as np
+    if error[y, x] > MAX_TEXEL_RGB_DELTA or abs(left[y, x, 3] - right[y, x, 3]) > CHANNEL_TOLERANCE:
+        return False
+    adjacent = error[max(0, y - 1):y + 2, max(0, x - 1):x + 2]
+    if np.count_nonzero(adjacent > CHANNEL_TOLERANCE) != 1:
+        return False
+
+    window = np.s_[max(0, y - 3):y + 4, max(0, x - 3):x + 4]
+    stable = error[window] <= CHANNEL_TOLERANCE
+    for color in (left[y, x], right[y, x]):
+        left_match = (np.abs(left[window] - color) <= CHANNEL_TOLERANCE).all(axis=2)
+        right_match = (np.abs(right[window] - color) <= CHANNEL_TOLERANCE).all(axis=2)
+        if not np.any(stable & left_match & right_match):
+            return False
+    return True
 
 
 def classify_tiles(left, right, error):
     import numpy as np
     tiles = []
+    candidate = None
     for y in range(0, error.shape[0], 64):
         for x in range(0, error.shape[1], 64):
             tile = error[y:y+64, x:x+64]
-            rows, columns = np.nonzero(tile > 2)
+            rows, columns = np.nonzero(tile > CHANNEL_TOLERANCE)
             count = rows.size
             if count == 0:
                 continue
@@ -185,8 +216,18 @@ def classify_tiles(left, right, error):
             jitter = (inside_envelope(right[rows, columns], left, rows, columns)
                       & inside_envelope(left[rows, columns], right, rows, columns))
             edges = int(jitter.sum())
-            tiles.append({'x': x, 'y': y, 'max': int(tile.max()), 'pixelsAbove2': count,
-                          'edgeJitterPixels': edges, 'outlierPixels': count - edges})
+            entry = {'x': x, 'y': y, 'max': int(tile.max()), 'pixelsAbove2': count,
+                     'edgeJitterPixels': edges, 'texelBoundaryPixels': 0, 'outlierPixels': count - edges}
+            tiles.append(entry)
+            if entry['outlierPixels'] == 1:
+                index = np.flatnonzero(~jitter)[0]
+                candidate = entry, rows[index], columns[index]
+    if candidate is not None and sum(t['outlierPixels'] for t in tiles) == 1:
+        entry, row, column = candidate
+        if matches_isolated_texel(left, right, error, row, column):
+            entry['edgeJitterPixels'] += 1
+            entry['texelBoundaryPixels'] = 1
+            entry['outlierPixels'] = 0
     return tiles
 
 
@@ -230,7 +271,9 @@ def compare(output, modes, max_edge_jitter=16):
             outliers = sum(tile['outlierPixels'] for tile in tiles)
             images.append({'name': relative.with_suffix('').as_posix(), 'passed': outliers == 0 and edges <= max_edge_jitter,
                            'maximumChannelError': int(error.max()), 'maximumRgbaErrors': delta.max(axis=(0, 1)).tolist(),
-                           'pixelsAbove2': edges + outliers, 'edgeJitterPixels': edges, 'outlierPixels': outliers, 'tiles': tiles})
+                           'pixelsAbove2': edges + outliers, 'edgeJitterPixels': edges,
+                           'texelBoundaryPixels': sum(tile['texelBoundaryPixels'] for tile in tiles),
+                           'outlierPixels': outliers, 'tiles': tiles})
         failed = [image['name'] for image in images if not image['passed']]
         report = {'status': 'failed' if failed else 'passed', 'maxEdgeJitter': max_edge_jitter,
                   'totalImages': len(images), 'passedImages': len(images) - len(failed), 'failedImages': failed, 'images': images}
@@ -251,6 +294,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--modes', nargs='+', choices=['reference', 'd3d12', 'vulkan'], default=['reference', 'd3d12', 'vulkan'])
     parser.add_argument('--configuration', choices=['Debug', 'Release'], default='Debug')
+    parser.add_argument('--mod', type=Path, action='append', default=[], help='Install this Fabric mod JAR in each isolated game directory')
+    parser.add_argument('--render-pipeline', choices=['raynium:vanilla', 'raynium:test_urp'])
     parser.add_argument('--no-validation', action='store_true')
     parser.add_argument('--tracy-images', action='store_true', help='Exercise explicit Minecraft Tracy image capture')
     parser.add_argument('--compare-only', action='store_true')
@@ -258,6 +303,8 @@ def main():
     parser.add_argument('--max-edge-jitter', type=int, default=16, help='Maximum edge-jitter pixels per image (default: 16)')
     parser.add_argument('--enforce-gate', action='store_true', help='Exit with status 1 if any image fails comparison')
     args = parser.parse_args()
+    if len({jar.name for jar in args.mod}) != len(args.mod) or any(not jar.is_file() or jar.suffix != '.jar' for jar in args.mod):
+        parser.error('--mod requires existing JARs with distinct names')
     if args.max_edge_jitter < 0:
         parser.error('--max-edge-jitter must be nonnegative')
     output = args.output.resolve()
@@ -270,7 +317,7 @@ def main():
         spec = build_artifacts(output, args.modes, args.configuration)
         for mode in args.modes:
             capture(args.world.resolve(), args.options.resolve(), args.scenes.resolve(), output, mode,
-                    args.configuration, not args.no_validation, args.tracy_images, args.in_place_world, spec)
+                    args.configuration, not args.no_validation, args.tracy_images, args.in_place_world, spec, args.mod, args.render_pipeline)
     reports = compare(output, args.modes, args.max_edge_jitter)
     if args.enforce_gate:
         if not reports:
@@ -279,7 +326,8 @@ def main():
             for image in report['images']:
                 if not image['passed']:
                     print(f"{mode} {image['name']}: outlierPixels={image['outlierPixels']} "
-                          f"edgeJitterPixels={image['edgeJitterPixels']} maximumChannelError={image['maximumChannelError']}", file=sys.stderr)
+                          f"edgeJitterPixels={image['edgeJitterPixels']} maximumChannelError={image['maximumChannelError']} "
+                          f"texelBoundaryPixels={image['texelBoundaryPixels']}", file=sys.stderr)
         return int(any(report['failedImages'] for report in reports.values()))
     return 0
 

@@ -24,6 +24,12 @@ def generateShaderPack = tasks.register('generateShaderPack', Exec) {
     commandLine nativePython, 'tools/compile_shader_pack.py', '--output', defaultShaderPack.get().asFile,
         '--radray-source', radrayDir, '--parallel', nativeParallel
     inputs.files(shaderPackTools, shaderPrograms, vanillaInputs)
+    def vulkanSdk = providers.environmentVariable('VULKAN_SDK').orNull
+    if (vulkanSdk) {
+        inputs.files(fileTree(new File(vulkanSdk, 'Source/SPIRV-Reflect')) {
+            include 'spirv_reflect.c', 'spirv_reflect.h', 'include/spirv/unified1/spirv.h'
+        })
+    }
     inputs.files(fileTree('native') {
         include 'CMakeLists.txt', 'CMakePresets.json', 'CMakeUserPresets.json', 'cmake/**', 'radray.lock.json',
             'shaders/**', 'tools/shader_pack.cpp', 'src/shader/**', 'include/raynium/shader/**',

@@ -20,6 +20,14 @@ float rnClipW(float4 svPosition) {
 #endif
 }
 
+// Point pulling needs parameters on both targets. Native line draws need the base only on D3D12.
+#define RN_DECLARE_POINT_PARAMS VK_BINDING(1, 3) cbuffer RnDrawParams : register(b1, space3) { uint4 rnParams[6]; };
+#ifdef __spirv__
+#define RN_DECLARE_STROKE_BASE uint rnStrokeVertex(uint vertex) { return vertex; }
+#else
+#define RN_DECLARE_STROKE_BASE RN_DECLARE_POINT_PARAMS uint rnStrokeVertex(uint vertex) { return vertex + rnParams[0].x; }
+#endif
+
 // Opt in only for programs that consume the D3D12 draw-base binding.
 #ifdef __spirv__
 #define RN_DECLARE_DRAW_BASES \

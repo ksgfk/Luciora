@@ -27,13 +27,19 @@ bool RasterProgram::BindTexture(FrameParameterBindings& groups, radray::RDGPrepa
     const uint32_t group = routing & 0xffffu;
     if (group >= Groups.size()) return false;
     if (RequiresBinding(group, slot)) {
-        auto* view = GetSamplingView(ctx, texture, handle, sampling);
+        const unsigned dimension = flags >> 6;
+        const bool cube = (texture.Flags & RN_TEXTURE_CUBE) != 0;
+        if (dimension && ((dimension >= 2) != cube || (dimension == 2 && texture.Desc.ArrayLayers != 6))) {
+            RADRAY_ERR_LOG("Sampling view dimension is incompatible with the texture");
+            return false;
+        }
+        auto* view = GetSamplingView(ctx, texture, handle, sampling, (dimension & 1u) != 0);
         if (!view) return false;
         groups.Group(group).push_back({slot, 0, view});
     }
     const uint32_t sampler = (routing >> 16) - 1u;
     if (sampler != UINT32_MAX && RequiresBinding(group, sampler)) {
-        auto* state = GetTextureSampler(ctx.GetSlot().GetDevice(), flags, sampling);
+        auto* state = GetTextureSampler(ctx.GetSlot().GetDevice(), flags & 63u, sampling);
         if (!state) return false;
         groups.Group(group).push_back({sampler, 0, state});
     }

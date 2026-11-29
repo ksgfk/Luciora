@@ -68,7 +68,7 @@ RasterPassPlan* RasterPassPlan::Create(
     if (depth && !bind(*depth, result->_depth, true)) return nullptr;
     if (area.X < 0 || area.Y < 0 || !area.Width || !area.Height ||
         uint64_t(area.X) + area.Width > result->_width || uint64_t(area.Y) + area.Height > result->_height) return nullptr;
-    result->_targets = {formats, world};
+    result->_targets = {formats, world, result->_width, result->_height};
     return result;
 }
 

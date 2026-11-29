@@ -72,6 +72,8 @@ private:
     radray::RDGBufferSlice _indirect{};
     radray::RDGBufferHandle _fan;
     radray::RDGBufferHandle _drawBases;
+    radray::RDGBufferHandle _pointParams, _emptyPointIndices;
+    uint64_t _storageAlignment{4};
     uint32_t _drawBaseOffset{};
     radray::RDGBufferHandle _worldView;
     std::span<radray::gpu::ShaderParameterSet*> _drawBaseSets;

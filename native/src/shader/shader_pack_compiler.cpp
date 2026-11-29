@@ -1,4 +1,5 @@
 #include <raynium/shader/shader_pack_compiler.h>
+#include <raynium/shader/spirv_reflection.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -74,7 +75,7 @@ struct VariantSet {
 };
 
 bool SamePassShader(yyjson_val* left, yyjson_val* right) {
-    for (auto field : {"source", "stripRules", "pushConstants"}) {
+    for (auto field : {"source", "spirv", "stripRules", "pushConstants"}) {
         auto* a = yyjson_obj_get(left, field);
         auto* b = yyjson_obj_get(right, field);
         if (a != b && (!a || !b || !yyjson_equals(a, b))) return false;
@@ -97,11 +98,14 @@ bool CompileFamily(const radray::shader::Client& compiler, const ShaderPackCompi
     } else {
         return Error(sourceName, "missing in-memory source");
     }
-    request.Targets = radray::shader::ShaderTargetMask::All;
+    auto* spirv = yyjson_obj_get(pass, "spirv");
+    if (spirv && (!yyjson_is_obj(spirv) || yyjson_obj_size(spirv) != 2)) return Error(sourceName, "invalid spirv stages");
+    request.Targets = spirv ? radray::shader::ShaderTargetMask::DXIL : radray::shader::ShaderTargetMask::All;
     auto discovery = compiler.DiscoverSourceContract({request.SourceName, request.RootSource, {}, request.Targets, request.Policy}, input.IncludePaths);
     if (!discovery.Succeeded()) return Error(sourceName, discovery.Diagnostics);
     const auto& contract = *discovery.Value;
     request.ExpectedContract = contract.Hash;
+    if (spirv && !contract.KeywordGroups.empty()) return Error(sourceName, "precompiled stages require a single variant");
     VariantSet variants;
     if (!variants.AddRules(yyjson_obj_get(descriptor, "stripRules"), contract) ||
         !variants.AddRules(yyjson_obj_get(pass, "stripRules"), contract) ||
@@ -146,7 +150,7 @@ bool CompileFamily(const radray::shader::Client& compiler, const ShaderPackCompi
                 pack.Bytecode.push_back({lane.Target, std::move(stage.Bytecode)});
             }
         }
-        if (!variant.DXIL || !variant.SPIRV) return Error(sourceName, "missing compile target");
+        if (!variant.DXIL || (!spirv && !variant.SPIRV)) return Error(sourceName, "missing compile target");
     }
     radray::shader::ShaderReflectionPolicy policy;
     policy.AllowTargetOnlyBindings = true;
@@ -155,11 +159,34 @@ bool CompileFamily(const radray::shader::Client& compiler, const ShaderPackCompi
         for (size_t i = 0; i < yyjson_arr_size(push); ++i) {
             auto name = Text(yyjson_arr_get(push, i));
             if (name.empty()) return Error(sourceName, "empty push constant name");
-            policy.PushConstants.push_back({radray::string(name), uint32_t(i), true, false});
+            bool dxActive = !spirv || dx.front().Generic().FindBinding(name).has_value();
+            if (dxActive) policy.PushConstants.push_back({radray::string(name), uint32_t(i), true, false});
+        }
+    }
+    if (spirv) {
+        const auto& artifact = dx.front().Generic();
+        for (const auto& binding : artifact.Bindings()) {
+            const radray::string name(*artifact.GetName(binding.Name));
+            if (std::ranges::none_of(policy.PushConstants, [&](const auto& p) { return p.Name == name; }))
+                policy.Bindings.push_back({name, binding.Group, binding.Binding, {}});
         }
     }
     auto layout = radray::shader::ReflectShaderFamily(reflected, policy);
     if (!layout.Succeeded()) return Error(sourceName, layout.Diagnostics);
+    if (spirv) {
+        for (bool vertex : {true, false}) {
+            auto path = Text(yyjson_obj_get(spirv, vertex ? "vertex" : "pixel"));
+            auto src = std::ranges::find(input.Sources, path, &ShaderSourceInput::Name);
+            const auto stage = vertex ? radray::shader::ShaderStage::Vertex : radray::shader::ShaderStage::Pixel;
+            radray::string entry;
+            if (src == input.Sources.end() || !MergeSpirvStage(src->Source, stage, *layout.Value, entry))
+                return Error(path, "invalid or incompatible precompiled stage");
+            pack.Stages.push_back({uint32_t(pack.Families.size()), 0, stage, std::move(entry), uint32_t(pack.Bytecode.size())});
+            pack.Bytecode.push_back({radray::shader::ShaderTarget::SPIRV, {src->Source.begin(), src->Source.end()}});
+        }
+        radray::string diagnostic;
+        if (!radray::shader::ValidateShaderFamilyLayoutDesc(*layout.Value, &diagnostic)) return Error(sourceName, diagnostic);
+    }
     // Preserve the compiler's public variant indices even when reflection sorted the names.
     radray::map<radray::string, radray::shader::ShaderVariantInterfaceDesc> byName;
     for (auto& v : layout.Value->Variants) {

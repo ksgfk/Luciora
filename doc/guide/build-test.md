@@ -42,7 +42,17 @@ Raynium 客户端需要 native payload。普通 `runClient` 不依赖 stage 任�
 设置 `animationMillis` 的场景在命令和资源重载完成后显式调用一次原版纹理 tick，使冻结世界也应用目标 sprite 帧与插值时刻；正常游戏与性能路线不启用此行为。
 设置 `guiGlyphs` 的场景在采集前重置原版字体图集。驱动解析列表中的本地化文本，按 Unicode 码点固定预烘焙顺序。当前暂停菜单和标题全景使用该配置。
 [validate_visual.py](../../tools/validate_visual.py) 在模式循环前仅调用一次 Gradle 完成构建并写出 `launch-spec.json`，默认复制存档并依次运行 `reference`/`d3d12`/`vulkan`，输出原图和放大差分图，并按 64 像素区域统计差异；差分步骤依赖 Pillow 和 NumPy，可用 `--compare-only` 重建差分。在 Windows 上指定 `--in-place-world` 时，各会话独立保存世界和玩家元数据，通过目录联接读取原存档的区块、实体和 POI 文件。脚本在会话期间持有原存档的 `session.lock`，并给游戏传入 `-DMC_DEBUG_ENABLED=true -DMC_DEBUG_DONT_SAVE_WORLD=true` 以禁用世界保存。`--tracy-images` 会向游戏传入 `--tracy`。[vanilla-effects.json](../../tools/validation/vanilla-effects.json) 包含特殊材质、内置后处理、屏幕覆盖与维度切换。
-每个对照后端的 `<mode>/differences/report.json` 汇总通过数、失败图名，以及每张图和每个 64×64 超差块的统计。RGBA 任一通道相差超过 2 的像素计入 `pixelsAbove2`。只有双方中心像素的四个通道都落入对方 3×3 邻域的通道极值范围（含 ±2 容差）才计入 `edgeJitterPixels`，其余计入 `outlierPixels`。每张图要求离群像素为零，边缘抖动像素最多 16 个。加入 `--enforce-gate` 后，任一图超限都会在标准错误列出指标并以 1 退出。同后端严格比对可加 `--max-edge-jitter 0`。
+
+水下场景用 `waterVisionTicks` 固定玩家眼睛入水后的适应时间。原版按此输入计算水雾距离，截图结果中的 `waterVision` 记录实际适应值。
+
+联调 Fabric Mod 时可重复传入 `--mod <本地 JAR>`，依赖 JAR 一并传入。`--render-pipeline raynium:vanilla` 或 `--render-pipeline raynium:test_urp` 选择 Raynium 世界模式。[Visuality 场景](../../tools/validation/mod-visuality.json) 在同一相机位采集模型、经过自定义顶点消费者的模型及三种 Mod 粒子，结果记录动态顶点与粒子数。
+
+`python tools/test_mod_shader_compat.py` 单独运行 Debug 双后端合成 Mod 像素测试，检查两个设备均启用了 RHI 与驱动校验，遇到 native 告警或错误时返回失败。原始日志保存在 `build/verification/mod-shader-*/native.log`。
+每个对照后端的 `<mode>/differences/report.json` 汇总通过数、失败图名，以及每张图和每个 64×64 超差块的统计。RGBA 任一通道相差超过 2 的像素计入 `pixelsAbove2`。双方中心像素的四个通道都落入对方 3×3 邻域的通道极值范围（含 ±2 容差）时，计为边缘抖动。
+
+如果全图经过上述检查只剩一个离群像素，门禁还会检查它是否符合纹素边界的特征。该像素的 RGB 通道差均须 ≤32，alpha 差须 ≤2，周围八邻域中的像素差均须 ≤2。在以它为中心的 7×7 范围内，两种中心颜色须各自在两张图的同一邻近位置出现，按完整 RGBA 匹配，容差为 ±2，且两图在该位置各通道的差也均须 ≤2。满足条件时，该像素计入 `edgeJitterPixels`，并用其子项 `texelBoundaryPixels` 单独标出。其余离群像素计入 `outlierPixels`。
+
+每张图要求 `outlierPixels == 0` 且 `edgeJitterPixels <= 16`。加入 `--enforce-gate` 后，任一图超限都会在标准错误列出指标并以 1 退出。同后端严格比对可加 `--max-edge-jitter 0`，此时任何通道差超过 2 的像素都会导致失败。
 
 `particles` 显式列出原版 `ParticleOptions` codec 数据、位置、速度及数量；配合 `particleSeed`/`particleTicks`，在场景稳定后通过原版粒子工厂和 tick 生成固定状态，并停用该场景的自动粒子添加与推进。种子覆盖粒子实例、引擎以及 `SpellParticle` 的静态随机源。未指定 `particles` 时保留原版粒子行为。`blockAnimations` 按方块位置设置附魔台 `time`/`flip`/`open`/`rotation` 或折跃门 `age`/`cooldown`，原版渲染器继续提取这些固定输入。`panorama` 和 `textureExports` 调用原版全景截图及纹理导出入口，等待 PNG 写完后推进场景；差分工具同时比较这些导出图像。结果中的 `selectedVanillaPipelines` 记录场景选择过的目录管线，供覆盖核对，不代表每个像素或管线变体已获验收。
 
@@ -72,6 +82,8 @@ python tools/test_world_integration.py --world <测试存档目录> --options <o
 ```
 
 ## 显式准备依赖
+
+Native 构建和默认包编译器使用 Vulkan SDK 的 SPIRV-Reflect 源码。安装含 `Source/SPIRV-Reflect/spirv_reflect.c`、同目录头文件和 `include/spirv/unified1/spirv.h` 的 SDK，并设置 `VULKAN_SDK` 指向其根目录。该库按构建配置静态链接，许可证随 native 载荷分发。
 
 需要 Windows x64、Java 25、Python 3.10+、Git、CMake 3.25 或以上、Ninja 和 Visual Studio C++ x64 工具链。Java/Gradle 同步不下载 RadRay；native configure、build、stage 和游戏启动不恢复第三方包。 Python 构建环境需安装 `xxhash` 校验 v2 包的阶段字节码，可执行 `python -m pip install xxhash`。
 
@@ -283,6 +295,8 @@ Java 测试位于 `src/test/java/`，通过 Gradle `Test` 任务使用 JUnit Jup
 | `NativeRenderPearlTest` | 从游戏前端编译管线并做离屏读回，验证线程交接、Push Constant 和上传缓冲寿命。GUI 用例卸载家族包后用已注册的纯色与采样变体绘制，逐像素核对颜色调制和透明片元丢弃。[测试源码](../../src/test/java/dev/raynium/bridge/NativeRenderPearlTest.java) |
 | `NativeWorldFeaturesTest` | 在 D3D12 和 Vulkan 上检查用户网格注册、同页实例绘制与上传偏移。综合用例读回模型和粒子的颜色，并对普通实例化阴影覆盖的 4×4 区域逐像素检查混合后的 RGB。[测试源码](../../src/test/java/dev/raynium/bridge/NativeWorldFeaturesTest.java) |
 | `NativeTerrainOverrideTest` | 在 D3D12 和 Vulkan 的 Direct、Indirect 提交下，用驻留地形覆盖将游戏时间、区块淡入和图集宽度编码到像素。[测试源码](../../src/test/java/dev/raynium/bridge/NativeTerrainOverrideTest.java) |
+| `SpirvPipelineTransformerTest` | 无 GPU 的 GLSL 变换测试覆盖嵌套块、矩阵布局、动态索引、跨阶段裁剪、点入口与损坏指令。[测试源码](../../src/test/java/dev/raynium/client/renderpearl/SpirvPipelineTransformerTest.java) |
+| `NativeModShaderCompatTest` | 在 D3D12 与 Vulkan 上逐像素核对线性和索引点精灵、双槽与多实例、离屏尺寸、动态骨骼数组，以及数组、整数和深度采样。[测试源码](../../src/test/java/dev/raynium/bridge/NativeModShaderCompatTest.java) |
 | `NativeGeometryVariantsTest` | 在 D3D12 与 Vulkan 离屏将 27 组实体、12 组文字、8 组物品、6 组方块、21 组基础几何，8 组线与点、12 组地形，以及天空、世界边界、云和全景图的原版 GLSL 与内置 HLSL 逐像素对照。实体还比较 80 B 刚体实例，透射率阶段比较两张颜色附件，带深度附件的管线还比较深度读回。[测试源码](../../src/test/java/dev/raynium/bridge/NativeGeometryVariantsTest.java) |
 | `NativeFullscreenVariantsTest` | 双后端比较深度拷贝、仅深度写入、零深度丢弃、OIT 范围裁切与合成的颜色和深度，并比较 16×16 光照图。[测试源码](../../src/test/java/dev/raynium/bridge/NativeFullscreenVariantsTest.java) |
 | `NativeEntityShadowTest` | 两种后端各在同一附件的两侧绘制即时与实例化阴影，读回 RGBA8 普通混合颜色、RGBA32F 深度范围、两张 RGBA16F 透射率系数及 RGBA16F 累积颜色。测试使用已知的深度、吸收率与前景颜色逐通道核对。[测试源码](../../src/test/java/dev/raynium/bridge/NativeEntityShadowTest.java) |

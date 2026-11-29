@@ -176,6 +176,7 @@
     },
     {
       "name": "water-first-person",
+      "waterVisionTicks": 60,
       "commands": [
         "gamemode creative",
         "fill 17 180 -3 23 184 3 minecraft:water"
@@ -191,6 +192,7 @@
     },
     {
       "name": "water-oit",
+      "waterVisionTicks": 60,
       "oit": true,
       "camera": {
         "x": 20.5,

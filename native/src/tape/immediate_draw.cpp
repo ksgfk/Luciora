@@ -1,6 +1,7 @@
 #include <raynium/tape/immediate_draw.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 #include <raynium/tape/raster_records.h>
@@ -62,10 +63,12 @@ bool ImmediateDraw::Decode(
     _firstInstance = draw.first_instance;
     _base = draw.base_vertex;
     _scissor = {scissor.x, scissor.y, scissor.width, scissor.height};
+    if (_pipeline->State.Points && (_kind > 1 || _count > UINT32_MAX / 6)) return false;
     if (_kind == 4 && (_count < 3 || _count > UINT32_MAX / 3)) return false;
     _bindingBytes = reinterpret_cast<const radray::byte*>(draw.bindings.entries);
     _resources = FrameArray<Resource>(memory, draw.bindings.count);
     bool hasIndirect = false;
+    bool hasIndex = false;
     for (uint32_t i = 0; i < draw.bindings.count; ++i) {
         auto& r = _resources[i];
         const auto b = ReadBinding(_bindingBytes, i);
@@ -83,6 +86,12 @@ bool ImmediateDraw::Decode(
             if (b.kind >= 5 || !r.Buffer || !(r.Buffer->Usage & kUsage[b.kind]) || !BufferContainsRange(*r.Buffer, b.offset, b.size)) {
                 return false;
             }
+            if (_pipeline->State.Points) {
+                if (b.kind == 0 && b.slot >= 16) return false;
+                if (b.kind == 1 && (uint64_t(_first) * b.format + b.offset > UINT32_MAX || b.offset % std::max(1u, uint32_t(b.format))))
+                    return false;
+            }
+            if (b.kind == 1) hasIndex = true;
             if (b.kind == 1 && ((b.format != 2 && b.format != 4) || b.offset > UINT32_MAX ||
                                 (_kind == 1 && (uint64_t(_first) + _count) > b.size / b.format))) {
                 return false;
@@ -93,7 +102,7 @@ bool ImmediateDraw::Decode(
             }
         }
     }
-    if ((_kind == 2 || _kind == 3) && !hasIndirect) return false;
+    if (((_kind == 1 || _kind == 3) && !hasIndex) || ((_kind == 2 || _kind == 3) && !hasIndirect)) return false;
     _push = FramePushConstants(memory, {reinterpret_cast<const radray::byte*>(draw.bindings.push), draw.bindings.push_bytes},
                                _pipeline->Program->PushBytes);
     return true;
@@ -106,6 +115,28 @@ void ImmediateDraw::Import(radray::RDGBuilder& graph, FrameTextureImports& impor
             r.ImageHandle = imports.ImportSample(*r.Texture);
         else
             r.BufferHandle = ImportBuffer(*r.Buffer, graph);
+    }
+    if (_pipeline->State.Points) {
+        _storageAlignment = imports.PointBufferAlignment();
+        if (_pipeline->Program->PointParams) {
+            auto words = FrameArray<uint32_t>(*_planMemory, 24);
+            words[0] = _kind == 0 ? _first : uint32_t(_base);
+            words[1] = _firstInstance;
+            words[2] = std::bit_cast<uint32_t>(1.0f / float(_targets->Width));
+            words[3] = std::bit_cast<uint32_t>(1.0f / float(_targets->Height));
+            words[6] = _count;
+            for (size_t i = 0; i < _resources.size(); ++i) {
+                const auto b = ReadBinding(_bindingBytes, i);
+                const auto delta = uint32_t(b.offset % _storageAlignment);
+                if (b.kind == 0) words[8 + b.slot] = delta;
+                if (b.kind == 1) {
+                    words[4] = delta + _first * b.format;
+                    words[5] = b.format;
+                }
+            }
+            _pointParams = FrameConstantBuffer(graph, std::as_bytes(words), radray::DynamicBufferResidency::HostOnly);
+        }
+        if (_kind == 0 && _pipeline->Program->PointIndices) _emptyPointIndices = imports.EmptyPointIndices();
     }
     if (_pipeline->Program->DrawBasesLayout) {
         const bool indirect = _kind == 2 || _kind == 3;
@@ -180,9 +211,11 @@ void ImmediateDraw::Declare(radray::RDGRasterPassBuilder& pass) const {
         if (r.Kind == 5) {
             if (r.ImageHandle.IsValid()) pass.ReadTexture(r.ImageHandle);
         } else {
-            pass.ReadBuffer(r.BufferHandle, kStates[r.Kind]);
+            pass.ReadBuffer(r.BufferHandle, _pipeline->State.Points && r.Kind < 2 ? radray::gpu::BufferState::ShaderRead : kStates[r.Kind]);
         }
     }
+    if (_pointParams.IsValid()) pass.ReadBuffer(_pointParams, radray::gpu::BufferState::CBuffer);
+    if (_emptyPointIndices.IsValid()) pass.ReadBuffer(_emptyPointIndices, radray::gpu::BufferState::ShaderRead);
     if (_drawBases.IsValid()) pass.ReadBuffer(_drawBases, radray::gpu::BufferState::CBuffer);
     if (_worldView.IsValid()) pass.ReadBuffer(_worldView, radray::gpu::BufferState::CBuffer);
     if (_fan.IsValid()) pass.ReadBuffer(_fan, radray::gpu::BufferState::Index);
@@ -196,6 +229,10 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
     FrameParameterBindings bindings(slot);
     size_t vertexCount = 0;
     for (const auto& r : _resources) vertexCount += r.Kind == 0;
+    if (_pipeline->State.Points) vertexCount = 0;
+    if (_pointParams.IsValid()) bindings.Group(3).push_back(FrameConstantBinding(*program.PointParams, ctx.ResolveBuffer(_pointParams)));
+    if (_emptyPointIndices.IsValid())
+        bindings.Group(3).push_back(FrameConstantBinding(*program.PointIndices, ctx.ResolveBuffer(_emptyPointIndices)));
     _vertices = FrameArray<radray::gpu::VertexBufferBinding>(*_planMemory, vertexCount);
     size_t vertex = 0;
     for (size_t i = 0; i < _resources.size(); ++i) {
@@ -232,6 +269,16 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
         auto slice = ctx.ResolveBuffer(r.BufferHandle);
         slice.Offset += b.offset;
         slice.Size = b.size;
+        if (_pipeline->State.Points && r.Kind < 2) {
+            const auto binding = r.Kind == 1 ? program.PointIndices : program.PointVertices[b.slot];
+            if (binding) {
+                const auto delta = b.offset % _storageAlignment;
+                slice.Offset -= delta;
+                slice.Size = (slice.Size + delta + 3u) & ~uint64_t{3};
+                bindings.Group(3).push_back(FrameConstantBinding(*binding, slice));
+            }
+            continue;
+        }
         switch (r.Kind) {
             case 0: _vertices[vertex++] = {b.slot, FrameVertexView(slice)}; break;
             case 1:
@@ -256,7 +303,8 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
     }
     if (!program.BindWorldView(bindings, ctx, _worldView)) return false;
     if (_fan.IsValid()) _indices = FrameIndexView(ctx.ResolveBuffer(_fan));
-    if (((_kind == 1 || _kind == 3 || _kind == 4) && !_indices.Target) || ((_kind == 2 || _kind == 3) && !_indirect.Buffer)) {
+    if ((!_pipeline->State.Points && (_kind == 1 || _kind == 3 || _kind == 4) && !_indices.Target) ||
+        ((_kind == 2 || _kind == 3) && !_indirect.Buffer)) {
         return false;
     }
     for (uint32_t i = 0; i < program.Groups.size(); ++i) {
@@ -292,6 +340,10 @@ bool ImmediateDraw::Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePa
             return enc.IsValid();
         }
         enc.BindShaderParameterSet(_pipeline->Program->DrawBasesGroup, _drawBaseSets.front());
+    }
+    if (_pipeline->State.Points) {
+        enc.Draw(6 * _count, _instances, 0, 0);
+        return enc.IsValid();
     }
     switch (_kind) {
         case 0: enc.Draw(_count, _instances, _first, _firstInstance); break;

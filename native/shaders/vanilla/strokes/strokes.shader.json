@@ -1,7 +1,8 @@
 {
   "id": "raynium:strokes",
   "tags": {
-    "raynium:draw_bases": "d3d12"
+    "raynium:draw_bases": "d3d12",
+    "raynium:point_variant": "STROKE=POINT"
   },
   "passes": [
     {
