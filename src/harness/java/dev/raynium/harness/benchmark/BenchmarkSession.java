@@ -64,7 +64,7 @@ public final class BenchmarkSession {
     private final BenchmarkMeasurements measurements;
     private final ThreadMXBean threadBean = ManagementFactory.getThreadMXBean();
     private final com.sun.management.ThreadMXBean allocationBean = (com.sun.management.ThreadMXBean)threadBean;
-    private final long[] nativeTimes = new long[19];
+    private final long[] nativeTimes = new long[17];
     private long frameStarted;
     private long frameCpuStarted;
     private long previousFrame;
@@ -168,7 +168,7 @@ public final class BenchmarkSession {
     }
 
     public static void syncWaitEnd(long start) {
-        active.nativeTimes[18] += System.nanoTime() - start;
+        active.nativeTimes[16] += System.nanoTime() - start;
     }
 
     public static void mappedWrites(int writeSourceOrdinal, long bytes) {
@@ -233,7 +233,7 @@ public final class BenchmarkSession {
                 active.frameCpuStarted = active.threadBean.getCurrentThreadCpuTime();
                 Arrays.fill(active.nativeTimes, -1);
                 if (active.rayniumLoaded) {
-                    active.nativeTimes[18] = 0;
+                    active.nativeTimes[16] = 0;
                 }
             }
         }

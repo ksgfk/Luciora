@@ -30,8 +30,7 @@ bool VanillaOitFeature::Build(WorldPassBuilder& builder, const rn_world_helpers&
     const auto stage = [&](TerrainPass phase, std::span<const Target> colors, std::span<const rn_world_target> inputs) {
         const auto queueOffset = 100u * (phase - OitBounds);
         auto* pass = builder.Begin("VanillaOitStage", colors, &terrainDepth);
-        if (!pass || !builder.AddTerrain(*pass, phase, inputs) ||
-            !builder.AddQueue(*pass, OitTerrain + queueOffset)) return false;
+        if (!pass || !builder.AddTerrain(*pass, phase, inputs)) return false;
         if (water.View.texture) {
             builder.End(*pass);
             radray::InlineVector<Target, 2> loaded;

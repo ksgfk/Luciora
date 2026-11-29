@@ -144,30 +144,17 @@ public final class RayniumGpuDevice implements GpuDevice, AutoCloseable {
     public CommandTape.TerrainView captureTerrain(LevelRenderer level) {
         return terrain.capture(level, backend.renderer, currentBatch(), needsTerrainIds && backend.renderer.usesVanillaWorld());
     }
-    public static void recordTerrain(RenderPass pass, CommandTape.TerrainView view, int stage,
-                                     TextureViewAndSampler atlas, TextureViewAndSampler light, GpuTextureView... inputs) {
-        if (inputs.length != (stage == 4 ? 1 : stage == 5 ? 3
-                                                          : 0))
-            throw new IllegalArgumentException("Invalid terrain stage inputs");
-        recordTerrainStage(pass, view, stage, atlas, light, inputs.length > 0 ? inputs[0] : null,
-                           inputs.length == 3 ? inputs[1] : null, inputs.length == 3 ? inputs[2] : null);
-    }
     public static boolean hasResidentTerrain(CompiledRenderPipeline compiled) {
         return compiled instanceof FrontendRenderPipeline frontend &&
             frontend.backendRenderPipeline() instanceof RayniumPipeline pipeline && pipeline.supportsInstanced("terrain");
     }
     public static void recordTerrainStage(RenderPass pass, CommandTape.TerrainView view, int stage,
                                           TextureViewAndSampler atlas, TextureViewAndSampler light,
-                                          GpuTextureView bounds, GpuTextureView transmittance0, GpuTextureView transmittance1) {
-        recordTerrainStage(pass, view, stage, atlas, light, bounds, transmittance0, transmittance1, false);
-    }
-    public static void recordTerrainStage(RenderPass pass, CommandTape.TerrainView view, int stage,
-                                          TextureViewAndSampler atlas, TextureViewAndSampler light,
-                                          GpuTextureView bounds, GpuTextureView transmittance0, GpuTextureView transmittance1, boolean useOverride) {
+                                          boolean useOverride) {
         var recorder = recorder(pass);
         if (recorder == null)
             throw new IllegalArgumentException("Invalid terrain render pass");
-        recorder.terrain(view, stage, atlas, light, bounds, transmittance0, transmittance1, useOverride);
+        recorder.terrain(view, stage, atlas, light, useOverride);
     }
     public RayniumGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug) {
         this(runtime, renderer, debug, Path.of("."));

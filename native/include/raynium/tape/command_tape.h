@@ -108,7 +108,6 @@ protected:
     std::span<GeometryUpload> _worldUploads;
     std::span<const radray::byte> _instanceUploads;
     std::span<radray::gpu::DrawIndexedIndirectArguments> _geometryIndirectArgs;
-    radray::gpu::GpuBackend _backend{};
     std::span<TapeOp> _commands;
 };
 static_assert(std::is_trivially_destructible_v<FrameTapePlan> && std::is_trivially_destructible_v<RasterPassPlan>);
@@ -119,7 +118,6 @@ public:
     bool PrepareViews(
         const rn_batch_desc& batch,
         TerrainResidency& terrain,
-        rn_renderer* owner,
         const MeshPassResources& mesh,
         bool indirect);
     bool Compile(

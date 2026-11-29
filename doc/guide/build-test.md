@@ -158,7 +158,7 @@ Raynium 后端通过游戏的 RenderPearl 入口创建窗口与设备；原版�
 Debug 默认启用 RadRay RHI 检查。`rhiValidation`（`-Draynium.rhi.validation=true`）显式启用 native 驱动诊断，默认 `false`；性能对比应记录配置且固定视点、RT 尺寸和场景。
 图形后端加载时通过 `rn_init_env` 准备环境。D3D12 在此创建 factory，并在请求驱动诊断时启用调试层。也可通过 `.\gradlew.bat nativeTestDebug '-Draynium.rhi.validation=true'` 验证。
 启动日志中的 `Raynium native loaded from` 报告来源和实际 DLL 路径，`Native ABI=` 开头的一行记录 ABI、build ID、RadRay 身份、dirty、配置、CRT 与工具链。
-Debug CRT 为 MTd，Release 为 MT；静态分配器随 bridge 加载与卸载。当前要求 ABI 31，导出清单见 `tools/native.py`。
+Debug CRT 为 MTd，Release 为 MT；静态分配器随 bridge 加载与卸载。当前要求 ABI 32，导出清单见 `tools/native.py`。
 `Raynium runtime created` 表示设备与队列完成。GUI 和世界的实际显示须通过窗口观察；F2 使用原版文件写入保存 native 主颜色目标，全景入口通过独立尺寸离屏帧输出，纹理导出使用按子资源请求读回。
 
 ## 自动跑图与性能采样
@@ -179,7 +179,7 @@ python tools/benchmark.py --config tools/benchmark.example.json --profiler --tra
 `tools/validation/create_benchmark_scenes.py --world <存档> --options <选项文件> --output <构建目录>` 为实体密集、粒子与透明密集、GUI/画中画三个场景各生成原版 Vulkan、Raynium Vulkan、Raynium D3D12 三份配置，共九份。请使用测试专用存档，重复布景会清理平台上的方块以及已加载且带有 `raynium_bench` 标签的实体。正式输入使用 1920×1080、32 区块、60 秒预热和 240 秒路线。`--smoke` 将预热与路线缩短到 2/8 秒，仅用于检查驱动和场景，不能作为性能验收结果。
 
 产物位于 `outputDir` 的独立时间目录，包含配置、构建/游戏日志、`client-result.json`、`summary.json`、`frames.csv` 与 `gpu.csv`；native 运行另保存 payload 清单，诊断按开关保存 `session.tracy`/`session.jfr`。脚本检查路线完成和资源关闭；诊断额外检查采集器退出和文件保存。
-`frames.csv` 的 native 指标按本世界帧的实际批次汇总，包括上传字节、驻留几何记录与绘制、即时绘制和绑定数。即时绘制含 GUI 和后处理；独立的旧 GUI 计数列保留为零。原版缺少的 native 指标为 -1。`javaPrepareNs` 计量提交前封存瞬态内存的时间，`nativeCallNs` 计量 Java 进入命令带提交到该方法返回的时间。`nativeSyncWaitNs` 汇总同一测量帧内显式等待和轮询 `rn_wait_submit` 的墙钟时间，单位为纳秒。原版帧记为 -1。`renderWallNs` 涵盖整帧渲染。几何池容量和 Windows 进程显存分别采样。
+`frames.csv` 的 native 指标按本世界帧的实际批次汇总，包括上传字节、驻留几何记录与绘制、即时绘制和绑定数。即时绘制含 GUI 和后处理。原版缺少的 native 指标为 -1。`javaPrepareNs` 计量提交前封存瞬态内存的时间，`nativeCallNs` 计量 Java 进入命令带提交到该方法返回的时间。`nativeSyncWaitNs` 汇总同一测量帧内显式等待和轮询 `rn_wait_submit` 的墙钟时间，单位为纳秒。原版帧记为 -1。`renderWallNs` 涵盖整帧渲染。几何池容量和 Windows 进程显存分别采样。
 客户端按实际样本分配每列最多 4096 行的数组块，在路线配置的采样容量内记录测量区间，结束后写文件及计算最近秩 p50/p95/p99。`clientFrameInterval` 包括两次帧入口之间的客户端工作，`renderWall` 是 `renderFrame` 的 CPU 侧墙钟时间；它包含等待，不等于线程忙碌时间。Windows 线程 CPU 计数粒度较粗，只报告总量并保留原始列。native 另返回槽等待、资源准备、RDG RunFrame 和呈现时间；RDG RunFrame 包含建图、准备、录制及提交，不与参考 renderer 的不同职责阶段直接等同。
 Raynium 的测量批次另写入 `frame-slot-memory.csv`，每行带 Java 帧号、提交序号和帧槽索引。`linearOverflowCallsPerBatch` 汇总线性溢出申请次数；可按 CSV 的帧号定位峰值。staging 与动态上传页的已用量含对齐填充，容量含槽内保留页。
 

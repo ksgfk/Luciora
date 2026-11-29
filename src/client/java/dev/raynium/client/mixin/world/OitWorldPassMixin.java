@@ -21,7 +21,7 @@ abstract class OitWorldPassMixin {
                                              CallbackInfoReturnable<RenderPass> cir) {
         if (WorldRenderPassScope.collectingOit() && RenderSystem.getDevice() instanceof RayniumGpuDevice device && device.activeWorldMain() != null) {
             var nearest = stage == OitStage.DEPTH_BOUNDS ? null : RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
-            cir.setReturnValue(WorldOitCollector.open(device, stage, label, params, RenderSystem::bindDefaultUniforms, nearest));
+            cir.setReturnValue(WorldOitCollector.open(device, stage, params, RenderSystem::bindDefaultUniforms, nearest));
         }
     }
 }

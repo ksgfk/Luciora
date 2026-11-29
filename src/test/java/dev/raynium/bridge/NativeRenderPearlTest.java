@@ -177,7 +177,7 @@ class NativeRenderPearlTest {
                 try (var pass = encoder.createRenderPass(() -> "push", view, Optional.of(new Vector4f(0, 0, 0, 1)))) {
                     assertThrows(IllegalStateException.class, () -> previousPass.draw(3, 1, 0, 0));
                     assertThrows(IllegalStateException.class, () -> RayniumGpuDevice.activeTape(previousPass));
-                    assertThrows(IllegalStateException.class, () -> RayniumGpuDevice.recordTerrain(previousPass, null, 0, null, null));
+                    assertThrows(IllegalStateException.class, () -> RayniumGpuDevice.recordTerrainStage(previousPass, null, 0, null, null, false));
                     pass.setPipeline(shader);
                     var push = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
                     push.putFloat(4, 1f).putFloat(12, 1f);
@@ -234,13 +234,11 @@ class NativeRenderPearlTest {
             var storageByView = new NativeFrameBuffer[height];
             for (int i = 0; i < height; ++i) {
                 var f = NativeTestSupport.solidFrame(i + 1);
-                f.terrainAlbedoTexture = atlas.handle();
-                f.terrainLightTexture = light.handle();
                 f.meshes = List.of(new TerrainFixture.Mesh(i + 1, terrainQuad((i + 1) * 32), 8, 0));
                 f.instances = List.of(new TerrainFixture.Instance(0, 0, 0, 0));
                 f.visible = List.of(new TerrainFixture.Visible(i + 1, -1, 0, 0, 1));
                 var storage = storageByView[i] = batch.acquireViewStorage();
-                views[i] = batch.addView(storage, f.marshal(storage), atlas, light);
+                views[i] = batch.addView(storage, f.marshal(storage));
             }
             var desc = RenderPassDescriptor.builder(() -> "immediate and retained")
                            .withColorAttachment(color, Optional.of(new Vector4f(0, 0, 0, 1)))
@@ -260,8 +258,8 @@ class NativeRenderPearlTest {
                 device.recordWorldNode(drawn, Map.of(), null, WorldFrameGraph.MAIN, () -> {
                     try (var pass = device.openWorldStage(drawn)) {
                         pass.enableScissor(8, row, 8, 1);
-                        RayniumGpuDevice.recordTerrain(pass, views[height - 1 - row], 0,
-                                                       new TextureViewAndSampler(blocks, sampler), new TextureViewAndSampler(lighting, sampler));
+                        RayniumGpuDevice.recordTerrainStage(pass, views[height - 1 - row], 0,
+                                                            new TextureViewAndSampler(blocks, sampler), new TextureViewAndSampler(lighting, sampler), false);
                     }
                 });
             }
@@ -278,9 +276,7 @@ class NativeRenderPearlTest {
                 var reused = next.acquireViewStorage();
                 assertSame(storageByView[0], reused);
                 var empty = NativeTestSupport.solidFrame(100);
-                empty.terrainAlbedoTexture = atlas.handle();
-                empty.terrainLightTexture = light.handle();
-                next.addView(reused, empty.marshal(reused), atlas, light);
+                next.addView(reused, empty.marshal(reused));
                 encoder.submit();
                 assertTrue(done.awaitCompletion(-1));
             }

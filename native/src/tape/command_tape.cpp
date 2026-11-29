@@ -174,7 +174,6 @@ void FrameTapePlan::MeasureCommands(std::span<const TapeOp> commands, rn_frame_m
 bool TapeCompiler::PrepareViews(
     const rn_batch_desc& batch,
     TerrainResidency& terrain,
-    rn_renderer* owner,
     const MeshPassResources& mesh,
     bool indirect) {
     auto& slot = _slot;
@@ -183,7 +182,6 @@ bool TapeCompiler::PrepareViews(
     }
     _viewStorage.resize(batch.view_count);
     _views = _viewStorage;
-    _backend = slot.GetDevice().GetBackend();
     const auto& caps = slot.GetDevice().GetCapabilities();
     std::pmr::vector<GeometryUpload> uploads(&slot.GetScratchMemoryResource());
     for (size_t i = 0; i < _views.size(); ++i) {
@@ -198,7 +196,7 @@ bool TapeCompiler::PrepareViews(
         view.Capabilities = &caps;
         view.UseIndirect = indirect;
         view.IndirectLimit = caps.Limits.MaxDrawIndirectCount;
-        if (!terrain.PrepareFrame(owner, batch.views[i], mesh, {slot, uploads, cache, indirect}, view.Frame)) return false;
+        if (!terrain.PrepareFrame(batch.views[i], mesh, {slot, uploads, cache, indirect}, view.Frame)) return false;
         view.Uploads.assign(std::make_move_iterator(uploads.begin()), std::make_move_iterator(uploads.end()));
         uploads.clear();
     }
@@ -645,7 +643,7 @@ void FrameTapePlan::Replay(
             {.MaxSize = argBytes.size(), .Usage = radray::gpu::BufferUse::Indirect},
             radray::RDGUploadSource::BorrowedBytes(argBytes));
     }
-    for (auto& view : _views) view.Import(graph, _backend);
+    for (auto& view : _views) view.Import(graph);
     for (auto command : _commands) {
         if (auto* worldPlan = command.Get<WorldRenderPlan>()) {
             worldPlan->BuildGraph(graph, imports, timestamps, instanceBuffer, geometryIndirectBuffer);

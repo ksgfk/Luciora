@@ -657,44 +657,29 @@ public final class CommandTape implements AutoCloseable {
     public int viewCount() {
         return storage == null ? 0 : storage.views.size();
     }
-    public TerrainView addView(NativeFrameBuffer storage, MemorySegment parameters, NativeTexture atlas, NativeTexture light) {
+    public TerrainView addView(NativeFrameBuffer storage, MemorySegment parameters) {
         externalView = true;
-        return appendView(storage, parameters, atlas, light);
+        return appendView(storage, parameters);
     }
-    public TerrainView addPooledView(NativeFrameBuffer storage, NativeRenderer.Frame frame, NativeTexture atlas, NativeTexture light) {
+    public TerrainView addPooledView(NativeFrameBuffer storage, NativeRenderer.Frame frame) {
         checkRecording();
         if (!storage.isTerrainStorage() || !this.storage.acquiredViews.contains(storage))
             throw new IllegalArgumentException("View storage belongs to another tape");
-        return appendView(storage, storage.finish(frame), atlas, light);
+        return appendView(storage, storage.finish(frame));
     }
-    private TerrainView appendView(NativeFrameBuffer storage, MemorySegment parameters, NativeTexture atlas, NativeTexture light) {
+    private TerrainView appendView(NativeFrameBuffer storage, MemorySegment parameters) {
         checkRecording();
-        atlas.checkRecordingOwner(renderer);
-        light.checkRecordingOwner(renderer);
-        retain(atlas);
-        retain(light);
         var ref = new TerrainView(this, this.storage.views.size());
         this.storage.acquiredViews.remove(storage);
         this.storage.views.add(parameters);
         this.storage.viewStorage.add(storage);
         return ref;
     }
-    void terrain(TerrainView view, int stage, int scissorX, int scissorY, int scissorW, int scissorH,
-                 TextureViewAndSampler atlas, TextureViewAndSampler light,
-                 GpuTextureView bounds,
-                 GpuTextureView transmittance0, GpuTextureView transmittance1) {
-        terrain(view, stage, scissorX, scissorY, scissorW, scissorH, atlas, light, bounds, transmittance0, transmittance1, null);
-    }
-
     MemorySegment terrain(TerrainView view, int stage, int scissorX, int scissorY, int scissorW, int scissorH,
-                          TextureViewAndSampler atlas, TextureViewAndSampler light, GpuTextureView bounds,
-                          GpuTextureView transmittance0, GpuTextureView transmittance1, RayniumPipeline compat) {
+                          TextureViewAndSampler atlas, TextureViewAndSampler light, RayniumPipeline compat) {
         checkRecording();
         if (!rasterOpen || view.batch() != this || view.id() < 0 || view.id() >= storage.views.size())
             throw new IllegalStateException("Terrain view belongs to another batch");
-        checkTerrainInput(bounds, stage == 4 || stage == 5);
-        checkTerrainInput(transmittance0, stage == 5);
-        checkTerrainInput(transmittance1, stage == 5);
         for (int i = 0; i < 2; ++i) {
             var pair = i == 0 ? atlas : light;
             if (pair.view().isClosed() || pair.sampler().isClosed() || !(pair.view().texture() instanceof NativeTexture image))
@@ -714,12 +699,6 @@ public final class CommandTape implements AutoCloseable {
         var parameters = storage.views.get(view.id());
         int layerBit = 2048 << Math.min(stage, 2);
         parameters.set(JAVA_INT, 4, parameters.get(JAVA_INT, 4) | layerBit | (logicalIds ? layerBit << 4 : 0));
-    }
-    private void checkTerrainInput(GpuTextureView input, boolean required) {
-        if ((input != null) != required || (input != null && input.isClosed()))
-            throw new IllegalArgumentException("Invalid terrain stage input");
-        if (input != null)
-            ((NativeTexture)input.texture()).checkRecordingOwner(renderer);
     }
     public long reserveInstanceUpload(long bytes, int alignment) {
         checkRecording();

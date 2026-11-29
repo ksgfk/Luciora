@@ -19,7 +19,6 @@ final class TerrainFixture extends NativeRenderer.Frame {
     List<Instance> instances = List.of();
     int[] logicalDrawIds;
     long[] removedMeshes = {};
-    long terrainAlbedoTexture, terrainLightTexture;
     MemorySegment marshal(NativeFrameBuffer buffer) {
         var payloads = new ArrayList<MeshPayload>(meshes.size());
         try {
@@ -33,7 +32,6 @@ final class TerrainFixture extends NativeRenderer.Frame {
                     bytes += NativeFrameBuffer.alignedBytes(payload.uploadLayout().originalQuadGroups.length);
             }
             buffer.begin(Math.max(visible.size(), instances.size()), removedMeshes.length, meshes.size(), indices.size(), bytes);
-            buffer.terrain(terrainAlbedoTexture, terrainLightTexture, 1);
             for (int i = 0; i < meshes.size(); ++i) {
                 var payload = payloads.get(i);
                 var layout = payload.uploadLayout();

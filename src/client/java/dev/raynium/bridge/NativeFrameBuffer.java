@@ -76,7 +76,7 @@ public final class NativeFrameBuffer implements AutoCloseable {
     private long uploadCursor;
     private boolean closed;
 
-    public static final int BYTE_SIZE = 344;
+    public static final int BYTE_SIZE = 328;
     public static final int MESH_UPDATE_STRIDE = 32;
     public static final int MESH_LAYOUT_STRIDE = 72;
     public static final int LAYOUT_FLAG_FINITE_BOUNDS = 1;
@@ -154,15 +154,10 @@ public final class NativeFrameBuffer implements AutoCloseable {
             externalCopies = null;
         }
     }
-    public void terrain(long albedo, long light, int anisotropy) {
-        descriptor.set(JAVA_INT, 84, anisotropy);
-        descriptor.set(JAVA_LONG, 88, albedo);
-        descriptor.set(JAVA_LONG, 96, light);
-    }
     public void versions(long visible, long origins, long instances) {
-        descriptor.set(JAVA_LONG, 288, visible);
-        descriptor.set(JAVA_LONG, 296, origins);
-        descriptor.set(JAVA_LONG, 304, instances);
+        descriptor.set(JAVA_LONG, 272, visible);
+        descriptor.set(JAVA_LONG, 280, origins);
+        descriptor.set(JAVA_LONG, 288, instances);
     }
     private long dataOffset(long bytes) {
         long offset = (uploadCursor + 7) & ~7L;
@@ -257,8 +252,8 @@ public final class NativeFrameBuffer implements AutoCloseable {
     public void instancePool(int capacity, long baseVersion, int maxUpdates) {
         useInstancePool = true;
         instanceSlots.reserve(maxUpdates * 4L);
-        descriptor.set(JAVA_INT, 320, capacity);
-        descriptor.set(JAVA_LONG, 328, baseVersion);
+        descriptor.set(JAVA_INT, 304, capacity);
+        descriptor.set(JAVA_LONG, 312, baseVersion);
     }
     public void updateInstance(int slot, int x, int y, int z, int fadeStartMs) {
         int index = instance(x, y, z, fadeStartMs);
@@ -317,22 +312,22 @@ public final class NativeFrameBuffer implements AutoCloseable {
         var s = descriptor;
         s.set(JAVA_INT, 0, BYTE_SIZE);
         s.set(JAVA_INT, 4, frame.flags | (useInstancePool ? NativeRenderer.INSTANCE_POOL : 0) | (hasDrawIds ? 16384 : 0));
-        s.set(ADDRESS, 312, useInstancePool && counts[4] != 0 ? instanceSlots.segment : MemorySegment.NULL);
+        s.set(ADDRESS, 296, useInstancePool && counts[4] != 0 ? instanceSlots.segment : MemorySegment.NULL);
         s.set(JAVA_LONG, 8, frame.epoch);
         s.set(JAVA_LONG, 16, frame.outputSequence);
         for (int i = 0; i < 5; i++) {
             s.set(ADDRESS, 24 + i * 8L, counts[i] == 0 ? MemorySegment.NULL : arrays[i].segment);
             s.set(JAVA_INT, 64 + i * 4L, counts[i]);
         }
-        s.set(JAVA_INT, 336, frame.fadeNowMs);
-        s.set(JAVA_INT, 340, frame.fadeDurationMs);
-        floats(s, 104, frame.projection, 16);
-        floats(s, 168, frame.view, 16);
+        s.set(JAVA_INT, 320, frame.fadeNowMs);
+        s.set(JAVA_INT, 324, frame.fadeDurationMs);
+        floats(s, 84, frame.projection, 16);
+        floats(s, 148, frame.view, 16);
         for (int i = 0; i < 3; i++)
-            s.set(JAVA_INT, 232 + i * 4L, frame.cameraBlock[i]);
-        floats(s, 244, frame.cameraFraction, 3);
-        floats(s, 256, frame.fogColor, 4);
-        floats(s, 272, frame.fogDistances, 4);
+            s.set(JAVA_INT, 212 + i * 4L, frame.cameraBlock[i]);
+        floats(s, 224, frame.cameraFraction, 3);
+        floats(s, 236, frame.fogColor, 4);
+        floats(s, 252, frame.fogDistances, 4);
         return s;
     }
     @Override

@@ -72,8 +72,6 @@ class NativeTerrainFadeTest {
         frame.fogColor = new float[] {0, 0, 0, 1};
         frame.view = new Matrix4f().translation(-origin, 0, 0).get(new float[16]);
         frame.flags = stage == 3 ? NativeRenderer.IMPROVED_TRANSPARENCY : 0;
-        frame.terrainAlbedoTexture = atlas.handle();
-        frame.terrainLightTexture = light.handle();
         frame.meshes = List.of(new TerrainFixture.Mesh(1, NativeRenderPearlTest.terrainQuad(red), 8, layer));
         if (layer == 2)
             frame.indices = List.of(new TerrainFixture.Index(1, INDICES));
@@ -89,7 +87,7 @@ class NativeTerrainFadeTest {
              var second = stage == 3 ? renderer.createTexture(SIZE, SIZE, 1, 1, NativeTexture.Format.RGBA16F, flags) : null;
              var main = stage == 3 ? renderer.createTexture(SIZE, SIZE, 1, 1, NativeTexture.Format.RGBA8, flags) : null;
              var culled = stage == 3 ? renderer.createTexture(SIZE, SIZE, 1, 1, NativeTexture.Format.RGBA32F, flags) : null) {
-            var view = tape.addView(storage, frame.marshal(storage), atlas, light);
+            var view = tape.addView(storage, frame.marshal(storage));
             if (stage == 3)
                 recordOit(device, oit, sampler, view, depth, atlas, light, bounds, first, second, color, main, culled);
             else
@@ -121,16 +119,15 @@ class NativeTerrainFadeTest {
             encoder.clearColorTexture(target, new Vector4f());
         try (var color = device.createTextureView(main); var z = device.createTextureView(depth);
              var blocks = device.createTextureView(atlas); var lighting = device.createTextureView(light);
-             var raw = device.createTextureView(bounds); var clipped = device.createTextureView(culled);
-             var a = device.createTextureView(first); var b = device.createTextureView(second)) {
+             var raw = device.createTextureView(bounds); var clipped = device.createTextureView(culled)) {
             var descriptor = RenderPassDescriptor.builder(() -> "terrain fade OIT").withColorAttachment(color).withDepthAttachment(z).build();
             var blockSampler = new TextureViewAndSampler(blocks, sampler);
             var lightSampler = new TextureViewAndSampler(lighting, sampler);
             oit.record(descriptor, raw, clipped, first, second, accumulation, sampler, () -> {
                 try (var pass = device.openWorldStage(descriptor)) {
-                    RayniumGpuDevice.recordTerrain(pass, view, 3, blockSampler, lightSampler);
-                    RayniumGpuDevice.recordTerrain(pass, view, 4, blockSampler, lightSampler, clipped);
-                    RayniumGpuDevice.recordTerrain(pass, view, 5, blockSampler, lightSampler, clipped, a, b);
+                    RayniumGpuDevice.recordTerrainStage(pass, view, 3, blockSampler, lightSampler, false);
+                    RayniumGpuDevice.recordTerrainStage(pass, view, 4, blockSampler, lightSampler, false);
+                    RayniumGpuDevice.recordTerrainStage(pass, view, 5, blockSampler, lightSampler, false);
                 }
             });
         }

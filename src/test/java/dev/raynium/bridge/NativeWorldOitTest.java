@@ -20,10 +20,12 @@ import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
+import com.mojang.renderpearl.util.TextureViewAndSampler;
 import dev.raynium.client.pipeline.WorldAttachment;
 import dev.raynium.client.pipeline.WorldFrameGraph;
 import dev.raynium.client.pipeline.WorldOitCollector;
 import dev.raynium.client.pipeline.WorldRenderQueue;
+import dev.raynium.client.renderpearl.CommandTape;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -95,6 +97,17 @@ class NativeWorldOitTest {
         return pass;
     }
 
+    private static CommandTape.TerrainView retainedQuad(CommandTape tape) {
+        var frame = NativeTestSupport.solidFrame(1);
+        frame.flags = NativeRenderer.IMPROVED_TRANSPARENCY;
+        frame.meshes = List.of(new TerrainFixture.Mesh(1, NativeRenderPearlTest.terrainQuad(255), 8, 2));
+        frame.indices = List.of(new TerrainFixture.Index(1, new int[] {0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4}));
+        frame.instances = List.of(new TerrainFixture.Instance(0, 0, 0, 0));
+        frame.visible = List.of(new TerrainFixture.Visible(1, -1, 0, 0, 1));
+        var storage = tape.acquireViewStorage();
+        return tape.addView(storage, frame.marshal(storage));
+    }
+
     private static void depthPatch(RenderPass pass, CompiledRenderPipeline copyDepth, CompiledRenderPipeline mask, GpuTextureView depth, GpuTextureView boat, GpuSampler sampler) {
         try (pass) {
             pass.setPipeline(copyDepth);
@@ -135,6 +148,8 @@ class NativeWorldOitTest {
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true, directory);
              var sources = new NativeRenderPearlTest.Sources(Map.of(Identifier.parse("fixture:shaders/oit_geometry.fsh"), geometry,
+                                                                    Identifier.parse("minecraft:shaders/core/terrain.vsh"), VERTEX,
+                                                                    Identifier.parse("minecraft:shaders/core/terrain.fsh"), geometry,
                                                                     Identifier.parse("minecraft:shaders/core/blit_depth.fsh"), patch, Identifier.parse("fixture:shaders/mask.fsh"), patch));
              var mask = device.compilePipeline(maskPipeline, sources, Runnable::run).join().finishCompile();
              var copyDepth = device.compilePipeline(RenderPipelines.BLIT_DEPTH, sources, Runnable::run).join().finishCompile();
@@ -142,6 +157,10 @@ class NativeWorldOitTest {
              var copyBounds = device.compilePipeline(RenderPipelines.BLIT_DEPTH_BOUNDS, sources, Runnable::run).join().finishCompile();
              var cull = device.compilePipeline(RenderPipelines.OIT_DEPTH_BOUNDS_CULL, sources, Runnable::run).join().finishCompile();
              var composite = device.compilePipeline(RenderPipelines.OIT_COMPOSITE, sources, Runnable::run).join().finishCompile();
+             var terrainTransmit = device.compilePipeline(RenderPipelines.OIT_TERRAIN_MULTIDRAW.transmittancePipeline(), sources, Runnable::run).join().finishCompile();
+             var terrainAccumulate = device.compilePipeline(RenderPipelines.OIT_TERRAIN_MULTIDRAW.accumulatePipeline(), sources, Runnable::run).join().finishCompile();
+             var atlas = renderer.createTexture(1, 1, 1, NativeTexture.Format.RGBA8);
+             var atlasView = device.createTextureView(atlas);
              var cloud = device.compilePipeline(set.depthBoundsPipeline(), sources, Runnable::run).join().finishCompile();
              var transmit = device.compilePipeline(set.transmittancePipeline(), sources, Runnable::run).join().finishCompile();
              var accumulate = device.compilePipeline(set.accumulatePipeline(), sources, Runnable::run).join().finishCompile();
@@ -169,6 +188,9 @@ class NativeWorldOitTest {
                 encoder.clearColorTexture(raw, new Vector4f(-.125f, 2, .625f, .5f));
                 for (var image : List.of(coeff0, coeff1, sums))
                     encoder.clearColorTexture(image, new Vector4f(0));
+                var tape = device.currentBatch();
+                var material = new TextureViewAndSampler(atlasView, sampler);
+                var view = grouped ? retainedQuad(tape) : null;
                 Runnable stages = () -> {
                     depthPatch(grouped ? device.openWorldStage(water) : encoder.createRenderPass(water), copyDepth, mask, dv, bv, sampler);
                     if (!grouped)
@@ -186,7 +208,7 @@ class NativeWorldOitTest {
                         encoder.copyTextureToBuffer(culled, read, offset + STRIDE, () -> {}, 0);
                     var params = new OitRenderPassProvider.Parameters(culledView, new GpuTextureView[] {c0, c1}, sv, cv);
                     var bounds = OitStage.DEPTH_BOUNDS;
-                    try (var p = grouped ? WorldOitCollector.open(device, bounds, bounds::name, params, ignored -> {}, sampler) : reference(device, bounds, params, sampler)) {
+                    try (var p = grouped ? WorldOitCollector.open(device, bounds, params, ignored -> {}, sampler) : reference(device, bounds, params, sampler)) {
                         WorldRenderQueue.CLOUDS.mark(p, bounds);
                         p.setPipeline(cloudDepth);
                         p.setUniform("InSampler", dv, sampler);
@@ -202,10 +224,14 @@ class NativeWorldOitTest {
                     }
                     var terrainParams = new OitRenderPassProvider.Parameters(culledView, new GpuTextureView[] {c0, c1}, sv, tv);
                     for (var stage : List.of(OitStage.TRANSMITTANCE, OitStage.ACCUMULATE)) {
-                        try (var p = grouped ? WorldOitCollector.open(device, stage, stage::name, terrainParams, ignored -> {}, sampler) : reference(device, stage, terrainParams, sampler)) {
-                            WorldRenderQueue.TRANSLUCENT_TERRAIN.mark(p, stage);
-                            p.setPipeline(stage == OitStage.TRANSMITTANCE ? transmit : accumulate);
-                            p.draw(3, 1, 0, 0);
+                        try (var p = grouped ? WorldOitCollector.open(device, stage, terrainParams, ignored -> {}, sampler) : reference(device, stage, terrainParams, sampler)) {
+                            if (grouped) {
+                                p.setPipeline(stage == OitStage.TRANSMITTANCE ? terrainTransmit : terrainAccumulate);
+                                RayniumGpuDevice.recordTerrainStage(p, view, 3 + stage.ordinal(), material, material, true);
+                            } else {
+                                p.setPipeline(stage == OitStage.TRANSMITTANCE ? transmit : accumulate);
+                                p.draw(3, 1, 0, 0);
+                            }
                         }
                     }
                     if (!grouped)
@@ -310,7 +336,7 @@ class NativeWorldOitTest {
                         fullscreen(device, target, composite);
                     }
                     for (var stage : OitStage.values()) {
-                        try (var pass = collect ? WorldOitCollector.open(device, stage, stage::name, params, ignored -> {}, sampler) : reference(device, stage, params, sampler)) {
+                        try (var pass = collect ? WorldOitCollector.open(device, stage, params, ignored -> {}, sampler) : reference(device, stage, params, sampler)) {
                             WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass, stage);
                             pass.setPipeline(programs.get(stage.ordinal()));
                             pass.setVertexBuffer(0, vb.slice());

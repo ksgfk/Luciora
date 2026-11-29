@@ -64,7 +64,7 @@ static_assert(sizeof(rn_swapchain_desc) == 24 && offsetof(rn_swapchain_desc, hwn
 static_assert(sizeof(rn_wait_result) == 48 && offsetof(rn_wait_result, submitted_sequence) == 8 && offsetof(rn_wait_result, completed_sequence) == 16 &&
               offsetof(rn_wait_result, presented_frames) == 24 && offsetof(rn_wait_result, surface_generation) == 32 &&
               offsetof(rn_wait_result, surface_recovery_state) == 36 && offsetof(rn_wait_result, last_present_outcome) == 40 && offsetof(rn_wait_result, flags) == 44);
-static_assert(sizeof(rn_batch_telemetry) == 232 && offsetof(rn_frame_metrics, slot_index) == 96 && offsetof(rn_frame_metrics, dynamic_capacity) == 168);
+static_assert(sizeof(rn_batch_telemetry) == 216 && offsetof(rn_frame_metrics, slot_index) == 80 && offsetof(rn_frame_metrics, dynamic_capacity) == 152);
 static_assert(offsetof(rn_batch_telemetry, flags) == 8 && offsetof(rn_batch_telemetry, reserved) == 12 &&
               offsetof(rn_batch_telemetry, gpu_ns) == 16 && offsetof(rn_batch_telemetry, wait_ns) == 24 && offsetof(rn_batch_telemetry, prepare_ns) == 32 &&
               offsetof(rn_batch_telemetry, rdg_ns) == 40 && offsetof(rn_batch_telemetry, present_ns) == 48 && offsetof(rn_batch_telemetry, metrics) == 56);
@@ -84,18 +84,18 @@ static_assert(offsetof(rn_mesh_update, vertex_count) == 16 && offsetof(rn_mesh_u
 static_assert(sizeof(rn_visible_item) == 24);
 static_assert(offsetof(rn_visible_item, mesh) == 0 && offsetof(rn_visible_item, element_mask) == 8);
 static_assert(offsetof(rn_visible_item, sort_key) == 12 && offsetof(rn_visible_item, first_instance) == 16 && offsetof(rn_visible_item, instance_count) == 20);
-static_assert(sizeof(rn_terrain_view_desc) == 344 && sizeof(rn_texture_sampling) == 16);
-static_assert(offsetof(rn_terrain_view_desc, projection) == 104);
+static_assert(sizeof(rn_terrain_view_desc) == 328 && sizeof(rn_texture_sampling) == 16);
+static_assert(offsetof(rn_terrain_view_desc, projection) == 84);
 static_assert(offsetof(rn_terrain_view_desc, indices) == 24);
 static_assert(offsetof(rn_terrain_view_desc, index_count) == 64);
-static_assert(offsetof(rn_terrain_view_desc, camera_block) == 232);
-static_assert(offsetof(rn_terrain_view_desc, fog_distances) == 272);
-static_assert(offsetof(rn_terrain_view_desc, visible_version) == 288);
-static_assert(offsetof(rn_terrain_view_desc, origins_version) == 296);
-static_assert(offsetof(rn_terrain_view_desc, instances_version) == 304);
-static_assert(offsetof(rn_terrain_view_desc, instance_slots) == 312 && offsetof(rn_terrain_view_desc, instance_capacity) == 320 &&
-              offsetof(rn_terrain_view_desc, instance_base_version) == 328 &&
-              offsetof(rn_terrain_view_desc, fade_now_ms) == 336 && offsetof(rn_terrain_view_desc, fade_duration_ms) == 340);
+static_assert(offsetof(rn_terrain_view_desc, camera_block) == 212);
+static_assert(offsetof(rn_terrain_view_desc, fog_distances) == 252);
+static_assert(offsetof(rn_terrain_view_desc, visible_version) == 272);
+static_assert(offsetof(rn_terrain_view_desc, origins_version) == 280);
+static_assert(offsetof(rn_terrain_view_desc, instances_version) == 288);
+static_assert(offsetof(rn_terrain_view_desc, instance_slots) == 296 && offsetof(rn_terrain_view_desc, instance_capacity) == 304 &&
+              offsetof(rn_terrain_view_desc, instance_base_version) == 312 &&
+              offsetof(rn_terrain_view_desc, fade_now_ms) == 320 && offsetof(rn_terrain_view_desc, fade_duration_ms) == 324);
 static_assert(sizeof(rn_instance) == 16 && offsetof(rn_instance, fade_start_ms) == 12);
 static_assert(!std::is_default_constructible_v<raynium::Renderer>);
 

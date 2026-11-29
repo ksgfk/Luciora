@@ -200,7 +200,7 @@ class NativeEntityShadowTest {
                 var parameters = new OitRenderPassProvider.Parameters(boundsView, new GpuTextureView[] {coeff0View, coeff1View}, accumulatedView, depthView);
                 helpers.record(main, boundsView, culledView, coeff0, coeff1, accumulated, sampler, () -> {
                     for (var stage : OitStage.values()) {
-                        try (var pass = WorldOitCollector.open(device, stage, stage::name, parameters, defaults, sampler)) {
+                        try (var pass = WorldOitCollector.open(device, stage, parameters, defaults, sampler)) {
                             WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass, stage);
                             pass.setPipeline(programs.get(stage.ordinal()));
                             drawBoth(pass, vertices, indices, particle);

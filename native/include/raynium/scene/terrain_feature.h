@@ -23,7 +23,7 @@ bool SubmitPreparedTerrainDirectDraws(
 class TerrainView final {
 public:
     radray::RDGBufferHandle Constants(radray::RDGBuilder& graph, uint32_t width, uint32_t height);
-    void Import(radray::RDGBuilder& graph, radray::gpu::GpuBackend gpuBackend);
+    void Import(radray::RDGBuilder& graph);
 
     TerrainViewDrawData* Draws{};
     TerrainFrame Frame;
@@ -43,7 +43,6 @@ public:
     uint32_t IndirectLimit{};
     uint32_t AtlasWidth{};
     uint32_t AtlasHeight{};
-    radray::gpu::GpuBackend Backend{};
 };
 
 class ShaderResourceBindings;

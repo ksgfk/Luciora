@@ -7,10 +7,8 @@ import net.minecraft.client.renderer.oit.OitStage;
 /** Identifies the queues collected from Minecraft world callbacks. */
 public enum WorldRenderQueue {
     SKY(100),
-    SOLID_TERRAIN(200),
     SOLID_FEATURES(210),
     TRANSLUCENT_BEFORE_TERRAIN(300, 10),
-    TRANSLUCENT_TERRAIN(310, 0),
     TRANSLUCENT_AFTER_TERRAIN(320),
     CLOUDS(330, 40),
     WEATHER(340, 30),

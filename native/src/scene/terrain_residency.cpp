@@ -380,7 +380,6 @@ void TerrainLayerDrawData::Clear() noexcept {
     IndirectSize = 0;
     RecordCount = 0;
     SelectedGroups = 0;
-    IndicesInstances = 0;
 }
 
 void TerrainViewDrawData::Clear() noexcept {
@@ -859,7 +858,6 @@ bool TerrainResidency::BuildLogicalInputs(uint32_t layer, SlotUploads slot, Terr
 }
 
 bool TerrainResidency::PrepareFrame(
-    rn_renderer* renderer,
     const rn_terrain_view_desc& f,
     const MeshPassResources& resources,
     SlotUploads slot,
@@ -912,15 +910,6 @@ bool TerrainResidency::PrepareFrame(
             return false;
         }
     }
-    const bool hasVisibleItems = reuseVisible ? !cache.Visible.empty() : (f.visible_count != 0);
-    if (hasVisibleItems) {
-        if (f.terrain_anisotropy > 16 ||
-            !ResolveHandle(renderer, f.terrain_albedo_texture) || !ResolveHandle(renderer, f.terrain_light_texture)) {
-            RADRAY_ERR_LOG("Invalid terrain texture binding: anisotropy={}", f.terrain_anisotropy);
-            return false;
-        }
-    }
-
     auto& state = _state;
     frame = {};
     frame.Parameters = f;

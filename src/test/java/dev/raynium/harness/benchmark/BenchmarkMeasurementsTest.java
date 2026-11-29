@@ -16,7 +16,7 @@ class BenchmarkMeasurementsTest {
     @Test
     void reportsAcrossChunkBoundaries(@TempDir Path directory) throws Exception {
         var m = new BenchmarkMeasurements(4097);
-        var timings = new long[19];
+        var timings = new long[17];
         for (int i = 0; i < 4097; ++i) {
             m.frame(i, i, 0, 0, timings);
             m.gpu(i);
@@ -31,9 +31,9 @@ class BenchmarkMeasurementsTest {
     @Test
     void externalWaitHasItsOwnNanosecondColumn(@TempDir Path directory) throws Exception {
         var measurements = new BenchmarkMeasurements(1);
-        long[] nativeTimes = new long[19];
+        long[] nativeTimes = new long[17];
         nativeTimes[1] = 400_000;
-        nativeTimes[18] = 2_000_000;
+        nativeTimes[16] = 2_000_000;
         measurements.frame(0, 1, 3_000_000, 0, nativeTimes);
         var stats = measurements.finish(directory);
         assertEquals(2.0, stats.getAsJsonObject("nativeSyncWaitNs").get("p50Ms").getAsDouble());
@@ -45,19 +45,22 @@ class BenchmarkMeasurementsTest {
     @Test
     void lateBatchesFillTheOwningFrameAndExcludePartiallyMeasuredGpuTime(@TempDir Path directory) throws Exception {
         var measurements = new BenchmarkMeasurements(3);
-        long[] times = new long[19];
+        long[] times = new long[17];
         Arrays.fill(times, -1);
         try (var arena = Arena.ofConfined()) {
-            int stride = 232;
+            int stride = 216;
             var records = arena.allocate(3L * stride, 8);
             for (int i = 0; i < 3; ++i) {
                 var entry = records.asSlice((long)stride * i, stride);
-                entry.set(ValueLayout.JAVA_LONG, 152, i % 2);
-                entry.set(ValueLayout.JAVA_LONG, 168, i);
+                entry.set(ValueLayout.JAVA_LONG, 136, i % 2);
+                entry.set(ValueLayout.JAVA_LONG, 152, i);
                 entry.set(ValueLayout.JAVA_LONG, 0, i + 1L);
                 entry.set(ValueLayout.JAVA_INT, 8, i == 1 ? 0 : 1);
                 entry.set(ValueLayout.JAVA_LONG, 16, i == 1 ? 0 : 3_000_000L + i);
                 entry.set(ValueLayout.JAVA_LONG, 24, (i + 1) * 100L);
+                entry.set(ValueLayout.JAVA_LONG, 80, 11 + i);   // terrain_records
+                entry.set(ValueLayout.JAVA_LONG, 104, 21 + i);  // bind_calls
+                entry.set(ValueLayout.JAVA_LONG, 112, 31 + i);  // vertex_capacity
             }
             measurements.expect(1);
             measurements.expect(2);
@@ -74,6 +77,11 @@ class BenchmarkMeasurementsTest {
         var lines = Files.readAllLines(directory.resolve("frames.csv"));
         assertEquals("300", lines.get(1).split(",")[6]);
         assertEquals("300", lines.get(2).split(",")[6]);
+        var header = Arrays.asList(lines.getFirst().split(","));
+        var firstFrame = lines.get(1).split(",");
+        assertEquals("23", firstFrame[header.indexOf("terrainDrawRecords")]);
+        assertEquals("43", firstFrame[header.indexOf("geometryAndPostBindCalls")]);
+        assertEquals("32", firstFrame[header.indexOf("terrainVertexCapacityBytes")]);
         var slotRecords = Files.readAllLines(directory.resolve("frame-slot-memory.csv"));
         assertTrue(slotRecords.get(2).startsWith("0,2,1,0,1,"));
         assertTrue(slotRecords.get(3).startsWith("1,3,0,0,2,"));

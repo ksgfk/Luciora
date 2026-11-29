@@ -29,7 +29,7 @@ final class NativeBindings {
     private final MethodHandle destroyEnvironment;
     private final MethodHandle create;
     private final MethodHandle destroy;
-    static final int BATCH_BYTES = 144, WAIT_BYTES = 48, SUBMIT_BYTES = 56, TELEMETRY_BYTES = 232;
+    static final int BATCH_BYTES = 144, WAIT_BYTES = 48, SUBMIT_BYTES = 56, TELEMETRY_BYTES = 216;
     final MethodHandle createRenderer, destroyRenderer, flushRenderer, drainTelemetry;
     final MethodHandle queryDeviceInfo, createSwapchain, resizeSwapchain, destroySwapchain;
     final MethodHandle createBuffer, destroyBuffer, registerPipeline, destroyPipeline;

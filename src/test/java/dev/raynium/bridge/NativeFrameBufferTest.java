@@ -58,10 +58,10 @@ class NativeFrameBufferTest {
             frame.fadeDurationMs = 750;
             frame.removedMeshes = new long[] {2};
             var descriptor = frame.marshal(buffer);
-            assertEquals(344, descriptor.byteSize());
-            assertEquals(344, descriptor.get(JAVA_INT, 0));
-            assertEquals(0x8000_0456, descriptor.get(JAVA_INT, 336));
-            assertEquals(750, descriptor.get(JAVA_INT, 340));
+            assertEquals(328, descriptor.byteSize());
+            assertEquals(328, descriptor.get(JAVA_INT, 0));
+            assertEquals(0x8000_0456, descriptor.get(JAVA_INT, 320));
+            assertEquals(750, descriptor.get(JAVA_INT, 324));
             assertEquals(0x8000_0123, buffer.instanceSegment().get(JAVA_INT, 12));
             for (int i = 0; i < 5; i++) {
                 assertNotEquals(MemorySegment.NULL, descriptor.get(ADDRESS, 24 + i * 8L));

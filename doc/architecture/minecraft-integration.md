@@ -28,7 +28,7 @@ MC 26.3 的 `LevelRenderer.render` 在 Raynium 设备上把连续声明的清屏
 
 Java 在帧图声明时为每个世界节点固定主目标的 `ResourceHandle`，执行时获取该版本。节点内的显式 `encoder.submit()` 抛出 `IllegalStateException`。外部 Pass 仍使用原版帧图排序，可在节点间提交。选择 `raynium:test_urp` 时，`GameRenderer.useImprovedTransparency()` 为假，主世界只采集经典透明队列。[节点捕获](../../src/client/java/dev/raynium/client/mixin/world/LevelWorldFeatureScopeMixin.java) · [透明模式切点](../../src/client/java/dev/raynium/client/mixin/world/WorldTransparencyMixin.java)
 
-天空、地形、特效、云、天气、边界和叠加层按原版回调标记队列。启用 OIT 时，地形、透明特效、边界、天气、云各有对应的阶段队列。[世界队列](../../src/client/java/dev/raynium/client/pipeline/WorldRenderQueue.java)
+天空、特效、云、天气、边界和叠加层按原版回调标记队列。启用 OIT 时，透明特效、边界、天气、云各有对应的阶段队列。地形回调将各阶段写入同一份世界地形描述符。[世界队列](../../src/client/java/dev/raynium/client/pipeline/WorldRenderQueue.java)
 
 启用 OIT 时，原版声明深度范围、裁剪后范围、两张透射率、累积颜色、云深度和水遮罩深度七个逻辑目标。可选目标按当帧条件发布新版本。MC 完成裁剪与寿命分配后，若某目标的首次获取和最后释放均落在世界节点，世界回调使用轻量视图，由 native RDG 提供本批的纹理存储和所需的初始清屏。存活的外部读写者共享 MC 分配的物理目标及其原有寿命。启用独立的置顶 Gizmo 深度时也适用该规则。[物理归属判定](../../src/client/java/dev/raynium/client/pipeline/WorldFrameGraph.java) · [世界附件](../../src/client/java/dev/raynium/client/pipeline/WorldFrameTarget.java)
 

@@ -168,7 +168,7 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
                     }
                     for (var stage : OitStage.values()) {
                         long drawStart = draws.position(), instanceStart = instances.position();
-                        try (var pass = WorldOitCollector.open(device, stage, stage::name, parameters, RenderSystem::bindDefaultUniforms, nearest)) {
+                        try (var pass = WorldOitCollector.open(device, stage, parameters, RenderSystem::bindDefaultUniforms, nearest)) {
                             WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass, stage);
                             frame.executeOit(stage, pass);
                         }

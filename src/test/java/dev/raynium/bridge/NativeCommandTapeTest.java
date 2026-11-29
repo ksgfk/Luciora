@@ -87,7 +87,7 @@ class NativeCommandTapeTest {
                 assertTrue(renderer.submitFrame(upload, rgba, MemorySegment.NULL, null, List.of(), true).success());
             renderer.flush();
             var samples = new ArrayList<long[]>();
-            renderer.drainTelemetry(record -> samples.add(record.asSlice(152).toArray(ValueLayout.JAVA_LONG)));
+            renderer.drainTelemetry(record -> samples.add(record.asSlice(136).toArray(ValueLayout.JAVA_LONG)));
             assertEquals(4, samples.size());
             for (int i = 0; i < samples.size(); ++i) {
                 var sample = samples.get(i);

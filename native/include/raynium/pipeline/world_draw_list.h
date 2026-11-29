@@ -14,16 +14,13 @@
 namespace raynium {
 enum WorldQueue : uint32_t {
     Sky = 100,
-    SolidTerrain = 200,
     Opaque = 210,
     TranslucentBeforeTerrain = 300,
-    TranslucentTerrain = 310,
     TranslucentAfterTerrain = 320,
     Clouds = 330,
     Weather = 340,
     WorldBorder = 350,
     WaterMask = 390,
-    OitTerrain = 400,
     OitFeatures = 410,
     OitBorder = 420,
     OitWeather = 430,
@@ -47,7 +44,7 @@ public:
     std::span<const rn_ordered_world_item> Queue(uint32_t id) const noexcept;
 
 private:
-    static constexpr size_t kQueueCount = 28;
+    static constexpr size_t kQueueCount = 23;
     explicit WorldDrawList(std::pmr::memory_resource& scratch);
     std::pmr::vector<rn_ordered_world_item> _items;
     radray::array<size_t, kQueueCount + 1> _starts{};

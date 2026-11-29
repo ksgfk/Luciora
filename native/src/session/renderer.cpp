@@ -197,7 +197,7 @@ bool Renderer::SubmitFrame(
     _terrain.BeginSlotViews({batch.views, batch.view_count}, slot);
     std::pmr::vector<GeometryUpload> uploads(&slot.GetScratchMemoryResource());
     if (!_staticGeometry->PrepareQuadIndices(_terrain, slot, uploads) ||
-        !tape.PrepareViews(batch, _terrain, owner, _pipeline->Resources(), _pipeline->UsesIndirect()) ||
+        !tape.PrepareViews(batch, _terrain, _pipeline->Resources(), _pipeline->UsesIndirect()) ||
         !_pipeline->CompileTape(slot, tape, batch, owner, *_staticGeometry, _terrain)) {
         RADRAY_ERR_LOG("Invalid command tape or view");
         return fail();

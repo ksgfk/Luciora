@@ -379,14 +379,6 @@ void WithTerrainViews(Test test) {
     TerrainResidency residency(context, std::move(vertices), std::move(translucentVertices), std::move(quadPool), std::move(indices));
     auto scheduler = radray::FrameScheduler::Create(context, radray::make_unique<radray::test::CallbackPipeline>(), 2).Unwrap();
 
-    auto* owner = reinterpret_cast<rn_renderer*>(uintptr_t{1});
-    rn_texture albedo{};
-    rn_texture light{};
-    albedo.Owner = owner;
-    albedo.Live = true;
-    light.Owner = owner;
-    light.Live = true;
-
     radray::array<radray::byte, 112> quadVertices{};
     rn_terrain_mesh_layout meshLayout{};
     meshLayout.group_quad_counts[6] = 1;
@@ -407,9 +399,6 @@ void WithTerrainViews(Test test) {
         view.visible_count = 1;
         view.instances = instPtr;
         view.instance_count = 1;
-        view.terrain_anisotropy = 1;
-        view.terrain_albedo_texture = &albedo;
-        view.terrain_light_texture = &light;
         for (int i = 0; i < 16; i += 5) view.projection[i] = view.view[i] = 1.0f;
         view.visible_version = visVer;
         view.origins_version = origVer;
@@ -422,7 +411,7 @@ void WithTerrainViews(Test test) {
         auto& slot = scheduler->BeginFrame();
         residency.BeginSlotViews({&view, 1}, slot);
         std::pmr::vector<GeometryUpload> geometry(&slot.GetMemoryResource());
-        const bool ok = residency.PrepareFrame(owner, view, *resources, {slot, geometry, residency.View(0), true}, outFrame);
+        const bool ok = residency.PrepareFrame(view, *resources, {slot, geometry, residency.View(0), true}, outFrame);
         if (ok && inspect) inspect(geometry);
         EXPECT_TRUE(scheduler->RunFrame());
         return ok;

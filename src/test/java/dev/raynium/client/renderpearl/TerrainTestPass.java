@@ -42,7 +42,7 @@ public final class TerrainTestPass {
             var area = pass.renderArea();
             for (int layer = 0; layer < 3; ++layer)
                 tape.terrain(view, layer, area.x(), area.y(), area.width(), area.height(), new TextureViewAndSampler(block, sampler),
-                             new TextureViewAndSampler(lighting, sampler), null, null, null);
+                             new TextureViewAndSampler(lighting, sampler), null);
             tape.finishWorldNodeStage();
             tape.finishWorldNode();
         }

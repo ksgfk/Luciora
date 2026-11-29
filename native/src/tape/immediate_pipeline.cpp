@@ -200,7 +200,6 @@ radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
     const auto slope = std::bit_cast<float>(w[5]);
     if (!std::isfinite(bias) || double(bias) < INT32_MIN || double(bias) > INT32_MAX || !std::isfinite(slope)) return {};
     auto item = radray::make_unique<ImmediatePipeline>();
-    if (desc.shader_pack_size > kShaderPackMaxSize || (desc.shader_pack_size && !desc.shader_pack)) return {};
     if (!desc.material || !desc.light_mode || !*desc.light_mode || !desc.variant || !*desc.variant || desc.shader_pack_size) return {};
     item->_library = &library;
     item->_material = desc.material;

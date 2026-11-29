@@ -10,26 +10,20 @@ import net.minecraft.client.renderer.LevelTargetBundle;
 
 /** Named inputs and outputs published by the Minecraft world node. */
 public enum WorldAttachment {
-    DEPTH_BOUNDS("depth_bounds", false),
-    CULLED_BOUNDS("depth_bounds_culled", false),
-    TRANSMITTANCE_0("transmittance/0", false),
-    TRANSMITTANCE_1("transmittance/1", false),
-    ACCUMULATION("accumulation", false),
-    CLOUD_DEPTH("cloud_depth", true),
-    WATER_DEPTH("terrain_water_patch_depth", true),
-    GIZMO_DEPTH("always_on_top_depth", true),
-    ENTITY_OUTLINE("entity_outline", false);
+    DEPTH_BOUNDS(false),
+    CULLED_BOUNDS(false),
+    TRANSMITTANCE_0(false),
+    TRANSMITTANCE_1(false),
+    ACCUMULATION(false),
+    CLOUD_DEPTH(true),
+    WATER_DEPTH(true),
+    GIZMO_DEPTH(true),
+    ENTITY_OUTLINE(false);
 
-    public final String textureName;
     public final boolean depth;
 
-    WorldAttachment(String path, boolean depth) {
-        textureName = "raynium:" + path;
+    WorldAttachment(boolean depth) {
         this.depth = depth;
-    }
-
-    public static EnumMap<WorldAttachment, GpuTexture> resolve(FramePass pass, LevelTargetBundle targets, boolean oit, boolean outline) {
-        return resolve(pass, capture(targets, oit, outline));
     }
 
     public static EnumMap<WorldAttachment, ResourceHandle<RenderTarget>> capture(LevelTargetBundle targets, boolean oit, boolean outline) {

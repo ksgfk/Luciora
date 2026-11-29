@@ -140,11 +140,10 @@ class VulkanSurfaceFaultTest {
             verticesView.position(verticesView.limit());
             indicesView.position(indicesView.limit());
             storage.begin(0, 0, 1, 1, 0);
-            storage.terrain(texture.handle(), texture.handle(), 1);
             var layout = mesh.uploadLayout();
             storage.meshPooled(1, mesh.pin(), mesh.vertexCount, mesh.mode, layout.groupQuadCounts, mesh.layoutFlags, layout.minBounds, layout.maxBounds, layout.originalQuadGroups, mesh);
             storage.indexPooled(1, indices.pin(), indices.count, indices);
-            batch.addPooledView(storage, NativeTestSupport.solidFrame(1), texture, texture);
+            batch.addPooledView(storage, NativeTestSupport.solidFrame(1));
             var region = new CommandTape.Region(texture, 0, 0, 0, 0, 8, 4);
             batch.clearColor(region, 1, 0, 0, 1);
             batch.captureColor(region, 73);
@@ -312,12 +311,10 @@ class VulkanSurfaceFaultTest {
                 var pooled = second.acquireViewStorage();
                 try (var external = new NativeFrameBuffer()) {
                     var frame = NativeTestSupport.solidFrame(2);
-                    frame.terrainAlbedoTexture = atlas.handle();
-                    frame.terrainLightTexture = light.handle();
                     frame.instances = List.of(new TerrainFixture.Instance(0, 0, 0, 0));
                     frame.visible = List.of(new TerrainFixture.Visible(9, -1, 0, 0, 1));
                     frame.meshes = List.of(new TerrainFixture.Mesh(9, NativeRenderPearlTest.terrainQuad(128), 8, 0));
-                    var view = second.addView(pooled, frame.marshal(external), atlas, light);
+                    var view = second.addView(pooled, frame.marshal(external));
                     TerrainTestPass.record(second, view, color, depth, atlas, light);
                     second.captureColor(region, 61);
                     encoder.submit();
@@ -868,14 +865,12 @@ class VulkanSurfaceFaultTest {
                     var image = (NativeTexture)texture;
                     batch.clearColor(new CommandTape.Region(image, 0, 0, 0, 0, 8, 4), 1, 0, 0, 1);
                     var frame = NativeTestSupport.solidFrame(pass + 1);
-                    frame.terrainAlbedoTexture = atlas.handle();
-                    frame.terrainLightTexture = light.handle();
                     frame.instances = List.of(new TerrainFixture.Instance(0, 0, 0, 0));
                     frame.visible = List.of(new TerrainFixture.Visible(9, -1, 0, 0, 1));
                     if (pass == 0)
                         frame.meshes = List.of(new TerrainFixture.Mesh(9, NativeRenderPearlTest.terrainQuad(128), 8, 0));
                     var storage = batch.acquireViewStorage();
-                    var snapshot = batch.addView(storage, frame.marshal(storage), atlas, light);
+                    var snapshot = batch.addView(storage, frame.marshal(storage));
                     TerrainTestPass.record(batch, snapshot, image, depth, atlas, light);
                     encoder.writeTimestamp(queries, 0);
                     encoder.copyTextureToBuffer(texture, read, 0, () -> {}, 0);

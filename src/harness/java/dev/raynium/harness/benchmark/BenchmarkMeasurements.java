@@ -14,8 +14,8 @@ import java.util.function.IntToLongFunction;
 final class BenchmarkMeasurements {
     static final String[] COLUMNS = {"elapsedNs", "clientFrameIntervalNs", "renderWallNs", "coarseRenderThreadCpuNs",
                                      "javaPrepareNs", "nativeCallNs", "nativeWaitNs", "nativePrepareNs", "nativeRdgRunNs", "nativePresentNs",
-                                     "terrainUploadBytes", "textureUploadBytes", "sceneUploadBytes", "guiUploadBytes",
-                                     "terrainDrawRecords", "terrainDrawCalls", "sceneDrawCalls", "guiDrawCalls", "geometryAndPostBindCalls",
+                                     "terrainUploadBytes", "textureUploadBytes", "sceneUploadBytes",
+                                     "terrainDrawRecords", "terrainDrawCalls", "sceneDrawCalls", "geometryAndPostBindCalls",
                                      "terrainVertexCapacityBytes", "terrainIndexCapacityBytes", "terrainAllocatedBytes", "nativeSyncWaitNs"};
     private static final class Column {
         private static final int CHUNK = 4096;
@@ -70,7 +70,7 @@ final class BenchmarkMeasurements {
         frames[2].set(frameCount, wall);
         frames[3].set(frameCount, cpu);
         for (int i = 0; i < nativeTimes.length; i++) {
-            if (currentSamples == null || currentSamples.received == 0 || i < 2 || i > 17)
+            if (currentSamples == null || currentSamples.received == 0 || i < 2 || i > 15)
                 frames[4 + i].set(frameCount, nativeTimes[i]);
         }
         ++frameCount;
@@ -101,9 +101,9 @@ final class BenchmarkMeasurements {
             gpu(row.gpu);
     }
     void batch(int row, MemorySegment record) {
-        for (int column = 6; column <= 21; ++column) {
+        for (int column = 6; column <= 19; ++column) {
             long value = record.get(ValueLayout.JAVA_LONG, 24L + (column - 6) * 8L);
-            frames[column].set(row, column <= 18 ? Math.max(0, frames[column].get(row)) + value : value);
+            frames[column].set(row, column <= 16 ? Math.max(0, frames[column].get(row)) + value : value);
         }
         int index = slotSamples % SLOT_ROWS;
         if (index == 0)
@@ -113,7 +113,7 @@ final class BenchmarkMeasurements {
         page[start] = row;
         page[start + 1] = record.get(ValueLayout.JAVA_LONG, 0);
         for (int field = 2; field < SLOT_COLUMNS.length; ++field)
-            page[start + field] = record.get(ValueLayout.JAVA_LONG, 152L + 8L * (field - 2));
+            page[start + field] = record.get(ValueLayout.JAVA_LONG, 136L + 8L * (field - 2));
         ++slotSamples;
     }
 

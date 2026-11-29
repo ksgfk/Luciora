@@ -12,7 +12,6 @@ import com.mojang.renderpearl.api.commands.GpuQueryPool;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
 import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
@@ -144,9 +143,9 @@ final class RayniumRenderPassBackend implements RenderPassBackend {
     }
 
     void terrain(CommandTape.TerrainView view, int stage, TextureViewAndSampler atlas, TextureViewAndSampler light,
-                 GpuTextureView bounds, GpuTextureView transmittance0, GpuTextureView transmittance1, boolean useOverride) {
+                 boolean useOverride) {
         long checkpoint = tape().drawCheckpoint();
-        var entry = tape.terrain(view, stage, scissorX, scissorY, scissorW, scissorH, atlas, light, bounds, transmittance0, transmittance1,
+        var entry = tape.terrain(view, stage, scissorX, scissorY, scissorW, scissorH, atlas, light,
                                  useOverride ? Objects.requireNonNull(pipeline) : null);
         if (useOverride) {
             try {

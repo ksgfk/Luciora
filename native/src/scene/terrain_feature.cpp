@@ -24,7 +24,6 @@ radray::RDGBufferHandle TerrainView::Constants(radray::RDGBuilder& graph, uint32
     AtlasHeight = height;
     struct Source {
         const rn_terrain_view_desc* Parameters;
-        radray::gpu::GpuBackend Backend;
         uint32_t Width;
         uint32_t Height;
     };
@@ -32,7 +31,7 @@ radray::RDGBufferHandle TerrainView::Constants(radray::RDGBuilder& graph, uint32
         {.MaxSize = 256, .Usage = radray::gpu::BufferUse::CBuffer},
         radray::RDGUploadSource::Generated(
             256,
-            Source{&Frame.Parameters, Backend, width, height},
+            Source{&Frame.Parameters, width, height},
             +[](const Source& source, radray::RDGUploadWriteContext& ctx) noexcept {
                 struct ConstantsData {
                     float Projection[16];
@@ -51,7 +50,6 @@ radray::RDGBufferHandle TerrainView::Constants(radray::RDGBuilder& graph, uint32
                 std::copy_n(p.camera_block, 3, data.Block);
                 data.Block[3] = (p.flags & RN_FRAME_RGSS) != 0;
                 std::copy_n(p.camera_fraction, 3, data.Fraction);
-                data.Fraction[3] = source.Backend == radray::gpu::GpuBackend::Vulkan ? 1.f : -1.f;
                 std::copy_n(p.fog_color, 4, data.Fog);
                 std::copy_n(p.fog_distances, 4, data.Distances);
                 data.Atlas[0] = float(source.Width);
@@ -68,8 +66,7 @@ radray::RDGBufferHandle TerrainView::Constants(radray::RDGBuilder& graph, uint32
     return ConstantsBuffer;
 }
 
-void TerrainView::Import(radray::RDGBuilder& graph, radray::gpu::GpuBackend gpuBackend) {
-    Backend = gpuBackend;
+void TerrainView::Import(radray::RDGBuilder& graph) {
     for (auto& upload : Uploads) ImportGeometryUpload(upload, graph);
     Uploads.clear();
     if (!Draws || !Draws->HasAnyDraws) return;

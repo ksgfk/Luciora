@@ -31,7 +31,6 @@ class TerrainResidencyTest {
     }
     private static TerrainCapture.Buffer capture() {
         var c = new TerrainCapture.Buffer();
-        c.anisotropy = 1;
         c.epoch = 1;
         return c;
     }
@@ -89,7 +88,7 @@ class TerrainResidencyTest {
             var c = capture();
             put(c, 0, far, 16, 100, 1);
             put(c, 1, near, 0, 1, 1);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(1, count(frame, 1));
             assertEquals(near.layers[0].slotId, id(frame, 1, 0, 32));
             assertEquals(1, near.layers[0].slotId);
@@ -97,14 +96,14 @@ class TerrainResidencyTest {
             residency.commit();
             assertEquals(epoch, near.uploadedEpoch);
             assertEquals(0, far.uploadedEpoch);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             residency.commit();
             assertEquals(epoch, far.uploadedEpoch);
             assertEquals(2, far.layers[0].slotId);
             var huge = mesh(4 * 1024 * 1024);
             c.clear();
             put(c, 0, huge, 32, 1, 1);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(1, count(frame, 1));
             assertEquals(huge.layers[0].slotId, id(frame, 1, 0, 32));
             assertTrue(residency.uploadBytes > TerrainResidency.UPLOAD_BUDGET);
@@ -122,12 +121,12 @@ class TerrainResidencyTest {
             var a = mesh(112);
             var b = mesh(112);
             put(c, 0, a, 0, 1, 1);
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             residency.commit();
             put(c, 1, b, 16, 2, 1);
             c.checkedResidencyEpoch = epoch;
             c.uploadCandidates.add(1);
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             assertEquals(1, count(frame, 1));
             var transition = residency.stageCommit();
             transition.rollback().run();
@@ -135,7 +134,7 @@ class TerrainResidencyTest {
             assertEquals(-1, b.instanceSlot);
             assertEquals(0, c.checkedResidencyEpoch);
             assertEquals(epoch, a.uploadedEpoch);
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             assertEquals(1, count(frame, 1));
             assertEquals(b.layers[0].slotId, id(frame, 1, 0, 32));
         }
@@ -150,23 +149,23 @@ class TerrainResidencyTest {
             var c = capture();
             var resident = mesh(112);
             put(c, 0, resident, 0, 1, 1);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             residency.stageCommit();
             var added = mesh(112);
             put(c, 1, added, 16, 2, 1);
             c.checkedResidencyEpoch = epoch;
             c.uploadCandidates.add(1);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(1, count(frame, 1));
             assertEquals(2, count(frame, 3));
             // Retry after a preparation that did not commit.
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(1, count(frame, 1));
             residency.stageCommit();
             c.checkedResidencyEpoch = epoch;
             c.uploadCandidates.clear();
             residency.reset(NativeRenderer.nextFrameId());
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(2, count(frame, 1));
         }
     }
@@ -179,7 +178,7 @@ class TerrainResidencyTest {
             var old = mesh(112);
             var c = capture();
             put(c, 0, old, 0, 100, 1);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             residency.commit();
             residency.pendingRemovals.add(old);
             var replacement = mesh(2 * 1024 * 1024);
@@ -187,14 +186,14 @@ class TerrainResidencyTest {
                 c.clear();
                 put(c, 0, replacement, 0, 100, 1);
                 put(c, 1, mesh(4 * 1024 * 1024), 16 + i * 16, 1, 1);
-                residency.prepare(c, frame, 16, 17);
+                residency.prepare(c, frame);
                 assertEquals(old.layers[0].slotId, id(frame, 3, 0, 24));
                 assertEquals(0, count(frame, 2));
                 residency.commit();
                 assertEquals(epoch, old.uploadedEpoch);
                 assertTrue(residency.pendingRemovals.contains(old));
             }
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(replacement.layers[0].slotId, id(frame, 3, 0, 24));
             assertEquals(old.layers[0].slotId, id(frame, 2, 0, 8));
             assertEquals(epoch, old.uploadedEpoch);
@@ -211,10 +210,10 @@ class TerrainResidencyTest {
             var next = mesh(2 * 1024 * 1024);
             put(c, 0, next, 0, 100, 1);
             put(c, 1, mesh(4 * 1024 * 1024), 64, 1, 1);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(replacement.layers[0].slotId, id(frame, 3, 0, 24));
             c.clear();
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(replacement.layers[0].slotId, id(frame, 2, 0, 8));
             residency.commit();
             assertEquals(0, replacement.uploadedEpoch);
@@ -229,17 +228,17 @@ class TerrainResidencyTest {
             var p = mesh(112);
             var c = capture();
             put(c, 0, p, 0, 1, 0);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             residency.commit();
             residency.pendingRemovals.add(p);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(0, count(frame, 3));
             assertEquals(0, count(frame, 4));
             assertEquals(0, count(frame, 2));
             residency.commit();
             assertEquals(1, residency.pendingRemovals.size());
             c.clear();
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(p.layers[0].slotId, id(frame, 2, 0, 8));
             residency.commit();
             assertEquals(0, p.uploadedEpoch);
@@ -257,18 +256,18 @@ class TerrainResidencyTest {
             var p = mesh(112);
             var c = capture();
             put(c, 0, p, 0, 1, 1);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(0, p.uploadedEpoch);
             assertEquals(0, residency.residentCount());
             assertEquals(1, p.layers[0].slotId);
             assertTrue(p.layers[0].hasVertices());
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(1, count(frame, 1));
             assertEquals(1, p.layers[0].slotId);
             residency.commit();
             residency.pendingRemovals.add(p);
             c.clear();
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(epoch, p.uploadedEpoch);
             assertEquals(1, residency.pendingRemovals.size());
             assertFalse(p.layers[0].hasVertices());
@@ -278,12 +277,12 @@ class TerrainResidencyTest {
             assertEquals(-1, p.instanceSlot);
             c.epoch = 2;
             put(c, 0, p, 0, 1, 1);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(0, count(frame, 1));
             assertEquals(0, count(frame, 3));
             var fresh = new SectionPayload(2, new MeshPayload(2, ByteBuffer.allocate(112)));
             put(c, 0, fresh, 0, 1, 1);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(1, count(frame, 1));
             assertEquals(1, fresh.layers[0].slotId);
             assertTrue(fresh.layers[0].hasVertices());
@@ -303,12 +302,12 @@ class TerrainResidencyTest {
             var c = capture();
             put(c, 0, p, 0, 1, 1);
             residency.pendingRemovals.add(p);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             residency.commit();
             assertEquals(1, residency.pendingRemovals.size());
             assertEquals(1, residency.residentCount());
             c.clear();
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(p.layers[0].slotId, id(frame, 2, 0, 8));
             residency.commit();
             assertEquals(0, residency.residentCount());
@@ -331,7 +330,7 @@ class TerrainResidencyTest {
             put(c, 0, section, 0, 1, 0x010101);
             var later = indices(translucent, 3, 2, 1, 1, 0, 3);
             translucent.indices = later;
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(3, count(frame, 1));
             assertEquals(3, count(frame, 3));
             assertEquals(0, section.uploadedEpoch);
@@ -340,18 +339,18 @@ class TerrainResidencyTest {
             assertEquals(epoch, section.uploadedEpoch);
             // A new snapshot is not committed until native submission succeeds; vertex uploads stay zero.
             put(c, 0, section, 0, 1, 0x010101);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(0, count(frame, 1));
             assertEquals(1, count(frame, 0));
             assertSame(first, section.uploadedIndices);
             residency.commit();
             assertSame(later, section.uploadedIndices);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(0, count(frame, 0));
             assertEquals(0, residency.uploadBytes);
             residency.pendingRemovals.add(section);
             c.clear();
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(3, count(frame, 2));
             residency.commit();
             assertEquals(0, residency.residentCount());
@@ -367,13 +366,13 @@ class TerrainResidencyTest {
             water.indices = indices(water, 0, 1, 2, 2, 3, 0);
             var old = new SectionPayload(1, water);
             put(c, 0, old, 0, 1, 0x010000);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             residency.commit();
             residency.pendingRemovals.add(old);
             var next = mesh(112);
             c.clear();
             put(c, 0, next, 0, 1, 1);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(1, count(frame, 3));
             assertEquals(next.layers[0].slotId, id(frame, 3, 0, 24));
             assertEquals(water.slotId, id(frame, 2, 0, 8));
@@ -392,13 +391,13 @@ class TerrainResidencyTest {
             var d = mesh(112);
             put(c, 0, a, 0, 1, 1);
             put(c, 1, b, 16, 2, 1);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(1, a.layers[0].slotId);
             assertEquals(2, b.layers[0].slotId);
             // Rollback without commit: leaving view must free slots 1 and 2 back to the pool.
             c.clear();
             put(c, 0, d, 32, 1, 1);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(0, a.layers[0].slotId);
             assertEquals(0, b.layers[0].slotId);
             assertEquals(-1, a.instanceSlot);
@@ -410,13 +409,13 @@ class TerrainResidencyTest {
             // Evicting d recycles keptSlot for the next uploaded section.
             residency.pendingRemovals.add(d);
             c.clear();
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             var eviction = residency.stageCommit();
             assertEquals(0, d.layers[0].slotId);
             assertEquals(-1, d.instanceSlot);
             var e = mesh(112);
             put(c, 0, e, 48, 1, 1);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             assertEquals(keptSlot, e.layers[0].slotId);
             assertEquals(keptInstance, e.instanceSlot);
             residency.stageCommit().rollback().run();
@@ -425,10 +424,10 @@ class TerrainResidencyTest {
             assertEquals(keptInstance, d.instanceSlot);
             assertEquals(keptSlot, d.layers[0].slotId);
             c.clear();
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             var retryEviction = residency.stageCommit();
             put(c, 0, e, 48, 1, 1);
-            residency.prepare(c, frame, 16, 17);
+            residency.prepare(c, frame);
             // The last view borrowed the freed slots but failed before recording its transition.
             retryEviction.rollback().run();
             assertEquals(-1, e.instanceSlot);
@@ -540,7 +539,7 @@ class TerrainResidencyTest {
             var c = capture();
             c.epoch = TerrainCapture.epoch();
             put(c, 0, section, 0, 1, 0x010000);
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             residency.stageCommit().submitted().run();
             assertTrue(first.hasData());
             frame.clearBorrowed();
@@ -550,7 +549,7 @@ class TerrainResidencyTest {
             c.fastReused = true;
             c.fadeNowMs = 12400;
             c.fadeDurationMs = 750;
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             residency.stageCommit().submitted().run();
             assertSame(next, c.indices[0]);
             assertTrue(next.hasData());
@@ -559,7 +558,7 @@ class TerrainResidencyTest {
             c.fastReused = false;
             c.partialRefresh = true;
             c.indices[0] = first;
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             assertEquals(0, count(frame, 0));
             assertSame(next, c.indices[0]);
         } finally {
@@ -581,11 +580,11 @@ class TerrainResidencyTest {
             put(c, 0, section, 0, 1, 0x010000);
             water.indices = indices(water, 0, 1, 2, 2, 3, 0);
             TerrainCapture.recordDirtyIndices(section);
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             assertEquals(0, count(frame, 1));
             residency.commit();
             c.fastReused = true;
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             assertEquals(0, residency.reuseFlags());
             assertEquals(1, count(frame, 1));
             residency.commit();
@@ -612,52 +611,52 @@ class TerrainResidencyTest {
             put(c, 0, section, 0, 1, 0x010001);
             c.fadeStart[0] = 12345;
             // Frame 1: full prepare + commit establishes cached visible & instances.
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             assertEquals(0, residency.reuseFlags());
             assertEquals(2, count(frame, 3));
             assertEquals(1, count(frame, 4));
-            long visible = descriptor(frame).get(JAVA_LONG, 288);
-            long origins = descriptor(frame).get(JAVA_LONG, 296);
-            long instances = descriptor(frame).get(JAVA_LONG, 304);
+            long visible = descriptor(frame).get(JAVA_LONG, 272);
+            long origins = descriptor(frame).get(JAVA_LONG, 280);
+            long instances = descriptor(frame).get(JAVA_LONG, 288);
             assertTrue(visible > 0 && origins > 0 && instances > 0);
             residency.commit();
 
             // Frame 2: steady reuse sets both REUSE_VISIBLE and REUSE_INSTANCES with 0 visible/instance writes.
             c.fastReused = true;
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             assertEquals(NativeRenderer.REUSE_VISIBLE | NativeRenderer.REUSE_INSTANCES, residency.reuseFlags());
             assertEquals(0, count(frame, 0));
             assertEquals(0, count(frame, 1));
             assertEquals(0, count(frame, 3));
             assertEquals(0, count(frame, 4));
-            assertEquals(visible, descriptor(frame).get(JAVA_LONG, 288));
-            assertEquals(origins, descriptor(frame).get(JAVA_LONG, 296));
-            assertEquals(instances, descriptor(frame).get(JAVA_LONG, 304));
+            assertEquals(visible, descriptor(frame).get(JAVA_LONG, 272));
+            assertEquals(origins, descriptor(frame).get(JAVA_LONG, 280));
+            assertEquals(instances, descriptor(frame).get(JAVA_LONG, 288));
             assertEquals(2, residency.effectiveVisibleCount());
             residency.commit();
 
             // Clock and duration are view constants, including disabling the fade mid-flight.
             c.fadeNowMs = 12720;
             c.fadeDurationMs = 0;
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             assertEquals(NativeRenderer.REUSE_VISIBLE | NativeRenderer.REUSE_INSTANCES, residency.reuseFlags());
             assertEquals(0, count(frame, 3));
             assertEquals(0, count(frame, 4));
-            assertEquals(visible, descriptor(frame).get(JAVA_LONG, 288));
-            assertEquals(origins, descriptor(frame).get(JAVA_LONG, 296));
-            assertEquals(instances, descriptor(frame).get(JAVA_LONG, 304));
+            assertEquals(visible, descriptor(frame).get(JAVA_LONG, 272));
+            assertEquals(origins, descriptor(frame).get(JAVA_LONG, 280));
+            assertEquals(instances, descriptor(frame).get(JAVA_LONG, 288));
             residency.commit();
 
             // A new upload timestamp on a dirty section changes only its instance slot.
             c.fastReused = false;
             c.fadeStart[0] = 0x8000_0234;
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             assertEquals(0, residency.reuseFlags());
             assertEquals(2, count(frame, 3));
             assertEquals(1, count(frame, 4));
-            long fadedInstances = descriptor(frame).get(JAVA_LONG, 304);
-            assertEquals(visible, descriptor(frame).get(JAVA_LONG, 288));
-            assertEquals(origins, descriptor(frame).get(JAVA_LONG, 296));
+            long fadedInstances = descriptor(frame).get(JAVA_LONG, 288);
+            assertEquals(visible, descriptor(frame).get(JAVA_LONG, 272));
+            assertEquals(origins, descriptor(frame).get(JAVA_LONG, 280));
             assertTrue(fadedInstances > instances);
             assertEquals(0x8000_0234, frame.instanceSegment().get(JAVA_INT, 12));
             residency.commit();
@@ -667,27 +666,27 @@ class TerrainResidencyTest {
             water.indices = idx2;
             TerrainCapture.recordDirtyIndices(section);
             c.fastReused = true;
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             assertEquals(NativeRenderer.REUSE_VISIBLE | NativeRenderer.REUSE_INSTANCES, residency.reuseFlags());
             assertEquals(1, count(frame, 0));
             assertEquals(0, count(frame, 1));
             assertEquals(0, count(frame, 3));
             assertEquals(0, count(frame, 4));
-            assertEquals(fadedInstances, descriptor(frame).get(JAVA_LONG, 304));
+            assertEquals(fadedInstances, descriptor(frame).get(JAVA_LONG, 288));
             residency.commit();
             assertSame(idx2, section.uploadedIndices);
 
             // Frame 5: uncommitted fast prepare falls back to full upload while preserving unchanged versions.
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             assertEquals(NativeRenderer.REUSE_VISIBLE | NativeRenderer.REUSE_INSTANCES, residency.reuseFlags());
             // Do NOT commit -> next prepare must fall back to full upload!
-            residency.prepare(c, frame, 16, 17, true);
+            residency.prepare(c, frame, true);
             assertEquals(0, residency.reuseFlags());
             assertEquals(2, count(frame, 3));
             assertEquals(1, count(frame, 4));
-            assertEquals(visible, descriptor(frame).get(JAVA_LONG, 288));
-            assertEquals(origins, descriptor(frame).get(JAVA_LONG, 296));
-            assertEquals(fadedInstances, descriptor(frame).get(JAVA_LONG, 304));
+            assertEquals(visible, descriptor(frame).get(JAVA_LONG, 272));
+            assertEquals(origins, descriptor(frame).get(JAVA_LONG, 280));
+            assertEquals(fadedInstances, descriptor(frame).get(JAVA_LONG, 288));
             residency.commit();
         }
     }
@@ -704,36 +703,36 @@ class TerrainResidencyTest {
             var c = capture();
             put(c, 0, a, 0, 1, 0x0101);
             put(c, 1, b, 16, 2, 1);
-            residency.prepare(c, frame, 16, 17, true, true);
-            assertEquals(2, descriptor(frame).get(JAVA_INT, 320));
+            residency.prepare(c, frame, true, true);
+            assertEquals(2, descriptor(frame).get(JAVA_INT, 304));
             assertEquals(0, a.instanceSlot);
             assertEquals(1, b.instanceSlot);
             assertEquals(a.instanceSlot, frame.visibleSegment().get(JAVA_INT, 16));
             assertEquals(a.instanceSlot, frame.visibleSegment().get(JAVA_INT, 24 + 16));
             assertEquals(b.instanceSlot, frame.visibleSegment().get(JAVA_INT, 48 + 16));
             assertArrayEquals(new int[] {40, 0, 96, 0, 0, 1}, frame.visibleSegment().asSlice(72, 24).toArray(JAVA_INT));
-            long initial = descriptor(frame).get(JAVA_LONG, 304);
+            long initial = descriptor(frame).get(JAVA_LONG, 288);
             residency.commit();
             put(c, 0, b, 16, 1, 1);
             put(c, 1, a, 0, 2, 0x0101);
-            residency.prepare(c, frame, 16, 17, true, true);
-            assertEquals(initial, descriptor(frame).get(JAVA_LONG, 328));
+            residency.prepare(c, frame, true, true);
+            assertEquals(initial, descriptor(frame).get(JAVA_LONG, 312));
             assertEquals(0, count(frame, 4));
             assertEquals(b.instanceSlot, frame.visibleSegment().get(JAVA_INT, 16));
             assertArrayEquals(new int[] {0, 0, 40, 1, 96, 1}, frame.visibleSegment().asSlice(72, 24).toArray(JAVA_INT));
             residency.commit();
             c.fastReused = false;
             c.fadeStart[0] = 12345;
-            residency.prepare(c, frame, 16, 17, true, true);
+            residency.prepare(c, frame, true, true);
             assertEquals(1, count(frame, 4));
-            assertEquals(b.instanceSlot, descriptor(frame).get(ADDRESS, 312).reinterpret(4).get(JAVA_INT, 0));
-            long updated = descriptor(frame).get(JAVA_LONG, 304);
+            assertEquals(b.instanceSlot, descriptor(frame).get(ADDRESS, 296).reinterpret(4).get(JAVA_INT, 0));
+            long updated = descriptor(frame).get(JAVA_LONG, 288);
             residency.commit();
             c.finish(1);
-            residency.prepare(c, frame, 16, 17, true, true);
+            residency.prepare(c, frame, true, true);
             assertEquals(0, count(frame, 4));
-            assertEquals(updated, descriptor(frame).get(JAVA_LONG, 304));
-            assertEquals(updated, descriptor(frame).get(JAVA_LONG, 328));
+            assertEquals(updated, descriptor(frame).get(JAVA_LONG, 288));
+            assertEquals(updated, descriptor(frame).get(JAVA_LONG, 312));
         }
     }
 
@@ -748,47 +747,47 @@ class TerrainResidencyTest {
             var c = capture();
             put(c, 0, a, 0, 1, 1);
             put(c, 1, b, 16, 2, 1);
-            residency.prepare(c, frame, 16, 17, false);
-            long v1 = descriptor(frame).get(JAVA_LONG, 288);
-            long o1 = descriptor(frame).get(JAVA_LONG, 296);
-            long i1 = descriptor(frame).get(JAVA_LONG, 304);
+            residency.prepare(c, frame, false);
+            long v1 = descriptor(frame).get(JAVA_LONG, 272);
+            long o1 = descriptor(frame).get(JAVA_LONG, 280);
+            long i1 = descriptor(frame).get(JAVA_LONG, 288);
             assertTrue(v1 > 0 && o1 > 0 && i1 > 0);
             residency.commit();
 
             // Non-canReuse full rescan with identical visible set, origins and fade starts keeps all three versions.
             c.fastReused = false;
-            residency.prepare(c, frame, 16, 17, false);
+            residency.prepare(c, frame, false);
             assertEquals(0, residency.reuseFlags());
-            assertEquals(v1, descriptor(frame).get(JAVA_LONG, 288));
-            assertEquals(o1, descriptor(frame).get(JAVA_LONG, 296));
-            assertEquals(i1, descriptor(frame).get(JAVA_LONG, 304));
+            assertEquals(v1, descriptor(frame).get(JAVA_LONG, 272));
+            assertEquals(o1, descriptor(frame).get(JAVA_LONG, 280));
+            assertEquals(i1, descriptor(frame).get(JAVA_LONG, 288));
             residency.commit();
 
             // Changing only the fade start advances instancesVersion without disturbing visibleVersion or originsVersion.
             c.fadeStart[0] = 12345;
-            residency.prepare(c, frame, 16, 17, false);
-            long i2 = descriptor(frame).get(JAVA_LONG, 304);
-            assertEquals(v1, descriptor(frame).get(JAVA_LONG, 288));
-            assertEquals(o1, descriptor(frame).get(JAVA_LONG, 296));
+            residency.prepare(c, frame, false);
+            long i2 = descriptor(frame).get(JAVA_LONG, 288);
+            assertEquals(v1, descriptor(frame).get(JAVA_LONG, 272));
+            assertEquals(o1, descriptor(frame).get(JAVA_LONG, 280));
             assertTrue(i2 > i1);
             residency.commit();
 
             // Changing origin advances originsVersion and instancesVersion while keeping visibleVersion.
             c.originX[1] = 32;
-            residency.prepare(c, frame, 16, 17, false);
-            long o2 = descriptor(frame).get(JAVA_LONG, 296);
-            long i3 = descriptor(frame).get(JAVA_LONG, 304);
-            assertEquals(v1, descriptor(frame).get(JAVA_LONG, 288));
+            residency.prepare(c, frame, false);
+            long o2 = descriptor(frame).get(JAVA_LONG, 280);
+            long i3 = descriptor(frame).get(JAVA_LONG, 288);
+            assertEquals(v1, descriptor(frame).get(JAVA_LONG, 272));
             assertTrue(o2 > o1);
             assertTrue(i3 > i2);
             residency.commit();
 
             // Hiding a resident slot changes only the visible list.
             c.finish(1);
-            residency.prepare(c, frame, 16, 17, false);
-            long v2 = descriptor(frame).get(JAVA_LONG, 288);
-            long o3 = descriptor(frame).get(JAVA_LONG, 296);
-            long i4 = descriptor(frame).get(JAVA_LONG, 304);
+            residency.prepare(c, frame, false);
+            long v2 = descriptor(frame).get(JAVA_LONG, 272);
+            long o3 = descriptor(frame).get(JAVA_LONG, 280);
+            long i4 = descriptor(frame).get(JAVA_LONG, 288);
             assertTrue(v2 > v1);
             assertEquals(o2, o3);
             assertEquals(i3, i4);
@@ -797,10 +796,10 @@ class TerrainResidencyTest {
             // Reset clears versions so next epoch assigns fresh versions even on empty capture.
             residency.reset(NativeRenderer.nextFrameId());
             c.clear();
-            residency.prepare(c, frame, 16, 17, false);
-            assertTrue(descriptor(frame).get(JAVA_LONG, 288) > v2);
-            assertTrue(descriptor(frame).get(JAVA_LONG, 296) > o3);
-            assertTrue(descriptor(frame).get(JAVA_LONG, 304) > i4);
+            residency.prepare(c, frame, false);
+            assertTrue(descriptor(frame).get(JAVA_LONG, 272) > v2);
+            assertTrue(descriptor(frame).get(JAVA_LONG, 280) > o3);
+            assertTrue(descriptor(frame).get(JAVA_LONG, 288) > i4);
         }
     }
     @Test

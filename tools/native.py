@@ -15,7 +15,7 @@ from shader_pack import COMMON_SHADER_HEADERS, INPUT_INDEX_PATH, SRP_DEFAULT_PAT
 from srp_shader_pack import read_pack
 
 
-ABI_VERSION = 31
+ABI_VERSION = 32
 RADRAY_SHADER_HEADERS = ('core/platform', 'core/math', 'core/frame', 'core/color', 'lighting/lights',
                          'bsdf/fresnel', 'bsdf/principled', 'bsdf/microfacet')
 

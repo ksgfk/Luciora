@@ -110,7 +110,6 @@ class NativeTerrainOverrideTest {
                 assertTrue(RayniumGpuDevice.hasResidentTerrain(pipeline), backend + " " + policy);
                 compareMinecraftAllocations(device);
                 var frame = NativeTestSupport.solidFrame(NativeRenderer.nextFrameId());
-                frame.terrainAlbedoTexture = frame.terrainLightTexture = atlas.handle();
                 frame.fadeNowMs = 1500;
                 frame.fadeDurationMs = 1000;
                 // The -Z quad is first in Minecraft order and second in the packed mesh. The override reflects it across X.
@@ -125,7 +124,7 @@ class NativeTerrainOverrideTest {
                 frame.logicalDrawIds = new int[] {80, 9};
                 var batch = device.currentBatch();
                 var storage = batch.acquireViewStorage();
-                var view = batch.addView(storage, frame.marshal(storage), atlas, atlas);
+                var view = batch.addView(storage, frame.marshal(storage));
                 var enc = device.createCommandEncoder();
                 var node = RenderPassDescriptor.builder(() -> "resident override")
                                .withColorAttachment(colorView, Optional.of(new Vector4f()))
@@ -138,7 +137,7 @@ class NativeTerrainOverrideTest {
                         pass.setUniform("TerrainUniform", transform);
                         pass.setUniform("Globals", globals);
                         var material = new TextureViewAndSampler(tex, sampler);
-                        RayniumGpuDevice.recordTerrainStage(pass, view, 0, material, material, null, null, null, true);
+                        RayniumGpuDevice.recordTerrainStage(pass, view, 0, material, material, true);
                     }
                 });
                 enc.copyTextureToBuffer(color, read, 0, () -> {}, 0);
@@ -223,7 +222,6 @@ class NativeTerrainOverrideTest {
                 var material = new TextureViewAndSampler(tex, sampler);
                 var quad = Arrays.copyOf(NativeRenderPearlTest.terrainQuad(255), 4 * 28);
                 var frame = NativeTestSupport.solidFrame(NativeRenderer.nextFrameId());
-                frame.terrainAlbedoTexture = frame.terrainLightTexture = atlas.handle();
                 frame.meshes = List.of(new TerrainFixture.Mesh(1, quad, 4, 2), new TerrainFixture.Mesh(2, quad, 4, 2));
                 int[] indices = {0, 1, 2, 2, 3, 0};
                 frame.indices = List.of(new TerrainFixture.Index(1, indices), new TerrainFixture.Index(2, indices));
@@ -233,7 +231,7 @@ class NativeTerrainOverrideTest {
                                             new TerrainFixture.Visible(1, -1, 2 + order, 2, 1));
                     var batch = device.currentBatch();
                     var storage = batch.acquireViewStorage();
-                    var view = batch.addView(storage, frame.marshal(storage), atlas, atlas);
+                    var view = batch.addView(storage, frame.marshal(storage));
                     var enc = device.createCommandEncoder();
                     var node = RenderPassDescriptor.builder(() -> "overlapping sections")
                                    .withColorAttachment(colorView, Optional.of(new Vector4f(0)))
@@ -242,7 +240,7 @@ class NativeTerrainOverrideTest {
                     device.recordWorldNode(node, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
                         try (var pass = device.openWorldStage(node)) {
                             pass.setPipeline(pipeline);
-                            RayniumGpuDevice.recordTerrainStage(pass, view, 2, material, material, null, null, null, true);
+                            RayniumGpuDevice.recordTerrainStage(pass, view, 2, material, material, true);
                         }
                     });
                     enc.copyTextureToBuffer(color, read, 0, () -> {}, 0);

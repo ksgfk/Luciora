@@ -137,13 +137,13 @@ final class TerrainResidency {
     int effectiveVisibleCount() {
         return lastVisCount;
     }
-    void prepare(TerrainCapture.Buffer capture, NativeFrameBuffer frame, long albedo, long lightmap) {
-        prepare(capture, frame, albedo, lightmap, false);
+    void prepare(TerrainCapture.Buffer capture, NativeFrameBuffer frame) {
+        prepare(capture, frame, false);
     }
-    void prepare(TerrainCapture.Buffer capture, NativeFrameBuffer frame, long albedo, long lightmap, boolean allowReuse) {
-        prepare(capture, frame, albedo, lightmap, allowReuse, false);
+    void prepare(TerrainCapture.Buffer capture, NativeFrameBuffer frame, boolean allowReuse) {
+        prepare(capture, frame, allowReuse, false);
     }
-    void prepare(TerrainCapture.Buffer capture, NativeFrameBuffer frame, long albedo, long lightmap, boolean allowReuse, boolean needsDrawIds) {
+    void prepare(TerrainCapture.Buffer capture, NativeFrameBuffer frame, boolean allowReuse, boolean needsDrawIds) {
         boolean idsChanged = needsDrawIds != lastDrawIds;
         lastDrawIds = needsDrawIds;
         if (uncommittedPrepare) {
@@ -194,7 +194,6 @@ final class TerrainResidency {
             frame.instancePool(nextInstanceSlot, baseVersion, 0);
             if (needsDrawIds)
                 frame.setVisibleDrawIds(drawIds);
-            frame.terrain(albedo, lightmap, capture.anisotropy);
             emitIndexUploads(frame);
             lastReuseFlags = NativeRenderer.REUSE_VISIBLE | NativeRenderer.REUSE_INSTANCES;
             frame.versions(visibleVersion, originsVersion, instancesVersion);
@@ -280,7 +279,6 @@ final class TerrainResidency {
         hasDeferredUploads = staged.size() < candidates.size();
         frame.begin(count * 3, count, pendingRemovals.size() * 3, stagedMeshCount, indexUploads.size(), dataBytes);
         frame.instancePool(nextInstanceSlot, baseVersion, count);
-        frame.terrain(albedo, lightmap, capture.anisotropy);
         emitIndexUploads(frame);
         for (int i = 0; i < staged.size(); i++) {
             for (var layer : staged.get(i).layers)

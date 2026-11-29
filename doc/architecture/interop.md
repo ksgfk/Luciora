@@ -4,7 +4,7 @@
 
 # 互操作与加载
 
-Java 25 用 FFM 的 `SymbolLookup.libraryLookup` 加载 `rayniumruntime.dll`。当前 ABI 为 31，共有 34 个导出入口，包含原生着色器编译、挂载、材质原型注册与释放、内置世界渲染器选择、窗口交换链输出、常驻网格及异步像素读回。
+Java 25 用 FFM 的 `SymbolLookup.libraryLookup` 加载 `rayniumruntime.dll`。当前 ABI 为 32，共有 34 个导出入口，包含原生着色器编译、挂载、材质原型注册与释放、内置世界渲染器选择、窗口交换链输出、常驻网格及异步像素读回。
 设备、帧槽与完成序号见 [Native runtime](native-runtime.md)，操作入口见[构建与测试](../guide/build-test.md)。
 
 ## 当前 C ABI
@@ -26,13 +26,13 @@ Java 在解析其余导出前调用 `rn_get_abi_version` 核对版本。随后�
 | `rn_renderer_desc` | 24 B | 偏移 8、16 是默认 v2 包的地址与长度。创建时解码并固定驻留地形和上屏材质，输入字节借用至调用返回。 |
 | `rn_pipeline_desc` | 80 B | 在偏移 40、48、56、64 传入材质句柄、模式、变体和 Pass 掩码。给定句柄时，管线持有该材质版本的独立引用。句柄为零时，描述符的 `program` 和 `shader_pack` 指定 shader ID 与 v2 包快照。偏移 72 的可选管线句柄提供用于世界 URP 模式的原版材质来源。注册时持有独立材质版本，管线销毁后在安全帧槽退役其资产。 |
 | `rn_abi_info` / `rn_device_info` | 240 / 600 B | 构建身份与真实设备的限制、特性和时间戳标定。`flags` 中的 `RN_DEVICE_NARROW_QUADRILATERAL_LINES` 表示设备支持矩形窄线。末尾偏移 592 的 64 位字段 `host_coherent_atom_size` 给出主机缓存同步的原子大小。Java 对超出有符号范围的无符号容量做饱和转换。 |
-| `rn_terrain_view_desc` | 344 B | epoch、网格变更、可见项、实例、可见集/实例原点/完整实例三组版本号、相机、变换、雾以及实例槽号数组、逻辑容量、增量基准版本，以及偏移 336、340 的无符号当前时间与淡入时长（毫秒）；支持 `RN_FRAME_REUSE_VISIBLE`/`RN_FRAME_REUSE_INSTANCES` 视图复用标志。批次中可以有多个视图。 |
+| `rn_terrain_view_desc` | 328 B | epoch、网格变更、可见项、实例、可见集/实例原点/完整实例三组版本号、相机、变换、雾以及实例槽号数组、逻辑容量、增量基准版本，以及偏移 320、324 的无符号当前时间与淡入时长（毫秒）；支持 `RN_FRAME_REUSE_VISIBLE`/`RN_FRAME_REUSE_INSTANCES` 视图复用标志。批次中可以有多个视图。 |
 | `rn_instance` | 16 B | 三个有符号区块原点坐标，偏移 12 的 `uint32_t fade_start_ms` 保存进程相对毫秒编码。零表示全可见。 |
 | `rn_mesh_update` / `rn_terrain_mesh_layout` | 32 / 72 B | 网格更新句柄、顶点指针与必填的预分析布局头，包含每组 quad 计数、包围盒及多面组 3 位线框组号。 |
 | `rn_batch_desc` | 144 B | 命令、传输字节、实例字节、脏映射区间、视图数组、surface、测量开关，按命令顺序登记的截图编号与时间戳写入，以及世界帧描述符数组。描述符、视图头、世界帧头、脏区间和两组登记项在返回前复制。默认复制负载。设置 `RN_BATCH_BORROW_POOLED` 时，调用方须保持命令、上传数据及视图和世界帧引用的数组和字节地址有效、内容不变，直至 `consumed_sequence` 达到该批序号。 |
 | `rn_submit_result` | 56 B | 偏移 0 为本批入队序号，偏移 8 为完整进度快照。 |
 | `rn_wait_result` / `rn_query_sample` | 48 / 16 B | 进度快照保存消费、提交、完成水位，累计呈现帧数，交换链代数、恢复态、最近呈现结果与终态位。查询样本保存提交序号与设备 ticks。 |
-| `rn_batch_telemetry` | 232 B | 单个测量批次的序号、GPU 样本有效位与耗时、四项 CPU 时间和 176 B 的帧指标。尾部 80 B 按槽记录索引、线性初始分配字节、线性溢出与 scratch 扩容各自的次数和字节，以及 staging 和动态上传页各自的已用字节与容量。`rn_drain_telemetry` 按序弹出记录。 |
+| `rn_batch_telemetry` | 216 B | 单个测量批次的序号、GPU 样本有效位与耗时、四项 CPU 时间和 160 B 的帧指标。尾部 80 B 按槽记录索引、线性初始分配字节、线性溢出与 scratch 扩容各自的次数和字节，以及 staging 和动态上传页各自的已用字节与容量。`rn_drain_telemetry` 按序弹出记录。 |
 | `rn_mapped_range` / `rn_capture_info` | 24 / 32 B | 待刷新缓冲区间、颜色截图的尺寸与紧凑行距。对标记 `RN_BUFFER_FENCE_ROTATED` 的缓冲，调用方须等到最后一次使用该区间的 GPU 批次达到 `completed_sequence`，才能重写同一区间。 |
 
 设置 `RN_FRAME_INSTANCE_POOL` 时，`instances[i]` 写入 `instance_slots[i]`，两数组长度均为 `instance_count`。可见项的 `first_instance` 是表内槽号。每个视图序号在其 epoch 内维护独立表，`instance_base_version = 0` 将逻辑表清零后应用更新，非零值必须匹配该表当前的 `instances_version`。增量可扩容，容量上限为 1,048,576 个槽。`instances_version` 必须非零。普通完整数组调用方将扩展字段置零，继续按连续实例序号绘制。
@@ -98,7 +98,7 @@ loader 的选择顺序为：显式开发目录 `-Draynium.native.dir=...`，否�
 2. 对清单原始字节计算 SHA-256，以此确定游戏目录下的 `.raynium/natives/windows-x86_64/<manifest-sha256>/` 和对应文件锁。
 3. 持锁校验已有副本。首次加载时，将 DLL 和清单写入临时目录，核对 DLL 大小、DLL 与清单的摘要后发布。许可证保存在 stage 或 JAR 内。
 4. 后端加载阶段检查游戏 JVM native access 权限，将规范化的绝对路径转换为 Windows 扩展路径（含 UNC），使用 `SymbolLookup.libraryLookup(String, Arena)` 加载 bridge；保留长路径前缀，避免 Path 重解析后触发 Windows 路径长度限制。
-5. 先调用版本入口核对 ABI 31，再用 `rn_query_abi` 检查布局与构建身份。
+5. 先调用版本入口核对 ABI 32，再用 `rn_query_abi` 检查布局与构建身份。
 6. 游戏后端在 `loadLibrary` 中创建环境，`createDevice` 创建 runtime 与 renderer。`createSurface` 从 SDL 窗口取得 HWND，首次配置表面时才创建交换链。
 
 所有内容路径落在 loader 自己的根目录内，只接受固定 DLL 文件名并验证大小和哈希。已有损坏缓存直接报错，不覆盖、不删除；暂未实现旧缓存自动清理。

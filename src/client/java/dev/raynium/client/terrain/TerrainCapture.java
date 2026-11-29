@@ -56,7 +56,6 @@ public final class TerrainCapture {
         final float[] projection = frame.projection, view = frame.view, fraction = frame.cameraFraction, fog = frame.fogColor, distances = frame.fogDistances;
         final int[] block = frame.cameraBlock;
         boolean rgss, improvedTransparency;
-        int anisotropy;
         void ensureCapacity(int needed) {
             if (needed <= payloads.length)
                 return;
@@ -242,7 +241,6 @@ public final class TerrainCapture {
         buffer.distances[2] = f.renderDistanceStart;
         buffer.distances[3] = f.renderDistanceEnd;
         buffer.rgss = options.textureFiltering == TextureFilteringMethod.RGSS;
-        buffer.anisotropy = options.textureFiltering == TextureFilteringMethod.ANISOTROPIC ? options.maxAnisotropyValue : 1;
     }
     static void capture(LevelRenderer renderer, CameraRenderState camera, OptionsRenderState options, boolean improvedTransparency, long residencyEpoch) {
         if (!active() || !hasProjection)

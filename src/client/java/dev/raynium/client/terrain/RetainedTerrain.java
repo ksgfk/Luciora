@@ -1,11 +1,9 @@
 package dev.raynium.client.terrain;
 
 import dev.raynium.bridge.NativeRenderer;
-import dev.raynium.bridge.NativeTexture;
 import dev.raynium.client.renderpearl.CommandTape;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.client.renderer.texture.TextureAtlas;
 import org.joml.Matrix4fc;
 
 public final class RetainedTerrain {
@@ -38,14 +36,12 @@ public final class RetainedTerrain {
             renderEpoch = renderer.nextEpoch();
             residency.reset(renderEpoch);
         }
-        var atlas = (NativeTexture)client.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTexture();
-        var light = (NativeTexture)game.lightmap().texture();
         var storage = batch.acquireViewStorage(true);
         CommandTape.TerrainView view;
         try {
             TerrainCapture.drainRemoved(residency.pendingRemovals);
             boolean allowReuse = batch.viewCount() == 0;
-            residency.prepare(snapshot, storage, atlas.handle(), light.handle(), allowReuse, needsDrawIds);
+            residency.prepare(snapshot, storage, allowReuse, needsDrawIds);
             var f = snapshot.frame;
             f.epoch = renderEpoch;
             f.outputSequence = NativeRenderer.nextFrameId();
@@ -53,7 +49,7 @@ public final class RetainedTerrain {
             f.fadeDurationMs = snapshot.fadeDurationMs;
             f.flags = (snapshot.rgss ? NativeRenderer.RGSS : 0) | (snapshot.improvedTransparency ? NativeRenderer.IMPROVED_TRANSPARENCY : 0) |
                       (state.levelRenderState.renderWireframeTerrain ? NativeRenderer.WIREFRAME : 0) | residency.reuseFlags();
-            view = batch.addPooledView(storage, f, atlas, light);
+            view = batch.addPooledView(storage, f);
         } catch (RuntimeException | Error failure) {
             storage.close();
             throw failure;

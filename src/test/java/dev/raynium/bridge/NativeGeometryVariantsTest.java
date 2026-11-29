@@ -270,10 +270,6 @@ class NativeGeometryVariantsTest {
                         var frame = NativeTestSupport.solidFrame(NativeRenderer.nextFrameId());
                         frame.epoch = frame.outputSequence;
                         frame.flags = stage >= 3 ? NativeRenderer.IMPROVED_TRANSPARENCY : 0;
-                        var atlas = (NativeTexture)image.texture();
-                        var light = (NativeTexture)aux.texture();
-                        frame.terrainAlbedoTexture = atlas.handle();
-                        frame.terrainLightTexture = light.handle();
                         var mesh = new byte[8 * 28];
                         vertices(pipeline).get(mesh);
                         frame.meshes = List.of(new TerrainFixture.Mesh(1, mesh, 8, layer));
@@ -285,9 +281,8 @@ class NativeGeometryVariantsTest {
                         frame.fadeDurationMs = 1000;
                         var tape = RayniumGpuDevice.activeTape(pass);
                         var storage = tape.acquireViewStorage();
-                        var view = tape.addView(storage, frame.marshal(storage), atlas, light);
-                        RayniumGpuDevice.recordTerrainStage(pass, view, stage, new TextureViewAndSampler(image, sampler), new TextureViewAndSampler(aux, sampler),
-                                                            stage >= 4 ? oit : null, stage == 5 ? oit : null, stage == 5 ? oit : null, true);
+                        var view = tape.addView(storage, frame.marshal(storage));
+                        RayniumGpuDevice.recordTerrainStage(pass, view, stage, new TextureViewAndSampler(image, sampler), new TextureViewAndSampler(aux, sampler), true);
                     } else if (index == 2) {
                         if (phase >= 0)
                             WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass, OitStage.values()[phase]);

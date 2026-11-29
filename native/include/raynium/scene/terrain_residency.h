@@ -148,7 +148,6 @@ public:
     uint64_t IndirectSize{};
     uint32_t RecordCount{};
     uint64_t SelectedGroups{};
-    uint64_t IndicesInstances{};
 
     void Clear() noexcept;
 };
@@ -250,8 +249,6 @@ struct TerrainFrame {
     std::span<const ShadowWrite> ShadowWrites;
     rn_terrain_view_desc Parameters{};
     bool HasTranslucent{};
-    uint32_t Width{};
-    uint32_t Height{};
     radray::Nullable<const radray::gpu::SwapChainFrame*> SurfaceFrame{nullptr};
 };
 
@@ -268,7 +265,6 @@ public:
     void BeginSlotViews(std::span<const rn_terrain_view_desc> views, radray::FrameSlot& slot);
     TerrainViewCacheSlot& View(size_t index);
     bool PrepareFrame(
-        rn_renderer* owner,
         const rn_terrain_view_desc& viewDesc,
         const MeshPassResources& resources,
         SlotUploads slot,
