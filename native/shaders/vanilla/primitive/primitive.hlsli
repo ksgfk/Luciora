@@ -50,19 +50,7 @@ struct PrimitiveVertex {
 [shader("vertex")]
 Pixel VSMain(PrimitiveVertex input) {
     Pixel output = (Pixel)0;
-#if EFFECT == BEACON && !defined(__spirv__)
-    float4 position = float4(input.position, 1);
-    float4 view = mul(ModelViewMat, position);
-    precise float4 viewYProducts = ModelViewMat[1] * position;
-    precise float viewY = (viewYProducts.x + viewYProducts.y) + (viewYProducts.z + viewYProducts.w);
-    view.y = viewY;
-    float4 clip = mul(ProjMat, view);
-    precise float4 clipYProducts = ProjMat[1] * view;
-    precise float clipY = (clipYProducts.x + clipYProducts.y) + (clipYProducts.z + clipYProducts.w);
-    output.position = float4(clip.x, -clipY, clip.zw);
-#else
     output.position = mcClipPosition(input.position);
-#endif
 #if HAS_COLOR
     output.color = input.color;
 #endif
@@ -118,11 +106,7 @@ MC_PHASE_TARGET PSMain(Pixel input) MC_PHASE_SEMANTIC {
     return mcFoggedFragment(input, color);
 #elif EFFECT == BEACON
 #if PHASE == FORWARD || PHASE == ACCUMULATE
-#ifdef __spirv__
-    input.fogDistance = rcp(input.position.w).xx;
-#else
-    input.fogDistance = input.position.ww;
-#endif
+    input.fogDistance = rnClipW(input.position).xx;
 #endif
     return mcFoggedFragment(input, sampled * input.color * ColorModulator);
 #endif

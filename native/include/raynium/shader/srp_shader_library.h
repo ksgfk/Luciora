@@ -56,6 +56,8 @@ struct ReleaseMaterial {
 };
 using MaterialChange = std::variant<MountShaderPacks, RegisterMaterial, RetainMaterial, RegisterPackMaterial, ReleaseMaterial>;
 
+void SetPolygonMode(radray::gpu::PrimitiveState& primitive, const radray::gpu::Device& device, bool wireframe) noexcept;
+
 // All library operations run on the render worker, including releasing asset references.
 class SrpShaderLibrary final {
 public:
@@ -69,7 +71,6 @@ public:
     const SrpMaterialPass* Find(uint64_t handle, std::string_view lightMode, uint64_t mask) const noexcept;
     radray::Nullable<radray::shared_ptr<radray::GpuPipelineLayout>> Layout(const SrpMaterialPass& pass, uint32_t variant);
     radray::Nullable<radray::gpu::GraphicsPipelineState*> Graphics(const radray::GraphicsPsoKey& key);
-    radray::Nullable<radray::gpu::GraphicsPipelineState*> TerrainWireframe(const radray::GraphicsPsoKey& key);
     radray::Nullable<radray::gpu::ComputePipelineState*> Compute(const radray::ComputePsoKey& key);
 
 private:
@@ -84,11 +85,8 @@ private:
     radray::AssetManager _assets;
     radray::PipelineLayoutRegistry _layouts;
     radray::PsoCache _pipelines;
-    enum class GraphicsPipelineKind : uint8_t { WideVertexInput,
-                                                TerrainWireframe };
     struct CustomGraphicsPipeline {
         radray::GraphicsPsoKey Key;
-        GraphicsPipelineKind Kind;
         radray::unique_ptr<radray::gpu::GraphicsPipelineState> State;
     };
     radray::map<radray::UntypedAssetHandle, radray::vector<CustomGraphicsPipeline>> _customGraphicsPipelines;

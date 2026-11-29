@@ -6,7 +6,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.PolygonMode;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import dev.raynium.client.renderpearl.CommandTape;
+import dev.raynium.client.renderpearl.RayniumGpuDevice;
 import dev.raynium.client.renderpearl.TerrainTestPass;
 import dev.raynium.client.terrain.MeshPayload;
 import java.lang.foreign.Arena;
@@ -17,10 +22,15 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.locks.LockSupport;
+import net.minecraft.resources.Identifier;
 import org.joml.Matrix4f;
+import org.joml.Vector4f;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -74,6 +84,79 @@ class NativeWireframeTest {
             LockSupport.parkNanos(100_000);
         }
         throw new AssertionError("Wireframe capture timed out");
+    }
+
+    @Test
+    void narrowWireframesMatchAcrossBackends() throws Exception {
+        var dx = captureWireframes(NativeEnvironment.Backend.D3D12);
+        var vk = captureWireframes(NativeEnvironment.Backend.VULKAN);
+        assertArrayEquals(dx.get(0), vk.get(0), "Direct retained wireframe");
+        assertArrayEquals(dx.get(1), vk.get(1), "Indirect retained wireframe");
+        assertArrayEquals(dx.get(2), vk.get(2), "Immediate wireframe");
+    }
+
+    private List<byte[]> captureWireframes(NativeEnvironment.Backend backend) throws Exception {
+        var images = new ArrayList<byte[]>();
+        try (var env = new NativeEnvironment(NativeTestSupport.locate(gameDirectory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
+             var runtime = env.createRuntime()) {
+            Assumptions.assumeTrue(runtime.deviceInfo().narrowQuadrilateralLines(), backend + " lacks narrow quadrilateral lines");
+            for (var mode : List.of(NativeRenderer.SubmissionMode.DIRECT, NativeRenderer.SubmissionMode.INDIRECT)) {
+                try (var renderer = runtime.createRenderer(NativeTestSupport.shaders(), mode);
+                     var atlas = renderer.createTexture(1, 1, 1, NativeTexture.Format.RGBA8);
+                     var light = renderer.createTexture(16, 16, 1, NativeTexture.Format.RGBA8)) {
+                    assertTrue(runtime.deviceInfo().wireframe());
+                    atlas.upload(0, 0, 0, 1, 1, new byte[] {-1, -1, -1, -1});
+                    byte[] lighting = new byte[1024];
+                    Arrays.fill(lighting, (byte)255);
+                    light.upload(0, 0, 0, 16, 16, lighting);
+                    var frame = frame(1, 1, atlas.handle(), light.handle(), 1, -1);
+                    frame.view = new Matrix4f().translation(0, 0, .5f).rotateZ(.31f).rotateY(-.72f).scale(.6f).get(new float[16]);
+                    frame.meshes = List.of(new TerrainFixture.Mesh(1, corner(false), 8, 0));
+                    submit(renderer, atlas, light, light, frame);
+                    images.add(await(renderer, 1));
+                }
+            }
+            try (var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeRenderer.SubmissionMode.DIRECT);
+                 var device = new RayniumGpuDevice(runtime, renderer, true, gameDirectory)) {
+                images.add(immediateWireframe(device, renderer));
+            }
+        }
+        for (byte[] pixels : images) {
+            int coverage = 0;
+            for (int i = 0; i < pixels.length; i += 4)
+                if (pixels[i] != 0 || pixels[i + 1] != 0)
+                    ++coverage;
+            assertTrue(coverage > 100 && coverage < 800, "Expected visible edges with empty interiors, got " + coverage);
+        }
+        return images;
+    }
+
+    private byte[] immediateWireframe(RayniumGpuDevice device, NativeRenderer renderer) throws Exception {
+        var id = Identifier.parse("fixture:wireframe");
+        var pipeline = RenderPipeline.builder().withLocation(id).withVertexShader(id).withFragmentShader(id).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withPolygonMode(PolygonMode.WIREFRAME).withCull(false).withColorTargetState(ColorTargetState.DEFAULT).build();
+        var sources = Map.of(Identifier.parse("fixture:shaders/wireframe.vsh"), """
+                                 #version 450
+                                 const vec2 p[3] = vec2[](vec2(-.71,-.62),vec2(.64,-.21),vec2(-.18,.76));
+                                 void main() { gl_Position = vec4(p[gl_VertexIndex], .5, 1); }
+                                 """,
+                             Identifier.parse("fixture:shaders/wireframe.fsh"), """
+                                 #version 450
+                                 layout(location=0) out vec4 color;
+                                 void main() { color = vec4(1, 0, 0, 1); }
+                                 """);
+        try (var source = new NativeRenderPearlTest.Sources(sources);
+             var shader = device.compilePipeline(pipeline, source, Runnable::run).join().finishCompile();
+             var target = renderer.createTexture(128, 128, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
+             var view = device.createTextureView(target)) {
+            var encoder = device.createCommandEncoder();
+            try (var pass = encoder.createRenderPass(() -> "immediate wireframe", view, Optional.of(new Vector4f(0, 0, 0, 1)))) {
+                pass.setPipeline(shader);
+                pass.draw(3, 1, 0, 0);
+            }
+            device.currentBatch().captureColor(new CommandTape.Region(target, 0, 0, 0, 0, 128, 128), 1);
+            encoder.submit();
+            return await(renderer, 1);
+        }
     }
 
     @ParameterizedTest

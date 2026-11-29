@@ -11,7 +11,7 @@
 #define SHADED (PHASE == FORWARD || PHASE == ACCUMULATE)
 #include "common/mc_fog_oit.hlsli"
 #include "common/mc_atlas.hlsli"
-#include "common/mc_terrain_transform.hlsli"
+#include "common/rn_target.hlsli"
 
 VK_BINDING(5, 2) cbuffer TerrainUniform : register(b5, space2) {
     column_major float4x4 TerrainViewMat;
@@ -59,13 +59,7 @@ TerrainPixel VSMain(TerrainVertex input) {
     int3 chunk = ChunkPosition;
 #endif
     float3 position = input.position + (chunk - CameraBlockPos) + CameraOffset;
-#ifndef __spirv__
-    float4 viewPosition = mcTerrainMultiply(transpose(TerrainViewMat), float4(position, 1));
-    output.base.position = mcTerrainMultiply(transpose(ProjMat), viewPosition);
-    output.base.position.y = -output.base.position.y;
-#else
-    output.base.position = mul(ProjMat, mul(TerrainViewMat, float4(position, 1)));
-#endif
+    output.base.position = rnTargetClip(mul(ProjMat, mul(TerrainViewMat, float4(position, 1))));
     output.base.color = input.color;
     output.base.uv = input.uv;
 #if SHADED

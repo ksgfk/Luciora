@@ -219,7 +219,7 @@ radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
     state.Primitive.UnclippedDepth = false;
     state.Primitive.FaceClockwise = radray::gpu::FrontFace::CW;
     state.Primitive.Cull = (flags & 1) ? radray::gpu::CullMode::Back : radray::gpu::CullMode::None;
-    state.Primitive.Poly = (flags & 2) ? radray::gpu::PolygonMode::Line : radray::gpu::PolygonMode::Fill;
+    SetPolygonMode(state.Primitive, device, (flags & 2) != 0);
     if (compare < 8) {
         state.Depth = radray::gpu::DepthStencilState{
             .DepthCompare = radray::gpu::CompareFunction(compare),

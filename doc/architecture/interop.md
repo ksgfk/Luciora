@@ -25,7 +25,7 @@ Java 在解析其余导出前调用 `rn_get_abi_version` 核对版本。随后�
 | `rn_env_desc` / `rn_shader_pack_compile_desc` / `rn_shader_pack_bytes` | 24 / 48 / 16 B | 环境描述在偏移 16 传入 UTF-8 编译器绝对路径。编译描述借用 JSON、内存源数组、包含目录及输出路径直至调用返回。挂载数组的每项记录包地址和字节数。 |
 | `rn_renderer_desc` | 24 B | 偏移 8、16 是默认 v2 包的地址与长度。创建时解码并固定驻留地形和上屏材质，输入字节借用至调用返回。 |
 | `rn_pipeline_desc` | 80 B | 在偏移 40、48、56、64 传入材质句柄、模式、变体和 Pass 掩码。给定句柄时，管线持有该材质版本的独立引用。句柄为零时，描述符的 `program` 和 `shader_pack` 指定 shader ID 与 v2 包快照。偏移 72 的可选管线句柄提供用于世界 URP 模式的原版材质来源。注册时持有独立材质版本，管线销毁后在安全帧槽退役其资产。 |
-| `rn_abi_info` / `rn_device_info` | 240 / 600 B | 构建身份与真实设备的限制、特性和时间戳标定。末尾偏移 592 的 64 位字段 `host_coherent_atom_size` 给出主机缓存同步的原子大小。Java 对超出有符号范围的无符号容量做饱和转换。 |
+| `rn_abi_info` / `rn_device_info` | 240 / 600 B | 构建身份与真实设备的限制、特性和时间戳标定。`flags` 中的 `RN_DEVICE_NARROW_QUADRILATERAL_LINES` 表示设备支持矩形窄线。末尾偏移 592 的 64 位字段 `host_coherent_atom_size` 给出主机缓存同步的原子大小。Java 对超出有符号范围的无符号容量做饱和转换。 |
 | `rn_terrain_view_desc` | 344 B | epoch、网格变更、可见项、实例、可见集/实例原点/完整实例三组版本号、相机、变换、雾以及实例槽号数组、逻辑容量、增量基准版本，以及偏移 336、340 的无符号当前时间与淡入时长（毫秒）；支持 `RN_FRAME_REUSE_VISIBLE`/`RN_FRAME_REUSE_INSTANCES` 视图复用标志。批次中可以有多个视图。 |
 | `rn_instance` | 16 B | 三个有符号区块原点坐标，偏移 12 的 `uint32_t fade_start_ms` 保存进程相对毫秒编码。零表示全可见。 |
 | `rn_mesh_update` / `rn_terrain_mesh_layout` | 32 / 72 B | 网格更新句柄、顶点指针与必填的预分析布局头，包含每组 quad 计数、包围盒及多面组 3 位线框组号。 |

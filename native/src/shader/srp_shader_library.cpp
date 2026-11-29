@@ -6,98 +6,8 @@
 #include <radray/runtime/frame_slot.h>
 #include <radray/runtime/gpu_device.h>
 
-#ifdef RADRAY_ENABLE_D3D12
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <directx/d3dx12.h>
-#include <radray/gpu_impl/backend/d3d12_impl.h>
-#endif
-
 namespace raynium {
 namespace {
-#ifdef RADRAY_ENABLE_D3D12
-radray::unique_ptr<radray::gpu::GraphicsPipelineState> CreateNarrowTerrainWireframe(
-    radray::gpu::Device& gpuDevice, const radray::GraphicsPsoKey& key, const radray::ShaderAsset& shader) {
-    namespace gpu = radray::gpu;
-    namespace d3d12 = radray::gpu::d3d12;
-    auto* device = dynamic_cast<d3d12::DeviceD3D12*>(&gpuDevice);
-    if (!device || !key.ExplicitLayout || !key.EnablePixelStage || key.MultiSample.Count != 1 ||
-        key.Primitive.Topology != gpu::PrimitiveTopology::TriangleList || key.Primitive.Poly != gpu::PolygonMode::Line ||
-        key.Primitive.Conservative || !key.DepthStencil || key.DepthStencil->Stencil ||
-        key.ColorTargets.size() != 1 || key.ColorTargets.front().Blend) return nullptr;
-
-    D3D12_FEATURE_DATA_D3D12_OPTIONS19 features{};
-    d3d12::ComPtr<ID3D12Device2> nativeDevice;
-    if (FAILED(device->_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS19, &features, sizeof(features))) ||
-        !features.RasterizerDesc2Supported || !features.NarrowQuadrilateralLinesSupported ||
-        FAILED(device->_device.As(&nativeDevice))) return nullptr;
-
-    const auto vertex = shader.GetStage(key.Variant, gpu::ShaderStage::Vertex);
-    const auto pixel = shader.GetStage(key.Variant, gpu::ShaderStage::Pixel);
-    const auto mask = d3d12::MapColorWrites(key.ColorTargets.front().WriteMask);
-    const radray::VertexInput vertexInput{key.VertexLayouts, key.VertexAttributes, {}};
-    if (!vertex || !pixel || !mask || !radray::ValidateVertexInputLayout(vertexInput)) return nullptr;
-
-    radray::array<std::optional<uint32_t>, D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT> strides{};
-    radray::vector<D3D12_INPUT_ELEMENT_DESC> inputs;
-    inputs.reserve(key.VertexAttributes.size());
-    for (const auto& buffer : key.VertexLayouts) {
-        if (buffer.Binding >= strides.size()) return nullptr;
-        strides[buffer.Binding] = buffer.ArrayStride;
-    }
-    for (const auto& attribute : key.VertexAttributes) {
-        const auto buffer = std::ranges::find(key.VertexLayouts, attribute.BufferBinding, &gpu::VertexBufferLayout::Binding);
-        const auto step = d3d12::MapType(buffer->StepMode);
-        inputs.push_back({attribute.Semantic.c_str(), attribute.SemanticIndex, d3d12::MapType(attribute.Format),
-                          attribute.BufferBinding, attribute.Offset, step,
-                          step == D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA ? 1u : 0u});
-    }
-
-    auto* layout = d3d12::CastD3D12Object(&key.ExplicitLayout->GetLayout());
-    const auto& depth = *key.DepthStencil;
-    const auto topology = d3d12::MapType(key.Primitive.Topology);
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
-    desc.pRootSignature = layout->GetNative();
-    desc.VS = d3d12::CastD3D12Object(vertex->Target)->ToByteCode();
-    desc.PS = d3d12::CastD3D12Object(pixel->Target)->ToByteCode();
-    desc.BlendState = CD3DX12_BLEND_DESC(D3D12_DEFAULT);
-    desc.BlendState.AlphaToCoverageEnable = key.MultiSample.AlphaToCoverageEnable;
-    desc.BlendState.RenderTarget[0].RenderTargetWriteMask = static_cast<uint8_t>(*mask);
-    desc.SampleMask = static_cast<UINT>(key.MultiSample.Mask);
-    desc.RasterizerState = CD3DX12_RASTERIZER_DESC(D3D12_DEFAULT);
-    desc.RasterizerState.FillMode = D3D12_FILL_MODE_WIREFRAME;
-    desc.RasterizerState.CullMode = d3d12::MapType(key.Primitive.Cull);
-    desc.RasterizerState.FrontCounterClockwise = key.Primitive.FaceClockwise == gpu::FrontFace::CCW;
-    desc.RasterizerState.DepthClipEnable = !key.Primitive.UnclippedDepth;
-    desc.RasterizerState.DepthBias = depth.DepthBias.Constant;
-    desc.RasterizerState.DepthBiasClamp = depth.DepthBias.Clamp;
-    desc.RasterizerState.SlopeScaledDepthBias = depth.DepthBias.SlopScale;
-    desc.DepthStencilState = CD3DX12_DEPTH_STENCIL_DESC(D3D12_DEFAULT);
-    desc.DepthStencilState.DepthEnable = depth.DepthTestEnable;
-    desc.DepthStencilState.DepthWriteMask = depth.DepthWriteEnable ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-    desc.DepthStencilState.DepthFunc = d3d12::MapType(depth.DepthCompare);
-    desc.InputLayout = {inputs.data(), static_cast<UINT>(inputs.size())};
-    desc.PrimitiveTopologyType = topology.type;
-    desc.NumRenderTargets = 1;
-    desc.RTVFormats[0] = d3d12::MapType(key.ColorTargets.front().Format);
-    desc.DSVFormat = d3d12::MapType(depth.Format);
-    desc.SampleDesc.Count = key.MultiSample.Count;
-
-    CD3DX12_PIPELINE_STATE_STREAM5 stream(desc);
-    static_cast<CD3DX12_RASTERIZER_DESC2&>(stream.RasterizerState).LineRasterizationMode =
-        D3D12_LINE_RASTERIZATION_MODE_QUADRILATERAL_NARROW;
-    const D3D12_PIPELINE_STATE_STREAM_DESC streamDesc{sizeof(stream), &stream};
-    d3d12::ComPtr<ID3D12PipelineState> state;
-    const auto result = nativeDevice->CreatePipelineState(&streamDesc, IID_PPV_ARGS(state.GetAddressOf()));
-    if (FAILED(result)) {
-        RADRAY_ERR_LOG("Narrow terrain wireframe PSO creation failed: {}", result);
-        return nullptr;
-    }
-    return radray::make_unique<d3d12::GraphicsPsoD3D12>(device, layout, std::move(state), strides, topology.topology);
-}
-#endif
-
 uint32_t VertexComponents(radray::gpu::VertexFormat format) noexcept {
     using F = radray::gpu::VertexFormat;
     switch (format) {
@@ -135,6 +45,13 @@ uint32_t VertexComponents(radray::gpu::VertexFormat format) noexcept {
     }
 }
 }  // namespace
+
+void SetPolygonMode(radray::gpu::PrimitiveState& primitive, const radray::gpu::Device& device, bool wireframe) noexcept {
+    primitive.Poly = wireframe ? radray::gpu::PolygonMode::Line : radray::gpu::PolygonMode::Fill;
+    primitive.LineRasterization = wireframe && device.GetCapabilities().Features.NarrowQuadrilateralLines
+                                      ? radray::gpu::LineRasterizationMode::RectangularNarrow
+                                      : radray::gpu::LineRasterizationMode::Default;
+}
 
 std::optional<uint32_t> SrpMaterialPass::FindVariant(std::string_view name) const noexcept {
     const auto& variants = Shader.Get()->GetFamilyDesc().Variants;
@@ -310,7 +227,7 @@ radray::Nullable<radray::gpu::GraphicsPipelineState*> SrpShaderLibrary::Graphics
     auto id = key.Shader.Untyped();
     if (auto bucket = _customGraphicsPipelines.find(id); bucket != _customGraphicsPipelines.end()) {
         for (const auto& pipeline : bucket->second)
-            if (pipeline.Kind == GraphicsPipelineKind::WideVertexInput && pipeline.Key == key) return pipeline.State.get();
+            if (pipeline.Key == key) return pipeline.State.get();
     }
     if (auto exact = _pipelines.AcquireGraphics(key)) return exact;
     const auto shader = _assets.Get(key.Shader);
@@ -337,33 +254,11 @@ radray::Nullable<radray::gpu::GraphicsPipelineState*> SrpShaderLibrary::Graphics
     auto state = _device.CreateGraphicsPipelineState({.PipelineLayout = &key.ExplicitLayout->GetLayout(), .VS = shader->GetStage(key.Variant, radray::gpu::ShaderStage::Vertex), .PS = key.EnablePixelStage ? shader->GetStage(key.Variant, radray::gpu::ShaderStage::Pixel) : std::nullopt, .VertexInput = {vertices.Layouts, vertices.Attributes}, .Primitive = key.Primitive, .DepthStencil = key.DepthStencil, .MultiSample = key.MultiSample, .ColorTargets = key.ColorTargets, .Cache = _nativeCache}).Release();
     if (!state) return nullptr;
     auto* result = state.get();
-    _customGraphicsPipelines[id].push_back({key, GraphicsPipelineKind::WideVertexInput, std::move(state)});
+    _customGraphicsPipelines[id].push_back({key, std::move(state)});
     return result;
 }
 
 bool SrpShaderLibrary::IsRegistered(uint64_t handle) const noexcept { return _registered.contains(handle); }
-
-radray::Nullable<radray::gpu::GraphicsPipelineState*> SrpShaderLibrary::TerrainWireframe(const radray::GraphicsPsoKey& key) {
-#ifdef RADRAY_ENABLE_D3D12
-    if (_device.GetBackend() == radray::gpu::GpuBackend::D3D12) {
-        const auto id = key.Shader.Untyped();
-        if (auto bucket = _customGraphicsPipelines.find(id); bucket != _customGraphicsPipelines.end()) {
-            for (const auto& pipeline : bucket->second)
-                if (pipeline.Kind == GraphicsPipelineKind::TerrainWireframe && pipeline.Key == key) return pipeline.State.get();
-        }
-        const auto shader = _assets.Get(key.Shader);
-        if (shader) {
-            if (auto state = CreateNarrowTerrainWireframe(_device, key, *shader)) {
-                auto* result = state.get();
-                _customGraphicsPipelines[id].push_back({key, GraphicsPipelineKind::TerrainWireframe, std::move(state)});
-                RADRAY_INFO_LOG("Terrain wireframe uses native D3D12 narrow quadrilateral lines");
-                return result;
-            }
-        }
-    }
-#endif
-    return Graphics(key);
-}
 
 radray::Nullable<radray::gpu::ComputePipelineState*> SrpShaderLibrary::Compute(const radray::ComputePsoKey& key) { return _pipelines.AcquireCompute(key); }
 }  // namespace raynium

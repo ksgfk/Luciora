@@ -24,6 +24,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -148,7 +149,8 @@ class NativeWorldPipelineTest {
             """;
         String draw = """
             #include <raynium:common/per_view.hlsli>
-            [shader("vertex")] float4 VSMain(float3 p:TEXCOORD0):SV_Position { return float4(p,1); }
+            #include <raynium:common/rn_target.hlsli>
+            [shader("vertex")] float4 VSMain(float3 p:TEXCOORD0):SV_Position { return rnTargetClip(float4(p,1)); }
             [shader("pixel")] float4 PSMain(float4 position:SV_Position):SV_Target0 {
                 if (position.x >= 1) return float4(CameraFraction.x, ClearFogColor.y, WorldFlags & RN_WORLD_SKY, 1);
                 return float4(Proj[0][0], ViewRotation[1][0], InvViewRotation[0][1], 1);
@@ -162,11 +164,14 @@ class NativeWorldPipelineTest {
              var depthView = device.createTextureView(depth);
              var targetView = device.createTextureView(target); var vertices = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, vertices(16));
              var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 3 * 512)) {
-            String root = "assets/fixture/raynium/shaders/", header = "assets/raynium/raynium/shaders/common/per_view.hlsli";
-            List<NativeShaderPack> prepared;
-            try (var input = Objects.requireNonNull(getClass().getResourceAsStream("/" + header))) {
-                prepared = NativeShaderResourcesTest.loosePacks(env, directory, Map.of(root + "view.shader.json", descriptor, root + "gui.hlsl", GUI, root + "world.hlsl", draw, header, new String(input.readAllBytes(), StandardCharsets.UTF_8)));
+            String root = "assets/fixture/raynium/shaders/", common = "assets/raynium/raynium/shaders/common/";
+            var files = new HashMap<>(Map.of(root + "view.shader.json", descriptor, root + "gui.hlsl", GUI, root + "world.hlsl", draw));
+            for (String header : List.of("per_view.hlsli", "rn_target.hlsli")) {
+                try (var input = Objects.requireNonNull(getClass().getResourceAsStream("/" + common + header))) {
+                    files.put(common + header, new String(input.readAllBytes(), StandardCharsets.UTF_8));
+                }
             }
+            var prepared = NativeShaderResourcesTest.loosePacks(env, directory, files);
             assertEquals(1, prepared.size());
             var pack = prepared.getFirst();
             device.replaceShaderPacks(List.of(pack));

@@ -42,6 +42,8 @@ Raynium 客户端需要 native payload。普通 `runClient` 不依赖 stage 任�
 设置 `animationMillis` 的场景在命令和资源重载完成后显式调用一次原版纹理 tick，使冻结世界也应用目标 sprite 帧与插值时刻；正常游戏与性能路线不启用此行为。
 设置 `guiGlyphs` 的场景在采集前重置原版字体图集。驱动解析列表中的本地化文本，按 Unicode 码点固定预烘焙顺序。当前暂停菜单和标题全景使用该配置。
 [validate_visual.py](../../tools/validate_visual.py) 在模式循环前仅调用一次 Gradle 完成构建并写出 `launch-spec.json`，默认复制存档并依次运行 `reference`/`d3d12`/`vulkan`，输出原图和放大差分图，并按 64 像素区域统计差异；差分步骤依赖 Pillow 和 NumPy，可用 `--compare-only` 重建差分。在 Windows 上指定 `--in-place-world` 时，各会话独立保存世界和玩家元数据，通过目录联接读取原存档的区块、实体和 POI 文件。脚本在会话期间持有原存档的 `session.lock`，并给游戏传入 `-DMC_DEBUG_ENABLED=true -DMC_DEBUG_DONT_SAVE_WORLD=true` 以禁用世界保存。`--tracy-images` 会向游戏传入 `--tracy`。[vanilla-effects.json](../../tools/validation/vanilla-effects.json) 包含特殊材质、内置后处理、屏幕覆盖与维度切换。
+每个对照后端的 `<mode>/differences/report.json` 汇总通过数、失败图名，以及每张图和每个 64×64 超差块的统计。RGBA 任一通道相差超过 2 的像素计入 `pixelsAbove2`。只有双方中心像素的四个通道都落入对方 3×3 邻域的通道极值范围（含 ±2 容差）才计入 `edgeJitterPixels`，其余计入 `outlierPixels`。每张图要求离群像素为零，边缘抖动像素最多 16 个。加入 `--enforce-gate` 后，任一图超限都会在标准错误列出指标并以 1 退出。同后端严格比对可加 `--max-edge-jitter 0`。
+
 `particles` 显式列出原版 `ParticleOptions` codec 数据、位置、速度及数量；配合 `particleSeed`/`particleTicks`，在场景稳定后通过原版粒子工厂和 tick 生成固定状态，并停用该场景的自动粒子添加与推进。种子覆盖粒子实例、引擎以及 `SpellParticle` 的静态随机源。未指定 `particles` 时保留原版粒子行为。`blockAnimations` 按方块位置设置附魔台 `time`/`flip`/`open`/`rotation` 或折跃门 `age`/`cooldown`，原版渲染器继续提取这些固定输入。`panorama` 和 `textureExports` 调用原版全景截图及纹理导出入口，等待 PNG 写完后推进场景；差分工具同时比较这些导出图像。结果中的 `selectedVanillaPipelines` 记录场景选择过的目录管线，供覆盖核对，不代表每个像素或管线变体已获验收。
 
 [vanilla-interactions.json](../../tools/validation/vanilla-interactions.json) 固定物品使用、图腾激活、调试线、地图和方块裂纹输入。`useItemTicks`/`useItemHand` 设置原版当前物品的使用时刻与手；`activationTicks` 固定图腾激活的 0–39 tick；`debugEntries` 指定原版调试项，`breakingBlock` 指定位置和阶段。`mapPattern` 创建并锁定原版地图保存数据、固定颜色并通过原版更新包交给客户端；`screen=title` 打开标题全景。`clearNotifications` 仅在显式配置的视觉场景中清除异步聊天和 toast，避免它们的实际到达时间干扰世界像素比较。
@@ -110,7 +112,7 @@ python tools/compile_shader_pack.py
 .\gradlew.bat verifyShaderPack
 ```
 
-构建脚本调用 `exportVanillaPipelines`，直接从锁定的 MC 类和客户端 JAR 导出管线、活跃 include 及后处理链定义。它用 DXC 编译 `native/shaders/` 中的 HLSL，校验后写入 v2 家族包、`srp-programs.json` 与 `vanilla-inputs.json`。`verifyShaderPack` 核对 v2 包中的双目标接口、原版程序键和驻留地形阶段。发行 JAR 只包含 v2 默认包，另含 `common/per_view.hlsli` 和锁定 RadRay 的完整 `shaderlib/`。[构建脚本](../../tools/compile_shader_pack.py) · [原版输入导出](../../src/test/java/dev/raynium/client/renderpearl/ExportVanillaShaderInputs.java) · [包与目录校验](../../tools/shader_pack.py)
+构建脚本调用 `exportVanillaPipelines`，直接从锁定的 MC 类和客户端 JAR 导出管线、活跃 include 及后处理链定义。它用 DXC 编译 `native/shaders/` 中的 HLSL，校验后写入 v2 家族包、`srp-programs.json` 与 `vanilla-inputs.json`。`verifyShaderPack` 核对 v2 包中的双目标接口、原版程序键和驻留地形阶段。发行 JAR 只包含 v2 默认包，另含 `common/per_view.hlsli`、`common/rn_target.hlsli` 和锁定 RadRay 的完整 `shaderlib/`。[构建脚本](../../tools/compile_shader_pack.py) · [原版输入导出](../../src/test/java/dev/raynium/client/renderpearl/ExportVanillaShaderInputs.java) · [包与目录校验](../../tools/shader_pack.py)
 
 在仓库根运行 `python tools/test_shader_origins.py`。脚本使用 Release 着色器工具和 RadRay DXC 生成两份有不同颜色标记的 v2 包，并在独立 Fabric 游戏目录启动 D3D12 与 Vulkan。它依次加载默认资源、两个同路径 ZIP 覆盖，再恢复默认资源。用例检查管线和五条后处理链的来源，执行实体阴影 `prepareFrame` 与三个 OIT 阶段，核对每阶段的绘制次数和即时或实例化路径，并读回必需管线、懒创建管线及按名上屏材质的离屏颜色。`--backends vulkan` 只运行一个后端，游戏日志位于 `build/verification/shader-origins-*/`。[启动脚本](../../tools/test_shader_origins.py)
 

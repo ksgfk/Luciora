@@ -175,7 +175,8 @@ class BenchmarkCompletionTest(unittest.TestCase):
             }
             with zipfile.ZipFile(jar_path, 'w') as zf:
                 zf.writestr('fabric.mod.json', json.dumps({'id': 'raynium'}))
-                zf.write(repo / 'native/shaders/common/per_view.hlsli', native_tool.PER_VIEW_PATH)
+                for header in native_tool.COMMON_SHADER_HEADERS:
+                    zf.write(repo / f'native/shaders/common/{header}.hlsli', f'assets/raynium/raynium/shaders/common/{header}.hlsli')
                 for header in native_tool.RADRAY_SHADER_HEADERS:
                     zf.writestr(f'assets/radray/raynium/shaders/{header}.hlsli', b'// fixture')
                 for resource in (native_tool.INPUT_INDEX_PATH, native_tool.SRP_DEFAULT_PATH, native_tool.SRP_PROGRAMS_PATH):

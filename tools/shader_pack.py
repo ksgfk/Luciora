@@ -5,7 +5,7 @@ import re
 
 INPUT_INDEX_PATH = 'assets/raynium/shaderpacks/vanilla-inputs.json'
 SRP_DEFAULT_PATH = 'assets/raynium/raynium/shaders/default.rnsp'
-PER_VIEW_PATH = 'assets/raynium/raynium/shaders/common/per_view.hlsli'
+COMMON_SHADER_HEADERS = ('per_view', 'rn_target')
 SRP_PROGRAMS_PATH = 'assets/raynium/shaderpacks/srp-programs.json'
 def program_key(sources, identity):
     stages = [hashlib.sha256(sources[stage].encode('utf-8')).hexdigest() for stage in ('VERTEX', 'FRAGMENT')]

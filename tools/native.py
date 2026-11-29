@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from shader_pack import INPUT_INDEX_PATH, PER_VIEW_PATH, SRP_DEFAULT_PATH, SRP_PROGRAMS_PATH, verify_srp_default, verify_vanilla_inputs
+from shader_pack import COMMON_SHADER_HEADERS, INPUT_INDEX_PATH, SRP_DEFAULT_PATH, SRP_PROGRAMS_PATH, verify_srp_default, verify_vanilla_inputs
 from srp_shader_pack import read_pack
 
 
@@ -292,8 +292,10 @@ def verify_package(path):
             include = f'assets/radray/raynium/shaders/{header}.hlsli'
             if include not in names or not archive.read(include).strip():
                 raise RuntimeError(f'Missing or empty packaged RadRay shader include: {header}')
-        if not archive.read(PER_VIEW_PATH).strip():
-            raise RuntimeError('The packaged PerView include is empty.')
+        for header in COMMON_SHADER_HEADERS:
+            include = f'assets/raynium/raynium/shaders/common/{header}.hlsli'
+            if include not in names or not archive.read(include).strip():
+                raise RuntimeError(f'Missing or empty packaged Raynium shader include: {header}')
         verify_vanilla_inputs(archive.read(INPUT_INDEX_PATH), archive.read(SRP_PROGRAMS_PATH))
         verify_srp_default(archive.read(SRP_DEFAULT_PATH), archive.read(SRP_PROGRAMS_PATH))
         for name in names:

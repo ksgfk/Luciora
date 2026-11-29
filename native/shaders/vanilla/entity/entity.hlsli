@@ -118,11 +118,8 @@ float4 litColor(float2 light, float4 color) {
 EntityPixel VSMain(EntityVertex input) {
     EntityPixel output;
 #if GEOMETRY == INSTANCED
-    // Match the rounded steps of the default JOML position transform before projection.
-    precise float3 position = float3(
-        input.row0.x * input.local.x + (input.row0.y * input.local.y + (input.row0.z * input.local.z + input.row0.w)),
-        input.row1.x * input.local.x + (input.row1.y * input.local.y + (input.row1.z * input.local.z + input.row1.w)),
-        input.row2.x * input.local.x + (input.row2.y * input.local.y + (input.row2.z * input.local.z + input.row2.w)));
+    float4 local = float4(input.local, 1);
+    float3 position = float3(dot(input.row0, local), dot(input.row1, local), dot(input.row2, local));
 #if LIT
     float3 normal = input.localNormal.x * input.normalX.xyz + input.localNormal.y * input.normalY.xyz + input.localNormal.z * input.normalZ.xyz;
 #endif

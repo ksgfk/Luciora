@@ -143,7 +143,8 @@ enum rn_device_features : uint32_t {
     RN_DEVICE_INDIRECT_DRAW = 2u,
     RN_DEVICE_INDIRECT_FIRST_INSTANCE = 4u,
     RN_DEVICE_TIMESTAMP_QUERIES = 8u,
-    RN_DEVICE_PERSISTENT_MAPPING = 16u
+    RN_DEVICE_PERSISTENT_MAPPING = 16u,
+    RN_DEVICE_NARROW_QUADRILATERAL_LINES = 32u
 };
 struct rn_device_info {
     uint32_t struct_size;

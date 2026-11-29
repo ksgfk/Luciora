@@ -10,9 +10,7 @@
 #endif
 #include "common/mc_fog_oit.hlsli"
 VK_BINDING(5, 2) cbuffer Globals : register(b5, space2) { float2 ScreenSize : packoffset(c2); };
-#ifndef __spirv__
-cbuffer RnDrawBases : register(b1, space3) { int RnFirstVertex; uint RnFirstInstance; };
-#endif
+RN_DECLARE_DRAW_BASES
 struct StrokeVertex {
     VK_LOCATION(0) float3 position : TEXCOORD0;
     VK_LOCATION(1) float4 color : TEXCOORD1;
@@ -24,23 +22,15 @@ struct StrokeVertex {
 
 #if STROKE == LINE
 float4 lineClip(float3 position) {
-#ifdef __spirv__
-    const float shrink = 1 - 1.0 / 256;
-    const float4x4 scale = float4x4(shrink, 0, 0, 0, 0, shrink, 0, 0, 0, 0, shrink, 0, 0, 0, 0, 1);
-    return mul(float4(position, 1), mul(transpose(ModelViewMat), mul(scale, transpose(ProjMat))));
-#else
     float4 view = mul(ModelViewMat, float4(position, 1));
     view.xyz *= 1 - 1.0 / 256;
     return mul(ProjMat, view);
-#endif
 }
 #endif
 
 [shader("vertex")]
 Pixel VSMain(StrokeVertex input, uint vertex : SV_VertexID) {
-#ifndef __spirv__
-    vertex += uint(RnFirstVertex);
-#endif
+    vertex = rnApplyVertexBase(vertex);
     Pixel output = (Pixel)0;
 #if STROKE == POINT
     static const float2 corners[6] = {float2(-1,-1), float2(1,-1), float2(1,1), float2(1,1), float2(-1,1), float2(-1,-1)};
@@ -58,9 +48,7 @@ Pixel VSMain(StrokeVertex input, uint vertex : SV_VertexID) {
     output.fogDistance = float2(length(input.position), max(length(input.position.xz), abs(input.position.y)));
 #endif
 #endif
-#ifndef __spirv__
-    output.position.y = -output.position.y;
-#endif
+    output.position = rnTargetClip(output.position);
     output.color = input.color;
     return output;
 }

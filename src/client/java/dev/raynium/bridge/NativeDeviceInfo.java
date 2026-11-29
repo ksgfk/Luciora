@@ -31,6 +31,9 @@ public record NativeDeviceInfo(int backend, int deviceType, int vendorId, long u
                                                        info.get(JAVA_INT, 552), info.get(JAVA_INT, 556), info.get(JAVA_INT, 560), info.get(JAVA_INT, 564), Integer.toUnsignedLong(info.get(JAVA_INT, 568)), info.get(JAVA_LONG, 592)),
                                     new TimestampCalibration(info.get(JAVA_INT, 572), info.get(JAVA_LONG, 576), info.get(JAVA_DOUBLE, 584)));
     }
+    public boolean narrowQuadrilateralLines() {
+        return (flags & 32) != 0;
+    }
     public boolean wireframe() {
         return (flags & 1) != 0;
     }

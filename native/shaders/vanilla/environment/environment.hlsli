@@ -27,7 +27,6 @@ static const float3 layerColors[16] = {
     float3(0.196766, 0.142899, 0.214696), float3(0.047281, 0.315338, 0.321970),
     float3(0.204675, 0.390010, 0.302066), float3(0.080955, 0.314821, 0.661491)
 };
-#ifndef __spirv__
 // Preserve the original float-rounded radians before evaluating sin and cos at these large angles.
 static const float2 layerRotations[16] = {
     float2(0.9396944712, 0.3420150594), float2(0.7193391116, 0.6946590836),
@@ -39,7 +38,6 @@ static const float2 layerRotations[16] = {
     float2(-0.8485024503, -0.5291914510), float2(0.2420622409, -0.9702607235),
     float2(0.9999990139, -0.0014043837), float2(0.1752224926, 0.9845288610)
 };
-#endif
 #endif
 
 struct EnvironmentVertex {
@@ -61,14 +59,11 @@ EnvironmentPixel VSMain(EnvironmentVertex input) {
     output.base.position = mcClipPosition(input.position + ModelOffset);
     output.base.uv = mul(TextureMat, float4(input.uv, 0, 1)).xy;
 #else
-    output.base.position = mcClipPosition(input.position);
+    float4 clip = mcRawClipPosition(input.position);
+    output.base.position = rnTargetClip(clip);
     output.base.fogDistance = float2(length(input.position), max(length(input.position.xz), abs(input.position.y)));
 #if EFFECT == PORTAL || EFFECT == GATEWAY
-    float4 clip = output.base.position;
-#ifndef __spirv__
-    clip.y = -clip.y;
-#endif
-    output.projected = float4((clip.xy + clip.ww) * 0.5, clip.zw);
+    output.projected = rnClipToUvProj(clip);
 #endif
 #endif
     return output;
@@ -98,29 +93,15 @@ MC_PHASE_TARGET PSMain(EnvironmentPixel input) MC_PHASE_SEMANTIC {
     const int layers = EFFECT == PORTAL ? 15 : 16;
     for (int i = 0; i < layers; ++i) {
         float layer = float(i + 1);
-        float s, c;
-#ifdef __spirv__
-        sincos(radians((layer * layer * 4321 + layer * 9) * 2), s, c);
-#else
-        c = layerRotations[i].x;
-        s = layerRotations[i].y;
-#endif
-#ifndef __spirv__
-        float2 rotated = float2(uv.x * c - uv.y * s, uv.x * s + uv.y * c);
-#endif
         float2 translation = float2(17 / layer, (2 + layer / 1.5) * (GameTime * 1.5));
-#ifdef __spirv__
         // Keep the layer transform in homogeneous coordinates through the texture projection.
         float scale = (4.5 - layer / 4.0) * 2;
-        float2 scaledRotation = float2(c, s) * scale * 0.5;
+        float2 scaledRotation = layerRotations[i] * scale * 0.5;
         float2 offset = translation * 0.5 + 0.25;
         float3 projected = input.projected.xyw;
         float2 xy = float2(dot(float3(scaledRotation.x, -scaledRotation.y, offset.x), projected),
                            dot(float3(scaledRotation.y, scaledRotation.x, offset.y), projected));
         float2 layerUV = xy / projected.z;
-#else
-        float2 layerUV = (rotated * ((4.5 - layer / 4.0) * 2) + translation) * 0.5 + 0.25;
-#endif
         color += Sampler1.Sample(Sampler1State, layerUV).rgb * layerColors[i];
     }
     return mcFoggedFragment(input.base, float4(color, 1));

@@ -1,7 +1,7 @@
 #include <core/platform.hlsli>
 #include "frame.hlsli"
 #include "common/mc_lighting.hlsli"
-#include "common/mc_terrain_transform.hlsli"
+#include "common/rn_target.hlsli"
 VK_BINDING(0, 2) Texture2D<float4> Atlas : register(t0, space2);
 VK_BINDING(1, 2) SamplerState AtlasSampler : register(s1, space2);
 #ifndef ALPHA_ONLY
@@ -42,13 +42,7 @@ float terrainVisibility(uint fadeStart) {
 Pixel terrainVertex(Vertex input) {
     Pixel output;
     float3 position = input.position + (input.origin - CameraBlock.xyz) - CameraFraction.xyz;
-#ifndef __spirv__
-    float4 viewPosition = mcTerrainMultiply(transpose(View), float4(position, 1));
-    output.position = mcTerrainMultiply(transpose(Projection), viewPosition);
-    output.position.y *= CameraFraction.w;
-#else
-    output.position = mul(float4(position, 1), mul(transpose(View), transpose(Projection)));
-#endif
+    output.position = rnTargetClip(mul(Projection, mul(View, float4(position, 1))));
 #ifdef ALPHA_ONLY
     output.color = input.color;
 #else

@@ -1,10 +1,6 @@
 float4 mcSampleAtlas(Texture2D<float4> atlas, SamplerState sampling, float2 uv,
                      float2 pixel, bool rgss) {
-#ifdef __spirv__
-    float2 du = ddx(uv), dv = ddy(uv);
-#else
     float2 du = ddx_fine(uv), dv = ddy_fine(uv);
-#endif
     float2 screen = sqrt(du * du + dv * dv);
     float2 texel = uv / pixel, center = round(texel) - 0.5;
     float2 offset = saturate((texel - center - 0.5) * pixel / screen + 0.5);

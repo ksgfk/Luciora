@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
 
 from benchmark import (
@@ -156,22 +157,59 @@ def capture_session(world, options, scenes, output, mode, configuration, validat
     print(f'Completed {mode}: {count} captures', flush=True)
 
 
-def compare(output, modes):
+def inside_envelope(samples, neighbors, y, x):
+    import numpy as np
+    low = neighbors[y, x].copy()
+    high = low.copy()
+    for dy in (-1, 0, 1):
+        rows = np.clip(y + dy, 0, neighbors.shape[0] - 1)
+        for dx in (-1, 0, 1):
+            values = neighbors[rows, np.clip(x + dx, 0, neighbors.shape[1] - 1)]
+            np.minimum(low, values, out=low)
+            np.maximum(high, values, out=high)
+    return ((samples >= low - 2) & (samples <= high + 2)).all(axis=1)
+
+
+def classify_tiles(left, right, error):
+    import numpy as np
+    tiles = []
+    for y in range(0, error.shape[0], 64):
+        for x in range(0, error.shape[1], 64):
+            tile = error[y:y+64, x:x+64]
+            rows, columns = np.nonzero(tile > 2)
+            count = rows.size
+            if count == 0:
+                continue
+            rows += y
+            columns += x
+            jitter = (inside_envelope(right[rows, columns], left, rows, columns)
+                      & inside_envelope(left[rows, columns], right, rows, columns))
+            edges = int(jitter.sum())
+            tiles.append({'x': x, 'y': y, 'max': int(tile.max()), 'pixelsAbove2': count,
+                          'edgeJitterPixels': edges, 'outlierPixels': count - edges})
+    return tiles
+
+
+def compare(output, modes, max_edge_jitter=16):
     import numpy as np
     from PIL import Image
     reference = output / 'reference'
+    reports = {}
     if not reference.is_dir():
-        return
+        return reports
     for mode in modes:
         if mode == 'reference':
             continue
         directory = output / mode / 'differences'
         directory.mkdir(exist_ok=True)
-        report = {'status': 'requires-local-review', 'images': []}
+        images = []
         paths = set(reference.glob('*.png'))
         result = read_capture_result(reference)
         for scene in result['scenes']:
+            paths.add(reference / (scene['name'] + '.png'))
             paths.update(reference / name for name in scene.get('exports', []))
+        if not paths:
+            raise RuntimeError(f'No reference images: {reference}')
         for path in sorted(paths):
             relative = path.relative_to(reference)
             target = output / mode / relative
@@ -187,16 +225,18 @@ def compare(output, modes):
             difference.parent.mkdir(parents=True, exist_ok=True)
             visible = np.maximum(delta[:, :, :3], delta[:, :, 3:4])
             Image.fromarray(np.minimum(visible.astype(np.uint16) * 8, 255).astype(np.uint8)).save(difference)
-            tiles = []
-            for y in range(0, error.shape[0], 64):
-                for x in range(0, error.shape[1], 64):
-                    tile = error[y:y+64, x:x+64]
-                    if tile.max() > 2:
-                        tiles.append({'x': x, 'y': y, 'max': int(tile.max()), 'pixelsAbove2': int((tile > 2).sum())})
-            report['images'].append({'name': relative.with_suffix('').as_posix(), 'maximumChannelError': int(error.max()),
-                                     'maximumRgbaErrors': [int(value) for value in delta.max(axis=(0, 1))],
-                                     'pixelsAbove2': int((error > 2).sum()), 'tiles': tiles})
+            tiles = classify_tiles(left, right, error)
+            edges = sum(tile['edgeJitterPixels'] for tile in tiles)
+            outliers = sum(tile['outlierPixels'] for tile in tiles)
+            images.append({'name': relative.with_suffix('').as_posix(), 'passed': outliers == 0 and edges <= max_edge_jitter,
+                           'maximumChannelError': int(error.max()), 'maximumRgbaErrors': delta.max(axis=(0, 1)).tolist(),
+                           'pixelsAbove2': edges + outliers, 'edgeJitterPixels': edges, 'outlierPixels': outliers, 'tiles': tiles})
+        failed = [image['name'] for image in images if not image['passed']]
+        report = {'status': 'failed' if failed else 'passed', 'maxEdgeJitter': max_edge_jitter,
+                  'totalImages': len(images), 'passedImages': len(images) - len(failed), 'failedImages': failed, 'images': images}
         write_json(directory / 'report.json', report)
+        reports[mode] = report
+    return reports
 
 
 def read_capture_result(directory):
@@ -215,7 +255,11 @@ def main():
     parser.add_argument('--tracy-images', action='store_true', help='Exercise explicit Minecraft Tracy image capture')
     parser.add_argument('--compare-only', action='store_true')
     parser.add_argument('--in-place-world', action='store_true', help='Link original region data read-only and isolate session metadata on Windows')
+    parser.add_argument('--max-edge-jitter', type=int, default=16, help='Maximum edge-jitter pixels per image (default: 16)')
+    parser.add_argument('--enforce-gate', action='store_true', help='Exit with status 1 if any image fails comparison')
     args = parser.parse_args()
+    if args.max_edge_jitter < 0:
+        parser.error('--max-edge-jitter must be nonnegative')
     output = args.output.resolve()
     if not args.compare_only:
         if args.world is None or args.options is None:
@@ -227,8 +271,18 @@ def main():
         for mode in args.modes:
             capture(args.world.resolve(), args.options.resolve(), args.scenes.resolve(), output, mode,
                     args.configuration, not args.no_validation, args.tracy_images, args.in_place_world, spec)
-    compare(output, args.modes)
+    reports = compare(output, args.modes, args.max_edge_jitter)
+    if args.enforce_gate:
+        if not reports:
+            parser.error('--enforce-gate needs reference images and at least one comparison mode')
+        for mode, report in reports.items():
+            for image in report['images']:
+                if not image['passed']:
+                    print(f"{mode} {image['name']}: outlierPixels={image['outlierPixels']} "
+                          f"edgeJitterPixels={image['edgeJitterPixels']} maximumChannelError={image['maximumChannelError']}", file=sys.stderr)
+        return int(any(report['failedImages'] for report in reports.values()))
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

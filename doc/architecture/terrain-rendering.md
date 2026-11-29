@@ -46,7 +46,7 @@ Java 把 SOLID 的非平面、退化和绕序不一致的 quad 放入 general。
 线框首次绘制时按显式面掩码生成独立索引，在已分组顶点上恢复原始 quad 顺序，保持共享边的覆盖顺序；索引按网格和掩码缓存，不随相机朝向重复上传。
 线框使用完整请求面组交给 GPU 背面剔除；CPU 仍可跳过全部面组均不可见的网格。
 实心和镂空线框按可见项原序提交，只合并相邻且共用顶点与索引页的绘制，使深度相同的边保持覆盖顺序。
-直接使用 D3D12 设备且驱动支持 `RasterizerDesc2` 和窄四边形线时，驻留线框 PSO 复用地形着色器、根布局和深度状态，并启用原生一像素四边形线。Vulkan、RadRay RHI 校验包装设备及缺少相关能力的适配器使用通用线框 PSO。PSO 按着色器资产和创建路径缓存，资产失效时随帧槽退役。[着色器库](../../native/src/shader/srp_shader_library.cpp) · [DirectX 线光栅化规范](https://microsoft.github.io/DirectX-Specs/d3d/VulkanOn12.html)
+驻留地形、资源包覆盖和即时绘制通过同一函数选择多边形光栅状态。对线框，设备报告 RadRay 的 `NarrowQuadrilateralLines` 时使用 `RectangularNarrow`，其余设备使用默认线模式。两种后端及 RHI 校验包装设备均通过公开接口查询能力和创建 PSO，线模式参与 PSO 缓存键。[驻留管线](../../native/src/scene/mesh_pass.cpp) · [即时管线](../../native/src/tape/immediate_pipeline.cpp) · [线模式选择](../../native/src/shader/srp_shader_library.cpp)
 关闭线框、替换或删除网格、共享索引增长及 epoch 切换时，当前帧槽按需创建一个对象集中持有退役的顶点与索引子分配。网格布局随替换释放。
 
 Native 按视图求逆 projection × view，变换 (0,0,1,0) 得到有效视点偏移。
@@ -72,7 +72,7 @@ Native 按视图求逆 projection × view，变换 (0,0,1,0) 得到有效视点�
 
 `ChunkSectionsViewOwnerMixin` 保存本次地形视图与变换矩阵。`WorldTerrainCollector` 从该宿主读取视图，在普通组与 OIT 的公开绘制入口记录当前层、atlas、lightmap、mip 范围、采样器和各阶段的 OIT 视图。命令引用本批地形视图的索引。专用地形 shader 从 Frame 常量读取图集尺寸和视图时间，相同尺寸的连续绘制复用常量切片。native 在所属 `RasterPassPlan` 内按需对 `TerrainVertices`、`TranslucentVertices`、`QuadIndices` 与 `TranslucentIndices` 执行单次去重池级读依赖声明（`AddPassReadAccess`），不逐命令或逐网格重复声明屏障，同时按层声明间接参数缓冲与实例/常量/纹理访问，按原版附件与 scissor 内联录制。附件加载和清屏合并规则见[Native runtime](native-runtime.md)。
 
-地形顶点着色器输出球形雾距、柱形雾距、颜色、图集坐标和淡入量供光栅化插值。D3D12 的驻留与即时地形共用显式乘加函数，依次应用视图和投影矩阵，再按目标坐标约定调整裁剪空间 Y。Vulkan 驻留地形先组合视图和投影矩阵，即时地形依次应用两者。驻留与即时地形共用图集取样，使用归一化坐标除以单个 texel 的尺寸，以图集坐标导数计算过滤范围。D3D12 使用细粒度屏幕导数计算纹素覆盖范围，并把同一组导数传给图集采样器。
+地形顶点着色器输出球形雾距、柱形雾距、颜色、图集坐标和淡入量供光栅化插值。驻留与即时地形均依次应用视图、投影矩阵并调用 `rnTargetClip`。图集取样用归一化坐标除以单个 texel 的尺寸，以细粒度屏幕导数计算纹素覆盖范围，并将同一组导数传给采样器。
 
 SOLID 与 CUTOUT 使用反向 Z，普通透明按原版可见顺序并使用透明索引。启用改进透明度后，`VanillaOitFeature` 按原版的范围、裁剪、透射率、颜色累积和合成顺序编排附件。OIT 三个几何阶段（范围、透射率、颜色累积）复用同一份 `PreparedMeshPassIndirectDraws` 与第 2 层的间接参数缓冲，只上传一次参数。专用地形程序承担带区块几何的阶段，全屏裁剪与合成经即时绘制路径执行。绘制完地形后，`RasterPassPlan` 立即使 Pass 级 RHI 状态缓存失效，确保下一条即时 draw 按自身状态重新绑定。
 
@@ -80,4 +80,4 @@ SOLID 与 CUTOUT 使用反向 Z，普通透明按原版可见顺序并使用透�
 
 原版维护并更新图集、光照和采样器。每次准备产生独立的视图描述，输入数据的归池和驻留回调分别使用消费、提交水位。资源重载后新 epoch 重新采集编译产物。[互操作与加载](interop.md#提交布局)
 
-CPU 用例覆盖网格、面组、索引排序和线框跨页提交顺序。双后端原生测试检查 direct/indirect 线框、显式面掩码、缓存与跨页扩容。基准与视觉工具分别通过世界帧计数及实际截图检验游戏路径。[构建与测试](../guide/build-test.md)
+CPU 用例覆盖网格、面组、索引排序和线框跨页提交顺序。双后端原生测试检查 direct/indirect 线框、显式面掩码、缓存与跨页扩容。在两端均支持窄四边形线时，还逐字节比较斜向地形两种提交模式和即时三角形线框的离屏 RGBA。基准与视觉工具分别通过世界帧计数及实际截图检验游戏路径。[构建与测试](../guide/build-test.md)

@@ -23,7 +23,8 @@ tasks.named('processClientResources') {
     from(new File(radraySource ?: 'external/RadRay', 'shaderlib')) {
         into 'assets/radray/raynium/shaders'
     }
-    from('native/shaders/common/per_view.hlsli') {
+    from('native/shaders/common') {
+        include 'per_view.hlsli', 'rn_target.hlsli'
         into 'assets/raynium/raynium/shaders/common'
     }
 }

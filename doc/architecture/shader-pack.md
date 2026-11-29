@@ -47,6 +47,8 @@ MC 的一条绘制命令携带一段 Push Constant 数据。v2 光栅管线支�
 
 MC 26.3 的 `ShaderManager.loadConfigs` 返回前，Raynium 从同一资源管理器下生效的 `assets/<namespace>/raynium/shaders/` 读取 `.rnsp` 与 `.shader.json`。快照按 shader ID 索引到提供它的包，与本轮 `ShaderSource` 关联，供必需、可选和懒创建的管线使用。描述符的 `passes[].source` 从该命名空间的着色器根解析。双引号 `#include` 先查源文件所在目录，再查着色器根；尖括号优先查同命名空间的根，再查 `assets/radray/raynium/shaders/` 中的 RadRay 系统头，显式 `namespace:path` 可引用其他命名空间的头。只接受字面量路径。`ShaderPackResources` 以同一次准备读取的源码和递归包含内容编译，按编译策略、两个载荷的摘要、描述符 ID、描述符全文及源码路径和内容计算 v3 缓存键。命中时直接读取包，未命中时原子发布至游戏目录 `.raynium/shader-cache/v3/`。[重载入口](../../src/client/java/dev/raynium/client/renderpearl/ShaderPackReloader.java) · [依赖解析](../../src/client/java/dev/raynium/client/renderpearl/ShaderPackResources.java)
 
+内置 HLSL 和松散着色器共用目标适配头 `<raynium:common/rn_target.hlsli>`。`rnTargetClip` 适配裁剪空间 Y，`rnClipToUvProj` 从原始裁剪坐标生成齐次纹理投影，`rnClipW` 在片元阶段恢复裁剪空间 w。使用起始顶点或实例编号的着色器在文件作用域展开 `RN_DECLARE_DRAW_BASES`，再调用 `rnApplyVertexBase` 或 `rnApplyInstanceBase`。材质描述符在 `tags` 中设置 `"raynium:draw_bases": "d3d12"`，由即时管线绑定 DXIL 的组 3、b1。SPIR-V 直接使用内建编号。传送门与折跃门在两个目标上共用 16 层旋转常量和齐次投影。[目标适配头](../../native/shaders/common/rn_target.hlsli) · [环境材质](../../native/shaders/vanilla/environment/environment.hlsli)
+
 松散世界着色器用 `#include <raynium:common/per_view.hlsli>` 引入随包的 `PerView` 声明。共享 HLSL 头在组 0 的 b0 定义 352 B 布局，包括最终投影、视图旋转、相机分块位置、雾、天空、天气和相对世界边界。组内槽号由反射定位。调用方显式提供同名缓冲时使用该绑定。[HLSL 布局](../../native/shaders/common/per_view.hlsli) · [跨语言布局](interop.md)
 
 v2 使用 80 B 小端包头，包含总长、整包 CRC32、工具链身份和六组段偏移与长度。六段依次存放字符串、shader 记录、Pass、反射家族、按目标和 XXH3-128 去重的阶段字节码，以及家族变体的阶段绑定。读端按目标接口核对阶段。包大小上限为 64 MiB。[C++ 编解码](../../native/src/shader/srp_shader_pack.cpp) · [Python 编解码](../../tools/srp_shader_pack.py)

@@ -2,6 +2,7 @@ from contextlib import ExitStack
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -83,18 +84,68 @@ class VisualInputTest(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec('numpy') and importlib.util.find_spec('PIL'), 'Image comparison requires NumPy and Pillow')
 class VisualComparisonTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for mode in ('reference', 'vulkan'):
+            (self.root / mode).mkdir()
+        (self.root / 'reference/visual-result.json').write_text('{"scenes": [{"name": "edge"}]}', encoding='utf-8')
+
+    def measure(self, reference, candidate, limit=16):
+        reference.save(self.root / 'reference/edge.png')
+        candidate.save(self.root / 'vulkan/edge.png')
+        return compare(self.root, ['vulkan'], limit)['vulkan']
+
+    def test_edge_shift_across_tile_boundary_and_gate_exit(self):
+        from PIL import Image
+        left = Image.new('L', (67, 16))
+        right = left.copy()
+        left.paste(255, (64, 0, 67, 16))
+        right.paste(255, (65, 0, 67, 16))
+        report = self.measure(left, right)
+        image, = report['images']
+        self.assertEqual(('passed', 1, []), (report['status'], report['passedImages'], report['failedImages']))
+        self.assertTrue(image['passed'])
+        self.assertEqual((16, 16, 0), (image['pixelsAbove2'], image['edgeJitterPixels'], image['outlierPixels']))
+        self.assertEqual([{'x': 64, 'y': 0, 'max': 255, 'pixelsAbove2': 16, 'edgeJitterPixels': 16, 'outlierPixels': 0}], image['tiles'])
+        for limit, code in [(16, 0), (15, 1), (0, 1)]:
+            command = [sys.executable, str(Path(__file__).resolve().parents[1] / 'validate_visual.py'),
+                       '--compare-only', '--modes', 'vulkan', '--output', str(self.root), '--enforce-gate', '--max-edge-jitter', str(limit)]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(code, result.returncode, result.stderr)
+            if code:
+                self.assertIn('vulkan edge: outlierPixels=0 edgeJitterPixels=16 maximumChannelError=255', result.stderr)
+                report = json.loads((self.root / 'vulkan/differences/report.json').read_bytes())
+                self.assertEqual(('failed', limit, 1, 0, ['edge']), (report['status'], report['maxEdgeJitter'], report['totalImages'],
+                                                                     report['passedImages'], report['failedImages']))
+
+    def test_isolated_alpha_change_is_an_outlier_in_both_directions(self):
+        from PIL import Image
+        blank = Image.new('RGBA', (4, 4))
+        spot = blank.copy()
+        spot.putpixel((0, 0), (0, 0, 0, 255))
+        for left, right in [(spot, blank), (blank, spot)]:
+            image, = self.measure(left, right)['images']
+            self.assertFalse(image['passed'])
+            self.assertEqual((1, 0, 1), (image['pixelsAbove2'], image['edgeJitterPixels'], image['outlierPixels']))
+
+    def test_interior_color_shift_exceeds_tolerance(self):
+        from PIL import Image
+        left = Image.new('RGBA', (6, 6), (180, 16, 0, 255))
+        right = left.copy()
+        right.paste((180, 19, 0, 255), (1, 1, 5, 5))
+        image, = self.measure(left, right)['images']
+        self.assertEqual((16, 0, 16), (image['pixelsAbove2'], image['edgeJitterPixels'], image['outlierPixels']))
+        self.assertFalse(image['passed'])
+        right.paste((180, 18, 0, 255), (1, 1, 5, 5))
+        self.assertTrue(self.measure(left, right, 0)['images'][0]['passed'])
+
     def test_alpha_only_difference_is_measured_and_visible(self):
         from PIL import Image
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for mode in ('reference', 'vulkan'):
-                (root / mode).mkdir()
-            (root / 'reference/visual-result.json').write_text('{"scenes": []}', encoding='utf-8')
-            Image.new('RGBA', (2, 1), (40, 50, 60, 0)).save(root / 'reference/export.png')
-            Image.new('RGBA', (2, 1), (40, 50, 60, 255)).save(root / 'vulkan/export.png')
-            compare(root, ['vulkan'])
-            report = json.loads((root / 'vulkan/differences/report.json').read_text(encoding='utf-8'))['images'][0]
-            self.assertEqual([0, 0, 0, 255], report['maximumRgbaErrors'])
-            self.assertEqual(2, report['pixelsAbove2'])
-            with Image.open(root / 'vulkan/differences/export.png') as image:
-                self.assertEqual((255, 255, 255), image.getpixel((0, 0)))
+        self.measure(Image.new('RGBA', (2, 1), (40, 50, 60, 0)), Image.new('RGBA', (2, 1), (40, 50, 60, 255)))
+        report = json.loads((self.root / 'vulkan/differences/report.json').read_bytes())['images'][0]
+        self.assertEqual([0, 0, 0, 255], report['maximumRgbaErrors'])
+        self.assertEqual(2, report['pixelsAbove2'])
+        with Image.open(self.root / 'vulkan/differences/edge.png') as image:
+            self.assertEqual((255, 255, 255), image.getpixel((0, 0)))

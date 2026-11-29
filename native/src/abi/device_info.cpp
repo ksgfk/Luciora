@@ -35,6 +35,7 @@ void QueryDeviceInfo(radray::DeviceContext& runtime, rn_device_info& info) {
     info.max_draw_indirect_count = caps.Limits.MaxDrawIndirectCount;
     info.host_coherent_atom_size = std::max<uint64_t>(1, caps.Limits.HostCoherentAtomSize);
     info.flags = RN_DEVICE_PERSISTENT_MAPPING;
+    if (caps.Features.NarrowQuadrilateralLines) info.flags |= RN_DEVICE_NARROW_QUADRILATERAL_LINES;
     if (caps.Features.IndirectDraw) info.flags |= RN_DEVICE_INDIRECT_DRAW;
     if (caps.Features.IndirectFirstInstance) info.flags |= RN_DEVICE_INDIRECT_FIRST_INSTANCE;
     if (caps.Features.TimestampQueries && runtime.GetQueue().GetTimestampValidBits()) {

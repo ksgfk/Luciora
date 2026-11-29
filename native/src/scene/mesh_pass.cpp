@@ -60,12 +60,11 @@ bool MeshPassResources::SupportsTerrainTargets(radray::gpu::Device& device) {
     return true;
 }
 
-radray::GraphicsPsoKey MeshPassResources::TerrainRasterState(uint32_t i, bool wireframe) {
+radray::GraphicsPsoKey MeshPassResources::TerrainRasterState(uint32_t i) {
     auto primitive = radray::gpu::PrimitiveState::Default();
     primitive.Cull = radray::gpu::CullMode::Back;
     primitive.UnclippedDepth = false;
     primitive.FaceClockwise = radray::gpu::FrontFace::CW;
-    primitive.Poly = wireframe ? radray::gpu::PolygonMode::Line : radray::gpu::PolygonMode::Fill;
     auto depth = radray::gpu::DepthStencilState::Default();
     depth.Format = radray::gpu::TextureFormat::D32_FLOAT;
     depth.DepthTestEnable = true;
@@ -168,7 +167,7 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
             ++mapped;
         }
         if (mapped != iface->ActiveBindings.size()) return false;
-        auto key = TerrainRasterState(stage, false);
+        auto key = TerrainRasterState(stage);
         key.Shader = pass->Shader.GetHandle();
         key.Variant = *variant;
         key.ExplicitLayout = std::move(layout);
@@ -178,8 +177,8 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
         objects->States[stage] = library.Graphics(key).Get();
         if (!objects->States[stage]) return false;
         if (stage == Solid) {
-            key.Primitive.Poly = radray::gpu::PolygonMode::Line;
-            objects->States[Wireframe] = library.TerrainWireframe(key).Get();
+            SetPolygonMode(key.Primitive, device, true);
+            objects->States[Wireframe] = library.Graphics(key).Get();
         }
     }
     output = radray::unique_ptr<MeshPassResources>(new MeshPassResources(std::move(objects)));

@@ -54,7 +54,7 @@ public:
 
 private:
     static bool SupportsTerrainTargets(radray::gpu::Device& device);
-    static radray::GraphicsPsoKey TerrainRasterState(uint32_t stage, bool wireframe);
+    static radray::GraphicsPsoKey TerrainRasterState(uint32_t stage);
     struct Objects {
         radray::array<radray::array<TerrainBindingGroup, 3>, 6> Groups;
         radray::array<radray::gpu::GraphicsPipelineState*, 7> States{};
