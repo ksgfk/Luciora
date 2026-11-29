@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import benchmark
 import fetch_radray
 import native as native_tool
+from shader_pack import SRP_BUILD_PATH
 
 
 def sample_launch_spec():
@@ -89,9 +90,10 @@ class BenchmarkCompletionTest(unittest.TestCase):
                 benchmark.check_result(session, 0, 0, False, False, 'vanilla')
 
     def test_build_gradle_args_and_direct_launch_isolate_vanilla_and_raynium(self):
-        self.assertEqual(['harnessClasses', 'classes', 'clientClasses', 'nativeStageRelease', 'writeLaunchSpec'],
+        self.assertEqual(['harnessClasses', 'classes', 'clientClasses', 'generateShaderPack', 'nativeStageRelease', 'writeLaunchSpec'],
                          benchmark.build_gradle_args({'renderer': 'raynium', 'profilerEnabled': False}))
-        self.assertEqual(['harnessClasses', 'classes', 'clientClasses', 'nativeStageRelease', 'writeLaunchSpec', '-Praynium.build.profiler=true'],
+        self.assertEqual(['harnessClasses', 'classes', 'clientClasses', 'generateShaderPack', 'nativeStageRelease',
+                          'writeLaunchSpec', '-Praynium.build.profiler=true'],
                          benchmark.build_gradle_args({'renderer': 'raynium', 'profilerEnabled': True}))
         self.assertEqual(['harnessClasses', 'writeLaunchSpec'],
                          benchmark.build_gradle_args({'renderer': 'vanilla', 'profilerEnabled': False}))
@@ -179,7 +181,8 @@ class BenchmarkCompletionTest(unittest.TestCase):
                     zf.write(repo / f'native/shaders/common/{header}.hlsli', f'assets/raynium/raynium/shaders/common/{header}.hlsli')
                 for header in native_tool.RADRAY_SHADER_HEADERS:
                     zf.writestr(f'assets/radray/raynium/shaders/{header}.hlsli', b'// fixture')
-                for resource in (native_tool.INPUT_INDEX_PATH, native_tool.SRP_DEFAULT_PATH, native_tool.SRP_PROGRAMS_PATH):
+                zf.write(repo / SRP_BUILD_PATH, native_tool.SRP_DEFAULT_PATH)
+                for resource in (native_tool.INPUT_INDEX_PATH, native_tool.SRP_PROGRAMS_PATH):
                     zf.write(repo / 'src/client/resources' / resource, resource)
                 zf.writestr('natives/windows-x86_64/native-manifest.json', json.dumps(manifest))
                 zf.writestr('natives/windows-x86_64/rayniumruntime.dll', dll_bytes)

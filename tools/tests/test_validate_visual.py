@@ -47,9 +47,9 @@ class VisualInputTest(unittest.TestCase):
 
     def test_build_gradle_args_and_direct_validation_commands(self):
         self.assertEqual(['harnessClasses', 'writeLaunchSpec'], build_gradle_args(['reference'], 'Debug'))
-        self.assertEqual(['harnessClasses', 'classes', 'clientClasses', 'nativeStageDebug', 'writeLaunchSpec'],
+        self.assertEqual(['harnessClasses', 'classes', 'clientClasses', 'generateShaderPack', 'nativeStageDebug', 'writeLaunchSpec'],
                          build_gradle_args(['reference', 'd3d12', 'vulkan'], 'Debug'))
-        self.assertEqual(['harnessClasses', 'classes', 'clientClasses', 'nativeStageRelease', 'writeLaunchSpec'],
+        self.assertEqual(['harnessClasses', 'classes', 'clientClasses', 'generateShaderPack', 'nativeStageRelease', 'writeLaunchSpec'],
                          build_gradle_args(['vulkan'], 'Release'))
 
         spec = {

@@ -214,7 +214,7 @@ def gradle_command(*arguments):
 def build_gradle_args(config):
     args = ['harnessClasses']
     if config.get('renderer', 'raynium') == 'raynium':
-        args.extend(['classes', 'clientClasses', 'nativeStageRelease'])
+        args.extend(['classes', 'clientClasses', 'generateShaderPack', 'nativeStageRelease'])
     args.append('writeLaunchSpec')
     if config.get('profilerEnabled', False):
         args.append('-Praynium.build.profiler=true')

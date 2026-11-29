@@ -1,12 +1,12 @@
 > - 适用: 修改 shader 资产、离线编译、容器解析与内置资源加载
 > - 权威: 本文维护 Raynium shader pack 格式、来源与寿命；C ABI 布局归互操作文档
-> - 锚点: `native/include/raynium/shader/srp_shader_pack.h`, `native/src/shader/srp_shader_pack.cpp`, `native/tools/shader_pack.cpp`, `native/shaders/terrain.hlsl`, `tools/compile_shader_pack.py`, `tools/shader_pack.py`, `src/client/java/dev/raynium/bridge/NativeShaderPack.java`, `src/client/java/dev/raynium/client/renderpearl/BuiltinShaderPack.java`, `native/shaders/vanilla/shadow.shader.json`, `src/client/resources/assets/raynium/raynium/shaders/default.rnsp`, `src/client/resources/assets/raynium/shaderpacks/srp-programs.json`
+> - 锚点: `native/include/raynium/shader/srp_shader_pack.h`, `native/src/shader/srp_shader_pack.cpp`, `native/tools/shader_pack.cpp`, `native/shaders/terrain.hlsl`, `tools/compile_shader_pack.py`, `tools/shader_pack.py`, `src/client/java/dev/raynium/bridge/NativeShaderPack.java`, `src/client/java/dev/raynium/client/renderpearl/BuiltinShaderPack.java`, `native/shaders/vanilla/shadow.shader.json`, `gradle/native.gradle`, `src/client/resources/assets/raynium/shaderpacks/srp-programs.json`
 
 # Shader pack
 
 ## 资产与编译
 
-`assets/raynium/raynium/shaders/default.rnsp` 是客户端发行包的默认 v2 家族包，含下表 18 个命名着色器。`srp-programs.json` 是 Java 运行时的内置程序目录，将 133 组着色器输入对应的 132 个不同程序键映射到材质、Pass、变体和活跃绑定。共享程序的 MC 管线各自保留声明的混合状态和顶点布局。[目录生成](../../tools/vanilla_srp.py)
+客户端发行包以 `assets/raynium/raynium/shaders/default.rnsp` 收录离线编译的默认 v2 家族包，含下表 18 个命名着色器。`srp-programs.json` 是 Java 运行时的内置程序目录，将 133 组着色器输入对应的 132 个不同程序键映射到材质、Pass、变体和活跃绑定。共享程序的 MC 管线各自保留声明的混合状态和顶点布局。[默认包构建](../guide/build-test.md#生成默认着色器包) · [目录生成](../../tools/vanilla_srp.py)
 
 | 着色器 | 原版程序键 | 接口与用途 |
 | --- | ---: | --- |

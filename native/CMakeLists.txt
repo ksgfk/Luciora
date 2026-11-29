@@ -244,11 +244,15 @@ if(RAYNIUM_BUILD_TESTS)
         src/session/resource_uploads.cpp
         src/session/render_resources.cpp)
     target_compile_features(test_raynium_terrain PRIVATE cxx_std_20)
-    target_compile_definitions(test_raynium_terrain PRIVATE RAYNIUM_SHADER_PACK_PATH="${RAYNIUM_ROOT}/src/client/resources/assets/raynium/raynium/shaders/default.rnsp")
+    target_compile_definitions(test_raynium_terrain PRIVATE RAYNIUM_SHADER_PACK_PATH="${RAYNIUM_ROOT}/build/generated/shader-pack/assets/raynium/raynium/shaders/default.rnsp")
     target_include_directories(test_raynium_terrain PRIVATE include "${RADRAY_SOURCE_DIR}/modules/runtime/tests")
     target_compile_options(test_raynium_terrain PRIVATE /EHsc /W4 /permissive- /Zc:preprocessor /utf-8)
     target_link_libraries(test_raynium_terrain PRIVATE RadRay::runtime RadRay::shader GTest::gtest)
-    gtest_discover_tests(test_raynium_terrain)
+    add_test(NAME raynium_generate_shader_pack
+        COMMAND "${RAYNIUM_ROOT}/gradlew.bat" generateShaderPack "-PradraySourceDir=${RADRAY_SOURCE_DIR}"
+        WORKING_DIRECTORY "${RAYNIUM_ROOT}")
+    set_tests_properties(raynium_generate_shader_pack PROPERTIES FIXTURES_SETUP raynium_shader_pack)
+    gtest_discover_tests(test_raynium_terrain PROPERTIES FIXTURES_REQUIRED raynium_shader_pack)
 endif()
 
 if(RAYNIUM_BUILD_SHADER_TOOLS)

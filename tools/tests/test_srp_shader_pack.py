@@ -9,7 +9,7 @@ import unittest
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from shader_pack import SRP_DEFAULT_PATH, SRP_PROGRAMS_PATH, verify_srp_default
+from shader_pack import SRP_BUILD_PATH, SRP_PROGRAMS_PATH, verify_srp_default
 from srp_shader_pack import CODE, RANGE, STAGE, U32, read_pack, write_pack
 from vanilla_srp import program_interface
 
@@ -17,7 +17,7 @@ from vanilla_srp import program_interface
 class SrpShaderPackTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        resource = Path(__file__).resolve().parents[2] / 'src/client/resources' / SRP_DEFAULT_PATH
+        resource = Path(__file__).resolve().parents[2] / SRP_BUILD_PATH
         cls.data = resource.read_bytes()
 
     def check_native_reader(self, data, expected):

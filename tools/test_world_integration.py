@@ -80,7 +80,7 @@ def main():
     directory = Path(tempfile.mkdtemp(prefix='world-probe-', dir=parent))
     print(f'Game reports: {directory}', flush=True)
     with (directory / 'build.log').open('wb') as log:
-        subprocess.run(gradle_command('testClasses', 'writeLaunchSpec', 'nativeStage' + args.configuration),
+        subprocess.run(gradle_command('testClasses', 'writeLaunchSpec', 'generateShaderPack', 'nativeStage' + args.configuration),
                        cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
     probe = directory / 'world-probe.jar'
     probe_jar(probe)

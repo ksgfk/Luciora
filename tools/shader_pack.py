@@ -1,10 +1,11 @@
-"""Container checks for committed shader resources; full artifact decoding lives in RadRay."""
+"""Container checks for shader resources; full artifact decoding lives in RadRay."""
 import hashlib
 import json
 import re
 
 INPUT_INDEX_PATH = 'assets/raynium/shaderpacks/vanilla-inputs.json'
 SRP_DEFAULT_PATH = 'assets/raynium/raynium/shaders/default.rnsp'
+SRP_BUILD_PATH = 'build/generated/shader-pack/' + SRP_DEFAULT_PATH
 COMMON_SHADER_HEADERS = ('per_view', 'rn_target')
 SRP_PROGRAMS_PATH = 'assets/raynium/shaderpacks/srp-programs.json'
 def program_key(sources, identity):

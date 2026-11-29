@@ -3,6 +3,7 @@
 build/
 out/
 /local.properties
+*.rnsp
 
 # Script-managed native dependency and machine-local CMake configuration
 /external/RadRay/

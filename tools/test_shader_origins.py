@@ -59,7 +59,8 @@ if __name__ == '__main__':
     parser.add_argument('--configuration', choices=['Debug', 'Release'], default='Release')
     parser.add_argument('--backends', choices=['d3d12', 'vulkan'], nargs='+', default=['d3d12', 'vulkan'])
     args = parser.parse_args()
-    subprocess.run(gradle_command('testClasses', 'writeLaunchSpec', 'nativeStage' + args.configuration), cwd=ROOT, check=True)
+    subprocess.run(gradle_command('testClasses', 'writeLaunchSpec', 'generateShaderPack', 'nativeStage' + args.configuration),
+                   cwd=ROOT, check=True)
     root = ROOT / 'build/verification'
     root.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix='shader-origins-', dir=root))

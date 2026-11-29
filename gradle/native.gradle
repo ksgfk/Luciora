@@ -8,19 +8,56 @@ def buildProfiler = providers.gradleProperty('raynium.build.profiler').getOrElse
 def rayniumTestSystemProps = providers.systemPropertiesPrefixedBy('raynium.').get()
 def nativeScript = layout.projectDirectory.file('tools/native.py').asFile.absolutePath
 
-def verifyShaderPack = tasks.register('verifyShaderPack', Exec) {
-    group = 'verification'
-    description = 'Check the committed shader pack without loading DXC or building native code'
+def radrayDir = file(radraySource ?: 'external/RadRay')
+def shaderPackResources = layout.buildDirectory.dir('generated/shader-pack')
+def shaderPackClasspath = files(shaderPackResources)
+def shaderPackAssetDir = 'assets/raynium/raynium/shaders'
+def defaultShaderPack = shaderPackResources.map { it.file("${shaderPackAssetDir}/default.rnsp") }
+def shaderPrograms = 'src/client/resources/assets/raynium/shaderpacks/srp-programs.json'
+def vanillaInputs = 'src/client/resources/assets/raynium/shaderpacks/vanilla-inputs.json'
+def shaderPackTools = ['tools/native.py', 'tools/compile_shader_pack.py', 'tools/shader_pack.py',
+                       'tools/srp_shader_pack.py', 'tools/vanilla_srp.py']
+def generateShaderPack = tasks.register('generateShaderPack', Exec) {
+    group = 'build'
+    description = 'Compile and validate the default shader pack for packaging, tests and Raynium launches'
     workingDir layout.projectDirectory.asFile
-    def output = 'src/client/resources/assets/raynium/raynium/shaders/default.rnsp'
-    def programs = 'src/client/resources/assets/raynium/shaderpacks/srp-programs.json'
-    def origins = 'src/client/resources/assets/raynium/shaderpacks/vanilla-inputs.json'
-    commandLine nativePython, 'tools/shader_pack.py', '--srp-output', output, '--srp-programs', programs, '--vanilla-inputs', origins
-    inputs.files('tools/shader_pack.py', 'tools/srp_shader_pack.py', 'tools/vanilla_srp.py', output, programs, origins)
+    commandLine nativePython, 'tools/compile_shader_pack.py', '--output', defaultShaderPack.get().asFile,
+        '--radray-source', radrayDir, '--parallel', nativeParallel
+    inputs.files(shaderPackTools, shaderPrograms, vanillaInputs)
+    inputs.files(fileTree('native') {
+        include 'CMakeLists.txt', 'CMakePresets.json', 'CMakeUserPresets.json', 'cmake/**', 'radray.lock.json',
+            'shaders/**', 'tools/shader_pack.cpp', 'src/shader/**', 'include/raynium/shader/**',
+            'src/abi/exception.cpp', 'include/raynium/abi/exception.h'
+    })
+    inputs.files(fileTree(radrayDir) {
+        include 'CMakeLists.txt', 'cmake/**', 'modules/core/**', 'modules/gpu/**', 'modules/shader/**', 'shaderlib/**',
+            'SDKs/radray_dxc/extracted/**'
+    })
+    outputs.file(defaultShaderPack)
+}
+
+loom.mods.named('raynium') { modFiles.from(shaderPackClasspath) }
+tasks.named('test', Test) {
+    dependsOn generateShaderPack
+    classpath += shaderPackClasspath
+}
+tasks.matching { it.name in ['runClient', 'runClientNative', 'runClientNativeRelease'] }.configureEach {
+    dependsOn generateShaderPack
+    classpath += shaderPackClasspath
+}
+
+tasks.register('verifyShaderPack', Exec) {
+    group = 'verification'
+    description = 'Check the generated default shader pack against the tracked catalogs'
+    dependsOn generateShaderPack
+    workingDir layout.projectDirectory.asFile
+    commandLine nativePython, 'tools/shader_pack.py', '--srp-output', defaultShaderPack.get().asFile,
+        '--srp-programs', shaderPrograms, '--vanilla-inputs', vanillaInputs
+    inputs.files(shaderPackTools, defaultShaderPack, shaderPrograms, vanillaInputs)
 }
 tasks.named('processClientResources') {
-    dependsOn verifyShaderPack
-    from(new File(radraySource ?: 'external/RadRay', 'shaderlib')) {
+    exclude '**/*.rnsp'
+    from(new File(radrayDir, 'shaderlib')) {
         into 'assets/radray/raynium/shaders'
     }
     from('native/shaders/common') {
@@ -31,6 +68,7 @@ tasks.named('processClientResources') {
 
 tasks.register('testShaderPackTools', Exec) {
     group = 'verification'
+    dependsOn generateShaderPack
     workingDir layout.projectDirectory.asFile
     commandLine nativePython, '-m', 'unittest', 'discover', '-s', 'tools/tests', '-v'
 }
@@ -84,6 +122,10 @@ tasks.matching { it.name == 'runClientNative' }.configureEach { dependsOn stageD
 tasks.matching { it.name == 'runClientNativeRelease' }.configureEach { dependsOn stageRelease }
 
 def javaJar = tasks.named('jar', Jar)
+javaJar.configure {
+    dependsOn generateShaderPack
+    from(defaultShaderPack) { into shaderPackAssetDir }
+}
 def nativeJar = layout.buildDirectory.file("libs/${base.archivesName.get()}-${project.version}-windows-x86_64.jar")
 tasks.register('packageNativeMod', Exec) {
     group = 'native'
@@ -128,9 +170,9 @@ def registerNativeTestPair = { String configuration, TaskProvider stageTask ->
     def faultTask = tasks.register(faultName, Test) {
         group = 'verification'
         description = "Inject driver results beneath the staged ${configuration} Vulkan renderer and exercise the complete surface lifecycle"
-        dependsOn tasks.named('testClasses'), stageTask, buildFaultLayer
+        dependsOn tasks.named('testClasses'), stageTask, buildFaultLayer, generateShaderPack
         testClassesDirs = sourceSets.test.output.classesDirs
-        classpath = sourceSets.test.runtimeClasspath
+        classpath = sourceSets.test.runtimeClasspath + shaderPackClasspath
         useJUnitPlatform { includeTags 'vulkan-surface-fault' }
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
@@ -151,10 +193,10 @@ def registerNativeTestPair = { String configuration, TaskProvider stageTask ->
     def nativeTask = tasks.register(testName, Test) {
         group = 'verification'
         description = "Run JUnit tests against the staged ${configuration} DLL and real D3D12/Vulkan devices (requires GPU drivers)"
-        dependsOn tasks.named('testClasses'), buildGate, faultTask
+        dependsOn tasks.named('testClasses'), buildGate, faultTask, generateShaderPack
         shouldRunAfter tasks.named('test')
         testClassesDirs = sourceSets.test.output.classesDirs
-        classpath = sourceSets.test.runtimeClasspath
+        classpath = sourceSets.test.runtimeClasspath + shaderPackClasspath
         useJUnitPlatform { includeTags 'native'; excludeTags 'vulkan-surface-fault' }
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
@@ -303,7 +345,8 @@ tasks.register('writeLaunchSpec', WriteLaunchSpecTask) {
     minecraftVersion = project.minecraft_version.toString()
     launchConfigFile = layout.projectDirectory.file('.gradle/loom-cache/launch.cfg')
     clientRuntimeClasspath.from(sourceSets.client.runtimeClasspath)
-    rayniumModPaths = (sourceSets.main.output.files + sourceSets.client.output.files).collect { it.absolutePath }
+    rayniumModPaths = (sourceSets.main.output.files + sourceSets.client.output.files + shaderPackClasspath.files)
+        .collect { it.absolutePath }
     harnessModPaths = sourceSets.harness.output.files.collect { it.absolutePath }
     debugStageDir = layout.buildDirectory.dir('native/stage/windows-x86_64/Debug').get().asFile.absolutePath
     releaseStageDir = layout.buildDirectory.dir('native/stage/windows-x86_64/Release').get().asFile.absolutePath

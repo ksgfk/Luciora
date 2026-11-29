@@ -34,7 +34,7 @@ def check_capture_log(text):
 def build_gradle_args(modes, configuration):
     args = ['harnessClasses']
     if any(mode != 'reference' for mode in modes):
-        args.extend(['classes', 'clientClasses', f'nativeStage{configuration}'])
+        args.extend(['classes', 'clientClasses', 'generateShaderPack', f'nativeStage{configuration}'])
     args.append('writeLaunchSpec')
     return args
 
