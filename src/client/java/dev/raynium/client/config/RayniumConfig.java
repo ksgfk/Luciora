@@ -20,15 +20,12 @@ import java.util.function.Function;
 
 /** Immutable client configuration loaded from <gameDir>/config/raynium.json with in-memory -Draynium.* overrides. */
 public record RayniumConfig(
-    NativeEnvironment.Backend backend,
     boolean rhiValidation,
     NativeRenderer.SubmissionMode terrainSubmission, String renderPipeline) {
     public static final RayniumConfig DEFAULT = new RayniumConfig(
-        NativeEnvironment.Backend.D3D12,
         false,
         NativeRenderer.SubmissionMode.AUTO, "raynium:vanilla");
 
-    public static final String PROPERTY_BACKEND = "raynium.rhi.backend";
     public static final String PROPERTY_VALIDATION = "raynium.rhi.validation";
     public static final String PROPERTY_TERRAIN_SUBMISSION = "raynium.terrain.submission";
     public static final String PROPERTY_RENDER_PIPELINE = "raynium.render.pipeline";
@@ -36,7 +33,6 @@ public record RayniumConfig(
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public RayniumConfig {
-        Objects.requireNonNull(backend, "backend");
         Objects.requireNonNull(terrainSubmission, "terrainSubmission");
         if (!renderPipeline.matches("[a-z0-9_.-]+:[a-z0-9/_.-]+"))
             throw new IllegalArgumentException("Invalid render pipeline " + renderPipeline);
@@ -53,7 +49,6 @@ public record RayniumConfig(
     public static RayniumConfig load(Path gameDirectory, Function<String, String> properties) throws IOException {
         Objects.requireNonNull(properties, "properties");
         Path path = configPath(gameDirectory);
-        NativeEnvironment.Backend backend = DEFAULT.backend();
         boolean rhiValidation = DEFAULT.rhiValidation();
         NativeRenderer.SubmissionMode terrainSubmission = DEFAULT.terrainSubmission();
         String renderPipeline = DEFAULT.renderPipeline();
@@ -63,16 +58,11 @@ public record RayniumConfig(
         } else {
             String content = Files.readString(path, StandardCharsets.UTF_8);
             var parsed = parseFile(content, path);
-            backend = parsed.backend();
             rhiValidation = parsed.rhiValidation();
             terrainSubmission = parsed.terrainSubmission();
             renderPipeline = parsed.renderPipeline();
         }
 
-        String backendOverride = properties.apply(PROPERTY_BACKEND);
-        if (backendOverride != null) {
-            backend = NativeEnvironment.Backend.fromProperty(backendOverride);
-        }
         String validationOverride = properties.apply(PROPERTY_VALIDATION);
         if (validationOverride != null) {
             rhiValidation = parseStrictBoolean(validationOverride, PROPERTY_VALIDATION);
@@ -82,7 +72,7 @@ public record RayniumConfig(
             terrainSubmission = NativeRenderer.SubmissionMode.fromProperty(submissionOverride);
         }
         String pipelineOverride = properties.apply(PROPERTY_RENDER_PIPELINE);
-        return new RayniumConfig(backend, rhiValidation, terrainSubmission, pipelineOverride == null ? renderPipeline : pipelineOverride);
+        return new RayniumConfig(rhiValidation, terrainSubmission, pipelineOverride == null ? renderPipeline : pipelineOverride);
     }
 
     private static void writeDefault(Path path) throws IOException {
@@ -91,7 +81,6 @@ public record RayniumConfig(
             Files.createDirectories(parent);
         }
         var root = new JsonObject();
-        root.addProperty("backend", DEFAULT.backend().propertyValue());
         root.addProperty("rhiValidation", DEFAULT.rhiValidation());
         root.addProperty("terrainSubmission", DEFAULT.terrainSubmission().propertyValue());
         root.addProperty("renderPipeline", DEFAULT.renderPipeline());
@@ -99,7 +88,6 @@ public record RayniumConfig(
     }
 
     private static RayniumConfig parseFile(String content, Path path) {
-        NativeEnvironment.Backend backend = DEFAULT.backend();
         boolean rhiValidation = DEFAULT.rhiValidation();
         NativeRenderer.SubmissionMode terrainSubmission = DEFAULT.terrainSubmission();
         String renderPipeline = DEFAULT.renderPipeline();
@@ -119,7 +107,8 @@ public record RayniumConfig(
                         if (reader.peek() != JsonToken.STRING) {
                             throw new IllegalArgumentException("Field 'backend' in raynium.json must be a string");
                         }
-                        backend = NativeEnvironment.Backend.fromProperty(reader.nextString());
+                        // Accept the legacy field in existing configs. Minecraft owns the selection.
+                        NativeEnvironment.Backend.fromProperty(reader.nextString());
                     }
                     case "rhiValidation" -> {
                         if (reader.peek() != JsonToken.BOOLEAN) {
@@ -150,7 +139,7 @@ public record RayniumConfig(
         } catch (IOException failure) {
             throw new IllegalStateException("Failed to read Raynium config string: " + path, failure);
         }
-        return new RayniumConfig(backend, rhiValidation, terrainSubmission, renderPipeline);
+        return new RayniumConfig(rhiValidation, terrainSubmission, renderPipeline);
     }
 
     private static boolean parseStrictBoolean(String value, String propertyName) {

@@ -53,8 +53,8 @@ def build_validation_command(spec, game, scenes_path, mode, configuration, *, tr
         extra_system_properties['MC_DEBUG_ENABLED'] = 'true'
         extra_system_properties['MC_DEBUG_DONT_SAVE_WORLD'] = 'true'
     extra_program_args = ['--gameDir', str(game), '--username', 'RayniumTest', '--quickPlaySingleplayer', 'validation']
-    if not is_raynium:
-        extra_program_args.extend(['--graphicsBackend', 'VULKAN'])
+    backend = 'RAYNIUM_' + mode.upper() if is_raynium else 'VULKAN'
+    extra_program_args.extend(['--graphicsBackend', backend])
     if tracy_images:
         extra_program_args.append('--tracy')
     return build_jvm_launch_command(
@@ -127,7 +127,7 @@ def capture_session(world, options, scenes, output, mode, configuration, validat
         for jar in mod_jars:
             shutil.copyfile(jar, mods / jar.name)
     if mode != 'reference':
-        write_raynium_config(game, backend=mode, rhi_validation=validation, terrain_submission='auto', render_pipeline=render_pipeline)
+        write_raynium_config(game, rhi_validation=validation, terrain_submission='auto', render_pipeline=render_pipeline)
     scenes_copy = session / 'scenes.json'
     shutil.copyfile(scenes, scenes_copy)
     command = build_validation_command(

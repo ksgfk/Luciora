@@ -11,11 +11,10 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from shader_pack import COMMON_SHADER_HEADERS, INPUT_INDEX_PATH, SRP_DEFAULT_PATH, SRP_PROGRAMS_PATH, verify_srp_default, verify_vanilla_inputs
-from srp_shader_pack import read_pack
 
 
 ABI_VERSION = 32
+WINDOWS_TOOLCHAINS = ('clang-cl', 'msvc')
 RADRAY_SHADER_HEADERS = ('core/platform', 'core/math', 'core/frame', 'core/color', 'lighting/lights',
                          'bsdf/fresnel', 'bsdf/principled', 'bsdf/microfacet')
 
@@ -87,6 +86,32 @@ def msvc_environment():
                     del environment[existing]
             environment[key] = value
     return environment
+
+
+def native_environment(toolchain):
+    environment = msvc_environment()
+    if toolchain == 'clang-cl':
+        path = next(value for key, value in environment.items() if key.casefold() == 'path')
+        if not shutil.which('clang-cl', path=path):
+            raise RuntimeError('Install the Visual Studio C++ Clang tools for Windows, or select --toolchain msvc.')
+    return environment
+
+
+def add_toolchain_option(parser):
+    parser.add_argument('--toolchain', choices=WINDOWS_TOOLCHAINS, default='clang-cl')
+
+
+def windows_triplet(toolchain, config):
+    suffix = 'mtd' if config == 'Debug' else 'staticcrt'
+    return f'windows-x64-{toolchain.replace("-", "")}-{suffix}'
+
+
+def windows_preset(toolchain, config):
+    return 'win-x64-' + config.lower() + ('-msvc' if toolchain == 'msvc' else '')
+
+
+def native_stage_dir(root, toolchain, config):
+    return root / 'build/native/stage/windows-x86_64' / toolchain / config
 
 
 def checked_dependencies(dll, environment):
@@ -213,17 +238,19 @@ def current_snapshot(stage):
     return snapshot
 
 
-def stage_native(root, binary, radray, config, environment):
+def stage_native(root, binary, radray, toolchain, config, environment):
     metadata = read_json(binary / 'bin/native-build.json')
     dll = binary / 'bin/rayniumruntime.dll'
     revision = run(['git', '-C', str(radray), 'rev-parse', 'HEAD'], root, environment, True).stdout.strip()
     dirty = bool(run(['git', '-C', str(radray), 'status', '--porcelain', '--untracked-files=normal'], root, environment, True).stdout.strip())
-    if metadata.get('radrayCommit') != revision or metadata.get('radrayDirty') != dirty or metadata.get('configuration') != config:
+    compiler_id = 'Clang' if toolchain == 'clang-cl' else 'MSVC'
+    if (metadata.get('radrayCommit') != revision or metadata.get('radrayDirty') != dirty
+            or metadata.get('configuration') != config or not metadata['toolchain'].startswith(compiler_id + '-')):
         raise RuntimeError('Native source identity changed; configure and build before staging.')
     dependencies = checked_dependencies(dll, environment)
     compiler = binary / 'bin/dxcompiler.dll'
     compiler_dependencies = classify_dependencies(compiler, environment, compiler=True)
-    stage = root / 'build/native/stage/windows-x86_64' / config
+    stage = native_stage_dir(root, toolchain, config)
     stage.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.stage-', dir=stage) as directory:
         temporary = Path(directory)
@@ -252,8 +279,8 @@ def stage_native(root, binary, radray, config, environment):
     print(f'Native snapshot: {destination}')
 
 
-def package_mod(root, input_jar, output_jar):
-    snapshot = current_snapshot(root / 'build/native/stage/windows-x86_64/Release')
+def package_mod(root, toolchain, input_jar, output_jar):
+    snapshot = current_snapshot(native_stage_dir(root, toolchain, 'Release'))
     manifest = verify_snapshot(snapshot)
     if manifest['configuration'] != 'Release' or manifest['radrayDirty'] or manifest.get('profilerEnabled') is not False:
         raise RuntimeError('Distribution requires a clean Release native build without profiler instrumentation.')
@@ -287,6 +314,9 @@ def package_mod(root, input_jar, output_jar):
 
 
 def verify_package(path):
+    from shader_pack import (COMMON_SHADER_HEADERS, INPUT_INDEX_PATH, SRP_DEFAULT_PATH, SRP_PROGRAMS_PATH,
+                             read_pack, verify_srp_default, verify_vanilla_inputs)
+
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         for header in RADRAY_SHADER_HEADERS:
@@ -298,7 +328,7 @@ def verify_package(path):
             if include not in names or not archive.read(include).strip():
                 raise RuntimeError(f'Missing or empty packaged Raynium shader include: {header}')
         verify_vanilla_inputs(archive.read(INPUT_INDEX_PATH), archive.read(SRP_PROGRAMS_PATH))
-        verify_srp_default(archive.read(SRP_DEFAULT_PATH), archive.read(SRP_PROGRAMS_PATH))
+        verify_srp_default(read_pack(archive.read(SRP_DEFAULT_PATH)), archive.read(SRP_PROGRAMS_PATH))
         for name in names:
             if name.endswith('.rnsp') and name != SRP_DEFAULT_PATH:
                 read_pack(archive.read(name))
@@ -319,11 +349,12 @@ def verify_package(path):
     print(f'Package structure and hashes OK: {path.name}')
 
 
-def build_vulkan_test_layer(root, radray, environment):
-    output = root / 'build/native/vulkan-surface-test'
+def build_vulkan_test_layer(root, radray, toolchain, environment):
+    output = root / 'build/native/vulkan-surface-test' / toolchain
     output.mkdir(parents=True, exist_ok=True)
     headers = radray / 'third_party/Vulkan-Headers/include'
-    run(['cl', '/nologo', '/std:c++20', '/EHsc', '/MT', '/LD', '/I' + str(headers),
+    compiler = 'clang-cl' if toolchain == 'clang-cl' else 'cl'
+    run([compiler, '/nologo', '/std:c++20', '/EHsc', '/MT', '/LD', '/I' + str(headers),
          str(root / 'native/tests/vulkan_surface_layer.cpp'), '/link', '/OUT:surface_test.dll', '/EXPORT:vkNegotiateLoaderLayerInterfaceVersion'], output, environment)
     write_json(output / 'surface_test.json', {
         'file_format_version': '1.2.0',
@@ -337,6 +368,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('configure', 'build', 'stage', 'package', 'verify', 'vulkan-test-layer', 'd3d12-test-gate'))
     parser.add_argument('--config', choices=('Debug', 'Release'), default='Debug')
+    add_toolchain_option(parser)
     parser.add_argument('--parallel', type=int, default=8)
     parser.add_argument('--radray-source', type=Path)
     parser.add_argument('--profiler', action='store_true')
@@ -345,29 +377,29 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     radray = (args.radray_source or root / 'external/RadRay').resolve()
-    binary = root / 'build/native' / ('windows-x64-msvc-mtd' if args.config == 'Debug' else 'windows-x64-msvc-staticcrt') / args.config
+    binary = root / 'build/native' / windows_triplet(args.toolchain, args.config) / args.config
     if args.parallel < 1:
         parser.error('--parallel must be positive')
     if args.command == 'vulkan-test-layer':
-        build_vulkan_test_layer(root, radray, msvc_environment())
+        build_vulkan_test_layer(root, radray, args.toolchain, native_environment(args.toolchain))
     elif args.command == 'package':
         if args.input_jar is None or args.output_jar is None:
             parser.error('package requires --input-jar and --output-jar')
-        package_mod(root, args.input_jar, args.output_jar)
+        package_mod(root, args.toolchain, args.input_jar, args.output_jar)
     elif args.command == 'verify':
         if args.input_jar is None:
             parser.error('verify requires --input-jar')
         verify_package(args.input_jar)
     else:
-        environment = msvc_environment()
+        environment = native_environment(args.toolchain)
         if args.command == 'configure':
-            run(['cmake', '--preset', 'win-x64-' + args.config.lower(), '-DRADRAY_SOURCE_DIR=' + str(radray),
+            run(['cmake', '--preset', windows_preset(args.toolchain, args.config), '-DRADRAY_SOURCE_DIR=' + str(radray),
                  '-DRAYNIUM_ENABLE_PROFILER=' + ('ON' if args.profiler else 'OFF')], root / 'native', environment)
         elif args.command in ('build', 'd3d12-test-gate'):
             target = 'rayniumruntime' if args.command == 'build' else 'raynium_d3d12_queue_gate'
             run(['cmake', '--build', str(binary), '--target', target, '--parallel', str(args.parallel)], root, environment)
         else:
-            stage_native(root, binary, radray, args.config, environment)
+            stage_native(root, binary, radray, args.toolchain, args.config, environment)
 
 
 if __name__ == '__main__':

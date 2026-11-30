@@ -1,12 +1,12 @@
 > - 适用: 修改 shader 资产、离线编译、容器解析与内置资源加载
 > - 权威: 本文维护 Raynium shader pack 格式、来源与寿命；C ABI 布局归互操作文档
-> - 锚点: `native/include/raynium/shader/srp_shader_pack.h`, `native/src/shader/srp_shader_pack.cpp`, `native/tools/shader_pack.cpp`, `native/shaders/terrain.hlsl`, `tools/compile_shader_pack.py`, `tools/shader_pack.py`, `src/client/java/dev/raynium/bridge/NativeShaderPack.java`, `src/client/java/dev/raynium/client/renderpearl/BuiltinShaderPack.java`, `native/shaders/vanilla/shadow.shader.json`, `gradle/native.gradle`, `src/client/resources/assets/raynium/shaderpacks/srp-programs.json`
+> - 锚点: `native/include/raynium/shader/srp_shader_pack.h`, `native/src/shader/srp_shader_pack.cpp`, `native/tools/shader_pack.cpp`, `native/shaders/terrain.hlsl`, `tools/shader_pack.py`, `tools/update_shader_catalog.py`, `src/client/java/dev/raynium/bridge/NativeShaderPack.java`, `src/client/java/dev/raynium/client/renderpearl/BuiltinShaderPack.java`, `native/shaders/vanilla/shadow.shader.json`, `gradle/native.gradle`, `src/client/resources/assets/raynium/shaderpacks/srp-programs.json`
 
 # Shader pack
 
 ## 资产与编译
 
-客户端发行包以 `assets/raynium/raynium/shaders/default.rnsp` 收录离线编译的默认 v2 家族包，含下表 18 个命名着色器。`srp-programs.json` 是 Java 运行时的内置程序目录，将 133 组着色器输入对应的 132 个不同程序键映射到材质、Pass、变体和活跃绑定。共享程序的 MC 管线各自保留声明的混合状态和顶点布局。[默认包构建](../guide/build-test.md#生成默认着色器包) · [目录生成](../../tools/vanilla_srp.py)
+客户端发行包以 `assets/raynium/raynium/shaders/default.rnsp` 收录离线编译的默认 v2 家族包，含下表 18 个命名着色器。`srp-programs.json` 是 Java 运行时的内置程序目录，将 133 组着色器输入对应的 132 个不同程序键映射到材质、Pass、变体和活跃绑定。共享程序的 MC 管线各自保留声明的混合状态和顶点布局。[默认包构建与目录生成](../guide/build-test.md#生成默认着色器包)
 
 | 着色器 | 原版程序键 | 接口与用途 |
 | --- | ---: | --- |
@@ -50,7 +50,7 @@ MC 26.3 的 `ShaderManager.loadConfigs` 返回前，Raynium 从同一资源管�
 
 松散世界着色器用 `#include <raynium:common/per_view.hlsli>` 引入随包的 `PerView` 声明。共享 HLSL 头在组 0 的 b0 定义 352 B 布局，包括最终投影、视图旋转、相机分块位置、雾、天空、天气和相对世界边界。组内槽号由反射定位。调用方显式提供同名缓冲时使用该绑定。[HLSL 布局](../../native/shaders/common/per_view.hlsli) · [跨语言布局](interop.md)
 
-v2 使用 80 B 小端包头，包含总长、整包 CRC32、工具链身份和六组段偏移与长度。六段依次存放字符串、shader 记录、Pass、反射家族、按目标和 XXH3-128 去重的阶段字节码，以及家族变体的阶段绑定。读端按目标接口核对阶段。包大小上限为 64 MiB。[C++ 编解码](../../native/src/shader/srp_shader_pack.cpp) · [Python 编解码](../../tools/srp_shader_pack.py)
+v2 使用 80 B 小端包头，包含总长、整包 CRC32、工具链身份和六组段偏移与长度。六段依次存放字符串、shader 记录、Pass、反射家族、按目标和 XXH3-128 去重的阶段字节码，以及家族变体的阶段绑定。读端按目标接口核对阶段。包大小上限为 64 MiB。[C++ 编解码](../../native/src/shader/srp_shader_pack.cpp) · [Python 编解码](../../tools/shader_pack.py)
 
 MC 接受必需管线后，`ShaderManager.apply` 在切换管线缓存前提交当前命令带并发布同一份 v2 快照，实例化资格表随该轮管线切换。失败的必需管线不会触发这次发布。前端按完整字节复用已解码的包。工作线程复用同一包的 `ShaderAsset` 和材质，并在批次解码前切换按名查询的包组。重复的 shader ID 和不兼容的保留上屏接口会被拒绝。旧管线固定注册时的包，资产和失效 PSO 随帧槽退役。上屏查找 `raynium:output` 的 `raynium:immediate` Pass，卸载该 Pass 后使用 renderer 创建时固定的上屏资源。[重载发布点](../../src/client/java/dev/raynium/client/mixin/backend/ShaderManagerMixin.java) · [工作线程资产](../../native/src/shader/srp_shader_library.cpp) · [上屏](../../native/src/tape/output_pass.cpp)
 

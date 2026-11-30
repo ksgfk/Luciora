@@ -9,9 +9,8 @@ import unittest
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from shader_pack import SRP_BUILD_PATH, SRP_PROGRAMS_PATH, verify_srp_default
-from srp_shader_pack import CODE, RANGE, STAGE, U32, read_pack, write_pack
-from vanilla_srp import program_interface
+from shader_pack import (CODE, RANGE, SRP_BUILD_PATH, SRP_PROGRAMS_PATH, STAGE, U32,
+                         program_interface, read_pack, verify_srp_default, write_pack)
 
 
 class SrpShaderPackTest(unittest.TestCase):
@@ -31,8 +30,8 @@ class SrpShaderPackTest(unittest.TestCase):
 
     def test_native_output_round_trip(self):
         root = Path(__file__).resolve().parents[2] / 'src/client/resources'
-        verify_srp_default(self.data, (root / SRP_PROGRAMS_PATH).read_bytes())
         parsed = read_pack(self.data)
+        verify_srp_default(parsed, (root / SRP_PROGRAMS_PATH).read_bytes())
         rebuilt = write_pack(parsed)
         self.assertEqual(self.data, rebuilt)
         self.check_native_reader(rebuilt, True)
@@ -50,6 +49,7 @@ class SrpShaderPackTest(unittest.TestCase):
 
     def test_catalog_image_type_must_match_compiled_bytes(self):
         resource = Path(__file__).resolve().parents[2] / 'src/client/resources' / SRP_PROGRAMS_PATH
+        pack = read_pack(self.data)
         for shader, name, field, value in [('raynium:panorama', 'Sampler0', 'type', 'sampler2D'),
                                            ('raynium:clouds', 'CloudFaces', 'texelFormat', 'R32_SINT')]:
             with self.subTest(shader=shader):
@@ -57,7 +57,7 @@ class SrpShaderPackTest(unittest.TestCase):
                 entry = next(p for p in catalog.values() if p['material']['shader'] == shader)
                 entry['resources'][name][field] = value
                 with self.assertRaisesRegex(ValueError, 'SPIR-V image declaration'):
-                    verify_srp_default(self.data, json.dumps(catalog))
+                    verify_srp_default(pack, json.dumps(catalog))
 
     def test_corrupted_containers(self):
         for case in ('CRC', 'toolchain', 'overlap', 'wrong target', 'unknown variant', 'mislabeled bytecode'):

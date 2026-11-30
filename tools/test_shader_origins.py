@@ -13,7 +13,7 @@ from benchmark import (ROOT, LAUNCH_SPEC_PATH, build_jvm_launch_command, gradle_
 from validate_visual import check_capture_log
 
 
-def write_marker_packs(directory, jar):
+def write_marker_packs(directory, jar, toolchain):
     sources = directory / 'shaders'
     shutil.copytree(ROOT / 'native/shaders', sources)
     descriptors = [arg for path in sorted(sources.rglob('*.shader.json')) for arg in ('--descriptor', path)]
@@ -28,7 +28,8 @@ def write_marker_packs(directory, jar):
                 raise ValueError(f'Could not select the marker output in {name}')
             (sources / name).write_text(original.replace(line, f'return {marker};'), encoding='utf-8')
         pack = directory / (swizzle + '.rnsp')
-        subprocess.run([sys.executable, 'tools/compile_shader_pack.py', '--shader-root', sources, '--output', pack, *descriptors],
+        subprocess.run([sys.executable, 'tools/shader_pack.py', 'build', '--toolchain', toolchain,
+                        '--shader-root', sources, '--output', pack, *descriptors],
                        cwd=ROOT, check=True)
         jar.write(pack, 'fixtures/' + pack.name)
 
@@ -36,10 +37,10 @@ def write_marker_packs(directory, jar):
 def run(spec, fixture, directory, backend, configuration):
     game = directory / backend
     game.mkdir()
-    write_raynium_config(game, backend=backend, rhi_validation=True)
+    write_raynium_config(game, rhi_validation=True)
     command = build_jvm_launch_command(spec, include_raynium=True, native_config=configuration,
         extra_system_properties={'fabric.addMods': str(fixture)},
-        extra_program_args=['--gameDir', str(game), '--username', 'RayniumTest'],
+        extra_program_args=['--graphicsBackend', 'RAYNIUM_' + backend.upper(), '--gameDir', str(game), '--username', 'RayniumTest'],
         classpath_argfile=game / 'classpath.args')
     log_path = game / 'game.log'
     with log_path.open('w', encoding='utf-8') as log:
@@ -61,6 +62,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     subprocess.run(gradle_command('testClasses', 'writeLaunchSpec', 'generateShaderPack', 'nativeStage' + args.configuration),
                    cwd=ROOT, check=True)
+    spec = read_json(LAUNCH_SPEC_PATH)
     root = ROOT / 'build/verification'
     root.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix='shader-origins-', dir=root))
@@ -72,8 +74,8 @@ if __name__ == '__main__':
         jar.write(ROOT / 'build/classes/java/test' / path, path)
         probe = 'dev/raynium/client/renderpearl/ShadowReloadProbe.class'
         jar.write(ROOT / 'build/classes/java/test' / probe, probe)
-        write_marker_packs(directory, jar)
+        write_marker_packs(directory, jar, spec['nativeToolchain'])
         jar.writestr('fabric.mod.json', json.dumps({'schemaVersion': 1, 'id': 'raynium-origin-test',
             'version': '1', 'environment': 'client', 'entrypoints': {'client': [name]}}))
     for backend in args.backends:
-        run(read_json(LAUNCH_SPEC_PATH), fixture, directory, backend, args.configuration)
+        run(spec, fixture, directory, backend, args.configuration)

@@ -57,7 +57,7 @@ v2 材质管线的 48 B `rn_world_binding` 在偏移 25 的 `format` 字节中�
 
 `native/CMakeLists.txt` 用独立 binary 目录将锁定 RadRay 作为源码子工程引入，DLL 链接上游 `RadRay::runtime` 静态库，另静态链接 `RadRay::shader` decoder；依赖传递到 render/core，导出清单由 tools/native.py 校验。
 Windows x86_64 的 Debug 固定 `/MTd`，Release 固定 `/MT`，bridge、RadRay 和所有链接的依赖必须匹配对应配置的 CRT。
-Debug 使用 Raynium 显式准备的独立依赖前缀，Release 使用 RadRay 的 `windows-x64-msvc-staticcrt` 三元组。默认受管源码的版本由锁文件约束，本地覆盖和 dirty 源码可用于开发；分发要求锁定版本的干净源码。
+Debug 使用 Raynium 显式准备的独立依赖前缀，Release 使用 RadRay 与所选编译器匹配的 `staticcrt` 三元组。clang-cl 与 MSVC 分别保存依赖、CMake 输出与 stage 快照。默认受管源码的版本由锁文件约束，本地覆盖和 dirty 源码可用于开发，分发要求锁定版本的干净源码。
 CMake 拒绝不匹配的 CRT/依赖配置，bridge 编译期拒绝动态 CRT并断言 Debug/Release 的 STL iterator 等级分别为 2/0。
 两配置都通过 whole-archive 链接静态 mimalloc，随包编译器 `dxcompiler.dll` 独立于主库。Debug 的 mimalloc 使用 `MI_OVERRIDE=OFF`，
 保留显式 `mi_*` 分配，普通 CRT/new/delete 使用 Debug CRT；Release 保留 `MI_OVERRIDE=ON` 静态覆盖。
@@ -75,7 +75,7 @@ build ID 来自 native/RadRay（含 `modules/runtime/`）源码及配置/工具�
 哈希用于一致性检查，不等于来源认证。
 
 ```text
-build/native/stage/windows-x86_64/<Debug|Release>/
+build/native/stage/windows-x86_64/<clang-cl|msvc>/<Debug|Release>/
   current.json
   <manifest-sha256>/
     native-manifest.json

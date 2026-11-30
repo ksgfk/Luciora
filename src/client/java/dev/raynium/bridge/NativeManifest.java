@@ -27,7 +27,7 @@ public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, St
         String buildId = object.get("buildId").getAsString();
         String commit = object.get("radrayCommit").getAsString();
         String toolchain = object.get("toolchain").getAsString();
-        if (!platform.equals("windows-x86_64") || !(configuration.equals("Debug") || configuration.equals("Release")) || !crt.equals(configuration.equals("Debug") ? "MTd" : "MT") || !buildId.matches("[0-9a-f]{64}") || !commit.matches("[0-9a-f]{40}") || toolchain.isBlank() || !object.get("radrayDirty").getAsJsonPrimitive().isBoolean()) {
+        if (!platform.equals(NativeLibraryLocator.WINDOWS_X64) || !(configuration.equals("Debug") || configuration.equals("Release")) || !crt.equals(configuration.equals("Debug") ? "MTd" : "MT") || !buildId.matches("[0-9a-f]{64}") || !commit.matches("[0-9a-f]{40}") || toolchain.isBlank() || !object.get("radrayDirty").getAsJsonPrimitive().isBoolean()) {
             throw new IllegalArgumentException("Invalid Raynium native build identity");
         }
         return new NativeManifest(ABI_VERSION, 240, buildId, commit, object.get("radrayDirty").getAsBoolean(),

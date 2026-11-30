@@ -7,6 +7,14 @@ base {
 }
 
 def gameRunDir = localConfig('gameRunDir', 'run')
+def nativeToolchain = localConfig('rayniumNativeToolchain', 'clang-cl')
+if (!(nativeToolchain in ['clang-cl', 'msvc'])) {
+    throw new GradleException('rayniumNativeToolchain must be clang-cl or msvc')
+}
+ext.rayniumNativeToolchain = nativeToolchain
+ext.rayniumNativeStageDir = { String configuration ->
+    layout.buildDirectory.dir("native/stage/windows-x86_64/${nativeToolchain}/${configuration}").get().asFile.absolutePath
+}
 def rayniumSystemProps = providers.systemPropertiesPrefixedBy('raynium.').get()
 
 def combinedAccessWidener = layout.buildDirectory.file('loom/combined.accesswidener').get().asFile
@@ -67,7 +75,7 @@ loom {
             runDir = gameRunDir
             programArg '--gameDir'
             programArg file(gameRunDir).absolutePath
-            property 'raynium.native.dir', layout.buildDirectory.dir('native/stage/windows-x86_64/Debug').get().asFile.absolutePath
+            property 'raynium.native.dir', rayniumNativeStageDir('Debug')
         }
         clientNativeRelease {
             inherit client
@@ -77,7 +85,7 @@ loom {
             runDir = gameRunDir
             programArg '--gameDir'
             programArg file(gameRunDir).absolutePath
-            property 'raynium.native.dir', layout.buildDirectory.dir('native/stage/windows-x86_64/Release').get().asFile.absolutePath
+            property 'raynium.native.dir', rayniumNativeStageDir('Release')
         }
         clientReference {
             client()

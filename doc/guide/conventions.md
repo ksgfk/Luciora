@@ -23,9 +23,8 @@
 ## 配置、属性与本机环境
 
 - `RayniumConfig` 使用 Gson 严格解析 `<gameDir>/config/raynium.json`。加载 Raynium 后端时，文件缺失会写出默认配置。遇到未知键、重复键、错误类型、非法枚举、尾随内容或格式损坏会报错。
-  - JSON 接受四个字段。`backend` 可取 `d3d12`（默认）或 `vulkan`，`rhiValidation` 为布尔值，默认 `false`。`terrainSubmission` 可取 `auto`（默认）、`direct` 或 `indirect`。`renderPipeline` 保存带命名空间的世界渲染器 ID，默认 `raynium:vanilla`。已有配置文件缺省的字段使用默认值。
-- 下列 JVM 属性只作用于本次游戏进程。前四项覆盖 JSON 中对应的配置值。
-  - `-Draynium.rhi.backend=d3d12|vulkan`
+  - JSON 保存三个渲染配置字段。`rhiValidation` 为布尔值，默认 `false`。`terrainSubmission` 可取 `auto`（默认）、`direct` 或 `indirect`。`renderPipeline` 保存带命名空间的世界渲染器 ID，默认 `raynium:vanilla`。已有配置文件缺省的字段使用默认值。兼容读取旧 `backend` 字段，实际后端取自 Minecraft 图形 API 选择。
+- 下列 JVM 属性只作用于本次游戏进程。前三项覆盖 JSON 中对应的配置值。
   - `-Draynium.rhi.validation=true|false`
   - `-Draynium.terrain.submission=auto|direct|indirect`
   - `-Draynium.render.pipeline=<命名空间:路径>`
@@ -34,14 +33,14 @@
   - `-Draynium.test.surface-layer=<path>`
   - `-Draynium.benchmark.config=<path>`
   - `-Draynium.validation.config=<path>`
-- 无参构造的 `RayniumGpuBackend` 在 `loadLibrary()` 读取 `RayniumConfig`。它将后端和校验标志传给 `NativeEnvironment`，创建 renderer 时应用地形提交模式，按 ID 选择内置世界渲染器。设备创建时若找不到该 ID 会报错。
+- `RayniumGpuBackend` 在 `loadLibrary()` 读取 `RayniumConfig`。它将后端和校验标志传给 `NativeEnvironment`，创建 renderer 时应用地形提交模式，按 ID 选择内置世界渲染器。设备创建时若找不到该 ID 会报错。
 - 本机配置存放在 Git 忽略的 `local.properties` 中，模板为 `local.properties.example`。构建工具、本机源码和目录的配置优先级见[开发环境](dev-environment.md)。
 - **Gradle 构建变体属性**：Native 构建只保留单一变体开关 `-Praynium.build.profiler=true`（默认 `false`）；Debug/Release 由对称任务名区分。
 
 ## Java 包结构、导入与 Mixin 规范
 
 - **包划分**：
-  - 核心 Mixin 按子系统划分在 `dev.raynium.client.mixin.{backend,terrain,world}`，注册清单为 `src/client/resources/raynium.client.mixins.json`。
+  - 核心 Mixin 按子系统划分在 `dev.raynium.client.mixin.{option,backend,terrain,world}`，注册清单为 `src/client/resources/raynium.client.mixins.json`。
   - Harness Mixin 划分在 `dev.raynium.harness.mixin.{benchmark,validation}`，注册于 `src/harness/resources/raynium-harness.mixins.json`，由 `HarnessMixinPlugin` 按是否启用 benchmark/validation 配置决定加载；Mixin 新增字段与辅助方法使用 `rayniumHarness$` 前缀，Accessor 接口统一以 `*Accessor` 命名。
   - `BuiltinShaderPack` 归属 `dev.raynium.client.renderpearl`。
 - **导入与类名**：

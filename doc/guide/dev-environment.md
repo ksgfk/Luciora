@@ -26,10 +26,11 @@ MC 和 Fabric 组件版本见 `gradle.properties`，Java toolchain 和编译目�
 - `proxy` 可填带主机与端口的 HTTP(S) 代理 URL。`settings.gradle` 在插件解析阶段读取它，在 JVM 尚未设置 `http.proxyHost` 时为 HTTP 和 HTTPS 写入主机与端口。留空时沿用 Gradle/JVM 原有设置。`fetch_radray.py` 另有命令行和环境变量回退顺序，见[构建与测试](build-test.md#显式准备依赖)。
 - `python`：Python 可执行文件路径，默认 `python`。
 - `parallel`：CMake/Ninja 并行度，默认 `8`。
+- `rayniumNativeToolchain`：Gradle 原生编译器选择，默认 `clang-cl`，可显式设为 `msvc`。
 - `radraySourceDir`：可选本地 RadRay 源码覆盖路径；留空时使用锁定检出 `external/RadRay`。
 - `gameRunDir`：开发客户端游戏目录，默认 `run`。
 
-对于 `python`、`parallel`、`radraySourceDir` 和 `gameRunDir`，Gradle 优先读取同名的非空项目属性（例如 `-Pparallel=4`），其次读取本机文件，最后使用默认值。
+对于 `python`、`parallel`、`rayniumNativeToolchain`、`radraySourceDir` 和 `gameRunDir`，Gradle 优先读取同名的非空项目属性（例如 `-Pparallel=4`），其次读取本机文件，最后使用默认值。
 
 根目录 [.clang-format](../../.clang-format) 同时覆盖 C++ 与 Java 格式化规则，使用方式见[编码与工程规范](conventions.md#代码格式化)。
 

@@ -7,7 +7,7 @@
   },
   "configurePresets": [
     {
-      "name": "windows-x64-msvc-staticcrt",
+      "name": "win-x64-base",
       "hidden": true,
       "generator": "Ninja",
       "architecture": {
@@ -15,31 +15,68 @@
         "strategy": "external"
       },
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "cl",
-        "CMAKE_CXX_COMPILER": "cl",
-        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
-        "RADRAY_DEPENDENCY_TRIPLET": "windows-x64-msvc-staticcrt"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+      }
+    },
+    {
+      "name": "win-x64-debug-base",
+      "hidden": true,
+      "inherits": "win-x64-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDebug",
+        "RADRAY_DEPENDENCY_TRIPLET": ""
+      }
+    },
+    {
+      "name": "win-x64-release-base",
+      "hidden": true,
+      "inherits": "win-x64-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded"
       }
     },
     {
       "name": "win-x64-debug",
-      "inherits": "windows-x64-msvc-staticcrt",
-      "binaryDir": "${sourceDir}/../build/native/windows-x64-msvc-mtd/Debug",
+      "inherits": "win-x64-debug-base",
+      "binaryDir": "${sourceDir}/../build/native/windows-x64-clangcl-mtd/Debug",
+      "installDir": "${sourceDir}/../build/native/install/windows-x86_64/clang-cl/Debug",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDebug",
-        "RADRAY_DEPENDENCY_TRIPLET": "",
-        "CMAKE_INSTALL_PREFIX": "${sourceDir}/../build/native/install/windows-x86_64/Debug"
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl"
       }
     },
     {
       "name": "win-x64-release",
-      "inherits": "windows-x64-msvc-staticcrt",
-      "binaryDir": "${sourceDir}/../build/native/windows-x64-msvc-staticcrt/Release",
+      "inherits": "win-x64-release-base",
+      "binaryDir": "${sourceDir}/../build/native/windows-x64-clangcl-staticcrt/Release",
+      "installDir": "${sourceDir}/../build/native/install/windows-x86_64/clang-cl/Release",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_INSTALL_PREFIX": "${sourceDir}/../build/native/install/windows-x86_64/Release"
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "RADRAY_DEPENDENCY_TRIPLET": "windows-x64-clangcl-staticcrt"
+      }
+    },
+    {
+      "name": "win-x64-debug-msvc",
+      "inherits": "win-x64-debug-base",
+      "binaryDir": "${sourceDir}/../build/native/windows-x64-msvc-mtd/Debug",
+      "installDir": "${sourceDir}/../build/native/install/windows-x86_64/msvc/Debug",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl"
+      }
+    },
+    {
+      "name": "win-x64-release-msvc",
+      "inherits": "win-x64-release-base",
+      "binaryDir": "${sourceDir}/../build/native/windows-x64-msvc-staticcrt/Release",
+      "installDir": "${sourceDir}/../build/native/install/windows-x86_64/msvc/Release",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl",
+        "RADRAY_DEPENDENCY_TRIPLET": "windows-x64-msvc-staticcrt"
       }
     }
   ],
@@ -52,6 +89,16 @@
     {
       "name": "win-x64-release",
       "configurePreset": "win-x64-release",
+      "targets": ["rayniumruntime"]
+    },
+    {
+      "name": "win-x64-debug-msvc",
+      "configurePreset": "win-x64-debug-msvc",
+      "targets": ["rayniumruntime"]
+    },
+    {
+      "name": "win-x64-release-msvc",
+      "configurePreset": "win-x64-release-msvc",
       "targets": ["rayniumruntime"]
     }
   ]

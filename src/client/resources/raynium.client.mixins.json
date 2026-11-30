@@ -5,7 +5,10 @@
   "mixinextras": {
     "minVersion": "0.5.5"
   },
+  "plugin": "dev.raynium.client.mixin.RayniumMixinPlugin",
   "client": [
+    "option.PreferredGraphicsApiMixin",
+    "option.UnavailableGraphicsApiMixin",
     "backend.MappableRingBufferMixin",
     "backend.MinecraftFrameMixin",
     "backend.PostChainMixin",

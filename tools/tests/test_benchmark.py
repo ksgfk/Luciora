@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import benchmark
 import fetch_radray
 import native as native_tool
-from shader_pack import SRP_BUILD_PATH
+from shader_pack import COMMON_SHADER_HEADERS, INPUT_INDEX_PATH, SRP_BUILD_PATH, SRP_DEFAULT_PATH, SRP_PROGRAMS_PATH
 
 
 def sample_launch_spec():
@@ -54,7 +54,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
             self.assertEqual((world / 'level.dat').read_bytes(), b'world')
             self.assertEqual((session / 'options.txt').read_bytes(), (run / 'options.txt').read_bytes())
             raynium_cfg = json.loads((run / 'config/raynium.json').read_text(encoding='utf-8'))
-            self.assertEqual({'backend': 'vulkan', 'rhiValidation': False, 'terrainSubmission': 'indirect'}, raynium_cfg)
+            self.assertEqual({'rhiValidation': False, 'terrainSubmission': 'indirect'}, raynium_cfg)
 
     def test_completion_requires_frames_and_resource_shutdown_without_checkpoints(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -118,7 +118,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
             raynium_cmd = benchmark.build_benchmark_command(spec, {**benchmark.DEFAULTS, 'renderer': 'raynium', 'jfrEnabled': True}, session, run)
             self.assertIn('-Draynium.native.dir=' + spec['nativeStageDirs']['Release'], raynium_cmd)
             self.assertTrue(any(arg.startswith('-XX:StartFlightRecording=') for arg in raynium_cmd))
-            self.assertNotIn('--graphicsBackend', raynium_cmd)
+            self.assertEqual('RAYNIUM_' + benchmark.DEFAULTS['backend'].upper(), raynium_cmd[raynium_cmd.index('--graphicsBackend') + 1])
             raynium_cp = raynium_cmd[raynium_cmd.index('-cp') + 1]
             self.assertIn('build/classes/java/client', raynium_cp)
             self.assertIn('build/classes/java/harness', raynium_cp)
@@ -177,12 +177,12 @@ class BenchmarkCompletionTest(unittest.TestCase):
             }
             with zipfile.ZipFile(jar_path, 'w') as zf:
                 zf.writestr('fabric.mod.json', json.dumps({'id': 'raynium'}))
-                for header in native_tool.COMMON_SHADER_HEADERS:
+                for header in COMMON_SHADER_HEADERS:
                     zf.write(repo / f'native/shaders/common/{header}.hlsli', f'assets/raynium/raynium/shaders/common/{header}.hlsli')
                 for header in native_tool.RADRAY_SHADER_HEADERS:
                     zf.writestr(f'assets/radray/raynium/shaders/{header}.hlsli', b'// fixture')
-                zf.write(repo / SRP_BUILD_PATH, native_tool.SRP_DEFAULT_PATH)
-                for resource in (native_tool.INPUT_INDEX_PATH, native_tool.SRP_PROGRAMS_PATH):
+                zf.write(repo / SRP_BUILD_PATH, SRP_DEFAULT_PATH)
+                for resource in (INPUT_INDEX_PATH, SRP_PROGRAMS_PATH):
                     zf.write(repo / 'src/client/resources' / resource, resource)
                 zf.writestr('natives/windows-x86_64/native-manifest.json', json.dumps(manifest))
                 zf.writestr('natives/windows-x86_64/rayniumruntime.dll', dll_bytes)

@@ -8,7 +8,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-from shader_pack import INPUT_INDEX_PATH, SRP_BUILD_PATH, SRP_PROGRAMS_PATH, program_key, verify_srp_default, verify_vanilla_inputs
+from shader_pack import (INPUT_INDEX_PATH, SRP_BUILD_PATH, SRP_PROGRAMS_PATH, program_key, read_pack,
+                         verify_srp_default, verify_vanilla_inputs)
 
 JAVA = 'src/client/java/dev/raynium/client/'
 IMMEDIATE_JAVA = [JAVA+'renderpearl/RayniumRenderPassBackend.java', JAVA+'renderpearl/RayniumPrograms.java']
@@ -116,7 +117,7 @@ def main():
     inputs = (resources/INPUT_INDEX_PATH).read_bytes()
     catalog_bytes = (resources/SRP_PROGRAMS_PATH).read_bytes()
     verify_vanilla_inputs(inputs, catalog_bytes)
-    verify_srp_default((ROOT/SRP_BUILD_PATH).read_bytes(), catalog_bytes)
+    verify_srp_default(read_pack((ROOT/SRP_BUILD_PATH).read_bytes()), catalog_bytes)
     index, programs = json.loads(inputs), json.loads(catalog_bytes)
     fields = {name.split('/')[0] for entry in catalog for name in entry['names'] if ':' not in name}
     if fields != set(index['fields']):

@@ -78,7 +78,7 @@ class VisualInputTest(unittest.TestCase):
 
         native_cmd = build_validation_command(spec, Path('C:/out/d3d12/game'), Path('C:/out/d3d12/scenes.json'), 'd3d12', 'Debug')
         self.assertIn('-Draynium.native.dir=C:/stage/Debug', native_cmd)
-        self.assertNotIn('--graphicsBackend', native_cmd)
+        self.assertEqual('RAYNIUM_D3D12', native_cmd[native_cmd.index('--graphicsBackend') + 1])
         self.assertIn('build/classes/java/client', native_cmd[native_cmd.index('-cp') + 1])
 
 

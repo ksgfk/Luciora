@@ -2,14 +2,11 @@ package dev.raynium.harness;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.raynium.bridge.NativeRenderer;
-import dev.raynium.client.config.RayniumConfig;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
 import dev.raynium.client.terrain.TerrainCapture;
 import dev.raynium.diagnostics.RayniumTelemetry;
-import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.util.function.Consumer;
-import net.minecraft.client.Minecraft;
 
 /** Loaded exclusively when the Raynium core mod is present on the classpath. */
 final class RayniumCoreBridge {
@@ -29,11 +26,7 @@ final class RayniumCoreBridge {
         if (device instanceof RayniumGpuDevice raynium) {
             return raynium.backend().propertyValue();
         }
-        try {
-            return RayniumConfig.load(Minecraft.getInstance().gameDirectory.toPath()).backend().propertyValue();
-        } catch (IOException | RuntimeException ignored) {
-            return RayniumConfig.DEFAULT.backend().propertyValue();
-        }
+        return device.getDeviceInfo().backendName();
     }
 
     static Object activeNativeRenderer() {

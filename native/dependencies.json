@@ -1,0 +1,52 @@
+{
+  "packages": [
+    "fmt",
+    "magic_enum",
+    "eigen",
+    "sigslot",
+    "stdexec",
+    "spdlog",
+    "xxHash",
+    "yyjson",
+    "pugixml",
+    "mimalloc",
+    "Vulkan-Headers",
+    "volk",
+    "VulkanMemoryAllocator",
+    "DirectX-Headers",
+    "D3D12MemoryAllocator",
+    "googletest"
+  ],
+  "toolchains": {
+    "clang-cl": "clang-cl",
+    "msvc": "cl"
+  },
+  "cmake": {
+    "generator": "Ninja",
+    "options": {
+      "CMAKE_INSTALL_LIBDIR": "lib"
+    }
+  },
+  "configurations": {
+    "Debug": {
+      "crt": "MTd",
+      "runtimeLibrary": "MultiThreadedDebug",
+      "cmakeOptions": {
+        "CMAKE_CXX_STANDARD": "20"
+      },
+      "packageOptions": {
+        "mimalloc": {
+          "MI_OVERRIDE": "OFF"
+        }
+      }
+    },
+    "Release": {
+      "crt": "MT",
+      "runtimeLibrary": "MultiThreaded"
+    }
+  },
+  "profilerOptions": {
+    "CMAKE_POLICY_DEFAULT_CMP0091": "NEW",
+    "TRACY_MANUAL_LIFETIME": "ON"
+  }
+}

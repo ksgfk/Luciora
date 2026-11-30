@@ -6,9 +6,11 @@
 
 ## 生命周期与入口
 
-`Minecraft` 构造时，`RayniumBackendMixin` 将候选后端替换为一个 `RayniumGpuBackend`，并跳过原版 Vulkan 可用性探测。`RayniumGpuBackend.loadLibrary()` 读取游戏目录配置和 JVM 覆盖，定位 DLL，检查 native access 和构建身份，再用选定的后端及校验开关初始化环境。`createDevice` 建立 runtime、renderer 和 `RayniumGpuDevice`。游戏随后通过后端创建 SDL 窗口。`createSurface` 取得窗口的 HWND，首次 `configure` 创建 native 交换链。正常关闭时依次释放表面、设备、窗口和后端库。
+MC 26.3 的视频设置使用 `Options.preferredGraphicsBackend()` 创建图形 API 循环按钮。`PreferredGraphicsApiMixin` 在原版枚举的 Codec 初始化前加入 Raynium (D3D12) 和 Raynium (Vulkan)。按钮沿用原版保存和重启提示，选择写入游戏目录 `options.txt` 的 `preferredGraphicsBackend`，值为 `raynium_d3d12` 或 `raynium_vulkan`。
 
-核心模组 `raynium` 的 Fabric 客户端入口注册着色器资源重载监听器，Raynium 设备在重载应用阶段挂载本轮生效的包。核心 Mixin 按子系统分置在 `dev.raynium.client.mixin.{backend,terrain,world}`。原版参考入口 `runClientReference`（以及 `tools/benchmark.py` / `tools/validate_visual.py` 的参考模式）仅挂载独立开发/测试模组 `raynium-harness`（`src/harness`），不把核心 `raynium` 放入类路径，并以 `--graphicsBackend VULKAN` 启动原版后端。[构建与测试](../guide/build-test.md)
+启动时，`RayniumMixinPlugin` 通过与 native 加载器共用的检查确认 JVM 为 Windows x86-64、开发 stage 或模组内的清单可解析，且两份 DLL 存在并符合声明大小。检查通过才注册两个 Raynium 选项。检查未通过时保留原版枚举，从其他机器复制的 Raynium 偏好在 Minecraft 解码选项前映射为原版默认后端，显式强制 Raynium 则报告所选后端和平台原因。菜单检查不提取 DLL；加载时再校验完整散列。插件在转换游戏类前读取本次选择，启动参数 `--graphicsBackend` 优先。默认、OpenGL 与原版 Vulkan 仅应用选项扩展，候选后端、探测及回退交给 Minecraft。选中 Raynium 时才应用 backend、terrain、world 三组 Mixin，`RayniumBackendMixin` 提供对应的单个 Raynium 后端。`RayniumGpuBackend.loadLibrary()` 读取游戏目录配置和 JVM 覆盖，定位 DLL，检查 native access 和构建身份，再用选定的后端及校验开关初始化环境。`createDevice` 建立 runtime、renderer 和 `RayniumGpuDevice`。游戏随后通过后端创建 SDL 窗口。`createSurface` 取得窗口的 HWND，首次 `configure` 创建 native 交换链。正常关闭时依次释放表面、设备、窗口和后端库。
+
+核心模组通过 `ShaderManagerMixin` 接入着色器资源重载。核心 Mixin 按子系统分置在 `dev.raynium.client.mixin.{option,backend,terrain,world}`。原版参考入口 `runClientReference`（以及 `tools/benchmark.py` / `tools/validate_visual.py` 的参考模式）仅挂载独立开发/测试模组 `raynium-harness`（`src/harness`），不把核心 `raynium` 放入类路径，并以 `--graphicsBackend VULKAN` 启动原版后端。[构建与测试](../guide/build-test.md)
 
 ## 录制与呈现
 

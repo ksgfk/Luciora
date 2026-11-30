@@ -13,8 +13,13 @@ import org.lwjgl.sdl.SDLVideo;
 import org.slf4j.LoggerFactory;
 
 public final class RayniumGpuBackend implements GpuBackend {
+    private final NativeEnvironment.Backend backend;
     private RayniumConfig config;
     private NativeEnvironment environment;
+
+    public RayniumGpuBackend(NativeEnvironment.Backend backend) {
+        this.backend = backend;
+    }
 
     @Override
     public String getName() {
@@ -28,7 +33,7 @@ public final class RayniumGpuBackend implements GpuBackend {
         try {
             config = RayniumConfig.load(gameDir);
             var payload = new NativeLibraryLocator(gameDir, loader.getModContainer("raynium").orElseThrow()).locate().orElseThrow();
-            environment = new NativeEnvironment(payload, config.backend(), config.rhiValidation(), LoggerFactory.getLogger("raynium"));
+            environment = new NativeEnvironment(payload, backend, config.rhiValidation(), LoggerFactory.getLogger("raynium"));
         } catch (IOException | RuntimeException failure) {
             config = null;
             var error = new BackendCreationException("Cannot load Raynium: " + failure.getMessage(), BackendCreationException.Reason.PLATFORM_ERROR);

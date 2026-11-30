@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import dev.raynium.bridge.NativeEnvironment;
 import dev.raynium.bridge.NativeRenderer;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -26,7 +25,7 @@ class RayniumConfigTest {
         Path file = RayniumConfig.configPath(gameDir);
         assertTrue(Files.isRegularFile(file));
         String written = Files.readString(file, StandardCharsets.UTF_8);
-        assertTrue(written.contains("\"backend\": \"d3d12\""));
+        assertFalse(written.contains("\"backend\""));
         assertTrue(written.contains("\"rhiValidation\": false"));
         assertTrue(written.contains("\"terrainSubmission\": \"auto\""));
         assertTrue(written.contains("\"renderPipeline\": \"raynium:vanilla\""));
@@ -41,18 +40,15 @@ class RayniumConfigTest {
         Files.writeString(file, original, StandardCharsets.UTF_8);
 
         RayniumConfig fromFile = RayniumConfig.load(gameDir, key -> null);
-        assertEquals(NativeEnvironment.Backend.VULKAN, fromFile.backend());
         assertFalse(fromFile.rhiValidation());
         assertEquals(NativeRenderer.SubmissionMode.AUTO, fromFile.terrainSubmission());
         assertEquals("raynium:vanilla", fromFile.renderPipeline());
 
         Map<String, String> props = Map.of(
-            RayniumConfig.PROPERTY_BACKEND, "d3d12",
             RayniumConfig.PROPERTY_VALIDATION, "true",
             RayniumConfig.PROPERTY_TERRAIN_SUBMISSION, "indirect",
             RayniumConfig.PROPERTY_RENDER_PIPELINE, "fixture:world/forward");
         RayniumConfig overridden = RayniumConfig.load(gameDir, props::get);
-        assertEquals(NativeEnvironment.Backend.D3D12, overridden.backend());
         assertTrue(overridden.rhiValidation());
         assertEquals(NativeRenderer.SubmissionMode.INDIRECT, overridden.terrainSubmission());
         assertEquals("fixture:world/forward", overridden.renderPipeline());
@@ -89,8 +85,6 @@ class RayniumConfigTest {
     void failsFastOnInvalidPropertyOverrides() throws IOException {
         assertThrows(IllegalArgumentException.class,
                      () -> RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_RENDER_PIPELINE, "unqualified")::get));
-        assertThrows(IllegalArgumentException.class,
-                     () -> RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_BACKEND, "opengl")::get));
         assertThrows(IllegalArgumentException.class,
                      () -> RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_VALIDATION, "yes")::get));
         assertThrows(IllegalArgumentException.class,

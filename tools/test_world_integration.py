@@ -42,7 +42,7 @@ def probe_jar(path):
 def run(spec, probe, game, world, options, backend, configuration):
     game.mkdir()
     shutil.copyfile(options, game / 'options.txt')
-    write_raynium_config(game, backend=backend, rhi_validation=True)
+    write_raynium_config(game, rhi_validation=True)
     log_path = game / 'game.log'
     with ExitStack() as cleanup:
         link_region_storage(world, game / 'saves/probe', cleanup)
@@ -53,7 +53,7 @@ def run(spec, probe, game, world, options, backend, configuration):
                 'MC_DEBUG_ENABLED': 'true',
                 'MC_DEBUG_DONT_SAVE_WORLD': 'true',
             },
-            extra_program_args=['--gameDir', str(game), '--username', 'RayniumTest', '--quickPlaySingleplayer', 'probe'],
+            extra_program_args=['--graphicsBackend', 'RAYNIUM_' + backend.upper(), '--gameDir', str(game), '--username', 'RayniumTest', '--quickPlaySingleplayer', 'probe'],
             classpath_argfile=game / 'classpath.args',
         )
         with log_path.open('wb') as log:

@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.25)
 project(RayniumDebugDependency LANGUAGES C CXX)
 include(GNUInstallDirs)
-if(NOT WIN32 OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" OR
+if(NOT WIN32 OR NOT MSVC OR
    NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64" OR
    NOT CMAKE_BUILD_TYPE STREQUAL "Debug" OR
    NOT CMAKE_MSVC_RUNTIME_LIBRARY STREQUAL "MultiThreadedDebug")
-    message(FATAL_ERROR "Raynium Debug dependencies require Windows x64 MSVC /MTd.")
+    message(FATAL_ERROR "Raynium Debug dependencies require Windows x64 clang-cl or MSVC with /MTd.")
 endif()
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)

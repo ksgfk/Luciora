@@ -36,11 +36,10 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
 
-def write_raynium_config(game_dir, *, backend, rhi_validation, terrain_submission='auto', render_pipeline=None):
+def write_raynium_config(game_dir, *, rhi_validation, terrain_submission='auto', render_pipeline=None):
     config_path = Path(game_dir) / 'config/raynium.json'
     config_path.parent.mkdir(parents=True, exist_ok=True)
     write_json(config_path, {
-        'backend': backend,
         'rhiValidation': bool(rhi_validation),
         'terrainSubmission': terrain_submission,
         **({'renderPipeline': render_pipeline} if render_pipeline else {}),
@@ -236,8 +235,8 @@ def build_benchmark_command(spec, config, session, run, *, classpath_argfile=Non
         'raynium.benchmark.config': str(session / 'benchmark.json'),
     }
     extra_program_args = ['--gameDir', str(run), '--username', 'RayniumTest', '--quickPlaySingleplayer', 'benchmark']
-    if not is_raynium:
-        extra_program_args.extend(['--graphicsBackend', 'VULKAN'])
+    backend = 'RAYNIUM_' + config['backend'].upper() if is_raynium else 'VULKAN'
+    extra_program_args.extend(['--graphicsBackend', backend])
     return build_jvm_launch_command(
         spec,
         include_raynium=is_raynium,
@@ -331,7 +330,7 @@ def prepare_run(config, session):
     (run / 'options.txt').write_text(''.join(f'{key}:{value}\n' for key, value in options.items()), encoding='utf-8')
     shutil.copyfile(run / 'options.txt', session / 'options.txt')
     if config.get('renderer', 'raynium') == 'raynium':
-        write_raynium_config(run, backend=config['backend'], rhi_validation=False, terrain_submission=config['terrainSubmission'])
+        write_raynium_config(run, rhi_validation=False, terrain_submission=config['terrainSubmission'])
     write_json(session / 'benchmark.json', config)
     return run
 
@@ -346,8 +345,7 @@ def check_capture_tool(path):
     return expected
 
 
-def check_payload(session, profiler):
-    stage = ROOT / 'build/native/stage/windows-x86_64/Release'
+def check_payload(session, stage, profiler):
     current = read_json(stage / 'current.json')
     payload = stage / current['contentId']
     manifest = read_json(payload / 'native-manifest.json')
@@ -426,9 +424,9 @@ def run_benchmark(config):
                                      cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, **process_options())
             if build.wait(timeout=1800) != 0:
                 raise RuntimeError('Build failed; see build.log (dependencies must be prepared explicitly)')
-        if config['renderer'] == 'raynium':
-            check_payload(session, profiler)
         spec = read_json(LAUNCH_SPEC_PATH)
+        if config['renderer'] == 'raynium':
+            check_payload(session, Path(spec['nativeStageDirs']['Release']), profiler)
         environment = os.environ.copy()
         if profiler:
             with socket.socket() as reservation:

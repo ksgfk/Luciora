@@ -8,7 +8,7 @@ MC 26.3 负责窗口生命周期、世界更新、帧图和资源管理。Rayniu
 
 | 从哪里开始 | 数据流与职责 |
 | --- | --- |
-| `RayniumConfig`、`RayniumBackendMixin`、`RayniumGpuBackend` | 核心 Mixin 替换候选后端。Raynium 在加载后端时读取配置并初始化环境，随后创建设备和 renderer。原版参考入口仅加载测试模组并优先选择 Vulkan。 |
+| `RayniumConfig`、`RayniumBackendMixin`、`RayniumGpuBackend` | 视频设置保存下次启动的后端，仅选择 Raynium 时加载渲染 Mixin。Raynium 在加载后端时读取配置并初始化环境，随后创建设备和 renderer。原版参考入口仅加载测试模组并优先选择 Vulkan。 |
 | `RayniumGpuDevice`、`RayniumPrograms`、`BuiltinShaderPack` | 从实际设备取得能力，后台准备着色器及内置伴生实例化变体，在设备线程注册每条管线的固定状态。 |
 | `FrontendCommandEncoder`、`FrontendRenderPass` | 原版校验和整理绑定。后端将即时绘制、纹理操作、时间戳、世界锚点与上屏写入命令带。驻留地形、常驻实例和动态世界几何通过同批次的结构化描述符提交。 |
 | `RetainedTerrain`、`TerrainFeature` | 拦截原版地形暂存写入与二次准备。世界帧描述符持有地形视图，供 C++ 各阶段按页直接或间接绘制。 |

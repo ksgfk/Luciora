@@ -11,6 +11,9 @@ python=python
 # Parallel job count for CMake/Ninja native builds.
 parallel=8
 
+# Optional Windows native compiler override. The default is clang-cl.
+# rayniumNativeToolchain=msvc
+
 # Optional local RadRay checkout directory override.
 # radraySourceDir=
 
