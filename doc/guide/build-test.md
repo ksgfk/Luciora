@@ -5,7 +5,7 @@
 # 构建与测试
 
 以下命令在 Raynium 根目录执行。Java/IDEA 与 `local.properties` 设置见[开发环境](dev-environment.md)，配置命名与分层约束见[编码与工程规范](conventions.md)。
-普通 `build` 编译 Java、按需生成默认着色器包、执行常规 JUnit 与 Python 工具测试，生成 Java 模组 JAR。native DLL 通过单独的任务构建。
+普通 `build` 编译 Java、按需生成默认着色器包、执行常规 JUnit 与 Python 工具测试，生成 Java 模组 JAR。native 运行库通过单独的任务构建。
 payload、ABI、缓存和关闭顺序见[互操作与加载](../architecture/interop.md)。
 
 开发、验证与采样的按日期记录见[历史索引](../history/README.md#开发验证与采样记录)。
@@ -18,7 +18,7 @@ payload、ABI、缓存和关闭顺序见[互操作与加载](../architecture/int
 ```
 
 开发游戏目录默认为 `run/`，日志位于其 `logs/latest.log`，可在 `local.properties` 中通过 `gameRunDir` 调整。
-选中 Raynium 后端时需要 native payload。普通 `runClient` 不依赖 stage 任务，可使用 `'-Draynium.native.dir=<已有 stage 或快照目录>'` 指定已准备的 DLL；未指定时，加载器查找模组自带的 payload。需要一并构建 DLL 时运行 `runClientNative`。
+选中 Raynium 后端时需要 native payload。普通 `runClient` 不依赖 stage 任务，可使用 `'-Draynium.native.dir=<已有 stage 或快照目录>'` 指定已准备的运行库；未指定时，加载器查找模组自带的 payload。需要一并构建运行库时运行 `runClientNative`。
 
 原版参考入口独立于 native 构建与加载，仅挂载 `raynium-harness`（`src/harness`），类路径不包含核心 `raynium` 模组：
 
@@ -41,13 +41,13 @@ payload、ABI、缓存和关闭顺序见[互操作与加载](../architecture/int
 含 `debugEntries` 的场景在截图前等待期间将暂存线条批次按两个顶点对齐。线条着色器以顶点编号的奇偶性选择扩展方向，原版参考和 Raynium 的线条批次均从偶数顶点开始。
 设置 `animationMillis` 的场景在命令和资源重载完成后显式调用一次原版纹理 tick，使冻结世界也应用目标 sprite 帧与插值时刻；正常游戏与性能路线不启用此行为。
 设置 `guiGlyphs` 的场景在采集前重置原版字体图集。驱动解析列表中的本地化文本，按 Unicode 码点固定预烘焙顺序。当前暂停菜单和标题全景使用该配置。
-[validate_visual.py](../../tools/validate_visual.py) 在模式循环前仅调用一次 Gradle 完成构建并写出 `launch-spec.json`，默认复制存档并依次运行 `reference`/`d3d12`/`vulkan`，输出原图和放大差分图，并按 64 像素区域统计差异；差分步骤依赖 Pillow 和 NumPy，可用 `--compare-only` 重建差分。在 Windows 上指定 `--in-place-world` 时，各会话独立保存世界和玩家元数据，通过目录联接读取原存档的区块、实体和 POI 文件。脚本在会话期间持有原存档的 `session.lock`，并给游戏传入 `-DMC_DEBUG_ENABLED=true -DMC_DEBUG_DONT_SAVE_WORLD=true` 以禁用世界保存。`--tracy-images` 会向游戏传入 `--tracy`。[vanilla-effects.json](../../tools/validation/vanilla-effects.json) 包含特殊材质、内置后处理、屏幕覆盖与维度切换。
+[validate_visual.py](../../tools/validate_visual.py) 在模式循环前仅调用一次 Gradle 完成构建并写出 `launch-spec.json`，默认复制视觉夹具存档，运行原版参考和宿主支持的 Raynium 后端，输出原图和放大差分图，并按 64 像素区域统计差异；差分步骤依赖 Pillow 和 NumPy，可用 `--compare-only` 重建差分。指定 `--in-place-world` 时，各会话独立保存世界和玩家元数据，通过 Windows 目录联接或 Linux 符号链接读取原存档的区块、实体和 POI 文件。脚本在会话期间持有原存档的 `session.lock`，并给游戏传入 `-DMC_DEBUG_ENABLED=true -DMC_DEBUG_DONT_SAVE_WORLD=true` 以禁用世界保存。`--tracy-images` 会向游戏传入 `--tracy`。[vanilla-effects.json](../../tools/validation/vanilla-effects.json) 包含特殊材质、内置后处理、屏幕覆盖与维度切换。
 
 水下场景用 `waterVisionTicks` 固定玩家眼睛入水后的适应时间。原版按此输入计算水雾距离，截图结果中的 `waterVision` 记录实际适应值。
 
 联调 Fabric Mod 时可重复传入 `--mod <本地 JAR>`，依赖 JAR 一并传入。`--render-pipeline raynium:vanilla` 或 `--render-pipeline raynium:test_urp` 选择 Raynium 世界模式。[Visuality 场景](../../tools/validation/mod-visuality.json) 在同一相机位采集模型、经过自定义顶点消费者的模型及三种 Mod 粒子，结果记录动态顶点与粒子数。
 
-`python tools/test_mod_shader_compat.py` 单独运行 Debug 双后端合成 Mod 像素测试，检查两个设备均启用了 RHI 与驱动校验，遇到 native 告警或错误时返回失败。原始日志保存在 `build/verification/mod-shader-*/native.log`。
+`python tools/test_mod_shader_compat.py` 在宿主支持的每个后端运行 Debug 合成 Mod 像素测试，并从日志确认各后端均启用了 RHI 与驱动校验。遇到 native 告警或错误时脚本返回失败。原始日志保存在 `build/verification/mod-shader-*/native.log`。
 每个对照后端的 `<mode>/differences/report.json` 汇总通过数、失败图名，以及每张图和每个 64×64 超差块的统计。RGBA 任一通道相差超过 2 的像素计入 `pixelsAbove2`。双方中心像素的四个通道都落入对方 3×3 邻域的通道极值范围（含 ±2 容差）时，计为边缘抖动。
 
 如果全图经过上述检查只剩一个离群像素，门禁还会检查它是否符合纹素边界的特征。该像素的 RGB 通道差均须 ≤32，alpha 差须 ≤2，周围八邻域中的像素差均须 ≤2。在以它为中心的 7×7 范围内，两种中心颜色须各自在两张图的同一邻近位置出现，按完整 RGBA 匹配，容差为 ±2，且两图在该位置各通道的差也均须 ≤2。满足条件时，该像素计入 `edgeJitterPixels`，并用其子项 `texelBoundaryPixels` 单独标出。其余离群像素计入 `outlierPixels`。
@@ -83,14 +83,15 @@ python tools/test_world_integration.py --world <测试存档目录> --options <o
 
 ## 显式准备依赖
 
-Native 构建和默认包编译器使用 Vulkan SDK 的 SPIRV-Reflect 源码。安装含 `Source/SPIRV-Reflect/spirv_reflect.c`、同目录头文件和 `include/spirv/unified1/spirv.h` 的 SDK，并设置 `VULKAN_SDK` 指向其根目录。该库按构建配置静态链接，许可证随 native 载荷分发。
+Native 使用 Java 25、Python 3.10+、Git、CMake 3.25+ 和 Ninja。Python 的 `xxhash` 模块用于校验 v2 着色器字节码。Windows x64 使用 Visual Studio C++ x64 工具链，默认 clang-cl，Release 依赖配方使用 Visual Studio 2026 生成器。Linux x86-64 使用 GCC 或 Clang，并需要 pkg-config、Vulkan 开发文件及所启用的桌面协议开发包。GPU 验收还需要 Vulkan 驱动、校验层和桌面会话。
 
-需要 Windows x64、Java 25、Python 3.10+、Git、CMake 3.25 或以上、Ninja 和 Visual Studio C++ x64 工具链。默认编译器为 clang-cl，需要安装 Visual Studio 的 Windows C++ Clang 工具。锁定的 RadRay Release clang-cl 依赖配方使用 Visual Studio 2026 生成器。Java/Gradle 同步不下载 RadRay，native configure、build、stage 和游戏启动也不恢复第三方包。Python 构建环境需安装 `xxhash` 校验 v2 包的阶段字节码，可执行 `python -m pip install xxhash`。
+RadRay 与 SPIRV-Reflect 的版本由 `native/radray.lock.json` 和 `native/spirv-reflect.lock.json` 固定。两份源码位于 `external/`，构建与 IDE 同步均使用已恢复的本地输入。SPIRV-Reflect 随运行库和离线编译器静态链接。显式设置 `-DRAYNIUM_SPIRV_REFLECT_SOURCE=<path>` 可以使用本地源码覆盖。向原构建目录重新配置时传入 `-U RAYNIUM_SPIRV_REFLECT_SOURCE` 可恢复受管目录。
 
 在 Raynium 根目录执行：
 
 ```powershell
 python tools/fetch_radray.py restore
+python tools/fetch_spirv_reflect.py restore
 ```
 
 版本由 `native/radray.lock.json` 锁定，仓库为 `https://github.com/ksgfk/RadRay.git`，检出到忽略的 `external/RadRay/`。代理按 `--proxy` > `local.properties` 中的 `proxy` > 环境变量 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`（含小写名称）解析。三处均为空时，Git 沿用自身的网络配置。脚本直接管理该检出目录，遇到工作树修改、错误 origin 或非受管目录会停止。已有正确提交时不联网。`python tools/fetch_radray.py status` 只读；更新锁后显式 restore，不执行强制 checkout/reset/clean。
@@ -99,14 +100,14 @@ python tools/fetch_radray.py restore
 
 ```powershell
 python external/RadRay/tools/fetch_third_party.py restore
-python external/RadRay/tools/fetch_sdks.py restore --only radray_dxc
+python external/RadRay/tools/fetch_sdks.py restore --only radray_dxc --sdk-dir build/native-dependencies/windows-x86_64/SDKs
 python tools/build_dependencies.py --config Release
 python tools/build_dependencies.py --config Debug
 ```
 
 Release 依赖用于分发和生成默认着色器包。首次使用 `runClientNative` 时，准备 Release 着色器工具依赖和 Debug 运行时依赖。脚本默认选择 Debug，并使用 8 个并行任务。可用 `--parallel` 调整并行度，使用本地 RadRay 源码覆盖时传入 `--radray-source`。构建本身离线，缺少源码时停止。
-Debug 和 Release 配置都从 `RADRAY_DXC_ROOT` 发现 RadRayDXC，默认位置为 RadRay 源码树的 `SDKs/radray_dxc/extracted`。stage 同时收录主库与锁定的 DXC 伴生 DLL。离线工具和游戏内松散 HLSL 编译均使用该编译器。
-两种配置按 [Raynium 依赖配置](../../native/dependencies.json) 选择运行时和测试所需的包，包的源码路径、前置依赖和默认选项来自锁定 RadRay 的 catalog。Debug 使用 `/MTd`，SDK 位于 `build/native-dependencies/windows-x64-<clangcl|msvc>-mtd/`。Release 使用 `/MT`，SDK 沿用 RadRay 对应编译器的 `staticcrt` 三元组。两种配置的 mimalloc 行为见[构建身份与 payload](../architecture/interop.md#构建身份与-payload)。
+Debug 和 Release stage 均收录主库与锁定的 DXC 伴生库。离线工具和游戏内松散 HLSL 编译都使用该编译器。
+两种配置按 [Raynium 依赖配置](../../native/dependencies.json) 选择运行时和测试所需的包，包的源码路径、前置依赖和默认选项来自锁定 RadRay 的 catalog。Windows Debug 使用 `/MTd`，SDK 位于 `build/native-dependencies/windows-x64-<clangcl|msvc>-mtd/`。Release 使用 `/MT`，SDK 沿用 RadRay 对应编译器的 `staticcrt` 三元组。两种配置的 mimalloc 行为见[构建身份与 payload](../architecture/interop.md#构建身份与-payload)。
 
 使用 MSVC 时，依赖构建命令传入 `--toolchain msvc`，Gradle 传入 `-PrayniumNativeToolchain=msvc`。默认的 Debug 开发启动需要同一工具链的两套依赖：
 
@@ -126,6 +127,35 @@ python tools/build_dependencies.py --config Debug --toolchain msvc
 删除前解析并核对目标在构建输出目录内；不删除源码、下载 SDK 或游戏数据。
 启用 profiler 的配置按 [Tracy 与整段客户端采样](#tracy-与整段客户端采样) 准备 Tracy SDK。
 CMake 子进程使用隐藏控制台，使本地化 MSVC `/showIncludes` 与 Ninja 的依赖扫描使用同一输出代码页。
+
+### Linux 与 WSL2
+
+在 Ubuntu x86-64 安装开发包，并配置 JDK 25。Minecraft 旁白可另外使用系统的 `libflite1`。使用 WSLg 时，从同一 Linux 会话执行 Gradle 和 GPU 测试。Linux 默认使用 GCC，指定 Clang 时同时向依赖脚本传入 `--toolchain clang`、向 Gradle 传入 `-PrayniumNativeToolchain=clang`。
+
+```sh
+sudo apt-get install build-essential clang cmake ninja-build git pkg-config libvulkan-dev vulkan-validationlayers mesa-vulkan-drivers libx11-xcb-dev libxcb1-dev libwayland-dev libxkbcommon-dev python3-xxhash
+python3 tools/fetch_radray.py restore
+python3 tools/fetch_spirv_reflect.py restore
+python3 external/RadRay/tools/fetch_third_party.py restore
+python3 external/RadRay/tools/fetch_sdks.py restore --only radray_dxc --sdk-dir build/native-dependencies/linux-x86_64/SDKs
+python3 tools/build_dependencies.py --config Debug
+python3 tools/build_dependencies.py --config Release
+./gradlew test verifyShaderPack testShaderPackTools nativeStageDebug nativeStageRelease
+```
+
+CMake 可通过 `RADRAY_DXC_ROOT` 指定 SDK。默认先在 `build/native-dependencies/<platform>/SDKs/radray_dxc/extracted` 查找本平台的 DXC，再查找 RadRay 的 `SDKs/radray_dxc/extracted`。平台专用目录允许 Windows 与 WSL 共用同一工作树。Linux 的静态依赖位于 `build/native-dependencies/linux-x64-<gcc|clang>/<Config>/`。可用 `fetch_radray.py status` 和 `fetch_spirv_reflect.py status` 离线核对源码。
+
+```sh
+cmake -S native --preset linux-x64-debug -DRAYNIUM_BUILD_TESTS=ON
+cmake --build build/native/linux-x64-gcc/Debug --target test_raynium_terrain
+ctest --test-dir build/native/linux-x64-gcc/Debug --output-on-failure
+SDL_VIDEO_DRIVER=x11 ./gradlew vulkanSurfaceTestDebug nativeTestDebug
+SDL_VIDEO_DRIVER=wayland ./gradlew vulkanSurfaceTestDebug nativeTestDebug
+python3 tools/test_mod_shader_compat.py
+python3 tools/test_shader_origins.py
+```
+
+Linux 默认开启 `RAYNIUM_ENABLE_X11` 和 `RAYNIUM_ENABLE_WAYLAND`。需要单协议或无窗口构建时，向 CMake 传入对应的 `-D…=OFF`。使用 `-B <独立构建目录>` 可以同时保留多个配置。X11 运行时由 SDL 适配层按需打开 `libX11-xcb.so.1`。
 
 ## 生成默认着色器包
 
@@ -155,7 +185,7 @@ python tools/update_shader_catalog.py build/vanilla
 - Debug 任务链：`nativeConfigureDebug → nativeBuildDebug → nativeStageDebug → runClientNative`（`nativeConfigure` / `nativeBuild` / `nativeStage` 为指向 Debug 的轻量别名）。
 - Release 任务链：`nativeConfigureRelease → nativeBuildRelease → nativeStageRelease → runClientNativeRelease`。
 
-脚本沿用已有的 Visual Studio x64 开发环境，在普通终端或 IDEA 中通过 `vswhere` 找到 C++ 安装并读取 `VsDevCmd` 环境，只影响子进程。CMake/Ninja 负责 native 增量编译。
+Windows 脚本沿用已有的 Visual Studio x64 开发环境，在普通终端或 IDEA 中通过 `vswhere` 找到 C++ 安装并读取 `VsDevCmd` 环境，只影响子进程。CMake/Ninja 负责 native 增量编译。
 
 可在 IDEA 中建立调用 `:runClientNative` 的 Gradle 运行配置，或从 Gradle 面板运行同名任务。Loom 为 `client` 与 `clientNative` 声明了 IDE 运行配置。生成配置时执行 `ideaSyncTask`。直接启动 JVM 前，先执行 `generateShaderPack nativeStageDebug`，确保启动类路径包含 `build/generated/shader-pack/`。
 
@@ -175,13 +205,13 @@ Raynium 后端通过游戏的 RenderPearl 入口创建窗口与设备；原版�
 
 Debug 默认启用 RadRay RHI 检查。`rhiValidation`（`-Draynium.rhi.validation=true`）显式启用 native 驱动诊断，默认 `false`；性能对比应记录配置且固定视点、RT 尺寸和场景。
 图形后端加载时通过 `rn_init_env` 准备环境。D3D12 在此创建 factory，并在请求驱动诊断时启用调试层。也可通过 `.\gradlew.bat nativeTestDebug '-Draynium.rhi.validation=true'` 验证。
-启动日志中的 `Raynium native loaded from` 报告来源和实际 DLL 路径，`Native ABI=` 开头的一行记录 ABI、build ID、RadRay 身份、dirty、配置、CRT 与工具链。
-Debug CRT 为 MTd，Release 为 MT；静态分配器随 bridge 加载与卸载。当前要求 ABI 32，导出清单见 `tools/native.py`。
+启动日志中的 `Raynium native loaded from` 报告来源和实际动态库路径，`Native ABI=` 开头的一行记录 ABI、build ID、RadRay 身份、dirty、配置、CRT 与工具链。
+Windows 的 Debug CRT 为 MTd、Release 为 MT，Linux 使用 gnu；静态分配器随 bridge 加载与卸载。当前要求 ABI 33，导出清单见 `tools/native.py`。
 `Raynium runtime created` 表示设备与队列完成。GUI 和世界的实际显示须通过窗口观察；F2 使用原版文件写入保存 native 主颜色目标，全景入口通过独立尺寸离屏帧输出，纹理导出使用按子资源请求读回。
 
 ## 自动跑图与性能采样
 
-`tools/benchmark.py` 先准备每场独立的游戏目录、选项及会话配置，再单次调用 Gradle 执行 `harnessClasses` 和 `writeLaunchSpec`。Raynium 场次在准备时写入核心配置，构建时另执行 `classes`、`clientClasses` 和 `nativeStageRelease`，使用 Release/MT。脚本随后直接启动游戏 JVM，通过 Windows 目录联接打开原存档，由 Minecraft 持有会话锁。游戏保存和场景命令会写回原存档，结束后脚本移除联接。`renderer=vanilla` 要求 `backend=vulkan`。各场均关闭驱动校验，Tracy 和 JFR 的脚本默认值均为关闭。游戏等待指定的 `playerMode`（默认 `spectator`）及实际帧后预热，再沿路线移动。
+`tools/benchmark.py` 先准备每场独立的游戏目录、选项及会话配置，再单次调用 Gradle 执行 `harnessClasses` 和 `writeLaunchSpec`。Raynium 场次在准备时写入核心配置，构建时另执行 `classes`、`clientClasses` 和 `nativeStageRelease`，使用当前平台的 Release 快照。脚本随后直接启动游戏 JVM，通过 Windows 目录联接或 Linux 符号链接打开原存档，由 Minecraft 持有会话锁。游戏保存和场景命令会写回原存档，结束后脚本移除联接。`renderer=vanilla` 要求 `backend=vulkan`。各场均关闭驱动校验，Tracy 和 JFR 的脚本默认值均为关闭。游戏等待指定的 `playerMode`（默认 `spectator`）及实际帧后预热，再沿路线移动。
 
 先按本机实际存档与选项文件调整示例配置。`benchmark.example.json` 显式开启了 JFR，下列主采样命令覆盖该设置。
 
@@ -197,11 +227,11 @@ python tools/benchmark.py --config tools/benchmark.example.json --profiler --tra
 `tools/validation/create_benchmark_scenes.py --world <存档> --options <选项文件> --output <构建目录>` 为实体密集、粒子与透明密集、GUI/画中画三个场景各生成原版 Vulkan、Raynium Vulkan、Raynium D3D12 三份配置，共九份。请使用测试专用存档，重复布景会清理平台上的方块以及已加载且带有 `raynium_bench` 标签的实体。正式输入使用 1920×1080、32 区块、60 秒预热和 240 秒路线。`--smoke` 将预热与路线缩短到 2/8 秒，仅用于检查驱动和场景，不能作为性能验收结果。
 
 产物位于 `outputDir` 的独立时间目录，包含配置、构建/游戏日志、`client-result.json`、`summary.json`、`frames.csv` 与 `gpu.csv`；native 运行另保存 payload 清单，诊断按开关保存 `session.tracy`/`session.jfr`。脚本检查路线完成和资源关闭；诊断额外检查采集器退出和文件保存。
-`frames.csv` 的 native 指标按本世界帧的实际批次汇总，包括上传字节、驻留几何记录与绘制、即时绘制和绑定数。即时绘制含 GUI 和后处理。原版缺少的 native 指标为 -1。`javaPrepareNs` 计量提交前封存瞬态内存的时间，`nativeCallNs` 计量 Java 进入命令带提交到该方法返回的时间。`nativeSyncWaitNs` 汇总同一测量帧内显式等待和轮询 `rn_wait_submit` 的墙钟时间，单位为纳秒。原版帧记为 -1。`renderWallNs` 涵盖整帧渲染。几何池容量和 Windows 进程显存分别采样。
+`frames.csv` 的 native 指标按本世界帧的实际批次汇总，包括上传字节、驻留几何记录与绘制、即时绘制和绑定数。即时绘制含 GUI 和后处理。原版缺少的 native 指标为 -1。`javaPrepareNs` 计量提交前封存瞬态内存的时间，`nativeCallNs` 计量 Java 进入命令带提交到该方法返回的时间。`nativeSyncWaitNs` 汇总同一测量帧内显式等待和轮询 `rn_wait_submit` 的墙钟时间，单位为纳秒。原版帧记为 -1。`renderWallNs` 涵盖整帧渲染。几何池容量和进程显存分别采样。
 客户端按实际样本分配每列最多 4096 行的数组块，在路线配置的采样容量内记录测量区间，结束后写文件及计算最近秩 p50/p95/p99。`clientFrameInterval` 包括两次帧入口之间的客户端工作，`renderWall` 是 `renderFrame` 的 CPU 侧墙钟时间；它包含等待，不等于线程忙碌时间。Windows 线程 CPU 计数粒度较粗，只报告总量并保留原始列。native 另返回槽等待、资源准备、RDG RunFrame 和呈现时间；RDG RunFrame 包含建图、准备、录制及提交，不与参考 renderer 的不同职责阶段直接等同。
 Raynium 的测量批次另写入 `frame-slot-memory.csv`，每行带 Java 帧号、提交序号和帧槽索引。`linearOverflowCallsPerBatch` 汇总线性溢出申请次数；可按 CSV 的帧号定位峰值。staging 与动态上传页的已用量含对齐填充，容量含槽内保留页。
 
-Raynium 按提交序号将批次计时归入录制该批的 Java 帧，所有批次都返回有效计时后才记入该帧的 GPU 样本。原版参考使用 `TimerQuery` 的已完成结果，并保留实际样本数量。进程内存由 Windows 进程计数器轮询，summary 保存峰值工作集、提交量和采样私有内存；GPU Process Memory 计数器按客户端 PID 汇总适配器的专用、共享和提交量采样峰值，同时保存有效样本数；不可用时记录原因，不用零代替。它们是操作系统进程计数，与 native 几何池预留/已分配容量分别报告。客户端保存区间分配量及 GC 次数/时间。普通游戏帧不开启这些测量。
+Raynium 按提交序号将批次计时归入录制该批的 Java 帧，所有批次都返回有效计时后才记入该帧的 GPU 样本。原版参考使用 `TimerQuery` 的已完成结果，并保留实际样本数量。Windows 读取进程计数器，Linux 读取 /proc 中的进程内存，summary 保存各接口提供的进程内存指标；Windows 的 GPU Process Memory 计数器按客户端 PID 汇总适配器的专用、共享和提交量采样峰值，同时保存有效样本数；不可用时记录原因，不用零代替。它们是操作系统进程计数，与 native 几何池预留/已分配容量分别报告。Linux 从 `/proc/<pid>/fdinfo` 的 DRM 客户端记录读取驻留显存。无此接口时有效显存样本数为零。客户端保存区间分配量及 GC 次数/时间。普通游戏帧不开启这些测量。
 
 ### 真实跑图环境预设
 
@@ -216,10 +246,10 @@ Raynium 按提交序号将批次计时归入录制该批的 Java 帧，所有批
 `-Praynium.build.profiler=true` 是唯一保留的 Native 构建变体开关，启用 native Tracy 标记（默认 `false`）；对应 `tools/native.py configure --profiler` 和 CMake `RAYNIUM_ENABLE_PROFILER`。开关计入构建身份，清单记录 `profilerEnabled`，开启时 stage 包含 Tracy 许可证。
 先用 `python external/RadRay/tools/fetch_third_party.py restore --only tracy` 准备源码。基础依赖已就绪时运行
 `python tools/build_dependencies.py --config Release --profiler-only`（Debug 使用 `--config Debug`）。需要同时构建基础依赖和 Tracy 时，使用 `--profiler`。
-脚本显式离线构建所选工具链和配置的静态 CRT Tracy SDK，位于 `build/native-dependencies/tracy/<clang-cl|msvc>/<配置>/sdk/`。
+脚本显式离线构建所选平台、工具链和配置的静态 Tracy SDK，位于 `build/native-dependencies/tracy/<platform>/<toolchain>/<配置>/sdk/`。
 Tracy 源码或配方升级后，准备命令加 `--clean` 清理并重建所选配置的 build 与 SDK。
 当前锁定依赖使用 Tracy 0.15.0，客户端为静态、on-demand、仅 localhost，关闭广播和 crash handler。
-专用 SDK 开启 delayed init/manual lifetime：合法环境创建前启动，创建失败时清理，环境销毁后、FFM 卸载 DLL 前停止并回收线程。
+专用 SDK 开启 delayed init/manual lifetime：合法环境创建前启动，创建失败时清理，环境销毁后、FFM 卸载运行库前停止并回收线程。
 `native/cmake/profiler-dependency/CMakeLists.txt` 显式向 Tracy client 及其导出 target 添加 `TRACY_DELAYED_INIT`；
 不能仅传同名 CMake 变量，因为当前第三方 CMake 没有将它声明为编译选项。依赖脚本使用独立的 `build-manual-lifetime/` 构建目录。
 它不使用上游默认 SDK 的静态析构退出方式，避免在 Windows loader lock 内等待 Tracy 工作线程。
@@ -263,9 +293,9 @@ JFR 包含 JVM 执行采样、GC 等事件；`dev.raynium.TerrainFrame` 按实�
 .\gradlew.bat packageNativeMod
 ```
 
-该任务依赖普通 Loom `jar`（只打包 `src/main` 与 `src/client`，不含 `src/harness`）与独立的 `nativeStageRelease` 链。MC 26.3 当前使用未混淆的 `net.fabricmc.fabric-loom`，其 Java 产物就是本工程 `jar`；没有调用不存在的 `remapJar`。分发产物为 `build/libs/raynium-<version>-windows-x86_64.jar`，普通 Java JAR 保留。
+该任务依赖普通 Loom `jar`（只打包 `src/main` 与 `src/client`，不含 `src/harness`）与独立的 `nativeStageRelease` 链。MC 26.3 当前使用未混淆的 `net.fabricmc.fabric-loom`，其 Java 产物就是本工程 `jar`；没有调用不存在的 `remapJar`。分发产物为 `build/libs/raynium-<version>-<platform>.jar`，普通 Java JAR 保留。
 
-打包时，`tools/native.py package` 要求 stage 清单中的 RadRay 版本匹配锁文件，拒绝输入 JAR 的签名、重复条目和预留的 native 路径。它先写临时 JAR，再运行与 `verify` 相同的成品校验，成功后才发布。成品校验检查模组 ID、着色器包、重复条目、清单中的干净 Release/MT 和关闭 profiler 标志，以及所列 DLL 与许可证的长度和哈希。锁文件比对在打包阶段执行。
+打包时，`tools/native.py package` 要求 stage 清单中的 RadRay 版本匹配锁文件，拒绝输入 JAR 的签名、重复条目和预留的 native 路径。它先写临时 JAR，再运行与 `verify` 相同的成品校验，成功后才发布。成品校验检查模组 ID、着色器包、重复条目、清单中的干净 Release 和平台 CRT 和关闭 profiler 标志，以及所列动态库与许可证的长度和哈希。锁文件比对在打包阶段执行。
 包内容、许可证位置和调试文件边界见[构建身份与 payload](../architecture/interop.md#构建身份与-payload)。
 
 单独检查已经生成的包，不触发构建；与 `packageNativeMod` 联合执行时，校验排在打包之后：
@@ -274,8 +304,15 @@ JFR 包含 JVM 执行采样、GC 等事件；`dev.raynium.TerrainFrame` 按实�
 .\gradlew.bat verifyNativePackage
 ```
 
-将最终的 `-windows-x86_64.jar` 放入客户端 mods 目录，并给启动器的游戏 JVM 设置 `--enable-native-access=ALL-UNNAMED`。无开发目录参数时，loader 自动解包并加载内置 DLL。Raynium 自身分发许可证仍未选择；当前收集的是 RadRay 与 native 依赖许可证。
-主库使用静态 CRT 和 mimalloc。伴生 DXC 的动态 CRT 导入单独记录，系统与显卡驱动依赖由运行环境提供。
+将对应平台的分发包或双平台合并包放入客户端 mods 目录，并给启动器的游戏 JVM 设置 `--enable-native-access=ALL-UNNAMED`。无开发目录参数时，loader 自动解包并加载内置运行库。Raynium 自身分发许可证仍未选择；当前收集的是 RadRay 与 native 依赖许可证。
+Windows 主库使用静态 CRT 和 mimalloc。伴生 DXC 的动态 CRT 导入单独记录，系统与显卡驱动依赖由运行环境提供。
+
+同时具备两个平台的 Release stage 时，可用同一个普通 Java JAR 组装合并包。将下列路径的 `<version>` 替换为工程版本。公共许可证按路径和内容去重，校验覆盖两份平台清单。
+
+```sh
+python3 tools/native.py package --input-jar build/libs/raynium-<version>.jar --output-jar build/libs/raynium-<version>-universal.jar --stage build/native/stage/windows-x86_64/clang-cl/Release --stage build/native/stage/linux-x86_64/gcc/Release
+python3 tools/native.py verify --input-jar build/libs/raynium-<version>-universal.jar
+```
 
 ## Java 与 RHI 测试
 
@@ -311,11 +348,11 @@ Java 测试位于 `src/test/java/`，通过 Gradle `Test` 任务使用 JUnit Jup
 | `NativeTerrainFadeTest` | 在 D3D12 和 Vulkan 上读回三层地形颜色及 OIT 各阶段附件，比较淡入中点、完成、关闭、近处豁免与时钟边界的像素。 |
 | `vulkanSurfaceTestDebug` / `vulkanSurfaceTestRelease` | 真实 Vulkan 设备上的 WSI 恢复、设备丢失后的表面释放与交换链销毁、两批在途时的紧邻字节与查询槽发布。门控测试在 AcquireNext 暂停时核对冷资源创建、已提交批次的 Fence 等待及后续绘制的像素。 |
 
-`test` 排除 `native` 标签，随标准 `check/build` 运行，使用生成的默认着色器包和 JVM native access。`nativeTestDebug` / `nativeTestRelease` 是标准 Gradle `Test` 任务，只包含 `native` 标签；它们复用 `testClasses`，分别依赖 `nativeStageDebug` + `vulkanSurfaceTestDebug` 与 `nativeStageRelease` + `vulkanSurfaceTestRelease`，在构建/stage 完成后启动测试 JVM。依赖仍须显式准备，执行需要 Windows x64 和 D3D12/Vulkan 驱动；缺少设备或 DLL 时明确失败，不跳过。
+`test` 排除 `native` 标签，随标准 `check/build` 运行，使用生成的默认着色器包和 JVM native access。`nativeTestDebug` / `nativeTestRelease` 是标准 Gradle `Test` 任务，只包含 `native` 标签；它们复用 `testClasses`，分别依赖 `nativeStageDebug` + `vulkanSurfaceTestDebug` 与 `nativeStageRelease` + `vulkanSurfaceTestRelease`，在构建/stage 完成后启动测试 JVM。依赖仍须显式准备，Windows 运行 D3D12 与 Vulkan，Linux 运行 Vulkan。设备或运行库缺失会使相应测试失败。
 
-`vulkanSurfaceTestDebug` / `vulkanSurfaceTestRelease` 共用固定 `/MT` 的 `buildVulkanSurfaceTestLayer` 产物，位于 `build/native/vulkan-surface-test/<clang-cl|msvc>/`。独立测试 JVM 通过 `-Draynium.test.surface-layer=<path>` 与 Vulkan 层环境变量注入指定错误。`nativeTestDebug` / `nativeTestRelease` 通过 `buildD3D12TestGateDebug` / `buildD3D12TestGateRelease` 构建对应配置的测试 DLL。材质重载用例在真实图形队列上设置等待，检查新批已提交且旧 fence 仍未完成，再解除等待并读回两代像素。原生发行载荷收录主库和伴生 DXC。
+`vulkanSurfaceTestDebug` / `vulkanSurfaceTestRelease` 使用 `buildVulkanSurfaceTestLayer` 构建的 Vulkan 测试层。独立 JVM 通过 `raynium.test.surface-layer` 加载测试层并注入故障。`buildQueueGateDebug` / `buildQueueGateRelease` 构建配套的队列门控库。Windows 使用共享 D3D12 Fence，Linux 在支持 OpaqueFd 的设备间导入时间线信号量。缺少 OpaqueFd 能力时仅跳过该外部句柄场景，层内时间线门控继续验证在途重载。
 
-专用参数及帧上传/录制单元测试是可选 CMake 目标。CTest fixture 通过 Gradle 生成同一份默认包。已准备匹配 CRT 的 GTest 和默认包编译依赖后，在 x64 开发终端执行：
+专用参数及帧上传/录制单元测试是可选 CMake 目标。CTest fixture 通过 Gradle 生成同一份默认包。`raynium_mod_shader_compat` 在真实设备运行 Mod 像素用例。仅执行 C++ 参数与录制用例时，向 CTest 传入 `-E raynium_mod_shader_compat`。已准备匹配 CRT 的 GTest 和默认包编译依赖后，在 x64 开发终端执行：
 
 ```powershell
 cmake --preset win-x64-debug -S native -DRAYNIUM_BUILD_TESTS=ON
@@ -339,9 +376,9 @@ RadRay standalone 的测试依赖需在该 checkout 显式准备，包括 GTest�
 
 native 测试 JVM 使用 Java 25、`--enable-native-access=ALL-UNNAMED` 与指定配置的 stage 路径。仅一个 worker，禁用 JUnit 并行；每个 runtime 的创建和销毁在同一线程，错误线程用例从额外线程调用预期被拒绝的创建、渲染或关闭。GPU/驱动状态不属于普通 Gradle 输入，因此 `nativeTestDebug` / `nativeTestRelease` 每次显式执行，不使用 up-to-date 或构建缓存结果。
 
-JUnit `@TempDir` 管理每个用例的 DLL 缓存目录。测试 fixture 和 try-with-resources 保证断言失败时也先释放 native runtime 和环境，再卸载 DLL，最后清理临时目录。用例无顺序依赖，测试观测与句柄跟踪仅存在于测试源码，不加入生产对象。
+JUnit `@TempDir` 管理每个用例的动态库缓存目录。测试 fixture 和 try-with-resources 保证断言失败时也先释放 native runtime 和环境，再卸载运行库，最后清理临时目录。用例无顺序依赖，测试观测与句柄跟踪仅存在于测试源码，不加入生产对象。
 
-`nativeTest*` 需要 D3D12/Vulkan 设备；开启 driver validation 还需要对应诊断组件及 Vulkan validation layer。
+`nativeTest*` 按宿主使用 D3D12 或 Vulkan 设备。开启驱动校验时还需要对应诊断组件或 Vulkan 校验层。
 `NativeCaptureTest` 提供离屏像素读回断言；其余呈现及 validation 检查覆盖提交与资源合法性。视觉工具从独立原版配置生成相同输入的 PNG 对照，采集和差分保存在输出目录；提交通过不能替代逐项视觉审查。
 原生诊断日志与 JUnit 结果一起检查；实际 MC 加载、渲染及生命周期单独运行。
 
@@ -371,7 +408,7 @@ install 复制 bridge、伴生 DXC 和构建元数据。完成直接构建后，
 
 `gradle/native.gradle` 调度 `native{Configure,Build,Stage}{Debug,Release}` 和默认包生成。Native 编译的增量判断由 CMake/Ninja 负责。
 Debug 的 CMake 目录为 `build/native/windows-x64-<clangcl|msvc>-mtd/Debug/`，Release 为 `build/native/windows-x64-<clangcl|msvc>-staticcrt/Release/`。
-DLL 与构建元数据在各自 `bin/`，上游 `radrayruntime.lib` 位于该配置的 `radray/_build/<Config>/` 子目录。
+Linux 的目录为 `build/native/linux-x64-<gcc|clang>/<Config>/`。动态库与构建元数据在各自 `bin/`，RadRay 静态库位于该配置的 `radray/_build/<Config>/` 子目录。
 不要同时向同一配置目录执行 configure/build/stage；构建完成后再执行测试，不并行运行构建与测试。
 `nativeTestDebug` 与 `nativeTestRelease` 使用各自独立的报告和结果目录，支持连续验收而无须手工备份报告。
 stage 内容布局、库依赖限制与加载缓存见[构建身份与 payload](../architecture/interop.md#构建身份与-payload)。

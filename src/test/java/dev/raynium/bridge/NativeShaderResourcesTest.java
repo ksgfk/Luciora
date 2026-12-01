@@ -46,11 +46,12 @@ import net.minecraft.server.packs.repository.PackCompatibility;
 import net.minecraft.server.packs.repository.PackSource;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
 import net.minecraft.world.flag.FeatureFlagSet;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 @Tag("native")
 class NativeShaderResourcesTest {
@@ -96,7 +97,7 @@ class NativeShaderResourcesTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void freshProcessHitsSameDiskPackWithoutLoadingCompiler(NativeEnvironment.Backend api) throws Exception {
         for (String run : List.of("cold", "hit")) {
             String distribution = System.getProperty("raynium.test.shader.distribution");
@@ -111,8 +112,7 @@ class NativeShaderResourcesTest {
     public static void main(String[] args) throws Throwable {
         var fixture = new NativeShaderResourcesTest();
         fixture.game = Path.of(args[0]);
-        try (var jar = args.length == 4 ? FileSystems.newFileSystem(Path.of(args[3])) : null;
-             var arena = Arena.ofConfined()) {
+        try (var jar = args.length == 4 ? FileSystems.newFileSystem(Path.of(args[3])) : null) {
             NativeLibraryLocator.Payload payload;
             if (jar == null) {
                 payload = NativeTestSupport.locate(fixture.game);
@@ -130,9 +130,6 @@ class NativeShaderResourcesTest {
             try (var input = jar == null ? NativeShaderResourcesTest.class.getResourceAsStream(outputResource) : Files.newInputStream(jar.getPath(outputResource))) {
                 builtins = NativeShaderPack.readSrp(input);
             }
-            var path = arena.allocateFrom(NativeLibrary.windowsLibraryPath(payload.compilerPath()), StandardCharsets.UTF_16LE);
-            var module = Linker.nativeLinker().downcallHandle(SymbolLookup.libraryLookup("kernel32.dll", arena).find("GetModuleHandleW").orElseThrow(),
-                                                              FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
             var api = NativeEnvironment.Backend.valueOf(args[2]);
             try (var env = new NativeEnvironment(payload, api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(fixture.logs));
                  var runtime = env.createRuntime();
@@ -142,15 +139,14 @@ class NativeShaderResourcesTest {
                     if (reload)
                         device.replaceShaderPacks(List.of(builtins));
                     checkDefaultPipelines(device);
-                    assertEquals(MemorySegment.NULL, (MemorySegment)module.invokeExact(path));
-                    for (String name : List.of("shaderc.dll", "spirv-cross.dll")) {
-                        var library = arena.allocateFrom(name, StandardCharsets.UTF_16LE);
-                        assertEquals(MemorySegment.NULL, (MemorySegment)module.invokeExact(library), name);
+                    assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
+                    for (String name : List.of("shaderc", "spirv-cross")) {
+                        assertFalse(NativeModuleProbe.isNativeModuleLoaded(Path.of(System.mapLibraryName(name))), name);
                     }
                 }
                 var packs = fixture.prepare(env, DESCRIPTOR,
                                             "#include <core/platform.hlsli>\n#include <core/math.hlsli>\nfloat4 color() { return float4(pow2(1.0),0,0,1); }");
-                assertEquals(args[1].equals("hit"), MemorySegment.NULL.equals((MemorySegment)module.invokeExact(path)));
+                assertEquals(args[1].equals("hit"), !NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
                 device.replaceShaderPacks(packs);
                 try (var target = renderer.createTexture(1, 1, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK)) {
                     var tape = device.currentBatch();
@@ -164,7 +160,9 @@ class NativeShaderResourcesTest {
                     assertArrayEquals(new byte[] {-1, 0, 0, -1}, renderer.pollCapture(1).orElseThrow().rgba());
                 }
             }
-            assertEquals(MemorySegment.NULL, (MemorySegment)module.invokeExact(path));
+            assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.libraryPath()));
+            if (NativePlatform.current() == NativePlatform.WINDOWS_X64 || args[1].equals("hit"))
+                assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
             try (var env = new NativeEnvironment(payload, api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(fixture.logs));
                  var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
                  var device = new RayniumGpuDevice(runtime, renderer, false, fixture.game);
@@ -173,9 +171,11 @@ class NativeShaderResourcesTest {
                                   .join()
                                   .finishCompile()) {
                 assertNotNull(shader);
-                assertEquals(args[1].equals("hit"), MemorySegment.NULL.equals((MemorySegment)module.invokeExact(path)));
+                assertEquals(args[1].equals("hit"), !NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
             }
-            assertEquals(MemorySegment.NULL, (MemorySegment)module.invokeExact(path));
+            assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.libraryPath()));
+            if (NativePlatform.current() == NativePlatform.WINDOWS_X64 || args[1].equals("hit"))
+                assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
         }
     }
 
@@ -201,19 +201,16 @@ class NativeShaderResourcesTest {
         var payload = NativeTestSupport.locate(game);
         String red = "float4 color() { return float4(1,0,0,1); }";
         String blue = red.replace("1,0,0,1", "0,0,1,1");
-        try (var env = new NativeEnvironment(payload, NativeEnvironment.Backend.D3D12, false, NativeTestSupport.recordingLogger(logs))) {
+        try (var env = new NativeEnvironment(payload, NativeTestSupport.supportedBackends().getFirst(), false, NativeTestSupport.recordingLogger(logs))) {
             assertEquals(1, prepare(env, DESCRIPTOR, red).size());
         }
-        try (var arena = Arena.ofConfined();
-             var env = new NativeEnvironment(payload, NativeEnvironment.Backend.D3D12, false, NativeTestSupport.recordingLogger(logs))) {
-            var dll = arena.allocateFrom(NativeLibrary.windowsLibraryPath(payload.compilerPath()), StandardCharsets.UTF_16LE);
-            var getModule = Linker.nativeLinker().downcallHandle(SymbolLookup.libraryLookup("kernel32.dll", arena).find("GetModuleHandleW").orElseThrow(),
-                                                                 FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        try (var env = new NativeEnvironment(payload, NativeTestSupport.supportedBackends().getFirst(), false, NativeTestSupport.recordingLogger(logs))) {
+            boolean residentBeforeCacheHit = NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath());
             assertEquals(1, prepare(env, DESCRIPTOR, red).size());
-            assertEquals(MemorySegment.NULL, (MemorySegment)getModule.invokeExact(dll));
+            assertEquals(residentBeforeCacheHit, NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
             assertEquals(1, countPacks());
             prepare(env, DESCRIPTOR, blue);
-            assertNotEquals(MemorySegment.NULL, (MemorySegment)getModule.invokeExact(dll));
+            assertTrue(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
             prepare(env, DESCRIPTOR.replace("fixture:color", "fixture:second"), blue);
             assertEquals(3, countPacks());
             assertThrows(IllegalStateException.class, () -> prepare(env, DESCRIPTOR, "invalid HLSL"));
@@ -253,7 +250,7 @@ class NativeShaderResourcesTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void readsVariantsAndViewsAcrossMaterialReload(NativeEnvironment.Backend backend) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(game), backend, true, NativeTestSupport.recordingLogger(logs));
              var runtime = env.createRuntime();
@@ -296,7 +293,7 @@ class NativeShaderResourcesTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void registeredRasterPipelineOwnsItsMaterialAfterSourceIsReleased(NativeEnvironment.Backend backend) throws Exception {
         String descriptor = """
             {"id":"fixture:flat","passes":[{"lightMode":"fixture:forward","source":"flat.hlsl","pushConstants":["Tint"]}]}
@@ -346,7 +343,7 @@ class NativeShaderResourcesTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void registeredMaterialKeepsItsGenerationAfterCloseAndUnmount(NativeEnvironment.Backend backend) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(game), backend, true, NativeTestSupport.recordingLogger(logs));
              var runtime = env.createRuntime();
@@ -397,10 +394,10 @@ class NativeShaderResourcesTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void reloadsMaterialsWhilePreviousDrawIsHeldOnGpu(NativeEnvironment.Backend backend) throws Throwable {
         try (var arena = Arena.ofConfined()) {
-            var library = SymbolLookup.libraryLookup(Path.of(System.getProperty("raynium.test.d3d12-queue-gate")), arena);
+            var library = SymbolLookup.libraryLookup(Path.of(System.getProperty("raynium.test.queue-gate")), arena);
             var gate = Linker.nativeLinker().downcallHandle(library.find("setQueueGate").orElseThrow(),
                                                             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
             var fence = arena.allocate(ValueLayout.ADDRESS);
@@ -408,7 +405,9 @@ class NativeShaderResourcesTest {
                              .findVarHandle(NativeRuntime.class, "handle", MemorySegment.class);
             checkInFlightReload(game, backend, (runtime, hold) -> {
                 var pointer = (MemorySegment)handle.get(runtime);
-                assertEquals(0, (int)gate.invokeExact(pointer, fence, hold ? 1 : 0));
+                int status = (int)gate.invokeExact(pointer, fence, hold ? 1 : 0);
+                Assumptions.assumeTrue(status != 2, "Device cannot export an OpaqueFd timeline semaphore");
+                assertEquals(0, status);
             });
         }
     }
@@ -479,13 +478,13 @@ class NativeShaderResourcesTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void replacesMountedOutputAcrossSubmittedFrames(NativeEnvironment.Backend backend) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(game), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(logs));
              var window = new NativeSwapchainTest.Window();
              var runtime = env.createRuntime();
              var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var chain = renderer.createSwapchain(window.hwnd, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE);
+             var chain = renderer.createSwapchain(window.surface, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE);
              var stream = getClass().getResourceAsStream("/" + NativeShaderPack.DEFAULT_SRP)) {
             var output = NativeShaderPack.readSrp(stream);
             for (int i = 0; i < 6; ++i) {

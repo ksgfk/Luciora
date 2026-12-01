@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 
+from host_platform import link_directory, supported_backends, unlink_directory
 from benchmark import (
     LAUNCH_SPEC_PATH,
     ROOT,
@@ -18,7 +19,7 @@ from benchmark import (
     locked_world,
     process_options,
     read_json,
-    terminate_tree,
+    terminate_process_tree,
     write_json,
     write_raynium_config,
 )
@@ -77,13 +78,11 @@ def build_artifacts(output, modes, configuration):
             if build.wait(timeout=1800) != 0:
                 raise RuntimeError(f'Build failed; see {output / "build.log"}')
     finally:
-        terminate_tree(build)
+        terminate_process_tree(build)
     return read_json(LAUNCH_SPEC_PATH)
 
 
 def link_region_storage(world, save, cleanup):
-    import _winapi
-
     cleanup.enter_context(locked_world(world))
     for directory, folders, files in os.walk(world):
         source = Path(directory)
@@ -92,8 +91,8 @@ def link_region_storage(world, save, cleanup):
         for folder in tuple(folders):
             if folder in {'region', 'poi', 'entities'}:
                 link = target / folder
-                _winapi.CreateJunction(str(source / folder), str(link))
-                cleanup.callback(link.rmdir)
+                link_directory(source / folder, link)
+                cleanup.callback(unlink_directory, link)
                 folders.remove(folder)
         for name in files:
             if name not in {'session.lock', 'level.dat_old'}:
@@ -164,7 +163,7 @@ def capture_session(world, options, scenes, output, mode, configuration, validat
             raise RuntimeError(f'{mode} failed: {detail}')
         check_capture_log((session / 'game.log').read_text(encoding='utf-8', errors='replace'))
     finally:
-        terminate_tree(process)
+        terminate_process_tree(process)
     print(f'Completed {mode}: {count} captures', flush=True)
 
 
@@ -292,14 +291,14 @@ def main():
     parser.add_argument('--options', type=Path)
     parser.add_argument('--scenes', type=Path, default=ROOT / 'tools/validation/vanilla-scenes.json')
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--modes', nargs='+', choices=['reference', 'd3d12', 'vulkan'], default=['reference', 'd3d12', 'vulkan'])
+    parser.add_argument('--modes', nargs='+', choices=['reference', *supported_backends()], default=['reference', *supported_backends()])
     parser.add_argument('--configuration', choices=['Debug', 'Release'], default='Debug')
     parser.add_argument('--mod', type=Path, action='append', default=[], help='Install this Fabric mod JAR in each isolated game directory')
     parser.add_argument('--render-pipeline', choices=['raynium:vanilla', 'raynium:test_urp'])
     parser.add_argument('--no-validation', action='store_true')
     parser.add_argument('--tracy-images', action='store_true', help='Exercise explicit Minecraft Tracy image capture')
     parser.add_argument('--compare-only', action='store_true')
-    parser.add_argument('--in-place-world', action='store_true', help='Link original region data read-only and isolate session metadata on Windows')
+    parser.add_argument('--in-place-world', action='store_true', help='Link original region data read-only and isolate session metadata')
     parser.add_argument('--max-edge-jitter', type=int, default=16, help='Maximum edge-jitter pixels per image (default: 16)')
     parser.add_argument('--enforce-gate', action='store_true', help='Exit with status 1 if any image fails comparison')
     args = parser.parse_args()

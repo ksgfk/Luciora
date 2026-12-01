@@ -1176,7 +1176,9 @@ TEST(TerrainHotSlotFastPath, PackedAndWideRangesMatchEveryFaceMask) {
                     }
                 }
                 ASSERT_EQ(actual.size(), reference.size());
-                if (!actual.empty()) EXPECT_EQ(std::memcmp(actual.data(), reference.data(), actual.size() * sizeof(actual[0])), 0);
+                if (!actual.empty()) {
+                    EXPECT_EQ(std::memcmp(actual.data(), reference.data(), actual.size() * sizeof(actual[0])), 0);
+                }
             }
         }
     }

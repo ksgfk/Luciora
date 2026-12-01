@@ -6,6 +6,10 @@
 
 本文记录当前代码树与构建配置已落地的工程约定。仓库级通用红线见根 [AGENTS](../../AGENTS.md)，命令执行与验证入口见[构建与测试](build-test.md)。
 
+## 平台边界
+
+C++ 的窗口句柄、线程唤醒与 UTF-8 路径规则由 `raynium::platform` 封装。C++ 平台分支使用 `radray/platform.h` 导出的宏，公共 C ABI 头保持 C 兼容。Java bridge 通过 `NativePlatform` 选择载荷、工具和后端，SDL 属性读取归 `client.renderpearl.SdlNativeSurface`。Python 构建和验收脚本通过 `tools/host_platform.py` 获取平台名称、工具链和系统操作。
+
 ## 模块与源码集分层
 
 仓库按物理源码集隔离生产模组与开发测试驱动：
@@ -59,7 +63,7 @@
   - 类型与函数/方法使用 `PascalCase`，编译期 `constexpr` 常量使用 `kPascalCase`。
   - 禁止默认构造后再调 `Init()` 的二段式构造；可失败构造统一使用 `static Create(...)`。
 - **文件配对与外提**：
-  - `.h` 与 `.cpp` 保持同名 1:1 配对（`device_info.{h,cpp}`、`exception.{h,cpp}`、`resource_handles.{h,cpp}` 等）；`abi/runtime_handle.h`、`session/frame_plan.h` 与 `tape/raster_records.h` 为纯模板/协议数据头。
+  - `.h` 与 `.cpp` 保持同名 1:1 配对（`device_info.{h,cpp}`、`exception.{h,cpp}`、`resource_handles.{h,cpp}` 等）；`session/frame_plan.h` 与 `tape/raster_records.h` 为纯模板/协议数据头。
   - 头文件自包含所需 `#include`；非模板、非 `constexpr`、非 `= default` 的函数与方法统一外提至同名 `.cpp`。
   - 避免在函数内引入共享 `static const` 对象（如临时 `GpuDeviceCapabilities` 直接栈上默认构造）。
 

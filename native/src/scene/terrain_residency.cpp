@@ -679,7 +679,7 @@ void ImportGeometryUpload(GeometryUpload& upload, radray::RDGBuilder& graph) {
         +[](const Copies& data, radray::RDGCopyPassContext& ctx) noexcept {
             const auto from = ctx.ResolveBuffer(data.Src);
             auto srcOffset = from.Offset;
-            size_t rangeCount = 0;
+            [[maybe_unused]] size_t rangeCount = 0;
             for (const auto& target : data.Targets) {
                 radray::RDGBufferSlice to;
                 {
@@ -1102,9 +1102,9 @@ bool TerrainResidency::PrepareFrame(
 
     frame.Instances = activeInstances;
     radray::array<size_t, 3> visibleCounts{};
-    uint64_t totalBuiltBatches = 0;
-    uint64_t totalBuiltRecords = 0;
-    uint64_t uploadedIndirectBytes = 0;
+    [[maybe_unused]] uint64_t totalBuiltBatches = 0;
+    [[maybe_unused]] uint64_t totalBuiltRecords = 0;
+    [[maybe_unused]] uint64_t uploadedIndirectBytes = 0;
 
     {
         const auto eye = ComputeTerrainEye(f);

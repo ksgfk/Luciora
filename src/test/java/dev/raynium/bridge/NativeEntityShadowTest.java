@@ -1,7 +1,6 @@
 package dev.raynium.bridge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
@@ -10,7 +9,6 @@ import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.IndexType;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
@@ -28,7 +26,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -40,7 +37,7 @@ import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 @Tag("native")
 class NativeEntityShadowTest {
@@ -121,13 +118,13 @@ class NativeEntityShadowTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void immediateAndInstancedShadowsMatchVanillaForwardAndWaveletOutputs(NativeEnvironment.Backend api) throws Exception {
         checkWorldStages(api, false);
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void immediateAndInstancedParticlesMatchVanillaForwardAndWaveletOutputs(NativeEnvironment.Backend api) throws Exception {
         checkWorldStages(api, true);
     }

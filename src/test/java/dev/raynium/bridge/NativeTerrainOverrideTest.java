@@ -32,7 +32,7 @@ import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.LoggerFactory;
 
 @Tag("native")
@@ -86,7 +86,7 @@ class NativeTerrainOverrideTest {
         """;
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void residentDrawUsesLiveGlobalsTransformAndFade(NativeEnvironment.Backend backend) throws Exception {
         var terrain = Identifier.parse("minecraft:core/terrain");
         for (var policy : List.of(NativeRenderer.SubmissionMode.DIRECT, NativeRenderer.SubmissionMode.INDIRECT)) {
@@ -184,7 +184,7 @@ class NativeTerrainOverrideTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void classicTranslucentOverrideBlendsDisjointSectionsInDrawOrder(NativeEnvironment.Backend backend) throws Exception {
         var terrain = Identifier.parse("minecraft:core/terrain");
         String vertex = """

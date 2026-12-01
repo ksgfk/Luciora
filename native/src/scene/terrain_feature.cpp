@@ -267,7 +267,7 @@ bool TerrainFeature::Record(radray::gpu::GraphicsCommandEncoder& enc) const {
     enc.SetScissor(Scissor);
     radray::InlineVector<radray::MeshShaderParameterBinding, 3> passSets;
     for (uint32_t group = 0; group < ParameterSets.size(); ++group)
-        if (ParameterSets[group]) passSets.push_back({group, ParameterSets[group]});
+        if (ParameterSets[group]) passSets.push_back({group, ParameterSets[group], {}});
     radray::MeshPassSubmitArgs submitArgs{};
     submitArgs.ParameterSets = {passSets.data(), passSets.size()};
     submitArgs.InstanceStream = radray::gpu::VertexBufferBinding{1, FrameVertexView(InstanceSlice)};

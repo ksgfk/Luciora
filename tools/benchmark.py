@@ -1,8 +1,7 @@
 """Measure isolated Release scenes; opt into Tracy/JFR for separate diagnostic runs."""
 
 import argparse
-import ctypes
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from datetime import datetime
 import json
 import math
@@ -15,11 +14,13 @@ import subprocess
 import sys
 import time
 from gpu_memory import GpuMemory
+from host_platform import (HOST, capture_connected, file_lock, link_directory, process_memory,
+                           process_options, supported_backends, terminate_process_tree, unlink_directory)
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCH_SPEC_PATH = ROOT / 'build/native/launch-spec.json'
 DEFAULTS = {
-    'outputDir': str(ROOT / 'build/benchmarks'), 'backend': 'd3d12',
+    'outputDir': str(ROOT / 'build/benchmarks'), 'backend': supported_backends()[0],
     'warmupSeconds': 20, 'startupTimeoutSeconds': 180, 'shutdownTimeoutSeconds': 60,
     'captureTimeoutSeconds': 120, 'width': 1280, 'height': 720,
     'renderDistance': 32, 'simulationDistance': 8, 'jfrEnabled': False, 'terrainSubmission': 'auto',
@@ -124,8 +125,8 @@ def load_config(path, capture_override=None, *, profiler_override=None, renderer
     for key in ('tracyCapture', 'optionsFile'):
         if key in config and (key != 'tracyCapture' or config['profilerEnabled']) and not Path(config[key]).is_file():
             raise ValueError(f'{key} does not exist: {config[key]}')
-    if config['backend'] not in ('d3d12', 'vulkan'):
-        raise ValueError('backend must be d3d12 or vulkan')
+    if config['backend'] not in supported_backends():
+        raise ValueError(f'Unsupported benchmark backend {config["backend"]!r} for {HOST.id}; choose from {supported_backends()}')
     if config['terrainSubmission'] not in ('auto', 'direct', 'indirect'):
         raise ValueError('terrainSubmission must be auto, direct or indirect')
     if config['renderer'] not in ('raynium', 'vanilla'):
@@ -165,44 +166,9 @@ def load_config(path, capture_override=None, *, profiler_override=None, renderer
     return config
 
 
-def process_options():
-    if os.name != 'nt':
-        return {}
-    startup = subprocess.STARTUPINFO()
-    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startup.wShowWindow = subprocess.SW_HIDE
-    return {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW,
-            'startupinfo': startup}
-
-
-def process_memory(pid):
-    class Counters(ctypes.Structure):
-        _fields_ = [('cb', ctypes.c_ulong), ('PageFaultCount', ctypes.c_ulong)] + [
-            (name, ctypes.c_size_t) for name in ('PeakWorkingSetSize', 'WorkingSetSize', 'QuotaPeakPagedPoolUsage',
-                'QuotaPagedPoolUsage', 'QuotaPeakNonPagedPoolUsage', 'QuotaNonPagedPoolUsage', 'PagefileUsage', 'PeakPagefileUsage', 'PrivateUsage')]
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-    kernel.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
-    kernel.OpenProcess.restype = ctypes.c_void_p
-    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-    query = ctypes.WinDLL('psapi').GetProcessMemoryInfo
-    query.argtypes = [ctypes.c_void_p, ctypes.POINTER(Counters), ctypes.c_ulong]
-    query.restype = ctypes.c_int
-    handle = kernel.OpenProcess(0x410, False, pid)
-    if not handle:
-        return None
-    try:
-        values = Counters(); values.cb = ctypes.sizeof(values)
-        if not query(handle, ctypes.byref(values), values.cb):
-            return None
-        return {'peakWorkingSetBytes': values.PeakWorkingSetSize, 'peakCommitBytes': values.PeakPagefileUsage,
-                'sampledPrivateBytes': values.PrivateUsage}
-    finally:
-        kernel.CloseHandle(handle)
-
-
 def gradle_command(*arguments):
     java_home = os.environ.get('JAVA_HOME')
-    java = str(Path(java_home) / 'bin/java.exe') if java_home else shutil.which('java')
+    java = str(Path(java_home) / 'bin' / HOST.executable_name('java')) if java_home else shutil.which('java')
     if not java:
         raise RuntimeError('Java is missing; configure JAVA_HOME or PATH')
     # Invoke the wrapper main directly so paths never pass through cmd.exe expansion.
@@ -248,70 +214,23 @@ def build_benchmark_command(spec, config, session, run, *, classpath_argfile=Non
     )
 
 
-def terminate_tree(process):
-    if process is None or process.poll() is not None:
-        return
-    if os.name == 'nt':
-        subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=False, **process_options())
-    else:
-        process.kill()
-    process.wait(timeout=30)
-
-
-def capture_connected(pid, port):
-    # A read-only TCP table query avoids depending on Tracy's buffered console output.
-    # MIB_TCPTABLE_OWNER_PID: count, then six DWORDs per IPv4 row.
-    size = ctypes.c_ulong(0)
-    query = ctypes.WinDLL('iphlpapi').GetExtendedTcpTable
-    query.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong), ctypes.c_int,
-                      ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
-    query.restype = ctypes.c_ulong
-    for _ in range(4):
-        table = ctypes.create_string_buffer(size.value) if size.value else None
-        status = query(table, ctypes.byref(size), False, socket.AF_INET, 5, 0)
-        if status == 122:  # ERROR_INSUFFICIENT_BUFFER; table may grow between calls.
-            continue
-        if status:
-            raise OSError(status, 'Cannot inspect Tracy TCP connection')
-        rows = memoryview(table).cast('B')
-        count = int.from_bytes(rows[:4], 'little')
-        for index in range(count):
-            offset = 4 + index * 24
-            state, local_address, local_port, remote_address, remote_port, owner = [
-                int.from_bytes(rows[offset + i:offset + i + 4], 'little') for i in range(0, 24, 4)]
-            if owner == pid and state == 5 and socket.ntohs(remote_port & 0xffff) == port:
-                return True
-        return False
-    return False
-
-
 @contextmanager
 def locked_world(world):
-    # Minecraft locks the whole file; an overlapping byte detects an active game.
-    import msvcrt
-    with (world / 'session.lock').open('a+b') as lock:
-        lock.seek(0)
+    with ExitStack() as cleanup:
         try:
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            cleanup.enter_context(file_lock(world / 'session.lock', java_lock=True))
         except OSError as error:
-            raise RuntimeError('Source world is in use; close it before benchmarking') from error
-        try:
-            yield
-        finally:
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            raise RuntimeError('Source world is in use or cannot be locked') from error
+        yield
 
 
 def prepare_run(config, session):
     world = Path(config['world'])
     run = session / 'game'
-    import _winapi
-
     saves = run / 'saves'
     saves.mkdir(parents=True)
     with locked_world(world):
-        _winapi.CreateJunction(str(world), str(saves / 'benchmark'))
+        link_directory(world, saves / 'benchmark')
     options = {}
     if 'optionsFile' in config:
         for line in Path(config['optionsFile']).read_text(encoding='utf-8').splitlines():
@@ -349,12 +268,12 @@ def check_payload(session, stage, profiler):
     current = read_json(stage / 'current.json')
     payload = stage / current['contentId']
     manifest = read_json(payload / 'native-manifest.json')
-    if manifest.get('configuration') != 'Release' or manifest.get('crt') != 'MT' or manifest.get('profilerEnabled') is not profiler:
+    if manifest.get('configuration') != 'Release' or manifest.get('platform') != HOST.id or manifest.get('crt') != HOST.crt('Release') or manifest.get('profilerEnabled') is not profiler:
         raise RuntimeError('Staged payload configuration, CRT or profiler identity does not match the measurement')
     shutil.copyfile(payload / 'native-manifest.json', session / 'native-manifest.json')
 
 
-def check_result(session, game_code, capture_code, jfr_enabled, profiler=True, renderer='raynium', backend='d3d12'):
+def check_result(session, game_code, capture_code, jfr_enabled, profiler=True, renderer='raynium', backend=supported_backends()[0]):
     if game_code != 0 or capture_code != 0:
         raise RuntimeError(f'Process failed: game={game_code}, Tracy={capture_code}')
     client = read_json(session / 'client-result.json')
@@ -403,8 +322,6 @@ def check_result(session, game_code, capture_code, jfr_enabled, profiler=True, r
 
 
 def run_benchmark(config):
-    if os.name != 'nt':
-        raise RuntimeError('This benchmark currently requires Windows x64')
     profiler = config['profilerEnabled']
     version = check_capture_tool(Path(config['tracyCapture'])) if profiler else None
     session = Path(config['outputDir']) / datetime.now().strftime('%Y%m%d-%H%M%S-%f')
@@ -508,25 +425,25 @@ def run_benchmark(config):
                 game.wait(timeout=config['shutdownTimeoutSeconds'])
             except subprocess.TimeoutExpired:
                 summary['forcedGameTermination'] = True
-                terminate_tree(game)
+                terminate_process_tree(game)
         if capture is not None and capture.poll() is None:
             try:
                 capture.wait(timeout=config['captureTimeoutSeconds'] if (session / 'capture.ready').exists() else 2)
             except subprocess.TimeoutExpired:
                 summary['forcedCaptureTermination'] = True
-                terminate_tree(capture)
+                terminate_process_tree(capture)
     finally:
         if gpu_memory is not None:
             summary['gpuMemorySamples'] = gpu_memory.samples
             if not gpu_memory.samples:
                 summary['gpuMemoryUnavailable'] = 'GPU Process Memory counters returned no valid samples for this client'
             gpu_memory.close()
-        terminate_tree(build)
-        terminate_tree(game)
-        terminate_tree(capture)
+        terminate_process_tree(build)
+        terminate_process_tree(game)
+        terminate_process_tree(capture)
         link = session / 'game/saves/benchmark'
         if link.is_dir() and link.resolve() == Path(config['world']):
-            link.rmdir()
+            unlink_directory(link)
         summary['finishedAt'] = datetime.now().astimezone().isoformat()
         write_json(session / 'summary.json', summary)
     return 0 if summary['status'] == 'completed' else 1

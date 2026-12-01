@@ -18,7 +18,6 @@ from validate_visual import (
 
 
 class VisualInputTest(unittest.TestCase):
-    @unittest.skipUnless(sys.platform == 'win32', 'Windows save junctions')
     def test_original_regions_are_linked_and_metadata_is_isolated(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

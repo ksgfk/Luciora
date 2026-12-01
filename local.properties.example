@@ -6,12 +6,12 @@
 # proxy=http://127.0.0.1:10808
 
 # Python executable used by Gradle native/shader tasks.
-python=python
+# python=python
 
 # Parallel job count for CMake/Ninja native builds.
 parallel=8
 
-# Optional Windows native compiler override. The default is clang-cl.
+# Native compiler override. Windows supports clang-cl (default) and msvc. Linux supports gcc (default) and clang.
 # rayniumNativeToolchain=msvc
 
 # Optional local RadRay checkout directory override.

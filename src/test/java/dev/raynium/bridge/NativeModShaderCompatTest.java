@@ -12,7 +12,6 @@ import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
@@ -33,7 +32,7 @@ import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 @Tag("native")
 class NativeModShaderCompatTest {
@@ -87,7 +86,7 @@ class NativeModShaderCompatTest {
         }
         """);
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void pointSpritesRespectIndicesSlotsInstancesAndTargetExtent(NativeEnvironment.Backend backend) throws Exception {
         var def = NativeRenderPearlTest.pushPipeline()
                       .withPrimitiveTopology(PrimitiveTopology.POINTS)
@@ -156,7 +155,7 @@ class NativeModShaderCompatTest {
         void main(){ vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);gl_Position=vec4(p*2-1,0,1);gl_PointSize=2; }
         """;
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void drawsDynamicBoneAndNestedStructArrays(NativeEnvironment.Backend backend) throws Exception {
         var layout = BindGroupLayout.builder().withUniform("Scene", UniformType.UNIFORM_BUFFER).build();
         var def = NativeRenderPearlTest.pushPipeline().withBindGroupLayout(layout).build();
@@ -202,7 +201,7 @@ class NativeModShaderCompatTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void blendsQuadAgainstSampledSceneDepth(NativeEnvironment.Backend backend) throws Exception {
         var layout = BindGroupLayout.builder().withUniform("SceneDepth", UniformType.COMBINED_IMAGE_SAMPLER).build();
         var def = NativeRenderPearlTest.pushPipeline().withPrimitiveTopology(PrimitiveTopology.QUADS).withBindGroupLayout(layout).withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT)).build();
@@ -249,7 +248,7 @@ class NativeModShaderCompatTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void samplesArrayIntegerAndDepthViews(NativeEnvironment.Backend backend) throws Exception {
         var samplerNames = new String[] {"Layer", "Face", "Signed", "Unsigned", "Depth"};
         var layout = BindGroupLayout.builder();

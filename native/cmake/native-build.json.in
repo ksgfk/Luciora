@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "platform": "windows-x86_64",
-  "abiVersion": 32,
+  "platform": "@RAYNIUM_PLATFORM@",
+  "abiVersion": @RAYNIUM_ABI_VERSION@,
   "abiInfoSize": 240,
   "buildId": "@RAYNIUM_BUILD_ID@",
   "radrayCommit": "@RAYNIUM_RADRAY_REVISION@",

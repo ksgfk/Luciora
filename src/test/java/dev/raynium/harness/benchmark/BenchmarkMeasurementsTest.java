@@ -58,9 +58,9 @@ class BenchmarkMeasurementsTest {
                 entry.set(ValueLayout.JAVA_INT, 8, i == 1 ? 0 : 1);
                 entry.set(ValueLayout.JAVA_LONG, 16, i == 1 ? 0 : 3_000_000L + i);
                 entry.set(ValueLayout.JAVA_LONG, 24, (i + 1) * 100L);
-                entry.set(ValueLayout.JAVA_LONG, 80, 11 + i);   // terrain_records
-                entry.set(ValueLayout.JAVA_LONG, 104, 21 + i);  // bind_calls
-                entry.set(ValueLayout.JAVA_LONG, 112, 31 + i);  // vertex_capacity
+                entry.set(ValueLayout.JAVA_LONG, 80, 11 + i);  // terrain_records
+                entry.set(ValueLayout.JAVA_LONG, 104, 21 + i); // bind_calls
+                entry.set(ValueLayout.JAVA_LONG, 112, 31 + i); // vertex_capacity
             }
             measurements.expect(1);
             measurements.expect(2);

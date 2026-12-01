@@ -3,14 +3,13 @@
 #include <filesystem>
 
 #include <radray/logger.h>
-#include <radray/text_encoding.h>
+#include <raynium/platform/utf8_path.h>
 
 namespace raynium {
 LazyShaderCompiler::LazyShaderCompiler(std::string_view path) : _path(path) {}
 
 radray::unique_ptr<LazyShaderCompiler> LazyShaderCompiler::Create(std::string_view path) {
-    auto wide = radray::ToWideChar(path);
-    if (!wide || !std::filesystem::path(wide->c_str()).is_absolute()) {
+    if (!platform::AbsoluteUtf8Path(path)) {
         RADRAY_ERR_LOG("Shader compiler requires an absolute UTF-8 library path");
         return nullptr;
     }

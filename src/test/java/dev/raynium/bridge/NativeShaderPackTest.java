@@ -22,7 +22,7 @@ import java.util.zip.CRC32;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 @Tag("native")
 class NativeShaderPackTest {
     @TempDir
@@ -41,7 +41,7 @@ class NativeShaderPackTest {
         buffer.putInt(12, (int)crc.getValue());
     }
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void rejectsMalformedPacksAndAllowsRetry(NativeEnvironment.Backend backend) throws Exception {
         try (var environment = new NativeEnvironment(NativeTestSupport.locate(gameDirectory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = environment.createRuntime()) {
@@ -78,7 +78,7 @@ class NativeShaderPackTest {
         }
     }
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void requiresTerrainAndOutputFamiliesAndBindings(NativeEnvironment.Backend backend) throws Exception {
         try (var environment = new NativeEnvironment(NativeTestSupport.locate(gameDirectory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = environment.createRuntime()) {
@@ -102,7 +102,7 @@ class NativeShaderPackTest {
         }
     }
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void descriptorFailureClearsOutputAndRejectsAbi10Layout(NativeEnvironment.Backend backend) throws Throwable {
         try (var abi = new NativeTestSupport(gameDirectory); var arena = Arena.ofConfined()) {
             abi.envDesc.set(JAVA_INT, 4, backend == NativeEnvironment.Backend.D3D12 ? 1 : 2);
@@ -119,7 +119,7 @@ class NativeShaderPackTest {
         }
     }
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void rejectsUnknownOrConflictingSubmissionFlags(NativeEnvironment.Backend backend) throws Throwable {
         try (var abi = new NativeTestSupport(gameDirectory); var arena = Arena.ofConfined()) {
             abi.envDesc.set(JAVA_INT, 4, backend == NativeEnvironment.Backend.D3D12 ? 1 : 2);

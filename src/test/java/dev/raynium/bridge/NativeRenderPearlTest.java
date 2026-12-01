@@ -70,7 +70,7 @@ import org.joml.Vector4fc;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.LoggerFactory;
 @Tag("native")
 class NativeRenderPearlTest {
@@ -156,7 +156,7 @@ class NativeRenderPearlTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void cachedOverrideAndPushConstantsReachEveryPixel(NativeEnvironment.Backend api) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
@@ -292,7 +292,7 @@ class NativeRenderPearlTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void preservesFragmentCoordinatesFacingAndSignedTexels(NativeEnvironment.Backend api) throws Exception {
         var layout = BindGroupLayout.builder().withUniform("Rows", UniformType.COMBINED_IMAGE_SAMPLER).withUniform("Faces", UniformType.TEXEL_BUFFER, GpuFormat.R8_SINT).build();
         var id = Identifier.parse("raynium:coordinates");
@@ -377,7 +377,7 @@ class NativeRenderPearlTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void roundTripsUnalignedGpuTextureTransfer(NativeEnvironment.Backend api) throws IOException {
         var pixels = ByteBuffer.allocateDirect(5 * 4 * Integer.BYTES).order(ByteOrder.nativeOrder());
         for (int y = 0; y < 4; ++y)
@@ -408,7 +408,7 @@ class NativeRenderPearlTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void samplesTheRequestedSpriteMipFromInitialUniformData(NativeEnvironment.Backend api) throws IOException {
         var mipOne = spriteConstants(1);
         var mipZero = spriteConstants(0);
@@ -470,7 +470,7 @@ class NativeRenderPearlTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void interpolatesAtlasFramesFromNonzeroFirstVertexAfterShaderOverride(NativeEnvironment.Backend api) throws IOException {
         var pipeline = RenderPipelines.ANIMATE_SPRITE_INTERPOLATE;
         var vertex = pipeline.getShaders().get(ShaderType.VERTEX);
@@ -525,7 +525,7 @@ class NativeRenderPearlTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void guiReplacementUsesItsActiveUniformGroup(NativeEnvironment.Backend api) throws Exception {
         String descriptor = """
             {"id":"raynium:gui","passes":[{"lightMode":"raynium:immediate","source":"gui.hlsl"}]}
@@ -569,7 +569,7 @@ class NativeRenderPearlTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void glslIncludesAndSharedUniformsSurviveDiskReload(NativeEnvironment.Backend api) throws Exception {
         var id = Identifier.parse("fixture:gui");
         var pipeline = RenderPipeline.builder(RenderPipelines.GUI_SNIPPET).withLocation(id).withVertexShader(id).withFragmentShader(id).withShaderDefine("TINT").withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
@@ -643,7 +643,7 @@ class NativeRenderPearlTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void guiFamilySamplesModulatesAndDiscards(NativeEnvironment.Backend api) throws Exception {
         var solid = RenderPipeline.builder(RenderPipelines.GUI_SNIPPET).withLocation(Identifier.parse("raynium:gui_solid_test")).withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
         var textured = RenderPipeline.builder(RenderPipelines.GUI_TEXTURED_SNIPPET).withLocation(Identifier.parse("raynium:gui_texture_test")).withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
@@ -713,7 +713,7 @@ class NativeRenderPearlTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void fastTrackRequiresOriginalPipelineAndActiveResourceOwners(NativeEnvironment.Backend api) throws Exception {
         var original = RenderPipelines.ENTITY_SOLID;
         var clone = RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET).withLocation(original.getLocation()).withBindGroupLayout(BindGroupLayouts.SAMPLER1).withColorTargetState(ColorTargetState.DEFAULT).build();
@@ -751,7 +751,7 @@ class NativeRenderPearlTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void registersVanillaPipelinesAndReplaysDrawsThroughTheFrontend(NativeEnvironment.Backend api) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());

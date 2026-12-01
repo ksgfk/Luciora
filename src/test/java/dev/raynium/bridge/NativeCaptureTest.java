@@ -10,29 +10,25 @@ import dev.raynium.client.renderpearl.CommandTape;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandles;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
-import org.lwjgl.sdl.SDLVideo;
+import org.junit.jupiter.params.provider.MethodSource;
 @Tag("native")
 class NativeCaptureTest {
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void rawPollOnlyConsumesAfterSuccessfulCopy(NativeEnvironment.Backend backend) throws Throwable {
         try (var environment = new NativeEnvironment(NativeTestSupport.locate(gameDirectory), backend, NativeTestSupport.validation(),
                                                      NativeTestSupport.recordingLogger(new ArrayList<>()));
              var window = new NativeSwapchainTest.Window();
              var runtime = environment.createRuntime();
              var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var chain = renderer.createSwapchain(window.hwnd, 127, 65, NativeSwapchain.PresentMode.IMMEDIATE);
+             var chain = renderer.createSwapchain(window.surface, 127, 65, NativeSwapchain.PresentMode.IMMEDIATE);
              var arena = Arena.ofConfined()) {
             var handleField = MethodHandles.privateLookupIn(NativeRenderer.class, MethodHandles.lookup())
                                   .findVarHandle(NativeRenderer.class, "handle", MemorySegment.class);

@@ -8,9 +8,10 @@ import zipfile
 from contextlib import ExitStack
 from pathlib import Path
 
+from host_platform import supported_backends
 from benchmark import (
     LAUNCH_SPEC_PATH, ROOT, build_jvm_launch_command, gradle_command, process_options,
-    read_json, terminate_tree, write_raynium_config,
+    read_json, terminate_process_tree, write_raynium_config,
 )
 from validate_visual import check_capture_log, link_region_storage
 
@@ -21,6 +22,8 @@ def probe_jar(path):
     with zipfile.ZipFile(path, 'w') as jar:
         for file in sorted((classes / package).rglob('*.class')):
             jar.write(file, file.relative_to(classes).as_posix())
+        helper = 'dev/raynium/bridge/NativeModuleProbe.class'
+        jar.write(classes / helper, helper)
         jar.writestr('fabric.mod.json', json.dumps({
             'schemaVersion': 1,
             'id': 'raynium-world-probe',
@@ -61,7 +64,7 @@ def run(spec, probe, game, world, options, backend, configuration):
             try:
                 status = process.wait(timeout=180)
             finally:
-                terminate_tree(process)
+                terminate_process_tree(process)
     if status or not (game / 'world-integration.ok').is_file():
         raise RuntimeError(f'{backend} world integration probe failed; see {log_path}')
     check_capture_log(log_path.read_text(encoding='utf-8', errors='replace'))
@@ -73,7 +76,7 @@ def main():
     parser.add_argument('--world', type=Path, required=True)
     parser.add_argument('--options', type=Path, required=True)
     parser.add_argument('--configuration', choices=['Debug', 'Release'], default='Release')
-    parser.add_argument('--backends', choices=['d3d12', 'vulkan'], nargs='+', default=['d3d12', 'vulkan'])
+    parser.add_argument('--backends', choices=supported_backends(), nargs='+', default=supported_backends())
     args = parser.parse_args()
     parent = ROOT / 'build/verification'
     parent.mkdir(parents=True, exist_ok=True)

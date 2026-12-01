@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.raynium.bridge.NativeEnvironment;
 import dev.raynium.bridge.NativeLibraryLocator.Availability;
+import dev.raynium.bridge.NativePlatform;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -30,7 +31,15 @@ class GraphicsApiSelectionTest {
             assertNull(GraphicsApiSelection.read(game, new String[] {"--graphicsBackend", vanilla}, AVAILABLE));
         Files.writeString(options, "version:5023\npreferredGraphicsBackend:\"opengl\"\n");
         assertNull(GraphicsApiSelection.read(game, args, AVAILABLE));
-        assertEquals(NativeEnvironment.Backend.D3D12, GraphicsApiSelection.read(game, new String[] {"--graphicsBackend", "RAYNIUM_D3D12"}, AVAILABLE));
+        String[] d3d = {"--graphicsBackend", "RAYNIUM_D3D12"};
+        Files.writeString(options, "version:5023\npreferredGraphicsBackend:\"raynium_d3d12\"\n");
+        if (NativePlatform.current().supportsBackend(NativeEnvironment.Backend.D3D12)) {
+            assertEquals(NativeEnvironment.Backend.D3D12, GraphicsApiSelection.read(game, d3d, AVAILABLE));
+            assertEquals(NativeEnvironment.Backend.D3D12, GraphicsApiSelection.read(game, args, AVAILABLE));
+        } else {
+            assertThrows(IllegalStateException.class, () -> GraphicsApiSelection.read(game, d3d, AVAILABLE));
+            assertNull(GraphicsApiSelection.read(game, args, AVAILABLE));
+        }
         Files.writeString(options, "version:4888\npreferredGraphicsBackend:\"raynium_d3d12\"\n");
         assertNull(GraphicsApiSelection.read(game, args, AVAILABLE));
     }

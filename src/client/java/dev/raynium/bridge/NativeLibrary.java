@@ -2,7 +2,6 @@ package dev.raynium.bridge;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.SymbolLookup;
-import java.nio.file.Path;
 import org.slf4j.Logger;
 
 final class NativeLibrary implements AutoCloseable {
@@ -16,7 +15,7 @@ final class NativeLibrary implements AutoCloseable {
         }
         arena = Arena.ofShared();
         try {
-            SymbolLookup lookup = SymbolLookup.libraryLookup(windowsLibraryPath(payload.libraryPath()), arena);
+            SymbolLookup lookup = SymbolLookup.libraryLookup(NativePlatform.current().libraryLookupPath(payload.libraryPath()), arena);
             bindings = new NativeBindings(lookup);
             int abiVersion = bindings.inspect(payload.manifest());
             NativeManifest manifest = payload.manifest();
@@ -30,16 +29,6 @@ final class NativeLibrary implements AutoCloseable {
         }
     }
 
-    static String windowsLibraryPath(Path path) {
-        String absolute = path.toAbsolutePath().normalize().toString();
-        // The Path overload resolves toRealPath and strips the prefix before LoadLibrary.
-        if (absolute.startsWith("\\\\?\\"))
-            return absolute;
-        return absolute.startsWith("\\\\")
-            ? "\\\\?\\UNC\\" + absolute.substring(2)
-            : "\\\\?\\" + absolute;
-    }
-
     NativeBindings bindings() {
         if (closed)
             throw new IllegalStateException("Native library is closed");
@@ -49,7 +38,7 @@ final class NativeLibrary implements AutoCloseable {
     @Override
     public void close() {
         if (!closed) {
-            // The owning NativeEnvironment must destroy its environment before unloading the DLL.
+            // The owning NativeEnvironment must destroy its environment before unloading the library.
             arena.close();
             closed = true;
         }

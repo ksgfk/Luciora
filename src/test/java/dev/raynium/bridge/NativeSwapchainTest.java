@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.raynium.client.renderpearl.SdlNativeSurface;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -15,16 +16,14 @@ import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.lwjgl.sdl.SDLError;
 import org.lwjgl.sdl.SDLEvents;
 import org.lwjgl.sdl.SDLInit;
-import org.lwjgl.sdl.SDLProperties;
 import org.lwjgl.sdl.SDLVideo;
 import org.lwjgl.system.MemoryStack;
 @Tag("native")
@@ -32,7 +31,9 @@ class NativeSwapchainTest {
     @TempDir
     Path gameDirectory;
     static final class Window implements AutoCloseable {
-        final long handle, hwnd;
+        final long handle;
+        final NativeSurface surface;
+        boolean iconified;
         Window() {
             if (!SDLInit.SDL_Init(SDLInit.SDL_INIT_VIDEO))
                 throw new IllegalStateException(SDLError.SDL_GetError());
@@ -41,17 +42,25 @@ class NativeSwapchainTest {
                 SDLInit.SDL_Quit();
                 throw new IllegalStateException(SDLError.SDL_GetError());
             }
-            hwnd = SDLProperties.SDL_GetPointerProperty(SDLVideo.SDL_GetWindowProperties(handle), SDLVideo.SDL_PROP_WINDOW_WIN32_HWND_POINTER, 0);
-            if (hwnd == 0) {
+            try {
+                surface = SdlNativeSurface.resolve(handle, () -> iconified);
+                var requested = System.getenv("SDL_VIDEO_DRIVER");
+                if ("x11".equals(requested) || "wayland".equals(requested))
+                    assertEquals(requested, SDLVideo.SDL_GetCurrentVideoDriver());
+            } catch (RuntimeException | Error failure) {
                 close();
-                throw new IllegalStateException("SDL window has no HWND");
+                throw failure;
             }
             pump();
         }
         void pump() {
             SDLEvents.SDL_PumpEvents();
         }
-        void zeroClientArea() throws Throwable {
+        void makeUndrawable() throws Throwable {
+            if (surface.type() != NativeSurface.Type.WIN32) {
+                iconified = true;
+                return;
+            }
             try (var arena = Arena.ofConfined(); var stack = MemoryStack.stackPush()) {
                 var top = stack.mallocInt(1);
                 var left = stack.mallocInt(1);
@@ -64,7 +73,7 @@ class NativeSwapchainTest {
                 var address = ValueLayout.ADDRESS;
                 var resize = linker.downcallHandle(symbols.find("SetWindowPos").orElseThrow(),
                                                    FunctionDescriptor.of(integer, address, address, integer, integer, integer, integer, integer));
-                var window = MemorySegment.ofAddress(hwnd);
+                var window = MemorySegment.ofAddress(surface.window());
                 assertNotEquals(0, (int)resize.invokeExact(window, MemorySegment.NULL, 0, 0,
                                                            left.get(0) + right.get(0), top.get(0) + bottom.get(0), 0x16));
                 pump();
@@ -82,11 +91,32 @@ class NativeSwapchainTest {
             SDLInit.SDL_Quit();
         }
     }
+    private static void awaitPresentation(Window window, NativeRenderer renderer, NativeSwapchain chain, NativeSwapchain.PresentMode mode) throws InterruptedException {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        int outcome;
+        do {
+            window.pump();
+            outcome = NativeTestSupport.blit(renderer, chain);
+            if (outcome == 0 || outcome == 4)
+                return;
+            assertTrue(outcome == 1 || outcome == 2, "Unexpected presentation outcome " + outcome);
+            if (outcome == 2) {
+                try (var stack = MemoryStack.stackPush()) {
+                    var width = stack.mallocInt(1);
+                    var height = stack.mallocInt(1);
+                    assertTrue(SDLVideo.SDL_GetWindowSizeInPixels(window.handle, width, height), SDLError::SDL_GetError);
+                    chain.resize(width.get(0), height.get(0), mode);
+                }
+            }
+            Thread.sleep(5);
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("Window did not present after reconfiguration, last outcome " + outcome);
+    }
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void presentsResizesSkipsAndRecreatesAfterFailedPreparation(NativeEnvironment.Backend backend) throws Throwable {
         try (var environment = new NativeEnvironment(NativeTestSupport.locate(gameDirectory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
-             var window = new Window(); var runtime = environment.createRuntime()) {
+             var runtime = environment.createRuntime()) {
             var info = runtime.deviceInfo();
             assertEquals(backend.nativeValue(), info.backend());
             assertFalse(info.name().isBlank());
@@ -99,11 +129,11 @@ class NativeSwapchainTest {
             assertTrue(info.uniformOffsetAlignment() > 0);
             assertTrue(info.maxAnisotropy() >= 1);
             for (int generation = 0; generation < 2; generation++) {
-                try (var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-                     var chain = renderer.createSwapchain(window.hwnd, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE)) {
+                try (var window = new Window(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+                     var chain = renderer.createSwapchain(window.surface, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE)) {
                     assertThrows(IllegalStateException.class, runtime::close);
                     assertThrows(IllegalStateException.class, renderer::close);
-                    assertThrows(IllegalStateException.class, () -> renderer.createSwapchain(window.hwnd, 640, 360, NativeSwapchain.PresentMode.FIFO));
+                    assertThrows(IllegalStateException.class, () -> renderer.createSwapchain(window.surface, 640, 360, NativeSwapchain.PresentMode.FIFO));
                     var wrongThread = new AtomicReference<Throwable>();
                     var worker = new Thread(() -> {try { NativeTestSupport.blit(renderer,chain); } catch(Throwable failure) {wrongThread.set(failure);} });
                     worker.start();
@@ -125,27 +155,42 @@ class NativeSwapchainTest {
                             assertTrue(SDLVideo.SDL_SetWindowSize(window.handle, size[0], size[1]));
                             window.pump();
                             chain.resize(size[0], size[1], mode);
-                            assertEquals(0, NativeTestSupport.blit(renderer, chain));
+                            awaitPresentation(window, renderer, chain, mode);
                         }
                     assertTrue(SDLVideo.SDL_HideWindow(window.handle));
                     window.pump();
                     assertEquals(1, NativeTestSupport.blit(renderer, chain));
                     assertTrue(SDLVideo.SDL_ShowWindow(window.handle));
-                    assertTrue(SDLVideo.SDL_MinimizeWindow(window.handle));
-                    assertTrue(SDLVideo.SDL_SyncWindow(window.handle));
-                    window.pump();
+                    awaitPresentation(window, renderer, chain, NativeSwapchain.PresentMode.FIFO);
+                    window.makeUndrawable();
                     assertEquals(1, NativeTestSupport.blit(renderer, chain));
-                    assertTrue(SDLVideo.SDL_RestoreWindow(window.handle));
-                    assertTrue(SDLVideo.SDL_SyncWindow(window.handle));
-                    window.pump();
-                    assertEquals(0, NativeTestSupport.blit(renderer, chain));
-                    window.zeroClientArea();
-                    assertEquals(1, NativeTestSupport.blit(renderer, chain));
+                    window.iconified = false;
+                    if (window.surface.type() == NativeSurface.Type.WAYLAND)
+                        assertEquals(2, NativeTestSupport.blit(renderer, chain));
                     assertTrue(SDLVideo.SDL_SetWindowSize(window.handle, 640, 360));
                     assertTrue(SDLVideo.SDL_SyncWindow(window.handle));
                     window.pump();
                     chain.resize(640, 360, NativeSwapchain.PresentMode.IMMEDIATE);
-                    assertEquals(0, NativeTestSupport.blit(renderer, chain));
+                    awaitPresentation(window, renderer, chain, NativeSwapchain.PresentMode.IMMEDIATE);
+
+                    assertTrue(SDLVideo.SDL_MinimizeWindow(window.handle));
+                    boolean minimizeApplied = SDLVideo.SDL_SyncWindow(window.handle);
+                    window.pump();
+                    boolean minimized = (SDLVideo.SDL_GetWindowFlags(window.handle) & SDLVideo.SDL_WINDOW_MINIMIZED) != 0;
+                    if (window.surface.type() == NativeSurface.Type.WIN32)
+                        assertTrue(minimizeApplied && minimized);
+                    if (minimized)
+                        assertEquals(1, NativeTestSupport.blit(renderer, chain));
+                    else
+                        awaitPresentation(window, renderer, chain, NativeSwapchain.PresentMode.IMMEDIATE);
+                    assertTrue(SDLVideo.SDL_RestoreWindow(window.handle));
+                    SDLVideo.SDL_SyncWindow(window.handle);
+                    window.pump();
+                    // A Wayland compositor may require user activation to unminimize a toplevel.
+                    if (window.surface.type() == NativeSurface.Type.WAYLAND && (SDLVideo.SDL_GetWindowFlags(window.handle) & SDLVideo.SDL_WINDOW_MINIMIZED) != 0)
+                        assertEquals(1, NativeTestSupport.blit(renderer, chain));
+                    else
+                        awaitPresentation(window, renderer, chain, NativeSwapchain.PresentMode.IMMEDIATE);
                 }
             }
         }

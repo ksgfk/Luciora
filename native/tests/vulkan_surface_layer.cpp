@@ -1,3 +1,9 @@
+#include <radray/platform.h>
+#ifdef RADRAY_PLATFORM_WINDOWS
+#define RAYNIUM_LAYER_EXPORT __declspec(dllexport)
+#else
+#define RAYNIUM_LAYER_EXPORT __attribute__((visibility("default")))
+#endif
 // This layer runs in an isolated test worker with one live instance and device.
 #define VK_NO_PROTOTYPES
 #include <vulkan/vk_layer.h>
@@ -220,7 +226,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL getPhysicalProc(VkInstance instance, co
 }
 }  // namespace
 
-extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface* info) {
+extern "C" RAYNIUM_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface* info) {
     if (info->loaderLayerInterfaceVersion < 2) return VK_ERROR_INITIALIZATION_FAILED;
     info->loaderLayerInterfaceVersion = 2;
     info->pfnGetInstanceProcAddr = getInstanceProc;
@@ -229,7 +235,7 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion
     return VK_SUCCESS;
 }
 
-extern "C" __declspec(dllexport) int pauseWorker(int operation) {
+extern "C" RAYNIUM_LAYER_EXPORT int pauseWorker(int operation) {
     std::unique_lock lock(gateMutex);
     if (operation < 0)
         return gateChanged.wait_for(lock, std::chrono::seconds(5), [] { return atGate; });
@@ -244,7 +250,7 @@ extern "C" __declspec(dllexport) int pauseWorker(int operation) {
     return 1;
 }
 
-extern "C" __declspec(dllexport) void armSurfaceFault(int operation, int result) {
+extern "C" RAYNIUM_LAYER_EXPORT void armSurfaceFault(int operation, int result) {
     if (operation == DedicatedBuffers) {
         dedicatedBuffers = result != 0;
         return;
@@ -270,7 +276,7 @@ extern "C" __declspec(dllexport) void armSurfaceFault(int operation, int result)
     armed = static_cast<Operation>(operation);
 }
 // Hold the next batch on a real GPU timeline until Java has observed the previous batch.
-extern "C" __declspec(dllexport) int gateGpuBatch(int hold) {
+extern "C" RAYNIUM_LAYER_EXPORT int gateGpuBatch(int hold) {
     if (hold) {
         if (batchGate) return VK_ERROR_INITIALIZATION_FAILED;
         VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
@@ -291,9 +297,9 @@ extern "C" __declspec(dllexport) int gateGpuBatch(int hold) {
     batchGate = VK_NULL_HANDLE;
     return status;
 }
-extern "C" __declspec(dllexport) uint64_t surfaceTestAtomSize() { return coherentAtomSize; }
+extern "C" RAYNIUM_LAYER_EXPORT uint64_t surfaceTestAtomSize() { return coherentAtomSize; }
 
-extern "C" __declspec(dllexport) int surfaceFaultCounter(int kind) {
+extern "C" RAYNIUM_LAYER_EXPORT int surfaceFaultCounter(int kind) {
     switch (kind) {
         case 0: return hits;
         case 1: return acquisitions;

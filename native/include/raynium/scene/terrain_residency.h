@@ -132,7 +132,7 @@ struct GeometryUpload {
     uint64_t Offset{};
     radray::RDGUploadSource Source;
     // When present, the packed source fills each destination's ranges in order.
-    std::span<const GeometryCopyDestination> Destinations;
+    std::span<const GeometryCopyDestination> Destinations{};
 };
 
 void ImportGeometryUpload(GeometryUpload& upload, radray::RDGBuilder& graph);

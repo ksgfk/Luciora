@@ -4,6 +4,7 @@ import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import dev.raynium.bridge.NativeEnvironment;
 import dev.raynium.bridge.NativeLibraryLocator.Availability;
+import dev.raynium.bridge.NativePlatform;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -23,7 +24,8 @@ public final class GraphicsApiSelection {
                 return forced(arguments[i].substring("--graphicsBackend=".length()), availability);
         }
 
-        if (!availability.available()) return null;
+        if (!availability.available())
+            return null;
 
         String prefix = "preferredGraphicsBackend:";
         String value = null;
@@ -44,7 +46,8 @@ public final class GraphicsApiSelection {
             // OptionsForceDefaultGraphicsApiFix resets older options to vanilla DEFAULT.
             if (Integer.parseInt(version) < 4892)
                 return null;
-            return decodeOption(value);
+            var backend = decodeOption(value);
+            return backend != null && NativePlatform.current().supportsBackend(backend) ? backend : null;
         } catch (NumberFormatException ignored) {
             return null;
         }
@@ -63,6 +66,8 @@ public final class GraphicsApiSelection {
         var backend = decode(value.toLowerCase(Locale.ROOT));
         if (backend != null && !availability.available())
             throw new IllegalStateException("Cannot force --graphicsBackend " + value + " on " + availability.description());
+        if (backend != null && !NativePlatform.current().supportsBackend(backend))
+            throw new IllegalStateException("Unsupported --graphicsBackend " + value + " on " + NativePlatform.current().id());
         return backend;
     }
 

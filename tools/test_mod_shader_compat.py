@@ -4,6 +4,7 @@ import re
 import subprocess
 import tempfile
 
+from host_platform import supported_backends
 from benchmark import ROOT, gradle_command, process_options
 
 
@@ -19,7 +20,7 @@ def check_log(log):
                 problems.append(line.strip())
     if problems:
         raise RuntimeError(f'{len(problems)} native warnings or errors in {log}\n' + '\n'.join(problems[:8]))
-    if ready != {'D3D12', 'Vulkan'}:
+    if {name.lower() for name in ready} != set(supported_backends()):
         raise RuntimeError(f'Missing validated device sessions in {log}: observed {sorted(ready)}')
 
 
@@ -35,7 +36,7 @@ def main():
     if completed.returncode:
         raise SystemExit(f'Mod shader pixel tests failed. See {log}')
     check_log(log)
-    print('D3D12 and Vulkan pixel tests passed with zero native warnings and errors.')
+    print(f'Pixel tests passed on {", ".join(supported_backends())} with zero native warnings and errors.')
 
 
 if __name__ == '__main__':

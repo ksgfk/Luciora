@@ -7,7 +7,8 @@ import subprocess
 import sys
 import tempfile
 
-from native import add_toolchain_option, compiler_console, native_environment, read_json, run, windows_triplet, write_json
+from host_platform import HOST, add_toolchain_option, compiler_console, file_lock, native_environment, run
+from native import read_json, write_json
 
 
 def prepare_output(output, clean):
@@ -21,9 +22,13 @@ def prepare_output(output, clean):
 def build_cmake(root, env, recipe, profile, args, project, build, prefix, options):
     build.mkdir(parents=True, exist_ok=True)
     cmake = recipe['cmake']
-    compiler = recipe['toolchains'][args.toolchain]
-    variables = {**cmake['options'], **options, 'CMAKE_C_COMPILER': compiler, 'CMAKE_CXX_COMPILER': compiler,
-                 'CMAKE_BUILD_TYPE': args.config, 'CMAKE_MSVC_RUNTIME_LIBRARY': profile['runtimeLibrary'],
+    compiler = recipe['toolchains'][HOST.os][args.toolchain]
+    compilers = {'c': compiler, 'cxx': compiler} if isinstance(compiler, str) else compiler
+    common = ({'CMAKE_MSVC_RUNTIME_LIBRARY': profile['runtimeLibrary']} if HOST.windows else recipe['linuxOptions'])
+    if args.toolchain == 'gcc':
+        common = {**common, 'CMAKE_C_FLAGS': '-fno-gnu-unique', 'CMAKE_CXX_FLAGS': '-fno-gnu-unique'}
+    variables = {**cmake['options'], **common, **options, 'CMAKE_C_COMPILER': compilers['c'], 'CMAKE_CXX_COMPILER': compilers['cxx'],
+                 'CMAKE_BUILD_TYPE': args.config,
                  'CMAKE_INSTALL_PREFIX': prefix.as_posix()}
     steps = (
         ('configure', ['cmake', '-S', str(project), '-B', str(build), '-G', cmake['generator'],
@@ -41,13 +46,15 @@ def build_cmake(root, env, recipe, profile, args, project, build, prefix, option
 
 
 def package_options(entry):
-    substitutions = {'${WIN32}': 'ON', '${RADRAY_SHARED_CRT}': 'OFF'}
+    substitutions = {'${WIN32}': 'ON' if HOST.windows else 'OFF', '${RADRAY_SHARED_CRT}': 'OFF'}
     return {key: substitutions.get(value, value) for key, value in entry['options'].items()}
 
 
-def build_debug(root, radray, catalog, recipe, profile, args, env):
-    output = root / 'build/native-dependencies' / windows_triplet(args.toolchain, args.config)
-    names = recipe['packages']
+def build_static(root, radray, catalog, recipe, profile, args, env):
+    output = root / 'build/native-dependencies' / HOST.triplet(args.toolchain, args.config)
+    if not HOST.windows:
+        output /= args.config
+    names = recipe['packages'] + recipe['platformPackages'][HOST.os]
     for index, name in enumerate(names):
         if any(required not in names[:index] for required in catalog[name]['requires']):
             raise RuntimeError(f'List the prerequisites of {name} first in native/dependencies.json.')
@@ -58,31 +65,32 @@ def build_debug(root, radray, catalog, recipe, profile, args, env):
     for name in names:
         entry = catalog[name]
         options = {
-            **profile['cmakeOptions'],
+            **profile.get('cmakeOptions', {}),
             **package_options(entry),
-            **profile['packageOptions'].get(name, {}),
+            **profile.get('packageOptions', {}).get(name, {}),
+            **({} if HOST.windows else recipe['linuxPackageOptions'].get(name, {})),
             'CMAKE_PREFIX_PATH': ';'.join((output / 'sdk' / package).as_posix()
                                          for package in entry['requires']),
             'RAYNIUM_DEPENDENCY_NAME': name,
             'RAYNIUM_DEPENDENCY_SOURCE': (radray / 'third_party' / entry['source']).as_posix(),
         }
-        print(f"Building {name}: {args.toolchain} {args.config} /{profile['crt']}", flush=True)
+        print(f"Building {name}: {args.toolchain} {args.config} /{HOST.crt(args.config)}", flush=True)
         build_cmake(root, env, recipe, profile, args,
-                    root / 'native/cmake/debug-dependency', output / 'build' / name,
+                    root / 'native/cmake/static-dependency', output / 'build-static' / name,
                     output / 'sdk' / name, options)
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         staged = Path(temporary) / identity.name
-        write_json(staged, {'crt': profile['crt'], 'configuration': args.config, 'toolchain': args.toolchain,
+        write_json(staged, {'platform': HOST.id, 'pic': not HOST.windows, 'crt': HOST.crt(args.config), 'configuration': args.config, 'toolchain': args.toolchain,
                             'radrayCommit': revision, 'packages': names})
         staged.replace(identity)
-    print(f"Debug /{profile['crt']} dependencies ready: {output}")
+    print(f"{args.config} {HOST.crt(args.config)} dependencies ready: {output}")
 
 
 def build_release(radray, recipe, args, env):
     command = [sys.executable, str(radray / 'tools/build_third_party.py'), 'build',
-               '--triplet', windows_triplet(args.toolchain, args.config), '--config', args.config,
+               '--triplet', HOST.triplet(args.toolchain, args.config), '--config', args.config,
                '--parallel', str(args.parallel),
-               '--only', ','.join(recipe['packages'])]
+               '--only', ','.join(recipe['packages'] + recipe['platformPackages'][HOST.os])]
     if args.clean:
         command.append('--clean')
     # The upstream Ninja subprocesses inherit the hidden console for MSVC /showIncludes.
@@ -91,14 +99,14 @@ def build_release(radray, recipe, args, env):
 
 
 def build_profiler(root, radray, entry, recipe, profile, args, env):
-    output = root / 'build/native-dependencies/tracy' / args.toolchain / args.config
+    output = root / 'build/native-dependencies/tracy' / HOST.id / args.toolchain / args.config
     prepare_output(output, args.clean)
     options = {
         **package_options(entry),
         **recipe['profilerOptions'],
         'TRACY_SOURCE_DIR': (radray / 'third_party' / entry['source']).as_posix(),
     }
-    print(f"Building Tracy: {args.toolchain} {args.config} /{profile['crt']}", flush=True)
+    print(f"Building Tracy: {args.toolchain} {args.config} /{HOST.crt(args.config)}", flush=True)
     build_cmake(root, env, recipe, profile, args,
                 root / 'native/cmake/profiler-dependency', output / 'build-manual-lifetime',
                 output / 'sdk', options)
@@ -124,7 +132,7 @@ def main():
     radray = args.radray_source.resolve()
     catalog = {entry['name']: entry for entry in read_json(radray / 'cmake/DependencyCatalog.json')}
     profile = recipe['configurations'][args.config]
-    names = [] if args.profiler_only else list(recipe['packages'])
+    names = [] if args.profiler_only else recipe['packages'] + recipe['platformPackages'][HOST.os]
     if args.profiler or args.profiler_only:
         names.append('tracy')
     for name in names:
@@ -134,21 +142,14 @@ def main():
     env = native_environment(args.toolchain)
 
     # A second invocation cannot configure or clean these outputs during a build.
-    import msvcrt
     lock_dir = root / 'build/native-dependencies'
     prepare_output(lock_dir, clean=False)
-    with (lock_dir / f'{args.toolchain}-{args.config}.lock').open('a+b') as lock:
-        lock.seek(0)
-        try:
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError as failure:
-            raise RuntimeError(f'Another {args.toolchain} {args.config} dependency build is running.') from failure
-
+    with file_lock(lock_dir / f'{HOST.id}-{args.toolchain}-{args.config}.lock'):
         if not args.profiler_only:
-            if args.config == 'Release':
+            if HOST.windows and args.config == 'Release':
                 build_release(radray, recipe, args, env)
             else:
-                build_debug(root, radray, catalog, recipe, profile, args, env)
+                build_static(root, radray, catalog, recipe, profile, args, env)
         if args.profiler or args.profiler_only:
             build_profiler(root, radray, catalog['tracy'], recipe, profile, args, env)
 

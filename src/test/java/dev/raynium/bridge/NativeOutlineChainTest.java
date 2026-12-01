@@ -45,7 +45,7 @@ import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.LoggerFactory;
 
 @Tag("native")
@@ -55,7 +55,7 @@ class NativeOutlineChainTest {
     private static final Identifier OUTLINE = Identifier.withDefaultNamespace("entity_outline");
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void resolvesOutlineInItsNamespaceAndRunsBetweenExternalPasses(NativeEnvironment.Backend api) throws Exception {
         NativeTestSupport.runIsolated(getClass(), directory, "outline", List.of(directory.toString(), api.name()), true);
     }

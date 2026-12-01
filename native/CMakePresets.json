@@ -16,6 +16,11 @@
       },
       "cacheVariables": {
         "CMAKE_EXPORT_COMPILE_COMMANDS": true
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
       }
     },
     {
@@ -78,28 +83,132 @@
         "CMAKE_CXX_COMPILER": "cl",
         "RADRAY_DEPENDENCY_TRIPLET": "windows-x64-msvc-staticcrt"
       }
+    },
+    {
+      "name": "linux-x64-debug",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../build/native/linux-x64-gcc/Debug",
+      "installDir": "${sourceDir}/../build/native/install/linux-x86_64/gcc/Debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+      }
+    },
+    {
+      "name": "linux-x64-release",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../build/native/linux-x64-gcc/Release",
+      "installDir": "${sourceDir}/../build/native/install/linux-x86_64/gcc/Release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+      }
+    },
+    {
+      "name": "linux-x64-debug-clang",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../build/native/linux-x64-clang/Debug",
+      "installDir": "${sourceDir}/../build/native/install/linux-x86_64/clang/Debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+      }
+    },
+    {
+      "name": "linux-x64-release-clang",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../build/native/linux-x64-clang/Release",
+      "installDir": "${sourceDir}/../build/native/install/linux-x86_64/clang/Release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+      }
     }
   ],
   "buildPresets": [
     {
       "name": "win-x64-debug",
       "configurePreset": "win-x64-debug",
-      "targets": ["rayniumruntime"]
+      "targets": [
+        "rayniumruntime"
+      ]
     },
     {
       "name": "win-x64-release",
       "configurePreset": "win-x64-release",
-      "targets": ["rayniumruntime"]
+      "targets": [
+        "rayniumruntime"
+      ]
     },
     {
       "name": "win-x64-debug-msvc",
       "configurePreset": "win-x64-debug-msvc",
-      "targets": ["rayniumruntime"]
+      "targets": [
+        "rayniumruntime"
+      ]
     },
     {
       "name": "win-x64-release-msvc",
       "configurePreset": "win-x64-release-msvc",
-      "targets": ["rayniumruntime"]
+      "targets": [
+        "rayniumruntime"
+      ]
+    },
+    {
+      "name": "linux-x64-debug",
+      "configurePreset": "linux-x64-debug",
+      "targets": [
+        "rayniumruntime"
+      ]
+    },
+    {
+      "name": "linux-x64-release",
+      "configurePreset": "linux-x64-release",
+      "targets": [
+        "rayniumruntime"
+      ]
+    },
+    {
+      "name": "linux-x64-debug-clang",
+      "configurePreset": "linux-x64-debug-clang",
+      "targets": [
+        "rayniumruntime"
+      ]
+    },
+    {
+      "name": "linux-x64-release-clang",
+      "configurePreset": "linux-x64-release-clang",
+      "targets": [
+        "rayniumruntime"
+      ]
     }
   ]
 }

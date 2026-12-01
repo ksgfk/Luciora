@@ -7,20 +7,16 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.GpuTexture;
+import dev.raynium.bridge.NativeModuleProbe;
+import dev.raynium.bridge.NativePlatform;
 import dev.raynium.bridge.NativeTexture;
 import dev.raynium.client.pipeline.WorldAttachment;
 import dev.raynium.client.pipeline.WorldFrameGraph;
 import dev.raynium.client.pipeline.WorldRenderQueue;
 import dev.raynium.client.pipeline.WorldViewState;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
-import java.lang.foreign.Arena;
-import java.lang.foreign.FunctionDescriptor;
-import java.lang.foreign.Linker;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.SymbolLookup;
-import java.lang.foreign.ValueLayout;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.EnumSet;
 import java.util.List;
@@ -210,12 +206,7 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
     private static void assertColdCompilerState() throws Throwable {
         for (int compiler = 0; compiler < compilerCalls.length(); ++compiler)
             require(compilerCalls.get(compiler) == 0, new String[] {"shaderc", "SPIRV-Cross", "DXC"}[compiler] + " compiled a default shader");
-        try (var arena = Arena.ofConfined()) {
-            var function = SymbolLookup.libraryLookup("kernel32.dll", arena).find("GetModuleHandleW").orElseThrow();
-            var module = Linker.nativeLinker().downcallHandle(function, FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-            var name = arena.allocateFrom("dxcompiler.dll", StandardCharsets.UTF_16LE);
-            require(MemorySegment.NULL.equals((MemorySegment)module.invokeExact(name)), "dxcompiler.dll unloaded");
-        }
+        require(!NativeModuleProbe.isNativeModuleLoaded(Path.of(NativePlatform.current().compilerLibrary())), "DXC cold start");
     }
 
     public static void shadercCall() {

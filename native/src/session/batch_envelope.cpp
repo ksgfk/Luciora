@@ -153,7 +153,7 @@ std::pmr::memory_resource& BatchEnvelope::Memory() noexcept {
 bool BatchEnvelope::Freeze(const rn_batch_desc& input) {
     auto desc = input;
     if (desc.struct_size != sizeof(desc) || desc.reserved || desc.view_reserved || desc.capture_reserved || desc.query_reserved || desc.world_reserved ||
-        (desc.flags & ~(RN_BATCH_MEASURE | RN_BATCH_BORROW_POOLED)) ||
+        (desc.flags & ~(RN_BATCH_MEASURE | RN_BATCH_BORROW_POOLED | RN_BATCH_SKIP_PRESENT)) ||
         !ValidArray(desc.views, desc.view_count, 65536) || !ValidArray(desc.dirty_ranges, desc.dirty_count, UINT32_MAX) ||
         !ValidArray(desc.captures, desc.capture_count, 4096) || !ValidArray(desc.queries, desc.query_count, UINT32_MAX) ||
         !ValidArray(desc.worlds, desc.world_count, 65536)) {

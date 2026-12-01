@@ -11,8 +11,6 @@
 
 namespace raynium {
 // The producer and worker counters occupy separate cache lines.
-#pragma warning(push)
-#pragma warning(disable : 4324)
 class RendererFrontend final {
 public:
     RendererFrontend(rn_renderer* owner, RenderChannel& session, Renderer& renderer, const radray::shared_ptr<const SrpPackSource>& defaults);
@@ -91,5 +89,4 @@ private:
     HandleList<rn_pipeline> _pipelines;
     HandleList<rn_query_pool> _queries;
 };
-#pragma warning(pop)
 }  // namespace raynium

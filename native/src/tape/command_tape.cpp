@@ -243,7 +243,7 @@ bool TapeCompiler::Compile(
     const uint32_t maxColors = caps.Limits.MaxColorAttachments;
     const bool canGeometryIndirect = caps.Features.IndirectDraw && caps.Features.IndirectFirstInstance && caps.Limits.MaxDrawIndirectCount >= 2;
     const uint32_t indirectLimit = caps.Limits.MaxDrawIndirectCount;
-    if (batch.struct_size != sizeof(batch) || (batch.flags & ~RN_BATCH_MEASURE) || batch.reserved || batch.capture_reserved || batch.query_reserved ||
+    if (batch.struct_size != sizeof(batch) || (batch.flags & ~(RN_BATCH_MEASURE | RN_BATCH_SKIP_PRESENT)) || batch.reserved || batch.capture_reserved || batch.query_reserved ||
         (batch.dirty_count && !batch.dirty_ranges) ||
         (batch.command_bytes && !batch.commands) || (batch.upload_bytes && !batch.uploads) ||
         (batch.capture_count && !batch.captures) || batch.capture_count > 4096 || (batch.query_count && !batch.queries) ||

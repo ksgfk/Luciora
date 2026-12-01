@@ -29,7 +29,7 @@ import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 @Tag("native")
 class NativeWorldFrameGraphTest {
@@ -53,7 +53,7 @@ class NativeWorldFrameGraphTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void localColorAndDepthAreSampledWhileSharedOitSurvivesExternalFence(NativeEnvironment.Backend api) throws Exception {
         var depthShader = Identifier.withDefaultNamespace("shaders/core/blit_depth.fsh");
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));

@@ -7,6 +7,7 @@ out/
 
 # Script-managed native dependency and machine-local CMake configuration
 /external/RadRay/
+/external/SPIRV-Reflect/
 /native/CMakeUserPresets.json
 /native/build/
 __pycache__/

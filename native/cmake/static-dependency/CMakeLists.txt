@@ -1,11 +1,14 @@
 cmake_minimum_required(VERSION 3.25)
-project(RayniumDebugDependency LANGUAGES C CXX)
+project(RayniumStaticDependency LANGUAGES C CXX)
 include(GNUInstallDirs)
-if(NOT WIN32 OR NOT MSVC OR
-   NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64" OR
-   NOT CMAKE_BUILD_TYPE STREQUAL "Debug" OR
-   NOT CMAKE_MSVC_RUNTIME_LIBRARY STREQUAL "MultiThreadedDebug")
-    message(FATAL_ERROR "Raynium Debug dependencies require Windows x64 clang-cl or MSVC with /MTd.")
+if(WIN32 AND MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64" AND
+   CMAKE_BUILD_TYPE STREQUAL "Debug" AND CMAKE_MSVC_RUNTIME_LIBRARY STREQUAL "MultiThreadedDebug")
+    add_compile_options(/utf-8)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$" AND
+       CMAKE_BUILD_TYPE MATCHES "^(Debug|Release)$" AND CMAKE_POSITION_INDEPENDENT_CODE AND NOT CMAKE_CONFIGURATION_TYPES)
+    # Static libraries will be linked into the JVM-loadable runtime.
+else()
+    message(FATAL_ERROR "Expected Windows x64 /MTd or Linux x86_64 PIC Debug/Release dependencies.")
 endif()
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
@@ -16,7 +19,6 @@ set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(FETCHCONTENT_FULLY_DISCONNECTED ON CACHE BOOL "" FORCE)
 set(CMAKE_EXPORT_PACKAGE_REGISTRY OFF)
 set(CMAKE_FIND_USE_PACKAGE_REGISTRY OFF)
-add_compile_options(/utf-8)
 if(RAYNIUM_DEPENDENCY_NAME STREQUAL "stdexec")
     find_package(Threads REQUIRED)
     add_library(stdexec INTERFACE)

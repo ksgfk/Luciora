@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.lwjgl.sdl.SDLVideo;
 @Tag("native")
 class NativeSurfaceFailureTest {
@@ -49,7 +49,7 @@ class NativeSurfaceFailureTest {
         long lastSequence;
         boolean targetedSurface;
         Driver(Arena arena, Path dll) throws ReflectiveOperationException {
-            var symbols = SymbolLookup.libraryLookup(NativeLibrary.windowsLibraryPath(dll), arena);
+            var symbols = SymbolLookup.libraryLookup(NativePlatform.current().libraryLookupPath(dll), arena);
             var linker = Linker.nativeLinker();
             var sub = FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS);
             var await = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_LONG, ADDRESS);
@@ -103,7 +103,7 @@ class NativeSurfaceFailureTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void deferredSurfaceResultsPreserveOffscreenWorkAndAllowReconfiguration(NativeEnvironment.Backend api) throws Exception {
         var payload = NativeTestSupport.locate(directory);
         try (var env = new NativeEnvironment(payload, api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
@@ -181,7 +181,7 @@ class NativeSurfaceFailureTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void terminalSubmitAndOldFenceReleaseAcquiredSurfaceBeforeRealNativeClose(NativeEnvironment.Backend api) throws Exception {
         var payload = NativeTestSupport.locate(directory);
         try (var env = new NativeEnvironment(payload, api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));

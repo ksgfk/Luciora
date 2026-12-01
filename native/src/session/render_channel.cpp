@@ -13,15 +13,10 @@
 #include <raynium/abi/exception.h>
 #include <raynium/session/renderer_frontend.h>
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include <raynium/platform/thread_sync.h>
 
 namespace raynium {
 // The producer and worker counters occupy separate cache lines.
-#pragma warning(push)
-#pragma warning(disable : 4324)
 class RenderChannel::State final {
 public:
     struct BarrierSlot {
@@ -29,21 +24,18 @@ public:
         bool Result{};
     };
 
-    State(HANDLE progress, HANDLE wake) noexcept : Progress(progress), Wake(wake) {}
-    ~State() {
-        CloseHandle(Progress);
-        CloseHandle(Wake);
-    }
+    State(radray::unique_ptr<platform::ThreadEvent> progress, radray::unique_ptr<platform::ThreadEvent> wake) noexcept
+        : Progress(std::move(progress)), Wake(std::move(wake)) {}
 
     void SignalProgress() noexcept {
         std::atomic_thread_fence(std::memory_order_seq_cst);
         if (ProgressWaiters.load(std::memory_order_relaxed) != 0) {
-            SetEvent(Progress);
+            Progress->Signal();
         }
     }
 
     void Run() noexcept try {
-        SetThreadDescription(GetCurrentThread(), L"Raynium Render");
+        platform::SetCurrentThreadName("Raynium Render");
         for (;;) {
             // A barrier may arrive just after a batch publication. Observe the barrier first,
             // then drain the mailbox before servicing that barrier.
@@ -61,7 +53,7 @@ public:
             }
             if (Stopping.load(std::memory_order_acquire)) return;
             const bool pending = Poll && Poll();
-            WaitForSingleObject(Wake, pending ? 2 : INFINITE);
+            Wake->WaitWorker(pending ? 2 : platform::kInfiniteTimeout);
         }
     } catch (...) {
         AbortUnexpectedException("Raynium Render");
@@ -76,25 +68,19 @@ public:
         });
         std::atomic_thread_fence(std::memory_order_seq_cst);
         while (!ready()) {
-            DWORD timeout = INFINITE;
+            int64_t remaining = -1;
             if (timeoutNs >= 0) {
                 const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
                 if (elapsed >= timeoutNs) return false;
-                timeout = static_cast<DWORD>(std::min<int64_t>((timeoutNs - elapsed - 1) / 1000000 + 1, INFINITE - 1));
+                remaining = timeoutNs - elapsed;
             }
-            const auto result = MsgWaitForMultipleObjectsEx(1, &Progress, timeout, QS_SENDMESSAGE, MWMO_INPUTAVAILABLE);
-            if (result == WAIT_OBJECT_0 + 1) {
-                // Dispatch synchronous HWND messages while leaving posted game events to SDL.
-                RenderChannel::PumpSentMessages();
-            } else if (result != WAIT_OBJECT_0 && result != WAIT_TIMEOUT) {
-                RADRAY_ABORT("Render thread wait failed: {}", GetLastError());
-            }
+            Progress->WaitFrontend(remaining);
         }
         return true;
     }
 
-    HANDLE Progress{};
-    HANDLE Wake{};
+    radray::unique_ptr<platform::ThreadEvent> Progress;
+    radray::unique_ptr<platform::ThreadEvent> Wake;
     alignas(64) std::atomic<BatchEnvelope*> QueuedBatch{};
     std::atomic<BarrierSlot*> BarrierSlotPtr{};
     std::function<bool()> Poll;
@@ -102,19 +88,11 @@ public:
     alignas(64) std::atomic<uint32_t> ProgressWaiters{};
 };
 
-#pragma warning(pop)
 radray::unique_ptr<RenderChannel> RenderChannel::Create() {
-    auto event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!event) {
-        RADRAY_ERR_LOG("Cannot create render progress event: {}", GetLastError());
-        return {};
-    }
-    auto wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!wake) {
-        CloseHandle(event);
-        return {};
-    }
-    auto state = radray::make_unique<State>(event, wake);
+    auto progress = platform::ThreadEvent::Create();
+    auto wake = platform::ThreadEvent::Create();
+    if (!progress || !wake) return {};
+    auto state = radray::make_unique<State>(std::move(progress), std::move(wake));
     try {
         std::thread worker(&State::Run, state.get());
         return radray::unique_ptr<RenderChannel>(new RenderChannel(std::move(state), std::move(worker)));
@@ -129,13 +107,12 @@ RenderChannel::RenderChannel(radray::unique_ptr<State> state, std::thread worker
 
 RenderChannel::~RenderChannel() {
     _state->Stopping.store(true, std::memory_order_release);
-    SetEvent(_state->Wake);
+    _state->Wake->Signal();
     _worker.join();
 }
 
 void RenderChannel::PumpSentMessages() noexcept {
-    MSG message{};
-    PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    platform::PumpFrontendMessages();
 }
 
 bool RenderChannel::HasCapacity() const {
@@ -144,13 +121,13 @@ bool RenderChannel::HasCapacity() const {
 
 void RenderChannel::Publish(BatchEnvelope& batch) {
     if (_state->QueuedBatch.exchange(&batch, std::memory_order_release)) RADRAY_ABORT("Render mailbox occupied");
-    SetEvent(_state->Wake);
+    _state->Wake->Signal();
 }
 
 bool RenderChannel::Barrier(std::function<bool()> task) {
     State::BarrierSlot slot{&task, false};
     _state->BarrierSlotPtr.store(&slot, std::memory_order_release);
-    SetEvent(_state->Wake);
+    _state->Wake->Signal();
     WaitUntil([&] { return !_state->BarrierSlotPtr.load(std::memory_order_acquire); });
     return slot.Result;
 }

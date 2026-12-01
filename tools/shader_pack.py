@@ -555,23 +555,21 @@ def verify_default_catalogs(pack, origins, catalog):
 
 
 def build_shader_tool(root, radray, toolchain, parallel, clean):
-    from native import native_environment, run, windows_preset
+    from host_platform import HOST, dxc_environment, dxc_root, native_environment, run
 
     if parallel < 1:
         raise ValueError('--parallel must be positive')
-    sdk = radray / 'SDKs/radray_dxc/extracted'
-    if not (sdk / 'bin/dxcompiler.dll').is_file():
+    sdk = dxc_root(root, radray)
+    if not (sdk / HOST.library_dir / HOST.compiler_library_name).is_file():
         raise RuntimeError('Restore the pinned RadRay DXC SDK explicitly: python external/RadRay/tools/fetch_sdks.py restore --only radray_dxc')
-    env = native_environment(toolchain)
-    path_key = next(key for key in env if key.casefold() == 'path')
-    env[path_key] = str(sdk / 'bin') + os.pathsep + env[path_key]
+    env = dxc_environment(sdk, native_environment(toolchain))
     binary = root / 'build/shader-tools' / toolchain / 'Release'
-    run(['cmake', '--preset', windows_preset(toolchain, 'Release'), '-B', str(binary), *(['--fresh'] if clean else []),
+    run(['cmake', '--preset', HOST.preset(toolchain, 'Release'), '-B', str(binary), *(['--fresh'] if clean else []),
          '-DRADRAY_SOURCE_DIR=' + str(radray), '-DRADRAY_DXC_ROOT=' + str(sdk),
          '-DRAYNIUM_BUILD_SHADER_TOOLS=ON', '-DRAYNIUM_ENABLE_PROFILER=OFF'], root / 'native', env)
     run(['cmake', '--build', str(binary), '--target', 'raynium_shader_pack', '--parallel', str(parallel),
          *(['--clean-first'] if clean else [])], root, env)
-    return binary / 'bin/raynium_shader_pack.exe', env
+    return binary / 'bin' / HOST.executable_name('raynium_shader_pack'), env
 
 
 def build_pack(root, args):
@@ -609,7 +607,7 @@ def verify_pack_file(root, args):
 
 
 def add_build_arguments(parser, root):
-    from native import add_toolchain_option
+    from host_platform import add_toolchain_option
 
     parser.add_argument('--radray-source', type=Path, default=root / 'external/RadRay')
     parser.add_argument('--parallel', type=int, default=8)

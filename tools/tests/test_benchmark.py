@@ -36,7 +36,6 @@ def sample_launch_spec():
 
 
 class BenchmarkCompletionTest(unittest.TestCase):
-    @unittest.skipUnless(os.name == 'nt', 'benchmark world junctions require Windows')
     def test_run_opens_source_world_and_isolates_options_and_raynium_config(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -50,7 +49,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
             )
             link = run / 'saves/benchmark'
             self.assertTrue(link.samefile(world))
-            link.rmdir()
+            benchmark.unlink_directory(link)
             self.assertEqual((world / 'level.dat').read_bytes(), b'world')
             self.assertEqual((session / 'options.txt').read_bytes(), (run / 'options.txt').read_bytes())
             raynium_cfg = json.loads((run / 'config/raynium.json').read_text(encoding='utf-8'))
@@ -63,7 +62,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
             logs.mkdir(parents=True)
             shutdown = 'Raynium runtime destroyed\nRaynium native environment destroyed\nRaynium native library closed\n'
             (logs / 'latest.log').write_text('Using graphics backend Raynium, using drivers: test\n' + shutdown)
-            (session / 'game.log').write_text('DeviceContext: ready backend=D3D12 GPU=test Direct queues=1 RHI validation=false driver validation=false')
+            (session / 'game.log').write_text(f'DeviceContext: ready backend={benchmark.DEFAULTS["backend"].upper()} GPU=test Direct queues=1 RHI validation=false driver validation=false')
             result = {'status': 'completed', 'routeNativeFrames': 12, 'javaTracyLoaded': False,
                       'jfrRecording': False, 'lwjglChecks': False, 'javaAssertions': False}
             (session / 'client-result.json').write_text(json.dumps(result))
@@ -165,6 +164,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
                 'abiVersion': native_tool.ABI_VERSION,
                 'abiInfoSize': 240,
                 'configuration': 'Release',
+                'toolchain': 'Clang-test',
                 'crt': 'MT',
                 'radrayDirty': False,
                 'profilerEnabled': True,

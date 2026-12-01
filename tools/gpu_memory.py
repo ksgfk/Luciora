@@ -1,5 +1,8 @@
-"""Sample this client's Windows GPU Process Memory counters, independently of its graphics API."""
+"""Sample client GPU memory through PDH or Linux DRM fdinfo."""
 import ctypes
+from pathlib import Path
+
+from host_platform import HOST
 
 
 class _Value(ctypes.Structure):
@@ -10,7 +13,7 @@ class _Item(ctypes.Structure):
     _fields_ = [('name', ctypes.c_wchar_p), ('value', _Value)]
 
 
-class GpuMemory:
+class _PdhMemory:
     def __init__(self, pid):
         self.api = ctypes.WinDLL('pdh')
         handle = ctypes.c_void_p
@@ -61,3 +64,37 @@ class GpuMemory:
         if self.query:
             self.api.PdhCloseQuery(self.query)
             self.query = None
+
+
+class _DrmMemory:
+    def __init__(self, pid):
+        self.directory = Path(f'/proc/{pid}/fdinfo')
+        self.samples = 0
+
+    def sample(self):
+        seen = set()
+        result = {}
+        for fd in self.directory.glob('*'):
+            try:
+                fields = dict(line.split(':', 1) for line in fd.read_text().splitlines() if ':' in line)
+            except OSError:
+                continue
+            key = (fields.get('drm-pdev'), fields.get('drm-client-id'))
+            if key[1] is None or key in seen:
+                continue
+            seen.add(key)
+            for field, label in [('drm-resident-vram', 'sampledGpuDedicatedBytes'), ('drm-resident-gtt', 'sampledGpuSharedBytes'),
+                                 ('drm-resident-system', 'sampledGpuSharedBytes')]:
+                parts = fields.get(field, '').split()
+                if len(parts) == 2 and parts[0].isdigit() and parts[1] in ('B', 'KiB', 'MiB'):
+                    scale = {'B': 1, 'KiB': 1024, 'MiB': 1024**2}[parts[1]]
+                    result[label] = result.get(label, 0) + int(parts[0]) * scale
+        if result:
+            self.samples += 1
+        return result
+
+    def close(self):
+        pass
+
+
+GpuMemory = _PdhMemory if HOST.windows else _DrmMemory

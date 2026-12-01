@@ -8,8 +8,9 @@ import sys
 import tempfile
 import zipfile
 
+from host_platform import supported_backends
 from benchmark import (ROOT, LAUNCH_SPEC_PATH, build_jvm_launch_command, gradle_command,
-                       process_options, read_json, terminate_tree, write_raynium_config)
+                       process_options, read_json, terminate_process_tree, write_raynium_config)
 from validate_visual import check_capture_log
 
 
@@ -48,7 +49,7 @@ def run(spec, fixture, directory, backend, configuration):
         try:
             status = process.wait(timeout=180)
         finally:
-            terminate_tree(process)
+            terminate_process_tree(process)
     if status or not (game / 'shader-origins.ok').is_file():
         raise RuntimeError(f'{backend} shader origin probe failed; see {log_path}')
     check_capture_log(log_path.read_text(encoding='utf-8', errors='replace'))
@@ -58,7 +59,7 @@ def run(spec, fixture, directory, backend, configuration):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--configuration', choices=['Debug', 'Release'], default='Release')
-    parser.add_argument('--backends', choices=['d3d12', 'vulkan'], nargs='+', default=['d3d12', 'vulkan'])
+    parser.add_argument('--backends', choices=supported_backends(), nargs='+', default=supported_backends())
     args = parser.parse_args()
     subprocess.run(gradle_command('testClasses', 'writeLaunchSpec', 'generateShaderPack', 'nativeStage' + args.configuration),
                    cwd=ROOT, check=True)

@@ -13,13 +13,23 @@
     "Vulkan-Headers",
     "volk",
     "VulkanMemoryAllocator",
-    "DirectX-Headers",
-    "D3D12MemoryAllocator",
     "googletest"
   ],
   "toolchains": {
-    "clang-cl": "clang-cl",
-    "msvc": "cl"
+    "windows": {
+      "clang-cl": "clang-cl",
+      "msvc": "cl"
+    },
+    "linux": {
+      "gcc": {
+        "c": "gcc",
+        "cxx": "g++"
+      },
+      "clang": {
+        "c": "clang",
+        "cxx": "clang++"
+      }
+    }
   },
   "cmake": {
     "generator": "Ninja",
@@ -48,5 +58,24 @@
   "profilerOptions": {
     "CMAKE_POLICY_DEFAULT_CMP0091": "NEW",
     "TRACY_MANUAL_LIFETIME": "ON"
+  },
+  "platformPackages": {
+    "windows": [
+      "DirectX-Headers",
+      "D3D12MemoryAllocator"
+    ],
+    "linux": []
+  },
+  "linuxOptions": {
+    "CMAKE_POSITION_INDEPENDENT_CODE": "ON",
+    "CMAKE_CXX_STANDARD": "20"
+  },
+  "linuxPackageOptions": {
+    "mimalloc": {
+      "MI_OVERRIDE": "OFF",
+      "MI_BUILD_SHARED": "OFF",
+      "MI_BUILD_TESTS": "OFF",
+      "MI_LOCAL_DYNAMIC_TLS": "ON"
+    }
   }
 }

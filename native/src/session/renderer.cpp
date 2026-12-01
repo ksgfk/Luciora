@@ -210,9 +210,9 @@ bool Renderer::SubmitFrame(
     radray::gpu::SwapChainAcquireResult acquired{.Status = radray::gpu::SwapChainStatus::RetryLater};
     if (target) {
         if (!target->Validate()) return fail();
-        const bool visible = target->IsPresentable();
-        result.Outcome = visible && target->IsBroken() ? RN_PRESENT_SURFACE_LOST : RN_PRESENT_SKIPPED;
-        if (visible && !target->IsBroken()) {
+        if (auto blocked = target->PrepareAcquire((batch.flags & RN_BATCH_SKIP_PRESENT) != 0)) {
+            result.Outcome = *blocked;
+        } else {
             {
                 RADRAY_PROFILE_SCOPE_N("Raynium.Frame.AcquireNext");
                 acquired = target->Chain().AcquireNext(100);
@@ -226,7 +226,7 @@ bool Renderer::SubmitFrame(
                     RADRAY_ABORT("Successful surface acquisition has no frame");
                 }
                 result.Outcome = *outcome;
-                if (*outcome == RN_PRESENT_SURFACE_LOST) target->MarkBroken();
+                if (*outcome == RN_PRESENT_SURFACE_LOST) target->MarkSurfaceLost();
             }
         }
         if (acquired.Frame) frame.SurfaceFrame = &*acquired.Frame;
@@ -285,7 +285,7 @@ bool Renderer::SubmitFrame(
         auto outcome = ResolveSurfaceOutcome(present.Status, acquired.Status);
         if (!outcome) return fail();
         result.Outcome = *outcome;
-        if (*outcome == RN_PRESENT_SURFACE_LOST) target->MarkBroken();
+        if (*outcome == RN_PRESENT_SURFACE_LOST) target->MarkSurfaceLost();
     }
     return true;
 }

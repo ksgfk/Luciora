@@ -254,14 +254,14 @@ public final class NativeRenderer implements AutoCloseable {
             NativeBindings.call(bindings.destroyMaterial, "destroy material", handle, id);
     }
 
-    public NativeSwapchain createSwapchain(long hwnd, int width, int height, NativeSwapchain.PresentMode mode) {
+    public NativeSwapchain createSwapchain(NativeSurface surface, int width, int height, NativeSwapchain.PresentMode mode) {
         checkOpen();
         if (swapchain != null)
             throw new IllegalStateException("Renderer already has a swapchain");
-        var value = new NativeSwapchain(this, hwnd);
+        var value = new NativeSwapchain(this, surface);
         try (var arena = Arena.ofConfined()) {
             var output = arena.allocate(ADDRESS);
-            NativeBindings.call(bindings.createSwapchain, "create swapchain", handle, NativeSwapchain.descriptor(arena, hwnd, width, height, mode), output);
+            NativeBindings.call(bindings.createSwapchain, "create swapchain", handle, NativeSwapchain.descriptor(arena, surface, width, height, mode), output);
             value.handle = output.get(ADDRESS, 0);
             swapchain = value;
             configuredSurface();
@@ -633,7 +633,7 @@ public final class NativeRenderer implements AutoCloseable {
         try {
             var desc = batchDesc;
             desc.set(JAVA_INT, 0, NativeBindings.BATCH_BYTES);
-            desc.set(JAVA_INT, 4, (measure ? 1 : 0) | (borrow ? 2 : 0));
+            desc.set(JAVA_INT, 4, (measure ? NativeBindings.BATCH_MEASURE : 0) | (borrow ? NativeBindings.BATCH_BORROW_POOLED : 0) | (surface != null && !surface.isPresentable() ? NativeBindings.BATCH_SKIP_PRESENT : 0));
             var records = viewRecords.reserve(views.size());
             desc.set(ADDRESS, 96, captures);
             desc.set(JAVA_INT, 104, Math.toIntExact(captures.byteSize() / 8));

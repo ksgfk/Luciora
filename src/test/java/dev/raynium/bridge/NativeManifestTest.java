@@ -40,6 +40,19 @@ class NativeManifestTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"Debug", "Release"})
+    void parsesLinuxMetadataIndependentlyOfHost(String config) {
+        var object = manifest(config);
+        object.addProperty("platform", "linux-x86_64");
+        object.addProperty("crt", "gnu");
+        object.getAsJsonArray("files").get(0).getAsJsonObject().addProperty("path", "librayniumruntime.so");
+        object.getAsJsonArray("companions").get(0).getAsJsonObject().addProperty("path", "libdxcompiler.so");
+        assertEquals("linux-x86_64", parse(object).platform());
+        object.addProperty("crt", "MT");
+        assertThrows(IllegalArgumentException.class, () -> parse(object));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Debug", "Release"})
     void acceptsMatchingCrtAndCompletePayload(String configuration) {
         var parsed = parse(manifest(configuration));
         assertEquals("rayniumruntime.dll", parsed.library().path());

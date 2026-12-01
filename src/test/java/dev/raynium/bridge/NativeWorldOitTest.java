@@ -44,7 +44,7 @@ import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 @Tag("native")
 class NativeWorldOitTest {
@@ -122,7 +122,7 @@ class NativeWorldOitTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void cloudAndBoatPatchesUseCulledBoundsBeforeCompositingOriginalDepth(NativeEnvironment.Backend api) throws Exception {
         var fragment = Identifier.parse("fixture:oit_geometry");
         var set = OitPipelineSet.builder("fixture_water", RenderPipeline.builder().withVertexShader("core/screenquad").withFragmentShader(fragment).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES)).build();
@@ -282,7 +282,7 @@ class NativeWorldOitTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void stageSpecificModDrawsAndBindingsMatchImmediatePasses(NativeEnvironment.Backend api) throws Exception {
         var id = Identifier.parse("fixture:oit");
         var set = RenderPipelines.register(OitPipelineSet.builder("entity",

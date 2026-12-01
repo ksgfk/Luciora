@@ -317,7 +317,7 @@ bool RendererFrontend::Collect(bool terminal) {
     const bool lost = device.IsDeviceLost();
     if (!lost) Advance(done);
     OnSlotAvailableTelemetry();
-    if (terminal || lost) _flags.store(RN_SUBMIT_FLAG_TERMINAL_ERROR | (lost ? RN_SUBMIT_FLAG_DEVICE_LOST : 0));
+    if (terminal || lost) _flags.store(RN_SUBMIT_FLAG_TERMINAL_ERROR | (lost ? uint32_t(RN_SUBMIT_FLAG_DEVICE_LOST) : 0u));
     _session.NotifyProgress();
     return Open();
 }

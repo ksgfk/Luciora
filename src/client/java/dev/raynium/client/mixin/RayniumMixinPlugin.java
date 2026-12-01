@@ -30,7 +30,7 @@ public final class RayniumMixinPlugin implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String target, String mixin) {
         return switch (mixin) {
-            case "dev.raynium.client.mixin.option.UnavailableGraphicsApiMixin" -> !choicesAvailable;
+            case "dev.raynium.client.mixin.option.UnavailableGraphicsApiMixin" -> true;
             case "dev.raynium.client.mixin.option.PreferredGraphicsApiMixin" -> choicesAvailable;
             default -> renderingEnabled;
         };

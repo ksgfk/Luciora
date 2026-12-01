@@ -24,9 +24,9 @@ MC 和 Fabric 组件版本见 `gradle.properties`，Java toolchain 和编译目�
 仓库不提交本机代理、Python 路径或游戏目录配置。按需将根目录 [local.properties.example](../../local.properties.example) 复制为被 Git 忽略的 `local.properties`：
 
 - `proxy` 可填带主机与端口的 HTTP(S) 代理 URL。`settings.gradle` 在插件解析阶段读取它，在 JVM 尚未设置 `http.proxyHost` 时为 HTTP 和 HTTPS 写入主机与端口。留空时沿用 Gradle/JVM 原有设置。`fetch_radray.py` 另有命令行和环境变量回退顺序，见[构建与测试](build-test.md#显式准备依赖)。
-- `python`：Python 可执行文件路径，默认 `python`。
+- `python`：Python 可执行文件路径。Windows 默认 `python`，Linux 默认 `python3`。
 - `parallel`：CMake/Ninja 并行度，默认 `8`。
-- `rayniumNativeToolchain`：Gradle 原生编译器选择，默认 `clang-cl`，可显式设为 `msvc`。
+- `rayniumNativeToolchain`：Gradle 原生编译器选择。Windows 默认 `clang-cl`，也支持 `msvc`。Linux 默认 `gcc`，也支持 `clang`。
 - `radraySourceDir`：可选本地 RadRay 源码覆盖路径；留空时使用锁定检出 `external/RadRay`。
 - `gameRunDir`：开发客户端游戏目录，默认 `run`。
 

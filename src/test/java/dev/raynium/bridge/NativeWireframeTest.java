@@ -33,7 +33,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 @Tag("native")
 class NativeWireframeTest {
     @TempDir
@@ -85,6 +85,7 @@ class NativeWireframeTest {
 
     @Test
     void narrowWireframesMatchAcrossBackends() throws Exception {
+        Assumptions.assumeTrue(NativePlatform.current().supportsBackend(NativeEnvironment.Backend.D3D12), "Cross-backend comparison requires D3D12");
         var dx = captureWireframes(NativeEnvironment.Backend.D3D12);
         var vk = captureWireframes(NativeEnvironment.Backend.VULKAN);
         assertArrayEquals(dx.get(0), vk.get(0), "Direct retained wireframe");
@@ -157,13 +158,13 @@ class NativeWireframeTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void groupedGeometryMatchesOriginalOrderAcrossMasksSlotsEpochAndSubmissionModes(NativeEnvironment.Backend backend) throws Exception {
         try (var environment = new NativeEnvironment(NativeTestSupport.locate(gameDirectory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var window = new NativeSwapchainTest.Window(); var runtime = environment.createRuntime()) {
             for (var submission : List.of(NativeRenderer.SubmissionMode.DIRECT, NativeRenderer.SubmissionMode.INDIRECT)) {
                 try (var renderer = runtime.createRenderer(NativeTestSupport.shaders(), submission);
-                     var chain = renderer.createSwapchain(window.hwnd, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE);
+                     var chain = renderer.createSwapchain(window.surface, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE);
                      var atlas = renderer.createTexture(1, 1, 1, NativeTexture.Format.RGBA8);
                      var light = renderer.createTexture(16, 16, 1, NativeTexture.Format.RGBA8);
                      var otherLight = renderer.createTexture(16, 16, 1, NativeTexture.Format.RGBA8)) {
@@ -224,12 +225,12 @@ class NativeWireframeTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void originalOrderSurvivesBothGeometryPoolsCrossingPagesAndUnsubmittedCacheClose(NativeEnvironment.Backend backend) throws Exception {
         try (var environment = new NativeEnvironment(NativeTestSupport.locate(gameDirectory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var window = new NativeSwapchainTest.Window(); var runtime = environment.createRuntime();
              var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var chain = renderer.createSwapchain(window.hwnd, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE);
+             var chain = renderer.createSwapchain(window.surface, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE);
              var atlas = renderer.createTexture(1, 1, 1, NativeTexture.Format.RGBA8);
              var light = renderer.createTexture(16, 16, 1, NativeTexture.Format.RGBA8)) {
             Assumptions.assumeTrue(runtime.deviceInfo().wireframe());
@@ -291,12 +292,12 @@ class NativeWireframeTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void preanalyzedDirectUploadAndReuseFlagsMatchLegacyPixelsAndRejectInvalidReuse(NativeEnvironment.Backend backend) throws Exception {
         try (var environment = new NativeEnvironment(NativeTestSupport.locate(gameDirectory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var window = new NativeSwapchainTest.Window(); var runtime = environment.createRuntime();
              var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var chain = renderer.createSwapchain(window.hwnd, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE);
+             var chain = renderer.createSwapchain(window.surface, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE);
              var atlas = renderer.createTexture(1, 1, 1, NativeTexture.Format.RGBA8);
              var light = renderer.createTexture(16, 16, 1, NativeTexture.Format.RGBA8)) {
             atlas.upload(0, 0, 0, 1, 1, new byte[] {-1, -1, -1, -1});

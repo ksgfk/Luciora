@@ -8,7 +8,7 @@ import java.util.Objects;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.slf4j.Logger;
 
-/** Owns the DLL and its singleton environment until all device sessions are closed. */
+/** Owns the native library and its singleton environment until all device sessions are closed. */
 public final class NativeEnvironment implements AutoCloseable {
     public enum Backend {
         D3D12(1, "d3d12"),
@@ -53,7 +53,7 @@ public final class NativeEnvironment implements AutoCloseable {
         manifest = payload.manifest();
         library = new NativeLibrary(payload, logger);
         try {
-            library.bindings().initEnvironment(backend, validation, NativeLibrary.windowsLibraryPath(payload.compilerPath()));
+            library.bindings().initEnvironment(backend, validation, NativePlatform.current().libraryLookupPath(payload.compilerPath()));
         } catch (RuntimeException | Error failure) {
             // A failed init never acquires the singleton, including duplicate init.
             library.close();

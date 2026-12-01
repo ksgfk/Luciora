@@ -7,13 +7,19 @@ base {
 }
 
 def gameRunDir = localConfig('gameRunDir', 'run')
-def nativeToolchain = localConfig('rayniumNativeToolchain', 'clang-cl')
-if (!(nativeToolchain in ['clang-cl', 'msvc'])) {
-    throw new GradleException('rayniumNativeToolchain must be clang-cl or msvc')
+def hostOs = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+ext.nativeWindows = hostOs.startsWith('windows')
+def hostToolchains = nativeWindows ? ['clang-cl', 'msvc'] : ['gcc', 'clang']
+def hostArch = System.getProperty('os.arch').toLowerCase(Locale.ROOT)
+def nativeHost = nativeWindows ? 'windows' : (hostOs.startsWith('linux') ? 'linux' : null)
+ext.nativePlatformId = (nativeHost != null && hostArch in ['amd64', 'x86_64']) ? nativeHost + '-x86_64' : 'unsupported'
+def nativeToolchain = localConfig('rayniumNativeToolchain', hostToolchains.first())
+if (!(nativeToolchain in hostToolchains)) {
+    throw new GradleException("Unsupported native toolchain $nativeToolchain. Expected one of $hostToolchains")
 }
 ext.rayniumNativeToolchain = nativeToolchain
 ext.rayniumNativeStageDir = { String configuration ->
-    layout.buildDirectory.dir("native/stage/windows-x86_64/${nativeToolchain}/${configuration}").get().asFile.absolutePath
+    layout.buildDirectory.dir("native/stage/$nativePlatformId/${nativeToolchain}/${configuration}").get().asFile.absolutePath
 }
 def rayniumSystemProps = providers.systemPropertiesPrefixedBy('raynium.').get()
 

@@ -123,7 +123,7 @@ public final class NativeShaderPack {
             args.set(ValueLayout.ADDRESS, 16, input);
             args.set(ValueLayout.ADDRESS, 24, includes);
             args.set(ValueLayout.JAVA_INT, 32, includeDirs.size() + 1);
-            args.set(ValueLayout.ADDRESS, 40, arena.allocateFrom(NativeLibrary.windowsLibraryPath(temp)));
+            args.set(ValueLayout.ADDRESS, 40, arena.allocateFrom(NativePlatform.current().libraryLookupPath(temp)));
             long offset = 0;
             for (var entry : sources.entrySet()) {
                 var data = arena.allocateFrom(ValueLayout.JAVA_BYTE, entry.getValue());
@@ -133,8 +133,8 @@ public final class NativeShaderPack {
                 offset += 24;
             }
             for (int i = 0; i < includeDirs.size(); ++i)
-                includes.setAtIndex(ValueLayout.ADDRESS, i, arena.allocateFrom(NativeLibrary.windowsLibraryPath(includeDirs.get(i))));
-            includes.setAtIndex(ValueLayout.ADDRESS, includeDirs.size(), arena.allocateFrom(NativeLibrary.windowsLibraryPath(scratch)));
+                includes.setAtIndex(ValueLayout.ADDRESS, i, arena.allocateFrom(NativePlatform.current().libraryLookupPath(includeDirs.get(i))));
+            includes.setAtIndex(ValueLayout.ADDRESS, includeDirs.size(), arena.allocateFrom(NativePlatform.current().libraryLookupPath(scratch)));
             try {
                 NativeBindings.checkStatus("rn_compile_shader_pack", (int)bindings.compileShaderPack.invokeExact(args));
             } catch (RuntimeException | Error failure) {

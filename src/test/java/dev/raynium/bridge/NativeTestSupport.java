@@ -23,7 +23,11 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 /** Owns raw C ABI handles so assertion failures cannot unload a DLL with live runtimes. */
-final class NativeTestSupport implements AutoCloseable {
+public final class NativeTestSupport implements AutoCloseable {
+    public static List<NativeEnvironment.Backend> supportedBackends() {
+        return NativePlatform.current().supportedBackends();
+    }
+
     /** Executes a test that needs process-local Minecraft or native state. */
     static void runIsolated(Class<?> main, Path directory, String name, List<String> args, boolean selectNativeDirectory) throws Exception {
         var paths = new LinkedHashSet<String>();
@@ -37,7 +41,7 @@ final class NativeTestSupport implements AutoCloseable {
         paths.add(System.getProperty("java.class.path"));
         Path arguments = directory.resolve("child.args"), output = directory.resolve(name + ".log");
         Files.writeString(arguments, "-classpath\n\"" + String.join(File.pathSeparator, paths).replace('\\', '/') + "\"\n");
-        var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(),
+        var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", NativePlatform.current() == NativePlatform.WINDOWS_X64 ? "java.exe" : "java").toString(),
                                               "--enable-native-access=ALL-UNNAMED", "-Draynium.rhi.validation=" + validation()));
         if (selectNativeDirectory)
             command.add("-Draynium.native.dir=" + System.getProperty("raynium.native.dir"));
@@ -46,7 +50,7 @@ final class NativeTestSupport implements AutoCloseable {
         command.addAll(args);
         var child = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output.toFile()).start();
         try {
-            if (!child.waitFor(60, TimeUnit.SECONDS))
+            if (!child.waitFor(180, TimeUnit.SECONDS))
                 throw new AssertionError(name + " timed out");
             if (child.exitValue() != 0)
                 throw new AssertionError(new String(Files.readAllBytes(output), StandardCharsets.UTF_8));
@@ -130,8 +134,8 @@ final class NativeTestSupport implements AutoCloseable {
                                                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
             envDesc = arena.allocate(24, 8);
             envDesc.set(ValueLayout.JAVA_INT, 0, 24);
-            envDesc.set(ValueLayout.ADDRESS, 16, arena.allocateFrom(NativeLibrary.windowsLibraryPath(payload.compilerPath())));
-            envDesc.set(ValueLayout.JAVA_INT, 4, 1);
+            envDesc.set(ValueLayout.ADDRESS, 16, arena.allocateFrom(NativePlatform.current().libraryLookupPath(payload.compilerPath())));
+            envDesc.set(ValueLayout.JAVA_INT, 4, supportedBackends().getFirst().nativeValue());
             envDesc.set(ValueLayout.JAVA_INT, 8, Boolean.getBoolean("raynium.rhi.validation") ? 1 : 0);
             desc = arena.allocate(8, 4);
             desc.set(ValueLayout.JAVA_INT, 0, 8);

@@ -33,11 +33,9 @@ import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ReadOnlyBufferException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -122,7 +120,7 @@ class VulkanSurfaceFaultTest {
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true);
-             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.hwnd, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
              var texture = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var pool = new RayniumQueryPool(renderer, 1)) {
             int source = GpuBuffer.USAGE_COPY_SRC | GpuBuffer.USAGE_MAP_WRITE;
@@ -201,7 +199,7 @@ class VulkanSurfaceFaultTest {
                                              NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true);
-             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.hwnd, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
              var output = renderer.createTexture(4, 2, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var first = new CommandTape(renderer); var earlier = first.createFence(); var presenting = new CommandTape(renderer);
              var sources = new NativeRenderPearlTest.Sources()) {
@@ -291,7 +289,7 @@ class VulkanSurfaceFaultTest {
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true);
              var window = new NativeSwapchainTest.Window();
-             var chain = renderer.createSwapchain(window.hwnd, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
              var color = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var depth = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.DEPTH32F, NativeTexture.ATTACHMENT);
              var atlas = renderer.createTexture(1, 1, 1, 1, NativeTexture.Format.RGBA8);
@@ -337,7 +335,7 @@ class VulkanSurfaceFaultTest {
         try (var arena = Arena.ofShared();
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.hwnd, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
              var texture = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var pool = new RayniumQueryPool(renderer, 1);
              var read = renderer.createBuffer(GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 4, null, null);
@@ -597,7 +595,7 @@ class VulkanSurfaceFaultTest {
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime()) {
             try (var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-                 var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.hwnd, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+                 var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
                  var texture = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
                  var old = new CommandTape(renderer); var pending = new CommandTape(renderer)) {
                 var probe = Probe.load(arena);
@@ -688,7 +686,7 @@ class VulkanSurfaceFaultTest {
             var probe = Probe.load(arena);
             probe.inject(7, LOST);
             try {
-                assertThrows(IllegalStateException.class, () -> renderer.createSwapchain(window.hwnd, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE));
+                assertThrows(IllegalStateException.class, () -> renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE));
                 assertTrue(probe.count(4) > 0);
                 assertThrows(IllegalStateException.class, () -> renderer.createQueryPool(1));
                 assertThrows(GpuDeviceLossException.class, renderer::pollCompleted);
@@ -704,7 +702,7 @@ class VulkanSurfaceFaultTest {
         try (var arena = Arena.ofShared();
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.hwnd, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
              var texture = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var tape = new CommandTape(renderer)) {
             var probe = Probe.load(arena);
@@ -736,7 +734,7 @@ class VulkanSurfaceFaultTest {
         try (var arena = Arena.ofShared();
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.hwnd, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
              var image = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK)) {
             var probe = Probe.load(arena);
             var region = new CommandTape.Region(image, 0, 0, 0, 0, 8, 4);

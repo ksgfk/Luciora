@@ -19,7 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 @Tag("native")
@@ -37,7 +37,7 @@ class NativeRuntimeTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void loadsVerifiedPayloadBeyondWindowsMaxPath(NativeEnvironment.Backend backend) throws Exception {
         Path nested = gameDirectory;
         for (int i = 0; i < 5; i++)
@@ -51,7 +51,7 @@ class NativeRuntimeTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void environmentWithoutRuntimeClosesAndCanBeRecreated(NativeEnvironment.Backend backend) {
         for (int iteration = 0; iteration < 2; iteration++) {
             try (var environment = new NativeEnvironment(payload, backend, NativeTestSupport.validation(), logger)) {
@@ -65,7 +65,7 @@ class NativeRuntimeTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void destroyRuntimeWithLiveRendererReturnsFailureAndKeepsRuntimeUsable(NativeEnvironment.Backend backend) throws Exception {
         try (var environment = new NativeEnvironment(payload, backend, NativeTestSupport.validation(), logger); var runtime = environment.createRuntime();
              var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode())) {
@@ -78,7 +78,7 @@ class NativeRuntimeTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void runtimeRecreationKeepsEnvironmentAlive(NativeEnvironment.Backend backend) {
         try (var environment = new NativeEnvironment(payload, backend, NativeTestSupport.validation(), logger)) {
             for (int iteration = 0; iteration < 2; iteration++) {
@@ -98,7 +98,7 @@ class NativeRuntimeTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void rejectsLifecycleCallsFromAnotherThread(NativeEnvironment.Backend backend) throws InterruptedException {
         try (var environment = new NativeEnvironment(payload, backend, NativeTestSupport.validation(), logger);
              var library = new NativeLibrary(payload, logger);
@@ -122,10 +122,10 @@ class NativeRuntimeTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void duplicateEnvironmentCannotDestroyOriginalOwner(NativeEnvironment.Backend backend) {
         try (var environment = new NativeEnvironment(payload, backend, NativeTestSupport.validation(), logger)) {
-            for (var requested : NativeEnvironment.Backend.values()) {
+            for (var requested : NativeTestSupport.supportedBackends()) {
                 var failure = assertThrows(IllegalStateException.class,
                                            () -> new NativeEnvironment(payload, requested, NativeTestSupport.validation(), logger));
                 assertTrue(failure.getMessage().contains("rn_init_env"));
@@ -140,19 +140,23 @@ class NativeRuntimeTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void earlyD3D12EnvironmentSupportsRuntimeRecreation(boolean validation) {
+        if (!NativePlatform.current().supportsBackend(NativeEnvironment.Backend.D3D12)) {
+            assertThrows(IllegalStateException.class, () -> new NativeEnvironment(payload, NativeEnvironment.Backend.D3D12, validation, logger));
+            return;
+        }
         try (var environment = new NativeEnvironment(payload, NativeEnvironment.Backend.D3D12, validation, logger);
              var window = new NativeSwapchainTest.Window()) {
             for (int i = 0; i < 2; i++)
                 try (var runtime = environment.createRuntime();
                      var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-                     var chain = renderer.createSwapchain(window.hwnd, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE)) {
+                     var chain = renderer.createSwapchain(window.surface, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE)) {
                     assertEquals(0, NativeTestSupport.blit(renderer, chain));
                 }
         }
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void nativeGuardsPreserveEnvironmentAndRuntime(NativeEnvironment.Backend backend) throws Throwable {
         try (var abi = new NativeTestSupport(gameDirectory)) {
             abi.envDesc.set(ValueLayout.JAVA_INT, 4, backend.nativeValue());

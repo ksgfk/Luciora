@@ -161,7 +161,8 @@ void ModularFramePipeline::CancelUnsubmittedCaptures(std::span<const uint64_t> i
 bool ModularFramePipeline::PollCapture(uint64_t id, uint64_t completed, bool open, rn_capture_info& info, void* dst, uint64_t capacity) {
     std::lock_guard lock(_readbackMutex);
     if (_unreservedCaptures.contains(id)) {
-        info = {sizeof(info)};
+        info = {};
+        info.struct_size = sizeof(info);
         return open;
     }
     radray::ReadbackResultInfo result{};
@@ -171,7 +172,8 @@ bool ModularFramePipeline::PollCapture(uint64_t id, uint64_t completed, bool ope
         return true;
     }
     if (status == radray::ReadbackStatus::Pending) {
-        info = {sizeof(info)};
+        info = {};
+        info.struct_size = sizeof(info);
         return open;
     }
     return false;

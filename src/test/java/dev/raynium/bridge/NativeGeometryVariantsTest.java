@@ -51,7 +51,7 @@ import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.LoggerFactory;
 
 @Tag("native")
@@ -122,7 +122,7 @@ class NativeGeometryVariantsTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void comparesGeometryMaterialsWithGlsl(NativeEnvironment.Backend api) throws Exception {
         var entity = Identifier.parse("minecraft:core/entity");
         var variants = new HashMap<Identifier, Integer>();

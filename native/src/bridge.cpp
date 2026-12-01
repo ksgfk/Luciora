@@ -11,7 +11,10 @@
 
 #include <radray/logger.h>
 #include <radray/file.h>
-#include <radray/text_encoding.h>
+#include <radray/platform.h>
+#include <raynium/platform/utf8_path.h>
+#include <raynium/platform/shader_compilation.h>
+#include <raynium/platform/native_surface.h>
 #include <radray/profiler.h>
 #include <radray/runtime/gpu_device.h>
 #include <radray/runtime/gpu_env.h>
@@ -30,7 +33,11 @@
 #error "The unloadable bridge requires an explicitly managed Tracy lifetime"
 #endif
 
-#if defined(_DLL) || !defined(RADRAY_ENABLE_MIMALLOC)
+#ifndef RADRAY_ENABLE_MIMALLOC
+#error "Raynium requires mimalloc"
+#endif
+#ifdef RADRAY_PLATFORM_WINDOWS
+#ifdef _DLL
 #error "Raynium runtime requires static CRT and mimalloc"
 #endif
 #if defined(RADRAY_IS_DEBUG)
@@ -38,11 +45,13 @@ static_assert(_ITERATOR_DEBUG_LEVEL == 2, "Debug requires the /MTd Debug CRT and
 #else
 static_assert(_ITERATOR_DEBUG_LEVEL == 0, "Release requires the /MT release CRT");
 #endif
+#endif
 
 static_assert(std::is_same_v<std::underlying_type_t<rn_status>, uint32_t>);
 static_assert(std::is_same_v<std::underlying_type_t<rn_backend>, uint32_t>);
 static_assert(std::is_same_v<std::underlying_type_t<rn_env_flags>, uint32_t>);
 
+static_assert(sizeof(rn_world_state) == 352 && offsetof(rn_world_state, flags) == 204);
 static_assert(sizeof(rn_abi_info) == 240);
 static_assert(offsetof(rn_abi_info, build_id) == 16);
 static_assert(offsetof(rn_abi_info, toolchain) == 176);
@@ -60,7 +69,8 @@ static_assert(sizeof(rn_runtime_desc) == 8);
 static_assert(alignof(rn_runtime_desc) == 4);
 static_assert(!std::is_default_constructible_v<radray::DeviceContext>);
 static_assert(!std::is_default_constructible_v<radray::Environment>);
-static_assert(sizeof(rn_swapchain_desc) == 24 && offsetof(rn_swapchain_desc, hwnd) == 16);
+static_assert(sizeof(rn_swapchain_desc) == 40 && alignof(rn_swapchain_desc) == 8 && offsetof(rn_swapchain_desc, surface_type) == 16 &&
+              offsetof(rn_swapchain_desc, display) == 24 && offsetof(rn_swapchain_desc, window) == 32);
 static_assert(sizeof(rn_wait_result) == 48 && offsetof(rn_wait_result, submitted_sequence) == 8 && offsetof(rn_wait_result, completed_sequence) == 16 &&
               offsetof(rn_wait_result, presented_frames) == 24 && offsetof(rn_wait_result, surface_generation) == 32 &&
               offsetof(rn_wait_result, surface_recovery_state) == 36 && offsetof(rn_wait_result, last_present_outcome) == 40 && offsetof(rn_wait_result, flags) == 44);
@@ -109,7 +119,6 @@ struct rn_renderer {
 
 struct rn_swapchain {
     rn_renderer* Owner{};
-    uint64_t Hwnd{};
     radray::unique_ptr<raynium::Swapchain> Swapchain;
 };
 
@@ -182,11 +191,11 @@ rn_status rn_query_abi(rn_abi_info* info, uint32_t capacity) noexcept {
         info->struct_size = sizeof(rn_abi_info);
         info->abi_version = rn_get_abi_version();
         info->pointer_size = sizeof(void*);
-        info->flags = 6u | RAYNIUM_RADRAY_DIRTY;
+        info->flags = 4u | (RAYNIUM_STATIC_CRT << 1) | RAYNIUM_RADRAY_DIRTY;
         std::memcpy(info->build_id, RAYNIUM_BUILD_ID, sizeof(RAYNIUM_BUILD_ID));
         std::memcpy(info->radray_commit, RAYNIUM_RADRAY_REVISION, sizeof(RAYNIUM_RADRAY_REVISION));
         std::memcpy(info->configuration, RAYNIUM_CONFIGURATION, sizeof(RAYNIUM_CONFIGURATION));
-        std::memcpy(info->platform, "windows-x86_64", sizeof("windows-x86_64"));
+        std::memcpy(info->platform, RAYNIUM_PLATFORM, sizeof(RAYNIUM_PLATFORM));
         std::memcpy(info->toolchain, RAYNIUM_TOOLCHAIN, sizeof(RAYNIUM_TOOLCHAIN));
         return true;
     });
@@ -204,10 +213,14 @@ rn_status rn_init_env(const rn_env_desc* desc) noexcept {
         }
         radray::gpu::GpuBackend backend;
         switch (desc->backend) {
+#ifdef RADRAY_ENABLE_D3D12
             case RN_BACKEND_D3D12: backend = radray::gpu::GpuBackend::D3D12; break;
+#endif
+#ifdef RADRAY_ENABLE_VULKAN
             case RN_BACKEND_VULKAN: backend = radray::gpu::GpuBackend::Vulkan; break;
+#endif
             default:
-                RADRAY_ERR_LOG("Unknown RHI backend {}; expected 1 (D3D12) or 2 (Vulkan)", static_cast<uint32_t>(desc->backend));
+                RADRAY_ERR_LOG("Unsupported RHI backend {} in this build", static_cast<uint32_t>(desc->backend));
                 return false;
         }
         if (claimed.test_and_set()) {
@@ -254,8 +267,8 @@ rn_status rn_compile_shader_pack(const rn_shader_pack_compile_desc* desc) noexce
             RADRAY_ERR_LOG("Cannot compile a shader pack without an active environment");
             return false;
         }
-        auto outputName = radray::ToWideChar(desc->output_path);
-        if (!outputName || !std::filesystem::path(outputName->c_str()).is_absolute()) {
+        auto outputName = raynium::platform::AbsoluteUtf8Path(desc->output_path);
+        if (!outputName) {
             RADRAY_ERR_LOG("Shader pack output path must be absolute UTF-8");
             return false;
         }
@@ -271,22 +284,24 @@ rn_status rn_compile_shader_pack(const rn_shader_pack_compile_desc* desc) noexce
         }
         radray::vector<std::filesystem::path> includes;
         for (auto dir : std::span{desc->include_dirs, desc->include_count}) {
-            auto wide = dir ? radray::ToWideChar(dir) : std::nullopt;
-            if (!wide || !std::filesystem::path(wide->c_str()).is_absolute()) {
+            auto path = dir ? raynium::platform::AbsoluteUtf8Path(dir) : std::nullopt;
+            if (!path) {
                 RADRAY_ERR_LOG("Shader include path must be absolute UTF-8");
                 return false;
             }
-            includes.emplace_back(wide->c_str());
-        }
-        const auto* client = shaderCompiler->Get();
-        if (!client) {
-            RADRAY_ERR_LOG("Staged shader compiler is unavailable");
-            return false;
+            includes.push_back(std::move(*path));
         }
         const std::string_view descriptor{desc->descriptor_json};
         radray::vector<radray::byte> bytes;
-        if (!raynium::CompileShaderPack(*client, {{&descriptor, 1}, sources, includes, {}}, bytes)) return false;
-        if (!radray::WriteBinaryFile(std::filesystem::path(outputName->c_str()), bytes)) {
+        if (!raynium::platform::RunShaderCompilation([&] {
+                const auto* client = shaderCompiler->Get();
+                if (!client) {
+                    RADRAY_ERR_LOG("Staged shader compiler is unavailable");
+                    return false;
+                }
+                return raynium::CompileShaderPack(*client, {{&descriptor, 1}, sources, includes, {}}, bytes);
+            })) return false;
+        if (!radray::WriteBinaryFile(*outputName, bytes)) {
             RADRAY_ERR_LOG("Cannot write compiled shader pack");
             return false;
         }
@@ -390,7 +405,7 @@ rn_status rn_create_renderer(rn_runtime* runtime, const rn_renderer_desc* desc, 
             RADRAY_ERR_LOG("Unknown or mutually exclusive terrain submission flags: {}", desc->flags);
             return false;
         }
-        auto owned = radray::unique_ptr<rn_renderer>(new rn_renderer{runtime, {}, {}});
+        auto owned = radray::unique_ptr<rn_renderer>(new rn_renderer{runtime, {}, nullptr, {}, false});
         const std::span shaders{static_cast<const radray::byte*>(desc->shader_pack), size_t(desc->shader_pack_size)};
         auto defaults = radray::make_shared<raynium::SrpPackSource>();
         if (!raynium::ReadSrpShaderPack(shaders, defaults->Pack)) return false;
@@ -442,7 +457,7 @@ rn_status rn_create_swapchain(rn_renderer* renderer, const rn_swapchain_desc* de
             RADRAY_ERR_LOG("Invalid swapchain output or existing swapchain");
             return false;
         }
-        auto owned = radray::unique_ptr<rn_swapchain>(new rn_swapchain{renderer, desc->hwnd, {}});
+        auto owned = radray::unique_ptr<rn_swapchain>(new rn_swapchain{renderer, {}});
         if (!raynium::Swapchain::Create(renderer->Renderer->Runtime(), *desc, owned->Swapchain)) {
             if (renderer->Renderer->IsTerminal()) renderer->Frames->DeviceFailure();
             return false;
@@ -469,7 +484,8 @@ rn_status rn_resize_swapchain(rn_swapchain* chain, const rn_swapchain_desc* desc
             frames.DeviceFailure();
             return false;
         }
-        if (desc->hwnd != chain->Hwnd || !raynium::ValidSwapchainDesc(*desc)) return false;
+        auto surface = raynium::platform::ResolveNativeSurface(*desc);
+        if (!surface || !chain->Swapchain->Matches(*surface)) return false;
         if (!chain->Swapchain->Resize(*desc)) {
             if (chain->Owner->Renderer->IsTerminal())
                 frames.DeviceFailure();
@@ -635,7 +651,7 @@ static_assert(sizeof(rn_buffer_desc) == 24 && sizeof(rn_buffer_result) == 16 && 
 static_assert(sizeof(rn_world_binding) == 48 && sizeof(rn_world_bindings) == 24 &&
               sizeof(rn_world_dynamic_draw) == 72 && sizeof(rn_world_instance_batch) == 88 &&
               sizeof(rn_ordered_world_item) == 16 && sizeof(rn_world_terrain) == 280 &&
-              sizeof(rn_world_helpers::Pass) == 32 && sizeof(rn_world_frame_desc) == 448 &&
+              sizeof(rn_world_helper_pass) == 32 && sizeof(rn_world_frame_desc) == 448 &&
               offsetof(rn_world_frame_desc, helpers) == 200 && offsetof(rn_world_frame_desc, view) == 392);
 static_assert(sizeof(rn_batch_desc) == 144 && sizeof(rn_submit_result) == 56 && offsetof(rn_submit_result, progress) == 8);
 static_assert(offsetof(rn_batch_desc, instance_uploads) == 48 && offsetof(rn_batch_desc, dirty_ranges) == 64 && offsetof(rn_batch_desc, views) == 80);

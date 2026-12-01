@@ -17,7 +17,6 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
-import java.util.Locale;
 import java.util.Optional;
 import net.fabricmc.loader.api.ModContainer;
 
@@ -28,16 +27,9 @@ public final class NativeLibraryLocator {
         }
     }
 
-    static final String WINDOWS_X64 = "windows-x86_64";
-
     public record Availability(boolean available, String description) {}
 
     private record Source(Path directory, String description, NativeManifest manifest, byte[] metadata) {}
-
-    static boolean supports(String os, String architecture) {
-        String arch = architecture.toLowerCase(Locale.ROOT);
-        return os.toLowerCase(Locale.ROOT).startsWith("windows") && (arch.equals("amd64") || arch.equals("x86_64"));
-    }
 
     private final Path gameDirectory;
     private final ModContainer mod;
@@ -49,20 +41,18 @@ public final class NativeLibraryLocator {
 
     /** Inspect the manifest and file sizes without extracting libraries or touching the GPU. */
     public Availability availability() {
-        String os = System.getProperty("os.name");
-        String arch = System.getProperty("os.arch");
-        String host = os + "/" + arch;
+        String host = NativePlatform.hostDescription();
         try {
-            if (findSource(os, arch).isPresent()) return new Availability(true, host);
-            return new Availability(false, host + ": no bundled " + WINDOWS_X64 + " native payload");
+            if (findSource().isPresent())
+                return new Availability(true, host);
+            return new Availability(false, host + ": no bundled " + NativePlatform.current().id() + " native payload");
         } catch (IOException | RuntimeException failure) {
             return new Availability(false, host + ": " + failure.getMessage());
         }
     }
 
-    private Optional<Source> findSource(String os, String arch) throws IOException {
-        if (!supports(os, arch))
-            throw new IOException("Raynium native requires a Windows x86_64 JVM");
+    private Optional<Source> findSource() throws IOException {
+        var platform = NativePlatform.current();
         String development = System.getProperty("raynium.native.dir");
         Path sourceDirectory;
         String source;
@@ -84,7 +74,7 @@ public final class NativeLibraryLocator {
                 }
             }
         } else {
-            Optional<Path> embedded = mod.findPath("natives/" + WINDOWS_X64 + "/native-manifest.json");
+            Optional<Path> embedded = mod.findPath("natives/" + platform.id() + "/native-manifest.json");
             if (embedded.isEmpty())
                 return Optional.empty();
             sourceDirectory = embedded.get().getParent();
@@ -92,6 +82,8 @@ public final class NativeLibraryLocator {
         }
         byte[] metadata = readSmallFile(sourceDirectory.resolve("native-manifest.json"));
         NativeManifest manifest = NativeManifest.parse(metadata);
+        if (!manifest.platform().equals(platform.id()))
+            throw new IOException("Native payload " + manifest.platform() + " does not match host " + platform.id());
         for (var entry : manifest.payloadFiles()) {
             Path file = sourceDirectory.resolve(entry.path());
             if (!Files.isRegularFile(file) || Files.size(file) != entry.size())
@@ -101,13 +93,14 @@ public final class NativeLibraryLocator {
     }
 
     public Optional<Payload> locate() throws IOException {
-        var found = findSource(System.getProperty("os.name"), System.getProperty("os.arch"));
-        if (found.isEmpty()) return Optional.empty();
+        var found = findSource();
+        if (found.isEmpty())
+            return Optional.empty();
         var source = found.get();
         byte[] manifestBytes = source.metadata();
         var manifest = source.manifest();
         String content = HexFormat.of().formatHex(newDigest().digest(manifestBytes));
-        Path cacheRoot = gameDirectory.resolve(".raynium/natives").resolve(WINDOWS_X64).toAbsolutePath().normalize();
+        Path cacheRoot = gameDirectory.resolve(".raynium/natives").resolve(manifest.platform()).toAbsolutePath().normalize();
         Files.createDirectories(cacheRoot);
         Path destination = cacheRoot.resolve(content);
         Path lockPath = cacheRoot.resolve(content + ".lock");
@@ -160,11 +153,11 @@ public final class NativeLibraryLocator {
             while ((read = input.read(buffer)) != -1) {
                 count += read;
                 if (count > entry.size())
-                    throw new IOException("Native DLL is larger than its manifest: " + source);
+                    throw new IOException("Native library is larger than its manifest: " + source);
                 output.write(buffer, 0, read);
             }
             if (count != entry.size())
-                throw new IOException("Native DLL size mismatch: " + source);
+                throw new IOException("Native library size mismatch: " + source);
         }
     }
 

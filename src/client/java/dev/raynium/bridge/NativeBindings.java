@@ -29,6 +29,7 @@ final class NativeBindings {
     private final MethodHandle destroyEnvironment;
     private final MethodHandle create;
     private final MethodHandle destroy;
+    static final int BATCH_MEASURE = 1, BATCH_BORROW_POOLED = 2, BATCH_SKIP_PRESENT = 4;
     static final int BATCH_BYTES = 144, WAIT_BYTES = 48, SUBMIT_BYTES = 56, TELEMETRY_BYTES = 216;
     final MethodHandle createRenderer, destroyRenderer, flushRenderer, drainTelemetry;
     final MethodHandle queryDeviceInfo, createSwapchain, resizeSwapchain, destroySwapchain;
@@ -101,9 +102,9 @@ final class NativeBindings {
             MemorySegment info = scratch.allocate(abiLayout);
             int status = (int)query.invokeExact(info, (int)abiLayout.byteSize());
             checkStatus("rn_query_abi", status);
-            int flags = 6 | (expected.radrayDirty() ? 1 : 0);
+            int flags = NativePlatform.fromId(expected.platform()).expectedAbiFlags(expected.radrayDirty());
             if (number(info, "struct_size") != expected.abiInfoSize() || number(info, "abi_version") != abi || number(info, "pointer_size") != ValueLayout.ADDRESS.byteSize() || number(info, "flags") != flags || !text(info, "build_id").equals(expected.buildId()) || !text(info, "radray_commit").equals(expected.radrayCommit()) || !text(info, "configuration").equals(expected.configuration()) || !text(info, "platform").equals(expected.platform()) || !text(info, "toolchain").equals(expected.toolchain())) {
-                throw new IllegalStateException("Loaded DLL build identity/layout does not match native-manifest.json");
+                throw new IllegalStateException("Loaded library build identity/layout does not match native-manifest.json");
             }
             return abi;
         } catch (RuntimeException | Error failure) {
@@ -152,7 +153,7 @@ final class NativeBindings {
             MemorySegment handle = output.get(ValueLayout.ADDRESS, 0);
             if (handle.equals(MemorySegment.NULL))
                 throw new IllegalStateException("Native runtime returned a null handle on success");
-            // The address is owned by the DLL, not by the temporary output slot's arena.
+            // The loaded library owns the address beyond the temporary output arena.
             return handle;
         } catch (RuntimeException | Error failure) {
             throw failure;

@@ -7,17 +7,16 @@ import com.mojang.renderpearl.backend.api.CommandEncoderBackend;
 import com.mojang.renderpearl.backend.api.GpuSurfaceBackend;
 import com.mojang.renderpearl.frontend.FrontendGpuSurface;
 import dev.raynium.bridge.NativeRenderer;
+import dev.raynium.bridge.NativeSurface;
 import dev.raynium.bridge.NativeSwapchain;
 import dev.raynium.bridge.NativeTexture;
 import java.util.Collection;
 import java.util.List;
 import java.util.function.BooleanSupplier;
-import org.lwjgl.sdl.SDLProperties;
-import org.lwjgl.sdl.SDLVideo;
 
 final class RayniumGpuSurfaceBackend implements GpuSurfaceBackend {
     private final NativeRenderer renderer;
-    private final long hwnd;
+    private final NativeSurface surface;
     private final FrontendGpuSurface frontend = new FrontendGpuSurface(this);
     private NativeSwapchain swapchain;
     private boolean suboptimal, recreate, closed;
@@ -26,9 +25,7 @@ final class RayniumGpuSurfaceBackend implements GpuSurfaceBackend {
 
     RayniumGpuSurfaceBackend(NativeRenderer renderer, long window, BooleanSupplier iconified) {
         this.renderer = renderer;
-        hwnd = SDLProperties.SDL_GetPointerProperty(SDLVideo.SDL_GetWindowProperties(window), SDLVideo.SDL_PROP_WINDOW_WIN32_HWND_POINTER, 0);
-        if (hwnd == 0)
-            throw new IllegalArgumentException("SDL window has no HWND");
+        surface = SdlNativeSurface.resolve(window, iconified);
     }
     FrontendGpuSurface frontend() {
         return frontend;
@@ -40,7 +37,7 @@ final class RayniumGpuSurfaceBackend implements GpuSurfaceBackend {
         var mode = configuration.presentMode() == GpuSurface.PresentMode.FIFO ? NativeSwapchain.PresentMode.FIFO : NativeSwapchain.PresentMode.IMMEDIATE;
         try {
             if (swapchain == null) {
-                swapchain = renderer.createSwapchain(hwnd, configuration.width(), configuration.height(), mode);
+                swapchain = renderer.createSwapchain(surface, configuration.width(), configuration.height(), mode);
                 renderer.onSurface(this::releaseAcquisition, this::recover);
             } else
                 swapchain.resize(configuration.width(), configuration.height(), mode);

@@ -11,7 +11,6 @@ import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
-import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.raynium.client.pipeline.WorldFrameGraph;
@@ -26,7 +25,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -44,7 +42,7 @@ import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 @Tag("native")
 class NativeWorldPipelineTest {
@@ -78,7 +76,7 @@ class NativeWorldPipelineTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void identicalEntityIncludeReusesBakedShaderWithImmediateGeometryAndBuiltinUrp(NativeEnvironment.Backend api) throws Exception {
         var fog = Identifier.withDefaultNamespace("shaders/include/fog.glsl");
         String descriptor = """
@@ -141,7 +139,7 @@ class NativeWorldPipelineTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void worldDrawReadsTheViewOfItsOwnNodeAcrossBatches(NativeEnvironment.Backend api) throws Exception {
         String descriptor = """
             {"id":"raynium:gui","passes":[{"lightMode":"raynium:immediate","source":"gui.hlsl"},
@@ -221,7 +219,7 @@ class NativeWorldPipelineTest {
     }
 
     @ParameterizedTest
-    @EnumSource(NativeEnvironment.Backend.class)
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void builtinWorldPassSurvivesGlslOverridesAndOverlaysCustomGeometry(NativeEnvironment.Backend api) throws Exception {
         var logs = new ArrayList<String>();
         var overrides = Map.of(
