@@ -5,25 +5,11 @@
 #include <radray/logger.h>
 #ifdef RADRAY_PLATFORM_WINDOWS
 #include <radray/scope_guard.h>
-#include <radray/text_encoding.h>
 #define NOMINMAX
 #include <windows.h>
-#else
-#include <cstring>
-#include <pthread.h>
 #endif
 
 namespace raynium::platform {
-void SetCurrentThreadName(std::string_view name) noexcept {
-#ifdef RADRAY_PLATFORM_WINDOWS
-    if (auto wide = radray::ToWideChar(name)) SetThreadDescription(GetCurrentThread(), wide->c_str());
-#else
-    char shortName[16]{};
-    std::memcpy(shortName, name.data(), std::min(name.size(), sizeof(shortName) - 1));
-    pthread_setname_np(pthread_self(), shortName);
-#endif
-}
-
 void PumpFrontendMessages() noexcept {
 #ifdef RADRAY_PLATFORM_WINDOWS
     MSG message{};

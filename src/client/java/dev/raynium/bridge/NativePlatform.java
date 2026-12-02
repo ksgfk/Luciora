@@ -6,18 +6,18 @@ import java.util.Locale;
 import java.util.Optional;
 
 public enum NativePlatform {
-    WINDOWS_X64("windows-x86_64", "rayniumruntime.dll", "dxcompiler.dll", true, List.of(NativeEnvironment.Backend.D3D12, NativeEnvironment.Backend.VULKAN)),
-    LINUX_X64("linux-x86_64", "librayniumruntime.so", "libdxcompiler.so", false, List.of(NativeEnvironment.Backend.VULKAN));
+    WINDOWS_X64("windows-x86_64", "rayniumruntime.dll", "dxcompiler.dll", "radray_shader_worker.exe", List.of(NativeEnvironment.Backend.D3D12, NativeEnvironment.Backend.VULKAN)),
+    LINUX_X64("linux-x86_64", "librayniumruntime.so", "libdxcompiler.so", "radray_shader_worker", List.of(NativeEnvironment.Backend.VULKAN));
 
     private final String id, runtimeLibrary, compilerLibrary;
-    private final boolean staticCrt;
+    private final String compilerWorker;
     private final List<NativeEnvironment.Backend> backends;
 
-    NativePlatform(String id, String runtimeLibrary, String compilerLibrary, boolean staticCrt, List<NativeEnvironment.Backend> backends) {
+    NativePlatform(String id, String runtimeLibrary, String compilerLibrary, String compilerWorker, List<NativeEnvironment.Backend> backends) {
         this.id = id;
         this.runtimeLibrary = runtimeLibrary;
         this.compilerLibrary = compilerLibrary;
-        this.staticCrt = staticCrt;
+        this.compilerWorker = compilerWorker;
         this.backends = backends;
     }
     public static Optional<NativePlatform> detect(String osName, String osArch) {
@@ -52,6 +52,9 @@ public enum NativePlatform {
     public String compilerLibrary() {
         return compilerLibrary;
     }
+    public String compilerWorker() {
+        return compilerWorker;
+    }
     public List<NativeEnvironment.Backend> supportedBackends() {
         return backends;
     }
@@ -60,13 +63,13 @@ public enum NativePlatform {
     }
     boolean validCrt(String configuration, String crt) {
         return switch (configuration) {
-            case "Debug" -> crt.equals(staticCrt ? "MTd" : "gnu");
-            case "Release" -> crt.equals(staticCrt ? "MT" : "gnu");
+            case "Debug" -> crt.equals(this == WINDOWS_X64 ? "MDd" : "gnu");
+            case "Release" -> crt.equals(this == WINDOWS_X64 ? "MD" : "gnu");
             default -> false;
         };
     }
     int expectedAbiFlags(boolean dirty) {
-        return 4 | (staticCrt ? 2 : 0) | (dirty ? 1 : 0);
+        return 4 | (dirty ? 1 : 0);
     }
 
     public String libraryLookupPath(Path path) {

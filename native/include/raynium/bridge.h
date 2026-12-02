@@ -10,7 +10,7 @@
 #else
 #define RAYNIUM_API __declspec(dllimport)
 #endif
-#define RN_ABI_VERSION 33u
+#define RN_ABI_VERSION 34u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -227,7 +227,8 @@ typedef struct rn_env_desc {
     uint32_t struct_size;
     rn_backend backend;
     rn_env_flags flags;
-    const char* compiler_dll_path;
+    // Borrowed absolute UTF-8 path to the shader worker; DXC resides in its directory.
+    const char* compiler_worker_path;
 } rn_env_desc;
 
 typedef struct rn_runtime_desc {
@@ -262,9 +263,10 @@ typedef struct rn_renderer_desc {
 RN_ENUM(rn_surface_type){
     RN_SURFACE_WIN32 = 1,
     RN_SURFACE_X11 = 2,
-    RN_SURFACE_WAYLAND = 3};
+    RN_SURFACE_WAYLAND = 3,
+    RN_SURFACE_XLIB = 4};
 
-// Borrow both handles through swapchain destruction. Use (0, HWND), (xcb_connection_t*, XID), or (wl_display*, wl_surface*).
+// Borrow both handles through swapchain destruction. Use (0, HWND), (xcb_connection_t*, XID), (wl_display*, wl_surface*), or (Display*, Window).
 typedef struct rn_swapchain_desc {
     uint32_t struct_size, width, height;
     rn_present_mode present_mode;

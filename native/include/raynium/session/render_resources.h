@@ -17,14 +17,13 @@ public:
     // An outcome skips back-buffer acquisition while the rest of the frame runs.
     std::optional<rn_present_outcome> PrepareAcquire(bool skipPresent) noexcept;
     void MarkSurfaceLost() noexcept;
-    bool Validate() const;
     radray::gpu::SwapChain& Chain() const noexcept;
 
 private:
     Swapchain(radray::unique_ptr<radray::gpu::SwapChain> chain, radray::gpu::NativeSurfaceHandle surface);
 
     radray::unique_ptr<radray::gpu::SwapChain> _chain;
-    std::optional<rn_present_outcome> _recovery;
+    bool _surfaceLost{};
     radray::gpu::NativeSurfaceHandle _surface{};
 };
 }  // namespace raynium

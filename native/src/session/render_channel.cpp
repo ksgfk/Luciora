@@ -1,3 +1,4 @@
+#include <radray/thread.h>
 #include <raynium/session/render_channel.h>
 
 #include <algorithm>
@@ -35,7 +36,7 @@ public:
     }
 
     void Run() noexcept try {
-        platform::SetCurrentThreadName("Raynium Render");
+        radray::SetCurrentThreadName("Raynium Render");
         for (;;) {
             // A barrier may arrive just after a batch publication. Observe the barrier first,
             // then drain the mailbox before servicing that barrier.

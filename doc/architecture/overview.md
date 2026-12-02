@@ -4,7 +4,7 @@
 
 # Raynium 架构地图
 
-MC 26.3 负责窗口生命周期、世界更新、帧图和资源管理。Raynium 向 RenderPearl 提供 Windows x86-64 的 D3D12、Vulkan 后端和 Linux x86-64 的 Vulkan 后端，将世界节点交给 C++ 编排渲染图。默认资源支持驻留区块和符合准入条件的刚体模型、四边形粒子及实体阴影的实例化绘制。
+MC 26.3 负责窗口生命周期、世界更新、帧图和资源管理。Raynium 向 RenderPearl 提供 Windows x86-64 的 D3D12、Vulkan 后端和 Linux x86-64 的 Vulkan 后端，将世界节点交给 C++ 编排渲染图。着色器编译与 SPIR-V 导入由独立 RadRay worker 执行。默认资源支持驻留区块和符合准入条件的刚体模型、四边形粒子及实体阴影的实例化绘制。
 
 | 从哪里开始 | 数据流与职责 |
 | --- | --- |

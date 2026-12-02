@@ -88,6 +88,11 @@ public final class SpirvPipelineTransformer {
             DeadVaryingPruner.changeStorage(dx, push, SpvStorageClassUniform);
             ResourceBindingRewriter.binding(dx, push, 3, 0);
         }
+        // SPIRV-Cross qualifies HLSL cbuffer members with their instance name.
+        // Publish the same member identity in the Vulkan lane of the shader family.
+        for (int storage : new int[] {SpvStorageClassUniform, SpvStorageClassPushConstant})
+            for (int block : vk.globals(storage))
+                vk.memberName(vk.pointee(block), 0, vk.name(block) + "_raw");
         byte[] vulkan = vk.bytes(), d3d = dx.bytes();
         parse(vulkan);
         parse(d3d);

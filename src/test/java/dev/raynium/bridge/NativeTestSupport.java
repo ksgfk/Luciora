@@ -134,7 +134,7 @@ public final class NativeTestSupport implements AutoCloseable {
                                                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
             envDesc = arena.allocate(24, 8);
             envDesc.set(ValueLayout.JAVA_INT, 0, 24);
-            envDesc.set(ValueLayout.ADDRESS, 16, arena.allocateFrom(NativePlatform.current().libraryLookupPath(payload.compilerPath())));
+            envDesc.set(ValueLayout.ADDRESS, 16, arena.allocateFrom(NativePlatform.current().libraryLookupPath(payload.workerPath())));
             envDesc.set(ValueLayout.JAVA_INT, 4, supportedBackends().getFirst().nativeValue());
             envDesc.set(ValueLayout.JAVA_INT, 8, Boolean.getBoolean("raynium.rhi.validation") ? 1 : 0);
             desc = arena.allocate(8, 4);

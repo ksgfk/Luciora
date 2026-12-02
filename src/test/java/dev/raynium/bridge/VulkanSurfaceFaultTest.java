@@ -184,10 +184,7 @@ class VulkanSurfaceFaultTest {
     @Test
     void reloadsMaterialsWhilePreviousDrawIsHeldOnGpu() throws Throwable {
         try (var arena = Arena.ofConfined()) {
-            var library = SymbolLookup.libraryLookup(Path.of(System.getProperty("raynium.test.surface-layer")), arena);
-            var gate = Linker.nativeLinker().downcallHandle(library.find("gateGpuBatch").orElseThrow(), FunctionDescriptor.of(JAVA_INT, JAVA_INT));
-            NativeShaderResourcesTest.checkInFlightReload(directory, NativeEnvironment.Backend.VULKAN,
-                                                          (runtime, hold) -> assertEquals(0, (int)gate.invokeExact(hold ? 1 : 0)));
+            NativeShaderResourcesTest.checkInFlightReload(directory, NativeEnvironment.Backend.VULKAN, NativeShaderResourcesTest.queueGate(arena));
         }
     }
 
@@ -206,7 +203,7 @@ class VulkanSurfaceFaultTest {
             var library = SymbolLookup.libraryLookup(Path.of(System.getProperty("raynium.test.surface-layer")), arena);
             var atomSize = Linker.nativeLinker().downcallHandle(library.find("surfaceTestAtomSize").orElseThrow(), FunctionDescriptor.of(ValueLayout.JAVA_LONG));
             assertEquals((long)atomSize.invokeExact(), runtime.deviceInfo().transfer().hostCoherentAtomSize());
-            var gpuGate = Linker.nativeLinker().downcallHandle(library.find("gateGpuBatch").orElseThrow(), FunctionDescriptor.of(JAVA_INT, JAVA_INT));
+            var gpuGate = NativeShaderResourcesTest.queueGate(arena);
             var pipeline = RenderPipeline.builder(RenderPipelines.GUI_SNIPPET)
                                .withLocation(Identifier.parse("raynium:test_gui"))
                                .withCull(false)
@@ -214,7 +211,7 @@ class VulkanSurfaceFaultTest {
                                .build();
             var pending = device.compilePipeline(pipeline, sources, Runnable::run).join();
             var encoder = device.createCommandEncoder();
-            assertEquals(0, (int)gpuGate.invokeExact(1));
+            gpuGate.set(runtime, true);
             boolean held = true;
             try (var gate = new WorkerGate(arena, 5)) {
                 var probe = Probe.load(arena);
@@ -234,7 +231,7 @@ class VulkanSurfaceFaultTest {
                 presenting.submit();
                 gate.await();
                 assertFalse(earlier.awaitCompletion(0));
-                assertEquals(0, (int)gpuGate.invokeExact(0));
+                gpuGate.set(runtime, false);
                 held = false;
                 assertTrue(earlier.awaitCompletion(timeout));
                 try (var shader = pending.finishCompile();
@@ -276,7 +273,7 @@ class VulkanSurfaceFaultTest {
                 }
             } finally {
                 if (held)
-                    assertEquals(0, (int)gpuGate.invokeExact(0));
+                    gpuGate.set(runtime, false);
             }
         }
     }
@@ -462,8 +459,7 @@ class VulkanSurfaceFaultTest {
              var mapped = host.map(true, false);
              var pool = new RayniumQueryPool(renderer, 2)) {
             var library = SymbolLookup.libraryLookup(Path.of(System.getProperty("raynium.test.surface-layer")), arena);
-            var gate = Linker.nativeLinker().downcallHandle(library.find("gateGpuBatch").orElseThrow(),
-                                                            FunctionDescriptor.of(JAVA_INT, JAVA_INT));
+            var gate = NativeShaderResourcesTest.queueGate(arena);
             var bytes = arena.allocate(JAVA_INT);
             bytes.set(JAVA_INT, 0, 0x44332211);
             first.writeBuffer(host, 0, bytes);
@@ -480,7 +476,7 @@ class VulkanSurfaceFaultTest {
                 assertEquals(0x12345678, mapped.data().getInt(4));
                 callbacks.incrementAndGet();
             });
-            assertEquals(0, (int)gate.invokeExact(1));
+            gate.set(runtime, true);
             try {
                 assertEquals(2, second.submit().sequence());
                 bytes.fill((byte)0);
@@ -497,7 +493,7 @@ class VulkanSurfaceFaultTest {
                 assertEquals(0L, sample.get(ValueLayout.JAVA_LONG, 0));
                 assertTrue(pool.getValue(1).isEmpty());
             } finally {
-                assertEquals(0, (int)gate.invokeExact(0));
+                gate.set(runtime, false);
             }
             assertTrue(b.awaitCompletion(-1));
             assertEquals(1, callbacks.get());
@@ -515,8 +511,7 @@ class VulkanSurfaceFaultTest {
              var host = renderer.createBuffer(GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 4, null, null);
              var tape = new CommandTape(renderer)) {
             var library = SymbolLookup.libraryLookup(Path.of(System.getProperty("raynium.test.surface-layer")), arena);
-            var gate = Linker.nativeLinker().downcallHandle(library.find("gateGpuBatch").orElseThrow(),
-                                                            FunctionDescriptor.of(JAVA_INT, JAVA_INT));
+            var gate = NativeShaderResourcesTest.queueGate(arena);
             var submitted = new AtomicInteger();
             var completed = new AtomicInteger();
             var bytes = arena.allocate(JAVA_INT);
@@ -529,7 +524,7 @@ class VulkanSurfaceFaultTest {
                 }
                 completed.incrementAndGet();
             });
-            assertEquals(0, (int)gate.invokeExact(1));
+            gate.set(runtime, true);
             try {
                 tape.submit();
                 long deadline = System.nanoTime() + 5_000_000_000L;
@@ -540,7 +535,7 @@ class VulkanSurfaceFaultTest {
                 assertEquals(1, submitted.get());
                 assertEquals(0, completed.get());
             } finally {
-                assertEquals(0, (int)gate.invokeExact(0));
+                gate.set(runtime, false);
             }
             // No intervening frontend poll. Closing must observe the final GPU completion itself.
             renderer.close();

@@ -20,8 +20,7 @@ PFN_GetPhysicalDeviceProcAddr physicalProc{};
 VkInstance currentInstance{};
 VkDevice currentDevice{};
 VkDeviceSize coherentAtomSize{};
-VkSemaphore batchGate{};
-std::atomic<bool> armGate{}, maskCounter{}, dedicatedBuffers{};
+std::atomic<bool> maskCounter{}, dedicatedBuffers{};
 
 enum Operation { None,
                  Timeline,
@@ -141,20 +140,7 @@ VKAPI_ATTR VkResult VKAPI_CALL image(VkDevice device, const VkImageCreateInfo* i
 }
 VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
     if (take(Submit)) return injected;
-    auto next = downstream<PFN_vkQueueSubmit>("vkQueueSubmit");
-    if (armGate.exchange(false)) {
-        const uint64_t value = 1;
-        VkTimelineSemaphoreSubmitInfo times{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
-        times.waitSemaphoreValueCount = 1;
-        times.pWaitSemaphoreValues = &value;
-        VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-        VkSubmitInfo wait{VK_STRUCTURE_TYPE_SUBMIT_INFO, &times};
-        wait.waitSemaphoreCount = 1;
-        wait.pWaitSemaphores = &batchGate;
-        wait.pWaitDstStageMask = &stage;
-        if (auto status = next(queue, 1, &wait, VK_NULL_HANDLE); status != VK_SUCCESS) return status;
-    }
-    return next(queue, count, submits, fence);
+    return downstream<PFN_vkQueueSubmit>("vkQueueSubmit")(queue, count, submits, fence);
 }
 VKAPI_ATTR VkResult VKAPI_CALL present(VkQueue queue, const VkPresentInfoKHR* info) {
     ++presentations;
@@ -274,28 +260,6 @@ extern "C" RAYNIUM_LAYER_EXPORT void armSurfaceFault(int operation, int result) 
     injected = static_cast<VkResult>(result);
     hits = acquisitions = presentations = idleCalls = 0;
     armed = static_cast<Operation>(operation);
-}
-// Hold the next batch on a real GPU timeline until Java has observed the previous batch.
-extern "C" RAYNIUM_LAYER_EXPORT int gateGpuBatch(int hold) {
-    if (hold) {
-        if (batchGate) return VK_ERROR_INITIALIZATION_FAILED;
-        VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
-        type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-        VkSemaphoreCreateInfo info{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type};
-        auto status = downstream<PFN_vkCreateSemaphore>("vkCreateSemaphore")(currentDevice, &info, nullptr, &batchGate);
-        armGate = status == VK_SUCCESS;
-        return status;
-    }
-    if (!batchGate) return VK_ERROR_INITIALIZATION_FAILED;
-    armGate = false;
-    VkSemaphoreSignalInfo info{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
-    info.semaphore = batchGate;
-    info.value = 1;
-    auto status = downstream<PFN_vkSignalSemaphore>("vkSignalSemaphore")(currentDevice, &info);
-    if (status == VK_SUCCESS) status = downstream<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(currentDevice);
-    downstream<PFN_vkDestroySemaphore>("vkDestroySemaphore")(currentDevice, batchGate, nullptr);
-    batchGate = VK_NULL_HANDLE;
-    return status;
 }
 extern "C" RAYNIUM_LAYER_EXPORT uint64_t surfaceTestAtomSize() { return coherentAtomSize; }
 

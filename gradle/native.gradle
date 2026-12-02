@@ -24,19 +24,16 @@ def generateShaderPack = tasks.register('generateShaderPack', Exec) {
     commandLine nativePython, 'tools/shader_pack.py', 'build', '--output', defaultShaderPack.get().asFile,
         '--radray-source', radrayDir, '--parallel', nativeParallel, '--toolchain', nativeToolchain
     inputs.files(shaderPackTools, shaderPrograms, vanillaInputs, 'tools/build_dependencies.py')
-    inputs.files(fileTree('external/SPIRV-Reflect') {
-        include 'spirv_reflect.c', 'spirv_reflect.h', 'include/spirv/unified1/spirv.h'
-    })
     inputs.files(fileTree("build/native-dependencies/$nativePlatformId/SDKs/radray_dxc/extracted"))
     inputs.property('nativePlatform', nativePlatformId)
     inputs.property('nativeToolchain', nativeToolchain)
     inputs.files(fileTree('native') {
-        include 'CMakeLists.txt', 'CMakePresets.json', 'CMakeUserPresets.json', 'cmake/**', 'dependencies.json', 'radray.lock.json', 'spirv-reflect.lock.json',
+        include 'CMakeLists.txt', 'CMakePresets.json', 'CMakeUserPresets.json', 'cmake/**', 'radray.lock.json',
             'shaders/**', 'tools/shader_pack.cpp', 'src/shader/**', 'include/raynium/shader/**',
             'src/abi/exception.cpp', 'include/raynium/abi/exception.h'
     })
     inputs.files(fileTree(radrayDir) {
-        include 'CMakeLists.txt', 'cmake/**', 'modules/core/**', 'modules/gpu/**', 'modules/shader/**', 'shaderlib/**',
+        include 'CMakeLists.txt', 'cmake/**', 'modules/core/**', 'modules/gpu/**', 'modules/shader/**', 'tools/shader_worker/**', 'shaderlib/**',
             'SDKs/radray_dxc/extracted/**'
     })
     outputs.file(defaultShaderPack)
@@ -169,8 +166,7 @@ def buildFaultLayer = tasks.register('buildVulkanSurfaceTestLayer', Exec) {
 
 def registerNativeTestPair = { String configuration, TaskProvider stageTask ->
     def stageDir = rayniumNativeStageDir(configuration)
-    def crtSuffix = configuration == 'Debug' ? 'mtd' : 'staticcrt'
-    def triplet = nativeWindows ? "windows-x64-${nativeToolchain.replace('-', '')}-${crtSuffix}" : "linux-x64-$nativeToolchain"
+    def triplet = nativeWindows ? "windows-x64-${nativeToolchain.replace('-', '')}" : "linux-x64-$nativeToolchain"
     def queueGate = layout.buildDirectory.file("native/${triplet}/${configuration}/tests/${System.mapLibraryName('raynium_queue_gate')}").get().asFile
     def buildGate = registerNative("buildQueueGate${configuration}", 'queue-gate', configuration)
     buildGate.configure { dependsOn stageTask }
@@ -180,7 +176,7 @@ def registerNativeTestPair = { String configuration, TaskProvider stageTask ->
     def faultTask = tasks.register(faultName, Test) {
         group = 'verification'
         description = "Inject driver results beneath the staged ${configuration} Vulkan renderer and exercise the complete surface lifecycle"
-        dependsOn tasks.named('testClasses'), stageTask, buildFaultLayer, generateShaderPack
+        dependsOn tasks.named('testClasses'), stageTask, buildFaultLayer, buildGate, generateShaderPack
         testClassesDirs = sourceSets.test.output.classesDirs
         classpath = sourceSets.test.runtimeClasspath + shaderPackClasspath
         useJUnitPlatform { includeTags 'vulkan-surface-fault' }
@@ -193,6 +189,7 @@ def registerNativeTestPair = { String configuration, TaskProvider stageTask ->
         systemProperty 'junit.jupiter.execution.parallel.enabled', 'false'
         systemProperty 'raynium.rhi.validation', 'true'
         systemProperty 'raynium.native.dir', stageDir
+        systemProperty 'raynium.test.queue-gate', queueGate.absolutePath
         systemProperty 'raynium.test.surface-layer', new File(faultLayerDir, layerLibrary).absolutePath
         environment 'VK_ADD_LAYER_PATH', faultLayerDir.absolutePath
         environment 'VK_INSTANCE_LAYERS', 'VK_LAYER_RAYNIUM_surface_test'

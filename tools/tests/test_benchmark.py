@@ -159,19 +159,20 @@ class BenchmarkCompletionTest(unittest.TestCase):
             dll_bytes = b'fake-dll'
             lic_bytes = b'MIT'
             manifest = {
-                'schemaVersion': 2,
+                'schemaVersion': 3,
                 'platform': 'windows-x86_64',
                 'abiVersion': native_tool.ABI_VERSION,
                 'abiInfoSize': 240,
                 'configuration': 'Release',
                 'toolchain': 'Clang-test',
-                'crt': 'MT',
+                'crt': 'MD',
                 'radrayDirty': False,
                 'profilerEnabled': True,
                 'buildId': '0' * 64,
                 'radrayCommit': 'a' * 40,
                 'files': [{'path': 'rayniumruntime.dll', 'size': len(dll_bytes), 'sha256': hashlib.sha256(dll_bytes).hexdigest()}],
-                'companions': [{'path': 'dxcompiler.dll', 'size': len(dll_bytes), 'sha256': hashlib.sha256(dll_bytes).hexdigest()}],
+                'companions': [{'path': name, 'size': len(dll_bytes), 'sha256': hashlib.sha256(dll_bytes).hexdigest()}
+                               for name in ('radray_shader_worker.exe', 'dxcompiler.dll')],
                 'licenses': [{'path': 'licenses/' + path, 'size': len(lic_bytes), 'sha256': hashlib.sha256(lic_bytes).hexdigest()}
                              for path in ('RadRay/LICENSE', 'radray_dxc/LICENSE.TXT', 'radray_dxc/ThirdPartyNotices.txt')],
             }
@@ -186,6 +187,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
                     zf.write(repo / 'src/client/resources' / resource, resource)
                 zf.writestr('natives/windows-x86_64/native-manifest.json', json.dumps(manifest))
                 zf.writestr('natives/windows-x86_64/rayniumruntime.dll', dll_bytes)
+                zf.writestr('natives/windows-x86_64/radray_shader_worker.exe', dll_bytes)
                 zf.writestr('META-INF/licenses/raynium-native/RadRay/LICENSE', lic_bytes)
             with self.assertRaisesRegex(RuntimeError, 'profiler'):
                 native_tool.verify_package(jar_path)

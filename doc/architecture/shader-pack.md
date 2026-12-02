@@ -68,7 +68,7 @@ MC 26.3 的 `ShaderManager.loadConfigs` 读取生效的着色器、include 和�
 
 shaderc 生成 Vulkan 1.2 SPIR-V。Java 按跨阶段位置裁剪输出、拆分图像与采样器，按 SPIR-V 成员偏移、数组和矩阵步长将常量块读取改写为 `uint4[]` 读取。固定数组支持动态下标，行主序和列主序矩阵按修饰符重建。顶点入口负责点展开、地形逻辑编号和目标坐标。Vulkan 直接使用变换后的阶段字节码，D3D12 使用 SPIRV-Cross 生成 HLSL，由随包 DXC 编译为 DXIL。[IL 变换入口](../../src/client/java/dev/raynium/client/renderpearl/spirv/SpirvPipelineTransformer.java) · [常量块读取](../../src/client/java/dev/raynium/client/renderpearl/spirv/RawBlockLoadLowerer.java)
 
-内存编译描述符的 Pass 可在 `spirv.vertex` 和 `spirv.pixel` 中引用源数组内的两个预编译阶段，同时用 `source` 提供 DXIL 的 HLSL 输入。该路径接受单变体，核对唯一入口、执行模型、顶点签名、活跃绑定和推送常量，再合并两个目标的布局。各后端使用各自实际活跃的接口。[混合包编译](../../native/src/shader/shader_pack_compiler.cpp) · [Vulkan 阶段反射](../../native/src/shader/spirv_reflection.cpp)
+内存编译描述符的 Pass 可在 `spirv.vertex` 和 `spirv.pixel` 中引用源数组内的两个预编译阶段，同时用 `source` 提供 DXIL 的 HLSL 输入。该路径接受单变体。RadRay 着色器 worker 通过 DXC ABI 6 导入 SPIR-V，验证入口与资源并返回 Schema 10 元数据。包编译器解码两个目标的车道，在一次 `ReflectShaderFamily` 调用中合并绑定与推送常量。各后端使用各自实际活跃的接口。[混合包编译](../../native/src/shader/shader_pack_compiler.cpp)
 
 外部即时程序支持浮点、归一化、有符号整数和无符号整数的 2D、2DArray、Cube、CubeArray 采样以及带声明格式的纹素缓冲；浮点采样器可以读取深度。整数纹理校验分量符号和最近邻过滤。单层二维数组及单元素立方体数组按绑定维度创建视图。地形以外的即时管线准备失败时返回 `CompiledRenderPipeline.Pending.NULL`。[资源路由](../../src/client/java/dev/raynium/client/renderpearl/ShaderVariantRoutes.java) · [绘制绑定](../../src/client/java/dev/raynium/client/renderpearl/RayniumRenderPassBackend.java)
 

@@ -14,6 +14,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -22,6 +23,9 @@ import net.fabricmc.loader.api.ModContainer;
 
 public final class NativeLibraryLocator {
     public record Payload(Path libraryPath, NativeManifest manifest, String source) {
+        public Path workerPath() {
+            return libraryPath.resolveSibling(manifest.worker().path());
+        }
         public Path compilerPath() {
             return libraryPath.resolveSibling(manifest.compiler().path());
         }
@@ -142,6 +146,8 @@ public final class NativeLibraryLocator {
             if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != entry.size() || !sha256(file).equals(entry.sha256()))
                 throw new IOException("Native cache is incomplete or changed: " + file);
         }
+        if (NativePlatform.current() == NativePlatform.LINUX_X64)
+            Files.setPosixFilePermissions(directory.resolve(manifest.worker().path()), PosixFilePermissions.fromString("rwxr-xr-x"));
     }
 
     private void copyLibrary(Path source, Path destination, NativeManifest.FileEntry entry) throws IOException {

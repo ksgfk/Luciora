@@ -30,13 +30,12 @@ class HostPlatform:
 
     def crt(self, config):
         if self.windows:
-            return 'MTd' if config == 'Debug' else 'MT'
+            return 'MDd' if config == 'Debug' else 'MD'
         return 'gnu'
 
     def triplet(self, toolchain, config):
         if self.windows:
-            suffix = 'mtd' if config == 'Debug' else 'staticcrt'
-            return f'windows-x64-{toolchain.replace("-", "")}-{suffix}'
+            return f'windows-x64-{toolchain.replace("-", "")}'
         return f'linux-x64-{toolchain}'
 
     def preset(self, toolchain, config):
@@ -49,6 +48,10 @@ class HostPlatform:
 
     def shared_library_name(self, name):
         return name + '.dll' if self.windows else 'lib' + name + '.so'
+
+    @property
+    def compiler_worker_name(self):
+        return self.executable_name("radray_shader_worker")
 
     @property
     def gradle_wrapper(self):

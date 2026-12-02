@@ -353,6 +353,7 @@ public final class SpirvModule {
         labels.put(id, name);
     }
     void memberName(int id, int member, String name) {
+        names.removeIf(i -> i.op == SpvOpMemberName && i.get(0) == id && i.get(1) == member);
         names.add(new Inst(SpvOpMemberName, concat(new int[] {id, member}, literal(name))));
     }
     private void addDecoration(Inst inst) {

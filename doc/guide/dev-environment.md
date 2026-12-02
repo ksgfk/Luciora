@@ -4,6 +4,8 @@
 
 # 开发环境
 
+调试在线着色器编译时，将 native 调试器附加到 `radray_shader_worker` 子进程。使用匹配平台的 Debug 或 Release stage 启动客户端。
+
 ## 工具链
 
 | 组件 | 固定版本 |

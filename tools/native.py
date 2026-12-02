@@ -13,9 +13,10 @@ import tempfile
 import zipfile
 
 
+from build_dependencies import enabled_packages
 from host_platform import HOST, PLATFORMS, add_toolchain_option, native_environment, run
 
-ABI_VERSION = 33
+ABI_VERSION = 34
 RADRAY_SHADER_HEADERS = ('core/platform', 'core/math', 'core/frame', 'core/color', 'lighting/lights',
                          'bsdf/fresnel', 'bsdf/principled', 'bsdf/microfacet')
 
@@ -40,7 +41,7 @@ def native_stage_dir(root, toolchain, config):
     return root / 'build/native/stage' / HOST.id / toolchain / config
 
 
-def checked_dependencies(dll, environment):
+def checked_dependencies(dll, environment, config):
     if HOST.windows:
         exports = run(['dumpbin', '/nologo', '/exports', str(dll)], dll.parent, environment, True).stdout
         actual = set(re.findall(r'\b(rn_\w+)\b', exports))
@@ -65,15 +66,15 @@ def checked_dependencies(dll, environment):
                 'rn_upsert_model_mesh', 'rn_remove_model_mesh'}
     if actual != expected:
         raise RuntimeError(f'ABI {ABI_VERSION} export mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}')
-    return classify_dependencies(dll, environment)
+    return classify_dependencies(dll, environment, config)
 
 
-def classify_dependencies(dll, environment, *, compiler=False):
+def classify_dependencies(dll, environment, config):
     if not HOST.windows:
         dynamic = run(['readelf', '-d', str(dll)], dll.parent, environment, True).stdout
         names = sorted(set(re.findall(r'\(NEEDED\).*?\[([^\]]+)\]', dynamic)))
         base = {'libc.so.6', 'libm.so.6', 'libdl.so.2', 'libpthread.so.0', 'librt.so.1',
-                'libgcc_s.so.1', 'libstdc++.so.6', 'ld-linux-x86-64.so.2'}
+                'libgcc_s.so.1', 'libatomic.so.1', 'libstdc++.so.6', 'ld-linux-x86-64.so.2'}
         if not names or set(names) - base:
             raise RuntimeError(f'Unclassified ELF dependencies in {dll}: {set(names) - base}')
         return names
@@ -88,10 +89,12 @@ def classify_dependencies(dll, environment, *, compiler=False):
               'psapi.dll', 'dbghelp.dll', 'dwmapi.dll', 'imm32.dll', 'wintrust.dll'}
     for name in names:
         lower = name.lower()
-        if compiler and (lower in {'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'} or lower.startswith('api-ms-win-crt-')):
+        release_crt = {'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll', 'ucrtbase.dll'}
+        debug_crt = {'vcruntime140d.dll', 'vcruntime140_1d.dll', 'msvcp140d.dll', 'msvcp140_1d.dll', 'msvcp140_2d.dll', 'msvcp140d_atomic_wait.dll', 'ucrtbased.dll'}
+        if lower in release_crt or lower.startswith('api-ms-win-crt-') or (config == 'Debug' and lower in debug_crt):
             continue
-        if lower.startswith(('vcruntime', 'msvcp', 'ucrtbase', 'api-ms-win-crt-')):
-            raise RuntimeError(f'{name} is a dynamic CRT dependency; rebuild with /MTd (Debug) or /MT (Release).')
+        if lower.startswith(('vcruntime', 'msvcp', 'ucrtbase')):
+            raise RuntimeError(f'{dll.name} imports an unsupported {config} CRT: {name}')
         if lower not in system and not lower.startswith(('api-ms-win-', 'ext-ms-win-')):
             raise RuntimeError(f'Unclassified DLL dependency {name}. Add an explicit packaging rule before distribution.')
     return names
@@ -113,13 +116,9 @@ def license_bytes(path):
 
 
 def collect_licenses(radray, destination, profiler=False):
-    recipe = read_json(Path(__file__).resolve().parents[1] / 'native/dependencies.json')
-    names = [name for name in recipe['packages'] + recipe['platformPackages'][HOST.os] if name != 'googletest']
-    roots = [('RadRay', radray), *[(name, radray / 'third_party' / name) for name in names]]
-    license_dir = Path(__file__).resolve().parents[1] / 'native/licenses'
-    roots.extend((name, license_dir / name) for name in ('radray_dxc', 'spirv_reflect'))
-    if profiler:
-        roots.append(('tracy', radray / 'third_party/tracy'))
+    packages = enabled_packages(radray, profiler=profiler)
+    roots = [('RadRay', radray), *[(p['name'], radray / 'third_party' / Path(p['source']).parts[0]) for p in packages],
+             ('radray_dxc', Path(__file__).resolve().parents[1] / 'native/licenses/radray_dxc')]
     files = []
     for name, source in roots:
         if not source.is_dir():
@@ -142,7 +141,7 @@ def collect_licenses(radray, destination, profiler=False):
 
 def check_manifest(manifest):
     platform = PLATFORMS.get(manifest.get('platform'))
-    if (manifest.get('schemaVersion') != 2 or platform is None
+    if (manifest.get('schemaVersion') != 3 or platform is None
             or manifest.get('abiVersion') != ABI_VERSION or manifest.get('abiInfoSize') != 240
             or manifest.get('configuration') not in ('Debug', 'Release')
             or manifest.get('crt') != platform.crt(manifest['configuration'])
@@ -154,8 +153,8 @@ def check_manifest(manifest):
             raise RuntimeError(f'Invalid native manifest {key}.')
     if [entry['path'] for entry in manifest.get('files', [])] != [platform.runtime_library_name]:
         raise RuntimeError(f'Expected {platform.runtime_library_name} as the main library.')
-    if [entry['path'] for entry in manifest.get('companions', [])] != [platform.compiler_library_name]:
-        raise RuntimeError(f'Expected {platform.compiler_library_name} as the companion library.')
+    if [entry['path'] for entry in manifest.get('companions', [])] != [platform.compiler_worker_name, platform.compiler_library_name]:
+        raise RuntimeError('Expected the matching shader worker and DXC library.')
     if not manifest.get('licenses'):
         raise RuntimeError('Native license files are missing.')
     seen = set()
@@ -204,18 +203,19 @@ def stage_native(root, binary, radray, toolchain, config, environment):
     if (metadata.get('platform') != HOST.id or metadata.get('radrayCommit') != revision or metadata.get('radrayDirty') != dirty
             or metadata.get('configuration') != config or not metadata['toolchain'].startswith(compiler_id + '-')):
         raise RuntimeError('Native source identity changed; configure and build before staging.')
-    dependencies = checked_dependencies(dll, environment)
-    compiler = binary / 'bin' / HOST.compiler_library_name
-    compiler_dependencies = classify_dependencies(compiler, environment, compiler=True)
+    dependencies = checked_dependencies(dll, environment, config)
+    companions = [binary / 'bin' / name for name in (HOST.compiler_worker_name, HOST.compiler_library_name)]
+    imports = {path.name: classify_dependencies(path, environment, config) for path in companions}
     stage = native_stage_dir(root, toolchain, config)
     stage.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.stage-', dir=stage) as directory:
         temporary = Path(directory)
         shutil.copyfile(dll, temporary / dll.name)
         metadata['files'] = [file_entry(temporary, temporary / dll.name)]
-        shutil.copyfile(compiler, temporary / compiler.name)
-        metadata['companions'] = [file_entry(temporary, temporary / compiler.name)]
-        metadata['companionDependencies'] = {compiler.name: compiler_dependencies}
+        for path in companions:
+            shutil.copy(path, temporary / path.name)
+        metadata['companions'] = [file_entry(temporary, temporary / path.name) for path in companions]
+        metadata['companionDependencies'] = imports
         metadata['licenses'] = collect_licenses(radray, temporary, metadata.get('profilerEnabled', False))
         metadata['systemDependencies'] = dependencies
         write_json(temporary / 'native-manifest.json', metadata)
@@ -347,7 +347,7 @@ def build_vulkan_test_layer(root, radray, toolchain, environment):
     source = root / 'native/tests/vulkan_surface_layer.cpp'
     if HOST.windows:
         compiler = 'clang-cl' if toolchain == 'clang-cl' else 'cl'
-        command = [compiler, '/nologo', '/std:c++20', '/EHsc', '/MT', '/LD', '/I' + str(headers),
+        command = [compiler, '/nologo', '/std:c++20', '/EHsc', '/MD', '/LD', '/I' + str(headers),
                    '/I' + str(platform_headers), str(source), '/link', '/OUT:' + str(library)]
     else:
         compiler = 'g++' if toolchain == 'gcc' else 'clang++'

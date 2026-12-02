@@ -11,7 +11,6 @@
 
 namespace raynium::platform {
 constexpr uint32_t kInfiniteTimeout = UINT32_MAX;
-void SetCurrentThreadName(std::string_view name) noexcept;
 void PumpFrontendMessages() noexcept;
 
 // Auto-reset event. One pending signal survives a signal-before-wait race.

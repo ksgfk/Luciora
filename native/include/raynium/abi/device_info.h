@@ -1,8 +1,8 @@
 #pragma once
 
-#include <radray/runtime/gpu_device.h>
+#include <radray/gpu/types.h>
 #include <raynium/bridge.h>
 
 namespace raynium {
-void QueryDeviceInfo(radray::DeviceContext& runtime, rn_device_info& info);
+void QueryDeviceInfo(radray::gpu::Device& device, radray::gpu::CommandQueue& queue, rn_device_info& info);
 }

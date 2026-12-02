@@ -4,7 +4,7 @@
 
 # 互操作与加载
 
-Java 25 用 FFM 的 `SymbolLookup.libraryLookup` 加载当前平台的运行库。当前 ABI 为 33，共有 34 个导出入口，包含原生着色器编译、挂载、材质原型注册与释放、内置世界渲染器选择、窗口交换链输出、常驻网格及异步像素读回。
+Java 25 用 FFM 的 `SymbolLookup.libraryLookup` 加载当前平台的运行库。当前 ABI 为 34，共有 34 个导出入口，包含原生着色器编译、挂载、材质原型注册与释放、内置世界渲染器选择、窗口交换链输出、常驻网格及异步像素读回。
 设备、帧槽与完成序号见 [Native runtime](native-runtime.md)，操作入口见[构建与测试](../guide/build-test.md)。
 
 ## 当前 C ABI
@@ -22,8 +22,8 @@ Java 在解析其余导出前调用 `rn_get_abi_version` 核对版本。随后�
 
 | 结构 | x86-64 大小 | 内容 |
 | --- | ---: | --- |
-| `rn_env_desc` / `rn_shader_pack_compile_desc` / `rn_shader_pack_bytes` | 24 / 48 / 16 B | 环境描述在偏移 16 传入 UTF-8 编译器绝对路径。编译描述借用 JSON、内存源数组、包含目录及输出路径直至调用返回。挂载数组的每项记录包地址和字节数。 |
-| `rn_swapchain_desc` | 40 B | 前四项为大小、宽、高与呈现模式。偏移 16、20 为表面类型及须置零的保留字段，偏移 24、32 为 64 位 display、window。Win32 使用零与 HWND，X11 使用 XCB connection 与窗口编号，Wayland 使用 display 与 surface 指针。窗口和连接由调用方持有至交换链关闭。 |
+| `rn_env_desc` / `rn_shader_pack_compile_desc` / `rn_shader_pack_bytes` | 24 / 48 / 16 B | 环境描述在偏移 16 传入 指向着色器 worker 的 UTF-8 绝对路径。编译描述借用 JSON、内存源数组、包含目录及输出路径直至调用返回。挂载数组的每项记录包地址和字节数。 |
+| `rn_swapchain_desc` | 40 B | 前四项为大小、宽、高与呈现模式。偏移 16、20 为表面类型及须置零的保留字段，偏移 24、32 为 64 位 display、window。Win32 使用零与 HWND，X11 的枚举 2 使用 XCB connection 与窗口编号，枚举 4 使用 Xlib Display 与窗口编号，Wayland 使用 display 与 surface 指针。窗口和连接由调用方持有至交换链关闭。 |
 | `rn_renderer_desc` | 24 B | 偏移 8、16 是默认 v2 包的地址与长度。创建时解码并固定驻留地形和上屏材质，输入字节借用至调用返回。 |
 | `rn_pipeline_desc` | 80 B | 在偏移 40、48、56、64 传入材质句柄、模式、变体和 Pass 掩码。给定句柄时，管线持有该材质版本的独立引用。句柄为零时，描述符的 `program` 和 `shader_pack` 指定 shader ID 与 v2 包快照。偏移 72 的可选管线句柄提供用于世界 URP 模式的原版材质来源。注册时持有独立材质版本，管线销毁后在安全帧槽退役其资产。 |
 | `rn_abi_info` / `rn_device_info` | 240 / 600 B | 构建身份与真实设备的限制、特性和时间戳标定。`flags` 中的 `RN_DEVICE_NARROW_QUADRILATERAL_LINES` 表示设备支持矩形窄线。末尾偏移 592 的 64 位字段 `host_coherent_atom_size` 给出主机缓存同步的原子大小。Java 对超出有符号范围的无符号容量做饱和转换。 |
@@ -57,29 +57,26 @@ v2 材质管线的 48 B `rn_world_binding` 在偏移 25 的 `format` 字节中�
 ## 构建身份与 payload
 
 `native/CMakeLists.txt` 用独立 binary 目录将锁定 RadRay 作为源码子工程引入，运行库链接上游 `RadRay::runtime` 静态库，另静态链接 `RadRay::shader` decoder；依赖传递到 render/core，导出清单由 tools/native.py 校验。
-Windows x86_64 的 Debug 固定 `/MTd`，Release 固定 `/MT`，bridge、RadRay 和所有链接的依赖必须匹配对应配置的 CRT。
-Debug 使用 Raynium 显式准备的独立依赖前缀，Release 使用 RadRay 与所选编译器匹配的 `staticcrt` 三元组。clang-cl 与 MSVC 分别保存依赖、CMake 输出与 stage 快照。默认受管源码的版本由锁文件约束，本地覆盖和 dirty 源码可用于开发，分发要求锁定版本的干净源码。
-CMake 拒绝不匹配的 CRT/依赖配置，bridge 编译期拒绝动态 CRT并断言 Debug/Release 的 STL iterator 等级分别为 2/0。
-Windows 两配置都通过 whole-archive 链接静态 mimalloc，随包编译器 `dxcompiler.dll` 独立于主库。Debug 的 mimalloc 使用 `MI_OVERRIDE=OFF`，
-保留显式 `mi_*` 分配，普通 CRT/new/delete 使用 Debug CRT；Release 保留 `MI_OVERRIDE=ON` 静态覆盖。
-bridge 不包含重复的 new/delete 替换头。
+Windows x86-64 的 clang-cl 与 MSVC 各自使用上游三元组，Debug 使用 `/MDd`，Release 使用 `/MD`。bridge 在编译期检查动态 CRT 和对应的 STL iterator 等级。
+受管 RadRay 的版本由锁文件固定。开发构建支持本地源码覆盖，分发使用与锁文件一致的干净 Release 检出。
+RadRay 在每个链接它的共享模块内静态链接私有 mimalloc，模块加载期配置卸载回收。`radray::Malloc` 和 RadRay 容器使用该分配器，普通 CRT 和全局 new/delete 使用系统运行库。
 Native 运行库、工具和测试直接使用锁定 RadRay 的 `radray/types.h` 导出的容器及相关类型。
 `radray::string`、`radray::vector`、map/set 及哈希容器通过 `radray::allocator` 使用 `mi_stl_allocator`。
-`radray::array`、智能指针及 `make_shared` / `make_unique` 是标准库的重导出，不额外指定 allocator；其动态分配遵循当前 CRT 与静态覆盖配置。
+`radray::array`、智能指针及 `make_shared` / `make_unique` 是标准库的重导出，不额外指定 allocator；其动态分配遵循当前 CRT 配置。
 没有对应导出的 `std::span`、`std::string_view`、`std::pair`、`std::tuple` 等类型及标准算法继续使用标准库。
-原生辅助库通过 runtime 的私有函数表查询外部围栏能力、导入或导出句柄。RadRay 返回的诊断字符串由创建它的运行库释放，跨模块只传递状态、设备标识和资源句柄。
+运行时持有设备上下文，并在其寿命内借用设备与直接队列。测试门控库使用这些 RHI 接口创建时间线围栏，将等待提交到同一队列，再用 `Fence::Signal` 从 CPU 释放队列。
 配置阶段不恢复依赖，发布要求锁定提交的干净 Release 源码。当前未实现 RadRay 安装包消费模式。
 
-Linux x86-64 的 GCC 与 Clang 使用各自的 Debug/Release 静态前缀，配置标记为 `gnu`。静态依赖和 RadRay 使用 PIC，mimalloc 使用局部动态 TLS 并关闭全局分配符号覆盖。GCC 使用 `-fno-gnu-unique`。主库使用隐藏可见性和链接器版本脚本。stage 用 `nm -D` 与 `readelf` 校验全部 34 个 ABI 导出、零 GNU unique 绑定，以及主库和 DXC 的系统库依赖。Windows 对应使用 `dumpbin /exports` 与 `/dependents`，分别检查主库静态 CRT 和 DXC 的动态导入。
+Linux x86-64 的 GCC 和 Clang 分别使用各自的 Debug/Release 静态依赖，CRT 标记为 `gnu`。RadRay 和依赖使用 PIC、mimalloc 的局部动态 TLS，GCC 关闭 GNU unique。stage 通过 `nm -D` 和 `readelf` 校验主库的 34 个 ABI 导出、零 GNU unique，以及主库、worker 和 DXC 的系统依赖。Windows 对应使用 `dumpbin` 核对导出和 CRT 导入。
 
-Schema 2 的 `files`、`companions`、`licenses` 分别保存主库、DXC、许可证的相对路径、长度与 SHA-256。`rn_query_abi.flags` 的 bit 0 表示 RadRay 有本地修改，bit 1 标识 Windows 静态 CRT，bit 2 标识 mimalloc。build ID 汇总源码、配置、工具链及 Linux 桌面协议开关，清单摘要标识整个快照。
+Schema 3 的 `files`、`companions`、`licenses` 分别保存主库、worker 与 DXC、许可证的相对路径、长度与 SHA-256。`rn_query_abi.flags` 的 bit 0 表示 RadRay 有本地修改，bit 1 为零，bit 2 标识 mimalloc。build ID 汇总源码、配置、工具链及 Linux 桌面协议开关，清单摘要标识整个快照。
 
-| 平台 | 主库 | 按需加载的编译器 |
+| 平台 | 主库 | 编译进程及其库 |
 | --- | --- | --- |
-| `windows-x86_64` | `rayniumruntime.dll` | `dxcompiler.dll` |
-| `linux-x86_64` | `librayniumruntime.so` | `libdxcompiler.so` |
+| `windows-x86_64` | `rayniumruntime.dll` | `radray_shader_worker.exe`、`dxcompiler.dll` |
+| `linux-x86_64` | `librayniumruntime.so` | `radray_shader_worker`、`libdxcompiler.so` |
 
-`build/native/stage/<platform>/<toolchain>/<Config>/current.json` 指向经过校验的 `<manifest-sha256>/` 快照，其中包含 `native-manifest.json`、两份动态库与 `licenses/`。收集许可证时，如果把工作树的 CRLF 还原为 LF 后与 Git 索引逐字节相同，stage 使用索引中的字节计算长度和摘要。其余文件按工作树原样收录。JAR 按 `natives/<platform>/` 存放清单与二进制，公共许可证位于 `META-INF/licenses/raynium-native/`。Windows 的 PDB 保存在本地构建目录。
+`build/native/stage/<platform>/<toolchain>/<Config>/current.json` 指向经过校验的 `<manifest-sha256>/` 快照，其中包含 `native-manifest.json`、主库、worker、DXC与 `licenses/`。收集许可证时，如果把工作树的 CRLF 还原为 LF 后与 Git 索引逐字节相同，stage 使用索引中的字节计算长度和摘要。其余文件按工作树原样收录。JAR 按 `natives/<platform>/` 存放清单与二进制，公共许可证位于 `META-INF/licenses/raynium-native/`。Windows 的 PDB 保存在本地构建目录。
 
 ## 加载流程
 
@@ -91,7 +88,7 @@ loader 的选择顺序为：显式开发目录 `-Draynium.native.dir=...`，否�
 2. 对清单原始字节计算 SHA-256，以此确定游戏目录下的 `.raynium/natives/<platform>/<manifest-sha256>/` 和对应文件锁。
 3. 持锁校验已有副本。首次加载时，将动态库和清单写入临时目录，核对各文件的大小和摘要后发布。许可证保存在 stage 或 JAR 内。
 4. 后端加载阶段检查游戏 JVM native access 权限，使用规范化的绝对路径，Windows 路径转成扩展路径（含 UNC），使用 `SymbolLookup.libraryLookup(String, Arena)` 加载 bridge；保留长路径前缀，避免 Path 重解析后触发 Windows 路径长度限制。
-5. 先调用版本入口核对 ABI 33，再用 `rn_query_abi` 检查布局与构建身份。
+5. 先调用版本入口核对 ABI 34，再用 `rn_query_abi` 检查布局与构建身份。
 6. 游戏后端在 `loadLibrary` 中创建环境，`createDevice` 创建 runtime 与 renderer。`createSurface` 从 SDL 窗口取得协议对应的借用句柄，首次配置表面时才创建交换链。
 
 所有内容路径落在 loader 自己的根目录内，只接受对应平台的固定库名并验证大小和哈希。已有损坏缓存直接报错，不覆盖、不删除；暂未实现旧缓存自动清理。
@@ -102,11 +99,10 @@ loader 的选择顺序为：显式开发目录 `-Draynium.native.dir=...`，否�
 
 Windows 主 DLL 使用绝对路径，并不保证其间接依赖会自动从同目录找到。Windows 对依赖 DLL 的搜索和进程已加载模块仍有独立规则。[Windows DLL 搜索顺序](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-search-order)
 
-Windows 主库静态链接 RadRay、CRT 和 mimalloc，系统及驱动提供其余图形依赖。随包 DXC 的动态运行库依赖由 stage 单独检查。
-没有 mimalloc/redirect DLL、Fabric preLaunch 分配器加载器或进程级 CRT 重定向。静态分配器随 bridge 加载与卸载；所有 native owner 必须先关闭。
+Windows 主库使用系统动态 CRT。stage 分别记录主库、worker 和 DXC 的导入，Release 快照拒绝调试 CRT。
 
 不通过修改进程全局 PATH 或 SetDllDirectory 来影响其他 Minecraft 模组。当前没有为不同模组的同名 DLL 提供版本隔离机制。
 
-`rn_init_env` 保存已校验的编译器绝对路径。`rn_compile_shader_pack` 首次编译时才创建 RadRay 编译客户端；`rn_destroy_env` 等待在途编译后释放模块。预编译包与松散 HLSL 缓存的加载见 [Shader pack](shader-pack.md)。
+`rn_init_env` 保存合法的 worker 绝对路径。首次编译创建子进程并从同目录加载配套 DXC。调用线程通过管道等待结果，环境销毁时等待在途请求并回收进程。预编译包与松散 HLSL 缓存见 [Shader pack](shader-pack.md)。
 
-Linux 的主库可随 FFM Arena 关闭而卸载。主库与测试围栏各自的静态 mimalloc 在模块卸载时归还保留的虚拟地址空间。在线编译在专用线程同步执行。该线程通过 Linux seccomp 保留调用进程的信号处理器，允许 DXC 查询处理器设置。内核拒绝安装过滤器时，本次编译失败并记录 errno。首次编译后，锁定的上游 DXC 含有 GNU unique 符号，glibc 可继续保留其映像。测试使用 `RTLD_NOLOAD` 探测模块，每次命中立即用 `dlclose` 归还探测引用。
+Linux 提取缓存逐文件验证 SHA-256 后设置 worker 的可执行权限。DXC 驻留于 worker，JVM 的信号处理器保持原状。关闭 native owner 和 FFM Arena 后，共享模块归还私有分配器预留的地址空间。

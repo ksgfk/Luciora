@@ -13,6 +13,14 @@ import java.nio.file.Path;
 
 public final class NativeModuleProbe {
     private NativeModuleProbe() {}
+    static boolean hasCompilerWorker(Path worker) {
+        try (var children = ProcessHandle.current().children()) {
+            return children.flatMap(child -> child.info().command().stream())
+                .map(Path::of)
+                .anyMatch(path -> path.getFileName().equals(worker.getFileName()));
+        }
+    }
+
     public static boolean isNativeModuleLoaded(Path modulePath) throws Throwable {
         try (var arena = Arena.ofConfined()) {
             var linker = Linker.nativeLinker();

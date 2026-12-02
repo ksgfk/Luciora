@@ -51,33 +51,25 @@ bool Swapchain::Matches(const radray::gpu::NativeSurfaceHandle& surface) const n
 }
 
 bool Swapchain::Resize(const rn_swapchain_desc& desc) {
+    // An explicit configuration satisfies the pending visibility transition before the next acquisition.
+    _chain->SetPresentable(true);
     if (!_chain->Recreate(desc.width, desc.height, radray::gpu::TextureFormat::BGRA8_UNORM, ToPresentMode(desc.present_mode))) {
         MarkSurfaceLost();
         RADRAY_ERR_LOG("Cannot recreate BGRA8 swapchain");
         return false;
     }
-    _recovery.reset();
+    _surfaceLost = false;
     return true;
 }
 
 std::optional<rn_present_outcome> Swapchain::PrepareAcquire(bool skipPresent) noexcept {
-    if (skipPresent || !platform::IsPlatformSurfacePresentable(_surface)) {
-        if (!_recovery && platform::RequiresRecreateAfterHide(_surface)) _recovery = RN_PRESENT_RECREATE;
-        return RN_PRESENT_SKIPPED;
-    }
-    return _recovery;
+    if (_surfaceLost) return skipPresent ? RN_PRESENT_SKIPPED : RN_PRESENT_SURFACE_LOST;
+    _chain->SetPresentable(!skipPresent);
+    return std::nullopt;
 }
 
 void Swapchain::MarkSurfaceLost() noexcept {
-    _recovery = RN_PRESENT_SURFACE_LOST;
-}
-
-bool Swapchain::Validate() const {
-    if (!platform::ValidateLiveSurface(_surface)) {
-        RADRAY_ERR_LOG("Invalid native swapchain surface");
-        return false;
-    }
-    return true;
+    _surfaceLost = true;
 }
 
 radray::gpu::SwapChain& Swapchain::Chain() const noexcept {

@@ -209,7 +209,6 @@ bool Renderer::SubmitFrame(
     frame.ShadowWrites = envelope.Shadows;
     radray::gpu::SwapChainAcquireResult acquired{.Status = radray::gpu::SwapChainStatus::RetryLater};
     if (target) {
-        if (!target->Validate()) return fail();
         if (auto blocked = target->PrepareAcquire((batch.flags & RN_BATCH_SKIP_PRESENT) != 0)) {
             result.Outcome = *blocked;
         } else {

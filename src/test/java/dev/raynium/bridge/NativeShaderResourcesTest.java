@@ -46,7 +46,6 @@ import net.minecraft.server.packs.repository.PackCompatibility;
 import net.minecraft.server.packs.repository.PackSource;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
 import net.minecraft.world.flag.FeatureFlagSet;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -146,7 +145,8 @@ class NativeShaderResourcesTest {
                 }
                 var packs = fixture.prepare(env, DESCRIPTOR,
                                             "#include <core/platform.hlsli>\n#include <core/math.hlsli>\nfloat4 color() { return float4(pow2(1.0),0,0,1); }");
-                assertEquals(args[1].equals("hit"), !NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
+                assertEquals(!args[1].equals("hit"), NativeModuleProbe.hasCompilerWorker(payload.workerPath()));
+                assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
                 device.replaceShaderPacks(packs);
                 try (var target = renderer.createTexture(1, 1, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK)) {
                     var tape = device.currentBatch();
@@ -171,7 +171,8 @@ class NativeShaderResourcesTest {
                                   .join()
                                   .finishCompile()) {
                 assertNotNull(shader);
-                assertEquals(args[1].equals("hit"), !NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
+                assertEquals(!args[1].equals("hit"), NativeModuleProbe.hasCompilerWorker(payload.workerPath()));
+                assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
             }
             assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.libraryPath()));
             if (NativePlatform.current() == NativePlatform.WINDOWS_X64 || args[1].equals("hit"))
@@ -210,7 +211,7 @@ class NativeShaderResourcesTest {
             assertEquals(residentBeforeCacheHit, NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
             assertEquals(1, countPacks());
             prepare(env, DESCRIPTOR, blue);
-            assertTrue(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
+            assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
             prepare(env, DESCRIPTOR.replace("fixture:color", "fixture:second"), blue);
             assertEquals(3, countPacks());
             assertThrows(IllegalStateException.class, () -> prepare(env, DESCRIPTOR, "invalid HLSL"));
@@ -397,19 +398,21 @@ class NativeShaderResourcesTest {
     @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void reloadsMaterialsWhilePreviousDrawIsHeldOnGpu(NativeEnvironment.Backend backend) throws Throwable {
         try (var arena = Arena.ofConfined()) {
-            var library = SymbolLookup.libraryLookup(Path.of(System.getProperty("raynium.test.queue-gate")), arena);
-            var gate = Linker.nativeLinker().downcallHandle(library.find("setQueueGate").orElseThrow(),
-                                                            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-            var fence = arena.allocate(ValueLayout.ADDRESS);
-            var handle = MethodHandles.privateLookupIn(NativeRuntime.class, MethodHandles.lookup())
-                             .findVarHandle(NativeRuntime.class, "handle", MemorySegment.class);
-            checkInFlightReload(game, backend, (runtime, hold) -> {
-                var pointer = (MemorySegment)handle.get(runtime);
-                int status = (int)gate.invokeExact(pointer, fence, hold ? 1 : 0);
-                Assumptions.assumeTrue(status != 2, "Device cannot export an OpaqueFd timeline semaphore");
-                assertEquals(0, status);
-            });
+            checkInFlightReload(game, backend, queueGate(arena));
         }
+    }
+
+    static QueueGate queueGate(Arena arena) throws ReflectiveOperationException {
+        var library = SymbolLookup.libraryLookup(Path.of(System.getProperty("raynium.test.queue-gate")), arena);
+        var gate = Linker.nativeLinker().downcallHandle(library.find("setQueueGate").orElseThrow(),
+                                                        FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        var fence = arena.allocate(ValueLayout.ADDRESS);
+        var handle = MethodHandles.privateLookupIn(NativeRuntime.class, MethodHandles.lookup())
+                         .findVarHandle(NativeRuntime.class, "handle", MemorySegment.class);
+        return (runtime, hold) -> {
+            var pointer = (MemorySegment)handle.get(runtime);
+            assertEquals(0, (int)gate.invokeExact(pointer, fence, hold ? 1 : 0));
+        };
     }
 
     static void checkInFlightReload(Path directory, NativeEnvironment.Backend backend, QueueGate gate) throws Throwable {

@@ -8,17 +8,17 @@ import java.util.List;
 
 public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, String radrayCommit,
                              boolean radrayDirty, String configuration, String platform,
-                             String toolchain, String crt, FileEntry library, FileEntry compiler) {
-    public static final int ABI_VERSION = 33;
+                             String toolchain, String crt, FileEntry library, FileEntry worker, FileEntry compiler) {
+    public static final int ABI_VERSION = 34;
     public record FileEntry(String path, long size, String sha256) {}
 
     List<FileEntry> payloadFiles() {
-        return List.of(library, compiler);
+        return List.of(library, worker, compiler);
     }
 
     public static NativeManifest parse(byte[] bytes) {
         JsonObject object = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
-        if (object.get("schemaVersion").getAsInt() != 2 || object.get("abiVersion").getAsInt() != ABI_VERSION || object.get("abiInfoSize").getAsInt() != 240) {
+        if (object.get("schemaVersion").getAsInt() != 3 || object.get("abiVersion").getAsInt() != ABI_VERSION || object.get("abiInfoSize").getAsInt() != 240) {
             throw new IllegalArgumentException("Unsupported Raynium native manifest schema, ABI or CRT");
         }
         String platform = object.get("platform").getAsString();
@@ -33,15 +33,16 @@ public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, St
         }
         return new NativeManifest(ABI_VERSION, 240, buildId, commit, object.get("radrayDirty").getAsBoolean(),
                                   configuration, platform, toolchain, crt,
-                                  readFile(object, "files", target.runtimeLibrary()),
-                                  readFile(object, "companions", target.compilerLibrary()));
+                                  readFile(object, "files", 0, 1, target.runtimeLibrary()),
+                                  readFile(object, "companions", 0, 2, target.compilerWorker()),
+                                  readFile(object, "companions", 1, 2, target.compilerLibrary()));
     }
 
-    private static FileEntry readFile(JsonObject object, String listName, String expectedName) {
+    private static FileEntry readFile(JsonObject object, String listName, int index, int count, String expectedName) {
         JsonArray files = object.getAsJsonArray(listName);
-        if (files == null || files.size() != 1)
+        if (files == null || files.size() != count)
             throw new IllegalArgumentException("Unsupported native payload list: " + listName);
-        JsonObject file = files.get(0).getAsJsonObject();
+        JsonObject file = files.get(index).getAsJsonObject();
         FileEntry library = new FileEntry(file.get("path").getAsString(), file.get("size").getAsLong(),
                                           file.get("sha256").getAsString());
         if (!library.path().equals(expectedName) || library.size() <= 0 || library.size() > 1024L * 1024 * 1024 || !library.sha256().matches("[0-9a-f]{64}")) {

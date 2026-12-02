@@ -12,24 +12,24 @@ import org.junit.jupiter.params.provider.ValueSource;
 class NativeManifestTest {
     private JsonObject manifest(String configuration) {
         JsonObject object = new JsonObject();
-        object.addProperty("schemaVersion", 2);
+        object.addProperty("schemaVersion", 3);
         object.addProperty("abiVersion", NativeManifest.ABI_VERSION);
         object.addProperty("abiInfoSize", 240);
         object.addProperty("platform", "windows-x86_64");
         object.addProperty("configuration", configuration);
-        object.addProperty("crt", configuration.equals("Debug") ? "MTd" : "MT");
+        object.addProperty("crt", configuration.equals("Debug") ? "MDd" : "MD");
         object.addProperty("buildId", "a".repeat(64));
         object.addProperty("radrayCommit", "b".repeat(40));
         object.addProperty("radrayDirty", false);
         object.addProperty("toolchain", "MSVC-test");
-        for (String name : new String[] {"rayniumruntime.dll", "dxcompiler.dll"}) {
-            JsonArray files = new JsonArray(1);
+        object.add("files", new JsonArray(1));
+        object.add("companions", new JsonArray(2));
+        for (String name : new String[] {"rayniumruntime.dll", "radray_shader_worker.exe", "dxcompiler.dll"}) {
             JsonObject entry = new JsonObject();
             entry.addProperty("path", name);
             entry.addProperty("size", 1);
             entry.addProperty("sha256", "c".repeat(64));
-            files.add(entry);
-            object.add(name.equals("dxcompiler.dll") ? "companions" : "files", files);
+            object.getAsJsonArray(name.equals("rayniumruntime.dll") ? "files" : "companions").add(entry);
         }
         return object;
     }
@@ -45,7 +45,8 @@ class NativeManifestTest {
         object.addProperty("platform", "linux-x86_64");
         object.addProperty("crt", "gnu");
         object.getAsJsonArray("files").get(0).getAsJsonObject().addProperty("path", "librayniumruntime.so");
-        object.getAsJsonArray("companions").get(0).getAsJsonObject().addProperty("path", "libdxcompiler.so");
+        object.getAsJsonArray("companions").get(0).getAsJsonObject().addProperty("path", "radray_shader_worker");
+        object.getAsJsonArray("companions").get(1).getAsJsonObject().addProperty("path", "libdxcompiler.so");
         assertEquals("linux-x86_64", parse(object).platform());
         object.addProperty("crt", "MT");
         assertThrows(IllegalArgumentException.class, () -> parse(object));
@@ -57,11 +58,11 @@ class NativeManifestTest {
         var parsed = parse(manifest(configuration));
         assertEquals("rayniumruntime.dll", parsed.library().path());
         assertEquals("dxcompiler.dll", parsed.compiler().path());
-        assertEquals(configuration.equals("Debug") ? "MTd" : "MT", parsed.crt());
+        assertEquals(configuration.equals("Debug") ? "MDd" : "MD", parsed.crt());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"schema", "old-abi", "MD", "MDd", "MTd", "debug-mt", "missing", "extra", "path", "hash", "missing-compiler", "compiler-path"})
+    @ValueSource(strings = {"schema", "old-abi", "MT", "MDd", "MTd", "debug-mt", "missing", "extra", "path", "hash", "missing-compiler", "compiler-path"})
     void rejectsIncompatibleOrUnsafePayload(String mutation) {
         var object = manifest("Release");
         var files = object.getAsJsonArray("files");
@@ -69,8 +70,8 @@ class NativeManifestTest {
             case "old-abi" -> object.addProperty("abiVersion", 18);
             case "schema" -> object.addProperty("schemaVersion", 1);
             case "missing-compiler" -> object.remove("companions");
-            case "compiler-path" -> object.getAsJsonArray("companions").get(0).getAsJsonObject().addProperty("path", "../dxcompiler.dll");
-            case "MD", "MDd", "MTd" -> object.addProperty("crt", mutation);
+            case "compiler-path" -> object.getAsJsonArray("companions").get(1).getAsJsonObject().addProperty("path", "../dxcompiler.dll");
+            case "MT", "MDd", "MTd" -> object.addProperty("crt", mutation);
             case "debug-mt" -> object.addProperty("configuration", "Debug");
             case "missing" -> files.remove(0);
             case "path" -> files.get(0).getAsJsonObject().addProperty("path", "../rayniumruntime.dll");

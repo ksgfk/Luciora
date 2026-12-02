@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "platform": "@RAYNIUM_PLATFORM@",
   "abiVersion": @RAYNIUM_ABI_VERSION@,
   "abiInfoSize": 240,

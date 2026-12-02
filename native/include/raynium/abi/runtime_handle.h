@@ -1,26 +1,19 @@
 #pragma once
 
-#include <radray/gpu/external_resource.h>
-#include <radray/runtime/gpu_device.h>
+#include <radray/gpu/types.h>
 #include <raynium/bridge.h>
 
-namespace raynium {
-enum class ExternalFenceResult { Success,
-                                 Unsupported,
-                                 Failed };
-
-// RadRay diagnostics use the allocating image's private allocator. Only handles and value metadata cross images.
-struct RuntimeFenceInterop {
-    bool (*GetIdentity)(radray::gpu::Device&, radray::gpu::ExternalDeviceIdentity&) noexcept;
-    radray::unique_ptr<radray::gpu::Fence> (*Import)(radray::gpu::Device&, radray::gpu::BorrowedExternalHandle, const radray::gpu::ExternalFenceInfo&) noexcept;
-    ExternalFenceResult (*Export)(radray::gpu::Device&, radray::gpu::ExternalFenceHandleType, radray::unique_ptr<radray::gpu::Fence>&, radray::gpu::ExternalFenceExport&) noexcept;
-};
-extern const RuntimeFenceInterop RuntimeFences;
-}  // namespace raynium
+namespace radray {
+class DeviceContext;
+}
 
 struct rn_runtime {
-    radray::unique_ptr<radray::DeviceContext> Runtime;
+    struct {
+        radray::unique_ptr<radray::DeviceContext> Context;
+        // Both references are borrowed from Context for its entire lifetime.
+        radray::gpu::Device& Device;
+        radray::gpu::CommandQueue& Queue;
+    } Runtime;
     rn_renderer* Renderer{};
     rn_device_info Info{};
-    const raynium::RuntimeFenceInterop& Fences = raynium::RuntimeFences;
 };

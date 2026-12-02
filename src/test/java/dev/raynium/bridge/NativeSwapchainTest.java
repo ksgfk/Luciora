@@ -44,6 +44,8 @@ class NativeSwapchainTest {
             }
             try {
                 surface = SdlNativeSurface.resolve(handle, () -> iconified);
+                if ("x11".equals(SDLVideo.SDL_GetCurrentVideoDriver()))
+                    assertEquals(NativeSurface.Type.XLIB, surface.type());
                 var requested = System.getenv("SDL_VIDEO_DRIVER");
                 if ("x11".equals(requested) || "wayland".equals(requested))
                     assertEquals(requested, SDLVideo.SDL_GetCurrentVideoDriver());

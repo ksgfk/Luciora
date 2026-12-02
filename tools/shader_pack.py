@@ -29,7 +29,7 @@ PASS = struct.Struct('<4IQ')
 CODE = struct.Struct('<II16s')
 STAGE = struct.Struct('<5I')
 U32 = struct.Struct('<I')
-TOOLCHAIN = 0x1090216
+TOOLCHAIN = 0x1090217
 LIMIT = 64 << 20
 
 
@@ -563,7 +563,7 @@ def build_shader_tool(root, radray, toolchain, parallel, clean):
     if not (sdk / HOST.library_dir / HOST.compiler_library_name).is_file():
         raise RuntimeError('Restore the pinned RadRay DXC SDK explicitly: python external/RadRay/tools/fetch_sdks.py restore --only radray_dxc')
     env = dxc_environment(sdk, native_environment(toolchain))
-    binary = root / 'build/shader-tools' / toolchain / 'Release'
+    binary = root / 'build/shader-tools' / HOST.triplet(toolchain, 'Release') / 'Release'
     run(['cmake', '--preset', HOST.preset(toolchain, 'Release'), '-B', str(binary), *(['--fresh'] if clean else []),
          '-DRADRAY_SOURCE_DIR=' + str(radray), '-DRADRAY_DXC_ROOT=' + str(sdk),
          '-DRAYNIUM_BUILD_SHADER_TOOLS=ON', '-DRAYNIUM_ENABLE_PROFILER=OFF'], root / 'native', env)

@@ -29,8 +29,7 @@
       "inherits": "win-x64-base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDebug",
-        "RADRAY_DEPENDENCY_TRIPLET": ""
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDebugDLL"
       }
     },
     {
@@ -39,49 +38,51 @@
       "inherits": "win-x64-base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded"
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDLL"
       }
     },
     {
       "name": "win-x64-debug",
       "inherits": "win-x64-debug-base",
-      "binaryDir": "${sourceDir}/../build/native/windows-x64-clangcl-mtd/Debug",
+      "binaryDir": "${sourceDir}/../build/native/windows-x64-clangcl/Debug",
       "installDir": "${sourceDir}/../build/native/install/windows-x86_64/clang-cl/Debug",
       "cacheVariables": {
         "CMAKE_C_COMPILER": "clang-cl",
-        "CMAKE_CXX_COMPILER": "clang-cl"
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "RADRAY_DEPENDENCY_TRIPLET": "windows-x64-clangcl"
       }
     },
     {
       "name": "win-x64-release",
       "inherits": "win-x64-release-base",
-      "binaryDir": "${sourceDir}/../build/native/windows-x64-clangcl-staticcrt/Release",
+      "binaryDir": "${sourceDir}/../build/native/windows-x64-clangcl/Release",
       "installDir": "${sourceDir}/../build/native/install/windows-x86_64/clang-cl/Release",
       "cacheVariables": {
         "CMAKE_C_COMPILER": "clang-cl",
         "CMAKE_CXX_COMPILER": "clang-cl",
-        "RADRAY_DEPENDENCY_TRIPLET": "windows-x64-clangcl-staticcrt"
+        "RADRAY_DEPENDENCY_TRIPLET": "windows-x64-clangcl"
       }
     },
     {
       "name": "win-x64-debug-msvc",
       "inherits": "win-x64-debug-base",
-      "binaryDir": "${sourceDir}/../build/native/windows-x64-msvc-mtd/Debug",
+      "binaryDir": "${sourceDir}/../build/native/windows-x64-msvc/Debug",
       "installDir": "${sourceDir}/../build/native/install/windows-x86_64/msvc/Debug",
       "cacheVariables": {
         "CMAKE_C_COMPILER": "cl",
-        "CMAKE_CXX_COMPILER": "cl"
+        "CMAKE_CXX_COMPILER": "cl",
+        "RADRAY_DEPENDENCY_TRIPLET": "windows-x64-msvc"
       }
     },
     {
       "name": "win-x64-release-msvc",
       "inherits": "win-x64-release-base",
-      "binaryDir": "${sourceDir}/../build/native/windows-x64-msvc-staticcrt/Release",
+      "binaryDir": "${sourceDir}/../build/native/windows-x64-msvc/Release",
       "installDir": "${sourceDir}/../build/native/install/windows-x86_64/msvc/Release",
       "cacheVariables": {
         "CMAKE_C_COMPILER": "cl",
         "CMAKE_CXX_COMPILER": "cl",
-        "RADRAY_DEPENDENCY_TRIPLET": "windows-x64-msvc-staticcrt"
+        "RADRAY_DEPENDENCY_TRIPLET": "windows-x64-msvc"
       }
     },
     {
@@ -98,7 +99,8 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_C_COMPILER": "gcc",
         "CMAKE_CXX_COMPILER": "g++",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "RADRAY_DEPENDENCY_TRIPLET": "linux-x64-gcc"
       }
     },
     {
@@ -115,7 +117,8 @@
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_COMPILER": "gcc",
         "CMAKE_CXX_COMPILER": "g++",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "RADRAY_DEPENDENCY_TRIPLET": "linux-x64-gcc"
       }
     },
     {
@@ -132,7 +135,8 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "RADRAY_DEPENDENCY_TRIPLET": "linux-x64-clang"
       }
     },
     {
@@ -149,7 +153,8 @@
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "RADRAY_DEPENDENCY_TRIPLET": "linux-x64-clang"
       }
     }
   ],

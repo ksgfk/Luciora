@@ -8,6 +8,8 @@
 
 ## 平台边界
 
+原生代码使用 RadRay 的 `Utf8ToPath` 和 `SetCurrentThreadName`。Raynium 的 `ThreadEvent` 负责窗口宿主前端消息与渲染线程同步。
+
 C++ 的窗口句柄、线程唤醒与 UTF-8 路径规则由 `raynium::platform` 封装。C++ 平台分支使用 `radray/platform.h` 导出的宏，公共 C ABI 头保持 C 兼容。Java bridge 通过 `NativePlatform` 选择载荷、工具和后端，SDL 属性读取归 `client.renderpearl.SdlNativeSurface`。Python 构建和验收脚本通过 `tools/host_platform.py` 获取平台名称、工具链和系统操作。
 
 ## 模块与源码集分层

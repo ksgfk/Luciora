@@ -12,8 +12,6 @@
 #include <radray/logger.h>
 #include <radray/file.h>
 #include <radray/platform.h>
-#include <raynium/platform/utf8_path.h>
-#include <raynium/platform/shader_compilation.h>
 #include <raynium/platform/native_surface.h>
 #include <radray/profiler.h>
 #include <radray/runtime/gpu_device.h>
@@ -29,21 +27,17 @@
 #include <raynium/session/renderer_frontend.h>
 #include <raynium/abi/runtime_handle.h>
 
-#if defined(RADRAY_ENABLE_PROFILER) && (!defined(TRACY_DELAYED_INIT) || !defined(TRACY_MANUAL_LIFETIME))
-#error "The unloadable bridge requires an explicitly managed Tracy lifetime"
-#endif
-
 #ifndef RADRAY_ENABLE_MIMALLOC
 #error "Raynium requires mimalloc"
 #endif
 #ifdef RADRAY_PLATFORM_WINDOWS
-#ifdef _DLL
-#error "Raynium runtime requires static CRT and mimalloc"
+#ifndef _DLL
+#error "Raynium runtime requires the dynamic CRT"
 #endif
 #if defined(RADRAY_IS_DEBUG)
-static_assert(_ITERATOR_DEBUG_LEVEL == 2, "Debug requires the /MTd Debug CRT and STL iterator checks");
+static_assert(_ITERATOR_DEBUG_LEVEL == 2, "Debug requires the /MDd Debug CRT and STL iterator checks");
 #else
-static_assert(_ITERATOR_DEBUG_LEVEL == 0, "Release requires the /MT release CRT");
+static_assert(_ITERATOR_DEBUG_LEVEL == 0, "Release requires the /MD release CRT");
 #endif
 #endif
 
@@ -61,7 +55,7 @@ static_assert(sizeof(RAYNIUM_CONFIGURATION) <= sizeof(rn_abi_info::configuration
 static_assert(sizeof(RAYNIUM_TOOLCHAIN) <= sizeof(rn_abi_info::toolchain));
 static_assert(sizeof(rn_pipeline_desc) == 80 && offsetof(rn_pipeline_desc, material) == 40);
 static_assert(sizeof(rn_env_desc) == 24 && alignof(rn_env_desc) == 8);
-static_assert(offsetof(rn_env_desc, compiler_dll_path) == 16);
+static_assert(offsetof(rn_env_desc, compiler_worker_path) == 16);
 static_assert(sizeof(rn_shader_pack_compile_desc) == 48 && offsetof(rn_shader_pack_compile_desc, output_path) == 40);
 static_assert(sizeof(rn_shader_source) == 24);
 static_assert(sizeof(rn_shader_pack_bytes) == 16);
@@ -230,17 +224,16 @@ rn_status rn_init_env(const rn_env_desc* desc) noexcept {
         auto releaseClaim = radray::MakeScopeGuard([]() noexcept {
             if (!frontend) claimed.clear();
         });
-#ifdef RADRAY_ENABLE_PROFILER
-        tracy::StartupProfiler();
         auto stopFailedProfiler = radray::MakeScopeGuard([]() noexcept {
-            if (!frontend) tracy::ShutdownProfiler();
+            if (!frontend) radray::ShutdownProfiler();
         });
-#endif
-        auto compiler = raynium::LazyShaderCompiler::Create(desc->compiler_dll_path ? desc->compiler_dll_path : "");
+        auto compiler = raynium::LazyShaderCompiler::Create(desc->compiler_worker_path ? desc->compiler_worker_path : "");
         if (!compiler) return false;
         auto session = raynium::RenderChannel::Create();
         if (!session) return false;
         const bool started = session->Barrier([&] {
+            // The thread owning Tracy's startup TLS exits before the host unloads the module.
+            radray::StartupProfiler();
             RADRAY_PROFILE_THREAD("Raynium Render");
             RADRAY_PROFILE_SCOPE_N("Raynium.Environment.Create");
             environment = radray::Environment::Create(backend, (desc->flags & RN_ENV_VALIDATION) != 0, "Raynium").Release();
@@ -267,8 +260,8 @@ rn_status rn_compile_shader_pack(const rn_shader_pack_compile_desc* desc) noexce
             RADRAY_ERR_LOG("Cannot compile a shader pack without an active environment");
             return false;
         }
-        auto outputName = raynium::platform::AbsoluteUtf8Path(desc->output_path);
-        if (!outputName) {
+        auto outputName = radray::Utf8ToPath(desc->output_path);
+        if (!outputName || !outputName->is_absolute()) {
             RADRAY_ERR_LOG("Shader pack output path must be absolute UTF-8");
             return false;
         }
@@ -284,8 +277,8 @@ rn_status rn_compile_shader_pack(const rn_shader_pack_compile_desc* desc) noexce
         }
         radray::vector<std::filesystem::path> includes;
         for (auto dir : std::span{desc->include_dirs, desc->include_count}) {
-            auto path = dir ? raynium::platform::AbsoluteUtf8Path(dir) : std::nullopt;
-            if (!path) {
+            auto path = dir ? radray::Utf8ToPath(dir) : std::nullopt;
+            if (!path || !path->is_absolute()) {
                 RADRAY_ERR_LOG("Shader include path must be absolute UTF-8");
                 return false;
             }
@@ -293,14 +286,12 @@ rn_status rn_compile_shader_pack(const rn_shader_pack_compile_desc* desc) noexce
         }
         const std::string_view descriptor{desc->descriptor_json};
         radray::vector<radray::byte> bytes;
-        if (!raynium::platform::RunShaderCompilation([&] {
-                const auto* client = shaderCompiler->Get();
-                if (!client) {
-                    RADRAY_ERR_LOG("Staged shader compiler is unavailable");
-                    return false;
-                }
-                return raynium::CompileShaderPack(*client, {{&descriptor, 1}, sources, includes, {}}, bytes);
-            })) return false;
+        const auto* client = shaderCompiler->Get();
+        if (!client) {
+            RADRAY_ERR_LOG("Staged shader compiler worker is unavailable");
+            return false;
+        }
+        if (!raynium::CompileShaderPack(*client, {{&descriptor, 1}, sources, includes, {}}, bytes)) return false;
         if (!radray::WriteBinaryFile(*outputName, bytes)) {
             RADRAY_ERR_LOG("Cannot write compiled shader pack");
             return false;
@@ -331,9 +322,7 @@ rn_status rn_destroy_env(void) noexcept {
             return true;
         });
         session.reset();
-#ifdef RADRAY_ENABLE_PROFILER
-        tracy::ShutdownProfiler();
-#endif
+        radray::ShutdownProfiler();
         claimed.clear();
         return true;
     });
@@ -369,8 +358,10 @@ rn_status rn_create_runtime(const rn_runtime_desc* desc, rn_runtime** out_runtim
         RADRAY_PROFILE_SCOPE_N("Raynium.Runtime.Create");
         auto runtime = radray::DeviceContext::Create(*environment).Release();
         if (!runtime) return false;
-        auto owned = radray::unique_ptr<rn_runtime>(new rn_runtime{std::move(runtime)});
-        raynium::QueryDeviceInfo(*owned->Runtime, owned->Info);
+        auto& device = runtime->GetDevice();
+        auto& queue = runtime->GetQueue();
+        auto owned = radray::unique_ptr<rn_runtime>(new rn_runtime{{std::move(runtime), device, queue}});
+        raynium::QueryDeviceInfo(owned->Runtime.Device, owned->Runtime.Queue, owned->Info);
         *out_runtime = owned.release();
         activeRuntime = *out_runtime;
         return true;
@@ -410,7 +401,7 @@ rn_status rn_create_renderer(rn_runtime* runtime, const rn_renderer_desc* desc, 
         auto defaults = radray::make_shared<raynium::SrpPackSource>();
         if (!raynium::ReadSrpShaderPack(shaders, defaults->Pack)) return false;
         defaults->Bytes.assign(shaders.begin(), shaders.end());
-        if (!raynium::Renderer::Create(*runtime->Runtime, defaults, desc->flags, owned->Renderer)) return false;
+        if (!raynium::Renderer::Create(*runtime->Runtime.Context, defaults, desc->flags, owned->Renderer)) return false;
         owned->Frames = radray::make_unique<raynium::RendererFrontend>(owned.get(), *session, *owned->Renderer, defaults);
         const rn_shader_pack_bytes pack{desc->shader_pack, desc->shader_pack_size};
         if (!owned->Frames->ReplaceShaderPacks({&pack, 1})) return false;

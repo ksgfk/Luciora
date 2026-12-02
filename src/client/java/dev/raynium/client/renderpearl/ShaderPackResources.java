@@ -89,7 +89,7 @@ public final class ShaderPackResources {
         }
 
         var manifest = environment.manifest();
-        String key = cacheKey(POLICY, manifest.compiler().sha256(), manifest.library().sha256(), descriptorId, descriptor, sources);
+        String key = cacheKey(POLICY, manifest.worker().sha256() + manifest.compiler().sha256(), manifest.library().sha256(), descriptorId, descriptor, sources);
         Path output = cache.resolve(key + ".rnsp");
         try (var input = Files.newInputStream(output)) {
             return NativeShaderPack.readSrp(input);

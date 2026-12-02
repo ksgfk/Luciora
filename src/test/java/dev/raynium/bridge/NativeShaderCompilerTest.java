@@ -48,11 +48,15 @@ class NativeShaderCompilerTest {
         try (var env = new NativeEnvironment(payload, NativeTestSupport.supportedBackends().getFirst(), false, NativeTestSupport.recordingLogger(new ArrayList<>()));
              var workers = Executors.newFixedThreadPool(2)) {
             assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
+            assertFalse(NativeModuleProbe.hasCompilerWorker(payload.workerPath()));
             var sources = Map.of("test.hlsl", HLSL.getBytes(StandardCharsets.UTF_8));
             var first = workers.submit(() -> env.compileShaderPack(DESCRIPTOR, sources, List.of(), output));
             var second = workers.submit(() -> env.compileShaderPack(DESCRIPTOR, sources, List.of(), output));
             assertEquals(first.get().size(), second.get().size());
-            assertTrue(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
+            assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
+            assertTrue(NativeModuleProbe.hasCompilerWorker(payload.workerPath()));
+            if (linux)
+                assertFalse(Files.readString(Path.of("/proc/self/maps")).contains("libdxcompiler.so"));
             byte[] bytes = Files.readAllBytes(output);
             var buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
             assertEquals(2, buffer.getInt(4));
@@ -94,10 +98,9 @@ class NativeShaderCompilerTest {
         }
         if (linux)
             assertEquals(handler, segmentationFaultHandler(), "DXC changed the JVM signal handler");
+        assertFalse(NativeModuleProbe.hasCompilerWorker(payload.workerPath()));
         assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.libraryPath()));
-        // The pinned Linux DXC contains GNU unique symbols and remains resident after its first use.
-        if (NativePlatform.current() == NativePlatform.WINDOWS_X64)
-            assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
+        assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
     }
     private static long segmentationFaultHandler() throws Throwable {
         var linker = Linker.nativeLinker();

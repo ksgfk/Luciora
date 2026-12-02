@@ -14,8 +14,8 @@ public:
     const radray::shader::Client* Get();
 
 private:
-    explicit LazyShaderCompiler(std::string_view path);
-    radray::string _path;
+    explicit LazyShaderCompiler(std::filesystem::path worker);
+    std::filesystem::path _worker;
     std::once_flag _load;
     std::optional<radray::shader::Client> _client;
 };

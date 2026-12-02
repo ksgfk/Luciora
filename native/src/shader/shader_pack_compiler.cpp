@@ -1,5 +1,4 @@
 #include <raynium/shader/shader_pack_compiler.h>
-#include <raynium/shader/spirv_reflection.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -128,6 +127,18 @@ bool CompileFamily(const radray::shader::Client& compiler, const ShaderPackCompi
         variant.Name = variantName.empty() ? "Default" : std::move(variantName);
         auto compiled = compiler.CompileVariant(request, input.IncludePaths);
         if (!compiled.Succeeded()) return Error(sourceName, compiled.Diagnostics);
+        if (spirv) {
+            radray::shader::SpirvImportRequest import;
+            for (const bool vertex : {true, false}) {
+                const auto path = Text(yyjson_obj_get(spirv, vertex ? "vertex" : "pixel"));
+                const auto src = std::ranges::find(input.Sources, path, &ShaderSourceInput::Name);
+                if (path.empty() || src == input.Sources.end()) return Error(path, "missing precompiled stage");
+                import.Stages.push_back({vertex ? radray::shader::ShaderStage::Vertex : radray::shader::ShaderStage::Pixel, {}, src->Source});
+            }
+            auto lane = compiler.ImportSpirv(import);
+            if (!lane.Succeeded()) return Error(sourceName, lane.Diagnostics);
+            compiled.Value->push_back(std::move(*lane.Value));
+        }
         for (auto& lane : *compiled.Value) {
             radray::shader::WireMetadataEnvelope envelope{};
             auto metadata = std::span<const radray::byte>(lane.Metadata);
@@ -173,20 +184,6 @@ bool CompileFamily(const radray::shader::Client& compiler, const ShaderPackCompi
     }
     auto layout = radray::shader::ReflectShaderFamily(reflected, policy);
     if (!layout.Succeeded()) return Error(sourceName, layout.Diagnostics);
-    if (spirv) {
-        for (bool vertex : {true, false}) {
-            auto path = Text(yyjson_obj_get(spirv, vertex ? "vertex" : "pixel"));
-            auto src = std::ranges::find(input.Sources, path, &ShaderSourceInput::Name);
-            const auto stage = vertex ? radray::shader::ShaderStage::Vertex : radray::shader::ShaderStage::Pixel;
-            radray::string entry;
-            if (src == input.Sources.end() || !MergeSpirvStage(src->Source, stage, *layout.Value, entry))
-                return Error(path, "invalid or incompatible precompiled stage");
-            pack.Stages.push_back({uint32_t(pack.Families.size()), 0, stage, std::move(entry), uint32_t(pack.Bytecode.size())});
-            pack.Bytecode.push_back({radray::shader::ShaderTarget::SPIRV, {src->Source.begin(), src->Source.end()}});
-        }
-        radray::string diagnostic;
-        if (!radray::shader::ValidateShaderFamilyLayoutDesc(*layout.Value, &diagnostic)) return Error(sourceName, diagnostic);
-    }
     // Preserve the compiler's public variant indices even when reflection sorted the names.
     radray::map<radray::string, radray::shader::ShaderVariantInterfaceDesc> byName;
     for (auto& v : layout.Value->Variants) {

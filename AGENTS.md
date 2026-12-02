@@ -25,7 +25,7 @@
 
 ## 关键约束
 
-- 平台差异集中在 C++ 的 `raynium::platform`、Java 的 `NativePlatform` 与 SDL 表面适配层，以及 Python 的 `tools/host_platform.py`。新增后端、桌面协议或宿主工具链时同步其所属契约。
+- 平台差异集中在 C++ 的 `raynium::platform`、Java 的 `NativePlatform` 与 SDL 表面适配层，以及 Python 的 `tools/host_platform.py`。SDL 的 X11 路径直接借用 Xlib 表面。通用线程命名、UTF-8 路径与围栏信号使用 RadRay 的接口。新增后端、桌面协议或宿主工具链时同步其所属契约。
 - 实现事实以源码、配置和锁文件为准，不把未执行的检查写成通过；第三方源码调查不等于本项目已实现。
 - `.rnsp` 是生成产物，Git 只追踪着色器源码、描述符、目录和工具。打包、使用默认包的测试与 Raynium 开发启动按需生成默认包到 `build/`，测试夹具使用构建目录或临时目录。参见[构建与测试](doc/guide/build-test.md#生成默认着色器包)。
 - 代码注释写 API 契约与局部不变量，设计说明放文档；代码文件至多保留一处指向所属文档的文件头入口。

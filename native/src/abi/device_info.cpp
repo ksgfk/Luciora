@@ -5,8 +5,7 @@
 #include <cstring>
 
 namespace raynium {
-void QueryDeviceInfo(radray::DeviceContext& runtime, rn_device_info& info) {
-    auto& device = runtime.GetDevice();
+void QueryDeviceInfo(radray::gpu::Device& device, radray::gpu::CommandQueue& queue, rn_device_info& info) {
     const auto& caps = device.GetCapabilities();
     info = {};
     info.struct_size = sizeof(info);
@@ -38,12 +37,12 @@ void QueryDeviceInfo(radray::DeviceContext& runtime, rn_device_info& info) {
     if (caps.Features.NarrowQuadrilateralLines) info.flags |= RN_DEVICE_NARROW_QUADRILATERAL_LINES;
     if (caps.Features.IndirectDraw) info.flags |= RN_DEVICE_INDIRECT_DRAW;
     if (caps.Features.IndirectFirstInstance) info.flags |= RN_DEVICE_INDIRECT_FIRST_INSTANCE;
-    if (caps.Features.TimestampQueries && runtime.GetQueue().GetTimestampValidBits()) {
+    if (caps.Features.TimestampQueries && queue.GetTimestampValidBits()) {
         auto pool = device.CreateQueryPool({radray::gpu::QueryType::Timestamp, 1, "Device timestamp calibration"});
         if (pool) {
-            const auto calibration = pool->GetTimestampCalibration(&runtime.GetQueue());
+            const auto calibration = pool->GetTimestampCalibration(&queue);
             if (calibration.TickPeriodNs > 0) {
-                info.timestamp_valid_bits = runtime.GetQueue().GetTimestampValidBits();
+                info.timestamp_valid_bits = queue.GetTimestampValidBits();
                 info.timestamp_frequency = calibration.FrequencyHz;
                 info.timestamp_period_ns = calibration.TickPeriodNs;
                 info.flags |= RN_DEVICE_TIMESTAMP_QUERIES;
