@@ -188,6 +188,21 @@ public final class RayniumGpuDevice implements GpuDevice, AutoCloseable {
     public GpuSurface createSurface(long window, BooleanSupplier iconified) {
         return backend.createSurface(window, iconified).frontend();
     }
+
+    public void drainSurface() {
+        backend.renderer.drainSurface();
+    }
+
+    public void beforeWindowModeChange(long window) {
+        drainSurface();
+        if (backend.activeSurface != null)
+            backend.activeSurface.windowModeChanging(window);
+    }
+
+    public void onWindowSurfaceEvent(long window, int type) {
+        if (backend.activeSurface != null)
+            backend.activeSurface.onWindowEvent(window, type);
+    }
     @Override
     public GpuSampler createSampler(AddressMode u, AddressMode v, FilterMode min, FilterMode mag, int anisotropy, OptionalDouble maxLod) {
         return backend.createSampler(u, v, min, mag, anisotropy, maxLod);

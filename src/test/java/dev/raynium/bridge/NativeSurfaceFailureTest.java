@@ -3,8 +3,10 @@ package dev.raynium.bridge;
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,7 +14,6 @@ import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.device.GpuDeviceLossException;
 import com.mojang.renderpearl.api.device.GpuSurface;
-import com.mojang.renderpearl.api.device.SurfaceException;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.raynium.client.renderpearl.CommandTape;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
@@ -40,29 +41,54 @@ class NativeSurfaceFailureTest {
     Path directory;
     private static final GpuSurface.Configuration CONFIG = new GpuSurface.Configuration(64, 32, GpuSurface.PresentMode.IMMEDIATE);
 
-    /** Change only the returned status at the C boundary. The device, work, waits and destruction use the staged DLL. */
+    /** Inject faults at the C boundary while using the staged library for device work and destruction. */
     private static final class Driver {
         final NativeBindings bindings;
-        private final MethodHandle submit, wait;
+        private final MethodHandle createSwapchain, resizeSwapchain, submit, wait;
         int outcome = -1, status, flags, submits, waits;
         boolean failBeforeSubmit, loseOnWait;
+        int creates, resizes;
+        Runnable configurationFailure;
         long lastSequence;
         boolean targetedSurface;
         Driver(Arena arena, Path dll) throws ReflectiveOperationException {
             var symbols = SymbolLookup.libraryLookup(NativePlatform.current().libraryLookupPath(dll), arena);
             var linker = Linker.nativeLinker();
+            var create = FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS);
+            var resize = FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS);
             var sub = FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS);
             var await = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_LONG, ADDRESS);
+            createSwapchain = linker.downcallHandle(symbols.find("rn_create_swapchain").orElseThrow(), create);
+            resizeSwapchain = linker.downcallHandle(symbols.find("rn_resize_swapchain").orElseThrow(), resize);
             submit = linker.downcallHandle(symbols.find("rn_submit_frame").orElseThrow(), sub);
             wait = linker.downcallHandle(symbols.find("rn_wait_submit").orElseThrow(), await);
             var lookup = MethodHandles.lookup();
+            var createStub = linker.upcallStub(lookup.findVirtual(Driver.class, "createSwapchain", create.toMethodType()).bindTo(this), create, arena);
+            var resizeStub = linker.upcallStub(lookup.findVirtual(Driver.class, "resizeSwapchain", resize.toMethodType()).bindTo(this), resize, arena);
             var subStub = linker.upcallStub(lookup.findVirtual(Driver.class, "submit", sub.toMethodType()).bindTo(this), sub, arena);
             var waitStub = linker.upcallStub(lookup.findVirtual(Driver.class, "waitSubmit", await.toMethodType()).bindTo(this), await, arena);
             bindings = new NativeBindings(name -> switch (name) {
+                case "rn_create_swapchain" -> Optional.of(createStub);
+                case "rn_resize_swapchain" -> Optional.of(resizeStub);
                 case "rn_submit_frame" -> Optional.of(subStub);
                 case "rn_wait_submit" -> Optional.of(waitStub);
                 default -> symbols.find(name);
             });
+        }
+        private int createSwapchain(MemorySegment renderer, MemorySegment descriptor, MemorySegment output) throws Throwable {
+            ++creates;
+            if (configurationFailure == null)
+                return (int)createSwapchain.invokeExact(renderer, descriptor, output);
+            output.reinterpret(ADDRESS.byteSize()).set(ADDRESS, 0, MemorySegment.NULL);
+            configurationFailure.run();
+            return 1;
+        }
+        private int resizeSwapchain(MemorySegment chain, MemorySegment descriptor) throws Throwable {
+            ++resizes;
+            if (configurationFailure == null)
+                return (int)resizeSwapchain.invokeExact(chain, descriptor);
+            configurationFailure.run();
+            return 1;
         }
         private int submit(MemorySegment renderer, MemorySegment batch, MemorySegment output) throws Throwable {
             ++submits;
@@ -104,7 +130,122 @@ class NativeSurfaceFailureTest {
 
     @ParameterizedTest
     @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
-    void deferredSurfaceResultsPreserveOffscreenWorkAndAllowReconfiguration(NativeEnvironment.Backend api) throws Exception {
+    void transientConfigurationFailureRetriesOncePerFrameAndPreservesOffscreenWork(NativeEnvironment.Backend api) throws Exception {
+        var payload = NativeTestSupport.locate(directory);
+        try (var env = new NativeEnvironment(payload, api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
+             var scratch = Arena.ofConfined(); var window = new NativeSwapchainTest.Window()) {
+            var d = new Driver(scratch, payload.libraryPath());
+            try (var runtime = env.createRuntime(d.bindings); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+                 var device = new RayniumGpuDevice(runtime, renderer, true);
+                 var surface = device.createSurface(window.handle, () -> false);
+                 var texture = device.createTexture("display", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 8, 4, 1, 1);
+                 var view = device.createTextureView(texture)) {
+                var encoder = device.createCommandEncoder();
+                var region = new CommandTape.Region((NativeTexture)texture, 0, 0, 0, 0, 8, 4);
+                for (int capture = 1; capture <= 2; ++capture) {
+                    int configurationCalls = d.creates + d.resizes;
+                    int waits = d.waits;
+                    d.configurationFailure = () -> {};
+                    surface.configure(CONFIG);
+                    assertEquals(configurationCalls + 1, d.creates + d.resizes);
+                    assertEquals(waits + 1, d.waits);
+                    assertTrue(surface.isSuboptimal());
+                    surface.acquireNextTexture();
+                    assertFalse(surface.isAcquired());
+                    assertEquals(configurationCalls + 1, d.creates + d.resizes);
+
+                    var batch = TerrainTestPass.batch(device);
+                    batch.clearColor(region, 0, 1, 0, 1);
+                    batch.captureColor(region, capture);
+                    encoder.submit();
+                    assertFalse(d.targetedSurface);
+                    renderer.flush();
+                    assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(capture).orElseThrow().rgba()[1]));
+
+                    d.configurationFailure = null;
+                    surface.acquireNextTexture();
+                    assertTrue(surface.isAcquired());
+                    assertEquals(configurationCalls + 2, d.creates + d.resizes);
+                    surface.blitFromTexture(encoder, view);
+                    encoder.submit();
+                    surface.present();
+                    assertEquals(0, renderer.flush());
+                }
+                assertEquals(2, d.creates);
+                assertEquals(2, d.resizes);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
+    void failedConfigurationReportsDeviceLossEvenIfWindowBecameHidden(NativeEnvironment.Backend api) throws Exception {
+        var payload = NativeTestSupport.locate(directory);
+        try (var env = new NativeEnvironment(payload, api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
+             var scratch = Arena.ofConfined()) {
+            for (boolean resize : new boolean[] {false, true}) {
+                for (boolean hideDuringFailure : new boolean[] {false, true}) {
+                    try (var window = new NativeSwapchainTest.Window()) {
+                        var d = new Driver(scratch, payload.libraryPath());
+                        try (var runtime = env.createRuntime(d.bindings); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+                             var device = new RayniumGpuDevice(runtime, renderer, true);
+                             var surface = device.createSurface(window.handle, () -> false)) {
+                            if (resize)
+                                surface.configure(CONFIG);
+                            if (hideDuringFailure) {
+                                window.hide(renderer);
+                                surface.configure(CONFIG);
+                                window.show(renderer);
+                            }
+                            int configurationCalls = d.creates + d.resizes;
+                            d.configurationFailure = () -> {
+                                if (hideDuringFailure) {
+                                    SDLVideo.SDL_HideWindow(window.handle);
+                                    window.pump();
+                                }
+                                d.loseOnWait = true;
+                            };
+                            if (hideDuringFailure) {
+                                assertThrows(GpuDeviceLossException.class, surface::acquireNextTexture);
+                                assertFalse(window.surface.presentable().getAsBoolean());
+                            } else {
+                                assertThrows(GpuDeviceLossException.class, () -> surface.configure(CONFIG));
+                            }
+                            assertEquals(configurationCalls + 1, d.creates + d.resizes);
+                            assertTrue(renderer.isPoisoned());
+                            assertFalse(surface.isAcquired());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
+    void drainSurfaceIsSafeAfterDeviceClose(NativeEnvironment.Backend api) throws Exception {
+        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var window = new NativeSwapchainTest.Window()) {
+            var device = new RayniumGpuDevice(runtime, renderer, true);
+            try (device; var chain = window.createSwapchain(renderer, NativeSwapchain.PresentMode.IMMEDIATE);
+                 var texture = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
+                 var tape = new CommandTape(renderer)) {
+                tape.clearColor(new CommandTape.Region(texture, 0, 0, 0, 0, 8, 4), 1, 0, 0, 1);
+                tape.blitToSurface(texture, 0, chain);
+                try (var fence = tape.createFence()) {
+                    tape.submit();
+                    assertTrue(fence.awaitCompletion(-1));
+                }
+            }
+            assertTrue(renderer.isClosed());
+            assertDoesNotThrow(device::drainSurface);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
+    void unavailableSurfaceDefersConfigurationAndPreservesOffscreenWork(NativeEnvironment.Backend api) throws Exception {
         var payload = NativeTestSupport.locate(directory);
         try (var env = new NativeEnvironment(payload, api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var scratch = Arena.ofConfined(); var window = new NativeSwapchainTest.Window()) {
@@ -123,7 +264,21 @@ class NativeSurfaceFailureTest {
                 atlas.upload(0, 0, 0, 1, 1, white);
                 light.upload(0, 0, 0, 1, 1, white);
                 var encoder = device.createCommandEncoder();
+                window.hide(renderer);
+                surface.configure(new GpuSurface.Configuration(1, 1, GpuSurface.PresentMode.FIFO));
+                assertNull(renderer.swapchain);
+                assertFalse(surface.isSuboptimal());
+                surface.acquireNextTexture();
+                assertFalse(surface.isAcquired());
+                encoder.submit();
+                assertFalse(d.targetedSurface);
+                window.show(renderer);
+                assertTrue(surface.isSuboptimal());
                 surface.configure(CONFIG);
+                device.beforeWindowModeChange(window.handle);
+                assertTrue(SDLVideo.SDL_SetWindowSize(window.handle, 800, 480));
+                window.sync();
+                assertTrue(surface.isSuboptimal());
                 for (int outcome : new int[] {4, 2, 5, 0}) {
                     surface.acquireNextTexture();
                     encoder.submit();
@@ -131,7 +286,7 @@ class NativeSurfaceFailureTest {
                     assertFalse(d.targetedSurface);
                     d.outcome = outcome;
                     if (outcome == 5)
-                        SDLVideo.SDL_HideWindow(window.handle);
+                        window.hide(renderer);
                     var batch = TerrainTestPass.batch(device);
                     var image = (NativeTexture)texture;
                     var area = new CommandTape.Region(image, 0, 0, 0, 0, 8, 4);
@@ -169,10 +324,13 @@ class NativeSurfaceFailureTest {
                     assertFalse(d.targetedSurface);
                     surface.present();
                     assertFalse(surface.isAcquired());
-                    assertEquals(outcome != 0, surface.isSuboptimal());
-                    if (outcome == 2 || outcome == 5)
-                        assertThrows(SurfaceException.class, surface::acquireNextTexture);
-                    SDLVideo.SDL_ShowWindow(window.handle);
+                    assertEquals(outcome == 2 || outcome == 4, surface.isSuboptimal());
+                    if (outcome == 5) {
+                        surface.acquireNextTexture();
+                        assertFalse(surface.isAcquired());
+                        window.show(renderer);
+                        assertTrue(surface.isSuboptimal());
+                    }
                     surface.configure(CONFIG);
                     assertFalse(surface.isSuboptimal());
                 }

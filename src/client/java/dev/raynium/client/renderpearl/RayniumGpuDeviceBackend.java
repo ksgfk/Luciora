@@ -31,6 +31,7 @@ final class RayniumGpuDeviceBackend implements GpuDeviceBackend {
     final RayniumCommandEncoderBackend encoder;
     final DeviceInfo info;
     final int maxPushBytes;
+    RayniumGpuSurfaceBackend activeSurface;
     private final int maxArrayLayers;
     private final boolean debug;
     RayniumGpuDeviceBackend(NativeRuntime runtime, NativeRenderer renderer, boolean debug) {
@@ -53,7 +54,7 @@ final class RayniumGpuDeviceBackend implements GpuDeviceBackend {
     }
     @Override
     public RayniumGpuSurfaceBackend createSurface(long window, BooleanSupplier iconified) {
-        return new RayniumGpuSurfaceBackend(renderer, window, iconified);
+        return new RayniumGpuSurfaceBackend(this, window, iconified);
     }
     @Override
     public RayniumCommandEncoderBackend createCommandEncoder() {

@@ -35,7 +35,7 @@ public:
     bool CreateBuffer(const rn_buffer_desc& desc, rn_buffer_result& out);
     bool RemoveBuffer(rn_buffer* buffer);
     void SurfaceConfigured();
-    void SurfaceLost();
+    void SurfaceNeedsRecreate();
     uint32_t Drain(std::span<rn_batch_telemetry> out);
     void DeviceFailure();
 

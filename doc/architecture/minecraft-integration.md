@@ -8,7 +8,7 @@
 
 MC 26.3 的视频设置使用 `Options.preferredGraphicsBackend()` 创建图形 API 循环按钮。`PreferredGraphicsApiMixin` 在原版枚举的 Codec 初始化前按宿主能力追加选项。Windows 提供 Raynium (D3D12) 和 Raynium (Vulkan)，Linux 提供 Raynium (Vulkan)。按钮沿用原版保存和重启提示，选择写入游戏目录 `options.txt` 的 `preferredGraphicsBackend`，值为 `raynium_d3d12` 或 `raynium_vulkan`。
 
-启动时，`RayniumMixinPlugin` 通过与 native 加载器共用的检查确认 JVM 为受支持的 x86-64 宿主、开发 stage 或模组内的清单可解析，且主库、worker 和 DXC 均存在并符合声明大小。检查通过才注册宿主支持的 Raynium 选项。检查未通过时保留原版枚举，从其他机器复制的 Raynium 偏好在 Minecraft 解码选项前映射为原版默认后端，显式强制 Raynium 则报告所选后端和平台原因。菜单检查只读取包内元数据；加载时再校验完整散列。插件在转换游戏类前读取本次选择，启动参数 `--graphicsBackend` 优先。默认、OpenGL 与原版 Vulkan 仅应用选项扩展，候选后端、探测及回退交给 Minecraft。选中 Raynium 时才应用 backend、terrain、world 三组 Mixin，`RayniumBackendMixin` 提供对应的单个 Raynium 后端。`RayniumGpuBackend.loadLibrary()` 读取游戏目录配置和 JVM 覆盖，定位运行库，检查 native access 和构建身份，再用选定的后端及校验开关初始化环境。`createDevice` 建立 runtime、renderer 和 `RayniumGpuDevice`。游戏随后通过后端创建 SDL 窗口。`createSurface` 通过 `SdlNativeSurface` 借用 SDL 窗口属性。Windows 取 HWND，Wayland 取 display 与 surface，X11 借用 SDL 的 Xlib Display 和窗口编号，首次 `configure` 创建 native 交换链。正常关闭时依次释放表面、设备、窗口和后端库。
+启动时，`RayniumMixinPlugin` 通过与 native 加载器共用的检查确认 JVM 为受支持的 x86-64 宿主、开发 stage 或模组内的清单可解析，且主库、worker 和 DXC 均存在并符合声明大小。检查通过才注册宿主支持的 Raynium 选项。检查未通过时保留原版枚举，从其他机器复制的 Raynium 偏好在 Minecraft 解码选项前映射为原版默认后端，显式强制 Raynium 则报告所选后端和平台原因。菜单检查只读取包内元数据；加载时再校验完整散列。插件在转换游戏类前读取本次选择，启动参数 `--graphicsBackend` 优先。默认、OpenGL 与原版 Vulkan 仅应用选项扩展，候选后端、探测及回退交给 Minecraft。选中 Raynium 时才应用 backend、terrain、world 三组 Mixin，`RayniumBackendMixin` 提供对应的单个 Raynium 后端。`RayniumGpuBackend.loadLibrary()` 读取游戏目录配置和 JVM 覆盖，定位运行库，检查 native access 和构建身份，再用选定的后端及校验开关初始化环境。`createDevice` 建立 runtime、renderer 和 `RayniumGpuDevice`。游戏随后通过后端创建 SDL 窗口。`createSurface` 通过 `SdlNativeSurface` 借用 SDL 窗口属性。Windows 取 HWND，Wayland 取 display 与 surface，X11 借用 SDL 的 Xlib Display 和窗口编号。正常关闭时依次释放表面、设备、窗口和后端库。
 
 核心模组通过 `ShaderManagerMixin` 接入着色器资源重载。核心 Mixin 按子系统分置在 `dev.raynium.client.mixin.{option,backend,terrain,world}`。原版参考入口 `runClientReference`（以及 `tools/benchmark.py` / `tools/validate_visual.py` 的参考模式）仅挂载独立开发/测试模组 `raynium-harness`（`src/harness`），不把核心 `raynium` 放入类路径，并以 `--graphicsBackend VULKAN` 启动原版后端。[构建与测试](../guide/build-test.md)
 
@@ -18,7 +18,9 @@ GUI、画中画、光照图、动画图集与后处理沿用 MC 的 RenderPass�
 
 每个 Raynium 命令编码器持有一个 `RayniumRenderPassBackend`，在相继打开的光栅 Pass 间复用录制器及其绑定存储。Pass 关闭时清除已使用的绑定和裁剪状态。地形与实例化入口读取 `FrontendRenderPass.isClosed` 和 `backend`，核对当前 Pass 仍然打开且使用 Raynium 录制器。
 
-`acquireNextTexture` 的前端获取状态可以跨多个离屏提交。只有记录上屏 blit 的批次携带 surface。提交时检查 iconified、SDL 隐藏／最小化标志和像素尺寸，不可呈现状态随该批次交给工作线程。主线程轮询工作线程发布的进度，按交换链代数保存需要重建的状态。后续 configure 排空在途呈现并重建交换链。终态通过共用路径释放前端获取状态。截图和图集导出调用原版 `copyTextureToBuffer`，在复制完成回调中只读映射目标缓冲并读取像素。
+`SdlNativeSurface` 在 SDL 主线程检查 iconified、隐藏、最小化、遮挡和实际像素尺寸。窗口不可呈现，或健康设备的交换链暂时无法创建或重建时，`configure` 保留待应用的配置，前端保持未获取状态，离屏工作和读回继续提交。同帧紧随 `configure` 的获取复用这次尝试的结果，下一帧可以重试。恢复呈现或实际像素尺寸变化时，`RayniumGpuSurfaceBackend` 在帧首应用配置或向 Minecraft 报告需要重配。Wayland 首次建链与隐藏后重显时调用 `SDL_SyncWindow`，重新读取像素尺寸，并在交换链配置成功后清除同步请求。SDL 事件处理同时标记同轮隐藏重显及 Wayland 缩放变化。建链或重建失败后立即同步工作线程进度，设备丢失以 `GpuDeviceLossException` 直接传给 Minecraft。
+
+`WindowMixin` 在 `Window.setMode` 和 `Window.close` 入口排空已排队的上屏工作。SDL 窗口事件更新可见性与配置状态。表面后端在调用 `SDL_SyncWindow` 或关闭交换链前也会排空上屏工作。RenderPearl 的逻辑获取状态可以跨多个离屏提交。只有记录上屏 blit 的批次携带 surface，提交时再次检查窗口状态与配置，必要时将跳过呈现标记交给工作线程。主线程按交换链代数接收工作线程发布的恢复状态，设备终态释放前端获取状态。截图和图集导出调用原版 `copyTextureToBuffer`，在复制完成回调中只读映射目标缓冲并读取像素。
 
 ## 地形、世界快轨与帧图
 

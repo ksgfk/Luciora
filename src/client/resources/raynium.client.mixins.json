@@ -15,6 +15,7 @@
     "backend.RayniumBackendMixin",
     "backend.ShaderManagerMixin",
     "backend.StagedBufferPoolMixin",
+    "backend.WindowMixin",
     "terrain.CompiledSectionMeshMixin",
     "terrain.LevelExtractorMixin",
     "terrain.LevelTerrainHookMixin",

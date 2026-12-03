@@ -13,19 +13,33 @@ import dev.raynium.bridge.NativeTexture;
 import java.util.Collection;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import org.lwjgl.sdl.SDLEvents;
+import org.lwjgl.sdl.SDLVideo;
 
 final class RayniumGpuSurfaceBackend implements GpuSurfaceBackend {
+    private final RayniumGpuDeviceBackend device;
     private final NativeRenderer renderer;
-    private final NativeSurface surface;
-    private final FrontendGpuSurface frontend = new FrontendGpuSurface(this);
+    private final SdlNativeSurface surface;
+    private final NativeSurface handles;
+    private final FrontendGpuSurface frontend = new FrontendGpuSurface(this) {
+        @Override
+        public void acquireNextTexture() throws SurfaceException {
+            if (prepareAcquisition())
+                super.acquireNextTexture();
+        }
+    };
     private NativeSwapchain swapchain;
-    private boolean suboptimal, recreate, closed;
-    private SurfaceException deferred;
-    private boolean submittedBlit;
+    private GpuSurface.Configuration requested;
+    private SdlNativeSurface.PixelSize configuredSize;
+    private boolean needsReconfigure, needsWindowSync, configurationDeferred, closed, submittedBlit;
 
-    RayniumGpuSurfaceBackend(NativeRenderer renderer, long window, BooleanSupplier iconified) {
-        this.renderer = renderer;
+    RayniumGpuSurfaceBackend(RayniumGpuDeviceBackend device, long window, BooleanSupplier iconified) {
+        this.device = device;
+        renderer = device.renderer;
         surface = SdlNativeSurface.resolve(window, iconified);
+        needsWindowSync = surface.isWayland();
+        var borrowed = surface.nativeSurface();
+        handles = new NativeSurface(borrowed.type(), borrowed.display(), borrowed.window(), this::canSubmitPresentation);
     }
     FrontendGpuSurface frontend() {
         return frontend;
@@ -34,18 +48,80 @@ final class RayniumGpuSurfaceBackend implements GpuSurfaceBackend {
     public void configure(GpuSurface.Configuration configuration) throws SurfaceException {
         if (closed || configuration.width() <= 0 || configuration.height() <= 0)
             throw new SurfaceException("Invalid surface configuration");
-        var mode = configuration.presentMode() == GpuSurface.PresentMode.FIFO ? NativeSwapchain.PresentMode.FIFO : NativeSwapchain.PresentMode.IMMEDIATE;
+        requested = configuration;
+        invalidateConfiguration();
+        var size = sampleSurface();
+        if (size != null) {
+            applyConfiguration(size);
+            configurationDeferred = needsReconfigure;
+        }
+    }
+
+    private void applyConfiguration(SdlNativeSurface.PixelSize size) {
+        if (needsWindowSync) {
+            renderer.drainSurface();
+            if (!surface.syncWindow())
+                return;
+            size = sampleSurface();
+            if (size == null)
+                return;
+        }
+        var mode = requested.presentMode() == GpuSurface.PresentMode.FIFO ? NativeSwapchain.PresentMode.FIFO : NativeSwapchain.PresentMode.IMMEDIATE;
         try {
             if (swapchain == null) {
-                swapchain = renderer.createSwapchain(surface, configuration.width(), configuration.height(), mode);
+                swapchain = renderer.createSwapchain(handles, size.width(), size.height(), mode);
+                device.activeSurface = this;
                 renderer.onSurface(this::releaseAcquisition, this::recover);
             } else
-                swapchain.resize(configuration.width(), configuration.height(), mode);
+                swapchain.resize(size.width(), size.height(), mode);
         } catch (IllegalStateException failed) {
-            throw new SurfaceException(failed);
+            if (renderer.isPoisoned())
+                throw failed;
+            return;
         }
-        suboptimal = recreate = submittedBlit = false;
-        deferred = null;
+        needsWindowSync = false;
+        configuredSize = size;
+        needsReconfigure = false;
+    }
+
+    private SdlNativeSurface.PixelSize sampleSurface() {
+        long flags = surface.flags();
+        if (surface.isWayland() && (flags & SDLVideo.SDL_WINDOW_HIDDEN) != 0)
+            needsWindowSync = true;
+        var size = surface.presentableSize(flags);
+        if (size == null || !size.equals(configuredSize))
+            needsReconfigure = true;
+        return size;
+    }
+
+    private boolean canSubmitPresentation() {
+        return sampleSurface() != null && !needsReconfigure;
+    }
+
+    private void invalidateConfiguration() {
+        needsReconfigure = true;
+        configurationDeferred = false;
+    }
+
+    void windowModeChanging(long window) {
+        if (surface.matchesWindow(window) && surface.isWayland())
+            invalidateConfiguration();
+    }
+
+    void onWindowEvent(long window, int type) {
+        if (!surface.matchesWindow(window))
+            return;
+        switch (type) {
+            case SDLEvents.SDL_EVENT_WINDOW_HIDDEN, SDLEvents.SDL_EVENT_WINDOW_SHOWN -> {
+                needsWindowSync = surface.isWayland();
+                invalidateConfiguration();
+            }
+            case SDLEvents.SDL_EVENT_WINDOW_MINIMIZED, SDLEvents.SDL_EVENT_WINDOW_OCCLUDED -> invalidateConfiguration();
+            case SDLEvents.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED -> {
+                if (surface.isWayland())
+                    invalidateConfiguration();
+            }
+        }
     }
     @Override
     public Collection<GpuSurface.PresentMode> supportedPresentModes() {
@@ -58,18 +134,29 @@ final class RayniumGpuSurfaceBackend implements GpuSurfaceBackend {
     }
     @Override
     public boolean isSuboptimal() {
-        return suboptimal;
-    }
-    @Override
-    public void acquireNextTexture() throws SurfaceException {
+        if (closed || requested == null)
+            return false;
         renderer.pollCompleted();
-        if (deferred != null) {
-            var error = deferred;
-            deferred = null;
-            throw error;
-        }
-        if (swapchain == null || closed)
-            throw new SurfaceException("Surface currently unavailable");
+        return sampleSurface() != null && needsReconfigure;
+    }
+    private boolean prepareAcquisition() throws SurfaceException {
+        if (closed)
+            throw new SurfaceException("Surface is closed");
+        if (frontend.isAcquired() || requested == null)
+            return true;
+        boolean deferred = configurationDeferred;
+        configurationDeferred = false;
+        renderer.pollCompleted();
+        var size = sampleSurface();
+        if (size == null)
+            return false;
+        if (needsReconfigure && !deferred)
+            applyConfiguration(size);
+        return !needsReconfigure;
+    }
+
+    @Override
+    public void acquireNextTexture() {
         submittedBlit = false;
     }
     @Override
@@ -82,12 +169,7 @@ final class RayniumGpuSurfaceBackend implements GpuSurfaceBackend {
         switch (outcome) {
             case 0, 1 -> {
             }
-            case 4 -> suboptimal = true;
-            case 2, 5 -> {
-                suboptimal = true;
-                recreate = outcome == 5;
-                deferred = new SurfaceException(recreate ? "Surface lost" : "Swapchain out of date");
-            }
+            case 2, 4, 5 -> needsReconfigure = true;
             default -> throw new IllegalStateException("Unexpected surface presentation result " + outcome);
         }
     }
@@ -101,10 +183,17 @@ final class RayniumGpuSurfaceBackend implements GpuSurfaceBackend {
     public void close() {
         if (closed)
             return;
-        if (swapchain != null) {
+        if (swapchain == null) {
+            closed = true;
+            return;
+        }
+        try {
+            renderer.drainSurface();
+        } finally {
             swapchain.close();
             renderer.onSurface(null, null);
+            device.activeSurface = null;
+            closed = true;
         }
-        closed = true;
     }
 }

@@ -481,7 +481,7 @@ rn_status rn_resize_swapchain(rn_swapchain* chain, const rn_swapchain_desc* desc
             if (chain->Owner->Renderer->IsTerminal())
                 frames.DeviceFailure();
             else
-                frames.SurfaceLost();
+                frames.SurfaceNeedsRecreate();
             return false;
         }
         frames.SurfaceConfigured();

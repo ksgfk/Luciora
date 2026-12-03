@@ -123,6 +123,7 @@ public final class NativeRenderer implements AutoCloseable {
     private final ArrayDeque<PendingSubmit> freeSubmits = new ArrayDeque<>();
     private long consumedSequence, submittedSequence;
     private boolean dispatching;
+    private boolean surfaceWorkQueued;
     private int terminalFlags;
     private static final class InFlightBatch {
         long sequence;
@@ -261,7 +262,13 @@ public final class NativeRenderer implements AutoCloseable {
         var value = new NativeSwapchain(this, surface);
         try (var arena = Arena.ofConfined()) {
             var output = arena.allocate(ADDRESS);
-            NativeBindings.call(bindings.createSwapchain, "create swapchain", handle, NativeSwapchain.descriptor(arena, surface, width, height, mode), output);
+            var descriptor = NativeSwapchain.descriptor(arena, surface, width, height, mode);
+            try {
+                NativeBindings.call(bindings.createSwapchain, "create swapchain", handle, descriptor, output);
+            } catch (IllegalStateException failed) {
+                pollCompleted();
+                throw failed;
+            }
             value.handle = output.get(ADDRESS, 0);
             swapchain = value;
             configuredSurface();
@@ -667,6 +674,8 @@ public final class NativeRenderer implements AutoCloseable {
             batch.result.copyFrom(submitResult);
             batch.success = status == 0;
             if (batch.sequence() > 0) {
+                if (surface != null)
+                    surfaceWorkQueued = true;
                 if (measure)
                     writableBuffers.forEach(NativeBuffer::measureWrites);
                 writableBuffers.removeIf(NativeBuffer::afterSubmit);
@@ -694,11 +703,19 @@ public final class NativeRenderer implements AutoCloseable {
         ++surfaceGeneration;
         recovery = 0;
     }
+    public void drainSurface() {
+        checkThread();
+        // The frame fence can complete before the worker calls Present.
+        while (surfaceWorkQueued && !isClosed() && !isPoisoned())
+            flush();
+    }
+
     public int flush() {
         checkOpen();
         try {
             int status = (int)bindings.flushRenderer.invokeExact(handle, waitResult);
             int outcome = waitResult.get(JAVA_INT, 40);
+            surfaceWorkQueued = false;
             syncWorkerState(waitResult, 0);
             if (status != 0)
                 throw new IllegalStateException("Renderer flush failed");
@@ -768,9 +785,10 @@ public final class NativeRenderer implements AutoCloseable {
         if (swapchain != null)
             throw new IllegalStateException("Close outputs before renderer");
         try {
-            if (!isPoisoned() && !inFlightBatches.isEmpty())
+            if (!isPoisoned() && (!inFlightBatches.isEmpty() || surfaceWorkQueued))
                 flush();
         } finally {
+            surfaceWorkQueued = false;
             NativeBindings.call(bindings.destroyRenderer, "destroy renderer", handle);
             handle = MemorySegment.NULL;
             for (var buffer : buffers)

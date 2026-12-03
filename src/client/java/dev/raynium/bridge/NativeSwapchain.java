@@ -35,7 +35,13 @@ public final class NativeSwapchain implements AutoCloseable {
     public void resize(int width, int height, PresentMode mode) {
         checkOpen();
         try (var scratch = Arena.ofConfined()) {
-            NativeBindings.call(owner.bindings.resizeSwapchain, "resize swapchain", handle, descriptor(scratch, surface, width, height, mode));
+            var configuration = descriptor(scratch, surface, width, height, mode);
+            try {
+                NativeBindings.call(owner.bindings.resizeSwapchain, "resize swapchain", handle, configuration);
+            } catch (IllegalStateException failed) {
+                owner.pollCompleted();
+                throw failed;
+            }
             owner.configuredSurface();
         }
     }

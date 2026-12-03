@@ -132,7 +132,7 @@ CMake 子进程使用隐藏控制台，使本地化 MSVC `/showIncludes` 与 Nin
 在 Ubuntu x86-64 安装开发包，并配置 JDK 25。Minecraft 旁白可另外使用系统的 `libflite1`。使用 WSLg 时，从同一 Linux 会话执行 Gradle 和 GPU 测试。Linux 默认使用 GCC，指定 Clang 时同时向依赖脚本传入 `--toolchain clang`、向 Gradle 传入 `-PrayniumNativeToolchain=clang`。
 
 ```sh
-sudo apt-get install build-essential clang cmake ninja-build git pkg-config libvulkan-dev vulkan-validationlayers mesa-vulkan-drivers libx11-dev libxcb1-dev libwayland-dev libxkbcommon-dev python3-xxhash
+sudo apt-get install build-essential clang cmake ninja-build git pkg-config libvulkan-dev vulkan-validationlayers mesa-vulkan-drivers libx11-dev libwayland-dev libxkbcommon-dev python3-xxhash
 python3 tools/fetch_radray.py restore
 python3 external/RadRay/tools/fetch_third_party.py restore
 python3 external/RadRay/tools/fetch_sdks.py restore --only radray_dxc --sdk-dir build/native-dependencies/linux-x86_64/SDKs
@@ -153,7 +153,7 @@ python3 tools/test_mod_shader_compat.py
 python3 tools/test_shader_origins.py
 ```
 
-Linux 默认开启 `RAYNIUM_ENABLE_X11` 和 `RAYNIUM_ENABLE_WAYLAND`。需要单协议或无窗口构建时，向 CMake 传入对应的 `-D…=OFF`。使用 `-B <独立构建目录>` 可以同时保留多个配置。SDL 的 X11 路径直接传递 Xlib Display 与窗口编号。
+Linux 默认开启 `RAYNIUM_ENABLE_X11` 和 `RAYNIUM_ENABLE_WAYLAND`，分别使用 RadRay 的 Xlib 和 Wayland WSI。`RADRAY_ENABLE_XCB` 关闭。需要单协议或无窗口构建时，向 CMake 传入对应的 `-D…=OFF`。使用 `-B <独立构建目录>` 可以同时保留多个配置。
 
 ## 生成默认着色器包
 
@@ -204,7 +204,7 @@ Raynium 后端通过游戏的 RenderPearl 入口创建窗口与设备；原版�
 Debug 默认启用 RadRay RHI 检查。`rhiValidation`（`-Draynium.rhi.validation=true`）显式启用 native 驱动诊断，默认 `false`；性能对比应记录配置且固定视点、RT 尺寸和场景。
 图形后端加载时通过 `rn_init_env` 准备环境。D3D12 在此创建 factory，并在请求驱动诊断时启用调试层。也可通过 `.\gradlew.bat nativeTestDebug '-Draynium.rhi.validation=true'` 验证。
 启动日志中的 `Raynium native loaded from` 报告来源和实际动态库路径，`Native ABI=` 开头的一行记录 ABI、build ID、RadRay 身份、dirty、配置、CRT 与工具链。
-Windows 的 Debug CRT 为 MDd，Release 为 MD，Linux 使用 gnu。ABI 34 的导出清单见 `tools/native.py`。
+Windows 的 Debug CRT 为 MDd，Release 为 MD，Linux 使用 gnu。当前 ABI 的导出清单见 `tools/native.py`。
 `Raynium runtime created` 表示设备与队列完成。GUI 和世界的实际显示须通过窗口观察；F2 使用原版文件写入保存 native 主颜色目标，全景入口通过独立尺寸离屏帧输出，纹理导出使用按子资源请求读回。
 
 ## 自动跑图与性能采样

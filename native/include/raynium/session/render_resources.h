@@ -24,6 +24,7 @@ private:
 
     radray::unique_ptr<radray::gpu::SwapChain> _chain;
     bool _surfaceLost{};
+    bool _needsRecreate{};
     radray::gpu::NativeSurfaceHandle _surface{};
 };
 }  // namespace raynium

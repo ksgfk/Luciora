@@ -535,8 +535,8 @@ void RendererFrontend::SurfaceConfigured() {
     _recovery.store(0);
 }
 
-void RendererFrontend::SurfaceLost() {
-    Present(RN_PRESENT_SURFACE_LOST);
+void RendererFrontend::SurfaceNeedsRecreate() {
+    Present(RN_PRESENT_RECREATE);
 }
 
 uint32_t RendererFrontend::Drain(std::span<rn_batch_telemetry> out) {

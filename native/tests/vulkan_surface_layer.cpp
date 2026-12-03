@@ -140,7 +140,9 @@ VKAPI_ATTR VkResult VKAPI_CALL image(VkDevice device, const VkImageCreateInfo* i
 }
 VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
     if (take(Submit)) return injected;
-    return downstream<PFN_vkQueueSubmit>("vkQueueSubmit")(queue, count, submits, fence);
+    const auto status = downstream<PFN_vkQueueSubmit>("vkQueueSubmit")(queue, count, submits, fence);
+    checkpoint(Submit);
+    return status;
 }
 VKAPI_ATTR VkResult VKAPI_CALL present(VkQueue queue, const VkPresentInfoKHR* info) {
     ++presentations;

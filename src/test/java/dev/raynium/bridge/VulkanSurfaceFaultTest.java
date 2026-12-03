@@ -14,7 +14,6 @@ import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.device.GpuDeviceLossException;
 import com.mojang.renderpearl.api.device.GpuSurface;
-import com.mojang.renderpearl.api.device.SurfaceException;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.textures.GpuTexture;
@@ -44,6 +43,8 @@ import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -681,10 +682,11 @@ class VulkanSurfaceFaultTest {
             var probe = Probe.load(arena);
             probe.inject(7, LOST);
             try {
-                assertThrows(IllegalStateException.class, () -> renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE));
+                assertThrows(GpuDeviceLossException.class, () -> renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE));
                 assertTrue(probe.count(4) > 0);
+                assertTrue(renderer.isPoisoned());
                 assertThrows(IllegalStateException.class, () -> renderer.createQueryPool(1));
-                assertThrows(GpuDeviceLossException.class, renderer::pollCompleted);
+                assertThrows(IllegalStateException.class, renderer::pollCompleted);
             } finally {
                 probe.inject(7, 0);
             }
@@ -708,9 +710,10 @@ class VulkanSurfaceFaultTest {
             assertEquals(5, renderer.flush());
             probe.inject(7, LOST);
             try {
-                assertThrows(IllegalStateException.class, () -> chain.resize(96, 48, NativeSwapchain.PresentMode.IMMEDIATE));
+                assertThrows(GpuDeviceLossException.class, () -> chain.resize(96, 48, NativeSwapchain.PresentMode.IMMEDIATE));
                 assertTrue(probe.count(4) > 0);
-                assertThrows(GpuDeviceLossException.class, renderer::pollCompleted);
+                assertTrue(renderer.isPoisoned());
+                assertThrows(IllegalStateException.class, renderer::pollCompleted);
             } finally {
                 probe.inject(7, 0);
             }
@@ -733,9 +736,12 @@ class VulkanSurfaceFaultTest {
              var image = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK)) {
             var probe = Probe.load(arena);
             var region = new CommandTape.Region(image, 0, 0, 0, 0, 8, 4);
+            boolean surfaceLost = scenario == ResizeFailure.LOST_RETRY || scenario == ResizeFailure.LOST_CLOSE;
+            var recovery = new AtomicInteger();
+            renderer.onSurface(null, recovery::set);
             probe.inject(7, -1);
             try {
-                if (scenario == ResizeFailure.LOST_RETRY || scenario == ResizeFailure.LOST_CLOSE) {
+                if (surfaceLost) {
                     try (var gate = new WorkerGate(arena, 4); var tape = new CommandTape(renderer)) {
                         tape.clearColor(region, 1, 0, 0, 1);
                         tape.blitToSurface(image, 0, chain);
@@ -752,19 +758,76 @@ class VulkanSurfaceFaultTest {
             } finally {
                 probe.inject(7, 0);
             }
+            assertEquals(surfaceLost ? 5 : 2, recovery.get());
             assertTrue(probe.count(4) > 0, "Expected the driver layer to observe a swapchain creation");
             try (var tape = new CommandTape(renderer)) {
                 tape.clearColor(region, 0, 1, 0, 1);
                 tape.captureColor(region, 53);
                 tape.blitToSurface(image, 0, chain);
                 tape.submit();
-                assertEquals(5, renderer.flush());
+                assertEquals(surfaceLost ? 5 : 2, renderer.flush());
                 assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(53).orElseThrow().rgba()[1]));
             }
             if (scenario == ResizeFailure.LOST_RETRY || scenario == ResizeFailure.RECREATE_RETRY) {
                 chain.resize(96, 48, NativeSwapchain.PresentMode.IMMEDIATE);
                 assertEquals(0, NativeTestSupport.blit(renderer, chain));
             }
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void hidingWin32WindowAfterSubmitPreservesPresentResult() throws Throwable {
+        try (var arena = Arena.ofConfined();
+             var env = new NativeEnvironment(NativeTestSupport.locate(directory), NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(),
+                                             NativeTestSupport.recordingLogger(new ArrayList<>()));
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var window = new NativeSwapchainTest.Window(); var chain = window.createSwapchain(renderer, NativeSwapchain.PresentMode.IMMEDIATE);
+             var color = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.READBACK | NativeTexture.ATTACHMENT);
+             var tape = new CommandTape(renderer)) {
+            assertEquals(NativeSurface.Type.WIN32, window.surface.type());
+            assertEquals(0, NativeTestSupport.blit(renderer, chain));
+            var handle = NativeTestSupport.handle(renderer);
+            var result = arena.allocate(NativeBindings.WAIT_BYTES, 8);
+            assertEquals(0, (int)renderer.bindings.waitSubmit.invokeExact(handle, 0L, 0L, result));
+            long presented = NativeRenderer.Progress.read(result, 0).presented();
+
+            var probe = Probe.load(arena);
+            probe.inject(4, SUBOPTIMAL);
+            var region = new CommandTape.Region(color, 0, 0, 0, 0, 8, 4);
+            tape.clearColor(region, 0, 1, 0, 1);
+            tape.captureColor(region, 67);
+            tape.blitToSurface(color, 0, chain);
+            try (var gate = new WorkerGate(arena, 3)) {
+                tape.submit();
+                gate.await();
+                assertEquals(1, probe.count(1));
+                assertEquals(0, probe.count(2));
+                assertTrue(SDLVideo.SDL_HideWindow(window.handle));
+                window.pump();
+                assertFalse(window.surface.presentable().getAsBoolean());
+            }
+            int outcome = renderer.flush();
+            assertEquals(1, probe.count(2));
+            if (probe.count(0) == 1)
+                assertEquals(4, outcome);
+            else
+                // The layer substitutes SUBOPTIMAL only when the driver presents successfully.
+                assertTrue(outcome == 2 || outcome == 4 || outcome == 5, "Unexpected driver outcome " + outcome);
+            assertEquals(0, (int)renderer.bindings.waitSubmit.invokeExact(handle, 0L, 0L, result));
+            var afterHide = NativeRenderer.Progress.read(result, 0);
+            assertEquals(outcome, afterHide.recovery());
+            assertEquals(presented + (outcome == 4 ? 1 : 0), afterHide.presented());
+            assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(67).orElseThrow().rgba()[1]));
+
+            probe.inject(0, 0);
+            window.show(renderer);
+            window.resize(chain, NativeSwapchain.PresentMode.IMMEDIATE);
+            assertEquals(0, NativeTestSupport.blit(renderer, chain));
+            assertEquals(0, (int)renderer.bindings.waitSubmit.invokeExact(handle, 0L, 0L, result));
+            var recovered = NativeRenderer.Progress.read(result, 0);
+            assertEquals(0, recovered.recovery());
+            assertEquals(afterHide.presented() + 1, recovered.presented());
         }
     }
 
@@ -792,16 +855,16 @@ class VulkanSurfaceFaultTest {
             assertTrue(renderer.submitFrame(blit, empty, empty, renderer.swapchain, List.of(), false, false).success());
             assertEquals(0, (int)renderer.bindings.flushRenderer.invokeExact(handle, result));
             assertEquals(5, NativeRenderer.Progress.read(result, 0).outcome());
-            assertTrue(SDLVideo.SDL_HideWindow(window.handle));
-            window.pump();
+            window.hide(renderer);
             assertTrue(renderer.submitFrame(blit, empty, empty, renderer.swapchain, List.of(), false, false).success());
             assertEquals(0, (int)renderer.bindings.flushRenderer.invokeExact(handle, result));
             var skipped = NativeRenderer.Progress.read(result, 0);
             assertEquals(1, skipped.outcome());
             assertEquals(5, skipped.recovery());
-            assertThrows(SurfaceException.class, surface::acquireNextTexture);
-            assertTrue(SDLVideo.SDL_ShowWindow(window.handle));
-            window.pump();
+            surface.acquireNextTexture();
+            assertFalse(surface.isAcquired());
+            window.show(renderer);
+            assertTrue(surface.isSuboptimal());
             surface.configure(CONFIG);
             for (int i = 0; i < 2; ++i)
                 assertTrue(renderer.submitFrame(blit, empty, empty, renderer.swapchain, List.of(), false, false).success());
@@ -854,6 +917,7 @@ class VulkanSurfaceFaultTest {
                 var encoder = device.createCommandEncoder();
                 for (int pass = 0; pass < 2; ++pass) {
                     surface.acquireNextTexture();
+                    assertTrue(surface.isAcquired());
                     var batch = TerrainTestPass.batch(device);
                     var image = (NativeTexture)texture;
                     batch.clearColor(new CommandTape.Region(image, 0, 0, 0, 0, 8, 4), 1, 0, 0, 1);
@@ -885,18 +949,6 @@ class VulkanSurfaceFaultTest {
                     surface.present();
                     assertFalse(surface.isAcquired());
                     assertEquals(pass == 0, surface.isSuboptimal());
-                    if (pass == 0 && fault.status != SUBOPTIMAL) {
-                        assertThrows(SurfaceException.class, surface::acquireNextTexture);
-                        surface.configure(CONFIG);
-                    }
-                    // Suboptimal is a hint until reconfigured. Exercise one fresh acquisition first.
-                    if (pass == 0 && fault.status == SUBOPTIMAL) {
-                        surface.acquireNextTexture();
-                        surface.blitFromTexture(encoder, view);
-                        encoder.submit();
-                        surface.present();
-                        surface.configure(CONFIG);
-                    }
                 }
             }
         }

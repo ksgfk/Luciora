@@ -23,6 +23,10 @@ bool Swapchain::Create(radray::DeviceContext& runtime, const rn_swapchain_desc& 
     if (out) RADRAY_ABORT("Swapchain output occupied");
     auto surface = platform::ResolveNativeSurface(desc);
     if (!surface) return false;
+    if (!platform::IsPlatformSurfacePresentable(*surface)) {
+        RADRAY_WARN_LOG("Window is unavailable for swapchain creation");
+        return false;
+    }
     auto& device = runtime.GetDevice();
     if (!device.QueryTextureSupport({radray::gpu::TextureDimension::Dim2D, radray::gpu::TextureFormat::BGRA8_UNORM, radray::gpu::TextureUse::RenderTarget}).Supported) {
         RADRAY_ERR_LOG("Device does not support BGRA8 swapchain output");
@@ -51,20 +55,30 @@ bool Swapchain::Matches(const radray::gpu::NativeSurfaceHandle& surface) const n
 }
 
 bool Swapchain::Resize(const rn_swapchain_desc& desc) {
-    // An explicit configuration satisfies the pending visibility transition before the next acquisition.
-    _chain->SetPresentable(true);
+    _needsRecreate = true;
+    if (!platform::IsPlatformSurfacePresentable(_surface)) {
+        RADRAY_WARN_LOG("Window is unavailable for swapchain resize");
+        return false;
+    }
     if (!_chain->Recreate(desc.width, desc.height, radray::gpu::TextureFormat::BGRA8_UNORM, ToPresentMode(desc.present_mode))) {
-        MarkSurfaceLost();
         RADRAY_ERR_LOG("Cannot recreate BGRA8 swapchain");
         return false;
     }
-    _surfaceLost = false;
+    _needsRecreate = _surfaceLost = false;
     return true;
 }
 
 std::optional<rn_present_outcome> Swapchain::PrepareAcquire(bool skipPresent) noexcept {
-    if (_surfaceLost) return skipPresent ? RN_PRESENT_SKIPPED : RN_PRESENT_SURFACE_LOST;
-    _chain->SetPresentable(!skipPresent);
+    if (skipPresent) {
+        if (_surface.Type == radray::gpu::NativeSurfaceType::Wayland) _needsRecreate = true;
+        return RN_PRESENT_SKIPPED;
+    }
+    if (!platform::IsPlatformSurfacePresentable(_surface)) {
+        _needsRecreate = true;
+        return RN_PRESENT_SKIPPED;
+    }
+    if (_surfaceLost) return RN_PRESENT_SURFACE_LOST;
+    if (_needsRecreate) return RN_PRESENT_RECREATE;
     return std::nullopt;
 }
 

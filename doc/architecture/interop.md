@@ -4,7 +4,7 @@
 
 # 互操作与加载
 
-Java 25 用 FFM 的 `SymbolLookup.libraryLookup` 加载当前平台的运行库。当前 ABI 为 34，共有 34 个导出入口，包含原生着色器编译、挂载、材质原型注册与释放、内置世界渲染器选择、窗口交换链输出、常驻网格及异步像素读回。
+Java 25 用 FFM 的 `SymbolLookup.libraryLookup` 加载当前平台的运行库。当前 ABI 为 35，共有 34 个导出入口，包含原生着色器编译、挂载、材质原型注册与释放、内置世界渲染器选择、窗口交换链输出、常驻网格及异步像素读回。
 设备、帧槽与完成序号见 [Native runtime](native-runtime.md)，操作入口见[构建与测试](../guide/build-test.md)。
 
 ## 当前 C ABI
@@ -23,7 +23,7 @@ Java 在解析其余导出前调用 `rn_get_abi_version` 核对版本。随后�
 | 结构 | x86-64 大小 | 内容 |
 | --- | ---: | --- |
 | `rn_env_desc` / `rn_shader_pack_compile_desc` / `rn_shader_pack_bytes` | 24 / 48 / 16 B | 环境描述在偏移 16 传入 指向着色器 worker 的 UTF-8 绝对路径。编译描述借用 JSON、内存源数组、包含目录及输出路径直至调用返回。挂载数组的每项记录包地址和字节数。 |
-| `rn_swapchain_desc` | 40 B | 前四项为大小、宽、高与呈现模式。偏移 16、20 为表面类型及须置零的保留字段，偏移 24、32 为 64 位 display、window。Win32 使用零与 HWND，X11 的枚举 2 使用 XCB connection 与窗口编号，枚举 4 使用 Xlib Display 与窗口编号，Wayland 使用 display 与 surface 指针。窗口和连接由调用方持有至交换链关闭。 |
+| `rn_swapchain_desc` | 40 B | 前四项为大小、宽、高与呈现模式。偏移 16、20 为表面类型及须置零的保留字段，偏移 24、32 为 64 位 display、window。Win32（1）使用零与 HWND，Wayland（3）使用 display 与 surface 指针，Xlib（4）使用 Display 与窗口编号。窗口和连接由调用方持有至交换链关闭。 |
 | `rn_renderer_desc` | 24 B | 偏移 8、16 是默认 v2 包的地址与长度。创建时解码并固定驻留地形和上屏材质，输入字节借用至调用返回。 |
 | `rn_pipeline_desc` | 80 B | 在偏移 40、48、56、64 传入材质句柄、模式、变体和 Pass 掩码。给定句柄时，管线持有该材质版本的独立引用。句柄为零时，描述符的 `program` 和 `shader_pack` 指定 shader ID 与 v2 包快照。偏移 72 的可选管线句柄提供用于世界 URP 模式的原版材质来源。注册时持有独立材质版本，管线销毁后在安全帧槽退役其资产。 |
 | `rn_abi_info` / `rn_device_info` | 240 / 600 B | 构建身份与真实设备的限制、特性和时间戳标定。`flags` 中的 `RN_DEVICE_NARROW_QUADRILATERAL_LINES` 表示设备支持矩形窄线。末尾偏移 592 的 64 位字段 `host_coherent_atom_size` 给出主机缓存同步的原子大小。Java 对超出有符号范围的无符号容量做饱和转换。 |
@@ -88,8 +88,8 @@ loader 的选择顺序为：显式开发目录 `-Draynium.native.dir=...`，否�
 2. 对清单原始字节计算 SHA-256，以此确定游戏目录下的 `.raynium/natives/<platform>/<manifest-sha256>/` 和对应文件锁。
 3. 持锁校验已有副本。首次加载时，将动态库和清单写入临时目录，核对各文件的大小和摘要后发布。许可证保存在 stage 或 JAR 内。
 4. 后端加载阶段检查游戏 JVM native access 权限，使用规范化的绝对路径，Windows 路径转成扩展路径（含 UNC），使用 `SymbolLookup.libraryLookup(String, Arena)` 加载 bridge；保留长路径前缀，避免 Path 重解析后触发 Windows 路径长度限制。
-5. 先调用版本入口核对 ABI 34，再用 `rn_query_abi` 检查布局与构建身份。
-6. 游戏后端在 `loadLibrary` 中创建环境，`createDevice` 创建 runtime 与 renderer。`createSurface` 从 SDL 窗口取得协议对应的借用句柄，首次配置表面时才创建交换链。
+5. 先调用版本入口核对 ABI 35，再用 `rn_query_abi` 检查布局与构建身份。
+6. 游戏后端在 `loadLibrary` 中创建环境，`createDevice` 创建 runtime 与 renderer。`createSurface` 从 SDL 窗口取得协议对应的借用句柄，窗口就绪后应用首次配置并创建交换链。[Minecraft 接入](minecraft-integration.md)
 
 所有内容路径落在 loader 自己的根目录内，只接受对应平台的固定库名并验证大小和哈希。已有损坏缓存直接报错，不覆盖、不删除；暂未实现旧缓存自动清理。
 
