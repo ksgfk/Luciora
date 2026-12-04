@@ -10,7 +10,7 @@
 #else
 #define RAYNIUM_API __declspec(dllimport)
 #endif
-#define RN_ABI_VERSION 35u
+#define RN_ABI_VERSION 36u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -31,7 +31,8 @@ RN_ENUM(rn_backend){
     RN_BACKEND_VULKAN = 2};
 
 RN_ENUM(rn_env_flags){
-    RN_ENV_VALIDATION = 1};
+    RN_ENV_VALIDATION = 1u,
+    RN_ENV_SINGLE_THREAD = 2u};
 
 RN_ENUM(rn_device_features){
     RN_DEVICE_WIREFRAME = 1u,
@@ -45,18 +46,6 @@ RN_ENUM(rn_device_features){
 RN_ENUM(rn_renderer_flags){
     RN_RENDERER_DIRECT = 1,
     RN_RENDERER_INDIRECT = 2};
-
-RN_ENUM(rn_present_mode){
-    RN_PRESENT_IMMEDIATE = 0,
-    RN_PRESENT_FIFO = 1};
-
-RN_ENUM(rn_present_outcome){
-    RN_PRESENTED = 0,
-    RN_PRESENT_SKIPPED = 1,
-    RN_PRESENT_RECREATE = 2,
-    RN_PRESENT_NONE = 3,
-    RN_PRESENTED_SUBOPTIMAL = 4,
-    RN_PRESENT_SURFACE_LOST = 5};
 
 RN_ENUM(rn_pixel_format){
     RN_PIXEL_RGBA8 = 0,
@@ -192,8 +181,7 @@ RN_ENUM(rn_world_draw_origin){
 
 RN_ENUM(rn_batch_flags){
     RN_BATCH_MEASURE = 1,
-    RN_BATCH_BORROW_POOLED = 2,
-    RN_BATCH_SKIP_PRESENT = 4};
+    RN_BATCH_BORROW_POOLED = 2};
 
 RN_ENUM(rn_submit_flags){
     RN_SUBMIT_FLAG_DEVICE_LOST = 1u,
@@ -204,7 +192,6 @@ RN_ENUM(rn_telemetry_flags){
 
 typedef struct rn_runtime rn_runtime;
 typedef struct rn_renderer rn_renderer;
-typedef struct rn_swapchain rn_swapchain;
 typedef struct rn_texture rn_texture;
 typedef struct rn_buffer rn_buffer;
 typedef struct rn_pipeline rn_pipeline;
@@ -231,8 +218,31 @@ typedef struct rn_env_desc {
     const char* compiler_worker_path;
 } rn_env_desc;
 
+RN_ENUM(rn_surface_type){
+    RN_SURFACE_NONE = 0,
+    RN_SURFACE_WIN32 = 1,
+    RN_SURFACE_WAYLAND = 3,
+    RN_SURFACE_XLIB = 4};
+
+typedef struct rn_surface_handle {
+    rn_surface_type surface_type;
+    uint32_t reserved;
+    uint64_t display, window;
+} rn_surface_handle;
+
+RN_ENUM(rn_surface_state_flags){
+    RN_SURFACE_STATE_VISIBLE = 1u,
+    RN_SURFACE_STATE_VSYNC = 2u,
+    RN_SURFACE_STATE_ALLOW_TEARING = 4u,
+    RN_SURFACE_STATE_RECREATE = 8u};
+
+typedef struct rn_surface_state {
+    uint32_t width, height, flags, reserved;
+} rn_surface_state;
+
 typedef struct rn_runtime_desc {
     uint32_t struct_size, reserved;
+    rn_surface_handle compatible_surface;
 } rn_runtime_desc;
 
 typedef struct rn_device_info {
@@ -259,20 +269,6 @@ typedef struct rn_renderer_desc {
     const void* shader_pack;
     uint64_t shader_pack_size;
 } rn_renderer_desc;
-
-RN_ENUM(rn_surface_type){
-    RN_SURFACE_WIN32 = 1,
-    RN_SURFACE_WAYLAND = 3,
-    RN_SURFACE_XLIB = 4};
-
-// Borrow both handles through swapchain destruction. Use (0, HWND), (wl_display*, wl_surface*), or (Display*, Window).
-typedef struct rn_swapchain_desc {
-    uint32_t struct_size, width, height;
-    rn_present_mode present_mode;
-    rn_surface_type surface_type;
-    uint32_t reserved;
-    uint64_t display, window;
-} rn_swapchain_desc;
 
 typedef struct rn_shader_source {
     const char* logical_name;
@@ -531,7 +527,7 @@ typedef struct rn_query_sample {
 
 typedef struct rn_batch_desc {
     uint32_t struct_size, flags;
-    rn_swapchain* surface;
+    rn_surface_state surface;
     const void* commands;
     uint64_t command_bytes;
     const void* uploads;
@@ -552,7 +548,7 @@ typedef struct rn_batch_desc {
 
 typedef struct rn_wait_result {
     uint64_t consumed_sequence, submitted_sequence, completed_sequence, presented_frames;
-    uint32_t surface_generation, surface_recovery_state, last_present_outcome, flags;
+    uint32_t flags, reserved;
 } rn_wait_result;
 
 typedef struct rn_submit_result {
@@ -627,9 +623,9 @@ RAYNIUM_API rn_status rn_set_active_world_renderer(rn_renderer*, const char* id)
 
 RAYNIUM_API rn_status rn_destroy_renderer(rn_renderer*) RN_NOEXCEPT;
 
-RAYNIUM_API rn_status rn_create_swapchain(rn_renderer*, const rn_swapchain_desc*, rn_swapchain**) RN_NOEXCEPT;
-RAYNIUM_API rn_status rn_resize_swapchain(rn_swapchain*, const rn_swapchain_desc*) RN_NOEXCEPT;
-RAYNIUM_API rn_status rn_destroy_swapchain(rn_swapchain*) RN_NOEXCEPT;
+// The host keeps the window and display alive until synchronous detach returns.
+RAYNIUM_API rn_status rn_attach_surface(rn_renderer*, const rn_surface_handle*) RN_NOEXCEPT;
+RAYNIUM_API rn_status rn_detach_surface(rn_renderer*) RN_NOEXCEPT;
 
 RAYNIUM_API rn_status rn_compile_shader_pack(const rn_shader_pack_compile_desc* desc) RN_NOEXCEPT;
 
@@ -664,9 +660,9 @@ RAYNIUM_API rn_status rn_create_query_pool(rn_renderer*, uint32_t count, rn_quer
 RAYNIUM_API rn_status rn_sync_query_pool(rn_renderer*, rn_query_pool* pool, uint32_t first, uint32_t count, rn_query_sample*, rn_wait_result*) RN_NOEXCEPT;
 RAYNIUM_API rn_status rn_destroy_query_pool(rn_renderer*, rn_query_pool* pool) RN_NOEXCEPT;
 
-// Command records are eight-byte aligned. Batch, view and dirty-range descriptors are copied on submission.
-// Payloads are copied by default. With RN_BATCH_BORROW_POOLED, keep commands, uploads, instance uploads,
-// and all payloads referenced by views and worlds alive and unchanged until consumed_sequence reaches the returned sequence.
+// Command records are eight-byte aligned. Dirty ranges are consumed during the call.
+// With RN_BATCH_BORROW_POOLED all other descriptor tables and payloads are borrowed
+// read-only until consumed_sequence reaches the packet sequence. Otherwise they are copied.
 RAYNIUM_API rn_status rn_submit_frame(rn_renderer*, const rn_batch_desc*, rn_submit_result*) RN_NOEXCEPT;
 
 RAYNIUM_API rn_status rn_wait_submit(rn_renderer*, uint64_t sequence, int64_t timeout_ns, rn_wait_result* result) RN_NOEXCEPT;

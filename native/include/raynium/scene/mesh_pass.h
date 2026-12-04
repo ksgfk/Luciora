@@ -8,7 +8,7 @@
 #include <radray/nullable.h>
 #include <radray/runtime/pso_cache.h>
 #include <radray/types.h>
-#include <raynium/session/render_resources.h>
+#include <raynium/bridge.h>
 #include <raynium/session/resource_uploads.h>
 
 namespace raynium {

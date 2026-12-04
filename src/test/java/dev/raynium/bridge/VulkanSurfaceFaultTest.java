@@ -1,6 +1,7 @@
 package dev.raynium.bridge;
 
 import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -14,6 +15,7 @@ import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.device.GpuDeviceLossException;
 import com.mojang.renderpearl.api.device.GpuSurface;
+import com.mojang.renderpearl.api.device.GpuSurface.PresentMode;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.textures.GpuTexture;
@@ -121,7 +123,7 @@ class VulkanSurfaceFaultTest {
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true);
-             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeWindowSurfaceTest.Window(); var chain = window.attach(renderer, 64, 32, PresentMode.IMMEDIATE);
              var texture = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var pool = new RayniumQueryPool(renderer, 1)) {
             int source = GpuBuffer.USAGE_COPY_SRC | GpuBuffer.USAGE_MAP_WRITE;
@@ -147,7 +149,7 @@ class VulkanSurfaceFaultTest {
             batch.clearColor(region, 1, 0, 0, 1);
             batch.captureColor(region, 73);
             batch.writeTimestamp(pool, 0);
-            batch.blitToSurface(texture, 0, chain);
+            batch.blitToSurface(texture, 0, chain.state());
             var encoder = device.createCommandEncoder();
             try (var fence = batch.createFence(); var gate = new WorkerGate(arena, 5)) {
                 encoder.submit();
@@ -169,8 +171,8 @@ class VulkanSurfaceFaultTest {
                 assertFalse(fence.awaitCompletion(0));
                 var next = device.currentBatch();
                 assertNotSame(storage, next.acquireViewStorage(true));
+                var release = gate.releaseDuring("enqueueFrame");
                 encoder.submit();
-                var release = gate.releaseDuring("waitSubmit");
                 assertTrue(fence.awaitCompletion(-1));
                 release.join();
                 assertTrue(pool.getValue(0).isPresent());
@@ -197,7 +199,7 @@ class VulkanSurfaceFaultTest {
                                              NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true);
-             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeWindowSurfaceTest.Window(); var chain = window.attach(renderer, 64, 32, PresentMode.IMMEDIATE);
              var output = renderer.createTexture(4, 2, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var first = new CommandTape(renderer); var earlier = first.createFence(); var presenting = new CommandTape(renderer);
              var sources = new NativeRenderPearlTest.Sources()) {
@@ -228,7 +230,7 @@ class VulkanSurfaceFaultTest {
                 Thread.sleep(40);
                 assertEquals(samples, probe.count(5));
                 presenting.clearColor(new CommandTape.Region(output, 0, 0, 0, 0, 4, 2), 1, 0, 0, 1);
-                presenting.blitToSurface(output, 0, chain);
+                presenting.blitToSurface(output, 0, chain.state());
                 presenting.submit();
                 gate.await();
                 assertFalse(earlier.awaitCompletion(0));
@@ -261,9 +263,10 @@ class VulkanSurfaceFaultTest {
                         pass.writeTimestamp(queries, 0);
                     }
                     device.currentBatch().captureColor(new CommandTape.Region((NativeTexture)texture, 0, 0, 0, 0, 4, 2), 99);
+                    var release = gate.releaseDuring("enqueueFrame");
                     encoder.submit();
+                    release.join();
                     vertices.close();
-                    gate.close();
                     renderer.flush();
                     assertTrue(queries.getValue(0).isPresent());
                     var bytes = renderer.pollCapture(99).orElseThrow().rgba();
@@ -282,12 +285,12 @@ class VulkanSurfaceFaultTest {
     @Test
     void publicViewCopiesForeignParametersWhenTheEncoderOwnsTheStorage() throws Throwable {
         var payload = NativeTestSupport.locate(directory);
-        try (var arena = Arena.ofConfined();
+        try (var arena = Arena.ofShared();
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
              var device = new RayniumGpuDevice(runtime, renderer, true);
-             var window = new NativeSwapchainTest.Window();
-             var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeWindowSurfaceTest.Window();
+             var chain = window.attach(renderer, 64, 32, PresentMode.IMMEDIATE);
              var color = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var depth = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.DEPTH32F, NativeTexture.ATTACHMENT);
              var atlas = renderer.createTexture(1, 1, 1, 1, NativeTexture.Format.RGBA8);
@@ -298,7 +301,7 @@ class VulkanSurfaceFaultTest {
             light.upload(0, 0, 0, 1, 1, white);
             var region = new CommandTape.Region(color, 0, 0, 0, 0, 8, 4);
             first.clearColor(region, 0, 0, 0, 1);
-            first.blitToSurface(color, 0, chain);
+            first.blitToSurface(color, 0, chain.state());
             var encoder = device.createCommandEncoder();
             try (var gate = new WorkerGate(arena, 5)) {
                 first.submit();
@@ -313,8 +316,10 @@ class VulkanSurfaceFaultTest {
                     var view = second.addView(pooled, frame.marshal(external));
                     TerrainTestPass.record(second, view, color, depth, atlas, light);
                     second.captureColor(region, 61);
+                    var release = gate.releaseDuring("enqueueFrame");
                     encoder.submit();
-                    // The worker is still processing the previous packet. Make a stale borrow observable.
+                    release.join();
+                    // External views are copied by the end of the downcall.
                     external.visibleSegment().fill((byte)0);
                 }
             }
@@ -333,7 +338,7 @@ class VulkanSurfaceFaultTest {
         try (var arena = Arena.ofShared();
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeWindowSurfaceTest.Window(); var chain = window.attach(renderer, 64, 32, PresentMode.IMMEDIATE);
              var texture = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var pool = new RayniumQueryPool(renderer, 1);
              var read = renderer.createBuffer(GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 4, null, null);
@@ -345,7 +350,7 @@ class VulkanSurfaceFaultTest {
             tape.clearColor(region, 1, 0, 0, 1);
             tape.captureColor(region, 19);
             tape.writeTimestamp(pool, 0);
-            tape.blitToSurface(texture, 0, chain);
+            tape.blitToSurface(texture, 0, chain.state());
             var completed = new AtomicInteger();
             tape.onCompleted(() -> {assertTrue(pool.getValue(0).isPresent()); completed.incrementAndGet(); });
             tape.submit();
@@ -357,9 +362,8 @@ class VulkanSurfaceFaultTest {
             var bad = arena.allocate(8, 8);
             bad.set(JAVA_INT, 0, -1);
             bad.set(JAVA_INT, 4, 8);
-            renderer.submitFrame(bad, MemorySegment.NULL, null);
-            var release = gate.releaseDuring("flush");
-            assertThrows(IllegalStateException.class, renderer::flush);
+            var release = gate.releaseDuring("enqueueFrame");
+            assertThrows(IllegalStateException.class, () -> { renderer.submitFrame(bad, MemorySegment.NULL, null); renderer.flush(); });
             release.join();
             assertEquals(1, completed.get());
             assertTrue(pool.getValue(0).isPresent());
@@ -393,7 +397,7 @@ class VulkanSurfaceFaultTest {
             var probe = Probe.load(arena);
             try (var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
                  var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-                 var window = new NativeSwapchainTest.Window(); var device = new RayniumGpuDevice(runtime, renderer, true);
+                 var window = new NativeWindowSurfaceTest.Window(); var device = new RayniumGpuDevice(runtime, renderer, true);
                  var surface = device.createSurface(window.handle, () -> false);
                  var texture = device.createTexture("source", TEXTURE_USAGE, GpuFormat.RGBA8_UNORM, 8, 4, 1, 1);
                  var view = device.createTextureView(texture); var first = new CommandTape(renderer); var oldFence = first.createFence()) {
@@ -504,6 +508,124 @@ class VulkanSurfaceFaultTest {
     }
 
     @Test
+    void emptyPacketsExtendOneGpuTicketWhileCaptureAndQueryArePending() throws Throwable {
+        var payload = NativeTestSupport.locate(directory);
+        try (var arena = Arena.ofConfined();
+             var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var image = renderer.createTexture(4, 2, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
+             var pool = new RayniumQueryPool(renderer, 1)) {
+            var region = new CommandTape.Region(image, 0, 0, 0, 0, 4, 2);
+            try (var warm = new CommandTape(renderer)) {
+                warm.clearColor(region, 1, 0, 0, 1);
+                assertEquals(1, warm.submit().sequence());
+            }
+            assertTrue(renderer.awaitSubmission(1, -1));
+            for (int seq = 2; seq <= 6; seq++)
+                assertEquals(seq, renderer.submitFrame(MemorySegment.NULL, MemorySegment.NULL, null).sequence());
+            assertTrue(renderer.awaitSubmission(6, -1));
+            var gate = NativeShaderResourcesTest.queueGate(arena);
+            gate.set(runtime, true);
+            try {
+                try (var tape = new CommandTape(renderer)) {
+                    tape.captureColor(region, 211);
+                    tape.writeTimestamp(pool, 0);
+                    assertEquals(7, tape.submit().sequence());
+                }
+                for (int seq = 8; seq <= 15; seq++)
+                    assertEquals(seq, renderer.submitFrame(MemorySegment.NULL, MemorySegment.NULL, null).sequence());
+                var progress = arena.allocate(NativeBindings.WAIT_BYTES, 8);
+                var handle = NativeTestSupport.handle(renderer);
+                long deadline = System.nanoTime() + 5_000_000_000L;
+                do {
+                    assertEquals(0, (int)renderer.bindings.waitSubmit.invokeExact(handle, 0L, 0L, progress));
+                    if (progress.get(JAVA_LONG, 0) == 15)
+                        break;
+                    LockSupport.parkNanos(100_000);
+                } while (System.nanoTime() < deadline);
+                assertEquals(15, progress.get(JAVA_LONG, 0));
+                assertEquals(15, progress.get(JAVA_LONG, 8));
+                assertEquals(6, progress.get(JAVA_LONG, 16));
+                assertTrue(renderer.pollCapture(211).isEmpty());
+                assertTrue(pool.getValue(0).isEmpty());
+            } finally {
+                gate.set(runtime, false);
+            }
+            assertTrue(renderer.awaitSubmission(15, 5_000_000_000L));
+            assertTrue(pool.getValue(0).isPresent());
+            assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(211).orElseThrow().rgba()[0]));
+        }
+    }
+
+    @Test
+    void thirdVisibleFrameRebuildsAfterResizeWithInterleavedOffscreenWork() throws Throwable {
+        var payload = NativeTestSupport.locate(directory);
+        try (var arena = Arena.ofConfined();
+             var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var window = new NativeWindowSurfaceTest.Window(); var output = window.attach(renderer, PresentMode.IMMEDIATE);
+             var image = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK)) {
+            assertTrue(NativeTestSupport.blit(renderer, output));
+            var probe = Probe.load(arena);
+            var state = output.state();
+            long presented = renderer.flush().presented();
+            for (int width : new int[] {state.width() + 80, state.width() - 80}) {
+                probe.inject(0, 0);
+                var resized = new NativeRenderer.SurfaceState(width, state.height() + 20, state.flags());
+                for (int frame = 1; frame <= 4; frame++) {
+                    try (var offscreen = new CommandTape(renderer); var visible = new CommandTape(renderer)) {
+                        offscreen.clearColor(new CommandTape.Region(image, 0, 0, 0, 0, 8, 4), 0, 1, 0, 1);
+                        offscreen.submit();
+                        visible.blitToSurface(image, 0, resized);
+                        visible.submit();
+                    }
+                    assertEquals(++presented, renderer.flush().presented());
+                    assertEquals(frame < 3 ? 0 : 1, probe.count(7));
+                }
+            }
+        }
+    }
+
+    @Test
+    void repeatedAcquireTimeoutsSkipPureBlitsWithoutSubmittingOrGrowingTheBegunSlot() throws Throwable {
+        var payload = NativeTestSupport.locate(directory);
+        try (var arena = Arena.ofConfined();
+             var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var window = new NativeWindowSurfaceTest.Window(); var output = window.attach(renderer, PresentMode.IMMEDIATE);
+             var image = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK)) {
+            var state = output.state();
+            try (var warm = new CommandTape(renderer)) {
+                warm.clearColor(new CommandTape.Region(image, 0, 0, 0, 0, 8, 4), 0, 1, 0, 1);
+                warm.blitToSurface(image, 0, state);
+                warm.submit();
+            }
+            assertEquals(1, renderer.flush().presented());
+            var probe = Probe.load(arena);
+            var blit = arena.allocate(24, 8);
+            blit.set(JAVA_INT, 0, 6);
+            blit.set(JAVA_INT, 4, 24);
+            blit.set(JAVA_LONG, 8, image.handle());
+            for (int frame = 0; frame < 512; frame++) {
+                probe.inject(5, 2); // VK_TIMEOUT before acquiring an image.
+                long seq = renderer.submitFrame(blit, MemorySegment.NULL, MemorySegment.NULL, state, MemorySegment.NULL, false).sequence();
+                assertTrue(renderer.awaitSubmission(seq, 5_000_000_000L));
+                assertEquals(1, probe.count(0));
+                assertEquals(0, probe.count(6));
+            }
+            long finalSeq = renderer.submitFrame(blit, MemorySegment.NULL, MemorySegment.NULL, state, MemorySegment.NULL, true).sequence();
+            assertEquals(2, renderer.flush().presented());
+            var measured = new AtomicInteger();
+            renderer.drainTelemetry(record -> {
+                assertEquals(finalSeq, record.get(JAVA_LONG, 0));
+                assertTrue(record.get(JAVA_LONG, 56 + 104) < 128 * 1024L, "Frame-slot linear overflow after repeated skips");
+                measured.incrementAndGet();
+            });
+            assertEquals(1, measured.get());
+        }
+    }
+
+    @Test
     void closingRendererPublishesCompletedReadbackAfterInputWasConsumed() throws Throwable {
         try (var arena = Arena.ofConfined();
              var env = new NativeEnvironment(NativeTestSupport.locate(directory), NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(),
@@ -550,14 +672,20 @@ class VulkanSurfaceFaultTest {
              var env = new NativeEnvironment(NativeTestSupport.locate(directory), NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode())) {
             var probe = Probe.load(arena);
-            probe.inject(9, 1);
-            try {
+            try (var texture = renderer.createTexture(4, 2, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT)) {
+                probe.inject(9, 1);
+                var clear = arena.allocate(56, 8);
+                clear.set(JAVA_INT, 0, 1);
+                clear.set(JAVA_INT, 4, 56);
+                clear.set(ValueLayout.JAVA_LONG, 8, texture.handle());
+                clear.set(JAVA_INT, 32, 4);
+                clear.set(JAVA_INT, 36, 2);
                 var empty = MemorySegment.NULL;
                 renderer.submitFrame(empty, empty, null);
-                long first = renderer.submitFrame(empty, empty, empty, null, List.of(), true).sequence();
+                long first = renderer.submitFrame(clear, empty, empty, null, MemorySegment.NULL, true).sequence();
                 assertTrue(renderer.awaitSubmission(first, -1));
                 probe.inject(8, -5);
-                long second = renderer.submitFrame(empty, empty, empty, null, List.of(), true).sequence();
+                long second = renderer.submitFrame(clear, empty, empty, null, MemorySegment.NULL, true).sequence();
                 assertTrue(renderer.awaitSubmission(second, -1));
                 // WaitIdle visits slot zero (the newer batch) before slot one.
                 renderer.flush();
@@ -591,7 +719,7 @@ class VulkanSurfaceFaultTest {
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime()) {
             try (var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-                 var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+                 var window = new NativeWindowSurfaceTest.Window(); var chain = window.attach(renderer, 64, 32, PresentMode.IMMEDIATE);
                  var texture = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
                  var old = new CommandTape(renderer); var pending = new CommandTape(renderer)) {
                 var probe = Probe.load(arena);
@@ -615,7 +743,7 @@ class VulkanSurfaceFaultTest {
                         seq = TerrainTestPass.submitMeasured(pending);
                         assertThrows(IllegalStateException.class, () -> renderer.awaitSubmission(seq, -1));
                     } else {
-                        pending.blitToSurface(texture, 0, chain);
+                        pending.blitToSurface(texture, 0, chain.state());
                         try (var gate = new WorkerGate(arena, 4)) {
                             seq = pending.submit().sequence();
                             gate.await();
@@ -632,7 +760,7 @@ class VulkanSurfaceFaultTest {
                         assertTrue(probe.count(0) > 0);
                     else
                         assertEquals(1, probe.count(0));
-                    var progress = arena.allocate(48, 8);
+                    var progress = arena.allocate(NativeBindings.WAIT_BYTES, 8);
                     var handle = NativeTestSupport.handle(renderer);
                     if (flushing)
                         assertEquals(1, (int)renderer.bindings.flushRenderer.invokeExact(handle, progress));
@@ -678,11 +806,11 @@ class VulkanSurfaceFaultTest {
         try (var arena = Arena.ofShared();
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var window = new NativeSwapchainTest.Window()) {
+             var window = new NativeWindowSurfaceTest.Window()) {
             var probe = Probe.load(arena);
             probe.inject(7, LOST);
-            try {
-                assertThrows(GpuDeviceLossException.class, () -> renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE));
+            try (var output = window.attach(renderer, 64, 32, PresentMode.IMMEDIATE)) {
+                assertThrows(GpuDeviceLossException.class, () -> NativeTestSupport.blit(renderer, output));
                 assertTrue(probe.count(4) > 0);
                 assertTrue(renderer.isPoisoned());
                 assertThrows(IllegalStateException.class, () -> renderer.createQueryPool(1));
@@ -699,18 +827,19 @@ class VulkanSurfaceFaultTest {
         try (var arena = Arena.ofShared();
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeWindowSurfaceTest.Window(); var chain = window.attach(renderer, 64, 32, PresentMode.IMMEDIATE);
              var texture = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var tape = new CommandTape(renderer)) {
             var probe = Probe.load(arena);
             tape.clearColor(new CommandTape.Region(texture, 0, 0, 0, 0, 8, 4), 1, 0, 0, 1);
-            tape.blitToSurface(texture, 0, chain);
+            tape.blitToSurface(texture, 0, chain.state());
             probe.inject(4, SURFACE_LOST);
             tape.submit();
-            assertEquals(5, renderer.flush());
+            assertEquals(0, renderer.flush().presented());
             probe.inject(7, LOST);
             try {
-                assertThrows(GpuDeviceLossException.class, () -> chain.resize(96, 48, NativeSwapchain.PresentMode.IMMEDIATE));
+                chain.resize(96, 48, PresentMode.IMMEDIATE);
+                assertThrows(GpuDeviceLossException.class, () -> NativeTestSupport.blit(renderer, chain));
                 assertTrue(probe.count(4) > 0);
                 assertTrue(renderer.isPoisoned());
                 assertThrows(IllegalStateException.class, renderer::pollCompleted);
@@ -732,45 +861,30 @@ class VulkanSurfaceFaultTest {
         try (var arena = Arena.ofShared();
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeWindowSurfaceTest.Window(); var chain = window.attach(renderer, 64, 32, PresentMode.IMMEDIATE);
              var image = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK)) {
             var probe = Probe.load(arena);
             var region = new CommandTape.Region(image, 0, 0, 0, 0, 8, 4);
             boolean surfaceLost = scenario == ResizeFailure.LOST_RETRY || scenario == ResizeFailure.LOST_CLOSE;
-            var recovery = new AtomicInteger();
-            renderer.onSurface(null, recovery::set);
-            probe.inject(7, -1);
-            try {
-                if (surfaceLost) {
-                    try (var gate = new WorkerGate(arena, 4); var tape = new CommandTape(renderer)) {
-                        tape.clearColor(region, 1, 0, 0, 1);
-                        tape.blitToSurface(image, 0, chain);
-                        tape.submit();
-                        gate.await();
-                        probe.inject(4, SURFACE_LOST);
-                        var release = gate.releaseDuring("resize");
-                        assertThrows(IllegalStateException.class, () -> chain.resize(96, 48, NativeSwapchain.PresentMode.IMMEDIATE));
-                        release.join();
-                    }
-                } else {
-                    assertThrows(IllegalStateException.class, () -> chain.resize(96, 48, NativeSwapchain.PresentMode.IMMEDIATE));
-                }
+            assertTrue(NativeTestSupport.blit(renderer, chain));
+            probe.inject(4, surfaceLost ? SURFACE_LOST : OUT_OF_DATE);
+            assertFalse(NativeTestSupport.blit(renderer, chain));
+            probe.inject(7, OUT_OF_DATE);
+            try (var tape = new CommandTape(renderer)) {
+                chain.resize(96, 48, PresentMode.IMMEDIATE);
+                tape.clearColor(region, 0, 1, 0, 1);
+                tape.captureColor(region, 53);
+                tape.blitToSurface(image, 0, chain.state());
+                tape.submit();
+                assertEquals(1, renderer.flush().presented());
+                assertTrue(probe.count(4) > 0);
+                assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(53).orElseThrow().rgba()[1]));
             } finally {
                 probe.inject(7, 0);
             }
-            assertEquals(surfaceLost ? 5 : 2, recovery.get());
-            assertTrue(probe.count(4) > 0, "Expected the driver layer to observe a swapchain creation");
-            try (var tape = new CommandTape(renderer)) {
-                tape.clearColor(region, 0, 1, 0, 1);
-                tape.captureColor(region, 53);
-                tape.blitToSurface(image, 0, chain);
-                tape.submit();
-                assertEquals(surfaceLost ? 5 : 2, renderer.flush());
-                assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(53).orElseThrow().rgba()[1]));
-            }
             if (scenario == ResizeFailure.LOST_RETRY || scenario == ResizeFailure.RECREATE_RETRY) {
-                chain.resize(96, 48, NativeSwapchain.PresentMode.IMMEDIATE);
-                assertEquals(0, NativeTestSupport.blit(renderer, chain));
+                chain.resize(96, 48, PresentMode.IMMEDIATE);
+                assertTrue(NativeTestSupport.blit(renderer, chain));
             }
         }
     }
@@ -782,11 +896,11 @@ class VulkanSurfaceFaultTest {
              var env = new NativeEnvironment(NativeTestSupport.locate(directory), NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(),
                                              NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var window = new NativeSwapchainTest.Window(); var chain = window.createSwapchain(renderer, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeWindowSurfaceTest.Window(); var chain = window.attach(renderer, PresentMode.IMMEDIATE);
              var color = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.READBACK | NativeTexture.ATTACHMENT);
              var tape = new CommandTape(renderer)) {
             assertEquals(NativeSurface.Type.WIN32, window.surface.type());
-            assertEquals(0, NativeTestSupport.blit(renderer, chain));
+            assertTrue(NativeTestSupport.blit(renderer, chain));
             var handle = NativeTestSupport.handle(renderer);
             var result = arena.allocate(NativeBindings.WAIT_BYTES, 8);
             assertEquals(0, (int)renderer.bindings.waitSubmit.invokeExact(handle, 0L, 0L, result));
@@ -797,7 +911,7 @@ class VulkanSurfaceFaultTest {
             var region = new CommandTape.Region(color, 0, 0, 0, 0, 8, 4);
             tape.clearColor(region, 0, 1, 0, 1);
             tape.captureColor(region, 67);
-            tape.blitToSurface(color, 0, chain);
+            tape.blitToSurface(color, 0, chain.state());
             try (var gate = new WorkerGate(arena, 3)) {
                 tape.submit();
                 gate.await();
@@ -807,26 +921,21 @@ class VulkanSurfaceFaultTest {
                 window.pump();
                 assertFalse(window.surface.presentable().getAsBoolean());
             }
-            int outcome = renderer.flush();
+            var afterHide = renderer.flush();
             assertEquals(1, probe.count(2));
             if (probe.count(0) == 1)
-                assertEquals(4, outcome);
+                assertEquals(presented + 1, afterHide.presented());
             else
-                // The layer substitutes SUBOPTIMAL only when the driver presents successfully.
-                assertTrue(outcome == 2 || outcome == 4 || outcome == 5, "Unexpected driver outcome " + outcome);
-            assertEquals(0, (int)renderer.bindings.waitSubmit.invokeExact(handle, 0L, 0L, result));
-            var afterHide = NativeRenderer.Progress.read(result, 0);
-            assertEquals(outcome, afterHide.recovery());
-            assertEquals(presented + (outcome == 4 ? 1 : 0), afterHide.presented());
+                assertTrue(afterHide.presented() == presented || afterHide.presented() == presented + 1);
             assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(67).orElseThrow().rgba()[1]));
 
             probe.inject(0, 0);
-            window.show(renderer);
-            window.resize(chain, NativeSwapchain.PresentMode.IMMEDIATE);
-            assertEquals(0, NativeTestSupport.blit(renderer, chain));
+            window.show();
+            window.resize(chain, PresentMode.IMMEDIATE);
+            assertTrue(NativeTestSupport.blit(renderer, chain));
             assertEquals(0, (int)renderer.bindings.waitSubmit.invokeExact(handle, 0L, 0L, result));
             var recovered = NativeRenderer.Progress.read(result, 0);
-            assertEquals(0, recovered.recovery());
+            assertEquals(0, recovered.flags());
             assertEquals(afterHide.presented() + 1, recovered.presented());
         }
     }
@@ -837,7 +946,7 @@ class VulkanSurfaceFaultTest {
              var env = new NativeEnvironment(NativeTestSupport.locate(directory), NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(),
                                              NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var window = new NativeSwapchainTest.Window(); var device = new RayniumGpuDevice(runtime, renderer, true);
+             var window = new NativeWindowSurfaceTest.Window(); var device = new RayniumGpuDevice(runtime, renderer, true);
              var surface = device.createSurface(window.handle, () -> false);
              var color = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.READBACK | NativeTexture.ATTACHMENT);
              var tape = new CommandTape(renderer)) {
@@ -850,24 +959,26 @@ class VulkanSurfaceFaultTest {
             var result = arena.allocate(NativeBindings.WAIT_BYTES, 8);
             var blit = arena.allocateFrom(ValueLayout.JAVA_LONG, (24L << 32) | 6, color.handle(), 0);
             var empty = MemorySegment.NULL;
-            // Observe both C results without publishing either snapshot to the Java surface.
+            var visible = new NativeRenderer.SurfaceState(640, 360, NativeRenderer.SurfaceState.VISIBLE);
+            var hidden = new NativeRenderer.SurfaceState(640, 360, 0);
             probe.inject(4, SURFACE_LOST);
-            assertTrue(renderer.submitFrame(blit, empty, empty, renderer.swapchain, List.of(), false, false).success());
+            assertTrue(renderer.submitFrame(blit, empty, empty, visible, MemorySegment.NULL, false, false).success());
             assertEquals(0, (int)renderer.bindings.flushRenderer.invokeExact(handle, result));
-            assertEquals(5, NativeRenderer.Progress.read(result, 0).outcome());
-            window.hide(renderer);
-            assertTrue(renderer.submitFrame(blit, empty, empty, renderer.swapchain, List.of(), false, false).success());
+            assertEquals(0, NativeRenderer.Progress.read(result, 0).presented());
+            window.hide();
+            assertTrue(renderer.submitFrame(blit, empty, empty, hidden, MemorySegment.NULL, false, false).success());
             assertEquals(0, (int)renderer.bindings.flushRenderer.invokeExact(handle, result));
             var skipped = NativeRenderer.Progress.read(result, 0);
-            assertEquals(1, skipped.outcome());
-            assertEquals(5, skipped.recovery());
+            assertEquals(0, skipped.flags());
+            assertEquals(0, skipped.presented());
+            assertEquals(skipped.submitted(), skipped.completed());
             surface.acquireNextTexture();
             assertFalse(surface.isAcquired());
-            window.show(renderer);
-            assertTrue(surface.isSuboptimal());
+            window.show();
+            assertFalse(surface.isSuboptimal());
             surface.configure(CONFIG);
             for (int i = 0; i < 2; ++i)
-                assertTrue(renderer.submitFrame(blit, empty, empty, renderer.swapchain, List.of(), false, false).success());
+                assertTrue(renderer.submitFrame(blit, empty, empty, visible, MemorySegment.NULL, false, false).success());
             assertEquals(0, (int)renderer.bindings.flushRenderer.invokeExact(handle, result));
             var presented = NativeRenderer.Progress.read(result, 0);
             assertEquals(skipped.presented() + 2, presented.presented());
@@ -901,7 +1012,7 @@ class VulkanSurfaceFaultTest {
             var probe = Probe.load(arena);
             try (var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
                  var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-                 var window = new NativeSwapchainTest.Window(); var device = new RayniumGpuDevice(runtime, renderer, true);
+                 var window = new NativeWindowSurfaceTest.Window(); var device = new RayniumGpuDevice(runtime, renderer, true);
                  var surface = device.createSurface(window.handle, () -> false);
                  var texture = device.createTexture("terrain", TEXTURE_USAGE, GpuFormat.RGBA8_UNORM, 8, 4, 1, 1);
                  var view = device.createTextureView(texture);
@@ -948,7 +1059,7 @@ class VulkanSurfaceFaultTest {
                     }
                     surface.present();
                     assertFalse(surface.isAcquired());
-                    assertEquals(pass == 0, surface.isSuboptimal());
+                    assertFalse(surface.isSuboptimal());
                 }
             }
         }

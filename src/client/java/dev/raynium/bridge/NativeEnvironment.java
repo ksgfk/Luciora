@@ -48,12 +48,16 @@ public final class NativeEnvironment implements AutoCloseable {
     private boolean closed;
 
     public NativeEnvironment(NativeLibraryLocator.Payload payload, Backend backend, boolean validation, Logger logger) {
+        this(payload, backend, validation, false, logger);
+    }
+
+    public NativeEnvironment(NativeLibraryLocator.Payload payload, Backend backend, boolean validation, boolean singleThread, Logger logger) {
         this.backend = Objects.requireNonNull(backend, "backend");
         this.logger = Objects.requireNonNull(logger, "logger");
         manifest = payload.manifest();
         library = new NativeLibrary(payload, logger);
         try {
-            library.bindings().initEnvironment(backend, validation, NativePlatform.current().libraryLookupPath(payload.workerPath()));
+            library.bindings().initEnvironment(backend, validation, singleThread, NativePlatform.current().libraryLookupPath(payload.workerPath()));
         } catch (RuntimeException | Error failure) {
             // A failed init never acquires the singleton, including duplicate init.
             library.close();
@@ -84,14 +88,22 @@ public final class NativeEnvironment implements AutoCloseable {
     }
 
     public NativeRuntime createRuntime() {
-        return createRuntime(library.bindings());
+        return createRuntime(library.bindings(), null);
+    }
+
+    public NativeRuntime createRuntime(NativeSurface compatibleSurface) {
+        return createRuntime(library.bindings(), compatibleSurface);
     }
 
     NativeRuntime createRuntime(NativeBindings bindings) {
+        return createRuntime(bindings, null);
+    }
+
+    private NativeRuntime createRuntime(NativeBindings bindings, NativeSurface surface) {
         checkOpen();
         if (runtime != null)
             throw new IllegalStateException("Native environment already has a runtime");
-        runtime = new NativeRuntime(this, bindings, logger);
+        runtime = new NativeRuntime(this, bindings, surface, logger);
         return runtime;
     }
 

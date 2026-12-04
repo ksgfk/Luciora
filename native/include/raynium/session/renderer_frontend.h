@@ -15,7 +15,7 @@ class RendererFrontend final {
 public:
     RendererFrontend(rn_renderer* owner, RenderChannel& session, Renderer& renderer, const radray::shared_ptr<const SrpPackSource>& defaults);
     ~RendererFrontend();
-    bool Submit(const rn_batch_desc& desc, Swapchain* target, rn_submit_result& out);
+    bool Submit(const rn_batch_desc& desc, rn_submit_result& out);
     bool Wait(uint64_t sequence, int64_t timeoutNs, rn_wait_result& out);
     bool Flush(rn_wait_result& out);
     void Snapshot(rn_wait_result& out);
@@ -34,8 +34,6 @@ public:
     bool Query(rn_query_pool* pool, uint32_t first, std::span<rn_query_sample> samples, rn_wait_result& out);
     bool CreateBuffer(const rn_buffer_desc& desc, rn_buffer_result& out);
     bool RemoveBuffer(rn_buffer* buffer);
-    void SurfaceConfigured();
-    void SurfaceNeedsRecreate();
     uint32_t Drain(std::span<rn_batch_telemetry> out);
     void DeviceFailure();
 
@@ -56,7 +54,6 @@ private:
     void Advance(uint64_t done);
     void SettleDeviceLoss();
     radray::shared_ptr<const SrpPackSource> DecodePack(const rn_shader_pack_bytes& blob);
-    void Present(rn_present_outcome outcome);
     bool FailInput(rn_submit_result& out);
 
     rn_renderer* _owner{};
@@ -66,18 +63,24 @@ private:
     std::atomic<uint64_t> _submitted{};
     std::atomic<uint64_t> _presented{};
     alignas(64) std::atomic<uint64_t> _completed{};
-    std::atomic<uint64_t> _ceiling{UINT64_MAX};
+    struct TicketSpan {
+        uint64_t Ticket{}, FirstPacket{}, LastPacket{};
+        bool Readback{};
+    };
+    void RetireReady(uint64_t done);
+    std::mutex _progressMutex;
+    radray::array<TicketSpan, 2> _spans{};
+    size_t _spanCount{};
+    size_t _pendingReads{};
+    uint64_t _submittedGpuTicket{};
+    std::atomic<uint64_t> _completedGpuTicket{};
     std::atomic<uint32_t> _flags{};
-    std::atomic<uint32_t> _generation{};
-    std::atomic<uint32_t> _recovery{};
-    std::atomic<uint32_t> _outcome{RN_PRESENT_NONE};
     uint64_t _enqueued{};
     std::mutex _publishMutex;
     std::mutex _telemetryMutex;
     std::atomic<bool> _hasWrites{};
     radray::deque<PublishedWrites> _writes;
     radray::deque<rn_batch_telemetry> _telemetry;
-    radray::deque<uint64_t> _readbacks;
     radray::array<BatchEnvelope, 2> _envelopes;
     PendingResourceOps _pending;
     uint64_t _shaderGeneration{};

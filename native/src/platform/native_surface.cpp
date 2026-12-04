@@ -3,20 +3,16 @@
 #include <radray/logger.h>
 #include <radray/platform.h>
 
-#ifdef RADRAY_PLATFORM_WINDOWS
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#endif
-
 namespace raynium::platform {
-std::optional<radray::gpu::NativeSurfaceHandle> ResolveNativeSurface(const rn_swapchain_desc& desc) noexcept {
-    if (desc.struct_size != sizeof(desc) || desc.reserved || !desc.width || !desc.height ||
-        desc.width > 16384 || desc.height > 16384 || desc.present_mode > RN_PRESENT_FIFO) {
-        RADRAY_ERR_LOG("Invalid swapchain descriptor, dimensions or present mode");
+std::optional<radray::gpu::NativeSurfaceHandle> ResolveNativeSurface(const rn_surface_handle& desc) noexcept {
+    if (desc.reserved) {
+        RADRAY_ERR_LOG("Invalid native surface reserved field");
         return std::nullopt;
     }
     switch (desc.surface_type) {
+        case RN_SURFACE_NONE:
+            if (!desc.display && !desc.window) return radray::gpu::NativeSurfaceHandle{};
+            break;
 #ifdef RADRAY_PLATFORM_WINDOWS
         case RN_SURFACE_WIN32:
             if (!desc.display && desc.window)
@@ -39,20 +35,6 @@ std::optional<radray::gpu::NativeSurfaceHandle> ResolveNativeSurface(const rn_sw
     }
     RADRAY_ERR_LOG("Unsupported or invalid native surface type {}", static_cast<uint32_t>(desc.surface_type));
     return std::nullopt;
-}
-
-bool IsPlatformSurfacePresentable(const radray::gpu::NativeSurfaceHandle& surface) noexcept {
-#ifdef RADRAY_PLATFORM_WINDOWS
-    if (surface.Type == radray::gpu::NativeSurfaceType::Win32) {
-        const auto window = static_cast<HWND>(const_cast<void*>(surface.Handle));
-        RECT bounds{};
-        return IsWindow(window) && IsWindowVisible(window) && !IsIconic(window) &&
-               GetClientRect(window, &bounds) && bounds.right > bounds.left && bounds.bottom > bounds.top;
-    }
-#else
-    (void)surface;
-#endif
-    return true;
 }
 
 }  // namespace raynium::platform

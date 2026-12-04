@@ -20,7 +20,7 @@ abstract class WindowMixin {
     private long handle;
 
     @Inject(method = "setMode", at = @At("HEAD"))
-    private void raynium$drainBeforeModeChange(CallbackInfo callback) {
+    private void raynium$beforeModeChange(CallbackInfo callback) {
         if (RenderSystem.tryGetDevice() instanceof RayniumGpuDevice device)
             device.beforeWindowModeChange(handle);
     }
@@ -35,8 +35,8 @@ abstract class WindowMixin {
     }
 
     @Inject(method = "close", at = @At("HEAD"))
-    private void raynium$drainBeforeClose(CallbackInfo callback) {
+    private void raynium$detachBeforeClose(CallbackInfo callback) {
         if (RenderSystem.tryGetDevice() instanceof RayniumGpuDevice device)
-            device.drainSurface();
+            device.windowClosing(handle);
     }
 }

@@ -10,7 +10,6 @@
 #include <radray/scope_guard.h>
 #include <radray/types.h>
 #include <raynium/abi/exception.h>
-#include <raynium/session/surface_submission.h>
 
 namespace raynium {
 Renderer::Renderer(
@@ -147,15 +146,34 @@ Renderer::~Renderer() noexcept try {
 
 void Renderer::Finish() {
     RADRAY_PROFILE_SCOPE_N("Raynium.Renderer.Finish");
+    _recordingTape = nullptr;
     _pipeline->Finish(_device.GetDevice());
     _scheduler->WaitIdle();
+}
+
+bool Renderer::HasSurface() const noexcept { return _presenter.has_value(); }
+
+bool Renderer::AttachSurface(const radray::gpu::NativeSurfaceHandle& surface) {
+    if (_presenter || IsTerminal()) return false;
+    _config = {.Surface = surface};
+    _host = {};
+    _presenter.emplace(_device, _config);
+    _pipeline->RegisterPresenter(*_presenter);
+    return true;
+}
+
+void Renderer::DetachSurface() {
+    if (!_presenter) return;
+    _scheduler->DrainSubmittedCommands();
+    // Presentation may enqueue additional queue work after the frame's completion fence.
+    if (!_device.GetDevice().IsDeviceLost()) _device.GetQueue().Wait();
+    _presenter.reset();
 }
 
 bool Renderer::SubmitFrame(
     rn_renderer* owner,
     BatchEnvelope& envelope,
     FrameExecution& result,
-    const std::function<void(uint64_t)>& notifySubmitted,
     const std::function<bool()>& collect) {
     auto& device = _device.GetDevice();
     const auto fail = [&] {
@@ -171,7 +189,12 @@ bool Renderer::SubmitFrame(
         }
     });
     if (_poisoned || device.IsDeviceLost()) return fail();
-    auto* target = envelope.Target;
+    const auto& resources = envelope.Resources;
+    const bool pendingWork = batch.view_count || batch.capture_count || batch.query_count || batch.world_count ||
+                             !envelope.Shadows.empty() || !resources.MaterialChanges.empty() || !resources.RemovedModelMeshes.empty() ||
+                             !resources.RetiredPipelines.empty() || !resources.TextureUploads.empty() || !resources.BufferUploads.empty() ||
+                             _staticGeometry->HasPending();
+    if (!batch.command_bytes && !pendingWork) return true;
     const bool measure = (batch.flags & RN_BATCH_MEASURE) != 0;
     const auto now = [measure]() -> uint64_t {
         return measure ? uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()) : 0;
@@ -190,15 +213,17 @@ bool Renderer::SubmitFrame(
         _pipeline->ShaderLibrary().Apply(envelope.Resources.MaterialChanges, slot);
         if (device.IsDeviceLost()) return fail();
     }
-    _pipeline->MeasureBatch(slot, measure);
-    auto& tape = *slot.Emplace<TapeCompiler>(slot, _framePlans);
+    _pipeline->MeasureBatch(slot, measure, envelope.Sequence);
+    // Skipped attempts reuse the begun slot. Replace its CPU plan until a queue submission advances it.
+    if (!_recordingTape) _recordingTape = slot.Emplace<std::optional<TapeCompiler>>();
+    auto& tape = _recordingTape->emplace(slot, _framePlans);
     for (auto id : envelope.Resources.RemovedModelMeshes) RemoveModelMesh(id);
     _staticGeometry->BeginSlot();
     _terrain.BeginSlotViews({batch.views, batch.view_count}, slot);
     std::pmr::vector<GeometryUpload> uploads(&slot.GetScratchMemoryResource());
     if (!_staticGeometry->PrepareQuadIndices(_terrain, slot, uploads) ||
         !tape.PrepareViews(batch, _terrain, _pipeline->Resources(), _pipeline->UsesIndirect()) ||
-        !_pipeline->CompileTape(slot, tape, batch, owner, *_staticGeometry, _terrain)) {
+        !_pipeline->CompileTape(slot, tape, batch, owner, *_staticGeometry, _terrain) || (tape.HasBlit() && !_presenter)) {
         RADRAY_ERR_LOG("Invalid command tape or view");
         return fail();
     }
@@ -207,28 +232,28 @@ bool Renderer::SubmitFrame(
     TerrainFrame frame{};
     frame.Uploads = &envelope.Resources;
     frame.ShadowWrites = envelope.Shadows;
-    radray::gpu::SwapChainAcquireResult acquired{.Status = radray::gpu::SwapChainStatus::RetryLater};
-    if (target) {
-        if (auto blocked = target->PrepareAcquire((batch.flags & RN_BATCH_SKIP_PRESENT) != 0)) {
-            result.Outcome = *blocked;
-        } else {
-            {
-                RADRAY_PROFILE_SCOPE_N("Raynium.Frame.AcquireNext");
-                acquired = target->Chain().AcquireNext(100);
-            }
-            if (device.IsDeviceLost() && !acquired.Frame) return fail();
-            auto outcome = ResolveSurfaceOutcome(acquired.Status);
-            if (!outcome) return fail();
-            if (!acquired.Frame) {
-                if (acquired.Status == radray::gpu::SwapChainStatus::Success ||
-                    acquired.Status == radray::gpu::SwapChainStatus::Suboptimal) {
-                    RADRAY_ABORT("Successful surface acquisition has no frame");
-                }
-                result.Outcome = *outcome;
-                if (*outcome == RN_PRESENT_SURFACE_LOST) target->MarkSurfaceLost();
-            }
+    const auto& surface = batch.surface;
+    const bool visible = tape.HasBlit() && (surface.flags & RN_SURFACE_STATE_VISIBLE) && surface.width && surface.height;
+    const bool offscreen = pendingWork || tape.HasOffscreenCommands();
+    if (!visible && !offscreen) return true;
+    if (_presenter) {
+        if (visible && (surface.flags & RN_SURFACE_STATE_RECREATE)) {
+            DetachSurface();
+            _presenter.emplace(_device, _config);
+            _pipeline->RegisterPresenter(*_presenter);
         }
-        if (acquired.Frame) frame.SurfaceFrame = &*acquired.Frame;
+        if (visible) {
+            using Flag = radray::gpu::SwapChainFlag;
+            _config.Flags = Flag::Waitable;
+            if (surface.flags & RN_SURFACE_STATE_VSYNC)
+                _config.Flags |= Flag::Vsync;
+            else if (surface.flags & RN_SURFACE_STATE_ALLOW_TEARING)
+                _config.Flags |= Flag::AllowTearing;
+            _presenter->SetConfig(_config);
+        }
+        if (visible) _host = {surface.width, surface.height, true};
+        _host.Visible = visible;
+        _presenter->UpdateHostState(_host);
     }
     if (measure) {
         RADRAY_PROFILE_SCOPE_N("Raynium.Benchmark.BatchMetrics");
@@ -239,52 +264,49 @@ bool Renderer::SubmitFrame(
     const auto prepared = now();
     _pipeline->SetTape(frame, tape, batch.capture_count != 0);
     auto clear = radray::MakeScopeGuard([&]() noexcept { _pipeline->ClearInput(); });
-    bool ran = false;
-    {
-        std::unique_lock<std::mutex> readbackLock;
-        if (batch.capture_count) readbackLock = _pipeline->LockReadbacks();
-        ran = _scheduler->RunFrame();
+    _pipeline->SetPresentation(_presenter ? &*_presenter : nullptr, !visible);
+    const auto before = _pipeline->SubmittedSequence();
+    auto run = _scheduler->RunFrame();
+    using Run = radray::FrameRunResult;
+    using Status = radray::gpu::SwapChainStatus;
+    const auto status = visible ? _presenter->GetLastStatus() : Status::Success;
+    const bool fatal = status == Status::Error || status == Status::Unsupported || status == Status::InvalidArgument || status == Status::DeviceLost;
+    result.Presented = visible && run == Run::Submitted && (status == Status::Success || status == Status::Suboptimal);
+    if (run == Run::Skipped && !fatal && offscreen) {
+        _host.Visible = false;
+        _presenter->UpdateHostState(_host);
+        _pipeline->SetPresentation(&*_presenter, true);
+        run = _scheduler->RunFrame();
     }
-    if (!ran) {
-        CheckFailedQueueSubmission(device.IsDeviceLost());
-        if (acquired.Frame) target->Chain().DiscardAcquiredFrame(std::move(*acquired.Frame));
-        return fail();
+    const auto finished = now();
+    if (_pipeline->SubmittedSequence() != before) {
+        _recordingTape = nullptr;
+        result.Sequence = _pipeline->SubmittedSequence();
+        submittedCaptures = true;
     }
-    submittedCaptures = true;
-    const auto submitted = now();
-    result.Sequence = _pipeline->SubmittedSequence();
-    _pipeline->ClearInput();
-    notifySubmitted(result.Sequence);
-    auto record = radray::MakeScopeGuard([&]() noexcept {
-        if (measure) {
-            const auto usage = slot.GetMemoryUsage();
-            const auto pages = _pipeline->GetUploadPageUsage(slot);
-            auto& metrics = result.Metrics;
-            metrics.slot_index = slot.GetIndex();
-            metrics.linear_initial_bytes = usage.InitialBytes;
-            metrics.linear_overflow_calls = usage.LinearOverflow.Calls;
-            metrics.linear_overflow_bytes = usage.LinearOverflow.Bytes;
-            metrics.scratch_growth_calls = usage.ScratchGrowth.Calls;
-            metrics.scratch_growth_bytes = usage.ScratchGrowth.Bytes;
-            metrics.staging_used = pages.StagingUsed;
-            metrics.staging_capacity = pages.StagingCapacity;
-            metrics.dynamic_used = pages.DynamicUsed;
-            metrics.dynamic_capacity = pages.DynamicCapacity;
-            result.WaitNs = waited - start;
-            result.PrepareNs = prepared - waited;
-            result.RdgNs = submitted - prepared;
-            result.PresentNs = now() - submitted;
-            _pipeline->RecordTelemetry({result.Sequence, 0, 0, 0, result.WaitNs, result.PrepareNs, result.RdgNs, result.PresentNs, result.Metrics});
-        }
-    });
-    if (acquired.Frame) {
-        RADRAY_PROFILE_SCOPE_N("Raynium.Frame.Present");
-        const auto present = target->Chain().Present(std::move(*acquired.Frame));
-        if (device.IsDeviceLost()) return fail();
-        auto outcome = ResolveSurfaceOutcome(present.Status, acquired.Status);
-        if (!outcome) return fail();
-        result.Outcome = *outcome;
-        if (*outcome == RN_PRESENT_SURFACE_LOST) target->MarkSurfaceLost();
+    if (fatal || run == Run::DeviceLost) return fail();
+    if (run == Run::Skipped) return true;
+    if (measure) {
+        const auto usage = slot.GetMemoryUsage();
+        const auto pages = _pipeline->GetUploadPageUsage(slot);
+        auto& metrics = result.Metrics;
+        metrics.slot_index = slot.GetIndex();
+        metrics.linear_initial_bytes = usage.InitialBytes;
+        metrics.linear_overflow_calls = usage.LinearOverflow.Calls;
+        metrics.linear_overflow_bytes = usage.LinearOverflow.Bytes;
+        metrics.scratch_growth_calls = usage.ScratchGrowth.Calls;
+        metrics.scratch_growth_bytes = usage.ScratchGrowth.Bytes;
+        metrics.staging_used = pages.StagingUsed;
+        metrics.staging_capacity = pages.StagingCapacity;
+        metrics.dynamic_used = pages.DynamicUsed;
+        metrics.dynamic_capacity = pages.DynamicCapacity;
+        const auto graphStart = _pipeline->GraphStartNs();
+        const auto queueEnd = _pipeline->QueueEndNs();
+        result.WaitNs = (waited - start) + (graphStart - prepared);
+        result.PrepareNs = prepared - waited;
+        result.RdgNs = queueEnd - graphStart;
+        result.PresentNs = visible && _host.Visible ? finished - queueEnd : 0;
+        _pipeline->RecordTelemetry({envelope.Sequence, 0, 0, 0, result.WaitNs, result.PrepareNs, result.RdgNs, result.PresentNs, result.Metrics});
     }
     return true;
 }

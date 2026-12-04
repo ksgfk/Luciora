@@ -65,6 +65,7 @@ public:
     const MaterialArchetype* Material(uint64_t handle) const noexcept;
     bool LoadDefaults(const radray::shared_ptr<const SrpPackSource>& source);
     const MaterialArchetype* Builtin(std::string_view shader) const noexcept;
+    const SrpMaterialPass* OutputScaler();
     void Apply(std::span<const MaterialChange> changes, radray::FrameSlot& slot);
     [[nodiscard]] bool IsRegistered(uint64_t handle) const noexcept;
     const SrpMaterialPass* Find(std::string_view shader, std::string_view lightMode, uint64_t mask = 0) const noexcept;
@@ -94,6 +95,7 @@ private:
     uint64_t _generation{};
     radray::vector<radray::weak_ptr<const CompiledPack>> _packs;
     radray::shared_ptr<const CompiledPack> _defaults;
+    radray::shared_ptr<const CompiledPack> _outputScaler;
     radray::map<radray::string, radray::shared_ptr<const MaterialArchetype>, std::less<>> _materials;
     radray::unordered_map<uint64_t, radray::shared_ptr<const MaterialArchetype>> _registered;
 };

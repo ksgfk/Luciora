@@ -16,7 +16,7 @@
 namespace raynium {
 struct FrameExecution {
     uint64_t Sequence{};
-    rn_present_outcome Outcome{RN_PRESENT_NONE};
+    bool Presented{};
     uint32_t Flags{};
     uint64_t WaitNs{};
     uint64_t PrepareNs{};
@@ -40,8 +40,10 @@ public:
         rn_renderer* owner,
         BatchEnvelope& envelope,
         FrameExecution& result,
-        const std::function<void(uint64_t)>& notifySubmitted,
         const std::function<bool()>& collect);
+    bool AttachSurface(const radray::gpu::NativeSurfaceHandle& surface);
+    bool HasSurface() const noexcept;
+    void DetachSurface();
     bool IsTerminal() const noexcept;
     void Finish();
     bool UpsertModelMesh(
@@ -72,6 +74,10 @@ private:
     radray::unique_ptr<StaticGeometryRegistry> _staticGeometry;
     ModularFramePipeline* _pipeline{};
     BufferPool _buffers;
+    std::optional<radray::SurfacePresenter> _presenter;
+    radray::SurfacePresenterConfig _config{};
+    radray::SurfaceHostState _host{};
+    std::optional<TapeCompiler>* _recordingTape{};
     bool _poisoned{};
 };
 }  // namespace raynium

@@ -59,15 +59,13 @@ static_assert(offsetof(rn_env_desc, compiler_worker_path) == 16);
 static_assert(sizeof(rn_shader_pack_compile_desc) == 48 && offsetof(rn_shader_pack_compile_desc, output_path) == 40);
 static_assert(sizeof(rn_shader_source) == 24);
 static_assert(sizeof(rn_shader_pack_bytes) == 16);
-static_assert(sizeof(rn_runtime_desc) == 8);
-static_assert(alignof(rn_runtime_desc) == 4);
+static_assert(sizeof(rn_runtime_desc) == 32);
+static_assert(alignof(rn_runtime_desc) == 8);
 static_assert(!std::is_default_constructible_v<radray::DeviceContext>);
 static_assert(!std::is_default_constructible_v<radray::Environment>);
-static_assert(sizeof(rn_swapchain_desc) == 40 && alignof(rn_swapchain_desc) == 8 && offsetof(rn_swapchain_desc, surface_type) == 16 &&
-              offsetof(rn_swapchain_desc, display) == 24 && offsetof(rn_swapchain_desc, window) == 32);
-static_assert(sizeof(rn_wait_result) == 48 && offsetof(rn_wait_result, submitted_sequence) == 8 && offsetof(rn_wait_result, completed_sequence) == 16 &&
-              offsetof(rn_wait_result, presented_frames) == 24 && offsetof(rn_wait_result, surface_generation) == 32 &&
-              offsetof(rn_wait_result, surface_recovery_state) == 36 && offsetof(rn_wait_result, last_present_outcome) == 40 && offsetof(rn_wait_result, flags) == 44);
+static_assert(sizeof(rn_surface_handle) == 24 && offsetof(rn_surface_handle, display) == 8 && offsetof(rn_surface_handle, window) == 16);
+static_assert(sizeof(rn_surface_state) == 16 && offsetof(rn_runtime_desc, compatible_surface) == 8);
+static_assert(sizeof(rn_wait_result) == 40 && offsetof(rn_wait_result, completed_sequence) == 16 && offsetof(rn_wait_result, flags) == 32);
 static_assert(sizeof(rn_batch_telemetry) == 216 && offsetof(rn_frame_metrics, slot_index) == 80 && offsetof(rn_frame_metrics, dynamic_capacity) == 152);
 static_assert(offsetof(rn_batch_telemetry, flags) == 8 && offsetof(rn_batch_telemetry, reserved) == 12 &&
               offsetof(rn_batch_telemetry, gpu_ns) == 16 && offsetof(rn_batch_telemetry, wait_ns) == 24 && offsetof(rn_batch_telemetry, prepare_ns) == 32 &&
@@ -106,14 +104,8 @@ static_assert(!std::is_default_constructible_v<raynium::Renderer>);
 struct rn_renderer {
     rn_runtime* Owner{};
     radray::unique_ptr<raynium::Renderer> Renderer;
-    rn_swapchain* Swapchain{};
     radray::unique_ptr<raynium::RendererFrontend> Frames;
     bool Wireframe{};
-};
-
-struct rn_swapchain {
-    rn_renderer* Owner{};
-    radray::unique_ptr<raynium::Swapchain> Swapchain;
 };
 
 namespace {
@@ -156,15 +148,6 @@ bool FrontOwner(rn_renderer* renderer) {
     return frontend && activeRuntime && renderer && activeRuntime->Renderer == renderer;
 }
 
-bool SwapchainOwner(rn_swapchain* chain) {
-    auto* renderer = activeRuntime ? activeRuntime->Renderer : nullptr;
-    if (!Owner(renderer)) return false;
-    if (!chain || renderer->Swapchain != chain) {
-        RADRAY_ERR_LOG("Invalid swapchain owner");
-        return false;
-    }
-    return true;
-}
 }  // namespace
 
 uint32_t rn_get_abi_version(void) noexcept {
@@ -201,7 +184,7 @@ rn_status rn_init_env(const rn_env_desc* desc) noexcept {
             RADRAY_ERR_LOG("Invalid rn_env_desc; expected {} bytes", sizeof(rn_env_desc));
             return false;
         }
-        if (desc->flags & ~static_cast<uint32_t>(RN_ENV_VALIDATION)) {
+        if (desc->flags & ~static_cast<uint32_t>(RN_ENV_VALIDATION | RN_ENV_SINGLE_THREAD)) {
             RADRAY_ERR_LOG("Invalid environment flags: {}", static_cast<uint32_t>(desc->flags));
             return false;
         }
@@ -229,10 +212,9 @@ rn_status rn_init_env(const rn_env_desc* desc) noexcept {
         });
         auto compiler = raynium::LazyShaderCompiler::Create(desc->compiler_worker_path ? desc->compiler_worker_path : "");
         if (!compiler) return false;
-        auto session = raynium::RenderChannel::Create();
+        auto session = raynium::RenderChannel::Create((desc->flags & RN_ENV_SINGLE_THREAD) != 0);
         if (!session) return false;
         const bool started = session->Barrier([&] {
-            // The thread owning Tracy's startup TLS exits before the host unloads the module.
             radray::StartupProfiler();
             RADRAY_PROFILE_THREAD("Raynium Render");
             RADRAY_PROFILE_SCOPE_N("Raynium.Environment.Create");
@@ -340,7 +322,7 @@ rn_status rn_create_runtime(const rn_runtime_desc* desc, rn_runtime** out_runtim
             return false;
         }
         if (desc->struct_size != sizeof(rn_runtime_desc)) {
-            RADRAY_ERR_LOG("Invalid rn_runtime_desc struct_size {}; expected 8 bytes", desc->struct_size);
+            RADRAY_ERR_LOG("Invalid rn_runtime_desc struct_size {}; expected 32 bytes", desc->struct_size);
             return false;
         }
         if (desc->reserved) {
@@ -356,7 +338,9 @@ rn_status rn_create_runtime(const rn_runtime_desc* desc, rn_runtime** out_runtim
             return false;
         }
         RADRAY_PROFILE_SCOPE_N("Raynium.Runtime.Create");
-        auto runtime = radray::DeviceContext::Create(*environment).Release();
+        auto surface = raynium::platform::ResolveNativeSurface(desc->compatible_surface);
+        if (!surface) return false;
+        auto runtime = radray::DeviceContext::Create(*environment, *surface).Release();
         if (!runtime) return false;
         auto& device = runtime->GetDevice();
         auto& queue = runtime->GetQueue();
@@ -396,7 +380,7 @@ rn_status rn_create_renderer(rn_runtime* runtime, const rn_renderer_desc* desc, 
             RADRAY_ERR_LOG("Unknown or mutually exclusive terrain submission flags: {}", desc->flags);
             return false;
         }
-        auto owned = radray::unique_ptr<rn_renderer>(new rn_renderer{runtime, {}, nullptr, {}, false});
+        auto owned = radray::unique_ptr<rn_renderer>(new rn_renderer{runtime, {}, {}, false});
         const std::span shaders{static_cast<const radray::byte*>(desc->shader_pack), size_t(desc->shader_pack_size)};
         auto defaults = radray::make_shared<raynium::SrpPackSource>();
         if (!raynium::ReadSrpShaderPack(shaders, defaults->Pack)) return false;
@@ -416,7 +400,7 @@ rn_status rn_destroy_renderer(rn_renderer* renderer) noexcept {
     if (!renderer) return RN_STATUS_OK;
     return Barrier("rn_destroy_renderer", [&] {
         if (!Owner(renderer)) return false;
-        if (renderer->Swapchain) {
+        if (renderer->Renderer->HasSurface()) {
             RADRAY_ERR_LOG("Renderer still has live output resources");
             return false;
         }
@@ -440,64 +424,18 @@ rn_status rn_query_device_info(rn_runtime* runtime, rn_device_info* info, uint32
     });
 }
 
-rn_status rn_create_swapchain(rn_renderer* renderer, const rn_swapchain_desc* desc, rn_swapchain** output) noexcept {
-    if (output) *output = nullptr;
-    return Barrier("rn_create_swapchain", [&] {
-        if (!Owner(renderer)) return false;
-        if (!renderer->Frames->Open() || !desc || !output || renderer->Swapchain) {
-            RADRAY_ERR_LOG("Invalid swapchain output or existing swapchain");
-            return false;
-        }
-        auto owned = radray::unique_ptr<rn_swapchain>(new rn_swapchain{renderer, {}});
-        if (!raynium::Swapchain::Create(renderer->Renderer->Runtime(), *desc, owned->Swapchain)) {
-            if (renderer->Renderer->IsTerminal()) renderer->Frames->DeviceFailure();
-            return false;
-        }
-        renderer->Frames->SurfaceConfigured();
-        renderer->Swapchain = owned.release();
-        *output = renderer->Swapchain;
-        return true;
-    });
-}
-
-rn_status rn_resize_swapchain(rn_swapchain* chain, const rn_swapchain_desc* desc) noexcept {
-    return Barrier("rn_resize_swapchain", [&] {
-        if (!SwapchainOwner(chain)) return false;
-        if (!chain->Owner->Frames->Open()) return false;
-        if (!desc) {
-            RADRAY_ERR_LOG("Swapchain resize descriptor is null");
-            return false;
-        }
-        chain->Owner->Renderer->Finish();
-        chain->Owner->Renderer->Runtime().GetQueue().Wait();
-        auto& frames = *chain->Owner->Frames;
-        if (chain->Owner->Renderer->IsTerminal()) {
-            frames.DeviceFailure();
-            return false;
-        }
+rn_status rn_attach_surface(rn_renderer* renderer, const rn_surface_handle* desc) noexcept {
+    return Barrier("rn_attach_surface", [&] {
+        if (!Owner(renderer) || !renderer->Frames->Open() || !desc) return false;
         auto surface = raynium::platform::ResolveNativeSurface(*desc);
-        if (!surface || !chain->Swapchain->Matches(*surface)) return false;
-        if (!chain->Swapchain->Resize(*desc)) {
-            if (chain->Owner->Renderer->IsTerminal())
-                frames.DeviceFailure();
-            else
-                frames.SurfaceNeedsRecreate();
-            return false;
-        }
-        frames.SurfaceConfigured();
-        return true;
+        return surface && surface->IsValid() && renderer->Renderer->AttachSurface(*surface);
     });
 }
 
-rn_status rn_destroy_swapchain(rn_swapchain* chain) noexcept {
-    if (!chain) return RN_STATUS_OK;
-    return Barrier("rn_destroy_swapchain", [&] {
-        if (!SwapchainOwner(chain)) return false;
-        chain->Owner->Renderer->Finish();
-        // Present is enqueued after the frame completion signal on the same queue.
-        chain->Owner->Renderer->Runtime().GetQueue().Wait();
-        chain->Owner->Swapchain = nullptr;
-        delete chain;
+rn_status rn_detach_surface(rn_renderer* renderer) noexcept {
+    return Barrier("rn_detach_surface", [&] {
+        if (!Owner(renderer)) return false;
+        renderer->Renderer->DetachSurface();
         return true;
     });
 }
@@ -644,19 +582,19 @@ static_assert(sizeof(rn_world_binding) == 48 && sizeof(rn_world_bindings) == 24 
               sizeof(rn_ordered_world_item) == 16 && sizeof(rn_world_terrain) == 280 &&
               sizeof(rn_world_helper_pass) == 32 && sizeof(rn_world_frame_desc) == 448 &&
               offsetof(rn_world_frame_desc, helpers) == 200 && offsetof(rn_world_frame_desc, view) == 392);
-static_assert(sizeof(rn_batch_desc) == 144 && sizeof(rn_submit_result) == 56 && offsetof(rn_submit_result, progress) == 8);
-static_assert(offsetof(rn_batch_desc, instance_uploads) == 48 && offsetof(rn_batch_desc, dirty_ranges) == 64 && offsetof(rn_batch_desc, views) == 80);
+static_assert(sizeof(rn_batch_desc) == 152 && sizeof(rn_submit_result) == 48 && offsetof(rn_submit_result, progress) == 8);
+static_assert(offsetof(rn_batch_desc, instance_uploads) == 56 && offsetof(rn_batch_desc, dirty_ranges) == 72 && offsetof(rn_batch_desc, views) == 88);
 
 rn_status rn_submit_frame(rn_renderer* renderer, const rn_batch_desc* batch, rn_submit_result* result) noexcept {
     return Invoke("rn_submit_frame", [&] {
         if (!result) return false;
         *result = {};
         if (!FrontOwner(renderer)) return false;
-        if (!batch || batch->struct_size != sizeof(*batch) || (batch->surface && batch->surface != renderer->Swapchain)) {
+        if (!batch || batch->struct_size != sizeof(*batch)) {
             renderer->Frames->Snapshot(result->progress);
             return false;
         }
-        return renderer->Frames->Submit(*batch, batch->surface ? batch->surface->Swapchain.get() : nullptr, *result);
+        return renderer->Frames->Submit(*batch, *result);
     });
 }
 

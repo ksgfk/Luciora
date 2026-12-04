@@ -1,36 +1,32 @@
 > - 适用: 修改 renderer、命令解码、帧槽、呈现与读回
 > - 权威: 本文维护 Raynium 对 RadRay runtime 的消费与所有权边界
-> - 锚点: `native/src/bridge.cpp`, `native/src/session/render_channel.cpp`, `native/src/session/renderer_frontend.cpp`, `native/src/session/batch_envelope.cpp`, `native/src/session/renderer.cpp`, `native/src/session/surface_submission.cpp`, `native/src/abi/exception.cpp`, `native/src/tape/command_tape.cpp`, `native/src/session/modular_frame_pipeline.cpp`, `native/src/tape/immediate_pass.cpp`, `native/src/scene/terrain_feature.cpp`, `native/src/scene/static_geometry_registry.cpp`, `native/src/scene/world_features.cpp`, `native/radray.lock.json`
+> - 锚点: `native/src/bridge.cpp`, `native/src/session/render_channel.cpp`, `native/src/session/renderer_frontend.cpp`, `native/src/session/batch_envelope.cpp`, `native/src/session/renderer.cpp`, `native/src/abi/exception.cpp`, `native/src/tape/command_tape.cpp`, `native/src/session/modular_frame_pipeline.cpp`, `native/src/tape/immediate_pass.cpp`, `native/src/scene/terrain_feature.cpp`, `native/src/scene/static_geometry_registry.cpp`, `native/src/scene/world_features.cpp`, `native/radray.lock.json`
 
 # Native runtime
 
 ## 设备与所有权
 
-环境通过 RadRay 在渲染线程启动 profiler，由该线程持有启动时创建的 Tracy 线程局部状态。着色器客户端在首次编译时启动 worker，环境销毁取得编译寿命的独占锁，等待在途请求并回收 worker。渲染线程释放设备环境并退出后关闭 profiler。
+每个已加载的 bridge 同时只允许一个 Environment，归调用 `rn_init_env` 的前端线程所有。每个环境最多有一个活动 runtime，每个 runtime 最多有一个活动 renderer。runtime 拥有 RHI 设备和 Direct 队列。前端直接创建纹理、缓冲、管线和逻辑查询槽，把初始上传和资源变更交给后续批次。
 
-每个已加载的 bridge 同时只允许一个 Environment，归调用 `rn_init_env` 的前端线程所有。每个环境最多创建一个活动 runtime，每个 runtime 最多创建一个活动 renderer，每个 renderer 同时只接纳一个交换链。runtime 拥有 RHI 设备和 Direct 队列。前端直接创建纹理、缓冲、管线和逻辑时间戳槽。设备资源的待上传数据随下一批提交，待移除的模型网格由下一批或下一次模型网格注册处理。
-
-`Raynium Render` 工作线程创建和销毁 Environment、设备及交换链，处理几何页分配、交换链操作与排空。前端和工作线程通过平台事件唤醒。Windows 在等待期间派发跨线程同步窗口消息，POSIX 使用带令牌谓词的条件变量。当前依赖版本见锁文件。[互操作与加载](interop.md)
+默认由 `Raynium Render` 线程创建和销毁设备，消费批次并处理呈现、读回和屏障。Windows 等待会派发跨线程同步窗口消息，POSIX 使用带令牌的条件变量。`RN_ENV_SINGLE_THREAD` 使屏障与批次在调用线程执行，进度采样与等待负责发布末批读回。着色器编译客户端按需启动独立 worker，环境关闭等待在途编译完成。[执行通道](../../native/src/session/render_channel.cpp)
 
 ## 帧槽、上传与交换链
 
-`rn_submit_frame` 接收命令、传输和实例字节、映射脏区间、地形视图及世界描述符。前端等到通道有空位才复用两个 `BatchEnvelope` 中的一个。`Freeze` 检查批次和每个视图的数组边界，复制视图头、世界描述符与登记数组。借用模式保留负载指针，复制模式另冻结描述符引用的数组和负载。前端处理脏区间、登记截图和查询，为批次分配序号后放入 `RenderChannel` 的单槽队列。工作线程取走指针即腾出队列容量，只有存在前端等待者时才触发进度事件。同步屏障在已入队的批次之后执行。
+`RenderChannel` 在批次消费完毕后释放容量。前端与执行线程交替使用两个 `BatchEnvelope`。提交入口同步刷新主机映射或保存影子写入，登记截图和时间戳。借用模式只校验帧包的结构与边界，视图、世界帧、登记表及嵌套数据的寿命见[提交布局](interop.md#提交布局)。
 
-工作线程在 `BeginFrame` 后准备地形视图，由 `TapeCompiler` 顺序解码命令，校验截图、映射读回和时间戳。编译成功后才向可呈现的交换链获取图像。带有 `RN_BATCH_SKIP_PRESENT` 的批次仍执行离屏图与读回，跳过获取和呈现，发布 `RN_PRESENT_SKIPPED`。Wayland 收到该标记后，后续请求呈现的批次报告 `RN_PRESENT_RECREATE`，直到成功重建交换链。已丢失的表面在跳过时仍报告 `RN_PRESENT_SKIPPED`，请求呈现时报告 `RN_PRESENT_SURFACE_LOST`。
+执行线程先调用幂等的 `BeginFrame` 回收当前槽，再准备上传、地形视图并编译命令。非法命令、无效视图或向未绑定窗口发出的 blit 在获取图像前使 renderer 进入终态。编译器在登记截图时单独持锁。含截图的批次从入图到实际提交持有截图锁，呈现期间可并发轮询。[帧执行](../../native/src/session/renderer.cpp)
 
-建链和重建使用非零的实际像素尺寸。Win32 在建链、重建和取帧前检查 HWND 的有效性、可见性、最小化状态与客户区尺寸。取得图像后，即使窗口在提交期间隐藏、最小化或缩放，D3D12 和 Vulkan 都在提交成功后调用一次 `Present`。工作线程按取帧与呈现状态报告结果。成功与次优呈现均计入呈现总数，表面丢失报告 `RN_PRESENT_SURFACE_LOST`，设备丢失和其他终态错误进入 renderer 失败路径。
+每个 renderer 可绑定一个 `SurfacePresenter`。带上屏命令的可见非零窗口使用 Stretch、3 个后备缓冲、2 个排队帧、3 个稳定帧的尺寸防抖和 100 ms 呈现等待预算。FIFO 使用 VSync 和 Waitable，IMMEDIATE 使用 AllowTearing 和 Waitable，MAILBOX 使用 Waitable。仅在成功获取后把后备缓冲导入 RDG。输出管线取实际目标格式，按完整源 mip 和目标尺寸绘制。默认着色器按比例采样，反射确认偏移 16 的整型向量 `OutputSizes` 后才填入尺寸。沿用 16 B `OutputRegion` 的着色器在源尺寸处理颜色，尺寸不等时由内置缩放着色器铺满目标。[上屏绘制](../../native/src/tape/output_pass.cpp)
 
-宿主销毁底层窗口或显示连接前须停止提交上屏批次，调用 `rn_flush_renderer` 排空已入队的工作与设备队列，再关闭交换链。窗口和显示句柄在交换链关闭前保持有效。
+`RetryLater`、`RequireRecreate` 或 `SurfaceLost` 导致取图跳过时，仍有上传、命令或读回的批次复用已开启槽执行离屏图。纯 blit 可跳过，空包不占 GPU 槽。成功或次优呈现计入累计呈现数。解绑屏障排空已提交的命令和健康设备的队列，在宿主销毁窗口前释放 presenter。
 
-提交前失败会取消该批登记的截图。`ModularFramePipeline` 向同一个 RDG 注册初始上传、光栅与拷贝、查询解析及可选上屏。获取成功的帧通过 `ImportBackBuffer` 一次导入，上屏绘制复用该句柄。Vulkan 在颜色附件输出阶段等待 acquire。队列提交包含本槽的完成 Fence，离屏批次同样取得提交序号。工作线程在 `RunFrame` 成功并清除输入指针后发布消费和提交水位，再进行呈现。重建失败且设备仍健康时，交换链句柄可继续处理离屏工作并接受后续 resize。此前已经报告的表面丢失状态保留至重建成功。
-
-两个帧槽轮换。槽回收前等待实际完成值，已提交资源由槽或注册表的在途引用持有。前端直接查询硬件 Fence，完成水位以已提交序号及首个待发布读回批次的前一序号为上界。阻塞等待先等目标批提交，再以最多 2 ms 的时间片等待硬件并派发同步窗口消息。查询或映射读回发布后才解除该批的水位上限。工作线程仅在有待采集的查询或映射读回时定时唤醒。关闭等待按有限时间片复查设备丢失状态。
+两个 GPU 帧槽由实际队列提交产生的硬件票据保护。固定两个 `TicketSpan` 把公开批次序号映射到票据，连续空包并入末尾跨度。查询和映射读回完成发布后才推进相应公开完成水位。截图按已发布的硬件票据轮询。消费水位在 `RunFrame` 返回并解除输入借用后推进。即使呈现失败，也保留已经发生的队列提交。[完成进度](../../native/src/session/renderer_frontend.cpp)
 
 ## 失败处理
 
 - C ABI 的状态入口返回 `RN_STATUS_OK` 或 `RN_STATUS_FAILED`。参数、所有者或线程不合要求时可直接拒绝调用。诊断详情由 native 日志提供。
 - 提交前端发现无效帧负载，或工作线程在执行批次时发现无效命令或视图，会将 renderer 置于终态。已入队的批次可能在后续等待或排空时才报告错误。设备丢失另置 `RN_SUBMIT_FLAG_DEVICE_LOST`。Java 释放获取状态和在途引用，仍可按所有权顺序关闭资源。
-- 窗口暂不可用、交换链需要重建及表面丢失有各自的呈现结果。设备健康时可重新配置表面。若健康设备的 `RunFrame` 提交失败、交换链报告获取成功却没有帧，或 C++ 异常逃逸到 ABI 包装或工作线程边界，native 记录错误并终止进程。
+- 呈现报告设备丢失、错误、参数无效或不支持时进入终态。健康设备拒绝已经完成录制的队列提交、获取成功却缺少帧，以及异常逃逸到 ABI 或工作线程边界，均由相应边界记录并终止进程。
 
 ## 即时绘制与地形
 

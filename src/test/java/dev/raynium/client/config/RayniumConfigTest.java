@@ -41,15 +41,18 @@ class RayniumConfigTest {
 
         RayniumConfig fromFile = RayniumConfig.load(gameDir, key -> null);
         assertFalse(fromFile.rhiValidation());
+        assertFalse(fromFile.singleThread());
         assertEquals(NativeRenderer.SubmissionMode.AUTO, fromFile.terrainSubmission());
         assertEquals("raynium:vanilla", fromFile.renderPipeline());
 
         Map<String, String> props = Map.of(
+            RayniumConfig.PROPERTY_SINGLE_THREAD, "true",
             RayniumConfig.PROPERTY_VALIDATION, "true",
             RayniumConfig.PROPERTY_TERRAIN_SUBMISSION, "indirect",
             RayniumConfig.PROPERTY_RENDER_PIPELINE, "fixture:world/forward");
         RayniumConfig overridden = RayniumConfig.load(gameDir, props::get);
         assertTrue(overridden.rhiValidation());
+        assertTrue(overridden.singleThread());
         assertEquals(NativeRenderer.SubmissionMode.INDIRECT, overridden.terrainSubmission());
         assertEquals("fixture:world/forward", overridden.renderPipeline());
         assertEquals(original, Files.readString(file, StandardCharsets.UTF_8));
@@ -79,6 +82,19 @@ class RayniumConfigTest {
             assertThrows(IllegalArgumentException.class,
                          () -> RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_RENDER_PIPELINE, "fixture:valid")::get), invalid);
         }
+    }
+
+    @Test
+    void singleThreadConfigCanBeOverriddenInEitherDirection() throws IOException {
+        var path = RayniumConfig.configPath(gameDir);
+        Files.createDirectories(path.getParent());
+        Files.writeString(path, "{\"singleThread\": true}");
+        assertTrue(RayniumConfig.load(gameDir, key -> null).singleThread());
+        assertFalse(RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_SINGLE_THREAD, "false")::get).singleThread());
+        assertThrows(IllegalArgumentException.class,
+                     () -> RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_SINGLE_THREAD, "yes")::get));
+        Files.writeString(path, "{\"singleThread\": \"true\"}");
+        assertThrows(IllegalArgumentException.class, () -> RayniumConfig.load(gameDir, key -> null));
     }
 
     @Test

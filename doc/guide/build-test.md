@@ -157,7 +157,7 @@ Linux 默认开启 `RAYNIUM_ENABLE_X11` 和 `RAYNIUM_ENABLE_WAYLAND`，分别使
 
 ## 生成默认着色器包
 
-`generateShaderPack` 调用着色器包脚本的 `build` 子命令，使用 Release 依赖及锁定的 RadRay DXC 编译 `native/shaders/`，校验后发布到 `build/generated/shader-pack/` 下的客户端资源路径。首次使用或着色器、头文件、编译工具、SDK、目录等输入变化时生成。JAR、Raynium 开发客户端、使用默认包的测试和验证脚本共用该产物。IDE 同步、Java 编译、资源处理和原版参考客户端启动可单独执行，均无需着色器编译。`verifyShaderPack` 会准备默认包并通过 `verify` 子命令核对双目标接口、原版程序键与驻留地形阶段。发行 JAR 同时收录 `common/per_view.hlsli`、`common/rn_target.hlsli` 和锁定 RadRay 的完整 `shaderlib/`。[着色器包脚本](../../tools/shader_pack.py)
+`generateShaderPack` 调用着色器包脚本的 `build` 子命令，使用 Release 依赖及锁定的 RadRay DXC 编译 `native/shaders/`，校验后发布到 `build/generated/shader-pack/` 下的客户端资源路径。首次使用或着色器、头文件、编译工具、SDK、目录等输入变化时生成。构建 native 运行库时还从同一上屏着色器生成独立的内嵌缩放程序，供旧格式输出包使用。JAR、Raynium 开发客户端、使用默认包的测试和验证脚本共用该产物。IDE 同步、Java 编译、资源处理和原版参考客户端启动可单独执行，均无需着色器编译。`verifyShaderPack` 会准备默认包并通过 `verify` 子命令核对双目标接口、原版程序键与驻留地形阶段。发行 JAR 同时收录 `common/per_view.hlsli`、`common/rn_target.hlsli` 和锁定 RadRay 的完整 `shaderlib/`。[着色器包脚本](../../tools/shader_pack.py)
 
 在仓库根运行 `python tools/shader_pack.py build` 可直接生成默认包，用 `python tools/shader_pack.py verify` 可校验已生成的默认包及目录。编译指定描述符时，在 `build` 后传入一个或多个 `--descriptor` 以及 `--output`，可用 `--shader-root` 指定源码和包含目录。
 
@@ -197,7 +197,7 @@ Windows 脚本沿用已有的 Visual Studio x64 开发环境，在普通终端�
 ```
 
 正式启动器可在视频设置的图形 API 按钮上选择后端，保存后重启客户端。首次安装保留 Minecraft 的图形偏好。启动时可用 `--graphicsBackend RAYNIUM_D3D12` 或 `--graphicsBackend RAYNIUM_VULKAN` 临时指定后端。
-`terrainSubmission`（`-Draynium.terrain.submission=auto|direct|indirect`）在 renderer 创建时生效。
+`terrainSubmission`（`-Draynium.terrain.submission=auto|direct|indirect`）在 renderer 创建时生效。启动时可用 `-Draynium.render.singleThread=true` 运行内联消费与读回路径。
 `renderPipeline` 选择 `raynium:vanilla`（默认）或 `raynium:test_urp`。可用 `-Draynium.render.pipeline=raynium:test_urp` 覆盖本次启动的选择。[管线注册与作用范围](../architecture/native-runtime.md#即时绘制与地形)
 Raynium 后端通过游戏的 RenderPearl 入口创建窗口与设备；原版参考客户端沿用 Vulkan。[Minecraft 接入](../architecture/minecraft-integration.md)
 
@@ -261,7 +261,7 @@ Release 默认关闭 RadRay RHI wrapper 检查；`rhiValidation=false` 关闭 na
 ABI 参数检查及资源寿命保护始终执行。
 该数值覆盖 native 命令的 timestamp 区间，在回收槽时发布，不是 MC 全帧 GPU 耗时，也不是发布时那一帧的即时耗时。
 
-`Raynium.Frame.AcquireNext` 标出取得交换链图像的调用，`Raynium.Frame.Present` 覆盖提交呈现与结果检查。测量批次的统计工作记为 `Raynium.Benchmark.BatchMetrics`，可通过首末标记定位正式路线。
+`RadRay.FrameScheduler.RunFrame` 覆盖表面准备、取图、帧图和呈现，`Raynium.Frame.QueueSubmit` 标出实际队列提交。测量批次的统计工作记为 `Raynium.Benchmark.BatchMetrics`，可通过首末标记定位正式路线。
 `Raynium.Frame.QueueSubmit` 覆盖队列提交。槽回收时由 `RadRay.RDG.GpuNanoseconds` 发布单批 GPU 时间。`Raynium.Frontend.Freeze` 包含主线程冻结输入与入队，其中 `Raynium.Frontend.QueueCapacity` 记录等待队列腾位的区间。
 `Raynium.Terrain.Prepare` 覆盖驻留更新、可见解析及参数构建；`Raynium.Terrain.Sort`、`BuildArguments` 分别记录排序和参数构建，`Raynium.Terrain.Record` 记录几何 pass 的内联录制；没有逐 draw profiling scope。上传字节的复制与生成计入 `RadRay.RDG.FillUploads`。
 每次执行 `Raynium packed terrain uploads` 时，`Raynium.Terrain.InstanceCopies.ResolveBuffers` 记录各目标缓冲的解析耗时，`Raynium.Terrain.InstanceCopies.RecordRanges` 记录各目标的 `CopyBufferToBuffer` 循环耗时。该 Pass 承载地形顶点、透明索引和实例更新的多区间拷贝。
@@ -337,16 +337,17 @@ Java 测试位于 `src/test/java/`，通过 Gradle `Test` 任务使用 JUnit Jup
 | `NativeGeometryVariantsTest` | 在 D3D12 与 Vulkan 离屏将 27 组实体、12 组文字、8 组物品、6 组方块、21 组基础几何，8 组线与点、12 组地形，以及天空、世界边界、云和全景图的原版 GLSL 与内置 HLSL 逐像素对照。实体还比较 80 B 刚体实例，透射率阶段比较两张颜色附件，带深度附件的管线还比较深度读回。[测试源码](../../src/test/java/dev/raynium/bridge/NativeGeometryVariantsTest.java) |
 | `NativeFullscreenVariantsTest` | 双后端比较深度拷贝、仅深度写入、零深度丢弃、OIT 范围裁切与合成的颜色和深度，并比较 16×16 光照图。[测试源码](../../src/test/java/dev/raynium/bridge/NativeFullscreenVariantsTest.java) |
 | `NativeEntityShadowTest` | 两种后端各在同一附件的两侧绘制即时与实例化阴影，读回 RGBA8 普通混合颜色、RGBA32F 深度范围、两张 RGBA16F 透射率系数及 RGBA16F 累积颜色。测试使用已知的深度、吸收率与前景颜色逐通道核对。[测试源码](../../src/test/java/dev/raynium/bridge/NativeEntityShadowTest.java) |
-| `NativeTextureTest`、`NativeCaptureTest`、`NativeSwapchainTest` | 子资源、捕获格式及缓冲容量、尺寸变更与窗口状态。 |
+| `NativeTextureTest`、`NativeCaptureTest`、`NativeWindowSurfaceTest` | 子资源、捕获格式及缓冲容量、尺寸变更与窗口状态。 |
+| `NativeSurfaceFailureTest` | 计数稳态上屏的 FFM 入口与录制存储，检查内联时间戳、完成回调重入、未提交 blit、Wayland 重显标志及终态清理。 |
 | `NativeWireframeTest` | direct/indirect 实际像素、面掩码、双槽退役及跨页几何。 |
 | `NativeTerrainFadeTest` | 在 D3D12 和 Vulkan 上读回三层地形颜色及 OIT 各阶段附件，比较淡入中点、完成、关闭、近处豁免与时钟边界的像素。 |
-| `vulkanSurfaceTestDebug` / `vulkanSurfaceTestRelease` | 真实 Vulkan 设备上的 WSI 恢复、设备丢失后的表面释放与交换链销毁、两批在途时的紧邻字节与查询槽发布。门控测试在 AcquireNext 暂停时核对冷资源创建、已提交批次的 Fence 等待及后续绘制的像素。 |
+| `vulkanSurfaceTestDebug` / `vulkanSurfaceTestRelease` | 真实 Vulkan 设备上的 WSI 恢复、连续纯 blit 超时、尺寸防抖、设备丢失后的表面释放，以及 GPU 挂起时空包、查询和截图的完成水位。门控测试在 AcquireNext 暂停时核对冷资源创建、已提交批次的 Fence 等待及后续绘制的像素。 |
 
 `test` 排除 `native` 标签，随标准 `check/build` 运行，使用生成的默认着色器包和 JVM native access。`nativeTestDebug` / `nativeTestRelease` 是标准 Gradle `Test` 任务，只包含 `native` 标签；它们复用 `testClasses`，分别依赖 `nativeStageDebug` + `vulkanSurfaceTestDebug` 与 `nativeStageRelease` + `vulkanSurfaceTestRelease`，在构建/stage 完成后启动测试 JVM。依赖仍须显式准备，Windows 运行 D3D12 与 Vulkan，Linux 运行 Vulkan。设备或运行库缺失会使相应测试失败。
 
 `vulkanSurfaceTestDebug` / `vulkanSurfaceTestRelease` 使用 `buildVulkanSurfaceTestLayer` 构建的 Vulkan 测试层。独立 JVM 通过 `raynium.test.surface-layer` 加载测试层并注入故障。`buildQueueGateDebug` / `buildQueueGateRelease` 构建配套的队列门控库。测试在同一设备队列上等待时间线围栏，通过 CPU 信号释放，在 llvmpipe 上也能验证在途重载。
 
-专用参数及帧上传/录制单元测试是可选 CMake 目标。CTest fixture 通过 Gradle 生成同一份默认包。`raynium_mod_shader_compat` 在真实设备运行 Mod 像素用例。仅执行 C++ 参数与录制用例时，向 CTest 传入 `-E raynium_mod_shader_compat`。已准备匹配 CRT 的 GTest 和默认包编译依赖后，在 x64 开发终端执行：
+地形、帧包及输出像素测试属于可选 CMake 目标。输出测试在实际 Vulkan 或 D3D12 设备上检查不同附件格式、源 mip、默认包及只有 16 B 输出常量的旧包。CTest fixture 通过 Gradle 生成同一份默认包。`raynium_mod_shader_compat` 在真实设备运行 Mod 像素用例。仅执行 C++ 参数与录制用例时，向 CTest 传入 `-E raynium_mod_shader_compat`。已准备匹配 CRT 的 GTest 和默认包编译依赖后，在 x64 开发终端执行：
 
 ```powershell
 cmake --preset win-x64-debug -S native -DRAYNIUM_BUILD_TESTS=ON

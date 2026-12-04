@@ -37,7 +37,7 @@ TEST(FrameSlotMemory, SeparatesInitialOverflowAndScratchAtTheAllocator) {
     EXPECT_GE(overflow.LinearOverflow.Bytes, 256u * 1024);
     EXPECT_EQ(overflow.ScratchGrowth.Calls, 0u);
     linear.deallocate(large, 256 * 1024);
-    ASSERT_TRUE(scheduler->RunFrame());
+    ASSERT_EQ(scheduler->RunFrame(), radray::FrameRunResult::Submitted);
     auto& next = scheduler->BeginFrame();
     auto& scratch = next.GetScratchMemoryResource();
     auto* temporary = scratch.allocate(96 * 1024);
@@ -413,7 +413,7 @@ void WithTerrainViews(Test test) {
         std::pmr::vector<GeometryUpload> geometry(&slot.GetMemoryResource());
         const bool ok = residency.PrepareFrame(view, *resources, {slot, geometry, residency.View(0), true}, outFrame);
         if (ok && inspect) inspect(geometry);
-        EXPECT_TRUE(scheduler->RunFrame());
+        EXPECT_EQ(scheduler->RunFrame(), radray::FrameRunResult::Submitted);
         return ok;
     };
 

@@ -130,10 +130,14 @@ public:
         FrameReadbacks& frame,
         const std::function<bool(uint64_t, uint32_t, uint32_t)>& reserveCapture,
         FrameTimestamps& timestamps);
+    bool HasBlit() const noexcept { return _hasBlit; }
+    bool HasOffscreenCommands() const noexcept { return _hasOffscreenCommands; }
     void FinishUploads(std::pmr::vector<GeometryUpload>& uploads);
 
 private:
     radray::FrameSlot& _slot;
+    bool _hasBlit{};
+    bool _hasOffscreenCommands{};
     std::pmr::monotonic_buffer_resource _records;
     std::pmr::vector<TerrainView> _viewStorage;
     radray::vector<GeometryUpload> _uploads;

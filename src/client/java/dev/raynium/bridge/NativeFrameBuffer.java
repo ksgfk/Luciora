@@ -60,7 +60,9 @@ public final class NativeFrameBuffer implements AutoCloseable {
         }
     }
     private final Arena fixed = Arena.ofConfined();
-    private final MemorySegment descriptor = fixed.allocate(BYTE_SIZE, 8);
+    private MemorySegment descriptor;
+    private long visibleVersion, originVersion, instancesVersion, instanceBaseVersion;
+    private int instanceCapacity;
     private final Storage[] arrays = new Storage[5];
     private final Storage instanceSlots = new Storage();
     private boolean useInstancePool;
@@ -100,7 +102,7 @@ public final class NativeFrameBuffer implements AutoCloseable {
             pins.ensureCapacity(Math.max(count, current + (current >>> 1)));
     }
     public boolean fitsIdlePool(long maxBytes, int maxReferences) {
-        long bytes = descriptor.byteSize() + instanceSlots.segment.byteSize() + layouts.segment.byteSize() + upload.segment.byteSize();
+        long bytes = (descriptor == null ? 0 : descriptor.byteSize()) + instanceSlots.segment.byteSize() + layouts.segment.byteSize() + upload.segment.byteSize();
         for (var array : arrays)
             bytes += array.segment.byteSize();
         return bytes <= maxBytes && (long)capacity(borrowed) + capacity(pinnedMeshes) + capacity(pinnedIndices) <= maxReferences;
@@ -135,7 +137,8 @@ public final class NativeFrameBuffer implements AutoCloseable {
         Arrays.fill(counts, 0);
         layoutCount = 0;
         uploadCursor = 0;
-        descriptor.fill((byte)0);
+        visibleVersion = originVersion = instancesVersion = instanceBaseVersion = 0;
+        this.instanceCapacity = 0;
     }
     public void retainBorrowed(Object owner) {
         if (owner != null)
@@ -155,9 +158,9 @@ public final class NativeFrameBuffer implements AutoCloseable {
         }
     }
     public void versions(long visible, long origins, long instances) {
-        descriptor.set(JAVA_LONG, 272, visible);
-        descriptor.set(JAVA_LONG, 280, origins);
-        descriptor.set(JAVA_LONG, 288, instances);
+        visibleVersion = visible;
+        originVersion = origins;
+        instancesVersion = instances;
     }
     private long dataOffset(long bytes) {
         long offset = (uploadCursor + 7) & ~7L;
@@ -252,8 +255,8 @@ public final class NativeFrameBuffer implements AutoCloseable {
     public void instancePool(int capacity, long baseVersion, int maxUpdates) {
         useInstancePool = true;
         instanceSlots.reserve(maxUpdates * 4L);
-        descriptor.set(JAVA_INT, 304, capacity);
-        descriptor.set(JAVA_LONG, 312, baseVersion);
+        instanceCapacity = capacity;
+        instanceBaseVersion = baseVersion;
     }
     public void updateInstance(int slot, int x, int y, int z, int fadeStartMs) {
         int index = instance(x, y, z, fadeStartMs);
@@ -309,7 +312,18 @@ public final class NativeFrameBuffer implements AutoCloseable {
             target.set(JAVA_FLOAT, offset + i * 4L, values[i]);
     }
     public MemorySegment finish(NativeRenderer.Frame frame) {
-        var s = descriptor;
+        if (descriptor == null)
+            descriptor = fixed.allocate(BYTE_SIZE, 8);
+        writeDescriptor(frame, descriptor);
+        return descriptor;
+    }
+    public void writeDescriptor(NativeRenderer.Frame frame, MemorySegment s) {
+        s.set(JAVA_LONG, 272, visibleVersion);
+        s.set(JAVA_LONG, 280, originVersion);
+        s.set(JAVA_LONG, 288, instancesVersion);
+        s.set(JAVA_INT, 304, instanceCapacity);
+        s.set(JAVA_INT, 308, 0);
+        s.set(JAVA_LONG, 312, instanceBaseVersion);
         s.set(JAVA_INT, 0, BYTE_SIZE);
         s.set(JAVA_INT, 4, frame.flags | (useInstancePool ? NativeRenderer.INSTANCE_POOL : 0) | (hasDrawIds ? 16384 : 0));
         s.set(ADDRESS, 296, useInstancePool && counts[4] != 0 ? instanceSlots.segment : MemorySegment.NULL);
@@ -328,7 +342,6 @@ public final class NativeFrameBuffer implements AutoCloseable {
         floats(s, 224, frame.cameraFraction, 3);
         floats(s, 236, frame.fogColor, 4);
         floats(s, 252, frame.fogDistances, 4);
-        return s;
     }
     @Override
     public void close() {

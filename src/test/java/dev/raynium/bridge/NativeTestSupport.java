@@ -91,13 +91,14 @@ public final class NativeTestSupport implements AutoCloseable {
 
         return frame;
     }
-    static int blit(NativeRenderer renderer, NativeSwapchain chain) {
+    static boolean blit(NativeRenderer renderer, NativeWindowSurfaceTest.Output chain) {
+        long before = renderer.flush().presented();
         try (var texture = renderer.createTexture(16, 16, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var tape = new CommandTape(renderer)) {
             tape.clearColor(new CommandTape.Region(texture, 0, 0, 0, 0, 16, 16), 1, 0, 0, 1);
-            tape.blitToSurface(texture, 0, chain);
+            tape.blitToSurface(texture, 0, chain.state());
             tape.submit();
-            return renderer.flush();
+            return renderer.flush().presented() > before;
         }
     }
     private final Arena arena = Arena.ofConfined();
@@ -137,8 +138,8 @@ public final class NativeTestSupport implements AutoCloseable {
             envDesc.set(ValueLayout.ADDRESS, 16, arena.allocateFrom(NativePlatform.current().libraryLookupPath(payload.workerPath())));
             envDesc.set(ValueLayout.JAVA_INT, 4, supportedBackends().getFirst().nativeValue());
             envDesc.set(ValueLayout.JAVA_INT, 8, Boolean.getBoolean("raynium.rhi.validation") ? 1 : 0);
-            desc = arena.allocate(8, 4);
-            desc.set(ValueLayout.JAVA_INT, 0, 8);
+            desc = arena.allocate(32, 8);
+            desc.set(ValueLayout.JAVA_INT, 0, 32);
             output = arena.allocate(ValueLayout.ADDRESS);
             info = arena.allocate(240, 4);
         } catch (IOException | RuntimeException | Error failure) {

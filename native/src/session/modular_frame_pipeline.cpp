@@ -1,6 +1,7 @@
 #include <raynium/session/modular_frame_pipeline.h>
 
 #include <algorithm>
+#include <chrono>
 #include <span>
 #include <utility>
 
@@ -45,7 +46,18 @@ void ModularFramePipeline::SetTape(const TerrainFrame& input, FrameTapePlan& tap
     _hasCaptures = hasCaptures;
 }
 
+void ModularFramePipeline::SetPresentation(radray::SurfacePresenter* presenter, bool offscreen) noexcept {
+    _presenter = presenter;
+    _offscreen = offscreen;
+    _drainPresentQueue = presenter && !offscreen;
+}
+
+bool ModularFramePipeline::HasOffscreenWork() const noexcept { return _offscreen; }
+
 void ModularFramePipeline::ClearInput() noexcept {
+    _captureLock = {};
+    _presenter = nullptr;
+    _drainPresentQueue = false;
     _pending = nullptr;
     _tape = nullptr;
     _hasCaptures = false;
@@ -81,10 +93,6 @@ radray::gpu::FenceStatus ModularFramePipeline::WaitFence(uint64_t sequence, uint
 
 uint64_t ModularFramePipeline::SampleFence() const noexcept {
     return _completion->GetCompletedValue();
-}
-
-std::unique_lock<std::mutex> ModularFramePipeline::LockReadbacks() {
-    return std::unique_lock<std::mutex>(_readbackMutex);
 }
 
 bool ModularFramePipeline::Create(
@@ -194,7 +202,15 @@ void ModularFramePipeline::Finish(radray::gpu::Device& device) {
     }
 }
 
-void ModularFramePipeline::ExtractFrameData(radray::FrameSlot&) noexcept {}
+namespace {
+uint64_t ClockNs() noexcept {
+    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+}  // namespace
+
+void ModularFramePipeline::ExtractFrameData(radray::FrameSlot&) noexcept {
+    if (_measure) _graphStartNs = ClockNs();
+}
 
 void ModularFramePipeline::SetupGraph(radray::RDGBuilder& graph, radray::FrameSlot& slot) noexcept {
     auto& resources = _slots[slot.GetIndex()];
@@ -202,7 +218,8 @@ void ModularFramePipeline::SetupGraph(radray::RDGBuilder& graph, radray::FrameSl
     const auto& limits = slot.GetDevice().GetCapabilities().Limits;
     FrameTextureImports imports{graph, slot, limits};
     _pending->Uploads->AddUploads(graph, imports, _pending->ShadowWrites);
-    const auto backBuffer = _pending->SurfaceFrame ? graph.ImportBackBuffer(*_pending->SurfaceFrame) : radray::RDGTextureHandle{};
+    if (_hasCaptures) _captureLock = std::unique_lock(_readbackMutex);
+    const auto backBuffer = _presenter && _presenter->HasAcquiredFrame() ? _presenter->ImportBackBuffer(graph) : radray::RDGTextureHandle{};
     _tape->Replay(graph, imports, _readback, *_shaders, resources.Timestamps, resources.Readbacks, backBuffer);
     resources.Timestamps.Resolve(graph);
 }
@@ -218,20 +235,28 @@ bool ModularFramePipeline::SubmitFrame(radray::FrameSlot& slot, radray::RDGSubmi
     _submitted = next;
     _inFlight[slot.GetIndex()] = next;
     if (_hasCaptures) _readback.MarkSubmitted(_submitted);
+    _captureLock = {};
     _slots[slot.GetIndex()].Timestamps.Submitted(_submitted);
     _slots[slot.GetIndex()].Readbacks.Submitted(_submitted);
+    if (_measure) _queueEndNs = ClockNs();
     return true;
 }
 
 void ModularFramePipeline::Wait(radray::FrameSlot& slot) noexcept {
     auto& sequence = _inFlight[slot.GetIndex()];
     if (!sequence) return;
-    _completion->Wait(sequence);
+    // The current slot was already begun before SetPresentation. A slot wait here is
+    // the scheduler draining for replacement; DXGI may queue work after the RDG fence.
+    if (std::exchange(_drainPresentQueue, false) && slot.GetDevice().GetBackend() == radray::gpu::GpuBackend::D3D12)
+        slot.GetQueue().Wait();
+    else
+        _completion->Wait(sequence);
     sequence = 0;
 }
 
-void ModularFramePipeline::MeasureBatch(radray::FrameSlot& slot, bool enabled) {
-    SetGpuProfiling(slot, enabled ? radray::RDGGpuProfilingMode::FrameOnly : radray::RDGGpuProfilingMode::Off, _submitted + 1);
+void ModularFramePipeline::MeasureBatch(radray::FrameSlot& slot, bool enabled, uint64_t packet) {
+    _measure = enabled;
+    SetGpuProfiling(slot, enabled ? radray::RDGGpuProfilingMode::FrameOnly : radray::RDGGpuProfilingMode::Off, packet);
 }
 
 void ModularFramePipeline::RecordTelemetry(rn_batch_telemetry report) {

@@ -29,11 +29,12 @@ C++ 的窗口句柄、线程唤醒与 UTF-8 路径规则由 `raynium::platform` 
 ## 配置、属性与本机环境
 
 - `RayniumConfig` 使用 Gson 严格解析 `<gameDir>/config/raynium.json`。加载 Raynium 后端时，文件缺失会写出默认配置。遇到未知键、重复键、错误类型、非法枚举、尾随内容或格式损坏会报错。
-  - JSON 保存三个渲染配置字段。`rhiValidation` 为布尔值，默认 `false`。`terrainSubmission` 可取 `auto`（默认）、`direct` 或 `indirect`。`renderPipeline` 保存带命名空间的世界渲染器 ID，默认 `raynium:vanilla`。已有配置文件缺省的字段使用默认值。兼容读取旧 `backend` 字段，实际后端取自 Minecraft 图形 API 选择。
-- 下列 JVM 属性只作用于本次游戏进程。前三项覆盖 JSON 中对应的配置值。
+  - JSON 保存四个渲染配置字段。`singleThread` 默认为 `false`，启用后在提交线程内联执行帧批次。`rhiValidation` 为布尔值，默认 `false`。`terrainSubmission` 可取 `auto`（默认）、`direct` 或 `indirect`。`renderPipeline` 保存带命名空间的世界渲染器 ID，默认 `raynium:vanilla`。已有配置文件缺省的字段使用默认值。兼容读取旧 `backend` 字段，实际后端取自 Minecraft 图形 API 选择。
+- 下列 JVM 属性只作用于本次游戏进程。前四项覆盖 JSON 中对应的配置值。
   - `-Draynium.rhi.validation=true|false`
   - `-Draynium.terrain.submission=auto|direct|indirect`
   - `-Draynium.render.pipeline=<命名空间:路径>`
+  - `-Draynium.render.singleThread=true|false`
   - `-Draynium.native.dir=<目录>` 由 `NativeLibraryLocator` 单独读取，可指向 stage 根目录或带清单的快照目录。
 - **测试与 Harness 内部属性**：
   - `-Draynium.test.surface-layer=<path>`
@@ -55,7 +56,7 @@ C++ 的窗口句柄、线程唤醒与 UTF-8 路径规则由 `raynium::platform` 
 
 ## Native C++ 规范（对齐 RadRay）
 
-- **C ABI 边界**：`native/include/raynium/bridge.h` 维持 C ABI 命名（`rn_*` 蛇形类型/字段/函数与 `RN_*` 枚举常量）。不透明句柄实现类型（`struct rn_runtime`、`rn_renderer`、`rn_swapchain`、`rn_buffer`、`rn_texture`、`rn_pipeline`、`rn_query_pool`）保持纯数据薄 `struct`，避免与 `bridge.h` 声明产生 MSVC `/W4` `C4099` 告警；相关辅助操作定义为 `namespace raynium` 内自由函数或内部类方法。
+- **C ABI 边界**：`native/include/raynium/bridge.h` 维持 C ABI 命名（`rn_*` 蛇形类型/字段/函数与 `RN_*` 枚举常量）。不透明句柄实现类型（`struct rn_runtime`、`rn_renderer`、`rn_buffer`、`rn_texture`、`rn_pipeline`、`rn_query_pool`）保持纯数据薄 `struct`，避免与 `bridge.h` 声明产生 MSVC `/W4` `C4099` 告警；相关辅助操作定义为 `namespace raynium` 内自由函数或内部类方法。
 - **命名空间与容器**：
   - 禁止在任何 `.h` / `.cpp` 中使用 `using namespace`（包括 `radray::gpu`、`radray::shader`、`radray`）；显式书写命名空间前缀。
   - 优先直接使用 `radray/types.h` 导出类型（`radray::vector`、`radray::string`、`radray::array`、`radray::unordered_map`、`radray::unique_ptr`、`radray::make_unique` 等），不新增本地别名。

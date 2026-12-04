@@ -243,8 +243,7 @@ bool TapeCompiler::Compile(
     const uint32_t maxColors = caps.Limits.MaxColorAttachments;
     const bool canGeometryIndirect = caps.Features.IndirectDraw && caps.Features.IndirectFirstInstance && caps.Limits.MaxDrawIndirectCount >= 2;
     const uint32_t indirectLimit = caps.Limits.MaxDrawIndirectCount;
-    if (batch.struct_size != sizeof(batch) || (batch.flags & ~(RN_BATCH_MEASURE | RN_BATCH_SKIP_PRESENT)) || batch.reserved || batch.capture_reserved || batch.query_reserved ||
-        (batch.dirty_count && !batch.dirty_ranges) ||
+    if (batch.struct_size != sizeof(batch) || (batch.flags & ~RN_BATCH_MEASURE) || batch.reserved || batch.capture_reserved || batch.query_reserved ||
         (batch.command_bytes && !batch.commands) || (batch.upload_bytes && !batch.uploads) ||
         (batch.capture_count && !batch.captures) || batch.capture_count > 4096 || (batch.query_count && !batch.queries) ||
         batch.command_bytes > PTRDIFF_MAX || batch.upload_bytes > PTRDIFF_MAX ||
@@ -266,7 +265,6 @@ bool TapeCompiler::Compile(
     std::span commands{static_cast<const radray::byte*>(batch.commands), size_t(batch.command_bytes)};
     const std::span uploads{static_cast<const radray::byte*>(batch.uploads), size_t(batch.upload_bytes)};
     _instanceUploads = {static_cast<const radray::byte*>(batch.instance_uploads), size_t(batch.instance_upload_bytes)};
-    bool hasBlit = false;
     uint32_t captures = 0;
     uint32_t queries = 0;
     uint32_t worldIndex = 0;
@@ -278,6 +276,7 @@ bool TapeCompiler::Compile(
         if (commands.size() < sizeof(header)) return false;
         std::memcpy(&header, commands.data(), sizeof(header));
         if (header.Size < sizeof(header) || header.Size > commands.size() || header.Size % 8) return false;
+        if (header.Op != Opcode::BlitToSurface) _hasOffscreenCommands = true;
         const auto bytes = commands.first(header.Size);
         commands = commands.subspan(header.Size);
         if (raster && header.Op != Opcode::Draw &&
@@ -381,7 +380,7 @@ bool TapeCompiler::Compile(
             }
             case Opcode::BlitToSurface: {
                 WireBlit wire{};
-                if (!Read(bytes, wire) || !batch.surface || hasBlit) return false;
+                if (!Read(bytes, wire) || _hasBlit) return false;
                 auto* entry = ResolveHandle(owner, wire.Texture);
                 if (!entry || wire.Mip >= entry->Desc.MipLevels || entry->Desc.ArrayLayers != 1 ||
                     !(entry->Flags & RN_TEXTURE_READBACK) ||
@@ -390,7 +389,7 @@ bool TapeCompiler::Compile(
                     radray::gpu::IsSintFormat(entry->Desc.Format)) {
                     return false;
                 }
-                hasBlit = true;
+                _hasBlit = true;
                 append(Blit{{
                     entry,
                     {wire.Mip, 0, 0, 0, std::max(1u, entry->Desc.Width >> wire.Mip), std::max(1u, entry->Desc.Height >> wire.Mip)},
@@ -531,7 +530,7 @@ bool TapeCompiler::Compile(
     _commands = FreezeFrameArray(memory, ops);
     _geometryIndirectArgs = FreezeFrameArray(memory, arguments);
     return !raster && worldIndex == batch.world_count &&
-           hasBlit == (batch.surface != nullptr) && captures == batch.capture_count && queries == batch.query_count &&
+           captures == batch.capture_count && queries == batch.query_count &&
            frame.Prepare(device) && timestamps.Prepare(device, _slot.GetQueue(), timestampTargets);
 }
 
@@ -704,8 +703,7 @@ void FrameTapePlan::Replay(
             if (backBuffer.IsValid()) {
                 const auto& r = blit->Source.Area;
                 const auto source = imports.Import(blit->Source.Texture);
-                const auto desc = graph.GetTextureDescriptor(backBuffer);
-                OutputPassResources::AddPass(graph, shaders, source, backBuffer, std::min(r.Width, desc->Width), std::min(r.Height, desc->Height), r.MipLevel, true);
+                OutputPassResources::AddPass(graph, shaders, source, backBuffer, r.Width, r.Height, r.MipLevel, true);
             }
         } else {
             const auto& imageCopy = *command.Get<Copy>();

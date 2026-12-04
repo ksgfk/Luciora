@@ -182,7 +182,6 @@ add_library(rayniumruntime SHARED
     src/session/render_channel.cpp include/raynium/session/render_channel.h
     src/session/batch_envelope.cpp include/raynium/session/batch_envelope.h
     src/session/renderer_frontend.cpp include/raynium/session/renderer_frontend.h
-    src/session/surface_submission.cpp include/raynium/session/surface_submission.h
     src/session/buffer_pool.cpp include/raynium/session/buffer_pool.h
     src/session/frame_readbacks.cpp include/raynium/session/frame_readbacks.h
     src/session/timestamp_queries.cpp include/raynium/session/timestamp_queries.h
@@ -198,7 +197,6 @@ add_library(rayniumruntime SHARED
     src/scene/terrain_draw.cpp include/raynium/scene/terrain_draw.h
     src/session/modular_frame_pipeline.cpp include/raynium/session/modular_frame_pipeline.h
     src/session/frame_upload.cpp include/raynium/session/frame_upload.h include/raynium/session/frame_plan.h
-    src/session/render_resources.cpp include/raynium/session/render_resources.h
     src/abi/device_info.cpp include/raynium/abi/device_info.h
     src/session/resource_uploads.cpp include/raynium/session/resource_uploads.h
     src/tape/output_pass.cpp include/raynium/tape/output_pass.h
@@ -246,11 +244,13 @@ if(RAYNIUM_BUILD_TESTS)
     add_executable(test_raynium_terrain
         "${RADRAY_SOURCE_DIR}/modules/runtime/tests/test_fakes.cpp"
         tests/test_terrain_draw.cpp
-        tests/test_surface_submission.cpp
+        tests/test_frame_packet.cpp
+        tests/test_output_pass.cpp
+        src/tape/output_pass.cpp
+        src/session/batch_envelope.cpp
         src/platform/native_surface.cpp
         src/abi/exception.cpp
         src/abi/resource_handles.cpp
-        src/session/surface_submission.cpp
         src/scene/terrain_draw.cpp
         src/session/frame_upload.cpp
         src/scene/terrain_residency.cpp
@@ -263,8 +263,7 @@ if(RAYNIUM_BUILD_TESTS)
         src/shader/render_program.cpp
         src/shader/srp_shader_library.cpp
         src/shader/srp_shader_pack.cpp
-        src/session/resource_uploads.cpp
-        src/session/render_resources.cpp)
+        src/session/resource_uploads.cpp)
     target_compile_features(test_raynium_terrain PRIVATE cxx_std_20)
     target_compile_definitions(test_raynium_terrain PRIVATE RAYNIUM_SHADER_PACK_PATH="${RAYNIUM_ROOT}/build/generated/shader-pack/assets/raynium/raynium/shaders/default.rnsp")
     target_include_directories(test_raynium_terrain PRIVATE include "${RADRAY_SOURCE_DIR}/modules/runtime/tests")
@@ -284,11 +283,42 @@ if(RAYNIUM_BUILD_TESTS)
     gtest_discover_tests(test_raynium_terrain PROPERTIES FIXTURES_REQUIRED raynium_shader_pack)
 endif()
 
-if(RAYNIUM_BUILD_SHADER_TOOLS)
-    add_executable(raynium_shader_pack tools/shader_pack.cpp src/shader/srp_shader_pack.cpp src/shader/shader_pack_compiler.cpp src/abi/exception.cpp)
-    target_include_directories(raynium_shader_pack PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-    target_link_libraries(raynium_shader_pack PRIVATE RadRay::shader yyjson::yyjson)
-    target_compile_features(raynium_shader_pack PRIVATE cxx_std_20)
-    target_compile_options(raynium_shader_pack PRIVATE ${raynium_warnings})
-    set_target_properties(raynium_shader_pack PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+if(NOT RAYNIUM_BUILD_SHADER_TOOLS)
+    set(shader_tool_exclude EXCLUDE_FROM_ALL)
+endif()
+add_executable(raynium_shader_pack ${shader_tool_exclude} tools/shader_pack.cpp src/shader/srp_shader_pack.cpp src/shader/shader_pack_compiler.cpp src/abi/exception.cpp)
+target_include_directories(raynium_shader_pack PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(raynium_shader_pack PRIVATE RadRay::shader yyjson::yyjson)
+target_compile_features(raynium_shader_pack PRIVATE cxx_std_20)
+target_compile_options(raynium_shader_pack PRIVATE ${raynium_warnings})
+set_target_properties(raynium_shader_pack PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+set(output_pack "${CMAKE_CURRENT_BINARY_DIR}/generated/output.rnsp")
+set(output_header "${CMAKE_CURRENT_BINARY_DIR}/generated/raynium/output_shader.inc")
+add_custom_command(OUTPUT "${output_header}"
+    BYPRODUCTS "${output_pack}"
+    COMMAND raynium_shader_pack --root "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+        --include "${RADRAY_SOURCE_DIR}/shaderlib" --descriptor "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/output.shader.json"
+        --output "${output_pack}" --standalone raynium:output
+    COMMAND "${CMAKE_COMMAND}" "-DINPUT=${output_pack}" "-DOUTPUT=${output_header}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_shader.cmake"
+    DEPENDS raynium_shader_pack radray_shader_worker shaders/ui/output.shader.json shaders/ui/output.hlsl
+        shaders/screen.hlsli "${RADRAY_SOURCE_DIR}/shaderlib/core/platform.hlsli" cmake/embed_shader.cmake
+    VERBATIM)
+add_custom_target(raynium_output_shader DEPENDS "${output_header}")
+add_dependencies(rayniumruntime raynium_output_shader)
+if(RAYNIUM_BUILD_TESTS)
+    set(legacy_output "${CMAKE_CURRENT_BINARY_DIR}/generated/legacy_output.rnsp")
+    add_custom_command(OUTPUT "${legacy_output}"
+        COMMAND raynium_shader_pack --root "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders"
+            --include "${CMAKE_CURRENT_SOURCE_DIR}/shaders" --include "${RADRAY_SOURCE_DIR}/shaderlib"
+            --descriptor "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/output.shader.json"
+            --output "${legacy_output}" --standalone raynium:output
+        DEPENDS raynium_shader_pack radray_shader_worker tests/shaders/ui/output.hlsl
+            shaders/ui/output.shader.json shaders/screen.hlsli "${RADRAY_SOURCE_DIR}/shaderlib/core/platform.hlsli"
+        VERBATIM)
+    add_custom_target(raynium_legacy_output DEPENDS "${legacy_output}")
+    add_dependencies(test_raynium_terrain raynium_output_shader raynium_legacy_output)
+    target_compile_definitions(test_raynium_terrain PRIVATE
+        RAYNIUM_LEGACY_OUTPUT_PATH="${legacy_output}" RAYNIUM_OUTPUT_PATH="${output_pack}")
+    target_include_directories(test_raynium_terrain PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 endif()

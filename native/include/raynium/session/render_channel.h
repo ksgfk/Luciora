@@ -11,8 +11,9 @@ class BatchEnvelope;
 
 class RenderChannel final {
 public:
-    static radray::unique_ptr<RenderChannel> Create();
+    static radray::unique_ptr<RenderChannel> Create(bool inlineExecution);
     ~RenderChannel();
+    bool IsInline() const noexcept;
     bool HasCapacity() const;
     void Publish(BatchEnvelope& batch);
     static void PumpSentMessages() noexcept;

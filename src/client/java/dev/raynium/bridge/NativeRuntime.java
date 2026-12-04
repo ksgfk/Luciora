@@ -13,12 +13,12 @@ public final class NativeRuntime implements AutoCloseable {
     private boolean closed;
     private NativeRenderer renderer;
 
-    NativeRuntime(NativeEnvironment environment, NativeBindings bindings, Logger logger) {
+    NativeRuntime(NativeEnvironment environment, NativeBindings bindings, NativeSurface surface, Logger logger) {
         this.environment = environment;
         this.bindings = bindings;
         this.logger = logger;
         try {
-            handle = bindings.createRuntime();
+            handle = bindings.createRuntime(surface);
             logger.info("Raynium runtime created: owner={}", Thread.currentThread().getName());
         } catch (RuntimeException | Error failure) {
             if (!handle.equals(MemorySegment.NULL))

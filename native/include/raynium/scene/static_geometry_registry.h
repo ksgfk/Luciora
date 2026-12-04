@@ -36,6 +36,7 @@ public:
     bool Remove(int32_t meshId);
     const StaticMesh* Find(int32_t meshId) const noexcept;
     bool PrepareQuadIndices(TerrainResidency& terrain, radray::FrameSlot& slot, std::pmr::vector<GeometryUpload>& uploads);
+    bool HasPending() const noexcept { return !_pendingUploads.empty() || !_retired.empty(); }
     void FlushPending(radray::FrameSlot& slot, std::pmr::vector<GeometryUpload>& uploads);
     void MeasureGeometry(rn_frame_metrics& metrics) const noexcept;
     void Reset() noexcept;

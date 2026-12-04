@@ -31,7 +31,7 @@ final class RayniumGpuDeviceBackend implements GpuDeviceBackend {
     final RayniumCommandEncoderBackend encoder;
     final DeviceInfo info;
     final int maxPushBytes;
-    RayniumGpuSurfaceBackend activeSurface;
+    RayniumWindowSurface activeSurface;
     private final int maxArrayLayers;
     private final boolean debug;
     RayniumGpuDeviceBackend(NativeRuntime runtime, NativeRenderer renderer, boolean debug) {
@@ -53,8 +53,8 @@ final class RayniumGpuDeviceBackend implements GpuDeviceBackend {
         encoder = new RayniumCommandEncoderBackend(renderer, caps.hostCoherentAtomSize());
     }
     @Override
-    public RayniumGpuSurfaceBackend createSurface(long window, BooleanSupplier iconified) {
-        return new RayniumGpuSurfaceBackend(this, window, iconified);
+    public RayniumWindowSurface createSurface(long window, BooleanSupplier iconified) {
+        return new RayniumWindowSurface(this, window, iconified);
     }
     @Override
     public RayniumCommandEncoderBackend createCommandEncoder() {

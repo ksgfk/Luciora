@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 import com.mojang.blaze3d.buffers.Std140Builder;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.device.GpuSurface.PresentMode;
 import dev.raynium.client.renderpearl.CommandTape;
 import dev.raynium.client.renderpearl.CommandTape.Region;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
@@ -41,8 +42,8 @@ class NativeCommandTapeTest {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode())) {
             var empty = MemorySegment.NULL;
-            try (var first = renderer.enqueueFrame(empty, empty, empty, null, List.of(), false, false, empty, empty);
-                 var second = renderer.enqueueFrame(empty, empty, empty, null, List.of(), false, false, empty, empty)) {
+            try (var first = renderer.enqueueFrame(empty, empty, empty, null, MemorySegment.NULL, false, false, empty, empty);
+                 var second = renderer.enqueueFrame(empty, empty, empty, null, MemorySegment.NULL, false, false, empty, empty)) {
                 assertEquals(1, first.sequence());
                 assertEquals(2, second.sequence());
                 var before = first.snapshot();
@@ -57,7 +58,7 @@ class NativeCommandTapeTest {
                 });
                 callbacks.recyclers.add(() -> events.add("first recycled"));
                 var next = renderer.trackBatch(1, callbacks, () -> events.add("first consumed"), () -> fail("First batch failed"));
-                renderer.syncWorkerState(new NativeRenderer.Progress(1, 0, 0, 0, 0, 0, 0, 0));
+                renderer.syncWorkerState(new NativeRenderer.Progress(1, 0, 0, 0, 0));
                 assertEquals(List.of("first consumed"), events);
                 next.completed.add(() -> events.add("second completed"));
                 renderer.trackBatch(2, next, () -> events.add("second consumed"), () -> fail("Second batch failed"));
@@ -84,7 +85,7 @@ class NativeCommandTapeTest {
             upload.set(ValueLayout.JAVA_INT, 40, 16);
             var rgba = arena.allocate(64, 8);
             for (int i = 0; i < 4; ++i)
-                assertTrue(renderer.submitFrame(upload, rgba, MemorySegment.NULL, null, List.of(), true).success());
+                assertTrue(renderer.submitFrame(upload, rgba, MemorySegment.NULL, null, MemorySegment.NULL, true).success());
             renderer.flush();
             var samples = new ArrayList<long[]>();
             renderer.drainTelemetry(record -> samples.add(record.asSlice(136).toArray(ValueLayout.JAVA_LONG)));
@@ -107,11 +108,11 @@ class NativeCommandTapeTest {
     void offscreenAndPresentedBatchesRetireSeparatelyAtAbiStride(NativeEnvironment.Backend backend) throws Throwable {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode()); var arena = Arena.ofConfined();
-             var window = new NativeSwapchainTest.Window(); var chain = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeWindowSurfaceTest.Window(); var chain = window.attach(renderer, 64, 32, PresentMode.IMMEDIATE);
              var color = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.READBACK | NativeTexture.ATTACHMENT)) {
             var handle = NativeTestSupport.handle(renderer);
             var batch = arena.allocate(NativeBindings.BATCH_BYTES, 8);
-            var result = arena.allocate(56, 8);
+            var result = arena.allocate(NativeBindings.SUBMIT_BYTES, 8);
             batch.set(ValueLayout.JAVA_INT, 0, NativeBindings.BATCH_BYTES);
             assertEquals(0, (int)renderer.bindings.submitFrame.invokeExact(handle, batch, result)); // Unmeasured warmup.
             var clear = arena.allocate(56, 8);
@@ -122,9 +123,9 @@ class NativeCommandTapeTest {
             clear.set(ValueLayout.JAVA_INT, 36, 4);
             clear.set(ValueLayout.JAVA_FLOAT, 52, 1);
             var empty = MemorySegment.NULL;
-            assertEquals(2, renderer.submitFrame(clear, empty, empty, null, List.of(), true).sequence());
+            assertEquals(2, renderer.submitFrame(clear, empty, empty, null, MemorySegment.NULL, true).sequence());
             var blit = arena.allocateFrom(ValueLayout.JAVA_LONG, (24L << 32) | 6, color.handle(), 0);
-            assertEquals(3, renderer.submitFrame(blit, empty, empty, chain, List.of(), true).sequence());
+            assertEquals(3, renderer.submitFrame(blit, empty, empty, chain.state(), MemorySegment.NULL, true).sequence());
             renderer.flush();
             var records = arena.allocate(2L * NativeBindings.TELEMETRY_BYTES, 8);
             var count = arena.allocate(ValueLayout.JAVA_INT);
@@ -156,29 +157,27 @@ class NativeCommandTapeTest {
             var raw = renderer.bindings.submitFrame;
             var handle = NativeTestSupport.handle(renderer);
             var batch = arena.allocate(NativeBindings.BATCH_BYTES, 8);
-            var result = arena.allocate(56, 8);
+            var result = arena.allocate(NativeBindings.SUBMIT_BYTES, 8);
             assertEquals(1, (int)raw.invokeExact(handle, batch, result));
             batch.set(ValueLayout.JAVA_INT, 0, NativeBindings.BATCH_BYTES);
-            batch.set(ValueLayout.ADDRESS, 8, handle);
-            assertEquals(1, (int)raw.invokeExact(handle, batch, result));
-            batch.set(ValueLayout.ADDRESS, 8, MemorySegment.NULL);
+            assertEquals(1, (int)raw.invokeExact(handle, MemorySegment.NULL, result));
             assertEquals(0, (int)raw.invokeExact(handle, batch, result));
             assertEquals(1, result.get(ValueLayout.JAVA_LONG, 0));
             var bad = arena.allocate(8, 8);
             bad.set(ValueLayout.JAVA_INT, 0, -1);
             bad.set(ValueLayout.JAVA_INT, 4, 8);
-            batch.set(ValueLayout.ADDRESS, 16, bad);
-            batch.set(ValueLayout.JAVA_LONG, 24, 8);
+            batch.set(ValueLayout.ADDRESS, 24, bad);
+            batch.set(ValueLayout.JAVA_LONG, 32, 8);
             assertEquals(0, (int)raw.invokeExact(handle, batch, result));
             assertEquals(2, result.get(ValueLayout.JAVA_LONG, 0));
             var progress = arena.allocate(NativeBindings.WAIT_BYTES, 8);
             assertEquals(1, (int)renderer.bindings.flushRenderer.invokeExact(handle, progress));
-            assertEquals(2, progress.get(ValueLayout.JAVA_INT, 44));
-            batch.set(ValueLayout.ADDRESS, 16, MemorySegment.NULL);
-            batch.set(ValueLayout.JAVA_LONG, 24, 0);
+            assertEquals(2, progress.get(ValueLayout.JAVA_INT, 32));
+            batch.set(ValueLayout.ADDRESS, 24, MemorySegment.NULL);
+            batch.set(ValueLayout.JAVA_LONG, 32, 0);
             assertEquals(1, (int)raw.invokeExact(handle, batch, result));
             assertEquals(0, result.get(ValueLayout.JAVA_LONG, 0));
-            assertEquals(2, result.get(ValueLayout.JAVA_INT, 52));
+            assertEquals(2, result.get(ValueLayout.JAVA_INT, 40));
         }
     }
 
@@ -298,7 +297,7 @@ class NativeCommandTapeTest {
             var result = tape.submit();
             assertTrue(result.success());
             assertEquals(1, result.sequence());
-            assertEquals(3, result.outcome());
+            assertEquals(0, result.progress().presented());
             assertTrue(fence.awaitCompletion(-1));
             assertTrue(fence.awaitCompletion(0));
             var before = renderer.pollCapture(101).orElseThrow();
@@ -330,15 +329,15 @@ class NativeCommandTapeTest {
             commands.set(ValueLayout.JAVA_INT, 36, 8);
             var desc = arena.allocate(NativeBindings.BATCH_BYTES, 8);
             desc.set(ValueLayout.JAVA_INT, 0, NativeBindings.BATCH_BYTES);
-            desc.set(ValueLayout.ADDRESS, 16, commands);
-            desc.set(ValueLayout.JAVA_LONG, 24, commands.byteSize());
-            var result = arena.allocate(56, 8);
+            desc.set(ValueLayout.ADDRESS, 24, commands);
+            desc.set(ValueLayout.JAVA_LONG, 32, commands.byteSize());
+            var result = arena.allocate(NativeBindings.SUBMIT_BYTES, 8);
             var progress = arena.allocate(NativeBindings.WAIT_BYTES, 8);
             var handle = NativeTestSupport.handle(renderer);
             assertEquals(0, (int)renderer.bindings.submitFrame.invokeExact(handle, desc, result));
             assertEquals(1, result.get(ValueLayout.JAVA_LONG, 0));
             assertEquals(1, (int)renderer.bindings.flushRenderer.invokeExact(handle, progress));
-            assertEquals(2, progress.get(ValueLayout.JAVA_INT, 44));
+            assertEquals(2, progress.get(ValueLayout.JAVA_INT, 32));
             assertThrows(IllegalStateException.class, () -> renderer.submitFrame(MemorySegment.NULL, MemorySegment.NULL, null));
         }
     }
@@ -346,21 +345,21 @@ class NativeCommandTapeTest {
     @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void consecutiveSurfaceBlitsRetireAcrossFrameSlots(NativeEnvironment.Backend backend) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
-             var window = new NativeSwapchainTest.Window(); var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var surface = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeWindowSurfaceTest.Window(); var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var surface = window.attach(renderer, 64, 32, PresentMode.IMMEDIATE);
              var texture = renderer.createTexture(64, 32, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK)) {
             long lastSequence = 0;
             for (int i = 0; i < 8; i++) {
                 try (var tape = new CommandTape(renderer)) {
                     tape.clearColor(new Region(texture, 0, 0, 0, 0, 64, 32), i / 7.0f, 0, 0, 1);
-                    tape.blitToSurface(texture, 0, surface);
+                    tape.blitToSurface(texture, 0, surface.state());
                     var batch = tape.submit();
                     assertTrue(batch.success());
                     assertEquals(++lastSequence, batch.sequence());
                 }
             }
-            int outcome = renderer.flush();
-            assertTrue(outcome == 0 || outcome == 4, "surface outcome " + outcome);
+            long presented = renderer.flush().presented();
+            assertTrue(presented > 0);
             assertTrue(renderer.awaitSubmission(lastSequence, -1));
         }
     }
@@ -368,22 +367,22 @@ class NativeCommandTapeTest {
     @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void surfaceBlitUsesOnlyItsOwningBatch(NativeEnvironment.Backend backend) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
-             var window = new NativeSwapchainTest.Window(); var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var surface = renderer.createSwapchain(window.surface, 64, 32, NativeSwapchain.PresentMode.IMMEDIATE);
+             var window = new NativeWindowSurfaceTest.Window(); var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var surface = window.attach(renderer, 64, 32, PresentMode.IMMEDIATE);
              var texture = renderer.createTexture(32, 16, 2, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var pre = new CommandTape(renderer); var display = new CommandTape(renderer); var post = new CommandTape(renderer)) {
             pre.clearColor(new Region(texture, 1, 0, 0, 0, 16, 8), 1, 0, 0, 1);
-            assertEquals(3, pre.submit().outcome());
-            display.blitToSurface(texture, 1, surface);
+            assertEquals(0, pre.submit().progress().presented());
+            display.blitToSurface(texture, 1, surface.state());
             var shown = display.submit();
             assertTrue(shown.success());
             assertEquals(2, shown.sequence());
-            int outcome = renderer.flush();
-            assertTrue(outcome == 0 || outcome == 4, "surface outcome " + outcome);
+            long presented = renderer.flush().presented();
+            assertTrue(presented > 0);
             post.captureColor(new Region(texture, 1, 0, 0, 0, 1, 1), 103);
             var after = post.submit();
             assertEquals(3, after.sequence());
-            assertEquals(outcome, renderer.flush());
+            assertEquals(presented, renderer.flush().presented());
             assertTrue(renderer.awaitSubmission(after.sequence(), -1));
             assertArrayEquals(new byte[] {-1, 0, 0, -1}, renderer.pollCapture(103).orElseThrow().rgba());
         }

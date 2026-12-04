@@ -33,7 +33,7 @@ public final class RayniumGpuBackend implements GpuBackend {
         try {
             config = RayniumConfig.load(gameDir);
             var payload = new NativeLibraryLocator(gameDir, loader.getModContainer("raynium").orElseThrow()).locate().orElseThrow();
-            environment = new NativeEnvironment(payload, backend, config.rhiValidation(), LoggerFactory.getLogger("raynium"));
+            environment = new NativeEnvironment(payload, backend, config.rhiValidation(), config.singleThread(), LoggerFactory.getLogger("raynium"));
         } catch (IOException | RuntimeException failure) {
             config = null;
             var error = new BackendCreationException("Cannot load Raynium: " + failure.getMessage(), BackendCreationException.Reason.PLATFORM_ERROR);
@@ -49,7 +49,19 @@ public final class RayniumGpuBackend implements GpuBackend {
 
     @Override
     public GpuDevice createDevice(GpuDebugOptions options) {
-        var runtime = environment.createRuntime();
+        dev.raynium.bridge.NativeRuntime runtime;
+        if (backend == NativeEnvironment.Backend.VULKAN) {
+            long window = SDLVideo.SDL_CreateWindow("", 1, 1, SDLVideo.SDL_WINDOW_HIDDEN);
+            if (window == 0)
+                throw new IllegalStateException("Cannot create Vulkan probe window: " + org.lwjgl.sdl.SDLError.SDL_GetError());
+            try {
+                runtime = environment.createRuntime(SdlNativeSurface.resolve(window, () -> false).nativeSurface());
+            } finally {
+                SDLVideo.SDL_DestroyWindow(window);
+            }
+        } else {
+            runtime = environment.createRuntime();
+        }
         try {
             var renderer = runtime.createRenderer(BuiltinShaderPack.load(), config.terrainSubmission());
             try {

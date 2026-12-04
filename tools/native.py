@@ -16,7 +16,7 @@ import zipfile
 from build_dependencies import enabled_packages
 from host_platform import HOST, PLATFORMS, add_toolchain_option, native_environment, run
 
-ABI_VERSION = 35
+ABI_VERSION = 36
 RADRAY_SHADER_HEADERS = ('core/platform', 'core/math', 'core/frame', 'core/color', 'lighting/lights',
                          'bsdf/fresnel', 'bsdf/principled', 'bsdf/microfacet')
 
@@ -61,7 +61,7 @@ def checked_dependencies(dll, environment, config):
                 'rn_replace_shader_packs', 'rn_set_active_world_renderer',
                 'rn_register_material', 'rn_destroy_material', 'rn_register_pipeline', 'rn_destroy_pipeline', 'rn_create_buffer', 'rn_destroy_buffer', 'rn_create_query_pool', 'rn_destroy_query_pool', 'rn_sync_query_pool',
                 'rn_query_device_info', 'rn_wait_submit', 'rn_submit_frame', 'rn_flush_renderer', 'rn_drain_telemetry',
-                'rn_create_swapchain', 'rn_resize_swapchain', 'rn_destroy_swapchain',
+                'rn_attach_surface', 'rn_detach_surface',
                 'rn_create_texture', 'rn_upload_texture', 'rn_destroy_texture', 'rn_poll_capture',
                 'rn_upsert_model_mesh', 'rn_remove_model_mesh'}
     if actual != expected:

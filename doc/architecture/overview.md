@@ -9,13 +9,13 @@ MC 26.3 负责窗口生命周期、世界更新、帧图和资源管理。Rayniu
 | 从哪里开始 | 数据流与职责 |
 | --- | --- |
 | `RayniumConfig`、`RayniumBackendMixin`、`RayniumGpuBackend` | 视频设置保存下次启动的后端，仅选择 Raynium 时加载渲染 Mixin。Raynium 在加载后端时读取配置并初始化环境，随后创建设备和 renderer。原版参考入口仅加载测试模组并优先选择 Vulkan。 |
-| `RayniumGpuDevice`、`RayniumPrograms`、`BuiltinShaderPack` | 从实际设备取得能力，后台准备着色器及内置伴生实例化变体，在设备线程注册每条管线的固定状态。 |
+| `RayniumGpuDevice`、`RayniumWindowSurface`、`RayniumPrograms`、`BuiltinShaderPack` | 从实际设备取得能力，窗口壳采样 SDL 尺寸与可见性。后台准备着色器及内置伴生实例化变体，在设备线程注册每条管线的固定状态。 |
 | `FrontendCommandEncoder`、`FrontendRenderPass` | 原版校验和整理绑定。后端将即时绘制、纹理操作、时间戳、世界锚点与上屏写入命令带。驻留地形、常驻实例和动态世界几何通过同批次的结构化描述符提交。 |
 | `RetainedTerrain`、`TerrainFeature` | 拦截原版地形暂存写入与二次准备。世界帧描述符持有地形视图，供 C++ 各阶段按页直接或间接绘制。 |
 | `WorldDrawCollector`、`VanillaRenderer`、`TestUrpRenderer` | Java 按队列采集世界绘制和附件引用。内置 C++ 渲染器编排世界 RDG，世界外命令带在同一个图中执行。 |
 | `RetainedModelManager`、`ModelFastTrack`、`ParticleFastTrack`、`ShadowFastTrack`、`world_features` | 在主世界准备绘制组时检查模型、粒子和阴影的管线来源及伴生变体，执行合格组时录入实例数据。使用改进透明度的阴影组还检查三个 OIT 阶段。[Minecraft 接入](minecraft-integration.md) |
 | `RayniumTelemetry`、`ClientFrameEvent`、`TerrainFrameEvent` | 位于 `dev.raynium.diagnostics` 的底层观测设施，承载 JFR 帧事件和零分配遥测回调，供核心层无耦合上报给可选测试驱动。 |
-| `RenderChannel`、`TapeCompiler`、`ModularFramePipeline` | 双槽批次通过单生产者单消费者通道提交，在帧槽内编译命令并按序构建 RadRay RDG，管理帧槽、资源在途寿命、Fence、读回及呈现。 |
+| `RenderChannel`、`TapeCompiler`、`ModularFramePipeline` | 双槽批次默认在渲染线程消费，也支持内联执行。预编译后交给 RadRay 帧图与 `SurfacePresenter`，按 GPU 票据发布读回。 |
 | `HarnessClient`、`VisualValidation`、`BenchmarkSession`（`src/harness`） | 独立开发/测试模组通过 `RayniumHarnessBridge` 可选对接核心，在原版或 Raynium 后端采集截图和性能数据。Python 驱动比较各次运行的截图。 |
 
 ## 文档索引

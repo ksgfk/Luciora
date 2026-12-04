@@ -186,15 +186,15 @@ public final class RayniumGpuDevice implements GpuDevice, AutoCloseable {
     }
     @Override
     public GpuSurface createSurface(long window, BooleanSupplier iconified) {
-        return backend.createSurface(window, iconified).frontend();
+        return backend.createSurface(window, iconified);
     }
 
-    public void drainSurface() {
-        backend.renderer.drainSurface();
+    public void windowClosing(long window) {
+        if (backend.activeSurface != null)
+            backend.activeSurface.windowClosing(window);
     }
 
     public void beforeWindowModeChange(long window) {
-        drainSurface();
         if (backend.activeSurface != null)
             backend.activeSurface.windowModeChanging(window);
     }

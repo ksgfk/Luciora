@@ -37,6 +37,7 @@
 | 2026-11-29 | [SPIR-V IL 零正则 GLSL 转译、`POINTS` 点精灵全契约与第三方 Mod 兼容加固计划](2026-11-29-spirv-il-glsl-compat-and-mod-gate-plan.md)：确定在启动正式 URP 前优先打穿视觉特效类与非地形侵入型优化类 Mod 兼容基座（`P1`～`P4` + `M1`～`M4`）；在 Java 侧引入无外部依赖的 SPIR-V 二进制 IL 变换器（死 Varying 裁剪、采样器拆分、UBO/PushConstant `uint4[]` 字加载降级与入口包装），落地“Vulkan 原生 SPIR-V 直通 + D3D12 经 SPIRV-Cross 纯 API 转 HLSL 编 DXIL”并扩展 `CompileShaderPack` 组装双目标 `.rnsp` v2（缓存升至 `v4`），以 100% 清零 `GlslTranslator` 正则与 `#define` 宏污染；通过 `space3` `RnDrawParams`（真实 Pass 尺寸与对齐余数）及 `ByteAddressBuffer` 顶点/索引拉取统一支持非 `POINTS` `gl_PointSize` 吸收、解耦 `Globals`、`gl_PointCoord`、多槽步进与任意 `drawIndexed` 点绘制；放开 RenderPearl 26.3 的 `2DArray`、`CubeArray`、`[iu]sampler*` 与深度采样，并设立合成全特性单测矩阵与 26.3 代表性 Mod 实机验证门禁；归档时尚未实施。 |
 | 2026-12-01 | [Linux 适配与跨平台工程化迁移计划](2026-12-01-linux-and-cross-platform-engineering-plan.md)：对接 RadRay 2026-12-01 Linux 跨平台基线与 DXC `1.9.2609.radray.4` 经逐项对齐定稿；确立 C++ `raynium::platform`、Java `NativePlatform` 与 Python `host_platform` 三层平台抽象，C ABI v33 同构表面（Java SDL 层按需转 XCB）与 `RN_BATCH_SKIP_PRESENT` 随批有序跳过呈现，新增 `SPIRV-Reflect` 锁文件与恢复脚本，Linux `gcc`/`clang` 统一独立前缀 `-fPIC`/`-fno-gnu-unique`/`mimalloc` 非覆盖动态 TLS 构建，支持单平台后缀包与多平台合并包，并同步统一跨平台 `raynium_queue_gate`、JUnit 测试与跑图/视觉脚本；归档时尚未实施。 |
 | 2026-12-01 | [协同上游 RadRay 的跨平台架构去补丁化收敛计划](2026-12-01-radray-coevolution-cross-platform-convergence-plan.md)：复盘 ABI 33 Linux 适配中的外围补丁并经两轮逐项对齐定稿；协同上游统一无劫持静态 `mimalloc`（链入动态库时自动开启 `mi_option_destroy_on_exit` 回收 2 GiB `page_map` 与 Arena）+ Windows `/MD`、`/MDd` 动态运行库（移除本地平行依赖构建工程与 `module_allocator.c`）、切换至 `radray_shader_worker` 子进程隔离编译（删除 Linux `seccomp` 线程补丁，主进程零加载 `dxcompiler`）、对接 `radray_dxc` ABI 6 内置 `SPIRV-Tools` 预编译 SPIR-V 导入并复用 Schema 10 布局合并（清退独立 `SPIRV-Reflect` 锁文件与手工反射）、升级 C ABI v34 新增 `RN_SURFACE_XLIB` 直连 SDL3 X11 `Display*`（移除 Java `libX11-xcb.so.1` 加载并由上游 `SwapChain::SetPresentable` 统一接管不可呈现与 Wayland 恢复状态机），以及用主机端 `Fence::Signal` 统一跨平台 `queue_gate` 并极简化 `raynium::platform`（`R1`～`R4`）；归档时尚未实施。 |
+| 2026-12-04 | [窗口接管与帧循环重构修订计划](2026-12-04-frameloop-redesign-plan.md) 记录 D1 至 D6 的窗口接入、双槽借用、呈现、读回与验收条件。 |
 
 ## 源码调查与早期上下文
 
@@ -56,6 +57,7 @@
 
 | 记录日期 | 内容 |
 | --- | --- |
+| 2026-12-04 | [窗口接管与帧循环重构实施及验收](2026-12-04-frameloop-redesign-implementation.md) 记录 ABI 36 的落地修正、旧输出材质像素回归、GPU 完成水位及 Windows 双后端和 Linux 双窗口协议的验证结果。 |
 | 2026-12-01 | [Linux 跨平台实施与换机交接](2026-12-01-linux-cross-platform-implementation-handoff.md) 记录 ABI v33、双端验收结果、DXC 与分配器修复，以及待复测的 X11/Wayland 交换链。 |
 | 2026-11-29 | [三层世界渲染与 Native 模块化实施记录](2026-11-29-three-tier-world-rdg-implementation.md) 记录 ABI 31、六子域、真实游戏探针、原存档零线性溢出和仍待验收的像素门槛。 |
 | 2026-11-29 | [三层世界渲染视觉验收复查](2026-11-29-three-tier-world-rdg-visual-followup.md) 记录风灵待机动画与 GUI 图集夹具补采，以及苦力怕后处理和世界边界差分。 |

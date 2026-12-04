@@ -42,7 +42,10 @@ public:
             // then drain the mailbox before servicing that barrier.
             auto* barrier = BarrierSlotPtr.load(std::memory_order_acquire);
             if (auto* batch = QueuedBatch.exchange(nullptr, std::memory_order_acq_rel)) {
-                SignalProgress();
+                auto release = radray::MakeScopeGuard([this]() noexcept {
+                    Busy.store(false, std::memory_order_release);
+                    SignalProgress();
+                });
                 batch->Frontend->Consume(*batch);
                 continue;
             }
@@ -83,13 +86,15 @@ public:
     radray::unique_ptr<platform::ThreadEvent> Progress;
     radray::unique_ptr<platform::ThreadEvent> Wake;
     alignas(64) std::atomic<BatchEnvelope*> QueuedBatch{};
+    std::atomic<bool> Busy{};
     std::atomic<BarrierSlot*> BarrierSlotPtr{};
     std::function<bool()> Poll;
     std::atomic<bool> Stopping{};
     alignas(64) std::atomic<uint32_t> ProgressWaiters{};
 };
 
-radray::unique_ptr<RenderChannel> RenderChannel::Create() {
+radray::unique_ptr<RenderChannel> RenderChannel::Create(bool inlineExecution) {
+    if (inlineExecution) return radray::unique_ptr<RenderChannel>(new RenderChannel({}, {}));
     auto progress = platform::ThreadEvent::Create();
     auto wake = platform::ThreadEvent::Create();
     if (!progress || !wake) return {};
@@ -107,6 +112,7 @@ RenderChannel::RenderChannel(radray::unique_ptr<State> state, std::thread worker
     : _state(std::move(state)), _worker(std::move(worker)) {}
 
 RenderChannel::~RenderChannel() {
+    if (IsInline()) return;
     _state->Stopping.store(true, std::memory_order_release);
     _state->Wake->Signal();
     _worker.join();
@@ -116,16 +122,24 @@ void RenderChannel::PumpSentMessages() noexcept {
     platform::PumpFrontendMessages();
 }
 
+bool RenderChannel::IsInline() const noexcept { return !_state; }
+
 bool RenderChannel::HasCapacity() const {
-    return !_state->QueuedBatch.load(std::memory_order_acquire);
+    return IsInline() || !_state->Busy.load(std::memory_order_acquire);
 }
 
 void RenderChannel::Publish(BatchEnvelope& batch) {
+    if (IsInline()) {
+        batch.Frontend->Consume(batch);
+        return;
+    }
+    _state->Busy.store(true, std::memory_order_release);
     if (_state->QueuedBatch.exchange(&batch, std::memory_order_release)) RADRAY_ABORT("Render mailbox occupied");
     _state->Wake->Signal();
 }
 
 bool RenderChannel::Barrier(std::function<bool()> task) {
+    if (IsInline()) return task();
     State::BarrierSlot slot{&task, false};
     _state->BarrierSlotPtr.store(&slot, std::memory_order_release);
     _state->Wake->Signal();
@@ -134,14 +148,14 @@ bool RenderChannel::Barrier(std::function<bool()> task) {
 }
 
 bool RenderChannel::WaitUntil(const std::function<bool()>& ready, int64_t timeoutNs) {
-    return _state->Wait(ready, timeoutNs);
+    return IsInline() ? ready() : _state->Wait(ready, timeoutNs);
 }
 
 void RenderChannel::NotifyProgress() {
-    _state->SignalProgress();
+    if (_state) _state->SignalProgress();
 }
 
 void RenderChannel::SetIdlePoll(std::function<bool()> poll) {
-    _state->Poll = std::move(poll);
+    if (_state) _state->Poll = std::move(poll);
 }
 }  // namespace raynium

@@ -10,7 +10,7 @@
 #include <radray/runtime/gpu_resource.h>
 #include <radray/runtime/rdg.h>
 #include <radray/types.h>
-#include <raynium/session/render_resources.h>
+#include <raynium/bridge.h>
 #include <raynium/abi/resource_handles.h>
 #include <raynium/shader/srp_shader_library.h>
 

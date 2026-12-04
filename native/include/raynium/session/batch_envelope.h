@@ -10,7 +10,6 @@
 
 namespace raynium {
 class RendererFrontend;
-class Swapchain;
 
 class BatchEnvelope final {
 public:
@@ -20,7 +19,6 @@ public:
 
     rn_batch_desc Batch{};
     RendererFrontend* Frontend{};
-    Swapchain* Target{};
     uint64_t Sequence{};
     PendingResourceOps Resources;
     radray::vector<ShadowWrite> Shadows;

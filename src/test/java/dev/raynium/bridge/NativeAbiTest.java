@@ -57,7 +57,7 @@ class NativeAbiTest {
 
     @Test
     void environmentRejectsUnknownFlagsAndAllowsRetry() throws Throwable {
-        abi.envDesc.set(ValueLayout.JAVA_INT, 8, 2);
+        abi.envDesc.set(ValueLayout.JAVA_INT, 8, 4);
         assertEquals(1, abi.initEnv(abi.envDesc));
 
         abi.envDesc.set(ValueLayout.JAVA_INT, 8, 0);

@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.renderpearl.api.device.GpuSurface.PresentMode;
 import com.mojang.renderpearl.api.pipeline.PolygonMode;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import dev.raynium.client.renderpearl.CommandTape;
@@ -484,10 +485,10 @@ class NativeShaderResourcesTest {
     @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void replacesMountedOutputAcrossSubmittedFrames(NativeEnvironment.Backend backend) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(game), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(logs));
-             var window = new NativeSwapchainTest.Window();
+             var window = new NativeWindowSurfaceTest.Window();
              var runtime = env.createRuntime();
              var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var chain = renderer.createSwapchain(window.surface, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE);
+             var chain = window.attach(renderer, 640, 360, PresentMode.IMMEDIATE);
              var stream = getClass().getResourceAsStream("/" + NativeShaderPack.DEFAULT_SRP)) {
             var output = NativeShaderPack.readSrp(stream);
             for (int i = 0; i < 6; ++i) {
@@ -495,7 +496,7 @@ class NativeShaderResourcesTest {
                 if (i == 1)
                     assertThrows(IllegalStateException.class, () -> renderer.replaceShaderPacks(List.of(output, output)));
                 window.pump();
-                assertEquals(0, NativeTestSupport.blit(renderer, chain));
+                assertTrue(NativeTestSupport.blit(renderer, chain));
             }
         }
     }

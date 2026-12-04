@@ -20,7 +20,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
-import java.util.function.IntConsumer;
 /** Owner-thread frontend for the renderer and its asynchronous submission stream. */
 public final class NativeRenderer implements AutoCloseable {
     public static final int WORLD_FRAME_BYTES = 448;
@@ -59,19 +58,19 @@ public final class NativeRenderer implements AutoCloseable {
 
     public static final int RGSS = 1, IMPROVED_TRANSPARENCY = 4, WIREFRAME = 128, REUSE_VISIBLE = 256, REUSE_INSTANCES = 512, INSTANCE_POOL = 1024;
     public record Capture(int width, int height, byte[] rgba) {}
-    public record Progress(long consumed, long submitted, long completed, long presented, int generation, int recovery, int outcome, int flags) {
+    public record SurfaceState(int width, int height, int flags) {
+        public static final int VISIBLE = 1, VSYNC = 2, ALLOW_TEARING = 4, RECREATE = 8;
+    }
+
+    public record Progress(long consumed, long submitted, long completed, long presented, int flags) {
         static Progress read(MemorySegment memory, long offset) {
-            return new Progress(memory.get(JAVA_LONG, offset), memory.get(JAVA_LONG, offset + 8), memory.get(JAVA_LONG, offset + 16),
-                                memory.get(JAVA_LONG, offset + 24), memory.get(JAVA_INT, offset + 32), memory.get(JAVA_INT, offset + 36),
-                                memory.get(JAVA_INT, offset + 40), memory.get(JAVA_INT, offset + 44));
+            return new Progress(memory.get(JAVA_LONG, offset), memory.get(JAVA_LONG, offset + 8),
+                                memory.get(JAVA_LONG, offset + 16), memory.get(JAVA_LONG, offset + 24), memory.get(JAVA_INT, offset + 32));
         }
     }
     public record SubmitResult(long sequence, boolean success, Progress progress) {
         public boolean deviceLost() {
             return (progress.flags() & 1) != 0;
-        }
-        public int outcome() {
-            return progress.outcome();
         }
     }
     public record WaitResult(long completedSequence, boolean success, boolean deviceLost) {}
@@ -89,8 +88,22 @@ public final class NativeRenderer implements AutoCloseable {
         public SubmitResult snapshot() {
             return new SubmitResult(sequence(), success, Progress.read(result, 8));
         }
+        public void reclaimStorage() {
+            long consumed = result.get(JAVA_LONG, 8);
+            for (var batch : inFlightBatches) {
+                if (batch.sequence > consumed)
+                    break;
+                if (batch.recordingStorage && batch.release != null) {
+                    Runnable release = batch.release;
+                    batch.release = null;
+                    release.run();
+                }
+            }
+        }
         public void publish() {
             syncWorkerState(result, 8);
+            if (!success)
+                throw new IllegalStateException("Frame packet rejected");
         }
         @Override
         public void close() {
@@ -117,16 +130,14 @@ public final class NativeRenderer implements AutoCloseable {
     private long completedSequence;
     private boolean poisoned, terminalSettling;
     private long observedPresented;
-    private int surfaceGeneration, recovery;
-    private IntConsumer updateRecovery;
     private final ArrayDeque<InFlightBatch> inFlightBatches = new ArrayDeque<>();
     private final ArrayDeque<PendingSubmit> freeSubmits = new ArrayDeque<>();
     private long consumedSequence, submittedSequence;
     private boolean dispatching;
-    private boolean surfaceWorkQueued;
     private int terminalFlags;
     private static final class InFlightBatch {
         long sequence;
+        boolean recordingStorage;
         Runnable release, fail;
         List<Runnable> submitted, completed, recyclers;
     }
@@ -149,7 +160,7 @@ public final class NativeRenderer implements AutoCloseable {
     private final MemorySegment telemetry = scratch.allocate(NativeBindings.TELEMETRY_BYTES * TELEMETRY_CAPACITY, 8), telemetryCount = scratch.allocate(JAVA_INT);
     final MemorySegment bufferDesc = scratch.allocate(24, 8), bufferResult = scratch.allocate(16, 8);
     private final MemorySegment captureInfo = scratch.allocate(32, 8);
-    private final Records viewRecords = new Records(NativeFrameBuffer.BYTE_SIZE), dirtyRanges = new Records(24);
+    private final Records dirtyRanges = new Records(24);
 
     private static final class Records implements AutoCloseable {
         final int stride;
@@ -183,7 +194,7 @@ public final class NativeRenderer implements AutoCloseable {
             capacity = 0;
         }
     }
-    NativeSwapchain swapchain;
+    private NativeSurface attachedSurface;
     private final NativeShaderPack initialSrpPack;
     private NativeRenderer(NativeRuntime owner, NativeBindings bindings, NativeShaderPack initialSrpPack) {
         this.owner = owner;
@@ -255,26 +266,28 @@ public final class NativeRenderer implements AutoCloseable {
             NativeBindings.call(bindings.destroyMaterial, "destroy material", handle, id);
     }
 
-    public NativeSwapchain createSwapchain(NativeSurface surface, int width, int height, NativeSwapchain.PresentMode mode) {
+    public void attachSurface(NativeSurface surface, Runnable releaseAcquired) {
         checkOpen();
-        if (swapchain != null)
-            throw new IllegalStateException("Renderer already has a swapchain");
-        var value = new NativeSwapchain(this, surface);
+        if (attachedSurface != null)
+            throw new IllegalStateException("Renderer already has an attached surface");
         try (var arena = Arena.ofConfined()) {
-            var output = arena.allocate(ADDRESS);
-            var descriptor = NativeSwapchain.descriptor(arena, surface, width, height, mode);
-            try {
-                NativeBindings.call(bindings.createSwapchain, "create swapchain", handle, descriptor, output);
-            } catch (IllegalStateException failed) {
-                pollCompleted();
-                throw failed;
-            }
-            value.handle = output.get(ADDRESS, 0);
-            swapchain = value;
-            configuredSurface();
-            return value;
+            var descriptor = arena.allocate(24, 8);
+            surface.write(descriptor);
+            NativeBindings.call(bindings.attachSurface, "attach surface", handle, descriptor);
         }
+        attachedSurface = surface;
+        releaseAcquiredSurface = releaseAcquired;
     }
+
+    public void detachSurface() {
+        checkThread();
+        if (attachedSurface == null)
+            return;
+        NativeBindings.call(bindings.detachSurface, "detach surface", handle);
+        attachedSurface = null;
+        releaseAcquiredSurface = null;
+    }
+
     public NativeTexture createTexture(int width, int height, int mips, NativeTexture.Format format) {
         return createTexture(width, height, mips, 1, format);
     }
@@ -457,6 +470,7 @@ public final class NativeRenderer implements AutoCloseable {
     /** Transfers these lists to the in-flight batch and returns empty lists for the next recording. */
     public BatchCallbacks trackBatch(long sequence, BatchCallbacks callbacks, Runnable release, Runnable fail) {
         enqueueBatch(sequence, callbacks.submitted, callbacks.completed, callbacks.recyclers, release, fail);
+        inFlightBatches.getLast().recordingStorage = true;
         return new BatchCallbacks();
     }
     private void enqueueBatch(long sequence, List<Runnable> submitted, List<Runnable> completed, List<Runnable> recyclers, Runnable release, Runnable fail) {
@@ -491,13 +505,13 @@ public final class NativeRenderer implements AutoCloseable {
         return failure;
     }
     public void syncWorkerState(Progress p) {
-        syncWorkerState(p.consumed(), p.submitted(), p.completed(), p.presented(), p.generation(), p.recovery(), p.flags());
+        syncWorkerState(p.consumed(), p.submitted(), p.completed(), p.presented(), p.flags());
     }
     private void syncWorkerState(MemorySegment snapshot, long offset) {
         syncWorkerState(snapshot.get(JAVA_LONG, offset), snapshot.get(JAVA_LONG, offset + 8), snapshot.get(JAVA_LONG, offset + 16),
-                        snapshot.get(JAVA_LONG, offset + 24), snapshot.get(JAVA_INT, offset + 32), snapshot.get(JAVA_INT, offset + 36), snapshot.get(JAVA_INT, offset + 44));
+                        snapshot.get(JAVA_LONG, offset + 24), snapshot.get(JAVA_INT, offset + 32));
     }
-    private void syncWorkerState(long consumed, long submitted, long completed, long presented, int generation, int reportedRecovery, int flags) {
+    private void syncWorkerState(long consumed, long submitted, long completed, long presented, int flags) {
         if (poisoned)
             return;
         terminalFlags |= flags;
@@ -505,11 +519,6 @@ public final class NativeRenderer implements AutoCloseable {
         consumedSequence = Math.max(consumedSequence, consumed);
         submittedSequence = Math.max(submittedSequence, submitted);
         completedSequence = Math.max(completedSequence, completed);
-        if (generation == surfaceGeneration && reportedRecovery != 0 && reportedRecovery != recovery) {
-            recovery = reportedRecovery;
-            if (updateRecovery != null)
-                updateRecovery.accept(recovery);
-        }
         if (presented > observedPresented) {
             RayniumTelemetry.onPresentedFrames(presented - observedPresented);
             observedPresented = presented;
@@ -523,7 +532,7 @@ public final class NativeRenderer implements AutoCloseable {
             while (!inFlightBatches.isEmpty()) {
                 InFlightBatch ready = null;
                 for (var batch : inFlightBatches) {
-                    if (batch.release != null && (batch.sequence <= consumedSequence || terminalSettling) ||
+                    if (batch.release != null && batch.sequence <= consumedSequence ||
                         batch.submitted != null && batch.sequence <= submittedSequence ||
                         batch.sequence <= completedSequence || terminalSettling) {
                         ready = batch;
@@ -532,7 +541,7 @@ public final class NativeRenderer implements AutoCloseable {
                 }
                 if (ready == null)
                     break;
-                if (ready.release != null && (ready.sequence <= consumedSequence || terminalSettling)) {
+                if (ready.release != null && ready.sequence <= consumedSequence) {
                     var release = ready.release;
                     ready.release = null;
                     failure = run(release, failure);
@@ -602,35 +611,37 @@ public final class NativeRenderer implements AutoCloseable {
             throw new IllegalStateException("Cannot sync query pool", failure);
         }
     }
-    public SubmitResult submitFrame(MemorySegment commands, MemorySegment uploads, NativeSwapchain surface) {
-        return submitFrame(commands, uploads, MemorySegment.NULL, surface, List.of(), false);
+    public SubmitResult submitFrame(MemorySegment commands, MemorySegment uploads, SurfaceState surface) {
+        return submitFrame(commands, uploads, MemorySegment.NULL, surface, MemorySegment.NULL, false);
     }
-    public SubmitResult submitFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, NativeSwapchain surface, List<MemorySegment> views, boolean measure) {
+    public SubmitResult submitFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, SurfaceState surface, MemorySegment views, boolean measure) {
         var result = submitFrame(commands, uploads, instanceUploads, surface, views, measure, false);
         syncWorkerState(result.progress());
         return result;
     }
-    public SubmitResult submitFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, NativeSwapchain surface, List<MemorySegment> views, boolean measure, boolean borrow) {
+    public SubmitResult submitFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, SurfaceState surface, MemorySegment views, boolean measure, boolean borrow) {
         return submitFrame(commands, uploads, instanceUploads, surface, views, measure, borrow, MemorySegment.NULL, MemorySegment.NULL);
     }
-    public SubmitResult submitFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, NativeSwapchain surface,
-                                    List<MemorySegment> views, boolean measure, boolean borrow,
+    public SubmitResult submitFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, SurfaceState surface,
+                                    MemorySegment views, boolean measure, boolean borrow,
                                     MemorySegment captures, MemorySegment queries) {
         try (var batch = enqueueFrame(commands, uploads, instanceUploads, surface, views, measure, borrow, captures, queries)) {
             return batch.snapshot();
         }
     }
-    public PendingSubmit enqueueFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, NativeSwapchain surface,
-                                      List<MemorySegment> views, boolean measure, boolean borrow,
+    public PendingSubmit enqueueFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, SurfaceState surface,
+                                      MemorySegment views, boolean measure, boolean borrow,
                                       MemorySegment captures, MemorySegment queries) {
         return enqueueFrame(commands, uploads, instanceUploads, surface, views, measure, borrow, captures, queries, MemorySegment.NULL);
     }
-    public PendingSubmit enqueueFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, NativeSwapchain surface,
-                                      List<MemorySegment> views, boolean measure, boolean borrow,
+    public PendingSubmit enqueueFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, SurfaceState surface,
+                                      MemorySegment views, boolean measure, boolean borrow,
                                       MemorySegment captures, MemorySegment queries, MemorySegment worlds) {
         checkOpen();
-        if (surface != null && surface != swapchain)
+        if (surface != null && attachedSurface == null)
             throw new IllegalArgumentException("Invalid submit surface");
+        if (views.byteSize() % NativeFrameBuffer.BYTE_SIZE != 0)
+            throw new IllegalArgumentException("Invalid terrain view table size");
         if (worlds.byteSize() % WORLD_FRAME_BYTES != 0)
             throw new IllegalArgumentException("Invalid world frame table size");
         var batch = freeSubmits.pollFirst();
@@ -640,27 +651,24 @@ public final class NativeRenderer implements AutoCloseable {
         try {
             var desc = batchDesc;
             desc.set(JAVA_INT, 0, NativeBindings.BATCH_BYTES);
-            desc.set(JAVA_INT, 4, (measure ? NativeBindings.BATCH_MEASURE : 0) | (borrow ? NativeBindings.BATCH_BORROW_POOLED : 0) | (surface != null && !surface.isPresentable() ? NativeBindings.BATCH_SKIP_PRESENT : 0));
-            var records = viewRecords.reserve(views.size());
-            desc.set(ADDRESS, 96, captures);
-            desc.set(JAVA_INT, 104, Math.toIntExact(captures.byteSize() / 8));
-            desc.set(ADDRESS, 112, queries);
-            desc.set(JAVA_INT, 120, Math.toIntExact(queries.byteSize() / 16));
-            desc.set(ADDRESS, 128, worlds);
-            desc.set(JAVA_INT, 136, Math.toIntExact(worlds.byteSize() / WORLD_FRAME_BYTES));
-            desc.set(ADDRESS, 80, records);
-            desc.set(JAVA_INT, 88, views.size());
-            if (!views.isEmpty()) {
-                for (int i = 0; i < views.size(); ++i)
-                    records.asSlice((long)NativeFrameBuffer.BYTE_SIZE * i, NativeFrameBuffer.BYTE_SIZE).copyFrom(views.get(i));
-            }
-            desc.set(ADDRESS, 8, surface == null ? MemorySegment.NULL : surface.handle);
-            desc.set(ADDRESS, 16, commands);
-            desc.set(JAVA_LONG, 24, commands.byteSize());
-            desc.set(ADDRESS, 32, uploads);
-            desc.set(JAVA_LONG, 40, uploads.byteSize());
-            desc.set(ADDRESS, 48, instanceUploads);
-            desc.set(JAVA_LONG, 56, instanceUploads.byteSize());
+            desc.set(JAVA_INT, 4, (measure ? NativeBindings.BATCH_MEASURE : 0) | (borrow ? NativeBindings.BATCH_BORROW_POOLED : 0));
+            desc.set(JAVA_INT, 8, surface == null ? 0 : surface.width());
+            desc.set(JAVA_INT, 12, surface == null ? 0 : surface.height());
+            desc.set(JAVA_INT, 16, surface == null ? 0 : surface.flags());
+            desc.set(ADDRESS, 104, captures);
+            desc.set(JAVA_INT, 112, Math.toIntExact(captures.byteSize() / 8));
+            desc.set(ADDRESS, 120, queries);
+            desc.set(JAVA_INT, 128, Math.toIntExact(queries.byteSize() / 16));
+            desc.set(ADDRESS, 136, worlds);
+            desc.set(JAVA_INT, 144, Math.toIntExact(worlds.byteSize() / WORLD_FRAME_BYTES));
+            desc.set(ADDRESS, 88, views);
+            desc.set(JAVA_INT, 96, Math.toIntExact(views.byteSize() / NativeFrameBuffer.BYTE_SIZE));
+            desc.set(ADDRESS, 24, commands);
+            desc.set(JAVA_LONG, 32, commands.byteSize());
+            desc.set(ADDRESS, 40, uploads);
+            desc.set(JAVA_LONG, 48, uploads.byteSize());
+            desc.set(ADDRESS, 56, instanceUploads);
+            desc.set(JAVA_LONG, 64, instanceUploads.byteSize());
             int count = 0;
             for (int i = 0; i < writableBuffers.size(); i++)
                 count = Math.addExact(count, writableBuffers.get(i).rangeCount());
@@ -668,14 +676,12 @@ public final class NativeRenderer implements AutoCloseable {
             long at = 0;
             for (int i = 0; i < writableBuffers.size(); i++)
                 at = writableBuffers.get(i).encodeRanges(dirty, at);
-            desc.set(ADDRESS, 64, dirty);
-            desc.set(JAVA_INT, 72, count);
+            desc.set(ADDRESS, 72, dirty);
+            desc.set(JAVA_INT, 80, count);
             int status = (int)bindings.submitFrame.invokeExact(handle, desc, submitResult);
             batch.result.copyFrom(submitResult);
             batch.success = status == 0;
             if (batch.sequence() > 0) {
-                if (surface != null)
-                    surfaceWorkQueued = true;
                 if (measure)
                     writableBuffers.forEach(NativeBuffer::measureWrites);
                 writableBuffers.removeIf(NativeBuffer::afterSubmit);
@@ -695,31 +701,15 @@ public final class NativeRenderer implements AutoCloseable {
             waitSubmit(sequence, timeoutNs, false);
         return completedSequence >= sequence;
     }
-    public void onSurface(Runnable reset, IntConsumer receiver) {
-        releaseAcquiredSurface = reset;
-        updateRecovery = receiver;
-    }
-    void configuredSurface() {
-        ++surfaceGeneration;
-        recovery = 0;
-    }
-    public void drainSurface() {
-        checkThread();
-        // The frame fence can complete before the worker calls Present.
-        while (surfaceWorkQueued && !isClosed() && !isPoisoned())
-            flush();
-    }
-
-    public int flush() {
+    public Progress flush() {
         checkOpen();
         try {
             int status = (int)bindings.flushRenderer.invokeExact(handle, waitResult);
-            int outcome = waitResult.get(JAVA_INT, 40);
-            surfaceWorkQueued = false;
-            syncWorkerState(waitResult, 0);
+            var progress = Progress.read(waitResult, 0);
+            syncWorkerState(progress);
             if (status != 0)
                 throw new IllegalStateException("Renderer flush failed");
-            return outcome;
+            return progress;
         } catch (RuntimeException | Error e) {
             throw e;
         } catch (Throwable e) {
@@ -747,7 +737,7 @@ public final class NativeRenderer implements AutoCloseable {
             var result = waitResult;
             long start = RayniumTelemetry.syncWaitStart();
             int status = (int)bindings.waitSubmit.invokeExact(handle, sequence, timeoutNs, result);
-            var wait = returnSnapshot ? new WaitResult(result.get(JAVA_LONG, 16), status == 0, (result.get(JAVA_INT, 44) & 1) != 0) : null;
+            var wait = returnSnapshot ? new WaitResult(result.get(JAVA_LONG, 16), status == 0, (result.get(JAVA_INT, 32) & 1) != 0) : null;
             if (start != 0)
                 RayniumTelemetry.syncWaitEnd(start);
             syncWorkerState(result, 0);
@@ -782,20 +772,18 @@ public final class NativeRenderer implements AutoCloseable {
         checkThread();
         if (handle.equals(MemorySegment.NULL))
             return;
-        if (swapchain != null)
+        if (attachedSurface != null)
             throw new IllegalStateException("Close outputs before renderer");
         try {
-            if (!isPoisoned() && (!inFlightBatches.isEmpty() || surfaceWorkQueued))
+            if (!isPoisoned() && !inFlightBatches.isEmpty())
                 flush();
         } finally {
-            surfaceWorkQueued = false;
             NativeBindings.call(bindings.destroyRenderer, "destroy renderer", handle);
             handle = MemorySegment.NULL;
             for (var buffer : buffers)
                 buffer.endRenderer();
             buffers.clear();
             writableBuffers.clear();
-            viewRecords.close();
             dirtyRanges.close();
             scratch.close();
             freeSubmits.clear();

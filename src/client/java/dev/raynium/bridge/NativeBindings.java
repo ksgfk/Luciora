@@ -10,6 +10,7 @@ import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.util.Arrays;
+import java.util.function.BiFunction;
 final class NativeBindings {
     private final StructLayout abiLayout = MemoryLayout.structLayout(
         ValueLayout.JAVA_INT.withName("struct_size"), ValueLayout.JAVA_INT.withName("abi_version"),
@@ -19,8 +20,6 @@ final class NativeBindings {
         MemoryLayout.sequenceLayout(16, ValueLayout.JAVA_BYTE).withName("configuration"),
         MemoryLayout.sequenceLayout(24, ValueLayout.JAVA_BYTE).withName("platform"),
         MemoryLayout.sequenceLayout(64, ValueLayout.JAVA_BYTE).withName("toolchain"));
-    private final StructLayout runtimeDescLayout = MemoryLayout.structLayout(
-        ValueLayout.JAVA_INT.withName("struct_size"), ValueLayout.JAVA_INT.withName("reserved"));
     private final MethodHandle version;
     private final MethodHandle query;
     private final MethodHandle initEnvironment;
@@ -29,55 +28,57 @@ final class NativeBindings {
     private final MethodHandle destroyEnvironment;
     private final MethodHandle create;
     private final MethodHandle destroy;
-    static final int BATCH_MEASURE = 1, BATCH_BORROW_POOLED = 2, BATCH_SKIP_PRESENT = 4;
-    static final int BATCH_BYTES = 144, WAIT_BYTES = 48, SUBMIT_BYTES = 56, TELEMETRY_BYTES = 216;
+    static final int BATCH_MEASURE = 1, BATCH_BORROW_POOLED = 2;
+    static final int BATCH_BYTES = 152, WAIT_BYTES = 40, SUBMIT_BYTES = 48, TELEMETRY_BYTES = 216;
     final MethodHandle createRenderer, destroyRenderer, flushRenderer, drainTelemetry;
-    final MethodHandle queryDeviceInfo, createSwapchain, resizeSwapchain, destroySwapchain;
+    final MethodHandle queryDeviceInfo, attachSurface, detachSurface;
     final MethodHandle createBuffer, destroyBuffer, registerPipeline, destroyPipeline;
     final MethodHandle createQueryPool, destroyQueryPool, syncQueryPool;
     final MethodHandle createTexture, uploadTexture, destroyTexture, upsertModelMesh, removeModelMesh, pollCapture, waitSubmit, submitFrame;
 
     NativeBindings(SymbolLookup library) {
-        Linker linker = Linker.nativeLinker();
+        this((name, descriptor) -> Linker.nativeLinker().downcallHandle(library.find(name).orElseThrow(() -> new IllegalStateException("Native symbol is missing: " + name)), descriptor));
+    }
+
+    NativeBindings(BiFunction<String, FunctionDescriptor, MethodHandle> bind) {
         FunctionDescriptor scalar = FunctionDescriptor.of(ValueLayout.JAVA_INT);
-        version = bind(linker, library, "rn_get_abi_version", scalar);
+        version = bind.apply("rn_get_abi_version", scalar);
         requireCurrentVersion();
-        query = bind(linker, library, "rn_query_abi", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-        initEnvironment = bind(linker, library, "rn_init_env",
-                               FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
-        compileShaderPack = bind(linker, library, "rn_compile_shader_pack", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
-        replaceShaderPacks = bind(linker, library, "rn_replace_shader_packs",
-                                  FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-        registerMaterial = bind(linker, library, "rn_register_material", signature(3));
-        setActiveWorldRenderer = bind(linker, library, "rn_set_active_world_renderer", signature(2));
-        destroyMaterial = bind(linker, library, "rn_destroy_material", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
-        destroyEnvironment = bind(linker, library, "rn_destroy_env",
-                                  scalar);
-        create = bind(linker, library, "rn_create_runtime", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-        destroy = bind(linker, library, "rn_destroy_runtime", signature(1));
-        createRenderer = bind(linker, library, "rn_create_renderer", signature(3));
-        destroyRenderer = bind(linker, library, "rn_destroy_renderer", signature(1));
-        queryDeviceInfo = bind(linker, library, "rn_query_device_info", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-        createSwapchain = bind(linker, library, "rn_create_swapchain", signature(3));
-        resizeSwapchain = bind(linker, library, "rn_resize_swapchain", signature(2));
-        destroySwapchain = bind(linker, library, "rn_destroy_swapchain", signature(1));
-        createTexture = bind(linker, library, "rn_create_texture", signature(3));
-        uploadTexture = bind(linker, library, "rn_upload_texture", signature(2));
-        destroyTexture = bind(linker, library, "rn_destroy_texture", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
-        upsertModelMesh = bind(linker, library, "rn_upsert_model_mesh", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
-        removeModelMesh = bind(linker, library, "rn_remove_model_mesh", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-        pollCapture = bind(linker, library, "rn_poll_capture", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
-        registerPipeline = bind(linker, library, "rn_register_pipeline", signature(3));
-        destroyPipeline = bind(linker, library, "rn_destroy_pipeline", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
-        createBuffer = bind(linker, library, "rn_create_buffer", signature(3));
-        destroyBuffer = bind(linker, library, "rn_destroy_buffer", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
-        createQueryPool = bind(linker, library, "rn_create_query_pool", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
-        destroyQueryPool = bind(linker, library, "rn_destroy_query_pool", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
-        syncQueryPool = bind(linker, library, "rn_sync_query_pool", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-        flushRenderer = bind(linker, library, "rn_flush_renderer", signature(2));
-        drainTelemetry = bind(linker, library, "rn_drain_telemetry", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
-        submitFrame = bind(linker, library, "rn_submit_frame", signature(3));
-        waitSubmit = bind(linker, library, "rn_wait_submit", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS));
+        query = bind.apply("rn_query_abi", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        initEnvironment = bind.apply("rn_init_env",
+                                     FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        compileShaderPack = bind.apply("rn_compile_shader_pack", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        replaceShaderPacks = bind.apply("rn_replace_shader_packs",
+                                        FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        registerMaterial = bind.apply("rn_register_material", signature(3));
+        setActiveWorldRenderer = bind.apply("rn_set_active_world_renderer", signature(2));
+        destroyMaterial = bind.apply("rn_destroy_material", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+        destroyEnvironment = bind.apply("rn_destroy_env",
+                                        scalar);
+        create = bind.apply("rn_create_runtime", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        destroy = bind.apply("rn_destroy_runtime", signature(1));
+        createRenderer = bind.apply("rn_create_renderer", signature(3));
+        destroyRenderer = bind.apply("rn_destroy_renderer", signature(1));
+        queryDeviceInfo = bind.apply("rn_query_device_info", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        attachSurface = bind.apply("rn_attach_surface", signature(2));
+        detachSurface = bind.apply("rn_detach_surface", signature(1));
+        createTexture = bind.apply("rn_create_texture", signature(3));
+        uploadTexture = bind.apply("rn_upload_texture", signature(2));
+        destroyTexture = bind.apply("rn_destroy_texture", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+        upsertModelMesh = bind.apply("rn_upsert_model_mesh", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        removeModelMesh = bind.apply("rn_remove_model_mesh", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        pollCapture = bind.apply("rn_poll_capture", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+        registerPipeline = bind.apply("rn_register_pipeline", signature(3));
+        destroyPipeline = bind.apply("rn_destroy_pipeline", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+        createBuffer = bind.apply("rn_create_buffer", signature(3));
+        destroyBuffer = bind.apply("rn_destroy_buffer", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+        createQueryPool = bind.apply("rn_create_query_pool", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        destroyQueryPool = bind.apply("rn_destroy_query_pool", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+        syncQueryPool = bind.apply("rn_sync_query_pool", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        flushRenderer = bind.apply("rn_flush_renderer", signature(2));
+        drainTelemetry = bind.apply("rn_drain_telemetry", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        submitFrame = bind.apply("rn_submit_frame", signature(3));
+        waitSubmit = bind.apply("rn_wait_submit", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS));
     }
 
     private int requireCurrentVersion() {
@@ -115,12 +116,12 @@ final class NativeBindings {
         }
     }
 
-    void initEnvironment(NativeEnvironment.Backend backend, boolean validation, String compilerPath) {
+    void initEnvironment(NativeEnvironment.Backend backend, boolean validation, boolean singleThread, String compilerPath) {
         try (Arena scratch = Arena.ofConfined()) {
             MemorySegment desc = scratch.allocate(24, 8);
             desc.set(ValueLayout.JAVA_INT, 0, 24);
             desc.set(ValueLayout.JAVA_INT, 4, backend.nativeValue());
-            desc.set(ValueLayout.JAVA_INT, 8, validation ? 1 : 0);
+            desc.set(ValueLayout.JAVA_INT, 8, (validation ? 1 : 0) | (singleThread ? 2 : 0));
             desc.set(ValueLayout.ADDRESS, 16, scratch.allocateFrom(compilerPath));
             int status = (int)initEnvironment.invokeExact(desc);
             checkStatus("rn_init_env", status);
@@ -142,11 +143,12 @@ final class NativeBindings {
         }
     }
 
-    MemorySegment createRuntime() {
+    MemorySegment createRuntime(NativeSurface surface) {
         try (Arena scratch = Arena.ofConfined()) {
-            MemorySegment desc = scratch.allocate(runtimeDescLayout);
-            desc.set(ValueLayout.JAVA_INT, runtimeDescLayout.byteOffset(MemoryLayout.PathElement.groupElement("struct_size")),
-                     (int)runtimeDescLayout.byteSize());
+            var desc = scratch.allocate(32, 8);
+            desc.set(ValueLayout.JAVA_INT, 0, 32);
+            if (surface != null)
+                surface.write(desc.asSlice(8, 24));
             MemorySegment output = scratch.allocate(ValueLayout.ADDRESS);
             int status = (int)create.invokeExact(desc, output);
             checkStatus("rn_create_runtime", status);
@@ -265,11 +267,6 @@ final class NativeBindings {
             throw new IllegalStateException(operation, failure);
         }
     }
-    private MethodHandle bind(Linker linker, SymbolLookup library, String name, FunctionDescriptor descriptor) {
-        MemorySegment address = library.find(name).orElseThrow(() -> new IllegalStateException("Native symbol is missing: " + name));
-        return linker.downcallHandle(address, descriptor);
-    }
-
     private int number(MemorySegment info, String name) {
         return info.get(ValueLayout.JAVA_INT, abiLayout.byteOffset(MemoryLayout.PathElement.groupElement(name)));
     }

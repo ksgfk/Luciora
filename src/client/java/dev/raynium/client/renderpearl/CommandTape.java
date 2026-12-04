@@ -16,7 +16,6 @@ import dev.raynium.bridge.NativeBuffer;
 import dev.raynium.bridge.NativeFrameBuffer;
 import dev.raynium.bridge.NativeMaterial;
 import dev.raynium.bridge.NativeRenderer;
-import dev.raynium.bridge.NativeSwapchain;
 import dev.raynium.bridge.NativeTexture;
 import dev.raynium.client.pipeline.WorldAttachment;
 import dev.raynium.client.pipeline.WorldViewState;
@@ -32,7 +31,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.IntConsumer;
 import net.minecraft.client.model.geom.ModelPart;
 /** One recording batch. Its texture owners survive application close until native replay has imported them. */
 public final class CommandTape implements AutoCloseable {
@@ -75,6 +73,7 @@ public final class CommandTape implements AutoCloseable {
         final Stream uploads;
         final Stream instanceUploads;
         final WorldFrameRecording worlds = new WorldFrameRecording();
+        final Stream viewTable = new Stream(2L * NativeFrameBuffer.BYTE_SIZE);
         final Stream captureIds = new Stream(64), queryWrites = new Stream(128);
 
         final ObjectArrayList<NativeTexture> references = new ObjectArrayList<>();
@@ -83,7 +82,6 @@ public final class CommandTape implements AutoCloseable {
         final ObjectArrayList<RayniumQueryPool> queryReferences = new ObjectArrayList<>();
         final ObjectArrayList<RayniumPipeline> pipelines = new ObjectArrayList<>();
         final ObjectArrayList<ModelPart> modelReferences = new ObjectArrayList<>();
-        final ObjectArrayList<MemorySegment> views = new ObjectArrayList<>();
         final ObjectArrayList<NativeFrameBuffer> viewStorage = new ObjectArrayList<>(), acquiredViews = new ObjectArrayList<>();
         final ObjectArrayList<Runnable> rollbacks = new ObjectArrayList<>();
         NativeRenderer.BatchCallbacks callbacks = new NativeRenderer.BatchCallbacks();
@@ -97,14 +95,15 @@ public final class CommandTape implements AutoCloseable {
             this.instanceUploads = new Stream(initialUploads);
         }
         boolean fitsIdlePool() {
-            long bytes = commands.storage.byteSize() + uploads.storage.byteSize() + instanceUploads.storage.byteSize() + captureIds.storage.byteSize() + queryWrites.storage.byteSize() + worlds.byteCapacity();
-            long slots = (long)capacity(references) + capacity(materials) + capacity(bufferReferences) + capacity(queryReferences) + capacity(pipelines) + capacity(modelReferences) + capacity(views) + capacity(viewStorage) + capacity(acquiredViews) + capacity(rollbacks);
+            long bytes = commands.storage.byteSize() + uploads.storage.byteSize() + instanceUploads.storage.byteSize() + captureIds.storage.byteSize() + queryWrites.storage.byteSize() + worlds.byteCapacity() + viewTable.capacity();
+            long slots = (long)capacity(references) + capacity(materials) + capacity(bufferReferences) + capacity(queryReferences) + capacity(pipelines) + capacity(modelReferences) + capacity(viewStorage) + capacity(acquiredViews) + capacity(rollbacks);
             return bytes <= MAX_IDLE_BYTES && slots + callbacks.submitted.size() + callbacks.completed.size() + callbacks.recyclers.size() <= MAX_IDLE_REFERENCES;
         }
         void reset() {
             commands.reset();
             uploads.reset();
             instanceUploads.reset();
+            viewTable.reset();
             captureIds.reset();
             queryWrites.reset();
             worlds.reset();
@@ -119,7 +118,7 @@ public final class CommandTape implements AutoCloseable {
         }
         @Override
         public void close() {
-            try (commands; uploads; instanceUploads; captureIds; queryWrites; worlds) {
+            try (commands; uploads; instanceUploads; viewTable; captureIds; queryWrites; worlds) {
             }
         }
     }
@@ -173,7 +172,7 @@ public final class CommandTape implements AutoCloseable {
             return used == 0 ? MemorySegment.NULL : storage.asSlice(0, used);
         }
         void reset() {
-            if (storage.byteSize() > 16L * 1024 * 1024 && used < storage.byteSize() / 4) {
+            if (storage.byteSize() > 2L * 1024 * 1024 && used < storage.byteSize() / 4) {
                 if (++lowUsageResets == 120)
                     close();
             } else {
@@ -250,8 +249,9 @@ public final class CommandTape implements AutoCloseable {
             terrainEvent = TerrainFrameEvent.start();
         return terrainEvent;
     }
-    private NativeSwapchain surface;
-    private IntConsumer presentation;
+    private NativeRenderer.SurfaceState surface;
+    private Runnable presentation;
+    private long surfaceCommandOffset;
 
     public CommandTape(NativeRenderer renderer) {
         this(renderer, null, null);
@@ -429,16 +429,17 @@ public final class CommandTape implements AutoCloseable {
         return name.getBytes(StandardCharsets.UTF_8);
     }
 
-    public void blitToSurface(NativeTexture source, int baseMip, NativeSwapchain target) {
+    public void blitToSurface(NativeTexture source, int baseMip, NativeRenderer.SurfaceState target) {
         blitToSurface(source, baseMip, target, null);
     }
-    void blitToSurface(NativeTexture source, int baseMip, NativeSwapchain target, IntConsumer presentation) {
+    void blitToSurface(NativeTexture source, int baseMip, NativeRenderer.SurfaceState target, Runnable presentation) {
         checkOutsideWorldDraws();
-        target.checkRecordingOwner(renderer);
+        Objects.requireNonNull(target);
         source.checkRecordingOwner(renderer);
         if (surface != null || baseMip < 0 || baseMip >= source.mipLevels() || source.arrayLayers() != 1 ||
             !source.format().supportsFloatBlit() || (source.flags() & NativeTexture.READBACK) == 0)
             throw new IllegalArgumentException("Invalid surface blit");
+        surfaceCommandOffset = storage.commands.position();
         var entry = storage.commands.append(24);
         retain(source);
         entry.set(JAVA_INT, 0, 6);
@@ -448,6 +449,17 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, 20, 0);
         surface = target;
         this.presentation = presentation;
+    }
+    void cancelWindowBlit() {
+        checkRecording();
+        if (surface == null)
+            return;
+        var commands = storage.commands;
+        long tail = surfaceCommandOffset + 24;
+        MemorySegment.copy(commands.storage, tail, commands.storage, surfaceCommandOffset, commands.position() - tail);
+        commands.truncate(commands.position() - 24);
+        surface = null;
+        presentation = null;
     }
     static void validatePass(RenderPassDescriptor desc) {
         var area = desc.renderArea();
@@ -655,30 +667,41 @@ public final class CommandTape implements AutoCloseable {
         return storage;
     }
     public int viewCount() {
-        return storage == null ? 0 : storage.views.size();
+        return storage == null ? 0 : Math.toIntExact(storage.viewTable.position() / NativeFrameBuffer.BYTE_SIZE);
     }
     public TerrainView addView(NativeFrameBuffer storage, MemorySegment parameters) {
+        checkRecording();
+        var header = parameters.asSlice(0, NativeFrameBuffer.BYTE_SIZE);
+        var view = new TerrainView(this, viewCount());
+        this.storage.viewTable.append(NativeFrameBuffer.BYTE_SIZE).copyFrom(header);
         externalView = true;
-        return appendView(storage, parameters);
+        retainViewStorage(storage);
+        return view;
     }
     public TerrainView addPooledView(NativeFrameBuffer storage, NativeRenderer.Frame frame) {
         checkRecording();
         if (!storage.isTerrainStorage() || !this.storage.acquiredViews.contains(storage))
             throw new IllegalArgumentException("View storage belongs to another tape");
-        return appendView(storage, storage.finish(frame));
+        var table = this.storage.viewTable;
+        var view = new TerrainView(this, viewCount());
+        long start = table.position();
+        try {
+            storage.writeDescriptor(frame, table.append(NativeFrameBuffer.BYTE_SIZE));
+        } catch (RuntimeException | Error failure) {
+            table.truncate(start);
+            throw failure;
+        }
+        retainViewStorage(storage);
+        return view;
     }
-    private TerrainView appendView(NativeFrameBuffer storage, MemorySegment parameters) {
-        checkRecording();
-        var ref = new TerrainView(this, this.storage.views.size());
-        this.storage.acquiredViews.remove(storage);
-        this.storage.views.add(parameters);
-        this.storage.viewStorage.add(storage);
-        return ref;
+    private void retainViewStorage(NativeFrameBuffer view) {
+        storage.viewStorage.add(view);
+        storage.acquiredViews.remove(view);
     }
     MemorySegment terrain(TerrainView view, int stage, int scissorX, int scissorY, int scissorW, int scissorH,
                           TextureViewAndSampler atlas, TextureViewAndSampler light, RayniumPipeline compat) {
         checkRecording();
-        if (!rasterOpen || view.batch() != this || view.id() < 0 || view.id() >= storage.views.size())
+        if (!rasterOpen || view.batch() != this || view.id() < 0 || view.id() >= viewCount())
             throw new IllegalStateException("Terrain view belongs to another batch");
         for (int i = 0; i < 2; ++i) {
             var pair = i == 0 ? atlas : light;
@@ -696,7 +719,7 @@ public final class CommandTape implements AutoCloseable {
     }
 
     void markTerrainOverride(TerrainView view, int stage, boolean logicalIds) {
-        var parameters = storage.views.get(view.id());
+        var parameters = storage.viewTable.slice((long)view.id() * NativeFrameBuffer.BYTE_SIZE, NativeFrameBuffer.BYTE_SIZE);
         int layerBit = 2048 << Math.min(stage, 2);
         parameters.set(JAVA_INT, 4, parameters.get(JAVA_INT, 4) | layerBit | (logicalIds ? layerBit << 4 : 0));
     }
@@ -877,15 +900,17 @@ public final class CommandTape implements AutoCloseable {
     }
     public NativeRenderer.SubmitResult submit() {
         try (var result = enqueue(false)) {
+            result.publish();
             return result.snapshot();
         }
     }
     long submitSequence(boolean measure) {
         try (var result = enqueue(measure)) {
+            result.publish();
             return result.sequence();
         }
     }
-    private NativeRenderer.PendingSubmit enqueue(boolean measure) {
+    NativeRenderer.PendingSubmit enqueue(boolean measure) {
         checkRecording();
         if (recordingWorldNode())
             throw new IllegalStateException("Finish the world frame before submitting its tape");
@@ -895,7 +920,7 @@ public final class CommandTape implements AutoCloseable {
         NativeRenderer.PendingSubmit result;
         long start = terrainEvent == null ? 0 : System.nanoTime();
         try {
-            result = renderer.enqueueFrame(storage.commands.contents(), storage.uploads.contents(), storage.instanceUploads.contents(), surface, storage.views, measure, borrow, storage.captureIds.contents(), storage.queryWrites.contents(), storage.worlds.freeze());
+            result = renderer.enqueueFrame(storage.commands.contents(), storage.uploads.contents(), storage.instanceUploads.contents(), surface, storage.viewTable.contents(), measure, borrow, storage.captureIds.contents(), storage.queryWrites.contents(), storage.worlds.freeze());
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;
@@ -918,12 +943,9 @@ public final class CommandTape implements AutoCloseable {
                         storage.close();
                 }
                 if (presentation != null)
-                    presentation.accept(0);
+                    presentation.run();
             } else
                 close();
-            result.publish();
-            if (!result.success())
-                throw new IllegalStateException("Frame packet rejected");
             return result;
         } catch (RuntimeException | Error failure) {
             result.close();
@@ -971,7 +993,6 @@ public final class CommandTape implements AutoCloseable {
             storage.acquiredViews.get(i).close();
         storage.acquiredViews.clear();
         storage.viewStorage.clear();
-        storage.views.clear();
     }
     @Override
     public void close() {

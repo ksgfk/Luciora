@@ -1,9 +1,11 @@
 package dev.raynium.bridge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.renderpearl.api.device.GpuSurface.PresentMode;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -23,9 +25,9 @@ class NativeTextureTest {
     @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void arrayAndCubeMipUploadsRetainDeletedOwners(NativeEnvironment.Backend backend) throws Exception {
         try (var environment = new NativeEnvironment(NativeTestSupport.locate(gameDirectory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
-             var window = new NativeSwapchainTest.Window(); var runtime = environment.createRuntime();
+             var window = new NativeWindowSurfaceTest.Window(); var runtime = environment.createRuntime();
              var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var chain = renderer.createSwapchain(window.surface, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE)) {
+             var chain = window.attach(renderer, 640, 360, PresentMode.IMMEDIATE)) {
             assertTrue(SDLVideo.SDL_HideWindow(window.handle));
             window.pump();
             for (int n = 1; n <= 6; n++) {
@@ -44,7 +46,7 @@ class NativeTextureTest {
                         }
                     }
                 }
-                assertEquals(1, NativeTestSupport.blit(renderer, chain));
+                assertFalse(NativeTestSupport.blit(renderer, chain));
             }
             try (var depth = renderer.createTexture(8, 8, 1, 1, NativeTexture.Format.DEPTH32F, NativeTexture.ATTACHMENT | NativeTexture.READBACK)) {
                 assertThrows(IllegalStateException.class, () -> depth.upload(0, 0, 0, 8, 8, new byte[256]));

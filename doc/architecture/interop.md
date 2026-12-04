@@ -4,7 +4,7 @@
 
 # 互操作与加载
 
-Java 25 用 FFM 的 `SymbolLookup.libraryLookup` 加载当前平台的运行库。当前 ABI 为 35，共有 34 个导出入口，包含原生着色器编译、挂载、材质原型注册与释放、内置世界渲染器选择、窗口交换链输出、常驻网格及异步像素读回。
+Java 25 用 FFM 的 `SymbolLookup.libraryLookup` 加载当前平台的运行库。当前 ABI 为 36，共有 33 个导出入口，包含原生着色器编译、挂载、材质原型注册与释放、内置世界渲染器选择、窗口表面绑定与帧提交、常驻网格及异步像素读回。
 设备、帧槽与完成序号见 [Native runtime](native-runtime.md)，操作入口见[构建与测试](../guide/build-test.md)。
 
 ## 当前 C ABI
@@ -23,16 +23,17 @@ Java 在解析其余导出前调用 `rn_get_abi_version` 核对版本。随后�
 | 结构 | x86-64 大小 | 内容 |
 | --- | ---: | --- |
 | `rn_env_desc` / `rn_shader_pack_compile_desc` / `rn_shader_pack_bytes` | 24 / 48 / 16 B | 环境描述在偏移 16 传入 指向着色器 worker 的 UTF-8 绝对路径。编译描述借用 JSON、内存源数组、包含目录及输出路径直至调用返回。挂载数组的每项记录包地址和字节数。 |
-| `rn_swapchain_desc` | 40 B | 前四项为大小、宽、高与呈现模式。偏移 16、20 为表面类型及须置零的保留字段，偏移 24、32 为 64 位 display、window。Win32（1）使用零与 HWND，Wayland（3）使用 display 与 surface 指针，Xlib（4）使用 Display 与窗口编号。窗口和连接由调用方持有至交换链关闭。 |
+| `rn_surface_handle` / `rn_runtime_desc` | 24 / 32 B | 句柄在偏移 0、8、16 记录类型、display 和 window。Win32（1）使用零与 HWND，Wayland（3）使用 display 与 surface 指针，Xlib（4）使用 Display 与窗口编号。runtime 描述符在偏移 8 内嵌可选兼容表面，类型 0 表示离屏。探测窗只需活到设备创建返回，正式窗口及显示连接须保持到解绑返回。 |
+| `rn_surface_state` | 16 B | 每批在偏移 0、4、8 写入像素宽、高与可见、VSync、允许撕裂、强制重建四个标志位。偏移 12 保留为零。 |
 | `rn_renderer_desc` | 24 B | 偏移 8、16 是默认 v2 包的地址与长度。创建时解码并固定驻留地形和上屏材质，输入字节借用至调用返回。 |
 | `rn_pipeline_desc` | 80 B | 在偏移 40、48、56、64 传入材质句柄、模式、变体和 Pass 掩码。给定句柄时，管线持有该材质版本的独立引用。句柄为零时，描述符的 `program` 和 `shader_pack` 指定 shader ID 与 v2 包快照。偏移 72 的可选管线句柄提供用于世界 URP 模式的原版材质来源。注册时持有独立材质版本，管线销毁后在安全帧槽退役其资产。 |
 | `rn_abi_info` / `rn_device_info` | 240 / 600 B | 构建身份与真实设备的限制、特性和时间戳标定。`flags` 中的 `RN_DEVICE_NARROW_QUADRILATERAL_LINES` 表示设备支持矩形窄线。末尾偏移 592 的 64 位字段 `host_coherent_atom_size` 给出主机缓存同步的原子大小。Java 对超出有符号范围的无符号容量做饱和转换。 |
 | `rn_terrain_view_desc` | 328 B | epoch、网格变更、可见项、实例、可见集/实例原点/完整实例三组版本号、相机、变换、雾以及实例槽号数组、逻辑容量、增量基准版本，以及偏移 320、324 的无符号当前时间与淡入时长（毫秒）；支持 `RN_FRAME_REUSE_VISIBLE`/`RN_FRAME_REUSE_INSTANCES` 视图复用标志。批次中可以有多个视图。 |
 | `rn_instance` | 16 B | 三个有符号区块原点坐标，偏移 12 的 `uint32_t fade_start_ms` 保存进程相对毫秒编码。零表示全可见。 |
 | `rn_mesh_update` / `rn_terrain_mesh_layout` | 32 / 72 B | 网格更新句柄、顶点指针与必填的预分析布局头，包含每组 quad 计数、包围盒及多面组 3 位线框组号。 |
-| `rn_batch_desc` | 144 B | 命令、传输字节、实例字节、脏映射区间、视图数组、surface、测量开关，按命令顺序登记的截图编号与时间戳写入，以及世界帧描述符数组。描述符、视图头、世界帧头、脏区间和两组登记项在返回前复制。默认复制负载。设置 `RN_BATCH_BORROW_POOLED` 时，调用方须保持命令、上传数据及视图和世界帧引用的数组和字节地址有效、内容不变，直至 `consumed_sequence` 达到该批序号。 |
-| `rn_submit_result` | 56 B | 偏移 0 为本批入队序号，偏移 8 为完整进度快照。 |
-| `rn_wait_result` / `rn_query_sample` | 48 / 16 B | 进度快照保存消费、提交、完成水位，累计呈现帧数，交换链代数、恢复态、最近呈现结果与终态位。查询样本保存提交序号与设备 ticks。 |
+| `rn_batch_desc` | 152 B | 偏移 8 内嵌窗口状态。其余输入包括命令、两组上传流、地形视图、世界帧、截图与查询登记。前端在调用期间消费映射脏区间。默认复制输入，`RN_BATCH_BORROW_POOLED` 借用上述表和嵌套负载，调用方须保持地址与内容稳定，直到 `consumed_sequence` 达到本批序号。 |
+| `rn_submit_result` | 48 B | 偏移 0 为本批入队序号，偏移 8 为完整进度快照。 |
+| `rn_wait_result` / `rn_query_sample` | 40 / 16 B | 进度在偏移 0、8、16、24 保存消费、提交、完成水位和成功呈现总数，在偏移 32 返回终态标志。查询样本保存公开批次序号和设备 ticks。 |
 | `rn_batch_telemetry` | 216 B | 单个测量批次的序号、GPU 样本有效位与耗时、四项 CPU 时间和 160 B 的帧指标。尾部 80 B 按槽记录索引、线性初始分配字节、线性溢出与 scratch 扩容各自的次数和字节，以及 staging 和动态上传页各自的已用字节与容量。`rn_drain_telemetry` 按序弹出记录。 |
 | `rn_mapped_range` / `rn_capture_info` | 24 / 32 B | 待刷新缓冲区间、颜色截图的尺寸与紧凑行距。对标记 `RN_BUFFER_FENCE_ROTATED` 的缓冲，调用方须等到最后一次使用该区间的 GPU 批次达到 `completed_sequence`，才能重写同一区间。 |
 
@@ -48,11 +49,11 @@ v2 材质管线的 48 B `rn_world_binding` 在偏移 25 的 `format` 字节中�
 
 ## Java 包装与所有权
 
-创建纹理、缓冲、查询池与管线时取得所属 renderer 的不透明资源指针。Java 将地址写入 64 位字段。无论输入字节采用复制还是借用，调用方都须持有命令和视图引用的资源直至批次消费。`CommandTape` 通过每批的 `tapeId` 和资源戳记去重保活引用，允许先录制、再关闭 Java 资源、最后提交。命令带存储、受控地形视图和外部视图的空闲队列各保留至多两项，每项堆外容量上限为 16 MiB，引用另有槽数上限。录制时逐字段写入协议记录。大于 16 MiB 的流连续 120 次重置时用量低于容量四分之一会释放底层存储，地形帧存储按每次预留量执行相应回收。
+创建纹理、缓冲、查询池与管线时取得所属 renderer 的不透明资源指针。Java 将地址写入 64 位字段。无论输入字节采用复制还是借用，调用方都须持有命令和视图引用的资源直至批次消费。`CommandTape` 通过每批的 `tapeId` 和资源戳记去重保活引用，允许先录制、再关闭 Java 资源、最后提交。命令带存储、受控地形视图和外部视图的空闲队列各保留至多两项，每项堆外容量上限为 16 MiB，引用另有槽数上限。录制时逐字段写入协议记录。命令带中大于 2 MiB 的流连续 120 次重置时用量低于容量四分之一会释放底层存储，地形帧存储按每次预留量执行相应回收。
 
-批次入队时，Java 将正序号绑定到 Fence，并为该批创建 `InFlightBatch` 接管提交、完成和回收回调列表。`Storage` 获得新的空回调列表。消费水位到达后释放录制存储及资源保活引用，提交水位触发提交回调，完成水位触发读回回调和瞬态资源回收。在途 GPU 对象由 native 持有。可复用的 `PendingSubmit` 在回调重入期间独占提交结果，公开的 `SubmitResult` 保存不可变快照。未入队的批次逆序撤销地形驻留变更。
+批次入队时，Java 将正序号绑定到 Fence，并为该批创建 `InFlightBatch` 接管提交、完成和回收回调列表。编码器按返回快照回收已消费的存储，安装下一条可写命令带，再派发用户回调。回调可重入同一编码器继续录制和提交。正常池预算内的稳态录制复用两套 `Storage`。消费水位到达后释放录制存储及资源保活引用，提交水位触发提交回调，完成水位触发读回回调和瞬态资源回收。在途 GPU 对象由 native 持有。可复用的 `PendingSubmit` 在回调重入期间独占提交结果，公开的 `SubmitResult` 保存不可变快照。未入队的批次逆序撤销地形驻留变更。
 
-`rn_wait_submit` 返回真实完成值，支持轮询、限时和无限等待。可读映射与回调按已完成的序号对外发布。提交、等待、查询同步与排空在返回前将已发布的读回字节复制到前端映射。非设备丢失的终态保留最后完整完成批次的查询、截图与只读映射，设备丢失态保留最后完整完成批次的查询与已复制到前端的只读映射（颜色截图随设备丢失失效），关闭仍可释放句柄。`rn_flush_renderer` 排空呈现并返回最近呈现结果。直接关闭健康的 Java renderer 时，它先排空尚未观察到完成的在途批次，在映射仍可读时派发完成回调。
+`rn_wait_submit` 返回真实完成值，支持轮询、限时和无限等待。可读映射与回调按已完成的序号对外发布。提交、等待、查询同步与排空在返回前将已发布的读回字节复制到前端映射。非设备丢失的终态保留最后完整完成批次的查询、截图与只读映射，设备丢失态保留最后完整完成批次的查询与已复制到前端的只读映射（颜色截图随设备丢失失效），关闭仍可释放句柄。`rn_flush_renderer` 排空队列并返回完整进度快照。直接关闭健康的 Java renderer 时，它先排空尚未观察到完成的在途批次，在映射仍可读时派发完成回调。
 
 ## 构建身份与 payload
 
@@ -67,7 +68,7 @@ Native 运行库、工具和测试直接使用锁定 RadRay 的 `radray/types.h`
 运行时持有设备上下文，并在其寿命内借用设备与直接队列。测试门控库使用这些 RHI 接口创建时间线围栏，将等待提交到同一队列，再用 `Fence::Signal` 从 CPU 释放队列。
 配置阶段不恢复依赖，发布要求锁定提交的干净 Release 源码。当前未实现 RadRay 安装包消费模式。
 
-Linux x86-64 的 GCC 和 Clang 分别使用各自的 Debug/Release 静态依赖，CRT 标记为 `gnu`。RadRay 和依赖使用 PIC、mimalloc 的局部动态 TLS，GCC 关闭 GNU unique。stage 通过 `nm -D` 和 `readelf` 校验主库的 34 个 ABI 导出、零 GNU unique，以及主库、worker 和 DXC 的系统依赖。Windows 对应使用 `dumpbin` 核对导出和 CRT 导入。
+Linux x86-64 的 GCC 和 Clang 分别使用各自的 Debug/Release 静态依赖，CRT 标记为 `gnu`。RadRay 和依赖使用 PIC、mimalloc 的局部动态 TLS，GCC 关闭 GNU unique。stage 通过 `nm -D` 和 `readelf` 校验主库的 33 个 ABI 导出、零 GNU unique，以及主库、worker 和 DXC 的系统依赖。Windows 对应使用 `dumpbin` 核对导出和 CRT 导入。
 
 Schema 3 的 `files`、`companions`、`licenses` 分别保存主库、worker 与 DXC、许可证的相对路径、长度与 SHA-256。`rn_query_abi.flags` 的 bit 0 表示 RadRay 有本地修改，bit 1 为零，bit 2 标识 mimalloc。build ID 汇总源码、配置、工具链及 Linux 桌面协议开关，清单摘要标识整个快照。
 
@@ -88,8 +89,8 @@ loader 的选择顺序为：显式开发目录 `-Draynium.native.dir=...`，否�
 2. 对清单原始字节计算 SHA-256，以此确定游戏目录下的 `.raynium/natives/<platform>/<manifest-sha256>/` 和对应文件锁。
 3. 持锁校验已有副本。首次加载时，将动态库和清单写入临时目录，核对各文件的大小和摘要后发布。许可证保存在 stage 或 JAR 内。
 4. 后端加载阶段检查游戏 JVM native access 权限，使用规范化的绝对路径，Windows 路径转成扩展路径（含 UNC），使用 `SymbolLookup.libraryLookup(String, Arena)` 加载 bridge；保留长路径前缀，避免 Path 重解析后触发 Windows 路径长度限制。
-5. 先调用版本入口核对 ABI 35，再用 `rn_query_abi` 检查布局与构建身份。
-6. 游戏后端在 `loadLibrary` 中创建环境，`createDevice` 创建 runtime 与 renderer。`createSurface` 从 SDL 窗口取得协议对应的借用句柄，窗口就绪后应用首次配置并创建交换链。[Minecraft 接入](minecraft-integration.md)
+5. 先调用版本入口核对 ABI 36，再用 `rn_query_abi` 检查布局与构建身份。
+6. 游戏后端在 `loadLibrary` 中创建环境，`createDevice` 创建 runtime 与 renderer。`createSurface` 从 SDL 窗口取得协议对应的借用句柄，首次配置调用 `rn_attach_surface` 绑定窗口，交换链在首个可见上屏批次中创建。[Minecraft 接入](minecraft-integration.md)
 
 所有内容路径落在 loader 自己的根目录内，只接受对应平台的固定库名并验证大小和哈希。已有损坏缓存直接报错，不覆盖、不删除；暂未实现旧缓存自动清理。
 

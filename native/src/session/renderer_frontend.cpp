@@ -22,7 +22,7 @@ uint64_t NextMaterialHandle() {
 RendererFrontend::RendererFrontend(rn_renderer* owner, RenderChannel& session, Renderer& renderer, const radray::shared_ptr<const SrpPackSource>& defaults)
     : _owner(owner), _session(session), _renderer(renderer) {
     if (defaults) _packSources.push_back(defaults);
-    _session.SetIdlePoll([this] { return !_readbacks.empty() && Collect() && !_readbacks.empty(); });
+    _session.SetIdlePoll([this] { return _pendingReads && Collect() && _pendingReads; });
 }
 
 RendererFrontend::~RendererFrontend() {
@@ -105,13 +105,13 @@ void RendererFrontend::RemoveModelMesh(int32_t id) {
 
 void RendererFrontend::Snapshot(rn_wait_result& out) {
     out.flags = _flags.load();
+    if (out.flags && _consumed.load() < _enqueued)
+        _session.WaitUntil([this] { return _consumed.load() == _enqueued; });
     out.completed_sequence = _completed.load();
     out.submitted_sequence = _submitted.load();
-    out.consumed_sequence = out.flags ? _enqueued : _consumed.load();
+    out.consumed_sequence = _consumed.load();
     out.presented_frames = _presented.load();
-    out.surface_generation = _generation.load();
-    out.surface_recovery_state = _recovery.load();
-    out.last_present_outcome = _outcome.load();
+    out.reserved = 0;
     if (_hasWrites.load(std::memory_order_acquire)) {
         std::lock_guard lock(_publishMutex);
         while (!_writes.empty() && _writes.front().Sequence <= out.completed_sequence) {
@@ -122,12 +122,20 @@ void RendererFrontend::Snapshot(rn_wait_result& out) {
     }
 }
 
-void RendererFrontend::Advance(uint64_t done) {
-    const auto submitted = _submitted.load(std::memory_order_acquire);
-    const auto next = std::min({done, submitted, _ceiling.load(std::memory_order_acquire)});
-    auto old = _completed.load();
-    while (old < next && !_completed.compare_exchange_weak(old, next)) {
+// Caller holds _progressMutex. A span includes every following packet that issued no GPU work.
+void RendererFrontend::RetireReady(uint64_t done) {
+    while (_spanCount && !_spans[0].Readback && _spans[0].Ticket <= done) {
+        _completed.store(_spans[0].LastPacket, std::memory_order_release);
+        _spans[0] = _spans[1];
+        --_spanCount;
     }
+}
+
+void RendererFrontend::Advance(uint64_t done) {
+    std::lock_guard lock(_progressMutex);
+    done = std::min(done, _submittedGpuTicket);
+    if (done > _completedGpuTicket.load()) _completedGpuTicket.store(done);
+    RetireReady(done);
 }
 
 void RendererFrontend::SettleDeviceLoss() {
@@ -138,6 +146,10 @@ void RendererFrontend::SettleDeviceLoss() {
 
 void RendererFrontend::SampleProgress() {
     if (!Open()) return;
+    if (_session.IsInline() && _pendingReads) {
+        Collect();
+        return;
+    }
     const auto done = _renderer.Pipeline().SampleFence();
     if (_renderer.Runtime().GetDevice().IsDeviceLost()) {
         SettleDeviceLoss();
@@ -153,9 +165,8 @@ bool RendererFrontend::FailInput(rn_submit_result& out) {
     return false;
 }
 
-bool RendererFrontend::Submit(const rn_batch_desc& desc, Swapchain* target, rn_submit_result& out) {
+bool RendererFrontend::Submit(const rn_batch_desc& desc, rn_submit_result& out) {
     RADRAY_PROFILE_SCOPE_N("Raynium.Frontend.Freeze");
-    SampleProgress();
     {
         RADRAY_PROFILE_SCOPE_N("Raynium.Frontend.QueueCapacity");
         _session.WaitUntil([&] { return _session.HasCapacity() || !Open(); });
@@ -166,7 +177,11 @@ bool RendererFrontend::Submit(const rn_batch_desc& desc, Swapchain* target, rn_s
     }
     auto& envelope = _envelopes[_enqueued % 2];
     envelope.Reset();
-    if (!envelope.Freeze(desc)) return FailInput(out);
+    if (desc.dirty_count && !desc.dirty_ranges) return FailInput(out);
+    auto frozen = desc;
+    frozen.dirty_ranges = nullptr;
+    frozen.dirty_count = 0;
+    if (!envelope.Freeze(frozen)) return FailInput(out);
     for (auto range : std::span(desc.dirty_ranges, desc.dirty_count)) {
         auto* buffer = ResolveHandle(_owner, range.buffer);
         if (!buffer || !BufferContainsRange(*buffer, range.offset, range.length) || !(buffer->Usage & RN_BUFFER_MAP_WRITE) ||
@@ -198,11 +213,11 @@ bool RendererFrontend::Submit(const rn_batch_desc& desc, Swapchain* target, rn_s
     std::swap(envelope.Resources, _pending);
     envelope.Frontend = this;
     envelope.Sequence = _enqueued = out.sequence = seq;
-    envelope.Target = target;
 #ifdef RADRAY_ENABLE_PROFILER
     if ((desc.flags & RN_BATCH_MEASURE) && seq % 128 == 0) ZoneTextF("%llu", static_cast<unsigned long long>(seq));
 #endif
     _session.Publish(envelope);
+    SampleProgress();
     Snapshot(out.progress);
     _renderer.Buffers().Advance(seq);
     return true;
@@ -213,28 +228,39 @@ void RendererFrontend::Consume(BatchEnvelope& envelope) {
         if (envelope.Batch.capture_count) {
             _renderer.Pipeline().CancelUnsubmittedCaptures({envelope.Batch.captures, envelope.Batch.capture_count});
         }
+        envelope.Batch = {};
+        _consumed.store(envelope.Sequence);
+        _session.NotifyProgress();
         return;
     }
     RADRAY_PROFILE_SCOPE_N("Raynium.Worker.Frame");
     FrameExecution frame{};
-    auto& batch = envelope.Batch;
+    const bool queries = envelope.Batch.query_count != 0;
     const auto seq = envelope.Sequence;
-    const bool ok = _renderer.SubmitFrame(
-        _owner,
-        envelope,
-        frame,
-        [&](uint64_t submitted) {
-            if (seq != submitted) RADRAY_ABORT("Render mailbox sequence mismatch");
-            if (batch.query_count || _renderer.Pipeline().HasInFlightReadbacks(seq)) {
-                _readbacks.push_back(seq);
-                _ceiling.store(_readbacks.front() - 1);
-            }
-            _consumed.store(seq);
-            _submitted.store(seq);
-            _session.NotifyProgress();
-        },
-        [this] { return OnSlotAvailable(); });
-    if (ok && batch.surface) Present(frame.Outcome);
+    const bool ok = _renderer.SubmitFrame(_owner, envelope, frame, [this] { return OnSlotAvailable(); });
+    envelope.Batch = {};
+    if (ok || frame.Sequence) {
+        const bool reads = frame.Sequence && (queries || _renderer.Pipeline().HasInFlightReadbacks(frame.Sequence));
+        std::lock_guard lock(_progressMutex);
+        if (frame.Sequence) {
+            if (_spanCount == _spans.size()) RADRAY_ABORT("Unretired GPU ticket at slot reuse");
+            _submittedGpuTicket = frame.Sequence;
+            _spans[_spanCount++] = {frame.Sequence, seq, seq, reads};
+            if (reads) ++_pendingReads;
+        } else if (_spanCount) {
+            _spans[_spanCount - 1].LastPacket = seq;
+        }
+        _consumed.store(seq);
+        _submitted.store(seq);
+        if (!_spanCount)
+            _completed.store(seq);
+        else
+            RetireReady(_completedGpuTicket.load());
+        if (frame.Presented) ++_presented;
+    } else {
+        _consumed.store(seq);
+    }
+    _session.NotifyProgress();
     if (!ok) Collect(true);
 }
 
@@ -259,13 +285,27 @@ bool RendererFrontend::Wait(uint64_t sequence, int64_t timeout, rn_wait_result& 
         if (!left) break;
         constexpr uint64_t kSliceNs = 2'000'000;
         RADRAY_PROFILE_SCOPE_N("Raynium.Frontend.WaitForGpu");
-        const auto status = _renderer.Pipeline().WaitFence(sequence, left < 0 ? kSliceNs : std::min<uint64_t>(kSliceNs, left));
+        uint64_t ticket{};
+        {
+            std::lock_guard lock(_progressMutex);
+            for (size_t i = 0; i < _spanCount; ++i) {
+                if (sequence <= _spans[i].LastPacket) {
+                    ticket = _spans[i].Ticket;
+                    break;
+                }
+            }
+        }
+        if (!ticket) break;
+        const auto status = _renderer.Pipeline().WaitFence(ticket, left < 0 ? kSliceNs : std::min<uint64_t>(kSliceNs, left));
         if (status == radray::gpu::FenceStatus::DeviceLost) {
             SettleDeviceLoss();
             break;
         }
         if (status == radray::gpu::FenceStatus::Completed) {
-            Advance(sequence);
+            if (_session.IsInline())
+                Collect();
+            else
+                Advance(ticket);
             _session.WaitUntil([&] { return !Open() || sequence <= _completed.load(); }, remaining());
             break;
         }
@@ -293,29 +333,37 @@ bool RendererFrontend::Collect(bool terminal) {
     auto& pipe = _renderer.Pipeline();
     auto& device = _renderer.Runtime().GetDevice();
     const auto done = pipe.SampleFence();
-    while (!device.IsDeviceLost() && !_readbacks.empty() && _readbacks.front() <= done) {
-        const auto seq = _readbacks.front();
-        radray::vector<PublishedTimestamp> timestamps;
-        radray::vector<HostBufferWrite> writes;
-        if (!pipe.Collect(seq, writes, timestamps) || device.IsDeviceLost()) {
-            terminal = true;
-            break;
+    {
+        std::lock_guard progress(_progressMutex);
+        if (!device.IsDeviceLost()) {
+            const auto published = std::min(done, _submittedGpuTicket);
+            if (published > _completedGpuTicket.load()) _completedGpuTicket.store(published);
+            RetireReady(done);
         }
-        for (auto& value : timestamps) {
-            std::lock_guard lock(value.Pool->Mutex);
-            auto& slot = value.Pool->Slots[value.Slot];
-            if (slot.Sequence == value.Sequence) slot = {value.Sequence, value.Ticks, true};
+        while (!device.IsDeviceLost() && _spanCount && _spans[0].Ticket <= done) {
+            auto& span = _spans[0];
+            radray::vector<PublishedTimestamp> timestamps;
+            radray::vector<HostBufferWrite> writes;
+            if (!pipe.Collect(span.Ticket, writes, timestamps) || device.IsDeviceLost()) {
+                terminal = true;
+                break;
+            }
+            for (auto& value : timestamps) {
+                std::lock_guard lock(value.Pool->Mutex);
+                auto& slot = value.Pool->Slots[value.Slot];
+                if (slot.Sequence == span.FirstPacket) slot = {span.FirstPacket, value.Ticks, true};
+            }
+            if (!writes.empty()) {
+                std::lock_guard lock(_publishMutex);
+                _writes.push_back({span.FirstPacket, std::move(writes)});
+                _hasWrites.store(true);
+            }
+            span.Readback = false;
+            --_pendingReads;
+            RetireReady(done);
         }
-        if (!writes.empty()) {
-            std::lock_guard lock(_publishMutex);
-            _writes.push_back({seq, std::move(writes)});
-            _hasWrites.store(true);
-        }
-        _readbacks.pop_front();
-        _ceiling.store(_readbacks.empty() ? UINT64_MAX : _readbacks.front() - 1);
     }
     const bool lost = device.IsDeviceLost();
-    if (!lost) Advance(done);
     OnSlotAvailableTelemetry();
     if (terminal || lost) _flags.store(RN_SUBMIT_FLAG_TERMINAL_ERROR | (lost ? uint32_t(RN_SUBMIT_FLAG_DEVICE_LOST) : 0u));
     _session.NotifyProgress();
@@ -332,9 +380,7 @@ void RendererFrontend::OnSlotAvailableTelemetry() {
 }
 
 bool RendererFrontend::OnSlotAvailable() {
-    if (!_readbacks.empty()) return Collect();
-    OnSlotAvailableTelemetry();
-    return Open();
+    return Collect();
 }
 
 void RendererFrontend::DeviceFailure() {
@@ -343,7 +389,7 @@ void RendererFrontend::DeviceFailure() {
 
 bool RendererFrontend::PollCapture(uint64_t id, rn_capture_info& info, void* pixels, uint64_t capacity) {
     SampleProgress();
-    return _renderer.Pipeline().PollCapture(id, _completed.load(std::memory_order_acquire), Open(), info, pixels, capacity);
+    return _renderer.Pipeline().PollCapture(id, _completedGpuTicket.load(std::memory_order_acquire), Open(), info, pixels, capacity);
 }
 
 bool RendererFrontend::CreateQueryPool(uint32_t count, rn_query_pool*& out) {
@@ -518,25 +564,6 @@ bool RendererFrontend::RemoveBuffer(rn_buffer* buffer) {
 void RendererFrontend::ApplyModelRemovals() {
     for (auto id : _pending.RemovedModelMeshes) _renderer.RemoveModelMesh(id);
     _pending.RemovedModelMeshes.clear();
-}
-
-void RendererFrontend::Present(rn_present_outcome outcome) {
-    _outcome.store(outcome);
-    if (outcome == RN_PRESENTED || outcome == RN_PRESENTED_SUBOPTIMAL) ++_presented;
-    const auto recovery = _recovery.load();
-    if (outcome == RN_PRESENT_SURFACE_LOST || (outcome == RN_PRESENT_RECREATE && recovery != RN_PRESENT_SURFACE_LOST) ||
-        (outcome == RN_PRESENTED_SUBOPTIMAL && !recovery)) {
-        _recovery.store(outcome);
-    }
-}
-
-void RendererFrontend::SurfaceConfigured() {
-    ++_generation;
-    _recovery.store(0);
-}
-
-void RendererFrontend::SurfaceNeedsRecreate() {
-    Present(RN_PRESENT_RECREATE);
 }
 
 uint32_t RendererFrontend::Drain(std::span<rn_batch_telemetry> out) {

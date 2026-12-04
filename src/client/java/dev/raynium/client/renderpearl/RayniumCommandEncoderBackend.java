@@ -79,12 +79,24 @@ final class RayniumCommandEncoderBackend implements CommandEncoderBackend, AutoC
         long start = measuring ? System.nanoTime() : 0;
         var submitting = tape;
         memory.seal(submitting);
-        tape = new CommandTape(renderer, freeViews, freeStorage);
         long sealed = measuring ? System.nanoTime() : 0;
-        long sequence = submitting.submitSequence(measuring);
-        if (measuring)
-            RayniumTelemetry.onBatchSubmitted(renderer, sequence, sealed - start, System.nanoTime() - sealed);
-        renderer.pollCompleted();
+        NativeRenderer.PendingSubmit pending;
+        try {
+            pending = submitting.enqueue(measuring);
+        } catch (RuntimeException | Error failure) {
+            tape = new CommandTape(renderer, freeViews, freeStorage);
+            throw failure;
+        }
+        try (pending) {
+            try {
+                pending.reclaimStorage();
+            } finally {
+                tape = new CommandTape(renderer, freeViews, freeStorage);
+            }
+            if (measuring)
+                RayniumTelemetry.onBatchSubmitted(renderer, pending.sequence(), sealed - start, System.nanoTime() - sealed);
+            pending.publish();
+        }
     }
 
     @Override

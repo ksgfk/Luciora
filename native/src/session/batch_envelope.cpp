@@ -19,7 +19,7 @@ T* Copy(std::pmr::memory_resource& arena, const T* data, size_t count, size_t al
     return copy;
 }
 
-bool FreezeView(std::pmr::memory_resource& arena, rn_terrain_view_desc& view, bool borrow) {
+bool ValidView(const rn_terrain_view_desc& view) {
     if (view.struct_size != sizeof(view) ||
         !ValidArray(view.indices, view.index_count, 65536) || !ValidArray(view.meshes, view.mesh_count, 65536) ||
         !ValidArray(view.removed_meshes, view.removed_mesh_count, 1048576) ||
@@ -32,8 +32,11 @@ bool FreezeView(std::pmr::memory_resource& arena, rn_terrain_view_desc& view, bo
                                        : (view.instance_slots || view.instance_capacity || view.instance_base_version))) {
         return false;
     }
-    if (borrow) return true;
-    if (pooled) view.instance_slots = Copy(arena, view.instance_slots, view.instance_count);
+    return true;
+}
+
+void CopyView(std::pmr::memory_resource& arena, rn_terrain_view_desc& view) {
+    if (view.flags & RN_FRAME_INSTANCE_POOL) view.instance_slots = Copy(arena, view.instance_slots, view.instance_count);
     auto* meshes = Copy(arena, view.meshes, view.mesh_count);
     view.meshes = meshes;
     for (auto& mesh : std::span(meshes, view.mesh_count)) {
@@ -67,30 +70,19 @@ bool FreezeView(std::pmr::memory_resource& arena, rn_terrain_view_desc& view, bo
     view.visible = reinterpret_cast<const rn_visible_item*>(Copy(arena, reinterpret_cast<const radray::byte*>(view.visible),
                                                                  visibleStride * view.visible_count, alignof(rn_visible_item)));
     view.instances = Copy(arena, view.instances, view.instance_count);
-    return true;
 }
 
-bool FreezeBindings(std::pmr::memory_resource& arena, rn_world_bindings& bindings, bool borrow) {
-    if (!ValidArray(bindings.entries, bindings.count, 256) ||
-        !ValidArray(bindings.push, bindings.push_bytes, 65536) || bindings.push_bytes % 4) return false;
-    if (!borrow) {
-        bindings.entries = Copy(arena, bindings.entries, bindings.count);
-        bindings.push = Copy(arena, bindings.push, bindings.push_bytes, 4);
-    }
-    return true;
+bool ValidBindings(const rn_world_bindings& bindings) {
+    return ValidArray(bindings.entries, bindings.count, 256) &&
+           ValidArray(bindings.push, bindings.push_bytes, 65536) && bindings.push_bytes % 4 == 0;
 }
 
-bool FreezeInstance(std::pmr::memory_resource& arena, rn_world_instance_batch& instance, bool borrow, uint64_t uploadBytes) {
-    if (!instance.pipeline || instance.reserved || instance.domain > RN_WORLD_SHADOW ||
-        (instance.oit_stage_mask & ~7u) || !instance.instance_count || !instance.instance_stride || !instance.run_count ||
-        instance.upload_offset > uploadBytes ||
-        uint64_t(instance.instance_count) * instance.instance_stride > uploadBytes - instance.upload_offset ||
-        !ValidArray(instance.runs, instance.run_count, 1048576) || !FreezeBindings(arena, instance.bindings, borrow)) return false;
-    if (!borrow) instance.runs = Copy(arena, instance.runs, instance.run_count);
-    return true;
+void CopyBindings(std::pmr::memory_resource& arena, rn_world_bindings& bindings) {
+    bindings.entries = Copy(arena, bindings.entries, bindings.count);
+    bindings.push = Copy(arena, bindings.push, bindings.push_bytes, 4);
 }
 
-bool FreezeWorld(std::pmr::memory_resource& arena, rn_world_frame_desc& world, const rn_batch_desc& batch, bool borrow) {
+bool ValidWorld(const rn_world_frame_desc& world, const rn_batch_desc& batch) {
     constexpr uint32_t kAllowedFlags = RN_WORLD_CLEAR | RN_WORLD_SKY | RN_WORLD_MAIN;
     if (world.struct_size != sizeof(world) || !world.flags || (world.flags & ~kAllowedFlags) || world.reserved ||
         !world.color.texture || !world.depth.texture ||
@@ -104,25 +96,34 @@ bool FreezeWorld(std::pmr::memory_resource& arena, rn_world_frame_desc& world, c
                                                 : item.kind != RN_WORLD_INSTANCE_BATCH || item.index >= world.instance_count)) return false;
     }
     for (const auto& draw : std::span(world.draws, world.draw_count)) {
-        auto checked = draw.bindings;
         if (!draw.pipeline || draw.kind > 4 || !draw.count || !draw.instances ||
-            !FreezeBindings(arena, checked, true)) return false;
+            !ValidBindings(draw.bindings)) return false;
     }
-    for (auto instance : std::span(world.instances, world.instance_count)) {
-        if (!FreezeInstance(arena, instance, true, batch.instance_upload_bytes)) return false;
+    for (const auto& instance : std::span(world.instances, world.instance_count)) {
+        if (!instance.pipeline || instance.reserved || instance.domain > RN_WORLD_SHADOW ||
+            (instance.oit_stage_mask & ~7u) || !instance.instance_count || !instance.instance_stride || !instance.run_count ||
+            instance.upload_offset > batch.instance_upload_bytes ||
+            uint64_t(instance.instance_count) * instance.instance_stride > batch.instance_upload_bytes - instance.upload_offset ||
+            !ValidArray(instance.runs, instance.run_count, 1048576) || !ValidBindings(instance.bindings)) return false;
     }
     if (world.terrain) {
         for (const auto& stage : world.terrain->stages) {
-            auto checked = stage.bindings;
-            if ((!stage.pipeline && checked.count) || checked.push_bytes || !FreezeBindings(arena, checked, true)) return false;
+            if ((!stage.pipeline && stage.bindings.count) || stage.bindings.push_bytes || !ValidBindings(stage.bindings)) return false;
         }
     }
     auto& helpers = world.helpers;
     for (auto* helper : {&helpers.blit_depth, &helpers.blit_depth_during_depth_bounds, &helpers.blit_depth_bounds,
                          &helpers.oit_depth_bounds_cull, &helpers.oit_composite, &helpers.integrate_depth}) {
-        if ((!helper->pipeline && helper->bindings.count) || !FreezeBindings(arena, helper->bindings, borrow)) return false;
+        if ((!helper->pipeline && helper->bindings.count) || !ValidBindings(helper->bindings)) return false;
     }
-    if (borrow) return true;
+    return true;
+}
+
+void CopyWorld(std::pmr::memory_resource& arena, rn_world_frame_desc& world) {
+    auto& helpers = world.helpers;
+    for (auto* helper : {&helpers.blit_depth, &helpers.blit_depth_during_depth_bounds, &helpers.blit_depth_bounds,
+                         &helpers.oit_depth_bounds_cull, &helpers.oit_composite, &helpers.integrate_depth})
+        CopyBindings(arena, helper->bindings);
     auto* draws = Copy(arena, world.draws, world.draw_count);
     auto* instances = Copy(arena, world.instances, world.instance_count);
     world.draws = draws;
@@ -133,16 +134,16 @@ bool FreezeWorld(std::pmr::memory_resource& arena, rn_world_frame_desc& world, c
         auto* terrain = Copy(arena, world.terrain, 1);
         world.terrain = terrain;
         for (auto& stage : terrain->stages) {
-            if (!FreezeBindings(arena, stage.bindings, false)) return false;
+            CopyBindings(arena, stage.bindings);
         }
     }
     for (auto& draw : std::span(draws, world.draw_count)) {
-        if (!FreezeBindings(arena, draw.bindings, false)) return false;
+        CopyBindings(arena, draw.bindings);
     }
     for (auto& instance : std::span(instances, world.instance_count)) {
-        if (!FreezeInstance(arena, instance, false, batch.instance_upload_bytes)) return false;
+        CopyBindings(arena, instance.bindings);
+        instance.runs = Copy(arena, instance.runs, instance.run_count);
     }
-    return true;
 }
 }  // namespace
 
@@ -152,9 +153,11 @@ std::pmr::memory_resource& BatchEnvelope::Memory() noexcept {
 
 bool BatchEnvelope::Freeze(const rn_batch_desc& input) {
     auto desc = input;
-    if (desc.struct_size != sizeof(desc) || desc.reserved || desc.view_reserved || desc.capture_reserved || desc.query_reserved || desc.world_reserved ||
-        (desc.flags & ~(RN_BATCH_MEASURE | RN_BATCH_BORROW_POOLED | RN_BATCH_SKIP_PRESENT)) ||
-        !ValidArray(desc.views, desc.view_count, 65536) || !ValidArray(desc.dirty_ranges, desc.dirty_count, UINT32_MAX) ||
+    constexpr uint32_t surfaceFlags = RN_SURFACE_STATE_VISIBLE | RN_SURFACE_STATE_VSYNC | RN_SURFACE_STATE_ALLOW_TEARING | RN_SURFACE_STATE_RECREATE;
+    if (desc.surface.reserved || (desc.surface.flags & ~surfaceFlags) ||
+        desc.struct_size != sizeof(desc) || desc.reserved || desc.view_reserved || desc.capture_reserved || desc.query_reserved || desc.world_reserved ||
+        (desc.flags & ~(RN_BATCH_MEASURE | RN_BATCH_BORROW_POOLED)) ||
+        desc.dirty_ranges || desc.dirty_count || !ValidArray(desc.views, desc.view_count, 65536) ||
         !ValidArray(desc.captures, desc.capture_count, 4096) || !ValidArray(desc.queries, desc.query_count, UINT32_MAX) ||
         !ValidArray(desc.worlds, desc.world_count, 65536)) {
         return false;
@@ -170,18 +173,25 @@ bool BatchEnvelope::Freeze(const rn_batch_desc& input) {
         !freeze(desc.instance_uploads, desc.instance_upload_bytes)) {
         return false;
     }
+    desc.flags &= ~RN_BATCH_BORROW_POOLED;
+    for (const auto& view : std::span(desc.views, desc.view_count))
+        if (!ValidView(view)) return false;
+    for (const auto& world : std::span(desc.worlds, desc.world_count))
+        if (!ValidWorld(world, desc)) return false;
+    if (borrow) {
+        Batch = desc;
+        return true;
+    }
     auto* views = Copy(_arena, desc.views, desc.view_count);
     desc.views = views;
     for (auto& view : std::span(views, desc.view_count)) {
-        if (!FreezeView(_arena, view, borrow)) return false;
+        CopyView(_arena, view);
     }
     auto* worlds = Copy(_arena, desc.worlds, desc.world_count);
     desc.worlds = worlds;
     for (auto& world : std::span(worlds, desc.world_count)) {
-        if (!FreezeWorld(_arena, world, desc, borrow)) return false;
+        CopyWorld(_arena, world);
     }
-    desc.dirty_ranges = Copy(_arena, desc.dirty_ranges, desc.dirty_count);
-    desc.flags &= ~RN_BATCH_BORROW_POOLED;
     desc.captures = Copy(_arena, desc.captures, desc.capture_count);
     desc.queries = Copy(_arena, desc.queries, desc.query_count);
     Batch = desc;

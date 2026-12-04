@@ -1,5 +1,7 @@
 package dev.raynium.bridge;
 
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 
@@ -13,6 +15,13 @@ public record NativeSurface(Type type, long display, long window, BooleanSupplie
         Type(int value) {
             this.value = value;
         }
+    }
+
+    void write(MemorySegment descriptor) {
+        descriptor.set(ValueLayout.JAVA_INT, 0, type.value);
+        descriptor.set(ValueLayout.JAVA_INT, 4, 0);
+        descriptor.set(ValueLayout.JAVA_LONG, 8, display);
+        descriptor.set(ValueLayout.JAVA_LONG, 16, window);
     }
 
     public NativeSurface {

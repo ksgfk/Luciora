@@ -27,6 +27,8 @@ public:
     SrpShaderLibrary& ShaderLibrary() noexcept;
     WorldRendererRegistry& WorldRenderers() noexcept;
     void SetTape(const TerrainFrame& input, FrameTapePlan& tape, bool hasCaptures) noexcept;
+    void SetPresentation(radray::SurfacePresenter* presenter, bool offscreen) noexcept;
+    bool HasOffscreenWork() const noexcept override;
     void ClearInput() noexcept;
     uint64_t SubmittedSequence() const noexcept;
     bool CompileTape(
@@ -43,10 +45,11 @@ public:
     bool RegisterCaptures(std::span<const uint64_t> ids, uint64_t sequence);
     bool ReserveCapture(uint64_t id, uint32_t width, uint32_t height);
     void CancelUnsubmittedCaptures(std::span<const uint64_t> ids) noexcept;
-    std::unique_lock<std::mutex> LockReadbacks();
     bool Collect(uint64_t sequence, radray::vector<HostBufferWrite>& writes, radray::vector<PublishedTimestamp>& timestamps);
     bool PollCapture(uint64_t id, uint64_t completed, bool open, rn_capture_info& info, void* dst, uint64_t capacity);
-    void MeasureBatch(radray::FrameSlot& slot, bool enabled);
+    void MeasureBatch(radray::FrameSlot& slot, bool enabled, uint64_t packet);
+    uint64_t GraphStartNs() const noexcept { return _graphStartNs; }
+    uint64_t QueueEndNs() const noexcept { return _queueEndNs; }
     void RecordTelemetry(rn_batch_telemetry report);
     bool PopTelemetry(rn_batch_telemetry& report);
     void Wait(radray::FrameSlot& slot) noexcept override;
@@ -85,8 +88,15 @@ private:
     std::mutex _readbackMutex;
     radray::AsyncReadbackQueue _readback;
     radray::unordered_map<uint64_t, uint64_t> _unreservedCaptures;
+    bool _measure{};
+    uint64_t _graphStartNs{};
+    uint64_t _queueEndNs{};
     bool _indirect{};
     bool _hasCaptures{};
+    bool _offscreen{};
+    bool _drainPresentQueue{};
+    radray::SurfacePresenter* _presenter{};
+    std::unique_lock<std::mutex> _captureLock;
     const TerrainFrame* _pending{};
     FrameTapePlan* _tape{};
     radray::deque<Measurement> _inFlightTelemetry;

@@ -6,6 +6,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.renderpearl.api.device.GpuSurface.PresentMode;
 import dev.raynium.client.renderpearl.CommandTape;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -25,10 +26,10 @@ class NativeCaptureTest {
     void rawPollOnlyConsumesAfterSuccessfulCopy(NativeEnvironment.Backend backend) throws Throwable {
         try (var environment = new NativeEnvironment(NativeTestSupport.locate(gameDirectory), backend, NativeTestSupport.validation(),
                                                      NativeTestSupport.recordingLogger(new ArrayList<>()));
-             var window = new NativeSwapchainTest.Window();
+             var window = new NativeWindowSurfaceTest.Window();
              var runtime = environment.createRuntime();
              var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var chain = renderer.createSwapchain(window.surface, 127, 65, NativeSwapchain.PresentMode.IMMEDIATE);
+             var chain = window.attach(renderer, 127, 65, PresentMode.IMMEDIATE);
              var arena = Arena.ofConfined()) {
             var handleField = MethodHandles.privateLookupIn(NativeRenderer.class, MethodHandles.lookup())
                                   .findVarHandle(NativeRenderer.class, "handle", MemorySegment.class);

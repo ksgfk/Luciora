@@ -50,7 +50,7 @@ void checkpoint(Operation site) {
 }
 std::atomic<Operation> armed{};
 std::atomic<VkResult> injected{}, createError{}, mapError{};
-std::atomic<int> hits{}, acquisitions{}, presentations{}, idleCalls{}, failedCreates{}, counterReads{};
+std::atomic<int> hits{}, acquisitions{}, presentations{}, idleCalls{}, failedCreates{}, counterReads{}, submissions{}, createdChains{};
 
 bool take(Operation operation) {
     if (!armed.compare_exchange_strong(operation, None)) return false;
@@ -139,6 +139,7 @@ VKAPI_ATTR VkResult VKAPI_CALL image(VkDevice device, const VkImageCreateInfo* i
     return downstream<PFN_vkCreateImage>("vkCreateImage")(device, info, allocator, output);
 }
 VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
+    ++submissions;
     if (take(Submit)) return injected;
     const auto status = downstream<PFN_vkQueueSubmit>("vkQueueSubmit")(queue, count, submits, fence);
     checkpoint(Submit);
@@ -148,21 +149,24 @@ VKAPI_ATTR VkResult VKAPI_CALL present(VkQueue queue, const VkPresentInfoKHR* in
     ++presentations;
     // Complete the real presentation and its semaphore wait before substituting WSI status.
     auto status = downstream<PFN_vkQueuePresentKHR>("vkQueuePresentKHR")(queue, info);
-    if (pauseSite == Present && status == VK_SUCCESS)
+    const bool presented = status == VK_SUCCESS || status == VK_SUBOPTIMAL_KHR;
+    if (pauseSite == Present && presented)
         downstream<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")(queue);
     checkpoint(Present);
-    return status == VK_SUCCESS && take(Present) ? injected.load() : status;
+    return presented && take(Present) ? injected.load() : status;
 }
 VKAPI_ATTR VkResult VKAPI_CALL acquire(VkDevice device, VkSwapchainKHR chain, uint64_t timeout,
                                        VkSemaphore semaphore, VkFence fence, uint32_t* index) {
     ++acquisitions;
     checkpoint(Acquire);
-    if (armed == Acquire && injected < 0 && take(Acquire)) return injected;
+    const auto result = injected.load();
+    if (armed == Acquire && result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR && take(Acquire)) return result;
     auto status = downstream<PFN_vkAcquireNextImageKHR>("vkAcquireNextImageKHR")(device, chain, timeout, semaphore, fence, index);
-    return status == VK_SUCCESS && take(Acquire) ? injected.load() : status;
+    return (status == VK_SUCCESS || status == VK_SUBOPTIMAL_KHR) && take(Acquire) ? injected.load() : status;
 }
 VKAPI_ATTR VkResult VKAPI_CALL swapchain(VkDevice device, const VkSwapchainCreateInfoKHR* info,
                                          const VkAllocationCallbacks* allocator, VkSwapchainKHR* result) {
+    ++createdChains;
     if (auto error = createError.load(); error != VK_SUCCESS) {
         ++failedCreates;
         return error;
@@ -260,7 +264,7 @@ extern "C" RAYNIUM_LAYER_EXPORT void armSurfaceFault(int operation, int result) 
         return;
     }
     injected = static_cast<VkResult>(result);
-    hits = acquisitions = presentations = idleCalls = 0;
+    hits = acquisitions = presentations = idleCalls = submissions = createdChains = 0;
     armed = static_cast<Operation>(operation);
 }
 extern "C" RAYNIUM_LAYER_EXPORT uint64_t surfaceTestAtomSize() { return coherentAtomSize; }
@@ -273,6 +277,8 @@ extern "C" RAYNIUM_LAYER_EXPORT int surfaceFaultCounter(int kind) {
         case 3: return idleCalls;
         case 4: return failedCreates;
         case 5: return counterReads;
+        case 6: return submissions;
+        case 7: return createdChains;
         default: return -1;
     }
 }

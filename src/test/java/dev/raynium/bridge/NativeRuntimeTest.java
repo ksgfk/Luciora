@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.renderpearl.api.device.GpuSurface.PresentMode;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandles;
@@ -104,7 +105,7 @@ class NativeRuntimeTest {
              var library = new NativeLibrary(payload, logger);
              var runtime = environment.createRuntime()) {
             for (Runnable operation : List.<Runnable>of(runtime::close, environment::close,
-                                                        () -> environment.createRuntime(), library.bindings()::destroyEnvironment, () -> library.bindings().createRuntime())) {
+                                                        () -> environment.createRuntime(), library.bindings()::destroyEnvironment, () -> library.bindings().createRuntime(null))) {
                 var rejection = new AtomicReference<Throwable>();
                 var thread = new Thread(() -> {
                     try {
@@ -145,12 +146,12 @@ class NativeRuntimeTest {
             return;
         }
         try (var environment = new NativeEnvironment(payload, NativeEnvironment.Backend.D3D12, validation, logger);
-             var window = new NativeSwapchainTest.Window()) {
+             var window = new NativeWindowSurfaceTest.Window()) {
             for (int i = 0; i < 2; i++)
                 try (var runtime = environment.createRuntime();
                      var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-                     var chain = renderer.createSwapchain(window.surface, 640, 360, NativeSwapchain.PresentMode.IMMEDIATE)) {
-                    assertEquals(0, NativeTestSupport.blit(renderer, chain));
+                     var chain = window.attach(renderer, 640, 360, PresentMode.IMMEDIATE)) {
+                    assertTrue(NativeTestSupport.blit(renderer, chain));
                 }
         }
     }

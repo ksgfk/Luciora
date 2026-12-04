@@ -249,7 +249,6 @@ struct TerrainFrame {
     std::span<const ShadowWrite> ShadowWrites;
     rn_terrain_view_desc Parameters{};
     bool HasTranslucent{};
-    radray::Nullable<const radray::gpu::SwapChainFrame*> SurfaceFrame{nullptr};
 };
 
 class TerrainResidency final {

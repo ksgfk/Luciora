@@ -120,6 +120,19 @@ const MaterialArchetype* SrpShaderLibrary::Builtin(std::string_view shader) cons
     return found == _defaults->Materials.end() ? nullptr : &found->second;
 }
 
+const SrpMaterialPass* SrpShaderLibrary::OutputScaler() {
+    if (!_outputScaler) {
+        static constexpr uint8_t bytes[]{
+#include <raynium/output_shader.inc>
+        };
+        auto source = radray::make_shared<SrpPackSource>();
+        if (!ReadSrpShaderPack(std::as_bytes(std::span{bytes}), source->Pack)) return nullptr;
+        _outputScaler = ResolvePack(source);
+        if (!_outputScaler) return nullptr;
+    }
+    return _outputScaler->Materials.at("raynium:output").Find("raynium:immediate", 0);
+}
+
 bool SrpShaderLibrary::Replace(std::span<const radray::shared_ptr<const SrpPackSource>> packs) {
     decltype(_materials) next;
     for (const auto& source : packs) {

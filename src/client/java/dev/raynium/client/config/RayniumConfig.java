@@ -20,12 +20,13 @@ import java.util.function.Function;
 
 /** Immutable client configuration loaded from <gameDir>/config/raynium.json with in-memory -Draynium.* overrides. */
 public record RayniumConfig(
-    boolean rhiValidation,
+    boolean rhiValidation, boolean singleThread,
     NativeRenderer.SubmissionMode terrainSubmission, String renderPipeline) {
     public static final RayniumConfig DEFAULT = new RayniumConfig(
-        false,
+        false, false,
         NativeRenderer.SubmissionMode.AUTO, "raynium:vanilla");
 
+    public static final String PROPERTY_SINGLE_THREAD = "raynium.render.singleThread";
     public static final String PROPERTY_VALIDATION = "raynium.rhi.validation";
     public static final String PROPERTY_TERRAIN_SUBMISSION = "raynium.terrain.submission";
     public static final String PROPERTY_RENDER_PIPELINE = "raynium.render.pipeline";
@@ -50,6 +51,7 @@ public record RayniumConfig(
         Objects.requireNonNull(properties, "properties");
         Path path = configPath(gameDirectory);
         boolean rhiValidation = DEFAULT.rhiValidation();
+        boolean singleThread = DEFAULT.singleThread();
         NativeRenderer.SubmissionMode terrainSubmission = DEFAULT.terrainSubmission();
         String renderPipeline = DEFAULT.renderPipeline();
 
@@ -59,6 +61,7 @@ public record RayniumConfig(
             String content = Files.readString(path, StandardCharsets.UTF_8);
             var parsed = parseFile(content, path);
             rhiValidation = parsed.rhiValidation();
+            singleThread = parsed.singleThread();
             terrainSubmission = parsed.terrainSubmission();
             renderPipeline = parsed.renderPipeline();
         }
@@ -67,12 +70,15 @@ public record RayniumConfig(
         if (validationOverride != null) {
             rhiValidation = parseStrictBoolean(validationOverride, PROPERTY_VALIDATION);
         }
+        String threadOverride = properties.apply(PROPERTY_SINGLE_THREAD);
+        if (threadOverride != null)
+            singleThread = parseStrictBoolean(threadOverride, PROPERTY_SINGLE_THREAD);
         String submissionOverride = properties.apply(PROPERTY_TERRAIN_SUBMISSION);
         if (submissionOverride != null) {
             terrainSubmission = NativeRenderer.SubmissionMode.fromProperty(submissionOverride);
         }
         String pipelineOverride = properties.apply(PROPERTY_RENDER_PIPELINE);
-        return new RayniumConfig(rhiValidation, terrainSubmission, pipelineOverride == null ? renderPipeline : pipelineOverride);
+        return new RayniumConfig(rhiValidation, singleThread, terrainSubmission, pipelineOverride == null ? renderPipeline : pipelineOverride);
     }
 
     private static void writeDefault(Path path) throws IOException {
@@ -81,6 +87,7 @@ public record RayniumConfig(
             Files.createDirectories(parent);
         }
         var root = new JsonObject();
+        root.addProperty("singleThread", DEFAULT.singleThread());
         root.addProperty("rhiValidation", DEFAULT.rhiValidation());
         root.addProperty("terrainSubmission", DEFAULT.terrainSubmission().propertyValue());
         root.addProperty("renderPipeline", DEFAULT.renderPipeline());
@@ -89,6 +96,7 @@ public record RayniumConfig(
 
     private static RayniumConfig parseFile(String content, Path path) {
         boolean rhiValidation = DEFAULT.rhiValidation();
+        boolean singleThread = DEFAULT.singleThread();
         NativeRenderer.SubmissionMode terrainSubmission = DEFAULT.terrainSubmission();
         String renderPipeline = DEFAULT.renderPipeline();
         var seen = new HashSet<String>(4);
@@ -116,6 +124,11 @@ public record RayniumConfig(
                         }
                         rhiValidation = reader.nextBoolean();
                     }
+                    case "singleThread" -> {
+                        if (reader.peek() != JsonToken.BOOLEAN)
+                            throw new IllegalArgumentException("Field 'singleThread' in raynium.json must be a boolean");
+                        singleThread = reader.nextBoolean();
+                    }
                     case "terrainSubmission" -> {
                         if (reader.peek() != JsonToken.STRING) {
                             throw new IllegalArgumentException("Field 'terrainSubmission' in raynium.json must be a string");
@@ -139,7 +152,7 @@ public record RayniumConfig(
         } catch (IOException failure) {
             throw new IllegalStateException("Failed to read Raynium config string: " + path, failure);
         }
-        return new RayniumConfig(rhiValidation, terrainSubmission, renderPipeline);
+        return new RayniumConfig(rhiValidation, singleThread, terrainSubmission, renderPipeline);
     }
 
     private static boolean parseStrictBoolean(String value, String propertyName) {
