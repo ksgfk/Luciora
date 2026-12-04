@@ -51,7 +51,7 @@ public final class NativeShaderPack {
     }
 
     public static final int MAX_SIZE = 64 << 20;
-    public static final long TOOLCHAIN_IDENTITY = 0x1090217L;
+    public static final long TOOLCHAIN_IDENTITY = 0x10a0219L;
     private final byte[] bytes;
     private record WorldKey(String shader, long mask) {}
     private final ConcurrentMap<WorldKey, Boolean> urpModes = new ConcurrentHashMap<>();
