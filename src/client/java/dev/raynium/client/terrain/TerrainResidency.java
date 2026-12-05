@@ -12,7 +12,6 @@ import java.lang.foreign.MemorySegment;
 import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.BitSet;
-import java.util.List;
 import net.minecraft.core.SectionPos;
 /** Render-thread residency. Commit only after a successful native submission. */
 final class TerrainResidency {
@@ -33,7 +32,7 @@ final class TerrainResidency {
     private final ObjectArrayList<SectionPayload> dirtyIndicesScratch = new ObjectArrayList<>();
     private int[] instScratch = new int[4096 * 4];
     private int[] visScratch = new int[4096 * 6];
-    private int[] drawIds = new int[4096 * 2];
+    private int[] drawIds;
     private final BitSet populatedInstances = new BitSet();
     private TerrainCapture.Buffer capture;
     private long epoch, frameId;
@@ -41,6 +40,7 @@ final class TerrainResidency {
     private int nextMeshSlot = 1, nextInstanceSlot;
     private long visibleVersion, originsVersion, instancesVersion;
     private int lastVisCount, lastInstanceCapacity;
+    private int lowUseFrames, reversibleEvictions;
     private int lastReuseFlags;
     private boolean hasDeferredUploads;
     private boolean lastFrameCommitted;
@@ -48,13 +48,22 @@ final class TerrainResidency {
     long uploadBytes;
 
     void reset(long epoch) {
-        for (var section : staged)
+        for (var section : staged) {
             clearSlots(section);
-        for (var section : residentBySection.values())
+            if (epoch == 0)
+                section.releaseBuffers();
+        }
+        for (var section : residentBySection.values()) {
             clearSlots(section);
-        for (var section : pendingRemovals)
+            if (epoch == 0)
+                section.releaseBuffers();
+        }
+        for (var section : pendingRemovals) {
             if (section.uploadedEpoch == this.epoch)
                 clearSlots(section);
+            if (epoch == 0)
+                section.releaseBuffers();
+        }
         residentBySection.clear();
         pendingRemovals.clear();
         staged.clear();
@@ -75,6 +84,7 @@ final class TerrainResidency {
         instancesVersion = 0;
         lastVisCount = 0;
         lastInstanceCapacity = 0;
+        lowUseFrames = reversibleEvictions = 0;
         lastReuseFlags = 0;
         hasDeferredUploads = false;
         lastFrameCommitted = false;
@@ -101,7 +111,46 @@ final class TerrainResidency {
         staged.clear();
         stagedMeshCount = 0;
     }
-    private void ensureScratchCapacity(int sectionCount) {
+    boolean trimLowUse(int visibleSections) {
+        int visibleInts = Math.multiplyExact(Math.max(1024, visibleSections), 18);
+        int assigned = nextInstanceSlot - freeInstanceSlots.size();
+        boolean smallInstances = nextInstanceSlot >= 4096 && assigned <= nextInstanceSlot / 2;
+        boolean smallVisible = visScratch.length > 4096 * 6 && visibleInts <= visScratch.length / 4;
+        if ((!smallInstances && !smallVisible) || reversibleEvictions != 0 || uncommittedPrepare) {
+            lowUseFrames = 0;
+            return false;
+        }
+        if (++lowUseFrames < 120)
+            return false;
+        lowUseFrames = 0;
+        if (smallVisible) {
+            int size = Math.max(4096 * 6, Integer.highestOneBit(visibleInts - 1) << 1);
+            visScratch = Arrays.copyOf(visScratch, size);
+            if (drawIds != null)
+                drawIds = Arrays.copyOf(drawIds, size / 3);
+        }
+        if (!smallInstances) return false;
+        var free = new BitSet(nextInstanceSlot);
+        for (int i = 0; i < freeInstanceSlots.size(); ++i)
+            free.set(freeInstanceSlots.getInt(i));
+        int end = free.previousClearBit(nextInstanceSlot - 1) + 1;
+        if (end == nextInstanceSlot) return false;
+        int keep = 0;
+        for (int i = 0; i < freeInstanceSlots.size(); ++i) {
+            int slot = freeInstanceSlots.getInt(i);
+            if (slot < end)
+                freeInstanceSlots.set(keep++, slot);
+        }
+        freeInstanceSlots.size(keep);
+        freeInstanceSlots.trim();
+        nextInstanceSlot = end;
+        instScratch = Arrays.copyOf(instScratch, Math.max(4096 * 4, Math.min(instScratch.length, Math.max(end, 1) * 6)));
+        populatedInstances.clear();
+        lastFrameCommitted = false;
+        originsVersion = instancesVersion = 0;
+        return true;
+    }
+    private void ensureScratchCapacity(int sectionCount, boolean needsDrawIds) {
         int neededInst = Math.multiplyExact(nextInstanceSlot, 4);
         if (instScratch.length < neededInst) {
             int cap = instScratch.length;
@@ -115,8 +164,9 @@ final class TerrainResidency {
             while (cap < neededVis)
                 cap = Math.multiplyExact(cap, 2);
             visScratch = new int[cap];
-            drawIds = new int[cap / 3];
         }
+        if (needsDrawIds && (drawIds == null || drawIds.length < neededVis / 3))
+            drawIds = new int[visScratch.length / 3];
     }
     private static <T> void swapPop(ObjectArrayList<T> list, int index) {
         int last = list.size() - 1;
@@ -128,7 +178,7 @@ final class TerrainResidency {
         for (int i = 0; i < indexUploads.size(); i++) {
             var update = indexUploads.get(i);
             long slotId = Integer.toUnsignedLong(update.section.layers[2].slotId);
-            frame.indexPooled(slotId, update.snapshot.pin(), update.snapshot.count, update.snapshot);
+            frame.indexPooled(slotId, update.snapshot.pin(), update.snapshot.count, update.snapshot.stride, update.snapshot);
         }
     }
     int reuseFlags() {
@@ -144,8 +194,11 @@ final class TerrainResidency {
         prepare(capture, frame, allowReuse, false);
     }
     void prepare(TerrainCapture.Buffer capture, NativeFrameBuffer frame, boolean allowReuse, boolean needsDrawIds) {
+        trimLowUse(capture.count);
         boolean idsChanged = needsDrawIds != lastDrawIds;
         lastDrawIds = needsDrawIds;
+        if (!needsDrawIds)
+            drawIds = null;
         if (uncommittedPrepare) {
             lastFrameCommitted = false;
         }
@@ -183,7 +236,7 @@ final class TerrainResidency {
                 var idx = p.layers[2].indices;
                 if (capture.contains(p))
                     capture.indices[p.capturedSlot] = idx;
-                if (idx != null && idx != p.uploadedIndices && idx.hasData() && p.dirtyIndexFrame != frameId) {
+                if (idx != null && idx != p.uploadedIndices && idx.canPin() && p.dirtyIndexFrame != frameId) {
                     p.dirtyIndexFrame = frameId;
                     indexUploads.add(new IndexUpload(p, idx));
                     uploadBytes += idx.byteSize();
@@ -223,17 +276,17 @@ final class TerrainResidency {
             int i = checkedAtCapture ? capture.uploadCandidates.getInt(entry) : entry;
             var p = payloads[i];
             var indices = indicesArr[i];
-            if (refreshIndices || (indices != null && indices != p.uploadedIndices && !indices.hasData())) {
+            if (refreshIndices || (indices != null && indices != p.uploadedIndices && !indices.canPin())) {
                 var tr = p.layers[2];
                 indices = tr == null ? null : tr.indices;
                 indicesArr[i] = indices;
             }
             if (p.uploadedEpoch == epoch) {
-                if (indices != null && indices != p.uploadedIndices && indices.hasData()) {
+                if (indices != null && indices != p.uploadedIndices && indices.canPin()) {
                     indexUploads.add(new IndexUpload(p, indices));
                     uploadBytes += indices.byteSize();
                 }
-            } else if (p.epoch == capture.epoch && p.hasVertices() && (p.layers[2] == null || (indices != null && indices.hasData()))) {
+            } else if (p.epoch == capture.epoch && p.hasVertices() && (p.layers[2] == null || (indices != null && indices.canPin()))) {
                 candidates.add(i);
                 total += p.uploadBytes(indices);
             }
@@ -289,7 +342,7 @@ final class TerrainResidency {
                 }
         }
         int[] previousVisible = visScratch;
-        ensureScratchCapacity(count);
+        ensureScratchCapacity(count, needsDrawIds);
         boolean originsChanged = originsVersion == 0;
         boolean instancesChanged = instancesVersion == 0;
         boolean visibleChanged = idsChanged || previousVisible != visScratch || visibleVersion == 0 || !staged.isEmpty();
@@ -433,109 +486,120 @@ final class TerrainResidency {
     ViewTransition stageCommit() {
         var preparedCapture = capture;
         long preparedEpoch = epoch;
-        int changes = Math.addExact(staged.size(), Math.addExact(indexUploads.size(), evicting.size()));
-        List<Runnable> undo = changes == 0 ? List.of() : new ObjectArrayList<>(changes);
         uncommittedPrepare = false;
         lastFrameCommitted = pendingAllowReuse;
-        ObjectArrayList<MeshPayload> uploaded = staged.isEmpty() ? null : new ObjectArrayList<>(stagedMeshCount);
-        for (int i = 0; i < staged.size(); i++) {
-            var p = staged.get(i);
-            long previousEpoch = p.uploadedEpoch;
-            var previous = residentBySection.put(p.sectionKey, p);
-            p.uploadedEpoch = epoch;
-            residentCount++;
-            undo.add(() -> {
-                releaseSlots(p);
-                p.uploadedEpoch = previousEpoch;
-                if (previous == null)
-                    residentBySection.remove(p.sectionKey);
-                else
-                    residentBySection.put(p.sectionKey, previous);
-                --residentCount;
+        if (staged.isEmpty() && indexUploads.isEmpty() && evicting.isEmpty())
+            return new ViewTransition(NOOP, () -> {
+                if (epoch == preparedEpoch) {
+                    discardStaged();
+                    invalidatePrepared(preparedCapture);
+                }
             });
-            for (var layer : p.layers)
-                if (layer != null)
-                    uploaded.add(layer);
+        var added = staged.toArray(SectionPayload[]::new);
+        var sorts = indexUploads.toArray(IndexUpload[]::new);
+        var removed = evicting.toArray(SectionPayload[]::new);
+        var previousResidents = new SectionPayload[added.length + removed.length];
+        var previousEpochs = new long[added.length];
+        var previousSorts = new MeshPayload.IndexSnapshot[sorts.length + removed.length];
+        int[] releasedSlots = new int[removed.length * 4];
+        for (int i = 0; i < added.length; ++i) {
+            var p = added[i];
+            previousEpochs[i] = p.uploadedEpoch;
+            previousResidents[i] = residentBySection.put(p.sectionKey, p);
+            p.uploadedEpoch = epoch;
+            ++residentCount;
         }
         staged.clear();
         stagedMeshCount = 0;
-        ObjectArrayList<MeshPayload.IndexSnapshot> uploadedIdx = indexUploads.isEmpty() ? null : new ObjectArrayList<>(indexUploads.size());
-        for (int i = 0; i < indexUploads.size(); i++) {
-            var update = indexUploads.get(i);
-            var previous = update.section.uploadedIndices;
-            undo.add(() -> { update.section.uploadedIndices=previous; TerrainCapture.recordDirtyIndices(update.section); });
+        for (int i = 0; i < sorts.length; ++i) {
+            var update = sorts[i];
+            previousSorts[i] = update.section.uploadedIndices;
             update.section.uploadedIndices = update.snapshot;
-            uploadedIdx.add(update.snapshot);
         }
         indexUploads.clear();
-        ObjectArrayList<SectionPayload> evictedCopy = evicting.isEmpty() ? null : new ObjectArrayList<>(evicting);
-        for (int i = 0; i < evicting.size(); i++) {
-            var p = evicting.get(i);
-            var previousIndices = p.uploadedIndices;
-            var previousResident = residentBySection.get(p.sectionKey);
-            int instanceSlot = p.instanceSlot;
-            int[] slots = new int[p.layers.length];
-            for (int j = 0; j < slots.length; ++j)
-                if (p.layers[j] != null)
-                    slots[j] = p.layers[j].slotId;
-            undo.add(() -> {
-                p.uploadedEpoch = preparedEpoch;
-                p.uploadedIndices = previousIndices;
-                if (!freeInstanceSlots.rem(instanceSlot))
-                    throw new IllegalStateException("Evicted terrain instance slot is no longer free");
-                p.instanceSlot = instanceSlot;
-                for (int j = slots.length - 1; j >= 0; --j)
-                    if (slots[j] != 0) {
-                        if (!freeMeshSlots.rem(slots[j]))
-                            throw new IllegalStateException("Evicted terrain mesh slot is no longer free");
-                        p.layers[j].slotId = slots[j];
-                    }
-                if (previousResident != null)
-                    residentBySection.put(p.sectionKey, previousResident);
-                ++residentCount;
-                if (!pendingRemovals.contains(p))
-                    pendingRemovals.add(p);
-            });
+        for (int i = 0; i < removed.length; ++i) {
+            var p = removed[i];
+            previousSorts[sorts.length + i] = p.uploadedIndices;
+            previousResidents[added.length + i] = residentBySection.get(p.sectionKey);
+            releasedSlots[4 * i] = p.instanceSlot;
+            for (int layer = 0; layer < 3; ++layer)
+                if (p.layers[layer] != null)
+                    releasedSlots[4 * i + layer + 1] = p.layers[layer].slotId;
             p.uploadedEpoch = 0;
             p.uploadedIndices = null;
             releaseSlots(p);
             if (residentBySection.get(p.sectionKey) == p)
                 residentBySection.remove(p.sectionKey);
-            residentCount--;
+            --residentCount;
         }
-        if (!evicting.isEmpty()) {
-            for (int i = pendingRemovals.size() - 1; i >= 0; i--) {
+        if (removed.length > 0) {
+            for (int i = pendingRemovals.size() - 1; i >= 0; --i)
                 if (pendingRemovals.get(i).uploadedEpoch != epoch)
                     swapPop(pendingRemovals, i);
-            }
         }
         evicting.clear();
+        if (removed.length != 0) ++reversibleEvictions;
         Runnable rollback = () -> {
             if (epoch != preparedEpoch)
                 return;
+            if (removed.length != 0) --reversibleEvictions;
             discardStaged();
-            for (int i = undo.size() - 1; i >= 0; --i)
-                undo.get(i).run();
-            lastFrameCommitted = false;
-            if (preparedCapture != null)
-                preparedCapture.checkedResidencyEpoch = 0;
+            for (int i = removed.length - 1; i >= 0; --i) {
+                var p = removed[i];
+                p.uploadedEpoch = preparedEpoch;
+                p.uploadedIndices = previousSorts[sorts.length + i];
+                int instance = releasedSlots[4 * i];
+                if (!freeInstanceSlots.rem(instance))
+                    throw new IllegalStateException("Evicted terrain instance slot is no longer free");
+                p.instanceSlot = instance;
+                for (int layer = 2; layer >= 0; --layer) {
+                    int slot = releasedSlots[4 * i + layer + 1];
+                    if (slot == 0)
+                        continue;
+                    if (!freeMeshSlots.rem(slot))
+                        throw new IllegalStateException("Evicted terrain mesh slot is no longer free");
+                    p.layers[layer].slotId = slot;
+                }
+                var previous = previousResidents[added.length + i];
+                if (previous != null)
+                    residentBySection.put(p.sectionKey, previous);
+                ++residentCount;
+                if (!pendingRemovals.contains(p))
+                    pendingRemovals.add(p);
+            }
+            for (int i = sorts.length - 1; i >= 0; --i) {
+                var p = sorts[i].section;
+                p.uploadedIndices = previousSorts[i];
+                TerrainCapture.recordDirtyIndices(p);
+            }
+            for (int i = added.length - 1; i >= 0; --i) {
+                var p = added[i];
+                releaseSlots(p);
+                p.uploadedEpoch = previousEpochs[i];
+                if (previousResidents[i] == null)
+                    residentBySection.remove(p.sectionKey);
+                else
+                    residentBySection.put(p.sectionKey, previousResidents[i]);
+                --residentCount;
+            }
+            invalidatePrepared(preparedCapture);
         };
-        if ((uploaded == null || uploaded.isEmpty()) && (uploadedIdx == null || uploadedIdx.isEmpty()) && evictedCopy == null)
-            return new ViewTransition(NOOP, rollback);
-        final var toClear = uploaded;
-        final var toClearIdx = uploadedIdx;
-        final var toClearEvicted = evictedCopy;
         return new ViewTransition(() -> {
-            if (toClear != null)
-                for (int i = 0; i < toClear.size(); i++)
-                    toClear.get(i).releaseVertices();
-            if (toClearIdx != null)
-                for (int i = 0; i < toClearIdx.size(); i++)
-                    toClearIdx.get(i).releaseBuffer();
-            if (toClearEvicted != null)
-                for (int i = 0; i < toClearEvicted.size(); i++)
-                    toClearEvicted.get(i).releaseBuffers();
+            if (removed.length != 0 && epoch == preparedEpoch) --reversibleEvictions;
+            for (var section : added)
+                for (var layer : section.layers)
+                    if (layer != null)
+                        layer.releaseVertices();
+            for (var update : sorts)
+                update.snapshot.releaseBuffer();
+            for (var section : removed)
+                section.releaseBuffers();
         }, rollback);
+    }
+    private void invalidatePrepared(TerrainCapture.Buffer preparedCapture) {
+        lastFrameCommitted = false;
+        if (preparedCapture != null)
+            preparedCapture.checkedResidencyEpoch = 0;
     }
     int residentCount() {
         return residentCount;

@@ -58,6 +58,7 @@ private:
         FrameTimestamps Timestamps;
         FrameReadbacks Readbacks;
         radray::unique_ptr<TapeCompiler> Tape;
+        bool TapeDirty{};
     };
 
     struct Measurement {

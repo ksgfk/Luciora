@@ -56,7 +56,20 @@ public final class NativeRenderer implements AutoCloseable {
     }
 
     public static final int RGSS = 1, IMPROVED_TRANSPARENCY = 4, WIREFRAME = 128, REUSE_VISIBLE = 256, REUSE_INSTANCES = 512, INSTANCE_POOL = 1024;
-    public record SurfaceState(int width, int height, int flags) {
+    public record SurfaceState(int width, int height, int flags, int backBufferCount) {
+        public SurfaceState(int width, int height, int flags) {
+            this(width, height, flags, 0);
+        }
+        public boolean requestsPacing() {
+            return (flags & DISABLE_PACING) == 0 && (flags & (VSYNC | LOW_LATENCY)) != 0;
+        }
+        void writeTo(MemorySegment memory, long offset) {
+            memory.set(JAVA_INT, offset, width);
+            memory.set(JAVA_INT, offset + 4, height);
+            memory.set(JAVA_INT, offset + 8, flags);
+            memory.set(JAVA_INT, offset + 12, backBufferCount);
+        }
+        public static final int LOW_LATENCY = 32, DISABLE_PACING = 64;
         public static final int VISIBLE = 1, VSYNC = 2, ALLOW_TEARING = 4, RECREATE = 8, HIDDEN = 16;
     }
 
@@ -85,6 +98,10 @@ public final class NativeRenderer implements AutoCloseable {
         }
         public SubmitResult snapshot() {
             return new SubmitResult(sequence(), success, Progress.read(result, 8));
+        }
+        private long nativeEnqueueNs;
+        public long nativeEnqueueNs() {
+            return nativeEnqueueNs;
         }
         public void reclaimStorage() {
             long consumed = result.get(JAVA_LONG, 8);
@@ -366,11 +383,9 @@ public final class NativeRenderer implements AutoCloseable {
         if (!isClosed())
             NativeBindings.call(bindings.removeModelMesh, "remove model mesh", handle, meshId);
     }
-    public void waitPacing(int width, int height, long timeoutNs) {
+    public void waitPacing(SurfaceState surface, long timeoutNs) {
         checkOpen();
-        pacingState.set(JAVA_INT, 0, width);
-        pacingState.set(JAVA_INT, 4, height);
-        pacingState.set(JAVA_INT, 8, SurfaceState.VISIBLE | SurfaceState.VSYNC);
+        surface.writeTo(pacingState, 0);
         NativeBindings.call(bindings.waitPacing, "wait for presentation", handle, pacingState, timeoutNs);
     }
     public static long nextFrameId() {
@@ -640,9 +655,12 @@ public final class NativeRenderer implements AutoCloseable {
             var desc = batchDesc;
             desc.set(JAVA_INT, 0, NativeBindings.BATCH_BYTES);
             desc.set(JAVA_INT, 4, (measure ? NativeBindings.BATCH_MEASURE : 0) | (borrow ? NativeBindings.BATCH_BORROW_POOLED : 0));
-            desc.set(JAVA_INT, 8, surface == null ? 0 : surface.width());
-            desc.set(JAVA_INT, 12, surface == null ? 0 : surface.height());
-            desc.set(JAVA_INT, 16, surface == null ? 0 : surface.flags());
+            if (surface != null)
+                surface.writeTo(desc, 8);
+            else {
+                desc.set(JAVA_LONG, 8, 0L);
+                desc.set(JAVA_LONG, 16, 0L);
+            }
             desc.set(ADDRESS, 104, queries);
             desc.set(JAVA_INT, 112, Math.toIntExact(queries.byteSize() / 16));
             desc.set(ADDRESS, 120, worlds);
@@ -664,7 +682,10 @@ public final class NativeRenderer implements AutoCloseable {
                 at = writableBuffers.get(i).encodeRanges(dirty, at);
             desc.set(ADDRESS, 72, dirty);
             desc.set(JAVA_INT, 80, count);
+            long nativeStart = measure ? System.nanoTime() : 0;
+            desc.set(JAVA_LONG, 136, nativeStart);
             int status = (int)bindings.submitFrame.invokeExact(handle, desc, submitResult);
+            batch.nativeEnqueueNs = measure ? System.nanoTime() - nativeStart : 0;
             batch.result.copyFrom(submitResult);
             batch.success = status == 0;
             if (batch.sequence() > 0) {
@@ -775,5 +796,10 @@ public final class NativeRenderer implements AutoCloseable {
             freeSubmits.clear();
             owner.releasedRenderer(this);
         }
+    }
+
+    /** FIFO pacing for callers that supply only a drawable extent. */
+    public void waitPacing(int width, int height, long timeoutNs) {
+        waitPacing(new SurfaceState(width, height, SurfaceState.VISIBLE | SurfaceState.VSYNC), timeoutNs);
     }
 }

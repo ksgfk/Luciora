@@ -33,6 +33,8 @@ bool VanillaOitFeature::Build(WorldPassBuilder& builder, const rn_world_helpers&
         if (!pass || !builder.AddTerrain(*pass, phase, inputs)) return false;
         if (water.View.texture) {
             builder.End(*pass);
+            if (!builder.HasQueue(OitFeatures + queueOffset) && !builder.HasQueue(OitBorder + queueOffset) &&
+                !builder.HasQueue(OitWeather + queueOffset)) return true;
             radray::InlineVector<Target, 2> loaded;
             for (auto color : colors) {
                 color.Clear = 0;
@@ -61,10 +63,11 @@ bool VanillaOitFeature::Build(WorldPassBuilder& builder, const rn_world_helpers&
     bounds.Value = {{-std::numeric_limits<float>::max(), 0.0f, 0.0f, 0.0f}};
     if (!stage(OitBounds, std::span{&bounds, 1}, {})) return false;
 
-    auto* copy = builder.Begin("VanillaOitBlitDepthBounds", culled);
+    const bool mergeCopy = builder.CanAttachDepth(helpers.blit_depth_bounds, mainDepth);
+    auto* copy = builder.Begin("VanillaOitBlitDepthBounds", culled, mergeCopy ? &mainDepth : nullptr);
     if (!copy || !builder.AddFullscreen(*copy, helpers.blit_depth_bounds)) return false;
-    builder.End(*copy);
-    auto* cull = builder.Begin("VanillaOitDepthBoundsCull", culled, &mainDepth);
+    if (!mergeCopy) builder.End(*copy);
+    auto* cull = mergeCopy ? copy : builder.Begin("VanillaOitDepthBoundsCull", culled, &mainDepth);
     if (!cull || !builder.AddFullscreen(*cull, helpers.oit_depth_bounds_cull)) return false;
     builder.End(*cull);
     if (!clouds(OitBounds, std::span{&culled, 1})) return false;

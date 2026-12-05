@@ -12,6 +12,18 @@
 #include <raynium/abi/exception.h>
 
 namespace raynium {
+radray::SurfaceFrameRequest SurfaceRequest(const rn_surface_state& surface) noexcept {
+    radray::SurfaceFrameRequest request{.Width = surface.width, .Height = surface.height, .Vsync = (surface.flags & RN_SURFACE_STATE_VSYNC) != 0, .AllowTearing = (surface.flags & RN_SURFACE_STATE_ALLOW_TEARING) != 0, .ForceRecreate = (surface.flags & RN_SURFACE_STATE_RECREATE) != 0};
+    if (surface.back_buffer_count) request.BackBufferCount = surface.back_buffer_count;
+    if (surface.flags & RN_SURFACE_STATE_LOW_LATENCY) {
+        request.LatencyPacing = radray::SurfaceLatencyPacing::Enabled;
+        request.MaxFrameLatency = 1;
+    } else if (surface.flags & RN_SURFACE_STATE_DISABLE_PACING) {
+        request.LatencyPacing = radray::SurfaceLatencyPacing::Disabled;
+    }
+    return request;
+}
+
 Renderer::Renderer(
     radray::DeviceContext& device,
     radray::unique_ptr<radray::FrameScheduler> scheduler,
@@ -90,20 +102,20 @@ bool Renderer::Create(
                         device.GetDevice(),
                         {
                             .VertexStride = 28,
-                            .PageVertexCapacity = capacity(64, 28),
-                            .AdditionalUsage = radray::gpu::BufferUse::Resource,
+                            .PageVertexCapacity = capacity(32, 28),
+                            .AdditionalUsage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopySource,
                             .Layouts = layouts,
                             .Attributes = attributes,
                             .DebugNamePrefix = "TerrainVertices",
-                            .MaxPageVertexCapacity = capacity(512, 28),
+                            .MaxPageVertexCapacity = capacity(64, 28),
                         })
                         .Release();
     auto translucentVertices = radray::VertexBufferPool::Create(
                                    device.GetDevice(),
                                    {
                                        .VertexStride = 28,
-                                       .PageVertexCapacity = capacity(32, 28),
-                                       .AdditionalUsage = radray::gpu::BufferUse::Resource,
+                                       .PageVertexCapacity = capacity(16, 28),
+                                       .AdditionalUsage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopySource,
                                        .Layouts = layouts,
                                        .Attributes = attributes,
                                        .DebugNamePrefix = "TranslucentVertices",
@@ -112,11 +124,21 @@ bool Renderer::Create(
                                    .Release();
     auto quadPool = radray::IndexBufferPool::Create(
                         device.GetDevice(),
-                        {.PageIndexCapacity = capacity(4, 4), .AdditionalUsage = radray::gpu::BufferUse::Resource, .DebugNamePrefix = "QuadIndices", .MaxPageIndexCapacity = capacity(16, 4)})
+                        {
+                            .PageIndexCapacity = capacity(2, 4),
+                            .AdditionalUsage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopySource,
+                            .DebugNamePrefix = "QuadIndices",
+                            .MaxPageIndexCapacity = capacity(16, 4),
+                        })
                         .Release();
     auto indices = radray::IndexBufferPool::Create(
                        device.GetDevice(),
-                       {.PageIndexCapacity = capacity(16, 4), .AdditionalUsage = radray::gpu::BufferUse::Resource, .DebugNamePrefix = "TranslucentIndices", .MaxPageIndexCapacity = capacity(128, 4)})
+                       {
+                           .PageIndexCapacity = capacity(8, 4),
+                           .AdditionalUsage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopySource,
+                           .DebugNamePrefix = "TranslucentIndices",
+                           .MaxPageIndexCapacity = capacity(128, 4),
+                       })
                        .Release();
     if (!vertices || !translucentVertices || !quadPool || !indices) return false;
     radray::unique_ptr<StaticGeometryRegistry> staticGeometry;
@@ -242,7 +264,7 @@ bool Renderer::SubmitFrame(
     const auto prepared = now();
     radray::SurfaceFrame image;
     if (visible) {
-        auto acquired = _presenter->AcquireFrame({.Width = surface.width, .Height = surface.height, .Vsync = (surface.flags & RN_SURFACE_STATE_VSYNC) != 0, .AllowTearing = (surface.flags & RN_SURFACE_STATE_ALLOW_TEARING) != 0, .ForceRecreate = (surface.flags & RN_SURFACE_STATE_RECREATE) != 0});
+        auto acquired = _presenter->AcquireFrame(SurfaceRequest(surface));
         if (acquired.Status == radray::SurfaceAcquireStatus::DeviceLost || acquired.Status == radray::SurfaceAcquireStatus::Unsupported) return fail();
         image = std::move(acquired.Frame);
     }
@@ -254,10 +276,14 @@ bool Renderer::SubmitFrame(
     const auto run = _scheduler->RunFrame();
     if (_pipeline->SubmittedSequence() != before) result.Sequence = _pipeline->SubmittedSequence();
     if (run == radray::FrameRunResult::DeviceLost) return fail();
+    uint64_t hostPresentStart{};
     if (image.HasImage()) {
+        const auto presentStart = now();
         const auto status = _presenter->Present(std::move(image));
         if (status == radray::SurfacePresentStatus::DeviceLost) return fail();
         result.Presented = status == radray::SurfacePresentStatus::Presented;
+        if (result.Presented && envelope.NativeSubmitNs)
+            hostPresentStart = batch.host_submit_ns + (presentStart - envelope.NativeSubmitNs);
     }
     const auto finished = now();
     if (measure) {
@@ -280,7 +306,7 @@ bool Renderer::SubmitFrame(
         result.PrepareNs = prepared - waited;
         result.RdgNs = queueEnd - graphStart;
         result.PresentNs = visible ? finished - queueEnd : 0;
-        _pipeline->RecordTelemetry({envelope.Sequence, 0, 0, 0, result.WaitNs, result.PrepareNs, result.RdgNs, result.PresentNs, result.Metrics});
+        _pipeline->RecordTelemetry({envelope.Sequence, 0, 0, 0, result.WaitNs, result.PrepareNs, result.RdgNs, result.PresentNs, result.Metrics, hostPresentStart});
     }
     return true;
 }

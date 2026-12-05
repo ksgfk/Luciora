@@ -1,11 +1,14 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory_resource>
+#include <optional>
 #include <span>
 #include <type_traits>
 
+#include <radray/memory.h>
 #include <radray/runtime/rdg.h>
 #include <raynium/bridge.h>
 #include <raynium/pipeline/data_driven_blit_pass.h>
@@ -108,6 +111,9 @@ static_assert(std::is_trivially_destructible_v<FrameTapePlan> && std::is_trivial
 class TapeCompiler final : public FrameTapePlan {
 public:
     explicit TapeCompiler(radray::FrameSlot& slot);
+    ~TapeCompiler() noexcept;
+    TapeCompiler(const TapeCompiler&) = delete;
+    TapeCompiler& operator=(const TapeCompiler&) = delete;
     void Reset();
     bool PrepareViews(
         const rn_batch_desc& batch,
@@ -128,11 +134,27 @@ public:
     void FinishUploads(std::pmr::vector<GeometryUpload>& uploads);
 
 private:
+    class CountingUpstream final : public std::pmr::memory_resource {
+    public:
+        explicit CountingUpstream(std::pmr::memory_resource& upstream) noexcept;
+        uint64_t Calls{};
+        uint64_t Bytes{};
+
+    private:
+        void* do_allocate(size_t bytes, size_t alignment) override;
+        void do_deallocate(void* data, size_t bytes, size_t alignment) override;
+        bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override;
+        std::pmr::memory_resource& _upstream;
+    };
+
     radray::FrameSlot& _slot;
     bool _hasBlit{};
     bool _hasOffscreenCommands{};
-    alignas(std::max_align_t) radray::array<radray::byte, 128 * 1024> _base;
-    std::pmr::monotonic_buffer_resource _records;
+    radray::HeapMemoryResource _recordsHeap;
+    CountingUpstream _recordsUpstream;
+    size_t _recordsCapacity{128 * 1024};
+    void* _recordsBuffer{};
+    std::optional<std::pmr::monotonic_buffer_resource> _records;
     radray::vector<TerrainView> _viewStorage;
     radray::vector<GeometryUpload> _uploads;
 };

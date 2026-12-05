@@ -28,6 +28,8 @@ import dev.raynium.bridge.NativeEnvironment;
 import dev.raynium.bridge.NativeRenderer;
 import dev.raynium.bridge.NativeRuntime;
 import dev.raynium.bridge.NativeShaderPack;
+import dev.raynium.client.config.RayniumConfig;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -77,11 +79,27 @@ public final class RayniumGpuDevice implements GpuDevice, AutoCloseable {
 
     public interface WorldResources {
         CommandTape.TerrainView capture(LevelRenderer level, NativeRenderer renderer, CommandTape batch, boolean needsDrawIds);
-        void retire();
+        void drainClosed(CommandTape tape);
+        void retire(NativeRenderer renderer, CommandTape tape);
         void close(NativeRenderer renderer);
     }
 
+    private final Path gameDirectory;
     private final WorldResources terrain;
+    public RayniumConfig.PresentationLatency presentationLatency() {
+        return backend.latency;
+    }
+    public void setPresentationLatency(RayniumConfig.PresentationLatency latency) {
+        backend.renderer.checkOpen();
+        try {
+            RayniumConfig.savePresentationLatency(gameDirectory, latency);
+        } catch (IOException failure) {
+            LoggerFactory.getLogger("raynium").warn("Cannot save presentation latency; applying it for this session", failure);
+        }
+        backend.latency = latency;
+        if (backend.activeSurface != null)
+            backend.activeSurface.updatePresentationPolicy();
+    }
     private final Map<String, WorldFrameTarget> frameTargets = new HashMap<>();
 
     public WorldFrameTarget frameTarget(String name, RenderTargetDescriptor descriptor) {
@@ -178,15 +196,16 @@ public final class RayniumGpuDevice implements GpuDevice, AutoCloseable {
         this(runtime, renderer, debug, Path.of("."));
     }
     public RayniumGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory) {
-        this(runtime, renderer, debug, gameDirectory, null);
+        this(runtime, renderer, debug, gameDirectory, null, RayniumConfig.DEFAULT);
     }
 
     RayniumGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory,
-                     Supplier<WorldResources> worldResources) {
+                     Supplier<WorldResources> worldResources, RayniumConfig config) {
+        this.gameDirectory = gameDirectory;
         activePacks = ShaderPackReloader.Snapshot.of(List.of(renderer.initialSrpPack()));
         programs = new RayniumPrograms(gameDirectory, runtime.environment(), activePacks);
         shaderPacks = new ShaderPackResources(runtime.environment(), gameDirectory);
-        backend = new RayniumGpuDeviceBackend(runtime, renderer, debug);
+        backend = new RayniumGpuDeviceBackend(runtime, renderer, debug, config);
         terrain = worldResources == null ? null : worldResources.get();
         encoder = new FrontendCommandEncoder(null, backend, backend.encoder) {
             @Override
@@ -309,16 +328,24 @@ public final class RayniumGpuDevice implements GpuDevice, AutoCloseable {
             }
         }, executor);
     }
+    public void drainClosedTerrain() {
+        if (terrain != null)
+            terrain.drainClosed(currentBatch());
+    }
     public void retireTerrain() {
         if (terrain != null)
-            terrain.retire();
+            terrain.retire(backend.renderer, currentBatch());
+        releaseFrameTargets();
+    }
+    private void releaseFrameTargets() {
+        frameTargets.values().forEach(WorldFrameTarget::release);
+        frameTargets.clear();
     }
     @Override
     public void close() {
         if (terrain != null)
             terrain.close(backend.renderer);
-        frameTargets.values().forEach(WorldFrameTarget::release);
-        frameTargets.clear();
+        releaseFrameTargets();
         compiledPipelines.clear();
         backend.close();
     }

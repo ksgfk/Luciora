@@ -9,6 +9,7 @@
 #include <utility>
 
 #include <radray/logger.h>
+#include <radray/profiler.h>
 #include <raynium/tape/output_pass.h>
 #include <raynium/pipeline/raster_records.h>
 #include <raynium/pipeline/scriptable_renderer.h>
@@ -138,15 +139,62 @@ void CopyBytes(
 
 }  // namespace
 
+TapeCompiler::CountingUpstream::CountingUpstream(std::pmr::memory_resource& upstream) noexcept
+    : _upstream(upstream) {}
+
+void* TapeCompiler::CountingUpstream::do_allocate(size_t bytes, size_t alignment) {
+    void* data = _upstream.allocate(bytes, alignment);
+    ++Calls;
+    Bytes += bytes;
+    return data;
+}
+
+void TapeCompiler::CountingUpstream::do_deallocate(void* data, size_t bytes, size_t alignment) {
+    _upstream.deallocate(data, bytes, alignment);
+}
+
+bool TapeCompiler::CountingUpstream::do_is_equal(const std::pmr::memory_resource& other) const noexcept {
+    return this == &other;
+}
+
 TapeCompiler::TapeCompiler(radray::FrameSlot& slot)
-    : _slot(slot), _records(_base.data(), _base.size(), std::pmr::new_delete_resource()) {}
+    : _slot(slot), _recordsUpstream(_recordsHeap) {}
+
+TapeCompiler::~TapeCompiler() noexcept {
+    _records.reset();
+    if (_recordsBuffer) _recordsHeap.deallocate(_recordsBuffer, _recordsCapacity, alignof(std::max_align_t));
+}
 
 void TapeCompiler::Reset() {
+    RADRAY_PROFILE_SCOPE_N("Raynium.TapeCompiler.Reset");
     static_cast<FrameTapePlan&>(*this) = {};
     _hasBlit = _hasOffscreenCommands = false;
     _viewStorage.clear();
     _uploads.clear();
-    _records.release();
+    RADRAY_PROFILE_PLOT("Raynium.TapeCompiler.OverflowBytes", double(_recordsUpstream.Bytes));
+    constexpr size_t kMaxRecordsCapacity = 4 * 1024 * 1024;
+    constexpr size_t kCapacityGranularity = 64 * 1024;
+    if (_recordsUpstream.Calls > 0 && _recordsBuffer && _recordsCapacity < kMaxRecordsCapacity) {
+        const uint64_t overflow = _recordsUpstream.Bytes;
+        const uint64_t needed = overflow > kMaxRecordsCapacity - _recordsCapacity
+                                    ? kMaxRecordsCapacity
+                                    : uint64_t{_recordsCapacity} + overflow;
+        const size_t aligned = static_cast<size_t>(std::min<uint64_t>(
+            kMaxRecordsCapacity,
+            ((needed + kCapacityGranularity - 1) / kCapacityGranularity) * kCapacityGranularity));
+        if (aligned > _recordsCapacity) {
+            _records.reset();
+            _recordsHeap.deallocate(_recordsBuffer, _recordsCapacity, alignof(std::max_align_t));
+            _recordsBuffer = nullptr;
+            _recordsCapacity = aligned;
+        } else if (_records) {
+            _records->release();
+        }
+    } else if (_records) {
+        _records->release();
+    }
+    _recordsUpstream.Calls = 0;
+    _recordsUpstream.Bytes = 0;
 }
 
 void TapeCompiler::FinishUploads(std::pmr::vector<GeometryUpload>& uploads) {
@@ -197,12 +245,14 @@ bool TapeCompiler::PrepareViews(
         view.Mesh = &mesh;
         view.VertexPool = &terrain.VertexPool();
         view.TranslucentVertexPool = &terrain.TranslucentVertexPool();
-        view.QuadIndexPool = &terrain.QuadIndexPool();
         view.TranslucentIndexPool = &terrain.TranslucentIndexPool();
         view.Capabilities = &caps;
         view.UseIndirect = indirect;
         view.IndirectLimit = caps.Limits.MaxDrawIndirectCount;
         if (!terrain.PrepareFrame(batch.views[i], mesh, {slot, uploads, cache, indirect}, view.Frame)) return false;
+        view.QuadIndexPool = &terrain.QuadIndexPool();
+        view.NarrowIndexPool = terrain.NarrowIndexPool();
+        view.CompactVertexPool = terrain.CompactVertexPool();
         view.Uploads.assign(std::make_move_iterator(uploads.begin()), std::make_move_iterator(uploads.end()));
         uploads.clear();
     }
@@ -218,9 +268,14 @@ bool TapeCompiler::Compile(
     const TerrainResidency& terrain,
     FrameReadbacks& frame,
     FrameTimestamps& timestamps) {
+    RADRAY_PROFILE_SCOPE_N("Raynium.TapeCompiler.Compile");
     auto& device = _slot.GetDevice();
     const auto& caps = device.GetCapabilities();
-    auto& memory = _records;
+    if (!_records) {
+        _recordsBuffer = _recordsHeap.allocate(_recordsCapacity, alignof(std::max_align_t));
+        _records.emplace(_recordsBuffer, _recordsCapacity, &_recordsUpstream);
+    }
+    auto& memory = *_records;
     std::pmr::vector<TimestampTarget> timestampTargets(&_slot.GetScratchMemoryResource());
     std::pmr::vector<radray::gpu::DrawIndexedIndirectArguments> arguments(&_slot.GetScratchMemoryResource());
     std::pmr::vector<TapeOp> ops(&_slot.GetScratchMemoryResource());
@@ -523,9 +578,13 @@ bool TapeCompiler::Compile(
     flushClears();
     _commands = FreezeFrameArray(memory, ops);
     _geometryIndirectArgs = FreezeFrameArray(memory, arguments);
+    bool sampleWorld = false;
+#ifdef RADRAY_ENABLE_PROFILER
+    sampleWorld = batch.world_count && (batch.flags & RN_BATCH_MEASURE) && (_slot.GetFrameId() % 64 == 0);
+#endif
     return !raster && worldIndex == batch.world_count &&
            queries == batch.query_count &&
-           frame.Prepare(device) && timestamps.Prepare(device, _slot.GetQueue(), timestampTargets);
+           frame.Prepare(device) && timestamps.Prepare(device, _slot.GetQueue(), timestampTargets, sampleWorld);
 }
 
 void FrameTapePlan::ReplayTextureBuffer(

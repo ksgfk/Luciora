@@ -8,6 +8,7 @@ import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
 import net.minecraft.client.renderer.chunk.SectionMesh;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -16,6 +17,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(SectionRenderDispatcher.RenderSection.class)
 abstract class RenderSectionStateMixin implements SectionStateAccess {
+    @Shadow
+    public abstract SectionMesh getSectionMesh();
+
     @Unique
     private volatile State raynium$state;
     @Unique
@@ -27,6 +31,26 @@ abstract class RenderSectionStateMixin implements SectionStateAccess {
     public State raynium$state() {
         return raynium$state;
     }
+    @Override
+    public void raynium$retireState(long activeEpoch) {
+        var state = raynium$state;
+        if (state != null && state.payload().epoch != activeEpoch)
+            raynium$state = null;
+        if (getSectionMesh() instanceof PayloadOwner owner)
+            raynium$currentPayload(owner, activeEpoch);
+    }
+
+    @Unique
+    private static SectionPayload raynium$currentPayload(PayloadOwner owner, long activeEpoch) {
+        var payload = owner.raynium$payload();
+        if (payload != null && payload.epoch != activeEpoch) {
+            owner.raynium$payload(null);
+            payload.releaseBuffers();
+            return null;
+        }
+        return payload;
+    }
+
     @Override
     public long raynium$captureGen() {
         return raynium$captureGen;
@@ -46,7 +70,7 @@ abstract class RenderSectionStateMixin implements SectionStateAccess {
         SectionPayload payload = null;
         int mask = 0;
         if (sectionMesh instanceof CompiledSectionMesh && sectionMesh instanceof PayloadOwner owner) {
-            payload = owner.raynium$payload();
+            payload = raynium$currentPayload(owner, TerrainCapture.epoch());
             if (payload != null) {
                 int ready = owner.raynium$readyMask();
                 var layers = payload.layers;

@@ -24,6 +24,9 @@ struct TerrainMeshLayout {
     uint32_t VertexCount{};
     rn_material_mode Layer{};
     bool FiniteBounds{};
+    bool SourceOrdered{};
+    bool CutoutFaces{};
+    radray::array<uint16_t, 7> FaceQuads{};
 };
 
 struct TerrainEye {
@@ -36,7 +39,9 @@ bool BuildPreanalyzedTerrainMeshLayout(
     uint32_t vertexCount,
     rn_material_mode layer,
     TerrainMeshLayout& layout);
-bool WriteQuadIndices(std::span<radray::byte> destination, uint32_t vertexCount) noexcept;
+bool WriteQuadIndices(std::span<radray::byte> destination, uint32_t vertexCount, uint32_t indexStride = 4) noexcept;
+uint32_t CutoutIndexCount(const TerrainMeshLayout& layout, uint32_t directions) noexcept;
+bool WriteCutoutIndices(std::span<radray::byte> output, const TerrainMeshLayout& layout, uint32_t directions) noexcept;
 bool WriteWireframeIndices(std::span<radray::byte> destination, const TerrainMeshLayout& layout, uint32_t mask) noexcept;
 bool WriteOriginalQuadMap(std::span<uint32_t> destination, const TerrainMeshLayout& layout) noexcept;
 bool WriteLineIndices(std::span<radray::byte> destination, uint32_t vertexCount) noexcept;

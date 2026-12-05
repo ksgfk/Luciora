@@ -7,6 +7,7 @@ import com.mojang.renderpearl.api.device.DeviceFeatures;
 import com.mojang.renderpearl.api.device.DeviceInfo;
 import com.mojang.renderpearl.api.device.DeviceLimits;
 import com.mojang.renderpearl.api.device.DeviceType;
+import com.mojang.renderpearl.api.device.GpuSurface;
 import com.mojang.renderpearl.api.device.HintsAndWorkarounds;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
@@ -18,6 +19,7 @@ import com.mojang.renderpearl.backend.api.GpuDeviceBackend;
 import dev.raynium.bridge.NativeRenderer;
 import dev.raynium.bridge.NativeRuntime;
 import dev.raynium.bridge.NativeTexture;
+import dev.raynium.client.config.RayniumConfig;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.OptionalDouble;
@@ -34,7 +36,11 @@ final class RayniumGpuDeviceBackend implements GpuDeviceBackend {
     RayniumWindowSurface activeSurface;
     private final int maxArrayLayers;
     private final boolean debug;
-    RayniumGpuDeviceBackend(NativeRuntime runtime, NativeRenderer renderer, boolean debug) {
+    final int backBufferCount;
+    RayniumConfig.PresentationLatency latency;
+    RayniumGpuDeviceBackend(NativeRuntime runtime, NativeRenderer renderer, boolean debug, RayniumConfig config) {
+        backBufferCount = config.backBufferCount();
+        latency = config.presentationLatency();
         this.runtime = runtime;
         this.renderer = renderer;
         this.debug = debug;
@@ -110,7 +116,12 @@ final class RayniumGpuDeviceBackend implements GpuDeviceBackend {
     }
     @Override
     public List<String> getLastDebugMessages() {
-        return List.of();
+        if (activeSurface == null || renderer.isClosed() || renderer.isPoisoned())
+            return List.of();
+        return activeSurface.currentConfiguration()
+            .map(config -> List.of("Presentation request latency=" + latency.id() + " vsync=" + (config.presentMode() == GpuSurface.PresentMode.FIFO)
+                                   + " mode=" + config.presentMode() + " requestedBuffers=" + (backBufferCount == 0 ? "auto" : Integer.toString(backBufferCount))))
+            .orElseGet(List::of);
     }
     @Override
     public boolean isDebuggingEnabled() {

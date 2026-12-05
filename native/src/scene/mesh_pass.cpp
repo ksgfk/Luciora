@@ -112,7 +112,8 @@ radray::gpu::GraphicsPipelineState* MeshPassResources::WireframePipeline() const
     return _objects->States[Wireframe];
 }
 
-radray::gpu::GraphicsPipelineState* MeshPassResources::Pipeline(uint32_t pass, bool wireframe) const noexcept {
+radray::gpu::GraphicsPipelineState* MeshPassResources::Pipeline(uint32_t pass, bool wireframe, bool compact) const noexcept {
+    if (compact) return wireframe ? _objects->CompactWire : pass == Cutout ? _objects->CompactCutout : _objects->CompactSolid;
     return _objects->States[wireframe && pass <= Translucent ? Wireframe : pass];
 }
 
@@ -176,7 +177,17 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
         key.VertexAttributes = {{0, 0, "POSITION", 0, F::FLOAT32X3}, {0, 12, "COLOR", 0, F::UNORM8X4}, {0, 16, "TEXCOORD", 0, F::FLOAT32X2}, {0, 24, "TEXCOORD", 1, F::UINT16X2}, {1, 0, "TEXCOORD", 2, F::SINT32X3}, {1, 12, "TEXCOORD", 3, F::UINT32}};
         objects->States[stage] = library.Graphics(key).Get();
         if (!objects->States[stage]) return false;
-        if (stage == Solid) {
+        if (stage == Solid || stage == Cutout) {
+            auto compact = key;
+            compact.VertexLayouts[0].ArrayStride = 24;
+            compact.VertexAttributes[0].Format = F::FLOAT16X4;
+            for (size_t i = 1; i < 4; ++i) compact.VertexAttributes[i].Offset -= 4;
+            auto& state = stage == Solid ? objects->CompactSolid : objects->CompactCutout;
+            state = library.Graphics(compact).Get();
+            if (!state) return false;
+            if (stage == Cutout) continue;
+            SetPolygonMode(compact.Primitive, device, true);
+            objects->CompactWire = library.Graphics(compact).Get();
             SetPolygonMode(key.Primitive, device, true);
             objects->States[Wireframe] = library.Graphics(key).Get();
         }

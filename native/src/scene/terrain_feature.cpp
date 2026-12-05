@@ -220,7 +220,10 @@ bool TerrainFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
         auto reps = FrameArray<radray::VisibleMeshDrawCommand>(*_planMemory, Reps.size());
         for (size_t i = 0; i < Reps.size(); ++i) {
             commands[i] = *Reps[i].CachedCommand.Get();
-            commands[i].Pipeline = Compat->Pso;
+            const auto streams = commands[i].BindingStorage->GetVertexBuffers(commands[i].VertexBuffersIndex);
+            const bool compact = streams && !streams->StreamLayouts.empty() && streams->StreamLayouts.front().ArrayStride == 24;
+            commands[i].Pipeline = compact ? Compat->Pipeline->Resolve(depth, *Compat->Targets, true) : Compat->Pso;
+            if (!commands[i].Pipeline) return false;
             reps[i] = Reps[i];
             reps[i].CachedCommand = &commands[i];
         }

@@ -167,9 +167,9 @@ bool ImmediatePipeline::Accepts(const RasterPassTargets& targets) const noexcept
 }
 
 radray::gpu::GraphicsPipelineState* ImmediatePipeline::Resolve(
-    radray::gpu::TextureFormat depthFormat, const RasterPassTargets& targets) {
+    radray::gpu::TextureFormat depthFormat, const RasterPassTargets& targets, bool compactTerrain) {
     for (const auto& entry : _states) {
-        if (entry.Depth == depthFormat && std::ranges::equal(entry.Colors, targets.Formats)) return entry.State;
+        if (entry.CompactTerrain == compactTerrain && entry.Depth == depthFormat && std::ranges::equal(entry.Colors, targets.Formats)) return entry.State;
     }
     std::optional<radray::gpu::DepthStencilState> depth;
     if (depthFormat != radray::gpu::TextureFormat::UNKNOWN) {
@@ -182,10 +182,28 @@ radray::gpu::GraphicsPipelineState* ImmediatePipeline::Resolve(
         for (size_t i = 0; i < State.Colors.size(); ++i)
             _materialKey.ColorTargets[i].Format = targets.Formats[i];
         _materialKey.DepthStencil = depth;
-        auto* state = _library->Graphics(_materialKey).Get();
+        radray::gpu::GraphicsPipelineState* state{};
+        if (compactTerrain) {
+            auto key = _materialKey;
+            for (auto& stream : key.VertexLayouts)
+                if (stream.Binding == 0) stream.ArrayStride = 24;
+            for (auto& a : key.VertexAttributes) {
+                if (a.BufferBinding != 0) continue;
+                if (a.Offset == 0 && a.Format == radray::gpu::VertexFormat::FLOAT32X3)
+                    a.Format = radray::gpu::VertexFormat::FLOAT16X4;
+                else if (a.Offset >= 12)
+                    a.Offset -= 4;
+                else
+                    return nullptr;
+            }
+            state = _library->Graphics(key).Get();
+        } else {
+            state = _library->Graphics(_materialKey).Get();
+        }
         if (!state) RADRAY_ERR_LOG("Cannot create material {} graphics pipeline for {} variant {}", _material, _mode, _variant);
         if (state) {
             auto& entry = _states.emplace_back();
+            entry.CompactTerrain = compactTerrain;
             entry.Depth = depthFormat;
             entry.Colors.assign(targets.Formats.begin(), targets.Formats.end());
             entry.State = state;

@@ -22,7 +22,7 @@ final class RayniumWindowSurface implements GpuSurface, GpuSurfaceBackend {
     private final RayniumGpuDeviceBackend device;
     private final SdlNativeSurface window;
     private Configuration config;
-    private SurfaceState state;
+    private SurfaceState configuredState, state;
     private boolean acquired, blitted, submittedBlit, closed, needsSync, recreate;
 
     RayniumWindowSurface(RayniumGpuDeviceBackend device, long handle, BooleanSupplier iconified) {
@@ -41,6 +41,16 @@ final class RayniumWindowSurface implements GpuSurface, GpuSurfaceBackend {
             device.activeSurface = this;
         }
         config = configuration;
+        updatePresentationPolicy();
+    }
+
+    void updatePresentationPolicy() {
+        int flags = SurfaceState.VISIBLE | device.latency.surfaceFlags | switch (config.presentMode()) {
+            case FIFO -> SurfaceState.VSYNC;
+            case IMMEDIATE -> SurfaceState.ALLOW_TEARING;
+            default -> 0;
+        };
+        configuredState = new SurfaceState(config.width(), config.height(), flags, device.backBufferCount);
     }
 
     @Override
@@ -61,8 +71,8 @@ final class RayniumWindowSurface implements GpuSurface, GpuSurfaceBackend {
     }
 
     void paceBeforeInput() {
-        if (!closed && config != null && config.presentMode() == PresentMode.FIFO && window.isPresentable())
-            device.renderer.waitPacing(config.width(), config.height(), 100_000_000L);
+        if (!closed && configuredState != null && configuredState.requestsPacing() && window.isPresentable())
+            device.renderer.waitPacing(configuredState, 100_000_000L);
     }
 
     @Override
@@ -91,15 +101,9 @@ final class RayniumWindowSurface implements GpuSurface, GpuSurfaceBackend {
             needsSync = false;
             recreate = true;
         }
-        int options = SurfaceState.VISIBLE | switch (config.presentMode()) {
-            case FIFO -> SurfaceState.VSYNC;
-            case IMMEDIATE -> SurfaceState.ALLOW_TEARING;
-            default -> 0;
-        };
-        if (recreate)
-            options |= SurfaceState.RECREATE;
+        int options = configuredState.flags() | (recreate ? SurfaceState.RECREATE : 0);
         if (state == null || state.width() != size.width() || state.height() != size.height() || state.flags() != options)
-            state = new SurfaceState(size.width(), size.height(), options);
+            state = new SurfaceState(size.width(), size.height(), options, configuredState.backBufferCount());
         acquired = true;
     }
 

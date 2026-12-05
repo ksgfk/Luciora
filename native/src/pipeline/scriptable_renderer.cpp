@@ -1,5 +1,7 @@
 #include <raynium/pipeline/scriptable_renderer.h>
 
+#include <algorithm>
+
 #include <raynium/pipeline/test_urp_renderer.h>
 #include <raynium/pipeline/vanilla_renderer.h>
 
@@ -95,6 +97,14 @@ bool WorldPassBuilder::AddQueue(RasterPassPlan& pass, uint32_t queue, const Filt
 bool WorldPassBuilder::AddTerrain(RasterPassPlan& pass, TerrainPass stage, std::span<const rn_world_target> inputs) {
     if (!_frame.terrain || !(_frame.terrain->stage_mask & (1u << stage))) return true;
     return pass.AddTerrain(_context.Memory, _draws, *_frame.terrain, stage, inputs, _context.Views, _context.Owner);
+}
+
+bool WorldPassBuilder::CanAttachDepth(const rn_world_helpers::Pass& helper, const Target& depth) const noexcept {
+    const auto* pipeline = ResolveHandle(_context.Owner, helper.pipeline);
+    if (!pipeline || pipeline->Impl->State.Depth || (helper.bindings.count && !helper.bindings.entries)) return false;
+    return std::ranges::none_of(std::span(helper.bindings.entries, helper.bindings.count), [&](const auto& binding) {
+        return binding.kind == 5 && binding.resource == reinterpret_cast<uintptr_t>(depth.View.texture);
+    });
 }
 
 bool WorldPassBuilder::AddFullscreen(RasterPassPlan& pass, const rn_world_helpers::Pass& helper) {

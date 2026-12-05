@@ -1,4 +1,9 @@
 {
   "raynium.graphicsApi.d3d12": "Raynium (D3D12)",
-  "raynium.graphicsApi.vulkan": "Raynium (Vulkan)"
+  "raynium.graphicsApi.vulkan": "Raynium (Vulkan)",
+  "raynium.presentation.latency": "Presentation latency",
+  "raynium.presentation.auto": "Automatic",
+  "raynium.presentation.low": "Low latency",
+  "raynium.presentation.off": "Pacing off",
+  "raynium.presentation.tooltip": "Low latency waits before input and targets one queued presentation when supported. This may reduce frame rate."
 }

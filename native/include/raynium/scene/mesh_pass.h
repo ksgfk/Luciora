@@ -51,7 +51,7 @@ public:
     std::span<const TerrainBindingGroup> Groups(uint32_t stage) const noexcept;
     bool SupportsWireframe() const noexcept;
     radray::gpu::GraphicsPipelineState* WireframePipeline() const noexcept;
-    radray::gpu::GraphicsPipelineState* Pipeline(uint32_t pass, bool wireframe = false) const noexcept;
+    radray::gpu::GraphicsPipelineState* Pipeline(uint32_t pass, bool wireframe = false, bool compact = false) const noexcept;
 
 private:
     static bool SupportsTerrainTargets(radray::gpu::Device& device);
@@ -59,6 +59,9 @@ private:
     struct Objects {
         radray::array<radray::array<TerrainBindingGroup, 3>, 6> Groups;
         radray::array<radray::gpu::GraphicsPipelineState*, 7> States{};
+        radray::gpu::GraphicsPipelineState* CompactSolid{};
+        radray::gpu::GraphicsPipelineState* CompactCutout{};
+        radray::gpu::GraphicsPipelineState* CompactWire{};
     };
 
     explicit MeshPassResources(radray::unique_ptr<Objects> objects);

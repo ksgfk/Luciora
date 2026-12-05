@@ -24,6 +24,7 @@ DEFAULTS = {
     'warmupSeconds': 20, 'startupTimeoutSeconds': 180, 'shutdownTimeoutSeconds': 60,
     'captureTimeoutSeconds': 120, 'width': 1280, 'height': 720,
     'renderDistance': 32, 'simulationDistance': 8, 'jfrEnabled': False, 'terrainSubmission': 'auto',
+    'vsync': False, 'presentationLatency': 'auto',
     'profilerEnabled': False, 'renderer': 'raynium', 'commands': [], 'clearBenchmarkEntities': False, 'screen': 'none', 'oit': False, 'playerMode': 'spectator',
 }
 PATH_KEYS = ('tracyCapture', 'world', 'optionsFile', 'outputDir')
@@ -37,12 +38,13 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
 
-def write_raynium_config(game_dir, *, rhi_validation, terrain_submission='auto', render_pipeline=None):
+def write_raynium_config(game_dir, *, rhi_validation, terrain_submission='auto', render_pipeline=None, presentation_latency=None):
     config_path = Path(game_dir) / 'config/raynium.json'
     config_path.parent.mkdir(parents=True, exist_ok=True)
     write_json(config_path, {
         'rhiValidation': bool(rhi_validation),
         'terrainSubmission': terrain_submission,
+        **({'presentationLatency': presentation_latency} if presentation_latency is not None else {}),
         **({'renderPipeline': render_pipeline} if render_pipeline else {}),
     })
     return config_path
@@ -129,6 +131,8 @@ def load_config(path, capture_override=None, *, profiler_override=None, renderer
         raise ValueError(f'Unsupported benchmark backend {config["backend"]!r} for {HOST.id}; choose from {supported_backends()}')
     if config['terrainSubmission'] not in ('auto', 'direct', 'indirect'):
         raise ValueError('terrainSubmission must be auto, direct or indirect')
+    if config['presentationLatency'] not in ('auto', 'low', 'off'):
+        raise ValueError('presentationLatency must be auto, low or off')
     if config['renderer'] not in ('raynium', 'vanilla'):
         raise ValueError('renderer must be raynium or vanilla')
     if config['renderer'] == 'vanilla' and config['backend'] != 'vulkan':
@@ -137,7 +141,7 @@ def load_config(path, capture_override=None, *, profiler_override=None, renderer
         raise ValueError('Invalid benchmark scene screen or commands')
     if config['playerMode'] not in ('spectator', 'creative', 'survival'):
         raise ValueError('playerMode must be spectator, creative or survival')
-    for key in ('jfrEnabled', 'profilerEnabled', 'oit', 'clearBenchmarkEntities'):
+    for key in ('jfrEnabled', 'profilerEnabled', 'oit', 'clearBenchmarkEntities', 'vsync'):
         if type(config[key]) is not bool:
             raise ValueError(f'{key} must be a boolean')
     for key in ('warmupSeconds', 'startupTimeoutSeconds', 'shutdownTimeoutSeconds', 'captureTimeoutSeconds'):
@@ -238,7 +242,7 @@ def prepare_run(config, session):
             if separator:
                 options[key] = value
     options.update({
-        'enableVsync': 'false', 'maxFps': '260',
+        'enableVsync': str(config.get('vsync', False)).lower(), 'maxFps': '260',
         'pauseOnLostFocus': 'false', 'inactivityFpsLimit': '"minimized"',
         'fullscreen': 'false', 'exclusiveFullscreen': 'false', 'onboardAccessibility': 'false',
         'tutorialStep': 'none', 'startedCleanly': 'true', 'glDebugVerbosity': '0',
@@ -249,7 +253,8 @@ def prepare_run(config, session):
     (run / 'options.txt').write_text(''.join(f'{key}:{value}\n' for key, value in options.items()), encoding='utf-8')
     shutil.copyfile(run / 'options.txt', session / 'options.txt')
     if config.get('renderer', 'raynium') == 'raynium':
-        write_raynium_config(run, rhi_validation=False, terrain_submission=config['terrainSubmission'])
+        write_raynium_config(run, rhi_validation=False, terrain_submission=config['terrainSubmission'],
+                             presentation_latency=config.get('presentationLatency', 'auto'))
     write_json(session / 'benchmark.json', config)
     return run
 
@@ -273,6 +278,19 @@ def check_payload(session, stage, profiler):
     shutil.copyfile(payload / 'native-manifest.json', session / 'native-manifest.json')
 
 
+def presentation_at_route_start(native_log, backend):
+    setup, route_started, _ = native_log.partition('Benchmark route started:')
+    if not route_started:
+        return None
+    for line in reversed(setup.splitlines()):
+        _, marker, state = line.partition('SurfacePresenter: ')
+        if marker:
+            fields = dict(re.findall(r'(\w+)=(\S+)', state))
+            if fields.get('backend', '').lower() == backend.lower():
+                return fields
+    return None
+
+
 def check_result(session, game_code, capture_code, jfr_enabled, profiler=True, renderer='raynium', backend=supported_backends()[0]):
     if game_code != 0 or capture_code != 0:
         raise RuntimeError(f'Process failed: game={game_code}, Tracy={capture_code}')
@@ -292,10 +310,13 @@ def check_result(session, game_code, capture_code, jfr_enabled, profiler=True, r
     expected = 'Vulkan' if renderer == 'vanilla' else 'Raynium'
     if f'Using graphics backend {expected},' not in game_log:
         raise RuntimeError(f'Client did not select the requested graphics backend {expected}')
-    if renderer == 'raynium' and not re.search(
-            rf'DeviceContext: ready backend={re.escape(backend)} .* RHI validation=false driver validation=false\b',
-            native_log, re.IGNORECASE):
-        raise RuntimeError(f'Missing device confirmation for {backend} with both validation layers off')
+    if renderer == 'raynium':
+        if not re.search(rf'DeviceContext: ready backend={re.escape(backend)} .* RHI validation=false driver validation=false\b',
+                         native_log, re.IGNORECASE):
+            raise RuntimeError(f'Missing device confirmation for {backend} with both validation layers off')
+        applied = presentation_at_route_start(native_log, backend)
+        if applied is not None:
+            client['presentationApplied'] = applied
     for flag, expected in (('javaTracyLoaded', False), ('jfrRecording', jfr_enabled),
                            ('lwjglChecks', False), ('javaAssertions', False)):
         if client.get(flag) is not expected:
@@ -406,6 +427,17 @@ def run_benchmark(config):
                 capture.wait(timeout=config['captureTimeoutSeconds'])
         summary['client'] = check_result(session, game.returncode, capture.returncode if profiler else 0,
                                          config['jfrEnabled'], profiler, config['renderer'], config['backend'])
+        if summary['client'].get('vsync') is not config['vsync']:
+            raise RuntimeError('Game applied a different VSync setting')
+        if config['renderer'] == 'raynium':
+            latency = config['presentationLatency']
+            vsync = str(config['vsync']).lower()
+            if f'latency={latency} vsync={vsync} ' not in summary['client'].get('presentationRequest', ''):
+                raise RuntimeError('Window surface requested different presentation settings')
+            applied = summary['client'].get('presentationApplied')
+            pacing = {'auto': 'Auto', 'low': 'Enabled', 'off': 'Disabled'}[latency]
+            if applied is not None and (applied.get('pacing') != pacing or applied.get('vsync') != vsync):
+                raise RuntimeError(f'RadRay applied different presentation settings: {applied}')
         if profiler:
             summary['traceBytes'] = (session / 'session.tracy').stat().st_size
         if config['jfrEnabled']:

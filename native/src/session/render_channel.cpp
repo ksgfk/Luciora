@@ -10,6 +10,7 @@
 #include <utility>
 
 #include <radray/logger.h>
+#include <radray/profiler.h>
 #include <radray/scope_guard.h>
 #include <raynium/abi/exception.h>
 
@@ -46,14 +47,25 @@ public:
                 continue;
             }
             if (barrier) {
-                barrier->Result = (*barrier->Task)();
+                if (Poll) {
+                    RADRAY_PROFILE_SCOPE_N("Raynium.Worker.Barrier");
+                    barrier->Result = (*barrier->Task)();
+                } else {
+                    barrier->Result = (*barrier->Task)();
+                }
                 BarrierSlotPtr.store(nullptr, std::memory_order_release);
                 SignalProgress();
                 continue;
             }
             if (Stopping.load(std::memory_order_acquire)) return;
-            const bool pending = Poll && Poll();
-            Wake->WaitWorker(pending ? 2 : platform::kInfiniteTimeout);
+            // The boot barrier starts the profiler on this worker before installing Poll.
+            if (Poll) {
+                const bool pending = Poll();
+                RADRAY_PROFILE_SCOPE_N("Raynium.Worker.WaitForWork");
+                Wake->WaitWorker(pending ? 2 : platform::kInfiniteTimeout);
+            } else {
+                Wake->WaitWorker(platform::kInfiniteTimeout);
+            }
         }
     } catch (...) {
         AbortUnexpectedException("Raynium Render");

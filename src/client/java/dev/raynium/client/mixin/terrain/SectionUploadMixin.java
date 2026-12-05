@@ -19,7 +19,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(SectionRenderDispatcher.class)
-abstract class SectionUploadMixin {
+abstract class SectionUploadMixin implements TerrainDrain.Dispatcher {
     @Shadow
     @Final
     private Map<ChunkSectionLayer, SectionRenderDispatcher.SectionUberBuffers> chunkUberBuffers;
@@ -27,7 +27,12 @@ abstract class SectionUploadMixin {
     @Inject(method = "<init>", at = @At("RETURN"))
     private void raynium$trackVertexAddresses(CallbackInfo ci) {
         if (TerrainCapture.active())
-            chunkUberBuffers.forEach((layer, buffers) -> ((TerrainDrain)buffers.vertexBuffer()).raynium$trackVertices(layer.ordinal()));
+            raynium$resetVertexAddresses();
+    }
+
+    @Override
+    public void raynium$resetVertexAddresses() {
+        chunkUberBuffers.forEach((layer, buffers) -> ((TerrainDrain)buffers.vertexBuffer()).raynium$trackVertices(layer.ordinal()));
     }
 
     @WrapOperation(method = "<init>", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/StagingBuffer;create(Ljava/lang/String;Lcom/mojang/renderpearl/api/device/GpuDevice;I)Lcom/mojang/blaze3d/vertex/StagingBuffer;"))

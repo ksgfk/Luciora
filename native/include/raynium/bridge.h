@@ -10,7 +10,7 @@
 #else
 #define RAYNIUM_API __declspec(dllimport)
 #endif
-#define RN_ABI_VERSION 37u
+#define RN_ABI_VERSION 40u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -119,7 +119,13 @@ RN_ENUM(rn_material_mode){
 
 RN_ENUM(rn_terrain_mesh_layout_flags){
     RN_TERRAIN_LAYOUT_FINITE_BOUNDS = 1u,
-    RN_TERRAIN_LAYOUT_WIREFRAME_GROUPS = 2u};
+    RN_TERRAIN_LAYOUT_WIREFRAME_GROUPS = 2u,
+    // For CUTOUT, counts describe contiguous source-order runs. Bits [8,29) name each run's face (0..6).
+    RN_TERRAIN_LAYOUT_ORDERED_RANGES = 4u,
+    // Position is an exactly representable float16x4, followed by the original color, UV and light.
+    RN_TERRAIN_LAYOUT_COMPACT_POSITION = 8u,
+    // Three bits per source-order quad. Used only for unchanged, back-face-culled CUTOUT draws.
+    RN_TERRAIN_LAYOUT_CUTOUT_FACES = 16u};
 
 RN_ENUM(rn_frame_flags){
     RN_FRAME_RGSS = 1,
@@ -235,10 +241,12 @@ RN_ENUM(rn_surface_state_flags){
     RN_SURFACE_STATE_VSYNC = 2u,
     RN_SURFACE_STATE_ALLOW_TEARING = 4u,
     RN_SURFACE_STATE_RECREATE = 8u,
-    RN_SURFACE_STATE_HIDDEN = 16u};
+    RN_SURFACE_STATE_HIDDEN = 16u,
+    RN_SURFACE_STATE_LOW_LATENCY = 32u,
+    RN_SURFACE_STATE_DISABLE_PACING = 64u};
 
 typedef struct rn_surface_state {
-    uint32_t width, height, flags, reserved;
+    uint32_t width, height, flags, back_buffer_count;  // 0 selects the RadRay default; manual values are 2 and 3.
 } rn_surface_state;
 
 typedef struct rn_runtime_desc {
@@ -363,8 +371,8 @@ typedef struct rn_mesh_update {
 
 typedef struct rn_index_update {
     uint64_t mesh_id;
-    const uint32_t* indices;
-    uint32_t count, reserved;
+    const void* indices;
+    uint32_t count, index_stride;  // 0 and 4 select 32-bit, 2 selects 16-bit.
 } rn_index_update;
 
 typedef struct rn_instance {
@@ -544,6 +552,7 @@ typedef struct rn_batch_desc {
     uint32_t query_count, query_reserved;
     const rn_world_frame_desc* worlds;
     uint32_t world_count, world_reserved;
+    uint64_t host_submit_ns;  // Optional host monotonic timestamp at entry, for measured batches.
 } rn_batch_desc;
 
 typedef struct rn_wait_result {
@@ -570,6 +579,7 @@ typedef struct rn_batch_telemetry {
     uint32_t flags, reserved;
     uint64_t gpu_ns, wait_ns, prepare_ns, rdg_ns, present_ns;
     rn_frame_metrics metrics;
+    uint64_t host_present_start_ns;  // Successful Present call entry on the host clock, or zero.
 } rn_batch_telemetry;
 
 

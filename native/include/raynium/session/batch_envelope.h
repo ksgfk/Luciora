@@ -18,7 +18,7 @@ public:
     std::pmr::memory_resource& Memory() noexcept;
 
     rn_batch_desc Batch{};
-    uint64_t Sequence{};
+    uint64_t Sequence{}, NativeSubmitNs{};
     PendingResourceOps Resources;
     radray::vector<ShadowWrite> Shadows;
 

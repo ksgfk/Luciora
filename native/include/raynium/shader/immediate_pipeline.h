@@ -26,7 +26,7 @@ public:
     radray::unique_ptr<ImmediatePipeline> WithMaterial(uint64_t material) const;
     ImmediatePipeline* SelectWorldMode(std::string_view mode, rn_world_draw_origin origin);
     std::string_view LightMode() const noexcept;
-    radray::gpu::GraphicsPipelineState* Resolve(radray::gpu::TextureFormat depthFormat, const RasterPassTargets& targets);
+    radray::gpu::GraphicsPipelineState* Resolve(radray::gpu::TextureFormat depthFormat, const RasterPassTargets& targets, bool compactTerrain = false);
 
     bool ResolveProgram();
     bool SupportsResidentTerrain() const noexcept;
@@ -42,6 +42,7 @@ private:
     radray::unique_ptr<RasterProgram> _materialProgram;
     radray::map<radray::string, radray::unique_ptr<ImmediatePipeline>, std::less<>> _worldPrograms;
     struct CachedState {
+        bool CompactTerrain{};
         radray::gpu::TextureFormat Depth;
         radray::InlineVector<radray::gpu::TextureFormat, 2> Colors;
         radray::gpu::GraphicsPipelineState* State;

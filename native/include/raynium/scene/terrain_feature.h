@@ -36,6 +36,8 @@ public:
     const MeshPassResources* Mesh{};
     const radray::VertexBufferPool* VertexPool{};
     const radray::VertexBufferPool* TranslucentVertexPool{};
+    const radray::IndexBufferPool* NarrowIndexPool{};
+    const radray::VertexBufferPool* CompactVertexPool{};
     const radray::IndexBufferPool* QuadIndexPool{};
     const radray::IndexBufferPool* TranslucentIndexPool{};
     const radray::gpu::GpuDeviceCapabilities* Capabilities{};

@@ -58,7 +58,9 @@ const TerrainWireframe* WireIndices(
     TerrainMesh& mesh,
     uint32_t mask,
     radray::IndexBufferPool& pool,
+    radray::FrameSlot& frameSlot,
     std::pmr::vector<GeometryUpload>& uploads,
+    std::optional<radray::GeometryBufferRelocation>& relocation,
     uint64_t& uploadBytes) {
     for (auto& wire : mesh.Wireframes) {
         if (wire.Mask == mask) return &wire;
@@ -67,10 +69,20 @@ const TerrainWireframe* WireIndices(
     for (size_t i = 0; i < mesh.Layout.Ranges.size(); ++i) {
         if (mask & (1u << i)) count += mesh.Layout.Ranges[i].Count;
     }
-    auto alloc = pool.Allocate(count);
+    auto alloc = pool.AllocateOrGrowSinglePage(count, relocation);
     if (!alloc) {
         RADRAY_ERR_LOG("Cannot allocate terrain wireframe indices");
         return nullptr;
+    }
+    if (relocation) {
+        frameSlot.Emplace<radray::IntrusivePtr<radray::GpuBuffer>>(relocation->Source);
+        if (relocation->CopyBytes) {
+            uploads.push_back({
+                .Target = relocation->Destination,
+                .CopySource = relocation->Source,
+                .CopyBytes = relocation->CopyBytes,
+            });
+        }
     }
     radray::vector<radray::byte> bytes(alloc->GetByteSize());
     if (!WriteWireframeIndices(bytes, mesh.Layout, mask)) return nullptr;
@@ -80,8 +92,10 @@ const TerrainWireframe* WireIndices(
 }
 
 struct TerrainMeshWrite {
+    uint8_t PoolTag{};
+    uint32_t PageId{};
     radray::IntrusivePtr<radray::GpuBuffer> Buffer;
-    uint64_t Offset;
+    uint64_t Offset{};
     std::span<const radray::byte> Bytes;
 };
 
@@ -217,6 +231,44 @@ FaceMask EvaluateFaces(
     }
     return result;
 }
+ProjectedTerrainBounds ProjectTerrainBoundsWithViewProj(
+    const TerrainHotSlot& hot,
+    const rn_instance& instance,
+    const rn_terrain_view_desc& frame,
+    const Eigen::Matrix4f& viewProj) noexcept {
+    if (!(hot.Flags & kTerrainHotFlagFiniteBounds)) return {};
+    const float inf = std::numeric_limits<float>::infinity();
+    ProjectedTerrainBounds bounds{inf, -inf, inf, -inf, true};
+    for (unsigned corner = 0; corner < 8; ++corner) {
+        Eigen::Vector4f position;
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            const int64_t delta = int64_t(instance.origin[axis]) - frame.camera_block[axis];
+            if (delta < INT32_MIN || delta > INT32_MAX) return {};
+            position[axis] = ((corner & (1u << axis) ? hot.MaxBound[axis] : hot.MinBound[axis]) + float(delta)) - frame.camera_fraction[axis];
+        }
+        position.w() = 1;
+        const Eigen::Vector4f clip = viewProj * position;
+        if (!clip.allFinite() || clip.w() <= 0.001f) return {};
+        const float x = clip.x() / clip.w();
+        const float y = clip.y() / clip.w();
+        if (!std::isfinite(x) || !std::isfinite(y)) return {};
+        constexpr float kMargin = 0.001f;
+        bounds.Left = std::min(bounds.Left, x - kMargin);
+        bounds.Right = std::max(bounds.Right, x + kMargin);
+        bounds.Bottom = std::min(bounds.Bottom, y - kMargin);
+        bounds.Top = std::max(bounds.Top, y + kMargin);
+    }
+    return bounds;
+}
+
+bool MatchesClassicCamera(const TerrainViewCacheSlot::Layer& layer, const rn_terrain_view_desc& f) noexcept {
+    return layer.ClassicCameraBlock[0] == f.camera_block[0] &&
+           layer.ClassicCameraBlock[1] == f.camera_block[1] &&
+           layer.ClassicCameraBlock[2] == f.camera_block[2] &&
+           std::memcmp(layer.ClassicCameraFraction.data(), f.camera_fraction, sizeof(f.camera_fraction)) == 0 &&
+           std::memcmp(layer.ClassicView.data(), f.view, sizeof(f.view)) == 0 &&
+           std::memcmp(layer.ClassicProjection.data(), f.projection, sizeof(f.projection)) == 0;
+}
 }  // namespace
 
 uint32_t ComputeHotSlotVisibleMask(
@@ -249,55 +301,47 @@ ProjectedTerrainBounds ProjectTerrainBounds(
     const TerrainHotSlot& hot,
     const rn_instance& instance,
     const rn_terrain_view_desc& frame) noexcept {
-    if (!(hot.Flags & kTerrainHotFlagFiniteBounds)) return {};
     const auto view = Eigen::Map<const Eigen::Matrix4f>(frame.view);
     const auto projection = Eigen::Map<const Eigen::Matrix4f>(frame.projection);
-    const float inf = std::numeric_limits<float>::infinity();
-    ProjectedTerrainBounds bounds{inf, -inf, inf, -inf, true};
-    for (unsigned corner = 0; corner < 8; ++corner) {
-        Eigen::Vector4f position;
-        for (unsigned axis = 0; axis < 3; ++axis) {
-            const int64_t delta = int64_t(instance.origin[axis]) - frame.camera_block[axis];
-            if (delta < INT32_MIN || delta > INT32_MAX) return {};
-            position[axis] = ((corner & (1u << axis) ? hot.MaxBound[axis] : hot.MinBound[axis]) + float(delta)) - frame.camera_fraction[axis];
-        }
-        position.w() = 1;
-        const Eigen::Vector4f clip = projection * (view * position);
-        if (!clip.allFinite() || clip.w() <= 0.001f) return {};
-        const float x = clip.x() / clip.w();
-        const float y = clip.y() / clip.w();
-        if (!std::isfinite(x) || !std::isfinite(y)) return {};
-        constexpr float kMargin = 0.001f;
-        bounds.Left = std::min(bounds.Left, x - kMargin);
-        bounds.Right = std::max(bounds.Right, x + kMargin);
-        bounds.Bottom = std::min(bounds.Bottom, y - kMargin);
-        bounds.Top = std::max(bounds.Top, y + kMargin);
-    }
-    return bounds;
+    const Eigen::Matrix4f viewProj = projection * view;
+    return ProjectTerrainBoundsWithViewProj(hot, instance, frame, viewProj);
 }
 
 bool TerrainResidency::GroupDisjointClassicItems(std::span<const rn_instance> instances, const rn_terrain_view_desc& frame) {
     auto& items = _fastClassicTranslucent;
     if (items.size() < 3 || (_translucentVertices->GetPageCount() < 2 && _indices->GetPageCount() < 2)) return false;
     const auto samePage = [](const auto& a, const auto& b) { return a.VertexPageId == b.VertexPageId && a.IndexPageId == b.IndexPageId; };
-    _classicBounds.clear();
-    for (const auto& item : items) {
-        _classicBounds.push_back(
-            item.Arg.InstanceCount == 1 ? ProjectTerrainBounds(_hotSlots[item.SlotId], instances[item.Arg.FirstInstance], frame)
-                                        : ProjectedTerrainBounds{});
-    }
+    const Eigen::Matrix4f viewProj = Eigen::Map<const Eigen::Matrix4f>(frame.projection) * Eigen::Map<const Eigen::Matrix4f>(frame.view);
+    _classicBounds.resize(items.size());
+    _classicBoundsState.assign(items.size(), 0u);
+    const auto getBounds = [&](size_t idx) -> const ProjectedTerrainBounds& {
+        if (!_classicBoundsState[idx]) {
+            const auto& item = items[idx];
+            _classicBounds[idx] = item.Arg.InstanceCount == 1
+                                      ? ProjectTerrainBoundsWithViewProj(_hotSlots[item.SlotId], instances[item.Arg.FirstInstance], frame, viewProj)
+                                      : ProjectedTerrainBounds{};
+            _classicBoundsState[idx] = 1u;
+        }
+        return _classicBounds[idx];
+    };
     bool reordered = false;
     for (size_t i = 1; i + 1 < items.size(); ++i) {
         if (samePage(items[i - 1], items[i])) continue;
-        for (size_t j = i + 1; j < std::min(items.size(), i + 8); ++j) {
+        const size_t limit = std::min(items.size(), i + 8);
+        for (size_t j = i + 1; j < limit; ++j) {
             if (!samePage(items[i - 1], items[j])) continue;
-            if (!std::all_of(_classicBounds.begin() + i, _classicBounds.begin() + j, [&](const auto& crossed) {
-                    return AreProjectedBoundsDisjoint(_classicBounds[j], crossed);
-                })) {
-                break;
+            const auto& candidateBounds = getBounds(j);
+            bool disjoint = true;
+            for (size_t k = i; k < j; ++k) {
+                if (!AreProjectedBoundsDisjoint(candidateBounds, getBounds(k))) {
+                    disjoint = false;
+                    break;
+                }
             }
+            if (!disjoint) break;
             std::rotate(items.begin() + i, items.begin() + j, items.begin() + j + 1);
             std::rotate(_classicBounds.begin() + i, _classicBounds.begin() + j, _classicBounds.begin() + j + 1);
+            std::rotate(_classicBoundsState.begin() + i, _classicBoundsState.begin() + j, _classicBoundsState.begin() + j + 1);
             reordered = true;
             break;
         }
@@ -433,7 +477,16 @@ const radray::VertexBufferPool& TerrainResidency::TranslucentVertexPool() const 
 }
 
 const radray::IndexBufferPool& TerrainResidency::QuadIndexPool() const noexcept {
+    if (_quadIndices && _quadIndices.GetIndexStride() == 2) return *_compactQuadPool;
     return *_quadPool;
+}
+
+const radray::IndexBufferPool* TerrainResidency::NarrowIndexPool() const noexcept {
+    return _narrowIndices.get();
+}
+
+const radray::VertexBufferPool* TerrainResidency::CompactVertexPool() const noexcept {
+    return _compactVertices.get();
 }
 
 const radray::IndexBufferPool& TerrainResidency::TranslucentIndexPool() const noexcept {
@@ -449,7 +502,116 @@ TerrainResidency::RetiredTerrainAllocations& TerrainResidency::Retired(radray::F
     return *_retired;
 }
 
+namespace {
+std::optional<uint32_t> MostFilledPage(const radray::VertexBufferPool& pool, uint32_t count, uint32_t exclude = UINT32_MAX) {
+    uint32_t best = UINT32_MAX, leastFree = UINT32_MAX;
+    for (uint32_t page = 0; page < pool.GetPageSlots(); ++page) {
+        const uint32_t free = pool.GetPageCapacityVertices(page) - pool.GetPageUsedVertices(page);
+        if (page != exclude && free >= count && free < leastFree) {
+            best = page;
+            leastFree = free;
+        }
+    }
+    return best == UINT32_MAX ? std::nullopt : std::optional(best);
+}
+
+std::optional<radray::VertexBufferSubAllocation> AllocateTerrainVertices(radray::VertexBufferPool& pool, uint32_t count) {
+    if (auto page = MostFilledPage(pool, count)) {
+        if (auto allocation = pool.TryAllocateInPage(*page, count)) return allocation;
+    }
+    return pool.Allocate(count);
+}
+}  // namespace
+
+bool TerrainResidency::EvacuateSparseVertexPage(radray::VertexBufferPool& pool, uint32_t stride, SlotUploads slot) {
+    // Every interval in the source page must belong to the live meshes in this plan. In-flight ranges defer evacuation.
+    if (pool.GetPageCount() < 2) return false;
+    uint32_t source = UINT32_MAX, used = (256u << 10) / stride + 1;
+    for (uint32_t page = 0; page < pool.GetPageSlots(); ++page) {
+        const uint32_t live = pool.GetPageUsedVertices(page);
+        if (live && live < used && live <= pool.GetPageCapacityVertices(page) / 8) {
+            used = live;
+            source = page;
+        }
+    }
+    if (source == UINT32_MAX) return false;
+    const auto destination = MostFilledPage(pool, used, source);
+    if (!destination || *destination > (UINT16_MAX >> 1) || !pool.GetPageUsedVertices(*destination)) return false;
+    radray::InlineVector<uint32_t, 8> slots;
+    uint32_t owned = 0;
+    for (uint32_t id = 1; id < _state.MeshesBySlot.size(); ++id) {
+        const auto& mesh = _state.MeshesBySlot[id];
+        if (!mesh.Active || mesh.Layout.Layer == RN_MATERIAL_TRANSLUCENT || mesh.Geometry.GetVertexStride() != stride ||
+            mesh.Geometry.GetPageIndex() != source) continue;
+        if (slots.size() == 8) return false;
+        slots.push_back(id);
+        owned += mesh.Layout.VertexCount;
+    }
+    if (owned != used) return false;
+    radray::InlineVector<radray::VertexBufferSubAllocation, 8> replacements;
+    for (uint32_t id : slots) {
+        auto allocation = pool.TryAllocateInPage(*destination, _state.MeshesBySlot[id].Layout.VertexCount);
+        if (!allocation) return false;
+        replacements.push_back(std::move(*allocation));
+    }
+    for (size_t i = 0; i < slots.size(); ++i) {
+        auto& mesh = _state.MeshesBySlot[slots[i]];
+        auto& target = replacements[i];
+        slot.Geometry.push_back({.Target = target.GetGpuBuffer(), .Offset = target.GetByteOffset(),
+                                 .CopySource = mesh.Geometry.GetGpuBuffer(), .CopyBytes = mesh.Geometry.GetByteSize(),
+                                 .CopySourceOffset = mesh.Geometry.GetByteOffset()});
+        Retired(slot.Frame).Vertices.push_back(std::move(mesh.Geometry));
+        mesh.Geometry = std::move(target);
+        mesh.VertexPageId = *destination * 2 + uint32_t(stride == 24);
+        ++_layerGeometryVersion[mesh.Layout.Layer];
+        // The destination page and vertex range were validated by the same pool at allocation.
+        if (!ValidateAndSyncHotSlot(slots[i])) AbortUnexpectedException("Terrain page evacuation hot slot");
+    }
+    _evacuatedBytes += uint64_t(used) * stride;
+    return true;
+}
+
+bool TerrainResidency::AppendFilteredCutout(TerrainMesh& mesh, const rn_visible_item& item, const rn_instance& instance,
+                                           const radray::array<int32_t, 3>& cameraBlock, const radray::array<double, 3>& eye, SlotUploads slot,
+                                           radray::vector<radray::gpu::DrawIndexedIndirectArguments>& args, uint64_t& uploadBytes) {
+    uint8_t directions = 1u << 6;
+    // A cached draw may survive less than one block of eye translation on each axis.
+    for (uint32_t a = 0; a < 3; ++a) {
+        const double position = double(int64_t(cameraBlock[a]) - instance.origin[a]) + eye[a];
+        if (position >= mesh.Layout.Minimum[a] - 1.002) directions |= uint8_t(1u << (2 * a));
+        if (position <= mesh.Layout.Maximum[a] + 1.002) directions |= uint8_t(2u << (2 * a));
+    }
+    if (mesh.Indices && mesh.FilterDirections != directions) {
+        _filteredIndicesBytes -= mesh.Indices.GetByteSize();
+        Retired(slot.Frame).Indices.push_back(std::move(mesh.Indices));
+        ++_layerGeometryVersion[Cutout];
+    }
+    if (!mesh.Indices) {
+        const uint32_t count = CutoutIndexCount(mesh.Layout, directions);
+        if (!count) return false;
+        // Amortize uploads only for meshes that lose at least a quarter of their indices.
+        if (count > mesh.Layout.VertexCount * 9 / 8 || count * 2 > _cutoutWriteBudget) return false;
+        auto selected = _compactQuadPool->TryAllocateInPage(_quadIndices.GetPageIndex(), count);
+        if (!selected) return false;
+        radray::vector<radray::byte> bytes(selected->GetByteSize());
+        if (!WriteCutoutIndices(bytes, mesh.Layout, directions)) return false;
+        _cutoutWriteBudget -= uint32_t(bytes.size());
+        uploadBytes += bytes.size();
+        _filteredIndicesBytes += bytes.size();
+        slot.Geometry.push_back({selected->GetGpuBuffer(), selected->GetByteOffset(), radray::RDGUploadSource::OwnedBytes(std::move(bytes))});
+        mesh.FilterDirections = directions;
+        mesh.Indices = std::move(*selected);
+    }
+    args.push_back({mesh.Indices.GetIndexCount(), 1, mesh.Indices.GetFirstIndex(), int32_t(mesh.Geometry.GetFirstVertex()), item.first_instance});
+    return true;
+}
+
 void TerrainResidency::RetireMesh(TerrainMesh& mesh, radray::FrameSlot& slot) {
+    if (mesh.Layout.Layer == RN_MATERIAL_CUTOUT) {
+        _cutoutVertexBytes -= mesh.Geometry.GetByteSize();
+        if (mesh.Geometry.GetVertexStride() == 24) _compactCutoutBytes -= mesh.Geometry.GetByteSize();
+        if (mesh.Indices) _filteredIndicesBytes -= mesh.Indices.GetByteSize();
+    }
     auto& retired = Retired(slot);
     if (mesh.Geometry) retired.Vertices.push_back(std::move(mesh.Geometry));
     if (mesh.Indices) retired.Indices.push_back(std::move(mesh.Indices));
@@ -459,6 +621,7 @@ void TerrainResidency::RetireMesh(TerrainMesh& mesh, radray::FrameSlot& slot) {
 
 void TerrainResidency::BeginSlotViews(std::span<const rn_terrain_view_desc> views, radray::FrameSlot& slot) {
     _retired = nullptr;
+    _cutoutWriteBudget = 256u << 10;
     if (!views.empty()) {
         const bool wireframe = std::any_of(views.begin(), views.end(), [](const auto& view) { return (view.flags & RN_FRAME_WIREFRAME) != 0; });
         if (_state.WireframeActive && !wireframe) {
@@ -478,7 +641,30 @@ void TerrainResidency::BeginSlotViews(std::span<const rn_terrain_view_desc> view
             if (!view) view = radray::make_unique<TerrainViewCacheSlot>();
         }
     }
+#ifdef RADRAY_ENABLE_PROFILER
+    rn_frame_metrics beforeTrim{};
+    MeasureGeometry(beforeTrim);
+#endif
+    if (_retireQuadSpace && !_state.ResidentMeshCount && views.empty() && _quadIndices) {
+        if (_quadIndices.GetIndexStride() == 4) {
+            Retired(slot).Indices.push_back(std::move(_quadIndices));
+            _quadVertexCapacity = 0;
+            _retireQuadSpace = false;
+        } else if (_compactQuadPool->GetAllocatedBytes() == _quadIndices.GetByteSize()) {
+            if (_compactQuadPool->GetCapacityBytes() > _quadIndices.GetByteSize()) {
+                // A static menu draw can acquire a fresh prefix while old commands still reference this pool.
+                struct RetiredQuadPool {
+                    radray::unique_ptr<radray::IndexBufferPool> Pool;
+                    radray::IndexBufferSubAllocation Prefix;
+                };
+                slot.Emplace<RetiredQuadPool>(std::move(_compactQuadPool), std::move(_quadIndices));
+                _quadVertexCapacity = 0;
+            }
+            _retireQuadSpace = false;
+        }
+    }
     _quadPool->TrimEmptyPages();
+    if (_compactQuadPool) _compactQuadPool->TrimEmptyPages();
     // Retired allocations from two frames ago were released during FrameScheduler::BeginFrame.
     if (_vertices && (_vertices->GetPageCount() > 1 || (_state.ResidentMeshCount == 0 && _vertices->GetPageCount() > 0))) {
         _vertices->TrimEmptyPages();
@@ -487,6 +673,21 @@ void TerrainResidency::BeginSlotViews(std::span<const rn_terrain_view_desc> view
         _translucentVertices->TrimEmptyPages();
     }
     _indices->TrimEmptyPages();
+    if (_narrowIndices) _narrowIndices->TrimEmptyPages();
+    if (_compactVertices) _compactVertices->TrimEmptyPages();
+#ifdef RADRAY_ENABLE_PROFILER
+    rn_frame_metrics afterTrim{};
+    MeasureGeometry(afterTrim);
+    RADRAY_PROFILE_PLOT("Raynium.Geometry.PoolVertexCapacity", double(afterTrim.vertex_capacity));
+    RADRAY_PROFILE_PLOT("Raynium.Geometry.PoolIndexCapacity", double(afterTrim.index_capacity));
+    uint64_t instanceCapacity = 0;
+    for (const auto& view : _views) {
+        if (view && view->InstancePool) instanceCapacity += view->InstancePool->GetDesc().Size;
+    }
+    RADRAY_PROFILE_PLOT("Raynium.Geometry.InstancePoolCapacity", double(instanceCapacity));
+    RADRAY_PROFILE_PLOT("Raynium.Geometry.TrimmedPageBytes", double(beforeTrim.vertex_capacity + beforeTrim.index_capacity -
+                                                                    afterTrim.vertex_capacity - afterTrim.index_capacity));
+#endif
 }
 
 bool SlotPromotedBuffer::Prepare(
@@ -548,10 +749,24 @@ bool TerrainResidency::EnsureQuadIndices(
         }
         capacity *= 2;
     }
-    auto allocation = _quadPool->Allocate(capacity / 4 * 6);
+    std::optional<radray::GeometryBufferRelocation> quadReloc;
+    // Each draw uses a base vertex. Only the largest individual mesh determines the index width.
+    const bool compact = capacity <= uint32_t{UINT16_MAX} + 1;
+    if (compact && !_compactQuadPool) {
+        _compactQuadPool = radray::IndexBufferPool::Create(
+                               _device.GetDevice(),
+                               {.IndexStride = 2, .PageIndexCapacity = capacity / 4 * 6, .AdditionalUsage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopySource, .DebugNamePrefix = "QuadIndices16", .MaxPageIndexCapacity = 4u << 20})
+                               .Release();
+        if (!_compactQuadPool) return false;
+    }
+    auto& pool = compact ? *_compactQuadPool : *_quadPool;
+    auto allocation = pool.AllocateOrGrowSinglePage(capacity / 4 * 6, quadReloc);
     if (!allocation) {
         RADRAY_ERR_LOG("Cannot allocate shared quad indices");
         return false;
+    }
+    if (quadReloc && retireSlot) {
+        retireSlot->Emplace<radray::IntrusivePtr<radray::GpuBuffer>>(std::move(quadReloc->Source));
     }
     auto& owner = *allocation;
     if (uploadBytesOut) *uploadBytesOut += owner.GetByteSize();
@@ -560,11 +775,23 @@ bool TerrainResidency::EnsureQuadIndices(
         owner.GetByteOffset(),
         radray::RDGUploadSource::Generated(
             owner.GetByteSize(),
-            capacity,
-            +[](const uint32_t& vertices, radray::RDGUploadWriteContext& context) noexcept {
-                return WriteQuadIndices(context.Bytes, vertices);
+            radray::array<uint32_t, 2>{capacity, owner.GetIndexStride()},
+            +[](const radray::array<uint32_t, 2>& layout, radray::RDGUploadWriteContext& context) noexcept {
+                return WriteQuadIndices(context.Bytes, layout[0], layout[1]);
             }),
     });
+    if (!compact && _quadIndices && _quadIndices.GetIndexStride() == 2) {
+        // A 32-bit shared binding can no longer draw any selected 16-bit range.
+        if (_filteredIndicesBytes) {
+            for (auto& mesh : _state.MeshesBySlot) {
+                if (!mesh.Active || !mesh.Layout.CutoutFaces || !mesh.Indices) continue;
+                if (retireSlot) Retired(*retireSlot).Indices.push_back(std::move(mesh.Indices));
+                else mesh.Indices = {};
+            }
+            _filteredIndicesBytes = 0;
+        }
+        _cutoutSpaceReady = false;
+    }
     if (_quadIndices && retireSlot) Retired(*retireSlot).Indices.push_back(std::move(_quadIndices));
     _quadIndices = std::move(owner);
     _quadVertexCapacity = capacity;
@@ -601,7 +828,7 @@ bool TerrainResidency::ValidateAndSyncHotSlot(uint32_t slotId) {
         RADRAY_ERR_LOG("Invalid terrain vertex offset");
         return false;
     }
-    if (mesh.VertexPageId > UINT16_MAX || index.GetPageIndex() > UINT16_MAX) {
+    if (mesh.VertexPageId > UINT16_MAX || index.GetPageIndex() > (UINT16_MAX >> 1)) {
         RADRAY_ERR_LOG("Terrain geometry pool page index overflow");
         return false;
     }
@@ -625,7 +852,7 @@ bool TerrainResidency::ValidateAndSyncHotSlot(uint32_t slotId) {
     }
     hot.FirstVertex = uint32_t(vertex);
     hot.VertexPageId = uint16_t(mesh.VertexPageId);
-    hot.IndexPageId = uint16_t(index.GetPageIndex());
+    hot.IndexPageId = uint16_t(index.GetPageIndex() * 2 + (index.GetIndexStride() == 2));
     hot.Layer = uint8_t(mesh.Layout.Layer);
     hot.FullMask = uint8_t(mesh.FullMask);
     hot.ValidMask = uint8_t(mesh.ValidMask);
@@ -650,6 +877,29 @@ bool TerrainResidency::ValidateAndSyncHotSlot(uint32_t slotId) {
 }
 
 void ImportGeometryUpload(GeometryUpload& upload, radray::RDGBuilder& graph) {
+    if (upload.CopySource) {
+        if (!upload.CopyBytes) return;
+        struct RelocateCopy {
+            radray::RDGBufferHandle Src;
+            radray::RDGBufferHandle Dst;
+            uint64_t Bytes, SrcOffset, DstOffset;
+        };
+        const auto src = graph.ImportPersistentOwned(upload.CopySource);
+        const auto dst = graph.ImportPersistentOwned(upload.Target);
+        auto pass = graph.AddCopyPass(
+            "Raynium terrain pool relocate",
+            RelocateCopy{src, dst, upload.CopyBytes, upload.CopySourceOffset, upload.Offset},
+            +[](const RelocateCopy& copy, radray::RDGCopyPassContext& ctx) noexcept {
+                const auto from = ctx.ResolveBuffer(copy.Src);
+                const auto to = ctx.ResolveBuffer(copy.Dst);
+                auto& cmd = ctx.GetCommandBuffer();
+                cmd.CopyBufferToBuffer(to.Buffer.Get(), to.Offset + copy.DstOffset, from.Buffer.Get(), from.Offset + copy.SrcOffset, copy.Bytes);
+                return cmd.IsValid();
+            });
+        pass.ReadBuffer(src).WriteBuffer(dst);
+        graph.MarkOutput(dst);
+        return;
+    }
     if (upload.Destinations.empty()) {
         const auto dst = graph.ImportPersistentOwned(upload.Target);
         graph.UploadBuffer(dst, upload.Offset, std::move(upload.Source));
@@ -723,16 +973,21 @@ bool UpdateInstancePool(const rn_terrain_view_desc& view, TerrainViewCacheSlot& 
         }
     }
     const size_t previousSize = cache.Instances.size();
-    if (reset) cache.Instances.clear();
+    if (reset) {
+        cache.Instances.clear();
+        if (view.instance_capacity <= cache.Instances.capacity() / 4) cache.Instances.shrink_to_fit();
+    }
     cache.Instances.resize(view.instance_capacity);
     for (size_t i = 0; i < ids.size(); ++i) cache.Instances[ids[i]] = view.instances[i];
     if (cache.Instances.empty()) {
-        cache.InstancePool = nullptr;
+        if (cache.InstancePool) slot.Frame.Emplace<radray::IntrusivePtr<radray::GpuBuffer>>(std::move(cache.InstancePool));
         return true;
     }
     const auto bytes = std::as_bytes(std::span(cache.Instances));
     const bool grow = !cache.InstancePool || cache.InstancePool->GetDesc().Size < bytes.size();
-    if (grow) {
+    const bool shrink = reset && cache.InstancePool && cache.InstancePool->GetDesc().Size > 4096 &&
+                        bytes.size() <= cache.InstancePool->GetDesc().Size / 4;
+    if (grow || shrink) {
         uint64_t capacity = std::max<uint64_t>(4096, std::bit_ceil(bytes.size()));
         const uint64_t limit = slot.Frame.GetDevice().GetCapabilities().Limits.MaxBufferSize;
         if (limit) capacity = std::min(capacity, limit);
@@ -747,6 +1002,7 @@ bool UpdateInstancePool(const rn_terrain_view_desc& view, TerrainViewCacheSlot& 
             RADRAY_ERR_LOG("Cannot allocate terrain instance pool");
             return false;
         }
+        if (cache.InstancePool) slot.Frame.Emplace<radray::IntrusivePtr<radray::GpuBuffer>>(std::move(cache.InstancePool));
         cache.InstancePool = buffer.Release();
     }
     const auto upload = [&](radray::gpu::BufferRange range) {
@@ -828,7 +1084,7 @@ bool TerrainResidency::BuildLogicalInputs(uint32_t layer, SlotUploads slot, Terr
         if (ids.first_instance > INT32_MAX || uint64_t(ids.base_vertex) + mesh.Layout.VertexCount > uint64_t(INT32_MAX) + 1 ||
             item.instance_count - 1 > INT32_MAX - ids.first_instance) return false;
         uint32_t offset = UINT32_MAX;
-        if (mesh.Layout.Ranges.size() > 1) {
+        if (!mesh.Layout.CutoutFaces && !mesh.Layout.OriginalQuadGroups.empty()) {
             auto [it, inserted] = offsets.try_emplace(uint32_t(item.mesh), uint32_t(quads.size()));
             offset = it->second;
             if (inserted) {
@@ -895,6 +1151,7 @@ bool TerrainResidency::PrepareFrame(
         return false;
     }
     auto& cache = slot.Cache;
+    if (cache.Epoch && cache.Epoch != f.epoch) cache = TerrainViewCacheSlot{};
     auto& draws = cache.Draws;
     const bool warm = cache.Epoch == f.epoch;
     if (reuseVisible) {
@@ -933,8 +1190,24 @@ bool TerrainResidency::PrepareFrame(
         }
         state.MeshesBySlot.clear();
         _hotSlots.clear();
+        if (state.Epoch && !f.mesh_count && !f.visible_count) {
+            state.MeshesBySlot.shrink_to_fit();
+            _hotSlots.shrink_to_fit();
+            _changedSlotsScratch = radray::vector<uint32_t>{};
+            _fastPageBuckets = {};
+            _fastOitBuckets = radray::vector<FastOitBucket>{};
+            _fastClassicTranslucent = radray::vector<FastClassicTranslucentItem>{};
+            _classicBounds = radray::vector<ProjectedTerrainBounds>{};
+            _classicBoundsState = radray::vector<uint8_t>{};
+            _oitPageLookup.clear();
+            _oitPageLookup.rehash(0);
+        }
         state.ResidentMeshCount = 0;
         for (auto& v : _layerGeometryVersion) ++v;
+    }
+    if (f.epoch != state.Epoch) {
+        _retireQuadSpace = state.Epoch && !f.mesh_count && !f.visible_count;
+        if (_retireQuadSpace) _cutoutSpaceReady = false;
     }
     state.Epoch = f.epoch;
 
@@ -973,6 +1246,47 @@ bool TerrainResidency::PrepareFrame(
     bool quadGrew = false;
     if (!EnsureQuadIndices(needed, slot.Geometry, &slot.Frame, &uploadBytes, &quadGrew)) return false;
 
+    const auto emitRelocation = [&](std::optional<radray::GeometryBufferRelocation>& relocation, uint32_t layer) {
+        if (!relocation) return;
+        slot.Frame.Emplace<radray::IntrusivePtr<radray::GpuBuffer>>(relocation->Source);
+        if (relocation->CopyBytes) {
+            slot.Geometry.push_back({
+                .Target = relocation->Destination,
+                .CopySource = std::move(relocation->Source),
+                .CopyBytes = relocation->CopyBytes,
+            });
+        }
+        ++_layerGeometryVersion[layer];
+        relocation.reset();
+    };
+
+    if (!_cutoutSpaceReady && _quadIndices && _quadIndices.GetIndexStride() == 2 &&
+        std::ranges::any_of(std::span{f.meshes, f.mesh_count}, [](const auto& mesh) { return mesh.layout->flags & RN_TERRAIN_LAYOUT_CUTOUT_FACES; })) {
+        // Reserve on first use so every selected and unselected draw keeps the same index binding.
+        std::optional<radray::GeometryBufferRelocation> relocation;
+        auto reserve = _compactQuadPool->AllocateOrGrowSinglePage((4u << 20) - _quadIndices.GetIndexCount(), relocation);
+        _cutoutSpaceReady = reserve && reserve->GetPageIndex() == _quadIndices.GetPageIndex();
+        if (relocation) {
+            emitRelocation(relocation, Cutout);
+            ++_layerGeometryVersion[Solid];
+        }
+    }
+    std::optional<radray::GeometryBufferRelocation> translucentVertexReloc;
+    std::optional<radray::GeometryBufferRelocation> translucentIndexReloc, narrowIndexReloc;
+    if (f.mesh_count || f.index_count || f.removed_mesh_count) {
+        _quietShrinkFrames = 0;
+    } else if (++_quietShrinkFrames >= 120u) {
+        _quietShrinkFrames = 0;
+        if (!EvacuateSparseVertexPage(*_vertices, 28, slot) && _compactVertices)
+            EvacuateSparseVertexPage(*_compactVertices, 24, slot);
+        _translucentVertices->TryShrinkSinglePage(translucentVertexReloc);
+        _indices->TryShrinkSinglePage(translucentIndexReloc);
+        if (_narrowIndices) _narrowIndices->TryShrinkSinglePage(narrowIndexReloc);
+        emitRelocation(narrowIndexReloc, RN_MATERIAL_TRANSLUCENT);
+        emitRelocation(translucentVertexReloc, RN_MATERIAL_TRANSLUCENT);
+        emitRelocation(translucentIndexReloc, RN_MATERIAL_TRANSLUCENT);
+    }
+
     if (f.mesh_count || f.index_count || quadGrew) {
         if (f.mesh_count) ++_partitionVersion;
         const uint64_t syncStamp = ++_syncStamp;
@@ -996,23 +1310,43 @@ bool TerrainResidency::PrepareFrame(
         for (const auto& x : std::span{f.meshes, f.mesh_count}) {
             TerrainMesh mesh;
             mesh.Active = true;
-            const std::span<const radray::byte> vertexBytes{static_cast<const radray::byte*>(x.vertices), size_t(x.vertex_count) * 28};
-            auto& pool = x.layer == RN_MATERIAL_TRANSLUCENT ? *_translucentVertices : *_vertices;
+            const bool compact = (x.layout->flags & RN_TERRAIN_LAYOUT_COMPACT_POSITION) != 0;
+            const std::span<const radray::byte> vertexBytes{static_cast<const radray::byte*>(x.vertices), size_t(x.vertex_count) * (compact ? 24 : 28)};
             if (!BuildPreanalyzedTerrainMeshLayout(*x.layout, x.vertex_count, x.layer, mesh.Layout)) return false;
-            auto allocation = pool.Allocate(x.vertex_count);
+            if (compact && !_compactVertices) {
+                const radray::array layouts{
+                    radray::gpu::VertexBufferLayout{0, 24, radray::gpu::VertexStepMode::Vertex},
+                    radray::gpu::VertexBufferLayout{1, 16, radray::gpu::VertexStepMode::Instance}};
+                using F = radray::gpu::VertexFormat;
+                const radray::array attributes{
+                    radray::VertexInputAttribute{0, 0, "POSITION", 0, F::FLOAT16X4}, radray::VertexInputAttribute{0, 8, "COLOR", 0, F::UNORM8X4},
+                    radray::VertexInputAttribute{0, 12, "TEXCOORD", 0, F::FLOAT32X2}, radray::VertexInputAttribute{0, 20, "TEXCOORD", 1, F::UINT16X2},
+                    radray::VertexInputAttribute{1, 0, "TEXCOORD", 2, F::SINT32X3}, radray::VertexInputAttribute{1, 12, "TEXCOORD", 3, F::UINT32}};
+                _compactVertices = radray::VertexBufferPool::Create(_device.GetDevice(), {.VertexStride = 24, .PageVertexCapacity = (32u << 20) / 24, .AdditionalUsage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopySource, .Layouts = layouts, .Attributes = attributes, .DebugNamePrefix = "TerrainHalf", .MaxPageVertexCapacity = (64u << 20) / 24}).Release();
+                if (!_compactVertices) return false;
+            }
+            auto allocation = x.layer == RN_MATERIAL_TRANSLUCENT
+                                  ? _translucentVertices->AllocateOrGrowSinglePage(x.vertex_count, translucentVertexReloc)
+                                  : AllocateTerrainVertices(*(compact ? _compactVertices : _vertices), x.vertex_count);
             if (!allocation) {
                 RADRAY_ERR_LOG("Cannot allocate terrain vertices");
                 return false;
             }
             mesh.Geometry = std::move(*allocation);
-            mesh.VertexPageId = mesh.Geometry.GetPageIndex();
+            if (x.layer == RN_MATERIAL_CUTOUT) {
+                _cutoutVertexBytes += mesh.Geometry.GetByteSize();
+                if (compact) _compactCutoutBytes += mesh.Geometry.GetByteSize();
+            }
+            mesh.VertexPageId = x.layer != RN_MATERIAL_TRANSLUCENT ? mesh.Geometry.GetPageIndex() * 2 + uint32_t(compact) : mesh.Geometry.GetPageIndex();
             uploadBytes += vertexBytes.size();
+            const uint32_t slotId = uint32_t(x.id);
             meshWrites.push_back({
+                uint8_t(x.layer == RN_MATERIAL_TRANSLUCENT ? 1u : 0u),
+                mesh.VertexPageId,
                 mesh.Geometry.GetGpuBuffer(),
                 mesh.Geometry.GetByteOffset(),
                 vertexBytes,
             });
-            const uint32_t slotId = uint32_t(x.id);
             auto& previous = state.MeshesBySlot[slotId];
             if (previous.Active) {
                 ++_layerGeometryVersion[previous.Layout.Layer];
@@ -1032,12 +1366,18 @@ bool TerrainResidency::PrepareFrame(
                 return false;
             }
             auto& mesh = state.MeshesBySlot[size_t(x.mesh_id)];
-            if (!mesh.Active || mesh.Layout.Layer != RN_MATERIAL_TRANSLUCENT || x.reserved ||
-                !Array(x.indices, x.count, 16u << 20) || x.count != mesh.Layout.VertexCount / 4 * 6) {
+            if (!mesh.Active || mesh.Layout.Layer != RN_MATERIAL_TRANSLUCENT || (x.index_stride != 0 && x.index_stride != 2 && x.index_stride != 4) ||
+                !Array(static_cast<const radray::byte*>(x.indices), x.count, 16u << 20) || x.count != mesh.Layout.VertexCount / 4 * 6) {
                 RADRAY_ERR_LOG("Invalid transparent index update: mesh={} count={}", x.mesh_id, x.count);
                 return false;
             }
-            auto allocation = _indices->Allocate(x.count);
+            const bool narrow = x.index_stride == 2;
+            if (narrow && !_narrowIndices) {
+                _narrowIndices = radray::IndexBufferPool::Create(_device.GetDevice(), {.IndexStride = 2, .PageIndexCapacity = 512u << 10, .AdditionalUsage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopySource, .DebugNamePrefix = "TerrainSortedIndices16", .MaxPageIndexCapacity = 64u << 20}).Release();
+                if (!_narrowIndices) return false;
+            }
+            auto allocation = narrow ? _narrowIndices->AllocateOrGrowSinglePage(x.count, narrowIndexReloc)
+                                     : _indices->AllocateOrGrowSinglePage(x.count, translucentIndexReloc);
             if (!allocation) {
                 RADRAY_ERR_LOG("Cannot allocate terrain indices");
                 return false;
@@ -1045,14 +1385,35 @@ bool TerrainResidency::PrepareFrame(
             auto& owner = *allocation;
             uploadBytes += owner.GetByteSize();
             meshWrites.push_back({
+                uint8_t(narrow ? 3 : 2),
+                owner.GetPageIndex(),
                 owner.GetGpuBuffer(),
                 owner.GetByteOffset(),
-                std::as_bytes(std::span{x.indices, x.count}),
+                {static_cast<const radray::byte*>(x.indices), size_t(x.count) * owner.GetIndexStride()},
             });
             if (mesh.Indices) Retired(slot.Frame).Indices.push_back(std::move(mesh.Indices));
             mesh.Indices = std::move(owner);
             ++_layerGeometryVersion[RN_MATERIAL_TRANSLUCENT];
             markChanged(uint32_t(x.mesh_id));
+        }
+
+        const auto finalTranslucentVertices = translucentVertexReloc ? translucentVertexReloc->Destination : radray::IntrusivePtr<radray::GpuBuffer>{};
+        const auto finalTranslucentIndices = translucentIndexReloc ? translucentIndexReloc->Destination : radray::IntrusivePtr<radray::GpuBuffer>{};
+        emitRelocation(translucentVertexReloc, RN_MATERIAL_TRANSLUCENT);
+        emitRelocation(translucentIndexReloc, RN_MATERIAL_TRANSLUCENT);
+        const auto finalNarrow = narrowIndexReloc ? narrowIndexReloc->Destination : radray::IntrusivePtr<radray::GpuBuffer>{};
+        emitRelocation(narrowIndexReloc, RN_MATERIAL_TRANSLUCENT);
+        if (finalTranslucentVertices || finalTranslucentIndices || finalNarrow) {
+            for (auto& write : meshWrites) {
+                if (write.PageId != 0) continue;
+                if (write.PoolTag == 1u && finalTranslucentVertices) {
+                    write.Buffer = finalTranslucentVertices;
+                } else if (write.PoolTag == 2u && finalTranslucentIndices) {
+                    write.Buffer = finalTranslucentIndices;
+                } else if (write.PoolTag == 3u && finalNarrow) {
+                    write.Buffer = finalNarrow;
+                }
+            }
         }
 
         PackTerrainMeshWrites(meshWrites, slot);
@@ -1133,7 +1494,8 @@ bool TerrainResidency::PrepareFrame(
                                   cache.Layers[layer].GeometryVersion == _layerGeometryVersion[layer] &&
                                   ((compatLayers & (1u << layer)) || cache.Layers[layer].Crossing.Matches(camBlock, fracEye, fracEyeFinite, _hotSlots, activeInstances));
             }
-            layerHit[2] = cache.Layers[2].Valid && cache.Layers[2].GeometryVersion == _layerGeometryVersion[2];
+            layerHit[2] = cache.Layers[2].Valid && cache.Layers[2].GeometryVersion == _layerGeometryVersion[2] &&
+                          (!cache.Layers[2].ClassicReordered || (originsIdentical && MatchesClassicCamera(cache.Layers[2], f)));
         }
 
         if (!sameDrawPolicy) {
@@ -1188,14 +1550,14 @@ bool TerrainResidency::PrepareFrame(
             size_t lastOitBucket = 0;
 
             radray::array<radray::InlineVector<uint32_t, 16>, 2> activePages;
-            radray::array<uint64_t, 2> lastWirePageKeys{};
+            radray::array<uint64_t, 2> lastPageKeys{};
             bool preparedItems = true;
             const auto processItem = [&](const rn_visible_item& item, const TerrainHotSlot& hot, uint32_t layer) {
                 if (hasDrawIds && (compatLayers & (1u << layer)) &&
                     cache.DrawIds[size_t(&item - cache.Visible.data())].first_instance == UINT32_MAX) return;
                 const uint32_t requested = item.element_mask == UINT32_MAX ? uint32_t(hot.FullMask) : item.element_mask;
                 if (layer < 2u) {
-                    const uint32_t mask = (compatLayers & (1u << layer)) ? requested & hot.ValidMask : cache.Layers[layer].Crossing.Capture(item, hot, {instancesData + item.first_instance, item.instance_count});
+                    const uint32_t mask = ((compatLayers & (1u << layer)) || (wireframe && layer == Cutout)) ? requested & hot.ValidMask : cache.Layers[layer].Crossing.Capture(item, hot, {instancesData + item.first_instance, item.instance_count});
                     if (!mask) return;
                     draws.Layers[layer].SelectedGroups += std::popcount(mask);
                     ++visibleCounts[layer];
@@ -1203,19 +1565,33 @@ bool TerrainResidency::PrepareFrame(
                     auto& mesh = state.MeshesBySlot[item.mesh];
                     const TerrainWireframe* wire = nullptr;
                     if (wireframe) {
-                        if (!mesh.Layout.OriginalQuadGroups.empty()) {
-                            wire = WireIndices(mesh, requested, *_indices, slot.Geometry, uploadBytes);
+                        if (!mesh.Layout.CutoutFaces && !mesh.Layout.OriginalQuadGroups.empty()) {
+                            std::optional<radray::GeometryBufferRelocation> wireReloc;
+                            wire = WireIndices(mesh, requested, *_indices, slot.Frame, slot.Geometry, wireReloc, uploadBytes);
                             if (!wire) {
                                 preparedItems = false;
                                 return;
                             }
+                            if (wireReloc) {
+                                auto* oldRaw = wireReloc->Source->GetBuffer();
+                                auto* newRaw = wireReloc->Destination->GetBuffer();
+                                for (auto& batch : draws.Layers[RN_MATERIAL_TRANSLUCENT].Prepared.Batches) {
+                                    if (batch.IndexBuffer.Target == oldRaw) batch.IndexBuffer.Target = newRaw;
+                                }
+                                for (auto& cmd : draws.Layers[RN_MATERIAL_TRANSLUCENT].FastCommands) {
+                                    if (cmd.IndexBuffer.Target == oldRaw) cmd.IndexBuffer.Target = newRaw;
+                                }
+                                ++_layerGeometryVersion[RN_MATERIAL_TRANSLUCENT];
+                            }
                         }
+                    }
+                    if (wireframe || (compatLayers & (1u << layer))) {
                         const uint64_t indexPage = wire ? uint64_t(wire->Indices.GetPageIndex()) + 1 : 0;
                         const uint64_t pageKey = (indexPage << 16) | hot.VertexPageId;
                         const auto& active = activePages[layer];
                         // Preserve visible-item order across vertex and index pages.
-                        page = !active.empty() && lastWirePageKeys[layer] == pageKey ? active.back() : uint32_t(active.size());
-                        lastWirePageKeys[layer] = pageKey;
+                        page = !active.empty() && lastPageKeys[layer] == pageKey ? active.back() : uint32_t(active.size());
+                        lastPageKeys[layer] = pageKey;
                     }
                     auto& buckets = _fastPageBuckets[layer];
                     if (page >= buckets.size()) buckets.resize(size_t(page) + 1);
@@ -1236,6 +1612,10 @@ bool TerrainResidency::PrepareFrame(
                         });
                         return;
                     }
+                    if (layer == Cutout && !wireframe && !(compatLayers & (1u << Cutout)) && item.instance_count == 1 &&
+                        requested == hot.FullMask && mesh.Layout.CutoutFaces && mesh.Layout.FiniteBounds && fracEyeFinite &&
+                        _cutoutSpaceReady && _quadIndices.GetIndexStride() == 2 &&
+                        AppendFilteredCutout(mesh, item, instancesData[item.first_instance], camBlock, fracEye, slot, bucket.Args, uploadBytes)) return;
                     const TerrainMeshLayout* wideLayout = (hot.Flags & kTerrainHotFlagWideCounts) ? &meshesData[size_t(item.mesh)].Layout : nullptr;
                     EmitHotSlotSolidIndirectArgs(hot, wideLayout, quadBaseFirstIndex, mask, item.first_instance, item.instance_count, bucket.Args);
                 } else {
@@ -1350,7 +1730,7 @@ bool TerrainResidency::PrepareFrame(
                             });
                             layerData.FastCommands.push_back(BuildFastTerrainCommand(
                                 layerData.FastBindings,
-                                wireframe ? resources.WireframePipeline() : resources.Pipeline(layer),
+                                resources.Pipeline(layer, wireframe, repMesh.Geometry.GetVertexStride() == 24),
                                 repMesh,
                                 *indices));
                         }
@@ -1498,7 +1878,18 @@ bool TerrainResidency::PrepareFrame(
                         }
                     }
                     layerData.RecordCount = uint32_t(prepared.IndexedArguments.size());
-                    cache.Layers[2] = {_layerGeometryVersion[2], {}, visibleCounts[2], !classicReordered};
+                    auto& layer2Cache = cache.Layers[2];
+                    layer2Cache.GeometryVersion = _layerGeometryVersion[2];
+                    layer2Cache.Crossing = {};
+                    layer2Cache.VisibleCount = visibleCounts[2];
+                    layer2Cache.Valid = true;
+                    layer2Cache.ClassicReordered = classicReordered;
+                    if (classicReordered) {
+                        layer2Cache.ClassicCameraBlock = {f.camera_block[0], f.camera_block[1], f.camera_block[2]};
+                        std::copy_n(f.camera_fraction, 3, layer2Cache.ClassicCameraFraction.begin());
+                        std::copy_n(f.view, 16, layer2Cache.ClassicView.begin());
+                        std::copy_n(f.projection, 16, layer2Cache.ClassicProjection.begin());
+                    }
                 }
             }
         }
@@ -1570,21 +1961,50 @@ bool TerrainResidency::PrepareFrame(
         RADRAY_PROFILE_PLOT(batches[layer], double(draws.Layers[layer].Prepared.Batches.size()));
     }
 #endif
+    RADRAY_PROFILE_PLOT("Raynium.Geometry.CutoutFilteredIndexBytes", double(_filteredIndicesBytes));
+    RADRAY_PROFILE_PLOT("Raynium.Geometry.CutoutCompactBytes", double(_compactCutoutBytes));
+    RADRAY_PROFILE_PLOT("Raynium.Geometry.CutoutVertexBytes", double(_cutoutVertexBytes));
     RADRAY_PROFILE_PLOT("Raynium.Resident.Meshes", double(state.ResidentMeshCount));
-    RADRAY_PROFILE_PLOT("Raynium.Geometry.VertexPages", double(_vertices->GetPageCount() + _translucentVertices->GetPageCount()));
-    RADRAY_PROFILE_PLOT("Raynium.Geometry.IndexPages", double(_indices->GetPageCount() + _quadPool->GetPageCount()));
+    RADRAY_PROFILE_PLOT("Raynium.Geometry.VertexPages", double(_vertices->GetPageCount() + _translucentVertices->GetPageCount() + (_compactVertices ? _compactVertices->GetPageCount() : 0)));
+    RADRAY_PROFILE_PLOT("Raynium.Geometry.IndexPages", double(_indices->GetPageCount() + (_narrowIndices ? _narrowIndices->GetPageCount() : 0) + _quadPool->GetPageCount() + (_compactQuadPool ? _compactQuadPool->GetPageCount() : 0)));
 #ifdef RADRAY_ENABLE_PROFILER
-    if (f.output_sequence % 120 == 0) {
-        const uint64_t vertexReserved = _vertices->GetCapacityBytes() + _translucentVertices->GetCapacityBytes();
-        const uint64_t indexReserved = _indices->GetCapacityBytes() + _quadPool->GetCapacityBytes();
-        const auto vertexFree = _vertices->GetFreeBytes() + _translucentVertices->GetFreeBytes();
-        const auto indexFree = _indices->GetFreeBytes() + _quadPool->GetFreeBytes();
+    if (++_geometrySampleFrames == 120) {
+        _geometrySampleFrames = 0;
+        const uint64_t vertexReserved = _vertices->GetCapacityBytes() + _translucentVertices->GetCapacityBytes() + (_compactVertices ? _compactVertices->GetCapacityBytes() : 0);
+        const uint64_t indexReserved = _indices->GetCapacityBytes() + (_narrowIndices ? _narrowIndices->GetCapacityBytes() : 0) + _quadPool->GetCapacityBytes() + (_compactQuadPool ? _compactQuadPool->GetCapacityBytes() : 0);
+        uint64_t sparseCapacity = 0, sparseLive = 0;
+        for (const auto* pool : {_vertices.get(), _compactVertices.get()}) {
+            if (!pool) continue;
+            const uint32_t stride = pool == _vertices.get() ? 28u : 24u;
+            for (uint32_t page = 0; page < pool->GetPageSlots(); ++page) {
+                const auto used = pool->GetPageUsedVertices(page), capacity = pool->GetPageCapacityVertices(page);
+                if (used && used <= capacity / 8) {
+                    sparseCapacity += uint64_t(capacity) * stride;
+                    sparseLive += uint64_t(used) * stride;
+                }
+            }
+        }
+        RADRAY_PROFILE_PLOT("Raynium.Geometry.SparseVertexPageCapacity", double(sparseCapacity));
+        RADRAY_PROFILE_PLOT("Raynium.Geometry.SparseVertexPageUsed", double(sparseLive));
+        RADRAY_PROFILE_PLOT("Raynium.Geometry.EvacuatedBytes", double(_evacuatedBytes));
+        const auto vertexFree = _vertices->GetFreeBytes() + _translucentVertices->GetFreeBytes() + (_compactVertices ? _compactVertices->GetFreeBytes() : 0);
+        const auto indexFree = _indices->GetFreeBytes() + (_narrowIndices ? _narrowIndices->GetFreeBytes() : 0) + _quadPool->GetFreeBytes() + (_compactQuadPool ? _compactQuadPool->GetFreeBytes() : 0);
+        RADRAY_PROFILE_PLOT("Raynium.Geometry.CompactPositionBytes", double(_compactVertices ? _compactVertices->GetAllocatedBytes() : 0));
+        RADRAY_PROFILE_PLOT("Raynium.Geometry.NarrowSortedBytes", double(_narrowIndices ? _narrowIndices->GetAllocatedBytes() : 0));
         RADRAY_PROFILE_PLOT("Raynium.Geometry.VertexReservedBytes", double(vertexReserved));
         RADRAY_PROFILE_PLOT("Raynium.Geometry.IndexReservedBytes", double(indexReserved));
         RADRAY_PROFILE_PLOT("Raynium.Geometry.VertexFreeBytes", double(vertexFree));
         RADRAY_PROFILE_PLOT("Raynium.Geometry.IndexFreeBytes", double(indexFree));
         RADRAY_PROFILE_PLOT("Raynium.Geometry.VertexAllocatedBytes", double(vertexReserved - vertexFree));
         RADRAY_PROFILE_PLOT("Raynium.Geometry.IndexAllocatedBytes", double(indexReserved - indexFree));
+    }
+#endif
+#ifdef RADRAY_ENABLE_PROFILER
+    if (_retired) {
+        uint64_t retiring = 0;
+        for (const auto& allocation : _retired->Vertices) retiring += allocation.GetByteSize();
+        for (const auto& allocation : _retired->Indices) retiring += allocation.GetByteSize();
+        RADRAY_PROFILE_PLOT("Raynium.Geometry.RetiringBytes", double(retiring));
     }
 #endif
     RADRAY_PROFILE_PLOT("Raynium.Uploads.Bytes", double(uploadBytes));
@@ -1602,9 +2022,14 @@ void TerrainResidency::Reset() noexcept try {
     for (auto& layerBuckets : _fastPageBuckets) layerBuckets.clear();
     _fastOitBuckets.clear();
     _fastClassicTranslucent.clear();
+    _classicBounds.clear();
+    _classicBoundsState.clear();
     _fastBatchRepSlots.clear();
+    _quietShrinkFrames = 0;
     _quadIndices = {};
     _quadVertexCapacity = 0;
+    _filteredIndicesBytes = _compactCutoutBytes = _cutoutVertexBytes = 0;
+    _cutoutSpaceReady = _retireQuadSpace = false;
 } catch (...) {
     AbortUnexpectedException("TerrainResidency::Reset");
 }
@@ -1621,9 +2046,9 @@ uint64_t TerrainResidency::ResidentBytes() const noexcept {
 }
 
 void TerrainResidency::MeasureGeometry(rn_frame_metrics& metrics) const noexcept {
-    metrics.vertex_capacity = _vertices->GetCapacityBytes() + _translucentVertices->GetCapacityBytes();
-    metrics.index_capacity = _indices->GetCapacityBytes() + _quadPool->GetCapacityBytes();
-    metrics.geometry_allocated = _vertices->GetAllocatedBytes() + _translucentVertices->GetAllocatedBytes() +
-                                 _indices->GetAllocatedBytes() + _quadPool->GetAllocatedBytes();
+    metrics.vertex_capacity = _vertices->GetCapacityBytes() + _translucentVertices->GetCapacityBytes() + (_compactVertices ? _compactVertices->GetCapacityBytes() : 0);
+    metrics.index_capacity = _indices->GetCapacityBytes() + (_narrowIndices ? _narrowIndices->GetCapacityBytes() : 0) + _quadPool->GetCapacityBytes() + (_compactQuadPool ? _compactQuadPool->GetCapacityBytes() : 0);
+    metrics.geometry_allocated = _vertices->GetAllocatedBytes() + _translucentVertices->GetAllocatedBytes() + (_compactVertices ? _compactVertices->GetAllocatedBytes() : 0) +
+                                 _indices->GetAllocatedBytes() + (_narrowIndices ? _narrowIndices->GetAllocatedBytes() : 0) + _quadPool->GetAllocatedBytes() + (_compactQuadPool ? _compactQuadPool->GetAllocatedBytes() : 0);
 }
 }  // namespace raynium

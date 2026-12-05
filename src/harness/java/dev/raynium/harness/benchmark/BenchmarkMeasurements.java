@@ -16,7 +16,9 @@ final class BenchmarkMeasurements {
                                      "javaPrepareNs", "nativeCallNs", "nativeWaitNs", "nativePrepareNs", "nativeRdgRunNs", "nativePresentNs",
                                      "terrainUploadBytes", "textureUploadBytes", "sceneUploadBytes",
                                      "terrainDrawRecords", "terrainDrawCalls", "sceneDrawCalls", "geometryAndPostBindCalls",
-                                     "terrainVertexCapacityBytes", "terrainIndexCapacityBytes", "terrainAllocatedBytes", "nativeSyncWaitNs"};
+                                     "terrainVertexCapacityBytes", "terrainIndexCapacityBytes", "terrainAllocatedBytes", "nativeSyncWaitNs",
+                                     "inputSampleHostNs", "presentStartHostNs", "inputToPresentNs"};
+    private static final int INPUT_SAMPLE = 21, PRESENT_START = 22, INPUT_TO_PRESENT = 23;
     private static final class Column {
         private static final int CHUNK = 4096;
         private final int capacity;
@@ -62,7 +64,7 @@ final class BenchmarkMeasurements {
         Arrays.setAll(frames, i -> new Column(capacity));
         gpu = new Column(capacity);
     }
-    void frame(long elapsed, long interval, long wall, long cpu, long[] nativeTimes) {
+    void frame(long elapsed, long interval, long wall, long cpu, long[] nativeTimes, long inputSample) {
         if (frameCount == gpu.capacity)
             throw new IllegalStateException("Benchmark frame storage exhausted");
         frames[0].set(frameCount, elapsed);
@@ -73,6 +75,7 @@ final class BenchmarkMeasurements {
             if (currentSamples == null || currentSamples.received == 0 || i < 2 || i > 15)
                 frames[4 + i].set(frameCount, nativeTimes[i]);
         }
+        frames[INPUT_SAMPLE].set(frameCount, inputSample);
         ++frameCount;
         if (currentSamples != null)
             complete(currentSamples);
@@ -105,6 +108,9 @@ final class BenchmarkMeasurements {
             long value = record.get(ValueLayout.JAVA_LONG, 24L + (column - 6) * 8L);
             frames[column].set(row, column <= 16 ? Math.max(0, frames[column].get(row)) + value : value);
         }
+        long present = record.get(ValueLayout.JAVA_LONG, 216);
+        if (present != 0)
+            frames[PRESENT_START].set(row, present);
         int index = slotSamples % SLOT_ROWS;
         if (index == 0)
             slotPages.add(new long[SLOT_ROWS * SLOT_COLUMNS.length]);
@@ -160,8 +166,12 @@ final class BenchmarkMeasurements {
     }
     JsonObject finish(Path directory) throws IOException {
         var result = new JsonObject();
+        for (int row = 0; row < frameCount; row++) {
+            long input = frames[INPUT_SAMPLE].get(row), present = frames[PRESENT_START].get(row);
+            frames[INPUT_TO_PRESENT].set(row, input > 0 && present >= input ? present - input : -1);
+        }
         for (int i = 1; i < COLUMNS.length; i++)
-            if (i != 3)
+            if (i != 3 && i != INPUT_SAMPLE && i != PRESENT_START)
                 result.add(COLUMNS[i], distribution(frames[i] ::get, frameCount, COLUMNS[i].endsWith("Ns")));
         long cpu = 0;
         for (int i = 0; i < frameCount; i++)

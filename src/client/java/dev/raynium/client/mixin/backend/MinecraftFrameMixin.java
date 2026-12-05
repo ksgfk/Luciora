@@ -16,7 +16,7 @@ abstract class MinecraftFrameMixin {
     @Unique
     private ClientFrameEvent raynium$frameEvent;
 
-    @Inject(method = "runTick", at = @At("HEAD"))
+    @Inject(method = "run", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;pollEvents(Lcom/mojang/blaze3d/platform/SDLEventHandler;)V"))
     private void raynium$paceBeforeInput(CallbackInfo callback) {
         if (RenderSystem.tryGetDevice() instanceof RayniumGpuDevice device)
             device.paceBeforeInput();
@@ -25,8 +25,8 @@ abstract class MinecraftFrameMixin {
     @Inject(method = "renderFrame", at = @At("HEAD"))
     private void raynium$beginFrame(CallbackInfo callback) {
         var client = (Minecraft)(Object)this;
-        if (TerrainCapture.active()) {
-            TerrainCapture.beginFrame();
+        if (TerrainCapture.active() && TerrainCapture.beginFrame() && RenderSystem.tryGetDevice() instanceof RayniumGpuDevice device) {
+            device.drainClosedTerrain();
         }
         raynium$frameEvent = ClientFrameEvent.start(client.level != null);
     }

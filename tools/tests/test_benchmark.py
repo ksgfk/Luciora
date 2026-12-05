@@ -36,6 +36,17 @@ def sample_launch_spec():
 
 
 class BenchmarkCompletionTest(unittest.TestCase):
+    def test_presentation_uses_last_configuration_of_selected_backend_before_route(self):
+        log = ('[info] SurfacePresenter: backend=Vulkan pacing=Disabled vsync=true wait=off\n'
+               '[info] SurfacePresenter: backend=Vulkan pacing=Enabled vsync=false wait=unavailable buffers=4\n'
+               '[info] SurfacePresenter: backend=D3D12 pacing=Auto vsync=true wait=dxgi-waitable\n'
+               '[INFO] Benchmark route started: 60 seconds\n'
+               '[info] SurfacePresenter: backend=Vulkan pacing=Auto vsync=true wait=vulkan-present-wait2\n')
+        self.assertEqual({'backend': 'Vulkan', 'pacing': 'Enabled', 'vsync': 'false', 'wait': 'unavailable', 'buffers': '4'},
+                         benchmark.presentation_at_route_start(log, 'vulkan'))
+        self.assertIsNone(benchmark.presentation_at_route_start('DeviceContext: ready backend=VULKAN\nBenchmark route started: 60 seconds', 'vulkan'))
+        self.assertIsNone(benchmark.presentation_at_route_start('[info] SurfacePresenter: backend=Vulkan wait=off', 'vulkan'))
+
     def test_run_opens_source_world_and_isolates_options_and_raynium_config(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -44,7 +55,8 @@ class BenchmarkCompletionTest(unittest.TestCase):
             (world / 'level.dat').write_bytes(b'world')
             session = root / 'session'
             run = benchmark.prepare_run(
-                {**benchmark.DEFAULTS, 'world': str(world), 'backend': 'vulkan', 'terrainSubmission': 'indirect'},
+                {**benchmark.DEFAULTS, 'world': str(world), 'backend': 'vulkan', 'terrainSubmission': 'indirect',
+                 'vsync': True, 'presentationLatency': 'low'},
                 session,
             )
             link = run / 'saves/benchmark'
@@ -53,7 +65,8 @@ class BenchmarkCompletionTest(unittest.TestCase):
             self.assertEqual((world / 'level.dat').read_bytes(), b'world')
             self.assertEqual((session / 'options.txt').read_bytes(), (run / 'options.txt').read_bytes())
             raynium_cfg = json.loads((run / 'config/raynium.json').read_text(encoding='utf-8'))
-            self.assertEqual({'rhiValidation': False, 'terrainSubmission': 'indirect'}, raynium_cfg)
+            self.assertIn('enableVsync:true', (session / 'options.txt').read_text().splitlines())
+            self.assertEqual({'rhiValidation': False, 'terrainSubmission': 'indirect', 'presentationLatency': 'low'}, raynium_cfg)
 
     def test_completion_requires_frames_and_resource_shutdown_without_checkpoints(self):
         with tempfile.TemporaryDirectory() as directory:

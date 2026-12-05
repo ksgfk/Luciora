@@ -11,7 +11,11 @@
 namespace raynium {
 SubmissionTracker::SubmissionTracker(rn_renderer* owner, RenderChannel& session, Renderer& renderer)
     : _owner(owner), _session(session), _renderer(renderer) {
-    _session.SetIdlePoll([this] { return _pendingReads && Collect() && _pendingReads; });
+    _session.SetIdlePoll([this] {
+        if (!_pendingReads) return false;
+        RADRAY_PROFILE_SCOPE_N("Raynium.Worker.IdleReadbacks");
+        return Collect() && _pendingReads;
+    });
 }
 
 SubmissionTracker::~SubmissionTracker() { _session.SetIdlePoll({}); }
@@ -19,17 +23,19 @@ uint64_t SubmissionTracker::Completed() const noexcept { return _completed.load(
 uint64_t SubmissionTracker::Enqueued() const noexcept { return _enqueued; }
 
 bool SubmissionTracker::WaitPacing(const rn_surface_state& state, uint64_t timeoutNs) {
+    const auto request = SurfaceRequest(state);
+    if (!(state.flags & RN_SURFACE_STATE_VISIBLE) || !state.width || !state.height ||
+        request.LatencyPacing == radray::SurfaceLatencyPacing::Disabled ||
+        (request.LatencyPacing == radray::SurfaceLatencyPacing::Auto && !request.Vsync)) return Open();
     const auto start = std::chrono::steady_clock::now();
     const auto timeout = static_cast<int64_t>(std::min<uint64_t>(timeoutNs, std::numeric_limits<int64_t>::max()));
     if (!_session.WaitUntil([&] { return _session.HasCapacity() || !Open(); }, timeout)) return Open();
     if (!Open()) return false;
-    constexpr uint32_t kFifo = RN_SURFACE_STATE_VISIBLE | RN_SURFACE_STATE_VSYNC;
-    if ((state.flags & kFifo) != kFifo || !state.width || !state.height) return true;
     const auto pacer = _renderer.GetPacer();
     if (!pacer) return true;
     const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
     const auto ms = static_cast<uint64_t>(std::max<int64_t>(0, timeout - elapsed)) / 1'000'000;
-    const auto status = pacer.Wait({.WaitTimeoutMs = ms});
+    const auto status = pacer.Wait({.MaxFrameLatency = request.MaxFrameLatency, .WaitTimeoutMs = ms, .Vsync = request.Vsync, .AllowTearing = request.AllowTearing, .LatencyPacing = request.LatencyPacing});
     return status != radray::SurfacePacingStatus::DeviceLost && status != radray::SurfacePacingStatus::Unsupported;
 }
 
@@ -113,13 +119,12 @@ void SubmissionTracker::Consume(BatchEnvelope& envelope) {
     }
     RADRAY_PROFILE_SCOPE_N("Raynium.Worker.Frame");
     FrameExecution frame{};
-    const bool queries = envelope.Batch.query_count != 0;
     const auto seq = envelope.Sequence;
     const bool ok = _renderer.SubmitFrame(_owner, envelope, frame, [this] { return OnSlotAvailable(); }, consume);
     consume();
     envelope.Batch = {};
     if (ok || frame.Sequence) {
-        const bool reads = frame.Sequence && (queries || _renderer.Pipeline().HasInFlightReadbacks(frame.Sequence));
+        const bool reads = frame.Sequence && _renderer.Pipeline().HasInFlightReadbacks(frame.Sequence);
         std::lock_guard lock(_progressMutex);
         if (frame.Sequence) {
             if (_spanCount == _spans.size()) RADRAY_ABORT("Unretired GPU ticket at slot reuse");

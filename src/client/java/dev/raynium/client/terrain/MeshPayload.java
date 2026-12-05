@@ -4,7 +4,8 @@ import dev.raynium.bridge.NativeFrameBuffer;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 
 /**
  * Off-heap pre-analyzed terrain mesh payload.
@@ -16,7 +17,7 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
     public int slotId;
     public int logicalBaseVertex;
     public final long epoch;
-    private final PinnedBytes vertices;
+    private volatile PinnedBytes vertices;
     public final int vertexCount;
     public final int mode;
     public static final class UploadLayout {
@@ -34,7 +35,8 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
     /** The thread dropping the last pin after release owns the sole return to the pool. */
     private static final class PinnedBytes {
         private static final int RELEASED = Integer.MIN_VALUE;
-        private final AtomicInteger state = new AtomicInteger();
+        private static final AtomicIntegerFieldUpdater<PinnedBytes> STATE = AtomicIntegerFieldUpdater.newUpdater(PinnedBytes.class, "state");
+        private volatile int state;
         private volatile ByteBuffer buffer;
         private MemorySegment bytes;
         private final long epoch;
@@ -43,32 +45,35 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
             this.buffer = buffer;
             bytes = MemorySegment.ofBuffer(buffer).asSlice(0, size).asReadOnly();
         }
+        boolean available() {
+            return state >= 0;
+        }
         MemorySegment pin() {
             int current;
             do {
-                current = state.get();
+                current = state;
                 if (current < 0 || current == 0x3fff_ffff)
                     throw new IllegalStateException("Terrain upload cannot be pinned");
-            } while (!state.compareAndSet(current, current + 1));
+            } while (!STATE.compareAndSet(this, current, current + 1));
             return bytes;
         }
         boolean unpin() {
             int current;
             do {
-                current = state.get();
+                current = state;
                 if ((current & Integer.MAX_VALUE) == 0)
                     throw new IllegalStateException("Unbalanced terrain upload pin");
-            } while (!state.compareAndSet(current, current - 1));
+            } while (!STATE.compareAndSet(this, current, current - 1));
             return current == RELEASED + 1 && recycle();
         }
         boolean release() {
-            return state.getAndUpdate(value -> value | RELEASED) == 0 && recycle();
+            return STATE.getAndUpdate(this, value -> value | RELEASED) == 0 && recycle();
         }
         private boolean recycle() {
             var retired = buffer;
             buffer = null;
             bytes = null;
-            DirectUploadPool.release(retired);
+            DirectUploadPool.release(retired, epoch);
             return true;
         }
         ByteBuffer readable(int size) {
@@ -79,29 +84,45 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
 
     public static final class IndexSnapshot implements NativeFrameBuffer.PinnedPayload {
         public final int count;
-        private final PinnedBytes indices;
-        IndexSnapshot(ByteBuffer directBuffer, int count, long epoch) {
+        public final int stride;
+        private volatile PinnedBytes indices;
+        IndexSnapshot(ByteBuffer directBuffer, int count, int stride, long epoch) {
             this.count = count;
-            indices = new PinnedBytes(directBuffer, count * 4, epoch);
+            this.stride = stride;
+            indices = new PinnedBytes(directBuffer, byteSize(), epoch);
         }
         boolean hasData() {
-            return indices.buffer != null;
+            return indices != null;
+        }
+        boolean canPin() {
+            var owned = indices;
+            return owned != null && owned.available();
         }
         public int byteSize() {
-            return count * 4;
+            return count * stride;
         }
         public ByteBuffer directBuffer() {
-            return indices.readable(byteSize());
+            var owned = indices;
+            return owned == null ? null : owned.readable(byteSize());
         }
         public MemorySegment pin() {
-            return indices.pin();
+            var owned = indices;
+            if (owned == null)
+                throw new IllegalStateException("Released terrain indices");
+            return owned.pin();
         }
         @Override
         public void unpin() {
-            indices.unpin();
+            var owned = indices;
+            if (owned == null)
+                throw new IllegalStateException("Unbalanced terrain index pin");
+            if (owned.unpin())
+                indices = null;
         }
         public void releaseBuffer() {
-            indices.release();
+            var owned = indices;
+            if (owned != null && owned.release())
+                indices = null;
         }
     }
 
@@ -110,6 +131,10 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
     }
 
     public MeshPayload(long epoch, ByteBuffer source, int mode) {
+        this(epoch, source, mode, mode == 1);
+    }
+
+    public MeshPayload(long epoch, ByteBuffer source, int mode, boolean canonicalBlock) {
         if (mode < 0 || mode > 2)
             throw new IllegalArgumentException("Invalid terrain material mode: " + mode);
         this.epoch = epoch;
@@ -132,56 +157,15 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
         var minBounds = layout.minBounds;
         var maxBounds = layout.maxBounds;
         boolean finite = true;
+        boolean compact = canonicalBlock && mode <= 1;
+        boolean classify = mode == 0 || (mode == 1 && canonicalBlock);
         float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
         float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
 
-        if (mode != 0) {
-            // Preserve cutout order at equal depth and the original vertex addresses for translucent indices.
-            for (int q = 0; q < quadCount; q++) {
-                int base = q * 112;
-                for (int v = 0; v < 4; v++) {
-                    int vo = base + v * 28;
-                    float x = data.getFloat(vo);
-                    float y = data.getFloat(vo + 4);
-                    float z = data.getFloat(vo + 8);
-                    if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
-                        finite = false;
-                    } else {
-                        if (x < minX)
-                            minX = x;
-                        if (x > maxX)
-                            maxX = x;
-                        if (y < minY)
-                            minY = y;
-                        if (y > maxY)
-                            maxY = y;
-                        if (z < minZ)
-                            minZ = z;
-                        if (z > maxZ)
-                            maxZ = z;
-                    }
-                }
-            }
-            groupQuadCounts[6] = quadCount;
-            ByteBuffer direct = DirectUploadPool.acquire(byteSize);
-            MemorySegment.copy(MemorySegment.ofBuffer(data), 0L, MemorySegment.ofBuffer(direct), 0L, byteSize);
-            this.vertices = new PinnedBytes(direct, byteSize, epoch);
-            if (finite) {
-                minBounds[0] = minX;
-                minBounds[1] = minY;
-                minBounds[2] = minZ;
-                maxBounds[0] = maxX;
-                maxBounds[1] = maxY;
-                maxBounds[2] = maxZ;
-                this.layoutFlags = NativeFrameBuffer.LAYOUT_FLAG_FINITE_BOUNDS;
-            } else {
-                this.layoutFlags = 0;
-            }
-            return;
-        }
-
-        byte[] groups = new byte[quadCount];
-
+        // Keep only the packed classification. For ordered cutouts a bounded set of
+        // contiguous runs can be culled without changing equal-depth coverage.
+        byte[] groups = classify ? new byte[(quadCount * 3 + 7) / 8] : null;
+        int cutoutRuns = 0, directionalQuads = 0, previousGroup = -1, rangeFaces = 0;
         for (int q = 0; q < quadCount; q++) {
             int base = q * 112;
             float x0 = data.getFloat(base), y0 = data.getFloat(base + 4), z0 = data.getFloat(base + 8);
@@ -189,6 +173,9 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
             float x2 = data.getFloat(base + 56), y2 = data.getFloat(base + 60), z2 = data.getFloat(base + 64);
             float x3 = data.getFloat(base + 84), y3 = data.getFloat(base + 88), z3 = data.getFloat(base + 92);
 
+            if (compact)
+                compact = exactHalf(x0) && exactHalf(y0) && exactHalf(z0) && exactHalf(x1) && exactHalf(y1) && exactHalf(z1) &&
+                          exactHalf(x2) && exactHalf(y2) && exactHalf(z2) && exactHalf(x3) && exactHalf(y3) && exactHalf(z3);
             int g = 6;
             if (Float.isFinite(x0) && Float.isFinite(y0) && Float.isFinite(z0) && Float.isFinite(x1) && Float.isFinite(y1) && Float.isFinite(z1) && Float.isFinite(x2) && Float.isFinite(y2) && Float.isFinite(z2) && Float.isFinite(x3) && Float.isFinite(y3) && Float.isFinite(z3)) {
                 minX = Math.min(minX, Math.min(Math.min(x0, x1), Math.min(x2, x3)));
@@ -197,12 +184,36 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
                 maxY = Math.max(maxY, Math.max(Math.max(y0, y1), Math.max(y2, y3)));
                 minZ = Math.min(minZ, Math.min(Math.min(z0, z1), Math.min(z2, z3)));
                 maxZ = Math.max(maxZ, Math.max(Math.max(z0, z1), Math.max(z2, z3)));
-                g = classifyQuad(x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3);
+                if (classify)
+                    g = classifyQuad(x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3);
             } else {
                 finite = false;
             }
-            groups[q] = (byte)g;
-            groupQuadCounts[g]++;
+            if (groups != null) {
+                int bit = q * 3, shift = bit & 7;
+                groups[bit >>> 3] |= (byte)(g << shift);
+                if (shift > 5)
+                    groups[(bit >>> 3) + 1] |= (byte)(g >>> (8 - shift));
+            }
+            if (mode == 1) {
+                if (g < 6)
+                    ++directionalQuads;
+                if (g != previousGroup) {
+                    if (cutoutRuns < 7)
+                        rangeFaces |= g << (3 * cutoutRuns);
+                    ++cutoutRuns;
+                    previousGroup = g;
+                }
+                if (cutoutRuns <= 7)
+                    groupQuadCounts[cutoutRuns - 1]++;
+            } else {
+                groupQuadCounts[g]++;
+            }
+        }
+        if (cutoutRuns > 7) {
+            rangeFaces = longestCutoutRuns(groups, quadCount, groupQuadCounts);
+            if (quadCount >= 32 && vertexCount <= 65536 && directionalQuads >= quadCount / 3)
+                layout.originalQuadGroups = groups;
         }
 
         int nonEmptyGroups = 0;
@@ -211,35 +222,58 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
                 nonEmptyGroups++;
         }
 
-        ByteBuffer direct = DirectUploadPool.acquire(byteSize);
+        int quadBytes = compact ? 96 : 112;
+        int uploadBytes = quadCount * quadBytes;
+        ByteBuffer direct = DirectUploadPool.acquire(uploadBytes, epoch);
         MemorySegment srcSeg = MemorySegment.ofBuffer(data);
         MemorySegment dstSeg = MemorySegment.ofBuffer(direct);
-        if (nonEmptyGroups <= 1) {
-            MemorySegment.copy(srcSeg, 0L, dstSeg, 0L, byteSize);
-        } else {
-            int[] offsets = new int[7];
+        int[] offsets = null;
+        if (mode == 0 && nonEmptyGroups > 1) {
+            offsets = new int[7];
             int cursor = 0;
             for (int g = 0; g < 7; g++) {
                 offsets[g] = cursor;
-                cursor += groupQuadCounts[g] * 112;
+                cursor += groupQuadCounts[g] * quadBytes;
             }
-            byte[] packed = new byte[(quadCount * 3 + 7) / 8];
-            for (int q = 0; q < quadCount; q++) {
-                int g = groups[q] & 7;
-                int dstOff = offsets[g];
-                offsets[g] = dstOff + 112;
-                MemorySegment.copy(srcSeg, q * 112L, dstSeg, dstOff, 112L);
-                int bit = q * 3;
-                int b = bit >>> 3;
-                int shift = bit & 7;
-                packed[b] |= (byte)(g << shift);
-                if (shift > 5)
-                    packed[b + 1] |= (byte)(g >>> (8 - shift));
-            }
-            layout.originalQuadGroups = packed;
+            layout.originalQuadGroups = groups;
         }
-        this.vertices = new PinnedBytes(direct, byteSize, epoch);
+        if (offsets == null && !compact) {
+            MemorySegment.copy(srcSeg, 0L, dstSeg, 0L, byteSize);
+        } else {
+            for (int q = 0; q < quadCount; q++) {
+                int dstOff = q * quadBytes;
+                if (offsets != null) {
+                    int g = groupAt(groups, q);
+                    dstOff = offsets[g];
+                    offsets[g] += quadBytes;
+                }
+                if (compact) {
+                    for (int v = 0; v < 4; ++v) {
+                        int src = q * 112 + v * 28, dst = dstOff + v * 24;
+                        direct.putShort(dst, Float.floatToFloat16(data.getFloat(src)));
+                        direct.putShort(dst + 2, Float.floatToFloat16(data.getFloat(src + 4)));
+                        direct.putShort(dst + 4, Float.floatToFloat16(data.getFloat(src + 8)));
+                        direct.putShort(dst + 6, (short)0x3c00);
+                        direct.putLong(dst + 8, data.getLong(src + 12));
+                        direct.putLong(dst + 16, data.getLong(src + 20));
+                    }
+                } else {
+                    MemorySegment.copy(srcSeg, q * 112L, dstSeg, dstOff, 112L);
+                }
+            }
+        }
+        this.vertices = new PinnedBytes(direct, uploadBytes, epoch);
         int flags = 0;
+        if (mode == 1) {
+            if (nonEmptyGroups == 1 && rangeFaces == 6) {
+                groupQuadCounts[0] = 0;
+                groupQuadCounts[6] = quadCount;
+            } else {
+                flags |= NativeFrameBuffer.LAYOUT_FLAG_ORDERED_RANGES | (rangeFaces << 8);
+            }
+        }
+        if (compact)
+            flags |= NativeFrameBuffer.LAYOUT_FLAG_COMPACT_POSITION;
         if (finite) {
             minBounds[0] = minX;
             minBounds[1] = minY;
@@ -250,9 +284,74 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
             flags |= NativeFrameBuffer.LAYOUT_FLAG_FINITE_BOUNDS;
         }
         if (layout.originalQuadGroups != null) {
-            flags |= NativeFrameBuffer.LAYOUT_FLAG_WIREFRAME_GROUPS;
+            flags |= mode == 1 ? NativeFrameBuffer.LAYOUT_FLAG_CUTOUT_FACES : NativeFrameBuffer.LAYOUT_FLAG_WIREFRAME_GROUPS;
         }
         this.layoutFlags = flags;
+    }
+
+    private static int groupAt(byte[] groups, int quad) {
+        int bit = quad * 3, shift = bit & 7;
+        int word = Byte.toUnsignedInt(groups[bit >>> 3]);
+        if (shift > 5)
+            word |= Byte.toUnsignedInt(groups[(bit >>> 3) + 1]) << 8;
+        return (word >>> shift) & 7;
+    }
+
+    /** At most three directional runs and four intervening full-draw ranges in original order. */
+    private static int longestCutoutRuns(byte[] groups, int quads, int[] counts) {
+        int[] starts = new int[3], lengths = new int[3];
+        for (int start = 0; start < quads;) {
+            int face = groupAt(groups, start);
+            int end = start + 1;
+            while (end < quads && groupAt(groups, end) == face)
+                ++end;
+            int length = end - start;
+            if (face < 6 && length >= Math.max(8, quads / 64)) {
+                int shortest = 0;
+                for (int i = 1; i < lengths.length; ++i)
+                    if (lengths[i] < lengths[shortest])
+                        shortest = i;
+                if (length > lengths[shortest]) {
+                    starts[shortest] = start;
+                    lengths[shortest] = length;
+                }
+            }
+            start = end;
+        }
+        Arrays.fill(counts, 0);
+        int faces = 0, range = 0, cursor = 0;
+        for (;;) {
+            int first = -1;
+            for (int i = 0; i < starts.length; ++i)
+                if (lengths[i] > 0 && (first < 0 || starts[i] < starts[first]))
+                    first = i;
+            if (first < 0)
+                break;
+            int start = starts[first];
+            if (start > cursor) {
+                faces |= 6 << (3 * range);
+                counts[range++] = start - cursor;
+            }
+            faces |= groupAt(groups, start) << (3 * range);
+            counts[range++] = lengths[first];
+            cursor = start + lengths[first];
+            lengths[first] = 0;
+        }
+        if (cursor < quads) {
+            faces |= 6 << (3 * range);
+            counts[range] = quads - cursor;
+        }
+        return faces;
+    }
+
+    private static boolean exactHalf(float value) {
+        // Only normal binary16 numbers and signed zero round-trip on both GPU backends.
+        int bits = Float.floatToRawIntBits(value) & Integer.MAX_VALUE;
+        return bits == 0 || ((bits & 0x1fff) == 0 && bits >= 0x38800000 && bits <= 0x477fe000);
+    }
+
+    public int vertexBytes() {
+        return vertexCount * ((layoutFlags & NativeFrameBuffer.LAYOUT_FLAG_COMPACT_POSITION) != 0 ? 24 : 28);
     }
 
     private static int classifyQuad(
@@ -297,24 +396,42 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
     }
 
     public ByteBuffer directVertices() {
-        return vertices == null ? null : vertices.readable(vertexCount * 28);
+        var owned = vertices;
+        return owned == null ? null : owned.readable(vertexBytes());
     }
     public boolean hasVertices() {
-        return vertices != null && vertices.buffer != null;
+        return vertices != null;
     }
     public MemorySegment pin() {
-        if (vertices == null)
+        var owned = vertices;
+        if (owned == null)
             throw new IllegalStateException("Empty terrain mesh");
-        return vertices.pin();
+        return owned.pin();
     }
     @Override
     public void unpin() {
-        if (vertices.unpin())
+        var owned = vertices;
+        if (owned == null)
+            throw new IllegalStateException("Unbalanced terrain vertex pin");
+        if (owned.unpin()) {
             uploadLayout = null;
+            vertices = null;
+        }
     }
     public void releaseVertices() {
-        if (vertices != null && vertices.release())
+        var owned = vertices;
+        if (owned != null && owned.release()) {
             uploadLayout = null;
+            vertices = null;
+        }
+    }
+
+    /** Render-thread upload callbacks publish the newest sort. Recorded commands own their own pins. */
+    public void replaceIndices(IndexSnapshot next) {
+        var previous = indices;
+        indices = next;
+        if (previous != null && previous != next)
+            previous.releaseBuffer();
     }
 
     public IndexSnapshot copyIndices(ByteBuffer source, int stride) {
@@ -322,26 +439,18 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
         int count = vertexCount / 4 * 6;
         if ((stride != 2 && stride != 4) || data.remaining() != count * stride)
             throw new IllegalArgumentException("Invalid transparent indices");
-        ByteBuffer direct = DirectUploadPool.acquire(count * 4);
+        int size = data.remaining();
+        for (int i = 0; i < count; i++) {
+            int value = stride == 2 ? Short.toUnsignedInt(data.getShort(i * 2)) : data.getInt(i * 4);
+            if (value < 0 || value >= vertexCount)
+                throw new IllegalArgumentException("Transparent index outside mesh");
+        }
+        ByteBuffer direct = DirectUploadPool.acquire(size, epoch);
         try {
-            if (stride == 2) {
-                for (int i = 0; i < count; i++) {
-                    int value = Short.toUnsignedInt(data.getShort(i * 2));
-                    if (value >= vertexCount)
-                        throw new IllegalArgumentException("Transparent index outside mesh");
-                    direct.putInt(i * 4, value);
-                }
-            } else {
-                for (int i = 0; i < count; i++) {
-                    int value = data.getInt(i * 4);
-                    if (value < 0 || value >= vertexCount)
-                        throw new IllegalArgumentException("Transparent index outside mesh");
-                }
-                MemorySegment.copy(MemorySegment.ofBuffer(data), 0, MemorySegment.ofBuffer(direct), 0, count * 4L);
-            }
-            return new IndexSnapshot(direct, count, epoch);
+            MemorySegment.copy(MemorySegment.ofBuffer(data), 0, MemorySegment.ofBuffer(direct), 0, size);
+            return new IndexSnapshot(direct, count, stride, epoch);
         } catch (RuntimeException | Error failure) {
-            DirectUploadPool.release(direct);
+            DirectUploadPool.release(direct, epoch);
             throw failure;
         }
     }

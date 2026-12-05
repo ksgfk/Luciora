@@ -60,6 +60,7 @@ public:
     bool QueueWritesDepth(uint32_t queue) const noexcept;
     bool AddQueue(RasterPassPlan& pass, uint32_t queue, const FilteringSettings& filter = {});
     bool AddTerrain(RasterPassPlan& pass, TerrainPass stage, std::span<const rn_world_target> inputs = {});
+    bool CanAttachDepth(const rn_world_helpers::Pass& helper, const Target& depth) const noexcept;
     bool AddFullscreen(RasterPassPlan& pass, const rn_world_helpers::Pass& helper);
     bool ClearAndSky();
     WorldRenderPlan* Finish();

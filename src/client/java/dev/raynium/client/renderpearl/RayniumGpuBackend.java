@@ -72,7 +72,7 @@ public final class RayniumGpuBackend implements GpuBackend {
             var renderer = runtime.createRenderer(BuiltinShaderPack.load(), config.terrainSubmission());
             try {
                 renderer.setActiveWorldRenderer(config.renderPipeline());
-                return new RayniumGpuDevice(runtime, renderer, options.useLabels(), FabricLoader.getInstance().getGameDir(), worldResources);
+                return new RayniumGpuDevice(runtime, renderer, options.useLabels(), FabricLoader.getInstance().getGameDir(), worldResources, config);
             } catch (RuntimeException | Error failure) {
                 renderer.close();
                 throw failure;

@@ -4,6 +4,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.jtracy.TracyClient;
 import dev.raynium.harness.RayniumHarnessBridge;
 import java.io.IOException;
@@ -68,6 +69,7 @@ public final class BenchmarkSession {
     private long frameCpuStarted;
     private long previousFrame;
     private long frameInterval;
+    private long inputSample;
     private long allocatedStart;
     private long gcCountStart;
     private long gcMillisStart;
@@ -208,13 +210,19 @@ public final class BenchmarkSession {
         }
     }
 
+    public static void afterInputPoll() {
+        if (active != null && active.phase.equals("measuring"))
+            active.inputSample = System.nanoTime();
+    }
+
     public static void afterFrame() {
         if (active == null || !active.measuringFrame || !active.phase.equals("measuring")) {
             return;
         }
         long end = System.nanoTime();
         active.measurements.frame(end - active.routeStarted, active.frameInterval, end - active.frameStarted,
-                                  active.threadBean.getCurrentThreadCpuTime() - active.frameCpuStarted, active.nativeTimes);
+                                  active.threadBean.getCurrentThreadCpuTime() - active.frameCpuStarted, active.nativeTimes, active.inputSample);
+        active.inputSample = 0;
         active.measuringFrame = false;
         if (active.measuredRenderer != null) {
             RayniumHarnessBridge.drainTelemetry(active.measuredRenderer, active.measurements::receive);
@@ -340,6 +348,10 @@ public final class BenchmarkSession {
                                                                     .anyMatch(r -> r.getState() == RecordingState.RUNNING);
                 boolean lwjglChecks = Checks.CHECKS;
                 boolean assertions = BenchmarkSession.class.desiredAssertionStatus();
+                result.addProperty("vsync", client.options.enableVsync().get());
+                if (rayniumLoaded) {
+                    result.addProperty("presentationRequest", String.join(" ", RenderSystem.getDevice().getLastDebugMessages()));
+                }
                 result.addProperty("javaTracyLoaded", javaTracy);
                 result.addProperty("jfrRecording", jfr);
                 result.addProperty("lwjglChecks", lwjglChecks);
@@ -361,11 +373,12 @@ public final class BenchmarkSession {
                 if (phase.equals("warmup") && secondsSince(phaseStarted) >= warmupSeconds) {
                     phase = "measuring";
                     routeStarted = System.nanoTime();
+                    result.addProperty("routeStartedMonotonicNs", routeStarted);
+                    result.addProperty("routeStartedAt", Instant.now().toString());
                     routeFirstFrame = nativeFrames;
                     allocatedStart = allocationBean.getTotalThreadAllocatedBytes();
                     gcCountStart = gcCount();
                     gcMillisStart = gcMillis();
-                    result.addProperty("routeStartedAt", Instant.now().toString());
                     result.addProperty("routeFirstNativeFrame", routeFirstFrame);
                     LOGGER.info("Benchmark route started: {} seconds; native frame {}", route.duration(), routeFirstFrame);
                 } else if (phase.equals("measuring") && endpointFrame >= 0 && nativeFrames > endpointFrame) {

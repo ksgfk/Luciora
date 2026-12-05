@@ -22,4 +22,15 @@ python tools/build_dependencies.py --config Debug
 
 普通 Java `build` 不触发 native 构建；发布单平台 mod JAR 运行 `.\gradlew.bat packageNativeMod`。本机代理、工具链与路径覆盖可复制 `local.properties.example` 为 `local.properties`。
 
+## 呈现设置
+
+启用 Raynium 后，可以在 Minecraft 的视频设置中切换「呈现延迟」，更改在后续呈现时生效。垂直同步和帧率上限沿用 Minecraft 设置。游戏目录下的 `config/raynium.json` 支持以下字段。
+
+| 字段 | 默认值 | 可选值与作用 |
+| --- | --- | --- |
+| `presentationLatency` | `"auto"` | `"auto"` 随垂直同步开启主动等待，目标为两帧。`"low"` 在后端支持时于输入前等待，目标为一帧。`"off"` 关闭主动呈现等待。 |
+| `backBufferCount` | `"auto"` | 默认向 RadRay 请求三张交换链图像，也可填写整数 `2` 或 `3`。驱动决定实际图像数。手动修改此项后重启游戏。 |
+
+设备诊断中的 `Presentation request` 显示 Raynium 请求的设置。支持呈现日志的 RadRay 会在交换链配置生效后输出 `SurfacePresenter: backend=` INFO 行。D3D12 记录同步间隔和撕裂标志，Vulkan 记录实际呈现模式。两者都记录等待机制、主动排队上限和实际图像数。`wait=unavailable` 表示本次请求的 Vulkan 呈现等待不可用，`queueLimit=0` 表示主动等待关闭或不可用。跑图结果 `summary.json` 的 `client.presentationApplied` 取路线开始时最近一次后端日志，有记录才写入。
+
 Raynium 自身尚未选择分发许可证；收集的上游许可证不替代项目自身授权。

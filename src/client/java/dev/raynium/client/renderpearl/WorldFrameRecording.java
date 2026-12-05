@@ -1,6 +1,5 @@
 package dev.raynium.client.renderpearl;
 
-import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
@@ -264,8 +263,12 @@ final class WorldFrameRecording implements AutoCloseable {
 
     private static void address(MemorySegment table, long at, MemorySegment source) {
         long encoded = table.get(JAVA_LONG, at);
-        if (encoded != 0)
-            table.set(ADDRESS, at, source.asSlice(encoded - 1, 0));
+        if (encoded != 0) {
+            long offset = encoded - 1;
+            if (offset < 0 || offset > source.byteSize())
+                throw new IllegalStateException("World descriptor offset outside its recording stream");
+            table.set(JAVA_LONG, at, source.address() + offset);
+        }
     }
 
     private static void rectangle(MemorySegment desc, long at, int x, int y, int width, int height) {

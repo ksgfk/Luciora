@@ -28,7 +28,7 @@ public final class WorldFrameGraph {
     private int lastStage;
     private ResourceHandle<?> main;
     private ArrayList<Runnable> tasks;
-    private final IdentityHashMap<FrameGraphBuilder.InternalVirtualResource<?>, LocalTarget<?>> candidates = new IdentityHashMap<>();
+    private IdentityHashMap<FrameGraphBuilder.InternalVirtualResource<?>, LocalTarget<?>> candidates;
 
     private record LocalTarget<T>(FrameGraphBuilder.InternalVirtualResource<T> resource, Supplier<T> create, boolean owned) {
         void open() {
@@ -100,10 +100,12 @@ public final class WorldFrameGraph {
         return () -> stages.forEach(Runnable::run);
     }
 
-    private final HashMap<String, Integer> attachmentCounts = new HashMap<>();
+    private HashMap<String, Integer> attachmentCounts;
 
     public void offerAttachment(ResourceHandle<RenderTarget> handle, RenderTargetDescriptor descriptor, String name, RayniumGpuDevice device) {
         // Transmittance layers can have the same name and format in one graph.
+        if (attachmentCounts == null)
+            attachmentCounts = new HashMap<>();
         int index = attachmentCounts.merge(name, 1, Integer::sum);
         String key = index == 1 ? name : name + "#" + index;
         offerLocal(handle, descriptor, () -> device.frameTarget(key, descriptor), false);
@@ -115,18 +117,24 @@ public final class WorldFrameGraph {
 
     private <T> void offerLocal(ResourceHandle<T> handle, ResourceDescriptor<T> descriptor, Supplier<T> create, boolean owned) {
         if (handle instanceof FrameGraphBuilder.Handle<T> version &&
-            version.holder instanceof FrameGraphBuilder.InternalVirtualResource<T> resource && resource.descriptor == descriptor)
+            version.holder instanceof FrameGraphBuilder.InternalVirtualResource<T> resource && resource.descriptor == descriptor) {
+            if (candidates == null)
+                candidates = new IdentityHashMap<>();
             candidates.put(resource, new LocalTarget<>(resource, create, owned));
+        }
     }
 
     /** Called after Minecraft has culled passes and assigned the first and last surviving users of each resource. */
     public void bindLocalAttachments() {
-        if (candidates.isEmpty() || !(pass instanceof FrameGraphBuilder.Pass node))
+        var offered = candidates;
+        candidates = null;
+        attachmentCounts = null;
+        if (offered == null || !(pass instanceof FrameGraphBuilder.Pass node))
             return;
         var local = new ArrayList<LocalTarget<?>>();
         for (var it = node.resourcesToAcquire.iterator(); it.hasNext();) {
             var resource = it.next();
-            var candidate = candidates.get(resource);
+            var candidate = offered.get(resource);
             if (candidate != null && node.resourcesToRelease.get(resource.id)) {
                 it.remove();
                 node.resourcesToRelease.clear(resource.id);

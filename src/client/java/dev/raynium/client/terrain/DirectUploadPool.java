@@ -15,13 +15,18 @@ public final class DirectUploadPool {
     static final int MIN_BUCKET_BYTES = 1 << MIN_SHIFT;
     static final int MAX_BUCKET_BYTES = 1 << MAX_SHIFT;
     static final long MAX_POOLED_BYTES = 64L * 1024 * 1024;
+    private static final long IDLE_POOLED_BYTES = 4L << 20;
+    private static final long IDLE_NANOS = 2_000_000_000L;
     private static final ByteBuffer EMPTY = ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder());
     @SuppressWarnings("unchecked")
     private final ConcurrentLinkedQueue<ByteBuffer>[] buckets = (ConcurrentLinkedQueue<ByteBuffer>[]) new ConcurrentLinkedQueue<?>[MAX_SHIFT - MIN_SHIFT + 1];
     private final AtomicLong pooledBytes = new AtomicLong();
+    private volatile long lastBorrowNs = System.nanoTime();
 
-    private static volatile DirectUploadPool current = new DirectUploadPool();
-    private DirectUploadPool() {
+    private static volatile DirectUploadPool current = new DirectUploadPool(1);
+    private final long epoch;
+    private DirectUploadPool(long epoch) {
+        this.epoch = epoch;
         for (int i = 0; i < buckets.length; i++) {
             buckets[i] = new ConcurrentLinkedQueue<>();
         }
@@ -35,16 +40,22 @@ public final class DirectUploadPool {
     }
 
     static ByteBuffer acquire(int requiredBytes) {
+        return acquire(requiredBytes, current.epoch);
+    }
+
+    static ByteBuffer acquire(int requiredBytes, long epoch) {
         var pool = current;
         if (requiredBytes < 0)
             throw new IllegalArgumentException("Negative direct upload buffer size: " + requiredBytes);
         if (requiredBytes == 0)
             return EMPTY;
+        if (pool.epoch == epoch)
+            pool.lastBorrowNs = System.nanoTime();
         if (requiredBytes > MAX_BUCKET_BYTES) {
             return ByteBuffer.allocateDirect(requiredBytes).order(ByteOrder.nativeOrder());
         }
         int bucket = bucketIndex(requiredBytes);
-        ByteBuffer pooled = pool.buckets[bucket].poll();
+        ByteBuffer pooled = epoch == pool.epoch ? pool.buckets[bucket].poll() : null;
         if (pooled != null) {
             pool.pooledBytes.addAndGet(-pooled.capacity());
             pooled.clear();
@@ -58,8 +69,12 @@ public final class DirectUploadPool {
     }
 
     static void release(ByteBuffer buffer) {
+        release(buffer, current.epoch);
+    }
+
+    static void release(ByteBuffer buffer, long epoch) {
         var pool = current;
-        if (buffer == null || !buffer.isDirect() || buffer.isReadOnly())
+        if (pool.epoch != epoch || buffer == null || !buffer.isDirect() || buffer.isReadOnly())
             return;
         int cap = buffer.capacity();
         if (cap < MIN_BUCKET_BYTES || cap > MAX_BUCKET_BYTES || (cap & (cap - 1)) != 0)
@@ -80,7 +95,23 @@ public final class DirectUploadPool {
         return current.pooledBytes.get();
     }
 
+    static void changeWorld(long epoch) {
+        current = new DirectUploadPool(epoch);
+    }
+
+    static void trimIdle(long nowNs) {
+        var pool = current;
+        // A visible upload can lag behind the compiler borrowing its buffer by many client frames.
+        if (nowNs - pool.lastBorrowNs < IDLE_NANOS)
+            return;
+        for (int i = pool.buckets.length - 1; i >= 0 && pool.pooledBytes.get() > IDLE_POOLED_BYTES; --i) {
+            ByteBuffer idle;
+            while (pool.pooledBytes.get() > IDLE_POOLED_BYTES && (idle = pool.buckets[i].poll()) != null)
+                pool.pooledBytes.addAndGet(-idle.capacity());
+        }
+    }
+
     static void clearForTests() {
-        current = new DirectUploadPool();
+        changeWorld(TerrainCapture.epoch());
     }
 }

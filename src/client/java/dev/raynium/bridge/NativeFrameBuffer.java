@@ -83,6 +83,9 @@ public final class NativeFrameBuffer implements AutoCloseable {
     public static final int MESH_LAYOUT_STRIDE = 72;
     public static final int LAYOUT_FLAG_FINITE_BOUNDS = 1;
     public static final int LAYOUT_FLAG_WIREFRAME_GROUPS = 2;
+    public static final int LAYOUT_FLAG_ORDERED_RANGES = 4;
+    public static final int LAYOUT_FLAG_COMPACT_POSITION = 8;
+    public static final int LAYOUT_FLAG_CUTOUT_FACES = 16;
 
     private final boolean pooledTerrain;
     public NativeFrameBuffer() {
@@ -172,24 +175,27 @@ public final class NativeFrameBuffer implements AutoCloseable {
     public static long alignedBytes(long bytes) {
         return Math.addExact(bytes, 7) & ~7L;
     }
-    private void indexHeader(long id, MemorySegment pointer, int count) {
+    private void indexHeader(long id, MemorySegment pointer, int count, int stride) {
         var s = arrays[0].segment;
         long o = counts[0]++ * 24L;
         s.set(JAVA_LONG, o, id);
         s.set(ADDRESS, o + 8, pointer);
         s.set(JAVA_INT, o + 16, count);
-        s.set(JAVA_INT, o + 20, 0);
+        s.set(JAVA_INT, o + 20, stride);
     }
     private MemorySegment own(MemorySegment source, long bytes) {
         if (externalCopies == null)
             externalCopies = Arena.ofConfined();
         var copy = externalCopies.allocate(bytes, 8);
-        copy.copyFrom(source.asSlice(0, bytes));
+        MemorySegment.copy(source, 0, copy, 0, bytes);
         return copy;
     }
     public void indexPooled(long id, MemorySegment nativeIndices, int count, PinnedPayload owner) {
+        indexPooled(id, nativeIndices, count, 4, owner);
+    }
+    public void indexPooled(long id, MemorySegment nativeIndices, int count, int stride, PinnedPayload owner) {
         pinnedIndices.add(owner);
-        indexHeader(id, nativeIndices, count);
+        indexHeader(id, nativeIndices, count, stride);
     }
     public void meshPooled(long id, MemorySegment nativeVertices, int vertexCount, int layer,
                            int[] groupQuadCounts, int layoutFlags, float[] minBounds, float[] maxBounds, byte[] wireframeGroups,
@@ -201,13 +207,13 @@ public final class NativeFrameBuffer implements AutoCloseable {
         long bytes = count * 4L;
         if (nativeIndices == null || !nativeIndices.isNative() || nativeIndices.byteSize() < bytes)
             throw new IllegalArgumentException("Direct terrain indices must be a native segment covering count*4 bytes");
-        indexHeader(id, own(nativeIndices, bytes), count);
+        indexHeader(id, own(nativeIndices, bytes), count, 4);
     }
     public void meshDirect(long id, MemorySegment nativeVertices, int vertexCount, int layer, Object owner,
                            int[] groupQuadCounts, int layoutFlags, float[] minBounds, float[] maxBounds, byte[] wireframeGroups) {
-        long bytes = vertexCount * 28L;
+        long bytes = vertexCount * ((layoutFlags & LAYOUT_FLAG_COMPACT_POSITION) != 0 ? 24L : 28L);
         if (nativeVertices == null || !nativeVertices.isNative() || nativeVertices.byteSize() < bytes)
-            throw new IllegalArgumentException("Direct terrain vertices must be a native segment covering vertexCount*28 bytes");
+            throw new IllegalArgumentException("Direct terrain vertex storage is smaller than the mesh layout requires");
         meshRecord(id, own(nativeVertices, bytes), vertexCount, layer, groupQuadCounts, layoutFlags, minBounds, maxBounds, wireframeGroups);
     }
     private void meshRecord(long id, MemorySegment nativeVertices, int vertexCount, int layer,
@@ -241,7 +247,7 @@ public final class NativeFrameBuffer implements AutoCloseable {
         s.set(ADDRESS, o + 8, nativeVertices);
         s.set(JAVA_INT, o + 16, vertexCount);
         s.set(JAVA_INT, o + 20, layer);
-        s.set(ADDRESS, o + 24, ls.asSlice(lo, MESH_LAYOUT_STRIDE));
+        s.set(JAVA_LONG, o + 24, ls.address() + lo);
     }
     public void visible(long mesh, int elementMask, int sortKey, int firstInstance, int instanceCount) {
         var s = arrays[3].segment;

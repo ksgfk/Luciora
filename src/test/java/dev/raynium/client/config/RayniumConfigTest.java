@@ -22,6 +22,7 @@ class RayniumConfigTest {
     void createsDefaultConfigFileWhenMissing() throws IOException {
         RayniumConfig config = RayniumConfig.load(gameDir, key -> null);
         assertEquals(RayniumConfig.DEFAULT, config);
+        assertEquals(config, new RayniumConfig(false, false, NativeRenderer.SubmissionMode.AUTO, "raynium:vanilla"));
         Path file = RayniumConfig.configPath(gameDir);
         assertTrue(Files.isRegularFile(file));
         String written = Files.readString(file, StandardCharsets.UTF_8);
@@ -29,6 +30,8 @@ class RayniumConfigTest {
         assertTrue(written.contains("\"rhiValidation\": false"));
         assertTrue(written.contains("\"terrainSubmission\": \"auto\""));
         assertTrue(written.contains("\"renderPipeline\": \"raynium:vanilla\""));
+        assertTrue(written.contains("\"presentationLatency\": \"auto\""));
+        assertTrue(written.contains("\"backBufferCount\": \"auto\""));
         assertEquals(config, RayniumConfig.load(gameDir, key -> null));
     }
 
@@ -65,6 +68,9 @@ class RayniumConfigTest {
 
         for (String invalid : new String[] {
                  "{\"unknown\": true}",
+                 "{\"presentationLatency\": \"fast\"}",
+                 "{\"backBufferCount\": 1}",
+                 "{\"backBufferCount\": \"2\"}",
                  "{\"backend\": \"vulkn\"}",
                  "{\"backend\": 123}",
                  "{\"backend\": null}",
@@ -82,6 +88,22 @@ class RayniumConfigTest {
             assertThrows(IllegalArgumentException.class,
                          () -> RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_RENDER_PIPELINE, "fixture:valid")::get), invalid);
         }
+    }
+
+    @Test
+    void presentationSettingsRoundTripWithoutPersistingOverrides() throws IOException {
+        var file = RayniumConfig.configPath(gameDir);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "{\"singleThread\":true,\"backBufferCount\":2}");
+        var config = RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_PRESENTATION_LATENCY, "low",
+                                                        RayniumConfig.PROPERTY_BACK_BUFFER_COUNT, "3")::get);
+        assertEquals(RayniumConfig.PresentationLatency.LOW, config.presentationLatency());
+        assertEquals(3, config.backBufferCount());
+        RayniumConfig.savePresentationLatency(gameDir, RayniumConfig.PresentationLatency.OFF);
+        config = RayniumConfig.load(gameDir, key -> null);
+        assertEquals(RayniumConfig.PresentationLatency.OFF, config.presentationLatency());
+        assertEquals(2, config.backBufferCount());
+        assertTrue(config.singleThread());
     }
 
     @Test

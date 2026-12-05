@@ -1,0 +1,7 @@
+{
+  "raynium.presentation.latency": "呈现延迟",
+  "raynium.presentation.auto": "自动",
+  "raynium.presentation.low": "低延迟",
+  "raynium.presentation.off": "关闭主动等待",
+  "raynium.presentation.tooltip": "低延迟会在采样输入前等待。在驱动支持时，目标为一帧待呈现，帧率可能降低。"
+}

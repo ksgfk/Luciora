@@ -16,6 +16,7 @@
 #include <raynium/scene/static_geometry_registry.h>
 
 namespace raynium {
+radray::SurfaceFrameRequest SurfaceRequest(const rn_surface_state& surface) noexcept;
 struct FrameExecution {
     uint64_t Sequence{};
     bool Presented{};

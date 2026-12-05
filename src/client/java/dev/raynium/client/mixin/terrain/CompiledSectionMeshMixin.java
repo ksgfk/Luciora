@@ -26,7 +26,7 @@ abstract class CompiledSectionMeshMixin implements PayloadOwner {
     public abstract boolean isIndexBufferUploaded(ChunkSectionLayer layer);
 
     @Unique
-    private SectionPayload raynium$payload;
+    private volatile SectionPayload raynium$payload;
     @Unique
     private volatile int raynium$readyMask;
 
@@ -52,8 +52,13 @@ abstract class CompiledSectionMeshMixin implements PayloadOwner {
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void raynium$attach(TranslucencyPointOfView pov, SectionCompiler.Results results, long started, CallbackInfo ci) {
-        raynium$payload = ((PayloadOwner)(Object)results).raynium$payload();
-        ((PayloadOwner)(Object)results).raynium$payload(null);
+        var source = (PayloadOwner)(Object)results;
+        var payload = source.raynium$payload();
+        source.raynium$payload(null);
+        if (payload != null && payload.epoch != TerrainCapture.epoch())
+            payload.releaseBuffers();
+        else
+            raynium$payload = payload;
     }
 
     @Inject(method = "setVertexBufferUploaded", at = @At("RETURN"))

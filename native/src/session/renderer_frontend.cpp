@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <chrono>
 #include <utility>
 
 #include <radray/logger.h>
@@ -12,6 +13,9 @@ RendererFrontend::RendererFrontend(rn_renderer* owner, RenderChannel& session, R
     : Progress(owner, session, renderer), Resources(owner, renderer, Progress, defaults) {}
 
 bool RendererFrontend::Submit(const rn_batch_desc& desc, rn_submit_result& out) {
+    const auto start = (desc.flags & RN_BATCH_MEASURE) && desc.host_submit_ns
+                           ? std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()
+                           : 0;
     RADRAY_PROFILE_SCOPE_N("Raynium.Frontend.Freeze");
     {
         RADRAY_PROFILE_SCOPE_N("Raynium.Frontend.QueueCapacity");
@@ -54,6 +58,7 @@ bool RendererFrontend::Submit(const rn_batch_desc& desc, rn_submit_result& out) 
         pool.Slots[query.slot] = {seq, 0, false};
     }
     std::swap(envelope.Resources, Resources.Pending());
+    envelope.NativeSubmitNs = start;
     envelope.Sequence = Progress._enqueued = out.sequence = seq;
 #ifdef RADRAY_ENABLE_PROFILER
     if ((desc.flags & RN_BATCH_MEASURE) && seq % 128 == 0) ZoneTextF("%llu", static_cast<unsigned long long>(seq));

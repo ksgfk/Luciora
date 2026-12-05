@@ -23,6 +23,10 @@ public final class TerrainFrameEvent extends Event {
     @Timespan(Timespan.NANOSECONDS)
     public long ffm;
     public int visible;
+    public int scannedSections;
+    @Timespan(Timespan.NANOSECONDS)
+    public long captureLock;
+    public long idleUploadPoolBytes;
 
     public static TerrainFrameEvent start() {
         if (!TYPE.isEnabled()) {

@@ -18,6 +18,7 @@ import com.mojang.renderpearl.api.device.GpuDeviceLossException;
 import com.mojang.renderpearl.api.device.GpuSurface;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.backend.api.GpuDeviceBackend;
+import dev.raynium.client.config.RayniumConfig.PresentationLatency;
 import dev.raynium.client.pipeline.WorldFrameGraph;
 import dev.raynium.client.renderpearl.CommandTape;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
@@ -80,13 +81,14 @@ class NativeSurfaceFailureTest {
                 }
             });
         }
-        private int surfaceFlags;
+        private int surfaceFlags, backBufferCount;
         private void count(String name) {
             calls.merge(name, 1, Integer::sum);
         }
         private int submit(MemorySegment renderer, MemorySegment batch, MemorySegment result) throws Throwable {
             ++submits;
             surfaceFlags = batch.get(JAVA_INT, 16);
+            backBufferCount = batch.get(JAVA_INT, 20);
             if (failBeforeSubmit) {
                 result.fill((byte)0);
                 if ((int)wait.invokeExact(renderer, lastSequence, -1L, result.asSlice(8)) != 0)
@@ -160,7 +162,7 @@ class NativeSurfaceFailureTest {
              var scratch = Arena.ofConfined(); var window = new NativeWindowSurfaceTest.Window()) {
             var d = new Driver(scratch, payload.libraryPath());
             try (var runtime = env.createRuntime(d.bindings); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-                 var device = new RayniumGpuDevice(runtime, renderer, true); var surface = device.createSurface(window.handle, () -> window.iconified);
+                 var device = new RayniumGpuDevice(runtime, renderer, true, directory); var surface = device.createSurface(window.handle, () -> window.iconified);
                  var texture = device.createTexture("output", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 8, 4, 1, 1);
                  var view = device.createTextureView(texture)) {
                 var encoder = device.createCommandEncoder();
@@ -240,6 +242,43 @@ class NativeSurfaceFailureTest {
                 }
                 assertEquals(Map.of("rn_wait_pacing", 8, "rn_submit_frame", 8), d.calls);
                 renderer.flush();
+
+                surface.configure(CONFIG);
+                device.setPresentationLatency(PresentationLatency.LOW);
+                d.calls.clear();
+                device.paceBeforeInput();
+                surface.acquireNextTexture();
+                surface.blitFromTexture(encoder, view);
+                encoder.submit();
+                surface.present();
+                assertEquals(Map.of("rn_wait_pacing", 1, "rn_submit_frame", 1), d.calls);
+                renderer.flush();
+                assertEquals(NativeRenderer.SurfaceState.VISIBLE | NativeRenderer.SurfaceState.ALLOW_TEARING | NativeRenderer.SurfaceState.LOW_LATENCY,
+                             d.surfaceFlags & ~NativeRenderer.SurfaceState.RECREATE);
+
+                try (var tape = new CommandTape(renderer)) {
+                    var state = new NativeRenderer.SurfaceState(64, 32, NativeRenderer.SurfaceState.VISIBLE, 2);
+                    tape.clearColor(region, 0, 0, 0, 1);
+                    tape.blitToSurface((NativeTexture)texture, 0, state);
+                    tape.submit();
+                }
+                renderer.flush();
+                assertEquals(2, d.backBufferCount);
+
+                device.setPresentationLatency(PresentationLatency.OFF);
+                surface.configure(new GpuSurface.Configuration(64, 32, GpuSurface.PresentMode.FIFO));
+                d.calls.clear();
+                device.paceBeforeInput();
+                assertTrue(d.calls.isEmpty());
+                surface.acquireNextTexture();
+                surface.blitFromTexture(encoder, view);
+                encoder.submit();
+                surface.present();
+                renderer.flush();
+                assertEquals(NativeRenderer.SurfaceState.VISIBLE | NativeRenderer.SurfaceState.VSYNC | NativeRenderer.SurfaceState.DISABLE_PACING,
+                             d.surfaceFlags & ~NativeRenderer.SurfaceState.RECREATE);
+                device.setPresentationLatency(PresentationLatency.AUTO);
+
                 d.calls.clear();
                 window.iconified = true;
                 device.paceBeforeInput();

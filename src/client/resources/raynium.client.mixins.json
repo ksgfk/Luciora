@@ -8,6 +8,7 @@
   "plugin": "dev.raynium.client.mixin.RayniumMixinPlugin",
   "client": [
     "option.PreferredGraphicsApiMixin",
+    "option.VideoSettingsMixin",
     "option.UnavailableGraphicsApiMixin",
     "backend.MappableRingBufferMixin",
     "backend.MinecraftFrameMixin",
@@ -28,6 +29,7 @@
     "terrain.ChunkSectionsViewOwnerMixin",
     "terrain.TerrainProjectionMixin",
     "terrain.UberBufferDrainMixin",
+    "terrain.ViewAreaAccessor",
     "world.LevelWorldFeatureScopeMixin",
     "world.WorldTransparencyMixin",
     "world.WorldFrameGraphMixin",

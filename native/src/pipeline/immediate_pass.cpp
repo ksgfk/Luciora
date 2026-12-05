@@ -111,6 +111,8 @@ void RasterPassPlan::AddTerrainFeature(TerrainFeature& feature, std::pmr::vector
             _translucentVertices = terrain->View->TranslucentVertexPool;
         else
             _terrainVertices = terrain->View->VertexPool;
+        if (layer == Translucent) _narrowIndices = terrain->View->NarrowIndexPool;
+        if (layer != Translucent) _compactVertices = terrain->View->CompactVertexPool;
         if (layer != Translucent) _quadIndices = terrain->View->QuadIndexPool;
         if (layer == Translucent || terrain->View->Draws->Wireframe) _translucentIndices = terrain->View->TranslucentIndexPool;
     }
@@ -231,7 +233,22 @@ void RasterPassPlan::Replay(
             encoder.SetScissor(data.Pass->_area);
             ImmediatePassStateCache stateCache{};
             stateCache.SeedScissor(data.Pass->_area);
+            const bool profile = data.Queries->SamplingWorld() &&
+                                 (data.Pass->_name == "VanillaOpaquePass" || data.Pass->_name.starts_with("VanillaOit"));
+            const char* previous = nullptr;
+            uint32_t zone = UINT32_MAX;
             for (const auto& command : data.Pass->_commands) {
+                if (profile) {
+                    constexpr const char* names[]{"Raynium.GPU.Solid.Ns", "Raynium.GPU.Cutout.Ns", "Raynium.GPU.Translucent.Ns",
+                                                  "Raynium.GPU.OitBoundsTerrain.Ns", "Raynium.GPU.OitTransmittanceTerrain.Ns", "Raynium.GPU.OitAccumulateTerrain.Ns"};
+                    const auto* terrain = command.Get<TerrainFeature>();
+                    const char* name = terrain ? names[terrain->Stage] : (data.Pass->_name == "VanillaOpaquePass" ? "Raynium.GPU.OpaqueFeatures.Ns" : "Raynium.GPU.OitOther.Ns");
+                    if (name != previous) {
+                        data.Queries->EndWorldZone(*encoder.GetCommandBuffer(), zone);
+                        zone = data.Queries->BeginWorldZone(*encoder.GetCommandBuffer(), name);
+                        previous = name;
+                    }
+                }
                 if (auto idx = command.Get<uint32_t>()) {
                     data.Queries->WriteInline(*encoder.GetCommandBuffer(), *idx);
                 } else if (auto* draw = command.Get<ImmediateDraw>()) {
@@ -247,6 +264,7 @@ void RasterPassPlan::Replay(
                     stateCache.SeedScissor(scissor);
                 }
             }
+            if (profile) data.Queries->EndWorldZone(*encoder.GetCommandBuffer(), zone);
             return encoder.IsValid();
         },
         +[](Data& data, radray::RDGPrepareContext& ctx) noexcept {
@@ -269,6 +287,8 @@ void RasterPassPlan::Replay(
         else if (auto* staticGeometry = command.Get<InstancedGeometryFeature>())
             staticGeometry->Declare(pass);
     }
+    if (_compactVertices) _compactVertices->AddPassReadAccess(graph, pass);
+    if (_narrowIndices) _narrowIndices->AddPassReadAccess(graph, pass);
     if (_terrainVertices) _terrainVertices->AddPassReadAccess(graph, pass);
     if (_translucentVertices) _translucentVertices->AddPassReadAccess(graph, pass);
     if (_staticVertices) _staticVertices->AddPassReadAccess(graph, pass);

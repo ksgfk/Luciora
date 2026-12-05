@@ -66,7 +66,7 @@ static_assert(!std::is_default_constructible_v<radray::Environment>);
 static_assert(sizeof(rn_surface_handle) == 24 && offsetof(rn_surface_handle, display) == 8 && offsetof(rn_surface_handle, window) == 16);
 static_assert(sizeof(rn_surface_state) == 16 && offsetof(rn_runtime_desc, compatible_surface) == 8);
 static_assert(sizeof(rn_wait_result) == 40 && offsetof(rn_wait_result, completed_sequence) == 16 && offsetof(rn_wait_result, flags) == 32);
-static_assert(sizeof(rn_batch_telemetry) == 216 && offsetof(rn_frame_metrics, slot_index) == 80 && offsetof(rn_frame_metrics, dynamic_capacity) == 152);
+static_assert(sizeof(rn_batch_telemetry) == 224 && offsetof(rn_batch_telemetry, host_present_start_ns) == 216 && offsetof(rn_frame_metrics, slot_index) == 80 && offsetof(rn_frame_metrics, dynamic_capacity) == 152);
 static_assert(offsetof(rn_batch_telemetry, flags) == 8 && offsetof(rn_batch_telemetry, reserved) == 12 &&
               offsetof(rn_batch_telemetry, gpu_ns) == 16 && offsetof(rn_batch_telemetry, wait_ns) == 24 && offsetof(rn_batch_telemetry, prepare_ns) == 32 &&
               offsetof(rn_batch_telemetry, rdg_ns) == 40 && offsetof(rn_batch_telemetry, present_ns) == 48 && offsetof(rn_batch_telemetry, metrics) == 56);
@@ -584,7 +584,7 @@ static_assert(sizeof(rn_world_binding) == 48 && sizeof(rn_world_bindings) == 24 
               sizeof(rn_ordered_world_item) == 16 && sizeof(rn_world_terrain) == 280 &&
               sizeof(rn_world_helper_pass) == 32 && sizeof(rn_world_frame_desc) == 448 &&
               offsetof(rn_world_frame_desc, helpers) == 200 && offsetof(rn_world_frame_desc, view) == 392);
-static_assert(sizeof(rn_batch_desc) == 136 && sizeof(rn_submit_result) == 48 && offsetof(rn_submit_result, progress) == 8);
+static_assert(sizeof(rn_batch_desc) == 144 && offsetof(rn_batch_desc, host_submit_ns) == 136 && sizeof(rn_submit_result) == 48 && offsetof(rn_submit_result, progress) == 8);
 static_assert(offsetof(rn_batch_desc, instance_uploads) == 56 && offsetof(rn_batch_desc, dirty_ranges) == 72 && offsetof(rn_batch_desc, views) == 88);
 
 rn_status rn_submit_frame(rn_renderer* renderer, const rn_batch_desc* batch, rn_submit_result* result) noexcept {

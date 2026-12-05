@@ -41,13 +41,45 @@ bool SelectTerrainSubmission(uint32_t flags, const radray::gpu::GpuDeviceCapabil
     return true;
 }
 
+namespace {
+uint32_t QuadFace(std::span<const uint8_t> groups, uint32_t quad) noexcept {
+    const uint32_t bit = quad * 3;
+    uint32_t word = groups[bit / 8];
+    if (bit % 8 > 5) word |= uint32_t(groups[bit / 8 + 1]) << 8;
+    return (word >> (bit % 8)) & 7u;
+}
+}  // namespace
+
+uint32_t CutoutIndexCount(const TerrainMeshLayout& layout, uint32_t directions) noexcept {
+    uint32_t count = 0;
+    for (uint32_t g = 0; g < 7; ++g)
+        if (directions & (1u << g)) count += layout.FaceQuads[g] * 6u;
+    return count;
+}
+
+bool WriteCutoutIndices(std::span<radray::byte> output, const TerrainMeshLayout& layout, uint32_t directions) noexcept {
+    if (!layout.CutoutFaces || layout.VertexCount > 65536 || output.size() != CutoutIndexCount(layout, directions) * sizeof(uint16_t)) return false;
+    size_t offset = 0;
+    for (uint32_t q = 0; q < layout.VertexCount / 4; ++q) {
+        if (!(directions & (1u << QuadFace(layout.OriginalQuadGroups, q)))) continue;
+        const auto v = uint16_t(q * 4);
+        const radray::array<uint16_t, 6> indices{v, uint16_t(v + 1), uint16_t(v + 2), uint16_t(v + 2), uint16_t(v + 3), v};
+        std::memcpy(output.data() + offset, indices.data(), sizeof(indices));
+        offset += sizeof(indices);
+    }
+    return true;
+}
+
 bool BuildPreanalyzedTerrainMeshLayout(
     const rn_terrain_mesh_layout& source,
     uint32_t vertexCount,
     rn_material_mode layer,
     TerrainMeshLayout& layout) {
-    if (layer > RN_MATERIAL_TRANSLUCENT || vertexCount % 4 || vertexCount > 1048576 || source.reserved ||
-        (source.flags & ~(RN_TERRAIN_LAYOUT_FINITE_BOUNDS | RN_TERRAIN_LAYOUT_WIREFRAME_GROUPS))) {
+    const bool ordered = (source.flags & RN_TERRAIN_LAYOUT_ORDERED_RANGES) != 0;
+    const uint32_t faces = source.flags >> 8;
+    if ((ordered && (layer != RN_MATERIAL_CUTOUT || (faces >> 21))) || (!ordered && faces) ||
+        ((source.flags & RN_TERRAIN_LAYOUT_COMPACT_POSITION) && layer == RN_MATERIAL_TRANSLUCENT) || layer > RN_MATERIAL_TRANSLUCENT || vertexCount % 4 || vertexCount > 1048576 || source.reserved ||
+        ((source.flags & 255u) & ~(RN_TERRAIN_LAYOUT_FINITE_BOUNDS | RN_TERRAIN_LAYOUT_WIREFRAME_GROUPS | RN_TERRAIN_LAYOUT_ORDERED_RANGES | RN_TERRAIN_LAYOUT_COMPACT_POSITION | RN_TERRAIN_LAYOUT_CUTOUT_FACES))) {
         RADRAY_ERR_LOG("Invalid preanalyzed terrain mesh layout header");
         return false;
     }
@@ -67,6 +99,7 @@ bool BuildPreanalyzedTerrainMeshLayout(
     layout = {};
     layout.VertexCount = vertexCount;
     layout.Layer = layer;
+    layout.SourceOrdered = ordered;
     layout.Minimum.fill(std::numeric_limits<double>::infinity());
     layout.Maximum.fill(-std::numeric_limits<double>::infinity());
     const bool finiteFlag = (source.flags & RN_TERRAIN_LAYOUT_FINITE_BOUNDS) != 0;
@@ -89,20 +122,33 @@ bool BuildPreanalyzedTerrainMeshLayout(
     for (uint32_t g = 0; g < 7; ++g) {
         const uint32_t quads = source.group_quad_counts[g];
         if (quads) {
-            layout.GroupBits[g] = 1u << layout.Ranges.size();
+            const uint32_t face = ordered ? (faces >> (3 * g)) & 7u : g;
+            if (face > 6) return false;
+            layout.GroupBits[face] |= 1u << layout.Ranges.size();
             layout.Ranges.push_back({first, quads * 6, 0});
         }
         first += quads * 6;
     }
-    const bool needsWireframeGroups = layer != RN_MATERIAL_TRANSLUCENT && layout.Ranges.size() > 1;
+    const bool needsWireframeGroups = !ordered && layer != RN_MATERIAL_TRANSLUCENT && layout.Ranges.size() > 1;
     const bool hasWireframeFlag = (source.flags & RN_TERRAIN_LAYOUT_WIREFRAME_GROUPS) != 0;
-    if (needsWireframeGroups) {
+    layout.CutoutFaces = (source.flags & RN_TERRAIN_LAYOUT_CUTOUT_FACES) != 0;
+    if (layout.CutoutFaces && (layer != RN_MATERIAL_CUTOUT || vertexCount > 65536 || hasWireframeFlag))
+        return false;
+    if (needsWireframeGroups || layout.CutoutFaces) {
         const uint64_t expectedBytes = (totalQuads * 3 + 7) / 8;
-        if (!hasWireframeFlag || !source.original_quad_groups || source.original_quad_groups_bytes != expectedBytes) {
+        if ((!hasWireframeFlag && !layout.CutoutFaces) || !source.original_quad_groups || source.original_quad_groups_bytes != expectedBytes) {
             RADRAY_ERR_LOG("Preanalyzed multi-group terrain mesh missing valid wireframe groups");
             return false;
         }
         layout.OriginalQuadGroups.assign(source.original_quad_groups, source.original_quad_groups + expectedBytes);
+        if (layout.CutoutFaces) {
+            if (!ordered && (layout.Ranges.size() != 1 || !layout.GroupBits[6])) return false;
+            for (uint32_t q = 0; q < totalQuads; ++q) {
+                const uint32_t face = QuadFace(layout.OriginalQuadGroups, q);
+                if (face >= 7) return false;
+                ++layout.FaceQuads[face];
+            }
+        }
     } else if (hasWireframeFlag || source.original_quad_groups || source.original_quad_groups_bytes) {
         RADRAY_ERR_LOG("Unexpected wireframe group payload on single-group or translucent terrain mesh");
         return false;
@@ -110,14 +156,22 @@ bool BuildPreanalyzedTerrainMeshLayout(
     return true;
 }
 
-bool WriteQuadIndices(std::span<radray::byte> destination, uint32_t vertexCount) noexcept {
-    if (vertexCount % 4 || destination.size() != uint64_t(vertexCount / 4) * 24) return false;
+namespace {
+template <class Index>
+bool WriteQuadStream(std::span<radray::byte> destination, uint32_t vertexCount) noexcept {
+    if (vertexCount % 4 || destination.size() != uint64_t(vertexCount / 4) * 6 * sizeof(Index)) return false;
     for (uint32_t q = 0; q < vertexCount / 4; ++q) {
         const uint32_t v = q * 4;
-        const radray::array<uint32_t, 6> quad{v, v + 1, v + 2, v + 2, v + 3, v};
-        std::memcpy(destination.data() + size_t(q) * 24, quad.data(), 24);
+        const radray::array<Index, 6> quad{Index(v), Index(v + 1), Index(v + 2), Index(v + 2), Index(v + 3), Index(v)};
+        std::memcpy(destination.data() + size_t(q) * sizeof(quad), quad.data(), sizeof(quad));
     }
     return true;
+}
+}  // namespace
+
+bool WriteQuadIndices(std::span<radray::byte> destination, uint32_t vertexCount, uint32_t indexStride) noexcept {
+    if (indexStride == 2 && vertexCount <= uint32_t{UINT16_MAX} + 1) return WriteQuadStream<uint16_t>(destination, vertexCount);
+    return indexStride == 4 && WriteQuadStream<uint32_t>(destination, vertexCount);
 }
 
 namespace {
@@ -152,7 +206,7 @@ bool VisitGroupedQuads(const TerrainMeshLayout& layout, Visitor visit) noexcept 
 
 bool WriteOriginalQuadMap(std::span<uint32_t> destination, const TerrainMeshLayout& layout) noexcept {
     if (layout.VertexCount % 4 || destination.size() != layout.VertexCount / 4) return false;
-    if (layout.Ranges.size() <= 1) {
+    if (layout.SourceOrdered || layout.Ranges.size() <= 1) {
         std::iota(destination.begin(), destination.end(), 0u);
         return true;
     }
@@ -172,6 +226,20 @@ bool WriteWireframeIndices(std::span<radray::byte> destination, const TerrainMes
     if (destination.size() != count * 4) return false;
     if (!count) return true;
     if (layout.Ranges.size() <= 1) return WriteQuadIndices(destination, layout.VertexCount);
+    if (layout.SourceOrdered) {
+        size_t cursor = 0;
+        for (size_t r = 0; r < layout.Ranges.size(); ++r) {
+            if (!(mask & (1u << r))) continue;
+            const auto& range = layout.Ranges[r];
+            for (uint32_t i = 0; i < range.Count / 6; ++i) {
+                const uint32_t v = (range.First / 6 + i) * 4;
+                const radray::array<uint32_t, 6> quad{v, v + 1, v + 2, v + 2, v + 3, v};
+                std::memcpy(destination.data() + cursor, quad.data(), sizeof(quad));
+                cursor += sizeof(quad);
+            }
+        }
+        return cursor == destination.size();
+    }
     size_t output = 0;
     return VisitGroupedQuads(layout, [&](uint32_t, uint32_t packed, uint32_t groupBit) {
                if (!(groupBit & mask)) return true;

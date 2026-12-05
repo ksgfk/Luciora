@@ -436,6 +436,46 @@ class TerrainResidencyTest {
         }
     }
     @Test
+    void idleTrimWaitsForEvictionCommitAndPreservesActiveInstanceSlot() {
+        try (var frame = new NativeFrameBuffer()) {
+            var residency = new TerrainResidency();
+            var c = capture();
+            residency.reset(c.epoch);
+            var sections = new SectionPayload[4096];
+            for (int i = 0; i < sections.length; i++) {
+                sections[i] = mesh(112);
+                put(c, i, sections[i], i * 16, 1, 1);
+            }
+            residency.prepare(c, frame);
+            residency.commit();
+            assertEquals(sections.length, residency.residentCount());
+            SectionPayload kept = null;
+            for (var section : sections) {
+                if (section.instanceSlot == 0)
+                    kept = section;
+                else
+                    residency.pendingRemovals.add(section);
+            }
+            assertNotNull(kept);
+            c.clear();
+            residency.prepare(c, frame);
+            var eviction = residency.stageCommit();
+            for (int i = 0; i < 125; i++)
+                assertFalse(residency.trimLowUse(0));
+            eviction.submitted().run();
+            for (int i = 0; i < 119; i++)
+                assertFalse(residency.trimLowUse(0));
+            assertTrue(residency.trimLowUse(0));
+            assertEquals(0, kept.instanceSlot);
+            assertEquals(1, residency.residentCount());
+            put(c, 0, kept, 0, 1, 1);
+            residency.prepare(c, frame);
+            assertEquals(1, descriptor(frame).get(JAVA_INT, 304));
+            assertEquals(0, descriptor(frame).get(JAVA_LONG, 312));
+            residency.commit();
+        }
+    }
+    @Test
     void releasedVerticesKeepTransparentIndexValidationAndOwnedSnapshots() {
         var source = ByteBuffer.allocate(128);
         source.position(8).limit(120);
@@ -456,7 +496,10 @@ class TerrainResidencyTest {
             bytes.putInt(0, 0);
             assertNotNull(snapshot.directBuffer());
             var copied = new int[snapshot.count];
-            snapshot.directBuffer().asIntBuffer().get(copied);
+            var view = snapshot.directBuffer();
+            assertEquals(stride * values.length, view.remaining());
+            for (int i = 0; i < copied.length; ++i)
+                copied[i] = stride == 2 ? Short.toUnsignedInt(view.getShort()) : view.getInt();
             assertArrayEquals(values, copied);
             snapshot.releaseBuffer();
             assertNull(snapshot.directBuffer());
@@ -512,14 +555,81 @@ class TerrainResidencyTest {
         source.flip();
         var mesh = new MeshPayload(TerrainCapture.epoch(), source, 1);
         try {
-            assertArrayEquals(new int[] {0, 0, 0, 0, 0, 0, order.length}, mesh.uploadLayout().groupQuadCounts);
-            assertEquals(NativeFrameBuffer.LAYOUT_FLAG_FINITE_BOUNDS, mesh.layoutFlags);
+            assertArrayEquals(new int[] {1, 1, 1, 0, 0, 0, 0}, mesh.uploadLayout().groupQuadCounts);
+            assertEquals(NativeFrameBuffer.LAYOUT_FLAG_FINITE_BOUNDS | NativeFrameBuffer.LAYOUT_FLAG_COMPACT_POSITION | NativeFrameBuffer.LAYOUT_FLAG_ORDERED_RANGES | ((5 | 2 << 6) << 8), mesh.layoutFlags);
             assertNull(mesh.uploadLayout().originalQuadGroups);
             var vertices = mesh.directVertices();
             for (int i = 0; i < order.length; ++i)
-                assertEquals(0x12340000 + order[i], vertices.getInt(i * 112 + 12));
+                assertEquals(0x12340000 + order[i], vertices.getInt(i * 96 + 8));
         } finally {
             mesh.releaseVertices();
+        }
+    }
+
+    @Test
+    void interleavedCutoutClassifiesCanonicalQuadsAndKeepsCompilerVertexIds() {
+        int quads = 48;
+        var source = ByteBuffer.allocate(quads * 112).order(ByteOrder.nativeOrder());
+        for (int q = 0; q < quads; q++)
+            source.put(makeQuad(q % 6, q));
+        source.flip();
+        for (boolean canonical : new boolean[] {true, false}) {
+            var mesh = new MeshPayload(TerrainCapture.epoch(), source, 1, canonical);
+            try {
+                assertEquals(canonical, (mesh.layoutFlags & NativeFrameBuffer.LAYOUT_FLAG_CUTOUT_FACES) != 0);
+                assertEquals(canonical, (mesh.layoutFlags & NativeFrameBuffer.LAYOUT_FLAG_COMPACT_POSITION) != 0);
+                var vertices = mesh.directVertices();
+                for (int q = 0; q < quads; q++)
+                    assertEquals(0x12340000 + q % 6, vertices.getInt(q * (canonical ? 96 : 112) + (canonical ? 8 : 12)));
+            } finally {
+                mesh.releaseVertices();
+            }
+        }
+    }
+
+    @Test
+    void supersededSortStaysReadableUntilTheRecordedViewReleasesIt() {
+        var mesh = new MeshPayload(TerrainCapture.epoch(), ByteBuffer.wrap(makeQuad(0, 0)), 2);
+        var first = indices(mesh, 0, 1, 2, 2, 3, 0);
+        var second = indices(mesh, 0, 2, 3, 0, 1, 2);
+        mesh.replaceIndices(first);
+        var pinned = first.pin();
+        try {
+            mesh.replaceIndices(second);
+            assertFalse(first.canPin());
+            assertTrue(second.canPin());
+            assertEquals(1, pinned.getAtIndex(JAVA_INT, 1));
+        } finally {
+            first.unpin();
+            second.releaseBuffer();
+            mesh.releaseVertices();
+        }
+        assertNull(first.directBuffer());
+    }
+
+    @Test
+    void compactPositionsRoundTripAndFallbackForOneInexactOrSubnormalValue() {
+        assertPositionLayout(0);
+        assertPositionLayout(1);
+    }
+    private void assertPositionLayout(int mode) {
+        for (float x : new float[] {-0.0f, 0.125f, 65504.0f, 1.00001f, Float.MIN_NORMAL, Float.NaN}) {
+            var source = ByteBuffer.wrap(makeQuad(0, x)).order(ByteOrder.nativeOrder());
+            var mesh = new MeshPayload(TerrainCapture.epoch(), source, mode, true);
+            boolean packed = x == 0 || x == 0.125f || x == 65504.0f;
+            try {
+                var vertices = mesh.directVertices();
+                assertEquals(packed ? 96 : 112, vertices.remaining());
+                for (int v = 0; v < 4; ++v) {
+                    int at = v * (packed ? 24 : 28);
+                    float decoded = packed ? Float.float16ToFloat(vertices.getShort(at)) : vertices.getFloat(at);
+                    assertEquals(Float.floatToRawIntBits(x), Float.floatToRawIntBits(decoded));
+                    assertEquals(source.getLong(v * 28 + 12), vertices.getLong(at + (packed ? 8 : 12)));
+                    assertEquals(source.getLong(v * 28 + 20), vertices.getLong(at + (packed ? 16 : 20)));
+                }
+            } finally {
+                mesh.releaseVertices();
+            }
         }
     }
 

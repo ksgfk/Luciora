@@ -110,6 +110,7 @@ class NativeTerrainOverrideTest {
                 assertTrue(RayniumGpuDevice.hasResidentTerrain(pipeline), backend + " " + policy);
                 compareMinecraftAllocations(device);
                 var frame = NativeTestSupport.solidFrame(NativeRenderer.nextFrameId());
+                frame.compactPositions = policy == NativeRenderer.SubmissionMode.INDIRECT;
                 frame.fadeNowMs = 1500;
                 frame.fadeDurationMs = 1000;
                 // The -Z quad is first in Minecraft order and second in the packed mesh. The override reflects it across X.

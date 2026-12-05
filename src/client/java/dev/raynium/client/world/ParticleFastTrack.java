@@ -33,20 +33,39 @@ public final class ParticleFastTrack {
     public static final class PreparedLayers {
         public final IdentityHashMap<SingleQuadParticle.Layer, StagedVertexBuffer.Draw> draws;
         public final IdentityHashMap<SingleQuadParticle.Layer, AbstractTexture> textures;
-        public final IdentityHashMap<SingleQuadParticle.Layer, CompactLayerBatch> compact;
-
-        public PreparedLayers() {
-            draws = new IdentityHashMap<>();
-            textures = new IdentityHashMap<>();
-            compact = new IdentityHashMap<>();
-        }
+        private final IdentityHashMap<SingleQuadParticle.Layer, CompactLayerBatch> multiple;
+        private CompactLayerBatch single;
 
         public PreparedLayers(int fallbackLayers, int compactLayers) {
-            // Vanilla and executeGroup use hash-table iteration for draw order. Keep its layout for nonempty draw maps.
             draws = fallbackLayers == 0 ? new IdentityHashMap<>(0) : new IdentityHashMap<>();
-            compact = compactLayers == 0 ? new IdentityHashMap<>(0) : new IdentityHashMap<>();
             textures = new IdentityHashMap<>(fallbackLayers);
+            multiple = compactLayers > 1 ? new IdentityHashMap<>() : null;
         }
+
+        public CompactLayerBatch batch(SingleQuadParticle.Layer layer, int slices) {
+            if (multiple == null) {
+                if (single == null)
+                    single = new CompactLayerBatch(layer, slices);
+                return single;
+            }
+            var batch = multiple.get(layer);
+            if (batch == null) {
+                batch = new CompactLayerBatch(layer, slices);
+                multiple.put(layer, batch);
+            }
+            return batch;
+        }
+
+        public void execute(RenderPass pass, @Nullable OitStage stage) {
+            if (multiple == null) {
+                if (single != null)
+                    single.execute(pass, stage);
+            } else {
+                for (var batch : multiple.values())
+                    batch.execute(pass, stage);
+            }
+        }
+
     }
 
     public static boolean isLayerEligible(RayniumGpuDevice device, SingleQuadParticle.Layer layer, boolean useOit) {
@@ -122,7 +141,7 @@ public final class ParticleFastTrack {
         private int[] sliceCounts;
         private int sliceCount;
         private int particleCount;
-        private @Nullable CommandTape uploadedTape;
+        private long uploadedTapeId;
         private long uploadedOffset;
 
         public CompactLayerBatch(SingleQuadParticle.Layer layer) {
@@ -167,7 +186,7 @@ public final class ParticleFastTrack {
             if (particleCount <= 0)
                 return;
             CommandTape tape = RayniumGpuDevice.activeTape(renderPass);
-            if (uploadedTape != tape) {
+            if (uploadedTapeId != tape.id()) {
                 long totalBytes = (long)particleCount * INSTANCE_BYTES;
                 long offset = tape.reserveInstanceUpload(totalBytes, 8);
                 MemorySegment dst = tape.instanceUploadSlice(offset, totalBytes);
@@ -177,7 +196,7 @@ public final class ParticleFastTrack {
                     packParticlesToSegment(sliceFloats[s], sliceInts[s], count, dst, dstByteOffset);
                     dstByteOffset += (long)count * INSTANCE_BYTES;
                 }
-                uploadedTape = tape;
+                uploadedTapeId = tape.id();
                 uploadedOffset = offset;
             }
             RenderPipeline targetPipeline;

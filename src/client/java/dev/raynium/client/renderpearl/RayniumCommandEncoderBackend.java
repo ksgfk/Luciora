@@ -13,6 +13,7 @@ import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import dev.raynium.bridge.NativeBuffer;
 import dev.raynium.bridge.NativeRenderer;
 import dev.raynium.bridge.NativeTexture;
+import dev.raynium.diagnostics.BatchSubmitEvent;
 import dev.raynium.diagnostics.RayniumTelemetry;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
@@ -74,6 +75,8 @@ final class RayniumCommandEncoderBackend implements CommandEncoderBackend, AutoC
         if (activePass != null)
             throw new IllegalStateException("Close the render pass before submission");
         boolean measuring = RayniumTelemetry.isMeasuring();
+        var event = measuring ? new BatchSubmitEvent() : null;
+        if (event != null) event.begin();
         long start = measuring ? System.nanoTime() : 0;
         var submitting = tape;
         memory.seal(submitting);
@@ -85,15 +88,29 @@ final class RayniumCommandEncoderBackend implements CommandEncoderBackend, AutoC
             tape = new CommandTape(renderer, freeViews, freeStorage);
             throw failure;
         }
+        long enqueued = measuring ? System.nanoTime() : 0;
+        long reclaimed;
         try (pending) {
             try {
                 pending.reclaimStorage();
+                reclaimed = measuring ? System.nanoTime() : 0;
             } finally {
                 tape = new CommandTape(renderer, freeViews, freeStorage);
             }
+            long rotated = measuring ? System.nanoTime() : 0;
             if (measuring)
-                RayniumTelemetry.onBatchSubmitted(renderer, pending.sequence(), sealed - start, System.nanoTime() - sealed);
+                RayniumTelemetry.onBatchSubmitted(renderer, pending.sequence(), sealed - start, rotated - sealed);
+            long publishing = measuring ? System.nanoTime() : 0;
             pending.publish();
+            if (event != null) {
+                event.sequence = pending.sequence();
+                event.enqueue = enqueued - sealed;
+                event.nativeEnqueue = pending.nativeEnqueueNs();
+                event.reclaim = reclaimed - enqueued;
+                event.nextTape = rotated - reclaimed;
+                event.publish = System.nanoTime() - publishing;
+                event.commit();
+            }
         }
     }
 

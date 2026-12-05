@@ -25,10 +25,20 @@ abstract class RenderSectionIndicesMixin {
         var payload = section.layers[2];
         var snapshot = payload.copyIndices(source, mesh.getSectionDraw(layer).indexType().bytes);
         UberGpuBuffer.UploadCallback<CompiledSectionMesh> adopted = value -> {
-            payload.indices = snapshot;
-            TerrainCapture.recordDirtyIndices(section);
+            if (TerrainCapture.active() && section.epoch == TerrainCapture.epoch() && ((PayloadOwner)(Object)value).raynium$payload() == section) {
+                payload.replaceIndices(snapshot);
+                TerrainCapture.recordDirtyIndices(section);
+            } else {
+                snapshot.releaseBuffer();
+            }
             callback.bufferHasBeenUploaded(value);
         };
-        return original.call(buffer, allocationKey, adopted, source);
+        try {
+            return original.call(buffer, allocationKey, adopted, source);
+        } catch (RuntimeException | Error failure) {
+            if (payload.indices != snapshot)
+                snapshot.releaseBuffer();
+            throw failure;
+        }
     }
 }

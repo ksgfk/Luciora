@@ -21,9 +21,14 @@ public final class WorldResources implements RayniumGpuDevice.WorldResources {
     }
 
     @Override
-    public void retire() {
+    public void drainClosed(CommandTape tape) {
+        terrain.drainClosed(tape);
+    }
+
+    @Override
+    public void retire(NativeRenderer renderer, CommandTape tape) {
         TerrainCapture.invalidate();
-        terrain.retire();
+        terrain.retire(renderer, tape);
     }
 
     @Override

@@ -7,7 +7,7 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
 import dev.raynium.client.world.ParticleFastTrack;
 import dev.raynium.client.world.ParticleFastTrack.PreparedLayers;
-import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Reference2IntArrayMap;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.Minecraft;
@@ -44,7 +44,7 @@ abstract class QuadParticleFeatureMixin {
             return;
         boolean useOit = Minecraft.getInstance().gameRenderer.useImprovedTransparency();
         // Vanilla has three atlases per transparency mode. A negative count vetoes the whole layer.
-        var slices = new Reference2IntOpenHashMap<SingleQuadParticle.Layer>(3);
+        var slices = new Reference2IntArrayMap<SingleQuadParticle.Layer>(3);
         for (QuadParticleFeatureRenderer.Submit submit : submits) {
             QuadParticleRenderState particles = submit.particles();
             if (particles.isEmpty())
@@ -93,11 +93,7 @@ abstract class QuadParticleFeatureMixin {
                 AbstractTexture texture = context.textureManager().getTexture(layer.textureAtlasLocation());
                 int sliceCount = slices.getOrDefault(layer, -1);
                 if (sliceCount >= 0) {
-                    var batch = prepared.compact.get(layer);
-                    if (batch == null) {
-                        batch = new ParticleFastTrack.CompactLayerBatch(layer, sliceCount);
-                        prepared.compact.put(layer, batch);
-                    }
+                    var batch = prepared.batch(layer, sliceCount);
                     batch.setTexture(texture);
                     ((ParticleFastTrack.RawParticleAccess)(Object)particles).raynium$appendCompactLayer(layer, batch);
                 } else {
@@ -129,11 +125,8 @@ abstract class QuadParticleFeatureMixin {
         if (raynium$compactGroups == null || groupIndex >= raynium$compactGroups.size())
             return;
         var group = raynium$compactGroups.get(groupIndex);
-        if (group == null || group.compact.isEmpty())
-            return;
-        for (ParticleFastTrack.CompactLayerBatch batch : group.compact.values()) {
-            batch.execute(renderPass, stage);
-        }
+        if (group != null)
+            group.execute(renderPass, stage);
     }
 
     @Inject(method = "finishExecute", at = @At("TAIL"))

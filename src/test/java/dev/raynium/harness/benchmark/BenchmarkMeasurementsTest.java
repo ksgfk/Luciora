@@ -18,11 +18,11 @@ class BenchmarkMeasurementsTest {
         var m = new BenchmarkMeasurements(4097);
         var timings = new long[17];
         for (int i = 0; i < 4097; ++i) {
-            m.frame(i, i, 0, 0, timings);
+            m.frame(i, i, 0, 0, timings, 0);
             m.gpu(i);
         }
         assertThrows(IllegalStateException.class, () -> m.gpu(0));
-        assertThrows(IllegalStateException.class, () -> m.frame(0, 0, 0, 0, timings));
+        assertThrows(IllegalStateException.class, () -> m.frame(0, 0, 0, 0, timings, 0));
         var stats = m.finish(directory);
         assertEquals(4097, stats.getAsJsonObject("gpuFrameNs").get("samples").getAsInt());
         assertTrue(Files.readAllLines(directory.resolve("frames.csv")).getLast().startsWith("4096,4096,"));
@@ -34,13 +34,13 @@ class BenchmarkMeasurementsTest {
         long[] nativeTimes = new long[17];
         nativeTimes[1] = 400_000;
         nativeTimes[16] = 2_000_000;
-        measurements.frame(0, 1, 3_000_000, 0, nativeTimes);
+        measurements.frame(0, 1, 3_000_000, 0, nativeTimes, 0);
         var stats = measurements.finish(directory);
         assertEquals(2.0, stats.getAsJsonObject("nativeSyncWaitNs").get("p50Ms").getAsDouble());
         assertEquals(0.4, stats.getAsJsonObject("nativeCallNs").get("p50Ms").getAsDouble());
         var lines = Files.readAllLines(directory.resolve("frames.csv"));
-        assertTrue(lines.get(0).endsWith(",nativeSyncWaitNs"));
-        assertTrue(lines.get(1).endsWith(",2000000"));
+        int column = Arrays.asList(lines.getFirst().split(",")).indexOf("nativeSyncWaitNs");
+        assertEquals("2000000", lines.get(1).split(",")[column]);
     }
     @Test
     void lateBatchesFillTheOwningFrameAndExcludePartiallyMeasuredGpuTime(@TempDir Path directory) throws Exception {
@@ -48,7 +48,7 @@ class BenchmarkMeasurementsTest {
         long[] times = new long[17];
         Arrays.fill(times, -1);
         try (var arena = Arena.ofConfined()) {
-            int stride = 216;
+            int stride = 224;
             var records = arena.allocate(3L * stride, 8);
             for (int i = 0; i < 3; ++i) {
                 var entry = records.asSlice((long)stride * i, stride);
@@ -62,14 +62,15 @@ class BenchmarkMeasurementsTest {
                 entry.set(ValueLayout.JAVA_LONG, 104, 21 + i); // bind_calls
                 entry.set(ValueLayout.JAVA_LONG, 112, 31 + i); // vertex_capacity
             }
+            records.set(ValueLayout.JAVA_LONG, stride + 216L, 9000);
             measurements.expect(1);
             measurements.expect(2);
-            measurements.frame(0, 1, 2, 3, times);
+            measurements.frame(0, 1, 2, 3, times, 1000);
             measurements.expect(3);
             measurements.receive(records.asSlice(0, stride));
             measurements.receive(records.asSlice(stride, stride));
             measurements.receive(records.asSlice(2L * stride, stride));
-            measurements.frame(1, 1, 2, 3, times);
+            measurements.frame(1, 1, 2, 3, times, 0);
         }
         var stats = measurements.finish(directory);
         assertEquals(1, stats.getAsJsonObject("gpuFrameNs").get("samples").getAsInt());
@@ -79,6 +80,8 @@ class BenchmarkMeasurementsTest {
         assertEquals("300", lines.get(2).split(",")[6]);
         var header = Arrays.asList(lines.getFirst().split(","));
         var firstFrame = lines.get(1).split(",");
+        assertEquals("8000", firstFrame[header.indexOf("inputToPresentNs")]);
+        assertEquals("-1", lines.get(2).split(",")[header.indexOf("inputToPresentNs")]);
         assertEquals("23", firstFrame[header.indexOf("terrainDrawRecords")]);
         assertEquals("43", firstFrame[header.indexOf("geometryAndPostBindCalls")]);
         assertEquals("32", firstFrame[header.indexOf("terrainVertexCapacityBytes")]);

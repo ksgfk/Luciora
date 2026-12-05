@@ -138,6 +138,12 @@ public final class CommandTape implements AutoCloseable {
             used = position;
         }
         MemorySegment append(long bytes) {
+            long at = reserve(bytes);
+            return storage.asSlice(at, bytes);
+        }
+        long reserve(long bytes) {
+            if (bytes < 0)
+                throw new IllegalArgumentException("Negative stream reservation");
             long size = Math.addExact(used, bytes);
             if (size > storage.byteSize()) {
                 long doubled = storage.byteSize() <= Long.MAX_VALUE / 2 ? storage.byteSize() * 2 : Long.MAX_VALUE;
@@ -151,18 +157,19 @@ public final class CommandTape implements AutoCloseable {
                     throw failure;
                 }
                 if (used > 0)
-                    replacement.asSlice(0, used).copyFrom(storage.asSlice(0, used));
+                    MemorySegment.copy(storage, 0, replacement, 0, used);
                 if (arena != null)
                     arena.close();
                 arena = nextArena;
                 storage = replacement;
             }
-            var result = storage.asSlice(used, bytes);
+            long result = used;
             used = size;
             return result;
         }
         MemorySegment slice(long offset, long bytes) {
-            return contents().asSlice(offset, bytes);
+            Objects.checkFromIndexSize(offset, bytes, used);
+            return storage.asSlice(offset, bytes);
         }
         MemorySegment contents() {
             return used == 0 ? MemorySegment.NULL : storage.asSlice(0, used);
@@ -190,6 +197,9 @@ public final class CommandTape implements AutoCloseable {
     }
     private static final AtomicLong NEXT_TAPE_ID = new AtomicLong(1);
     private final long tapeId = NEXT_TAPE_ID.getAndIncrement();
+    public long id() {
+        return tapeId;
+    }
     private final NativeRenderer renderer;
     private final BatchSubmission submission;
     private final ArrayDeque<Storage> freeStorage;
@@ -310,8 +320,8 @@ public final class CommandTape implements AutoCloseable {
         long size = (long)pitch * (target.height - 1) + row;
         if (pitch < row || pixels.byteSize() < size)
             throw new IllegalArgumentException("Invalid upload row pitch or size");
-        long offset = storage.uploads.used;
-        storage.uploads.append(size).copyFrom(pixels.asSlice(0, size));
+        long offset = storage.uploads.reserve(size);
+        MemorySegment.copy(pixels, 0, storage.uploads.storage, offset, size);
         var entry = command(4, 56, target);
         entry.set(JAVA_INT, 40, pitch);
         entry.set(JAVA_INT, 44, 0);
@@ -716,8 +726,8 @@ public final class CommandTape implements AutoCloseable {
         long mask = (long)alignment - 1L;
         long aligned = (storage.instanceUploads.used + mask) & ~mask;
         if (aligned > storage.instanceUploads.used)
-            storage.instanceUploads.append(aligned - storage.instanceUploads.used);
-        storage.instanceUploads.append(bytes);
+            storage.instanceUploads.reserve(aligned - storage.instanceUploads.used);
+        storage.instanceUploads.reserve(bytes);
         return aligned;
     }
     public MemorySegment instanceUploadSlice(long offset, long bytes) {
@@ -876,7 +886,8 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_LONG, 8, pool.handle());
         entry.set(JAVA_INT, 16, index);
         entry.set(JAVA_INT, 20, 0);
-        storage.queryWrites.append(16).copyFrom(entry.asSlice(8, 16));
+        long queryAt = storage.queryWrites.reserve(16);
+        MemorySegment.copy(entry, 8, storage.queryWrites.storage, queryAt, 16);
         retain(pool);
         pool.written(index, submission);
     }
@@ -928,8 +939,11 @@ public final class CommandTape implements AutoCloseable {
                     if (freeStorage == null)
                         storage.close();
                 }
-                if (presentation != null)
-                    presentation.run();
+                var present = presentation;
+                presentation = null;
+                surface = null;
+                if (present != null)
+                    present.run();
             } else
                 close();
             return result;
@@ -941,6 +955,9 @@ public final class CommandTape implements AutoCloseable {
     private void release() {
         finalized = true;
         var owned = storage;
+        presentation = null;
+        surface = null;
+        terrainEvent = null;
         releaseViews();
         for (int i = 0; i < owned.references.size(); ++i)
             owned.references.get(i).releaseRecording();

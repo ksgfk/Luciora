@@ -18,13 +18,14 @@ final class TerrainFixture extends NativeRenderer.Frame {
     List<Visible> visible = List.of();
     List<Instance> instances = List.of();
     int[] logicalDrawIds;
+    boolean compactPositions;
     long[] removedMeshes = {};
     MemorySegment marshal(NativeFrameBuffer buffer) {
         var payloads = new ArrayList<MeshPayload>(meshes.size());
         try {
             long bytes = 0;
             for (var mesh : meshes) {
-                var payload = new MeshPayload(epoch, ByteBuffer.wrap(mesh.vertices), mesh.layer);
+                var payload = new MeshPayload(epoch, ByteBuffer.wrap(mesh.vertices), mesh.layer, compactPositions);
                 payloads.add(payload);
                 if (payload.vertexCount != mesh.vertexCount)
                     throw new IllegalArgumentException("Vertex count mismatch");

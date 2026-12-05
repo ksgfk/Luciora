@@ -1,7 +1,9 @@
 package dev.raynium.client.terrain;
 
 import dev.raynium.bridge.NativeRenderer;
+import dev.raynium.diagnostics.TerrainFrameEvent;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -16,10 +18,27 @@ import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 public final class TerrainCapture {
     private static final long TIME_ORIGIN_MS = Util.getMillis();
+    /** Removing membership before reading the current state lets a concurrent change enqueue again. */
+    private static final class Changes<T> {
+        private final ObjectLinkedOpenHashSet<T> pending = new ObjectLinkedOpenHashSet<>();
+        synchronized void add(T value) {
+            pending.add(value);
+        }
+        synchronized T poll() {
+            return pending.isEmpty() ? null : pending.removeFirst();
+        }
+        synchronized boolean isEmpty() {
+            return pending.isEmpty();
+        }
+        synchronized void clear() {
+            pending.clear();
+        }
+    }
     private static final class Events {
         final long epoch;
-        final ConcurrentLinkedQueue<SectionRenderDispatcher.RenderSection> sections = new ConcurrentLinkedQueue<>();
-        final ConcurrentLinkedQueue<SectionPayload> removed = new ConcurrentLinkedQueue<>(), indices = new ConcurrentLinkedQueue<>();
+        final Changes<SectionRenderDispatcher.RenderSection> sections = new Changes<>();
+        final ConcurrentLinkedQueue<SectionPayload> removed = new ConcurrentLinkedQueue<>();
+        final Changes<SectionPayload> indices = new Changes<>();
         volatile boolean trackingSections;
         Events(long epoch) {
             this.epoch = epoch;
@@ -50,6 +69,7 @@ public final class TerrainCapture {
         double camX, camY, camZ;
         boolean hasExplicitDistKeys;
         boolean fastReused, partialRefresh;
+        int lowUseFrames;
         int count;
         long epoch;
         final NativeRenderer.Frame frame = new NativeRenderer.Frame();
@@ -62,6 +82,9 @@ public final class TerrainCapture {
             int capacity = payloads.length;
             while (capacity < needed)
                 capacity = Math.multiplyExact(capacity, 2);
+            resize(capacity);
+        }
+        private void resize(int capacity) {
             candidateStamp = Arrays.copyOf(candidateStamp, capacity);
             payloads = Arrays.copyOf(payloads, capacity);
             indices = Arrays.copyOf(indices, capacity);
@@ -116,6 +139,16 @@ public final class TerrainCapture {
                 Arrays.fill(indices, size, count, null);
             }
             count = size;
+        }
+        void trimIdle() {
+            if (payloads.length > 1024 && count <= payloads.length / 4) {
+                if (++lowUseFrames == 120) {
+                    resize(Math.max(1024, Integer.highestOneBit(Math.max(1, count * 2 - 1)) * 2));
+                    uploadCandidates.trim();
+                    lowUseFrames = 0;
+                }
+            } else
+                lowUseFrames = 0;
         }
         void clear() {
             finish(0);
@@ -177,21 +210,36 @@ public final class TerrainCapture {
     }
     public static void invalidate() {
         long nextEpoch = events.epoch + 1;
+        idleFrames = 0;
+        DirectUploadPool.changeWorld(nextEpoch);
         events = new Events(nextEpoch);
         bumpVisibleListVersion();
         clear();
         buffer = new Buffer();
     }
-    public static void beginFrame() {
+    private static int idleFrames;
+    static void uploaded() {
+        idleFrames = 0;
+    }
+    public static boolean beginFrame() {
+        buffer.trimIdle();
+        if (++idleFrames == 120) {
+            DirectUploadPool.trimIdle(System.nanoTime());
+            idleFrames = 0;
+        }
         hasProjection = false;
         hasSnapshot = false;
-        if (!capturedSinceBeginFrame) {
+        boolean idle = !capturedSinceBeginFrame;
+        if (idle) {
+            events.trackingSections = false;
             events.sections.clear();
+            events.indices.clear();
             buffer.clear();
             hasWarmSnapshot = false;
             capturedRenderer = null;
         }
         capturedSinceBeginFrame = false;
+        return idle;
     }
     public static void projection(Matrix4f value) {
         if (active()) {
@@ -206,6 +254,16 @@ public final class TerrainCapture {
         var current = events;
         if (active && payload != null && payload.epoch == current.epoch)
             current.removed.add(payload);
+    }
+    static Buffer idleBuffer() {
+        if (hasSnapshot || buffer.count != 0)
+            throw new IllegalStateException("Terrain view is still active");
+        return buffer;
+    }
+    static void releaseUnresidentRemovals() {
+        SectionPayload p;
+        while ((p = events.removed.poll()) != null)
+            p.releaseBuffers();
     }
     public static void drainRemoved(Collection<SectionPayload> target) {
         SectionPayload value;
@@ -241,7 +299,7 @@ public final class TerrainCapture {
         buffer.distances[3] = f.renderDistanceEnd;
         buffer.rgss = options.textureFiltering == TextureFilteringMethod.RGSS;
     }
-    static void capture(LevelRenderer renderer, CameraRenderState camera, OptionsRenderState options, boolean improvedTransparency, long residencyEpoch) {
+    static void capture(LevelRenderer renderer, CameraRenderState camera, OptionsRenderState options, boolean improvedTransparency, long residencyEpoch, TerrainFrameEvent event) {
         if (!active() || !hasProjection)
             return;
         long epoch = epoch();
@@ -272,11 +330,14 @@ public final class TerrainCapture {
         buffer.hasExplicitDistKeys = false;
         buffer.fastReused = false;
         buffer.partialRefresh = false;
+        long lockStart = event == null ? 0 : System.nanoTime();
         dispatcher.lock();
         try {
             var sections = renderer.visibleSections();
             int sectionCount = sections.size();
             buffer.ensureCapacity(sectionCount);
+            if (event != null)
+                event.scannedSections += sectionCount;
             var payloads = buffer.payloads;
             var indices = buffer.indices;
             var originX = buffer.originX;
@@ -301,6 +362,8 @@ public final class TerrainCapture {
                 var translucent = payload.layers[2];
                 var indexSnapshot = translucent == null ? null : translucent.indices;
                 indices[slot] = indexSnapshot;
+                if (payload.uploadedEpoch != residencyEpoch || indexSnapshot != payload.uploadedIndices)
+                    buffer.addCandidate(slot);
                 originX[slot] = origin.getX();
                 originY[slot] = origin.getY();
                 originZ[slot] = origin.getZ();
@@ -309,11 +372,8 @@ public final class TerrainCapture {
             }
         } finally {
             dispatcher.unlock();
-        }
-        for (int slot = 0; slot < count; slot++) {
-            var payload = buffer.payloads[slot];
-            if (payload.uploadedEpoch != residencyEpoch || buffer.indices[slot] != payload.uploadedIndices)
-                buffer.addCandidate(slot);
+            if (event != null)
+                event.captureLock += System.nanoTime() - lockStart;
         }
         buffer.finish(count);
         buffer.epoch = epoch;

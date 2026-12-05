@@ -41,7 +41,7 @@ void CopyView(std::pmr::memory_resource& arena, rn_terrain_view_desc& view) {
     view.meshes = meshes;
     for (auto& mesh : std::span(meshes, view.mesh_count)) {
         if (mesh.vertices && mesh.vertex_count && mesh.vertex_count <= 1048576) {
-            mesh.vertices = Copy(arena, static_cast<const radray::byte*>(mesh.vertices), size_t(mesh.vertex_count) * 28, 8);
+            mesh.vertices = Copy(arena, static_cast<const radray::byte*>(mesh.vertices), size_t(mesh.vertex_count) * (mesh.layout && (mesh.layout->flags & RN_TERRAIN_LAYOUT_COMPACT_POSITION) ? 24 : 28), 8);
         } else {
             mesh.vertices = nullptr;
         }
@@ -59,8 +59,8 @@ void CopyView(std::pmr::memory_resource& arena, rn_terrain_view_desc& view) {
     auto* indices = Copy(arena, view.indices, view.index_count);
     view.indices = indices;
     for (auto& update : std::span(indices, view.index_count)) {
-        if (update.indices && update.count <= (16u << 20)) {
-            update.indices = Copy(arena, update.indices, update.count);
+        if (update.indices && update.count <= (16u << 20) && (update.index_stride == 0 || update.index_stride == 2 || update.index_stride == 4)) {
+            update.indices = Copy(arena, static_cast<const radray::byte*>(update.indices), size_t(update.count) * (update.index_stride == 2 ? 2 : 4), 4);
         } else {
             update.indices = nullptr;
         }
@@ -152,8 +152,10 @@ std::pmr::memory_resource& BatchEnvelope::Memory() noexcept {
 }
 
 bool ValidSurfaceState(const rn_surface_state& state) noexcept {
-    constexpr uint32_t kAllowedFlags = RN_SURFACE_STATE_VISIBLE | RN_SURFACE_STATE_VSYNC | RN_SURFACE_STATE_ALLOW_TEARING | RN_SURFACE_STATE_RECREATE | RN_SURFACE_STATE_HIDDEN;
-    return !state.reserved && !(state.flags & ~kAllowedFlags) && !((state.flags & RN_SURFACE_STATE_VISIBLE) && (state.flags & RN_SURFACE_STATE_HIDDEN));
+    constexpr uint32_t kAllowedFlags = RN_SURFACE_STATE_VISIBLE | RN_SURFACE_STATE_VSYNC | RN_SURFACE_STATE_ALLOW_TEARING | RN_SURFACE_STATE_RECREATE | RN_SURFACE_STATE_HIDDEN | RN_SURFACE_STATE_LOW_LATENCY | RN_SURFACE_STATE_DISABLE_PACING;
+    constexpr uint32_t kLatency = RN_SURFACE_STATE_LOW_LATENCY | RN_SURFACE_STATE_DISABLE_PACING;
+    return (state.back_buffer_count == 0 || state.back_buffer_count == 2 || state.back_buffer_count == 3) &&
+           (state.flags & kLatency) != kLatency && !(state.flags & ~kAllowedFlags) && !((state.flags & RN_SURFACE_STATE_VISIBLE) && (state.flags & RN_SURFACE_STATE_HIDDEN));
 }
 
 bool BatchEnvelope::Freeze(const rn_batch_desc& input) {

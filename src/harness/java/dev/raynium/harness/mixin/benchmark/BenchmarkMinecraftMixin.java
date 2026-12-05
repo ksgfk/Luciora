@@ -14,6 +14,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(Minecraft.class)
 abstract class BenchmarkMinecraftMixin {
+    @Inject(method = "run", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;pollEvents(Lcom/mojang/blaze3d/platform/SDLEventHandler;)V", shift = At.Shift.AFTER))
+    private void rayniumHarness$sampleInput(CallbackInfo callback) {
+        BenchmarkSession.afterInputPoll();
+    }
+
     @WrapOperation(
         method = "renderFrame",
         at = @At(
