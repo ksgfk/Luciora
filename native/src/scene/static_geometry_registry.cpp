@@ -8,6 +8,10 @@
 #include <raynium/abi/exception.h>
 
 namespace raynium {
+bool StaticGeometryRegistry::HasUploads() const noexcept { return !_pendingUploads.empty(); }
+
+bool StaticGeometryRegistry::HasPending() const noexcept { return !_pendingUploads.empty() || !_retired.empty(); }
+
 StaticGeometryRegistry::StaticGeometryRegistry(radray::unique_ptr<radray::VertexBufferPool> vertices) noexcept
     : _vertices(std::move(vertices)) {}
 
@@ -29,15 +33,18 @@ bool StaticGeometryRegistry::Create(radray::gpu::Device& device, radray::unique_
         radray::VertexInputAttribute{0, 12, "TEXCOORD", 1, radray::gpu::VertexFormat::FLOAT32X2},
         radray::VertexInputAttribute{0, 20, "TEXCOORD", 2, radray::gpu::VertexFormat::SNORM8X4},
     };
+    const auto limit = device.GetCapabilities().Limits.MaxBufferSize;
+    const auto capacity = [limit](uint64_t bytes) { return uint32_t((limit ? std::min(bytes, limit) : bytes) / kModelVertexStride); };
     auto vertices = radray::VertexBufferPool::Create(
                         device,
                         {
                             .VertexStride = kModelVertexStride,
-                            .PageVertexCapacity = (16u << 20) / kModelVertexStride,
+                            .PageVertexCapacity = capacity(4u << 20),
                             .AdditionalUsage = radray::gpu::BufferUse::Resource,
                             .Layouts = layouts,
                             .Attributes = attributes,
                             .DebugNamePrefix = "StaticVertices",
+                            .MaxPageVertexCapacity = capacity(16u << 20),
                         })
                         .Release();
     if (!vertices) {
@@ -191,8 +198,12 @@ void StaticGeometryRegistry::FlushPending(radray::FrameSlot& slot, std::pmr::vec
         uploads.push_back(std::move(upload));
     }
     _pendingUploads.clear();
+    RetireGeometry(slot);
+}
+
+void StaticGeometryRegistry::RetireGeometry(radray::FrameSlot& slot) {
     if (!_retired.empty()) {
-        slot.Emplace<radray::vector<radray::VertexBufferSubAllocation>>(std::move(_retired));
+        for (auto& item : _retired) slot.Emplace<radray::VertexBufferSubAllocation>(std::move(item));
         _retired.clear();
     }
 }

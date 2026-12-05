@@ -1,5 +1,7 @@
 package dev.raynium.client.mixin.backend;
 
+import com.mojang.blaze3d.systems.RenderSystem;
+import dev.raynium.client.renderpearl.RayniumGpuDevice;
 import dev.raynium.client.terrain.TerrainCapture;
 import dev.raynium.diagnostics.ClientFrameEvent;
 import net.minecraft.client.Minecraft;
@@ -13,6 +15,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class MinecraftFrameMixin {
     @Unique
     private ClientFrameEvent raynium$frameEvent;
+
+    @Inject(method = "runTick", at = @At("HEAD"))
+    private void raynium$paceBeforeInput(CallbackInfo callback) {
+        if (RenderSystem.tryGetDevice() instanceof RayniumGpuDevice device)
+            device.paceBeforeInput();
+    }
 
     @Inject(method = "renderFrame", at = @At("HEAD"))
     private void raynium$beginFrame(CallbackInfo callback) {

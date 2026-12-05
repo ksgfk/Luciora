@@ -5,11 +5,11 @@
 #include <utility>
 
 #include <radray/logger.h>
-#include <raynium/session/frame_upload.h>
+#include <raynium/graph/frame_upload.h>
 #include <raynium/shader/srp_shader_library.h>
 
 namespace raynium {
-bool OutputPassResources::Accepts(const radray::shader::ShaderFamilyLayoutDesc& family) {
+bool OutputPassResources::Accepts(const radray::shader::ShaderFamilyLayoutDesc& family, bool requireScaling) {
     const auto variant = std::find_if(family.Variants.begin(), family.Variants.end(), [](const auto& v) { return v.Name == "Default"; });
     if (variant == family.Variants.end() || !variant->DXIL || !variant->SPIRV) return false;
     const auto& layout = family.SharedLayout;
@@ -22,6 +22,7 @@ bool OutputPassResources::Accepts(const radray::shader::ShaderFamilyLayoutDesc& 
             if (entry.Name == "SceneColor" && binding.Kind == radray::gpu::BindingKind::Texture) scene = ref;
             if (entry.Name == "OutputParameters" && binding.Kind == radray::gpu::BindingKind::CBuffer &&
                 entry.BufferByteSize >= 16 && entry.BufferByteSize <= 256 && entry.TypeIndex) {
+                if (requireScaling && (entry.BufferByteSize < 32 || !SrpShaderLibrary::HasOutputSizes(family, *entry.TypeIndex))) return false;
                 auto field = radray::shader::FindShaderTypeMember(layout.Types, *entry.TypeIndex, "OutputRegion");
                 if (field && field->AbsoluteOffset == 0 && field->Size == 16 &&
                     field->Kind == radray::shader::ShaderTypeKind::Vector && field->ScalarKind == radray::shader::ShaderScalarKind::SignedInteger)
@@ -40,28 +41,29 @@ bool OutputPassResources::Accepts(const radray::shader::ShaderFamilyLayoutDesc& 
 }
 
 namespace {
-bool SupportsOutputSizes(const SrpMaterialPass& pass) {
-    const auto& asset = *pass.Shader.Get().Get();
-    const auto binding = asset.FindBinding("OutputParameters");
-    if (!binding || !binding->TypeIndex || binding->BufferByteSize < 32) return false;
-    const auto field = radray::shader::FindShaderTypeMember(asset.GetFamilyDesc().SharedLayout.Types, *binding->TypeIndex, "OutputSizes");
-    return field && field->AbsoluteOffset == 16 && field->Size == 16 && field->RowCount == 1 && field->ColumnCount == 4 && field->ElementCount == 1 &&
-           field->Kind == radray::shader::ShaderTypeKind::Vector && field->ScalarKind == radray::shader::ShaderScalarKind::SignedInteger;
+const SrpShaderLibrary::FullscreenPass& ResolveOutput(SrpShaderLibrary& library, const SrpMaterialPass& pass, radray::gpu::TextureFormat format) {
+    const auto variant = pass.FindVariant("Default");
+    const auto* cached = variant ? library.Fullscreen(pass, *variant, format) : nullptr;
+    if (!cached || !cached->OutputGroup) RADRAY_ABORT("Invalid fullscreen output pipeline");
+    return *cached;
 }
 
-void DrawOutput(radray::RDGBuilder& graph, SrpShaderLibrary& shaders, const SrpMaterialPass& pass,
+void DrawOutput(radray::RDGBuilder& graph, const SrpShaderLibrary::FullscreenPass& pass,
                 radray::RDGTextureHandle source, radray::RDGTextureHandle destination, uint32_t width, uint32_t height,
                 uint32_t sourceMip, bool flip, bool sizes) {
     const auto target = *graph.GetTextureDescriptor(destination);
     const radray::array<uint32_t, 8> words{flip ? target.Height : 0, 0, 0, 0,
                                            sizes ? width : 0, sizes ? height : 0, sizes ? target.Width : 0, sizes ? target.Height : 0};
+    const auto alignment = pass.UniformAlignment;
+    const auto bytes = std::max<uint64_t>(sizeof(words), pass.OutputBytes);
+    const auto size = bytes + (alignment - bytes % alignment) % alignment;
     const auto constants = graph.CreateDynamicBuffer(
-        {.MaxSize = 256, .Usage = radray::gpu::BufferUse::CBuffer},
+        {.MaxSize = size, .Usage = radray::gpu::BufferUse::CBuffer},
         radray::RDGUploadSource::Generated(
-            256,
+            size,
             words,
             +[](const radray::array<uint32_t, 8>& constants, radray::RDGUploadWriteContext& ctx) noexcept {
-                std::memset(ctx.Bytes.data(), 0, ctx.Bytes.size());
+                std::fill(ctx.Bytes.begin() + sizeof(constants), ctx.Bytes.end(), radray::byte{});
                 std::memcpy(ctx.Bytes.data(), constants.data(), sizeof(constants));
                 return true;
             }));
@@ -71,16 +73,14 @@ void DrawOutput(radray::RDGBuilder& graph, SrpShaderLibrary& shaders, const SrpM
         uint32_t Height;
         uint32_t Mip;
         radray::RDGBufferHandle Constants;
-        SrpShaderLibrary* Shaders;
-        const SrpMaterialPass* Pass;
-        radray::gpu::TextureFormat Format;
+        const SrpShaderLibrary::FullscreenPass* Pass;
         radray::gpu::GraphicsPipelineState* Pipeline{};
         uint32_t Group{};
         radray::gpu::ShaderParameterSet* Parameters{};
     };
     graph.AddRasterPass(
              "Raynium Output",
-             Data{source, target.Width, target.Height, sourceMip, constants, &shaders, &pass, target.Format},
+             Data{source, target.Width, target.Height, sourceMip, constants, &pass},
              +[](const Data& data, radray::RDGRasterPassContext& context) noexcept {
                  auto& encoder = context.GetEncoder();
                  encoder.SetViewport({0, 0, float(data.Width), float(data.Height), 0, 1});
@@ -97,36 +97,18 @@ void DrawOutput(radray::RDGBuilder& graph, SrpShaderLibrary& shaders, const SrpM
                                                                   .Usage = radray::gpu::TextureViewUsage::Resource,
                                                               });
                  if (!view) return false;
-                 radray::shared_ptr<radray::gpu::BindingGroupLayout> group;
-                 uint32_t sceneId = 0, parametersId = 1;
-                 const auto* pass = data.Pass;
-                 const auto* asset = pass->Shader.Get().Get();
-                 auto scene = asset->FindBinding("SceneColor");
-                 auto parameters = asset->FindBinding("OutputParameters");
-                 if (!scene || !parameters || scene->Kind != radray::gpu::BindingKind::Texture ||
-                     parameters->Kind != radray::gpu::BindingKind::CBuffer || parameters->BufferByteSize > 256 ||
-                     scene->Reference.GroupSlot != parameters->Reference.GroupSlot) return false;
-                 const auto variant = pass->FindVariant("Default");
-                 if (!variant) return false;
-                 auto layout = data.Shaders->Layout(*pass, *variant).Release();
-                 if (!layout) return false;
-                 data.Group = scene->Reference.GroupSlot;
-                 group = layout->GetGroupLayout(data.Group).Release();
-                 sceneId = scene->Reference.BindingId;
-                 parametersId = parameters->Reference.BindingId;
-                 radray::GraphicsPsoKey key{};
-                 key.Shader = pass->Shader.GetHandle();
-                 key.Variant = *variant;
-                 key.ExplicitLayout = std::move(layout);
-                 key.Primitive.Cull = radray::gpu::CullMode::None;
-                 key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(data.Format));
-                 data.Pipeline = data.Shaders->Graphics(key).Get();
-                 if (!group || !data.Pipeline) return false;
+                 const auto& cached = *data.Pass;
+                 const auto scene = cached.SceneColor;
+                 const auto parameters = cached.OutputParameters;
+                 const auto sceneId = scene.BindingId;
+                 const auto parametersId = parameters.BindingId;
+                 data.Group = scene.GroupSlot;
+                 data.Pipeline = cached.Pipeline;
                  const radray::TransientParameterBinding bindings[]{
                      {sceneId, 0, view.Get()},
                      FrameConstantBinding(parametersId, context.ResolveBuffer(data.Constants)),
                  };
-                 data.Parameters = context.GetSlot().AcquireParameterSet(group, bindings).Get();
+                 data.Parameters = context.GetSlot().AcquireParameterSet(cached.OutputGroup, bindings).Get();
                  return data.Parameters != nullptr;
              })
         .ReadBuffer(constants, radray::gpu::BufferState::CBuffer)
@@ -150,15 +132,16 @@ void OutputPassResources::AddPass(
     if (!pass) pass = fallback;
     if (!pass) RADRAY_ABORT("Missing output shader");
     const auto target = *graph.GetTextureDescriptor(destination);
-    const bool sizes = SupportsOutputSizes(*pass);
+    const auto& cached = ResolveOutput(shaders, *pass, target.Format);
+    const bool sizes = cached.OutputSizes;
     if (!sizes && (width != target.Width || height != target.Height)) {
-        const auto* scaler = shaders.OutputScaler();
-        if (!scaler) RADRAY_ABORT("Cannot load the built-in output scaler");
+        const auto& scaler = ResolveOutput(shaders, *fallback, target.Format);
+        if (!scaler.OutputSizes) RADRAY_ABORT("Cannot load the built-in output scaler");
         auto intermediate = graph.CreateTexture({.Dim = radray::gpu::TextureDimension::Dim2D, .Width = width, .Height = height, .DepthOrArraySize = 1, .MipLevels = 1, .SampleCount = 1, .Format = target.Format, .Usage = radray::gpu::TextureUse::RenderTarget | radray::gpu::TextureUse::Resource});
-        DrawOutput(graph, shaders, *pass, source, intermediate, width, height, sourceMip, flip, false);
-        DrawOutput(graph, shaders, *scaler, intermediate, destination, width, height, 0, false, true);
+        DrawOutput(graph, cached, source, intermediate, width, height, sourceMip, flip, false);
+        DrawOutput(graph, scaler, intermediate, destination, width, height, 0, false, true);
         return;
     }
-    DrawOutput(graph, shaders, *pass, source, destination, width, height, sourceMip, flip, sizes);
+    DrawOutput(graph, cached, source, destination, width, height, sourceMip, flip, sizes);
 }
 }  // namespace raynium

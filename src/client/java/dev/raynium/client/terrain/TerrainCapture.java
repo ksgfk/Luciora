@@ -177,7 +177,6 @@ public final class TerrainCapture {
     }
     public static void invalidate() {
         long nextEpoch = events.epoch + 1;
-        DirectUploadPool.retire(nextEpoch);
         events = new Events(nextEpoch);
         bumpVisibleListVersion();
         clear();

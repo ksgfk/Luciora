@@ -17,20 +17,14 @@ public final class DirectUploadPool {
     static final long MAX_POOLED_BYTES = 64L * 1024 * 1024;
     private static final ByteBuffer EMPTY = ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder());
     @SuppressWarnings("unchecked")
-    private final ConcurrentLinkedQueue<ByteBuffer>[] buckets = new ConcurrentLinkedQueue[MAX_SHIFT - MIN_SHIFT + 1];
+    private final ConcurrentLinkedQueue<ByteBuffer>[] buckets = (ConcurrentLinkedQueue<ByteBuffer>[]) new ConcurrentLinkedQueue<?>[MAX_SHIFT - MIN_SHIFT + 1];
     private final AtomicLong pooledBytes = new AtomicLong();
 
-    private static volatile DirectUploadPool current = new DirectUploadPool(1);
-    private final long epoch;
-    private DirectUploadPool(long epoch) {
-        this.epoch = epoch;
+    private static volatile DirectUploadPool current = new DirectUploadPool();
+    private DirectUploadPool() {
         for (int i = 0; i < buckets.length; i++) {
             buckets[i] = new ConcurrentLinkedQueue<>();
         }
-    }
-
-    static void retire(long epoch) {
-        current = new DirectUploadPool(epoch);
     }
 
     static int bucketIndex(int requiredBytes) {
@@ -40,13 +34,13 @@ public final class DirectUploadPool {
         return ceilShift - MIN_SHIFT;
     }
 
-    static ByteBuffer acquire(int requiredBytes, long epoch) {
+    static ByteBuffer acquire(int requiredBytes) {
         var pool = current;
         if (requiredBytes < 0)
             throw new IllegalArgumentException("Negative direct upload buffer size: " + requiredBytes);
         if (requiredBytes == 0)
             return EMPTY;
-        if (requiredBytes > MAX_BUCKET_BYTES || epoch != pool.epoch) {
+        if (requiredBytes > MAX_BUCKET_BYTES) {
             return ByteBuffer.allocateDirect(requiredBytes).order(ByteOrder.nativeOrder());
         }
         int bucket = bucketIndex(requiredBytes);
@@ -63,10 +57,8 @@ public final class DirectUploadPool {
         return fresh;
     }
 
-    static void release(ByteBuffer buffer, long epoch) {
+    static void release(ByteBuffer buffer) {
         var pool = current;
-        if (epoch != pool.epoch)
-            return;
         if (buffer == null || !buffer.isDirect() || buffer.isReadOnly())
             return;
         int cap = buffer.capacity();
@@ -89,6 +81,6 @@ public final class DirectUploadPool {
     }
 
     static void clearForTests() {
-        retire(TerrainCapture.epoch());
+        current = new DirectUploadPool();
     }
 }

@@ -55,6 +55,7 @@ import org.lwjgl.sdl.SDLVideo;
 @Tag("native")
 @Tag("vulkan-surface-fault")
 class VulkanSurfaceFaultTest {
+    private final TextureReadbacks readbacks = new TextureReadbacks();
     @TempDir
     Path directory;
     private static final int LOST = -4, SUBOPTIMAL = 1000001003, OUT_OF_DATE = -1000001004, SURFACE_LOST = -1000000000;
@@ -147,7 +148,7 @@ class VulkanSurfaceFaultTest {
             batch.addPooledView(storage, NativeTestSupport.solidFrame(1));
             var region = new CommandTape.Region(texture, 0, 0, 0, 0, 8, 4);
             batch.clearColor(region, 1, 0, 0, 1);
-            batch.captureColor(region, 73);
+            readbacks.copy(renderer, batch, region, 73);
             batch.writeTimestamp(pool, 0);
             batch.blitToSurface(texture, 0, chain.state());
             var encoder = device.createCommandEncoder();
@@ -166,7 +167,7 @@ class VulkanSurfaceFaultTest {
                     assertTrue(shadow.handle() > 0);
                     assertTrue(rotated.handle() > 0);
                 }
-                assertTrue(renderer.pollCapture(73).isEmpty());
+                assertTrue(readbacks.take(renderer, 73).isEmpty());
                 assertTrue(pool.getValue(0).isEmpty());
                 assertFalse(fence.awaitCompletion(0));
                 var next = device.currentBatch();
@@ -176,7 +177,7 @@ class VulkanSurfaceFaultTest {
                 assertTrue(fence.awaitCompletion(-1));
                 release.join();
                 assertTrue(pool.getValue(0).isPresent());
-                assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(73).orElseThrow().rgba()[0]));
+                assertEquals(255, Byte.toUnsignedInt(readbacks.take(renderer, 73).orElseThrow().rgba()[0]));
                 assertSame(storage, device.currentBatch().acquireViewStorage(true));
                 assertFalse(mesh.hasVertices());
                 assertNull(indices.directBuffer());
@@ -187,7 +188,7 @@ class VulkanSurfaceFaultTest {
     @Test
     void reloadsMaterialsWhilePreviousDrawIsHeldOnGpu() throws Throwable {
         try (var arena = Arena.ofConfined()) {
-            NativeShaderResourcesTest.checkInFlightReload(directory, NativeEnvironment.Backend.VULKAN, NativeShaderResourcesTest.queueGate(arena));
+            new NativeShaderResourcesTest().checkInFlightReload(directory, NativeEnvironment.Backend.VULKAN, NativeShaderResourcesTest.queueGate(arena));
         }
     }
 
@@ -219,6 +220,7 @@ class VulkanSurfaceFaultTest {
             try (var gate = new WorkerGate(arena, 5)) {
                 var probe = Probe.load(arena);
                 var submitted = new AtomicInteger();
+                first.clearColor(new CommandTape.Region(output, 0, 0, 0, 0, 4, 2), 0, 0, 0, 1);
                 first.onSubmitted(submitted::incrementAndGet);
                 first.submit();
                 long deadline = System.nanoTime() + 5_000_000_000L;
@@ -262,14 +264,14 @@ class VulkanSurfaceFaultTest {
                         pass.draw(3, 1, 0, 0);
                         pass.writeTimestamp(queries, 0);
                     }
-                    device.currentBatch().captureColor(new CommandTape.Region((NativeTexture)texture, 0, 0, 0, 0, 4, 2), 99);
+                    readbacks.copy(renderer, device.currentBatch(), new CommandTape.Region((NativeTexture)texture, 0, 0, 0, 0, 4, 2), 99);
                     var release = gate.releaseDuring("enqueueFrame");
                     encoder.submit();
                     release.join();
                     vertices.close();
                     renderer.flush();
                     assertTrue(queries.getValue(0).isPresent());
-                    var bytes = renderer.pollCapture(99).orElseThrow().rgba();
+                    var bytes = readbacks.take(renderer, 99).orElseThrow().rgba();
                     assertEquals(32, bytes.length);
                     var pixels = ByteBuffer.wrap(bytes).order(ByteOrder.nativeOrder());
                     for (int i = 0; i < 8; ++i)
@@ -315,7 +317,7 @@ class VulkanSurfaceFaultTest {
                     frame.meshes = List.of(new TerrainFixture.Mesh(9, NativeRenderPearlTest.terrainQuad(128), 8, 0));
                     var view = second.addView(pooled, frame.marshal(external));
                     TerrainTestPass.record(second, view, color, depth, atlas, light);
-                    second.captureColor(region, 61);
+                    readbacks.copy(renderer, second, region, 61);
                     var release = gate.releaseDuring("enqueueFrame");
                     encoder.submit();
                     release.join();
@@ -324,7 +326,7 @@ class VulkanSurfaceFaultTest {
                 }
             }
             renderer.flush();
-            var rgba = renderer.pollCapture(61).orElseThrow().rgba();
+            var rgba = readbacks.take(renderer, 61).orElseThrow().rgba();
             var pixels = ByteBuffer.wrap(rgba).order(ByteOrder.nativeOrder()).asIntBuffer();
             assertEquals(32, pixels.remaining());
             while (pixels.hasRemaining())
@@ -348,7 +350,7 @@ class VulkanSurfaceFaultTest {
             bytes.set(JAVA_INT, 0, 17);
             tape.writeBuffer(read, 0, bytes.asSlice(0, 4));
             tape.clearColor(region, 1, 0, 0, 1);
-            tape.captureColor(region, 19);
+            readbacks.copy(renderer, tape, region, 19);
             tape.writeTimestamp(pool, 0);
             tape.blitToSurface(texture, 0, chain.state());
             var completed = new AtomicInteger();
@@ -357,8 +359,13 @@ class VulkanSurfaceFaultTest {
             gate.await();
             assertEquals(0, renderer.waitSubmit(1, 0).completedSequence());
             assertTrue(pool.getValue(0).isEmpty());
-            assertTrue(renderer.pollCapture(19).isEmpty());
+            assertTrue(readbacks.take(renderer, 19).isEmpty());
             assertEquals(0, completed.get());
+            // The worker is still inside Present. Prepare has already returned the
+            // borrowed storage and made room for one more packet.
+            var queued = renderer.submitFrame(MemorySegment.NULL, MemorySegment.NULL, null);
+            assertEquals(1, queued.progress().consumed());
+            assertEquals(0, queued.progress().submitted());
             var bad = arena.allocate(8, 8);
             bad.set(JAVA_INT, 0, -1);
             bad.set(JAVA_INT, 4, 8);
@@ -367,7 +374,7 @@ class VulkanSurfaceFaultTest {
             release.join();
             assertEquals(1, completed.get());
             assertTrue(pool.getValue(0).isPresent());
-            assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(19).orElseThrow().rgba()[0]));
+            assertEquals(255, Byte.toUnsignedInt(readbacks.take(renderer, 19).orElseThrow().rgba()[0]));
             try (var map = read.slice().map(true, false)) {
                 assertEquals(17, map.data().getInt(0));
             }
@@ -381,8 +388,7 @@ class VulkanSurfaceFaultTest {
         PREPARE_IMAGE(2),
         QUEUE_SUBMIT(3),
         PRESENT_LOST(4),
-        OLD_FENCE(1),
-        PRESENT_ERROR(4);
+        OLD_FENCE(1);
         final int operation;
         Failure(int operation) {
             this.operation = operation;
@@ -426,16 +432,13 @@ class VulkanSurfaceFaultTest {
                     surface.blitFromTexture(encoder, view);
                     batch.onSubmitted(committed::incrementAndGet);
                 }
-                boolean genericError = fault == Failure.PRESENT_ERROR;
-                probe.inject(fault.operation, genericError ? -1 : LOST);
+                probe.inject(fault.operation, LOST);
                 if (fault == Failure.OLD_FENCE) {
                     assertThrows(GpuDeviceLossException.class, () -> oldFence.awaitCompletion(-1));
-                } else if (genericError) {
-                    assertThrows(IllegalStateException.class, () -> { encoder.submit(); renderer.flush(); });
                 } else {
                     assertThrows(GpuDeviceLossException.class, () -> { encoder.submit(); renderer.flush(); });
                 }
-                boolean presented = fault == Failure.PRESENT_LOST || genericError;
+                boolean presented = fault == Failure.PRESENT_LOST;
                 boolean acquired = fault != Failure.BEGIN_FRAME && fault != Failure.OLD_FENCE;
                 assertEquals(1, probe.count(0));
                 assertEquals(acquired ? 1 : 0, probe.count(1));
@@ -447,8 +450,7 @@ class VulkanSurfaceFaultTest {
                 if (fault == Failure.OLD_FENCE)
                     probe.inject(6, 0);
             }
-            if (fault != Failure.PRESENT_ERROR)
-                assertEquals(1, probe.count(3));
+            assertEquals(1, probe.count(3));
         }
     }
 
@@ -528,7 +530,7 @@ class VulkanSurfaceFaultTest {
             gate.set(runtime, true);
             try {
                 try (var tape = new CommandTape(renderer)) {
-                    tape.captureColor(region, 211);
+                    readbacks.copy(renderer, tape, region, 211);
                     tape.writeTimestamp(pool, 0);
                     assertEquals(7, tape.submit().sequence());
                 }
@@ -546,14 +548,37 @@ class VulkanSurfaceFaultTest {
                 assertEquals(15, progress.get(JAVA_LONG, 0));
                 assertEquals(15, progress.get(JAVA_LONG, 8));
                 assertEquals(6, progress.get(JAVA_LONG, 16));
-                assertTrue(renderer.pollCapture(211).isEmpty());
+                assertTrue(readbacks.take(renderer, 211).isEmpty());
                 assertTrue(pool.getValue(0).isEmpty());
             } finally {
                 gate.set(runtime, false);
             }
             assertTrue(renderer.awaitSubmission(15, 5_000_000_000L));
             assertTrue(pool.getValue(0).isPresent());
-            assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(211).orElseThrow().rgba()[0]));
+            assertEquals(255, Byte.toUnsignedInt(readbacks.take(renderer, 211).orElseThrow().rgba()[0]));
+        }
+    }
+
+    @Test
+    void windowOutputBatchesBindingsAndSignalsOneCompletionFence() throws Throwable {
+        var payload = NativeTestSupport.locate(directory);
+        try (var arena = Arena.ofConfined();
+             var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+             var window = new NativeWindowSurfaceTest.Window(); var output = window.attach(renderer, PresentMode.IMMEDIATE)) {
+            var probe = Probe.load(arena);
+            assertTrue(NativeTestSupport.blit(renderer, output));
+            try {
+                probe.inject(10, 0);
+                assertTrue(NativeTestSupport.blit(renderer, output));
+                assertEquals(1, probe.count(0), "SceneColor and OutputParameters must share one descriptor update");
+                probe.inject(11, 0);
+                assertTrue(NativeTestSupport.blit(renderer, output));
+                assertEquals(1, probe.count(6), "Single queue submission");
+                assertEquals(1, probe.count(0), "One nonzero timeline signal");
+            } finally {
+                probe.inject(0, 0);
+            }
         }
     }
 
@@ -573,6 +598,11 @@ class VulkanSurfaceFaultTest {
                 probe.inject(0, 0);
                 var resized = new NativeRenderer.SurfaceState(width, state.height() + 20, state.flags());
                 for (int frame = 1; frame <= 4; frame++) {
+                    // Fixed-extent WSI consults the actual client area at reconfiguration.
+                    if (frame == 3) {
+                        assertTrue(SDLVideo.SDL_SetWindowSize(window.handle, width, resized.height()));
+                        assertTrue(window.probe.syncWindow());
+                    }
                     try (var offscreen = new CommandTape(renderer); var visible = new CommandTape(renderer)) {
                         offscreen.clearColor(new CommandTape.Region(image, 0, 0, 0, 0, 8, 4), 0, 1, 0, 1);
                         offscreen.submit();
@@ -727,18 +757,18 @@ class VulkanSurfaceFaultTest {
                 probe.inject(9, 1);
                 try {
                     old.clearColor(region, 1, 0, 0, 1);
-                    old.captureColor(region, 81);
+                    readbacks.copy(renderer, old, region, 81);
                     long previous = TerrainTestPass.submitMeasured(old);
                     renderer.flush();
                     var callbacks = new AtomicInteger();
                     pending.clearColor(region, 0, 1, 0, 1);
-                    pending.captureColor(region, 82);
+                    readbacks.copy(renderer, pending, region, 82);
                     pending.onCompleted(callbacks::incrementAndGet);
                     long seq;
                     boolean flushing = fault == TailFault.DEVICE_LOST_DURING_FLUSH;
                     if (fault == TailFault.READBACK_MAP) {
                         // The first reservation reuses the previous batch's staging buffer. The second needs a new mapping.
-                        pending.captureColor(region, 83);
+                        readbacks.copy(renderer, pending, region, 83);
                         probe.inject(8, -5);
                         seq = TerrainTestPass.submitMeasured(pending);
                         assertThrows(IllegalStateException.class, () -> renderer.awaitSubmission(seq, -1));
@@ -774,12 +804,9 @@ class VulkanSurfaceFaultTest {
                     var measured = new ArrayList<Long>(1);
                     renderer.drainTelemetry(record -> measured.add(record.get(ValueLayout.JAVA_LONG, 0)));
                     assertEquals(List.of(previous), measured);
-                    if (fault == TailFault.READBACK_MAP) {
-                        assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(81).orElseThrow().rgba()[0]));
-                    } else {
-                        assertThrows(IllegalStateException.class, () -> renderer.pollCapture(81));
-                    }
-                    assertThrows(IllegalStateException.class, () -> renderer.pollCapture(82));
+                    // The previous transfer published CPU bytes before the terminal failure.
+                    assertEquals(255, Byte.toUnsignedInt(readbacks.take(renderer, 81).orElseThrow().rgba()[0]));
+                    assertThrows(IllegalStateException.class, () -> readbacks.take(renderer, 82));
                 } finally {
                     probe.inject(9, 0);
                     probe.inject(0, 0);
@@ -791,10 +818,10 @@ class VulkanSurfaceFaultTest {
                      var retry = new CommandTape(healthy)) {
                     var region = new CommandTape.Region(target, 0, 0, 0, 0, 8, 4);
                     retry.clearColor(region, 0, 0, 1, 1);
-                    retry.captureColor(region, 82);
+                    readbacks.copy(healthy, retry, region, 82);
                     retry.submit();
                     healthy.flush();
-                    assertEquals(255, Byte.toUnsignedInt(healthy.pollCapture(82).orElseThrow().rgba()[2]));
+                    assertEquals(255, Byte.toUnsignedInt(readbacks.take(healthy, 82).orElseThrow().rgba()[2]));
                 }
             }
         }
@@ -873,12 +900,12 @@ class VulkanSurfaceFaultTest {
             try (var tape = new CommandTape(renderer)) {
                 chain.resize(96, 48, PresentMode.IMMEDIATE);
                 tape.clearColor(region, 0, 1, 0, 1);
-                tape.captureColor(region, 53);
+                readbacks.copy(renderer, tape, region, 53);
                 tape.blitToSurface(image, 0, chain.state());
                 tape.submit();
                 assertEquals(1, renderer.flush().presented());
                 assertTrue(probe.count(4) > 0);
-                assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(53).orElseThrow().rgba()[1]));
+                assertEquals(255, Byte.toUnsignedInt(readbacks.take(renderer, 53).orElseThrow().rgba()[1]));
             } finally {
                 probe.inject(7, 0);
             }
@@ -910,7 +937,7 @@ class VulkanSurfaceFaultTest {
             probe.inject(4, SUBOPTIMAL);
             var region = new CommandTape.Region(color, 0, 0, 0, 0, 8, 4);
             tape.clearColor(region, 0, 1, 0, 1);
-            tape.captureColor(region, 67);
+            readbacks.copy(renderer, tape, region, 67);
             tape.blitToSurface(color, 0, chain.state());
             try (var gate = new WorkerGate(arena, 3)) {
                 tape.submit();
@@ -919,7 +946,7 @@ class VulkanSurfaceFaultTest {
                 assertEquals(0, probe.count(2));
                 assertTrue(SDLVideo.SDL_HideWindow(window.handle));
                 window.pump();
-                assertFalse(window.surface.presentable().getAsBoolean());
+                assertFalse(window.probe.isPresentable());
             }
             var afterHide = renderer.flush();
             assertEquals(1, probe.count(2));
@@ -927,7 +954,7 @@ class VulkanSurfaceFaultTest {
                 assertEquals(presented + 1, afterHide.presented());
             else
                 assertTrue(afterHide.presented() == presented || afterHide.presented() == presented + 1);
-            assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(67).orElseThrow().rgba()[1]));
+            assertEquals(255, Byte.toUnsignedInt(readbacks.take(renderer, 67).orElseThrow().rgba()[1]));
 
             probe.inject(0, 0);
             window.show();
@@ -960,7 +987,7 @@ class VulkanSurfaceFaultTest {
             var blit = arena.allocateFrom(ValueLayout.JAVA_LONG, (24L << 32) | 6, color.handle(), 0);
             var empty = MemorySegment.NULL;
             var visible = new NativeRenderer.SurfaceState(640, 360, NativeRenderer.SurfaceState.VISIBLE);
-            var hidden = new NativeRenderer.SurfaceState(640, 360, 0);
+            var hidden = new NativeRenderer.SurfaceState(640, 360, NativeRenderer.SurfaceState.HIDDEN);
             probe.inject(4, SURFACE_LOST);
             assertTrue(renderer.submitFrame(blit, empty, empty, visible, MemorySegment.NULL, false, false).success());
             assertEquals(0, (int)renderer.bindings.flushRenderer.invokeExact(handle, result));
@@ -995,6 +1022,7 @@ class VulkanSurfaceFaultTest {
         ACQUIRE_SUBOPTIMAL(5, SUBOPTIMAL),
         ACQUIRE_OUT_OF_DATE(5, OUT_OF_DATE),
         ACQUIRE_SURFACE_LOST(5, SURFACE_LOST),
+        PRESENT_OUT_OF_HOST_MEMORY(4, -1),
         PRESENT_OUT_OF_DATE(4, OUT_OF_DATE),
         PRESENT_SURFACE_LOST(4, SURFACE_LOST);
         final int operation, status;
@@ -1048,8 +1076,9 @@ class VulkanSurfaceFaultTest {
                         encoder.submit();
                         renderer.flush();
                         assertEquals(pass == 0 ? 1 : 0, probe.count(0));
-                        assertEquals(1, probe.count(1));
-                        assertEquals(pass == 0 && fault.operation == 5 && fault.status < 0 ? 0 : 1, probe.count(2));
+                        boolean retry = pass == 0 && fault == Recovery.ACQUIRE_OUT_OF_DATE && window.surface.type() != NativeSurface.Type.WAYLAND;
+                        assertEquals(retry ? 2 : 1, probe.count(1));
+                        assertEquals(pass == 0 && fault.operation == 5 && fault.status < 0 && !retry ? 0 : 1, probe.count(2));
                         assertTrue(fence.awaitCompletion(-1));
                         assertTrue(queries.getValue(0).isPresent());
                         try (var mapped = read.slice().map(true, false)) {

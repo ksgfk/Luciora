@@ -9,6 +9,7 @@ import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.raynium.bridge.NativeTexture;
+import dev.raynium.bridge.TextureReadbacks;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
@@ -19,6 +20,7 @@ import org.joml.Vector4f;
 
 /** Captures pixels from the game's currently compiled pipeline and the batch's named output pass. */
 final class ShadowReloadProbe {
+    private static final TextureReadbacks readbacks = new TextureReadbacks();
     private static final int USAGE = GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC | GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING;
 
     private static ByteBuffer bytes(int size) {
@@ -69,15 +71,15 @@ final class ShadowReloadProbe {
                 pass.drawIndexed(6, 1, 0, 0, 0);
             }
             var tape = device.currentBatch();
-            tape.captureColor(new CommandTape.Region(image, 0, 0, 0, 0, 1, 1), shadowId);
+            readbacks.copy(device.nativeRenderer(), tape, new CommandTape.Region(image, 0, 0, 0, 0, 1, 1), shadowId);
             tape.blitMaterial(output, "raynium:output", "raynium:immediate", 0, "Default", List.of(new CommandTape.BlitTexture("SceneColor", red)),
                               List.of(new CommandTape.BlitConstants("OutputParameters", new byte[16])));
-            tape.captureColor(new CommandTape.Region(output, 0, 0, 0, 0, 1, 1), outputId);
+            readbacks.copy(device.nativeRenderer(), tape, new CommandTape.Region(output, 0, 0, 0, 0, 1, 1), outputId);
         }
     }
 
     static void check(RayniumGpuDevice device, long id, int rgb) {
-        byte[] actual = device.nativeRenderer().pollCapture(id).orElseThrow().rgba();
+        byte[] actual = readbacks.take(device.nativeRenderer(), id).orElseThrow().rgba();
         int pixel = (Byte.toUnsignedInt(actual[0]) << 16) | (Byte.toUnsignedInt(actual[1]) << 8) | Byte.toUnsignedInt(actual[2]);
         if (pixel != rgb || Byte.toUnsignedInt(actual[3]) != 255)
             throw new AssertionError("capture " + id + ": expected RGB " + Integer.toHexString(rgb) + ", got " + Integer.toHexString(pixel));

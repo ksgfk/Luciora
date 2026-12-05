@@ -7,6 +7,8 @@ public final class WorldModelCaptureScope {
     private WorldModelCaptureScope() {}
 
     public static void enter() {
+        if (depth == 0)
+            RetainedModelManager.drainGc();
         ++depth;
     }
     public static void exit() {

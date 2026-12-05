@@ -143,14 +143,13 @@ class NativeWindowSurfaceTest {
             this.mode = mode;
         }
         NativeRenderer.SurfaceState state() {
-            boolean visible = window.surface.presentable().getAsBoolean();
+            boolean visible = window.probe.isPresentable() && window.probe.pixelSize() != null;
             int flags = switch (mode) {
                 case FIFO -> NativeRenderer.SurfaceState.VSYNC;
                 case IMMEDIATE -> NativeRenderer.SurfaceState.ALLOW_TEARING;
                 default -> 0;
             };
-            if (visible)
-                flags |= NativeRenderer.SurfaceState.VISIBLE;
+            flags |= visible ? NativeRenderer.SurfaceState.VISIBLE : NativeRenderer.SurfaceState.HIDDEN;
             if (visible && wasHidden && window.surface.type() == NativeSurface.Type.WAYLAND)
                 flags |= NativeRenderer.SurfaceState.RECREATE;
             wasHidden = !visible;
@@ -287,7 +286,7 @@ class NativeWindowSurfaceTest {
                     SDLVideo.SDL_SyncWindow(window.handle);
                     window.pump();
                     // A Wayland compositor may require user activation to unminimize a toplevel.
-                    if (wayland && !window.surface.presentable().getAsBoolean())
+                    if (wayland && !window.probe.isPresentable())
                         assertFalse(NativeTestSupport.blit(renderer, chain));
                     else {
                         window.resize(chain, PresentMode.IMMEDIATE);

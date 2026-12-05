@@ -96,7 +96,7 @@ bool Valid(const SrpShaderPack& pack) {
         if (!bindings.emplace(stage.Family, stage.Variant, uint32_t(pack.Bytecode[stage.Bytecode].Target), uint32_t(stage.Stage)).second)
             return Fail("duplicate stage binding");
     }
-    constexpr radray::array<radray::gpu::ShaderStage, 3> stages{radray::gpu::ShaderStage::Vertex, radray::gpu::ShaderStage::Pixel, radray::gpu::ShaderStage::Compute};
+    constexpr radray::array<radray::gpu::ShaderStage, 3> kStages{radray::gpu::ShaderStage::Vertex, radray::gpu::ShaderStage::Pixel, radray::gpu::ShaderStage::Compute};
     for (uint32_t f = 0; f < pack.Families.size(); ++f) {
         const auto& family = pack.Families[f];
         if (family.Variants.empty()) return Fail("empty family");
@@ -105,8 +105,8 @@ bool Valid(const SrpShaderPack& pack) {
             for (uint32_t t = 0; t < 2; ++t) {
                 const auto& iface = t == 0 ? variant.DXIL : variant.SPIRV;
                 if (!iface) return Fail("missing target interface");
-                for (uint32_t i = 0; i < stages.size(); ++i)
-                    if (iface->Stages.HasFlag(stages[i]) != bindings.contains({f, v, t, i})) return Fail("stage/interface mismatch");
+                for (uint32_t i = 0; i < kStages.size(); ++i)
+                    if (iface->Stages.HasFlag(kStages[i]) != bindings.contains({f, v, t, i})) return Fail("stage/interface mismatch");
             }
         }
     }

@@ -48,7 +48,7 @@ bool VanillaOitFeature::Build(WorldPassBuilder& builder, const rn_world_helpers&
     };
     const auto clouds = [&](TerrainPass phase, std::span<const Target> colors) {
         const auto queue = OitClouds + 100u * (phase - OitBounds);
-        if (!builder.HasQueue(queue) && (phase != OitBounds || !helpers.blit_depth_during_depth_bounds.pipeline)) return true;
+        if (!builder.HasQueue(queue) && (phase != OitBounds || (!builder.HasQueue(OitClouds + 100u) && !builder.HasQueue(OitClouds + 200u)))) return true;
         if (!cloud.View.texture) return false;
         auto* pass = builder.Begin("VanillaOitClouds", colors, &cloud);
         if (!pass || (phase == OitBounds && !builder.AddFullscreen(*pass, helpers.blit_depth_during_depth_bounds)) ||
@@ -68,8 +68,15 @@ bool VanillaOitFeature::Build(WorldPassBuilder& builder, const rn_world_helpers&
     if (!cull || !builder.AddFullscreen(*cull, helpers.oit_depth_bounds_cull)) return false;
     builder.End(*cull);
     if (!clouds(OitBounds, std::span{&culled, 1})) return false;
-    if (water.View.texture && !WaterDepthMask(builder, water, helpers)) return false;
 
+    // Water is read-only during bounds, but the mask also samples main depth.
+    // A depth-writing cull or feature invalidates the first snapshot.
+    if (water.View.texture) {
+        const auto& depth = helpers.oit_depth_bounds_cull.pipeline->Impl->State.Depth;
+        const bool changed = (depth && depth->DepthWriteEnable) || builder.QueueWritesDepth(OitFeatures) ||
+                             builder.QueueWritesDepth(OitBorder) || builder.QueueWritesDepth(OitWeather);
+        if (changed && !WaterDepthMask(builder, water, helpers)) return false;
+    }
     const rn_world_target inputs[]{culled.View, coefficients[0].View, coefficients[1].View};
     for (auto& coefficient : coefficients) coefficient.Clear = builder.Targets.IsLocal(coefficient);
     if (!stage(OitTransmittance, coefficients, std::span{inputs, 1})) return false;

@@ -9,22 +9,23 @@
 #include <radray/profiler.h>
 #include <radray/types.h>
 #include <raynium/abi/exception.h>
-#include <raynium/session/frame_upload.h>
+#include <raynium/graph/frame_upload.h>
 
 namespace raynium {
+uint64_t ModularFramePipeline::QueueEndNs() const noexcept { return _queueEndNs; }
+
+uint64_t ModularFramePipeline::GraphStartNs() const noexcept { return _graphStartNs; }
+
 ModularFramePipeline::ModularFramePipeline(
     radray::DeviceContext& device,
     radray::unique_ptr<SrpShaderLibrary> shaders,
     radray::unique_ptr<MeshPassResources> resources,
     radray::unique_ptr<MeshPassResources> urpResources,
-    radray::unique_ptr<radray::gpu::Fence> completion,
     bool indirect)
     : RenderGraphFramePipeline(device, 2, 8u << 20),
       _shaders(std::move(shaders)),
       _resources(std::move(resources)),
       _urpResources(std::move(urpResources)),
-      _completion(std::move(completion)),
-      _readback(device.GetDevice(), 4096),
       _indirect(indirect) {}
 
 bool ModularFramePipeline::UsesIndirect() const noexcept {
@@ -40,27 +41,32 @@ MeshPassResources& ModularFramePipeline::Resources() noexcept {
     return *_resources;
 }
 
-void ModularFramePipeline::SetTape(const TerrainFrame& input, FrameTapePlan& tape, bool hasCaptures) noexcept {
+TapeCompiler& ModularFramePipeline::BeginTape(radray::FrameSlot& slot) {
+    auto& tape = _slots[slot.GetIndex()].Tape;
+    if (!tape)
+        tape = radray::make_unique<TapeCompiler>(slot);
+    else
+        tape->Reset();
+    return *tape;
+}
+
+void ModularFramePipeline::SetTape(BatchEnvelope& input, FrameTapePlan& tape, radray::SurfaceFrame& surface, const std::function<void()>& consumed) noexcept {
     _pending = &input;
     _tape = &tape;
-    _hasCaptures = hasCaptures;
+    _surface = &surface;
+    _consumed = &consumed;
 }
 
-void ModularFramePipeline::SetPresentation(radray::SurfacePresenter* presenter, bool offscreen) noexcept {
-    _presenter = presenter;
-    _offscreen = offscreen;
-    _drainPresentQueue = presenter && !offscreen;
+void ModularFramePipeline::OnFramePrepared(radray::FrameSlot&) noexcept {
+    // RDG has copied borrowed uploads and released their sources. Record uses slot-owned data.
+    (*_consumed)();
 }
-
-bool ModularFramePipeline::HasOffscreenWork() const noexcept { return _offscreen; }
 
 void ModularFramePipeline::ClearInput() noexcept {
-    _captureLock = {};
-    _presenter = nullptr;
-    _drainPresentQueue = false;
+    _surface = nullptr;
+    _consumed = nullptr;
     _pending = nullptr;
     _tape = nullptr;
-    _hasCaptures = false;
 }
 
 uint64_t ModularFramePipeline::SubmittedSequence() const noexcept {
@@ -83,21 +89,21 @@ bool ModularFramePipeline::CompileTape(
         meshes,
         terrain,
         resources.Readbacks,
-        [this](uint64_t id, uint32_t width, uint32_t height) { return ReserveCapture(id, width, height); },
         resources.Timestamps);
 }
 
 radray::gpu::FenceStatus ModularFramePipeline::WaitFence(uint64_t sequence, uint64_t timeoutNs) noexcept {
-    return _completion->WaitForStatus(sequence, timeoutNs);
+    return _submissionFence.load(std::memory_order_acquire)->WaitForStatus(sequence, timeoutNs);
 }
 
 uint64_t ModularFramePipeline::SampleFence() const noexcept {
-    return _completion->GetCompletedValue();
+    auto* fence = _submissionFence.load(std::memory_order_acquire);
+    return fence ? fence->GetCompletedValue() : 0;
 }
 
 bool ModularFramePipeline::Create(
     radray::DeviceContext& device,
-    const radray::shared_ptr<const SrpPackSource>& defaults,
+    const radray::shared_ptr<SrpPackSource>& defaults,
     bool indirect,
     radray::unique_ptr<ModularFramePipeline>& out) {
     RADRAY_PROFILE_SCOPE_N("Raynium.Pipeline.Create");
@@ -111,7 +117,7 @@ bool ModularFramePipeline::Create(
         const auto* terrain = library->Builtin("raynium:terrain");
         const auto* outputMaterial = library->Builtin("raynium:output");
         const auto* pass = outputMaterial ? outputMaterial->Find("raynium:immediate", 0) : nullptr;
-        if (!pass || !OutputPassResources::Accepts(pass->Shader.Get()->GetFamilyDesc()) || !terrain ||
+        if (!pass || !OutputPassResources::Accepts(pass->Shader.Get()->GetFamilyDesc(), true) || !terrain ||
             !MeshPassResources::Create(d, *library, *terrain, resources)) {
             RADRAY_ERR_LOG("Default SRP pack lacks a usable output or resident terrain interface");
             return false;
@@ -122,69 +128,13 @@ bool ModularFramePipeline::Create(
             return false;
         }
     }
-    auto completion = d.CreateFence().Release();
-    if (!completion) {
-        RADRAY_ERR_LOG("Cannot create terrain completion fence");
-        return false;
-    }
     out = radray::unique_ptr<ModularFramePipeline>(new ModularFramePipeline(
-        device, std::move(library), std::move(resources), std::move(urpResources), std::move(completion), indirect));
+        device, std::move(library), std::move(resources), std::move(urpResources), indirect));
     return true;
 }
 
 bool ModularFramePipeline::HasInFlightReadbacks(uint64_t sequence) const noexcept {
     return std::ranges::any_of(_slots, [sequence](const auto& slot) { return slot.Readbacks.Sequence() == sequence; });
-}
-
-bool ModularFramePipeline::RegisterCaptures(std::span<const uint64_t> ids, uint64_t sequence) {
-    if (ids.empty()) return true;
-    std::lock_guard lock(_readbackMutex);
-    if (ids.size() > 4096 || _readback.GetActiveRequestCount() + _unreservedCaptures.size() > 4096 - ids.size()) return false;
-    size_t inserted = 0;
-    for (auto id : ids) {
-        if (!id || _readback.HasRequest(id) || !_unreservedCaptures.emplace(id, sequence).second) {
-            for (size_t i = 0; i < inserted; ++i) _unreservedCaptures.erase(ids[i]);
-            return false;
-        }
-        ++inserted;
-    }
-    return true;
-}
-
-bool ModularFramePipeline::ReserveCapture(uint64_t id, uint32_t width, uint32_t height) {
-    std::lock_guard lock(_readbackMutex);
-    auto it = _unreservedCaptures.find(id);
-    if (it == _unreservedCaptures.end()) return false;
-    if (!_readback.ReserveTexture(id, {width, height, radray::gpu::TextureFormat::RGBA8_UNORM, 1})) return false;
-    _unreservedCaptures.erase(it);
-    return true;
-}
-
-void ModularFramePipeline::CancelUnsubmittedCaptures(std::span<const uint64_t> ids) noexcept {
-    std::lock_guard lock(_readbackMutex);
-    for (auto id : ids) _unreservedCaptures.erase(id);
-    _readback.CancelUnsubmitted();
-}
-
-bool ModularFramePipeline::PollCapture(uint64_t id, uint64_t completed, bool open, rn_capture_info& info, void* dst, uint64_t capacity) {
-    std::lock_guard lock(_readbackMutex);
-    if (_unreservedCaptures.contains(id)) {
-        info = {};
-        info.struct_size = sizeof(info);
-        return open;
-    }
-    radray::ReadbackResultInfo result{};
-    const auto status = _readback.Poll(id, completed, result, static_cast<radray::byte*>(dst), capacity);
-    if (status == radray::ReadbackStatus::Ready) {
-        info = {sizeof(info), 1, result.Texture.Width, result.Texture.Height, result.PackedByteSize, uint32_t(result.PackedRowPitch), 0};
-        return true;
-    }
-    if (status == radray::ReadbackStatus::Pending) {
-        info = {};
-        info.struct_size = sizeof(info);
-        return open;
-    }
-    return false;
 }
 
 bool ModularFramePipeline::Collect(
@@ -217,41 +167,33 @@ void ModularFramePipeline::SetupGraph(radray::RDGBuilder& graph, radray::FrameSl
     resources.Timestamps.Reset(graph);
     const auto& limits = slot.GetDevice().GetCapabilities().Limits;
     FrameTextureImports imports{graph, slot, limits};
-    _pending->Uploads->AddUploads(graph, imports, _pending->ShadowWrites);
-    if (_hasCaptures) _captureLock = std::unique_lock(_readbackMutex);
-    const auto backBuffer = _presenter && _presenter->HasAcquiredFrame() ? _presenter->ImportBackBuffer(graph) : radray::RDGTextureHandle{};
-    _tape->Replay(graph, imports, _readback, *_shaders, resources.Timestamps, resources.Readbacks, backBuffer);
+    _pending->Resources.AddUploads(graph, imports, _pending->Shadows);
+    const auto backBuffer = _surface->HasImage() ? _surface->ImportToGraph(graph) : radray::RDGTextureHandle{};
+    _tape->Replay(graph, imports, *_shaders, resources.Timestamps, resources.Readbacks, backBuffer);
     resources.Timestamps.Resolve(graph);
 }
 
 bool ModularFramePipeline::SubmitFrame(radray::FrameSlot& slot, radray::RDGSubmitPlan& plan) noexcept {
-    if (_submitted >= UINT64_MAX - 1) RADRAY_ABORT("Submission sequence exhausted");
-    const auto next = _submitted + 1;
-    plan.AddSignalFence(_completion.get(), next);
+    const auto signal = slot.ReserveCompletionSignal();
+    if (!signal) return false;
+    plan.AddSignalFence(signal->Target, signal->Value);
     {
         RADRAY_PROFILE_SCOPE_N("Raynium.Frame.QueueSubmit");
         if (!slot.GetQueue().Submit(plan.Build())) return false;
     }
-    _submitted = next;
-    _inFlight[slot.GetIndex()] = next;
-    if (_hasCaptures) _readback.MarkSubmitted(_submitted);
-    _captureLock = {};
+    if (!_submitted) _submissionFence.store(signal->Target, std::memory_order_release);
+    _submitted = signal->Value;
     _slots[slot.GetIndex()].Timestamps.Submitted(_submitted);
     _slots[slot.GetIndex()].Readbacks.Submitted(_submitted);
+    for (size_t i = 0; i < _slots.size(); ++i) {
+        if (i != slot.GetIndex()) _slots[i].Readbacks.TrimIdle();
+    }
     if (_measure) _queueEndNs = ClockNs();
     return true;
 }
 
 void ModularFramePipeline::Wait(radray::FrameSlot& slot) noexcept {
-    auto& sequence = _inFlight[slot.GetIndex()];
-    if (!sequence) return;
-    // The current slot was already begun before SetPresentation. A slot wait here is
-    // the scheduler draining for replacement; DXGI may queue work after the RDG fence.
-    if (std::exchange(_drainPresentQueue, false) && slot.GetDevice().GetBackend() == radray::gpu::GpuBackend::D3D12)
-        slot.GetQueue().Wait();
-    else
-        _completion->Wait(sequence);
-    sequence = 0;
+    slot.WaitCompletion();
 }
 
 void ModularFramePipeline::MeasureBatch(radray::FrameSlot& slot, bool enabled, uint64_t packet) {
@@ -264,7 +206,8 @@ void ModularFramePipeline::RecordTelemetry(rn_batch_telemetry report) {
     _inFlightTelemetry.push_back({report, false});
 }
 
-void ModularFramePipeline::OnFrameSlotRetired(radray::FrameSlot&, const radray::RDGGpuTimingSnapshot& snapshot) noexcept {
+void ModularFramePipeline::OnFrameSlotRetired(radray::FrameSlot& slot, const radray::RDGGpuTimingSnapshot& snapshot) noexcept {
+    if (auto& tape = _slots[slot.GetIndex()].Tape) tape->Reset();
     for (auto& item : _inFlightTelemetry) {
         if (item.Report.sequence != snapshot.UserSequence) continue;
         if (snapshot.Status == radray::RDGGpuTimingStatus::Valid) {

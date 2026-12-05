@@ -1,6 +1,7 @@
 #include <raynium/shader/srp_shader_library.h>
 
 #include <algorithm>
+#include <bit>
 
 #include <radray/logger.h>
 #include <radray/runtime/frame_slot.h>
@@ -60,20 +61,70 @@ std::optional<uint32_t> SrpMaterialPass::FindVariant(std::string_view name) cons
     return std::nullopt;
 }
 
+// SHA-256 over the serialized container, including metadata and both backends.
+radray::array<uint32_t, 8> PackDigest(std::span<const radray::byte> bytes) noexcept {
+    constexpr uint32_t kRoundConstants[]{
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+    radray::array<uint32_t, 8> hash{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    const auto compress = [&](const radray::byte* block) {
+        uint32_t w[64]{};
+        for (unsigned i = 0; i < 64; ++i)
+            w[i / 4] |= std::to_integer<uint32_t>(block[i]) << (24 - 8 * (i % 4));
+        for (unsigned i = 16; i < 64; ++i) {
+            const auto x = w[i - 15], y = w[i - 2];
+            w[i] = w[i - 16] + (std::rotr(x, 7) ^ std::rotr(x, 18) ^ (x >> 3)) + w[i - 7] + (std::rotr(y, 17) ^ std::rotr(y, 19) ^ (y >> 10));
+        }
+        auto [a, b, c, d, e, f, g, h] = hash;
+        for (unsigned i = 0; i < 64; ++i) {
+            const auto t = h + (std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25)) + ((e & f) ^ (~e & g)) + kRoundConstants[i] + w[i];
+            const auto u = (std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+            h = g;
+            g = f;
+            f = e;
+            e = d + t;
+            d = c;
+            c = b;
+            b = a;
+            a = t + u;
+        }
+        const radray::array state{a, b, c, d, e, f, g, h};
+        for (unsigned i = 0; i < 8; ++i) hash[i] += state[i];
+    };
+    const uint64_t bits = bytes.size() * 8;
+    while (bytes.size() >= 64) {
+        compress(bytes.data());
+        bytes = bytes.subspan(64);
+    }
+    radray::array<radray::byte, 128> tail{};
+    std::copy(bytes.begin(), bytes.end(), tail.begin());
+    tail[bytes.size()] = radray::byte{0x80};
+    const size_t size = bytes.size() < 56 ? 64 : 128;
+    for (unsigned i = 0; i < 8; ++i) tail[size - 1 - i] = radray::byte((bits >> (8 * i)) & 255);
+    compress(tail.data());
+    if (size > 64) compress(tail.data() + 64);
+    return hash;
+}
+
 SrpShaderLibrary::SrpShaderLibrary(radray::DeviceContext& device)
     : _device(device.GetDevice()),
       // D3D12 starts with an empty driver library. The runtime PSO cache already retains every state created here.
       _nativeCache(_device.GetBackend() == radray::gpu::GpuBackend::D3D12 ? nullptr : device.GetPipelineCache()),
       _layouts(_device), _pipelines(_device, _assets, _layouts, _nativeCache) {}
 
-radray::shared_ptr<const SrpShaderLibrary::CompiledPack> SrpShaderLibrary::ResolvePack(const radray::shared_ptr<const SrpPackSource>& source) {
-    std::erase_if(_packs, [](const auto& pack) { return pack.expired(); });
-    for (const auto& weak : _packs) {
-        if (auto compiled = weak.lock(); compiled && compiled->Source == source) return compiled;
-    }
+radray::shared_ptr<const SrpShaderLibrary::CompiledPack> SrpShaderLibrary::ResolvePack(const radray::shared_ptr<SrpPackSource>& source) {
+    for (const auto& compiled : _packs)
+        if (compiled->Source.lock() == source) return compiled;
+    if (source->Pack.Bytecode.empty()) return {};
 
     const auto& pack = source->Pack;
-    constexpr radray::array stages{radray::gpu::ShaderStage::Vertex, radray::gpu::ShaderStage::Pixel, radray::gpu::ShaderStage::Compute};
+    constexpr radray::array kStages{radray::gpu::ShaderStage::Vertex, radray::gpu::ShaderStage::Pixel, radray::gpu::ShaderStage::Compute};
     const auto backend = _device.GetBackend();
     const auto target = backend == radray::gpu::GpuBackend::Vulkan ? radray::shader::ShaderTarget::SPIRV : radray::shader::ShaderTarget::DXIL;
     radray::vector<radray::ShaderAssetDesc> families(pack.Families.size());
@@ -81,7 +132,7 @@ radray::shared_ptr<const SrpShaderLibrary::CompiledPack> SrpShaderLibrary::Resol
     for (const auto& binding : pack.Stages) {
         const auto& code = pack.Bytecode[binding.Bytecode];
         if (code.Target == target)
-            families[binding.Family].Stages.push_back({binding.Variant, backend, stages[uint32_t(binding.Stage)], binding.Entry, code.Bytes});
+            families[binding.Family].Stages.push_back({binding.Variant, backend, kStages[uint32_t(binding.Stage)], binding.Entry, code.Bytes});
     }
     radray::vector<radray::AssetRef<radray::ShaderAsset>> shaders;
     for (const auto& family : families) {
@@ -106,11 +157,13 @@ radray::shared_ptr<const SrpShaderLibrary::CompiledPack> SrpShaderLibrary::Resol
         if (!compiled->Materials.emplace(shader.Id, std::move(material)).second) return {};
     }
     _packs.push_back(compiled);
+    decltype(source->Pack.Bytecode){}.swap(source->Pack.Bytecode);
     return compiled;
 }
 
-bool SrpShaderLibrary::LoadDefaults(const radray::shared_ptr<const SrpPackSource>& source) {
+bool SrpShaderLibrary::LoadDefaults(const radray::shared_ptr<SrpPackSource>& source) {
     _defaults = ResolvePack(source);
+    _defaultSource = source;
     return bool(_defaults);
 }
 
@@ -120,26 +173,60 @@ const MaterialArchetype* SrpShaderLibrary::Builtin(std::string_view shader) cons
     return found == _defaults->Materials.end() ? nullptr : &found->second;
 }
 
-const SrpMaterialPass* SrpShaderLibrary::OutputScaler() {
-    if (!_outputScaler) {
-        static constexpr uint8_t bytes[]{
-#include <raynium/output_shader.inc>
-        };
-        auto source = radray::make_shared<SrpPackSource>();
-        if (!ReadSrpShaderPack(std::as_bytes(std::span{bytes}), source->Pack)) return nullptr;
-        _outputScaler = ResolvePack(source);
-        if (!_outputScaler) return nullptr;
-    }
-    return _outputScaler->Materials.at("raynium:output").Find("raynium:immediate", 0);
+bool SrpShaderLibrary::HasOutputSizes(const radray::shader::ShaderFamilyLayoutDesc& family, uint32_t type) {
+    const auto field = radray::shader::FindShaderTypeMember(family.SharedLayout.Types, type, "OutputSizes");
+    return field && field->AbsoluteOffset == 16 && field->Size == 16 && field->RowCount == 1 &&
+           field->ColumnCount == 4 && field->ElementCount == 1 && field->Kind == radray::shader::ShaderTypeKind::Vector &&
+           field->ScalarKind == radray::shader::ShaderScalarKind::SignedInteger;
 }
 
-bool SrpShaderLibrary::Replace(std::span<const radray::shared_ptr<const SrpPackSource>> packs) {
+const SrpShaderLibrary::FullscreenPass* SrpShaderLibrary::Fullscreen(
+    const SrpMaterialPass& pass, uint32_t variant, radray::gpu::TextureFormat format) {
+    const auto id = std::tuple{pass.Shader.GetHandle().Untyped(), variant, format};
+    if (auto it = _fullscreen.find(id); it != _fullscreen.end()) return &it->second;
+    const auto& asset = *pass.Shader.Get();
+    const auto iface = asset.GetVariantInterface(variant);
+    if (!iface || iface->Stages != radray::gpu::ShaderStage::Graphics || !iface->VertexInputs.empty() ||
+        !iface->ActivePushConstants.empty()) return nullptr;
+    FullscreenPass result;
+    result.UniformAlignment = std::max<uint64_t>(1, _device.GetCapabilities().Limits.CBufferOffsetAlignment);
+    result.Layout = Layout(pass, variant).Release();
+    if (!result.Layout) return nullptr;
+    radray::GraphicsPsoKey key{};
+    key.Shader = pass.Shader.GetHandle();
+    key.Variant = variant;
+    key.ExplicitLayout = result.Layout;
+    key.Primitive.Cull = radray::gpu::CullMode::None;
+    key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(format));
+    result.Pipeline = Graphics(key).Get();
+    if (!result.Pipeline) return nullptr;
+    const auto& shared = asset.GetFamilyDesc().SharedLayout;
+    for (const auto& group : shared.Groups) {
+        for (const auto& binding : group.Bindings) {
+            const auto loc = asset.FindBinding(binding.Name);
+            if (!loc || std::ranges::find(iface->ActiveBindings, loc->Reference) == iface->ActiveBindings.end()) continue;
+            result.Bindings.emplace(binding.Name, *loc);
+            if (binding.Name == "SceneColor") result.SceneColor = loc->Reference;
+            if (binding.Name == "OutputParameters") {
+                result.OutputParameters = loc->Reference;
+                result.OutputBytes = loc->BufferByteSize;
+                result.OutputSizes = loc->TypeIndex && loc->BufferByteSize >= 32 && HasOutputSizes(asset.GetFamilyDesc(), *loc->TypeIndex);
+            }
+        }
+    }
+    if (result.Bindings.size() != iface->ActiveBindings.size()) return nullptr;
+    if (result.OutputBytes && result.Bindings.contains("SceneColor") && result.SceneColor.GroupSlot == result.OutputParameters.GroupSlot)
+        result.OutputGroup = result.Layout->GetGroupLayout(result.SceneColor.GroupSlot).Release();
+    return &_fullscreen.emplace(id, std::move(result)).first->second;
+}
+
+bool SrpShaderLibrary::Replace(std::span<const radray::shared_ptr<SrpPackSource>> packs) {
     decltype(_materials) next;
     for (const auto& source : packs) {
         auto pack = ResolvePack(source);
         if (!pack) return false;
         for (const auto& [id, material] : pack->Materials) {
-            radray::shared_ptr<const MaterialArchetype> ref(pack, &material);
+            radray::shared_ptr<const MaterialArchetype> ref(source, &material);
             if (!next.emplace(id, std::move(ref)).second) return false;
         }
     }
@@ -167,7 +254,7 @@ void SrpShaderLibrary::Apply(std::span<const MaterialChange> changes, radray::Fr
             radray::shared_ptr<const MaterialArchetype> material;
             if (pack) {
                 auto found = pack->Materials.find(imported->Shader);
-                if (found != pack->Materials.end()) material = {pack, &found->second};
+                if (found != pack->Materials.end()) material = {imported->Source, &found->second};
             }
             _registered.emplace(imported->Handle, std::move(material));
         } else if (const auto* retain = std::get_if<RetainMaterial>(&change)) {
@@ -179,16 +266,18 @@ void SrpShaderLibrary::Apply(std::span<const MaterialChange> changes, radray::Fr
             _registered.erase(std::get<ReleaseMaterial>(change).Handle);
         }
     }
+    std::erase_if(_packs, [](const auto& pack) { return pack->Source.expired(); });
     if (_assets.HasPendingGarbage()) {
         auto* retired = slot.Emplace<radray::AssetGarbageBatch>();
         _assets.CollectGarbage(*retired);
+        std::erase_if(_fullscreen, [&](const auto& item) { return !_assets.GetRevision(std::get<0>(item.first)); });
         _pipelines.RetireInvalidated(slot);
         for (auto it = _customGraphicsPipelines.begin(); it != _customGraphicsPipelines.end();) {
             if (_assets.GetRevision(it->first)) {
                 ++it;
                 continue;
             }
-            slot.Emplace<radray::vector<CustomGraphicsPipeline>>(std::move(it->second));
+            for (auto& pso : it->second) slot.Emplace<CustomGraphicsPipeline>(std::move(pso));
             it = _customGraphicsPipelines.erase(it);
         }
     }

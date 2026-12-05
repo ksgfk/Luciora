@@ -5,6 +5,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.raynium.client.pipeline.WorldAttachment;
 import dev.raynium.client.pipeline.WorldViewState;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
+import dev.raynium.client.renderpearl.WorldFrameData;
 import dev.raynium.worldprobe.WorldIntegrationProbe;
 import java.lang.foreign.MemorySegment;
 import java.util.Map;
@@ -21,8 +22,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 abstract class WorldNodeProbeMixin {
     @Inject(method = "recordWorldNode", at = @At("HEAD"))
     private void rayniumProbe$inspect(RenderPassDescriptor main, Map<WorldAttachment, GpuTexture> attachments,
-                                      WorldViewState view, int flags, Runnable stages, CallbackInfo ci) {
-        WorldIntegrationProbe.world(main, attachments, view, flags);
+                                      WorldFrameData view, int flags, Runnable stages, CallbackInfo ci) {
+        WorldIntegrationProbe.world(main, attachments, (WorldViewState)view, flags);
     }
 }
 

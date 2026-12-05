@@ -1,4 +1,5 @@
 #pragma once
+#include <raynium/shader/srp_shader_library.h>
 
 #include <cstdint>
 #include <span>
@@ -9,7 +10,7 @@
 #include <radray/runtime/pso_cache.h>
 #include <radray/types.h>
 #include <raynium/bridge.h>
-#include <raynium/session/resource_uploads.h>
+#include <raynium/graph/resource_uploads.h>
 
 namespace raynium {
 enum TerrainPass : uint32_t {

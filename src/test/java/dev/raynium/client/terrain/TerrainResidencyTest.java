@@ -805,15 +805,15 @@ class TerrainResidencyTest {
     @Test
     void directUploadPoolReusesPowerOfTwoBuffersAndRespectsCap() {
         DirectUploadPool.clearForTests();
-        var a = DirectUploadPool.acquire(100, TerrainCapture.epoch());
+        var a = DirectUploadPool.acquire(100);
         assertEquals(4096, a.capacity());
         assertEquals(100, a.limit());
-        DirectUploadPool.release(a, TerrainCapture.epoch());
+        DirectUploadPool.release(a);
         assertEquals(4096, DirectUploadPool.pooledBytes());
-        var b = DirectUploadPool.acquire(3000, TerrainCapture.epoch());
+        var b = DirectUploadPool.acquire(3000);
         assertSame(a, b);
         assertEquals(3000, b.limit());
         assertEquals(0, DirectUploadPool.pooledBytes());
-        DirectUploadPool.release(b, TerrainCapture.epoch());
+        DirectUploadPool.release(b);
     }
 }

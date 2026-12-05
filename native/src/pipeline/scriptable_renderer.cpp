@@ -5,24 +5,31 @@
 
 namespace raynium {
 namespace {
-const VanillaRenderer kVanilla;
-const TestUrpRenderer kTestUrp;
+const ScriptableRenderer& Vanilla() noexcept {
+    static const VanillaRenderer kInstance{};
+    return kInstance;
+}
+
+const ScriptableRenderer& TestUrp() noexcept {
+    static const TestUrpRenderer kInstance{};
+    return kInstance;
+}
 }  // namespace
 
-WorldRendererRegistry::WorldRendererRegistry() : _active(&kVanilla) {}
+WorldRendererRegistry::WorldRendererRegistry() : _active(&Vanilla()) {}
 
 bool WorldRendererRegistry::SetActive(std::string_view id) {
     if (id == "raynium:vanilla")
-        _active = &kVanilla;
+        _active = &Vanilla();
     else if (id == "raynium:test_urp")
-        _active = &kTestUrp;
+        _active = &TestUrp();
     else
         return false;
     return true;
 }
 
 const ScriptableRenderer& WorldRendererRegistry::Active() const noexcept { return *_active; }
-bool WorldRendererRegistry::UsesUrp() const noexcept { return _active == &kTestUrp; }
+bool WorldRendererRegistry::UsesUrp() const noexcept { return _active == &TestUrp(); }
 
 using Target = WorldPassBuilder::Target;
 
@@ -52,6 +59,16 @@ void WorldPassBuilder::End(RasterPassPlan& pass) {
 
 bool WorldPassBuilder::HasQueue(uint32_t queue) const noexcept {
     return !_list.Queue(queue).empty();
+}
+
+// Called after AddQueue has validated the default-mode draws.
+bool WorldPassBuilder::QueueWritesDepth(uint32_t queue) const noexcept {
+    for (const auto& item : _list.Queue(queue)) {
+        const auto* handle = item.kind == RN_WORLD_INSTANCE_BATCH ? _frame.instances[item.index].pipeline : _frame.draws[item.index].pipeline;
+        const auto& depth = handle->Impl->State.Depth;
+        if (depth && depth->DepthWriteEnable) return true;
+    }
+    return false;
 }
 
 bool WorldPassBuilder::AddQueue(RasterPassPlan& pass, uint32_t queue, const FilteringSettings& filter) {

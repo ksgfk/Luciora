@@ -56,8 +56,9 @@ class NativeWorldFeaturesTest {
             tape.submit();
             renderer.removeModelMesh(16);
             int nextPage = renderer.upsertModelMesh(16, data, vertices, indices);
-            assertEquals(0, previousPage);
-            assertEquals(1, nextPage);
+            // Page zero holds the built-in meshes in the initial 4 MiB allocation.
+            assertEquals(1, previousPage);
+            assertEquals(2, nextPage);
             renderer.flush();
         }
     }

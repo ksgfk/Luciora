@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.ShaderDefines;
 import net.minecraft.resources.Identifier;
 import org.lwjgl.system.MemoryUtil;
@@ -43,7 +44,7 @@ final class RayniumPrograms {
     record InstancedProgram(String mode, String program, Map<String, Input> inputs, Map<String, Resource> resources, int pushBytes) {}
     record MaterialPass(String shader, String mode, long mask) {}
     record Program(String program, Map<String, Input> inputs, Map<String, Resource> resources, int pushBytes, InstancedProgram instanced, MaterialPass material) {}
-    record Route(int group, int binding, int sampler, UniformType type, GpuFormat format, int dimension, char sampleType) {}
+    record Route(int group, int binding, int sampler, UniformType type, GpuFormat format, int dimension, char sampleType, int formatIndex) {}
     record InstancedPreparation(String mode, MaterialPass pass, String name, int[] words, List<Route> routes, List<String> uniforms, boolean logicalDrawIds) {}
     record Preparation(String name, int[] words, List<Route> routes, List<String> uniforms, NativeShaderPack pack, InstancedPreparation instanced,
                        ShaderOrigins.Kind origin, MaterialPass material, Preparation urpSource) {}
@@ -208,7 +209,7 @@ final class RayniumPrograms {
         boolean pointVariant = candidate.material().shader().equals("raynium:strokes") && candidate.program().equals("STROKE=POINT");
         if (points != pointVariant)
             return false;
-        return !points || GlslTranslator.pointLayout(pipeline).equals(GlslTranslator.pointLayout(net.minecraft.client.renderer.RenderPipelines.DEBUG_POINTS));
+        return !points || GlslTranslator.pointLayout(pipeline).equals(GlslTranslator.pointLayout(RenderPipelines.DEBUG_POINTS));
     }
 
     private Preparation fromCatalog(RenderPipeline pipeline, Program program, ShaderPackReloader.Snapshot packs, ShaderOrigins.Kind origin) {
@@ -316,14 +317,14 @@ final class RayniumPrograms {
             if (uniform.type() != type)
                 throw new IllegalArgumentException("Resource type mismatch for " + entry.getKey());
             if (type == UniformType.TEXEL_BUFFER) {
-                NativeTexture.Format.from(Objects.requireNonNull(uniform.gpuFormat()));
+                Objects.requireNonNull(uniform.gpuFormat());
                 if (!uniform.gpuFormat().name().equals(r.texelFormat()))
                     throw new TexelFormatMismatch(uniform.name());
             }
             names.add(uniform.name());
             routes.add(new Route(r.group(), r.binding(), type == UniformType.COMBINED_IMAGE_SAMPLER ? r.sampler() : -1, type,
                                  uniform.gpuFormat(), (shape.startsWith("samplerCube") ? 2 : 0) | (shape.endsWith("Array") ? 1 : 0),
-                                 r.type().charAt(0)));
+                                 r.type().charAt(0), type == UniformType.TEXEL_BUFFER ? NativeTexture.Format.from(uniform.gpuFormat()).ordinal() : -1));
         }
     }
 

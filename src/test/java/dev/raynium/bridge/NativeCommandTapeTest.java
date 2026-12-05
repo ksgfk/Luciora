@@ -33,6 +33,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 @Tag("native")
 class NativeCommandTapeTest {
+    private final TextureReadbacks readbacks = new TextureReadbacks();
     @TempDir
     Path directory;
 
@@ -255,8 +256,8 @@ class NativeCommandTapeTest {
                 tape.copyBuffer(scratch, 0, pixels, 128, 4);
                 TerrainTestPass.loadAttachments(tape, color, depth);
                 tape.textureToBuffer(z, pixels, 0, null);
-                tape.captureColor(base, 1);
-                tape.captureColor(mip, 2);
+                readbacks.copy(renderer, tape, base, 1);
+                readbacks.copy(renderer, tape, mip, 2);
                 tape.submit();
                 assertTrue(fence.awaitCompletion(-1));
                 for (int i = 0; i < 16; i++) {
@@ -264,11 +265,11 @@ class NativeCommandTapeTest {
                     assertEquals(0.75f, mapped.data().getFloat(64 + 4 * i));
                 }
                 assertEquals(0x12345678, mapped.data().getInt(128));
-                byte[] basePixels = renderer.pollCapture(1).orElseThrow().rgba();
+                byte[] basePixels = readbacks.take(renderer, 1).orElseThrow().rgba();
                 assertEquals(64, basePixels.length);
                 for (int pixel : MemorySegment.ofArray(basePixels).toArray(ValueLayout.JAVA_INT_UNALIGNED))
                     assertEquals(0xff00ff00, pixel);
-                checkPixels(renderer.pollCapture(2).orElseThrow().rgba(), 0xffff0000, 0xffff0000);
+                checkPixels(readbacks.take(renderer, 2).orElseThrow().rgba(), 0xffff0000, 0xffff0000);
             }
         }
     }
@@ -283,14 +284,14 @@ class NativeCommandTapeTest {
             var left = new Region(texture, 1, 1, 0, 0, 2, 2);
             var right = new Region(texture, 1, 1, 2, 0, 2, 2);
             tape.clearColor(whole, 1, 0, 0, 1);
-            tape.captureColor(right, 101);
+            readbacks.copy(renderer, tape, right, 101);
             assertThrows(IllegalArgumentException.class, () -> tape.copyTexture(left, left));
             tape.clearColor(left, 0, 1, 0, 1);
             tape.copyTexture(left, right);
             byte[] blue = {0, 0, -1, -1, 99, 99, 99, 99, 0, 0, -1, -1};
             tape.uploadTexture(new Region(texture, 1, 1, 3, 0, 1, 2), 8, MemorySegment.ofArray(blue));
             Arrays.fill(blue, (byte)0);
-            tape.captureColor(whole, 102);
+            readbacks.copy(renderer, tape, whole, 102);
             texture.close();
             assertFalse(fence.awaitCompletion(0));
             assertThrows(IllegalStateException.class, () -> fence.awaitCompletion(-1));
@@ -300,11 +301,11 @@ class NativeCommandTapeTest {
             assertEquals(0, result.progress().presented());
             assertTrue(fence.awaitCompletion(-1));
             assertTrue(fence.awaitCompletion(0));
-            var before = renderer.pollCapture(101).orElseThrow();
+            var before = readbacks.take(renderer, 101).orElseThrow();
             assertEquals(2, before.width());
             assertEquals(2, before.height());
             checkPixels(before.rgba(), 0xff0000ff, 0xff0000ff);
-            var after = renderer.pollCapture(102).orElseThrow();
+            var after = readbacks.take(renderer, 102).orElseThrow();
             assertEquals(4, after.width());
             assertEquals(2, after.height());
             checkPixels(after.rgba(), 0xff00ff00, 0xff00ff00, 0xff00ff00, 0xffff0000);
@@ -379,12 +380,12 @@ class NativeCommandTapeTest {
             assertEquals(2, shown.sequence());
             long presented = renderer.flush().presented();
             assertTrue(presented > 0);
-            post.captureColor(new Region(texture, 1, 0, 0, 0, 1, 1), 103);
+            readbacks.copy(renderer, post, new Region(texture, 1, 0, 0, 0, 1, 1), 103);
             var after = post.submit();
             assertEquals(3, after.sequence());
             assertEquals(presented, renderer.flush().presented());
             assertTrue(renderer.awaitSubmission(after.sequence(), -1));
-            assertArrayEquals(new byte[] {-1, 0, 0, -1}, renderer.pollCapture(103).orElseThrow().rgba());
+            assertArrayEquals(new byte[] {-1, 0, 0, -1}, readbacks.take(renderer, 103).orElseThrow().rgba());
         }
     }
     @ParameterizedTest
@@ -572,14 +573,14 @@ class NativeCommandTapeTest {
              var tape = new CommandTape(renderer); var fence = tape.createFence();
              var target = renderer.createBuffer(8 | 1, 12, null, tape::writeBuffer); var mapped = target.map(true, false)) {
             tape.uploadTexture(new Region(color, 1, 1, 1, 1, 1, 1), 4, MemorySegment.ofArray(new int[] {0x12345678}));
-            tape.captureColor(new Region(color, 0, 0, 0, 0, 4, 4), 1);
-            tape.captureColor(new Region(color, 1, 1, 0, 0, 2, 2), 2);
+            readbacks.copy(renderer, tape, new Region(color, 0, 0, 0, 0, 4, 4), 1);
+            readbacks.copy(renderer, tape, new Region(color, 1, 1, 0, 0, 2, 2), 2);
             tape.textureToBuffer(new Region(depth, 0, 0, 0, 0, 3, 2), target, 0, null);
             tape.submit();
             assertTrue(fence.awaitCompletion(-1));
-            assertArrayEquals(new byte[64], renderer.pollCapture(1).orElseThrow().rgba());
+            assertArrayEquals(new byte[64], readbacks.take(renderer, 1).orElseThrow().rgba());
             var expected = new int[] {0, 0, 0, 0x12345678};
-            var actual = renderer.pollCapture(2).orElseThrow().rgba();
+            var actual = readbacks.take(renderer, 2).orElseThrow().rgba();
             assertArrayEquals(expected, MemorySegment.ofArray(actual).toArray(ValueLayout.JAVA_INT_UNALIGNED));
             for (int i = 0; i < 12; ++i)
                 assertEquals(0, mapped.data().get(i));
@@ -626,7 +627,7 @@ class NativeCommandTapeTest {
 
     @ParameterizedTest
     @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
-    void nonPooledTapeWithCaptureAndTimestampReleasesAllStreamsOnClose(NativeEnvironment.Backend backend) throws Exception {
+    void nonPooledTapeWithTimestampReleasesAllStreamsOnClose(NativeEnvironment.Backend backend) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
              var texture = renderer.createTexture(4, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
@@ -634,24 +635,18 @@ class NativeCommandTapeTest {
             var storageField = CommandTape.class.getDeclaredField("storage");
             storageField.setAccessible(true);
             var region = new Region(texture, 0, 0, 0, 0, 4, 4);
-            var captureIdsField = storageField.getType().getDeclaredField("captureIds");
             var queryWritesField = storageField.getType().getDeclaredField("queryWrites");
-            captureIdsField.setAccessible(true);
             queryWritesField.setAccessible(true);
-            var contentsMethod = captureIdsField.getType().getDeclaredMethod("contents");
+            var contentsMethod = queryWritesField.getType().getDeclaredMethod("contents");
             contentsMethod.setAccessible(true);
-            MemorySegment capturesSeg, queriesSeg;
+            MemorySegment queriesSeg;
             try (var tape = new CommandTape(renderer)) {
                 tape.clearColor(region, 1, 0, 0, 1);
-                tape.captureColor(region, 501);
                 tape.writeTimestamp(pool, 0);
                 Object storage = storageField.get(tape);
-                capturesSeg = (MemorySegment)contentsMethod.invoke(captureIdsField.get(storage));
                 queriesSeg = (MemorySegment)contentsMethod.invoke(queryWritesField.get(storage));
-                assertTrue(capturesSeg.scope().isAlive());
                 assertTrue(queriesSeg.scope().isAlive());
             }
-            assertFalse(capturesSeg.scope().isAlive());
             assertFalse(queriesSeg.scope().isAlive());
         }
     }

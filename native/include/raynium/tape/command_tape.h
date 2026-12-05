@@ -7,13 +7,12 @@
 #include <type_traits>
 
 #include <radray/runtime/rdg.h>
-#include <radray/runtime/readback_queue.h>
 #include <raynium/bridge.h>
 #include <raynium/pipeline/data_driven_blit_pass.h>
-#include <raynium/session/frame_readbacks.h>
-#include <raynium/tape/immediate_pass.h>
-#include <raynium/session/resource_uploads.h>
-#include <raynium/session/timestamp_queries.h>
+#include <raynium/graph/frame_readbacks.h>
+#include <raynium/pipeline/immediate_pass.h>
+#include <raynium/graph/resource_uploads.h>
+#include <raynium/graph/timestamp_queries.h>
 #include <raynium/pipeline/scriptable_renderer.h>
 
 namespace raynium {
@@ -26,7 +25,6 @@ public:
     void Replay(
         radray::RDGBuilder& graph,
         FrameTextureImports& imports,
-        radray::AsyncReadbackQueue& queue,
         SrpShaderLibrary& shaders,
         const FrameTimestamps& timestamps,
         const FrameReadbacks& readbacks,
@@ -42,11 +40,6 @@ protected:
     struct Clear {
         Region Target;
         radray::gpu::ColorClearValue Value{};
-    };
-
-    struct Capture {
-        Region Source;
-        uint64_t Id{};
     };
 
     struct Upload {
@@ -94,7 +87,7 @@ protected:
         Region Destination;
     };
 
-    using TapeOp = FrameOp<Clear, Capture, Upload, Copy, Blit, Timestamp, WriteBuffer, CopyBuffer, TextureBuffer, RasterPassPlan,
+    using TapeOp = FrameOp<Clear, Upload, Copy, Blit, Timestamp, WriteBuffer, CopyBuffer, TextureBuffer, RasterPassPlan,
                            DataDrivenBlitPass, WorldRenderPlan>;
     static void MeasureCommands(std::span<const TapeOp> commands, rn_frame_metrics& metrics);
 
@@ -114,7 +107,8 @@ static_assert(std::is_trivially_destructible_v<FrameTapePlan> && std::is_trivial
 
 class TapeCompiler final : public FrameTapePlan {
 public:
-    TapeCompiler(radray::FrameSlot& slot, std::pmr::memory_resource& framePlans);
+    explicit TapeCompiler(radray::FrameSlot& slot);
+    void Reset();
     bool PrepareViews(
         const rn_batch_desc& batch,
         TerrainResidency& terrain,
@@ -128,18 +122,18 @@ public:
         const StaticGeometryRegistry& staticGeometry,
         const TerrainResidency& terrain,
         FrameReadbacks& frame,
-        const std::function<bool(uint64_t, uint32_t, uint32_t)>& reserveCapture,
         FrameTimestamps& timestamps);
-    bool HasBlit() const noexcept { return _hasBlit; }
-    bool HasOffscreenCommands() const noexcept { return _hasOffscreenCommands; }
+    bool HasBlit() const noexcept;
+    bool HasOffscreenCommands() const noexcept;
     void FinishUploads(std::pmr::vector<GeometryUpload>& uploads);
 
 private:
     radray::FrameSlot& _slot;
     bool _hasBlit{};
     bool _hasOffscreenCommands{};
+    alignas(std::max_align_t) radray::array<radray::byte, 128 * 1024> _base;
     std::pmr::monotonic_buffer_resource _records;
-    std::pmr::vector<TerrainView> _viewStorage;
+    radray::vector<TerrainView> _viewStorage;
     radray::vector<GeometryUpload> _uploads;
 };
 }  // namespace raynium

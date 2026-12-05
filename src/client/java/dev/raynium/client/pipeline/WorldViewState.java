@@ -1,5 +1,6 @@
 package dev.raynium.client.pipeline;
 
+import dev.raynium.client.renderpearl.WorldFrameData;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -12,8 +13,7 @@ import org.joml.Matrix4fc;
 import org.joml.Vector4fc;
 
 /** A snapshot for one LevelRenderer invocation, in the constant layout of common/per_view.hlsli. */
-public final class WorldViewState {
-    public static final int BYTES = 352;
+public final class WorldViewState implements WorldFrameData {
     private final byte[] bytes = new byte[BYTES];
 
     public WorldViewState(Matrix4fc projection, CameraRenderState camera, LevelRenderState level, OptionsRenderState options,

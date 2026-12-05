@@ -55,6 +55,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 @Tag("native")
 class NativeShaderResourcesTest {
+    private final TextureReadbacks readbacks = new TextureReadbacks();
     @TempDir
     Path game;
     private final List<String> logs = new ArrayList<>();
@@ -152,13 +153,13 @@ class NativeShaderResourcesTest {
                 try (var target = renderer.createTexture(1, 1, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK)) {
                     var tape = device.currentBatch();
                     tape.blitMaterial(target, "fixture:material", "fixture:color", 0, "Default", List.of(), List.of());
-                    tape.captureColor(new CommandTape.Region(target, 0, 0, 0, 0, 1, 1), 1);
+                    fixture.readbacks.copy(renderer, tape, new CommandTape.Region(target, 0, 0, 0, 0, 1, 1), 1);
                     var encoder = device.createCommandEncoder();
                     try (var fence = encoder.createFence()) {
                         encoder.submit();
                         assertTrue(fence.awaitCompletion(-1));
                     }
-                    assertArrayEquals(new byte[] {-1, 0, 0, -1}, renderer.pollCapture(1).orElseThrow().rgba());
+                    assertArrayEquals(new byte[] {-1, 0, 0, -1}, fixture.readbacks.take(renderer, 1).orElseThrow().rgba());
                 }
             }
             assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.libraryPath()));
@@ -243,12 +244,12 @@ class NativeShaderResourcesTest {
         }
         """;
 
-    static void draw(CommandTape tape, NativeTexture source, NativeTexture target, String mode, String channel,
-                     int red, int green, long capture) {
+    void draw(NativeRenderer renderer, CommandTape tape, NativeTexture source, NativeTexture target, String mode, String channel,
+              int red, int green, long capture) {
         var tint = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putFloat(red).putFloat(green).putFloat(0).putFloat(1);
         tape.blitMaterial(target, "fixture:paint", mode, 0, "CHANNEL=" + channel,
                           List.of(new CommandTape.BlitTexture("Image", source)), List.of(new CommandTape.BlitConstants("PerView", tint.array())));
-        tape.captureColor(new CommandTape.Region(target, 0, 0, 0, 0, 1, 1), capture);
+        readbacks.copy(renderer, tape, new CommandTape.Region(target, 0, 0, 0, 0, 1, 1), capture);
     }
 
     @ParameterizedTest
@@ -271,26 +272,26 @@ class NativeShaderResourcesTest {
             assertThrows(IllegalStateException.class, () -> renderer.replaceShaderPacks(List.of(invalidOutput)));
             var tape = device.currentBatch();
             tape.clearColor(new CommandTape.Region(source, 0, 0, 0, 0, 1, 1), 1, 1, 1, 1);
-            draw(tape, source, first, "fixture:forward", "normal", 1, 0, 71);
-            draw(tape, source, first, "fixture:forward", "normal", 0, 1, 72);
-            draw(tape, source, first, "fixture:forward", "swap", 1, 0, 73);
+            draw(renderer, tape, source, first, "fixture:forward", "normal", 1, 0, 71);
+            draw(renderer, tape, source, first, "fixture:forward", "normal", 0, 1, 72);
+            draw(renderer, tape, source, first, "fixture:forward", "swap", 1, 0, 73);
             // Reload while this tape is still open. No GPU wait between generations.
             device.replaceShaderPacks(List.of(next));
             for (int frame = 0; frame < 4; ++frame) {
-                draw(device.currentBatch(), source, second, "fixture:forward", "normal", 1, 0, 74 + frame);
+                draw(renderer, device.currentBatch(), source, second, "fixture:forward", "normal", 1, 0, 74 + frame);
                 device.createCommandEncoder().submit();
             }
             var last = device.currentBatch();
             last.clearColor(new CommandTape.Region(second, 0, 0, 0, 0, 1, 1), 1, 0, 1, 1);
-            draw(last, source, second, "fixture:urp", "normal", 1, 0, 78);
-            draw(last, source, second, "fixture:forward", "unused", 1, 0, 79);
+            draw(renderer, last, source, second, "fixture:urp", "normal", 1, 0, 78);
+            draw(renderer, last, source, second, "fixture:forward", "unused", 1, 0, 79);
             source.close();
             second.close();
             device.createCommandEncoder().submit();
             renderer.flush();
             int[] expected = {0xff0000ff, 0x00ff00ff, 0x0000ffff, 0x00ffffff, 0x00ffffff, 0x00ffffff, 0x00ffffff, 0xff00ffff, 0xff00ffff};
             for (int i = 0; i < expected.length; ++i)
-                assertEquals(expected[i], ByteBuffer.wrap(renderer.pollCapture(71 + i).orElseThrow().rgba()).getInt(), "capture " + (71 + i));
+                assertEquals(expected[i], ByteBuffer.wrap(readbacks.take(renderer, 71 + i).orElseThrow().rgba()).getInt(), "capture " + (71 + i));
         }
     }
 
@@ -334,10 +335,10 @@ class NativeShaderResourcesTest {
                 wire.putFloat(64.0f / 255).putFloat(1).putFloat(128.0f / 255).putFloat(1);
                 wire.putInt(13).putInt(8);
                 renderer.submitFrame(commands, MemorySegment.NULL, null);
-                tape.captureColor(new CommandTape.Region(target, 0, 0, 0, 0, 1, 1), 861);
+                readbacks.copy(renderer, tape, new CommandTape.Region(target, 0, 0, 0, 0, 1, 1), 861);
                 tape.submit();
                 renderer.flush();
-                assertArrayEquals(new byte[] {64, -1, (byte)128, -1}, renderer.pollCapture(861).orElseThrow().rgba());
+                assertArrayEquals(new byte[] {64, -1, (byte)128, -1}, readbacks.take(renderer, 861).orElseThrow().rgba());
             } finally {
                 renderer.destroyPipeline(raster);
             }
@@ -369,20 +370,20 @@ class NativeShaderResourcesTest {
                     assertThrows(IllegalStateException.class, () -> renderer.registerMaterial("fixture:paint"));
                     tape.clearColor(new CommandTape.Region(source, 0, 0, 0, 0, 1, 1), 1, 1, 1, 1);
                     tape.blitMaterial(target, old, "fixture:forward", 0, "CHANNEL=normal", tex, cb);
-                    tape.captureColor(pixel, 91);
+                    readbacks.copy(renderer, tape, pixel, 91);
                     old.close();
                     assertThrows(IllegalStateException.class, () -> tape.blitMaterial(target, old, "fixture:forward", 0, "CHANNEL=normal", tex, cb));
                     tape.blitMaterial(target, current, "fixture:forward", 0, "CHANNEL=normal", tex, cb);
-                    tape.captureColor(pixel, 92);
+                    readbacks.copy(renderer, tape, pixel, 92);
                     tape.blitMaterial(target, alias, "fixture:forward", 0, "CHANNEL=normal", tex, cb);
-                    tape.captureColor(pixel, 93);
+                    readbacks.copy(renderer, tape, pixel, 93);
                 }
             }
             assertTrue(tape.submit().success());
             renderer.flush();
-            assertEquals(0xff0000ff, ByteBuffer.wrap(renderer.pollCapture(91).orElseThrow().rgba()).getInt());
-            assertEquals(0x0000ffff, ByteBuffer.wrap(renderer.pollCapture(92).orElseThrow().rgba()).getInt());
-            assertEquals(0xff0000ff, ByteBuffer.wrap(renderer.pollCapture(93).orElseThrow().rgba()).getInt());
+            assertEquals(0xff0000ff, ByteBuffer.wrap(readbacks.take(renderer, 91).orElseThrow().rgba()).getInt());
+            assertEquals(0x0000ffff, ByteBuffer.wrap(readbacks.take(renderer, 92).orElseThrow().rgba()).getInt());
+            assertEquals(0xff0000ff, ByteBuffer.wrap(readbacks.take(renderer, 93).orElseThrow().rgba()).getInt());
             try (var retire = new CommandTape(renderer)) {
                 assertTrue(retire.submit().success());
                 renderer.flush();
@@ -416,7 +417,7 @@ class NativeShaderResourcesTest {
         };
     }
 
-    static void checkInFlightReload(Path directory, NativeEnvironment.Backend backend, QueueGate gate) throws Throwable {
+    void checkInFlightReload(Path directory, NativeEnvironment.Backend backend, QueueGate gate) throws Throwable {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, true,
                                              NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
@@ -434,14 +435,14 @@ class NativeShaderResourcesTest {
             device.createCommandEncoder().submit();
             renderer.flush();
             var tape = device.currentBatch();
-            draw(tape, source, oldTarget, "fixture:forward", "normal", 1, 0, 85);
+            draw(renderer, tape, source, oldTarget, "fixture:forward", "normal", 1, 0, 85);
             try (var oldFence = tape.createFence()) {
                 gate.set(runtime, true);
                 try {
                     device.replaceShaderPacks(List.of(next));
                     var replaced = new AtomicInteger();
                     var second = device.currentBatch();
-                    draw(second, source, newTarget, "fixture:forward", "normal", 1, 0, 86);
+                    draw(renderer, second, source, newTarget, "fixture:forward", "normal", 1, 0, 86);
                     second.onSubmitted(replaced::incrementAndGet);
                     device.createCommandEncoder().submit();
                     long deadline = System.nanoTime() + 5_000_000_000L;
@@ -453,8 +454,8 @@ class NativeShaderResourcesTest {
                     gate.set(runtime, false);
                 }
                 renderer.flush();
-                assertEquals(0xff0000ff, ByteBuffer.wrap(renderer.pollCapture(85).orElseThrow().rgba()).getInt());
-                assertEquals(0x0000ffff, ByteBuffer.wrap(renderer.pollCapture(86).orElseThrow().rgba()).getInt());
+                assertEquals(0xff0000ff, ByteBuffer.wrap(readbacks.take(renderer, 85).orElseThrow().rgba()).getInt());
+                assertEquals(0x0000ffff, ByteBuffer.wrap(readbacks.take(renderer, 86).orElseThrow().rgba()).getInt());
             }
         }
     }

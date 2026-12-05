@@ -551,7 +551,7 @@ def verify_default_catalogs(pack, origins, catalog):
         verify_srp_default(pack, catalog)
     except (KeyError, ValueError) as failure:
         raise ValueError(f'Shader pack and program catalog validation failed: {failure}. '
-                         'See the catalog update procedure in doc/guide/build-test.md.') from failure
+                         'Run exportVanillaPipelines and tools/update_shader_catalog.py to refresh catalogs.') from failure
 
 
 def build_shader_tool(root, radray, toolchain, parallel, clean):

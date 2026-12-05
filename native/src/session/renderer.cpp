@@ -62,7 +62,7 @@ radray::DeviceContext& Renderer::Runtime() noexcept {
 
 bool Renderer::Create(
     radray::DeviceContext& device,
-    const radray::shared_ptr<const SrpPackSource>& defaults,
+    const radray::shared_ptr<SrpPackSource>& defaults,
     uint32_t flags,
     radray::unique_ptr<Renderer>& out) {
     RADRAY_PROFILE_SCOPE_N("Raynium.Renderer.Create");
@@ -82,37 +82,41 @@ bool Renderer::Create(
         radray::VertexInputAttribute{1, 0, "TEXCOORD", 2, radray::gpu::VertexFormat::SINT32X3},
         radray::VertexInputAttribute{1, 12, "TEXCOORD", 3, radray::gpu::VertexFormat::UINT32},
     };
-    constexpr uint64_t kTargetPageBytes = 512ull << 20;
-    const auto pageBytes = caps.Limits.MaxBufferSize ? std::min(kTargetPageBytes, caps.Limits.MaxBufferSize) : kTargetPageBytes;
+    const auto capacity = [&](uint64_t mib, uint32_t stride) {
+        const auto limit = caps.Limits.MaxBufferSize ? caps.Limits.MaxBufferSize : std::numeric_limits<uint32_t>::max();
+        return static_cast<uint32_t>(std::min<uint64_t>(mib << 20, limit) / stride);
+    };
     auto vertices = radray::VertexBufferPool::Create(
                         device.GetDevice(),
                         {
                             .VertexStride = 28,
-                            .PageVertexCapacity = uint32_t(pageBytes / 28),
+                            .PageVertexCapacity = capacity(64, 28),
                             .AdditionalUsage = radray::gpu::BufferUse::Resource,
                             .Layouts = layouts,
                             .Attributes = attributes,
                             .DebugNamePrefix = "TerrainVertices",
+                            .MaxPageVertexCapacity = capacity(512, 28),
                         })
                         .Release();
     auto translucentVertices = radray::VertexBufferPool::Create(
                                    device.GetDevice(),
                                    {
                                        .VertexStride = 28,
-                                       .PageVertexCapacity = uint32_t(pageBytes / 28),
+                                       .PageVertexCapacity = capacity(32, 28),
                                        .AdditionalUsage = radray::gpu::BufferUse::Resource,
                                        .Layouts = layouts,
                                        .Attributes = attributes,
                                        .DebugNamePrefix = "TranslucentVertices",
+                                       .MaxPageVertexCapacity = capacity(512, 28),
                                    })
                                    .Release();
     auto quadPool = radray::IndexBufferPool::Create(
                         device.GetDevice(),
-                        {.PageIndexCapacity = (16u << 20) / sizeof(uint32_t), .AdditionalUsage = radray::gpu::BufferUse::Resource, .DebugNamePrefix = "QuadIndices"})
+                        {.PageIndexCapacity = capacity(4, 4), .AdditionalUsage = radray::gpu::BufferUse::Resource, .DebugNamePrefix = "QuadIndices", .MaxPageIndexCapacity = capacity(16, 4)})
                         .Release();
     auto indices = radray::IndexBufferPool::Create(
                        device.GetDevice(),
-                       {.PageIndexCapacity = (128u << 20) / sizeof(uint32_t), .AdditionalUsage = radray::gpu::BufferUse::Resource, .DebugNamePrefix = "TranslucentIndices"})
+                       {.PageIndexCapacity = capacity(16, 4), .AdditionalUsage = radray::gpu::BufferUse::Resource, .DebugNamePrefix = "TranslucentIndices", .MaxPageIndexCapacity = capacity(128, 4)})
                        .Release();
     if (!vertices || !translucentVertices || !quadPool || !indices) return false;
     radray::unique_ptr<StaticGeometryRegistry> staticGeometry;
@@ -146,27 +150,24 @@ Renderer::~Renderer() noexcept try {
 
 void Renderer::Finish() {
     RADRAY_PROFILE_SCOPE_N("Raynium.Renderer.Finish");
-    _recordingTape = nullptr;
     _pipeline->Finish(_device.GetDevice());
     _scheduler->WaitIdle();
 }
 
-bool Renderer::HasSurface() const noexcept { return _presenter.has_value(); }
+bool Renderer::HasSurface() const noexcept { return bool(_presenter); }
+
+radray::SurfacePacer Renderer::GetPacer() const noexcept { return _pacer; }
 
 bool Renderer::AttachSurface(const radray::gpu::NativeSurfaceHandle& surface) {
     if (_presenter || IsTerminal()) return false;
-    _config = {.Surface = surface};
-    _host = {};
-    _presenter.emplace(_device, _config);
-    _pipeline->RegisterPresenter(*_presenter);
+    _presenter = radray::SurfacePresenter::Create(_device, *_scheduler, surface).Release();
+    if (!_presenter) return false;
+    _pacer = _presenter->GetPacer();
     return true;
 }
 
 void Renderer::DetachSurface() {
-    if (!_presenter) return;
-    _scheduler->DrainSubmittedCommands();
-    // Presentation may enqueue additional queue work after the frame's completion fence.
-    if (!_device.GetDevice().IsDeviceLost()) _device.GetQueue().Wait();
+    _pacer = {};
     _presenter.reset();
 }
 
@@ -174,7 +175,7 @@ bool Renderer::SubmitFrame(
     rn_renderer* owner,
     BatchEnvelope& envelope,
     FrameExecution& result,
-    const std::function<bool()>& collect) {
+    const std::function<bool()>& collect, const std::function<void()>& consumed) {
     auto& device = _device.GetDevice();
     const auto fail = [&] {
         _poisoned = true;
@@ -182,19 +183,13 @@ bool Renderer::SubmitFrame(
         return false;
     };
     const auto& batch = envelope.Batch;
-    bool submittedCaptures = false;
-    auto cancelCaptures = radray::MakeScopeGuard([&]() noexcept {
-        if (!submittedCaptures && batch.capture_count) {
-            _pipeline->CancelUnsubmittedCaptures({batch.captures, batch.capture_count});
-        }
-    });
     if (_poisoned || device.IsDeviceLost()) return fail();
+    if (_presenter && (batch.surface.flags & RN_SURFACE_STATE_HIDDEN)) _presenter->NotifyHidden();
     const auto& resources = envelope.Resources;
-    const bool pendingWork = batch.view_count || batch.capture_count || batch.query_count || batch.world_count ||
-                             !envelope.Shadows.empty() || !resources.MaterialChanges.empty() || !resources.RemovedModelMeshes.empty() ||
-                             !resources.RetiredPipelines.empty() || !resources.TextureUploads.empty() || !resources.BufferUploads.empty() ||
-                             _staticGeometry->HasPending();
-    if (!batch.command_bytes && !pendingWork) return true;
+    const bool pendingWork = batch.view_count || batch.query_count || batch.world_count ||
+                             !envelope.Shadows.empty() || !resources.TextureUploads.empty() || !resources.BufferUploads.empty();
+    const bool changes = !resources.MaterialChanges.empty() || !resources.RemovedModelMeshes.empty() || !resources.RetiredPipelines.empty();
+    if (!batch.command_bytes && !pendingWork && !changes && !_staticGeometry->HasPending()) return true;
     const bool measure = (batch.flags & RN_BATCH_MEASURE) != 0;
     const auto now = [measure]() -> uint64_t {
         return measure ? uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()) : 0;
@@ -204,7 +199,7 @@ bool Renderer::SubmitFrame(
     const auto waited = now();
     auto& retired = envelope.Resources.RetiredPipelines;
     if (!retired.empty()) {
-        slot.Emplace<radray::vector<radray::unique_ptr<ImmediatePipeline>>>(std::move(retired));
+        for (auto& pipeline : retired) slot.Emplace<radray::unique_ptr<ImmediatePipeline>>(std::move(pipeline));
         retired.clear();
     }
     if (device.IsDeviceLost()) return fail();
@@ -213,11 +208,16 @@ bool Renderer::SubmitFrame(
         _pipeline->ShaderLibrary().Apply(envelope.Resources.MaterialChanges, slot);
         if (device.IsDeviceLost()) return fail();
     }
-    _pipeline->MeasureBatch(slot, measure, envelope.Sequence);
-    // Skipped attempts reuse the begun slot. Replace its CPU plan until a queue submission advances it.
-    if (!_recordingTape) _recordingTape = slot.Emplace<std::optional<TapeCompiler>>();
-    auto& tape = _recordingTape->emplace(slot, _framePlans);
-    for (auto id : envelope.Resources.RemovedModelMeshes) RemoveModelMesh(id);
+    for (auto id : resources.RemovedModelMeshes) RemoveModelMesh(id);
+    if (!batch.command_bytes && !pendingWork && !_staticGeometry->HasUploads()) {
+        _staticGeometry->RetireGeometry(slot);
+        // No upcoming submission will retire this slot. Drain older users before
+        // releasing the assets and resetting its linear allocations.
+        _scheduler->WaitIdle();
+        return collect();
+    }
+    auto& tape = _pipeline->BeginTape(slot);
+    const bool geometryWork = _staticGeometry->HasPending();
     _staticGeometry->BeginSlot();
     _terrain.BeginSlotViews({batch.views, batch.view_count}, slot);
     std::pmr::vector<GeometryUpload> uploads(&slot.GetScratchMemoryResource());
@@ -229,32 +229,10 @@ bool Renderer::SubmitFrame(
     }
     _staticGeometry->FlushPending(slot, uploads);
     tape.FinishUploads(uploads);
-    TerrainFrame frame{};
-    frame.Uploads = &envelope.Resources;
-    frame.ShadowWrites = envelope.Shadows;
     const auto& surface = batch.surface;
     const bool visible = tape.HasBlit() && (surface.flags & RN_SURFACE_STATE_VISIBLE) && surface.width && surface.height;
-    const bool offscreen = pendingWork || tape.HasOffscreenCommands();
+    const bool offscreen = pendingWork || geometryWork || tape.HasOffscreenCommands();
     if (!visible && !offscreen) return true;
-    if (_presenter) {
-        if (visible && (surface.flags & RN_SURFACE_STATE_RECREATE)) {
-            DetachSurface();
-            _presenter.emplace(_device, _config);
-            _pipeline->RegisterPresenter(*_presenter);
-        }
-        if (visible) {
-            using Flag = radray::gpu::SwapChainFlag;
-            _config.Flags = Flag::Waitable;
-            if (surface.flags & RN_SURFACE_STATE_VSYNC)
-                _config.Flags |= Flag::Vsync;
-            else if (surface.flags & RN_SURFACE_STATE_ALLOW_TEARING)
-                _config.Flags |= Flag::AllowTearing;
-            _presenter->SetConfig(_config);
-        }
-        if (visible) _host = {surface.width, surface.height, true};
-        _host.Visible = visible;
-        _presenter->UpdateHostState(_host);
-    }
     if (measure) {
         RADRAY_PROFILE_SCOPE_N("Raynium.Benchmark.BatchMetrics");
         tape.Measure(result.Metrics);
@@ -262,30 +240,26 @@ bool Renderer::SubmitFrame(
         _staticGeometry->MeasureGeometry(result.Metrics);
     }
     const auto prepared = now();
-    _pipeline->SetTape(frame, tape, batch.capture_count != 0);
+    radray::SurfaceFrame image;
+    if (visible) {
+        auto acquired = _presenter->AcquireFrame({.Width = surface.width, .Height = surface.height, .Vsync = (surface.flags & RN_SURFACE_STATE_VSYNC) != 0, .AllowTearing = (surface.flags & RN_SURFACE_STATE_ALLOW_TEARING) != 0, .ForceRecreate = (surface.flags & RN_SURFACE_STATE_RECREATE) != 0});
+        if (acquired.Status == radray::SurfaceAcquireStatus::DeviceLost || acquired.Status == radray::SurfaceAcquireStatus::Unsupported) return fail();
+        image = std::move(acquired.Frame);
+    }
+    if (!image.HasImage() && !offscreen) return true;
+    _pipeline->MeasureBatch(slot, measure, envelope.Sequence);
+    _pipeline->SetTape(envelope, tape, image, consumed);
     auto clear = radray::MakeScopeGuard([&]() noexcept { _pipeline->ClearInput(); });
-    _pipeline->SetPresentation(_presenter ? &*_presenter : nullptr, !visible);
     const auto before = _pipeline->SubmittedSequence();
-    auto run = _scheduler->RunFrame();
-    using Run = radray::FrameRunResult;
-    using Status = radray::gpu::SwapChainStatus;
-    const auto status = visible ? _presenter->GetLastStatus() : Status::Success;
-    const bool fatal = status == Status::Error || status == Status::Unsupported || status == Status::InvalidArgument || status == Status::DeviceLost;
-    result.Presented = visible && run == Run::Submitted && (status == Status::Success || status == Status::Suboptimal);
-    if (run == Run::Skipped && !fatal && offscreen) {
-        _host.Visible = false;
-        _presenter->UpdateHostState(_host);
-        _pipeline->SetPresentation(&*_presenter, true);
-        run = _scheduler->RunFrame();
+    const auto run = _scheduler->RunFrame();
+    if (_pipeline->SubmittedSequence() != before) result.Sequence = _pipeline->SubmittedSequence();
+    if (run == radray::FrameRunResult::DeviceLost) return fail();
+    if (image.HasImage()) {
+        const auto status = _presenter->Present(std::move(image));
+        if (status == radray::SurfacePresentStatus::DeviceLost) return fail();
+        result.Presented = status == radray::SurfacePresentStatus::Presented;
     }
     const auto finished = now();
-    if (_pipeline->SubmittedSequence() != before) {
-        _recordingTape = nullptr;
-        result.Sequence = _pipeline->SubmittedSequence();
-        submittedCaptures = true;
-    }
-    if (fatal || run == Run::DeviceLost) return fail();
-    if (run == Run::Skipped) return true;
     if (measure) {
         const auto usage = slot.GetMemoryUsage();
         const auto pages = _pipeline->GetUploadPageUsage(slot);
@@ -305,7 +279,7 @@ bool Renderer::SubmitFrame(
         result.WaitNs = (waited - start) + (graphStart - prepared);
         result.PrepareNs = prepared - waited;
         result.RdgNs = queueEnd - graphStart;
-        result.PresentNs = visible && _host.Visible ? finished - queueEnd : 0;
+        result.PresentNs = visible ? finished - queueEnd : 0;
         _pipeline->RecordTelemetry({envelope.Sequence, 0, 0, 0, result.WaitNs, result.PrepareNs, result.RdgNs, result.PresentNs, result.Metrics});
     }
     return true;

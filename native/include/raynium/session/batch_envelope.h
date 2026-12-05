@@ -6,10 +6,10 @@
 
 #include <radray/memory.h>
 #include <radray/types.h>
-#include <raynium/session/resource_uploads.h>
+#include <raynium/session/pending_resource_ops.h>
 
 namespace raynium {
-class RendererFrontend;
+bool ValidSurfaceState(const rn_surface_state& state) noexcept;
 
 class BatchEnvelope final {
 public:
@@ -18,7 +18,6 @@ public:
     std::pmr::memory_resource& Memory() noexcept;
 
     rn_batch_desc Batch{};
-    RendererFrontend* Frontend{};
     uint64_t Sequence{};
     PendingResourceOps Resources;
     radray::vector<ShadowWrite> Shadows;

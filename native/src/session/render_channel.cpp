@@ -12,7 +12,6 @@
 #include <radray/logger.h>
 #include <radray/scope_guard.h>
 #include <raynium/abi/exception.h>
-#include <raynium/session/renderer_frontend.h>
 
 #include <raynium/platform/thread_sync.h>
 
@@ -41,12 +40,9 @@ public:
             // A barrier may arrive just after a batch publication. Observe the barrier first,
             // then drain the mailbox before servicing that barrier.
             auto* barrier = BarrierSlotPtr.load(std::memory_order_acquire);
-            if (auto* batch = QueuedBatch.exchange(nullptr, std::memory_order_acq_rel)) {
-                auto release = radray::MakeScopeGuard([this]() noexcept {
-                    Busy.store(false, std::memory_order_release);
-                    SignalProgress();
-                });
-                batch->Frontend->Consume(*batch);
+            if (Queued.exchange(false, std::memory_order_acq_rel)) {
+                const auto task = Task;
+                task.Run(task.Context, task.Payload);
                 continue;
             }
             if (barrier) {
@@ -85,7 +81,8 @@ public:
 
     radray::unique_ptr<platform::ThreadEvent> Progress;
     radray::unique_ptr<platform::ThreadEvent> Wake;
-    alignas(64) std::atomic<BatchEnvelope*> QueuedBatch{};
+    alignas(64) std::atomic<bool> Queued{};
+    RenderTask Task{};
     std::atomic<bool> Busy{};
     std::atomic<BarrierSlot*> BarrierSlotPtr{};
     std::function<bool()> Poll;
@@ -128,14 +125,26 @@ bool RenderChannel::HasCapacity() const {
     return IsInline() || !_state->Busy.load(std::memory_order_acquire);
 }
 
-void RenderChannel::Publish(BatchEnvelope& batch) {
+void RenderChannel::Publish(RenderTask task) {
     if (IsInline()) {
-        batch.Frontend->Consume(batch);
+        task.Run(task.Context, task.Payload);
         return;
     }
-    _state->Busy.store(true, std::memory_order_release);
-    if (_state->QueuedBatch.exchange(&batch, std::memory_order_release)) RADRAY_ABORT("Render mailbox occupied");
-    _state->Wake->Signal();
+    if (_state->Busy.exchange(true, std::memory_order_acq_rel)) RADRAY_ABORT("Render mailbox occupied");
+    _state->Task = task;
+    _state->Queued.store(true, std::memory_order_release);
+    WakeWorker();
+}
+
+void RenderChannel::ReleaseCapacity() {
+    if (_state) {
+        _state->Busy.store(false, std::memory_order_release);
+        _state->SignalProgress();
+    }
+}
+
+void RenderChannel::WakeWorker() {
+    if (_state) _state->Wake->Signal();
 }
 
 bool RenderChannel::Barrier(std::function<bool()> task) {

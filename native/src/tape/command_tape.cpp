@@ -9,18 +9,21 @@
 #include <utility>
 
 #include <radray/logger.h>
-#include <raynium/session/batch_envelope.h>
 #include <raynium/tape/output_pass.h>
-#include <raynium/tape/raster_records.h>
+#include <raynium/pipeline/raster_records.h>
 #include <raynium/pipeline/scriptable_renderer.h>
 
 namespace raynium {
+bool TapeCompiler::HasOffscreenCommands() const noexcept { return _hasOffscreenCommands; }
+
+bool TapeCompiler::HasBlit() const noexcept { return _hasBlit; }
+
 namespace {
 enum class Opcode : uint32_t {
+    Nop = 0,
     ClearColor = 1,
     ClearDepth,
-    CaptureColor,
-    UploadTexture,
+    UploadTexture = 4,
     CopyTexture,
     BlitToSurface,
     WriteTimestamp,
@@ -57,11 +60,6 @@ struct WireClear {
     float Value[4];
 };
 
-struct WireCapture {
-    Header Head;
-    WireRegion Source;
-    uint64_t Id;
-};
 
 struct WireUpload {
     Header Head;
@@ -92,7 +90,7 @@ struct WireCopy {
     WireRegion Destination;
 };
 
-static_assert(sizeof(WireClear) == 56 && sizeof(WireCapture) == 48 && sizeof(WireUpload) == 56 && sizeof(WireCopy) == 72);
+static_assert(sizeof(WireClear) == 56 && sizeof(WireUpload) == 56 && sizeof(WireCopy) == 72);
 
 template <class T>
 bool Read(std::span<const radray::byte> bytes, T& record) {
@@ -140,8 +138,16 @@ void CopyBytes(
 
 }  // namespace
 
-TapeCompiler::TapeCompiler(radray::FrameSlot& slot, std::pmr::memory_resource& framePlans)
-    : _slot(slot), _records(32 * 1024, &framePlans), _viewStorage(&_records) {}
+TapeCompiler::TapeCompiler(radray::FrameSlot& slot)
+    : _slot(slot), _records(_base.data(), _base.size(), std::pmr::new_delete_resource()) {}
+
+void TapeCompiler::Reset() {
+    static_cast<FrameTapePlan&>(*this) = {};
+    _hasBlit = _hasOffscreenCommands = false;
+    _viewStorage.clear();
+    _uploads.clear();
+    _records.release();
+}
 
 void TapeCompiler::FinishUploads(std::pmr::vector<GeometryUpload>& uploads) {
     _uploads.assign(std::make_move_iterator(uploads.begin()), std::make_move_iterator(uploads.end()));
@@ -211,7 +217,6 @@ bool TapeCompiler::Compile(
     const StaticGeometryRegistry& staticGeometry,
     const TerrainResidency& terrain,
     FrameReadbacks& frame,
-    const std::function<bool(uint64_t, uint32_t, uint32_t)>& reserveCapture,
     FrameTimestamps& timestamps) {
     auto& device = _slot.GetDevice();
     const auto& caps = device.GetCapabilities();
@@ -243,9 +248,9 @@ bool TapeCompiler::Compile(
     const uint32_t maxColors = caps.Limits.MaxColorAttachments;
     const bool canGeometryIndirect = caps.Features.IndirectDraw && caps.Features.IndirectFirstInstance && caps.Limits.MaxDrawIndirectCount >= 2;
     const uint32_t indirectLimit = caps.Limits.MaxDrawIndirectCount;
-    if (batch.struct_size != sizeof(batch) || (batch.flags & ~RN_BATCH_MEASURE) || batch.reserved || batch.capture_reserved || batch.query_reserved ||
+    if (batch.struct_size != sizeof(batch) || (batch.flags & ~RN_BATCH_MEASURE) || batch.reserved || batch.query_reserved ||
         (batch.command_bytes && !batch.commands) || (batch.upload_bytes && !batch.uploads) ||
-        (batch.capture_count && !batch.captures) || batch.capture_count > 4096 || (batch.query_count && !batch.queries) ||
+        (batch.query_count && !batch.queries) ||
         batch.command_bytes > PTRDIFF_MAX || batch.upload_bytes > PTRDIFF_MAX ||
         (batch.instance_upload_bytes && !batch.instance_uploads) || batch.instance_upload_bytes > PTRDIFF_MAX) {
         RADRAY_ERR_LOG("Invalid command batch descriptor");
@@ -265,7 +270,6 @@ bool TapeCompiler::Compile(
     std::span commands{static_cast<const radray::byte*>(batch.commands), size_t(batch.command_bytes)};
     const std::span uploads{static_cast<const radray::byte*>(batch.uploads), size_t(batch.upload_bytes)};
     _instanceUploads = {static_cast<const radray::byte*>(batch.instance_uploads), size_t(batch.instance_upload_bytes)};
-    uint32_t captures = 0;
     uint32_t queries = 0;
     uint32_t worldIndex = 0;
     const WorldDrawContext worldContext{owner, memory, _slot.GetScratchMemoryResource(), _views, staticGeometry, terrain,
@@ -276,6 +280,10 @@ bool TapeCompiler::Compile(
         if (commands.size() < sizeof(header)) return false;
         std::memcpy(&header, commands.data(), sizeof(header));
         if (header.Size < sizeof(header) || header.Size > commands.size() || header.Size % 8) return false;
+        if (header.Op == Opcode::Nop) {
+            commands = commands.subspan(header.Size);
+            continue;
+        }
         if (header.Op != Opcode::BlitToSurface) _hasOffscreenCommands = true;
         const auto bytes = commands.first(header.Size);
         commands = commands.subspan(header.Size);
@@ -322,20 +330,6 @@ bool TapeCompiler::Compile(
                     }
                     pendingClears.push_back({region, value});
                 }
-                break;
-            }
-            case Opcode::CaptureColor: {
-                WireCapture wire{};
-                if (!Read(bytes, wire) || !wire.Id || captures >= batch.capture_count || batch.captures[captures++] != wire.Id ||
-                    !resolve(wire.Source, region)) {
-                    return false;
-                }
-                const auto& desc = region.Texture->Desc;
-                if (desc.Format != radray::gpu::TextureFormat::RGBA8_UNORM || !(desc.Usage & radray::gpu::TextureUse::CopySource)) {
-                    return false;
-                }
-                if (!reserveCapture(wire.Id, region.Area.Width, region.Area.Height)) return false;
-                append(Capture{region, wire.Id});
                 break;
             }
             case Opcode::UploadTexture: {
@@ -530,7 +524,7 @@ bool TapeCompiler::Compile(
     _commands = FreezeFrameArray(memory, ops);
     _geometryIndirectArgs = FreezeFrameArray(memory, arguments);
     return !raster && worldIndex == batch.world_count &&
-           captures == batch.capture_count && queries == batch.query_count &&
+           queries == batch.query_count &&
            frame.Prepare(device) && timestamps.Prepare(device, _slot.GetQueue(), timestampTargets);
 }
 
@@ -613,7 +607,6 @@ void FrameTapePlan::ReplayTextureBuffer(
 void FrameTapePlan::Replay(
     radray::RDGBuilder& graph,
     FrameTextureImports& imports,
-    radray::AsyncReadbackQueue& queue,
     SrpShaderLibrary& shaders,
     const FrameTimestamps& timestamps,
     const FrameReadbacks& readbacks,
@@ -661,11 +654,6 @@ void FrameTapePlan::Replay(
             else
                 graph.AddClearColor(handle, clear->Value, slice, rect);
             if (target.Texture->Texture) graph.MarkOutput(handle);
-        } else if (auto* read = command.Get<Capture>()) {
-            auto handle = imports.Import(read->Source.Texture);
-            if (!queue.EnqueueReserved(graph, read->Id, handle, read->Source.Area)) {
-                RADRAY_ABORT("Reserved capture readback failed to enqueue");
-            }
         } else if (auto* upload = command.Get<Upload>()) {
             auto handle = imports.Import(upload->Target.Texture, upload->Target.Full);
             graph.UploadTexture(handle, upload->Target.Area, radray::RDGTextureUploadSource::BorrowedBytes(upload->Pixels, upload->Pitch));

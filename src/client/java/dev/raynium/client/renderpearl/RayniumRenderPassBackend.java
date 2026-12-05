@@ -188,7 +188,7 @@ final class RayniumRenderPassBackend implements RenderPassBackend {
             switch (route.type()) {
                 case UNIFORM_BUFFER -> writeSlice(entry, at, 3, route.binding(), (GpuBufferSlice)value, 0, GpuBuffer.USAGE_UNIFORM);
                 case TEXEL_BUFFER -> writeSlice(entry, at, 4, route.binding(), (GpuBufferSlice)value,
-                                                NativeTexture.Format.from(route.format()).ordinal(), GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER);
+                                                route.formatIndex(), GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER);
                 case COMBINED_IMAGE_SAMPLER -> {
                     var pair = (TextureViewAndSampler)value;
                     var view = pair.view();
@@ -200,13 +200,9 @@ final class RayniumRenderPassBackend implements RenderPassBackend {
                     tape.validateTexture(image);
                     tape.retain(image);
                     int flags = RayniumSampler.flags(sampler);
-                    var format = image.getFormat();
-                    char sampleType = !format.hasColorAspect()          ? 's'
-                                      : format.name().endsWith("_SINT") ? 'i'
-                                      : format.name().endsWith("_UINT") ? 'u'
-                                                                        : 's';
+                    char sampleType = image.format().sampleType();
                     if (route.sampleType() != sampleType || sampleType != 's' && ((flags & 12) != 0 || sampler.getMaxAnisotropy() != 1))
-                        throw new IllegalArgumentException("Incompatible sampled texture format or filter for " + format);
+                        throw new IllegalArgumentException("Incompatible sampled texture format or filter for " + image.format());
                     if (sampleType != 's')
                         flags &= ~16;
                     binding(entry, at, image.handle(), 5, route.binding(), flags | route.dimension() << 6, 0, 0);

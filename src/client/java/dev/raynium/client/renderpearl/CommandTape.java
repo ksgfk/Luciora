@@ -17,8 +17,6 @@ import dev.raynium.bridge.NativeFrameBuffer;
 import dev.raynium.bridge.NativeMaterial;
 import dev.raynium.bridge.NativeRenderer;
 import dev.raynium.bridge.NativeTexture;
-import dev.raynium.client.pipeline.WorldAttachment;
-import dev.raynium.client.pipeline.WorldViewState;
 import dev.raynium.diagnostics.TerrainFrameEvent;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.lang.foreign.Arena;
@@ -31,7 +29,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
-import net.minecraft.client.model.geom.ModelPart;
 /** One recording batch. Its texture owners survive application close until native replay has imported them. */
 public final class CommandTape implements AutoCloseable {
     public record Region(NativeTexture texture, int mip, int layer, int x, int y, int width, int height) {
@@ -74,14 +71,14 @@ public final class CommandTape implements AutoCloseable {
         final Stream instanceUploads;
         final WorldFrameRecording worlds = new WorldFrameRecording();
         final Stream viewTable = new Stream(2L * NativeFrameBuffer.BYTE_SIZE);
-        final Stream captureIds = new Stream(64), queryWrites = new Stream(128);
+        final Stream queryWrites = new Stream(128);
 
         final ObjectArrayList<NativeTexture> references = new ObjectArrayList<>();
         final ObjectArrayList<NativeMaterial> materials = new ObjectArrayList<>();
         final ObjectArrayList<NativeBuffer> bufferReferences = new ObjectArrayList<>();
         final ObjectArrayList<RayniumQueryPool> queryReferences = new ObjectArrayList<>();
         final ObjectArrayList<RayniumPipeline> pipelines = new ObjectArrayList<>();
-        final ObjectArrayList<ModelPart> modelReferences = new ObjectArrayList<>();
+        final ObjectArrayList<Object> modelReferences = new ObjectArrayList<>();
         final ObjectArrayList<NativeFrameBuffer> viewStorage = new ObjectArrayList<>(), acquiredViews = new ObjectArrayList<>();
         final ObjectArrayList<Runnable> rollbacks = new ObjectArrayList<>();
         NativeRenderer.BatchCallbacks callbacks = new NativeRenderer.BatchCallbacks();
@@ -95,7 +92,7 @@ public final class CommandTape implements AutoCloseable {
             this.instanceUploads = new Stream(initialUploads);
         }
         boolean fitsIdlePool() {
-            long bytes = commands.storage.byteSize() + uploads.storage.byteSize() + instanceUploads.storage.byteSize() + captureIds.storage.byteSize() + queryWrites.storage.byteSize() + worlds.byteCapacity() + viewTable.capacity();
+            long bytes = commands.storage.byteSize() + uploads.storage.byteSize() + instanceUploads.storage.byteSize() + queryWrites.storage.byteSize() + worlds.byteCapacity() + viewTable.capacity();
             long slots = (long)capacity(references) + capacity(materials) + capacity(bufferReferences) + capacity(queryReferences) + capacity(pipelines) + capacity(modelReferences) + capacity(viewStorage) + capacity(acquiredViews) + capacity(rollbacks);
             return bytes <= MAX_IDLE_BYTES && slots + callbacks.submitted.size() + callbacks.completed.size() + callbacks.recyclers.size() <= MAX_IDLE_REFERENCES;
         }
@@ -104,7 +101,6 @@ public final class CommandTape implements AutoCloseable {
             uploads.reset();
             instanceUploads.reset();
             viewTable.reset();
-            captureIds.reset();
             queryWrites.reset();
             worlds.reset();
             references.clear();
@@ -118,7 +114,7 @@ public final class CommandTape implements AutoCloseable {
         }
         @Override
         public void close() {
-            try (commands; uploads; instanceUploads; viewTable; captureIds; queryWrites; worlds) {
+            try (commands; uploads; instanceUploads; viewTable; queryWrites; worlds) {
             }
         }
     }
@@ -227,11 +223,11 @@ public final class CommandTape implements AutoCloseable {
         }
     }
     private final ViewPool freeViews;
-    public void retainModel(ModelPart part) {
+    public void retainModel(Object part) {
         checkRecording();
         storage.modelReferences.add(part);
     }
-    public void retainModels(ModelPart[] owners, int[] ownerIndices, int count) {
+    public void retainModels(Object[] owners, int[] ownerIndices, int count) {
         checkRecording();
         var models = storage.modelReferences;
         int required = Math.addExact(models.size(), count);
@@ -251,7 +247,7 @@ public final class CommandTape implements AutoCloseable {
     }
     private NativeRenderer.SurfaceState surface;
     private Runnable presentation;
-    private long surfaceCommandOffset;
+    private long surfaceCommandOffset = -1;
 
     public CommandTape(NativeRenderer renderer) {
         this(renderer, null, null);
@@ -304,20 +300,6 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_FLOAT, 44, 0f);
         entry.set(JAVA_FLOAT, 48, 0f);
         entry.set(JAVA_FLOAT, 52, 0f);
-    }
-    public void captureColor(Region source, long id) {
-        checkOutsideWorldDraws();
-        source.validate(renderer);
-        if (id <= 0 || source.texture.format() != NativeTexture.Format.RGBA8 ||
-            (source.texture.flags() & NativeTexture.READBACK) == 0)
-            throw new IllegalArgumentException("Invalid capture source or ID");
-        var ids = storage.captureIds.contents();
-        for (long at = 0; at < ids.byteSize(); at += 8)
-            if (ids.get(JAVA_LONG, at) == id)
-                throw new IllegalArgumentException("Duplicate capture ID");
-        storage.captureIds.append(8).set(JAVA_LONG, 0, id);
-        var entry = command(3, 48, source);
-        entry.set(JAVA_LONG, 40, id);
     }
     public void uploadTexture(Region target, int pitch, MemorySegment pixels) {
         checkOutsideWorldDraws();
@@ -436,7 +418,7 @@ public final class CommandTape implements AutoCloseable {
         checkOutsideWorldDraws();
         Objects.requireNonNull(target);
         source.checkRecordingOwner(renderer);
-        if (surface != null || baseMip < 0 || baseMip >= source.mipLevels() || source.arrayLayers() != 1 ||
+        if (surfaceCommandOffset >= 0 || baseMip < 0 || baseMip >= source.mipLevels() || source.arrayLayers() != 1 ||
             !source.format().supportsFloatBlit() || (source.flags() & NativeTexture.READBACK) == 0)
             throw new IllegalArgumentException("Invalid surface blit");
         surfaceCommandOffset = storage.commands.position();
@@ -450,14 +432,18 @@ public final class CommandTape implements AutoCloseable {
         surface = target;
         this.presentation = presentation;
     }
+    void markWindowHidden() {
+        checkRecording();
+        surface = new NativeRenderer.SurfaceState(0, 0, NativeRenderer.SurfaceState.HIDDEN);
+    }
     void cancelWindowBlit() {
         checkRecording();
         if (surface == null)
             return;
-        var commands = storage.commands;
-        long tail = surfaceCommandOffset + 24;
-        MemorySegment.copy(commands.storage, tail, commands.storage, surfaceCommandOffset, commands.position() - tail);
-        commands.truncate(commands.position() - 24);
+        if (surfaceCommandOffset >= 0) {
+            storage.commands.storage.set(JAVA_INT, surfaceCommandOffset, 0);
+            surfaceCommandOffset = -1;
+        }
         surface = null;
         presentation = null;
     }
@@ -519,7 +505,7 @@ public final class CommandTape implements AutoCloseable {
         rasterOpen = true;
     }
 
-    void beginWorldNode(RenderPassDescriptor main, Map<WorldAttachment, GpuTexture> attachments, WorldViewState view, int flags) {
+    void beginWorldNode(RenderPassDescriptor main, Map<? extends WorldFrameData.Attachment, GpuTexture> attachments, WorldFrameData view, int flags) {
         checkRecording();
         if (rasterOpen || recordingWorldNode())
             throw new IllegalStateException("A pass is already open");
@@ -920,7 +906,7 @@ public final class CommandTape implements AutoCloseable {
         NativeRenderer.PendingSubmit result;
         long start = terrainEvent == null ? 0 : System.nanoTime();
         try {
-            result = renderer.enqueueFrame(storage.commands.contents(), storage.uploads.contents(), storage.instanceUploads.contents(), surface, storage.viewTable.contents(), measure, borrow, storage.captureIds.contents(), storage.queryWrites.contents(), storage.worlds.freeze());
+            result = renderer.enqueueFrame(storage.commands.contents(), storage.uploads.contents(), storage.instanceUploads.contents(), surface, storage.viewTable.contents(), measure, borrow, storage.queryWrites.contents(), storage.worlds.freeze());
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;

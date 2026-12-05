@@ -10,7 +10,7 @@
 #else
 #define RAYNIUM_API __declspec(dllimport)
 #endif
-#define RN_ABI_VERSION 36u
+#define RN_ABI_VERSION 37u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -234,7 +234,8 @@ RN_ENUM(rn_surface_state_flags){
     RN_SURFACE_STATE_VISIBLE = 1u,
     RN_SURFACE_STATE_VSYNC = 2u,
     RN_SURFACE_STATE_ALLOW_TEARING = 4u,
-    RN_SURFACE_STATE_RECREATE = 8u};
+    RN_SURFACE_STATE_RECREATE = 8u,
+    RN_SURFACE_STATE_HIDDEN = 16u};
 
 typedef struct rn_surface_state {
     uint32_t width, height, flags, reserved;
@@ -296,6 +297,7 @@ typedef struct rn_pipeline_desc {
     uint32_t struct_size, word_count;
     const char* program;
     const uint32_t* words;
+    /* When material and both pack fields are zero, resolve program from the immutable default pack. */
     const void* shader_pack;
     uint64_t shader_pack_size;
     uint64_t material;
@@ -538,8 +540,6 @@ typedef struct rn_batch_desc {
     uint32_t dirty_count, reserved;
     const rn_terrain_view_desc* views;
     uint32_t view_count, view_reserved;
-    const uint64_t* captures;
-    uint32_t capture_count, capture_reserved;
     const rn_timestamp_write* queries;
     uint32_t query_count, query_reserved;
     const rn_world_frame_desc* worlds;
@@ -572,12 +572,6 @@ typedef struct rn_batch_telemetry {
     rn_frame_metrics metrics;
 } rn_batch_telemetry;
 
-// Capture pixels are packed RGBA8, top row first. A successful non-null read consumes the capture.
-typedef struct rn_capture_info {
-    uint32_t struct_size, ready, width, height;
-    uint64_t byte_size;
-    uint32_t row_pitch, reserved;
-} rn_capture_info;
 
 #ifdef __cplusplus
 extern "C" {
@@ -671,7 +665,7 @@ RAYNIUM_API rn_status rn_flush_renderer(rn_renderer*, rn_wait_result*) RN_NOEXCE
 
 RAYNIUM_API rn_status rn_drain_telemetry(rn_renderer*, rn_batch_telemetry*, uint32_t capacity, uint32_t* out_count) RN_NOEXCEPT;
 
-RAYNIUM_API rn_status rn_poll_capture(rn_renderer*, uint64_t sequence, rn_capture_info*, void* pixels, uint64_t capacity) RN_NOEXCEPT;
+RAYNIUM_API rn_status rn_wait_pacing(rn_renderer*, const rn_surface_state*, uint64_t timeout_ns) RN_NOEXCEPT;
 #ifdef __cplusplus
 }
 #endif

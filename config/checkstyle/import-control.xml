@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<!DOCTYPE import-control PUBLIC
+    "-//Checkstyle//DTD ImportControl Configuration 1.4//EN"
+    "https://checkstyle.org/dtds/import_control_1_4.dtd">
+
+<import-control pkg="dev.raynium" strategyOnMismatch="allowed">
+    <!-- diagnostics: zero dependency on upper Raynium layers or Minecraft/RenderPearl -->
+    <subpackage name="diagnostics" strategyOnMismatch="disallowed">
+        <allow pkg="java"/>
+        <allow pkg="jdk.jfr"/>
+        <allow pkg="dev.raynium.diagnostics"/>
+    </subpackage>
+
+    <!-- bridge: FFM & native wrappers; must not depend on client, harness, or net.minecraft -->
+    <subpackage name="bridge" strategyOnMismatch="allowed">
+        <disallow pkg="dev.raynium.client"/>
+        <disallow pkg="dev.raynium.harness"/>
+        <disallow pkg="net.minecraft"/>
+    </subpackage>
+
+    <!-- client: production mod must not depend on development harness -->
+    <subpackage name="client" strategyOnMismatch="allowed">
+        <disallow pkg="dev.raynium.harness"/>
+        <subpackage name="renderpearl">
+            <disallow pkg="dev.raynium.client.terrain"/>
+            <disallow pkg="dev.raynium.client.world"/>
+            <disallow pkg="dev.raynium.client.pipeline"/>
+            <disallow class="net.minecraft.client.model.geom.ModelPart"/>
+        </subpackage>
+    </subpackage>
+</import-control>

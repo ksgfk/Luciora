@@ -1,5 +1,7 @@
 #pragma once
 
+#include <radray/runtime/surface_presenter.h>
+
 #include <cstdint>
 #include <functional>
 #include <memory_resource>
@@ -9,7 +11,7 @@
 #include <radray/runtime/gpu_device.h>
 #include <radray/types.h>
 #include <raynium/session/batch_envelope.h>
-#include <raynium/tape/immediate_pipeline.h>
+#include <raynium/shader/immediate_pipeline.h>
 #include <raynium/session/modular_frame_pipeline.h>
 #include <raynium/scene/static_geometry_registry.h>
 
@@ -30,7 +32,7 @@ public:
     ~Renderer() noexcept;
     static bool Create(
         radray::DeviceContext& device,
-        const radray::shared_ptr<const SrpPackSource>& defaults,
+        const radray::shared_ptr<SrpPackSource>& defaults,
         uint32_t flags,
         radray::unique_ptr<Renderer>& out);
     ModularFramePipeline& Pipeline() noexcept;
@@ -40,8 +42,9 @@ public:
         rn_renderer* owner,
         BatchEnvelope& envelope,
         FrameExecution& result,
-        const std::function<bool()>& collect);
+        const std::function<bool()>& collect, const std::function<void()>& consumed);
     bool AttachSurface(const radray::gpu::NativeSurfaceHandle& surface);
+    radray::SurfacePacer GetPacer() const noexcept;
     bool HasSurface() const noexcept;
     void DetachSurface();
     bool IsTerminal() const noexcept;
@@ -68,16 +71,13 @@ private:
         ModularFramePipeline* pipeline);
 
     radray::DeviceContext& _device;
-    std::pmr::unsynchronized_pool_resource _framePlans{{.max_blocks_per_chunk = 4, .largest_required_pool_block = 512 * 1024}};
     radray::unique_ptr<radray::FrameScheduler> _scheduler;
     TerrainResidency _terrain;
     radray::unique_ptr<StaticGeometryRegistry> _staticGeometry;
     ModularFramePipeline* _pipeline{};
     BufferPool _buffers;
-    std::optional<radray::SurfacePresenter> _presenter;
-    radray::SurfacePresenterConfig _config{};
-    radray::SurfaceHostState _host{};
-    std::optional<TapeCompiler>* _recordingTape{};
+    radray::unique_ptr<radray::SurfacePresenter> _presenter;
+    radray::SurfacePacer _pacer;
     bool _poisoned{};
 };
 }  // namespace raynium

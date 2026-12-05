@@ -1,6 +1,6 @@
 #pragma once
 
-#include <raynium/tape/immediate_pass.h>
+#include <raynium/pipeline/immediate_pass.h>
 
 namespace raynium {
 class FrameBlackboard final {

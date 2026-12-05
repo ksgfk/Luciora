@@ -68,7 +68,7 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
             var retired = buffer;
             buffer = null;
             bytes = null;
-            DirectUploadPool.release(retired, epoch);
+            DirectUploadPool.release(retired);
             return true;
         }
         ByteBuffer readable(int size) {
@@ -163,7 +163,7 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
                 }
             }
             groupQuadCounts[6] = quadCount;
-            ByteBuffer direct = DirectUploadPool.acquire(byteSize, epoch);
+            ByteBuffer direct = DirectUploadPool.acquire(byteSize);
             MemorySegment.copy(MemorySegment.ofBuffer(data), 0L, MemorySegment.ofBuffer(direct), 0L, byteSize);
             this.vertices = new PinnedBytes(direct, byteSize, epoch);
             if (finite) {
@@ -211,7 +211,7 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
                 nonEmptyGroups++;
         }
 
-        ByteBuffer direct = DirectUploadPool.acquire(byteSize, epoch);
+        ByteBuffer direct = DirectUploadPool.acquire(byteSize);
         MemorySegment srcSeg = MemorySegment.ofBuffer(data);
         MemorySegment dstSeg = MemorySegment.ofBuffer(direct);
         if (nonEmptyGroups <= 1) {
@@ -322,7 +322,7 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
         int count = vertexCount / 4 * 6;
         if ((stride != 2 && stride != 4) || data.remaining() != count * stride)
             throw new IllegalArgumentException("Invalid transparent indices");
-        ByteBuffer direct = DirectUploadPool.acquire(count * 4, epoch);
+        ByteBuffer direct = DirectUploadPool.acquire(count * 4);
         try {
             if (stride == 2) {
                 for (int i = 0; i < count; i++) {
@@ -341,7 +341,7 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
             }
             return new IndexSnapshot(direct, count, epoch);
         } catch (RuntimeException | Error failure) {
-            DirectUploadPool.release(direct, epoch);
+            DirectUploadPool.release(direct);
             throw failure;
         }
     }

@@ -162,52 +162,80 @@ if(NOT TARGET RadRay::runtime)
     message(FATAL_ERROR "RadRay::runtime is required. Use a RadRay checkout containing modules/runtime with -DRADRAY_SOURCE_DIR=<path>.")
 endif()
 
-add_library(rayniumruntime SHARED
-    src/platform/thread_sync.cpp src/platform/native_surface.cpp
-    src/bridge.cpp include/raynium/bridge.h
-    src/shader/lazy_shader_compiler.cpp include/raynium/shader/lazy_shader_compiler.h
-    src/shader/srp_shader_pack.cpp include/raynium/shader/srp_shader_pack.h
-    src/shader/srp_shader_library.cpp include/raynium/shader/srp_shader_library.h
-    src/pipeline/scriptable_renderer.cpp include/raynium/pipeline/scriptable_renderer.h
-    src/pipeline/vanilla_renderer.cpp include/raynium/pipeline/vanilla_renderer.h
-    src/pipeline/vanilla_oit_feature.cpp include/raynium/pipeline/vanilla_oit_feature.h
-    src/pipeline/test_urp_renderer.cpp include/raynium/pipeline/test_urp_renderer.h
-    src/pipeline/world_draw_list.cpp include/raynium/pipeline/world_draw_list.h
-    src/pipeline/frame_blackboard.cpp include/raynium/pipeline/frame_blackboard.h
-    src/pipeline/data_driven_blit_pass.cpp include/raynium/pipeline/data_driven_blit_pass.h
-    src/shader/shader_pack_compiler.cpp include/raynium/shader/shader_pack_compiler.h
-    include/raynium/abi/runtime_handle.h
-    src/abi/exception.cpp include/raynium/abi/exception.h
-    src/abi/resource_handles.cpp include/raynium/abi/resource_handles.h
-    src/session/render_channel.cpp include/raynium/session/render_channel.h
-    src/session/batch_envelope.cpp include/raynium/session/batch_envelope.h
-    src/session/renderer_frontend.cpp include/raynium/session/renderer_frontend.h
-    src/session/buffer_pool.cpp include/raynium/session/buffer_pool.h
-    src/session/frame_readbacks.cpp include/raynium/session/frame_readbacks.h
-    src/session/timestamp_queries.cpp include/raynium/session/timestamp_queries.h
-    src/scene/terrain_feature.cpp include/raynium/scene/terrain_feature.h
-    src/scene/static_geometry_registry.cpp include/raynium/scene/static_geometry_registry.h
-    src/scene/world_features.cpp include/raynium/scene/world_features.h
-    src/tape/immediate_draw.cpp include/raynium/tape/immediate_draw.h
-    src/tape/immediate_pipeline.cpp include/raynium/tape/immediate_pipeline.h
-    src/tape/immediate_pass.cpp include/raynium/tape/immediate_pass.h
-    src/tape/command_tape.cpp include/raynium/tape/command_tape.h include/raynium/tape/raster_records.h
-    src/session/renderer.cpp include/raynium/session/renderer.h
-    src/scene/terrain_residency.cpp include/raynium/scene/terrain_residency.h
-    src/scene/terrain_draw.cpp include/raynium/scene/terrain_draw.h
-    src/session/modular_frame_pipeline.cpp include/raynium/session/modular_frame_pipeline.h
-    src/session/frame_upload.cpp include/raynium/session/frame_upload.h include/raynium/session/frame_plan.h
-    src/abi/device_info.cpp include/raynium/abi/device_info.h
-    src/session/resource_uploads.cpp include/raynium/session/resource_uploads.h
-    src/tape/output_pass.cpp include/raynium/tape/output_pass.h
-    src/shader/render_program.cpp include/raynium/shader/render_program.h
-    src/scene/mesh_pass.cpp include/raynium/scene/mesh_pass.h
+add_library(raynium_base STATIC
+    src/abi/device_info.cpp
+    src/abi/exception.cpp
+    src/abi/resource_handles.cpp
+    src/platform/native_surface.cpp
+    src/platform/thread_sync.cpp
 )
+target_link_libraries(raynium_base PUBLIC RadRay::runtime RadRay::shader)
+add_library(raynium_graph STATIC
+    src/graph/buffer_pool.cpp
+    src/graph/frame_readbacks.cpp
+    src/graph/frame_upload.cpp
+    src/graph/resource_uploads.cpp
+    src/graph/timestamp_queries.cpp
+)
+target_link_libraries(raynium_graph PUBLIC raynium_base)
+add_library(raynium_shader STATIC
+    src/shader/immediate_pipeline.cpp
+    src/shader/lazy_shader_compiler.cpp
+    src/shader/render_program.cpp
+    src/shader/shader_pack_compiler.cpp
+    src/shader/srp_shader_library.cpp
+    src/shader/srp_shader_pack.cpp
+)
+target_link_libraries(raynium_shader PUBLIC raynium_graph)
+add_library(raynium_world STATIC
+    src/scene/mesh_pass.cpp
+    src/scene/static_geometry_registry.cpp
+    src/scene/terrain_draw.cpp
+    src/scene/terrain_feature.cpp
+    src/scene/terrain_residency.cpp
+    src/scene/world_features.cpp
+    src/pipeline/data_driven_blit_pass.cpp
+    src/pipeline/frame_blackboard.cpp
+    src/pipeline/immediate_draw.cpp
+    src/pipeline/immediate_pass.cpp
+    src/pipeline/scriptable_renderer.cpp
+    src/pipeline/test_urp_renderer.cpp
+    src/pipeline/vanilla_oit_feature.cpp
+    src/pipeline/vanilla_renderer.cpp
+    src/pipeline/world_draw_list.cpp
+)
+target_link_libraries(raynium_world PUBLIC raynium_shader)
+add_library(raynium_tape STATIC
+    src/tape/command_tape.cpp
+    src/tape/output_pass.cpp
+)
+target_link_libraries(raynium_tape PUBLIC raynium_world)
+add_library(raynium_session STATIC
+    src/session/batch_envelope.cpp
+    src/session/frontend_resource_registry.cpp
+    src/session/modular_frame_pipeline.cpp
+    src/session/pending_resource_ops.cpp
+    src/session/render_channel.cpp
+    src/session/renderer.cpp
+    src/session/renderer_frontend.cpp
+    src/session/submission_tracker.cpp
+)
+target_link_libraries(raynium_session PUBLIC raynium_tape)
+target_link_libraries(raynium_base PRIVATE ${platform_libraries})
+target_link_libraries(raynium_shader PRIVATE yyjson::yyjson)
+foreach(layer base graph shader world tape session)
+    target_compile_features(raynium_${layer} PUBLIC cxx_std_20)
+    target_include_directories(raynium_${layer} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_compile_options(raynium_${layer} PRIVATE ${raynium_warnings})
+    set_target_properties(raynium_${layer} PROPERTIES CXX_EXTENSIONS OFF CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+endforeach()
+add_library(rayniumruntime SHARED src/bridge.cpp include/raynium/bridge.h)
+add_dependencies(rayniumruntime radray_shader_worker)
 target_compile_features(rayniumruntime PRIVATE cxx_std_20)
 target_include_directories(rayniumruntime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(rayniumruntime PRIVATE RAYNIUM_RUNTIME_EXPORTS)
 target_compile_options(rayniumruntime PRIVATE ${raynium_warnings})
-target_link_libraries(rayniumruntime PRIVATE RadRay::runtime RadRay::shader yyjson::yyjson ${platform_libraries})
+target_link_libraries(rayniumruntime PRIVATE raynium_session)
 set_target_properties(rayniumruntime PROPERTIES
     CXX_EXTENSIONS OFF
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
@@ -245,30 +273,12 @@ if(RAYNIUM_BUILD_TESTS)
         "${RADRAY_SOURCE_DIR}/modules/runtime/tests/test_fakes.cpp"
         tests/test_terrain_draw.cpp
         tests/test_frame_packet.cpp
-        tests/test_output_pass.cpp
-        src/tape/output_pass.cpp
-        src/session/batch_envelope.cpp
-        src/platform/native_surface.cpp
-        src/abi/exception.cpp
-        src/abi/resource_handles.cpp
-        src/scene/terrain_draw.cpp
-        src/session/frame_upload.cpp
-        src/scene/terrain_residency.cpp
-        src/scene/terrain_feature.cpp
-        src/scene/mesh_pass.cpp
-        src/scene/static_geometry_registry.cpp
-        src/scene/world_features.cpp
-        src/session/buffer_pool.cpp
-        src/tape/immediate_pipeline.cpp
-        src/shader/render_program.cpp
-        src/shader/srp_shader_library.cpp
-        src/shader/srp_shader_pack.cpp
-        src/session/resource_uploads.cpp)
+        tests/test_output_pass.cpp)
     target_compile_features(test_raynium_terrain PRIVATE cxx_std_20)
     target_compile_definitions(test_raynium_terrain PRIVATE RAYNIUM_SHADER_PACK_PATH="${RAYNIUM_ROOT}/build/generated/shader-pack/assets/raynium/raynium/shaders/default.rnsp")
     target_include_directories(test_raynium_terrain PRIVATE include "${RADRAY_SOURCE_DIR}/modules/runtime/tests")
     target_compile_options(test_raynium_terrain PRIVATE ${raynium_warnings})
-    target_link_libraries(test_raynium_terrain PRIVATE ${platform_libraries} RadRay::runtime RadRay::shader GTest::gtest)
+    target_link_libraries(test_raynium_terrain PRIVATE raynium_session GTest::gtest)
     add_test(NAME raynium_generate_shader_pack
         COMMAND "${RAYNIUM_ROOT}/${gradle_wrapper}" generateShaderPack "-PradraySourceDir=${RADRAY_SOURCE_DIR}"
             "-PrayniumNativeToolchain=${host_toolchain}"
@@ -292,20 +302,6 @@ target_link_libraries(raynium_shader_pack PRIVATE RadRay::shader yyjson::yyjson)
 target_compile_features(raynium_shader_pack PRIVATE cxx_std_20)
 target_compile_options(raynium_shader_pack PRIVATE ${raynium_warnings})
 set_target_properties(raynium_shader_pack PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-set(output_pack "${CMAKE_CURRENT_BINARY_DIR}/generated/output.rnsp")
-set(output_header "${CMAKE_CURRENT_BINARY_DIR}/generated/raynium/output_shader.inc")
-add_custom_command(OUTPUT "${output_header}"
-    BYPRODUCTS "${output_pack}"
-    COMMAND raynium_shader_pack --root "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
-        --include "${RADRAY_SOURCE_DIR}/shaderlib" --descriptor "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/output.shader.json"
-        --output "${output_pack}" --standalone raynium:output
-    COMMAND "${CMAKE_COMMAND}" "-DINPUT=${output_pack}" "-DOUTPUT=${output_header}"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_shader.cmake"
-    DEPENDS raynium_shader_pack radray_shader_worker shaders/ui/output.shader.json shaders/ui/output.hlsl
-        shaders/screen.hlsli "${RADRAY_SOURCE_DIR}/shaderlib/core/platform.hlsli" cmake/embed_shader.cmake
-    VERBATIM)
-add_custom_target(raynium_output_shader DEPENDS "${output_header}")
-add_dependencies(rayniumruntime raynium_output_shader)
 if(RAYNIUM_BUILD_TESTS)
     set(legacy_output "${CMAKE_CURRENT_BINARY_DIR}/generated/legacy_output.rnsp")
     add_custom_command(OUTPUT "${legacy_output}"
@@ -317,8 +313,8 @@ if(RAYNIUM_BUILD_TESTS)
             shaders/ui/output.shader.json shaders/screen.hlsli "${RADRAY_SOURCE_DIR}/shaderlib/core/platform.hlsli"
         VERBATIM)
     add_custom_target(raynium_legacy_output DEPENDS "${legacy_output}")
-    add_dependencies(test_raynium_terrain raynium_output_shader raynium_legacy_output)
+    add_dependencies(test_raynium_terrain raynium_legacy_output)
     target_compile_definitions(test_raynium_terrain PRIVATE
-        RAYNIUM_LEGACY_OUTPUT_PATH="${legacy_output}" RAYNIUM_OUTPUT_PATH="${output_pack}")
+        RAYNIUM_LEGACY_OUTPUT_PATH="${legacy_output}")
     target_include_directories(test_raynium_terrain PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 endif()

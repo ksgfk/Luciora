@@ -7,7 +7,11 @@
 #include <radray/types.h>
 
 namespace raynium {
-class BatchEnvelope;
+struct RenderTask {
+    void* Context;
+    void* Payload;
+    void (*Run)(void*, void*);
+};
 
 class RenderChannel final {
 public:
@@ -15,7 +19,10 @@ public:
     ~RenderChannel();
     bool IsInline() const noexcept;
     bool HasCapacity() const;
-    void Publish(BatchEnvelope& batch);
+    // Each task releases capacity once it stops borrowing producer storage.
+    void Publish(RenderTask task);
+    void ReleaseCapacity();
+    void WakeWorker();
     static void PumpSentMessages() noexcept;
     bool Barrier(std::function<bool()> task);
     bool WaitUntil(const std::function<bool()>& ready, int64_t timeoutNs = -1);

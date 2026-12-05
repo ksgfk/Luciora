@@ -5,8 +5,8 @@
 #include <tuple>
 
 #include <radray/logger.h>
-#include <raynium/session/frame_plan.h>
-#include <raynium/session/frame_upload.h>
+#include <raynium/graph/frame_plan.h>
+#include <raynium/graph/frame_upload.h>
 
 namespace raynium {
 namespace {
@@ -16,9 +16,18 @@ public:
 
     template <class T>
     bool Read(T& value) {
+        static_assert(!std::is_pointer_v<T>);
         if (sizeof(value) > _bytes.size()) return false;
         std::memcpy(&value, _bytes.data(), sizeof(value));
         _bytes = _bytes.subspan(sizeof(value));
+        return true;
+    }
+
+    template <class T>
+    bool ReadHandle(T*& value) {
+        uintptr_t raw{};
+        if (!Read(raw)) return false;
+        value = reinterpret_cast<T*>(raw);
         return true;
     }
 
@@ -56,27 +65,17 @@ struct BlitGroup {
     radray::gpu::ShaderParameterSet* Set{};
 };
 struct BlitData {
-    SrpShaderLibrary* Library;
-    const SrpMaterialPass* Material;
-    uint32_t Variant;
-    radray::gpu::TextureFormat Format;
+    const SrpShaderLibrary::FullscreenPass* Cached;
     uint32_t Width, Height;
     std::span<BlitBinding> Bindings;
     std::span<BlitGroup> Groups;
     radray::gpu::GraphicsPipelineState* Pipeline{};
 };
 
-bool PrepareBlit(BlitData& pass, radray::RDGPrepareContext& ctx) noexcept {
-    auto layout = pass.Library->Layout(*pass.Material, pass.Variant).Release();
-    if (!layout) return false;
-    radray::GraphicsPsoKey key{};
-    key.Shader = pass.Material->Shader.GetHandle();
-    key.Variant = pass.Variant;
-    key.ExplicitLayout = layout;
-    key.Primitive.Cull = radray::gpu::CullMode::None;
-    key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(pass.Format));
-    pass.Pipeline = pass.Library->Graphics(key).Get();
-    if (!pass.Pipeline) return false;
+// RDGBuilder::AddRasterPass requires a noexcept prepare callback; OOM in frame scratch terminates.
+bool PrepareBlit(BlitData& pass, radray::RDGPrepareContext& ctx) noexcept {  // NOLINT(bugprone-exception-escape)
+    const auto& layout = pass.Cached->Layout;
+    pass.Pipeline = pass.Cached->Pipeline;
 
     size_t groupCount = 0;
     auto pending = pass.Bindings;
@@ -142,7 +141,7 @@ std::optional<DataDrivenBlitPass> DataDrivenBlitPass::Decode(std::span<const rad
     Reader reader(payload);
     rn_texture* destination{};
     uint32_t textures{}, constants{};
-    if (!reader.Read(destination) || !reader.Read(pass._mask) || !reader.Read(textures) || !reader.Read(constants)) return std::nullopt;
+    if (!reader.ReadHandle(destination) || !reader.Read(pass._mask) || !reader.Read(textures) || !reader.Read(constants)) return std::nullopt;
     if (registrations) {
         if (!reader.Read(pass._material) || !registrations->IsRegistered(pass._material)) return std::nullopt;
     } else if (!reader.Name(pass._shader))
@@ -162,7 +161,9 @@ std::optional<DataDrivenBlitPass> DataDrivenBlitPass::Decode(std::span<const rad
         if (!reader.Name(input.Name)) return std::nullopt;
         if (i < textures) {
             rn_texture* texture{};
-            if (!reader.Read(texture) || !(input.Texture = ResolveHandle(owner, texture)) || texture == destination ||
+            if (!reader.ReadHandle(texture)) return std::nullopt;
+            input.Texture = ResolveHandle(owner, texture);
+            if (!input.Texture || texture == destination ||
                 texture->Desc.ArrayLayers != 1 || radray::gpu::IsDepthStencilFormat(texture->Desc.Format)) return std::nullopt;
         } else if (!reader.Blob(input.Constants) || input.Constants.size() > 65536) {
             return std::nullopt;
@@ -179,21 +180,19 @@ void DataDrivenBlitPass::AddPass(radray::RDGBuilder& graph, FrameTextureImports&
     if (!material) return;
     auto variant = material->FindVariant(_variant);
     if (!variant) return;
-    auto* asset = material->Shader.Get().Get();
-    auto iface = asset->GetVariantInterface(*variant);
-    using Stage = radray::gpu::ShaderStage;
-    if (!iface || iface->Stages != (Stage::Vertex | Stage::Pixel) || !iface->VertexInputs.empty() ||
-        !iface->ActivePushConstants.empty() || material->RenderState != "{}") {
+    if (material->RenderState != "{}") return;
+    const auto* cached = library.Fullscreen(*material, *variant, _destination->Desc.Format);
+    if (!cached) {
         RADRAY_ERR_LOG("Unsupported fullscreen pass interface for {} / {}", _shader, _mode);
         return;
     }
-
-    auto bindings = FrameArray<BlitBinding>(*_memory, iface->ActiveBindings.size());
+    auto bindings = FrameArray<BlitBinding>(*_memory, cached->Bindings.size());
     auto sources = FrameArray<const Input*>(*_memory, bindings.size());
     size_t used = 0;
     for (const auto& input : _inputs) {
-        auto loc = asset->FindBinding(input.Name);
-        if (!loc || std::find(iface->ActiveBindings.begin(), iface->ActiveBindings.end(), loc->Reference) == iface->ActiveBindings.end()) continue;
+        const auto it = cached->Bindings.find(input.Name);
+        if (it == cached->Bindings.end()) continue;
+        const auto* loc = &it->second;
         using Kind = radray::gpu::BindingKind;
         if (used >= bindings.size() || loc->Count != 1 || loc->Kind != (input.Texture ? Kind::Texture : Kind::CBuffer) ||
             (!input.Texture && input.Constants.size() < loc->BufferByteSize)) {
@@ -212,12 +211,12 @@ void DataDrivenBlitPass::AddPass(radray::RDGBuilder& graph, FrameTextureImports&
         if (input.Texture) {
             bindings[i].Texture = imports.Import(input.Texture);
         } else {
-            bindings[i].Constants = FrameConstantBuffer(graph, input.Constants);
+            bindings[i].Constants = FrameConstantBuffer(graph, input.Constants, radray::DynamicBufferResidency::PreferDevice, cached->UniformAlignment);
         }
     }
     SortBindings(bindings);
     auto dst = imports.Import(_destination);
-    auto pass = graph.AddRasterPass(_shader.empty() ? _mode : _shader, BlitData{&library, material, *variant, _destination->Desc.Format, _destination->Desc.Width, _destination->Desc.Height, bindings, FrameArray<BlitGroup>(*_memory, used)}, RecordBlit, PrepareBlit);
+    auto pass = graph.AddRasterPass(_shader.empty() ? _mode : _shader, BlitData{cached, _destination->Desc.Width, _destination->Desc.Height, bindings, FrameArray<BlitGroup>(*_memory, used)}, RecordBlit, PrepareBlit);
     DeclareReads(pass, bindings);
     pass.WriteColor(0, dst, radray::gpu::LoadAction::Load, radray::gpu::StoreAction::Store);
     if (_destination->Texture) graph.MarkOutput(dst);

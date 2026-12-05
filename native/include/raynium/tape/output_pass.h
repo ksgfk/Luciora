@@ -8,13 +8,13 @@
 #include <radray/runtime/rdg.h>
 #include <radray/shader/shader_layout.h>
 #include <radray/types.h>
-#include <raynium/session/resource_uploads.h>
+#include <raynium/graph/resource_uploads.h>
 
 namespace raynium {
 class SrpShaderLibrary;
 class OutputPassResources final {
 public:
-    static bool Accepts(const radray::shader::ShaderFamilyLayoutDesc& family);
+    static bool Accepts(const radray::shader::ShaderFamilyLayoutDesc& family, bool requireScaling = false);
     static void AddPass(
         radray::RDGBuilder& graph,
         SrpShaderLibrary& shaders,

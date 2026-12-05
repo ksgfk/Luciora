@@ -4,7 +4,7 @@
 #include <cstring>
 
 #include <radray/logger.h>
-#include <raynium/session/frame_upload.h>
+#include <raynium/graph/frame_upload.h>
 
 namespace raynium {
 ShaderResourceBindings::Binding ShaderResourceBindings::ReadBinding(const radray::byte* base, size_t index) noexcept {

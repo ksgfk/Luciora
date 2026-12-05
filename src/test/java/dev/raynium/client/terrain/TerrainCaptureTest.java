@@ -49,15 +49,15 @@ class TerrainCaptureTest {
         TerrainCapture.drainRemoved(events);
         TerrainCapture.drainDirtyIndices(events);
         assertTrue(events.isEmpty());
-        assertEquals(idle, DirectUploadPool.pooledBytes());
+        assertTrue(DirectUploadPool.pooledBytes() > idle);
     }
     @Test
     void largeSectionReusesEightMiBBucket() {
         DirectUploadPool.clearForTests();
-        var buffer = DirectUploadPool.acquire((4 << 20) + 1, TerrainCapture.epoch());
+        var buffer = DirectUploadPool.acquire((4 << 20) + 1);
         assertEquals(8 << 20, buffer.capacity());
-        DirectUploadPool.release(buffer, TerrainCapture.epoch());
-        assertSame(buffer, DirectUploadPool.acquire(8 << 20, TerrainCapture.epoch()));
+        DirectUploadPool.release(buffer);
+        assertSame(buffer, DirectUploadPool.acquire(8 << 20));
     }
     @Test
     void refreshesMoreThan64DirtySlotsWithoutFullCapture() throws Exception {

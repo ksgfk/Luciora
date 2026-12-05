@@ -31,7 +31,9 @@ enum Operation { None,
                  MaskTimeline,
                  CreateSwapchain,
                  MapMemory,
-                 DedicatedBuffers };
+                 DedicatedBuffers,
+                 ObserveOutputWrites,
+                 ObserveCompletionSignals };
 std::mutex gateMutex;
 std::condition_variable gateChanged;
 std::atomic<int> pauseSite{};
@@ -138,7 +140,24 @@ VKAPI_ATTR VkResult VKAPI_CALL image(VkDevice device, const VkImageCreateInfo* i
     if (take(Image)) return injected;
     return downstream<PFN_vkCreateImage>("vkCreateImage")(device, info, allocator, output);
 }
+VKAPI_ATTR void VKAPI_CALL updateDescriptors(VkDevice device, uint32_t count, const VkWriteDescriptorSet* writes,
+                                             uint32_t copies, const VkCopyDescriptorSet* copy) {
+    if (armed == ObserveOutputWrites && count == 2 && writes[0].dstSet == writes[1].dstSet) ++hits;
+    downstream<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(device, count, writes, copies, copy);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
+    if (armed == ObserveCompletionSignals) {
+        for (uint32_t i = 0; i < count; ++i) {
+            for (auto* next = static_cast<const VkBaseInStructure*>(submits[i].pNext); next; next = next->pNext) {
+                if (next->sType != VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO) continue;
+                const auto* timeline = reinterpret_cast<const VkTimelineSemaphoreSubmitInfo*>(next);
+                // The binary WSI semaphore has a zero placeholder in the parallel value array.
+                for (uint32_t j = 0; j < timeline->signalSemaphoreValueCount; ++j)
+                    if (timeline->pSignalSemaphoreValues[j]) ++hits;
+            }
+        }
+    }
     ++submissions;
     if (take(Submit)) return injected;
     const auto status = downstream<PFN_vkQueueSubmit>("vkQueueSubmit")(queue, count, submits, fence);
@@ -147,6 +166,8 @@ VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue queue, uint32_t count, const VkSub
 }
 VKAPI_ATTR VkResult VKAPI_CALL present(VkQueue queue, const VkPresentInfoKHR* info) {
     ++presentations;
+    // Allocation failure leaves the image acquired and its wait semaphore untouched.
+    if (injected == VK_ERROR_OUT_OF_HOST_MEMORY && take(Present)) return VK_ERROR_OUT_OF_HOST_MEMORY;
     // Complete the real presentation and its semaphore wait before substituting WSI status.
     auto status = downstream<PFN_vkQueuePresentKHR>("vkQueuePresentKHR")(queue, info);
     const bool presented = status == VK_SUCCESS || status == VK_SUBOPTIMAL_KHR;
@@ -197,6 +218,7 @@ PFN_vkVoidFunction intercepted(const char* name) {
         {"vkGetBufferMemoryRequirements2", reinterpret_cast<PFN_vkVoidFunction>(bufferRequirements)},
         {"vkGetBufferMemoryRequirements2KHR", reinterpret_cast<PFN_vkVoidFunction>(bufferRequirements)},
         {"vkCreateImage", reinterpret_cast<PFN_vkVoidFunction>(image)},
+        {"vkUpdateDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(updateDescriptors)},
         {"vkQueueSubmit", reinterpret_cast<PFN_vkVoidFunction>(submit)},
         {"vkQueuePresentKHR", reinterpret_cast<PFN_vkVoidFunction>(present)},
         {"vkAcquireNextImageKHR", reinterpret_cast<PFN_vkVoidFunction>(acquire)},

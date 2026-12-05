@@ -6,9 +6,12 @@ import com.mojang.renderpearl.api.device.GpuDebugOptions;
 import com.mojang.renderpearl.api.device.GpuDevice;
 import dev.raynium.bridge.NativeEnvironment;
 import dev.raynium.bridge.NativeLibraryLocator;
+import dev.raynium.bridge.NativeRuntime;
 import dev.raynium.client.config.RayniumConfig;
 import java.io.IOException;
+import java.util.function.Supplier;
 import net.fabricmc.loader.api.FabricLoader;
+import org.lwjgl.sdl.SDLError;
 import org.lwjgl.sdl.SDLVideo;
 import org.slf4j.LoggerFactory;
 
@@ -17,7 +20,10 @@ public final class RayniumGpuBackend implements GpuBackend {
     private RayniumConfig config;
     private NativeEnvironment environment;
 
-    public RayniumGpuBackend(NativeEnvironment.Backend backend) {
+    private final Supplier<RayniumGpuDevice.WorldResources> worldResources;
+
+    public RayniumGpuBackend(NativeEnvironment.Backend backend, Supplier<RayniumGpuDevice.WorldResources> worldResources) {
+        this.worldResources = worldResources;
         this.backend = backend;
     }
 
@@ -49,11 +55,11 @@ public final class RayniumGpuBackend implements GpuBackend {
 
     @Override
     public GpuDevice createDevice(GpuDebugOptions options) {
-        dev.raynium.bridge.NativeRuntime runtime;
+        NativeRuntime runtime;
         if (backend == NativeEnvironment.Backend.VULKAN) {
             long window = SDLVideo.SDL_CreateWindow("", 1, 1, SDLVideo.SDL_WINDOW_HIDDEN);
             if (window == 0)
-                throw new IllegalStateException("Cannot create Vulkan probe window: " + org.lwjgl.sdl.SDLError.SDL_GetError());
+                throw new IllegalStateException("Cannot create Vulkan probe window: " + SDLError.SDL_GetError());
             try {
                 runtime = environment.createRuntime(SdlNativeSurface.resolve(window, () -> false).nativeSurface());
             } finally {
@@ -66,7 +72,7 @@ public final class RayniumGpuBackend implements GpuBackend {
             var renderer = runtime.createRenderer(BuiltinShaderPack.load(), config.terrainSubmission());
             try {
                 renderer.setActiveWorldRenderer(config.renderPipeline());
-                return new RayniumGpuDevice(runtime, renderer, options.useLabels(), FabricLoader.getInstance().getGameDir());
+                return new RayniumGpuDevice(runtime, renderer, options.useLabels(), FabricLoader.getInstance().getGameDir(), worldResources);
             } catch (RuntimeException | Error failure) {
                 renderer.close();
                 throw failure;

@@ -5,11 +5,13 @@ import com.mojang.blaze3d.framegraph.FramePass;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.resource.ResourceHandle;
 import com.mojang.renderpearl.api.textures.GpuTexture;
+import dev.raynium.client.renderpearl.WorldFrameData;
 import java.util.EnumMap;
 import net.minecraft.client.renderer.LevelTargetBundle;
 
 /** Named inputs and outputs published by the Minecraft world node. */
-public enum WorldAttachment {
+public enum WorldAttachment implements WorldFrameData
+.Attachment {
     DEPTH_BOUNDS(false),
     CULLED_BOUNDS(false),
     TRANSMITTANCE_0(false),
@@ -21,6 +23,11 @@ public enum WorldAttachment {
     ENTITY_OUTLINE(false);
 
     public final boolean depth;
+
+    @Override
+    public boolean depth() {
+        return depth;
+    }
 
     WorldAttachment(boolean depth) {
         this.depth = depth;

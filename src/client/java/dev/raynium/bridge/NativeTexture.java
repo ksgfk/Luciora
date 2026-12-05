@@ -56,7 +56,14 @@ public final class NativeTexture implements GpuTexture {
         D24_UNORM_S8_UINT(GpuFormat.D24_UNORM_S8_UINT),
         D16_UNORM(GpuFormat.D16_UNORM);
         private final GpuFormat gpu;
+        private final char sampleType;
+        public char sampleType() {
+            return sampleType;
+        }
         Format(GpuFormat gpu) {
+            sampleType = !gpu.hasColorAspect() ? 's' : gpu.name().endsWith("_SINT") ? 'i'
+                                                   : gpu.name().endsWith("_UINT")   ? 'u'
+                                                                                    : 's';
             this.gpu = gpu;
         }
         public GpuFormat gpu() {

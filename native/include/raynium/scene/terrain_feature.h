@@ -8,7 +8,7 @@
 #include <radray/runtime/mesh_draw_command.h>
 #include <radray/runtime/rdg.h>
 #include <radray/types.h>
-#include <raynium/session/frame_upload.h>
+#include <raynium/graph/frame_upload.h>
 #include <raynium/scene/terrain_residency.h>
 
 namespace raynium {

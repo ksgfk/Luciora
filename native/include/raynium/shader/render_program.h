@@ -1,4 +1,5 @@
 #pragma once
+#include <raynium/shader/srp_shader_library.h>
 
 #include <cstdint>
 #include <optional>
@@ -8,8 +9,8 @@
 #include <radray/gpu/types.h>
 #include <radray/shader/shader_layout.h>
 #include <radray/types.h>
-#include <raynium/session/frame_upload.h>
-#include <raynium/session/resource_uploads.h>
+#include <raynium/graph/frame_upload.h>
+#include <raynium/graph/resource_uploads.h>
 
 namespace raynium {
 struct RasterPipelineState {

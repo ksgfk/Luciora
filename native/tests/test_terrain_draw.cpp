@@ -9,11 +9,12 @@
 #include <utility>
 
 #include <gtest/gtest.h>
+#include <raynium/graph/frame_readbacks.h>
 #include <radray/profiler.h>
 #include <radray/types.h>
-#include <raynium/session/buffer_pool.h>
-#include <raynium/session/frame_plan.h>
-#include <raynium/session/frame_upload.h>
+#include <raynium/graph/buffer_pool.h>
+#include <raynium/graph/frame_plan.h>
+#include <raynium/graph/frame_upload.h>
 #include <raynium/scene/terrain_draw.h>
 #include <raynium/scene/terrain_feature.h>
 #include <raynium/scene/terrain_residency.h>
@@ -22,6 +23,33 @@
 
 namespace raynium {
 namespace {
+TEST(FrameReadbacks, ReleasesLargePageAfterEightIdleSubmissionsOrShrinksOnSmallTransfer) {
+    radray::test::FakeDevice device;
+    device.EnableHostBuffers = true;
+    size_t destroyed = 0;
+    device.OnBufferDestroyed = [&](const auto&) { ++destroyed; };
+    rn_buffer target{};
+    target.Size = 1u << 20;
+    FrameReadbacks reads;
+    radray::vector<HostBufferWrite> writes;
+    auto transfer = [&](uint64_t size, uint64_t sequence) {
+        uint64_t offset{};
+        ASSERT_TRUE(reads.Reserve(&target, 0, size, 1, size, 1, offset));
+        ASSERT_TRUE(reads.Prepare(device));
+        reads.Submitted(sequence);
+        ASSERT_TRUE(reads.Collect(sequence, writes));
+        writes.clear();
+    };
+    transfer(target.Size, 1);
+    for (int i = 0; i < 7; ++i) reads.TrimIdle();
+    EXPECT_EQ(destroyed, 0u);
+    reads.TrimIdle();
+    EXPECT_EQ(destroyed, 1u);
+    transfer(target.Size, 10);
+    transfer(256, 11);
+    EXPECT_EQ(destroyed, 2u);
+}
+
 TEST(FrameSlotMemory, SeparatesInitialOverflowAndScratchAtTheAllocator) {
     radray::test::FakeGpu gpu;
     radray::test::CallbackPipeline* pipeline{};
@@ -801,18 +829,18 @@ protected:
     enum Result { Transient,
                   Upload,
                   Reuse };
-    radray::test::FakeDevice device;
-    SlotPromotedBuffer cache;
-    radray::IntrusivePtr<radray::GpuBuffer> output;
-    bool upload{};
+    radray::test::FakeDevice _device;
+    SlotPromotedBuffer _cache;
+    radray::IntrusivePtr<radray::GpuBuffer> _output;
+    bool _upload{};
 
-    void SetUp() override { device.EnableHostBuffers = true; }
+    void SetUp() override { _device.EnableHostBuffers = true; }
 
     void ExpectFrame(uint64_t bytes, bool unchanged, Result expected, bool hasDraws = true) {
         SCOPED_TRACE(::testing::Message() << "bytes=" << bytes << " unchanged=" << unchanged << " hasDraws=" << hasDraws);
-        ASSERT_TRUE(cache.Prepare(device, unchanged, bytes, radray::gpu::BufferUse::Vertex, output, upload, hasDraws));
-        EXPECT_EQ(bool(output), expected != Transient);
-        EXPECT_EQ(upload, expected == Upload);
+        ASSERT_TRUE(_cache.Prepare(_device, unchanged, bytes, radray::gpu::BufferUse::Vertex, _output, _upload, hasDraws));
+        EXPECT_EQ(bool(_output), expected != Transient);
+        EXPECT_EQ(_upload, expected == Upload);
     }
 };
 
@@ -820,18 +848,18 @@ TEST_F(TerrainPromotion, ChangesUseTransientStorageAndSecondStableFramePromotes)
     ExpectFrame(32, false, Transient);
     ExpectFrame(32, true, Transient);
     ExpectFrame(32, true, Upload);
-    const auto first = output;
+    const auto first = _output;
     ExpectFrame(32, true, Reuse);
     ExpectFrame(32, false, Transient);
     ExpectFrame(32, true, Transient);
     ExpectFrame(32, true, Upload);
-    EXPECT_EQ(output, first);
+    EXPECT_EQ(_output, first);
 }
 
 TEST_F(TerrainPromotion, AllocatesOnlyAtCapacityBoundaries) {
-    device.Capabilities.Limits.MaxBufferSize = 12000;
+    _device.Capabilities.Limits.MaxBufferSize = 12000;
     radray::vector<uint64_t> allocations;
-    device.OnCreateBuffer = [&](const radray::gpu::BufferDescriptor& desc) { allocations.push_back(desc.Size); };
+    _device.OnCreateBuffer = [&](const radray::gpu::BufferDescriptor& desc) { allocations.push_back(desc.Size); };
     for (auto [bytes, capacity] : {
              std::pair{20u, 4096u},
              {64u, 4096u},
@@ -848,40 +876,40 @@ TEST_F(TerrainPromotion, AllocatesOnlyAtCapacityBoundaries) {
         ExpectFrame(bytes, false, Transient);
         ExpectFrame(bytes, true, Transient);
         ExpectFrame(bytes, true, Upload);
-        ASSERT_TRUE(output);
-        EXPECT_EQ(output->GetDesc().Size, capacity);
+        ASSERT_TRUE(_output);
+        EXPECT_EQ(_output->GetDesc().Size, capacity);
     }
     EXPECT_EQ(allocations, (radray::vector<uint64_t>{4096, 8192, 12000, 4096}));
     ExpectFrame(0, false, Transient);
-    EXPECT_FALSE(cache.Buffer);
+    EXPECT_FALSE(_cache.Buffer);
 }
 
 TEST_F(TerrainPromotion, FailedGrowthPreservesCacheAndOutputsForRetry) {
-    device.Capabilities.Limits.MaxBufferSize = 200;
+    _device.Capabilities.Limits.MaxBufferSize = 200;
     ExpectFrame(65, false, Transient);
     ExpectFrame(65, true, Transient);
     ExpectFrame(65, true, Upload);
-    const auto original = output;
+    const auto original = _output;
     ASSERT_TRUE(original);
     EXPECT_EQ(original->GetDesc().Size, 200u);
     ExpectFrame(201, false, Transient);
     ExpectFrame(201, true, Transient);
-    output = original;
+    _output = original;
     const auto expectFailure = [&] {
-        EXPECT_FALSE(cache.Prepare(device, true, 201, radray::gpu::BufferUse::Vertex, output, upload));
-        EXPECT_EQ(output, original);
-        EXPECT_FALSE(upload);
-        EXPECT_EQ(cache.Buffer, original);
-        EXPECT_EQ(cache.StableFrames, 1u);
-        EXPECT_EQ(cache.LastBytes, 201u);
+        EXPECT_FALSE(_cache.Prepare(_device, true, 201, radray::gpu::BufferUse::Vertex, _output, _upload));
+        EXPECT_EQ(_output, original);
+        EXPECT_FALSE(_upload);
+        EXPECT_EQ(_cache.Buffer, original);
+        EXPECT_EQ(_cache.StableFrames, 1u);
+        EXPECT_EQ(_cache.LastBytes, 201u);
     };
     expectFailure();
-    device.Capabilities.Limits.MaxBufferSize = 4096;
-    device.BuffersUntilFailure = 0;
+    _device.Capabilities.Limits.MaxBufferSize = 4096;
+    _device.BuffersUntilFailure = 0;
     expectFailure();
-    device.BuffersUntilFailure = 1;
+    _device.BuffersUntilFailure = 1;
     ExpectFrame(201, true, Upload);
-    EXPECT_NE(output, original);
+    EXPECT_NE(_output, original);
     ExpectFrame(201, true, Reuse);
 }
 
@@ -889,36 +917,36 @@ TEST_F(TerrainPromotion, SizeChangesRestartObservationEvenOnReportedHits) {
     ExpectFrame(4100, true, Transient);
     ExpectFrame(4100, true, Transient);
     ExpectFrame(4100, true, Upload);
-    const auto first = output;
+    const auto first = _output;
     ExpectFrame(4200, true, Transient);
     ExpectFrame(4200, true, Transient);
     ExpectFrame(4200, true, Upload);
-    EXPECT_EQ(output, first);
+    EXPECT_EQ(_output, first);
     ExpectFrame(20, true, Transient);
-    EXPECT_FALSE(cache.Buffer);
+    EXPECT_FALSE(_cache.Buffer);
     ExpectFrame(20, true, Transient);
     ExpectFrame(20, true, Upload);
-    EXPECT_NE(output, first);
+    EXPECT_NE(_output, first);
 }
 
 TEST_F(TerrainPromotion, NoDrawFramesPreserveReadyInstancesAndDeferUploads) {
     ExpectFrame(65, false, Transient);
     ExpectFrame(65, true, Transient);
     ExpectFrame(65, true, Transient, false);
-    EXPECT_FALSE(cache.Buffer);
+    EXPECT_FALSE(_cache.Buffer);
     ExpectFrame(65, true, Upload);
-    const auto first = output;
+    const auto first = _output;
     ExpectFrame(65, true, Transient, false);
     ExpectFrame(65, true, Reuse);
-    EXPECT_EQ(output, first);
+    EXPECT_EQ(_output, first);
 
     ExpectFrame(65, false, Transient, false);
     ExpectFrame(65, true, Transient, false);
     ExpectFrame(65, true, Transient);
     ExpectFrame(65, true, Upload);
-    EXPECT_EQ(output, first);
+    EXPECT_EQ(_output, first);
     ExpectFrame(0, true, Transient, false);
-    EXPECT_FALSE(cache.Buffer);
+    EXPECT_FALSE(_cache.Buffer);
 }
 
 TEST(TerrainSubmission, DirectAndIndirectConsumeTheSameIndexedBatch) {

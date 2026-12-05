@@ -60,6 +60,11 @@ final class RayniumWindowSurface implements GpuSurface, GpuSurfaceBackend {
         return acquired;
     }
 
+    void paceBeforeInput() {
+        if (!closed && config != null && config.presentMode() == PresentMode.FIFO && window.isPresentable())
+            device.renderer.waitPacing(config.width(), config.height(), 100_000_000L);
+    }
+
     @Override
     public void acquireNextTexture() throws SurfaceException {
         if (closed || config == null)
@@ -71,14 +76,18 @@ final class RayniumWindowSurface implements GpuSurface, GpuSurfaceBackend {
         if (window.isWayland() && (flags & SDLVideo.SDL_WINDOW_HIDDEN) != 0)
             needsSync = true;
         var size = window.presentableSize(flags);
-        if (size == null)
+        if (size == null) {
+            device.encoder.tape().markWindowHidden();
             return;
+        }
         if (needsSync) {
             if (!window.syncWindow())
                 return;
             size = window.presentableSize(window.flags());
-            if (size == null)
+            if (size == null) {
+                device.encoder.tape().markWindowHidden();
                 return;
+            }
             needsSync = false;
             recreate = true;
         }

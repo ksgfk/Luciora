@@ -4,6 +4,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import dev.raynium.bridge.NativeRenderer;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
 import dev.raynium.client.terrain.TerrainCapture;
+import dev.raynium.client.world.ModelFastTrack;
 import dev.raynium.diagnostics.RayniumTelemetry;
 import java.lang.foreign.MemorySegment;
 import java.util.function.Consumer;
@@ -14,7 +15,7 @@ final class RayniumCoreBridge {
     }
 
     static boolean isModelSink(Object consumer) {
-        return consumer instanceof dev.raynium.client.world.ModelFastTrack.ModelSink;
+        return consumer instanceof ModelFastTrack.ModelSink;
     }
 
     static boolean isTerrainReady() {

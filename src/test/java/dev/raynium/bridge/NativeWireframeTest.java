@@ -37,6 +37,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 @Tag("native")
 class NativeWireframeTest {
+    private final TextureReadbacks readbacks = new TextureReadbacks();
     @TempDir
     Path gameDirectory;
     private static final int[] ALL = {0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4};
@@ -63,20 +64,20 @@ class NativeWireframeTest {
         return f;
     }
 
-    private static void submit(NativeRenderer renderer, NativeTexture atlas, NativeTexture light, TerrainFixture frame) {
+    private void submit(NativeRenderer renderer, NativeTexture atlas, NativeTexture light, TerrainFixture frame) {
         try (var color = renderer.createTexture(128, 128, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var depth = renderer.createTexture(128, 128, 1, 1, NativeTexture.Format.DEPTH32F, NativeTexture.ATTACHMENT);
              var storage = new NativeFrameBuffer(); var tape = new CommandTape(renderer)) {
             var view = tape.addView(storage, frame.marshal(storage));
             TerrainTestPass.record(tape, view, color, depth, atlas, light);
-            tape.captureColor(new CommandTape.Region(color, 0, 0, 0, 0, 128, 128), frame.outputSequence);
+            readbacks.copy(renderer, tape, new CommandTape.Region(color, 0, 0, 0, 0, 128, 128), frame.outputSequence);
             tape.submit();
         }
     }
-    private static byte[] await(NativeRenderer renderer, long sequence) {
+    private byte[] await(NativeRenderer renderer, long sequence) {
         long deadline = System.nanoTime() + 5_000_000_000L;
         while (System.nanoTime() < deadline) {
-            var capture = renderer.pollCapture(sequence);
+            var capture = readbacks.take(renderer, sequence);
             if (capture.isPresent())
                 return capture.get().rgba();
             LockSupport.parkNanos(100_000);
@@ -152,7 +153,7 @@ class NativeWireframeTest {
                 pass.setPipeline(shader);
                 pass.draw(3, 1, 0, 0);
             }
-            device.currentBatch().captureColor(new CommandTape.Region(target, 0, 0, 0, 0, 128, 128), 1);
+            readbacks.copy(renderer, device.currentBatch(), new CommandTape.Region(target, 0, 0, 0, 0, 128, 128), 1);
             encoder.submit();
             return await(renderer, 1);
         }
@@ -337,7 +338,7 @@ class NativeWireframeTest {
                     storage.visible(1L, -1, 0, 0, 1);
                     var view = tape.addView(storage, storage.finish(f2));
                     TerrainTestPass.record(tape, view, color, depth, atlas, light);
-                    tape.captureColor(new CommandTape.Region(color, 0, 0, 0, 0, 128, 128), 2);
+                    readbacks.copy(renderer, tape, new CommandTape.Region(color, 0, 0, 0, 0, 128, 128), 2);
                     tape.submit();
                 }
                 payload.releaseVertices();
@@ -351,7 +352,7 @@ class NativeWireframeTest {
                 try (var storage = new NativeFrameBuffer(); var tape = new CommandTape(renderer)) {
                     var view = tape.addView(storage, f3.marshal(storage));
                     TerrainTestPass.record(tape, view, color, depth, atlas, light);
-                    tape.captureColor(new CommandTape.Region(color, 0, 0, 0, 0, 128, 128), 3);
+                    readbacks.copy(renderer, tape, new CommandTape.Region(color, 0, 0, 0, 0, 128, 128), 3);
                     tape.submit();
                 }
                 assertArrayEquals(expected, await(renderer, 3), "REUSE_VISIBLE|REUSE_INSTANCES must preserve cached terrain pixels");
@@ -377,7 +378,7 @@ class NativeWireframeTest {
                             storage.visible(1, -1, 0, 7, 1);
                         var view = tape.addView(storage, storage.finish(f));
                         TerrainTestPass.record(tape, view, color, depth, atlas, light);
-                        tape.captureColor(new CommandTape.Region(color, 0, 0, 0, 0, 128, 128), sequence);
+                        readbacks.copy(renderer, tape, new CommandTape.Region(color, 0, 0, 0, 0, 128, 128), sequence);
                         tape.submit();
                     }
                     byte[] pixels = await(renderer, sequence);

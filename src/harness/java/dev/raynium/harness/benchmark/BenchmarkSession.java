@@ -33,7 +33,6 @@ import org.lwjgl.system.Checks;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-// See doc/guide/build-test.md for the opt-in benchmark protocol and capture boundaries.
 public final class BenchmarkSession {
     private static final Logger LOGGER = LoggerFactory.getLogger("raynium.benchmark");
     private static final String CONFIG = System.getProperty("raynium.benchmark.config");

@@ -60,7 +60,7 @@ bool MeshPassResources::SupportsTerrainTargets(radray::gpu::Device& device) {
     return true;
 }
 
-radray::GraphicsPsoKey MeshPassResources::TerrainRasterState(uint32_t i) {
+radray::GraphicsPsoKey MeshPassResources::TerrainRasterState(uint32_t stage) {
     auto primitive = radray::gpu::PrimitiveState::Default();
     primitive.Cull = radray::gpu::CullMode::Back;
     primitive.UnclippedDepth = false;
@@ -68,24 +68,24 @@ radray::GraphicsPsoKey MeshPassResources::TerrainRasterState(uint32_t i) {
     auto depth = radray::gpu::DepthStencilState::Default();
     depth.Format = radray::gpu::TextureFormat::D32_FLOAT;
     depth.DepthTestEnable = true;
-    depth.DepthWriteEnable = i <= Translucent;
+    depth.DepthWriteEnable = stage <= Translucent;
     depth.DepthCompare = radray::gpu::CompareFunction::GreaterEqual;
     radray::array<radray::gpu::ColorTargetState, 2> targets{
         radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::RGBA8_UNORM),
         radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::RGBA8_UNORM),
     };
-    if (i == Translucent) {
+    if (stage == Translucent) {
         targets[0].Blend = radray::gpu::BlendState{
             {radray::gpu::BlendFactor::SrcAlpha, radray::gpu::BlendFactor::OneMinusSrcAlpha, radray::gpu::BlendOperation::Add},
             {radray::gpu::BlendFactor::One, radray::gpu::BlendFactor::OneMinusSrcAlpha, radray::gpu::BlendOperation::Add},
         };
     }
-    if (i >= OitBounds && i <= OitAccumulate) {
-        targets[0].Format = i == OitBounds ? radray::gpu::TextureFormat::RGBA32_FLOAT : radray::gpu::TextureFormat::RGBA16_FLOAT;
+    if (stage >= OitBounds && stage <= OitAccumulate) {
+        targets[0].Format = stage == OitBounds ? radray::gpu::TextureFormat::RGBA32_FLOAT : radray::gpu::TextureFormat::RGBA16_FLOAT;
         const radray::gpu::BlendComponent add{
             radray::gpu::BlendFactor::One,
             radray::gpu::BlendFactor::One,
-            i == OitBounds ? radray::gpu::BlendOperation::Max : radray::gpu::BlendOperation::Add,
+            stage == OitBounds ? radray::gpu::BlendOperation::Max : radray::gpu::BlendOperation::Add,
         };
         targets[0].Blend = radray::gpu::BlendState{add, add};
         targets[1] = targets[0];
@@ -93,7 +93,7 @@ radray::GraphicsPsoKey MeshPassResources::TerrainRasterState(uint32_t i) {
     radray::GraphicsPsoKey state{};
     state.Primitive = primitive;
     state.DepthStencil = depth;
-    state.ColorTargets.assign(targets.begin(), targets.begin() + (i == OitTransmittance ? 2 : 1));
+    state.ColorTargets.assign(targets.begin(), targets.begin() + (stage == OitTransmittance ? 2 : 1));
     return state;
 }
 
@@ -121,7 +121,7 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
     if (output || !SupportsTerrainTargets(device)) return false;
     auto objects = radray::make_unique<Objects>();
     const std::string_view modes[]{forwardMode, "raynium:oit_bounds", "raynium:oit_transmittance", "raynium:oit_accumulate"};
-    constexpr std::string_view surfaces[]{"SURFACE=SOLID", "SURFACE=CUTOUT", "SURFACE=TRANSLUCENT"};
+    constexpr std::string_view kSurfaces[]{"SURFACE=SOLID", "SURFACE=CUTOUT", "SURFACE=TRANSLUCENT"};
     using K = radray::gpu::BindingKind;
     struct Input {
         std::string_view Name;
@@ -129,15 +129,15 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
         K Kind;
         uint32_t Group, Stages;
     };
-    constexpr uint32_t forward = (1u << Solid) | (1u << Cutout) | (1u << Translucent);
-    constexpr uint32_t shaded = forward | (1u << OitAccumulate);
-    constexpr uint32_t all = shaded | (1u << OitBounds) | (1u << OitTransmittance);
-    constexpr Input inputs[]{
-        {"Frame", TerrainInput::Frame, K::CBuffer, 0, all},
-        {"Atlas", TerrainInput::Atlas, K::Texture, 2, all},
-        {"Lightmap", TerrainInput::Lightmap, K::Texture, 2, shaded},
-        {"AtlasSampler", TerrainInput::AtlasSampler, K::Sampler, 2, all},
-        {"LightSampler", TerrainInput::LightSampler, K::Sampler, 2, shaded},
+    constexpr uint32_t kForward = (1u << Solid) | (1u << Cutout) | (1u << Translucent);
+    constexpr uint32_t kShaded = kForward | (1u << OitAccumulate);
+    constexpr uint32_t kAll = kShaded | (1u << OitBounds) | (1u << OitTransmittance);
+    constexpr Input kInputs[]{
+        {"Frame", TerrainInput::Frame, K::CBuffer, 0, kAll},
+        {"Atlas", TerrainInput::Atlas, K::Texture, 2, kAll},
+        {"Lightmap", TerrainInput::Lightmap, K::Texture, 2, kShaded},
+        {"AtlasSampler", TerrainInput::AtlasSampler, K::Sampler, 2, kAll},
+        {"LightSampler", TerrainInput::LightSampler, K::Sampler, 2, kShaded},
         {"DepthBounds", TerrainInput::DepthBounds, K::Texture, 1, (1u << OitTransmittance) | (1u << OitAccumulate)},
         {"Coeff0", TerrainInput::Coeff0, K::Texture, 1, 1u << OitAccumulate},
         {"Coeff1", TerrainInput::Coeff1, K::Texture, 1, 1u << OitAccumulate},
@@ -145,7 +145,7 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
     for (uint32_t stage = Solid; stage <= OitAccumulate; ++stage) {
         const auto mode = modes[stage < OitBounds ? 0 : stage - OitBounds + 1];
         const auto* pass = terrain.Find(mode, 1);
-        const auto variant = pass ? pass->FindVariant(stage <= Translucent ? surfaces[stage] : "Default") : std::nullopt;
+        const auto variant = pass ? pass->FindVariant(stage <= Translucent ? kSurfaces[stage] : "Default") : std::nullopt;
         if (!variant) return false;
         auto& asset = *pass->Shader.Get();
         const auto iface = asset.GetVariantInterface(*variant);
@@ -153,7 +153,7 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
         if (!iface || !layout || !iface->ActivePushConstants.empty() || iface->Stages != radray::gpu::ShaderStage::Graphics) return false;
         size_t mapped = 0;
         auto& groups = objects->Groups[stage];
-        for (const auto& input : inputs) {
+        for (const auto& input : kInputs) {
             if (!(input.Stages & (1u << stage))) continue;
             const auto loc = asset.FindBinding(input.Name);
             if (!loc || std::ranges::find(iface->ActiveBindings, loc->Reference) == iface->ActiveBindings.end()) return false;

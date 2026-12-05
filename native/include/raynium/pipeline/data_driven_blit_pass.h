@@ -4,7 +4,7 @@
 #include <span>
 #include <string_view>
 
-#include <raynium/session/resource_uploads.h>
+#include <raynium/graph/resource_uploads.h>
 #include <raynium/shader/srp_shader_library.h>
 
 namespace raynium {

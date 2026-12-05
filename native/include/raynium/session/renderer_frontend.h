@@ -1,95 +1,17 @@
 #pragma once
-
-#include <atomic>
-#include <cstdint>
-#include <mutex>
-#include <span>
-
-#include <raynium/session/batch_envelope.h>
-#include <raynium/session/render_channel.h>
-#include <raynium/session/renderer.h>
+#include <raynium/session/frontend_resource_registry.h>
+#include <raynium/session/submission_tracker.h>
 
 namespace raynium {
-// The producer and worker counters occupy separate cache lines.
 class RendererFrontend final {
 public:
-    RendererFrontend(rn_renderer* owner, RenderChannel& session, Renderer& renderer, const radray::shared_ptr<const SrpPackSource>& defaults);
-    ~RendererFrontend();
+    RendererFrontend(rn_renderer* owner, RenderChannel& session, Renderer& renderer, const radray::shared_ptr<SrpPackSource>& defaults);
     bool Submit(const rn_batch_desc& desc, rn_submit_result& out);
-    bool Wait(uint64_t sequence, int64_t timeoutNs, rn_wait_result& out);
-    bool Flush(rn_wait_result& out);
-    void Snapshot(rn_wait_result& out);
-    bool Open();
-    bool PollCapture(uint64_t id, rn_capture_info& info, void* pixels, uint64_t capacity);
-    bool CreateQueryPool(uint32_t count, rn_query_pool*& out);
-    bool CreateTexture(const rn_texture_desc& desc, rn_texture*& out);
-    bool RemoveTexture(rn_texture* texture);
-    bool UploadTexture(const rn_texture_upload_desc& desc);
-    bool RegisterPipeline(const rn_pipeline_desc& desc, rn_pipeline*& out);
-    bool ReplaceShaderPacks(std::span<const rn_shader_pack_bytes> blobs);
-    bool RegisterMaterial(std::string_view shader, uint64_t& handle);
-    bool RemoveMaterial(uint64_t handle);
-    bool RemovePipeline(rn_pipeline* pipeline);
-    bool RemoveQueryPool(rn_query_pool* pool);
-    bool Query(rn_query_pool* pool, uint32_t first, std::span<rn_query_sample> samples, rn_wait_result& out);
-    bool CreateBuffer(const rn_buffer_desc& desc, rn_buffer_result& out);
-    bool RemoveBuffer(rn_buffer* buffer);
-    uint32_t Drain(std::span<rn_batch_telemetry> out);
-    void DeviceFailure();
 
-    void Consume(BatchEnvelope& envelope);
-    void RemoveModelMesh(int32_t id);
-    void ApplyModelRemovals();
+    SubmissionTracker Progress;
+    FrontendResourceRegistry Resources;
 
 private:
-    struct PublishedWrites {
-        uint64_t Sequence{};
-        radray::vector<HostBufferWrite> Writes;
-    };
-
-    bool Collect(bool terminal = false);
-    bool OnSlotAvailable();
-    void OnSlotAvailableTelemetry();
-    void SampleProgress();
-    void Advance(uint64_t done);
-    void SettleDeviceLoss();
-    radray::shared_ptr<const SrpPackSource> DecodePack(const rn_shader_pack_bytes& blob);
-    bool FailInput(rn_submit_result& out);
-
-    rn_renderer* _owner{};
-    RenderChannel& _session;
-    Renderer& _renderer;
-    alignas(64) std::atomic<uint64_t> _consumed{};
-    std::atomic<uint64_t> _submitted{};
-    std::atomic<uint64_t> _presented{};
-    alignas(64) std::atomic<uint64_t> _completed{};
-    struct TicketSpan {
-        uint64_t Ticket{}, FirstPacket{}, LastPacket{};
-        bool Readback{};
-    };
-    void RetireReady(uint64_t done);
-    std::mutex _progressMutex;
-    radray::array<TicketSpan, 2> _spans{};
-    size_t _spanCount{};
-    size_t _pendingReads{};
-    uint64_t _submittedGpuTicket{};
-    std::atomic<uint64_t> _completedGpuTicket{};
-    std::atomic<uint32_t> _flags{};
-    uint64_t _enqueued{};
-    std::mutex _publishMutex;
-    std::mutex _telemetryMutex;
-    std::atomic<bool> _hasWrites{};
-    radray::deque<PublishedWrites> _writes;
-    radray::deque<rn_batch_telemetry> _telemetry;
     radray::array<BatchEnvelope, 2> _envelopes;
-    PendingResourceOps _pending;
-    uint64_t _shaderGeneration{};
-    radray::vector<radray::weak_ptr<const SrpPackSource>> _packSources;
-    radray::set<radray::string, std::less<>> _shaderIds;
-    radray::unordered_set<uint64_t> _materialHandles;
-    HandleList<rn_texture> _textures;
-    HandleList<rn_buffer> _buffers;
-    HandleList<rn_pipeline> _pipelines;
-    HandleList<rn_query_pool> _queries;
 };
 }  // namespace raynium

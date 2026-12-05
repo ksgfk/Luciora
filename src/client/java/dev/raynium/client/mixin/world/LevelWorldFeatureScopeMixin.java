@@ -17,7 +17,6 @@ import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.raynium.client.pipeline.WorldAttachment;
 import dev.raynium.client.pipeline.WorldFrameGraph;
-import dev.raynium.client.pipeline.WorldFrameTarget;
 import dev.raynium.client.pipeline.WorldRenderPassScope;
 import dev.raynium.client.pipeline.WorldRenderQueue;
 import dev.raynium.client.pipeline.WorldViewState;
@@ -47,9 +46,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(LevelRenderer.class)
 abstract class LevelWorldFeatureScopeMixin {
@@ -94,7 +91,7 @@ abstract class LevelWorldFeatureScopeMixin {
         if (RenderSystem.getDevice() instanceof RayniumGpuDevice device && descriptor instanceof RenderTargetDescriptor target) {
             switch (name) {
                 case "depth_bounds", "depth_bounds_culled", "transmittance", "accumulate", "cloud_depth", "terrain_depth", "always_on_top_depth" ->
-                    ((WorldFrameGraph.Owner)graph).raynium$worldGraph().offerLocal(handle, target, () -> new WorldFrameTarget(name, target, device));
+                    ((WorldFrameGraph.Owner)graph).raynium$worldGraph().offerAttachment(handle, target, name, device);
             }
         }
         return handle;

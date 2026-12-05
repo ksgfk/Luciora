@@ -70,7 +70,6 @@ static_assert(sizeof(rn_batch_telemetry) == 216 && offsetof(rn_frame_metrics, sl
 static_assert(offsetof(rn_batch_telemetry, flags) == 8 && offsetof(rn_batch_telemetry, reserved) == 12 &&
               offsetof(rn_batch_telemetry, gpu_ns) == 16 && offsetof(rn_batch_telemetry, wait_ns) == 24 && offsetof(rn_batch_telemetry, prepare_ns) == 32 &&
               offsetof(rn_batch_telemetry, rdg_ns) == 40 && offsetof(rn_batch_telemetry, present_ns) == 48 && offsetof(rn_batch_telemetry, metrics) == 56);
-static_assert(sizeof(rn_capture_info) == 32 && offsetof(rn_capture_info, byte_size) == 16);
 static_assert(sizeof(rn_device_info) == 600 && offsetof(rn_device_info, host_coherent_atom_size) == 592 && offsetof(rn_device_info, max_buffer_size) == 488 &&
               offsetof(rn_device_info, timestamp_period_ns) == 584 && offsetof(rn_device_info, name) == 40 && offsetof(rn_device_info, driver) == 360);
 static_assert(sizeof(rn_texture_desc) == 32 && offsetof(rn_texture_desc, array_layers) == 20);
@@ -109,12 +108,15 @@ struct rn_renderer {
 };
 
 namespace {
+// Process-wide C ABI singleton state guarded by rn_init_env / rn_shutdown_env.
+// NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables,fuchsia-statically-constructed-objects)
 std::atomic_flag claimed = ATOMIC_FLAG_INIT;
 thread_local raynium::RenderChannel* frontend = nullptr;
 radray::unique_ptr<radray::Environment> environment;
 std::shared_mutex compilerLifetime;
 radray::unique_ptr<raynium::LazyShaderCompiler> shaderCompiler;
 rn_runtime* activeRuntime = nullptr;
+// NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables,fuchsia-statically-constructed-objects)
 
 template <class Action>
 rn_status Invoke(std::string_view operation, Action&& action) noexcept {
@@ -384,11 +386,11 @@ rn_status rn_create_renderer(rn_runtime* runtime, const rn_renderer_desc* desc, 
         const std::span shaders{static_cast<const radray::byte*>(desc->shader_pack), size_t(desc->shader_pack_size)};
         auto defaults = radray::make_shared<raynium::SrpPackSource>();
         if (!raynium::ReadSrpShaderPack(shaders, defaults->Pack)) return false;
-        defaults->Bytes.assign(shaders.begin(), shaders.end());
+        defaults->Digest = raynium::PackDigest(shaders);
         if (!raynium::Renderer::Create(*runtime->Runtime.Context, defaults, desc->flags, owned->Renderer)) return false;
         owned->Frames = radray::make_unique<raynium::RendererFrontend>(owned.get(), *session, *owned->Renderer, defaults);
         const rn_shader_pack_bytes pack{desc->shader_pack, desc->shader_pack_size};
-        if (!owned->Frames->ReplaceShaderPacks({&pack, 1})) return false;
+        if (!owned->Frames->Resources.ReplaceShaderPacks({&pack, 1})) return false;
         owned->Wireframe = owned->Renderer->SupportsWireframe();
         runtime->Renderer = owned.release();
         *output = runtime->Renderer;
@@ -426,7 +428,7 @@ rn_status rn_query_device_info(rn_runtime* runtime, rn_device_info* info, uint32
 
 rn_status rn_attach_surface(rn_renderer* renderer, const rn_surface_handle* desc) noexcept {
     return Barrier("rn_attach_surface", [&] {
-        if (!Owner(renderer) || !renderer->Frames->Open() || !desc) return false;
+        if (!Owner(renderer) || !renderer->Frames->Progress.Open() || !desc) return false;
         auto surface = raynium::platform::ResolveNativeSurface(*desc);
         return surface && surface->IsValid() && renderer->Renderer->AttachSurface(*surface);
     });
@@ -442,13 +444,13 @@ rn_status rn_detach_surface(rn_renderer* renderer) noexcept {
 
 rn_status rn_replace_shader_packs(rn_renderer* renderer, const rn_shader_pack_bytes* packs, uint32_t count) noexcept {
     return Invoke("rn_replace_shader_packs", [&] {
-        return FrontOwner(renderer) && (!count || packs) && renderer->Frames->ReplaceShaderPacks({packs, count});
+        return FrontOwner(renderer) && (!count || packs) && renderer->Frames->Resources.ReplaceShaderPacks({packs, count});
     });
 }
 
 rn_status rn_set_active_world_renderer(rn_renderer* renderer, const char* id) noexcept {
     return Barrier("rn_set_active_world_renderer", [&] {
-        if (!Owner(renderer) || !id || !renderer->Frames->Open()) return false;
+        if (!Owner(renderer) || !id || !renderer->Frames->Progress.Open()) return false;
         if (renderer->Renderer->SetActiveWorldRenderer(id)) return true;
         RADRAY_ERR_LOG("Unknown built-in world renderer {}", id);
         return false;
@@ -458,32 +460,32 @@ rn_status rn_set_active_world_renderer(rn_renderer* renderer, const char* id) no
 rn_status rn_register_material(rn_renderer* renderer, const char* shader, uint64_t* handle) noexcept {
     if (handle) *handle = 0;
     return Invoke("rn_register_material", [&] {
-        return FrontOwner(renderer) && shader && handle && renderer->Frames->RegisterMaterial(shader, *handle);
+        return FrontOwner(renderer) && shader && handle && renderer->Frames->Resources.RegisterMaterial(shader, *handle);
     });
 }
 
 rn_status rn_destroy_material(rn_renderer* renderer, uint64_t handle) noexcept {
     return Invoke("rn_destroy_material", [&] {
-        return FrontOwner(renderer) && renderer->Frames->RemoveMaterial(handle);
+        return FrontOwner(renderer) && renderer->Frames->Resources.RemoveMaterial(handle);
     });
 }
 
 rn_status rn_create_texture(rn_renderer* renderer, const rn_texture_desc* desc, rn_texture** out) noexcept {
     if (out) *out = nullptr;
     return Invoke("rn_create_texture", [&] {
-        return FrontOwner(renderer) && desc && out && renderer->Frames->CreateTexture(*desc, *out);
+        return FrontOwner(renderer) && desc && out && renderer->Frames->Resources.CreateTexture(*desc, *out);
     });
 }
 
 rn_status rn_upload_texture(rn_renderer* renderer, const rn_texture_upload_desc* desc) noexcept {
     return Invoke("rn_upload_texture", [&] {
-        return FrontOwner(renderer) && desc && renderer->Frames->UploadTexture(*desc);
+        return FrontOwner(renderer) && desc && renderer->Frames->Resources.UploadTexture(*desc);
     });
 }
 
 rn_status rn_destroy_texture(rn_renderer* renderer, rn_texture* id) noexcept {
     return Invoke("rn_destroy_texture", [&] {
-        return FrontOwner(renderer) && renderer->Frames->RemoveTexture(id);
+        return FrontOwner(renderer) && renderer->Frames->Resources.RemoveTexture(id);
     });
 }
 
@@ -504,12 +506,12 @@ rn_status rn_upsert_model_mesh(
         return RN_STATUS_FAILED;
     }
     return Barrier("rn_upsert_model_mesh", [&] {
-        if (!renderer->Frames->Open()) return false;
-        renderer->Frames->ApplyModelRemovals();
+        if (!renderer->Frames->Progress.Open()) return false;
+        renderer->Frames->Resources.ApplyModelRemovals();
         if (renderer->Renderer->UpsertModelMesh(mesh_id, {static_cast<const radray::byte*>(vertex_data), vertex_bytes}, vertex_count, index_count, *out_page_id)) {
             return true;
         }
-        if (renderer->Renderer->IsTerminal()) renderer->Frames->DeviceFailure();
+        if (renderer->Renderer->IsTerminal()) renderer->Frames->Progress.DeviceFailure();
         return false;
     });
 }
@@ -517,7 +519,7 @@ rn_status rn_upsert_model_mesh(
 rn_status rn_remove_model_mesh(rn_renderer* renderer, int32_t mesh_id) noexcept {
     return Invoke("rn_remove_model_mesh", [&] {
         if (!FrontOwner(renderer) || mesh_id < 16) return false;
-        renderer->Frames->RemoveModelMesh(mesh_id);
+        renderer->Frames->Resources.RemoveModelMesh(mesh_id);
         return true;
     });
 }
@@ -525,13 +527,13 @@ rn_status rn_remove_model_mesh(rn_renderer* renderer, int32_t mesh_id) noexcept 
 rn_status rn_create_query_pool(rn_renderer* renderer, uint32_t count, rn_query_pool** id) noexcept {
     if (id) *id = nullptr;
     return Invoke("rn_create_query_pool", [&] {
-        return FrontOwner(renderer) && id && renderer->Frames->CreateQueryPool(count, *id);
+        return FrontOwner(renderer) && id && renderer->Frames->Resources.CreateQueryPool(count, *id);
     });
 }
 
 rn_status rn_destroy_query_pool(rn_renderer* renderer, rn_query_pool* id) noexcept {
     return Invoke("rn_destroy_query_pool", [&] {
-        return FrontOwner(renderer) && renderer->Frames->RemoveQueryPool(id);
+        return FrontOwner(renderer) && renderer->Frames->Resources.RemoveQueryPool(id);
     });
 }
 
@@ -545,20 +547,20 @@ rn_status rn_sync_query_pool(
     return Invoke("rn_sync_query_pool", [&] {
         if (!result) return false;
         *result = {};
-        return FrontOwner(renderer) && (!count || samples) && renderer->Frames->Query(id, first, {samples, count}, *result);
+        return FrontOwner(renderer) && (!count || samples) && renderer->Frames->Progress.Query(id, first, {samples, count}, *result);
     });
 }
 
 rn_status rn_register_pipeline(rn_renderer* renderer, const rn_pipeline_desc* desc, rn_pipeline** id) noexcept {
     if (id) *id = nullptr;
     return Invoke("rn_register_pipeline", [&] {
-        return FrontOwner(renderer) && desc && id && renderer->Frames->RegisterPipeline(*desc, *id);
+        return FrontOwner(renderer) && desc && id && renderer->Frames->Resources.RegisterPipeline(*desc, *id);
     });
 }
 
 rn_status rn_destroy_pipeline(rn_renderer* renderer, rn_pipeline* id) noexcept {
     return Invoke("rn_destroy_pipeline", [&] {
-        return FrontOwner(renderer) && renderer->Frames->RemovePipeline(id);
+        return FrontOwner(renderer) && renderer->Frames->Resources.RemovePipeline(id);
     });
 }
 
@@ -566,13 +568,13 @@ rn_status rn_create_buffer(rn_renderer* renderer, const rn_buffer_desc* desc, rn
     return Invoke("rn_create_buffer", [&] {
         if (!FrontOwner(renderer) || !desc || !result) return false;
         *result = {};
-        return renderer->Frames->CreateBuffer(*desc, *result);
+        return renderer->Frames->Resources.CreateBuffer(*desc, *result);
     });
 }
 
 rn_status rn_destroy_buffer(rn_renderer* renderer, rn_buffer* id) noexcept {
     return Invoke("rn_destroy_buffer", [&] {
-        return FrontOwner(renderer) && renderer->Frames->RemoveBuffer(id);
+        return FrontOwner(renderer) && renderer->Frames->Resources.RemoveBuffer(id);
     });
 }
 
@@ -582,7 +584,7 @@ static_assert(sizeof(rn_world_binding) == 48 && sizeof(rn_world_bindings) == 24 
               sizeof(rn_ordered_world_item) == 16 && sizeof(rn_world_terrain) == 280 &&
               sizeof(rn_world_helper_pass) == 32 && sizeof(rn_world_frame_desc) == 448 &&
               offsetof(rn_world_frame_desc, helpers) == 200 && offsetof(rn_world_frame_desc, view) == 392);
-static_assert(sizeof(rn_batch_desc) == 152 && sizeof(rn_submit_result) == 48 && offsetof(rn_submit_result, progress) == 8);
+static_assert(sizeof(rn_batch_desc) == 136 && sizeof(rn_submit_result) == 48 && offsetof(rn_submit_result, progress) == 8);
 static_assert(offsetof(rn_batch_desc, instance_uploads) == 56 && offsetof(rn_batch_desc, dirty_ranges) == 72 && offsetof(rn_batch_desc, views) == 88);
 
 rn_status rn_submit_frame(rn_renderer* renderer, const rn_batch_desc* batch, rn_submit_result* result) noexcept {
@@ -591,7 +593,7 @@ rn_status rn_submit_frame(rn_renderer* renderer, const rn_batch_desc* batch, rn_
         *result = {};
         if (!FrontOwner(renderer)) return false;
         if (!batch || batch->struct_size != sizeof(*batch)) {
-            renderer->Frames->Snapshot(result->progress);
+            renderer->Frames->Progress.Snapshot(result->progress);
             return false;
         }
         return renderer->Frames->Submit(*batch, *result);
@@ -600,14 +602,14 @@ rn_status rn_submit_frame(rn_renderer* renderer, const rn_batch_desc* batch, rn_
 
 rn_status rn_flush_renderer(rn_renderer* renderer, rn_wait_result* result) noexcept {
     return Invoke("rn_flush_renderer", [&] {
-        return result && FrontOwner(renderer) && renderer->Frames->Flush(*result);
+        return result && FrontOwner(renderer) && renderer->Frames->Progress.Flush(*result);
     });
 }
 
 rn_status rn_drain_telemetry(rn_renderer* renderer, rn_batch_telemetry* reports, uint32_t capacity, uint32_t* count) noexcept {
     return Invoke("rn_drain_telemetry", [&] {
         if (!count || (capacity && !reports) || !FrontOwner(renderer)) return false;
-        *count = renderer->Frames->Drain({reports, capacity});
+        *count = renderer->Frames->Progress.Drain({reports, capacity});
         return true;
     });
 }
@@ -619,20 +621,13 @@ rn_status rn_wait_submit(rn_renderer* renderer, uint64_t sequence, int64_t timeo
             return false;
         }
         *result = {};
-        return FrontOwner(renderer) && renderer->Frames->Wait(sequence, timeout_ns, *result);
+        return FrontOwner(renderer) && renderer->Frames->Progress.Wait(sequence, timeout_ns, *result);
     });
 }
 
-rn_status rn_poll_capture(rn_renderer* renderer, uint64_t sequence, rn_capture_info* info, void* pixels, uint64_t capacity) noexcept {
-    return Invoke("rn_poll_capture", [&] {
-        if (!FrontOwner(renderer)) return false;
-        if (!info || info->struct_size != sizeof(*info) || info->reserved || (!pixels && capacity)) {
-            RADRAY_ERR_LOG("Invalid capture result layout or destination");
-            return false;
-        }
-        rn_capture_info result{};
-        if (!renderer->Frames->PollCapture(sequence, result, pixels, capacity)) return false;
-        *info = result;
-        return true;
+rn_status rn_wait_pacing(rn_renderer* renderer, const rn_surface_state* state, uint64_t timeout_ns) noexcept {
+    return Invoke("rn_wait_pacing", [&] {
+        if (!FrontOwner(renderer) || !state || !raynium::ValidSurfaceState(*state)) return false;
+        return renderer->Frames->Progress.WaitPacing(*state, timeout_ns);
     });
 }

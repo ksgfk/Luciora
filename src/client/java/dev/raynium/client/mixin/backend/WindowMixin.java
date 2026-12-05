@@ -9,6 +9,7 @@ import org.lwjgl.sdl.SDL_Event;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -18,6 +19,8 @@ abstract class WindowMixin {
     @Shadow
     @Final
     private long handle;
+    @Unique
+    private int raynium$windowId;
 
     @Inject(method = "setMode", at = @At("HEAD"))
     private void raynium$beforeModeChange(CallbackInfo callback) {
@@ -27,9 +30,11 @@ abstract class WindowMixin {
 
     @Inject(method = "handleEvent", at = @At("HEAD"))
     private void raynium$observeWindowEvent(SDL_Event event, CallbackInfo callback) {
+        if (raynium$windowId == 0)
+            raynium$windowId = SDLVideo.SDL_GetWindowID(handle);
         int type = event.type();
         if (type >= SDLEvents.SDL_EVENT_WINDOW_FIRST && type <= SDLEvents.SDL_EVENT_WINDOW_LAST &&
-            RenderSystem.tryGetDevice() instanceof RayniumGpuDevice device && event.window().windowID() == SDLVideo.SDL_GetWindowID(handle)) {
+            RenderSystem.tryGetDevice() instanceof RayniumGpuDevice device && event.window().windowID() == raynium$windowId) {
             device.onWindowSurfaceEvent(handle, type);
         }
     }

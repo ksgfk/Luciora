@@ -19,12 +19,12 @@ public final class SdlNativeSurface {
         this.iconified = iconified;
         nativeSurface = switch (driver) {
             case "windows" -> new NativeSurface(NativeSurface.Type.WIN32, 0,
-                                                SDLProperties.SDL_GetPointerProperty(props, SDLVideo.SDL_PROP_WINDOW_WIN32_HWND_POINTER, 0), this::isPresentable);
+                                                SDLProperties.SDL_GetPointerProperty(props, SDLVideo.SDL_PROP_WINDOW_WIN32_HWND_POINTER, 0));
             case "wayland" -> new NativeSurface(NativeSurface.Type.WAYLAND,
                                                 SDLProperties.SDL_GetPointerProperty(props, SDLVideo.SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, 0),
-                                                SDLProperties.SDL_GetPointerProperty(props, SDLVideo.SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, 0), this::isPresentable);
+                                                SDLProperties.SDL_GetPointerProperty(props, SDLVideo.SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, 0));
             case "x11" -> new NativeSurface(NativeSurface.Type.XLIB, SDLProperties.SDL_GetPointerProperty(props, SDLVideo.SDL_PROP_WINDOW_X11_DISPLAY_POINTER, 0),
-                                            SDLProperties.SDL_GetNumberProperty(props, SDLVideo.SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0), this::isPresentable);
+                                            SDLProperties.SDL_GetNumberProperty(props, SDLVideo.SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
             case null, default -> throw new IllegalArgumentException("Unsupported SDL video driver: " + driver);
         };
     }
@@ -67,7 +67,7 @@ public final class SdlNativeSurface {
         return iconified.getAsBoolean() || (flags & UNPRESENTABLE) != 0 ? null : pixelSize();
     }
 
-    private boolean isPresentable() {
-        return presentableSize(flags()) != null;
+    public boolean isPresentable() {
+        return !iconified.getAsBoolean() && (flags() & UNPRESENTABLE) == 0;
     }
 }

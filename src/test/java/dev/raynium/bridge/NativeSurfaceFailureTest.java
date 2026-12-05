@@ -8,10 +8,17 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.blaze3d.framegraph.FrameGraphBuilder;
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
+import com.mojang.blaze3d.resource.RenderTargetDescriptor;
+import com.mojang.blaze3d.resource.ResourceHandle;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.device.GpuDeviceLossException;
 import com.mojang.renderpearl.api.device.GpuSurface;
 import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.backend.api.GpuDeviceBackend;
+import dev.raynium.client.pipeline.WorldFrameGraph;
 import dev.raynium.client.renderpearl.CommandTape;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
 import dev.raynium.client.renderpearl.TerrainTestPass;
@@ -21,22 +28,31 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.lwjgl.sdl.SDLEvents;
 @Tag("native")
 class NativeSurfaceFailureTest {
+    private final TextureReadbacks readbacks = new TextureReadbacks();
     @TempDir
     Path directory;
     private static final GpuSurface.Configuration CONFIG = new GpuSurface.Configuration(64, 32, GpuSurface.PresentMode.IMMEDIATE);
 
     private static final class Driver {
         final NativeBindings bindings;
-        final java.util.Map<String, Integer> calls = new java.util.HashMap<>();
+        final Map<String, Integer> calls = new HashMap<>();
         private MethodHandle submit, wait;
         int status, flags, submits;
         boolean failBeforeSubmit, loseOnWait;
@@ -55,7 +71,7 @@ class NativeSurfaceFailureTest {
                         wait = real;
                         real = lookup.findVirtual(Driver.class, "waitSubmit", descriptor.toMethodType()).bindTo(this);
                     }
-                    var count = lookup.findVirtual(Driver.class, "count", java.lang.invoke.MethodType.methodType(void.class, String.class))
+                    var count = lookup.findVirtual(Driver.class, "count", MethodType.methodType(void.class, String.class))
                                     .bindTo(this)
                                     .bindTo(name);
                     return MethodHandles.foldArguments(real, count);
@@ -95,6 +111,47 @@ class NativeSurfaceFailureTest {
         }
     }
 
+    private static void worldAttachments(RayniumGpuDevice device, int width) {
+        var graph = new FrameGraphBuilder();
+        var world = new WorldFrameGraph(graph);
+        var before = graph.addPass("before");
+        before.disableCulling();
+        before.executes(() -> {});
+        var stage = world.stage("main", () -> graph.addPass("main"));
+        stage.requires(before);
+        stage.disableCulling();
+        var attachments = new ArrayList<ResourceHandle<RenderTarget>>();
+        for (String name : List.of("depth_bounds", "depth_bounds_culled", "transmittance", "transmittance", "accumulate", "cloud_depth", "terrain_depth")) {
+            boolean depth = name.endsWith("_depth");
+            var properties = new RenderTargetDescriptor.TextureProperties(new Vector4f(), depth ? GpuFormat.D32_FLOAT : GpuFormat.RGBA8_UNORM);
+            var desc = new RenderTargetDescriptor(width, 4, depth ? null : properties, depth ? properties : null);
+            var handle = graph.createInternal(name, desc);
+            world.offerAttachment(handle, desc, name, device);
+            attachments.add(stage.readsAndWrites(handle));
+        }
+        stage.executes(() -> {
+            var tape = device.currentBatch();
+            assertTrue(attachments.get(2).get() != attachments.get(3).get());
+            for (var handle : attachments) {
+                var target = handle.get();
+                var color = target.getColorTexture();
+                var texture = (NativeTexture)(color == null ? target.getDepthTexture() : color);
+                var region = new CommandTape.Region(texture, 0, 0, 0, 0, width, 4);
+                if (color != null)
+                    tape.clearColor(region, 0, 0, 0, 0);
+                else
+                    tape.clearDepth(region, 1);
+            }
+        });
+        graph.execute(GraphicsResourceAllocator.UNPOOLED, new FrameGraphBuilder.Inspector() {
+            @Override
+            public void beforeExecutePass(String name) {
+                if (name.equals("before"))
+                    world.bindLocalAttachments();
+            }
+        });
+    }
+
     @ParameterizedTest
     @MethodSource("dev.raynium.bridge.NativeTestSupport#supportedBackends")
     void acquiredWindowSurvivesOffscreenSubmitsAndUsesTwoRecordingSlots(NativeEnvironment.Backend api) throws Exception {
@@ -110,16 +167,17 @@ class NativeSurfaceFailureTest {
                 var region = new CommandTape.Region((NativeTexture)texture, 0, 0, 0, 0, 8, 4);
                 surface.configure(CONFIG);
                 window.hide();
-                device.onWindowSurfaceEvent(window.handle, org.lwjgl.sdl.SDLEvents.SDL_EVENT_WINDOW_HIDDEN);
+                device.onWindowSurfaceEvent(window.handle, SDLEvents.SDL_EVENT_WINDOW_HIDDEN);
                 surface.acquireNextTexture();
                 assertFalse(surface.isAcquired());
                 device.currentBatch().clearColor(region, 1, 0, 0, 1);
-                device.currentBatch().captureColor(region, 88);
+                readbacks.copy(renderer, device.currentBatch(), region, 88);
                 encoder.submit();
+                assertEquals(NativeRenderer.SurfaceState.HIDDEN, d.surfaceFlags);
                 renderer.flush();
-                assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(88).orElseThrow().rgba()[0]));
+                assertEquals(255, Byte.toUnsignedInt(readbacks.take(renderer, 88).orElseThrow().rgba()[0]));
                 window.show();
-                device.onWindowSurfaceEvent(window.handle, org.lwjgl.sdl.SDLEvents.SDL_EVENT_WINDOW_SHOWN);
+                device.onWindowSurfaceEvent(window.handle, SDLEvents.SDL_EVENT_WINDOW_SHOWN);
                 surface.acquireNextTexture();
                 assertTrue(surface.isAcquired());
                 assertThrows(IllegalStateException.class, surface::acquireNextTexture);
@@ -130,11 +188,15 @@ class NativeSurfaceFailureTest {
                 surface.present();
                 assertEquals(window.surface.type() == NativeSurface.Type.WAYLAND,
                              (d.surfaceFlags & NativeRenderer.SurfaceState.RECREATE) != 0);
-                var slots = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                var slots = Collections.newSetFromMap(new IdentityHashMap<>());
                 var storage = CommandTape.class.getDeclaredField("storage");
                 storage.setAccessible(true);
+                worldAttachments(device, 8);
+                encoder.submit();
+                renderer.flush();
                 d.calls.clear();
                 for (int i = 0; i < 64; ++i) {
+                    worldAttachments(device, 8);
                     slots.add(storage.get(device.currentBatch()));
                     surface.configure(CONFIG);
                     surface.acquireNextTexture();
@@ -143,7 +205,7 @@ class NativeSurfaceFailureTest {
                     encoder.submit();
                     surface.present();
                 }
-                assertEquals(java.util.Map.of("rn_submit_frame", 64), d.calls);
+                assertEquals(Map.of("rn_submit_frame", 64), d.calls);
                 assertTrue(slots.size() <= 2);
                 assertEquals(0, d.surfaceFlags & NativeRenderer.SurfaceState.RECREATE);
                 long beforeHide = renderer.flush().presented();
@@ -151,9 +213,9 @@ class NativeSurfaceFailureTest {
 
                 var size = window.probe.pixelSize();
                 window.hide();
-                device.onWindowSurfaceEvent(window.handle, org.lwjgl.sdl.SDLEvents.SDL_EVENT_WINDOW_HIDDEN);
+                device.onWindowSurfaceEvent(window.handle, SDLEvents.SDL_EVENT_WINDOW_HIDDEN);
                 window.show();
-                device.onWindowSurfaceEvent(window.handle, org.lwjgl.sdl.SDLEvents.SDL_EVENT_WINDOW_SHOWN);
+                device.onWindowSurfaceEvent(window.handle, SDLEvents.SDL_EVENT_WINDOW_SHOWN);
                 assertEquals(size, window.probe.pixelSize());
                 for (int frame = 0; frame < 2; frame++) {
                     surface.acquireNextTexture();
@@ -164,6 +226,35 @@ class NativeSurfaceFailureTest {
                                  (d.surfaceFlags & NativeRenderer.SurfaceState.RECREATE) != 0);
                 }
                 assertTrue(renderer.flush().presented() > beforeHide);
+                d.calls.clear();
+                device.paceBeforeInput();
+                assertTrue(d.calls.isEmpty());
+                surface.configure(new GpuSurface.Configuration(64, 32, GpuSurface.PresentMode.FIFO));
+                for (int frame = 0; frame < 8; ++frame) {
+                    device.paceBeforeInput();
+                    worldAttachments(device, 8);
+                    surface.acquireNextTexture();
+                    surface.blitFromTexture(encoder, view);
+                    encoder.submit();
+                    surface.present();
+                }
+                assertEquals(Map.of("rn_wait_pacing", 8, "rn_submit_frame", 8), d.calls);
+                renderer.flush();
+                d.calls.clear();
+                window.iconified = true;
+                device.paceBeforeInput();
+                window.iconified = false;
+                assertTrue(d.calls.isEmpty());
+                worldAttachments(device, 12);
+                encoder.submit();
+                renderer.flush();
+                assertEquals(7, d.calls.getOrDefault("rn_create_texture", 0));
+                assertEquals(7, d.calls.getOrDefault("rn_destroy_texture", 0));
+                d.calls.clear();
+                worldAttachments(device, 12);
+                encoder.submit();
+                assertEquals(Map.of("rn_submit_frame", 1), d.calls);
+                renderer.flush();
             }
         }
     }
@@ -178,14 +269,14 @@ class NativeSurfaceFailureTest {
              var image = renderer.createTexture(4, 2, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK)) {
             var backend = RayniumGpuDevice.class.getDeclaredField("backend");
             backend.setAccessible(true);
-            ((com.mojang.renderpearl.backend.api.GpuDeviceBackend)backend.get(device)).getTimestampCalibrationOffset();
+            ((GpuDeviceBackend)backend.get(device)).getTimestampCalibrationOffset();
             var area = new CommandTape.Region(image, 0, 0, 0, 0, 4, 2);
             var encoder = device.createCommandEncoder();
             var callbacks = new AtomicInteger();
             device.currentBatch().clearColor(area, 1, 0, 0, 1);
             device.currentBatch().onCompleted(() -> {
                 device.currentBatch().clearColor(area, 0, 1, 0, 1);
-                device.currentBatch().captureColor(area, 42);
+                readbacks.copy(renderer, device.currentBatch(), area, 42);
                 encoder.submit();
                 callbacks.incrementAndGet();
             });
@@ -193,7 +284,7 @@ class NativeSurfaceFailureTest {
             renderer.flush();
             renderer.flush();
             assertEquals(1, callbacks.get());
-            assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(42).orElseThrow().rgba()[1]));
+            assertEquals(255, Byte.toUnsignedInt(readbacks.take(renderer, 42).orElseThrow().rgba()[1]));
         }
     }
 
@@ -214,12 +305,12 @@ class NativeSurfaceFailureTest {
             old.blitFromTexture(encoder, view);
             var area = new CommandTape.Region((NativeTexture)source, 0, 0, 0, 0, 4, 2);
             device.currentBatch().clearColor(area, 0, 0, 1, 1);
-            device.currentBatch().captureColor(area, 17);
+            readbacks.copy(renderer, device.currentBatch(), area, 17);
             device.windowClosing(window.handle);
             replacement.configure(CONFIG);
             encoder.submit();
             assertEquals(0, renderer.flush().presented());
-            assertEquals(255, Byte.toUnsignedInt(renderer.pollCapture(17).orElseThrow().rgba()[2]));
+            assertEquals(255, Byte.toUnsignedInt(readbacks.take(renderer, 17).orElseThrow().rgba()[2]));
             replacement.acquireNextTexture();
             replacement.blitFromTexture(encoder, view);
             encoder.submit();

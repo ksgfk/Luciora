@@ -4,6 +4,7 @@
 #include <span>
 #include <string_view>
 #include <variant>
+#include <tuple>
 
 #include <radray/runtime/gpu_device.h>
 #include <radray/runtime/material_tag.h>
@@ -31,13 +32,16 @@ public:
     const SrpMaterialPass* Find(std::string_view lightMode, uint64_t mask) const noexcept;
 };
 
+radray::array<uint32_t, 8> PackDigest(std::span<const radray::byte> bytes) noexcept;
+
 struct SrpPackSource {
-    radray::vector<radray::byte> Bytes;
+    radray::array<uint32_t, 8> Digest{};
+    // Metadata is immutable once published. Only the render worker consumes Bytecode.
     SrpShaderPack Pack;
 };
 struct MountShaderPacks {
     uint64_t Generation;
-    radray::vector<radray::shared_ptr<const SrpPackSource>> Packs;
+    radray::vector<radray::shared_ptr<SrpPackSource>> Packs;
 };
 struct RegisterMaterial {
     uint64_t Handle, Generation;
@@ -48,7 +52,7 @@ struct RetainMaterial {
 };
 struct RegisterPackMaterial {
     uint64_t Handle;
-    radray::shared_ptr<const SrpPackSource> Source;
+    radray::shared_ptr<SrpPackSource> Source;
     radray::string Shader;
 };
 struct ReleaseMaterial {
@@ -63,9 +67,21 @@ class SrpShaderLibrary final {
 public:
     explicit SrpShaderLibrary(radray::DeviceContext& device);
     const MaterialArchetype* Material(uint64_t handle) const noexcept;
-    bool LoadDefaults(const radray::shared_ptr<const SrpPackSource>& source);
+    bool LoadDefaults(const radray::shared_ptr<SrpPackSource>& source);
     const MaterialArchetype* Builtin(std::string_view shader) const noexcept;
-    const SrpMaterialPass* OutputScaler();
+    static bool HasOutputSizes(const radray::shader::ShaderFamilyLayoutDesc& family, uint32_t type);
+    struct FullscreenPass {
+        radray::shared_ptr<radray::GpuPipelineLayout> Layout;
+        radray::gpu::GraphicsPipelineState* Pipeline{};
+        radray::map<radray::string, radray::ShaderBindingLocation, std::less<>> Bindings;
+        uint64_t UniformAlignment{};
+        // Fixed bindings for the window path. Other fullscreen passes use named inputs.
+        radray::shared_ptr<radray::gpu::BindingGroupLayout> OutputGroup;
+        radray::shader::ShaderBindingReference SceneColor{}, OutputParameters{};
+        uint32_t OutputBytes{};
+        bool OutputSizes{};
+    };
+    const FullscreenPass* Fullscreen(const SrpMaterialPass& pass, uint32_t variant, radray::gpu::TextureFormat format);
     void Apply(std::span<const MaterialChange> changes, radray::FrameSlot& slot);
     [[nodiscard]] bool IsRegistered(uint64_t handle) const noexcept;
     const SrpMaterialPass* Find(std::string_view shader, std::string_view lightMode, uint64_t mask = 0) const noexcept;
@@ -76,11 +92,11 @@ public:
 
 private:
     struct CompiledPack {
-        radray::shared_ptr<const SrpPackSource> Source;
+        radray::weak_ptr<SrpPackSource> Source;
         radray::map<radray::string, MaterialArchetype, std::less<>> Materials;
     };
-    radray::shared_ptr<const CompiledPack> ResolvePack(const radray::shared_ptr<const SrpPackSource>& source);
-    bool Replace(std::span<const radray::shared_ptr<const SrpPackSource>> packs);
+    radray::shared_ptr<const CompiledPack> ResolvePack(const radray::shared_ptr<SrpPackSource>& source);
+    bool Replace(std::span<const radray::shared_ptr<SrpPackSource>> packs);
     radray::gpu::Device& _device;
     radray::Nullable<radray::gpu::PipelineCache*> _nativeCache;
     radray::AssetManager _assets;
@@ -93,9 +109,11 @@ private:
     radray::map<radray::UntypedAssetHandle, radray::vector<CustomGraphicsPipeline>> _customGraphicsPipelines;
     radray::MaterialTagTable _tags;
     uint64_t _generation{};
-    radray::vector<radray::weak_ptr<const CompiledPack>> _packs;
+    radray::map<std::tuple<radray::UntypedAssetHandle, uint32_t, radray::gpu::TextureFormat>, FullscreenPass> _fullscreen;
+    // Material aliases own the source. Packs stay here until all aliases and queued mounts expire.
+    radray::vector<radray::shared_ptr<const CompiledPack>> _packs;
+    radray::shared_ptr<SrpPackSource> _defaultSource;
     radray::shared_ptr<const CompiledPack> _defaults;
-    radray::shared_ptr<const CompiledPack> _outputScaler;
     radray::map<radray::string, radray::shared_ptr<const MaterialArchetype>, std::less<>> _materials;
     radray::unordered_map<uint64_t, radray::shared_ptr<const MaterialArchetype>> _registered;
 };

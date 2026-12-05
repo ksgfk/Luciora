@@ -235,7 +235,6 @@ public final class RetainedModelManager {
             FREE_MESH_IDS.clear();
             FREE_MESH_IDS.trim();
         }
-        drainGc(renderer);
         PartHandle handle = (PartHandle)(Object)part;
         int state = promotionState(handle, epoch);
         if (state != SEEN_ONCE)
@@ -291,7 +290,10 @@ public final class RetainedModelManager {
         }
     }
 
-    private static void drainGc(NativeRenderer renderer) {
+    static void drainGc() {
+        var renderer = activeRenderer;
+        if (renderer == null)
+            return;
         ModelRef ref;
         while ((ref = (ModelRef)GC_QUEUE.poll()) != null) {
             if (LIVE_REFS.remove(ref) != null && ref.epoch == epoch) {

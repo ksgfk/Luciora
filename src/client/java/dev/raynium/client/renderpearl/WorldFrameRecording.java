@@ -12,8 +12,6 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
 import dev.raynium.bridge.NativeRenderer;
 import dev.raynium.bridge.NativeTexture;
-import dev.raynium.client.pipeline.WorldAttachment;
-import dev.raynium.client.pipeline.WorldViewState;
 import java.lang.foreign.MemorySegment;
 import java.util.Map;
 
@@ -39,7 +37,7 @@ final class WorldFrameRecording implements AutoCloseable {
     private long savedPayload, savedDraws, savedInstances, savedItems;
     private int savedHelper;
 
-    void begin(CommandTape tape, RenderPassDescriptor main, Map<WorldAttachment, GpuTexture> attachments, WorldViewState view, int flags) {
+    void begin(CommandTape tape, RenderPassDescriptor main, Map<? extends WorldFrameData.Attachment, GpuTexture> attachments, WorldFrameData view, int flags) {
         if (frame != null)
             throw new IllegalStateException("A world frame is already open");
         if (main.colorAttachments().size() != 1 || main.depthAttachment() == null)
@@ -60,7 +58,7 @@ final class WorldFrameRecording implements AutoCloseable {
         writeTarget(tape, descriptor, 40, main.depthAttachment().textureView());
         for (var entry : attachments.entrySet()) {
             if (!(entry.getValue() instanceof NativeTexture texture) || (texture.flags() & NativeTexture.ATTACHMENT) == 0 ||
-                texture.arrayLayers() != 1 || texture.getFormat().hasDepthAspect() != entry.getKey().depth)
+                texture.arrayLayers() != 1 || texture.getFormat().hasDepthAspect() != entry.getKey().depth())
                 throw new IllegalArgumentException("Invalid world attachment " + entry.getKey());
             tape.validateTexture(texture);
             tape.retain(texture);
@@ -68,7 +66,7 @@ final class WorldFrameRecording implements AutoCloseable {
         }
         if (view != null) {
             encodeOffset(descriptor, VIEW, payload.position());
-            view.writeTo(payload.append(WorldViewState.BYTES));
+            view.writeTo(payload.append(WorldFrameData.BYTES));
         }
         viewIndex = -1;
     }

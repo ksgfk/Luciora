@@ -3,10 +3,9 @@ package dev.raynium.bridge;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.Objects;
-import java.util.function.BooleanSupplier;
 
 /** Borrowed window and display handles. Evaluate presentability on the SDL owner thread before submission. */
-public record NativeSurface(Type type, long display, long window, BooleanSupplier presentable) {
+public record NativeSurface(Type type, long display, long window) {
     public enum Type {
         WIN32(1),
         WAYLAND(3),
@@ -26,7 +25,6 @@ public record NativeSurface(Type type, long display, long window, BooleanSupplie
 
     public NativeSurface {
         Objects.requireNonNull(type);
-        Objects.requireNonNull(presentable);
         if (window == 0 || (type == Type.WIN32) != (display == 0) || (type == Type.XLIB && (window >>> 32) != 0))
             throw new IllegalArgumentException("Invalid borrowed " + type + " surface handles");
     }

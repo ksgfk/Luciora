@@ -13,9 +13,9 @@
 #include <raynium/tape/output_pass.h>
 
 namespace {
-constexpr radray::array<radray::array<uint8_t, 4>, 4> Colors{{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 0, 255}}};
+constexpr radray::array<radray::array<uint8_t, 4>, 4> kColors{{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 0, 255}}};
 
-radray::shared_ptr<const raynium::SrpPackSource> LoadPack(const std::filesystem::path& path) {
+radray::shared_ptr<raynium::SrpPackSource> LoadPack(const std::filesystem::path& path) {
     const auto bytes = radray::ReadBinaryFile(path);
     auto pack = radray::make_shared<raynium::SrpPackSource>();
     if (!bytes || !raynium::ReadSrpShaderPack(*bytes, pack->Pack)) return {};
@@ -27,7 +27,7 @@ public:
     OutputPipeline(radray::DeviceContext& device, raynium::SrpShaderLibrary& shaders)
         : RenderGraphFramePipeline(device, 1), Shaders(shaders), Readbacks(device.GetDevice()) {
         for (uint32_t y = 0; y < 4; ++y)
-            for (uint32_t x = 0; x < 8; ++x) Source[y * 8 + x] = Colors[(y >= 2) * 2 + (x >= 4)];
+            for (uint32_t x = 0; x < 8; ++x) Source[y * 8 + x] = kColors[(y >= 2) * 2 + (x >= 4)];
     }
     raynium::SrpShaderLibrary& Shaders;
     radray::AsyncReadbackQueue Readbacks;
@@ -51,23 +51,39 @@ private:
 
 class OutputPassTest : public testing::TestWithParam<radray::gpu::GpuBackend> {};
 
+TEST(ShaderPackIdentity, Sha256KnownVectors) {
+    const std::string_view input{"abc"};
+    const radray::array<uint32_t, 8> expected{0xba7816bf, 0x8f01cfea, 0x414140de, 0x5dae2223, 0xb00361a3, 0x96177a9c, 0xb410ff61, 0xf20015ad};
+    EXPECT_EQ(raynium::PackDigest(std::as_bytes(std::span(input))), expected);
+    const radray::string data129(129, 'x');
+    const radray::array<uint32_t, 8> hash129{0x0ec9eb33, 0xe74510bc, 0xdd1f2ea5, 0x5206e82f, 0x21649c5c, 0x2becbf2b, 0x433eb475, 0xb34c01bd};
+    EXPECT_EQ(raynium::PackDigest(std::as_bytes(std::span(data129))), hash129);
+    const radray::string data64(64, 'x');
+    const radray::array<uint32_t, 8> hash64{0x7ce10097, 0x1f64e700, 0x1e8fe5a5, 0x1973ecdf, 0xe1ced42b, 0xefe7ee8d, 0x5fd62195, 0x06b5393c};
+    EXPECT_EQ(raynium::PackDigest(std::as_bytes(std::span(data64))), hash64);
+    const radray::string data56(56, 'x');
+    const radray::array<uint32_t, 8> hash56{0x04c26261, 0x370ee754, 0x1549d16d, 0xee320c72, 0x3e3fd146, 0x71e66a09, 0x9afe0a37, 0x7c16888e};
+    EXPECT_EQ(raynium::PackDigest(std::as_bytes(std::span(data56))), hash56);
+}
+
 TEST_P(OutputPassTest, CoversEveryPixelForSelectedMipWithDefaultAndLegacyPacks) {
     auto env = radray::Environment::Create(GetParam(), true).Release();
     ASSERT_TRUE(env);
     auto device = radray::DeviceContext::Create(*env).Release();
     ASSERT_TRUE(device);
-    const auto builtin = LoadPack(RAYNIUM_OUTPUT_PATH);
-    const auto legacy = LoadPack(RAYNIUM_LEGACY_OUTPUT_PATH);
-    ASSERT_TRUE(builtin && legacy);
-    for (int setting = 0; setting < 3; ++setting) {
+    for (bool setting : {false, true}) {
         SCOPED_TRACE(setting);
+        const auto builtin = LoadPack(RAYNIUM_SHADER_PACK_PATH);
+        const auto legacy = LoadPack(RAYNIUM_LEGACY_OUTPUT_PATH);
+        ASSERT_TRUE(builtin && legacy);
         raynium::SrpShaderLibrary shaders(*device);
-        ASSERT_TRUE(shaders.LoadDefaults(setting == 1 ? legacy : builtin));
+        ASSERT_TRUE(shaders.LoadDefaults(builtin));
+        EXPECT_TRUE(builtin->Pack.Bytecode.empty());
         auto owner = radray::make_unique<OutputPipeline>(*device, shaders);
         auto& pipeline = *owner;
         auto scheduler = radray::FrameScheduler::Create(*device, std::move(owner), 1).Release();
         ASSERT_TRUE(scheduler);
-        if (setting == 2) {
+        if (setting) {
             const radray::array<raynium::MaterialChange, 1> mount{raynium::MountShaderPacks{1, {legacy}}};
             shaders.Apply(mount, scheduler->BeginFrame());
         }

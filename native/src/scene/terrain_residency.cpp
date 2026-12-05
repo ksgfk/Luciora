@@ -15,7 +15,7 @@
 #include <radray/profiler.h>
 #include <radray/types.h>
 #include <raynium/abi/exception.h>
-#include <raynium/session/frame_plan.h>
+#include <raynium/graph/frame_plan.h>
 
 namespace raynium {
 namespace {
@@ -784,7 +784,7 @@ bool UpdateInstancePool(const rn_terrain_view_desc& view, TerrainViewCacheSlot& 
     if (ranges.size() == 1) {
         upload(ranges.front());
     } else {
-        const std::span copies = *slot.Frame.Emplace<radray::vector<radray::gpu::BufferRange>>(ranges.begin(), ranges.end());
+        const std::span copies = *slot.Frame.Emplace<std::pmr::vector<radray::gpu::BufferRange>>(ranges.begin(), ranges.end(), &slot.Frame.GetMemoryResource());
         size_t packedSize = 0;
         for (const auto& range : copies) packedSize += range.Size;
         struct Source {
@@ -813,7 +813,7 @@ bool TerrainResidency::BuildLogicalInputs(uint32_t layer, SlotUploads slot, Terr
     const auto& cache = slot.Cache;
     if (!cache.HasDrawIds || cache.DrawIds.size() != cache.Visible.size()) return false;
     auto& scratch = slot.Frame.GetScratchMemoryResource();
-    auto& records = *slot.Frame.Emplace<radray::vector<TerrainFrame::LogicalRecord>>();
+    auto& records = *slot.Frame.Emplace<std::pmr::vector<TerrainFrame::LogicalRecord>>(&slot.Frame.GetMemoryResource());
     std::pmr::unordered_map<uint32_t, size_t> assigned(&scratch);
     uint64_t extent = 0;
     std::pmr::unordered_map<uint32_t, uint32_t> offsets(&scratch);
@@ -851,7 +851,9 @@ bool TerrainResidency::BuildLogicalInputs(uint32_t layer, SlotUploads slot, Terr
         }
     }
     if (quads.empty()) quads.push_back(0);
-    frame.OriginalQuads[layer] = *slot.Frame.Emplace<radray::vector<uint32_t>>(quads.begin(), quads.end());
+    frame.OriginalQuads[layer] = *slot.Frame.Emplace<std::pmr::vector<uint32_t>>(quads.begin(), quads.end(), &slot.Frame.GetMemoryResource());
+    const auto bySlot = [](const auto& a, const auto& b) { return a.Slot < b.Slot; };
+    if (!std::is_sorted(records.begin(), records.end(), bySlot)) std::sort(records.begin(), records.end(), bySlot);
     frame.LogicalInstances[layer] = records;
     frame.LogicalBytes[layer] = extent * sizeof(TerrainFrame::LogicalInstance);
     return true;

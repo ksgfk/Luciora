@@ -42,8 +42,9 @@ radray::RDGBufferHandle TerrainView::Constants(radray::RDGBuilder& graph, uint32
                     float Distances[4];
                     float Atlas[4];
                     uint32_t Fade[4];
+                    uint32_t Padding[8];
                 } data{};
-                static_assert(sizeof(ConstantsData) == 224 && offsetof(ConstantsData, Fade) == 208);
+                static_assert(sizeof(ConstantsData) == 256 && offsetof(ConstantsData, Fade) == 208);
                 const auto& p = *source.Parameters;
                 std::copy_n(p.projection, 16, data.Projection);
                 std::copy_n(p.view, 16, data.View);
@@ -59,7 +60,6 @@ radray::RDGBufferHandle TerrainView::Constants(radray::RDGBuilder& graph, uint32
                 data.Fade[0] = p.fade_now_ms;
                 data.Fade[1] = p.fade_duration_ms;
                 data.Fade[2] = std::bit_cast<uint32_t>(p.fade_duration_ms ? 1.f / float(p.fade_duration_ms) : 0.f);
-                std::memset(ctx.Bytes.data(), 0, ctx.Bytes.size());
                 std::memcpy(ctx.Bytes.data(), &data, sizeof(data));
                 return true;
             }));
@@ -91,9 +91,14 @@ void TerrainView::Import(radray::RDGBuilder& graph) {
         LogicalInstances[layer] = graph.CreateDynamicBuffer(
             {.MaxSize = size, .Usage = radray::gpu::BufferUse::Vertex, .Residency = StreamResidency(size)},
             radray::RDGUploadSource::Generated(size, Frame.LogicalInstances[layer], +[](const std::span<const TerrainFrame::LogicalRecord>& records, radray::RDGUploadWriteContext& ctx) noexcept {
-                    std::memset(ctx.Bytes.data(), 0, ctx.Bytes.size());
-                    for (const auto& item : records)
-                        std::memcpy(ctx.Bytes.data() + size_t(item.Slot) * sizeof(item.Value), &item.Value, sizeof(item.Value));
+                    size_t next = 0;
+                    for (const auto& item : records) {
+                        const size_t at = size_t(item.Slot) * sizeof(item.Value);
+                        if (at > next) std::memset(ctx.Bytes.data() + next, 0, at - next);
+                        std::memcpy(ctx.Bytes.data() + at, &item.Value, sizeof(item.Value));
+                        next = at + sizeof(item.Value);
+                    }
+                    if (next < ctx.Bytes.size()) std::memset(ctx.Bytes.data() + next, 0, ctx.Bytes.size() - next);
                     return true; }));
         auto quads = std::as_bytes(Frame.OriginalQuads[layer]);
         OriginalQuads[layer] = graph.CreateDynamicBuffer(

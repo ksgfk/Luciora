@@ -5,6 +5,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.renderpearl.api.device.GpuBackend;
 import dev.raynium.client.config.GraphicsApiSelection;
 import dev.raynium.client.renderpearl.RayniumGpuBackend;
+import dev.raynium.client.world.WorldResources;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.PreferredGraphicsApi;
 import org.spongepowered.asm.mixin.Mixin;
@@ -17,6 +18,6 @@ abstract class RayniumBackendMixin {
         var backend = GraphicsApiSelection.decode(preference.getSerializedName());
         if (backend == null)
             throw new IllegalStateException("Graphics backend preference changed during startup: " + preference);
-        return new GpuBackend[] {new RayniumGpuBackend(backend)};
+        return new GpuBackend[] {new RayniumGpuBackend(backend, WorldResources::new)};
     }
 }

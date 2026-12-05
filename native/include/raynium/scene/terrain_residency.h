@@ -245,8 +245,6 @@ struct TerrainFrame {
     radray::array<radray::IntrusivePtr<radray::GpuBuffer>, 3> PersistentIndirect;
     radray::array<bool, 3> UploadIndirect{};
     bool UploadInstances{};
-    PendingResourceOps* Uploads{};
-    std::span<const ShadowWrite> ShadowWrites;
     rn_terrain_view_desc Parameters{};
     bool HasTranslucent{};
 };
@@ -264,7 +262,7 @@ public:
     void BeginSlotViews(std::span<const rn_terrain_view_desc> views, radray::FrameSlot& slot);
     TerrainViewCacheSlot& View(size_t index);
     bool PrepareFrame(
-        const rn_terrain_view_desc& viewDesc,
+        const rn_terrain_view_desc& f,
         const MeshPassResources& resources,
         SlotUploads slot,
         TerrainFrame& frame);

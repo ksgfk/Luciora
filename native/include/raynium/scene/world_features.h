@@ -8,10 +8,10 @@
 
 #include <radray/inline_vector.h>
 #include <radray/types.h>
-#include <raynium/session/buffer_pool.h>
-#include <raynium/session/frame_plan.h>
-#include <raynium/session/frame_upload.h>
-#include <raynium/tape/immediate_pipeline.h>
+#include <raynium/graph/buffer_pool.h>
+#include <raynium/graph/frame_plan.h>
+#include <raynium/graph/frame_upload.h>
+#include <raynium/shader/immediate_pipeline.h>
 #include <raynium/scene/static_geometry_registry.h>
 #include <raynium/scene/terrain_residency.h>
 

@@ -1,5 +1,6 @@
 plugins {
     id 'net.fabricmc.fabric-loom' version "${loom_version}"
+    id 'checkstyle'
 }
 
 base {
@@ -150,9 +151,24 @@ java {
     withSourcesJar()
 }
 
+checkstyle {
+    toolVersion = '10.21.4'
+    configDirectory = layout.projectDirectory.dir('config/checkstyle')
+    maxWarnings = 0
+}
+
 tasks.withType(JavaCompile).configureEach {
     options.release = 25
     options.encoding = 'UTF-8'
+    options.compilerArgs.addAll([
+        '-Xlint:all',
+        '-Xlint:-classfile',
+        '-Xlint:-processing',
+        '-Xlint:-restricted',
+        '-Xlint:-serial',
+        '-Xlint:-try',
+        '-Werror'
+    ])
 }
 
 tasks.named('test', Test) {

@@ -11,6 +11,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
 import java.util.Map;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 class SpirvPipelineTransformerTest {
@@ -23,7 +24,7 @@ class SpirvPipelineTransformerTest {
             var stage = vertex ? program.vertex() : program.fragment();
             for (byte[] bytes : List.of(stage.vulkan(), stage.d3d())) {
                 var roundtrip = new SpirvModule(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()).bytes();
-                org.junit.jupiter.api.Assertions.assertArrayEquals(bytes, roundtrip);
+                Assertions.assertArrayEquals(bytes, roundtrip);
             }
             GlslTranslator.hlsl(stage, vertex);
         }

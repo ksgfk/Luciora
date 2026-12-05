@@ -62,6 +62,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -154,8 +155,8 @@ public final class SpirvModule {
 
     // shaderc supplies validated source instructions. Check the SSA operands and control flow rewritten by the passes.
     private void validateFunctions() {
-        var available = new java.util.HashSet<Integer>();
-        var globals = new java.util.HashSet<Integer>();
+        var available = new HashSet<Integer>();
+        var globals = new HashSet<Integer>();
         for (var inst : declarations) {
             int id = inst.get(isType(inst.op) ? 0 : 1);
             available.add(id);

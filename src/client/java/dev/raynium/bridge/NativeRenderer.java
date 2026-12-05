@@ -16,7 +16,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -57,9 +56,8 @@ public final class NativeRenderer implements AutoCloseable {
     }
 
     public static final int RGSS = 1, IMPROVED_TRANSPARENCY = 4, WIREFRAME = 128, REUSE_VISIBLE = 256, REUSE_INSTANCES = 512, INSTANCE_POOL = 1024;
-    public record Capture(int width, int height, byte[] rgba) {}
     public record SurfaceState(int width, int height, int flags) {
-        public static final int VISIBLE = 1, VSYNC = 2, ALLOW_TEARING = 4, RECREATE = 8;
+        public static final int VISIBLE = 1, VSYNC = 2, ALLOW_TEARING = 4, RECREATE = 8, HIDDEN = 16;
     }
 
     public record Progress(long consumed, long submitted, long completed, long presented, int flags) {
@@ -159,7 +157,7 @@ public final class NativeRenderer implements AutoCloseable {
     private static final int TELEMETRY_CAPACITY = 32;
     private final MemorySegment telemetry = scratch.allocate(NativeBindings.TELEMETRY_BYTES * TELEMETRY_CAPACITY, 8), telemetryCount = scratch.allocate(JAVA_INT);
     final MemorySegment bufferDesc = scratch.allocate(24, 8), bufferResult = scratch.allocate(16, 8);
-    private final MemorySegment captureInfo = scratch.allocate(32, 8);
+    private final MemorySegment pacingState = scratch.allocate(16, 4);
     private final Records dirtyRanges = new Records(24);
 
     private static final class Records implements AutoCloseable {
@@ -368,22 +366,12 @@ public final class NativeRenderer implements AutoCloseable {
         if (!isClosed())
             NativeBindings.call(bindings.removeModelMesh, "remove model mesh", handle, meshId);
     }
-    public Optional<Capture> pollCapture(long sequence) {
-        checkAlive();
-        var info = captureInfo;
-        info.set(JAVA_INT, 0, 32);
-        info.set(JAVA_INT, 28, 0);
-        NativeBindings.call(bindings.pollCapture, "query capture", handle, sequence, info, MemorySegment.NULL, 0L);
-        if (info.get(JAVA_INT, 4) == 0)
-            return Optional.empty();
-        int size = Math.toIntExact(info.get(JAVA_LONG, 16));
-        try (var arena = Arena.ofConfined()) {
-            var pixels = arena.allocate(size, 8);
-            info.set(JAVA_INT, 0, 32);
-            info.set(JAVA_INT, 28, 0);
-            NativeBindings.call(bindings.pollCapture, "read capture", handle, sequence, info, pixels, (long)size);
-            return Optional.of(new Capture(info.get(JAVA_INT, 8), info.get(JAVA_INT, 12), pixels.toArray(JAVA_BYTE)));
-        }
+    public void waitPacing(int width, int height, long timeoutNs) {
+        checkOpen();
+        pacingState.set(JAVA_INT, 0, width);
+        pacingState.set(JAVA_INT, 4, height);
+        pacingState.set(JAVA_INT, 8, SurfaceState.VISIBLE | SurfaceState.VSYNC);
+        NativeBindings.call(bindings.waitPacing, "wait for presentation", handle, pacingState, timeoutNs);
     }
     public static long nextFrameId() {
         return GENERATIONS.incrementAndGet();
@@ -419,7 +407,7 @@ public final class NativeRenderer implements AutoCloseable {
             desc.set(JAVA_LONG, 64, mask);
             desc.set(JAVA_LONG, 72, worldSource);
             desc.set(JAVA_INT, 4, words.length);
-            if (source != null) {
+            if (source != null && source != initialSrpPack) {
                 desc.set(ADDRESS, 24, source.copyTo(arena));
                 desc.set(JAVA_LONG, 32, source.size());
             }
@@ -620,23 +608,23 @@ public final class NativeRenderer implements AutoCloseable {
         return result;
     }
     public SubmitResult submitFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, SurfaceState surface, MemorySegment views, boolean measure, boolean borrow) {
-        return submitFrame(commands, uploads, instanceUploads, surface, views, measure, borrow, MemorySegment.NULL, MemorySegment.NULL);
+        return submitFrame(commands, uploads, instanceUploads, surface, views, measure, borrow, MemorySegment.NULL);
     }
     public SubmitResult submitFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, SurfaceState surface,
                                     MemorySegment views, boolean measure, boolean borrow,
-                                    MemorySegment captures, MemorySegment queries) {
-        try (var batch = enqueueFrame(commands, uploads, instanceUploads, surface, views, measure, borrow, captures, queries)) {
+                                    MemorySegment queries) {
+        try (var batch = enqueueFrame(commands, uploads, instanceUploads, surface, views, measure, borrow, queries)) {
             return batch.snapshot();
         }
     }
     public PendingSubmit enqueueFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, SurfaceState surface,
                                       MemorySegment views, boolean measure, boolean borrow,
-                                      MemorySegment captures, MemorySegment queries) {
-        return enqueueFrame(commands, uploads, instanceUploads, surface, views, measure, borrow, captures, queries, MemorySegment.NULL);
+                                      MemorySegment queries) {
+        return enqueueFrame(commands, uploads, instanceUploads, surface, views, measure, borrow, queries, MemorySegment.NULL);
     }
     public PendingSubmit enqueueFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instanceUploads, SurfaceState surface,
                                       MemorySegment views, boolean measure, boolean borrow,
-                                      MemorySegment captures, MemorySegment queries, MemorySegment worlds) {
+                                      MemorySegment queries, MemorySegment worlds) {
         checkOpen();
         if (surface != null && attachedSurface == null)
             throw new IllegalArgumentException("Invalid submit surface");
@@ -655,12 +643,10 @@ public final class NativeRenderer implements AutoCloseable {
             desc.set(JAVA_INT, 8, surface == null ? 0 : surface.width());
             desc.set(JAVA_INT, 12, surface == null ? 0 : surface.height());
             desc.set(JAVA_INT, 16, surface == null ? 0 : surface.flags());
-            desc.set(ADDRESS, 104, captures);
-            desc.set(JAVA_INT, 112, Math.toIntExact(captures.byteSize() / 8));
-            desc.set(ADDRESS, 120, queries);
-            desc.set(JAVA_INT, 128, Math.toIntExact(queries.byteSize() / 16));
-            desc.set(ADDRESS, 136, worlds);
-            desc.set(JAVA_INT, 144, Math.toIntExact(worlds.byteSize() / WORLD_FRAME_BYTES));
+            desc.set(ADDRESS, 104, queries);
+            desc.set(JAVA_INT, 112, Math.toIntExact(queries.byteSize() / 16));
+            desc.set(ADDRESS, 120, worlds);
+            desc.set(JAVA_INT, 128, Math.toIntExact(worlds.byteSize() / WORLD_FRAME_BYTES));
             desc.set(ADDRESS, 88, views);
             desc.set(JAVA_INT, 96, Math.toIntExact(views.byteSize() / NativeFrameBuffer.BYTE_SIZE));
             desc.set(ADDRESS, 24, commands);

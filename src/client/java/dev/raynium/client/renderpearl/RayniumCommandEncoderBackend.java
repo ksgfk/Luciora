@@ -13,8 +13,6 @@ import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import dev.raynium.bridge.NativeBuffer;
 import dev.raynium.bridge.NativeRenderer;
 import dev.raynium.bridge.NativeTexture;
-import dev.raynium.client.pipeline.WorldAttachment;
-import dev.raynium.client.pipeline.WorldViewState;
 import dev.raynium.diagnostics.RayniumTelemetry;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
@@ -48,7 +46,7 @@ final class RayniumCommandEncoderBackend implements CommandEncoderBackend, AutoC
         tape.writeBuffer(target, offset, source);
     }
 
-    void recordWorldNode(RenderPassDescriptor main, Map<WorldAttachment, GpuTexture> attachments, WorldViewState view,
+    void recordWorldNode(RenderPassDescriptor main, Map<? extends WorldFrameData.Attachment, GpuTexture> attachments, WorldFrameData view,
                          int flags, Runnable stages) {
         tape.beginWorldNode(main, attachments, view, flags);
         worldFrame = main;

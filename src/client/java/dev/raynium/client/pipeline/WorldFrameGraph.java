@@ -2,9 +2,13 @@ package dev.raynium.client.pipeline;
 
 import com.mojang.blaze3d.framegraph.FrameGraphBuilder;
 import com.mojang.blaze3d.framegraph.FramePass;
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.resource.RenderTargetDescriptor;
 import com.mojang.blaze3d.resource.ResourceDescriptor;
 import com.mojang.blaze3d.resource.ResourceHandle;
+import dev.raynium.client.renderpearl.RayniumGpuDevice;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.function.Supplier;
 
@@ -26,7 +30,7 @@ public final class WorldFrameGraph {
     private ArrayList<Runnable> tasks;
     private final IdentityHashMap<FrameGraphBuilder.InternalVirtualResource<?>, LocalTarget<?>> candidates = new IdentityHashMap<>();
 
-    private record LocalTarget<T>(FrameGraphBuilder.InternalVirtualResource<T> resource, Supplier<T> create) {
+    private record LocalTarget<T>(FrameGraphBuilder.InternalVirtualResource<T> resource, Supplier<T> create, boolean owned) {
         void open() {
             resource.physicalResource = create.get();
         }
@@ -34,7 +38,7 @@ public final class WorldFrameGraph {
         void close() {
             var target = resource.physicalResource;
             resource.physicalResource = null;
-            if (target != null)
+            if (owned && target != null)
                 resource.descriptor.free(target);
         }
     }
@@ -96,10 +100,23 @@ public final class WorldFrameGraph {
         return () -> stages.forEach(Runnable::run);
     }
 
+    private final HashMap<String, Integer> attachmentCounts = new HashMap<>();
+
+    public void offerAttachment(ResourceHandle<RenderTarget> handle, RenderTargetDescriptor descriptor, String name, RayniumGpuDevice device) {
+        // Transmittance layers can have the same name and format in one graph.
+        int index = attachmentCounts.merge(name, 1, Integer::sum);
+        String key = index == 1 ? name : name + "#" + index;
+        offerLocal(handle, descriptor, () -> device.frameTarget(key, descriptor), false);
+    }
+
     public <T> void offerLocal(ResourceHandle<T> handle, ResourceDescriptor<T> descriptor, Supplier<T> create) {
+        offerLocal(handle, descriptor, create, true);
+    }
+
+    private <T> void offerLocal(ResourceHandle<T> handle, ResourceDescriptor<T> descriptor, Supplier<T> create, boolean owned) {
         if (handle instanceof FrameGraphBuilder.Handle<T> version &&
             version.holder instanceof FrameGraphBuilder.InternalVirtualResource<T> resource && resource.descriptor == descriptor)
-            candidates.put(resource, new LocalTarget<>(resource, create));
+            candidates.put(resource, new LocalTarget<>(resource, create, owned));
     }
 
     /** Called after Minecraft has culled passes and assigned the first and last surviving users of each resource. */

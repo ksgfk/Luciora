@@ -151,14 +151,18 @@ std::pmr::memory_resource& BatchEnvelope::Memory() noexcept {
     return _arena;
 }
 
+bool ValidSurfaceState(const rn_surface_state& state) noexcept {
+    constexpr uint32_t kAllowedFlags = RN_SURFACE_STATE_VISIBLE | RN_SURFACE_STATE_VSYNC | RN_SURFACE_STATE_ALLOW_TEARING | RN_SURFACE_STATE_RECREATE | RN_SURFACE_STATE_HIDDEN;
+    return !state.reserved && !(state.flags & ~kAllowedFlags) && !((state.flags & RN_SURFACE_STATE_VISIBLE) && (state.flags & RN_SURFACE_STATE_HIDDEN));
+}
+
 bool BatchEnvelope::Freeze(const rn_batch_desc& input) {
     auto desc = input;
-    constexpr uint32_t surfaceFlags = RN_SURFACE_STATE_VISIBLE | RN_SURFACE_STATE_VSYNC | RN_SURFACE_STATE_ALLOW_TEARING | RN_SURFACE_STATE_RECREATE;
-    if (desc.surface.reserved || (desc.surface.flags & ~surfaceFlags) ||
-        desc.struct_size != sizeof(desc) || desc.reserved || desc.view_reserved || desc.capture_reserved || desc.query_reserved || desc.world_reserved ||
+    if (!ValidSurfaceState(desc.surface) ||
+        desc.struct_size != sizeof(desc) || desc.reserved || desc.view_reserved || desc.query_reserved || desc.world_reserved ||
         (desc.flags & ~(RN_BATCH_MEASURE | RN_BATCH_BORROW_POOLED)) ||
         desc.dirty_ranges || desc.dirty_count || !ValidArray(desc.views, desc.view_count, 65536) ||
-        !ValidArray(desc.captures, desc.capture_count, 4096) || !ValidArray(desc.queries, desc.query_count, UINT32_MAX) ||
+        !ValidArray(desc.queries, desc.query_count, UINT32_MAX) ||
         !ValidArray(desc.worlds, desc.world_count, 65536)) {
         return false;
     }
@@ -192,7 +196,6 @@ bool BatchEnvelope::Freeze(const rn_batch_desc& input) {
     for (auto& world : std::span(worlds, desc.world_count)) {
         CopyWorld(_arena, world);
     }
-    desc.captures = Copy(_arena, desc.captures, desc.capture_count);
     desc.queries = Copy(_arena, desc.queries, desc.query_count);
     Batch = desc;
     return true;
