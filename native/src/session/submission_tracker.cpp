@@ -22,7 +22,12 @@ SubmissionTracker::~SubmissionTracker() { _session.SetIdlePoll({}); }
 uint64_t SubmissionTracker::Completed() const noexcept { return _completed.load(); }
 uint64_t SubmissionTracker::Enqueued() const noexcept { return _enqueued; }
 
-bool SubmissionTracker::WaitPacing(const rn_surface_state& state, uint64_t timeoutNs) {
+void SubmissionTracker::MarkLatency(uint64_t frameId, radray::gpu::LatencyMarker marker) {
+    _renderer.GetPacer().SetMarker(frameId, marker);
+}
+
+bool SubmissionTracker::WaitPacing(const rn_surface_state& state, uint64_t timeoutNs, rn_pacing_result& result) {
+    result.frame_id = ++_nextLatencyFrame;
     const auto request = SurfaceRequest(state);
     if (!(state.flags & RN_SURFACE_STATE_VISIBLE) || !state.width || !state.height ||
         request.LatencyPacing == radray::SurfaceLatencyPacing::Disabled ||
@@ -35,7 +40,10 @@ bool SubmissionTracker::WaitPacing(const rn_surface_state& state, uint64_t timeo
     if (!pacer) return true;
     const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
     const auto ms = static_cast<uint64_t>(std::max<int64_t>(0, timeout - elapsed)) / 1'000'000;
-    const auto status = pacer.Wait({.MaxFrameLatency = request.MaxFrameLatency, .WaitTimeoutMs = ms, .Vsync = request.Vsync, .AllowTearing = request.AllowTearing, .LatencyPacing = request.LatencyPacing});
+    bool slept{};
+    const auto status = pacer.Wait({.MaxFrameLatency = request.MaxFrameLatency, .WaitTimeoutMs = ms, .Vsync = request.Vsync, .AllowTearing = request.AllowTearing, .LatencyPacing = request.LatencyPacing, .MinimumIntervalUs = state.minimum_interval_us, .LatencyFrameId = result.frame_id}, slept);
+    if (slept) result.flags |= RN_PACING_REFLEX_SLEPT;
+    if (state.flags & (RN_SURFACE_STATE_REFLEX | RN_SURFACE_STATE_REFLEX_BOOST)) pacer.SetMarker(result.frame_id, radray::gpu::LatencyMarker::SimulationStart);
     return status != radray::SurfacePacingStatus::DeviceLost && status != radray::SurfacePacingStatus::Unsupported;
 }
 

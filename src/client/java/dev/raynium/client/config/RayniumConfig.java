@@ -33,7 +33,9 @@ public record RayniumConfig(
     public enum PresentationLatency {
         AUTO(0),
         LOW(NativeRenderer.SurfaceState.LOW_LATENCY),
-        OFF(NativeRenderer.SurfaceState.DISABLE_PACING);
+        OFF(NativeRenderer.SurfaceState.DISABLE_PACING),
+        REFLEX(NativeRenderer.SurfaceState.REFLEX),
+        REFLEX_BOOST(NativeRenderer.SurfaceState.REFLEX_BOOST);
 
         public final int surfaceFlags;
         PresentationLatency(int surfaceFlags) {
@@ -42,12 +44,24 @@ public record RayniumConfig(
         public String id() {
             return name().toLowerCase(Locale.ROOT);
         }
+        public boolean usesReflex() {
+            return this == REFLEX || this == REFLEX_BOOST;
+        }
+        public PresentationLatency forDevice(boolean reflex) {
+            return switch (this) {
+                case LOW -> reflex ? REFLEX : LOW;
+                case REFLEX, REFLEX_BOOST -> reflex ? this : LOW;
+                default -> this;
+            };
+        }
         public static PresentationLatency parse(String value) {
             return switch (value) {
                 case "auto" -> AUTO;
                 case "low" -> LOW;
                 case "off" -> OFF;
-                default -> throw new IllegalArgumentException("Invalid presentationLatency '" + value + "' (auto, low, off)");
+                case "reflex" -> REFLEX;
+                case "reflex_boost" -> REFLEX_BOOST;
+                default -> throw new IllegalArgumentException("Invalid presentationLatency '" + value + "' (auto, low, off, reflex, reflex_boost)");
             };
         }
     }

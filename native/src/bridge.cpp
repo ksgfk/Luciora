@@ -64,9 +64,9 @@ static_assert(alignof(rn_runtime_desc) == 8);
 static_assert(!std::is_default_constructible_v<radray::DeviceContext>);
 static_assert(!std::is_default_constructible_v<radray::Environment>);
 static_assert(sizeof(rn_surface_handle) == 24 && offsetof(rn_surface_handle, display) == 8 && offsetof(rn_surface_handle, window) == 16);
-static_assert(sizeof(rn_surface_state) == 16 && offsetof(rn_runtime_desc, compatible_surface) == 8);
+static_assert(sizeof(rn_surface_state) == 20 && sizeof(rn_pacing_result) == 16 && offsetof(rn_runtime_desc, compatible_surface) == 8);
 static_assert(sizeof(rn_wait_result) == 40 && offsetof(rn_wait_result, completed_sequence) == 16 && offsetof(rn_wait_result, flags) == 32);
-static_assert(sizeof(rn_batch_telemetry) == 224 && offsetof(rn_batch_telemetry, host_present_start_ns) == 216 && offsetof(rn_frame_metrics, slot_index) == 80 && offsetof(rn_frame_metrics, dynamic_capacity) == 152);
+static_assert(sizeof(rn_batch_telemetry) == 240 && offsetof(rn_batch_telemetry, driver_render_queue_ns) == 224 && offsetof(rn_batch_telemetry, host_present_start_ns) == 216 && offsetof(rn_frame_metrics, slot_index) == 80 && offsetof(rn_frame_metrics, dynamic_capacity) == 152);
 static_assert(offsetof(rn_batch_telemetry, flags) == 8 && offsetof(rn_batch_telemetry, reserved) == 12 &&
               offsetof(rn_batch_telemetry, gpu_ns) == 16 && offsetof(rn_batch_telemetry, wait_ns) == 24 && offsetof(rn_batch_telemetry, prepare_ns) == 32 &&
               offsetof(rn_batch_telemetry, rdg_ns) == 40 && offsetof(rn_batch_telemetry, present_ns) == 48 && offsetof(rn_batch_telemetry, metrics) == 56);
@@ -584,8 +584,8 @@ static_assert(sizeof(rn_world_binding) == 48 && sizeof(rn_world_bindings) == 24 
               sizeof(rn_ordered_world_item) == 16 && sizeof(rn_world_terrain) == 280 &&
               sizeof(rn_world_helper_pass) == 32 && sizeof(rn_world_frame_desc) == 448 &&
               offsetof(rn_world_frame_desc, helpers) == 200 && offsetof(rn_world_frame_desc, view) == 392);
-static_assert(sizeof(rn_batch_desc) == 144 && offsetof(rn_batch_desc, host_submit_ns) == 136 && sizeof(rn_submit_result) == 48 && offsetof(rn_submit_result, progress) == 8);
-static_assert(offsetof(rn_batch_desc, instance_uploads) == 56 && offsetof(rn_batch_desc, dirty_ranges) == 72 && offsetof(rn_batch_desc, views) == 88);
+static_assert(sizeof(rn_batch_desc) == 160 && offsetof(rn_batch_desc, latency_frame_id) == 152 && offsetof(rn_batch_desc, host_submit_ns) == 144 && sizeof(rn_submit_result) == 48 && offsetof(rn_submit_result, progress) == 8);
+static_assert(offsetof(rn_batch_desc, instance_uploads) == 64 && offsetof(rn_batch_desc, dirty_ranges) == 80 && offsetof(rn_batch_desc, views) == 96);
 
 rn_status rn_submit_frame(rn_renderer* renderer, const rn_batch_desc* batch, rn_submit_result* result) noexcept {
     return Invoke("rn_submit_frame", [&] {
@@ -625,9 +625,28 @@ rn_status rn_wait_submit(rn_renderer* renderer, uint64_t sequence, int64_t timeo
     });
 }
 
-rn_status rn_wait_pacing(rn_renderer* renderer, const rn_surface_state* state, uint64_t timeout_ns) noexcept {
+rn_status rn_wait_pacing(rn_renderer* renderer, const rn_surface_state* state, uint64_t timeout_ns, rn_pacing_result* result) noexcept {
     return Invoke("rn_wait_pacing", [&] {
-        if (!FrontOwner(renderer) || !state || !raynium::ValidSurfaceState(*state)) return false;
-        return renderer->Frames->Progress.WaitPacing(*state, timeout_ns);
+        if (!result) {
+            RADRAY_ERR_LOG("Missing presentation pacing result");
+            return false;
+        }
+        *result = {};
+        if (!FrontOwner(renderer) || !state || !raynium::ValidSurfaceState(*state)) {
+            RADRAY_ERR_LOG("Invalid renderer or surface state for presentation pacing");
+            return false;
+        }
+        return renderer->Frames->Progress.WaitPacing(*state, timeout_ns, *result);
+    });
+}
+
+rn_status rn_mark_latency(rn_renderer* renderer, uint64_t frame_id, rn_latency_marker marker) noexcept {
+    return Invoke("rn_mark_latency", [&] {
+        if (!FrontOwner(renderer) || !frame_id || marker > RN_LATENCY_TRIGGER_FLASH) {
+            RADRAY_ERR_LOG("Invalid latency marker {} for renderer frame {}", static_cast<uint32_t>(marker), frame_id);
+            return false;
+        }
+        renderer->Frames->Progress.MarkLatency(frame_id, static_cast<radray::gpu::LatencyMarker>(marker));
+        return true;
     });
 }

@@ -24,7 +24,7 @@ DEFAULTS = {
     'warmupSeconds': 20, 'startupTimeoutSeconds': 180, 'shutdownTimeoutSeconds': 60,
     'captureTimeoutSeconds': 120, 'width': 1280, 'height': 720,
     'renderDistance': 32, 'simulationDistance': 8, 'jfrEnabled': False, 'terrainSubmission': 'auto',
-    'vsync': False, 'presentationLatency': 'auto',
+    'vsync': False, 'maxFps': 260, 'presentationLatency': 'auto',
     'profilerEnabled': False, 'renderer': 'raynium', 'commands': [], 'clearBenchmarkEntities': False, 'screen': 'none', 'oit': False, 'playerMode': 'spectator',
 }
 PATH_KEYS = ('tracyCapture', 'world', 'optionsFile', 'outputDir')
@@ -131,8 +131,8 @@ def load_config(path, capture_override=None, *, profiler_override=None, renderer
         raise ValueError(f'Unsupported benchmark backend {config["backend"]!r} for {HOST.id}; choose from {supported_backends()}')
     if config['terrainSubmission'] not in ('auto', 'direct', 'indirect'):
         raise ValueError('terrainSubmission must be auto, direct or indirect')
-    if config['presentationLatency'] not in ('auto', 'low', 'off'):
-        raise ValueError('presentationLatency must be auto, low or off')
+    if config['presentationLatency'] not in ('auto', 'low', 'off', 'reflex', 'reflex_boost'):
+        raise ValueError('presentationLatency must be auto, low, off, reflex or reflex_boost')
     if config['renderer'] not in ('raynium', 'vanilla'):
         raise ValueError('renderer must be raynium or vanilla')
     if config['renderer'] == 'vanilla' and config['backend'] != 'vulkan':
@@ -147,7 +147,7 @@ def load_config(path, capture_override=None, *, profiler_override=None, renderer
     for key in ('warmupSeconds', 'startupTimeoutSeconds', 'shutdownTimeoutSeconds', 'captureTimeoutSeconds'):
         number(config[key], key, 0 if key == 'warmupSeconds' else 1, 86400)
     for key, minimum, maximum in (('width', 320, 7680), ('height', 240, 4320),
-                                  ('renderDistance', 2, 32), ('simulationDistance', 5, 32)):
+                                  ('renderDistance', 2, 32), ('simulationDistance', 5, 32), ('maxFps', 10, 260)):
         number(config[key], key, minimum, maximum)
         if type(config[key]) is not int:
             raise ValueError(f'{key} must be an integer')
@@ -204,6 +204,9 @@ def build_benchmark_command(spec, config, session, run, *, classpath_argfile=Non
         'org.lwjgl.util.NoFunctionChecks': 'true',
         'raynium.benchmark.config': str(session / 'benchmark.json'),
     }
+    if is_raynium:
+        # Explicit benchmark policies include the generic one-frame queue on Reflex-capable GPUs.
+        extra_system_properties['raynium.presentation.latency'] = config.get('presentationLatency', 'auto')
     extra_program_args = ['--gameDir', str(run), '--username', 'RayniumTest', '--quickPlaySingleplayer', 'benchmark']
     backend = 'RAYNIUM_' + config['backend'].upper() if is_raynium else 'VULKAN'
     extra_program_args.extend(['--graphicsBackend', backend])
@@ -242,7 +245,7 @@ def prepare_run(config, session):
             if separator:
                 options[key] = value
     options.update({
-        'enableVsync': str(config.get('vsync', False)).lower(), 'maxFps': '260',
+        'enableVsync': str(config.get('vsync', False)).lower(), 'maxFps': str(config.get('maxFps', 260)),
         'pauseOnLostFocus': 'false', 'inactivityFpsLimit': '"minimized"',
         'fullscreen': 'false', 'exclusiveFullscreen': 'false', 'onboardAccessibility': 'false',
         'tutorialStep': 'none', 'startedCleanly': 'true', 'glDebugVerbosity': '0',
@@ -435,8 +438,9 @@ def run_benchmark(config):
             if f'latency={latency} vsync={vsync} ' not in summary['client'].get('presentationRequest', ''):
                 raise RuntimeError('Window surface requested different presentation settings')
             applied = summary['client'].get('presentationApplied')
-            pacing = {'auto': 'Auto', 'low': 'Enabled', 'off': 'Disabled'}[latency]
-            if applied is not None and (applied.get('pacing') != pacing or applied.get('vsync') != vsync):
+            pacing = {'auto': 'Auto', 'low': 'Enabled', 'off': 'Disabled', 'reflex': 'Reflex', 'reflex_boost': 'ReflexBoost'}[latency]
+            effective = (pacing, 'Enabled') if latency in ('reflex', 'reflex_boost') else (pacing,)
+            if applied is not None and (applied.get('requested', pacing) != pacing or applied.get('pacing') not in effective or applied.get('vsync') != vsync):
                 raise RuntimeError(f'RadRay applied different presentation settings: {applied}')
         if profiler:
             summary['traceBytes'] = (session / 'session.tracy').stat().st_size

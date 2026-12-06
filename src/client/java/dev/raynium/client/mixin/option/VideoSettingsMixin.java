@@ -22,10 +22,14 @@ abstract class VideoSettingsMixin {
         if (!(RenderSystem.tryGetDevice() instanceof RayniumGpuDevice device))
             return original;
         boolean forced = System.getProperty(RayniumConfig.PROPERTY_PRESENTATION_LATENCY) != null;
-        var modes = forced ? List.of(device.presentationLatency()) : List.of(PresentationLatency.values());
-        var option = new OptionInstance<>("raynium.presentation.latency",
+        boolean reflex = device.supportsLowLatency();
+        var modes = forced ? List.of(device.presentationLatency())
+                           : reflex ? List.of(PresentationLatency.AUTO, PresentationLatency.REFLEX, PresentationLatency.REFLEX_BOOST)
+                                    : List.of(PresentationLatency.AUTO, PresentationLatency.LOW);
+        var initial = device.presentationLatency() == PresentationLatency.OFF && !forced ? PresentationLatency.AUTO : device.presentationLatency();
+        var option = new OptionInstance<>(reflex ? "raynium.presentation.reflexTitle" : "raynium.presentation.latency",
                                           OptionInstance.cachedConstantTooltip(Component.translatable("raynium.presentation.tooltip")),
-                                          (caption, mode) -> Options.genericValueLabel(caption, Component.translatable("raynium.presentation." + mode.id())), new OptionInstance.Enum<>(modes, Codec.STRING.xmap(PresentationLatency::parse, PresentationLatency::id)), device.presentationLatency(), device::setPresentationLatency);
+                                          (caption, mode) -> Options.genericValueLabel(caption, Component.translatable("raynium.presentation." + mode.id())), new OptionInstance.Enum<>(modes, Codec.STRING.xmap(PresentationLatency::parse, PresentationLatency::id)), initial, device::setPresentationLatency);
         var result = Arrays.copyOf(original, original.length + 1);
         result[original.length] = option;
         return result;

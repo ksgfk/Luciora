@@ -56,20 +56,24 @@ public final class NativeRenderer implements AutoCloseable {
     }
 
     public static final int RGSS = 1, IMPROVED_TRANSPARENCY = 4, WIREFRAME = 128, REUSE_VISIBLE = 256, REUSE_INSTANCES = 512, INSTANCE_POOL = 1024;
-    public record SurfaceState(int width, int height, int flags, int backBufferCount) {
+    public record SurfaceState(int width, int height, int flags, int backBufferCount, int minimumIntervalUs) {
+        public SurfaceState(int width, int height, int flags, int backBufferCount) {
+            this(width, height, flags, backBufferCount, 0);
+        }
         public SurfaceState(int width, int height, int flags) {
             this(width, height, flags, 0);
         }
         public boolean requestsPacing() {
-            return (flags & DISABLE_PACING) == 0 && (flags & (VSYNC | LOW_LATENCY)) != 0;
+            return (flags & DISABLE_PACING) == 0 && (flags & (VSYNC | LOW_LATENCY | REFLEX | REFLEX_BOOST)) != 0;
         }
         void writeTo(MemorySegment memory, long offset) {
             memory.set(JAVA_INT, offset, width);
             memory.set(JAVA_INT, offset + 4, height);
             memory.set(JAVA_INT, offset + 8, flags);
             memory.set(JAVA_INT, offset + 12, backBufferCount);
+            memory.set(JAVA_INT, offset + 16, minimumIntervalUs);
         }
-        public static final int LOW_LATENCY = 32, DISABLE_PACING = 64;
+        public static final int LOW_LATENCY = 32, DISABLE_PACING = 64, REFLEX = 128, REFLEX_BOOST = 256;
         public static final int VISIBLE = 1, VSYNC = 2, ALLOW_TEARING = 4, RECREATE = 8, HIDDEN = 16;
     }
 
@@ -174,7 +178,15 @@ public final class NativeRenderer implements AutoCloseable {
     private static final int TELEMETRY_CAPACITY = 32;
     private final MemorySegment telemetry = scratch.allocate(NativeBindings.TELEMETRY_BYTES * TELEMETRY_CAPACITY, 8), telemetryCount = scratch.allocate(JAVA_INT);
     final MemorySegment bufferDesc = scratch.allocate(24, 8), bufferResult = scratch.allocate(16, 8);
-    private final MemorySegment pacingState = scratch.allocate(16, 4);
+    private final MemorySegment pacingState = scratch.allocate(20, 4), pacingResult = scratch.allocate(16, 8);
+    private long latencyFrameId;
+    public enum LatencyMarker {
+        SIMULATION_END(1), INPUT_SAMPLE(6), TRIGGER_FLASH(7);
+        private final int wire;
+        LatencyMarker(int wire) {
+            this.wire = wire;
+        }
+    }
     private final Records dirtyRanges = new Records(24);
 
     private static final class Records implements AutoCloseable {
@@ -383,10 +395,19 @@ public final class NativeRenderer implements AutoCloseable {
         if (!isClosed())
             NativeBindings.call(bindings.removeModelMesh, "remove model mesh", handle, meshId);
     }
-    public void waitPacing(SurfaceState surface, long timeoutNs) {
+    public boolean waitPacing(SurfaceState surface, long timeoutNs) {
         checkOpen();
         surface.writeTo(pacingState, 0);
-        NativeBindings.call(bindings.waitPacing, "wait for presentation", handle, pacingState, timeoutNs);
+        NativeBindings.call(bindings.waitPacing, "wait for presentation", handle, pacingState, timeoutNs, pacingResult);
+        latencyFrameId = (surface.flags() & (SurfaceState.REFLEX | SurfaceState.REFLEX_BOOST)) != 0 ? pacingResult.get(JAVA_LONG, 0) : 0;
+        return (pacingResult.get(JAVA_INT, 8) & 1) != 0;
+    }
+    public void markLatency(LatencyMarker marker) {
+        if (latencyFrameId == 0)
+            return;
+        NativeBindings.call(bindings.markLatency, "mark latency", handle, latencyFrameId, marker.wire);
+        if (marker == LatencyMarker.SIMULATION_END)
+            latencyFrameId = 0;
     }
     public static long nextFrameId() {
         return GENERATIONS.incrementAndGet();
@@ -660,19 +681,20 @@ public final class NativeRenderer implements AutoCloseable {
             else {
                 desc.set(JAVA_LONG, 8, 0L);
                 desc.set(JAVA_LONG, 16, 0L);
+                desc.set(JAVA_INT, 24, 0);
             }
-            desc.set(ADDRESS, 104, queries);
-            desc.set(JAVA_INT, 112, Math.toIntExact(queries.byteSize() / 16));
-            desc.set(ADDRESS, 120, worlds);
-            desc.set(JAVA_INT, 128, Math.toIntExact(worlds.byteSize() / WORLD_FRAME_BYTES));
-            desc.set(ADDRESS, 88, views);
-            desc.set(JAVA_INT, 96, Math.toIntExact(views.byteSize() / NativeFrameBuffer.BYTE_SIZE));
-            desc.set(ADDRESS, 24, commands);
-            desc.set(JAVA_LONG, 32, commands.byteSize());
-            desc.set(ADDRESS, 40, uploads);
-            desc.set(JAVA_LONG, 48, uploads.byteSize());
-            desc.set(ADDRESS, 56, instanceUploads);
-            desc.set(JAVA_LONG, 64, instanceUploads.byteSize());
+            desc.set(ADDRESS, 112, queries);
+            desc.set(JAVA_INT, 120, Math.toIntExact(queries.byteSize() / 16));
+            desc.set(ADDRESS, 128, worlds);
+            desc.set(JAVA_INT, 136, Math.toIntExact(worlds.byteSize() / WORLD_FRAME_BYTES));
+            desc.set(ADDRESS, 96, views);
+            desc.set(JAVA_INT, 104, Math.toIntExact(views.byteSize() / NativeFrameBuffer.BYTE_SIZE));
+            desc.set(ADDRESS, 32, commands);
+            desc.set(JAVA_LONG, 40, commands.byteSize());
+            desc.set(ADDRESS, 48, uploads);
+            desc.set(JAVA_LONG, 56, uploads.byteSize());
+            desc.set(ADDRESS, 64, instanceUploads);
+            desc.set(JAVA_LONG, 72, instanceUploads.byteSize());
             int count = 0;
             for (int i = 0; i < writableBuffers.size(); i++)
                 count = Math.addExact(count, writableBuffers.get(i).rangeCount());
@@ -680,11 +702,15 @@ public final class NativeRenderer implements AutoCloseable {
             long at = 0;
             for (int i = 0; i < writableBuffers.size(); i++)
                 at = writableBuffers.get(i).encodeRanges(dirty, at);
-            desc.set(ADDRESS, 72, dirty);
-            desc.set(JAVA_INT, 80, count);
+            desc.set(ADDRESS, 80, dirty);
+            desc.set(JAVA_INT, 88, count);
             long nativeStart = measure ? System.nanoTime() : 0;
-            desc.set(JAVA_LONG, 136, nativeStart);
+            desc.set(JAVA_LONG, 144, nativeStart);
+            long frameId = surface != null && (surface.flags() & SurfaceState.VISIBLE) != 0 ? latencyFrameId : 0;
+            desc.set(JAVA_LONG, 152, frameId);
             int status = (int)bindings.submitFrame.invokeExact(handle, desc, submitResult);
+            if (frameId != 0 && status == 0)
+                latencyFrameId = 0;
             batch.nativeEnqueueNs = measure ? System.nanoTime() - nativeStart : 0;
             batch.result.copyFrom(submitResult);
             batch.success = status == 0;

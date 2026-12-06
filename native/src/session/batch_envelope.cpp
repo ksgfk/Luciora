@@ -1,5 +1,7 @@
 #include <raynium/session/batch_envelope.h>
 
+#include <bit>
+
 #include <climits>
 #include <cstring>
 #include <span>
@@ -152,10 +154,10 @@ std::pmr::memory_resource& BatchEnvelope::Memory() noexcept {
 }
 
 bool ValidSurfaceState(const rn_surface_state& state) noexcept {
-    constexpr uint32_t kAllowedFlags = RN_SURFACE_STATE_VISIBLE | RN_SURFACE_STATE_VSYNC | RN_SURFACE_STATE_ALLOW_TEARING | RN_SURFACE_STATE_RECREATE | RN_SURFACE_STATE_HIDDEN | RN_SURFACE_STATE_LOW_LATENCY | RN_SURFACE_STATE_DISABLE_PACING;
-    constexpr uint32_t kLatency = RN_SURFACE_STATE_LOW_LATENCY | RN_SURFACE_STATE_DISABLE_PACING;
+    constexpr uint32_t kAllowedFlags = RN_SURFACE_STATE_VISIBLE | RN_SURFACE_STATE_VSYNC | RN_SURFACE_STATE_ALLOW_TEARING | RN_SURFACE_STATE_RECREATE | RN_SURFACE_STATE_HIDDEN | RN_SURFACE_STATE_LOW_LATENCY | RN_SURFACE_STATE_DISABLE_PACING | RN_SURFACE_STATE_REFLEX | RN_SURFACE_STATE_REFLEX_BOOST;
+    constexpr uint32_t kLatency = RN_SURFACE_STATE_LOW_LATENCY | RN_SURFACE_STATE_DISABLE_PACING | RN_SURFACE_STATE_REFLEX | RN_SURFACE_STATE_REFLEX_BOOST;
     return (state.back_buffer_count == 0 || state.back_buffer_count == 2 || state.back_buffer_count == 3) &&
-           (state.flags & kLatency) != kLatency && !(state.flags & ~kAllowedFlags) && !((state.flags & RN_SURFACE_STATE_VISIBLE) && (state.flags & RN_SURFACE_STATE_HIDDEN));
+           std::popcount(state.flags & kLatency) <= 1 && !(state.flags & ~kAllowedFlags) && !((state.flags & RN_SURFACE_STATE_VISIBLE) && (state.flags & RN_SURFACE_STATE_HIDDEN));
 }
 
 bool BatchEnvelope::Freeze(const rn_batch_desc& input) {

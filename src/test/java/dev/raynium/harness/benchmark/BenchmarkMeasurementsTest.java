@@ -48,7 +48,7 @@ class BenchmarkMeasurementsTest {
         long[] times = new long[17];
         Arrays.fill(times, -1);
         try (var arena = Arena.ofConfined()) {
-            int stride = 224;
+            int stride = 240;
             var records = arena.allocate(3L * stride, 8);
             for (int i = 0; i < 3; ++i) {
                 var entry = records.asSlice((long)stride * i, stride);
@@ -63,6 +63,9 @@ class BenchmarkMeasurementsTest {
                 entry.set(ValueLayout.JAVA_LONG, 112, 31 + i); // vertex_capacity
             }
             records.set(ValueLayout.JAVA_LONG, stride + 216L, 9000);
+            records.set(ValueLayout.JAVA_INT, stride + 8L, 2);
+            records.set(ValueLayout.JAVA_LONG, stride + 224L, 0);
+            records.set(ValueLayout.JAVA_LONG, stride + 232L, 20_000);
             measurements.expect(1);
             measurements.expect(2);
             measurements.frame(0, 1, 2, 3, times, 1000);
@@ -81,6 +84,9 @@ class BenchmarkMeasurementsTest {
         var header = Arrays.asList(lines.getFirst().split(","));
         var firstFrame = lines.get(1).split(",");
         assertEquals("8000", firstFrame[header.indexOf("inputToPresentNs")]);
+        assertEquals("0", firstFrame[header.indexOf("driverRenderQueueNs")]);
+        assertEquals(1, stats.getAsJsonObject("driverRenderQueueNs").get("samples").getAsInt());
+        assertEquals(0.02, stats.getAsJsonObject("driverPcLatencyNs").get("p50Ms").getAsDouble());
         assertEquals("-1", lines.get(2).split(",")[header.indexOf("inputToPresentNs")]);
         assertEquals("23", firstFrame[header.indexOf("terrainDrawRecords")]);
         assertEquals("43", firstFrame[header.indexOf("geometryAndPostBindCalls")]);

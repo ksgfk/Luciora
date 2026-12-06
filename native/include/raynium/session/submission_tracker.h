@@ -17,7 +17,8 @@ public:
     ~SubmissionTracker();
     uint64_t Completed() const noexcept;
     uint64_t Enqueued() const noexcept;
-    bool WaitPacing(const rn_surface_state& state, uint64_t timeoutNs);
+    bool WaitPacing(const rn_surface_state& state, uint64_t timeoutNs, rn_pacing_result& result);
+    void MarkLatency(uint64_t frameId, radray::gpu::LatencyMarker marker);
     bool Wait(uint64_t sequence, int64_t timeoutNs, rn_wait_result& out);
     bool Flush(rn_wait_result& out);
     void Snapshot(rn_wait_result& out);
@@ -47,6 +48,7 @@ private:
     rn_renderer* _owner{};
     RenderChannel& _session;
     Renderer& _renderer;
+    uint64_t _nextLatencyFrame{};
     alignas(64) std::atomic<uint64_t> _consumed{};
     std::atomic<uint64_t> _submitted{};
     std::atomic<uint64_t> _presented{};

@@ -63,6 +63,7 @@ bool RendererFrontend::Submit(const rn_batch_desc& desc, rn_submit_result& out) 
 #ifdef RADRAY_ENABLE_PROFILER
     if ((desc.flags & RN_BATCH_MEASURE) && seq % 128 == 0) ZoneTextF("%llu", static_cast<unsigned long long>(seq));
 #endif
+    if (desc.latency_frame_id) Progress.MarkLatency(desc.latency_frame_id, radray::gpu::LatencyMarker::SimulationEnd);
     Progress._session.Publish({&Progress, &envelope, +[](void* tracker, void* batch) {
                                    static_cast<SubmissionTracker*>(tracker)->Consume(*static_cast<BatchEnvelope*>(batch));
                                }});

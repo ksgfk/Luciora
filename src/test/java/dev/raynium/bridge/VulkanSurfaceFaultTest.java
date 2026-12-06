@@ -560,6 +560,70 @@ class VulkanSurfaceFaultTest {
     }
 
     @Test
+    void reflexMarkersShareSubmitAndPresentIdAcrossRecreationAndDroppedFrames() throws Throwable {
+        var payload = NativeTestSupport.locate(directory);
+        try (var arena = Arena.ofConfined()) {
+            var probe = Probe.load(arena);
+            probe.inject(12, 1);
+            try (var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
+                 var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
+                 var window = new NativeWindowSurfaceTest.Window(); var output = window.attach(renderer, PresentMode.IMMEDIATE);
+                 var texture = renderer.createTexture(16, 16, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK)) {
+                assertTrue((runtime.deviceInfo().flags() & 64) != 0);
+                var empty = MemorySegment.NULL;
+                var blit = arena.allocate(24, 8);
+                blit.set(JAVA_INT, 0, 6);
+                blit.set(JAVA_INT, 4, 24);
+                blit.set(JAVA_LONG, 8, texture.handle());
+                var base = output.state();
+                int flags = base.flags() | NativeRenderer.SurfaceState.REFLEX_BOOST;
+                var state = new NativeRenderer.SurfaceState(base.width(), base.height(), flags, 0, 8334);
+                assertFalse(renderer.waitPacing(state, 100_000_000));
+                assertTrue(renderer.submitFrame(blit, empty, empty, state, empty, false, false).success());
+                renderer.flush();
+                assertEquals(0, probe.count(10));
+                int initialModes = probe.count(8);
+                int initialChains = probe.count(7);
+                for (int i = 0; i < 3; ++i) {
+                    // Recreate before the second measured frame, after its frontend markers.
+                    var frame = i == 1 ? new NativeRenderer.SurfaceState(base.width(), base.height(), flags | NativeRenderer.SurfaceState.RECREATE, 0, 8334) : state;
+                    assertTrue(renderer.waitPacing(frame, 100_000_000));
+                    renderer.markLatency(NativeRenderer.LatencyMarker.TRIGGER_FLASH);
+                    renderer.markLatency(NativeRenderer.LatencyMarker.INPUT_SAMPLE);
+                    assertTrue(renderer.submitFrame(blit, empty, empty, frame, empty, true, false).success());
+                    renderer.flush();
+                }
+                assertEquals(3, probe.count(13));
+                assertEquals(initialModes + 1, probe.count(8));
+                assertEquals(initialChains + 1, probe.count(7));
+                assertEquals(8334, probe.count(11));
+                assertEquals(1, probe.count(12));
+                var samples = new AtomicInteger();
+                renderer.drainTelemetry(record -> {
+                    assertTrue((record.get(JAVA_INT, 8) & 2) != 0);
+                    assertEquals(11_000, record.get(JAVA_LONG, 224));
+                    assertEquals(40_000, record.get(JAVA_LONG, 232));
+                    samples.incrementAndGet();
+                });
+                assertEquals(3, samples.get());
+                assertTrue(renderer.waitPacing(state, 100_000_000));
+                renderer.markLatency(NativeRenderer.LatencyMarker.SIMULATION_END);
+                assertEquals(1, probe.count(14));
+                int polls = probe.count(10);
+                assertTrue(renderer.waitPacing(state, 100_000_000));
+                probe.inject(5, 2); // VK_TIMEOUT on acquire.
+                assertTrue(renderer.submitFrame(blit, empty, empty, state, empty, false, false).success());
+                renderer.flush();
+                assertEquals(2, probe.count(14));
+                assertEquals(polls, probe.count(10));
+            } finally {
+                probe.inject(0, 0);
+                probe.inject(12, 0);
+            }
+        }
+    }
+
+    @Test
     void windowOutputBatchesBindingsAndSignalsOneCompletionFence() throws Throwable {
         var payload = NativeTestSupport.locate(directory);
         try (var arena = Arena.ofConfined();

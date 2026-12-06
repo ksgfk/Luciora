@@ -1,4 +1,5 @@
 #include <raynium/abi/device_info.h>
+#include <radray/gpu/low_latency.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -34,6 +35,7 @@ void QueryDeviceInfo(radray::gpu::Device& device, radray::gpu::CommandQueue& que
     info.max_draw_indirect_count = caps.Limits.MaxDrawIndirectCount;
     info.host_coherent_atom_size = std::max<uint64_t>(1, caps.Limits.HostCoherentAtomSize);
     info.flags = RN_DEVICE_PERSISTENT_MAPPING;
+    if (device.GetExtension<radray::gpu::LowLatencyExtension>()) info.flags |= RN_DEVICE_LOW_LATENCY;
     if (caps.Features.NarrowQuadrilateralLines) info.flags |= RN_DEVICE_NARROW_QUADRILATERAL_LINES;
     if (caps.Features.IndirectDraw) info.flags |= RN_DEVICE_INDIRECT_DRAW;
     if (caps.Features.IndirectFirstInstance) info.flags |= RN_DEVICE_INDIRECT_FIRST_INSTANCE;

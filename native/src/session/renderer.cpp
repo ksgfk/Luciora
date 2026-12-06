@@ -15,7 +15,11 @@ namespace raynium {
 radray::SurfaceFrameRequest SurfaceRequest(const rn_surface_state& surface) noexcept {
     radray::SurfaceFrameRequest request{.Width = surface.width, .Height = surface.height, .Vsync = (surface.flags & RN_SURFACE_STATE_VSYNC) != 0, .AllowTearing = (surface.flags & RN_SURFACE_STATE_ALLOW_TEARING) != 0, .ForceRecreate = (surface.flags & RN_SURFACE_STATE_RECREATE) != 0};
     if (surface.back_buffer_count) request.BackBufferCount = surface.back_buffer_count;
-    if (surface.flags & RN_SURFACE_STATE_LOW_LATENCY) {
+    request.MinimumIntervalUs = surface.minimum_interval_us;
+    if (surface.flags & (RN_SURFACE_STATE_REFLEX | RN_SURFACE_STATE_REFLEX_BOOST)) {
+        request.LatencyPacing = (surface.flags & RN_SURFACE_STATE_REFLEX_BOOST) ? radray::SurfaceLatencyPacing::ReflexBoost : radray::SurfaceLatencyPacing::Reflex;
+        request.MaxFrameLatency = 1;
+    } else if (surface.flags & RN_SURFACE_STATE_LOW_LATENCY) {
         request.LatencyPacing = radray::SurfaceLatencyPacing::Enabled;
         request.MaxFrameLatency = 1;
     } else if (surface.flags & RN_SURFACE_STATE_DISABLE_PACING) {
@@ -174,6 +178,7 @@ void Renderer::Finish() {
     RADRAY_PROFILE_SCOPE_N("Raynium.Renderer.Finish");
     _pipeline->Finish(_device.GetDevice());
     _scheduler->WaitIdle();
+    _pipeline->ResolveRetiredTelemetry(true);
 }
 
 bool Renderer::HasSurface() const noexcept { return bool(_presenter); }
@@ -212,6 +217,7 @@ bool Renderer::SubmitFrame(
                              !envelope.Shadows.empty() || !resources.TextureUploads.empty() || !resources.BufferUploads.empty();
     const bool changes = !resources.MaterialChanges.empty() || !resources.RemovedModelMeshes.empty() || !resources.RetiredPipelines.empty();
     if (!batch.command_bytes && !pendingWork && !changes && !_staticGeometry->HasPending()) return true;
+    const auto latencyId = batch.latency_frame_id;
     const bool measure = (batch.flags & RN_BATCH_MEASURE) != 0;
     const auto now = [measure]() -> uint64_t {
         return measure ? uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()) : 0;
@@ -263,23 +269,37 @@ bool Renderer::SubmitFrame(
     }
     const auto prepared = now();
     radray::SurfaceFrame image;
+    const bool markSubmit = visible && latencyId;
+    if (markSubmit) _pacer.SetMarker(latencyId, radray::gpu::LatencyMarker::RenderSubmitStart);
+    bool submitEnded{};
+    auto closeSubmit = radray::MakeScopeGuard([&]() noexcept {
+        if (markSubmit && !submitEnded) _pacer.SetMarker(latencyId, radray::gpu::LatencyMarker::RenderSubmitEnd);
+    });
     if (visible) {
-        auto acquired = _presenter->AcquireFrame(SurfaceRequest(surface));
+        auto request = SurfaceRequest(surface);
+        request.LatencyFrameId = latencyId;
+        auto acquired = _presenter->AcquireFrame(request);
         if (acquired.Status == radray::SurfaceAcquireStatus::DeviceLost || acquired.Status == radray::SurfaceAcquireStatus::Unsupported) return fail();
         image = std::move(acquired.Frame);
     }
     if (!image.HasImage() && !offscreen) return true;
     _pipeline->MeasureBatch(slot, measure, envelope.Sequence);
-    _pipeline->SetTape(envelope, tape, image, consumed);
+    _pipeline->SetTape(envelope, tape, image, consumed, image.HasImage() && latencyId && _pacer.IsLowLatencyActive() ? latencyId : 0);
     auto clear = radray::MakeScopeGuard([&]() noexcept { _pipeline->ClearInput(); });
     const auto before = _pipeline->SubmittedSequence();
     const auto run = _scheduler->RunFrame();
+    if (markSubmit) {
+        _pacer.SetMarker(latencyId, radray::gpu::LatencyMarker::RenderSubmitEnd);
+        submitEnded = true;
+    }
     if (_pipeline->SubmittedSequence() != before) result.Sequence = _pipeline->SubmittedSequence();
     if (run == radray::FrameRunResult::DeviceLost) return fail();
     uint64_t hostPresentStart{};
     if (image.HasImage()) {
         const auto presentStart = now();
+        if (latencyId) _pacer.SetMarker(latencyId, radray::gpu::LatencyMarker::PresentStart);
         const auto status = _presenter->Present(std::move(image));
+        if (latencyId) _pacer.SetMarker(latencyId, radray::gpu::LatencyMarker::PresentEnd);
         if (status == radray::SurfacePresentStatus::DeviceLost) return fail();
         result.Presented = status == radray::SurfacePresentStatus::Presented;
         if (result.Presented && envelope.NativeSubmitNs)
@@ -306,7 +326,7 @@ bool Renderer::SubmitFrame(
         result.PrepareNs = prepared - waited;
         result.RdgNs = queueEnd - graphStart;
         result.PresentNs = visible ? finished - queueEnd : 0;
-        _pipeline->RecordTelemetry({envelope.Sequence, 0, 0, 0, result.WaitNs, result.PrepareNs, result.RdgNs, result.PresentNs, result.Metrics, hostPresentStart});
+        _pipeline->RecordTelemetry({envelope.Sequence, 0, 0, 0, result.WaitNs, result.PrepareNs, result.RdgNs, result.PresentNs, result.Metrics, hostPresentStart, 0, 0}, result.Presented ? latencyId : 0, _pacer);
     }
     return true;
 }

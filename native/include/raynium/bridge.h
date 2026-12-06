@@ -10,7 +10,7 @@
 #else
 #define RAYNIUM_API __declspec(dllimport)
 #endif
-#define RN_ABI_VERSION 40u
+#define RN_ABI_VERSION 41u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -40,7 +40,8 @@ RN_ENUM(rn_device_features){
     RN_DEVICE_INDIRECT_FIRST_INSTANCE = 4u,
     RN_DEVICE_TIMESTAMP_QUERIES = 8u,
     RN_DEVICE_PERSISTENT_MAPPING = 16u,
-    RN_DEVICE_NARROW_QUADRILATERAL_LINES = 32u};
+    RN_DEVICE_NARROW_QUADRILATERAL_LINES = 32u,
+    RN_DEVICE_LOW_LATENCY = 64u};
 
 // Zero selects auto. Forced direct and indirect are mutually exclusive.
 RN_ENUM(rn_renderer_flags){
@@ -194,7 +195,8 @@ RN_ENUM(rn_submit_flags){
     RN_SUBMIT_FLAG_TERMINAL_ERROR = 2u};
 
 RN_ENUM(rn_telemetry_flags){
-    RN_TELEMETRY_HAS_GPU_NS = 1};
+    RN_TELEMETRY_HAS_GPU_NS = 1,
+    RN_TELEMETRY_HAS_DRIVER_LATENCY = 2};
 
 typedef struct rn_runtime rn_runtime;
 typedef struct rn_renderer rn_renderer;
@@ -243,10 +245,24 @@ RN_ENUM(rn_surface_state_flags){
     RN_SURFACE_STATE_RECREATE = 8u,
     RN_SURFACE_STATE_HIDDEN = 16u,
     RN_SURFACE_STATE_LOW_LATENCY = 32u,
-    RN_SURFACE_STATE_DISABLE_PACING = 64u};
+    RN_SURFACE_STATE_DISABLE_PACING = 64u,
+    RN_SURFACE_STATE_REFLEX = 128u,
+    RN_SURFACE_STATE_REFLEX_BOOST = 256u};
+
+RN_ENUM(rn_latency_marker){
+    RN_LATENCY_SIMULATION_START, RN_LATENCY_SIMULATION_END, RN_LATENCY_RENDER_SUBMIT_START, RN_LATENCY_RENDER_SUBMIT_END,
+    RN_LATENCY_PRESENT_START, RN_LATENCY_PRESENT_END, RN_LATENCY_INPUT_SAMPLE, RN_LATENCY_TRIGGER_FLASH};
+
+RN_ENUM(rn_pacing_flags){RN_PACING_REFLEX_SLEPT = 1u};
+
+typedef struct rn_pacing_result {
+    uint64_t frame_id;
+    uint32_t flags, reserved;
+} rn_pacing_result;
 
 typedef struct rn_surface_state {
     uint32_t width, height, flags, back_buffer_count;  // 0 selects the RadRay default; manual values are 2 and 3.
+    uint32_t minimum_interval_us;
 } rn_surface_state;
 
 typedef struct rn_runtime_desc {
@@ -553,6 +569,7 @@ typedef struct rn_batch_desc {
     const rn_world_frame_desc* worlds;
     uint32_t world_count, world_reserved;
     uint64_t host_submit_ns;  // Optional host monotonic timestamp at entry, for measured batches.
+    uint64_t latency_frame_id;  // Input frame associated with the presentation batch, zero if absent.
 } rn_batch_desc;
 
 typedef struct rn_wait_result {
@@ -580,6 +597,7 @@ typedef struct rn_batch_telemetry {
     uint64_t gpu_ns, wait_ns, prepare_ns, rdg_ns, present_ns;
     rn_frame_metrics metrics;
     uint64_t host_present_start_ns;  // Successful Present call entry on the host clock, or zero.
+    uint64_t driver_render_queue_ns, driver_pc_latency_ns;
 } rn_batch_telemetry;
 
 
@@ -675,7 +693,8 @@ RAYNIUM_API rn_status rn_flush_renderer(rn_renderer*, rn_wait_result*) RN_NOEXCE
 
 RAYNIUM_API rn_status rn_drain_telemetry(rn_renderer*, rn_batch_telemetry*, uint32_t capacity, uint32_t* out_count) RN_NOEXCEPT;
 
-RAYNIUM_API rn_status rn_wait_pacing(rn_renderer*, const rn_surface_state*, uint64_t timeout_ns) RN_NOEXCEPT;
+RAYNIUM_API rn_status rn_wait_pacing(rn_renderer*, const rn_surface_state*, uint64_t timeout_ns, rn_pacing_result*) RN_NOEXCEPT;
+RAYNIUM_API rn_status rn_mark_latency(rn_renderer*, uint64_t frame_id, rn_latency_marker marker) RN_NOEXCEPT;
 #ifdef __cplusplus
 }
 #endif

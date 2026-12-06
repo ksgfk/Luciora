@@ -12,7 +12,7 @@ from host_platform import HOST, add_toolchain_option, compiler_console, file_loc
 def enabled_packages(radray, *, profiler=False, tests=False):
     conditions = {'TRUE', 'RADRAY_ENABLE_MIMALLOC', 'RADRAY_ENABLE_VULKAN'}
     if HOST.windows:
-        conditions.add('RADRAY_ENABLE_D3D12')
+        conditions.update(('RADRAY_ENABLE_D3D12', 'RADRAY_ENABLE_NVAPI'))
     if profiler:
         conditions.add('RADRAY_ENABLE_PROFILER')
     if tests:

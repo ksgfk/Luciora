@@ -235,9 +235,22 @@ public final class RayniumGpuDevice implements GpuDevice, AutoCloseable {
             backend.activeSurface.windowClosing(window);
     }
 
+    public boolean supportsLowLatency() {
+        return backend.supportsLowLatency;
+    }
     public void paceBeforeInput() {
+        paceBeforeInput(0, false);
+    }
+    public void paceBeforeInput(int fps, boolean throttled) {
+        markLatency(NativeRenderer.LatencyMarker.SIMULATION_END);
         if (backend.activeSurface != null)
-            backend.activeSurface.paceBeforeInput();
+            backend.activeSurface.paceBeforeInput(fps, throttled);
+    }
+    public boolean reflexSlept() {
+        return backend.activeSurface != null && backend.activeSurface.reflexSlept();
+    }
+    public void markLatency(NativeRenderer.LatencyMarker marker) {
+        backend.renderer.markLatency(marker);
     }
     public void beforeWindowModeChange(long window) {
         if (backend.activeSurface != null)

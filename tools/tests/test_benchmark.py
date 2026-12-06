@@ -56,7 +56,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
             session = root / 'session'
             run = benchmark.prepare_run(
                 {**benchmark.DEFAULTS, 'world': str(world), 'backend': 'vulkan', 'terrainSubmission': 'indirect',
-                 'vsync': True, 'presentationLatency': 'low'},
+                 'vsync': True, 'presentationLatency': 'low', 'maxFps': 120},
                 session,
             )
             link = run / 'saves/benchmark'
@@ -66,6 +66,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
             self.assertEqual((session / 'options.txt').read_bytes(), (run / 'options.txt').read_bytes())
             raynium_cfg = json.loads((run / 'config/raynium.json').read_text(encoding='utf-8'))
             self.assertIn('enableVsync:true', (session / 'options.txt').read_text().splitlines())
+            self.assertIn('maxFps:120', (session / 'options.txt').read_text().splitlines())
             self.assertEqual({'rhiValidation': False, 'terrainSubmission': 'indirect', 'presentationLatency': 'low'}, raynium_cfg)
 
     def test_completion_requires_frames_and_resource_shutdown_without_checkpoints(self):
@@ -127,8 +128,9 @@ class BenchmarkCompletionTest(unittest.TestCase):
             self.assertNotIn('build/classes/java/client', groups)
             self.assertNotIn(os.pathsep * 2, groups)
 
-            raynium_cmd = benchmark.build_benchmark_command(spec, {**benchmark.DEFAULTS, 'renderer': 'raynium', 'jfrEnabled': True}, session, run)
+            raynium_cmd = benchmark.build_benchmark_command(spec, {**benchmark.DEFAULTS, 'renderer': 'raynium', 'jfrEnabled': True, 'presentationLatency': 'low'}, session, run)
             self.assertIn('-Draynium.native.dir=' + spec['nativeStageDirs']['Release'], raynium_cmd)
+            self.assertIn('-Draynium.presentation.latency=low', raynium_cmd)
             self.assertTrue(any(arg.startswith('-XX:StartFlightRecording=') for arg in raynium_cmd))
             self.assertEqual('RAYNIUM_' + benchmark.DEFAULTS['backend'].upper(), raynium_cmd[raynium_cmd.index('--graphicsBackend') + 1])
             raynium_cp = raynium_cmd[raynium_cmd.index('-cp') + 1]

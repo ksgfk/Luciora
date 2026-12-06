@@ -30,7 +30,7 @@ public:
     SrpShaderLibrary& ShaderLibrary() noexcept;
     WorldRendererRegistry& WorldRenderers() noexcept;
     TapeCompiler& BeginTape(radray::FrameSlot& slot);
-    void SetTape(BatchEnvelope& input, FrameTapePlan& tape, radray::SurfaceFrame& surface, const std::function<void()>& consumed) noexcept;
+    void SetTape(BatchEnvelope& input, FrameTapePlan& tape, radray::SurfaceFrame& surface, const std::function<void()>& consumed, uint64_t latencyId) noexcept;
     void ClearInput() noexcept;
     uint64_t SubmittedSequence() const noexcept;
     bool CompileTape(
@@ -48,7 +48,8 @@ public:
     void MeasureBatch(radray::FrameSlot& slot, bool enabled, uint64_t packet);
     uint64_t GraphStartNs() const noexcept;
     uint64_t QueueEndNs() const noexcept;
-    void RecordTelemetry(rn_batch_telemetry report);
+    void RecordTelemetry(rn_batch_telemetry report, uint64_t latencyId, const radray::SurfacePacer& pacer);
+    void ResolveRetiredTelemetry(bool flush) noexcept;
     bool PopTelemetry(rn_batch_telemetry& report);
     void Wait(radray::FrameSlot& slot) noexcept override;
 
@@ -63,6 +64,8 @@ private:
 
     struct Measurement {
         rn_batch_telemetry Report{};
+        uint64_t LatencyId{};
+        radray::SurfacePacer Pacer;
         bool Retired{};
     };
 
@@ -93,6 +96,7 @@ private:
     uint64_t _queueEndNs{};
     bool _indirect{};
     BatchEnvelope* _pending{};
+    uint64_t _latencyId{};
     FrameTapePlan* _tape{};
     radray::deque<Measurement> _inFlightTelemetry;
     radray::deque<rn_batch_telemetry> _readyTelemetry;

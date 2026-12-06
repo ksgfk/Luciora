@@ -36,15 +36,18 @@ final class RayniumGpuDeviceBackend implements GpuDeviceBackend {
     RayniumWindowSurface activeSurface;
     private final int maxArrayLayers;
     private final boolean debug;
+    final boolean supportsLowLatency;
     final int backBufferCount;
     RayniumConfig.PresentationLatency latency;
     RayniumGpuDeviceBackend(NativeRuntime runtime, NativeRenderer renderer, boolean debug, RayniumConfig config) {
         backBufferCount = config.backBufferCount();
-        latency = config.presentationLatency();
         this.runtime = runtime;
         this.renderer = renderer;
         this.debug = debug;
         var data = runtime.deviceInfo();
+        supportsLowLatency = (data.flags() & 64) != 0;
+        latency = System.getProperty(RayniumConfig.PROPERTY_PRESENTATION_LATENCY) == null
+                      ? config.presentationLatency().forDevice(supportsLowLatency) : config.presentationLatency();
         var caps = data.transfer();
         maxPushBytes = caps.maxPushConstantBytes();
         maxArrayLayers = caps.maxArrayLayers();

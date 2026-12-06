@@ -51,7 +51,8 @@ TapeCompiler& ModularFramePipeline::BeginTape(radray::FrameSlot& slot) {
     return *resources.Tape;
 }
 
-void ModularFramePipeline::SetTape(BatchEnvelope& input, FrameTapePlan& tape, radray::SurfaceFrame& surface, const std::function<void()>& consumed) noexcept {
+void ModularFramePipeline::SetTape(BatchEnvelope& input, FrameTapePlan& tape, radray::SurfaceFrame& surface, const std::function<void()>& consumed, uint64_t latencyId) noexcept {
+    _latencyId = latencyId;
     _pending = &input;
     _tape = &tape;
     _surface = &surface;
@@ -179,6 +180,7 @@ void ModularFramePipeline::SetupGraph(radray::RDGBuilder& graph, radray::FrameSl
 bool ModularFramePipeline::SubmitFrame(radray::FrameSlot& slot, radray::RDGSubmitPlan& plan) noexcept {
     const auto signal = slot.ReserveCompletionSignal();
     if (!signal) return false;
+    if (_latencyId) plan.SetLatencyFrameId(_latencyId);
     plan.AddSignalFence(signal->Target, signal->Value);
     {
         RADRAY_PROFILE_SCOPE_N("Raynium.Frame.QueueSubmit");
@@ -204,9 +206,9 @@ void ModularFramePipeline::MeasureBatch(radray::FrameSlot& slot, bool enabled, u
     SetGpuProfiling(slot, enabled ? radray::RDGGpuProfilingMode::FrameOnly : radray::RDGGpuProfilingMode::Off, packet);
 }
 
-void ModularFramePipeline::RecordTelemetry(rn_batch_telemetry report) {
+void ModularFramePipeline::RecordTelemetry(rn_batch_telemetry report, uint64_t latencyId, const radray::SurfacePacer& pacer) {
     // The worker records CPU data before BeginFrame or WaitIdle can retire this slot.
-    _inFlightTelemetry.push_back({report, false});
+    _inFlightTelemetry.push_back({report, latencyId, pacer, false});
 }
 
 void ModularFramePipeline::OnFrameSlotRetired(radray::FrameSlot& slot, const radray::RDGGpuTimingSnapshot& snapshot) noexcept {
@@ -219,13 +221,32 @@ void ModularFramePipeline::OnFrameSlotRetired(radray::FrameSlot& slot, const rad
         if (item.Report.sequence != snapshot.UserSequence) continue;
         if (snapshot.Status == radray::RDGGpuTimingStatus::Valid) {
             item.Report.gpu_ns = snapshot.TotalNanoseconds;
-            item.Report.flags = RN_TELEMETRY_HAS_GPU_NS;
+            item.Report.flags |= RN_TELEMETRY_HAS_GPU_NS;
         }
         item.Retired = true;
-        break;
+        ResolveRetiredTelemetry(false);
+        return;
     }
+}
+
+void ModularFramePipeline::ResolveRetiredTelemetry(bool flush) noexcept {
+    // Driver timestamps can arrive several presents after the GPU fence. Preserve submission order
+    // and leave room in the driver's 64-frame history for late reports.
+    constexpr size_t kRetryWindow = 32;
     while (!_inFlightTelemetry.empty() && _inFlightTelemetry.front().Retired) {
-        _readyTelemetry.push_back(_inFlightTelemetry.front().Report);
+        auto& item = _inFlightTelemetry.front();
+        if (item.LatencyId) {
+            const auto timing = item.Pacer.QueryTiming(item.LatencyId);
+            if (timing && timing->InputSampleTimeUs && timing->GpuRenderEndTimeUs >= timing->InputSampleTimeUs &&
+                timing->OsRenderQueueStartTimeUs && timing->OsRenderQueueEndTimeUs >= timing->OsRenderQueueStartTimeUs) {
+                item.Report.driver_render_queue_ns = (timing->OsRenderQueueEndTimeUs - timing->OsRenderQueueStartTimeUs) * 1000;
+                item.Report.driver_pc_latency_ns = (timing->GpuRenderEndTimeUs - timing->InputSampleTimeUs) * 1000;
+                item.Report.flags |= RN_TELEMETRY_HAS_DRIVER_LATENCY;
+            } else if (!flush && _inFlightTelemetry.size() < kRetryWindow && item.Pacer.IsLowLatencyActive()) {
+                break;
+            }
+        }
+        _readyTelemetry.push_back(item.Report);
         _inFlightTelemetry.pop_front();
     }
 }

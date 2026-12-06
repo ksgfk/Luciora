@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.raynium.bridge.NativeRenderer;
+import dev.raynium.client.config.RayniumConfig.PresentationLatency;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -97,13 +98,27 @@ class RayniumConfigTest {
         Files.writeString(file, "{\"singleThread\":true,\"backBufferCount\":2}");
         var config = RayniumConfig.load(gameDir, Map.of(RayniumConfig.PROPERTY_PRESENTATION_LATENCY, "low",
                                                         RayniumConfig.PROPERTY_BACK_BUFFER_COUNT, "3")::get);
-        assertEquals(RayniumConfig.PresentationLatency.LOW, config.presentationLatency());
+        assertEquals(PresentationLatency.LOW, config.presentationLatency());
         assertEquals(3, config.backBufferCount());
-        RayniumConfig.savePresentationLatency(gameDir, RayniumConfig.PresentationLatency.OFF);
+        RayniumConfig.savePresentationLatency(gameDir, PresentationLatency.OFF);
         config = RayniumConfig.load(gameDir, key -> null);
-        assertEquals(RayniumConfig.PresentationLatency.OFF, config.presentationLatency());
+        assertEquals(PresentationLatency.OFF, config.presentationLatency());
         assertEquals(2, config.backBufferCount());
         assertTrue(config.singleThread());
+    }
+
+    @Test
+    void sharedPresentationPolicyAdaptsToDeviceSupport() {
+        for (var mode : PresentationLatency.values())
+            assertEquals(mode, PresentationLatency.parse(mode.id()));
+        assertEquals(PresentationLatency.REFLEX, PresentationLatency.LOW.forDevice(true));
+        assertEquals(PresentationLatency.REFLEX_BOOST, PresentationLatency.REFLEX_BOOST.forDevice(true));
+        assertEquals(PresentationLatency.LOW, PresentationLatency.REFLEX.forDevice(false));
+        assertEquals(PresentationLatency.LOW, PresentationLatency.REFLEX_BOOST.forDevice(false));
+        for (var mode : new PresentationLatency[] {PresentationLatency.AUTO, PresentationLatency.OFF}) {
+            assertEquals(mode, mode.forDevice(false));
+            assertEquals(mode, mode.forDevice(true));
+        }
     }
 
     @Test

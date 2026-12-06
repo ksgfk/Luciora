@@ -17,25 +17,33 @@ final class BenchmarkMeasurements {
                                      "terrainUploadBytes", "textureUploadBytes", "sceneUploadBytes",
                                      "terrainDrawRecords", "terrainDrawCalls", "sceneDrawCalls", "geometryAndPostBindCalls",
                                      "terrainVertexCapacityBytes", "terrainIndexCapacityBytes", "terrainAllocatedBytes", "nativeSyncWaitNs",
-                                     "inputSampleHostNs", "presentStartHostNs", "inputToPresentNs"};
-    private static final int INPUT_SAMPLE = 21, PRESENT_START = 22, INPUT_TO_PRESENT = 23;
+                                     "inputSampleHostNs", "presentStartHostNs", "inputToPresentNs", "driverRenderQueueNs", "driverPcLatencyNs"};
+    private static final int INPUT_SAMPLE = 21, PRESENT_START = 22, INPUT_TO_PRESENT = 23, DRIVER_QUEUE = 24, DRIVER_PC = 25;
     private static final class Column {
         private static final int CHUNK = 4096;
         private final int capacity;
+        private final long initial;
         private final long[][] chunks;
 
         Column(int capacity) {
+            this(capacity, 0);
+        }
+        Column(int capacity, long initial) {
+            this.initial = initial;
             this.capacity = capacity;
             chunks = new long[Math.ceilDiv(capacity, CHUNK)][];
         }
         long get(int row) {
             var chunk = chunks[row / CHUNK];
-            return chunk == null ? 0 : chunk[row % CHUNK];
+            return chunk == null ? initial : chunk[row % CHUNK];
         }
         void set(int row, long value) {
             int index = row / CHUNK;
-            if (chunks[index] == null)
+            if (chunks[index] == null) {
                 chunks[index] = new long[Math.min(CHUNK, capacity - index * CHUNK)];
+                if (initial != 0)
+                    Arrays.fill(chunks[index], initial);
+            }
             chunks[index][row % CHUNK] = value;
         }
     }
@@ -61,7 +69,7 @@ final class BenchmarkMeasurements {
 
     private int frameCount, gpuCount;
     BenchmarkMeasurements(int capacity) {
-        Arrays.setAll(frames, i -> new Column(capacity));
+        Arrays.setAll(frames, i -> new Column(capacity, i == DRIVER_PC || i == DRIVER_QUEUE ? -1 : 0));
         gpu = new Column(capacity);
     }
     void frame(long elapsed, long interval, long wall, long cpu, long[] nativeTimes, long inputSample) {
@@ -107,6 +115,10 @@ final class BenchmarkMeasurements {
         for (int column = 6; column <= 19; ++column) {
             long value = record.get(ValueLayout.JAVA_LONG, 24L + (column - 6) * 8L);
             frames[column].set(row, column <= 16 ? Math.max(0, frames[column].get(row)) + value : value);
+        }
+        if ((record.get(ValueLayout.JAVA_INT, 8) & 2) != 0) {
+            frames[DRIVER_QUEUE].set(row, record.get(ValueLayout.JAVA_LONG, 224));
+            frames[DRIVER_PC].set(row, record.get(ValueLayout.JAVA_LONG, 232));
         }
         long present = record.get(ValueLayout.JAVA_LONG, 216);
         if (present != 0)

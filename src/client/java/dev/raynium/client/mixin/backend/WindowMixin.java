@@ -3,7 +3,9 @@ package dev.raynium.client.mixin.backend;
 import com.mojang.blaze3d.platform.Window;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.raynium.client.renderpearl.RayniumGpuDevice;
+import dev.raynium.bridge.NativeRenderer.LatencyMarker;
 import org.lwjgl.sdl.SDLEvents;
+import org.lwjgl.sdl.SDLMouse;
 import org.lwjgl.sdl.SDLVideo;
 import org.lwjgl.sdl.SDL_Event;
 import org.spongepowered.asm.mixin.Final;
@@ -33,6 +35,9 @@ abstract class WindowMixin {
         if (raynium$windowId == 0)
             raynium$windowId = SDLVideo.SDL_GetWindowID(handle);
         int type = event.type();
+        if (type == SDLEvents.SDL_EVENT_MOUSE_BUTTON_DOWN && event.button().windowID() == raynium$windowId &&
+            event.button().button() == SDLMouse.SDL_BUTTON_LEFT && RenderSystem.tryGetDevice() instanceof RayniumGpuDevice device)
+            device.markLatency(LatencyMarker.TRIGGER_FLASH);
         if (type >= SDLEvents.SDL_EVENT_WINDOW_FIRST && type <= SDLEvents.SDL_EVENT_WINDOW_LAST &&
             RenderSystem.tryGetDevice() instanceof RayniumGpuDevice device && event.window().windowID() == raynium$windowId) {
             device.onWindowSurfaceEvent(handle, type);

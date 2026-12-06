@@ -29,12 +29,12 @@ final class NativeBindings {
     private final MethodHandle create;
     private final MethodHandle destroy;
     static final int BATCH_MEASURE = 1, BATCH_BORROW_POOLED = 2;
-    static final int BATCH_BYTES = 144, WAIT_BYTES = 40, SUBMIT_BYTES = 48, TELEMETRY_BYTES = 224;
+    static final int BATCH_BYTES = 160, WAIT_BYTES = 40, SUBMIT_BYTES = 48, TELEMETRY_BYTES = 240;
     final MethodHandle createRenderer, destroyRenderer, flushRenderer, drainTelemetry;
     final MethodHandle queryDeviceInfo, attachSurface, detachSurface;
     final MethodHandle createBuffer, destroyBuffer, registerPipeline, destroyPipeline;
     final MethodHandle createQueryPool, destroyQueryPool, syncQueryPool;
-    final MethodHandle createTexture, uploadTexture, destroyTexture, upsertModelMesh, removeModelMesh, waitPacing, waitSubmit, submitFrame;
+    final MethodHandle createTexture, uploadTexture, destroyTexture, upsertModelMesh, removeModelMesh, waitPacing, markLatency, waitSubmit, submitFrame;
 
     NativeBindings(SymbolLookup library) {
         this((name, descriptor) -> Linker.nativeLinker().downcallHandle(library.find(name).orElseThrow(() -> new IllegalStateException("Native symbol is missing: " + name)), descriptor));
@@ -67,7 +67,8 @@ final class NativeBindings {
         destroyTexture = bind.apply("rn_destroy_texture", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
         upsertModelMesh = bind.apply("rn_upsert_model_mesh", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
         removeModelMesh = bind.apply("rn_remove_model_mesh", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-        waitPacing = bind.apply("rn_wait_pacing", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+        waitPacing = bind.apply("rn_wait_pacing", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS));
+        markLatency = bind.apply("rn_mark_latency", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT));
         registerPipeline = bind.apply("rn_register_pipeline", signature(3));
         destroyPipeline = bind.apply("rn_destroy_pipeline", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
         createBuffer = bind.apply("rn_create_buffer", signature(3));
@@ -258,9 +259,18 @@ final class NativeBindings {
             throw new IllegalStateException(operation, failure);
         }
     }
-    static void call(MethodHandle method, String operation, MemorySegment handle, MemorySegment state, long timeoutNs) {
+    static void call(MethodHandle method, String operation, MemorySegment handle, MemorySegment state, long timeoutNs, MemorySegment result) {
         try {
-            checkStatus(operation, (int)method.invokeExact(handle, state, timeoutNs));
+            checkStatus(operation, (int)method.invokeExact(handle, state, timeoutNs, result));
+        } catch (RuntimeException | Error failure) {
+            throw failure;
+        } catch (Throwable failure) {
+            throw new IllegalStateException(operation, failure);
+        }
+    }
+    static void call(MethodHandle method, String operation, MemorySegment handle, long frameId, int marker) {
+        try {
+            checkStatus(operation, (int)method.invokeExact(handle, frameId, marker));
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable failure) {

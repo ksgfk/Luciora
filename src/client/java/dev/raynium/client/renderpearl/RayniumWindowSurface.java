@@ -22,7 +22,8 @@ final class RayniumWindowSurface implements GpuSurface, GpuSurfaceBackend {
     private final RayniumGpuDeviceBackend device;
     private final SdlNativeSurface window;
     private Configuration config;
-    private SurfaceState configuredState, state;
+    private SurfaceState configuredState, pacingState, state;
+    private boolean slept;
     private boolean acquired, blitted, submittedBlit, closed, needsSync, recreate;
 
     RayniumWindowSurface(RayniumGpuDeviceBackend device, long handle, BooleanSupplier iconified) {
@@ -51,6 +52,7 @@ final class RayniumWindowSurface implements GpuSurface, GpuSurfaceBackend {
             default -> 0;
         };
         configuredState = new SurfaceState(config.width(), config.height(), flags, device.backBufferCount);
+        pacingState = configuredState;
     }
 
     @Override
@@ -70,9 +72,25 @@ final class RayniumWindowSurface implements GpuSurface, GpuSurfaceBackend {
         return acquired;
     }
 
-    void paceBeforeInput() {
-        if (!closed && configuredState != null && configuredState.requestsPacing() && window.isPresentable())
-            device.renderer.waitPacing(configuredState, 100_000_000L);
+    void paceBeforeInput(int fps, boolean throttled) {
+        slept = false;
+        if (closed || configuredState == null || !configuredState.requestsPacing() || !window.isPresentable())
+            return;
+        int flags = configuredState.flags();
+        int interval = 0;
+        if ((flags & (SurfaceState.REFLEX | SurfaceState.REFLEX_BOOST)) != 0) {
+            if (fps > 0 && fps < 260)
+                interval = Math.ceilDiv(1_000_000, fps);
+            if (throttled && (flags & SurfaceState.REFLEX_BOOST) != 0)
+                flags = (flags & ~SurfaceState.REFLEX_BOOST) | SurfaceState.REFLEX;
+        }
+        if (flags != pacingState.flags() || interval != pacingState.minimumIntervalUs())
+            pacingState = new SurfaceState(configuredState.width(), configuredState.height(), flags, device.backBufferCount, interval);
+        slept = device.renderer.waitPacing(pacingState, Math.max(100_000_000L, 2_000L * interval));
+    }
+
+    boolean reflexSlept() {
+        return slept && !closed && window.isPresentable();
     }
 
     @Override
@@ -101,9 +119,9 @@ final class RayniumWindowSurface implements GpuSurface, GpuSurfaceBackend {
             needsSync = false;
             recreate = true;
         }
-        int options = configuredState.flags() | (recreate ? SurfaceState.RECREATE : 0);
-        if (state == null || state.width() != size.width() || state.height() != size.height() || state.flags() != options)
-            state = new SurfaceState(size.width(), size.height(), options, configuredState.backBufferCount());
+        int options = pacingState.flags() | (recreate ? SurfaceState.RECREATE : 0);
+        if (state == null || state.width() != size.width() || state.height() != size.height() || state.flags() != options || state.minimumIntervalUs() != pacingState.minimumIntervalUs())
+            state = new SurfaceState(size.width(), size.height(), options, device.backBufferCount, pacingState.minimumIntervalUs());
         acquired = true;
     }
 
