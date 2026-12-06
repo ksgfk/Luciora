@@ -89,7 +89,8 @@ public final class ShaderPackResources {
         }
 
         var manifest = environment.manifest();
-        String key = cacheKey(POLICY, manifest.worker().sha256() + manifest.compiler().sha256(), manifest.library().sha256(), descriptorId, descriptor, sources);
+        String compilerIdentity = manifest.worker().map(worker -> worker.sha256()).orElse("") + manifest.compiler().sha256();
+        String key = cacheKey(POLICY, compilerIdentity, manifest.library().sha256(), descriptorId, descriptor, sources);
         Path output = cache.resolve(key + ".lcsp");
         try (var input = Files.newInputStream(output)) {
             return NativeShaderPack.readSrp(input);

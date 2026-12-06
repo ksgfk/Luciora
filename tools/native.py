@@ -153,8 +153,8 @@ def check_manifest(manifest):
             raise RuntimeError(f'Invalid native manifest {key}.')
     if [entry['path'] for entry in manifest.get('files', [])] != [platform.runtime_library_name]:
         raise RuntimeError(f'Expected {platform.runtime_library_name} as the main library.')
-    if [entry['path'] for entry in manifest.get('companions', [])] != [platform.compiler_worker_name, platform.compiler_library_name]:
-        raise RuntimeError('Expected the matching shader worker and DXC library.')
+    if tuple(entry['path'] for entry in manifest.get('companions', [])) != platform.compiler_companions:
+        raise RuntimeError(f'Expected {", ".join(platform.compiler_companions)} for {platform.id}.')
     if not manifest.get('licenses'):
         raise RuntimeError('Native license files are missing.')
     seen = set()
@@ -204,7 +204,7 @@ def stage_native(root, binary, radray, toolchain, config, environment):
             or metadata.get('configuration') != config or not metadata['toolchain'].startswith(compiler_id + '-')):
         raise RuntimeError('Native source identity changed; configure and build before staging.')
     dependencies = checked_dependencies(dll, environment, config)
-    companions = [binary / 'bin' / name for name in (HOST.compiler_worker_name, HOST.compiler_library_name)]
+    companions = [binary / 'bin' / name for name in HOST.compiler_companions]
     imports = {path.name: classify_dependencies(path, environment, config) for path in companions}
     stage = native_stage_dir(root, toolchain, config)
     stage.mkdir(parents=True, exist_ok=True)

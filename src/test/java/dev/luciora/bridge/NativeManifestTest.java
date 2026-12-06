@@ -2,6 +2,7 @@ package dev.luciora.bridge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -23,15 +24,18 @@ class NativeManifestTest {
         object.addProperty("radrayDirty", false);
         object.addProperty("toolchain", "MSVC-test");
         object.add("files", new JsonArray(1));
-        object.add("companions", new JsonArray(2));
-        for (String name : new String[] {"lucioraruntime.dll", "radray_shader_worker.exe", "dxcompiler.dll"}) {
-            JsonObject entry = new JsonObject();
-            entry.addProperty("path", name);
-            entry.addProperty("size", 1);
-            entry.addProperty("sha256", "c".repeat(64));
-            object.getAsJsonArray(name.equals("lucioraruntime.dll") ? "files" : "companions").add(entry);
-        }
+        object.add("companions", new JsonArray(1));
+        object.getAsJsonArray("files").add(file("lucioraruntime.dll"));
+        object.getAsJsonArray("companions").add(file("dxcompiler.dll"));
         return object;
+    }
+
+    private static JsonObject file(String name) {
+        JsonObject entry = new JsonObject();
+        entry.addProperty("path", name);
+        entry.addProperty("size", 1);
+        entry.addProperty("sha256", "c".repeat(64));
+        return entry;
     }
 
     private NativeManifest parse(JsonObject object) {
@@ -45,9 +49,16 @@ class NativeManifestTest {
         object.addProperty("platform", "linux-x86_64");
         object.addProperty("crt", "gnu");
         object.getAsJsonArray("files").get(0).getAsJsonObject().addProperty("path", "liblucioraruntime.so");
-        object.getAsJsonArray("companions").get(0).getAsJsonObject().addProperty("path", "radray_shader_worker");
-        object.getAsJsonArray("companions").get(1).getAsJsonObject().addProperty("path", "libdxcompiler.so");
-        assertEquals("linux-x86_64", parse(object).platform());
+        var companions = object.getAsJsonArray("companions");
+        companions.set(0, file("radray_shader_worker"));
+        companions.add(file("libdxcompiler.so"));
+        var parsed = parse(object);
+        assertEquals("linux-x86_64", parsed.platform());
+        assertEquals("radray_shader_worker", parsed.worker().orElseThrow().path());
+        assertEquals("libdxcompiler.so", parsed.compiler().path());
+        var missingWorker = object.deepCopy();
+        missingWorker.getAsJsonArray("companions").remove(0);
+        assertThrows(IllegalArgumentException.class, () -> parse(missingWorker));
         object.addProperty("crt", "MT");
         assertThrows(IllegalArgumentException.class, () -> parse(object));
     }
@@ -58,11 +69,12 @@ class NativeManifestTest {
         var parsed = parse(manifest(configuration));
         assertEquals("lucioraruntime.dll", parsed.library().path());
         assertEquals("dxcompiler.dll", parsed.compiler().path());
+        assertTrue(parsed.worker().isEmpty());
         assertEquals(configuration.equals("Debug") ? "MDd" : "MD", parsed.crt());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"schema", "old-abi", "MT", "MDd", "MTd", "debug-mt", "missing", "extra", "path", "hash", "missing-compiler", "compiler-path"})
+    @ValueSource(strings = {"schema", "old-abi", "MT", "MDd", "MTd", "debug-mt", "missing", "extra", "path", "hash", "missing-compiler", "compiler-path", "extra-worker"})
     void rejectsIncompatibleOrUnsafePayload(String mutation) {
         var object = manifest("Release");
         var files = object.getAsJsonArray("files");
@@ -70,7 +82,12 @@ class NativeManifestTest {
             case "old-abi" -> object.addProperty("abiVersion", 18);
             case "schema" -> object.addProperty("schemaVersion", 1);
             case "missing-compiler" -> object.remove("companions");
-            case "compiler-path" -> object.getAsJsonArray("companions").get(1).getAsJsonObject().addProperty("path", "../dxcompiler.dll");
+            case "compiler-path" -> object.getAsJsonArray("companions").set(0, file("../dxcompiler.dll"));
+            case "extra-worker" -> {
+                var companions = object.getAsJsonArray("companions");
+                companions.set(0, file("radray_shader_worker.exe"));
+                companions.add(file("dxcompiler.dll"));
+            }
             case "MT", "MDd", "MTd" -> object.addProperty("crt", mutation);
             case "debug-mt" -> object.addProperty("configuration", "Debug");
             case "missing" -> files.remove(0);

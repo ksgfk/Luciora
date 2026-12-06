@@ -5,15 +5,16 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Optional;
 
 public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, String radrayCommit,
                              boolean radrayDirty, String configuration, String platform,
-                             String toolchain, String crt, FileEntry library, FileEntry worker, FileEntry compiler) {
+                             String toolchain, String crt, FileEntry library, Optional<FileEntry> worker, FileEntry compiler) {
     public static final int ABI_VERSION = 41;
     public record FileEntry(String path, long size, String sha256) {}
 
     List<FileEntry> payloadFiles() {
-        return List.of(library, worker, compiler);
+        return worker.map(entry -> List.of(library, entry, compiler)).orElseGet(() -> List.of(library, compiler));
     }
 
     public static NativeManifest parse(byte[] bytes) {
@@ -31,11 +32,12 @@ public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, St
         if (!target.validCrt(configuration, crt) || !buildId.matches("[0-9a-f]{64}") || !commit.matches("[0-9a-f]{40}") || toolchain.isBlank() || !object.get("radrayDirty").getAsJsonPrimitive().isBoolean()) {
             throw new IllegalArgumentException("Invalid Luciora native build identity");
         }
+        var worker = target.compilerWorker().map(name -> readFile(object, "companions", 0, 2, name));
+        int compilerIndex = worker.isPresent() ? 1 : 0;
         return new NativeManifest(ABI_VERSION, 240, buildId, commit, object.get("radrayDirty").getAsBoolean(),
                                   configuration, platform, toolchain, crt,
                                   readFile(object, "files", 0, 1, target.runtimeLibrary()),
-                                  readFile(object, "companions", 0, 2, target.compilerWorker()),
-                                  readFile(object, "companions", 1, 2, target.compilerLibrary()));
+                                  worker, readFile(object, "companions", compilerIndex, compilerIndex + 1, target.compilerLibrary()));
     }
 
     private static FileEntry readFile(JsonObject object, String listName, int index, int count, String expectedName) {

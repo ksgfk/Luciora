@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -47,14 +46,12 @@ class NativeShaderCompilerTest {
         Path output = game.resolve("test.lcsp");
         try (var env = new NativeEnvironment(payload, NativeTestSupport.supportedBackends().getFirst(), false, NativeTestSupport.recordingLogger(new ArrayList<>()));
              var workers = Executors.newFixedThreadPool(2)) {
-            assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
-            assertFalse(NativeModuleProbe.hasCompilerWorker(payload.workerPath()));
+            NativeModuleProbe.assertCompilerState(payload, false);
             var sources = Map.of("test.hlsl", HLSL.getBytes(StandardCharsets.UTF_8));
             var first = workers.submit(() -> env.compileShaderPack(DESCRIPTOR, sources, List.of(), output));
             var second = workers.submit(() -> env.compileShaderPack(DESCRIPTOR, sources, List.of(), output));
             assertEquals(first.get().size(), second.get().size());
-            assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
-            assertTrue(NativeModuleProbe.hasCompilerWorker(payload.workerPath()));
+            NativeModuleProbe.assertCompilerState(payload, true);
             if (linux)
                 assertFalse(Files.readString(Path.of("/proc/self/maps")).contains("libdxcompiler.so"));
             byte[] bytes = Files.readAllBytes(output);
@@ -98,9 +95,8 @@ class NativeShaderCompilerTest {
         }
         if (linux)
             assertEquals(handler, segmentationFaultHandler(), "DXC changed the JVM signal handler");
-        assertFalse(NativeModuleProbe.hasCompilerWorker(payload.workerPath()));
+        NativeModuleProbe.assertCompilerState(payload, false);
         assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.libraryPath()));
-        assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
     }
     private static long segmentationFaultHandler() throws Throwable {
         var linker = Linker.nativeLinker();

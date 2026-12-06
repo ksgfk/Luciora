@@ -272,7 +272,7 @@ lc_status lc_compile_shader_pack(const lc_shader_pack_compile_desc* desc) noexce
         radray::vector<radray::byte> bytes;
         const auto* client = shaderCompiler->Get();
         if (!client) {
-            RADRAY_ERR_LOG("Staged shader compiler worker is unavailable");
+            RADRAY_ERR_LOG("Staged shader compiler is unavailable");
             return false;
         }
         if (!luciora::CompileShaderPack(*client, {{&descriptor, 1}, sources, includes, {}}, bytes)) return false;

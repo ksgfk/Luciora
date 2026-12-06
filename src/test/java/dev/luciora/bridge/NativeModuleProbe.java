@@ -2,6 +2,7 @@ package dev.luciora.bridge;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -13,7 +14,15 @@ import java.nio.file.Path;
 
 public final class NativeModuleProbe {
     private NativeModuleProbe() {}
-    static boolean hasCompilerWorker(Path worker) {
+
+    static void assertCompilerState(NativeLibraryLocator.Payload payload, boolean active) throws Throwable {
+        var worker = payload.workerPath();
+        assertEquals(active && worker.isEmpty(), isNativeModuleLoaded(payload.compilerPath()));
+        if (worker.isPresent())
+            assertEquals(active, hasCompilerWorker(worker.orElseThrow()));
+    }
+
+    private static boolean hasCompilerWorker(Path worker) {
         try (var children = ProcessHandle.current().children()) {
             return children.flatMap(child -> child.info().command().stream())
                 .map(Path::of)

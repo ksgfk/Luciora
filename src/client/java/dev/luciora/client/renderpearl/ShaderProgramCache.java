@@ -87,7 +87,7 @@ final class ShaderProgramCache {
             fields.put("pointLayout", GlslTranslator.pointLayout(pipeline).toString());
         fields.put("toolchain", Long.toHexString(NativeShaderPack.TOOLCHAIN_IDENTITY));
         fields.put("library", manifest.library().sha256());
-        fields.put("worker", manifest.worker().sha256());
+        manifest.worker().ifPresent(worker -> fields.put("worker", worker.sha256()));
         fields.put("dxc", manifest.compiler().sha256());
         fields.put("lwjgl", Version.getVersion());
         fields.putAll(GLSL_LIBRARIES.get());

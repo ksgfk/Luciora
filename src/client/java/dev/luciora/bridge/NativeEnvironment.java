@@ -57,7 +57,7 @@ public final class NativeEnvironment implements AutoCloseable {
         manifest = payload.manifest();
         library = new NativeLibrary(payload, logger);
         try {
-            library.bindings().initEnvironment(backend, validation, singleThread, NativePlatform.current().libraryLookupPath(payload.workerPath()));
+            library.bindings().initEnvironment(backend, validation, singleThread, payload.compilerLookupPath());
         } catch (RuntimeException | Error failure) {
             // A failed init never acquires the singleton, including duplicate init.
             library.close();

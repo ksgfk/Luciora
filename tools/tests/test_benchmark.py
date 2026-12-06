@@ -186,8 +186,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
                 'buildId': '0' * 64,
                 'radrayCommit': 'a' * 40,
                 'files': [{'path': 'lucioraruntime.dll', 'size': len(dll_bytes), 'sha256': hashlib.sha256(dll_bytes).hexdigest()}],
-                'companions': [{'path': name, 'size': len(dll_bytes), 'sha256': hashlib.sha256(dll_bytes).hexdigest()}
-                               for name in ('radray_shader_worker.exe', 'dxcompiler.dll')],
+                'companions': [{'path': 'dxcompiler.dll', 'size': len(dll_bytes), 'sha256': hashlib.sha256(dll_bytes).hexdigest()}],
                 'licenses': [{'path': 'licenses/' + path, 'size': len(lic_bytes), 'sha256': hashlib.sha256(lic_bytes).hexdigest()}
                              for path in ('RadRay/LICENSE', 'radray_dxc/LICENSE.TXT', 'radray_dxc/ThirdPartyNotices.txt')],
             }
@@ -202,7 +201,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
                     zf.write(repo / 'src/client/resources' / resource, resource)
                 zf.writestr('natives/windows-x86_64/native-manifest.json', json.dumps(manifest))
                 zf.writestr('natives/windows-x86_64/lucioraruntime.dll', dll_bytes)
-                zf.writestr('natives/windows-x86_64/radray_shader_worker.exe', dll_bytes)
+                zf.writestr('natives/windows-x86_64/dxcompiler.dll', dll_bytes)
                 zf.writestr('META-INF/licenses/luciora-native/RadRay/LICENSE', lic_bytes)
             with self.assertRaisesRegex(RuntimeError, 'profiler'):
                 native_tool.verify_package(jar_path)

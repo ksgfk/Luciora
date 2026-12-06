@@ -50,8 +50,10 @@ class HostPlatform:
         return name + '.dll' if self.windows else 'lib' + name + '.so'
 
     @property
-    def compiler_worker_name(self):
-        return self.executable_name("radray_shader_worker")
+    def compiler_companions(self):
+        if self.windows:
+            return (self.compiler_library_name,)
+        return ('radray_shader_worker', self.compiler_library_name)
 
     @property
     def gradle_wrapper(self):

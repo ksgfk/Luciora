@@ -1,27 +1,28 @@
 #include <luciora/shader/lazy_shader_compiler.h>
 
-#include <filesystem>
+#include <utility>
 
 #include <radray/logger.h>
 #include <radray/file.h>
 #include <luciora/build_info.h>
 
 namespace luciora {
-LazyShaderCompiler::LazyShaderCompiler(std::filesystem::path worker) : _worker(std::move(worker)) {}
+LazyShaderCompiler::LazyShaderCompiler(radray::shader::ClientOptions options) : _options(std::move(options)) {}
 
 radray::unique_ptr<LazyShaderCompiler> LazyShaderCompiler::Create(std::string_view path) {
-    auto worker = radray::Utf8ToPath(path);
-    if (!worker || !worker->is_absolute()) {
-        RADRAY_ERR_LOG("Shader compiler requires an absolute UTF-8 worker path");
+    auto compiler = radray::Utf8ToPath(path);
+    if (!compiler || !compiler->is_absolute()) {
+        RADRAY_ERR_LOG("Shader compiler requires an absolute UTF-8 path");
         return nullptr;
     }
-    return radray::unique_ptr<LazyShaderCompiler>(new LazyShaderCompiler(std::move(*worker)));
+    radray::shader::ClientOptions options{.CompilerLibraryPath = compiler->parent_path() / LUCIORA_COMPILER_LIBRARY_NAME};
+    if (*compiler != options.CompilerLibraryPath) options.WorkerExecutablePath = std::move(*compiler);
+    return radray::unique_ptr<LazyShaderCompiler>(new LazyShaderCompiler(std::move(options)));
 }
 
 const radray::shader::Client* LazyShaderCompiler::Get() {
     std::call_once(_load, [this] {
-        _client.emplace(radray::shader::ClientOptions{.WorkerExecutablePath = _worker,
-                                                      .CompilerLibraryPath = _worker.parent_path() / LUCIORA_COMPILER_LIBRARY_NAME});
+        _client.emplace(_options);
     });
     return _client->IsAvailable() ? &*_client : nullptr;
 }

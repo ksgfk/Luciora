@@ -6,7 +6,7 @@ import java.util.Locale;
 import java.util.Optional;
 
 public enum NativePlatform {
-    WINDOWS_X64("windows-x86_64", "lucioraruntime.dll", "dxcompiler.dll", "radray_shader_worker.exe", List.of(NativeEnvironment.Backend.D3D12, NativeEnvironment.Backend.VULKAN)),
+    WINDOWS_X64("windows-x86_64", "lucioraruntime.dll", "dxcompiler.dll", null, List.of(NativeEnvironment.Backend.D3D12, NativeEnvironment.Backend.VULKAN)),
     LINUX_X64("linux-x86_64", "liblucioraruntime.so", "libdxcompiler.so", "radray_shader_worker", List.of(NativeEnvironment.Backend.VULKAN));
 
     private final String id, runtimeLibrary, compilerLibrary;
@@ -52,8 +52,8 @@ public enum NativePlatform {
     public String compilerLibrary() {
         return compilerLibrary;
     }
-    public String compilerWorker() {
-        return compilerWorker;
+    public Optional<String> compilerWorker() {
+        return Optional.ofNullable(compilerWorker);
     }
     public List<NativeEnvironment.Backend> supportedBackends() {
         return backends;

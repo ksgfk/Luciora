@@ -222,7 +222,7 @@ typedef struct lc_env_desc {
     uint32_t struct_size;
     lc_backend backend;
     lc_env_flags flags;
-    // Borrowed absolute UTF-8 path to the shader worker; DXC resides in its directory.
+    // Borrowed absolute UTF-8 path to DXC on Windows or to the shader worker next to DXC on Linux.
     const char* compiler_worker_path;
 } lc_env_desc;
 

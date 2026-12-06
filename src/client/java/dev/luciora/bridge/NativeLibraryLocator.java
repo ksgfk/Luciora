@@ -23,11 +23,14 @@ import net.fabricmc.loader.api.ModContainer;
 
 public final class NativeLibraryLocator {
     public record Payload(Path libraryPath, NativeManifest manifest, String source) {
-        public Path workerPath() {
-            return libraryPath.resolveSibling(manifest.worker().path());
+        public Optional<Path> workerPath() {
+            return manifest.worker().map(entry -> libraryPath.resolveSibling(entry.path()));
         }
         public Path compilerPath() {
             return libraryPath.resolveSibling(manifest.compiler().path());
+        }
+        String compilerLookupPath() {
+            return NativePlatform.current().libraryLookupPath(workerPath().orElseGet(this::compilerPath));
         }
     }
 
@@ -146,8 +149,9 @@ public final class NativeLibraryLocator {
             if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != entry.size() || !sha256(file).equals(entry.sha256()))
                 throw new IOException("Native cache is incomplete or changed: " + file);
         }
-        if (NativePlatform.current() == NativePlatform.LINUX_X64)
-            Files.setPosixFilePermissions(directory.resolve(manifest.worker().path()), PosixFilePermissions.fromString("rwxr-xr-x"));
+        var worker = manifest.worker();
+        if (worker.isPresent())
+            Files.setPosixFilePermissions(directory.resolve(worker.orElseThrow().path()), PosixFilePermissions.fromString("rwxr-xr-x"));
     }
 
     private void copyLibrary(Path source, Path destination, NativeManifest.FileEntry entry) throws IOException {

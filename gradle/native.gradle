@@ -133,7 +133,7 @@ javaJar.configure {
 def nativeJar = layout.buildDirectory.file("libs/${base.archivesName.get()}-${project.version}-${nativePlatformId}.jar")
 tasks.register('packageNativeMod', Exec) {
     group = 'native'
-    description = 'Build and package the clean Release lucioraruntime DLL with the Loom mod JAR and native licenses'
+    description = 'Build and package the clean Release native payload with the Loom mod JAR and native licenses'
     dependsOn javaJar, stageRelease
     workingDir layout.projectDirectory.asFile
     commandLine nativePython, nativeScript, 'package',

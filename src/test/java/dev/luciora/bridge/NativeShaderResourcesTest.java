@@ -147,8 +147,7 @@ class NativeShaderResourcesTest {
                 }
                 var packs = fixture.prepare(env, DESCRIPTOR,
                                             "#include <core/platform.hlsli>\n#include <core/math.hlsli>\nfloat4 color() { return float4(pow2(1.0),0,0,1); }");
-                assertEquals(!args[1].equals("hit"), NativeModuleProbe.hasCompilerWorker(payload.workerPath()));
-                assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
+                NativeModuleProbe.assertCompilerState(payload, !args[1].equals("hit"));
                 device.replaceShaderPacks(packs);
                 try (var target = renderer.createTexture(1, 1, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK)) {
                     var tape = device.currentBatch();
@@ -163,8 +162,7 @@ class NativeShaderResourcesTest {
                 }
             }
             assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.libraryPath()));
-            if (NativePlatform.current() == NativePlatform.WINDOWS_X64 || args[1].equals("hit"))
-                assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
+            NativeModuleProbe.assertCompilerState(payload, false);
             try (var env = new NativeEnvironment(payload, api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(fixture.logs));
                  var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
                  var device = new LucioraGpuDevice(runtime, renderer, false, fixture.game);
@@ -173,12 +171,10 @@ class NativeShaderResourcesTest {
                                   .join()
                                   .finishCompile()) {
                 assertNotNull(shader);
-                assertEquals(!args[1].equals("hit"), NativeModuleProbe.hasCompilerWorker(payload.workerPath()));
-                assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
+                NativeModuleProbe.assertCompilerState(payload, !args[1].equals("hit"));
             }
             assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.libraryPath()));
-            if (NativePlatform.current() == NativePlatform.WINDOWS_X64 || args[1].equals("hit"))
-                assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
+            NativeModuleProbe.assertCompilerState(payload, false);
         }
     }
 
@@ -213,7 +209,7 @@ class NativeShaderResourcesTest {
             assertEquals(residentBeforeCacheHit, NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
             assertEquals(1, countPacks());
             prepare(env, DESCRIPTOR, blue);
-            assertFalse(NativeModuleProbe.isNativeModuleLoaded(payload.compilerPath()));
+            NativeModuleProbe.assertCompilerState(payload, true);
             prepare(env, DESCRIPTOR.replace("fixture:color", "fixture:second"), blue);
             assertEquals(3, countPacks());
             assertThrows(IllegalStateException.class, () -> prepare(env, DESCRIPTOR, "invalid HLSL"));
