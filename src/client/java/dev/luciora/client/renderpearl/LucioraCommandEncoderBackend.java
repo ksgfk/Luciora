@@ -1,0 +1,309 @@
+package dev.luciora.client.renderpearl;
+
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.buffers.TransientMemory;
+import com.mojang.renderpearl.api.commands.GpuFence;
+import com.mojang.renderpearl.api.commands.GpuQueryPool;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.backend.api.CommandEncoderBackend;
+import com.mojang.renderpearl.backend.api.RenderPassBackend;
+import dev.luciora.bridge.NativeBuffer;
+import dev.luciora.bridge.NativeRenderer;
+import dev.luciora.bridge.NativeTexture;
+import dev.luciora.diagnostics.BatchSubmitEvent;
+import dev.luciora.diagnostics.LucioraTelemetry;
+import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.Map;
+import java.util.Objects;
+import org.joml.Vector4fc;
+
+final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoCloseable {
+    private final NativeRenderer renderer;
+    private final LucioraTransientMemory memory;
+    private final LucioraRenderPassBackend recorder = new LucioraRenderPassBackend();
+    private final CommandTape.ViewPool freeViews = new CommandTape.ViewPool();
+    private final ArrayDeque<CommandTape.Storage> freeStorage = new ArrayDeque<>(CommandTape.MAX_IDLE_ITEMS);
+    private CommandTape tape;
+    private LucioraRenderPassBackend activePass;
+    private WorldDrawCollector collector;
+    private RenderPassDescriptor worldFrame;
+
+    LucioraCommandEncoderBackend(NativeRenderer renderer, long hostCoherentAtomSize) {
+        this.renderer = renderer;
+        tape = new CommandTape(renderer, freeViews, freeStorage);
+        memory = new LucioraTransientMemory(renderer, this::writeStaging, hostCoherentAtomSize);
+    }
+
+    CommandTape tape() {
+        return tape;
+    }
+
+    void writeStaging(NativeBuffer target, long offset, MemorySegment source) {
+        tape.writeBuffer(target, offset, source);
+    }
+
+    void recordWorldNode(RenderPassDescriptor main, Map<? extends WorldFrameData.Attachment, GpuTexture> attachments, WorldFrameData view,
+                         int flags, Runnable stages) {
+        tape.beginWorldNode(main, attachments, view, flags);
+        worldFrame = main;
+        try {
+            stages.run();
+            tape.finishWorldNode();
+        } catch (RuntimeException | Error failure) {
+            if (activePass != null) {
+                if (collector != null)
+                    collector.reset();
+                activePass.close();
+                activePass = null;
+            }
+            tape.cancelWorldNode();
+            throw failure;
+        } finally {
+            worldFrame = null;
+        }
+    }
+
+    @Override
+    public void submit() {
+        if (tape.recordingWorldNode())
+            throw new IllegalStateException("Cannot submit inside a world frame graph node");
+        if (activePass != null)
+            throw new IllegalStateException("Close the render pass before submission");
+        boolean measuring = LucioraTelemetry.isMeasuring();
+        var event = measuring ? new BatchSubmitEvent() : null;
+        if (event != null) event.begin();
+        long start = measuring ? System.nanoTime() : 0;
+        var submitting = tape;
+        memory.seal(submitting);
+        long sealed = measuring ? System.nanoTime() : 0;
+        NativeRenderer.PendingSubmit pending;
+        try {
+            pending = submitting.enqueue(measuring);
+        } catch (RuntimeException | Error failure) {
+            tape = new CommandTape(renderer, freeViews, freeStorage);
+            throw failure;
+        }
+        long enqueued = measuring ? System.nanoTime() : 0;
+        long reclaimed;
+        try (pending) {
+            try {
+                pending.reclaimStorage();
+                reclaimed = measuring ? System.nanoTime() : 0;
+            } finally {
+                tape = new CommandTape(renderer, freeViews, freeStorage);
+            }
+            long rotated = measuring ? System.nanoTime() : 0;
+            if (measuring)
+                LucioraTelemetry.onBatchSubmitted(renderer, pending.sequence(), sealed - start, rotated - sealed);
+            long publishing = measuring ? System.nanoTime() : 0;
+            pending.publish();
+            if (event != null) {
+                event.sequence = pending.sequence();
+                event.enqueue = enqueued - sealed;
+                event.nativeEnqueue = pending.nativeEnqueueNs();
+                event.reclaim = reclaimed - enqueued;
+                event.nextTape = rotated - reclaimed;
+                event.publish = System.nanoTime() - publishing;
+                event.commit();
+            }
+        }
+    }
+
+    @Override
+    public TransientMemory transientMemory() {
+        return memory;
+    }
+
+    @Override
+    public RenderPassBackend createRenderPass(RenderPassDescriptor descriptor) {
+        if (activePass != null)
+            throw new IllegalStateException("A render pass is already open");
+        if (tape.recordingWorldNode()) {
+            tape.beginWorldNodeStage();
+        } else {
+            tape.beginRaster(descriptor);
+        }
+        activePass = recorder.open(tape, descriptor.renderArea());
+        return activePass;
+    }
+
+    RenderPassDescriptor activeWorldMain() {
+        return worldFrame;
+    }
+
+    RenderPass openWorldStage(LucioraGpuDeviceBackend device, RenderPass.RenderArea area) {
+        if (worldFrame == null || activePass != null)
+            throw new IllegalStateException("World stage requires an open world frame and a free encoder");
+        if (collector == null)
+            collector = new WorldDrawCollector(recorder, device);
+        var renderArea = area == null ? worldFrame.renderArea() : area;
+        tape.beginWorldNodeStage();
+        activePass = recorder.open(tape, renderArea);
+        collector.open(renderArea, () -> {
+            try {
+                tape.finishWorldNodeStage();
+            } finally {
+                collector.reset();
+                recorder.close();
+                activePass = null;
+            }
+        });
+        return collector;
+    }
+
+    @Override
+    public void submitRenderPass() {
+        if (activePass == null)
+            throw new IllegalStateException("No open render pass");
+        try {
+            if (tape.recordingWorldNode())
+                tape.finishWorldNodeStage();
+            else
+                tape.endRaster();
+        } finally {
+            activePass.close();
+            activePass = null;
+        }
+    }
+
+    private static NativeTexture image(GpuTexture texture) {
+        if (texture instanceof NativeTexture nativeTexture)
+            return nativeTexture;
+        throw new IllegalArgumentException("Texture belongs to a different backend");
+    }
+
+    private static NativeBuffer buffer(GpuBuffer resource) {
+        if (resource instanceof NativeBuffer nativeBuffer)
+            return nativeBuffer;
+        throw new IllegalArgumentException("Buffer belongs to a different backend");
+    }
+
+    private static CommandTape.Region full(NativeTexture image, int mip) {
+        return new CommandTape.Region(image, mip, 0, 0, 0, image.getWidth(mip), image.getHeight(mip));
+    }
+
+    @Override
+    public void clearColorTexture(GpuTexture target, Vector4fc color) {
+        var texture = image(target);
+        for (int mip = 0; mip < texture.mipLevels(); ++mip)
+            tape.clearColor(full(texture, mip), color.x(), color.y(), color.z(), color.w());
+    }
+
+    @Override
+    public void clearDepthTexture(GpuTexture target, double clearDepth) {
+        var texture = image(target);
+        for (int mip = 0; mip < texture.mipLevels(); ++mip)
+            tape.clearDepth(full(texture, mip), (float)clearDepth);
+    }
+
+    @Override
+    public void clearColorAndDepthTextures(GpuTexture color, Vector4fc clearColor, GpuTexture depth, double clearDepth) {
+        tape.validateAttachment(full(image(color), 0), false);
+        validateDepth(full(image(depth), 0), clearDepth);
+        clearColorTexture(color, clearColor);
+        clearDepthTexture(depth, clearDepth);
+    }
+
+    private void validateDepth(CommandTape.Region region, double depth) {
+        tape.validateAttachment(region, true);
+        if (!(depth >= 0 && depth <= 1))
+            throw new IllegalArgumentException("Invalid depth clear value");
+    }
+
+    @Override
+    public void clearColorAndDepthTextures(GpuTexture color, Vector4fc value, GpuTexture depth, double clearDepth,
+                                           int x, int y, int width, int height, int mip) {
+        var colorRegion = new CommandTape.Region(image(color), mip, 0, x, y, width, height);
+        var depthRegion = new CommandTape.Region(image(depth), mip, 0, x, y, width, height);
+        validateDepth(depthRegion, clearDepth);
+        tape.clearColor(colorRegion, value.x(), value.y(), value.z(), value.w());
+        tape.clearDepth(depthRegion, (float)clearDepth);
+    }
+
+    @Override
+    public void writeToBuffer(GpuBufferSlice destination, ByteBuffer data) {
+        if (data.remaining() > destination.length())
+            throw new IllegalArgumentException("Write exceeds destination slice");
+        if (data.hasRemaining())
+            tape.writeBuffer(buffer(destination.buffer()), destination.offset(), MemorySegment.ofBuffer(data));
+    }
+
+    @Override
+    public void copyToBuffer(GpuBufferSlice source, GpuBufferSlice target) {
+        if (source.length() > target.length())
+            throw new IllegalArgumentException("Copy exceeds destination slice");
+        if (source.length() > 0)
+            tape.copyBuffer(buffer(source.buffer()), source.offset(), buffer(target.buffer()), target.offset(), source.length());
+    }
+
+    @Override
+    public void writeToTexture(GpuTexture destination, ByteBuffer data, int mip, int layer, int x, int y, int width, int height) {
+        var texture = image(destination);
+        tape.uploadTexture(new CommandTape.Region(texture, mip, layer, x, y, width, height),
+                           Math.multiplyExact(width, texture.format().bytesPerPixel()), MemorySegment.ofBuffer(data));
+    }
+
+    @Override
+    public void copyBufferToTexture(GpuBufferSlice source, int srcX, int srcY, int srcWidth, int srcHeight,
+                                    GpuTexture destination, int dstX, int dstY, int width, int height, int mip, int layer) {
+        Objects.checkFromIndexSize(srcX, width, srcWidth);
+        Objects.checkFromIndexSize(srcY, height, srcHeight);
+        var texture = image(destination);
+        int bytes = texture.format().bytesPerPixel();
+        int pitch = Math.multiplyExact(srcWidth, bytes);
+        long start = (long)srcY * pitch + (long)srcX * bytes;
+        long size = (long)(height - 1) * pitch + (long)width * bytes;
+        Objects.checkFromIndexSize(start, size, source.length());
+        tape.bufferToTexture(buffer(source.buffer()), Math.addExact(source.offset(), start), pitch,
+                             new CommandTape.Region(texture, mip, layer, dstX, dstY, width, height));
+    }
+
+    @Override
+    public void copyTextureToBuffer(GpuTexture source, GpuBuffer destination, long offset, Runnable callback, int mip) {
+        tape.textureToBuffer(full(image(source), mip), buffer(destination), offset, callback);
+    }
+
+    @Override
+    public void copyTextureToBuffer(GpuTexture source, GpuBuffer destination, long offset, Runnable callback, int mip, int x, int y, int width, int height) {
+        tape.textureToBuffer(new CommandTape.Region(image(source), mip, 0, x, y, width, height), buffer(destination), offset, callback);
+    }
+
+    @Override
+    public void copyTextureToTexture(GpuTexture source, GpuTexture destination, int mip, int dstX, int dstY, int srcX, int srcY, int width, int height) {
+        tape.copyTexture(new CommandTape.Region(image(source), mip, 0, srcX, srcY, width, height),
+                         new CommandTape.Region(image(destination), mip, 0, dstX, dstY, width, height));
+    }
+
+    @Override
+    public GpuFence createFence() {
+        return tape.createFence();
+    }
+
+    @Override
+    public void writeTimestamp(GpuQueryPool pool, int index) {
+        if (!(pool instanceof LucioraQueryPool queries))
+            throw new IllegalArgumentException("Query pool belongs to a different backend");
+        tape.writeTimestamp(queries, index);
+    }
+
+    @Override
+    public void close() {
+        try (var currentTape = tape; memory) {
+            if (activePass != null) {
+                activePass.close();
+                activePass = null;
+            }
+            if (!renderer.isPoisoned())
+                renderer.flush();
+        } finally {
+            freeViews.close();
+            freeStorage.forEach(CommandTape.Storage::close);
+            freeStorage.clear();
+        }
+    }
+}

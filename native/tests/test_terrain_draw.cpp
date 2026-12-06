@@ -13,32 +13,32 @@
 #include <radray/runtime/readback_queue.h>
 #include <radray/runtime/render_graph_pipeline.h>
 #include <radray/types.h>
-#include <raynium/graph/frame_readbacks.h>
-#include <raynium/graph/buffer_pool.h>
-#include <raynium/graph/frame_plan.h>
-#include <raynium/graph/frame_upload.h>
-#include <raynium/scene/terrain_draw.h>
-#include <raynium/scene/terrain_feature.h>
-#include <raynium/scene/terrain_residency.h>
-#include <raynium/scene/world_features.h>
+#include <luciora/graph/frame_readbacks.h>
+#include <luciora/graph/buffer_pool.h>
+#include <luciora/graph/frame_plan.h>
+#include <luciora/graph/frame_upload.h>
+#include <luciora/scene/terrain_draw.h>
+#include <luciora/scene/terrain_feature.h>
+#include <luciora/scene/terrain_residency.h>
+#include <luciora/scene/world_features.h>
 #include "test_fakes.h"
 
-namespace raynium {
+namespace luciora {
 namespace {
 TEST(PreanalyzedTerrain, MixedCutoutFilterKeepsOriginalVertexIdsAndWinding) {
     // Source quads face +X, -X, general, +X, in that order.
     const radray::array<uint8_t, 2> faces{uint8_t((1u << 3) | (6u << 6)), 1};
-    rn_terrain_mesh_layout input{};
-    input.flags = RN_TERRAIN_LAYOUT_CUTOUT_FACES;
+    lc_terrain_mesh_layout input{};
+    input.flags = LC_TERRAIN_LAYOUT_CUTOUT_FACES;
     input.group_quad_counts[6] = 4;
     input.original_quad_groups = faces.data();
     input.original_quad_groups_bytes = uint32_t(faces.size());
-    raynium::TerrainMeshLayout layout;
-    ASSERT_TRUE(raynium::BuildPreanalyzedTerrainMeshLayout(input, 16, RN_MATERIAL_CUTOUT, layout));
+    luciora::TerrainMeshLayout layout;
+    ASSERT_TRUE(luciora::BuildPreanalyzedTerrainMeshLayout(input, 16, LC_MATERIAL_CUTOUT, layout));
     const uint32_t mask = (1u << 1) | (1u << 6);
-    ASSERT_EQ(raynium::CutoutIndexCount(layout, mask), 12u);
+    ASSERT_EQ(luciora::CutoutIndexCount(layout, mask), 12u);
     radray::array<uint16_t, 12> indices{};
-    ASSERT_TRUE(raynium::WriteCutoutIndices(std::as_writable_bytes(std::span{indices}), layout, mask));
+    ASSERT_TRUE(luciora::WriteCutoutIndices(std::as_writable_bytes(std::span{indices}), layout, mask));
     const radray::array<uint16_t, 12> expected{4, 5, 6, 6, 7, 4, 8, 9, 10, 10, 11, 8};
     EXPECT_EQ(indices, expected);
 }
@@ -48,7 +48,7 @@ TEST(FrameReadbacks, ReleasesLargePageAfterEightIdleSubmissionsOrShrinksOnSmallT
     device.EnableHostBuffers = true;
     size_t destroyed = 0;
     device.OnBufferDestroyed = [&](const auto&) { ++destroyed; };
-    rn_buffer target{};
+    lc_buffer target{};
     target.Size = 1u << 20;
     FrameReadbacks reads;
     radray::vector<HostBufferWrite> writes;
@@ -189,7 +189,7 @@ TEST(BufferPool, ReuseRequiresCompletedSubmissionAndLastSlotReference) {
     radray::test::FakeDevice device;
     device.EnableHostBuffers = true;
     BufferPool registry;
-    const uint32_t usage = RN_BUFFER_MAP_WRITE | RN_BUFFER_COPY_SRC;
+    const uint32_t usage = LC_BUFFER_MAP_WRITE | LC_BUFFER_COPY_SRC;
     auto allocation = BufferPool::Allocate(device, usage, 256);
     ASSERT_TRUE(allocation);
     auto* original = allocation.get();
@@ -210,7 +210,7 @@ TEST(BufferPool, IdleBudgetCapsExactSizeBuckets) {
     radray::test::FakeDevice device;
     device.EnableHostBuffers = true;
     BufferPool registry;
-    constexpr uint32_t kUsage = RN_BUFFER_MAP_WRITE | RN_BUFFER_COPY_SRC;
+    constexpr uint32_t kUsage = LC_BUFFER_MAP_WRITE | LC_BUFFER_COPY_SRC;
     constexpr uint64_t kSize = 16u << 20;
     for (uint32_t id = 1; id <= 5; ++id) {
         auto allocation = BufferPool::Allocate(device, kUsage, kSize);
@@ -225,16 +225,16 @@ TEST(BufferPool, RotatedStagingAndShaderInputsChoosePhysicalMemory) {
     radray::test::FakeDevice device;
     device.EnableHostBuffers = true;
     device.Capabilities.Memory.HostVisibleDeviceLocalBytes = 1u << 20;
-    const uint32_t flags = RN_BUFFER_FENCE_ROTATED | RN_BUFFER_MAP_WRITE;
-    for (uint32_t binding : {RN_BUFFER_COPY_SRC, RN_BUFFER_UNIFORM, RN_BUFFER_VERTEX}) {
+    const uint32_t flags = LC_BUFFER_FENCE_ROTATED | LC_BUFFER_MAP_WRITE;
+    for (uint32_t binding : {LC_BUFFER_COPY_SRC, LC_BUFFER_UNIFORM, LC_BUFFER_VERTEX}) {
         auto buffer = BufferPool::Allocate(device, flags | binding, 1024);
         ASSERT_TRUE(buffer && IsHostVisibleBuffer(*buffer));
         EXPECT_EQ(
             buffer->Gpu->GetBuffer()->GetDesc().Memory,
-            binding == RN_BUFFER_COPY_SRC ? radray::gpu::MemoryType::HostUpload : radray::gpu::MemoryType::DeviceUpload);
+            binding == LC_BUFFER_COPY_SRC ? radray::gpu::MemoryType::HostUpload : radray::gpu::MemoryType::DeviceUpload);
     }
     device.Budget.DeviceUpload = {4096, 3500};
-    auto fallback = BufferPool::Allocate(device, flags | RN_BUFFER_UNIFORM, 1024);
+    auto fallback = BufferPool::Allocate(device, flags | LC_BUFFER_UNIFORM, 1024);
     ASSERT_TRUE(fallback && IsHostVisibleBuffer(*fallback));
     EXPECT_EQ(fallback->Gpu->GetBuffer()->GetDesc().Memory, radray::gpu::MemoryType::HostUpload);
 }
@@ -245,7 +245,7 @@ TEST(BufferPool, FlushesInitialAndDirtyRangesOnPooledMappedStorage) {
     radray::vector<radray::gpu::BufferRange> flushes;
     device.OnFlush = [&](radray::gpu::BufferRange range) { flushes.push_back(range); };
     BufferPool registry;
-    constexpr uint32_t kUsage = RN_BUFFER_MAP_WRITE | RN_BUFFER_COPY_SRC | RN_BUFFER_FENCE_ROTATED;
+    constexpr uint32_t kUsage = LC_BUFFER_MAP_WRITE | LC_BUFFER_COPY_SRC | LC_BUFFER_FENCE_ROTATED;
     constexpr uint64_t kSize = 512u << 10;
     ASSERT_TRUE(registry.Prewarm(device));
     ASSERT_TRUE(flushes.empty());
@@ -256,7 +256,7 @@ TEST(BufferPool, FlushesInitialAndDirtyRangesOnPooledMappedStorage) {
     ASSERT_EQ(flushes.size(), 1u);
     EXPECT_EQ(flushes[0].Offset, 0u);
     EXPECT_EQ(flushes[0].Size, kSize);
-    const radray::array dirty{rn_mapped_range{pooled.get(), 37, 19}, rn_mapped_range{pooled.get(), 201, 54}};
+    const radray::array dirty{lc_mapped_range{pooled.get(), 37, 19}, lc_mapped_range{pooled.get(), 201, 54}};
     for (const auto& range : dirty) ASSERT_TRUE(range.buffer->Gpu->FlushMappedRange({range.offset, range.length}));
     ASSERT_EQ(flushes.size(), 3u);
     for (size_t i = 0; i < dirty.size(); ++i) {
@@ -268,7 +268,7 @@ TEST(BufferPool, FlushesInitialAndDirtyRangesOnPooledMappedStorage) {
 TEST(BufferPool, LostDeviceRejectsMappedRanges) {
     radray::test::FakeDevice device;
     device.EnableHostBuffers = true;
-    const auto usage = RN_BUFFER_MAP_WRITE | RN_BUFFER_COPY_SRC | RN_BUFFER_FENCE_ROTATED;
+    const auto usage = LC_BUFFER_MAP_WRITE | LC_BUFFER_COPY_SRC | LC_BUFFER_FENCE_ROTATED;
     auto entry = BufferPool::Allocate(device, usage, 256);
     ASSERT_TRUE(entry);
     device.Lost = true;
@@ -281,7 +281,7 @@ TEST(BufferPool, GraphRecognizesPersistentUploadAfterHandleRelease) {
     gpu.Device->EnableHostBuffers = true;
     auto scheduler = radray::FrameScheduler::Create(gpu.Context, radray::make_unique<radray::test::CallbackPipeline>(), 1).Unwrap();
     radray::RDGBuilder graph{scheduler->BeginFrame()};
-    auto entry = BufferPool::Allocate(*gpu.Device, RN_BUFFER_FENCE_ROTATED | RN_BUFFER_MAP_WRITE | RN_BUFFER_VERTEX, 256);
+    auto entry = BufferPool::Allocate(*gpu.Device, LC_BUFFER_FENCE_ROTATED | LC_BUFFER_MAP_WRITE | LC_BUFFER_VERTEX, 256);
     ASSERT_TRUE(entry);
     ASSERT_EQ(entry->Gpu->UseCount(), 1u);
     auto handle = ImportBuffer(*entry, graph);
@@ -301,7 +301,7 @@ TEST(TerrainViewCache, VersionsRequireMatchingEpochAndExtent) {
     cache.InstancesVersion = 11;
     cache.Visible.resize(2);
     cache.Instances.resize(1);
-    rn_terrain_view_desc view{};
+    lc_terrain_view_desc view{};
     view.epoch = 17;
     view.visible_version = 5;
     view.origins_version = 8;
@@ -385,7 +385,7 @@ public:
 
 template <class Test>
 void WithTerrainViews(Test test, uint32_t pageVertexCapacity = 4) {
-    std::ifstream file(RAYNIUM_SHADER_PACK_PATH, std::ios::binary | std::ios::ate);
+    std::ifstream file(LUCIORA_SHADER_PACK_PATH, std::ios::binary | std::ios::ate);
     ASSERT_TRUE(file.is_open());
     const auto packSize = size_t(file.tellg());
     file.seekg(0);
@@ -399,7 +399,7 @@ void WithTerrainViews(Test test, uint32_t pageVertexCapacity = 4) {
     ASSERT_TRUE(ReadSrpShaderPack(packBytes, source->Pack));
     SrpShaderLibrary library(context);
     ASSERT_TRUE(library.LoadDefaults(source));
-    const auto* terrain = library.Builtin("raynium:terrain");
+    const auto* terrain = library.Builtin("luciora:terrain");
     ASSERT_NE(terrain, nullptr);
     ASSERT_TRUE(MeshPassResources::Create(context.GetDevice(), library, *terrain, resources));
 
@@ -428,16 +428,16 @@ void WithTerrainViews(Test test, uint32_t pageVertexCapacity = 4) {
     auto scheduler = radray::FrameScheduler::Create(context, radray::make_unique<radray::test::CallbackPipeline>(), 2).Unwrap();
 
     radray::array<radray::byte, 112> quadVertices{};
-    rn_terrain_mesh_layout meshLayout{};
+    lc_terrain_mesh_layout meshLayout{};
     meshLayout.group_quad_counts[6] = 1;
-    meshLayout.flags = RN_TERRAIN_LAYOUT_FINITE_BOUNDS;
+    meshLayout.flags = LC_TERRAIN_LAYOUT_FINITE_BOUNDS;
     meshLayout.maximum[0] = meshLayout.maximum[1] = meshLayout.maximum[2] = 1.0f;
-    rn_mesh_update meshUpdate{1, quadVertices.data(), 4, RN_MATERIAL_OPAQUE, &meshLayout};
-    rn_visible_item visibleItem{1, UINT32_MAX, 0, 0, 1};
-    rn_instance initialInstance{{0, 0, 0}, 0u};
+    lc_mesh_update meshUpdate{1, quadVertices.data(), 4, LC_MATERIAL_OPAQUE, &meshLayout};
+    lc_visible_item visibleItem{1, UINT32_MAX, 0, 0, 1};
+    lc_instance initialInstance{{0, 0, 0}, 0u};
 
-    auto makeView = [&](uint64_t seq, uint64_t visVer, uint64_t origVer, uint64_t instVer, const rn_instance* instPtr, bool withMesh) {
-        rn_terrain_view_desc view{};
+    auto makeView = [&](uint64_t seq, uint64_t visVer, uint64_t origVer, uint64_t instVer, const lc_instance* instPtr, bool withMesh) {
+        lc_terrain_view_desc view{};
         view.struct_size = sizeof(view);
         view.epoch = 1;
         view.output_sequence = seq;
@@ -454,7 +454,7 @@ void WithTerrainViews(Test test, uint32_t pageVertexCapacity = 4) {
         return view;
     };
 
-    auto runFrame = [&](const rn_terrain_view_desc& view, TerrainFrame& outFrame,
+    auto runFrame = [&](const lc_terrain_view_desc& view, TerrainFrame& outFrame,
                         const std::function<void(std::span<GeometryUpload>)>& inspect = {}) {
         auto& slot = scheduler->BeginFrame();
         residency.BeginSlotViews({&view, 1}, slot);
@@ -469,21 +469,21 @@ void WithTerrainViews(Test test, uint32_t pageVertexCapacity = 4) {
 }
 
 TEST(TerrainResidency, EmptyWorldEpochReturnsVertexPagesAfterTheRetirementSlotCompletes) {
-    WithTerrainViews([](TerrainResidency& residency, auto makeView, auto runFrame, rn_instance instance) {
+    WithTerrainViews([](TerrainResidency& residency, auto makeView, auto runFrame, lc_instance instance) {
         TerrainFrame frame{};
         ASSERT_TRUE(runFrame(makeView(1, 1, 1, 1, &instance, true), frame));
-        rn_frame_metrics live{};
+        lc_frame_metrics live{};
         residency.MeasureGeometry(live);
         ASSERT_GT(live.vertex_capacity, 0u);
 
-        rn_terrain_view_desc empty{};
+        lc_terrain_view_desc empty{};
         empty.struct_size = sizeof(empty);
         empty.epoch = 2;
         for (uint64_t sequence = 2; sequence <= 5; ++sequence) {
             empty.output_sequence = sequence;
             ASSERT_TRUE(runFrame(empty, frame));
         }
-        rn_frame_metrics retired{};
+        lc_frame_metrics retired{};
         residency.MeasureGeometry(retired);
         EXPECT_EQ(retired.vertex_capacity, 0u);
         EXPECT_LT(retired.geometry_allocated, live.geometry_allocated);
@@ -491,26 +491,26 @@ TEST(TerrainResidency, EmptyWorldEpochReturnsVertexPagesAfterTheRetirementSlotCo
 }
 
 TEST(TerrainResidency, QuietFramesMoveLiveRangeAndReturnOneWholeVertexPage) {
-    WithTerrainViews([](TerrainResidency& residency, auto makeView, auto runFrame, rn_instance instance) {
+    WithTerrainViews([](TerrainResidency& residency, auto makeView, auto runFrame, lc_instance instance) {
         auto view = makeView(1, 1, 1, 1, &instance, true);
         auto large = *view.meshes->layout;
         large.group_quad_counts[6] = 7;
         radray::array<radray::byte, 28 * 28> data{};
-        radray::array<rn_mesh_update, 3> meshes{rn_mesh_update{1, data.data(), 28, RN_MATERIAL_OPAQUE, &large}, *view.meshes, *view.meshes};
+        radray::array<lc_mesh_update, 3> meshes{lc_mesh_update{1, data.data(), 28, LC_MATERIAL_OPAQUE, &large}, *view.meshes, *view.meshes};
         meshes[1].id = 2;
         meshes[2].id = 3;
         view.meshes = meshes.data();
         view.mesh_count = uint32_t(meshes.size());
         TerrainFrame frame{};
         ASSERT_TRUE(runFrame(view, frame));
-        rn_frame_metrics before{};
+        lc_frame_metrics before{};
         residency.MeasureGeometry(before);
         const uint64_t removed = 1;
         view.meshes = nullptr;
         view.mesh_count = 0;
         view.removed_meshes = &removed;
         view.removed_mesh_count = 1;
-        rn_visible_item visible{2, UINT32_MAX, 0, 0, 1};
+        lc_visible_item visible{2, UINT32_MAX, 0, 0, 1};
         view.visible = &visible;
         ++view.visible_version;
         ++view.output_sequence;
@@ -529,7 +529,7 @@ TEST(TerrainResidency, QuietFramesMoveLiveRangeAndReturnOneWholeVertexPage) {
                 }
             }));
         }
-        rn_frame_metrics after{};
+        lc_frame_metrics after{};
         residency.MeasureGeometry(after);
         EXPECT_EQ(copies, 1u);
         EXPECT_EQ(before.vertex_capacity - after.vertex_capacity, 32u * 28u);
@@ -537,10 +537,10 @@ TEST(TerrainResidency, QuietFramesMoveLiveRangeAndReturnOneWholeVertexPage) {
 }
 
 TEST(TerrainResidency, SmallerInstanceExtentInSameWorldReturnsOldBuffer) {
-    WithTerrainViews([](TerrainResidency& residency, auto makeView, auto runFrame, rn_instance instance) {
+    WithTerrainViews([](TerrainResidency& residency, auto makeView, auto runFrame, lc_instance instance) {
         auto view = makeView(1, 1, 1, 1, &instance, true);
         const uint32_t slot = 0;
-        view.flags |= RN_FRAME_INSTANCE_POOL;
+        view.flags |= LC_FRAME_INSTANCE_POOL;
         view.instance_capacity = 8192;
         view.instance_slots = &slot;
         TerrainFrame frame{};
@@ -562,17 +562,17 @@ TEST(TerrainResidency, SmallerInstanceExtentInSameWorldReturnsOldBuffer) {
 }
 
 TEST(TerrainResidency, PromotionRetiresFilteredCutoutIndicesAfterSlotCompletion) {
-    WithTerrainViews([](TerrainResidency& residency, auto makeView, auto runFrame, rn_instance instance) {
+    WithTerrainViews([](TerrainResidency& residency, auto makeView, auto runFrame, lc_instance instance) {
         auto view = makeView(1, 1, 1, 1, &instance, true);
         radray::array<uint8_t, 12> faces{};
         for (uint32_t q = 1; q < 32; q += 2) faces[q * 3 / 8] |= uint8_t(1u << (q * 3 % 8));
         auto layout = *view.meshes->layout;
-        layout.flags |= RN_TERRAIN_LAYOUT_CUTOUT_FACES;
+        layout.flags |= LC_TERRAIN_LAYOUT_CUTOUT_FACES;
         layout.group_quad_counts[6] = 32;
         layout.original_quad_groups = faces.data();
         layout.original_quad_groups_bytes = uint32_t(faces.size());
         radray::array<radray::byte, 128 * 28> data{};
-        rn_mesh_update mesh{1, data.data(), 128, RN_MATERIAL_CUTOUT, &layout};
+        lc_mesh_update mesh{1, data.data(), 128, LC_MATERIAL_CUTOUT, &layout};
         view.meshes = &mesh;
         view.camera_block[0] = 64;
         view.projection[10] = view.projection[15] = 0;
@@ -583,9 +583,9 @@ TEST(TerrainResidency, PromotionRetiresFilteredCutoutIndicesAfterSlotCompletion)
         ASSERT_EQ(residency.ResidentBytes(), residency.QuadIndices().GetByteSize() + data.size() + 16u * 6 * 2);
         constexpr uint32_t wideCount = 65540;
         radray::vector<radray::byte> wideData(wideCount * 28);
-        rn_terrain_mesh_layout wideLayout{};
+        lc_terrain_mesh_layout wideLayout{};
         wideLayout.group_quad_counts[6] = wideCount / 4;
-        mesh = {2, wideData.data(), wideCount, RN_MATERIAL_OPAQUE, &wideLayout};
+        mesh = {2, wideData.data(), wideCount, LC_MATERIAL_OPAQUE, &wideLayout};
         ++view.output_sequence;
         ASSERT_TRUE(runFrame(view, frame));
         ASSERT_EQ(residency.QuadIndices().GetIndexStride(), 4u);
@@ -596,7 +596,7 @@ TEST(TerrainResidency, PromotionRetiresFilteredCutoutIndicesAfterSlotCompletion)
             ++view.output_sequence;
             ASSERT_TRUE(runFrame(view, frame));
         }
-        rn_frame_metrics metrics{};
+        lc_frame_metrics metrics{};
         residency.MeasureGeometry(metrics);
         EXPECT_EQ(metrics.geometry_allocated, residency.ResidentBytes());
         EXPECT_EQ(metrics.index_capacity, residency.QuadIndices().GetByteSize());
@@ -604,7 +604,7 @@ TEST(TerrainResidency, PromotionRetiresFilteredCutoutIndicesAfterSlotCompletion)
 }
 
 TEST(TerrainResidency, SharedQuadIndicesPromoteWhenOneMeshExceeds65536Vertices) {
-    WithTerrainViews([](TerrainResidency& residency, auto, auto, rn_instance) {
+    WithTerrainViews([](TerrainResidency& residency, auto, auto, lc_instance) {
         std::pmr::vector<GeometryUpload> uploads;
         bool grew = false;
         ASSERT_TRUE(residency.EnsureQuadIndices(65536, uploads, nullptr, nullptr, &grew));
@@ -621,21 +621,21 @@ TEST(TerrainResidency, SharedQuadIndicesPromoteWhenOneMeshExceeds65536Vertices) 
 }
 
 TEST(TerrainResidency, SortedIndexWidthsNeverShareAnIndirectBatch) {
-    WithTerrainViews([](TerrainResidency& residency, auto makeView, auto runFrame, rn_instance initial) {
+    WithTerrainViews([](TerrainResidency& residency, auto makeView, auto runFrame, lc_instance initial) {
         auto view = makeView(1, 1, 1, 1, &initial, true);
         radray::array meshes{view.meshes[0], view.meshes[0]};
-        for (auto& mesh : meshes) mesh.layer = RN_MATERIAL_TRANSLUCENT;
+        for (auto& mesh : meshes) mesh.layer = LC_MATERIAL_TRANSLUCENT;
         meshes[1].id = 2;
         const radray::array<uint16_t, 6> small{0, 1, 2, 2, 3, 0};
         const radray::array<uint32_t, 6> large{0, 1, 2, 2, 3, 0};
-        const radray::array indices{rn_index_update{1, small.data(), 6, 2}, rn_index_update{2, large.data(), 6, 4}};
-        const radray::array visible{rn_visible_item{1, UINT32_MAX, 1, 0, 1}, rn_visible_item{2, UINT32_MAX, 2, 0, 1}};
+        const radray::array indices{lc_index_update{1, small.data(), 6, 2}, lc_index_update{2, large.data(), 6, 4}};
+        const radray::array visible{lc_visible_item{1, UINT32_MAX, 1, 0, 1}, lc_visible_item{2, UINT32_MAX, 2, 0, 1}};
         view.meshes = meshes.data();
         view.indices = indices.data();
         view.visible = visible.data();
         view.mesh_count = view.index_count = view.visible_count = 2;
         TerrainFrame frame{};
-        for (uint32_t flags : {0u, uint32_t(RN_FRAME_IMPROVED_TRANSPARENCY)}) {
+        for (uint32_t flags : {0u, uint32_t(LC_FRAME_IMPROVED_TRANSPARENCY)}) {
             view.flags = flags;
             ASSERT_TRUE(runFrame(view, frame));
             const auto& batches = frame.Draws->Layers[Translucent].Prepared.Batches;
@@ -649,11 +649,11 @@ TEST(TerrainResidency, SortedIndexWidthsNeverShareAnIndirectBatch) {
 }
 
 TEST(TerrainLayout, OrderedCutoutKeepsRepeatedDirectionsAndOriginalQuadIds) {
-    rn_terrain_mesh_layout source{};
+    lc_terrain_mesh_layout source{};
     source.group_quad_counts[0] = source.group_quad_counts[1] = source.group_quad_counts[2] = 1;
-    source.flags = RN_TERRAIN_LAYOUT_ORDERED_RANGES | (6u << 11);
+    source.flags = LC_TERRAIN_LAYOUT_ORDERED_RANGES | (6u << 11);
     TerrainMeshLayout layout{};
-    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(source, 12, RN_MATERIAL_CUTOUT, layout));
+    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(source, 12, LC_MATERIAL_CUTOUT, layout));
     EXPECT_EQ(layout.GroupBits[0], 5u);
     EXPECT_EQ(layout.GroupBits[6], 2u);
     radray::array<uint32_t, 3> map{};
@@ -665,14 +665,14 @@ TEST(TerrainLayout, OrderedCutoutKeepsRepeatedDirectionsAndOriginalQuadIds) {
 }
 
 TEST(TerrainResidencyCache, NonReuseRescanWithMatchingVersionsHitsCacheAndPromotesBuffers) {
-    WithTerrainViews([](TerrainResidency& residency, auto makeView, auto runFrame, rn_instance initialInstance) {
+    WithTerrainViews([](TerrainResidency& residency, auto makeView, auto runFrame, lc_instance initialInstance) {
         TerrainFrame frame{};
         ASSERT_TRUE(runFrame(makeView(1, 10, 10, 10, &initialInstance, true), frame));
         EXPECT_FALSE(frame.PersistentInstances);
         EXPECT_FALSE(frame.PersistentIndirect[0]);
 
         // Frame 2: non-reuse rescan with identical versions hits MatchesVisible/MatchesOrigins/MatchesInstances and skips copying instances.
-        rn_instance sentinelInstance{{999, 999, 999}, 123u};
+        lc_instance sentinelInstance{{999, 999, 999}, 123u};
         ASSERT_TRUE(runFrame(makeView(2, 10, 10, 10, &sentinelInstance, false), frame));
         ASSERT_EQ(residency.View(0).Instances.size(), 1u);
         EXPECT_EQ(residency.View(0).Instances[0].origin[0], 0);
@@ -700,7 +700,7 @@ TEST(TerrainResidencyCache, NonReuseRescanWithMatchingVersionsHitsCacheAndPromot
         EXPECT_FALSE(frame.UploadIndirect[0]);
 
         // Frame 5: fade start change bumps instances_version -> updates instances while keeping indirect arguments promoted.
-        rn_instance fadedInstance{{0, 0, 0}, 0x80000234u};
+        lc_instance fadedInstance{{0, 0, 0}, 0x80000234u};
         ASSERT_TRUE(runFrame(makeView(5, 10, 10, 20, &fadedInstance, false), frame));
         EXPECT_EQ(residency.View(0).Instances[0].fade_start_ms, 0x80000234u);
         EXPECT_FALSE(frame.PersistentInstances);
@@ -710,20 +710,20 @@ TEST(TerrainResidencyCache, NonReuseRescanWithMatchingVersionsHitsCacheAndPromot
 }
 
 TEST(TerrainResidencyCache, SparseInstancesFollowFirstVisiblePageInEachLayer) {
-    WithTerrainViews([](TerrainResidency& residency, auto makeView, auto runFrame, rn_instance initial) {
+    WithTerrainViews([](TerrainResidency& residency, auto makeView, auto runFrame, lc_instance initial) {
         auto view = makeView(1, 1, 1, 1, &initial, true);
-        radray::array<rn_mesh_update, 4> meshes;
-        radray::array<rn_visible_item, 4> visible;
-        radray::array<rn_instance, 4> instances{};
+        radray::array<lc_mesh_update, 4> meshes;
+        radray::array<lc_visible_item, 4> visible;
+        radray::array<lc_instance, 4> instances{};
         const radray::array<uint32_t, 4> slots{7, 3, 9, 6};
         for (uint32_t i = 0; i < 4; ++i) {
             meshes[i] = view.meshes[0];
             meshes[i].id = i + 1;
-            meshes[i].layer = i < 2 ? RN_MATERIAL_OPAQUE : RN_MATERIAL_CUTOUT;
+            meshes[i].layer = i < 2 ? LC_MATERIAL_OPAQUE : LC_MATERIAL_CUTOUT;
             instances[i] = initial;
             visible[3 - i] = {i + 1, UINT32_MAX, 0, slots[i], 1};
         }
-        view.flags = RN_FRAME_INSTANCE_POOL;
+        view.flags = LC_FRAME_INSTANCE_POOL;
         view.meshes = meshes.data();
         view.mesh_count = 4;
         view.visible = visible.data();
@@ -747,7 +747,7 @@ TEST(TerrainResidencyCache, SparseInstancesFollowFirstVisiblePageInEachLayer) {
         view.mesh_count = 0;
         view.visible = nullptr;
         view.visible_count = 0;
-        view.flags |= RN_FRAME_REUSE_VISIBLE;
+        view.flags |= LC_FRAME_REUSE_VISIBLE;
         view.instance_base_version = 1;
         view.instances_version = 2;
         view.instance_count = 1;
@@ -766,18 +766,18 @@ TEST(TerrainResidencyCache, SparseInstancesFollowFirstVisiblePageInEachLayer) {
 }
 
 TEST(TerrainResidencyCache, WireframeCoalescesOnlyConsecutivePageDraws) {
-    WithTerrainViews([](TerrainResidency&, auto makeView, auto runFrame, rn_instance initial) {
+    WithTerrainViews([](TerrainResidency&, auto makeView, auto runFrame, lc_instance initial) {
         auto view = makeView(1, 1, 1, 1, &initial, true);
         radray::array meshes{view.meshes[0], view.meshes[0]};
         meshes[1].id = 2;
         const radray::array instances{initial, initial, initial, initial};
         const radray::array visible{
-            rn_visible_item{1, UINT32_MAX, 0, 0, 1},
-            rn_visible_item{2, UINT32_MAX, 0, 1, 1},
-            rn_visible_item{1, UINT32_MAX, 0, 2, 1},
-            rn_visible_item{1, UINT32_MAX, 0, 3, 1},
+            lc_visible_item{1, UINT32_MAX, 0, 0, 1},
+            lc_visible_item{2, UINT32_MAX, 0, 1, 1},
+            lc_visible_item{1, UINT32_MAX, 0, 2, 1},
+            lc_visible_item{1, UINT32_MAX, 0, 3, 1},
         };
-        view.flags = RN_FRAME_WIREFRAME;
+        view.flags = LC_FRAME_WIREFRAME;
         view.meshes = meshes.data();
         view.mesh_count = uint32_t(meshes.size());
         view.visible = visible.data();
@@ -797,19 +797,19 @@ TEST(TerrainResidencyCache, WireframeCoalescesOnlyConsecutivePageDraws) {
 }
 
 TEST(TerrainResidencyCache, ClassicOverrideKeepsCrossPageOrderUntilRemoved) {
-    WithTerrainViews([](TerrainResidency&, auto makeView, auto runFrame, rn_instance initial) {
+    WithTerrainViews([](TerrainResidency&, auto makeView, auto runFrame, lc_instance initial) {
         auto view = makeView(1, 1, 1, 1, &initial, true);
         radray::array meshes{view.meshes[0], view.meshes[0]};
         meshes[1].id = 2;
-        for (auto& mesh : meshes) mesh.layer = RN_MATERIAL_TRANSLUCENT;
+        for (auto& mesh : meshes) mesh.layer = LC_MATERIAL_TRANSLUCENT;
         const radray::array<uint32_t, 6> quad{0, 1, 2, 2, 3, 0};
-        const radray::array indices{rn_index_update{1, quad.data(), 6, 0}, rn_index_update{2, quad.data(), 6, 0}};
-        const radray::array instances{initial, rn_instance{{10, 0, 0}, 0}, rn_instance{{20, 0, 0}, 0}};
+        const radray::array indices{lc_index_update{1, quad.data(), 6, 0}, lc_index_update{2, quad.data(), 6, 0}};
+        const radray::array instances{initial, lc_instance{{10, 0, 0}, 0}, lc_instance{{20, 0, 0}, 0}};
         struct {
-            radray::array<rn_visible_item, 3> Items;
-            radray::array<rn_terrain_draw_ids, 3> Ids;
-        } table{{rn_visible_item{1, UINT32_MAX, 1, 0, 1}, rn_visible_item{2, UINT32_MAX, 2, 1, 1}, rn_visible_item{1, UINT32_MAX, 3, 2, 1}},
-                {rn_terrain_draw_ids{40, 9}, rn_terrain_draw_ids{80, 11}, rn_terrain_draw_ids{40, 17}}};
+            radray::array<lc_visible_item, 3> Items;
+            radray::array<lc_terrain_draw_ids, 3> Ids;
+        } table{{lc_visible_item{1, UINT32_MAX, 1, 0, 1}, lc_visible_item{2, UINT32_MAX, 2, 1, 1}, lc_visible_item{1, UINT32_MAX, 3, 2, 1}},
+                {lc_terrain_draw_ids{40, 9}, lc_terrain_draw_ids{80, 11}, lc_terrain_draw_ids{40, 17}}};
         auto& visible = table.Items;
         view.meshes = meshes.data();
         view.mesh_count = uint32_t(meshes.size());
@@ -833,12 +833,12 @@ TEST(TerrainResidencyCache, ClassicOverrideKeepsCrossPageOrderUntilRemoved) {
         };
         check(0, 2, 1, 2);
         view.mesh_count = view.index_count = 0;
-        check(RN_FRAME_TERRAIN_COMPAT_TRANSLUCENT, 1, 2, 3);
+        check(LC_FRAME_TERRAIN_COMPAT_TRANSLUCENT, 1, 2, 3);
         // Equal application keys must retain input order even though two items share a page.
         for (auto& item : visible) item.sort_key = 1;
         ++view.visible_version;
-        check(RN_FRAME_TERRAIN_COMPAT_TRANSLUCENT, 1, 2, 3);
-        check(RN_FRAME_TERRAIN_COMPAT_TRANSLUCENT | RN_FRAME_TERRAIN_VISIBLE_IDS | RN_FRAME_TERRAIN_LOGICAL_TRANSLUCENT, 1, 2, 3);
+        check(LC_FRAME_TERRAIN_COMPAT_TRANSLUCENT, 1, 2, 3);
+        check(LC_FRAME_TERRAIN_COMPAT_TRANSLUCENT | LC_FRAME_TERRAIN_VISIBLE_IDS | LC_FRAME_TERRAIN_LOGICAL_TRANSLUCENT, 1, 2, 3);
         const auto ids = frame.LogicalInstances[Translucent];
         ASSERT_EQ(ids.size(), table.Ids.size());
         for (size_t i = 0; i < ids.size(); ++i) {
@@ -851,19 +851,19 @@ TEST(TerrainResidencyCache, ClassicOverrideKeepsCrossPageOrderUntilRemoved) {
         EXPECT_TRUE(frame.LogicalInstances[Translucent].empty());
         visible[2].first_instance = visible[0].first_instance;
         ++view.visible_version;
-        view.flags = RN_FRAME_TERRAIN_COMPAT_TRANSLUCENT | RN_FRAME_TERRAIN_VISIBLE_IDS | RN_FRAME_TERRAIN_LOGICAL_TRANSLUCENT;
+        view.flags = LC_FRAME_TERRAIN_COMPAT_TRANSLUCENT | LC_FRAME_TERRAIN_VISIBLE_IDS | LC_FRAME_TERRAIN_LOGICAL_TRANSLUCENT;
         EXPECT_FALSE(runFrame(view, frame));  // One physical slot would expose two different MC instance numbers.
     });
 }
 
 TEST(TerrainResidencyCache, ScatteredUpdatesAndNewTailShareOnePackedUpload) {
-    WithTerrainViews([](TerrainResidency&, auto makeView, auto runFrame, rn_instance initial) {
+    WithTerrainViews([](TerrainResidency&, auto makeView, auto runFrame, lc_instance initial) {
         constexpr uint32_t kCount = 2900;
         constexpr uint32_t kCapacity = 10 * kCount;
         uint32_t seed = 2;
         initial.origin[0] = 123;
         auto view = makeView(1, 1, 1, 1, &initial, false);
-        view.flags = RN_FRAME_INSTANCE_POOL;
+        view.flags = LC_FRAME_INSTANCE_POOL;
         view.visible_count = 0;
         view.instance_slots = &seed;
         view.instance_capacity = kCapacity;
@@ -875,7 +875,7 @@ TEST(TerrainResidencyCache, ScatteredUpdatesAndNewTailShareOnePackedUpload) {
         for (uint32_t i = kCount; i > 0; --i) ids.push_back((i - 1) * 10);
         ids.push_back(3);
         ids.push_back(3);
-        radray::vector<rn_instance> updates(ids.size());
+        radray::vector<lc_instance> updates(ids.size());
         for (size_t i = 0; i < ids.size(); ++i) updates[i].origin[0] = int32_t(i + 1);
         view.instances = updates.data();
         view.instance_slots = ids.data();
@@ -891,10 +891,10 @@ TEST(TerrainResidencyCache, ScatteredUpdatesAndNewTailShareOnePackedUpload) {
             EXPECT_EQ(destination.Buffer.Get(), pool.Get());
             const auto ranges = destination.Ranges;
             ASSERT_EQ(ranges.size(), kCount + 1);
-            EXPECT_EQ(ranges.front().Size, 4 * sizeof(rn_instance));
-            EXPECT_EQ(ranges.back().Offset, kCapacity * sizeof(rn_instance));
-            EXPECT_EQ(ranges.back().Size, 2 * sizeof(rn_instance));
-            radray::vector<rn_instance> packed(kCount + 5);
+            EXPECT_EQ(ranges.front().Size, 4 * sizeof(lc_instance));
+            EXPECT_EQ(ranges.back().Offset, kCapacity * sizeof(lc_instance));
+            EXPECT_EQ(ranges.back().Size, 2 * sizeof(lc_instance));
+            radray::vector<lc_instance> packed(kCount + 5);
             auto bytes = std::as_writable_bytes(std::span(packed));
             ASSERT_EQ(upload.Source.GetMaxSize(), bytes.size());
             radray::RDGUploadWriteContext context{bytes, bytes.size()};
@@ -951,10 +951,10 @@ TEST(TerrainBounds, OnlyStrictlySeparatedScreenBoundsCanCross) {
     TerrainHotSlot hot{};
     hot.Flags = kTerrainHotFlagFiniteBounds;
     hot.MaxBound[0] = hot.MaxBound[1] = hot.MaxBound[2] = 1;
-    rn_terrain_view_desc frame{};
+    lc_terrain_view_desc frame{};
     for (int i = 0; i < 16; i += 5) frame.projection[i] = frame.view[i] = 1;
-    rn_instance first{};
-    rn_instance other{};
+    lc_instance first{};
+    lc_instance other{};
     auto a = ProjectTerrainBounds(hot, first, frame);
     other.origin[2] = 3;
     EXPECT_FALSE(AreProjectedBoundsDisjoint(a, ProjectTerrainBounds(hot, other, frame)));
@@ -1205,15 +1205,15 @@ TEST(TerrainSubmission, AutoRequiresEveryCapabilityAndForcedModesRespectFailures
         caps.Limits.MaxDrawIndirectCount = limit;
         EXPECT_TRUE(SelectTerrainSubmission(0, caps, indirect));
         EXPECT_FALSE(indirect);
-        EXPECT_FALSE(SelectTerrainSubmission(RN_RENDERER_INDIRECT, caps, indirect));
+        EXPECT_FALSE(SelectTerrainSubmission(LC_RENDERER_INDIRECT, caps, indirect));
     }
     caps.Limits.MaxDrawIndirectCount = 4;
     EXPECT_TRUE(SelectTerrainSubmission(0, caps, indirect));
     EXPECT_TRUE(indirect);
-    EXPECT_TRUE(SelectTerrainSubmission(RN_RENDERER_DIRECT, caps, indirect));
+    EXPECT_TRUE(SelectTerrainSubmission(LC_RENDERER_DIRECT, caps, indirect));
     EXPECT_FALSE(indirect);
     caps.Features.IndirectFirstInstance = false;
-    EXPECT_FALSE(SelectTerrainSubmission(RN_RENDERER_INDIRECT, caps, indirect));
+    EXPECT_FALSE(SelectTerrainSubmission(LC_RENDERER_INDIRECT, caps, indirect));
     EXPECT_FALSE(SelectTerrainSubmission(3, caps, indirect));
     EXPECT_FALSE(SelectTerrainSubmission(4, caps, indirect));
 }
@@ -1266,11 +1266,11 @@ TEST(SceneFrameUpload, ExpandedLinesPreserveBothEndpointSides) {
     EXPECT_TRUE(WriteLineIndices({}, 0));
 }
 
-rn_terrain_mesh_layout GroupLayout(std::span<const uint32_t> groups, radray::vector<uint8_t>& packed) {
-    rn_terrain_mesh_layout wire{};
+lc_terrain_mesh_layout GroupLayout(std::span<const uint32_t> groups, radray::vector<uint8_t>& packed) {
+    lc_terrain_mesh_layout wire{};
     for (auto group : groups) ++wire.group_quad_counts[group];
     if (!groups.empty()) {
-        wire.flags = RN_TERRAIN_LAYOUT_FINITE_BOUNDS;
+        wire.flags = LC_TERRAIN_LAYOUT_FINITE_BOUNDS;
         std::fill_n(wire.maximum, 3, 1.5f);
     }
     if (std::count_if(std::begin(wire.group_quad_counts), std::end(wire.group_quad_counts), [](auto n) { return n > 0; }) > 1) {
@@ -1280,7 +1280,7 @@ rn_terrain_mesh_layout GroupLayout(std::span<const uint32_t> groups, radray::vec
             packed[bit / 8] |= uint8_t(groups[i] << (bit % 8));
             if (bit % 8 > 5) packed[bit / 8 + 1] |= uint8_t(groups[i] >> (8 - bit % 8));
         }
-        wire.flags |= RN_TERRAIN_LAYOUT_WIREFRAME_GROUPS;
+        wire.flags |= LC_TERRAIN_LAYOUT_WIREFRAME_GROUPS;
         wire.original_quad_groups = packed.data();
         wire.original_quad_groups_bytes = uint32_t(packed.size());
     }
@@ -1292,7 +1292,7 @@ TEST(TerrainPreanalyzedLayout, PackedWireframeIndicesRestoreOriginalVerticesForE
     radray::vector<uint8_t> packed;
     auto wire = GroupLayout(groups, packed);
     TerrainMeshLayout layout;
-    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(wire, uint32_t(4 * groups.size()), RN_MATERIAL_OPAQUE, layout));
+    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(wire, uint32_t(4 * groups.size()), LC_MATERIAL_OPAQUE, layout));
     const radray::array<uint32_t, 6> vertices{0, 1, 2, 2, 3, 0};
     for (uint32_t mask = 0; mask < 128; ++mask) {
         size_t selected = 0;
@@ -1326,7 +1326,7 @@ TEST(TerrainPreanalyzedLayout, SingleGroupNeedsNoRetainedWireframePermutation) {
     TerrainMeshLayout layout;
     radray::vector<uint8_t> packed;
     const radray::array groups{4u};
-    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(GroupLayout(groups, packed), 4, RN_MATERIAL_CUTOUT, layout));
+    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(GroupLayout(groups, packed), 4, LC_MATERIAL_CUTOUT, layout));
     EXPECT_TRUE(layout.OriginalQuadGroups.empty());
     radray::array<radray::byte, 24> indices{};
     radray::array<radray::byte, 24> expected{};
@@ -1334,12 +1334,12 @@ TEST(TerrainPreanalyzedLayout, SingleGroupNeedsNoRetainedWireframePermutation) {
     ASSERT_TRUE(WriteQuadIndices(expected, 4));
     EXPECT_EQ(indices, expected);
     EXPECT_TRUE(WriteWireframeIndices({}, layout, 0));
-    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout({}, 0, RN_MATERIAL_OPAQUE, layout));
+    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout({}, 0, LC_MATERIAL_OPAQUE, layout));
     EXPECT_TRUE(WriteWireframeIndices({}, layout, 0));
 }
 
 TEST(TerrainPreanalyzedLayout, InverseProjectionEyeIncludesTranslationAndRejectsInvalidMatrices) {
-    rn_terrain_view_desc frame{};
+    lc_terrain_view_desc frame{};
     for (uint32_t i = 0; i < 4; i++) frame.projection[i * 5] = frame.view[i * 5] = 1;
     EXPECT_FALSE(ComputeTerrainEye(frame).Valid);
     frame.projection[10] = frame.projection[15] = 0;
@@ -1365,7 +1365,7 @@ TEST(TerrainPreanalyzedLayout, DecodesGroupRangesAndRejectsMalformedLayouts) {
     auto wire = GroupLayout(groups, packed);
     constexpr uint32_t kVertexCount = uint32_t(groups.size()) * 4;
     TerrainMeshLayout actual;
-    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(wire, kVertexCount, RN_MATERIAL_OPAQUE, actual));
+    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(wire, kVertexCount, LC_MATERIAL_OPAQUE, actual));
     EXPECT_EQ(actual.VertexCount, kVertexCount);
     EXPECT_EQ(actual.OriginalQuadGroups, packed);
     ASSERT_EQ(actual.Ranges.size(), 7u);
@@ -1380,26 +1380,26 @@ TEST(TerrainPreanalyzedLayout, DecodesGroupRangesAndRejectsMalformedLayouts) {
     // Rejection paths.
     auto badCount = wire;
     badCount.group_quad_counts[0] += 1;
-    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badCount, kVertexCount, RN_MATERIAL_OPAQUE, actual));
+    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badCount, kVertexCount, LC_MATERIAL_OPAQUE, actual));
     auto badBounds = wire;
     badBounds.minimum[1] = 100.0f;
     badBounds.maximum[1] = 1.0f;
-    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badBounds, kVertexCount, RN_MATERIAL_OPAQUE, actual));
+    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badBounds, kVertexCount, LC_MATERIAL_OPAQUE, actual));
     auto badWf = wire;
     badWf.original_quad_groups_bytes -= 1;
-    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badWf, kVertexCount, RN_MATERIAL_OPAQUE, actual));
+    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badWf, kVertexCount, LC_MATERIAL_OPAQUE, actual));
     auto badReserved = wire;
     badReserved.reserved = 1;
-    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badReserved, kVertexCount, RN_MATERIAL_OPAQUE, actual));
+    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badReserved, kVertexCount, LC_MATERIAL_OPAQUE, actual));
     auto badTranslucent = wire;
-    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badTranslucent, kVertexCount, RN_MATERIAL_TRANSLUCENT, actual));
+    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badTranslucent, kVertexCount, LC_MATERIAL_TRANSLUCENT, actual));
 
     // Valid translucent preanalyzed layout (only group 6, no wireframe groups).
-    rn_terrain_mesh_layout transWire{};
+    lc_terrain_mesh_layout transWire{};
     transWire.group_quad_counts[6] = 2;
-    transWire.flags = RN_TERRAIN_LAYOUT_FINITE_BOUNDS;
+    transWire.flags = LC_TERRAIN_LAYOUT_FINITE_BOUNDS;
     transWire.maximum[0] = transWire.maximum[1] = transWire.maximum[2] = 1.0f;
-    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(transWire, 8, RN_MATERIAL_TRANSLUCENT, actual));
+    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(transWire, 8, LC_MATERIAL_TRANSLUCENT, actual));
     ASSERT_EQ(actual.Ranges.size(), 1u);
     EXPECT_EQ(actual.Ranges[0].Count, 12u);
     EXPECT_TRUE(actual.OriginalQuadGroups.empty());
@@ -1445,7 +1445,7 @@ TEST(TerrainHotSlotFastPath, CrossingMaskAndContiguousArgumentsMatchReference) {
     const radray::array groups{0u, 0u, 2u, 3u, 6u};
     radray::vector<uint8_t> packed;
     TerrainMeshLayout layout;
-    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(GroupLayout(groups, packed), 20, RN_MATERIAL_OPAQUE, layout));
+    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(GroupLayout(groups, packed), 20, LC_MATERIAL_OPAQUE, layout));
 
     TerrainHotSlot hot{};
     for (uint32_t a = 0; a < 3; ++a) {
@@ -1453,7 +1453,7 @@ TEST(TerrainHotSlotFastPath, CrossingMaskAndContiguousArgumentsMatchReference) {
         hot.MaxBound[a] = float(layout.Maximum[a]);
     }
     hot.FirstVertex = 40;
-    hot.Layer = RN_MATERIAL_OPAQUE;
+    hot.Layer = LC_MATERIAL_OPAQUE;
     hot.FullMask = uint8_t((1u << layout.Ranges.size()) - 1u);
     hot.ValidMask = hot.FullMask;
     hot.Flags = kTerrainHotFlagActive | kTerrainHotFlagFiniteBounds | kTerrainHotFlagHasIndices;
@@ -1463,7 +1463,7 @@ TEST(TerrainHotSlotFastPath, CrossingMaskAndContiguousArgumentsMatchReference) {
         hot.RangeEndQuads[r] = uint16_t((layout.Ranges[r].First + layout.Ranges[r].Count) / 6);
     }
 
-    rn_terrain_view_desc view{};
+    lc_terrain_view_desc view{};
     view.camera_block[0] = 0;
     view.camera_block[1] = 64;
     view.camera_block[2] = 0;
@@ -1471,17 +1471,17 @@ TEST(TerrainHotSlotFastPath, CrossingMaskAndContiguousArgumentsMatchReference) {
     view.camera_fraction[1] = 0.2f;
     view.camera_fraction[2] = 0.5f;
     // Distant chunk at X = 160, Y = 64 (same Y slab -> moving Y across 64.5 must change the cached mask).
-    const rn_instance inst{{160, 64, 0}, 0u};
+    const lc_instance inst{{160, 64, 0}, 0u};
     const radray::array<int32_t, 3> camBlock{view.camera_block[0], view.camera_block[1], view.camera_block[2]};
     const radray::array<double, 3> fracEye{view.camera_fraction[0], view.camera_fraction[1], view.camera_fraction[2]};
     TerrainEyeCrossingCache crossing{camBlock, fracEye, {}, true};
-    const rn_visible_item item{0, UINT32_MAX, 0, 0, 1};
+    const lc_visible_item item{0, UINT32_MAX, 0, 0, 1};
     const uint32_t hotMask = crossing.Capture(item, hot, {&inst, 1});
     ASSERT_EQ(crossing.CrossingItems.size(), 1u);
     const uint32_t refMask = TerrainVisibleMask(layout, {{}, true}, view, {&inst, 1});
     EXPECT_EQ(hotMask, refMask);
 
-    const rn_instance distant{{160, 256, -144}, 0u};
+    const lc_instance distant{{160, 256, -144}, 0u};
     TerrainEyeCrossingCache empty{camBlock, fracEye, {}, true};
     empty.Capture(item, hot, {&distant, 1});
     EXPECT_TRUE(empty.CrossingItems.empty());
@@ -1499,14 +1499,14 @@ TEST(TerrainHotSlotFastPath, CrossingMaskAndContiguousArgumentsMatchReference) {
         const radray::array<double, 3> eye{x, 0.5, 0.5};
         TerrainEyeCrossingCache reference{camBlock, eye, {}, true};
         TerrainEyeCrossingCache optimized{camBlock, eye, {}, true};
-        const rn_instance local{{0, 64, 0}, 0u};
+        const lc_instance local{{0, 64, 0}, 0u};
         EXPECT_EQ(reference.Capture(item, hot, {&local, 1}), optimized.Capture(item, bounded, {&local, 1}));
         EXPECT_EQ(reference.CrossingItems.size(), optimized.CrossingItems.size());
     }
 
     for (int diff : {INT32_MIN, -5, -4, -3, -2, 0, 17, 18, 19, 20, 21, INT32_MAX}) {
         const radray::array<int32_t, 3> block{diff, diff, diff};
-        const rn_instance local{{0, 0, 0}, 0u};
+        const lc_instance local{{0, 0, 0}, 0u};
         for (double f : {-1.51, -1.5, 0.0, 1.5, 1.51}) {
             const radray::array<double, 3> eye{f, f, f};
             TerrainEyeCrossingCache reference{block, eye, {}, true};
@@ -1517,7 +1517,7 @@ TEST(TerrainHotSlotFastPath, CrossingMaskAndContiguousArgumentsMatchReference) {
         }
     }
     // Motion inside the box keeps an unchanged effective mask.
-    rn_terrain_view_desc moved = view;
+    lc_terrain_view_desc moved = view;
     moved.camera_fraction[1] = 0.3f;
     EXPECT_TRUE(crossing.Matches(
         {moved.camera_block[0], moved.camera_block[1], moved.camera_block[2]},
@@ -1578,18 +1578,18 @@ TEST(TerrainHotSlotFastPath, CrossingMaskAndContiguousArgumentsMatchReference) {
 }
 
 TEST(TerrainResidencyCache, ClassicDisjointReorderHitsCacheWhenCameraIsStatic) {
-    WithTerrainViews([](TerrainResidency&, auto makeView, auto runFrame, rn_instance initial) {
+    WithTerrainViews([](TerrainResidency&, auto makeView, auto runFrame, lc_instance initial) {
         auto view = makeView(1, 1, 1, 1, &initial, true);
         radray::array meshes{view.meshes[0], view.meshes[0]};
         meshes[1].id = 2;
-        for (auto& mesh : meshes) mesh.layer = RN_MATERIAL_TRANSLUCENT;
+        for (auto& mesh : meshes) mesh.layer = LC_MATERIAL_TRANSLUCENT;
         const radray::array<uint32_t, 6> quad{0, 1, 2, 2, 3, 0};
-        const radray::array indices{rn_index_update{1, quad.data(), 6, 0}, rn_index_update{2, quad.data(), 6, 0}};
-        const radray::array instances{initial, rn_instance{{10, 0, 0}, 0}, rn_instance{{20, 0, 0}, 0}};
+        const radray::array indices{lc_index_update{1, quad.data(), 6, 0}, lc_index_update{2, quad.data(), 6, 0}};
+        const radray::array instances{initial, lc_instance{{10, 0, 0}, 0}, lc_instance{{20, 0, 0}, 0}};
         const radray::array visible{
-            rn_visible_item{1, UINT32_MAX, 1, 0, 1},
-            rn_visible_item{2, UINT32_MAX, 2, 1, 1},
-            rn_visible_item{1, UINT32_MAX, 3, 2, 1},
+            lc_visible_item{1, UINT32_MAX, 1, 0, 1},
+            lc_visible_item{2, UINT32_MAX, 2, 1, 1},
+            lc_visible_item{1, UINT32_MAX, 3, 2, 1},
         };
         view.meshes = meshes.data();
         view.mesh_count = uint32_t(meshes.size());
@@ -1631,7 +1631,7 @@ TEST(TerrainResidencyCache, ClassicDisjointReorderHitsCacheWhenCameraIsStatic) {
 }
 
 TEST(TerrainResidencyCache, SinglePageTranslucentRelocatesWithoutPageSplits) {
-    std::ifstream file(RAYNIUM_SHADER_PACK_PATH, std::ios::binary | std::ios::ate);
+    std::ifstream file(LUCIORA_SHADER_PACK_PATH, std::ios::binary | std::ios::ate);
     ASSERT_TRUE(file.is_open());
     const auto packSize = size_t(file.tellg());
     file.seekg(0);
@@ -1644,7 +1644,7 @@ TEST(TerrainResidencyCache, SinglePageTranslucentRelocatesWithoutPageSplits) {
     ASSERT_TRUE(ReadSrpShaderPack(packBytes, source->Pack));
     SrpShaderLibrary library(context);
     ASSERT_TRUE(library.LoadDefaults(source));
-    const auto* terrain = library.Builtin("raynium:terrain");
+    const auto* terrain = library.Builtin("luciora:terrain");
     ASSERT_NE(terrain, nullptr);
     ASSERT_TRUE(MeshPassResources::Create(context.GetDevice(), library, *terrain, resources));
 
@@ -1684,22 +1684,22 @@ TEST(TerrainResidencyCache, SinglePageTranslucentRelocatesWithoutPageSplits) {
     auto scheduler = radray::FrameScheduler::Create(context, radray::make_unique<radray::test::CallbackPipeline>(), 2).Unwrap();
 
     radray::array<radray::byte, 112> quadVertices{};
-    rn_terrain_mesh_layout meshLayout{};
+    lc_terrain_mesh_layout meshLayout{};
     meshLayout.group_quad_counts[6] = 1;
-    meshLayout.flags = RN_TERRAIN_LAYOUT_FINITE_BOUNDS;
+    meshLayout.flags = LC_TERRAIN_LAYOUT_FINITE_BOUNDS;
     meshLayout.maximum[0] = meshLayout.maximum[1] = meshLayout.maximum[2] = 1.0f;
     const radray::array<uint32_t, 6> quadIdx{0, 1, 2, 2, 3, 0};
 
-    const radray::array instances{rn_instance{{0, 0, 0}, 0}, rn_instance{{16, 0, 0}, 0}, rn_instance{{32, 0, 0}, 0}};
-    rn_terrain_view_desc view{};
+    const radray::array instances{lc_instance{{0, 0, 0}, 0}, lc_instance{{16, 0, 0}, 0}, lc_instance{{32, 0, 0}, 0}};
+    lc_terrain_view_desc view{};
     view.struct_size = sizeof(view);
     view.epoch = 1;
     for (int i = 0; i < 16; i += 5) view.projection[i] = view.view[i] = 1.0f;
 
     // Frame 1: allocate mesh 1 filling the initial 4-vertex / 6-index single pages.
-    rn_mesh_update firstMesh{1, quadVertices.data(), 4, RN_MATERIAL_TRANSLUCENT, &meshLayout};
-    rn_index_update firstIdx{1, quadIdx.data(), 6, 0};
-    rn_visible_item firstVis{1, UINT32_MAX, 1, 0, 1};
+    lc_mesh_update firstMesh{1, quadVertices.data(), 4, LC_MATERIAL_TRANSLUCENT, &meshLayout};
+    lc_index_update firstIdx{1, quadIdx.data(), 6, 0};
+    lc_visible_item firstVis{1, UINT32_MAX, 1, 0, 1};
     view.output_sequence = 1;
     view.meshes = &firstMesh;
     view.mesh_count = 1;
@@ -1733,17 +1733,17 @@ TEST(TerrainResidencyCache, SinglePageTranslucentRelocatesWithoutPageSplits) {
 
     // Frame 2: upload 2 more translucent meshes, triggering chained single-page growth (4 -> 8 -> 16 verts, 6 -> 12 -> 24 indices).
     const radray::array moreMeshes{
-        rn_mesh_update{2, quadVertices.data(), 4, RN_MATERIAL_TRANSLUCENT, &meshLayout},
-        rn_mesh_update{3, quadVertices.data(), 4, RN_MATERIAL_TRANSLUCENT, &meshLayout},
+        lc_mesh_update{2, quadVertices.data(), 4, LC_MATERIAL_TRANSLUCENT, &meshLayout},
+        lc_mesh_update{3, quadVertices.data(), 4, LC_MATERIAL_TRANSLUCENT, &meshLayout},
     };
     const radray::array moreIdxs{
-        rn_index_update{2, quadIdx.data(), 6, 0},
-        rn_index_update{3, quadIdx.data(), 6, 0},
+        lc_index_update{2, quadIdx.data(), 6, 0},
+        lc_index_update{3, quadIdx.data(), 6, 0},
     };
     const radray::array allVis{
-        rn_visible_item{1, UINT32_MAX, 1, 0, 1},
-        rn_visible_item{2, UINT32_MAX, 2, 1, 1},
-        rn_visible_item{3, UINT32_MAX, 3, 2, 1},
+        lc_visible_item{1, UINT32_MAX, 1, 0, 1},
+        lc_visible_item{2, UINT32_MAX, 2, 1, 1},
+        lc_visible_item{3, UINT32_MAX, 3, 2, 1},
     };
     view.output_sequence = 2;
     view.meshes = moreMeshes.data();
@@ -1921,7 +1921,7 @@ INSTANTIATE_TEST_SUITE_P(Windows, GeometryRelocationGpuTest, testing::Values(rad
 #endif
 INSTANTIATE_TEST_SUITE_P(Vulkan, GeometryRelocationGpuTest, testing::Values(radray::gpu::GpuBackend::Vulkan));
 }  // namespace
-}  // namespace raynium
+}  // namespace luciora
 
 int main(int argc, char** argv) {
 #ifdef RADRAY_ENABLE_PROFILER

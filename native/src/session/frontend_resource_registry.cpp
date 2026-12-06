@@ -1,4 +1,4 @@
-#include <raynium/session/frontend_resource_registry.h>
+#include <luciora/session/frontend_resource_registry.h>
 
 #include <algorithm>
 #include <cstring>
@@ -6,9 +6,9 @@
 
 #include <radray/logger.h>
 #include <radray/profiler.h>
-#include <raynium/tape/output_pass.h>
+#include <luciora/tape/output_pass.h>
 
-namespace raynium {
+namespace luciora {
 namespace {
 uint64_t NextMaterialHandle() {
     static std::atomic<uint64_t> nextHandle{1};
@@ -18,14 +18,14 @@ uint64_t NextMaterialHandle() {
 }
 }  // namespace
 
-FrontendResourceRegistry::FrontendResourceRegistry(rn_renderer* owner, Renderer& renderer, SubmissionTracker& progress, const radray::shared_ptr<SrpPackSource>& defaults)
+FrontendResourceRegistry::FrontendResourceRegistry(lc_renderer* owner, Renderer& renderer, SubmissionTracker& progress, const radray::shared_ptr<SrpPackSource>& defaults)
     : _owner(owner), _renderer(renderer), _progress(progress), _defaults(defaults) {
     if (defaults) _packSources.push_back(defaults);
 }
 
 PendingResourceOps& FrontendResourceRegistry::Pending() noexcept { return _pending; }
 
-radray::shared_ptr<SrpPackSource> FrontendResourceRegistry::DecodePack(const rn_shader_pack_bytes& blob) {
+radray::shared_ptr<SrpPackSource> FrontendResourceRegistry::DecodePack(const lc_shader_pack_bytes& blob) {
     if (!blob.data || !blob.size || blob.size > kShaderPackMaxSize) return {};
     const std::span bytes{static_cast<const radray::byte*>(blob.data), size_t(blob.size)};
     std::erase_if(_packSources, [](const auto& source) { return source.expired(); });
@@ -40,7 +40,7 @@ radray::shared_ptr<SrpPackSource> FrontendResourceRegistry::DecodePack(const rn_
     return source;
 }
 
-bool FrontendResourceRegistry::ReplaceShaderPacks(std::span<const rn_shader_pack_bytes> blobs) {
+bool FrontendResourceRegistry::ReplaceShaderPacks(std::span<const lc_shader_pack_bytes> blobs) {
     if (!_progress.Open()) return false;
     radray::vector<radray::shared_ptr<SrpPackSource>> packs;
     decltype(_shaderIds) ids;
@@ -49,11 +49,11 @@ bool FrontendResourceRegistry::ReplaceShaderPacks(std::span<const rn_shader_pack
         if (!source) return false;
         packs.push_back(source);
         for (const auto& shader : source->Pack.Shaders) {
-            if (shader.Id == "raynium:output") {
+            if (shader.Id == "luciora:output") {
                 for (const auto& pass : shader.Passes) {
-                    if (pass.LightMode == "raynium:immediate" && pass.KeywordMask == 0 &&
+                    if (pass.LightMode == "luciora:immediate" && pass.KeywordMask == 0 &&
                         !OutputPassResources::Accepts(source->Pack.Families[pass.Family])) {
-                        RADRAY_ERR_LOG("Mounted raynium:output does not match the fullscreen output interface");
+                        RADRAY_ERR_LOG("Mounted luciora:output does not match the fullscreen output interface");
                         return false;
                     }
                 }
@@ -77,7 +77,7 @@ bool FrontendResourceRegistry::RegisterMaterial(std::string_view shader, uint64_
         return false;
     }
     const uint64_t id = NextMaterialHandle();
-    _pending.MaterialChanges.emplace_back(raynium::RegisterMaterial{id, _shaderGeneration, radray::string(shader)});
+    _pending.MaterialChanges.emplace_back(luciora::RegisterMaterial{id, _shaderGeneration, radray::string(shader)});
     _materialHandles.insert(id);
     handle = id;
     return true;
@@ -96,31 +96,31 @@ void FrontendResourceRegistry::RemoveModelMesh(int32_t id) {
     _pending.RemovedModelMeshes.push_back(id);
 }
 
-bool FrontendResourceRegistry::CreateQueryPool(uint32_t count, rn_query_pool*& out) {
+bool FrontendResourceRegistry::CreateQueryPool(uint32_t count, lc_query_pool*& out) {
     auto& runtime = _renderer.Runtime();
     if (!_progress.Open() || !count || !runtime.GetDevice().GetCapabilities().Features.TimestampQueries ||
         !runtime.GetQueue().GetTimestampValidBits()) {
         return false;
     }
-    auto pool = radray::make_unique<rn_query_pool>();
+    auto pool = radray::make_unique<lc_query_pool>();
     pool->Storage = radray::IntrusivePtr<QueryPoolStorage>(new QueryPoolStorage(count));
     out = _queries.Insert(_owner, std::move(pool));
     return true;
 }
 
-bool FrontendResourceRegistry::RemoveQueryPool(rn_query_pool* pool) {
+bool FrontendResourceRegistry::RemoveQueryPool(lc_query_pool* pool) {
     if (!ResolveHandle(_owner, pool)) return false;
     delete _queries.Remove(pool);
     return true;
 }
 
-bool FrontendResourceRegistry::CreateTexture(const rn_texture_desc& desc, rn_texture*& out) {
+bool FrontendResourceRegistry::CreateTexture(const lc_texture_desc& desc, lc_texture*& out) {
     auto& device = _renderer.Runtime().GetDevice();
     if (!_progress.Open() || !ValidateTextureDesc(device.GetCapabilities(), desc)) return false;
-    auto texture = radray::make_unique<rn_texture>();
+    auto texture = radray::make_unique<lc_texture>();
     texture->Desc = DescribeSceneTexture(desc);
     texture->Flags = desc.flags;
-    if (!(desc.flags & RN_TEXTURE_FRAME_LOCAL)) {
+    if (!(desc.flags & LC_TEXTURE_FRAME_LOCAL)) {
         texture->Texture = radray::GpuTexture::Create(device, texture->Desc).Release();
         if (!texture->Texture) {
             _progress.SettleDeviceLoss();
@@ -131,13 +131,13 @@ bool FrontendResourceRegistry::CreateTexture(const rn_texture_desc& desc, rn_tex
     return true;
 }
 
-bool FrontendResourceRegistry::RemoveTexture(rn_texture* texture) {
+bool FrontendResourceRegistry::RemoveTexture(lc_texture* texture) {
     if (!ResolveHandle(_owner, texture)) return false;
     delete _textures.Remove(texture);
     return true;
 }
 
-bool FrontendResourceRegistry::UploadTexture(const rn_texture_upload_desc& desc) {
+bool FrontendResourceRegistry::UploadTexture(const lc_texture_upload_desc& desc) {
     if (!_progress.Open() || !ResolveHandle(_owner, desc.texture)) return false;
     PendingTextureUpload upload;
     if (!PrepareTextureUpload(*desc.texture, desc, upload)) return false;
@@ -145,7 +145,7 @@ bool FrontendResourceRegistry::UploadTexture(const rn_texture_upload_desc& desc)
     return true;
 }
 
-bool FrontendResourceRegistry::RegisterPipeline(const rn_pipeline_desc& desc, rn_pipeline*& out) {
+bool FrontendResourceRegistry::RegisterPipeline(const lc_pipeline_desc& desc, lc_pipeline*& out) {
     if (!_progress.Open()) return false;
     auto& runtime = _renderer.Runtime();
     if (desc.struct_size != sizeof(desc)) return false;
@@ -178,7 +178,7 @@ bool FrontendResourceRegistry::RegisterPipeline(const rn_pipeline_desc& desc, rn
         _progress.SettleDeviceLoss();
         return false;
     }
-    auto pipeline = radray::make_unique<rn_pipeline>();
+    auto pipeline = radray::make_unique<lc_pipeline>();
     if (worldSource) {
         const auto alias = NextMaterialHandle();
         pipeline->WorldSource = worldSource->Impl->WithMaterial(alias);
@@ -197,7 +197,7 @@ bool FrontendResourceRegistry::RegisterPipeline(const rn_pipeline_desc& desc, rn
     return true;
 }
 
-bool FrontendResourceRegistry::RemovePipeline(rn_pipeline* pipeline) {
+bool FrontendResourceRegistry::RemovePipeline(lc_pipeline* pipeline) {
     if (!ResolveHandle(_owner, pipeline)) return false;
     if (pipeline->MaterialHandle) _pending.MaterialChanges.emplace_back(ReleaseMaterial{pipeline->MaterialHandle});
     if (pipeline->WorldSourceMaterial) _pending.MaterialChanges.emplace_back(ReleaseMaterial{pipeline->WorldSourceMaterial});
@@ -207,12 +207,12 @@ bool FrontendResourceRegistry::RemovePipeline(rn_pipeline* pipeline) {
     return true;
 }
 
-bool FrontendResourceRegistry::CreateBuffer(const rn_buffer_desc& desc, rn_buffer_result& out) {
+bool FrontendResourceRegistry::CreateBuffer(const lc_buffer_desc& desc, lc_buffer_result& out) {
     auto& device = _renderer.Runtime().GetDevice();
     if (!BufferPool::Valid(desc, device.GetCapabilities().Limits.MaxBufferSize)) return false;
     _progress.SampleProgress();
     if (!_progress.Open()) return false;
-    const auto usage = desc.usage & ~RN_BUFFER_CLIENT_STORAGE;
+    const auto usage = desc.usage & ~LC_BUFFER_CLIENT_STORAGE;
     auto buffer = _renderer.Buffers().Take(usage, desc.size, _progress.Completed());
     if (!buffer) buffer = BufferPool::Allocate(device, usage, desc.size);
     if (!buffer) {
@@ -222,7 +222,7 @@ bool FrontendResourceRegistry::CreateBuffer(const rn_buffer_desc& desc, rn_buffe
     if (IsReadbackBuffer(*buffer)) {
         buffer->ReadbackHost = radray::IntrusivePtr<HostReadStorage>(new HostReadStorage(desc.size));
         buffer->Mapped = buffer->ReadbackHost->Bytes.data();
-    } else if ((usage & RN_BUFFER_MAP_WRITE) && !(usage & (RN_BUFFER_COPY_DST | RN_BUFFER_FENCE_ROTATED))) {
+    } else if ((usage & LC_BUFFER_MAP_WRITE) && !(usage & (LC_BUFFER_COPY_DST | LC_BUFFER_FENCE_ROTATED))) {
         buffer->ShadowHost.resize(desc.size);
         buffer->Mapped = buffer->ShadowHost.data();
     } else {
@@ -244,10 +244,10 @@ bool FrontendResourceRegistry::CreateBuffer(const rn_buffer_desc& desc, rn_buffe
     return true;
 }
 
-bool FrontendResourceRegistry::RemoveBuffer(rn_buffer* buffer) {
+bool FrontendResourceRegistry::RemoveBuffer(lc_buffer* buffer) {
     if (!ResolveHandle(_owner, buffer)) return false;
     if (buffer->ReadbackHost) buffer->ReadbackHost->Alive.store(false);
-    _renderer.Buffers().Retire(radray::unique_ptr<rn_buffer>(_buffers.Remove(buffer)), _progress.Enqueued());
+    _renderer.Buffers().Retire(radray::unique_ptr<lc_buffer>(_buffers.Remove(buffer)), _progress.Enqueued());
     return true;
 }
 
@@ -256,4 +256,4 @@ void FrontendResourceRegistry::ApplyModelRemovals() {
     _pending.RemovedModelMeshes.clear();
 }
 
-}  // namespace raynium
+}  // namespace luciora

@@ -1,0 +1,365 @@
+package dev.luciora.client.renderpearl;
+
+import com.mojang.blaze3d.resource.RenderTargetDescriptor;
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
+import com.mojang.renderpearl.api.commands.GpuQueryPool;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import com.mojang.renderpearl.api.device.DeviceInfo;
+import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.renderpearl.api.device.GpuSurface;
+import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
+import com.mojang.renderpearl.api.pipeline.PolygonMode;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.pipeline.ShaderSource;
+import com.mojang.renderpearl.api.textures.AddressMode;
+import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.renderpearl.api.textures.GpuSampler;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
+import com.mojang.renderpearl.frontend.FrontendCommandEncoder;
+import com.mojang.renderpearl.frontend.FrontendRenderPass;
+import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
+import com.mojang.renderpearl.util.TextureViewAndSampler;
+import dev.luciora.bridge.NativeBuffer;
+import dev.luciora.bridge.NativeEnvironment;
+import dev.luciora.bridge.NativeRenderer;
+import dev.luciora.bridge.NativeRuntime;
+import dev.luciora.bridge.NativeShaderPack;
+import dev.luciora.client.config.LucioraConfig;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.OptionalDouble;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
+import net.minecraft.client.renderer.LevelRenderer;
+import org.slf4j.LoggerFactory;
+public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
+    private final LucioraGpuDeviceBackend backend;
+    private final LucioraPrograms programs;
+    private final ShaderPackResources shaderPacks;
+    private volatile ShaderPackReloader.Snapshot activePacks;
+
+    ShaderPackResources shaderPacks() {
+        return shaderPacks;
+    }
+
+    public void replaceShaderPacks(List<NativeShaderPack> packs) {
+        replaceShaderPacks(ShaderPackReloader.Snapshot.of(packs));
+    }
+
+    void publishShaderReload(ShaderOrigins.Reload reload) {
+        replaceShaderPacks(reload.packs());
+        compiledPipelines = reload.pipelines();
+        refreshTerrainIds();
+    }
+
+    private void replaceShaderPacks(ShaderPackReloader.Snapshot next) {
+        // Freeze draws that still reference the current materials before staging the next generation.
+        encoder.submit();
+        backend.renderer.replaceShaderPacks(next.packs());
+        activePacks = next;
+    }
+
+    private final FrontendCommandEncoder encoder;
+    private boolean needsTerrainIds;
+
+    private void refreshTerrainIds() {
+        needsTerrainIds = compiledPipelines.values().stream().anyMatch(pipeline -> pipeline.logicalTerrainIds);
+    }
+
+    public interface WorldResources {
+        CommandTape.TerrainView capture(LevelRenderer level, NativeRenderer renderer, CommandTape batch, boolean needsDrawIds);
+        void drainClosed(CommandTape tape);
+        void retire(NativeRenderer renderer, CommandTape tape);
+        void close(NativeRenderer renderer);
+    }
+
+    private final Path gameDirectory;
+    private final WorldResources terrain;
+    public LucioraConfig.PresentationLatency presentationLatency() {
+        return backend.latency;
+    }
+    public void setPresentationLatency(LucioraConfig.PresentationLatency latency) {
+        backend.renderer.checkOpen();
+        try {
+            LucioraConfig.savePresentationLatency(gameDirectory, latency);
+        } catch (IOException failure) {
+            LoggerFactory.getLogger("luciora").warn("Cannot save presentation latency; applying it for this session", failure);
+        }
+        backend.latency = latency;
+        if (backend.activeSurface != null)
+            backend.activeSurface.updatePresentationPolicy();
+    }
+    private final Map<String, WorldFrameTarget> frameTargets = new HashMap<>();
+
+    public WorldFrameTarget frameTarget(String name, RenderTargetDescriptor descriptor) {
+        backend.renderer.checkOpen();
+        var previous = frameTargets.get(name);
+        if (previous != null && previous.matches(descriptor))
+            return previous;
+        var target = new WorldFrameTarget(name, descriptor, this);
+        frameTargets.put(name, target);
+        if (previous != null)
+            previous.release();
+        return target;
+    }
+    // The bundled catalog has 192 registered required/optional pipelines before custom additions.
+    private static final int EXPECTED_COMPILED_PIPELINES = 192;
+    private IdentityHashMap<RenderPipeline, LucioraPipeline> compiledPipelines = new IdentityHashMap<>(EXPECTED_COMPILED_PIPELINES);
+    public CommandTape currentBatch() {
+        return backend.encoder.tape();
+    }
+
+    public void recordWorldNode(RenderPassDescriptor main, Map<? extends WorldFrameData.Attachment, GpuTexture> attachments, WorldFrameData view,
+                                int flags, Runnable stages) {
+        backend.encoder.recordWorldNode(main, attachments, view, flags, stages);
+    }
+
+    public RenderPassDescriptor activeWorldMain() {
+        return backend.encoder.activeWorldMain();
+    }
+
+    public RenderPass openWorldStage() {
+        return backend.encoder.openWorldStage(backend, null);
+    }
+
+    public RenderPass openWorldStage(RenderPassDescriptor target) {
+        return backend.encoder.openWorldStage(backend, target.renderArea());
+    }
+    public NativeRenderer nativeRenderer() {
+        return backend.renderer;
+    }
+    public void setActiveWorldRenderer(String id) {
+        encoder.submit();
+        backend.renderer.setActiveWorldRenderer(id);
+    }
+    public NativeEnvironment.Backend backend() {
+        return backend.runtime.backend();
+    }
+    public boolean supportsInstanced(RenderPipeline pipeline, String mode) {
+        var compiled = compiledPipelines.get(pipeline);
+        return compiled != null && compiled.supportsInstanced(mode);
+    }
+    private static LucioraRenderPassBackend recorder(RenderPass pass) {
+        if (!(pass instanceof FrontendRenderPass frontend))
+            return null;
+        if (frontend.isClosed)
+            throw new IllegalStateException("Render pass is closed");
+        return frontend.backend instanceof LucioraRenderPassBackend recorder ? recorder : null;
+    }
+    public static CommandTape activeTape(RenderPass pass) {
+        var recorder = recorder(pass);
+        if (recorder == null)
+            throw new IllegalArgumentException("Invalid Luciora render pass");
+        return recorder.tape();
+    }
+    public static void markWorldQueue(RenderPass pass, int queue) {
+        var recorder = recorder(pass);
+        if (recorder != null && recorder.tape().collectingWorldDraws())
+            recorder.tape().setWorldQueue(queue);
+    }
+    public static boolean recordInstancedGeometry(RenderPass pass, String mode, long uploadOffset, int instanceCount, int instanceStride,
+                                                  int[] runMeshIds, int[] runFirstInstances, int[] runInstanceCounts, int runCount) {
+        var recorder = recorder(pass);
+        if (recorder == null)
+            return false;
+        return recorder.instancedGeometry(mode, uploadOffset, instanceCount, instanceStride, runMeshIds, runFirstInstances, runInstanceCounts, runCount);
+    }
+    public CommandTape.TerrainView captureTerrain(LevelRenderer level) {
+        if (terrain == null)
+            throw new IllegalStateException("No world resources attached");
+        return terrain.capture(level, backend.renderer, currentBatch(), needsTerrainIds && backend.renderer.usesVanillaWorld());
+    }
+    public static boolean hasResidentTerrain(CompiledRenderPipeline compiled) {
+        return compiled instanceof FrontendRenderPipeline frontend &&
+            frontend.backendRenderPipeline() instanceof LucioraPipeline pipeline && pipeline.supportsInstanced("terrain");
+    }
+    public static void recordTerrainStage(RenderPass pass, CommandTape.TerrainView view, int stage,
+                                          TextureViewAndSampler atlas, TextureViewAndSampler light,
+                                          boolean useOverride) {
+        var recorder = recorder(pass);
+        if (recorder == null)
+            throw new IllegalArgumentException("Invalid terrain render pass");
+        recorder.terrain(view, stage, atlas, light, useOverride);
+    }
+    public LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug) {
+        this(runtime, renderer, debug, Path.of("."));
+    }
+    public LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory) {
+        this(runtime, renderer, debug, gameDirectory, null, LucioraConfig.DEFAULT);
+    }
+
+    LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory,
+                     Supplier<WorldResources> worldResources, LucioraConfig config) {
+        this.gameDirectory = gameDirectory;
+        activePacks = ShaderPackReloader.Snapshot.of(List.of(renderer.initialSrpPack()));
+        programs = new LucioraPrograms(gameDirectory, runtime.environment(), activePacks);
+        shaderPacks = new ShaderPackResources(runtime.environment(), gameDirectory);
+        backend = new LucioraGpuDeviceBackend(runtime, renderer, debug, config);
+        terrain = worldResources == null ? null : worldResources.get();
+        encoder = new FrontendCommandEncoder(null, backend, backend.encoder) {
+            @Override
+            public RenderPass createRenderPass(RenderPassDescriptor descriptor) {
+                CommandTape.validatePass(descriptor);
+                return super.createRenderPass(descriptor);
+            }
+            @Override
+            public void submit() {
+                if (isInRenderPass())
+                    throw new IllegalStateException("Close the render pass before submission");
+                super.submit();
+            }
+        };
+    }
+    @Override
+    public CommandEncoder createCommandEncoder() {
+        return encoder;
+    }
+    @Override
+    public GpuSurface createSurface(long window, BooleanSupplier iconified) {
+        return backend.createSurface(window, iconified);
+    }
+
+    public void windowClosing(long window) {
+        if (backend.activeSurface != null)
+            backend.activeSurface.windowClosing(window);
+    }
+
+    public boolean supportsLowLatency() {
+        return backend.supportsLowLatency;
+    }
+    public void paceBeforeInput() {
+        paceBeforeInput(0, false);
+    }
+    public void paceBeforeInput(int fps, boolean throttled) {
+        markLatency(NativeRenderer.LatencyMarker.SIMULATION_END);
+        if (backend.activeSurface != null)
+            backend.activeSurface.paceBeforeInput(fps, throttled);
+    }
+    public boolean reflexSlept() {
+        return backend.activeSurface != null && backend.activeSurface.reflexSlept();
+    }
+    public void markLatency(NativeRenderer.LatencyMarker marker) {
+        backend.renderer.markLatency(marker);
+    }
+    public void beforeWindowModeChange(long window) {
+        if (backend.activeSurface != null)
+            backend.activeSurface.windowModeChanging(window);
+    }
+
+    public void onWindowSurfaceEvent(long window, int type) {
+        if (backend.activeSurface != null)
+            backend.activeSurface.onWindowEvent(window, type);
+    }
+    @Override
+    public GpuSampler createSampler(AddressMode u, AddressMode v, FilterMode min, FilterMode mag, int anisotropy, OptionalDouble maxLod) {
+        return backend.createSampler(u, v, min, mag, anisotropy, maxLod);
+    }
+    @Override
+    public GpuTexture createTexture(Supplier<String> label, int usage, GpuFormat format, int w, int h, int layers, int mips) {
+        return createTexture(label == null ? null : label.get(), usage, format, w, h, layers, mips);
+    }
+    @Override
+    public GpuTexture createTexture(String label, int usage, GpuFormat format, int w, int h, int layers, int mips) {
+        return backend.createTexture(label, usage, format, w, h, layers, mips);
+    }
+    @Override
+    public GpuTextureView createTextureView(GpuTexture texture) {
+        return createTextureView(texture, 0, texture.getMipLevels());
+    }
+    @Override
+    public GpuTextureView createTextureView(GpuTexture texture, int base, int count) {
+        return backend.createTextureView(texture, base, count);
+    }
+    public GpuBuffer createFenceRotatedBuffer(int usage, long size, NativeBuffer.WriteSource source) {
+        return backend.renderer.createFenceRotatedBuffer(usage, size, backend.encoder::writeStaging, source);
+    }
+    @Override
+    public GpuBuffer createBuffer(Supplier<String> label, int usage, long size) {
+        return backend.createBuffer(label, usage, size);
+    }
+    @Override
+    public GpuBuffer createBuffer(Supplier<String> label, int usage, ByteBuffer data) {
+        return backend.createBuffer(label, usage, data);
+    }
+    @Override
+    public List<String> getLastDebugMessages() {
+        return backend.getLastDebugMessages();
+    }
+    @Override
+    public boolean isDebuggingEnabled() {
+        return backend.isDebuggingEnabled();
+    }
+    @Override
+    public DeviceInfo getDeviceInfo() {
+        return backend.info;
+    }
+    @Override
+    public GpuQueryPool createTimestampQueryPool(int size) {
+        return backend.createTimestampQueryPool(size);
+    }
+    @Override
+    public CompletableFuture<CompiledRenderPipeline.Pending> compilePipeline(RenderPipeline pipeline, ShaderSource source, Executor executor) {
+        if (pipeline.getPolygonMode() == PolygonMode.WIREFRAME && !backend.info.features().wireframeFillMode()) {
+            LoggerFactory.getLogger("luciora").warn("Wireframe pipeline unavailable on this device: {}", pipeline.getLocation());
+            return CompletableFuture.completedFuture(CompiledRenderPipeline.Pending.NULL);
+        }
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                int pushBytes = pipeline.pushConstantSize();
+                if (pushBytes < 0 || pushBytes % 4 != 0 || pushBytes > backend.maxPushBytes)
+                    throw new IllegalArgumentException("Unsupported push constant range " + pushBytes);
+                var reload = ShaderOrigins.reload(source);
+                var packs = reload != null && reload.packs() != null ? reload.packs() : activePacks;
+                var prepared = programs.prepare(pipeline, source, packs);
+                return () -> {
+                    backend.renderer.checkOpen();
+                    var registry = reload != null && reload.packs() != null ? reload.pipelines() : compiledPipelines;
+                    try {
+                        return LucioraPipeline.register(backend.renderer, pipeline, prepared, (key, value) -> {
+                            var previous = registry.put(key, value);
+                            if (registry == compiledPipelines && (value.logicalTerrainIds || previous != null && previous.logicalTerrainIds)) refreshTerrainIds(); }, (key, value) -> {
+                            if (registry.remove(key, value) && registry == compiledPipelines && value.logicalTerrainIds) refreshTerrainIds(); });
+                    } catch (RuntimeException failure) {
+                        LoggerFactory.getLogger("luciora").error("Cannot register pipeline {}", pipeline.getLocation(), failure);
+                        return null;
+                    }
+                };
+            } catch (RuntimeException failure) {
+                LoggerFactory.getLogger("luciora").error("Cannot prepare pipeline {}", pipeline.getLocation(), failure);
+                return CompiledRenderPipeline.Pending.NULL;
+            }
+        }, executor);
+    }
+    public void drainClosedTerrain() {
+        if (terrain != null)
+            terrain.drainClosed(currentBatch());
+    }
+    public void retireTerrain() {
+        if (terrain != null)
+            terrain.retire(backend.renderer, currentBatch());
+        releaseFrameTargets();
+    }
+    private void releaseFrameTargets() {
+        frameTargets.values().forEach(WorldFrameTarget::release);
+        frameTargets.clear();
+    }
+    @Override
+    public void close() {
+        if (terrain != null)
+            terrain.close(backend.renderer);
+        releaseFrameTargets();
+        compiledPipelines.clear();
+        backend.close();
+    }
+}

@@ -9,8 +9,8 @@ VK_BINDING(0, 2) cbuffer SpriteAnimationInfo : register(b0, space2) {
     float2 Padding;
     int MipMapLevel;
 };
-#include "common/rn_target.hlsli"
-RN_DECLARE_DRAW_BASES
+#include "common/lc_target.hlsli"
+LC_DECLARE_DRAW_BASES
 #if ANIMATION == BLIT
 VK_BINDING(1, 2) Texture2D<float4> Sprite : register(t1, space2);
 VK_BINDING(2, 2) SamplerState SpriteState : register(s2, space2);
@@ -31,11 +31,11 @@ struct SpritePixel {
 
 [shader("vertex")]
 SpritePixel VSMain(uint vertex : SV_VertexID) {
-    vertex = rnApplyVertexBase(vertex);
+    vertex = lcApplyVertexBase(vertex);
     static const float2 corners[6] = {float2(0, 0), float2(1, 0), float2(0, 1), float2(0, 1), float2(1, 0), float2(1, 1)};
     float2 uv = corners[vertex & 7];
     SpritePixel output;
-    output.position = rnTargetClip(mul(ProjectionMatrix, mul(SpriteMatrix, float4(uv, 0, 1))));
+    output.position = lcTargetClip(mul(ProjectionMatrix, mul(SpriteMatrix, float4(uv, 0, 1))));
     output.uv = uv + Padding * (uv * 2 - 1);
 #if ANIMATION == INTERPOLATE
     output.progress = float(int(vertex) >> 3) / 1000.0;

@@ -1,4 +1,0 @@
-{
-    global: rn_*;
-    local: *;
-};

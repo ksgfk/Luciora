@@ -3,23 +3,23 @@ import groovy.json.JsonOutput
 // Native commands are explicit tasks; project sync never invokes CMake or downloads dependencies.
 def nativePython = localConfig('python', nativeWindows ? 'python' : 'python3')
 def nativeParallel = localConfig('parallel', '8')
-def nativeToolchain = rayniumNativeToolchain
+def nativeToolchain = lucioraNativeToolchain
 def radraySource = localConfig('radraySourceDir', null)
-def buildProfiler = providers.gradleProperty('raynium.build.profiler').getOrElse('false').toBoolean()
-def rayniumTestSystemProps = providers.systemPropertiesPrefixedBy('raynium.').get()
+def buildProfiler = providers.gradleProperty('luciora.build.profiler').getOrElse('false').toBoolean()
+def lucioraTestSystemProps = providers.systemPropertiesPrefixedBy('luciora.').get()
 def nativeScript = layout.projectDirectory.file('tools/native.py').asFile.absolutePath
 
 def radrayDir = file(radraySource ?: 'external/RadRay')
 def shaderPackResources = layout.buildDirectory.dir('generated/shader-pack')
 def shaderPackClasspath = files(shaderPackResources)
-def shaderPackAssetDir = 'assets/raynium/raynium/shaders'
-def defaultShaderPack = shaderPackResources.map { it.file("${shaderPackAssetDir}/default.rnsp") }
-def shaderPrograms = 'src/client/resources/assets/raynium/shaderpacks/srp-programs.json'
-def vanillaInputs = 'src/client/resources/assets/raynium/shaderpacks/vanilla-inputs.json'
+def shaderPackAssetDir = 'assets/luciora/luciora/shaders'
+def defaultShaderPack = shaderPackResources.map { it.file("${shaderPackAssetDir}/default.lcsp") }
+def shaderPrograms = 'src/client/resources/assets/luciora/shaderpacks/srp-programs.json'
+def vanillaInputs = 'src/client/resources/assets/luciora/shaderpacks/vanilla-inputs.json'
 def shaderPackTools = ['tools/native.py', 'tools/host_platform.py', 'tools/shader_pack.py']
 def generateShaderPack = tasks.register('generateShaderPack', Exec) {
     group = 'build'
-    description = 'Compile and validate the default shader pack for packaging, tests and Raynium launches'
+    description = 'Compile and validate the default shader pack for packaging, tests and Luciora launches'
     workingDir layout.projectDirectory.asFile
     commandLine nativePython, 'tools/shader_pack.py', 'build', '--output', defaultShaderPack.get().asFile,
         '--radray-source', radrayDir, '--parallel', nativeParallel, '--toolchain', nativeToolchain
@@ -29,8 +29,8 @@ def generateShaderPack = tasks.register('generateShaderPack', Exec) {
     inputs.property('nativeToolchain', nativeToolchain)
     inputs.files(fileTree('native') {
         include 'CMakeLists.txt', 'CMakePresets.json', 'CMakeUserPresets.json', 'cmake/**', 'radray.lock.json',
-            'shaders/**', 'tools/shader_pack.cpp', 'src/shader/**', 'include/raynium/shader/**',
-            'src/abi/exception.cpp', 'include/raynium/abi/exception.h'
+            'shaders/**', 'tools/shader_pack.cpp', 'src/shader/**', 'include/luciora/shader/**',
+            'src/abi/exception.cpp', 'include/luciora/abi/exception.h'
     })
     inputs.files(fileTree(radrayDir) {
         include 'CMakeLists.txt', 'cmake/**', 'modules/core/**', 'modules/gpu/**', 'modules/shader/**', 'tools/shader_worker/**', 'shaderlib/**',
@@ -39,7 +39,7 @@ def generateShaderPack = tasks.register('generateShaderPack', Exec) {
     outputs.file(defaultShaderPack)
 }
 
-loom.mods.named('raynium') { modFiles.from(shaderPackClasspath) }
+loom.mods.named('luciora') { modFiles.from(shaderPackClasspath) }
 tasks.named('test', Test) {
     dependsOn generateShaderPack
     classpath += shaderPackClasspath
@@ -59,13 +59,13 @@ tasks.register('verifyShaderPack', Exec) {
     inputs.files(shaderPackTools, defaultShaderPack, shaderPrograms, vanillaInputs)
 }
 tasks.named('processClientResources') {
-    exclude '**/*.rnsp'
+    exclude '**/*.lcsp'
     from(new File(radrayDir, 'shaderlib')) {
-        into 'assets/radray/raynium/shaders'
+        into 'assets/radray/luciora/shaders'
     }
     from('native/shaders/common') {
-        include 'per_view.hlsli', 'rn_target.hlsli'
-        into 'assets/raynium/raynium/shaders/common'
+        include 'per_view.hlsli', 'lc_target.hlsli'
+        into 'assets/luciora/luciora/shaders/common'
     }
 }
 
@@ -133,7 +133,7 @@ javaJar.configure {
 def nativeJar = layout.buildDirectory.file("libs/${base.archivesName.get()}-${project.version}-${nativePlatformId}.jar")
 tasks.register('packageNativeMod', Exec) {
     group = 'native'
-    description = 'Build and package the clean Release rayniumruntime DLL with the Loom mod JAR and native licenses'
+    description = 'Build and package the clean Release lucioraruntime DLL with the Loom mod JAR and native licenses'
     dependsOn javaJar, stageRelease
     workingDir layout.projectDirectory.asFile
     commandLine nativePython, nativeScript, 'package',
@@ -165,9 +165,9 @@ def buildFaultLayer = tasks.register('buildVulkanSurfaceTestLayer', Exec) {
 }
 
 def registerNativeTestPair = { String configuration, TaskProvider stageTask ->
-    def stageDir = rayniumNativeStageDir(configuration)
+    def stageDir = lucioraNativeStageDir(configuration)
     def triplet = nativeWindows ? "windows-x64-${nativeToolchain.replace('-', '')}" : "linux-x64-$nativeToolchain"
-    def queueGate = layout.buildDirectory.file("native/${triplet}/${configuration}/tests/${System.mapLibraryName('raynium_queue_gate')}").get().asFile
+    def queueGate = layout.buildDirectory.file("native/${triplet}/${configuration}/tests/${System.mapLibraryName('luciora_queue_gate')}").get().asFile
     def buildGate = registerNative("buildQueueGate${configuration}", 'queue-gate', configuration)
     buildGate.configure { dependsOn stageTask }
     def faultName = "vulkanSurfaceTest${configuration}"
@@ -185,14 +185,14 @@ def registerNativeTestPair = { String configuration, TaskProvider stageTask ->
         reports.html.outputLocation = layout.buildDirectory.dir("reports/tests/${faultName}")
         reports.junitXml.outputLocation = layout.buildDirectory.dir("test-results/${faultName}")
         binaryResultsDirectory = layout.buildDirectory.dir("test-results/${faultName}/binary")
-        rayniumTestSystemProps.each { key, value -> systemProperty key, value }
+        lucioraTestSystemProps.each { key, value -> systemProperty key, value }
         systemProperty 'junit.jupiter.execution.parallel.enabled', 'false'
-        systemProperty 'raynium.rhi.validation', 'true'
-        systemProperty 'raynium.native.dir', stageDir
-        systemProperty 'raynium.test.queue-gate', queueGate.absolutePath
-        systemProperty 'raynium.test.surface-layer', new File(faultLayerDir, layerLibrary).absolutePath
+        systemProperty 'luciora.rhi.validation', 'true'
+        systemProperty 'luciora.native.dir', stageDir
+        systemProperty 'luciora.test.queue-gate', queueGate.absolutePath
+        systemProperty 'luciora.test.surface-layer', new File(faultLayerDir, layerLibrary).absolutePath
         environment 'VK_ADD_LAYER_PATH', faultLayerDir.absolutePath
-        environment 'VK_INSTANCE_LAYERS', 'VK_LAYER_RAYNIUM_surface_test'
+        environment 'VK_INSTANCE_LAYERS', 'VK_LAYER_LUCIORA_surface_test'
         outputs.upToDateWhen { false }
         outputs.cacheIf { false }
     }
@@ -211,11 +211,11 @@ def registerNativeTestPair = { String configuration, TaskProvider stageTask ->
         reports.html.outputLocation = layout.buildDirectory.dir("reports/tests/${testName}")
         reports.junitXml.outputLocation = layout.buildDirectory.dir("test-results/${testName}")
         binaryResultsDirectory = layout.buildDirectory.dir("test-results/${testName}/binary")
-        rayniumTestSystemProps.each { key, value -> systemProperty key, value }
+        lucioraTestSystemProps.each { key, value -> systemProperty key, value }
         systemProperty 'junit.jupiter.execution.parallel.enabled', 'false'
-        systemProperty 'raynium.native.dir', stageDir
+        systemProperty 'luciora.native.dir', stageDir
         // GPU/driver state is external to Gradle's inputs; explicit invocations always run.
-        systemProperty 'raynium.test.queue-gate', queueGate.absolutePath
+        systemProperty 'luciora.test.queue-gate', queueGate.absolutePath
         outputs.upToDateWhen { false }
         outputs.cacheIf { false }
     }
@@ -253,7 +253,7 @@ abstract class WriteLaunchSpecTask extends DefaultTask {
     abstract ConfigurableFileCollection getClientRuntimeClasspath()
 
     @Input
-    abstract ListProperty<String> getRayniumModPaths()
+    abstract ListProperty<String> getLucioraModPaths()
 
     @Input
     abstract ListProperty<String> getHarnessModPaths()
@@ -306,9 +306,9 @@ abstract class WriteLaunchSpecTask extends DefaultTask {
             commonProgramArgs.add(minecraftVersion.get())
         }
 
-        def rayniumPaths = rayniumModPaths.get().collect { new File(it).toPath().toAbsolutePath().normalize().toString() }
+        def lucioraPaths = lucioraModPaths.get().collect { new File(it).toPath().toAbsolutePath().normalize().toString() }
         def harnessPaths = harnessModPaths.get().collect { new File(it).toPath().toAbsolutePath().normalize().toString() }
-        def excluded = new HashSet<String>(rayniumPaths)
+        def excluded = new HashSet<String>(lucioraPaths)
         excluded.addAll(harnessPaths)
 
         def baseClasspath = new ArrayList<String>()
@@ -333,8 +333,8 @@ abstract class WriteLaunchSpecTask extends DefaultTask {
         spec.put('commonProgramArgs', commonProgramArgs)
         spec.put('baseClasspath', baseClasspath)
         spec.put('mods', [
-            raynium: rayniumPaths,
-            rayniumHarness: harnessPaths
+            luciora: lucioraPaths,
+            lucioraHarness: harnessPaths
         ])
         spec.put('nativeStageDirs', [
             Debug: debugStageDir.get(),
@@ -356,11 +356,11 @@ tasks.register('writeLaunchSpec', WriteLaunchSpecTask) {
     minecraftVersion = project.minecraft_version.toString()
     launchConfigFile = layout.projectDirectory.file('.gradle/loom-cache/launch.cfg')
     clientRuntimeClasspath.from(sourceSets.client.runtimeClasspath)
-    rayniumModPaths = (sourceSets.main.output.files + sourceSets.client.output.files + shaderPackClasspath.files)
+    lucioraModPaths = (sourceSets.main.output.files + sourceSets.client.output.files + shaderPackClasspath.files)
         .collect { it.absolutePath }
     harnessModPaths = sourceSets.harness.output.files.collect { it.absolutePath }
-    debugStageDir = rayniumNativeStageDir('Debug')
-    releaseStageDir = rayniumNativeStageDir('Release')
+    debugStageDir = lucioraNativeStageDir('Debug')
+    releaseStageDir = lucioraNativeStageDir('Release')
     getNativeToolchain().set(nativeToolchain)
     outputFile = layout.buildDirectory.file('native/launch-spec.json')
 }

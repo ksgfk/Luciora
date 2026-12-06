@@ -21,7 +21,7 @@ from benchmark import (
     read_json,
     terminate_process_tree,
     write_json,
-    write_raynium_config,
+    write_luciora_config,
 )
 
 
@@ -48,20 +48,20 @@ def build_gradle_args(modes, configuration):
 
 def build_validation_command(spec, game, scenes_path, mode, configuration, *, tracy_images=False,
                              in_place_world=False, classpath_argfile=None):
-    is_raynium = mode != 'reference'
-    extra_system_properties = {'raynium.validation.config': str(scenes_path)}
+    is_luciora = mode != 'reference'
+    extra_system_properties = {'luciora.validation.config': str(scenes_path)}
     if in_place_world:
         extra_system_properties['MC_DEBUG_ENABLED'] = 'true'
         extra_system_properties['MC_DEBUG_DONT_SAVE_WORLD'] = 'true'
-    extra_program_args = ['--gameDir', str(game), '--username', 'RayniumTest', '--quickPlaySingleplayer', 'validation']
-    backend = 'RAYNIUM_' + mode.upper() if is_raynium else 'VULKAN'
+    extra_program_args = ['--gameDir', str(game), '--username', 'LucioraTest', '--quickPlaySingleplayer', 'validation']
+    backend = 'LUCIORA_' + mode.upper() if is_luciora else 'VULKAN'
     extra_program_args.extend(['--graphicsBackend', backend])
     if tracy_images:
         extra_program_args.append('--tracy')
     return build_jvm_launch_command(
         spec,
-        include_raynium=is_raynium,
-        native_config=configuration if is_raynium else None,
+        include_luciora=is_luciora,
+        native_config=configuration if is_luciora else None,
         extra_system_properties=extra_system_properties,
         extra_program_args=extra_program_args,
         classpath_argfile=classpath_argfile,
@@ -126,7 +126,7 @@ def capture_session(world, options, scenes, output, mode, configuration, validat
         for jar in mod_jars:
             shutil.copyfile(jar, mods / jar.name)
     if mode != 'reference':
-        write_raynium_config(game, rhi_validation=validation, terrain_submission='auto', render_pipeline=render_pipeline)
+        write_luciora_config(game, rhi_validation=validation, terrain_submission='auto', render_pipeline=render_pipeline)
     scenes_copy = session / 'scenes.json'
     shutil.copyfile(scenes, scenes_copy)
     command = build_validation_command(
@@ -294,7 +294,7 @@ def main():
     parser.add_argument('--modes', nargs='+', choices=['reference', *supported_backends()], default=['reference', *supported_backends()])
     parser.add_argument('--configuration', choices=['Debug', 'Release'], default='Debug')
     parser.add_argument('--mod', type=Path, action='append', default=[], help='Install this Fabric mod JAR in each isolated game directory')
-    parser.add_argument('--render-pipeline', choices=['raynium:vanilla', 'raynium:test_urp'])
+    parser.add_argument('--render-pipeline', choices=['luciora:vanilla', 'luciora:test_urp'])
     parser.add_argument('--no-validation', action='store_true')
     parser.add_argument('--tracy-images', action='store_true', help='Exercise explicit Minecraft Tracy image capture')
     parser.add_argument('--compare-only', action='store_true')

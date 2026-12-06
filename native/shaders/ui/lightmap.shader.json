@@ -1,8 +1,8 @@
 {
-  "id": "raynium:lightmap",
-  "tags": { "raynium:draw_bases": "d3d12" },
+  "id": "luciora:lightmap",
+  "tags": { "luciora:draw_bases": "d3d12" },
   "passes": [{
-    "lightMode": "raynium:immediate",
+    "lightMode": "luciora:immediate",
     "source": "ui/lightmap.hlsl",
     "minecraftField": "LIGHTMAP"
   }],

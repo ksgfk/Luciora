@@ -1,0 +1,702 @@
+#pragma once
+
+#include <stdint.h>
+#include <stddef.h>
+
+#if !defined(_WIN32)
+#define LUCIORA_API __attribute__((visibility("default")))
+#elif defined(LUCIORA_RUNTIME_EXPORTS)
+#define LUCIORA_API __declspec(dllexport)
+#else
+#define LUCIORA_API __declspec(dllimport)
+#endif
+#define LC_ABI_VERSION 41u
+
+// Every enum occupies the same 32-bit slot in C, C++ and FFM.
+#ifdef __cplusplus
+#define LC_ENUM(name) enum name : uint32_t
+#define LC_NOEXCEPT noexcept
+#else
+#define LC_ENUM(name)      \
+    typedef uint32_t name; \
+    enum name##_values
+#define LC_NOEXCEPT
+#endif
+LC_ENUM(lc_status){
+    LC_STATUS_OK = 0,
+    LC_STATUS_FAILED = 1};
+
+LC_ENUM(lc_backend){
+    LC_BACKEND_D3D12 = 1,
+    LC_BACKEND_VULKAN = 2};
+
+LC_ENUM(lc_env_flags){
+    LC_ENV_VALIDATION = 1u,
+    LC_ENV_SINGLE_THREAD = 2u};
+
+LC_ENUM(lc_device_features){
+    LC_DEVICE_WIREFRAME = 1u,
+    LC_DEVICE_INDIRECT_DRAW = 2u,
+    LC_DEVICE_INDIRECT_FIRST_INSTANCE = 4u,
+    LC_DEVICE_TIMESTAMP_QUERIES = 8u,
+    LC_DEVICE_PERSISTENT_MAPPING = 16u,
+    LC_DEVICE_NARROW_QUADRILATERAL_LINES = 32u,
+    LC_DEVICE_LOW_LATENCY = 64u};
+
+// Zero selects auto. Forced direct and indirect are mutually exclusive.
+LC_ENUM(lc_renderer_flags){
+    LC_RENDERER_DIRECT = 1,
+    LC_RENDERER_INDIRECT = 2};
+
+LC_ENUM(lc_pixel_format){
+    LC_PIXEL_RGBA8 = 0,
+    LC_PIXEL_R8 = 1,
+    LC_PIXEL_RGBA16F = 2,
+    LC_PIXEL_RGBA32F = 3,
+    LC_PIXEL_DEPTH32F = 4,
+    LC_PIXEL_R8_SNORM = 5,
+    LC_PIXEL_RG8_UNORM = 6,
+    LC_PIXEL_RG8_SNORM = 7,
+    LC_PIXEL_RGBA8_SNORM = 8,
+    LC_PIXEL_R16_UNORM = 9,
+    LC_PIXEL_R16_SNORM = 10,
+    LC_PIXEL_RG16_UNORM = 11,
+    LC_PIXEL_RG16_SNORM = 12,
+    LC_PIXEL_RGBA16_UNORM = 13,
+    LC_PIXEL_RGBA16_SNORM = 14,
+    LC_PIXEL_R8_UINT = 15,
+    LC_PIXEL_R8_SINT = 16,
+    LC_PIXEL_RG8_UINT = 17,
+    LC_PIXEL_RG8_SINT = 18,
+    LC_PIXEL_RGBA8_UINT = 19,
+    LC_PIXEL_RGBA8_SINT = 20,
+    LC_PIXEL_R16_UINT = 21,
+    LC_PIXEL_R16_SINT = 22,
+    LC_PIXEL_RG16_UINT = 23,
+    LC_PIXEL_RG16_SINT = 24,
+    LC_PIXEL_RGBA16_UINT = 25,
+    LC_PIXEL_RGBA16_SINT = 26,
+    LC_PIXEL_R32_UINT = 27,
+    LC_PIXEL_R32_SINT = 28,
+    LC_PIXEL_RG32_UINT = 29,
+    LC_PIXEL_RG32_SINT = 30,
+    LC_PIXEL_RGBA32_UINT = 31,
+    LC_PIXEL_RGBA32_SINT = 32,
+    LC_PIXEL_R16_FLOAT = 33,
+    LC_PIXEL_RG16_FLOAT = 34,
+    LC_PIXEL_R32_FLOAT = 35,
+    LC_PIXEL_RG32_FLOAT = 36,
+    LC_PIXEL_RGB10A2_UNORM = 37,
+    LC_PIXEL_RGB10A2_UINT = 38,
+    LC_PIXEL_RG11B10_FLOAT = 39,
+    LC_PIXEL_D32_FLOAT_S8_UINT = 40,
+    LC_PIXEL_D24_UNORM_S8_UINT = 41,
+    LC_PIXEL_D16_UNORM = 42};
+
+LC_ENUM(lc_texture_flags){
+    LC_TEXTURE_CUBE = 1,
+    LC_TEXTURE_ATTACHMENT = 2,
+    LC_TEXTURE_READBACK = 4,
+    LC_TEXTURE_FRAME_LOCAL = 8};
+
+LC_ENUM(lc_buffer_usage){
+    LC_BUFFER_MAP_READ = 1,
+    LC_BUFFER_MAP_WRITE = 2,
+    LC_BUFFER_CLIENT_STORAGE = 4,
+    LC_BUFFER_COPY_DST = 8,
+    LC_BUFFER_COPY_SRC = 16,
+    LC_BUFFER_VERTEX = 32,
+    LC_BUFFER_INDEX = 64,
+    LC_BUFFER_UNIFORM = 128,
+    LC_BUFFER_TEXEL = 256,
+    LC_BUFFER_INDIRECT = 512,
+    LC_BUFFER_FENCE_ROTATED = 1024};
+
+// IDs are nonzero and scoped to the frame epoch.
+LC_ENUM(lc_material_mode){
+    LC_MATERIAL_OPAQUE = 0,
+    LC_MATERIAL_CUTOUT = 1,
+    LC_MATERIAL_TRANSLUCENT = 2};
+
+LC_ENUM(lc_terrain_mesh_layout_flags){
+    LC_TERRAIN_LAYOUT_FINITE_BOUNDS = 1u,
+    LC_TERRAIN_LAYOUT_WIREFRAME_GROUPS = 2u,
+    // For CUTOUT, counts describe contiguous source-order runs. Bits [8,29) name each run's face (0..6).
+    LC_TERRAIN_LAYOUT_ORDERED_RANGES = 4u,
+    // Position is an exactly representable float16x4, followed by the original color, UV and light.
+    LC_TERRAIN_LAYOUT_COMPACT_POSITION = 8u,
+    // Three bits per source-order quad. Used only for unchanged, back-face-culled CUTOUT draws.
+    LC_TERRAIN_LAYOUT_CUTOUT_FACES = 16u};
+
+LC_ENUM(lc_frame_flags){
+    LC_FRAME_RGSS = 1,
+    LC_FRAME_IMPROVED_TRANSPARENCY = 4,
+    LC_FRAME_WIREFRAME = 128,
+    LC_FRAME_REUSE_VISIBLE = 256,
+    LC_FRAME_REUSE_INSTANCES = 512,
+    LC_FRAME_INSTANCE_POOL = 1024,
+    // One bit per layer whose vertex shader can move geometry outside the baked face bounds.
+    LC_FRAME_TERRAIN_COMPAT_SOLID = 2048,
+    LC_FRAME_TERRAIN_COMPAT_CUTOUT = 4096,
+    LC_FRAME_TERRAIN_COMPAT_TRANSLUCENT = 8192,
+    LC_FRAME_TERRAIN_VISIBLE_IDS = 16384,
+    LC_FRAME_TERRAIN_LOGICAL_SOLID = 32768,
+    LC_FRAME_TERRAIN_LOGICAL_CUTOUT = 65536,
+    LC_FRAME_TERRAIN_LOGICAL_TRANSLUCENT = 131072};
+
+// Column-major shader constants in common/per_view.hlsli.
+LC_ENUM(lc_world_view_flags){
+    LC_WORLD_VIEW_SKY = 1,
+    LC_WORLD_VIEW_OIT = 2,
+    LC_WORLD_VIEW_WATER = 4,
+    LC_WORLD_VIEW_OUTLINE = 8,
+    LC_WORLD_VIEW_GIZMO_DEPTH = 16,
+    LC_WORLD_VIEW_CLOUDS = 32,
+    LC_WORLD_VIEW_WIREFRAME = 64};
+
+LC_ENUM(lc_world_frame_flags){
+    LC_WORLD_CLEAR = 1,
+    LC_WORLD_SKY = 2,
+    LC_WORLD_MAIN = 4};
+
+LC_ENUM(lc_world_attachment){
+    LC_WORLD_DEPTH_BOUNDS,
+    LC_WORLD_DEPTH_BOUNDS_CULLED,
+    LC_WORLD_TRANSMITTANCE_0,
+    LC_WORLD_TRANSMITTANCE_1,
+    LC_WORLD_ACCUMULATION,
+    LC_WORLD_CLOUD_DEPTH,
+    LC_WORLD_WATER_DEPTH,
+    LC_WORLD_GIZMO_DEPTH,
+    LC_WORLD_ENTITY_OUTLINE,
+    LC_WORLD_ATTACHMENT_COUNT};
+
+LC_ENUM(lc_world_instance_domain){
+    LC_WORLD_ENTITY,
+    LC_WORLD_PARTICLE,
+    LC_WORLD_SHADOW};
+
+LC_ENUM(lc_world_item_kind){
+    LC_WORLD_DYNAMIC_DRAW,
+    LC_WORLD_INSTANCE_BATCH};
+
+LC_ENUM(lc_world_draw_origin){
+    LC_WORLD_ORIGIN_NATIVE,
+    LC_WORLD_ORIGIN_VANILLA,
+    LC_WORLD_ORIGIN_OVERRIDDEN_VANILLA,
+    LC_WORLD_ORIGIN_CUSTOM};
+
+LC_ENUM(lc_batch_flags){
+    LC_BATCH_MEASURE = 1,
+    LC_BATCH_BORROW_POOLED = 2};
+
+LC_ENUM(lc_submit_flags){
+    LC_SUBMIT_FLAG_DEVICE_LOST = 1u,
+    LC_SUBMIT_FLAG_TERMINAL_ERROR = 2u};
+
+LC_ENUM(lc_telemetry_flags){
+    LC_TELEMETRY_HAS_GPU_NS = 1,
+    LC_TELEMETRY_HAS_DRIVER_LATENCY = 2};
+
+typedef struct lc_runtime lc_runtime;
+typedef struct lc_renderer lc_renderer;
+typedef struct lc_texture lc_texture;
+typedef struct lc_buffer lc_buffer;
+typedef struct lc_pipeline lc_pipeline;
+typedef struct lc_query_pool lc_query_pool;
+
+// Strings are UTF-8, zero-terminated and stored inline; no allocation crosses this ABI.
+typedef struct lc_abi_info {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    uint32_t pointer_size;
+    uint32_t flags;  // bit 0: dirty RadRay; bit 1: static CRT; bit 2: mimalloc enabled.
+    char build_id[72];
+    char radray_commit[48];
+    char configuration[16];
+    char platform[24];
+    char toolchain[64];
+} lc_abi_info;
+
+typedef struct lc_env_desc {
+    uint32_t struct_size;
+    lc_backend backend;
+    lc_env_flags flags;
+    // Borrowed absolute UTF-8 path to the shader worker; DXC resides in its directory.
+    const char* compiler_worker_path;
+} lc_env_desc;
+
+LC_ENUM(lc_surface_type){
+    LC_SURFACE_NONE = 0,
+    LC_SURFACE_WIN32 = 1,
+    LC_SURFACE_WAYLAND = 3,
+    LC_SURFACE_XLIB = 4};
+
+typedef struct lc_surface_handle {
+    lc_surface_type surface_type;
+    uint32_t reserved;
+    uint64_t display, window;
+} lc_surface_handle;
+
+LC_ENUM(lc_surface_state_flags){
+    LC_SURFACE_STATE_VISIBLE = 1u,
+    LC_SURFACE_STATE_VSYNC = 2u,
+    LC_SURFACE_STATE_ALLOW_TEARING = 4u,
+    LC_SURFACE_STATE_RECREATE = 8u,
+    LC_SURFACE_STATE_HIDDEN = 16u,
+    LC_SURFACE_STATE_LOW_LATENCY = 32u,
+    LC_SURFACE_STATE_DISABLE_PACING = 64u,
+    LC_SURFACE_STATE_REFLEX = 128u,
+    LC_SURFACE_STATE_REFLEX_BOOST = 256u};
+
+LC_ENUM(lc_latency_marker){
+    LC_LATENCY_SIMULATION_START, LC_LATENCY_SIMULATION_END, LC_LATENCY_RENDER_SUBMIT_START, LC_LATENCY_RENDER_SUBMIT_END,
+    LC_LATENCY_PRESENT_START, LC_LATENCY_PRESENT_END, LC_LATENCY_INPUT_SAMPLE, LC_LATENCY_TRIGGER_FLASH};
+
+LC_ENUM(lc_pacing_flags){LC_PACING_REFLEX_SLEPT = 1u};
+
+typedef struct lc_pacing_result {
+    uint64_t frame_id;
+    uint32_t flags, reserved;
+} lc_pacing_result;
+
+typedef struct lc_surface_state {
+    uint32_t width, height, flags, back_buffer_count;  // 0 selects the RadRay default; manual values are 2 and 3.
+    uint32_t minimum_interval_us;
+} lc_surface_state;
+
+typedef struct lc_runtime_desc {
+    uint32_t struct_size, reserved;
+    lc_surface_handle compatible_surface;
+} lc_runtime_desc;
+
+typedef struct lc_device_info {
+    uint32_t struct_size;
+    lc_backend backend;
+    uint32_t device_type, vendor_id;  // 0 unknown, 1 integrated, 2 discrete, 3 software.
+    uint64_t uniform_offset_alignment;
+    uint32_t max_texture_size, max_color_attachments;
+    float max_anisotropy;
+    uint32_t flags;  // Bit 0: active renderer has the optional terrain wireframe pipelines.
+    char name[256], vendor[64], driver[128];
+    uint64_t max_buffer_size, max_uniform_buffer_range, max_storage_buffer_range;
+    uint64_t storage_offset_alignment, texel_offset_alignment, buffer_copy_offset_alignment, texture_placement_alignment;
+    uint32_t texture_pitch_alignment, max_texture_1d, max_texture_3d, max_array_layers;
+    uint32_t max_vertex_bindings, max_push_constant_bytes, max_draw_indirect_count, timestamp_valid_bits;
+    uint64_t timestamp_frequency;
+    double timestamp_period_ns;
+    uint64_t host_coherent_atom_size;
+} lc_device_info;
+
+// Pack bytes are borrowed only during lc_create_renderer; no pointer is retained.
+typedef struct lc_renderer_desc {
+    uint32_t struct_size, flags;
+    const void* shader_pack;
+    uint64_t shader_pack_size;
+} lc_renderer_desc;
+
+typedef struct lc_shader_source {
+    const char* logical_name;
+    const uint8_t* data;
+    uint64_t size;
+} lc_shader_source;
+
+typedef struct lc_shader_pack_compile_desc {
+    uint32_t struct_size;
+    uint32_t source_count;
+    const char* descriptor_json;
+    const lc_shader_source* sources;
+    const char* const* include_dirs;
+    uint32_t include_count;
+    uint32_t reserved;
+    const char* output_path;  // Caller-owned temporary file, published after success.
+} lc_shader_pack_compile_desc;
+
+typedef struct lc_shader_pack_bytes {
+    const void* data;
+    uint64_t size;
+} lc_shader_pack_bytes;
+
+typedef struct lc_pipeline_desc {
+    uint32_t struct_size, word_count;
+    const char* program;
+    const uint32_t* words;
+    /* When material and both pack fields are zero, resolve program from the immutable default pack. */
+    const void* shader_pack;
+    uint64_t shader_pack_size;
+    uint64_t material;
+    const char* light_mode;
+    const char* variant;
+    uint64_t keyword_mask;
+    lc_pipeline* world_source;
+} lc_pipeline_desc;
+
+typedef struct lc_texture_desc {
+    uint32_t struct_size, width, height, mip_levels;
+    lc_pixel_format format;
+    uint32_t array_layers, flags, reserved;
+} lc_texture_desc;
+
+typedef struct lc_texture_upload_desc {
+    uint32_t struct_size, mip_level;
+    lc_texture* texture;
+    uint32_t x, y, width, height, row_pitch, array_layer;
+    const void* pixels;
+    uint64_t byte_size;
+} lc_texture_upload_desc;
+
+typedef struct lc_texture_sampling {
+    uint32_t base_mip, mip_count;
+    float max_lod;
+    uint32_t max_anisotropy;
+} lc_texture_sampling;
+
+typedef struct lc_buffer_desc {
+    uint32_t struct_size, usage;
+    uint64_t size;
+    const void* initial;
+} lc_buffer_desc;
+
+typedef struct lc_buffer_result {
+    lc_buffer* buffer;
+    void* mapped;
+} lc_buffer_result;
+
+typedef struct lc_mapped_range {
+    lc_buffer* buffer;
+    uint64_t offset, length;
+} lc_mapped_range;
+
+typedef struct lc_terrain_mesh_layout {
+    uint32_t group_quad_counts[7];
+    uint32_t flags;
+    float minimum[3];
+    float maximum[3];
+    const uint8_t* original_quad_groups;
+    uint32_t original_quad_groups_bytes;
+    uint32_t reserved;
+} lc_terrain_mesh_layout;
+
+typedef struct lc_mesh_update {
+    uint64_t id;
+    const void* vertices;
+    uint32_t vertex_count;
+    lc_material_mode layer;
+    const lc_terrain_mesh_layout* layout;
+} lc_mesh_update;
+
+typedef struct lc_index_update {
+    uint64_t mesh_id;
+    const void* indices;
+    uint32_t count, index_stride;  // 0 and 4 select 32-bit, 2 selects 16-bit.
+} lc_index_update;
+
+typedef struct lc_instance {
+    int32_t origin[3];
+    uint32_t fade_start_ms;
+} lc_instance;
+
+// UINT32_MAX requests all groups; explicit masks intersect native conservative face culling.
+typedef struct lc_visible_item {
+    uint64_t mesh;
+    uint32_t element_mask, sort_key, first_instance, instance_count;
+} lc_visible_item;
+
+// With LC_FRAME_TERRAIN_VISIBLE_IDS the visible array is followed by one ID pair per item. UINT32_MAX first_instance marks a section with no current MC draw.
+typedef struct lc_terrain_draw_ids {
+    uint32_t base_vertex, first_instance;
+} lc_terrain_draw_ids;
+
+typedef struct lc_terrain_view_desc {
+    uint32_t struct_size, flags;
+    uint64_t epoch, output_sequence;
+    const lc_index_update* indices;
+    const lc_mesh_update* meshes;
+    const uint64_t* removed_meshes;
+    const lc_visible_item* visible;
+    const lc_instance* instances;
+    uint32_t index_count, mesh_count, removed_mesh_count, visible_count, instance_count;
+    float projection[16], view[16];
+    int32_t camera_block[3];
+    float camera_fraction[3], fog_color[4], fog_distances[4];
+    uint64_t visible_version, origins_version, instances_version;
+    // In pool mode instances[i] replaces instance_slots[i]. A zero base resets the view's table.
+    const uint32_t* instance_slots;
+    uint32_t instance_capacity, instance_reserved;
+    uint64_t instance_base_version;
+    uint32_t fade_now_ms, fade_duration_ms;
+} lc_terrain_view_desc;
+
+typedef struct lc_world_state {
+    float projection[16], view_rotation[16], inverse_view_rotation[16];
+    int32_t camera_block[3];
+    uint32_t flags;
+    float camera_fraction[3], partial_tick;
+    float fog_color[4], fog_distances[4], clear_color[4], sky_angles[4], weather[4], relative_border[4];
+    uint32_t cloud_color, border_tint, cloud_range, weather_radius;
+    float sky_color_flash[4];
+} lc_world_state;
+
+typedef struct lc_world_rect {
+    int32_t x, y;
+    uint32_t width, height;
+} lc_world_rect;
+
+typedef struct lc_world_target {
+    lc_texture* texture;
+    uint32_t mip, layer;
+} lc_world_target;
+
+typedef struct lc_world_binding {
+    uint64_t resource, offset, size;
+    uint8_t kind, format;
+    uint16_t slot;
+    uint32_t routing;
+    lc_texture_sampling sampling;
+} lc_world_binding;
+
+typedef struct lc_world_bindings {
+    const lc_world_binding* entries;
+    const uint8_t* push;
+    uint32_t count, push_bytes;
+} lc_world_bindings;
+
+typedef struct lc_world_dynamic_draw {
+    lc_pipeline* pipeline;
+    lc_world_bindings bindings;
+    lc_world_rect scissor;
+    uint32_t kind, count, instances, first, first_instance;
+    int32_t base_vertex;
+} lc_world_dynamic_draw;
+
+typedef struct lc_world_mesh_run {
+    int32_t mesh_id;
+    uint32_t first_instance, instance_count, reserved;
+} lc_world_mesh_run;
+
+typedef struct lc_world_instance_batch {
+    lc_pipeline* pipeline;
+    lc_world_bindings bindings;
+    lc_world_rect scissor;
+    const lc_world_mesh_run* runs;
+    uint64_t upload_offset;
+    uint32_t run_count, instance_count, instance_stride;
+    lc_world_instance_domain domain;
+    uint32_t oit_stage_mask, reserved;
+} lc_world_instance_batch;
+
+// The order of entries within one queue is the order in which they were collected.
+typedef struct lc_ordered_world_item {
+    lc_world_item_kind kind;
+    uint32_t index, queue;
+    lc_world_draw_origin origin;
+} lc_ordered_world_item;
+
+typedef struct lc_world_terrain_sampler {
+    lc_texture* texture;
+    lc_texture_sampling sampling;
+    uint32_t sampler_flags, reserved;
+} lc_world_terrain_sampler;
+
+// Indexed by terrain stage (solid, cutout, translucent and the three OIT stages).
+typedef struct lc_world_terrain_override {
+    lc_pipeline* pipeline;
+    lc_world_bindings bindings;
+} lc_world_terrain_override;
+
+typedef struct lc_world_terrain {
+    lc_world_terrain_sampler atlas, light;
+    lc_world_terrain_override stages[6];
+    uint32_t view_index, stage_mask;
+    lc_world_rect scissor;
+} lc_world_terrain;
+
+typedef struct lc_world_helper_pass {
+    lc_pipeline* pipeline;
+    lc_world_bindings bindings;
+} lc_world_helper_pass;
+
+typedef struct lc_world_helpers {
+#ifdef __cplusplus
+    using Pass = lc_world_helper_pass;
+#endif
+    lc_world_helper_pass blit_depth;
+    lc_world_helper_pass blit_depth_during_depth_bounds;
+    lc_world_helper_pass blit_depth_bounds;
+    lc_world_helper_pass oit_depth_bounds_cull;
+    lc_world_helper_pass oit_composite;
+    lc_world_helper_pass integrate_depth;
+} lc_world_helpers;
+
+typedef struct lc_world_frame_desc {
+    uint32_t struct_size, flags;
+    lc_world_rect area;
+    lc_world_target color, depth;
+    lc_world_target attachments[LC_WORLD_ATTACHMENT_COUNT];
+    lc_world_helpers helpers;
+    const lc_world_state* view;
+    const lc_world_terrain* terrain;
+    const lc_world_dynamic_draw* draws;
+    const lc_world_instance_batch* instances;
+    const lc_ordered_world_item* items;
+    uint32_t draw_count, instance_count, item_count, reserved;
+} lc_world_frame_desc;
+
+typedef struct lc_timestamp_write {
+    lc_query_pool* pool;
+    uint32_t slot, reserved;
+} lc_timestamp_write;
+
+typedef struct lc_query_sample {
+    uint64_t sequence, ticks;
+} lc_query_sample;  // Zero sequence denotes an unavailable slot.
+
+typedef struct lc_batch_desc {
+    uint32_t struct_size, flags;
+    lc_surface_state surface;
+    const void* commands;
+    uint64_t command_bytes;
+    const void* uploads;
+    uint64_t upload_bytes;
+    const void* instance_uploads;
+    uint64_t instance_upload_bytes;
+    const lc_mapped_range* dirty_ranges;
+    uint32_t dirty_count, reserved;
+    const lc_terrain_view_desc* views;
+    uint32_t view_count, view_reserved;
+    const lc_timestamp_write* queries;
+    uint32_t query_count, query_reserved;
+    const lc_world_frame_desc* worlds;
+    uint32_t world_count, world_reserved;
+    uint64_t host_submit_ns;  // Optional host monotonic timestamp at entry, for measured batches.
+    uint64_t latency_frame_id;  // Input frame associated with the presentation batch, zero if absent.
+} lc_batch_desc;
+
+typedef struct lc_wait_result {
+    uint64_t consumed_sequence, submitted_sequence, completed_sequence, presented_frames;
+    uint32_t flags, reserved;
+} lc_wait_result;
+
+typedef struct lc_submit_result {
+    uint64_t sequence;
+    lc_wait_result progress;
+} lc_submit_result;
+
+// Opt-in measurement: completed GPU sequence/time, current wait/prepare/RDG/present wall times, all nanoseconds.
+typedef struct lc_frame_metrics {
+    uint64_t terrain_upload_bytes, texture_upload_bytes, scene_upload_bytes;
+    uint64_t terrain_records, terrain_calls, scene_calls, bind_calls;
+    uint64_t vertex_capacity, index_capacity, geometry_allocated;
+    uint64_t slot_index, linear_initial_bytes, linear_overflow_calls, linear_overflow_bytes, scratch_growth_calls, scratch_growth_bytes;
+    uint64_t staging_used, staging_capacity, dynamic_used, dynamic_capacity;
+} lc_frame_metrics;
+
+typedef struct lc_batch_telemetry {
+    uint64_t sequence;
+    uint32_t flags, reserved;
+    uint64_t gpu_ns, wait_ns, prepare_ns, rdg_ns, present_ns;
+    lc_frame_metrics metrics;
+    uint64_t host_present_start_ns;  // Successful Present call entry on the host clock, or zero.
+    uint64_t driver_render_queue_ns, driver_pc_latency_ns;
+} lc_batch_telemetry;
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+LUCIORA_API uint32_t lc_get_abi_version(void) LC_NOEXCEPT;
+
+// Status-returning calls return only OK/FAILED; failures are logged where detected.
+// Internal invariant violations and unexpected C++ exceptions log and abort.
+// Query failure leaves info unchanged.
+LUCIORA_API lc_status lc_query_abi(lc_abi_info* info, uint32_t capacity) LC_NOEXCEPT;
+
+// One environment per loaded library. Duplicate initialization fails without changing it.
+// Creates no GPU device. D3D12 validation requires initialization before host graphics.
+// All lifecycle calls are serialized on the environment's initializing thread.
+LUCIORA_API lc_status lc_init_env(const lc_env_desc* desc) LC_NOEXCEPT;
+
+// Fails and preserves the environment while a runtime is live. Uninitialized is OK.
+// Success releases the factory/instance, but does not disable the D3D12 debug layer.
+// Destroy the environment before unloading this library.
+LUCIORA_API lc_status lc_destroy_env(void) LC_NOEXCEPT;
+
+// Requires an initialized environment; at most one runtime may be active.
+// Creation failure preserves the environment; runtime destruction allows recreation.
+// Inputs are borrowed only for this call; buffers must not overlap. struct_size must
+// equal sizeof(lc_runtime_desc). A valid out_runtime is set to NULL on failure.
+// No exception may cross this boundary.
+LUCIORA_API lc_status lc_create_runtime(const lc_runtime_desc* desc, lc_runtime** out_runtime) LC_NOEXCEPT;
+
+// Query failure leaves info unchanged. The buffer capacity is in bytes.
+LUCIORA_API lc_status lc_query_device_info(lc_runtime*, lc_device_info*, uint32_t) LC_NOEXCEPT;
+
+// NULL is a no-op. A live pointer must be destroyed exactly once, before library unload.
+// All renderers must already have been successfully destroyed.
+// Wrong owner/thread or a live renderer logs and aborts.
+LUCIORA_API lc_status lc_destroy_runtime(lc_runtime* runtime) LC_NOEXCEPT;
+
+// Calls are serialized on the runtime owner thread. Failed creation clears the output handle.
+LUCIORA_API lc_status lc_create_renderer(lc_runtime*, const lc_renderer_desc*, lc_renderer**) LC_NOEXCEPT;
+
+// Tag IDs are case-sensitive, nonzero, and local to one renderer. Reloading packs preserves the table.
+LUCIORA_API lc_status lc_set_active_world_renderer(lc_renderer*, const char* id) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_destroy_renderer(lc_renderer*) LC_NOEXCEPT;
+
+// The host keeps the window and display alive until synchronous detach returns.
+LUCIORA_API lc_status lc_attach_surface(lc_renderer*, const lc_surface_handle*) LC_NOEXCEPT;
+LUCIORA_API lc_status lc_detach_surface(lc_renderer*) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_compile_shader_pack(const lc_shader_pack_compile_desc* desc) LC_NOEXCEPT;
+
+// Replaces the renderer extension set at its next batch boundary. Input bytes are borrowed for this call.
+LUCIORA_API lc_status lc_replace_shader_packs(lc_renderer*, const lc_shader_pack_bytes*, uint32_t count) LC_NOEXCEPT;
+
+// A material selects the currently staged definition. Release it after all tape references have been consumed.
+LUCIORA_API lc_status lc_register_material(lc_renderer*, const char* shader_id, uint64_t* handle) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_destroy_material(lc_renderer*, uint64_t handle) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_register_pipeline(lc_renderer*, const lc_pipeline_desc*, lc_pipeline**) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_destroy_pipeline(lc_renderer*, lc_pipeline*) LC_NOEXCEPT;
+
+// Resource handles belong to the creating renderer. Keep resources referenced by commands alive until consumed.
+LUCIORA_API lc_status lc_create_texture(lc_renderer*, const lc_texture_desc*, lc_texture**) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_upload_texture(lc_renderer*, const lc_texture_upload_desc*) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_destroy_texture(lc_renderer*, lc_texture* texture) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_create_buffer(lc_renderer*, const lc_buffer_desc*, lc_buffer_result*) LC_NOEXCEPT;
+LUCIORA_API lc_status lc_destroy_buffer(lc_renderer*, lc_buffer* buffer) LC_NOEXCEPT;
+
+// User mesh IDs start at 16. Vertex bytes are copied during the call (24 B/vertex, quad-indexed).
+LUCIORA_API lc_status lc_upsert_model_mesh(lc_renderer*, int32_t mesh_id, const void* vertex_data, uint32_t vertex_bytes, uint32_t vertex_count, uint32_t index_count, uint32_t* out_page_id) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_remove_model_mesh(lc_renderer*, int32_t mesh_id) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_create_query_pool(lc_renderer*, uint32_t count, lc_query_pool** pool) LC_NOEXCEPT;
+LUCIORA_API lc_status lc_sync_query_pool(lc_renderer*, lc_query_pool* pool, uint32_t first, uint32_t count, lc_query_sample*, lc_wait_result*) LC_NOEXCEPT;
+LUCIORA_API lc_status lc_destroy_query_pool(lc_renderer*, lc_query_pool* pool) LC_NOEXCEPT;
+
+// Command records are eight-byte aligned. Dirty ranges are consumed during the call.
+// With LC_BATCH_BORROW_POOLED all other descriptor tables and payloads are borrowed
+// read-only until consumed_sequence reaches the packet sequence. Otherwise they are copied.
+LUCIORA_API lc_status lc_submit_frame(lc_renderer*, const lc_batch_desc*, lc_submit_result*) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_wait_submit(lc_renderer*, uint64_t sequence, int64_t timeout_ns, lc_wait_result* result) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_flush_renderer(lc_renderer*, lc_wait_result*) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_drain_telemetry(lc_renderer*, lc_batch_telemetry*, uint32_t capacity, uint32_t* out_count) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_wait_pacing(lc_renderer*, const lc_surface_state*, uint64_t timeout_ns, lc_pacing_result*) LC_NOEXCEPT;
+LUCIORA_API lc_status lc_mark_latency(lc_renderer*, uint64_t frame_id, lc_latency_marker marker) LC_NOEXCEPT;
+#ifdef __cplusplus
+}
+#endif
+#undef LC_ENUM
+#undef LC_NOEXCEPT

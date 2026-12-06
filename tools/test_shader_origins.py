@@ -10,7 +10,7 @@ import zipfile
 
 from host_platform import supported_backends
 from benchmark import (ROOT, LAUNCH_SPEC_PATH, build_jvm_launch_command, gradle_command,
-                       process_options, read_json, terminate_process_tree, write_raynium_config)
+                       process_options, read_json, terminate_process_tree, write_luciora_config)
 from validate_visual import check_capture_log
 
 
@@ -28,7 +28,7 @@ def write_marker_packs(directory, jar, toolchain):
             if original.count(line) != 1:
                 raise ValueError(f'Could not select the marker output in {name}')
             (sources / name).write_text(original.replace(line, f'return {marker};'), encoding='utf-8')
-        pack = directory / (swizzle + '.rnsp')
+        pack = directory / (swizzle + '.lcsp')
         subprocess.run([sys.executable, 'tools/shader_pack.py', 'build', '--toolchain', toolchain,
                         '--shader-root', sources, '--output', pack, *descriptors],
                        cwd=ROOT, check=True)
@@ -38,10 +38,10 @@ def write_marker_packs(directory, jar, toolchain):
 def run(spec, fixture, directory, backend, configuration):
     game = directory / backend
     game.mkdir()
-    write_raynium_config(game, rhi_validation=True)
-    command = build_jvm_launch_command(spec, include_raynium=True, native_config=configuration,
+    write_luciora_config(game, rhi_validation=True)
+    command = build_jvm_launch_command(spec, include_luciora=True, native_config=configuration,
         extra_system_properties={'fabric.addMods': str(fixture)},
-        extra_program_args=['--graphicsBackend', 'RAYNIUM_' + backend.upper(), '--gameDir', str(game), '--username', 'RayniumTest'],
+        extra_program_args=['--graphicsBackend', 'LUCIORA_' + backend.upper(), '--gameDir', str(game), '--username', 'LucioraTest'],
         classpath_argfile=game / 'classpath.args')
     log_path = game / 'game.log'
     with log_path.open('w', encoding='utf-8') as log:
@@ -68,15 +68,15 @@ if __name__ == '__main__':
     root.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix='shader-origins-', dir=root))
     print(f'Game reports: {directory}', flush=True)
-    name = 'dev.raynium.client.renderpearl.ShaderOriginsGameProbe'
+    name = 'dev.luciora.client.renderpearl.ShaderOriginsGameProbe'
     path = name.replace('.', '/') + '.class'
     fixture = directory / 'origin-probe.jar'
     with zipfile.ZipFile(fixture, 'w') as jar:
         jar.write(ROOT / 'build/classes/java/test' / path, path)
-        probe = 'dev/raynium/client/renderpearl/ShadowReloadProbe.class'
+        probe = 'dev/luciora/client/renderpearl/ShadowReloadProbe.class'
         jar.write(ROOT / 'build/classes/java/test' / probe, probe)
         write_marker_packs(directory, jar, spec['nativeToolchain'])
-        jar.writestr('fabric.mod.json', json.dumps({'schemaVersion': 1, 'id': 'raynium-origin-test',
+        jar.writestr('fabric.mod.json', json.dumps({'schemaVersion': 1, 'id': 'luciora-origin-test',
             'version': '1', 'environment': 'client', 'entrypoints': {'client': [name]}}))
     for backend in args.backends:
         run(spec, fixture, directory, backend, args.configuration)

@@ -13,11 +13,11 @@ VK_BINDING(5, 2) cbuffer CloudInfo : register(b5, space2) {
 };
 VK_IMAGE_FORMAT("r8i")
 VK_BINDING(6, 2) Buffer<int> CloudFaces : register(t6, space2);
-RN_DECLARE_DRAW_BASES
+LC_DECLARE_DRAW_BASES
 
 [shader("vertex")]
 Pixel VSMain(uint vertex : SV_VertexID) {
-    vertex = rnApplyVertexBase(vertex);
+    vertex = lcApplyVertexBase(vertex);
     uint face = (vertex / 4) * 3;
     int flags = CloudFaces[face + 2];
     int direction = flags & 7;

@@ -1,18 +1,18 @@
-#include <raynium/pipeline/immediate_pass.h>
+#include <luciora/pipeline/immediate_pass.h>
 
 #include <algorithm>
 #include <cstring>
 
-#include <raynium/pipeline/raster_records.h>
+#include <luciora/pipeline/raster_records.h>
 
-namespace raynium {
+namespace luciora {
 RasterPassPlan* RasterPassPlan::Decode(
     std::pmr::memory_resource& memory,
     std::span<const radray::byte> record,
-    rn_renderer* owner,
+    lc_renderer* owner,
     uint32_t maxColors, bool world) {
     struct Wire {
-        rn_texture* Id;
+        lc_texture* Id;
         uint32_t Mip;
         uint32_t Layer;
         uint32_t Clear;
@@ -33,7 +33,7 @@ RasterPassPlan* RasterPassPlan::Decode(
 }
 
 RasterPassPlan* RasterPassPlan::Create(
-    std::pmr::memory_resource& memory, rn_renderer* owner, radray::Rect area,
+    std::pmr::memory_resource& memory, lc_renderer* owner, radray::Rect area,
     std::span<const Target> colors, const Target* depth, bool world, std::string_view name) {
     auto* result = FrameArray<RasterPassPlan>(memory, 1).data();
     result->_name = name;
@@ -44,7 +44,7 @@ RasterPassPlan* RasterPassPlan::Create(
     const auto bind = [&](const Target& input, Attachment& output, bool isDepth) {
         const auto& view = input.View;
         auto* texture = ResolveHandle(owner, view.texture);
-        if (!texture || !(texture->Flags & RN_TEXTURE_ATTACHMENT) ||
+        if (!texture || !(texture->Flags & LC_TEXTURE_ATTACHMENT) ||
             input.Clear > 1 || view.mip >= texture->Desc.MipLevels || view.layer >= texture->Desc.ArrayLayers ||
             isDepth != radray::gpu::IsDepthStencilFormat(texture->Desc.Format) ||
             (isDepth && input.Clear && !(input.Value.Value[0] >= 0 && input.Value.Value[0] <= 1))) return false;
@@ -73,7 +73,7 @@ RasterPassPlan* RasterPassPlan::Create(
 }
 
 bool RasterPassPlan::TryFoldClear(
-    const rn_texture* texture,
+    const lc_texture* texture,
     uint32_t mip,
     uint32_t layer,
     const radray::gpu::ColorClearValue& value) noexcept {
@@ -95,8 +95,8 @@ bool RasterPassPlan::TryFoldClear(
 }
 
 bool RasterPassPlan::AddTerrain(
-    std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, const rn_world_terrain& terrain,
-    uint32_t stage, std::span<const rn_world_target> inputs, std::span<TerrainView> views, rn_renderer* owner) {
+    std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, const lc_world_terrain& terrain,
+    uint32_t stage, std::span<const lc_world_target> inputs, std::span<TerrainView> views, lc_renderer* owner) {
     auto* feature = FrameArray<TerrainFeature>(memory, 1).data();
     if (!feature->Decode(memory, terrain, stage, inputs, views, owner, _targets, _area)) return false;
     AddTerrainFeature(*feature, ops);
@@ -123,7 +123,7 @@ bool RasterPassPlan::AddDraw(
     std::pmr::memory_resource& memory,
     std::pmr::vector<RasterOp>& ops,
     std::span<const radray::byte> bytes,
-    rn_renderer* owner, ImmediatePipeline* selected) {
+    lc_renderer* owner, ImmediatePipeline* selected) {
     auto* draw = FrameArray<ImmediateDraw>(memory, 1).data();
     if (!draw->Decode(memory, bytes, owner, _targets, _area, selected)) return false;
     ops.emplace_back(draw);
@@ -132,7 +132,7 @@ bool RasterPassPlan::AddDraw(
 
 bool RasterPassPlan::AddDraw(
     std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops,
-    const rn_world_dynamic_draw& draw, rn_renderer* owner, ImmediatePipeline* selected) {
+    const lc_world_dynamic_draw& draw, lc_renderer* owner, ImmediatePipeline* selected) {
     auto* command = FrameArray<ImmediateDraw>(memory, 1).data();
     if (!command->Decode(memory, draw, owner, _targets, _area, selected)) return false;
     ops.emplace_back(command);
@@ -140,9 +140,9 @@ bool RasterPassPlan::AddDraw(
 }
 
 bool RasterPassPlan::AddInstancedGeometry(
-    std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, const rn_world_instance_batch& batch,
+    std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, const lc_world_instance_batch& batch,
     std::span<const radray::byte> instanceUploads, std::pmr::vector<radray::gpu::DrawIndexedIndirectArguments>& indirectArgs,
-    bool canIndirect, uint32_t indirectLimit, rn_renderer* owner, const StaticGeometryRegistry& staticGeometry,
+    bool canIndirect, uint32_t indirectLimit, lc_renderer* owner, const StaticGeometryRegistry& staticGeometry,
     const TerrainResidency& terrain, ImmediatePipeline* selected) {
     auto* feature = FrameArray<InstancedGeometryFeature>(memory, 1).data();
     if (!feature->Decode(memory, batch, instanceUploads, indirectArgs, canIndirect, indirectLimit,
@@ -169,7 +169,7 @@ void RasterPassPlan::Finish(std::pmr::memory_resource& memory, const std::pmr::v
     _commands = FreezeFrameArray(memory, ops);
 }
 
-void RasterPassPlan::Measure(rn_frame_metrics& metrics) const {
+void RasterPassPlan::Measure(lc_frame_metrics& metrics) const {
     for (const auto& command : _commands) {
         if (auto* draw = command.Get<ImmediateDraw>()) {
             ++metrics.scene_calls;
@@ -239,10 +239,10 @@ void RasterPassPlan::Replay(
             uint32_t zone = UINT32_MAX;
             for (const auto& command : data.Pass->_commands) {
                 if (profile) {
-                    constexpr const char* names[]{"Raynium.GPU.Solid.Ns", "Raynium.GPU.Cutout.Ns", "Raynium.GPU.Translucent.Ns",
-                                                  "Raynium.GPU.OitBoundsTerrain.Ns", "Raynium.GPU.OitTransmittanceTerrain.Ns", "Raynium.GPU.OitAccumulateTerrain.Ns"};
+                    constexpr const char* names[]{"Luciora.GPU.Solid.Ns", "Luciora.GPU.Cutout.Ns", "Luciora.GPU.Translucent.Ns",
+                                                  "Luciora.GPU.OitBoundsTerrain.Ns", "Luciora.GPU.OitTransmittanceTerrain.Ns", "Luciora.GPU.OitAccumulateTerrain.Ns"};
                     const auto* terrain = command.Get<TerrainFeature>();
-                    const char* name = terrain ? names[terrain->Stage] : (data.Pass->_name == "VanillaOpaquePass" ? "Raynium.GPU.OpaqueFeatures.Ns" : "Raynium.GPU.OitOther.Ns");
+                    const char* name = terrain ? names[terrain->Stage] : (data.Pass->_name == "VanillaOpaquePass" ? "Luciora.GPU.OpaqueFeatures.Ns" : "Luciora.GPU.OitOther.Ns");
                     if (name != previous) {
                         data.Queries->EndWorldZone(*encoder.GetCommandBuffer(), zone);
                         zone = data.Queries->BeginWorldZone(*encoder.GetCommandBuffer(), name);
@@ -348,4 +348,4 @@ void RasterPassPlan::LoadAttachments() noexcept {
     for (auto& color : _colors) color.Clear = false;
     _depth.Clear = false;
 }
-}  // namespace raynium
+}  // namespace luciora

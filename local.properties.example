@@ -12,7 +12,7 @@
 parallel=8
 
 # Native compiler override. Windows supports clang-cl (default) and msvc. Linux supports gcc (default) and clang.
-# rayniumNativeToolchain=msvc
+# lucioraNativeToolchain=msvc
 
 # Optional local RadRay checkout directory override.
 # radraySourceDir=

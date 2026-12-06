@@ -1,16 +1,16 @@
-#include <raynium/abi/device_info.h>
+#include <luciora/abi/device_info.h>
 #include <radray/gpu/low_latency.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 
-namespace raynium {
-void QueryDeviceInfo(radray::gpu::Device& device, radray::gpu::CommandQueue& queue, rn_device_info& info) {
+namespace luciora {
+void QueryDeviceInfo(radray::gpu::Device& device, radray::gpu::CommandQueue& queue, lc_device_info& info) {
     const auto& caps = device.GetCapabilities();
     info = {};
     info.struct_size = sizeof(info);
-    info.backend = device.GetBackend() == radray::gpu::GpuBackend::Vulkan ? RN_BACKEND_VULKAN : RN_BACKEND_D3D12;
+    info.backend = device.GetBackend() == radray::gpu::GpuBackend::Vulkan ? LC_BACKEND_VULKAN : LC_BACKEND_D3D12;
     info.vendor_id = caps.Detail.VendorId;
     const bool uma = caps.Memory.Architecture == radray::gpu::MemoryArchitecture::IntegratedUMA ||
                      caps.Memory.Architecture == radray::gpu::MemoryArchitecture::CacheCoherentUMA;
@@ -34,11 +34,11 @@ void QueryDeviceInfo(radray::gpu::Device& device, radray::gpu::CommandQueue& que
     info.max_push_constant_bytes = caps.Limits.MaxPushConstantBytes;
     info.max_draw_indirect_count = caps.Limits.MaxDrawIndirectCount;
     info.host_coherent_atom_size = std::max<uint64_t>(1, caps.Limits.HostCoherentAtomSize);
-    info.flags = RN_DEVICE_PERSISTENT_MAPPING;
-    if (device.GetExtension<radray::gpu::LowLatencyExtension>()) info.flags |= RN_DEVICE_LOW_LATENCY;
-    if (caps.Features.NarrowQuadrilateralLines) info.flags |= RN_DEVICE_NARROW_QUADRILATERAL_LINES;
-    if (caps.Features.IndirectDraw) info.flags |= RN_DEVICE_INDIRECT_DRAW;
-    if (caps.Features.IndirectFirstInstance) info.flags |= RN_DEVICE_INDIRECT_FIRST_INSTANCE;
+    info.flags = LC_DEVICE_PERSISTENT_MAPPING;
+    if (device.GetExtension<radray::gpu::LowLatencyExtension>()) info.flags |= LC_DEVICE_LOW_LATENCY;
+    if (caps.Features.NarrowQuadrilateralLines) info.flags |= LC_DEVICE_NARROW_QUADRILATERAL_LINES;
+    if (caps.Features.IndirectDraw) info.flags |= LC_DEVICE_INDIRECT_DRAW;
+    if (caps.Features.IndirectFirstInstance) info.flags |= LC_DEVICE_INDIRECT_FIRST_INSTANCE;
     if (caps.Features.TimestampQueries && queue.GetTimestampValidBits()) {
         auto pool = device.CreateQueryPool({radray::gpu::QueryType::Timestamp, 1, "Device timestamp calibration"});
         if (pool) {
@@ -47,7 +47,7 @@ void QueryDeviceInfo(radray::gpu::Device& device, radray::gpu::CommandQueue& que
                 info.timestamp_valid_bits = queue.GetTimestampValidBits();
                 info.timestamp_frequency = calibration.FrequencyHz;
                 info.timestamp_period_ns = calibration.TickPeriodNs;
-                info.flags |= RN_DEVICE_TIMESTAMP_QUERIES;
+                info.flags |= LC_DEVICE_TIMESTAMP_QUERIES;
             }
         }
     }
@@ -62,4 +62,4 @@ void QueryDeviceInfo(radray::gpu::Device& device, radray::gpu::CommandQueue& que
         std::snprintf(info.vendor, sizeof(info.vendor), "PCI vendor 0x%04x", caps.Detail.VendorId);
     std::snprintf(info.driver, sizeof(info.driver), "%s", caps.Detail.DriverVersion.empty() ? "unavailable" : caps.Detail.DriverVersion.c_str());
 }
-}  // namespace raynium
+}  // namespace luciora

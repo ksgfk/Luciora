@@ -62,8 +62,8 @@ class HostPlatform:
         return 'bin' if self.windows else 'lib'
 
 
-WINDOWS = HostPlatform('windows', ('clang-cl', 'msvc'), ('d3d12', 'vulkan'), 'rayniumruntime.dll', 'dxcompiler.dll')
-LINUX = HostPlatform('linux', ('gcc', 'clang'), ('vulkan',), 'librayniumruntime.so', 'libdxcompiler.so')
+WINDOWS = HostPlatform('windows', ('clang-cl', 'msvc'), ('d3d12', 'vulkan'), 'lucioraruntime.dll', 'dxcompiler.dll')
+LINUX = HostPlatform('linux', ('gcc', 'clang'), ('vulkan',), 'liblucioraruntime.so', 'libdxcompiler.so')
 PLATFORMS = {host.id: host for host in (WINDOWS, LINUX)}
 
 

@@ -1,8 +1,8 @@
 {
-  "id": "raynium:terrain",
+  "id": "luciora:terrain",
   "passes": [
     {
-      "lightMode": "raynium:vanilla_forward",
+      "lightMode": "luciora:vanilla_forward",
       "source": "vanilla/terrain/forward.hlsl",
       "minecraftVariants": {
         "SOURCE=SECTION,SURFACE=SOLID": "SOLID_TERRAIN",
@@ -14,7 +14,7 @@
       }
     },
     {
-      "lightMode": "raynium:oit_bounds",
+      "lightMode": "luciora:oit_bounds",
       "source": "vanilla/terrain/bounds.hlsl",
       "minecraftVariants": {
         "SOURCE=SECTION": "OIT_TERRAIN/DEPTH_BOUNDS",
@@ -22,7 +22,7 @@
       }
     },
     {
-      "lightMode": "raynium:oit_transmittance",
+      "lightMode": "luciora:oit_transmittance",
       "source": "vanilla/terrain/transmittance.hlsl",
       "minecraftVariants": {
         "SOURCE=SECTION": "OIT_TERRAIN/TRANSMITTANCE",
@@ -30,7 +30,7 @@
       }
     },
     {
-      "lightMode": "raynium:oit_accumulate",
+      "lightMode": "luciora:oit_accumulate",
       "source": "vanilla/terrain/accumulate.hlsl",
       "minecraftVariants": {
         "SOURCE=SECTION": "OIT_TERRAIN/ACCUMULATE",
@@ -38,27 +38,27 @@
       }
     },
     {
-      "lightMode": "raynium:vanilla_forward",
+      "lightMode": "luciora:vanilla_forward",
       "keywordMask": 1,
       "source": "vanilla/terrain/resident_forward.hlsl"
     },
     {
-      "lightMode": "raynium:oit_bounds",
+      "lightMode": "luciora:oit_bounds",
       "keywordMask": 1,
       "source": "vanilla/terrain/resident_bounds.hlsl"
     },
     {
-      "lightMode": "raynium:oit_transmittance",
+      "lightMode": "luciora:oit_transmittance",
       "keywordMask": 1,
       "source": "vanilla/terrain/resident_transmittance.hlsl"
     },
     {
-      "lightMode": "raynium:oit_accumulate",
+      "lightMode": "luciora:oit_accumulate",
       "keywordMask": 1,
       "source": "vanilla/terrain/resident_accumulate.hlsl"
     },
     {
-      "lightMode": "raynium:urp_forward",
+      "lightMode": "luciora:urp_forward",
       "keywordMask": 1,
       "source": "vanilla/terrain/resident_forward.hlsl"
     }

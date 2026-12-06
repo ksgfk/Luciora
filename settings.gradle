@@ -44,4 +44,4 @@ gradle.rootProject { root ->
     }
 }
 
-rootProject.name = 'raynium'
+rootProject.name = 'luciora'

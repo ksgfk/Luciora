@@ -1,0 +1,217 @@
+package dev.luciora.client.renderpearl.spirv;
+
+import static org.lwjgl.util.spvc.Spv.SpvBuiltInInstanceIndex;
+import static org.lwjgl.util.spvc.Spv.SpvBuiltInPosition;
+import static org.lwjgl.util.spvc.Spv.SpvBuiltInVertexIndex;
+import static org.lwjgl.util.spvc.Spv.SpvDecorationArrayStride;
+import static org.lwjgl.util.spvc.Spv.SpvDecorationBlock;
+import static org.lwjgl.util.spvc.Spv.SpvDecorationLocation;
+import static org.lwjgl.util.spvc.Spv.SpvDecorationNonWritable;
+import static org.lwjgl.util.spvc.Spv.SpvDecorationOffset;
+import static org.lwjgl.util.spvc.Spv.SpvOpAccessChain;
+import static org.lwjgl.util.spvc.Spv.SpvOpBitFieldSExtract;
+import static org.lwjgl.util.spvc.Spv.SpvOpBitFieldUExtract;
+import static org.lwjgl.util.spvc.Spv.SpvOpBitcast;
+import static org.lwjgl.util.spvc.Spv.SpvOpBitwiseAnd;
+import static org.lwjgl.util.spvc.Spv.SpvOpBitwiseOr;
+import static org.lwjgl.util.spvc.Spv.SpvOpBranch;
+import static org.lwjgl.util.spvc.Spv.SpvOpBranchConditional;
+import static org.lwjgl.util.spvc.Spv.SpvOpCompositeConstruct;
+import static org.lwjgl.util.spvc.Spv.SpvOpCompositeExtract;
+import static org.lwjgl.util.spvc.Spv.SpvOpCompositeInsert;
+import static org.lwjgl.util.spvc.Spv.SpvOpConvertSToF;
+import static org.lwjgl.util.spvc.Spv.SpvOpConvertUToF;
+import static org.lwjgl.util.spvc.Spv.SpvOpExtInst;
+import static org.lwjgl.util.spvc.Spv.SpvOpFAdd;
+import static org.lwjgl.util.spvc.Spv.SpvOpFDiv;
+import static org.lwjgl.util.spvc.Spv.SpvOpFMul;
+import static org.lwjgl.util.spvc.Spv.SpvOpFOrdGreaterThan;
+import static org.lwjgl.util.spvc.Spv.SpvOpFOrdLessThan;
+import static org.lwjgl.util.spvc.Spv.SpvOpIAdd;
+import static org.lwjgl.util.spvc.Spv.SpvOpIEqual;
+import static org.lwjgl.util.spvc.Spv.SpvOpIMul;
+import static org.lwjgl.util.spvc.Spv.SpvOpINotEqual;
+import static org.lwjgl.util.spvc.Spv.SpvOpLabel;
+import static org.lwjgl.util.spvc.Spv.SpvOpLoad;
+import static org.lwjgl.util.spvc.Spv.SpvOpLogicalAnd;
+import static org.lwjgl.util.spvc.Spv.SpvOpPhi;
+import static org.lwjgl.util.spvc.Spv.SpvOpSelect;
+import static org.lwjgl.util.spvc.Spv.SpvOpSelectionMerge;
+import static org.lwjgl.util.spvc.Spv.SpvOpShiftLeftLogical;
+import static org.lwjgl.util.spvc.Spv.SpvOpShiftRightLogical;
+import static org.lwjgl.util.spvc.Spv.SpvOpTypeRuntimeArray;
+import static org.lwjgl.util.spvc.Spv.SpvOpTypeStruct;
+import static org.lwjgl.util.spvc.Spv.SpvOpTypeVector;
+import static org.lwjgl.util.spvc.Spv.SpvOpUDiv;
+import static org.lwjgl.util.spvc.Spv.SpvOpUGreaterThanEqual;
+import static org.lwjgl.util.spvc.Spv.SpvOpULessThanEqual;
+import static org.lwjgl.util.spvc.Spv.SpvOpUMod;
+import static org.lwjgl.util.spvc.Spv.SpvStorageClassInput;
+import static org.lwjgl.util.spvc.Spv.SpvStorageClassOutput;
+import static org.lwjgl.util.spvc.Spv.SpvStorageClassStorageBuffer;
+
+import dev.luciora.client.renderpearl.spirv.SpirvModule.Inst;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+final class PointSpriteWrapper {
+    private static final int GLSL_UNPACK_HALF_2X16 = 62;
+    private final EntryPointWrapper e;
+    private final SpirvModule m;
+    private final Map<Integer, Integer> buffers = new HashMap<>();
+    private int words, corner, pointSize;
+
+    PointSpriteWrapper(EntryPointWrapper entry) {
+        e = entry;
+        m = entry.m;
+    }
+    private int op(int opcode, int type, int... args) {
+        return e.op(opcode, type, args);
+    }
+    private int u(int value) {
+        return e.u(value);
+    }
+    private int add(int a, int b) {
+        return op(SpvOpIAdd, e.uint, a, b);
+    }
+    private int buffer(int slot) {
+        return buffers.computeIfAbsent(slot, k -> {
+            if (words == 0) {
+                int array = m.type(SpvOpTypeRuntimeArray, e.uint);
+                m.decorate(array, SpvDecorationArrayStride, 4);
+                words = m.type(SpvOpTypeStruct, array);
+                m.decorate(words, SpvDecorationBlock);
+                m.memberDecorate(words, 0, SpvDecorationOffset, 0);
+                m.memberDecorate(words, 0, SpvDecorationNonWritable);
+            }
+            int id = m.variable(SpvStorageClassStorageBuffer, words);
+            m.name(id, k < 0 ? "LcPointIndices" : "LcPointVertex" + k);
+            ResourceBindingRewriter.binding(m, id, 3, k < 0 ? 2 : 3 + k);
+            return id;
+        });
+    }
+    private int word(int buffer, int address) {
+        int ptr = op(SpvOpAccessChain, m.pointer(SpvStorageClassStorageBuffer, e.uint), buffer, u(0),
+                     op(SpvOpShiftRightLogical, e.uint, address, u(2)));
+        return op(SpvOpLoad, e.uint, ptr);
+    }
+    private int bits(int buffer, int address, int width) {
+        int value = u(0);
+        for (int i = 0; i < width / 8; i++) {
+            int pos = i == 0 ? address : add(address, u(i));
+            int shift = op(SpvOpShiftLeftLogical, e.uint, op(SpvOpBitwiseAnd, e.uint, pos, u(3)), u(3));
+            int b = op(SpvOpBitFieldUExtract, e.uint, word(buffer, pos), shift, u(8));
+            value = i == 0 ? b : op(SpvOpBitwiseOr, e.uint, value, op(SpvOpShiftLeftLogical, e.uint, b, u(i * 8)));
+        }
+        return value;
+    }
+    private int attribute(SpirvPipelineTransformer.Attribute a, int id, int logical) {
+        int base = add(e.param(8 + a.slot()), op(SpvOpIMul, e.uint, logical, u(a.stride())));
+        var t = m.def(m.pointee(id));
+        int count = t.op() == SpvOpTypeVector ? t.get(2) : 1;
+        int scalar = t.op() == SpvOpTypeVector ? t.get(1) : m.pointee(id);
+        int[] values = new int[count];
+        int width = a.bits();
+        for (int i = 0; i < count; i++) {
+            int value = bits(buffer(a.slot()), add(base, u(a.offset() + i * width / 8)), width);
+            values[i] = switch (a.encoding()) {
+                case "UINT" -> value;
+                case "SINT" -> op(SpvOpBitFieldSExtract, e.sint, op(SpvOpBitcast, e.sint, value), u(0), u(width));
+                case "FLOAT" -> {
+                    if (width == 32)
+                        yield op(SpvOpBitcast, e.fp, value);
+                    int unpack = op(SpvOpExtInst, m.type(SpvOpTypeVector, e.fp, 2), m.glsl(), GLSL_UNPACK_HALF_2X16, value);
+                    yield op(SpvOpCompositeExtract, e.fp, unpack, 0);
+                }
+                case "UNORM" -> op(SpvOpFDiv, e.fp, op(SpvOpConvertUToF, e.fp, value), e.f((1 << width) - 1));
+                case "SNORM" -> {
+                    int signed = op(SpvOpBitFieldSExtract, e.sint, op(SpvOpBitcast, e.sint, value), u(0), u(width));
+                    int fraction = op(SpvOpFDiv, e.fp, op(SpvOpConvertSToF, e.fp, signed), e.f((1 << (width - 1)) - 1));
+                    yield op(SpvOpSelect, e.fp, op(SpvOpFOrdLessThan, e.bool, fraction, e.f(-1)), e.f(-1), fraction);
+                }
+                default -> throw SpirvModule.invalid("unsupported vertex encoding " + a.encoding());
+            };
+            if (m.def(values[i]).get(0) != scalar)
+                throw SpirvModule.invalid("incompatible vertex format for " + a.name());
+        }
+        return count == 1 ? values[0] : op(SpvOpCompositeConstruct, m.pointee(id), values);
+    }
+    void before(List<SpirvPipelineTransformer.Attribute> attributes, int vertex, int instance, int size) {
+        var inputs = m.globals(SpvStorageClassInput);
+        if (vertex != 0)
+            DeadVaryingPruner.privatize(m, vertex);
+        if (instance != 0)
+            DeadVaryingPruner.privatize(m, instance);
+        int hw = op(SpvOpBitcast, e.uint, e.load(e.input(SpvBuiltInVertexIndex, e.sint)));
+        corner = op(SpvOpUMod, e.uint, hw, u(6));
+        int point = op(SpvOpUDiv, e.uint, hw, u(6));
+        int inst = add(e.param(1), op(SpvOpBitcast, e.uint, e.load(e.input(SpvBuiltInInstanceIndex, e.sint))));
+        int stride = e.param(5), offset = e.param(4), first = e.param(0);
+        int indexed = m.id(), sequential = m.id(), shortIndex = m.id(), wideIndex = m.id(), fetched = m.id(), merged = m.id();
+        int hasIndex = op(SpvOpINotEqual, e.bool, stride, u(0));
+        e.body.add(new Inst(SpvOpSelectionMerge, merged, 0));
+        e.body.add(new Inst(SpvOpBranchConditional, hasIndex, indexed, sequential));
+        e.body.add(new Inst(SpvOpLabel, indexed));
+        int addr = add(offset, op(SpvOpIMul, e.uint, point, stride));
+        int isShort = op(SpvOpIEqual, e.bool, stride, u(2));
+        e.body.add(new Inst(SpvOpSelectionMerge, fetched, 0));
+        e.body.add(new Inst(SpvOpBranchConditional, isShort, shortIndex, wideIndex));
+        e.body.add(new Inst(SpvOpLabel, shortIndex));
+        int small = bits(buffer(-1), addr, 16);
+        e.body.add(new Inst(SpvOpBranch, fetched));
+        e.body.add(new Inst(SpvOpLabel, wideIndex));
+        int wide = word(buffer(-1), addr);
+        e.body.add(new Inst(SpvOpBranch, fetched));
+        e.body.add(new Inst(SpvOpLabel, fetched));
+        int index = op(SpvOpPhi, e.uint, small, shortIndex, wide, wideIndex);
+        e.body.add(new Inst(SpvOpBranch, merged));
+        e.body.add(new Inst(SpvOpLabel, sequential));
+        e.body.add(new Inst(SpvOpBranch, merged));
+        e.body.add(new Inst(SpvOpLabel, merged));
+        int logical = add(op(SpvOpPhi, e.uint, index, fetched, point, sequential), first);
+        if (vertex != 0)
+            e.store(vertex, op(SpvOpBitcast, m.pointee(vertex), logical));
+        if (instance != 0)
+            e.store(instance, op(SpvOpBitcast, m.pointee(instance), inst));
+        for (int id : inputs) {
+            if (m.decoration(id, -1, SpvDecorationLocation, -1) < 0)
+                continue;
+            String name = m.name(id);
+            var a = attributes.stream()
+                        .filter(attr -> attr.name().equals(name))
+                        .findFirst()
+                        .orElseThrow(() -> SpirvModule.invalid("missing vertex attribute " + name));
+            int type = m.pointee(id);
+            if (a.slot() < 0 || a.slot() >= 16 || a.components() < (m.def(type).op() == SpvOpTypeVector ? m.def(type).get(2) : 1))
+                throw SpirvModule.invalid("invalid point vertex layout");
+            DeadVaryingPruner.privatize(m, id);
+            e.store(id, attribute(a, id, a.perInstance() ? inst : logical));
+        }
+        pointSize = size;
+        if (size != 0)
+            e.store(size, e.f(1));
+    }
+    void after(int coord) {
+        int right = op(SpvOpLogicalAnd, e.bool, op(SpvOpUGreaterThanEqual, e.bool, corner, u(1)), op(SpvOpULessThanEqual, e.bool, corner, u(3)));
+        int bottom =
+            op(SpvOpLogicalAnd, e.bool, op(SpvOpUGreaterThanEqual, e.bool, corner, u(2)), op(SpvOpULessThanEqual, e.bool, corner, u(4)));
+        if (coord != 0) {
+            int x = op(SpvOpSelect, e.fp, right, e.f(1), e.f(0));
+            int y = op(SpvOpSelect, e.fp, bottom, e.f(1), e.f(0));
+            e.store(coord, op(SpvOpCompositeConstruct, m.pointee(coord), x, y));
+        }
+        int position = EntryPointWrapper.builtin(m, SpvStorageClassOutput, SpvBuiltInPosition);
+        int clip = e.load(position);
+        int size = pointSize == 0 ? e.f(1) : e.load(pointSize);
+        size = op(SpvOpSelect, e.fp, op(SpvOpFOrdGreaterThan, e.bool, size, e.f(0)), size, e.f(0));
+        for (int i = 0; i < 2; i++) {
+            int sign = op(SpvOpSelect, e.fp, i == 0 ? right : bottom, e.f(1), e.f(-1));
+            int delta = op(SpvOpFMul, e.fp, op(SpvOpFMul, e.fp, sign, size), op(SpvOpBitcast, e.fp, e.param(2 + i)));
+            int shifted = op(SpvOpFAdd, e.fp, op(SpvOpCompositeExtract, e.fp, clip, i),
+                             op(SpvOpFMul, e.fp, delta, op(SpvOpCompositeExtract, e.fp, clip, 3)));
+            clip = op(SpvOpCompositeInsert, m.pointee(position), shifted, clip, i);
+        }
+        e.store(position, clip);
+    }
+}

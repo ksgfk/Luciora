@@ -1,4 +1,4 @@
-#include <raynium/tape/command_tape.h>
+#include <luciora/tape/command_tape.h>
 
 #include <algorithm>
 #include <climits>
@@ -10,11 +10,11 @@
 
 #include <radray/logger.h>
 #include <radray/profiler.h>
-#include <raynium/tape/output_pass.h>
-#include <raynium/pipeline/raster_records.h>
-#include <raynium/pipeline/scriptable_renderer.h>
+#include <luciora/tape/output_pass.h>
+#include <luciora/pipeline/raster_records.h>
+#include <luciora/pipeline/scriptable_renderer.h>
 
-namespace raynium {
+namespace luciora {
 bool TapeCompiler::HasOffscreenCommands() const noexcept { return _hasOffscreenCommands; }
 
 bool TapeCompiler::HasBlit() const noexcept { return _hasBlit; }
@@ -46,7 +46,7 @@ struct Header {
 };
 
 struct WireRegion {
-    rn_texture* Id;
+    lc_texture* Id;
     uint32_t Mip;
     uint32_t Layer;
     uint32_t X;
@@ -72,7 +72,7 @@ struct WireUpload {
 
 struct WireWriteBuffer {
     Header Head;
-    rn_buffer* Id;
+    lc_buffer* Id;
     uint64_t Offset;
     uint64_t Size;
     uint64_t UploadOffset;
@@ -80,7 +80,7 @@ struct WireWriteBuffer {
 
 struct WireBlit {
     Header Head;
-    rn_texture* Texture;
+    lc_texture* Texture;
     uint32_t Mip;
     uint32_t Reserved;
 };
@@ -121,7 +121,7 @@ void CopyBytes(
         uint32_t RowCount;
     };
     graph.AddCopyPass(
-             "Raynium buffer copy",
+             "Luciora buffer copy",
              Pass{source, destination, srcOffset, dstOffset, size, srcPitch, dstPitch, rowCount},
              +[](const Pass& pass, radray::RDGCopyPassContext& ctx) noexcept {
                  const auto from = ctx.ResolveBuffer(pass.Src);
@@ -166,12 +166,12 @@ TapeCompiler::~TapeCompiler() noexcept {
 }
 
 void TapeCompiler::Reset() {
-    RADRAY_PROFILE_SCOPE_N("Raynium.TapeCompiler.Reset");
+    RADRAY_PROFILE_SCOPE_N("Luciora.TapeCompiler.Reset");
     static_cast<FrameTapePlan&>(*this) = {};
     _hasBlit = _hasOffscreenCommands = false;
     _viewStorage.clear();
     _uploads.clear();
-    RADRAY_PROFILE_PLOT("Raynium.TapeCompiler.OverflowBytes", double(_recordsUpstream.Bytes));
+    RADRAY_PROFILE_PLOT("Luciora.TapeCompiler.OverflowBytes", double(_recordsUpstream.Bytes));
     constexpr size_t kMaxRecordsCapacity = 4 * 1024 * 1024;
     constexpr size_t kCapacityGranularity = 64 * 1024;
     if (_recordsUpstream.Calls > 0 && _recordsBuffer && _recordsCapacity < kMaxRecordsCapacity) {
@@ -202,7 +202,7 @@ void TapeCompiler::FinishUploads(std::pmr::vector<GeometryUpload>& uploads) {
     _worldUploads = _uploads;
 }
 
-void FrameTapePlan::Measure(rn_frame_metrics& metrics) const {
+void FrameTapePlan::Measure(lc_frame_metrics& metrics) const {
     for (const auto& view : _views) {
         for (const auto& geometry : view.Uploads) metrics.terrain_upload_bytes += geometry.Source.GetMaxSize();
     }
@@ -212,7 +212,7 @@ void FrameTapePlan::Measure(rn_frame_metrics& metrics) const {
     MeasureCommands(_commands, metrics);
 }
 
-void FrameTapePlan::MeasureCommands(std::span<const TapeOp> commands, rn_frame_metrics& metrics) {
+void FrameTapePlan::MeasureCommands(std::span<const TapeOp> commands, lc_frame_metrics& metrics) {
     for (const auto& command : commands) {
         if (const auto* raster = command.Get<RasterPassPlan>())
             raster->Measure(metrics);
@@ -226,7 +226,7 @@ void FrameTapePlan::MeasureCommands(std::span<const TapeOp> commands, rn_frame_m
 }
 
 bool TapeCompiler::PrepareViews(
-    const rn_batch_desc& batch,
+    const lc_batch_desc& batch,
     TerrainResidency& terrain,
     const MeshPassResources& mesh,
     bool indirect) {
@@ -260,15 +260,15 @@ bool TapeCompiler::PrepareViews(
 }
 
 bool TapeCompiler::Compile(
-    const rn_batch_desc& batch,
-    rn_renderer* owner,
+    const lc_batch_desc& batch,
+    lc_renderer* owner,
     const SrpShaderLibrary& shaders,
     const ScriptableRenderer& worldRenderer,
     const StaticGeometryRegistry& staticGeometry,
     const TerrainResidency& terrain,
     FrameReadbacks& frame,
     FrameTimestamps& timestamps) {
-    RADRAY_PROFILE_SCOPE_N("Raynium.TapeCompiler.Compile");
+    RADRAY_PROFILE_SCOPE_N("Luciora.TapeCompiler.Compile");
     auto& device = _slot.GetDevice();
     const auto& caps = device.GetCapabilities();
     if (!_records) {
@@ -303,7 +303,7 @@ bool TapeCompiler::Compile(
     const uint32_t maxColors = caps.Limits.MaxColorAttachments;
     const bool canGeometryIndirect = caps.Features.IndirectDraw && caps.Features.IndirectFirstInstance && caps.Limits.MaxDrawIndirectCount >= 2;
     const uint32_t indirectLimit = caps.Limits.MaxDrawIndirectCount;
-    if (batch.struct_size != sizeof(batch) || (batch.flags & ~RN_BATCH_MEASURE) || batch.reserved || batch.query_reserved ||
+    if (batch.struct_size != sizeof(batch) || (batch.flags & ~LC_BATCH_MEASURE) || batch.reserved || batch.query_reserved ||
         (batch.command_bytes && !batch.commands) || (batch.upload_bytes && !batch.uploads) ||
         (batch.query_count && !batch.queries) ||
         batch.command_bytes > PTRDIFF_MAX || batch.upload_bytes > PTRDIFF_MAX ||
@@ -432,7 +432,7 @@ bool TapeCompiler::Compile(
                 if (!Read(bytes, wire) || _hasBlit) return false;
                 auto* entry = ResolveHandle(owner, wire.Texture);
                 if (!entry || wire.Mip >= entry->Desc.MipLevels || entry->Desc.ArrayLayers != 1 ||
-                    !(entry->Flags & RN_TEXTURE_READBACK) ||
+                    !(entry->Flags & LC_TEXTURE_READBACK) ||
                     radray::gpu::IsDepthStencilFormat(entry->Desc.Format) ||
                     radray::gpu::IsUintFormat(entry->Desc.Format) ||
                     radray::gpu::IsSintFormat(entry->Desc.Format)) {
@@ -449,7 +449,7 @@ bool TapeCompiler::Compile(
             case Opcode::WriteTimestamp: {
                 struct WireTimestamp {
                     Header Head;
-                    rn_query_pool* Pool;
+                    lc_query_pool* Pool;
                     uint32_t Slot;
                     uint32_t Reserved;
                 } wire{};
@@ -469,7 +469,7 @@ bool TapeCompiler::Compile(
                 WireWriteBuffer wire{};
                 if (!Read(bytes, wire)) return false;
                 auto target = ResolveHandle(owner, wire.Id);
-                if (!target || !(target->Usage & RN_BUFFER_COPY_DST) || !BufferContainsRange(*target, wire.Offset, wire.Size) ||
+                if (!target || !(target->Usage & LC_BUFFER_COPY_DST) || !BufferContainsRange(*target, wire.Offset, wire.Size) ||
                     wire.UploadOffset > uploads.size() || wire.Size > uploads.size() - wire.UploadOffset) {
                     return false;
                 }
@@ -481,8 +481,8 @@ bool TapeCompiler::Compile(
             case Opcode::CopyBufferBytes: {
                 struct Wire {
                     Header Head;
-                    rn_buffer* Source;
-                    rn_buffer* Destination;
+                    lc_buffer* Source;
+                    lc_buffer* Destination;
                     uint64_t SrcOffset;
                     uint64_t DstOffset;
                     uint64_t Size;
@@ -490,7 +490,7 @@ bool TapeCompiler::Compile(
                 if (!Read(bytes, wire)) return false;
                 auto src = ResolveHandle(owner, wire.Source);
                 auto dst = ResolveHandle(owner, wire.Destination);
-                if (!src || !dst || !(src->Usage & RN_BUFFER_COPY_SRC) || !(dst->Usage & RN_BUFFER_COPY_DST) ||
+                if (!src || !dst || !(src->Usage & LC_BUFFER_COPY_SRC) || !(dst->Usage & LC_BUFFER_COPY_DST) ||
                     !BufferContainsRange(*src, wire.SrcOffset, wire.Size) || !BufferContainsRange(*dst, wire.DstOffset, wire.Size) ||
                     (src == dst && wire.SrcOffset < wire.DstOffset + wire.Size && wire.DstOffset < wire.SrcOffset + wire.Size)) {
                     return false;
@@ -507,7 +507,7 @@ bool TapeCompiler::Compile(
                 struct Wire {
                     Header Head;
                     WireRegion Image;
-                    rn_buffer* Buffer;
+                    lc_buffer* Buffer;
                     uint64_t Offset;
                     uint64_t Pitch;
                 } wire{};
@@ -516,7 +516,7 @@ bool TapeCompiler::Compile(
                 auto buffer = ResolveHandle(owner, wire.Buffer);
                 const auto& image = region.Texture->Desc;
                 const uint64_t row = uint64_t(region.Area.Width) * radray::gpu::GetTextureFormatBytesPerPixel(image.Format);
-                if (!buffer || !(buffer->Usage & (toImage ? RN_BUFFER_COPY_SRC : RN_BUFFER_COPY_DST)) ||
+                if (!buffer || !(buffer->Usage & (toImage ? LC_BUFFER_COPY_SRC : LC_BUFFER_COPY_DST)) ||
                     (!toImage && !(image.Usage & radray::gpu::TextureUse::CopySource)) || wire.Pitch > UINT32_MAX || wire.Pitch < row ||
                     (!toImage && wire.Pitch != row) || !BufferContainsRange(*buffer, wire.Offset, wire.Pitch * (region.Area.Height - 1) + row) ||
                     (radray::gpu::IsDepthStencilFormat(image.Format) &&
@@ -580,7 +580,7 @@ bool TapeCompiler::Compile(
     _geometryIndirectArgs = FreezeFrameArray(memory, arguments);
     bool sampleWorld = false;
 #ifdef RADRAY_ENABLE_PROFILER
-    sampleWorld = batch.world_count && (batch.flags & RN_BATCH_MEASURE) && (_slot.GetFrameId() % 64 == 0);
+    sampleWorld = batch.world_count && (batch.flags & LC_BATCH_MEASURE) && (_slot.GetFrameId() % 64 == 0);
 #endif
     return !raster && worldIndex == batch.world_count &&
            queries == batch.query_count &&
@@ -630,7 +630,7 @@ void FrameTapePlan::ReplayTextureBuffer(
         radray::gpu::Texture* Image{};
     };
     auto pass = graph.AddCopyPass(
-        "Raynium texture-buffer copy",
+        "Luciora texture-buffer copy",
         Transfer{texture, buffer, region, offset, pitch, op.ToImage, radray::gpu::IsDepthStencilFormat(op.Image.Texture->Desc.Format)},
         +[](const Transfer& copy, radray::RDGCopyPassContext& ctx) noexcept {
             const auto slice = ctx.ResolveBuffer(copy.Buffer);
@@ -779,4 +779,4 @@ void FrameTapePlan::Replay(
         }
     }
 }
-}  // namespace raynium
+}  // namespace luciora

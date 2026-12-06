@@ -25,7 +25,7 @@ DEFAULTS = {
     'captureTimeoutSeconds': 120, 'width': 1280, 'height': 720,
     'renderDistance': 32, 'simulationDistance': 8, 'jfrEnabled': False, 'terrainSubmission': 'auto',
     'vsync': False, 'maxFps': 260, 'presentationLatency': 'auto',
-    'profilerEnabled': False, 'renderer': 'raynium', 'commands': [], 'clearBenchmarkEntities': False, 'screen': 'none', 'oit': False, 'playerMode': 'spectator',
+    'profilerEnabled': False, 'renderer': 'luciora', 'commands': [], 'clearBenchmarkEntities': False, 'screen': 'none', 'oit': False, 'playerMode': 'spectator',
 }
 PATH_KEYS = ('tracyCapture', 'world', 'optionsFile', 'outputDir')
 
@@ -38,8 +38,8 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
 
-def write_raynium_config(game_dir, *, rhi_validation, terrain_submission='auto', render_pipeline=None, presentation_latency=None):
-    config_path = Path(game_dir) / 'config/raynium.json'
+def write_luciora_config(game_dir, *, rhi_validation, terrain_submission='auto', render_pipeline=None, presentation_latency=None):
+    config_path = Path(game_dir) / 'config/luciora.json'
     config_path.parent.mkdir(parents=True, exist_ok=True)
     write_json(config_path, {
         'rhiValidation': bool(rhi_validation),
@@ -50,12 +50,12 @@ def write_raynium_config(game_dir, *, rhi_validation, terrain_submission='auto',
     return config_path
 
 
-def resolve_mod_classpath(spec, include_raynium):
-    harness_paths = list(spec['mods']['rayniumHarness'])
-    if include_raynium:
-        raynium_paths = list(spec['mods']['raynium'])
-        classpath = list(spec['baseClasspath']) + raynium_paths + harness_paths
-        groups = os.pathsep.join(raynium_paths) + (os.pathsep * 2) + os.pathsep.join(harness_paths)
+def resolve_mod_classpath(spec, include_luciora):
+    harness_paths = list(spec['mods']['lucioraHarness'])
+    if include_luciora:
+        luciora_paths = list(spec['mods']['luciora'])
+        classpath = list(spec['baseClasspath']) + luciora_paths + harness_paths
+        groups = os.pathsep.join(luciora_paths) + (os.pathsep * 2) + os.pathsep.join(harness_paths)
     else:
         classpath = list(spec['baseClasspath']) + harness_paths
         groups = os.pathsep.join(harness_paths)
@@ -67,15 +67,15 @@ def write_classpath_argfile(path, classpath):
     Path(path).write_text(f'-cp\n"{joined}"\n', encoding='utf-8')
 
 
-def build_jvm_launch_command(spec, *, include_raynium, native_config=None, extra_jvm_args=(),
+def build_jvm_launch_command(spec, *, include_luciora, native_config=None, extra_jvm_args=(),
                              extra_system_properties=None, extra_program_args=(), classpath_argfile=None):
     if spec.get('schemaVersion') != 1:
         raise RuntimeError(f"Unsupported launch-spec schemaVersion: {spec.get('schemaVersion')}")
-    classpath, groups = resolve_mod_classpath(spec, include_raynium)
+    classpath, groups = resolve_mod_classpath(spec, include_luciora)
     system_properties = dict(spec.get('commonSystemProperties', {}))
     system_properties['fabric.classPathGroups'] = groups
-    if include_raynium and native_config is not None:
-        system_properties['raynium.native.dir'] = spec['nativeStageDirs'][native_config]
+    if include_luciora and native_config is not None:
+        system_properties['luciora.native.dir'] = spec['nativeStageDirs'][native_config]
     if extra_system_properties:
         system_properties.update(extra_system_properties)
     command = [spec['javaExecutable'], *spec.get('commonJvmArgs', ()), *extra_jvm_args]
@@ -133,8 +133,8 @@ def load_config(path, capture_override=None, *, profiler_override=None, renderer
         raise ValueError('terrainSubmission must be auto, direct or indirect')
     if config['presentationLatency'] not in ('auto', 'low', 'off', 'reflex', 'reflex_boost'):
         raise ValueError('presentationLatency must be auto, low, off, reflex or reflex_boost')
-    if config['renderer'] not in ('raynium', 'vanilla'):
-        raise ValueError('renderer must be raynium or vanilla')
+    if config['renderer'] not in ('luciora', 'vanilla'):
+        raise ValueError('renderer must be luciora or vanilla')
     if config['renderer'] == 'vanilla' and config['backend'] != 'vulkan':
         raise ValueError('Vanilla reference uses Vulkan')
     if config['screen'] not in ('none', 'inventory', 'pause') or not isinstance(config['commands'], list) or any(not isinstance(c, str) for c in config['commands']):
@@ -183,37 +183,37 @@ def gradle_command(*arguments):
 
 def build_gradle_args(config):
     args = ['harnessClasses']
-    if config.get('renderer', 'raynium') == 'raynium':
+    if config.get('renderer', 'luciora') == 'luciora':
         args.extend(['classes', 'clientClasses', 'generateShaderPack', 'nativeStageRelease'])
     args.append('writeLaunchSpec')
     if config.get('profilerEnabled', False):
-        args.append('-Praynium.build.profiler=true')
+        args.append('-Pluciora.build.profiler=true')
     return args
 
 
 def build_benchmark_command(spec, config, session, run, *, classpath_argfile=None):
-    is_raynium = config['renderer'] == 'raynium'
+    is_luciora = config['renderer'] == 'luciora'
     extra_jvm_args = ['-da']
     if config.get('jfrEnabled', False):
         extra_jvm_args.append(
-            '-XX:StartFlightRecording=name=Raynium,settings=profile,disk=true,dumponexit=true,maxsize=1g,filename='
+            '-XX:StartFlightRecording=name=Luciora,settings=profile,disk=true,dumponexit=true,maxsize=1g,filename='
             + str(session / 'session.jfr')
         )
     extra_system_properties = {
         'org.lwjgl.util.NoChecks': 'true',
         'org.lwjgl.util.NoFunctionChecks': 'true',
-        'raynium.benchmark.config': str(session / 'benchmark.json'),
+        'luciora.benchmark.config': str(session / 'benchmark.json'),
     }
-    if is_raynium:
+    if is_luciora:
         # Explicit benchmark policies include the generic one-frame queue on Reflex-capable GPUs.
-        extra_system_properties['raynium.presentation.latency'] = config.get('presentationLatency', 'auto')
-    extra_program_args = ['--gameDir', str(run), '--username', 'RayniumTest', '--quickPlaySingleplayer', 'benchmark']
-    backend = 'RAYNIUM_' + config['backend'].upper() if is_raynium else 'VULKAN'
+        extra_system_properties['luciora.presentation.latency'] = config.get('presentationLatency', 'auto')
+    extra_program_args = ['--gameDir', str(run), '--username', 'LucioraTest', '--quickPlaySingleplayer', 'benchmark']
+    backend = 'LUCIORA_' + config['backend'].upper() if is_luciora else 'VULKAN'
     extra_program_args.extend(['--graphicsBackend', backend])
     return build_jvm_launch_command(
         spec,
-        include_raynium=is_raynium,
-        native_config='Release' if is_raynium else None,
+        include_luciora=is_luciora,
+        native_config='Release' if is_luciora else None,
         extra_jvm_args=extra_jvm_args,
         extra_system_properties=extra_system_properties,
         extra_program_args=extra_program_args,
@@ -255,8 +255,8 @@ def prepare_run(config, session):
     })
     (run / 'options.txt').write_text(''.join(f'{key}:{value}\n' for key, value in options.items()), encoding='utf-8')
     shutil.copyfile(run / 'options.txt', session / 'options.txt')
-    if config.get('renderer', 'raynium') == 'raynium':
-        write_raynium_config(run, rhi_validation=False, terrain_submission=config['terrainSubmission'],
+    if config.get('renderer', 'luciora') == 'luciora':
+        write_luciora_config(run, rhi_validation=False, terrain_submission=config['terrainSubmission'],
                              presentation_latency=config.get('presentationLatency', 'auto'))
     write_json(session / 'benchmark.json', config)
     return run
@@ -294,14 +294,14 @@ def presentation_at_route_start(native_log, backend):
     return None
 
 
-def check_result(session, game_code, capture_code, jfr_enabled, profiler=True, renderer='raynium', backend=supported_backends()[0]):
+def check_result(session, game_code, capture_code, jfr_enabled, profiler=True, renderer='luciora', backend=supported_backends()[0]):
     if game_code != 0 or capture_code != 0:
         raise RuntimeError(f'Process failed: game={game_code}, Tracy={capture_code}')
     client = read_json(session / 'client-result.json')
     if client.get('status') != 'completed' or client.get('routeNativeFrames', 0) <= 0:
         raise RuntimeError('Client did not complete native benchmark: ' + client.get('message', 'missing completion'))
     game_log = (session / 'game/logs/latest.log').read_text(encoding='utf-8', errors='replace')
-    for marker in (('Raynium runtime destroyed', 'Raynium native environment destroyed', 'Raynium native library closed') if renderer == 'raynium' else ()):
+    for marker in (('Luciora runtime destroyed', 'Luciora native environment destroyed', 'Luciora native library closed') if renderer == 'luciora' else ()):
         if marker not in game_log:
             raise RuntimeError(f'Game log is missing required evidence: {marker}')
     if 'Shutdown failure!' in game_log:
@@ -310,10 +310,10 @@ def check_result(session, game_code, capture_code, jfr_enabled, profiler=True, r
         if marker in game_log:
             raise RuntimeError('Benchmark scene has invalid Minecraft input: ' + marker)
     native_log = (session / 'game.log').read_text(encoding='utf-8', errors='replace') if (session / 'game.log').exists() else ''
-    expected = 'Vulkan' if renderer == 'vanilla' else 'Raynium'
+    expected = 'Vulkan' if renderer == 'vanilla' else 'Luciora'
     if f'Using graphics backend {expected},' not in game_log:
         raise RuntimeError(f'Client did not select the requested graphics backend {expected}')
-    if renderer == 'raynium':
+    if renderer == 'luciora':
         if not re.search(rf'DeviceContext: ready backend={re.escape(backend)} .* RHI validation=false driver validation=false\b',
                          native_log, re.IGNORECASE):
             raise RuntimeError(f'Missing device confirmation for {backend} with both validation layers off')
@@ -366,7 +366,7 @@ def run_benchmark(config):
             if build.wait(timeout=1800) != 0:
                 raise RuntimeError('Build failed; see build.log (dependencies must be prepared explicitly)')
         spec = read_json(LAUNCH_SPEC_PATH)
-        if config['renderer'] == 'raynium':
+        if config['renderer'] == 'luciora':
             check_payload(session, Path(spec['nativeStageDirs']['Release']), profiler)
         environment = os.environ.copy()
         if profiler:
@@ -432,7 +432,7 @@ def run_benchmark(config):
                                          config['jfrEnabled'], profiler, config['renderer'], config['backend'])
         if summary['client'].get('vsync') is not config['vsync']:
             raise RuntimeError('Game applied a different VSync setting')
-        if config['renderer'] == 'raynium':
+        if config['renderer'] == 'luciora':
             latency = config['presentationLatency']
             vsync = str(config['vsync']).lower()
             if f'latency={latency} vsync={vsync} ' not in summary['client'].get('presentationRequest', ''):
@@ -490,7 +490,7 @@ def main():
     parser.add_argument('--config', type=Path, required=True, help='JSON config; relative paths resolve against its directory')
     parser.add_argument('--tracy-capture', help='Override capture executable path (relative to current directory)')
     parser.add_argument('--profiler', action=argparse.BooleanOptionalAction, default=None, help='Override Tracy instrumentation; enable only for a diagnostic run')
-    parser.add_argument('--renderer', choices=['raynium', 'vanilla'], help='Override renderer; vanilla requires Vulkan')
+    parser.add_argument('--renderer', choices=['luciora', 'vanilla'], help='Override renderer; vanilla requires Vulkan')
     parser.add_argument('--jfr', action=argparse.BooleanOptionalAction, default=None, help='Override JVM profile recording in session.jfr')
     parser.add_argument('--check', action='store_true', help='Validate configuration and print resolved settings without building or launching')
     args = parser.parse_args()

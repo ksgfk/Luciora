@@ -1,4 +1,4 @@
-"""Build and verify Raynium RNSP v2 shader packs."""
+"""Build and verify Luciora LCSP v2 shader packs."""
 
 import argparse
 from contextlib import contextmanager
@@ -15,11 +15,11 @@ import tempfile
 import zlib
 
 
-INPUT_INDEX_PATH = 'assets/raynium/shaderpacks/vanilla-inputs.json'
-SRP_DEFAULT_PATH = 'assets/raynium/raynium/shaders/default.rnsp'
+INPUT_INDEX_PATH = 'assets/luciora/shaderpacks/vanilla-inputs.json'
+SRP_DEFAULT_PATH = 'assets/luciora/luciora/shaders/default.lcsp'
 SRP_BUILD_PATH = 'build/generated/shader-pack/' + SRP_DEFAULT_PATH
-COMMON_SHADER_HEADERS = ('per_view', 'rn_target')
-SRP_PROGRAMS_PATH = 'assets/raynium/shaderpacks/srp-programs.json'
+COMMON_SHADER_HEADERS = ('per_view', 'lc_target')
+SRP_PROGRAMS_PATH = 'assets/luciora/shaderpacks/srp-programs.json'
 
 
 HEADER = struct.Struct('<4s3IQ2I')
@@ -35,7 +35,7 @@ LIMIT = 64 << 20
 
 def require(condition, message):
     if not condition:
-        raise ValueError('Invalid RNSP v2: ' + message)
+        raise ValueError('Invalid LCSP v2: ' + message)
 
 
 def stage_digest(blob):
@@ -165,7 +165,7 @@ def family_interfaces(data, vulkan_slots=None):
 def read_pack(data):
     require(80 <= len(data) <= LIMIT, 'size')
     magic, version, total, crc, toolchain, flags, reserved = HEADER.unpack_from(data)
-    require((magic, version, total, toolchain, flags, reserved) == (b'RNSP', 2, len(data), TOOLCHAIN, 0, 0),
+    require((magic, version, total, toolchain, flags, reserved) == (b'LCSP', 2, len(data), TOOLCHAIN, 0, 0),
             'header or toolchain')
     checksum = zlib.crc32(bytes(4), zlib.crc32(data[:12]))
     require(zlib.crc32(memoryview(data)[16:], checksum) == crc, 'whole-pack CRC32')
@@ -277,7 +277,7 @@ def write_pack(pack):
         require(len(result) + len(segment) <= LIMIT, 'size')
         RANGE.pack_into(result, 32 + i * RANGE.size, len(result), len(segment))
         result.extend(segment)
-    HEADER.pack_into(result, 0, b'RNSP', 2, len(result), 0, TOOLCHAIN, 0, 0)
+    HEADER.pack_into(result, 0, b'LCSP', 2, len(result), 0, TOOLCHAIN, 0, 0)
     U32.pack_into(result, 12, zlib.crc32(result))
     read_pack(result)
     return bytes(result)
@@ -322,7 +322,7 @@ def spirv_images(blob):
 
 def program_interface(variant, lanes, attributes, draw_bases=False, resource_types=None, point_pull=False):
     if point_pull:
-        system = {'RnDrawParams': 0, 'RnPointIndices': 3, 'RnPointVertex0': 3}
+        system = {'LcDrawParams': 0, 'LcPointIndices': 3, 'LcPointVertex0': 3}
         filtered = []
         for stages, inputs, bindings, constants in lanes:
             slots = {name: kind for name, kind, group, _ in bindings if group == 3}
@@ -332,7 +332,7 @@ def program_interface(variant, lanes, attributes, draw_bases=False, resource_typ
         lanes = filtered
     elif draw_bases:
         stages, inputs, bindings, constants = lanes[0]
-        private = [b for b in bindings if b[0] in ('RnDrawBases', 'RnDrawParams')]
+        private = [b for b in bindings if b[0] in ('LcDrawBases', 'LcDrawParams')]
         if len(private) != 1 or private[0][1:3] != (0, 3):
             raise ValueError(f'Missing D3D12 draw bases in {variant}')
         lanes = [(stages, inputs, [b for b in bindings if b not in private], constants), lanes[1]]
@@ -413,22 +413,22 @@ def verify_srp_default(pack, catalog):
             if images.setdefault(slot, image) != image:
                 raise ValueError('Conflicting SPIR-V image declarations across stages')
     shaders = {name: {(mode, mask): family for mode, _, family, mask in passes} for name, _, passes in pack.shaders}
-    if ('raynium:immediate', 0) not in shaders.get('raynium:output', {}):
-        raise ValueError('Missing raynium:output immediate pass')
-    world_shaders = {'raynium:entity_shadow': 'shadow', 'raynium:particle': 'particle', 'raynium:entity': 'entity'}
+    if ('luciora:immediate', 0) not in shaders.get('luciora:output', {}):
+        raise ValueError('Missing luciora:output immediate pass')
+    world_shaders = {'luciora:entity_shadow': 'shadow', 'luciora:particle': 'particle', 'luciora:entity': 'entity'}
     world_modes = {name: set() for name in world_shaders}
     mapped_variants = set()
     immediate = {
-        'raynium:gui': {'TEXTURE=SOLID', 'TEXTURE=SAMPLED'},
-        'raynium:animate_sprite': {'ANIMATION=BLIT', 'ANIMATION=INTERPOLATE'},
-        'raynium:lightmap': {'Default'},
-        'raynium:panorama': {'Default'},
-        'raynium:oit_fullscreen': {f'OPERATION={name}' for name in ('BLIT_COLOR', 'BLIT_DEPTH', 'INTEGRATE_DEPTH', 'CULL_BOUNDS', 'COMPOSITE')},
-        'raynium:post_effect': {f'EFFECT={name}' for name in ('BITS', 'BLIT', 'BOX_BLUR', 'COLOR_CONVOLVE', 'OUTLINE_BLUR', 'SOBEL', 'INVERT', 'SPIDERCLIP')},
+        'luciora:gui': {'TEXTURE=SOLID', 'TEXTURE=SAMPLED'},
+        'luciora:animate_sprite': {'ANIMATION=BLIT', 'ANIMATION=INTERPOLATE'},
+        'luciora:lightmap': {'Default'},
+        'luciora:panorama': {'Default'},
+        'luciora:oit_fullscreen': {f'OPERATION={name}' for name in ('BLIT_COLOR', 'BLIT_DEPTH', 'INTEGRATE_DEPTH', 'CULL_BOUNDS', 'COMPOSITE')},
+        'luciora:post_effect': {f'EFFECT={name}' for name in ('BITS', 'BLIT', 'BOX_BLUR', 'COLOR_CONVOLVE', 'OUTLINE_BLUR', 'SOBEL', 'INVERT', 'SPIDERCLIP')},
     }
     mapped_immediate = {shader: set() for shader in immediate}
-    point_variants = {name: dict(tags).get('raynium:point_variant') for name, tags, _ in pack.shaders}
-    draw_bases = {name for name, tags, _ in pack.shaders if dict(tags).get('raynium:draw_bases') == 'd3d12'}
+    point_variants = {name: dict(tags).get('luciora:point_variant') for name, tags, _ in pack.shaders}
+    draw_bases = {name for name, tags, _ in pack.shaders if dict(tags).get('luciora:draw_bases') == 'd3d12'}
     for key, program in json.loads(catalog).items():
         if not re.fullmatch(r'p_[a-f0-9]{64}', key):
             raise ValueError('Invalid vanilla SRP source key')
@@ -453,7 +453,7 @@ def verify_srp_default(pack, catalog):
                 if not expected or image != (expected[0], 0, 0, 1, expected[1]):
                     raise ValueError(f'SRP resource {name} differs from its SPIR-V image declaration')
         shader = material['shader']
-        if shader in immediate and mode == 'raynium:immediate' and mask == 0:
+        if shader in immediate and mode == 'luciora:immediate' and mask == 0:
             mapped_immediate[shader].add(program['program'])
         if shader in world_shaders:
             companion = program.get('instanced', {})
@@ -464,41 +464,41 @@ def verify_srp_default(pack, catalog):
         if mapped_immediate[shader] != variants:
             raise ValueError(f'Incomplete vanilla program mapping for {shader}')
     for shader, modes in world_modes.items():
-        if modes != {'raynium:vanilla_forward', 'raynium:oit_bounds', 'raynium:oit_transmittance', 'raynium:oit_accumulate'}:
+        if modes != {'luciora:vanilla_forward', 'luciora:oit_bounds', 'luciora:oit_transmittance', 'luciora:oit_accumulate'}:
             raise ValueError(f'Missing {shader} stage or instanced companion')
-    phases = {(mode, 0) for mode in ('raynium:vanilla_forward', 'raynium:oit_bounds', 'raynium:oit_transmittance', 'raynium:oit_accumulate')}
-    for shader in ('raynium:text', 'raynium:item', 'raynium:block', 'raynium:primitive', 'raynium:sky_environment',
-                   'raynium:clouds', 'raynium:strokes', 'raynium:terrain'):
-        expected = phases | {('raynium:immediate', 0)} if shader == 'raynium:text' else phases
-        if shader == 'raynium:terrain':
-            expected = expected | {(mode, 1) for mode, _ in phases} | {('raynium:urp_forward', 1)}
+    phases = {(mode, 0) for mode in ('luciora:vanilla_forward', 'luciora:oit_bounds', 'luciora:oit_transmittance', 'luciora:oit_accumulate')}
+    for shader in ('luciora:text', 'luciora:item', 'luciora:block', 'luciora:primitive', 'luciora:sky_environment',
+                   'luciora:clouds', 'luciora:strokes', 'luciora:terrain'):
+        expected = phases | {('luciora:immediate', 0)} if shader == 'luciora:text' else phases
+        if shader == 'luciora:terrain':
+            expected = expected | {(mode, 1) for mode, _ in phases} | {('luciora:urp_forward', 1)}
         if set(shaders.get(shader, {})) != expected:
             raise ValueError(f'Incomplete vanilla pass coverage for {shader}')
     for shader, passes in shaders.items():
-        if shader == 'raynium:output':
+        if shader == 'luciora:output':
             continue
         for (mode, mask), family in passes.items():
-            if shader == 'raynium:terrain' and mask == 1:
+            if shader == 'luciora:terrain' and mask == 1:
                 resident = dict(family_interfaces(pack.families[family]))
-                expected = {'SURFACE=SOLID', 'SURFACE=CUTOUT', 'SURFACE=TRANSLUCENT'} if mode in ('raynium:vanilla_forward', 'raynium:urp_forward') else {'Default'}
+                expected = {'SURFACE=SOLID', 'SURFACE=CUTOUT', 'SURFACE=TRANSLUCENT'} if mode in ('luciora:vanilla_forward', 'luciora:urp_forward') else {'Default'}
                 if set(resident) != expected:
                     raise ValueError(f'Missing resident terrain variant in {mode}')
                 for lanes in resident.values():
                     for stages, inputs, bindings, pushes in lanes:
                         names = {name: (kind, group) for name, kind, group, _ in bindings}
                         required = {'Frame': (0, 0), 'Atlas': (7, 2), 'AtlasSampler': (9, 2)}
-                        shaded = mode in ('raynium:vanilla_forward', 'raynium:urp_forward', 'raynium:oit_accumulate')
+                        shaded = mode in ('luciora:vanilla_forward', 'luciora:urp_forward', 'luciora:oit_accumulate')
                         if shaded:
                             required.update(Lightmap=(7, 2), LightSampler=(9, 2))
-                        if mode in ('raynium:oit_transmittance', 'raynium:oit_accumulate'):
+                        if mode in ('luciora:oit_transmittance', 'luciora:oit_accumulate'):
                             required['DepthBounds'] = (7, 1)
-                        if mode == 'raynium:oit_accumulate':
+                        if mode == 'luciora:oit_accumulate':
                             required.update(Coeff0=(7, 1), Coeff1=(7, 1))
                         if stages != 3 or pushes or len(inputs) != (6 if shaded else 4) or names != required:
                             raise ValueError(f'Invalid resident terrain interface in {mode}')
                 continue
-            if mode == 'raynium:urp_forward':
-                vanilla = passes['raynium:vanilla_forward', mask]
+            if mode == 'luciora:urp_forward':
+                vanilla = passes['luciora:vanilla_forward', mask]
                 if list(family_interfaces(pack.families[family])) != list(family_interfaces(pack.families[vanilla])):
                     raise ValueError(f'URP forward interface differs from {shader} forward')
                 continue
@@ -509,9 +509,9 @@ def verify_srp_default(pack, catalog):
 
 def verify_output_pack(pack):
     for name, _, passes in pack.shaders:
-        if name == 'raynium:output' and any(mode == 'raynium:immediate' and mask == 0 for mode, _, _, mask in passes):
+        if name == 'luciora:output' and any(mode == 'luciora:immediate' and mask == 0 for mode, _, _, mask in passes):
             return
-    raise ValueError('Missing raynium:output immediate pass')
+    raise ValueError('Missing luciora:output immediate pass')
 
 
 def compile_descriptors(tool, root, radray, descriptors, output, env, shader_root=None):
@@ -537,7 +537,7 @@ def build_default_pack(tool, root, radray, env, output):
     descriptors = sorted((root / 'native/shaders').rglob('*.shader.json'))
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.srp-', dir=output.parent) as directory:
-        # Resource reload matches .rnsp files recursively under the generated asset directory.
+        # Resource reload matches .lcsp files recursively under the generated asset directory.
         binary = Path(directory) / 'pack.tmp'
         pack = compile_descriptors(tool, root, radray, descriptors, binary, env)
         yield pack, descriptors
@@ -566,10 +566,10 @@ def build_shader_tool(root, radray, toolchain, parallel, clean):
     binary = root / 'build/shader-tools' / HOST.triplet(toolchain, 'Release') / 'Release'
     run(['cmake', '--preset', HOST.preset(toolchain, 'Release'), '-B', str(binary), *(['--fresh'] if clean else []),
          '-DRADRAY_SOURCE_DIR=' + str(radray), '-DRADRAY_DXC_ROOT=' + str(sdk),
-         '-DRAYNIUM_BUILD_SHADER_TOOLS=ON', '-DRAYNIUM_ENABLE_PROFILER=OFF'], root / 'native', env)
-    run(['cmake', '--build', str(binary), '--target', 'raynium_shader_pack', '--parallel', str(parallel),
+         '-DLUCIORA_BUILD_SHADER_TOOLS=ON', '-DLUCIORA_ENABLE_PROFILER=OFF'], root / 'native', env)
+    run(['cmake', '--build', str(binary), '--target', 'luciora_shader_pack', '--parallel', str(parallel),
          *(['--clean-first'] if clean else [])], root, env)
-    return binary / 'bin' / HOST.executable_name('raynium_shader_pack'), env
+    return binary / 'bin' / HOST.executable_name('luciora_shader_pack'), env
 
 
 def build_pack(root, args):

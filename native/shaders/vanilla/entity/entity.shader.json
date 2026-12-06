@@ -1,11 +1,11 @@
 {
-  "id": "raynium:entity",
+  "id": "luciora:entity",
   "tags": {
-    "raynium:domain": "raynium:entity"
+    "luciora:domain": "luciora:entity"
   },
   "passes": [
     {
-      "lightMode": "raynium:vanilla_forward",
+      "lightMode": "luciora:vanilla_forward",
       "source": "vanilla/entity/forward.hlsl",
       "minecraftVariants": {
         "STYLE=ARMOR": "ARMOR_CUTOUT_NO_CULL",
@@ -24,7 +24,7 @@
       }
     },
     {
-      "lightMode": "raynium:oit_bounds",
+      "lightMode": "luciora:oit_bounds",
       "source": "vanilla/entity/bounds.hlsl",
       "minecraftVariants": {
         "STYLE=WIND": "OIT_BREEZE_WIND/DEPTH_BOUNDS",
@@ -34,7 +34,7 @@
       }
     },
     {
-      "lightMode": "raynium:oit_transmittance",
+      "lightMode": "luciora:oit_transmittance",
       "source": "vanilla/entity/transmittance.hlsl",
       "minecraftVariants": {
         "STYLE=WIND": "OIT_BREEZE_WIND/TRANSMITTANCE",
@@ -44,7 +44,7 @@
       }
     },
     {
-      "lightMode": "raynium:oit_accumulate",
+      "lightMode": "luciora:oit_accumulate",
       "source": "vanilla/entity/accumulate.hlsl",
       "minecraftVariants": {
         "STYLE=WIND": "OIT_BREEZE_WIND/ACCUMULATE",
@@ -56,7 +56,7 @@
       }
     },
     {
-      "lightMode": "raynium:urp_forward",
+      "lightMode": "luciora:urp_forward",
       "source": "vanilla/entity/forward.hlsl"
     }
   ],

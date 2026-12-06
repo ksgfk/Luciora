@@ -1,10 +1,10 @@
-#include <raynium/pipeline/world_draw_list.h>
+#include <luciora/pipeline/world_draw_list.h>
 
 #include <algorithm>
 
 #include <radray/types.h>
 
-namespace raynium {
+namespace luciora {
 namespace {
 constexpr uint32_t kQueues[]{
     Sky,
@@ -38,13 +38,13 @@ size_t QueueIndex(uint32_t id) noexcept {
 }
 }  // namespace
 
-bool FilteringSettings::Accepts(rn_world_draw_origin origin) const noexcept {
+bool FilteringSettings::Accepts(lc_world_draw_origin origin) const noexcept {
     return (!Include || *Include == origin) && (!Exclude || *Exclude != origin);
 }
 
 WorldDrawList::WorldDrawList(std::pmr::memory_resource& scratch) : _items(&scratch) {}
 
-std::optional<WorldDrawList> WorldDrawList::Create(std::span<const rn_ordered_world_item> items, std::pmr::memory_resource& scratch) {
+std::optional<WorldDrawList> WorldDrawList::Create(std::span<const lc_ordered_world_item> items, std::pmr::memory_resource& scratch) {
     static_assert(std::size(kQueues) == kQueueCount);
     WorldDrawList list(scratch);
     if (items.empty()) return list;
@@ -67,10 +67,10 @@ std::optional<WorldDrawList> WorldDrawList::Create(std::span<const rn_ordered_wo
     return list;
 }
 
-std::span<const rn_ordered_world_item> WorldDrawList::Queue(uint32_t id) const noexcept {
+std::span<const lc_ordered_world_item> WorldDrawList::Queue(uint32_t id) const noexcept {
     const auto index = QueueIndex(id);
     if (index == kQueueCount) return {};
     const auto start = _starts[index];
     return std::span{_items}.subspan(start, _starts[index + 1] - start);
 }
-}  // namespace raynium
+}  // namespace luciora

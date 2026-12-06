@@ -1,4 +1,4 @@
-"""Refresh Raynium's tracked shader catalogs from a Minecraft pipeline export."""
+"""Refresh Luciora's tracked shader catalogs from a Minecraft pipeline export."""
 
 import argparse
 import json
@@ -25,9 +25,9 @@ def build_programs(pack, descriptors, pipelines, vanilla_inputs):
         families = {(mode, mask): family for mode, _, family, mask in shaders[shader]}
         for definition in descriptor['passes']:
             mode, mask = definition['lightMode'], definition.get('keywordMask', 0)
-            if mode == 'raynium:urp_forward':
+            if mode == 'luciora:urp_forward':
                 continue  # Selected by the native world renderer, outside the Minecraft pipeline catalog.
-            if shader == 'raynium:terrain' and mask == 1:
+            if shader == 'luciora:terrain' and mask == 1:
                 continue  # The resident mesh has its own native vertex stream and bindings.
             family = families[mode, mask]
             by_field = {}
@@ -42,9 +42,9 @@ def build_programs(pack, descriptors, pipelines, vanilla_inputs):
                 compiled = by_field.setdefault(field, {})
                 if geometry in compiled:
                     raise ValueError(f'Ambiguous geometry variant for {field} in {shader} / {mode}')
-                draw_bases = descriptor.get('tags', {}).get('raynium:draw_bases') == 'd3d12'
+                draw_bases = descriptor.get('tags', {}).get('luciora:draw_bases') == 'd3d12'
                 compiled[geometry] = program_interface(variant, lanes, mapping['attributes'][geometry], draw_bases, mapping.get('resourceTypes'),
-                                                       variant == descriptor.get('tags', {}).get('raynium:point_variant'))
+                                                       variant == descriptor.get('tags', {}).get('luciora:point_variant'))
             for field, compiled in by_field.items():
                 entry = compiled.pop('IMMEDIATE')
                 entry['material'] = {'shader': shader, 'mode': mode, 'mask': mask}

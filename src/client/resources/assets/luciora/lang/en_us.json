@@ -1,0 +1,12 @@
+{
+  "luciora.graphicsApi.d3d12": "Luciora (D3D12)",
+  "luciora.graphicsApi.vulkan": "Luciora (Vulkan)",
+  "luciora.presentation.latency": "Low Latency Mode",
+  "luciora.presentation.auto": "Off",
+  "luciora.presentation.low": "On",
+  "luciora.presentation.off": "Pacing off",
+  "luciora.presentation.tooltip": "Reduce queued frames before input sampling. Boost also requests higher GPU clocks.",
+  "luciora.presentation.reflexTitle": "NVIDIA Reflex Low Latency",
+  "luciora.presentation.reflex": "On",
+  "luciora.presentation.reflex_boost": "On + Boost"
+}

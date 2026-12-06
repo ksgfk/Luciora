@@ -1,9 +1,9 @@
 {
-  "id": "raynium:post_effect",
-  "tags": { "raynium:draw_bases": "d3d12" },
+  "id": "luciora:post_effect",
+  "tags": { "luciora:draw_bases": "d3d12" },
   "passes": [
     {
-      "lightMode": "raynium:immediate",
+      "lightMode": "luciora:immediate",
       "source": "post/effects.hlsl",
       "minecraftVariants": {
         "EFFECT=BITS": ["minecraft:core/screenquad", "minecraft:post/bits"],

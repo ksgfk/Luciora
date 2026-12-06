@@ -1,4 +1,4 @@
-#include <raynium/platform/thread_sync.h>
+#include <luciora/platform/thread_sync.h>
 
 #include <algorithm>
 #include <chrono>
@@ -9,7 +9,7 @@
 #include <windows.h>
 #endif
 
-namespace raynium::platform {
+namespace luciora::platform {
 void PumpFrontendMessages() noexcept {
 #ifdef RADRAY_PLATFORM_WINDOWS
     MSG message{};
@@ -69,4 +69,4 @@ bool ThreadEvent::WaitFrontend(int64_t timeoutNs) noexcept {
     return true;
 }
 #endif
-}  // namespace raynium::platform
+}  // namespace luciora::platform

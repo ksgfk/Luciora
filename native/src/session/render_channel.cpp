@@ -1,5 +1,5 @@
 #include <radray/thread.h>
-#include <raynium/session/render_channel.h>
+#include <luciora/session/render_channel.h>
 
 #include <algorithm>
 #include <atomic>
@@ -12,11 +12,11 @@
 #include <radray/logger.h>
 #include <radray/profiler.h>
 #include <radray/scope_guard.h>
-#include <raynium/abi/exception.h>
+#include <luciora/abi/exception.h>
 
-#include <raynium/platform/thread_sync.h>
+#include <luciora/platform/thread_sync.h>
 
-namespace raynium {
+namespace luciora {
 // The producer and worker counters occupy separate cache lines.
 class RenderChannel::State final {
 public:
@@ -36,7 +36,7 @@ public:
     }
 
     void Run() noexcept try {
-        radray::SetCurrentThreadName("Raynium Render");
+        radray::SetCurrentThreadName("Luciora Render");
         for (;;) {
             // A barrier may arrive just after a batch publication. Observe the barrier first,
             // then drain the mailbox before servicing that barrier.
@@ -48,7 +48,7 @@ public:
             }
             if (barrier) {
                 if (Poll) {
-                    RADRAY_PROFILE_SCOPE_N("Raynium.Worker.Barrier");
+                    RADRAY_PROFILE_SCOPE_N("Luciora.Worker.Barrier");
                     barrier->Result = (*barrier->Task)();
                 } else {
                     barrier->Result = (*barrier->Task)();
@@ -61,14 +61,14 @@ public:
             // The boot barrier starts the profiler on this worker before installing Poll.
             if (Poll) {
                 const bool pending = Poll();
-                RADRAY_PROFILE_SCOPE_N("Raynium.Worker.WaitForWork");
+                RADRAY_PROFILE_SCOPE_N("Luciora.Worker.WaitForWork");
                 Wake->WaitWorker(pending ? 2 : platform::kInfiniteTimeout);
             } else {
                 Wake->WaitWorker(platform::kInfiniteTimeout);
             }
         }
     } catch (...) {
-        AbortUnexpectedException("Raynium Render");
+        AbortUnexpectedException("Luciora Render");
     }
 
     bool Wait(const std::function<bool()>& ready, int64_t timeoutNs) {
@@ -179,4 +179,4 @@ void RenderChannel::NotifyProgress() {
 void RenderChannel::SetIdlePoll(std::function<bool()> poll) {
     if (_state) _state->Poll = std::move(poll);
 }
-}  // namespace raynium
+}  // namespace luciora

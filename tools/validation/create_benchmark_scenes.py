@@ -23,12 +23,12 @@ def main():
                 route=[point(0), point(duration/4, x=-12, yaw=155), point(duration/2, x=12, yaw=-155), point(duration, pitch=10)])
     # Seed each fill with one changed block so rerunning the fixture also succeeds.
     commands = [
-        'execute store result storage raynium:benchmark rule int 1 run gamerule advance_weather',
-        'execute if data storage raynium:benchmark {rule:1} run gamerule advance_weather false',
+        'execute store result storage luciora:benchmark rule int 1 run gamerule advance_weather',
+        'execute if data storage luciora:benchmark {rule:1} run gamerule advance_weather false',
         'weather clear',
-        'execute store result storage raynium:benchmark rule int 1 run gamerule advance_time',
-        'execute if data storage raynium:benchmark {rule:1} run gamerule advance_time false',
-        'data remove storage raynium:benchmark rule',
+        'execute store result storage luciora:benchmark rule int 1 run gamerule advance_time',
+        'execute if data storage luciora:benchmark {rule:1} run gamerule advance_time false',
+        'data remove storage luciora:benchmark rule',
         'execute unless predicate {type:"minecraft:time_check",clock:"minecraft:overworld",value:6000} run time set 6000',
         'setblock 0 185 0 minecraft:barrier',
         'fill -24 180 -24 24 185 24 minecraft:air strict',
@@ -40,10 +40,10 @@ def main():
         kind = kinds[n % len(kinds)]
         x, z = (n % 16 - 7.5)*2.7, (n // 16 - 4)*3
         extra = ',ShowArms:1b' if kind == 'armor_stand' else ',Size:1' if kind == 'slime' else ',powered:1b' if kind == 'creeper' else ''
-        entities.append(f'summon minecraft:{kind} {x} 180 {z} {{Tags:["raynium_bench"],NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b,PersistenceRequired:1b,CustomName:"Entity {n}",CustomNameVisible:1b{extra}}}')
+        entities.append(f'summon minecraft:{kind} {x} 180 {z} {{Tags:["luciora_bench"],NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b,PersistenceRequired:1b,CustomName:"Entity {n}",CustomNameVisible:1b{extra}}}')
     for slot, item in [('armor.head','diamond_helmet'), ('armor.chest','diamond_chestplate'), ('armor.legs','diamond_leggings'),
                        ('armor.feet','diamond_boots'), ('weapon.mainhand','diamond_sword')]:
-        entities.append(f'item replace entity @e[type=minecraft:armor_stand,tag=raynium_bench] {slot} with minecraft:{item}[enchantments={{unbreaking:1}}]')
+        entities.append(f'item replace entity @e[type=minecraft:armor_stand,tag=luciora_bench] {slot} with minecraft:{item}[enchantments={{unbreaking:1}}]')
     particles = commands + ['weather rain', 'fill -18 180 -18 18 180 10 minecraft:campfire',
                              'fill -18 180 -19 18 184 -19 minecraft:blue_stained_glass',
                              'fill -18 180 12 18 184 12 minecraft:glass',
@@ -66,7 +66,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     for name, workload in workloads.items():
         for mode in ('reference','vulkan','d3d12'):
-            config = {**base, **workload, 'renderer':'vanilla' if mode=='reference' else 'raynium',
+            config = {**base, **workload, 'renderer':'vanilla' if mode=='reference' else 'luciora',
                       'backend':'vulkan' if mode=='reference' else mode,
                       'outputDir':str((args.output.parent/('smoke' if args.smoke else 'measurements')/name/mode).resolve())}
             (args.output/f'{name}-{mode}.json').write_text(json.dumps(config, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')

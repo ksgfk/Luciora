@@ -25,8 +25,8 @@ def sample_launch_spec():
         'commonProgramArgs': ['--assetIndex', '26.3-34', '--assetsDir', 'C:/assets', '--version', '26.3'],
         'baseClasspath': ['C:/libs/mc.jar', 'C:/libs/loader.jar'],
         'mods': {
-            'raynium': ['C:/repo/build/classes/java/client', 'C:/repo/build/resources/main'],
-            'rayniumHarness': ['C:/repo/build/classes/java/harness', 'C:/repo/build/resources/harness'],
+            'luciora': ['C:/repo/build/classes/java/client', 'C:/repo/build/resources/main'],
+            'lucioraHarness': ['C:/repo/build/classes/java/harness', 'C:/repo/build/resources/harness'],
         },
         'nativeStageDirs': {
             'Debug': 'C:/repo/build/native/stage/windows-x86_64/Debug',
@@ -47,7 +47,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
         self.assertIsNone(benchmark.presentation_at_route_start('DeviceContext: ready backend=VULKAN\nBenchmark route started: 60 seconds', 'vulkan'))
         self.assertIsNone(benchmark.presentation_at_route_start('[info] SurfacePresenter: backend=Vulkan wait=off', 'vulkan'))
 
-    def test_run_opens_source_world_and_isolates_options_and_raynium_config(self):
+    def test_run_opens_source_world_and_isolates_options_and_luciora_config(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             world = root / 'source map'
@@ -64,18 +64,18 @@ class BenchmarkCompletionTest(unittest.TestCase):
             benchmark.unlink_directory(link)
             self.assertEqual((world / 'level.dat').read_bytes(), b'world')
             self.assertEqual((session / 'options.txt').read_bytes(), (run / 'options.txt').read_bytes())
-            raynium_cfg = json.loads((run / 'config/raynium.json').read_text(encoding='utf-8'))
+            luciora_cfg = json.loads((run / 'config/luciora.json').read_text(encoding='utf-8'))
             self.assertIn('enableVsync:true', (session / 'options.txt').read_text().splitlines())
             self.assertIn('maxFps:120', (session / 'options.txt').read_text().splitlines())
-            self.assertEqual({'rhiValidation': False, 'terrainSubmission': 'indirect', 'presentationLatency': 'low'}, raynium_cfg)
+            self.assertEqual({'rhiValidation': False, 'terrainSubmission': 'indirect', 'presentationLatency': 'low'}, luciora_cfg)
 
     def test_completion_requires_frames_and_resource_shutdown_without_checkpoints(self):
         with tempfile.TemporaryDirectory() as directory:
             session = Path(directory)
             logs = session / 'game/logs'
             logs.mkdir(parents=True)
-            shutdown = 'Raynium runtime destroyed\nRaynium native environment destroyed\nRaynium native library closed\n'
-            (logs / 'latest.log').write_text('Using graphics backend Raynium, using drivers: test\n' + shutdown)
+            shutdown = 'Luciora runtime destroyed\nLuciora native environment destroyed\nLuciora native library closed\n'
+            (logs / 'latest.log').write_text('Using graphics backend Luciora, using drivers: test\n' + shutdown)
             (session / 'game.log').write_text(f'DeviceContext: ready backend={benchmark.DEFAULTS["backend"].upper()} GPU=test Direct queues=1 RHI validation=false driver validation=false')
             result = {'status': 'completed', 'routeNativeFrames': 12, 'javaTracyLoaded': False,
                       'jfrRecording': False, 'lwjglChecks': False, 'javaAssertions': False}
@@ -89,7 +89,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
                 benchmark.check_result(session, 0, 0, False)
             result['routeNativeFrames'] = 12
             (session / 'client-result.json').write_text(json.dumps(result))
-            (logs / 'latest.log').write_text('Raynium runtime destroyed\n')
+            (logs / 'latest.log').write_text('Luciora runtime destroyed\n')
             with self.assertRaisesRegex(RuntimeError, 'missing required evidence'):
                 benchmark.check_result(session, 0, 0, False)
 
@@ -102,12 +102,12 @@ class BenchmarkCompletionTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'invalid Minecraft input'):
                 benchmark.check_result(session, 0, 0, False, False, 'vanilla')
 
-    def test_build_gradle_args_and_direct_launch_isolate_vanilla_and_raynium(self):
+    def test_build_gradle_args_and_direct_launch_isolate_vanilla_and_luciora(self):
         self.assertEqual(['harnessClasses', 'classes', 'clientClasses', 'generateShaderPack', 'nativeStageRelease', 'writeLaunchSpec'],
-                         benchmark.build_gradle_args({'renderer': 'raynium', 'profilerEnabled': False}))
+                         benchmark.build_gradle_args({'renderer': 'luciora', 'profilerEnabled': False}))
         self.assertEqual(['harnessClasses', 'classes', 'clientClasses', 'generateShaderPack', 'nativeStageRelease',
-                          'writeLaunchSpec', '-Praynium.build.profiler=true'],
-                         benchmark.build_gradle_args({'renderer': 'raynium', 'profilerEnabled': True}))
+                          'writeLaunchSpec', '-Pluciora.build.profiler=true'],
+                         benchmark.build_gradle_args({'renderer': 'luciora', 'profilerEnabled': True}))
         self.assertEqual(['harnessClasses', 'writeLaunchSpec'],
                          benchmark.build_gradle_args({'renderer': 'vanilla', 'profilerEnabled': False}))
 
@@ -120,7 +120,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
             self.assertIn('--graphicsBackend', vanilla_cmd)
             self.assertIn('VULKAN', vanilla_cmd)
             self.assertIn('-da', vanilla_cmd)
-            self.assertFalse(any(arg.startswith('-Draynium.native.dir=') for arg in vanilla_cmd))
+            self.assertFalse(any(arg.startswith('-Dluciora.native.dir=') for arg in vanilla_cmd))
             cp = vanilla_cmd[vanilla_cmd.index('-cp') + 1]
             self.assertNotIn('build/classes/java/client', cp)
             self.assertIn('build/classes/java/harness', cp)
@@ -128,16 +128,16 @@ class BenchmarkCompletionTest(unittest.TestCase):
             self.assertNotIn('build/classes/java/client', groups)
             self.assertNotIn(os.pathsep * 2, groups)
 
-            raynium_cmd = benchmark.build_benchmark_command(spec, {**benchmark.DEFAULTS, 'renderer': 'raynium', 'jfrEnabled': True, 'presentationLatency': 'low'}, session, run)
-            self.assertIn('-Draynium.native.dir=' + spec['nativeStageDirs']['Release'], raynium_cmd)
-            self.assertIn('-Draynium.presentation.latency=low', raynium_cmd)
-            self.assertTrue(any(arg.startswith('-XX:StartFlightRecording=') for arg in raynium_cmd))
-            self.assertEqual('RAYNIUM_' + benchmark.DEFAULTS['backend'].upper(), raynium_cmd[raynium_cmd.index('--graphicsBackend') + 1])
-            raynium_cp = raynium_cmd[raynium_cmd.index('-cp') + 1]
-            self.assertIn('build/classes/java/client', raynium_cp)
-            self.assertIn('build/classes/java/harness', raynium_cp)
-            raynium_groups = next(arg for arg in raynium_cmd if arg.startswith('-Dfabric.classPathGroups='))
-            self.assertIn(os.pathsep * 2, raynium_groups)
+            luciora_cmd = benchmark.build_benchmark_command(spec, {**benchmark.DEFAULTS, 'renderer': 'luciora', 'jfrEnabled': True, 'presentationLatency': 'low'}, session, run)
+            self.assertIn('-Dluciora.native.dir=' + spec['nativeStageDirs']['Release'], luciora_cmd)
+            self.assertIn('-Dluciora.presentation.latency=low', luciora_cmd)
+            self.assertTrue(any(arg.startswith('-XX:StartFlightRecording=') for arg in luciora_cmd))
+            self.assertEqual('LUCIORA_' + benchmark.DEFAULTS['backend'].upper(), luciora_cmd[luciora_cmd.index('--graphicsBackend') + 1])
+            luciora_cp = luciora_cmd[luciora_cmd.index('-cp') + 1]
+            self.assertIn('build/classes/java/client', luciora_cp)
+            self.assertIn('build/classes/java/harness', luciora_cp)
+            luciora_groups = next(arg for arg in luciora_cmd if arg.startswith('-Dfabric.classPathGroups='))
+            self.assertIn(os.pathsep * 2, luciora_groups)
 
     def test_primary_reference_does_not_require_native_shutdown_or_tracy(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -185,24 +185,24 @@ class BenchmarkCompletionTest(unittest.TestCase):
                 'profilerEnabled': True,
                 'buildId': '0' * 64,
                 'radrayCommit': 'a' * 40,
-                'files': [{'path': 'rayniumruntime.dll', 'size': len(dll_bytes), 'sha256': hashlib.sha256(dll_bytes).hexdigest()}],
+                'files': [{'path': 'lucioraruntime.dll', 'size': len(dll_bytes), 'sha256': hashlib.sha256(dll_bytes).hexdigest()}],
                 'companions': [{'path': name, 'size': len(dll_bytes), 'sha256': hashlib.sha256(dll_bytes).hexdigest()}
                                for name in ('radray_shader_worker.exe', 'dxcompiler.dll')],
                 'licenses': [{'path': 'licenses/' + path, 'size': len(lic_bytes), 'sha256': hashlib.sha256(lic_bytes).hexdigest()}
                              for path in ('RadRay/LICENSE', 'radray_dxc/LICENSE.TXT', 'radray_dxc/ThirdPartyNotices.txt')],
             }
             with zipfile.ZipFile(jar_path, 'w') as zf:
-                zf.writestr('fabric.mod.json', json.dumps({'id': 'raynium'}))
+                zf.writestr('fabric.mod.json', json.dumps({'id': 'luciora'}))
                 for header in COMMON_SHADER_HEADERS:
-                    zf.write(repo / f'native/shaders/common/{header}.hlsli', f'assets/raynium/raynium/shaders/common/{header}.hlsli')
+                    zf.write(repo / f'native/shaders/common/{header}.hlsli', f'assets/luciora/luciora/shaders/common/{header}.hlsli')
                 for header in native_tool.RADRAY_SHADER_HEADERS:
-                    zf.writestr(f'assets/radray/raynium/shaders/{header}.hlsli', b'// fixture')
+                    zf.writestr(f'assets/radray/luciora/shaders/{header}.hlsli', b'// fixture')
                 zf.write(repo / SRP_BUILD_PATH, SRP_DEFAULT_PATH)
                 for resource in (INPUT_INDEX_PATH, SRP_PROGRAMS_PATH):
                     zf.write(repo / 'src/client/resources' / resource, resource)
                 zf.writestr('natives/windows-x86_64/native-manifest.json', json.dumps(manifest))
-                zf.writestr('natives/windows-x86_64/rayniumruntime.dll', dll_bytes)
+                zf.writestr('natives/windows-x86_64/lucioraruntime.dll', dll_bytes)
                 zf.writestr('natives/windows-x86_64/radray_shader_worker.exe', dll_bytes)
-                zf.writestr('META-INF/licenses/raynium-native/RadRay/LICENSE', lic_bytes)
+                zf.writestr('META-INF/licenses/luciora-native/RadRay/LICENSE', lic_bytes)
             with self.assertRaisesRegex(RuntimeError, 'profiler'):
                 native_tool.verify_package(jar_path)

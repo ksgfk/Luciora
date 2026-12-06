@@ -1,8 +1,8 @@
 {
-  "id": "raynium:primitive",
+  "id": "luciora:primitive",
   "passes": [
     {
-      "lightMode": "raynium:vanilla_forward",
+      "lightMode": "luciora:vanilla_forward",
       "source": "vanilla/primitive/forward.hlsl",
       "minecraftVariants": {
         "EFFECT=COLOR_ONLY": "DEBUG_FILLED_BOX",
@@ -17,7 +17,7 @@
       }
     },
     {
-      "lightMode": "raynium:oit_bounds",
+      "lightMode": "luciora:oit_bounds",
       "source": "vanilla/primitive/bounds.hlsl",
       "minecraftVariants": {
         "EFFECT=COLOR_ONLY": "OIT_DEBUG_FILLED_BOX/DEPTH_BOUNDS",
@@ -27,7 +27,7 @@
       }
     },
     {
-      "lightMode": "raynium:oit_transmittance",
+      "lightMode": "luciora:oit_transmittance",
       "source": "vanilla/primitive/transmittance.hlsl",
       "minecraftVariants": {
         "EFFECT=COLOR_ONLY": "OIT_DEBUG_FILLED_BOX/TRANSMITTANCE",
@@ -37,7 +37,7 @@
       }
     },
     {
-      "lightMode": "raynium:oit_accumulate",
+      "lightMode": "luciora:oit_accumulate",
       "source": "vanilla/primitive/accumulate.hlsl",
       "minecraftVariants": {
         "EFFECT=COLOR_ONLY": "OIT_DEBUG_FILLED_BOX/ACCUMULATE",

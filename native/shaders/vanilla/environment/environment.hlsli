@@ -60,10 +60,10 @@ EnvironmentPixel VSMain(EnvironmentVertex input) {
     output.base.uv = mul(TextureMat, float4(input.uv, 0, 1)).xy;
 #else
     float4 clip = mcRawClipPosition(input.position);
-    output.base.position = rnTargetClip(clip);
+    output.base.position = lcTargetClip(clip);
     output.base.fogDistance = float2(length(input.position), max(length(input.position.xz), abs(input.position.y)));
 #if EFFECT == PORTAL || EFFECT == GATEWAY
-    output.projected = rnClipToUvProj(clip);
+    output.projected = lcClipToUvProj(clip);
 #endif
 #endif
     return output;

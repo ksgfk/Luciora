@@ -1,7 +1,7 @@
-#include <raynium/abi/runtime_handle.h>
-#include <raynium_queue_gate_export.h>
+#include <luciora/abi/runtime_handle.h>
+#include <luciora_queue_gate_export.h>
 
-extern "C" RAYNIUM_QUEUE_GATE_EXPORT int setQueueGate(rn_runtime* runtime, radray::gpu::Fence** gate, int hold) noexcept {
+extern "C" LUCIORA_QUEUE_GATE_EXPORT int setQueueGate(lc_runtime* runtime, radray::gpu::Fence** gate, int hold) noexcept {
     if (!runtime || !gate) return -1;
     auto& queue = runtime->Runtime.Queue;
     if (hold) {

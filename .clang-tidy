@@ -121,11 +121,11 @@ CheckOptions:
   - key: readability-identifier-naming.StructCase
     value: CamelCase
   - key: readability-identifier-naming.StructIgnoredRegexp
-    value: '^(rn_.*|is_.*|yyjson_.*)$'
+    value: '^(lc_.*|is_.*|yyjson_.*)$'
   - key: readability-identifier-naming.EnumCase
     value: CamelCase
   - key: readability-identifier-naming.EnumIgnoredRegexp
-    value: '^rn_.*$'
+    value: '^lc_.*$'
   - key: readability-identifier-naming.PrivateMemberCase
     value: camelBack
   - key: readability-identifier-naming.PrivateMemberPrefix

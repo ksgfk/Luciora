@@ -1,4 +1,4 @@
-#include <raynium/session/renderer.h>
+#include <luciora/session/renderer.h>
 
 #include <algorithm>
 #include <chrono>
@@ -9,20 +9,20 @@
 #include <radray/profiler.h>
 #include <radray/scope_guard.h>
 #include <radray/types.h>
-#include <raynium/abi/exception.h>
+#include <luciora/abi/exception.h>
 
-namespace raynium {
-radray::SurfaceFrameRequest SurfaceRequest(const rn_surface_state& surface) noexcept {
-    radray::SurfaceFrameRequest request{.Width = surface.width, .Height = surface.height, .Vsync = (surface.flags & RN_SURFACE_STATE_VSYNC) != 0, .AllowTearing = (surface.flags & RN_SURFACE_STATE_ALLOW_TEARING) != 0, .ForceRecreate = (surface.flags & RN_SURFACE_STATE_RECREATE) != 0};
+namespace luciora {
+radray::SurfaceFrameRequest SurfaceRequest(const lc_surface_state& surface) noexcept {
+    radray::SurfaceFrameRequest request{.Width = surface.width, .Height = surface.height, .Vsync = (surface.flags & LC_SURFACE_STATE_VSYNC) != 0, .AllowTearing = (surface.flags & LC_SURFACE_STATE_ALLOW_TEARING) != 0, .ForceRecreate = (surface.flags & LC_SURFACE_STATE_RECREATE) != 0};
     if (surface.back_buffer_count) request.BackBufferCount = surface.back_buffer_count;
     request.MinimumIntervalUs = surface.minimum_interval_us;
-    if (surface.flags & (RN_SURFACE_STATE_REFLEX | RN_SURFACE_STATE_REFLEX_BOOST)) {
-        request.LatencyPacing = (surface.flags & RN_SURFACE_STATE_REFLEX_BOOST) ? radray::SurfaceLatencyPacing::ReflexBoost : radray::SurfaceLatencyPacing::Reflex;
+    if (surface.flags & (LC_SURFACE_STATE_REFLEX | LC_SURFACE_STATE_REFLEX_BOOST)) {
+        request.LatencyPacing = (surface.flags & LC_SURFACE_STATE_REFLEX_BOOST) ? radray::SurfaceLatencyPacing::ReflexBoost : radray::SurfaceLatencyPacing::Reflex;
         request.MaxFrameLatency = 1;
-    } else if (surface.flags & RN_SURFACE_STATE_LOW_LATENCY) {
+    } else if (surface.flags & LC_SURFACE_STATE_LOW_LATENCY) {
         request.LatencyPacing = radray::SurfaceLatencyPacing::Enabled;
         request.MaxFrameLatency = 1;
-    } else if (surface.flags & RN_SURFACE_STATE_DISABLE_PACING) {
+    } else if (surface.flags & LC_SURFACE_STATE_DISABLE_PACING) {
         request.LatencyPacing = radray::SurfaceLatencyPacing::Disabled;
     }
     return request;
@@ -81,7 +81,7 @@ bool Renderer::Create(
     const radray::shared_ptr<SrpPackSource>& defaults,
     uint32_t flags,
     radray::unique_ptr<Renderer>& out) {
-    RADRAY_PROFILE_SCOPE_N("Raynium.Renderer.Create");
+    RADRAY_PROFILE_SCOPE_N("Luciora.Renderer.Create");
     if (out) RADRAY_ABORT("Renderer output occupied");
     const auto& caps = device.GetDevice().GetCapabilities();
     bool indirect = false;
@@ -175,7 +175,7 @@ Renderer::~Renderer() noexcept try {
 }
 
 void Renderer::Finish() {
-    RADRAY_PROFILE_SCOPE_N("Raynium.Renderer.Finish");
+    RADRAY_PROFILE_SCOPE_N("Luciora.Renderer.Finish");
     _pipeline->Finish(_device.GetDevice());
     _scheduler->WaitIdle();
     _pipeline->ResolveRetiredTelemetry(true);
@@ -199,26 +199,26 @@ void Renderer::DetachSurface() {
 }
 
 bool Renderer::SubmitFrame(
-    rn_renderer* owner,
+    lc_renderer* owner,
     BatchEnvelope& envelope,
     FrameExecution& result,
     const std::function<bool()>& collect, const std::function<void()>& consumed) {
     auto& device = _device.GetDevice();
     const auto fail = [&] {
         _poisoned = true;
-        if (device.IsDeviceLost()) result.Flags |= RN_SUBMIT_FLAG_DEVICE_LOST;
+        if (device.IsDeviceLost()) result.Flags |= LC_SUBMIT_FLAG_DEVICE_LOST;
         return false;
     };
     const auto& batch = envelope.Batch;
     if (_poisoned || device.IsDeviceLost()) return fail();
-    if (_presenter && (batch.surface.flags & RN_SURFACE_STATE_HIDDEN)) _presenter->NotifyHidden();
+    if (_presenter && (batch.surface.flags & LC_SURFACE_STATE_HIDDEN)) _presenter->NotifyHidden();
     const auto& resources = envelope.Resources;
     const bool pendingWork = batch.view_count || batch.query_count || batch.world_count ||
                              !envelope.Shadows.empty() || !resources.TextureUploads.empty() || !resources.BufferUploads.empty();
     const bool changes = !resources.MaterialChanges.empty() || !resources.RemovedModelMeshes.empty() || !resources.RetiredPipelines.empty();
     if (!batch.command_bytes && !pendingWork && !changes && !_staticGeometry->HasPending()) return true;
     const auto latencyId = batch.latency_frame_id;
-    const bool measure = (batch.flags & RN_BATCH_MEASURE) != 0;
+    const bool measure = (batch.flags & LC_BATCH_MEASURE) != 0;
     const auto now = [measure]() -> uint64_t {
         return measure ? uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()) : 0;
     };
@@ -258,11 +258,11 @@ bool Renderer::SubmitFrame(
     _staticGeometry->FlushPending(slot, uploads);
     tape.FinishUploads(uploads);
     const auto& surface = batch.surface;
-    const bool visible = tape.HasBlit() && (surface.flags & RN_SURFACE_STATE_VISIBLE) && surface.width && surface.height;
+    const bool visible = tape.HasBlit() && (surface.flags & LC_SURFACE_STATE_VISIBLE) && surface.width && surface.height;
     const bool offscreen = pendingWork || geometryWork || tape.HasOffscreenCommands();
     if (!visible && !offscreen) return true;
     if (measure) {
-        RADRAY_PROFILE_SCOPE_N("Raynium.Benchmark.BatchMetrics");
+        RADRAY_PROFILE_SCOPE_N("Luciora.Benchmark.BatchMetrics");
         tape.Measure(result.Metrics);
         _terrain.MeasureGeometry(result.Metrics);
         _staticGeometry->MeasureGeometry(result.Metrics);
@@ -332,4 +332,4 @@ bool Renderer::SubmitFrame(
 }
 
 bool Renderer::SetActiveWorldRenderer(std::string_view id) { return _pipeline->WorldRenderers().SetActive(id); }
-}  // namespace raynium
+}  // namespace luciora

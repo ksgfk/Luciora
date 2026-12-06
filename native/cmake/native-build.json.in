@@ -1,13 +1,13 @@
 {
   "schemaVersion": 3,
-  "platform": "@RAYNIUM_PLATFORM@",
-  "abiVersion": @RAYNIUM_ABI_VERSION@,
+  "platform": "@LUCIORA_PLATFORM@",
+  "abiVersion": @LUCIORA_ABI_VERSION@,
   "abiInfoSize": 240,
-  "buildId": "@RAYNIUM_BUILD_ID@",
-  "radrayCommit": "@RAYNIUM_RADRAY_REVISION@",
-  "radrayDirty": @RAYNIUM_RADRAY_DIRTY_JSON@,
+  "buildId": "@LUCIORA_BUILD_ID@",
+  "radrayCommit": "@LUCIORA_RADRAY_REVISION@",
+  "radrayDirty": @LUCIORA_RADRAY_DIRTY_JSON@,
   "configuration": "@CMAKE_BUILD_TYPE@",
-  "crt": "@RAYNIUM_CRT@",
-  "profilerEnabled": @RAYNIUM_PROFILER_JSON@,
-  "toolchain": "@RAYNIUM_TOOLCHAIN@"
+  "crt": "@LUCIORA_CRT@",
+  "profilerEnabled": @LUCIORA_PROFILER_JSON@,
+  "toolchain": "@LUCIORA_TOOLCHAIN@"
 }

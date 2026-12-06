@@ -11,30 +11,30 @@ from pathlib import Path
 from host_platform import supported_backends
 from benchmark import (
     LAUNCH_SPEC_PATH, ROOT, build_jvm_launch_command, gradle_command, process_options,
-    read_json, terminate_process_tree, write_raynium_config,
+    read_json, terminate_process_tree, write_luciora_config,
 )
 from validate_visual import check_capture_log, link_region_storage
 
 
 def probe_jar(path):
     classes = ROOT / 'build/classes/java/test'
-    package = 'dev/raynium/worldprobe'
+    package = 'dev/luciora/worldprobe'
     with zipfile.ZipFile(path, 'w') as jar:
         for file in sorted((classes / package).rglob('*.class')):
             jar.write(file, file.relative_to(classes).as_posix())
-        helper = 'dev/raynium/bridge/NativeModuleProbe.class'
+        helper = 'dev/luciora/bridge/NativeModuleProbe.class'
         jar.write(classes / helper, helper)
         jar.writestr('fabric.mod.json', json.dumps({
             'schemaVersion': 1,
-            'id': 'raynium-world-probe',
+            'id': 'luciora-world-probe',
             'version': '1',
             'environment': 'client',
-            'entrypoints': {'client': ['dev.raynium.worldprobe.WorldIntegrationProbe']},
-            'mixins': ['raynium-world-probe.mixins.json'],
+            'entrypoints': {'client': ['dev.luciora.worldprobe.WorldIntegrationProbe']},
+            'mixins': ['luciora-world-probe.mixins.json'],
         }))
-        jar.writestr('raynium-world-probe.mixins.json', json.dumps({
+        jar.writestr('luciora-world-probe.mixins.json', json.dumps({
             'required': True,
-            'package': 'dev.raynium.worldprobe.mixin',
+            'package': 'dev.luciora.worldprobe.mixin',
             'compatibilityLevel': 'JAVA_25',
             'client': ['LevelProbeMixin', 'WorldNodeProbeMixin', 'CapturedWorldDrawProbeMixin', 'ProbePipelineAccessor', 'GlslInputsProbeMixin',
                        'GlslTranslatorProbeMixin', 'NativeCompilerProbeMixin', 'TerrainOverrideProbeMixin'],
@@ -45,18 +45,18 @@ def probe_jar(path):
 def run(spec, probe, game, world, options, backend, configuration):
     game.mkdir()
     shutil.copyfile(options, game / 'options.txt')
-    write_raynium_config(game, rhi_validation=True)
+    write_luciora_config(game, rhi_validation=True)
     log_path = game / 'game.log'
     with ExitStack() as cleanup:
         link_region_storage(world, game / 'saves/probe', cleanup)
         command = build_jvm_launch_command(
-            spec, include_raynium=True, native_config=configuration,
+            spec, include_luciora=True, native_config=configuration,
             extra_system_properties={
                 'fabric.addMods': str(probe),
                 'MC_DEBUG_ENABLED': 'true',
                 'MC_DEBUG_DONT_SAVE_WORLD': 'true',
             },
-            extra_program_args=['--graphicsBackend', 'RAYNIUM_' + backend.upper(), '--gameDir', str(game), '--username', 'RayniumTest', '--quickPlaySingleplayer', 'probe'],
+            extra_program_args=['--graphicsBackend', 'LUCIORA_' + backend.upper(), '--gameDir', str(game), '--username', 'LucioraTest', '--quickPlaySingleplayer', 'probe'],
             classpath_argfile=game / 'classpath.args',
         )
         with log_path.open('wb') as log:

@@ -13,11 +13,11 @@
 VK_BINDING(5, 2) cbuffer Globals : register(b5, space2) { float2 ScreenSize : packoffset(c2); };
 #endif
 #if STROKE == POINT
-RN_DECLARE_POINT_PARAMS
-VK_BINDING(2, 3) ByteAddressBuffer RnPointIndices : register(t2, space3);
-VK_BINDING(3, 3) ByteAddressBuffer RnPointVertex0 : register(t3, space3);
+LC_DECLARE_POINT_PARAMS
+VK_BINDING(2, 3) ByteAddressBuffer LcPointIndices : register(t2, space3);
+VK_BINDING(3, 3) ByteAddressBuffer LcPointVertex0 : register(t3, space3);
 #else
-RN_DECLARE_STROKE_BASE
+LC_DECLARE_STROKE_BASE
 #endif
 struct StrokeVertex {
     VK_LOCATION(0) float3 position : TEXCOORD0;
@@ -44,23 +44,23 @@ Pixel VSMain(
     uint vertex : SV_VertexID) {
 #if STROKE == POINT
     uint pointIndex = vertex / 6;
-    uint address = rnParams[1].x + pointIndex * rnParams[1].y;
-    if (rnParams[1].y == 2) pointIndex = (RnPointIndices.Load(address & ~3u) >> ((address & 2u) * 8)) & 65535u;
-    else if (rnParams[1].y == 4) pointIndex = RnPointIndices.Load(address);
-    uint offset = rnParams[2].x + (pointIndex + rnParams[0].x) * 20;
+    uint address = lcParams[1].x + pointIndex * lcParams[1].y;
+    if (lcParams[1].y == 2) pointIndex = (LcPointIndices.Load(address & ~3u) >> ((address & 2u) * 8)) & 65535u;
+    else if (lcParams[1].y == 4) pointIndex = LcPointIndices.Load(address);
+    uint offset = lcParams[2].x + (pointIndex + lcParams[0].x) * 20;
     StrokeVertex input;
-    input.position = asfloat(RnPointVertex0.Load3(offset));
-    uint rgba = RnPointVertex0.Load(offset + 12);
+    input.position = asfloat(LcPointVertex0.Load3(offset));
+    uint rgba = LcPointVertex0.Load(offset + 12);
     input.color = float4((rgba >> uint4(0,8,16,24)) & 255) / 255.0;
-    input.width = asfloat(RnPointVertex0.Load(offset + 16));
+    input.width = asfloat(LcPointVertex0.Load(offset + 16));
 #else
-    vertex = rnStrokeVertex(vertex);
+    vertex = lcStrokeVertex(vertex);
 #endif
     Pixel output = (Pixel)0;
 #if STROKE == POINT
     static const float2 corners[6] = {float2(-1,-1), float2(1,-1), float2(1,1), float2(1,1), float2(-1,1), float2(-1,-1)};
     output.position = mul(ProjMat, mul(ModelViewMat, float4(input.position, 1)));
-    output.position.xy += corners[vertex % 6] * max(input.width, 0) * asfloat(rnParams[0].zw) * output.position.w;
+    output.position.xy += corners[vertex % 6] * max(input.width, 0) * asfloat(lcParams[0].zw) * output.position.w;
 #else
     float4 start = lineClip(input.position), end = lineClip(input.position + input.normal);
     float2 ndc = start.xy / start.w;
@@ -73,7 +73,7 @@ Pixel VSMain(
     output.fogDistance = float2(length(input.position), max(length(input.position.xz), abs(input.position.y)));
 #endif
 #endif
-    output.position = rnTargetClip(output.position);
+    output.position = lcTargetClip(output.position);
     output.color = input.color;
     return output;
 }

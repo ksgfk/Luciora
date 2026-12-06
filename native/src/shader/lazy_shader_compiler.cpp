@@ -1,12 +1,12 @@
-#include <raynium/shader/lazy_shader_compiler.h>
+#include <luciora/shader/lazy_shader_compiler.h>
 
 #include <filesystem>
 
 #include <radray/logger.h>
 #include <radray/file.h>
-#include <raynium/build_info.h>
+#include <luciora/build_info.h>
 
-namespace raynium {
+namespace luciora {
 LazyShaderCompiler::LazyShaderCompiler(std::filesystem::path worker) : _worker(std::move(worker)) {}
 
 radray::unique_ptr<LazyShaderCompiler> LazyShaderCompiler::Create(std::string_view path) {
@@ -21,8 +21,8 @@ radray::unique_ptr<LazyShaderCompiler> LazyShaderCompiler::Create(std::string_vi
 const radray::shader::Client* LazyShaderCompiler::Get() {
     std::call_once(_load, [this] {
         _client.emplace(radray::shader::ClientOptions{.WorkerExecutablePath = _worker,
-                                                      .CompilerLibraryPath = _worker.parent_path() / RAYNIUM_COMPILER_LIBRARY_NAME});
+                                                      .CompilerLibraryPath = _worker.parent_path() / LUCIORA_COMPILER_LIBRARY_NAME});
     });
     return _client->IsAvailable() ? &*_client : nullptr;
 }
-}  // namespace raynium
+}  // namespace luciora

@@ -1,9 +1,9 @@
-#include <raynium/graph/frame_readbacks.h>
+#include <luciora/graph/frame_readbacks.h>
 
 #include <cstring>
 #include <utility>
 
-namespace raynium {
+namespace luciora {
 MappedReadback::MappedReadback(radray::unique_ptr<radray::gpu::Buffer> resource, const radray::byte* data)
     : Buffer(std::move(resource)), Mapped(data) {}
 
@@ -20,12 +20,12 @@ void ApplyHostBufferWrite(const HostBufferWrite& write) {
     }
 }
 
-void FrameReadbacks::AddInline(rn_buffer* target, uint64_t destination, radray::vector<radray::byte>&& bytes) {
+void FrameReadbacks::AddInline(lc_buffer* target, uint64_t destination, radray::vector<radray::byte>&& bytes) {
     _entries.push_back({target->ReadbackHost, destination, bytes.size(), 1, bytes.size(), 0, std::move(bytes), {}});
 }
 
 bool FrameReadbacks::Reserve(
-    rn_buffer* target,
+    lc_buffer* target,
     uint64_t destination,
     uint64_t rowBytes,
     uint32_t rows,
@@ -97,4 +97,4 @@ bool FrameReadbacks::Collect(uint64_t completed, radray::vector<HostBufferWrite>
     _sequence = 0;
     return true;
 }
-}  // namespace raynium
+}  // namespace luciora

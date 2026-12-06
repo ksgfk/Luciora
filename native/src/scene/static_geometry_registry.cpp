@@ -1,13 +1,13 @@
-#include <raynium/scene/static_geometry_registry.h>
+#include <luciora/scene/static_geometry_registry.h>
 
 #include <algorithm>
 #include <cstring>
 #include <utility>
 
 #include <radray/logger.h>
-#include <raynium/abi/exception.h>
+#include <luciora/abi/exception.h>
 
-namespace raynium {
+namespace luciora {
 bool StaticGeometryRegistry::HasUploads() const noexcept { return !_pendingUploads.empty(); }
 
 bool StaticGeometryRegistry::HasPending() const noexcept { return !_pendingUploads.empty() || !_retired.empty(); }
@@ -208,7 +208,7 @@ void StaticGeometryRegistry::RetireGeometry(radray::FrameSlot& slot) {
     }
 }
 
-void StaticGeometryRegistry::MeasureGeometry(rn_frame_metrics& metrics) const noexcept {
+void StaticGeometryRegistry::MeasureGeometry(lc_frame_metrics& metrics) const noexcept {
     metrics.vertex_capacity += _vertices->GetCapacityBytes();
     metrics.geometry_allocated += _vertices->GetAllocatedBytes();
 }
@@ -219,4 +219,4 @@ void StaticGeometryRegistry::Reset() noexcept {
     _retired.clear();
     _maxVertexCount = 0;
 }
-}  // namespace raynium
+}  // namespace luciora

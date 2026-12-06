@@ -1,12 +1,12 @@
-#include <raynium/scene/world_features.h>
+#include <luciora/scene/world_features.h>
 
 #include <algorithm>
 #include <cstring>
 
 #include <radray/logger.h>
-#include <raynium/graph/frame_upload.h>
+#include <luciora/graph/frame_upload.h>
 
-namespace raynium {
+namespace luciora {
 ShaderResourceBindings::Binding ShaderResourceBindings::ReadBinding(const radray::byte* base, size_t index) noexcept {
     Binding b{};
     std::memcpy(&b, base + index * sizeof(Binding), sizeof(Binding));
@@ -19,13 +19,13 @@ size_t ShaderResourceBindings::BindingCount() const noexcept {
 
 bool ShaderResourceBindings::Decode(
     std::pmr::memory_resource& memory,
-    rn_pipeline* pipelineId,
+    lc_pipeline* pipelineId,
     const radray::Rect& scissorRect,
     uint32_t bindingCount,
     uint32_t pushBytes,
     std::span<const radray::byte> bindingSpan,
     std::span<const radray::byte> pushData,
-    rn_renderer* owner,
+    lc_renderer* owner,
     const RasterPassTargets& targets,
     const radray::Rect& area, ImmediatePipeline* selected) {
     if (bindingCount > 256 || pushBytes % 4 || bindingSpan.size() != uint64_t(bindingCount) * sizeof(Binding) ||
@@ -46,15 +46,15 @@ bool ShaderResourceBindings::Decode(
         const auto b = ReadBinding(BindingBytes, i);
         r.Kind = b.kind;
         if (b.kind == 5) {
-            auto* image = ResolveHandle(owner, reinterpret_cast<rn_texture*>(b.resource));
+            auto* image = ResolveHandle(owner, reinterpret_cast<lc_texture*>(b.resource));
             if (!image || !b.sampling.mip_count || b.sampling.base_mip >= image->Desc.MipLevels ||
                 b.sampling.mip_count > image->Desc.MipLevels - b.sampling.base_mip) {
                 return false;
             }
             r.Texture = image;
         } else if (b.kind == 3 || b.kind == 4) {
-            const uint32_t reqUsage = b.kind == 3 ? RN_BUFFER_UNIFORM : RN_BUFFER_TEXEL;
-            r.Buffer = ResolveHandle(owner, reinterpret_cast<rn_buffer*>(b.resource));
+            const uint32_t reqUsage = b.kind == 3 ? LC_BUFFER_UNIFORM : LC_BUFFER_TEXEL;
+            r.Buffer = ResolveHandle(owner, reinterpret_cast<lc_buffer*>(b.resource));
             if (!r.Buffer || !(r.Buffer->Usage & reqUsage) || !BufferContainsRange(*r.Buffer, b.offset, b.size)) return false;
         } else {
             return false;
@@ -126,7 +126,7 @@ bool ShaderResourceBindings::Prepare(radray::RDGPrepareContext& ctx, radray::gpu
             bindings.Group(group).push_back({
                 b.slot,
                 0,
-                radray::gpu::ShaderTexelBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, ToTextureFormat(rn_pixel_format(b.format))},
+                radray::gpu::ShaderTexelBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, ToTextureFormat(lc_pixel_format(b.format))},
             });
         }
     }
@@ -170,21 +170,21 @@ size_t InstancedGeometryFeature::BindingCount() const noexcept {
 
 bool InstancedGeometryFeature::Decode(
     std::pmr::memory_resource& memory,
-    const rn_world_instance_batch& batch,
+    const lc_world_instance_batch& batch,
     std::span<const radray::byte> instanceUploads,
     std::pmr::vector<radray::gpu::DrawIndexedIndirectArguments>& indirectArgs,
     bool canIndirect,
     uint32_t indirectLimit,
-    rn_renderer* owner,
+    lc_renderer* owner,
     const StaticGeometryRegistry& staticGeometry,
     const TerrainResidency& terrain,
     const RasterPassTargets& targets,
     const radray::Rect& area, ImmediatePipeline* selected) {
     const auto& scissor = batch.scissor;
     const auto& bindings = batch.bindings;
-    const std::span bindingSpan{reinterpret_cast<const radray::byte*>(bindings.entries), size_t(bindings.count) * sizeof(rn_world_binding)};
+    const std::span bindingSpan{reinterpret_cast<const radray::byte*>(bindings.entries), size_t(bindings.count) * sizeof(lc_world_binding)};
     const std::span pushSpan{reinterpret_cast<const radray::byte*>(bindings.push), size_t(bindings.push_bytes)};
-    const std::span runSpan{reinterpret_cast<const radray::byte*>(batch.runs), size_t(batch.run_count) * sizeof(rn_world_mesh_run)};
+    const std::span runSpan{reinterpret_cast<const radray::byte*>(batch.runs), size_t(batch.run_count) * sizeof(lc_world_mesh_run)};
     if (!_shader.Decode(memory, batch.pipeline, {scissor.x, scissor.y, scissor.width, scissor.height},
                         bindings.count, bindings.push_bytes, bindingSpan, pushSpan, owner, targets, area, selected)) return false;
     _indexPool = &terrain.QuadIndexPool();
@@ -333,4 +333,4 @@ bool InstancedGeometryFeature::Record(radray::gpu::GraphicsCommandEncoder& enc, 
     }
     return enc.IsValid();
 }
-}  // namespace raynium
+}  // namespace luciora

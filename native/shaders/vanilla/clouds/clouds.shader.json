@@ -1,26 +1,26 @@
 {
-  "id": "raynium:clouds",
+  "id": "luciora:clouds",
   "tags": {
-    "raynium:draw_bases": "d3d12"
+    "luciora:draw_bases": "d3d12"
   },
   "passes": [
     {
-      "lightMode": "raynium:vanilla_forward",
+      "lightMode": "luciora:vanilla_forward",
       "source": "vanilla/clouds/forward.hlsl",
       "minecraftField": "CLOUDS"
     },
     {
-      "lightMode": "raynium:oit_bounds",
+      "lightMode": "luciora:oit_bounds",
       "source": "vanilla/clouds/bounds.hlsl",
       "minecraftField": "OIT_CLOUDS/DEPTH_BOUNDS"
     },
     {
-      "lightMode": "raynium:oit_transmittance",
+      "lightMode": "luciora:oit_transmittance",
       "source": "vanilla/clouds/transmittance.hlsl",
       "minecraftField": "OIT_CLOUDS/TRANSMITTANCE"
     },
     {
-      "lightMode": "raynium:oit_accumulate",
+      "lightMode": "luciora:oit_accumulate",
       "source": "vanilla/clouds/accumulate.hlsl",
       "minecraftField": "OIT_CLOUDS/ACCUMULATE"
     }

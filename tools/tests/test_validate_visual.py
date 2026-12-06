@@ -60,8 +60,8 @@ class VisualInputTest(unittest.TestCase):
             'commonProgramArgs': ['--version', '26.3'],
             'baseClasspath': ['C:/libs/mc.jar'],
             'mods': {
-                'raynium': ['C:/repo/build/classes/java/client'],
-                'rayniumHarness': ['C:/repo/build/classes/java/harness'],
+                'luciora': ['C:/repo/build/classes/java/client'],
+                'lucioraHarness': ['C:/repo/build/classes/java/harness'],
             },
             'nativeStageDirs': {'Debug': 'C:/stage/Debug', 'Release': 'C:/stage/Release'},
         }
@@ -72,12 +72,12 @@ class VisualInputTest(unittest.TestCase):
         self.assertIn('--tracy', ref_cmd)
         self.assertIn('-DMC_DEBUG_ENABLED=true', ref_cmd)
         self.assertIn('-DMC_DEBUG_DONT_SAVE_WORLD=true', ref_cmd)
-        self.assertFalse(any(a.startswith('-Draynium.native.dir=') for a in ref_cmd))
+        self.assertFalse(any(a.startswith('-Dluciora.native.dir=') for a in ref_cmd))
         self.assertNotIn('build/classes/java/client', ref_cmd[ref_cmd.index('-cp') + 1])
 
         native_cmd = build_validation_command(spec, Path('C:/out/d3d12/game'), Path('C:/out/d3d12/scenes.json'), 'd3d12', 'Debug')
-        self.assertIn('-Draynium.native.dir=C:/stage/Debug', native_cmd)
-        self.assertEqual('RAYNIUM_D3D12', native_cmd[native_cmd.index('--graphicsBackend') + 1])
+        self.assertIn('-Dluciora.native.dir=C:/stage/Debug', native_cmd)
+        self.assertEqual('LUCIORA_D3D12', native_cmd[native_cmd.index('--graphicsBackend') + 1])
         self.assertIn('build/classes/java/client', native_cmd[native_cmd.index('-cp') + 1])
 
 

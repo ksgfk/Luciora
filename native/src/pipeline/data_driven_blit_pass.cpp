@@ -1,14 +1,14 @@
-#include <raynium/pipeline/data_driven_blit_pass.h>
+#include <luciora/pipeline/data_driven_blit_pass.h>
 
 #include <algorithm>
 #include <cstring>
 #include <tuple>
 
 #include <radray/logger.h>
-#include <raynium/graph/frame_plan.h>
-#include <raynium/graph/frame_upload.h>
+#include <luciora/graph/frame_plan.h>
+#include <luciora/graph/frame_upload.h>
 
-namespace raynium {
+namespace luciora {
 namespace {
 class Reader {
 public:
@@ -135,11 +135,11 @@ void DeclareReads(radray::RDGRasterPassBuilder& pass, std::span<const BlitBindin
 }
 }  // namespace
 
-std::optional<DataDrivenBlitPass> DataDrivenBlitPass::Decode(std::span<const radray::byte> payload, rn_renderer* owner,
+std::optional<DataDrivenBlitPass> DataDrivenBlitPass::Decode(std::span<const radray::byte> payload, lc_renderer* owner,
                                                              std::pmr::memory_resource& memory, const SrpShaderLibrary* registrations) {
     DataDrivenBlitPass pass{};
     Reader reader(payload);
-    rn_texture* destination{};
+    lc_texture* destination{};
     uint32_t textures{}, constants{};
     if (!reader.ReadHandle(destination) || !reader.Read(pass._mask) || !reader.Read(textures) || !reader.Read(constants)) return std::nullopt;
     if (registrations) {
@@ -148,7 +148,7 @@ std::optional<DataDrivenBlitPass> DataDrivenBlitPass::Decode(std::span<const rad
         return std::nullopt;
     if (!reader.Name(pass._mode) || !reader.Name(pass._variant)) return std::nullopt;
     pass._destination = ResolveHandle(owner, destination);
-    if (!pass._destination || !(destination->Flags & RN_TEXTURE_ATTACHMENT) || destination->Desc.ArrayLayers != 1) return std::nullopt;
+    if (!pass._destination || !(destination->Flags & LC_TEXTURE_ATTACHMENT) || destination->Desc.ArrayLayers != 1) return std::nullopt;
     const auto format = destination->Desc.Format;
     if (radray::gpu::IsDepthStencilFormat(format) || radray::gpu::IsSintFormat(format) || radray::gpu::IsUintFormat(format)) return std::nullopt;
 
@@ -160,7 +160,7 @@ std::optional<DataDrivenBlitPass> DataDrivenBlitPass::Decode(std::span<const rad
         auto& input = pass._inputs[i];
         if (!reader.Name(input.Name)) return std::nullopt;
         if (i < textures) {
-            rn_texture* texture{};
+            lc_texture* texture{};
             if (!reader.ReadHandle(texture)) return std::nullopt;
             input.Texture = ResolveHandle(owner, texture);
             if (!input.Texture || texture == destination ||
@@ -222,4 +222,4 @@ void DataDrivenBlitPass::AddPass(radray::RDGBuilder& graph, FrameTextureImports&
     if (_destination->Texture) graph.MarkOutput(dst);
 }
 
-}  // namespace raynium
+}  // namespace luciora

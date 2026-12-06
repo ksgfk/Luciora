@@ -20,10 +20,10 @@ class SrpShaderPackTest(unittest.TestCase):
         cls.data = resource.read_bytes()
 
     def check_native_reader(self, data, expected):
-        exe = os.environ.get('RAYNIUM_SHADER_PACK_TOOL')
+        exe = os.environ.get('LUCIORA_SHADER_PACK_TOOL')
         if exe:
             with tempfile.TemporaryDirectory() as folder:
-                path = Path(folder) / 'input.rnsp'
+                path = Path(folder) / 'input.lcsp'
                 path.write_bytes(data)
                 proc = subprocess.run([exe, '--verify', str(path)], capture_output=True, timeout=30)
                 self.assertEqual(expected, proc.returncode == 0, proc.stderr[-1000:])
@@ -50,8 +50,8 @@ class SrpShaderPackTest(unittest.TestCase):
     def test_catalog_image_type_must_match_compiled_bytes(self):
         resource = Path(__file__).resolve().parents[2] / 'src/client/resources' / SRP_PROGRAMS_PATH
         pack = read_pack(self.data)
-        for shader, name, field, value in [('raynium:panorama', 'Sampler0', 'type', 'sampler2D'),
-                                           ('raynium:clouds', 'CloudFaces', 'texelFormat', 'R32_SINT')]:
+        for shader, name, field, value in [('luciora:panorama', 'Sampler0', 'type', 'sampler2D'),
+                                           ('luciora:clouds', 'CloudFaces', 'texelFormat', 'R32_SINT')]:
             with self.subTest(shader=shader):
                 catalog = json.loads(resource.read_bytes())
                 entry = next(p for p in catalog.values() if p['material']['shader'] == shader)

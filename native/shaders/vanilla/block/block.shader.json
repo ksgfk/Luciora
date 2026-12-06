@@ -1,8 +1,8 @@
 {
-  "id": "raynium:block",
+  "id": "luciora:block",
   "passes": [
     {
-      "lightMode": "raynium:vanilla_forward",
+      "lightMode": "luciora:vanilla_forward",
       "source": "vanilla/block/forward.hlsl",
       "minecraftVariants": {
         "SURFACE=SOLID": "SOLID_BLOCK",
@@ -10,9 +10,9 @@
         "SURFACE=TRANSLUCENT": "TRANSLUCENT_BLOCK"
       }
     },
-    { "lightMode": "raynium:oit_bounds", "source": "vanilla/block/bounds.hlsl", "minecraftField": "OIT_TRANSLUCENT_BLOCK/DEPTH_BOUNDS" },
-    { "lightMode": "raynium:oit_transmittance", "source": "vanilla/block/transmittance.hlsl", "minecraftField": "OIT_TRANSLUCENT_BLOCK/TRANSMITTANCE" },
-    { "lightMode": "raynium:oit_accumulate", "source": "vanilla/block/accumulate.hlsl", "minecraftField": "OIT_TRANSLUCENT_BLOCK/ACCUMULATE" }
+    { "lightMode": "luciora:oit_bounds", "source": "vanilla/block/bounds.hlsl", "minecraftField": "OIT_TRANSLUCENT_BLOCK/DEPTH_BOUNDS" },
+    { "lightMode": "luciora:oit_transmittance", "source": "vanilla/block/transmittance.hlsl", "minecraftField": "OIT_TRANSLUCENT_BLOCK/TRANSMITTANCE" },
+    { "lightMode": "luciora:oit_accumulate", "source": "vanilla/block/accumulate.hlsl", "minecraftField": "OIT_TRANSLUCENT_BLOCK/ACCUMULATE" }
   ],
   "minecraft": { "attributes": { "IMMEDIATE": ["Position", "Color", "UV0", "UV2"] } }
 }

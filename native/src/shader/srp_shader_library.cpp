@@ -1,4 +1,4 @@
-#include <raynium/shader/srp_shader_library.h>
+#include <luciora/shader/srp_shader_library.h>
 
 #include <algorithm>
 #include <bit>
@@ -7,7 +7,7 @@
 #include <radray/runtime/frame_slot.h>
 #include <radray/runtime/gpu_device.h>
 
-namespace raynium {
+namespace luciora {
 namespace {
 uint32_t VertexComponents(radray::gpu::VertexFormat format) noexcept {
     using F = radray::gpu::VertexFormat;
@@ -150,7 +150,7 @@ radray::shared_ptr<const SrpShaderLibrary::CompiledPack> SrpShaderLibrary::Resol
             auto v = _tags.Intern(value);
             if (!k || !v || !material.Tags.Set(*k, *v)) return {};
         }
-        const auto bases = shader.Tags.find("raynium:draw_bases");
+        const auto bases = shader.Tags.find("luciora:draw_bases");
         const bool usesDrawBases = bases != shader.Tags.end() && bases->second == "d3d12";
         for (const auto& pass : shader.Passes)
             material.Passes.push_back({pass.LightMode, pass.KeywordMask, pass.RenderState, shaders[pass.Family], {}, usesDrawBases});
@@ -366,4 +366,4 @@ radray::Nullable<radray::gpu::GraphicsPipelineState*> SrpShaderLibrary::Graphics
 bool SrpShaderLibrary::IsRegistered(uint64_t handle) const noexcept { return _registered.contains(handle); }
 
 radray::Nullable<radray::gpu::ComputePipelineState*> SrpShaderLibrary::Compute(const radray::ComputePsoKey& key) { return _pipelines.AcquireCompute(key); }
-}  // namespace raynium
+}  // namespace luciora

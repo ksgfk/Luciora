@@ -1,5 +1,5 @@
-#include <raynium/scene/mesh_pass.h>
-#include <raynium/shader/srp_shader_library.h>
+#include <luciora/scene/mesh_pass.h>
+#include <luciora/shader/srp_shader_library.h>
 
 #include <algorithm>
 #include <span>
@@ -9,7 +9,7 @@
 #include <radray/profiler.h>
 #include <radray/types.h>
 
-namespace raynium {
+namespace luciora {
 namespace {
 struct FrameMember {
     const char* Name;
@@ -121,7 +121,7 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
                                radray::unique_ptr<MeshPassResources>& output, std::string_view forwardMode) {
     if (output || !SupportsTerrainTargets(device)) return false;
     auto objects = radray::make_unique<Objects>();
-    const std::string_view modes[]{forwardMode, "raynium:oit_bounds", "raynium:oit_transmittance", "raynium:oit_accumulate"};
+    const std::string_view modes[]{forwardMode, "luciora:oit_bounds", "luciora:oit_transmittance", "luciora:oit_accumulate"};
     constexpr std::string_view kSurfaces[]{"SURFACE=SOLID", "SURFACE=CUTOUT", "SURFACE=TRANSLUCENT"};
     using K = radray::gpu::BindingKind;
     struct Input {
@@ -195,4 +195,4 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
     output = radray::unique_ptr<MeshPassResources>(new MeshPassResources(std::move(objects)));
     return true;
 }
-}  // namespace raynium
+}  // namespace luciora

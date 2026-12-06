@@ -28,8 +28,8 @@ def main():
     verification = ROOT / 'build/verification'
     verification.mkdir(parents=True, exist_ok=True)
     log = Path(tempfile.mkdtemp(prefix='mod-shader-', dir=verification)) / 'native.log'
-    command = gradle_command('nativeTestDebug', '--tests', 'dev.raynium.bridge.NativeModShaderCompatTest',
-                             '-Draynium.rhi.validation=true', '-x', 'vulkanSurfaceTestDebug')
+    command = gradle_command('nativeTestDebug', '--tests', 'dev.luciora.bridge.NativeModShaderCompatTest',
+                             '-Dluciora.rhi.validation=true', '-x', 'vulkanSurfaceTestDebug')
     print(f'Running synthetic Mod shader tests: {log}', flush=True)
     with log.open('wb') as output:
         completed = subprocess.run(command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, **process_options())

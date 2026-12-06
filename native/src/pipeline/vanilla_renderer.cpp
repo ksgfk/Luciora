@@ -1,8 +1,8 @@
-#include <raynium/pipeline/vanilla_renderer.h>
+#include <luciora/pipeline/vanilla_renderer.h>
 
-#include <raynium/pipeline/vanilla_oit_feature.h>
+#include <luciora/pipeline/vanilla_oit_feature.h>
 
-namespace raynium {
+namespace luciora {
 namespace {
 using Target = WorldPassBuilder::Target;
 
@@ -25,8 +25,8 @@ bool VanillaClassicTransparency(WorldPassBuilder& builder) {
     return true;
 }
 
-bool VanillaOverlays(WorldPassBuilder& builder, const rn_world_helpers& helpers) {
-    auto outline = builder.Targets.Attachment(RN_WORLD_ENTITY_OUTLINE);
+bool VanillaOverlays(WorldPassBuilder& builder, const lc_world_helpers& helpers) {
+    auto outline = builder.Targets.Attachment(LC_WORLD_ENTITY_OUTLINE);
     if (outline.View.texture) {
         outline.Clear = 1;
         auto* pass = builder.Begin("VanillaEntityOutlineMaskFeature", outline);
@@ -40,7 +40,7 @@ bool VanillaOverlays(WorldPassBuilder& builder, const rn_world_helpers& helpers)
     }
     if (builder.HasQueue(AlwaysOnTop)) {
         const auto mainDepth = builder.Targets.MainDepth();
-        auto depth = builder.Targets.Attachment(RN_WORLD_GIZMO_DEPTH);
+        auto depth = builder.Targets.Attachment(LC_WORLD_GIZMO_DEPTH);
         const bool independent = depth.View.texture != nullptr;
         if (!independent) depth = mainDepth;
         depth.Clear = 1;
@@ -57,18 +57,18 @@ bool VanillaOverlays(WorldPassBuilder& builder, const rn_world_helpers& helpers)
 }
 }  // namespace
 
-WorldRenderPlan* VanillaRenderer::Prepare(const rn_world_frame_desc& frame, const WorldDrawContext& context) const {
+WorldRenderPlan* VanillaRenderer::Prepare(const lc_world_frame_desc& frame, const WorldDrawContext& context) const {
     auto list = WorldDrawList::Create({frame.items, frame.item_count}, context.Scratch);
     if (!list) return nullptr;
     WorldPassBuilder builder(frame, context, *list);
     if (!builder.ClearAndSky()) return nullptr;
-    if (frame.flags & RN_WORLD_MAIN) {
+    if (frame.flags & LC_WORLD_MAIN) {
         if (!VanillaOpaque(builder)) return nullptr;
-        const bool oit = frame.view ? (frame.view->flags & RN_WORLD_VIEW_OIT) != 0 : frame.helpers.oit_composite.pipeline != nullptr;
+        const bool oit = frame.view ? (frame.view->flags & LC_WORLD_VIEW_OIT) != 0 : frame.helpers.oit_composite.pipeline != nullptr;
         if (oit ? !VanillaOitFeature::Build(builder, frame.helpers) : !VanillaClassicTransparency(builder)) return nullptr;
         if (!VanillaOverlays(builder, frame.helpers)) return nullptr;
     }
     return builder.Finish();
 }
 
-}  // namespace raynium
+}  // namespace luciora

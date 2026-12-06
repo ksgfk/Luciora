@@ -9,27 +9,27 @@
 #include <radray/runtime/frame_scheduler.h>
 #include <radray/runtime/readback_queue.h>
 #include <radray/runtime/render_graph_pipeline.h>
-#include <raynium/shader/srp_shader_library.h>
-#include <raynium/tape/output_pass.h>
+#include <luciora/shader/srp_shader_library.h>
+#include <luciora/tape/output_pass.h>
 
 namespace {
 constexpr radray::array<radray::array<uint8_t, 4>, 4> kColors{{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 0, 255}}};
 
-radray::shared_ptr<raynium::SrpPackSource> LoadPack(const std::filesystem::path& path) {
+radray::shared_ptr<luciora::SrpPackSource> LoadPack(const std::filesystem::path& path) {
     const auto bytes = radray::ReadBinaryFile(path);
-    auto pack = radray::make_shared<raynium::SrpPackSource>();
-    if (!bytes || !raynium::ReadSrpShaderPack(*bytes, pack->Pack)) return {};
+    auto pack = radray::make_shared<luciora::SrpPackSource>();
+    if (!bytes || !luciora::ReadSrpShaderPack(*bytes, pack->Pack)) return {};
     return pack;
 }
 
 class OutputPipeline final : public radray::RenderGraphFramePipeline {
 public:
-    OutputPipeline(radray::DeviceContext& device, raynium::SrpShaderLibrary& shaders)
+    OutputPipeline(radray::DeviceContext& device, luciora::SrpShaderLibrary& shaders)
         : RenderGraphFramePipeline(device, 1), Shaders(shaders), Readbacks(device.GetDevice()) {
         for (uint32_t y = 0; y < 4; ++y)
             for (uint32_t x = 0; x < 8; ++x) Source[y * 8 + x] = kColors[(y >= 2) * 2 + (x >= 4)];
     }
-    raynium::SrpShaderLibrary& Shaders;
+    luciora::SrpShaderLibrary& Shaders;
     radray::AsyncReadbackQueue Readbacks;
     radray::array<radray::array<uint8_t, 4>, 32> Source{};
     radray::gpu::TextureFormat Format{};
@@ -44,7 +44,7 @@ private:
         const auto source = graph.CreateTexture({.Dim = radray::gpu::TextureDimension::Dim2D, .Width = 16, .Height = 8, .DepthOrArraySize = 1, .MipLevels = 2, .SampleCount = 1, .Format = radray::gpu::TextureFormat::RGBA8_UNORM, .Usage = TextureUse::Resource | TextureUse::CopyDestination});
         graph.UploadTexture(source, {1, 0, 0, 0, 8, 4}, radray::RDGTextureUploadSource::BorrowedBytes(std::as_bytes(std::span{Source})));
         const auto target = graph.CreateTexture({.Dim = radray::gpu::TextureDimension::Dim2D, .Width = Width, .Height = Height, .DepthOrArraySize = 1, .MipLevels = 1, .SampleCount = 1, .Format = Format, .Usage = TextureUse::RenderTarget | TextureUse::CopySource});
-        raynium::OutputPassResources::AddPass(graph, Shaders, source, target, 8, 4, 1, Flip);
+        luciora::OutputPassResources::AddPass(graph, Shaders, source, target, 8, 4, 1, Flip);
         EXPECT_TRUE(Readbacks.EnqueueTexture(graph, 1, target));
     }
 };
@@ -54,16 +54,16 @@ class OutputPassTest : public testing::TestWithParam<radray::gpu::GpuBackend> {}
 TEST(ShaderPackIdentity, Sha256KnownVectors) {
     const std::string_view input{"abc"};
     const radray::array<uint32_t, 8> expected{0xba7816bf, 0x8f01cfea, 0x414140de, 0x5dae2223, 0xb00361a3, 0x96177a9c, 0xb410ff61, 0xf20015ad};
-    EXPECT_EQ(raynium::PackDigest(std::as_bytes(std::span(input))), expected);
+    EXPECT_EQ(luciora::PackDigest(std::as_bytes(std::span(input))), expected);
     const radray::string data129(129, 'x');
     const radray::array<uint32_t, 8> hash129{0x0ec9eb33, 0xe74510bc, 0xdd1f2ea5, 0x5206e82f, 0x21649c5c, 0x2becbf2b, 0x433eb475, 0xb34c01bd};
-    EXPECT_EQ(raynium::PackDigest(std::as_bytes(std::span(data129))), hash129);
+    EXPECT_EQ(luciora::PackDigest(std::as_bytes(std::span(data129))), hash129);
     const radray::string data64(64, 'x');
     const radray::array<uint32_t, 8> hash64{0x7ce10097, 0x1f64e700, 0x1e8fe5a5, 0x1973ecdf, 0xe1ced42b, 0xefe7ee8d, 0x5fd62195, 0x06b5393c};
-    EXPECT_EQ(raynium::PackDigest(std::as_bytes(std::span(data64))), hash64);
+    EXPECT_EQ(luciora::PackDigest(std::as_bytes(std::span(data64))), hash64);
     const radray::string data56(56, 'x');
     const radray::array<uint32_t, 8> hash56{0x04c26261, 0x370ee754, 0x1549d16d, 0xee320c72, 0x3e3fd146, 0x71e66a09, 0x9afe0a37, 0x7c16888e};
-    EXPECT_EQ(raynium::PackDigest(std::as_bytes(std::span(data56))), hash56);
+    EXPECT_EQ(luciora::PackDigest(std::as_bytes(std::span(data56))), hash56);
 }
 
 TEST_P(OutputPassTest, CoversEveryPixelForSelectedMipWithDefaultAndLegacyPacks) {
@@ -73,10 +73,10 @@ TEST_P(OutputPassTest, CoversEveryPixelForSelectedMipWithDefaultAndLegacyPacks) 
     ASSERT_TRUE(device);
     for (bool setting : {false, true}) {
         SCOPED_TRACE(setting);
-        const auto builtin = LoadPack(RAYNIUM_SHADER_PACK_PATH);
-        const auto legacy = LoadPack(RAYNIUM_LEGACY_OUTPUT_PATH);
+        const auto builtin = LoadPack(LUCIORA_SHADER_PACK_PATH);
+        const auto legacy = LoadPack(LUCIORA_LEGACY_OUTPUT_PATH);
         ASSERT_TRUE(builtin && legacy);
-        raynium::SrpShaderLibrary shaders(*device);
+        luciora::SrpShaderLibrary shaders(*device);
         ASSERT_TRUE(shaders.LoadDefaults(builtin));
         EXPECT_TRUE(builtin->Pack.Bytecode.empty());
         auto owner = radray::make_unique<OutputPipeline>(*device, shaders);
@@ -84,7 +84,7 @@ TEST_P(OutputPassTest, CoversEveryPixelForSelectedMipWithDefaultAndLegacyPacks) 
         auto scheduler = radray::FrameScheduler::Create(*device, std::move(owner), 1).Release();
         ASSERT_TRUE(scheduler);
         if (setting) {
-            const radray::array<raynium::MaterialChange, 1> mount{raynium::MountShaderPacks{1, {legacy}}};
+            const radray::array<luciora::MaterialChange, 1> mount{luciora::MountShaderPacks{1, {legacy}}};
             shaders.Apply(mount, scheduler->BeginFrame());
         }
         for (auto format : {radray::gpu::TextureFormat::RGBA8_UNORM, radray::gpu::TextureFormat::BGRA8_UNORM}) {

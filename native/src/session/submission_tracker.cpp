@@ -1,4 +1,4 @@
-#include <raynium/session/submission_tracker.h>
+#include <luciora/session/submission_tracker.h>
 
 #include <algorithm>
 #include <chrono>
@@ -8,12 +8,12 @@
 #include <radray/logger.h>
 #include <radray/profiler.h>
 
-namespace raynium {
-SubmissionTracker::SubmissionTracker(rn_renderer* owner, RenderChannel& session, Renderer& renderer)
+namespace luciora {
+SubmissionTracker::SubmissionTracker(lc_renderer* owner, RenderChannel& session, Renderer& renderer)
     : _owner(owner), _session(session), _renderer(renderer) {
     _session.SetIdlePoll([this] {
         if (!_pendingReads) return false;
-        RADRAY_PROFILE_SCOPE_N("Raynium.Worker.IdleReadbacks");
+        RADRAY_PROFILE_SCOPE_N("Luciora.Worker.IdleReadbacks");
         return Collect() && _pendingReads;
     });
 }
@@ -26,10 +26,10 @@ void SubmissionTracker::MarkLatency(uint64_t frameId, radray::gpu::LatencyMarker
     _renderer.GetPacer().SetMarker(frameId, marker);
 }
 
-bool SubmissionTracker::WaitPacing(const rn_surface_state& state, uint64_t timeoutNs, rn_pacing_result& result) {
+bool SubmissionTracker::WaitPacing(const lc_surface_state& state, uint64_t timeoutNs, lc_pacing_result& result) {
     result.frame_id = ++_nextLatencyFrame;
     const auto request = SurfaceRequest(state);
-    if (!(state.flags & RN_SURFACE_STATE_VISIBLE) || !state.width || !state.height ||
+    if (!(state.flags & LC_SURFACE_STATE_VISIBLE) || !state.width || !state.height ||
         request.LatencyPacing == radray::SurfaceLatencyPacing::Disabled ||
         (request.LatencyPacing == radray::SurfaceLatencyPacing::Auto && !request.Vsync)) return Open();
     const auto start = std::chrono::steady_clock::now();
@@ -42,8 +42,8 @@ bool SubmissionTracker::WaitPacing(const rn_surface_state& state, uint64_t timeo
     const auto ms = static_cast<uint64_t>(std::max<int64_t>(0, timeout - elapsed)) / 1'000'000;
     bool slept{};
     const auto status = pacer.Wait({.MaxFrameLatency = request.MaxFrameLatency, .WaitTimeoutMs = ms, .Vsync = request.Vsync, .AllowTearing = request.AllowTearing, .LatencyPacing = request.LatencyPacing, .MinimumIntervalUs = state.minimum_interval_us, .LatencyFrameId = result.frame_id}, slept);
-    if (slept) result.flags |= RN_PACING_REFLEX_SLEPT;
-    if (state.flags & (RN_SURFACE_STATE_REFLEX | RN_SURFACE_STATE_REFLEX_BOOST)) pacer.SetMarker(result.frame_id, radray::gpu::LatencyMarker::SimulationStart);
+    if (slept) result.flags |= LC_PACING_REFLEX_SLEPT;
+    if (state.flags & (LC_SURFACE_STATE_REFLEX | LC_SURFACE_STATE_REFLEX_BOOST)) pacer.SetMarker(result.frame_id, radray::gpu::LatencyMarker::SimulationStart);
     return status != radray::SurfacePacingStatus::DeviceLost && status != radray::SurfacePacingStatus::Unsupported;
 }
 
@@ -51,7 +51,7 @@ bool SubmissionTracker::Open() {
     return !_flags.load(std::memory_order_acquire);
 }
 
-void SubmissionTracker::Snapshot(rn_wait_result& out) {
+void SubmissionTracker::Snapshot(lc_wait_result& out) {
     out.flags = _flags.load();
     if (out.flags && _consumed.load() < _enqueued)
         _session.WaitUntil([this] { return _consumed.load() == _enqueued; });
@@ -106,7 +106,7 @@ void SubmissionTracker::SampleProgress() {
     Advance(done);
 }
 
-bool SubmissionTracker::FailInput(rn_submit_result& out) {
+bool SubmissionTracker::FailInput(lc_submit_result& out) {
     RADRAY_ERR_LOG("Invalid frame submission");
     _session.Barrier([this] { return Collect(true); });
     Snapshot(out.progress);
@@ -125,7 +125,7 @@ void SubmissionTracker::Consume(BatchEnvelope& envelope) {
         consume();
         return;
     }
-    RADRAY_PROFILE_SCOPE_N("Raynium.Worker.Frame");
+    RADRAY_PROFILE_SCOPE_N("Luciora.Worker.Frame");
     FrameExecution frame{};
     const auto seq = envelope.Sequence;
     const bool ok = _renderer.SubmitFrame(_owner, envelope, frame, [this] { return OnSlotAvailable(); }, consume);
@@ -153,7 +153,7 @@ void SubmissionTracker::Consume(BatchEnvelope& envelope) {
     if (!ok) Collect(true);
 }
 
-bool SubmissionTracker::Wait(uint64_t sequence, int64_t timeout, rn_wait_result& out) {
+bool SubmissionTracker::Wait(uint64_t sequence, int64_t timeout, lc_wait_result& out) {
     const auto start = std::chrono::steady_clock::now();
     auto remaining = [&]() -> int64_t {
         if (timeout < 0) return -1;
@@ -166,14 +166,14 @@ bool SubmissionTracker::Wait(uint64_t sequence, int64_t timeout, rn_wait_result&
         return false;
     }
     if (timeout && Open() && sequence > _submitted.load()) {
-        RADRAY_PROFILE_SCOPE_N("Raynium.Frontend.WaitForSubmission");
+        RADRAY_PROFILE_SCOPE_N("Luciora.Frontend.WaitForSubmission");
         _session.WaitUntil([&] { return !Open() || sequence <= _submitted.load(); }, remaining());
     }
     while (timeout && Open() && sequence > _completed.load() && sequence <= _submitted.load()) {
         const auto left = remaining();
         if (!left) break;
         constexpr uint64_t kSliceNs = 2'000'000;
-        RADRAY_PROFILE_SCOPE_N("Raynium.Frontend.WaitForGpu");
+        RADRAY_PROFILE_SCOPE_N("Luciora.Frontend.WaitForGpu");
         uint64_t ticket{};
         {
             std::lock_guard lock(_progressMutex);
@@ -206,7 +206,7 @@ bool SubmissionTracker::Wait(uint64_t sequence, int64_t timeout, rn_wait_result&
     return !out.flags;
 }
 
-bool SubmissionTracker::Flush(rn_wait_result& out) {
+bool SubmissionTracker::Flush(lc_wait_result& out) {
     _session.Barrier([&] {
         if (Open()) {
             _renderer.Finish();
@@ -256,13 +256,13 @@ bool SubmissionTracker::Collect(bool terminal) {
     }
     const bool lost = device.IsDeviceLost();
     OnSlotAvailableTelemetry();
-    if (terminal || lost) _flags.store(RN_SUBMIT_FLAG_TERMINAL_ERROR | (lost ? uint32_t(RN_SUBMIT_FLAG_DEVICE_LOST) : 0u));
+    if (terminal || lost) _flags.store(LC_SUBMIT_FLAG_TERMINAL_ERROR | (lost ? uint32_t(LC_SUBMIT_FLAG_DEVICE_LOST) : 0u));
     _session.NotifyProgress();
     return Open();
 }
 
 void SubmissionTracker::OnSlotAvailableTelemetry() {
-    rn_batch_telemetry report{};
+    lc_batch_telemetry report{};
     if (!_renderer.Pipeline().PopTelemetry(report)) return;
     std::lock_guard lock(_telemetryMutex);
     do {
@@ -278,7 +278,7 @@ void SubmissionTracker::DeviceFailure() {
     Collect(true);
 }
 
-bool SubmissionTracker::Query(rn_query_pool* pool, uint32_t first, std::span<rn_query_sample> samples, rn_wait_result& out) {
+bool SubmissionTracker::Query(lc_query_pool* pool, uint32_t first, std::span<lc_query_sample> samples, lc_wait_result& out) {
     SampleProgress();
     Snapshot(out);
     if (!ResolveHandle(_owner, pool)) return false;
@@ -292,7 +292,7 @@ bool SubmissionTracker::Query(rn_query_pool* pool, uint32_t first, std::span<rn_
     return true;
 }
 
-uint32_t SubmissionTracker::Drain(std::span<rn_batch_telemetry> out) {
+uint32_t SubmissionTracker::Drain(std::span<lc_batch_telemetry> out) {
     std::lock_guard lock(_telemetryMutex);
     const auto count = std::min(out.size(), _telemetry.size());
     for (size_t i = 0; i < count; ++i) {
@@ -301,4 +301,4 @@ uint32_t SubmissionTracker::Drain(std::span<rn_batch_telemetry> out) {
     }
     return static_cast<uint32_t>(count);
 }
-}  // namespace raynium
+}  // namespace luciora

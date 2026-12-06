@@ -1,6 +1,6 @@
-#include <raynium/session/pending_resource_ops.h>
-#include <raynium/shader/immediate_pipeline.h>
-namespace raynium {
+#include <luciora/session/pending_resource_ops.h>
+#include <luciora/shader/immediate_pipeline.h>
+namespace luciora {
 PendingResourceOps::PendingResourceOps() = default;
 PendingResourceOps::~PendingResourceOps() = default;
 PendingResourceOps::PendingResourceOps(PendingResourceOps&&) noexcept = default;
@@ -35,4 +35,4 @@ void PendingResourceOps::Clear() noexcept {
     MaterialChanges.clear();
 }
 
-}  // namespace raynium
+}  // namespace luciora

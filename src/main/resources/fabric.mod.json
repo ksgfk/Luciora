@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "id": "raynium",
+  "id": "luciora",
   "version": "${version}",
-  "name": "Raynium",
+  "name": "Luciora",
   "description": "Client rendering replacement powered by RadRay. Native bridge integration; rendering runtime is under development.",
   "environment": "client",
-  "accessWidener": "raynium.accesswidener",
+  "accessWidener": "luciora.accesswidener",
   "mixins": [
     {
-      "config": "raynium.client.mixins.json",
+      "config": "luciora.client.mixins.json",
       "environment": "client"
     }
   ],

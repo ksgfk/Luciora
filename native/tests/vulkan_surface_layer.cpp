@@ -1,8 +1,8 @@
 #include <radray/platform.h>
 #ifdef RADRAY_PLATFORM_WINDOWS
-#define RAYNIUM_LAYER_EXPORT __declspec(dllexport)
+#define LUCIORA_LAYER_EXPORT __declspec(dllexport)
 #else
-#define RAYNIUM_LAYER_EXPORT __attribute__((visibility("default")))
+#define LUCIORA_LAYER_EXPORT __attribute__((visibility("default")))
 #endif
 // This layer runs in an isolated test worker with one live instance and device.
 #define VK_NO_PROTOTYPES
@@ -410,7 +410,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL getPhysicalProc(VkInstance instance, co
 }
 }  // namespace
 
-extern "C" RAYNIUM_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface* info) {
+extern "C" LUCIORA_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface* info) {
     if (info->loaderLayerInterfaceVersion < 2) return VK_ERROR_INITIALIZATION_FAILED;
     info->loaderLayerInterfaceVersion = 2;
     info->pfnGetInstanceProcAddr = getInstanceProc;
@@ -419,7 +419,7 @@ extern "C" RAYNIUM_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoader
     return VK_SUCCESS;
 }
 
-extern "C" RAYNIUM_LAYER_EXPORT int pauseWorker(int operation) {
+extern "C" LUCIORA_LAYER_EXPORT int pauseWorker(int operation) {
     std::unique_lock lock(gateMutex);
     if (operation < 0)
         return gateChanged.wait_for(lock, std::chrono::seconds(5), [] { return atGate; });
@@ -434,7 +434,7 @@ extern "C" RAYNIUM_LAYER_EXPORT int pauseWorker(int operation) {
     return 1;
 }
 
-extern "C" RAYNIUM_LAYER_EXPORT void armSurfaceFault(int operation, int result) {
+extern "C" LUCIORA_LAYER_EXPORT void armSurfaceFault(int operation, int result) {
     auto& latency = mockLatency();
     if (operation == MockLatency) {
         std::lock_guard lock(latency.Mutex);
@@ -468,9 +468,9 @@ extern "C" RAYNIUM_LAYER_EXPORT void armSurfaceFault(int operation, int result) 
     hits = acquisitions = presentations = idleCalls = submissions = createdChains = 0;
     armed = static_cast<Operation>(operation);
 }
-extern "C" RAYNIUM_LAYER_EXPORT uint64_t surfaceTestAtomSize() { return coherentAtomSize; }
+extern "C" LUCIORA_LAYER_EXPORT uint64_t surfaceTestAtomSize() { return coherentAtomSize; }
 
-extern "C" RAYNIUM_LAYER_EXPORT int surfaceFaultCounter(int kind) {
+extern "C" LUCIORA_LAYER_EXPORT int surfaceFaultCounter(int kind) {
     auto& latency = mockLatency();
     switch (kind) {
         case 0: return hits;

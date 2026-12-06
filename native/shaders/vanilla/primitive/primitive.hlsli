@@ -106,7 +106,7 @@ MC_PHASE_TARGET PSMain(Pixel input) MC_PHASE_SEMANTIC {
     return mcFoggedFragment(input, color);
 #elif EFFECT == BEACON
 #if PHASE == FORWARD || PHASE == ACCUMULATE
-    input.fogDistance = rnClipW(input.position).xx;
+    input.fogDistance = lcClipW(input.position).xx;
 #endif
     return mcFoggedFragment(input, sampled * input.color * ColorModulator);
 #endif

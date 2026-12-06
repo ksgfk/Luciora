@@ -11,8 +11,8 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from shader_pack import (INPUT_INDEX_PATH, SRP_BUILD_PATH, SRP_PROGRAMS_PATH, program_key, read_pack,
                          verify_srp_default, verify_vanilla_inputs)
 
-JAVA = 'src/client/java/dev/raynium/client/'
-IMMEDIATE_JAVA = [JAVA+'renderpearl/RayniumRenderPassBackend.java', JAVA+'renderpearl/RayniumPrograms.java']
+JAVA = 'src/client/java/dev/luciora/client/'
+IMMEDIATE_JAVA = [JAVA+'renderpearl/LucioraRenderPassBackend.java', JAVA+'renderpearl/LucioraPrograms.java']
 IMMEDIATE_NATIVE = ['native/src/tape/immediate_pass.cpp', 'native/src/tape/immediate_draw.cpp']
 TERRAIN_JAVA = [JAVA+'terrain/WorldTerrainCollector.java', JAVA+'terrain/RetainedTerrain.java']
 TERRAIN_NATIVE = ['native/src/scene/terrain_feature.cpp', 'native/src/scene/terrain_residency.cpp', 'native/src/scene/terrain_draw.cpp', 'native/src/scene/mesh_pass.cpp']
@@ -134,10 +134,10 @@ def main():
         material = interface['material']
         artifacts = [artifact(material, interface['program'])]
         if kind == 'terrain':
-            if material['shader'] != 'raynium:terrain':
+            if material['shader'] != 'luciora:terrain':
                 raise ValueError('Terrain adapter uses an unrelated material: ' + name)
             keywords = dict(pair.split('=', 1) for pair in interface['program'].split(','))
-            variant = 'SURFACE=' + keywords['SURFACE'] if material['mode'] == 'raynium:vanilla_forward' else 'Default'
+            variant = 'SURFACE=' + keywords['SURFACE'] if material['mode'] == 'luciora:vanilla_forward' else 'Default'
             artifacts.append(artifact({**material, 'mask': 1}, variant))
         instanced = interface.get('instanced')
         if instanced:

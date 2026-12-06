@@ -120,7 +120,7 @@
         "give @s minecraft:shield",
         "give @s minecraft:apple",
         "give @s minecraft:bow",
-        "data merge block -1 180 1 {front_text:{messages:[\"Raynium\",\"Text and fonts\",\"0123456789\",\"Unicode: 世界\"],color:\"black\",has_glowing_text:1b}}",
+        "data merge block -1 180 1 {front_text:{messages:[\"Luciora\",\"Text and fonts\",\"0123456789\",\"Unicode: 世界\"],color:\"black\",has_glowing_text:1b}}",
         "data merge block 1 180 1 {patterns:[{pattern:\"minecraft:stripe_center\",color:\"blue\"},{pattern:\"minecraft:cross\",color:\"red\"}]}",
         "item replace entity @e[type=minecraft:armor_stand,limit=1,sort=nearest] armor.head with minecraft:diamond_helmet[enchantments={protection:1}]",
         "item replace entity @e[type=minecraft:armor_stand,limit=1,sort=nearest] armor.chest with minecraft:diamond_chestplate[enchantments={protection:1}]",

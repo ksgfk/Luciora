@@ -14,12 +14,12 @@
   "renderDistance": 32,
   "simulationDistance": 8,
   "commands": [
-    "execute store result storage raynium:benchmark rule int 1 run gamerule advance_weather",
-    "execute if data storage raynium:benchmark {rule:1} run gamerule advance_weather false",
+    "execute store result storage luciora:benchmark rule int 1 run gamerule advance_weather",
+    "execute if data storage luciora:benchmark {rule:1} run gamerule advance_weather false",
     "weather clear",
-    "execute store result storage raynium:benchmark rule int 1 run gamerule advance_time",
-    "execute if data storage raynium:benchmark {rule:1} run gamerule advance_time false",
-    "data remove storage raynium:benchmark rule",
+    "execute store result storage luciora:benchmark rule int 1 run gamerule advance_time",
+    "execute if data storage luciora:benchmark {rule:1} run gamerule advance_time false",
+    "data remove storage luciora:benchmark rule",
     "execute unless predicate {type:\"minecraft:time_check\",clock:\"minecraft:overworld\",value:6000} run time set 6000"
   ],
   "route": [

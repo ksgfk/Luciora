@@ -4,7 +4,7 @@ plugins {
 }
 
 base {
-    archivesName = 'raynium'
+    archivesName = 'luciora'
 }
 
 def gameRunDir = localConfig('gameRunDir', 'run')
@@ -14,20 +14,20 @@ def hostToolchains = nativeWindows ? ['clang-cl', 'msvc'] : ['gcc', 'clang']
 def hostArch = System.getProperty('os.arch').toLowerCase(Locale.ROOT)
 def nativeHost = nativeWindows ? 'windows' : (hostOs.startsWith('linux') ? 'linux' : null)
 ext.nativePlatformId = (nativeHost != null && hostArch in ['amd64', 'x86_64']) ? nativeHost + '-x86_64' : 'unsupported'
-def nativeToolchain = localConfig('rayniumNativeToolchain', hostToolchains.first())
+def nativeToolchain = localConfig('lucioraNativeToolchain', hostToolchains.first())
 if (!(nativeToolchain in hostToolchains)) {
     throw new GradleException("Unsupported native toolchain $nativeToolchain. Expected one of $hostToolchains")
 }
-ext.rayniumNativeToolchain = nativeToolchain
-ext.rayniumNativeStageDir = { String configuration ->
+ext.lucioraNativeToolchain = nativeToolchain
+ext.lucioraNativeStageDir = { String configuration ->
     layout.buildDirectory.dir("native/stage/$nativePlatformId/${nativeToolchain}/${configuration}").get().asFile.absolutePath
 }
-def rayniumSystemProps = providers.systemPropertiesPrefixedBy('raynium.').get()
+def lucioraSystemProps = providers.systemPropertiesPrefixedBy('luciora.').get()
 
 def combinedAccessWidener = layout.buildDirectory.file('loom/combined.accesswidener').get().asFile
 def combinedAwContent = {
     def lines = ['accessWidener v2 official']
-    [file('src/client/resources/raynium.accesswidener'), file('src/harness/resources/raynium-harness.accesswidener')].each { awFile ->
+    [file('src/client/resources/luciora.accesswidener'), file('src/harness/resources/luciora-harness.accesswidener')].each { awFile ->
         awFile.readLines('UTF-8').eachWithIndex { line, idx ->
             if (idx == 0) {
                 if (line.trim() != 'accessWidener v2 official') {
@@ -54,11 +54,11 @@ loom {
     accessWidenerPath = combinedAccessWidener
 
     mods {
-        raynium {
+        luciora {
             sourceSet sourceSets.main
             sourceSet sourceSets.client
         }
-        'raynium-harness' {
+        'luciora-harness' {
             sourceSet sourceSets.harness
         }
     }
@@ -66,33 +66,33 @@ loom {
     runs {
         client {
             client()
-            configName = 'Minecraft Client (Raynium)'
+            configName = 'Minecraft Client (Luciora)'
             ideConfigGenerated = true
             runDir = gameRunDir
             programArg '--gameDir'
             programArg file(gameRunDir).absolutePath
             vmArg '--enable-native-access=ALL-UNNAMED'
-            properties(rayniumSystemProps)
+            properties(lucioraSystemProps)
         }
         clientNative {
             inherit client
             getJvmArguments().set(client.getJvmArguments())
-            configName = 'Minecraft Client (Raynium Native)'
+            configName = 'Minecraft Client (Luciora Native)'
             ideConfigGenerated = true
             runDir = gameRunDir
             programArg '--gameDir'
             programArg file(gameRunDir).absolutePath
-            property 'raynium.native.dir', rayniumNativeStageDir('Debug')
+            property 'luciora.native.dir', lucioraNativeStageDir('Debug')
         }
         clientNativeRelease {
             inherit client
             getJvmArguments().set(client.getJvmArguments())
-            configName = 'Minecraft Client (Raynium Native Release)'
+            configName = 'Minecraft Client (Luciora Native Release)'
             ideConfigGenerated = false
             runDir = gameRunDir
             programArg '--gameDir'
             programArg file(gameRunDir).absolutePath
-            property 'raynium.native.dir', rayniumNativeStageDir('Release')
+            property 'luciora.native.dir', lucioraNativeStageDir('Release')
         }
         clientReference {
             client()
@@ -105,7 +105,7 @@ loom {
             programArg '--graphicsBackend'
             programArg 'VULKAN'
             vmArg '--enable-native-access=ALL-UNNAMED'
-            properties(rayniumSystemProps)
+            properties(lucioraSystemProps)
             property 'fabric.classPathGroups', sourceSets.harness.output.files.collect { it.absolutePath }.join(File.pathSeparator)
         }
         remove server
@@ -181,7 +181,7 @@ apply from: 'gradle/native.gradle'
 tasks.register('exportVanillaPipelines', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'dev.raynium.tools.ExportVanillaPipelines'
+    mainClass = 'dev.luciora.tools.ExportVanillaPipelines'
     workingDir layout.buildDirectory
     jvmArgs '--enable-native-access=ALL-UNNAMED'
     args layout.buildDirectory.file('vanilla/pipelines.json').get().asFile.absolutePath

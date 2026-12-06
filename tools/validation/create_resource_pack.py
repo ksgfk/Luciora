@@ -21,7 +21,7 @@ def main():
     version = [int(value) for value in args.resource_format.split('.')]
     if len(version) != 2 or any(value < 0 for value in version):
         parser.error('--resource-format must be major.minor')
-    root = args.output / 'resourcepacks/raynium-validation'
+    root = args.output / 'resourcepacks/luciora-validation'
     root.mkdir(parents=True, exist_ok=False)
 
     def write(name, value):
@@ -36,7 +36,7 @@ def main():
         image.putdata([pixel(x, y) for y in range(height) for x in range(width)])
         image.save(path)
 
-    write('pack.mcmeta', {'pack': {'description': 'Raynium deterministic visual inputs', 'min_format': version, 'max_format': version}})
+    write('pack.mcmeta', {'pack': {'description': 'Luciora deterministic visual inputs', 'min_format': version, 'max_format': version}})
     texture('block/diamond_block', 32, 64,
             lambda x, y: ((240, 40, 150, 255) if (x // 4 + y // 4) % 2 else (30, 220, 240, 255)) if y < 32
             else ((240, 210, 30, 255) if (x // 4 + y // 4) % 2 else (30, 50, 220, 255)))
@@ -49,7 +49,7 @@ def main():
         'textures': {'all': 'minecraft:block/diamond_block', 'particle': 'minecraft:block/diamond_block'},
         'elements': [{'from': start, 'to': end, 'faces': {face: {'texture': '#all'} for face in ('north', 'south', 'east', 'west', 'up', 'down')}}
                      for start, end in [([2, 0, 2], [14, 12, 14]), ([0, 12, 0], [16, 16, 16])]]})
-    texture('font/raynium_validation', 16, 8,
+    texture('font/luciora_validation', 16, 8,
             lambda x, y: (255, 255, 255, 255) if y in (0, 3, 7) or x % 8 in (0, 7) else (0, 0, 0, 0))
     with zipfile.ZipFile(args.minecraft_jar) as source:
         font = json.loads(source.read('assets/minecraft/font/default.json'))
@@ -62,39 +62,39 @@ def main():
                     target = root / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     image.save(target)
-    font['providers'].insert(0, {'type': 'bitmap', 'file': 'minecraft:font/raynium_validation.png', 'height': 8, 'ascent': 7, 'chars': ['A世']})
+    font['providers'].insert(0, {'type': 'bitmap', 'file': 'minecraft:font/luciora_validation.png', 'height': 8, 'ascent': 7, 'chars': ['A世']})
     if args.truetype_font:
-        target = root / 'assets/raynium/font/validation.ttf'
+        target = root / 'assets/luciora/font/validation.ttf'
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(args.truetype_font, target)
-        font['providers'].insert(1, {'type': 'ttf', 'file': 'raynium:validation.ttf', 'size': 11, 'oversample': 2, 'shift': [0, 0]})
+        font['providers'].insert(1, {'type': 'ttf', 'file': 'luciora:validation.ttf', 'size': 11, 'oversample': 2, 'shift': [0, 0]})
     write('assets/minecraft/font/default.json', font)
     if args.oversized_gui_item:
         write('assets/minecraft/items/diamond.json', {'oversized_in_gui': True,
-              'model': {'type': 'minecraft:model', 'model': 'minecraft:item/raynium_giant_diamond'}})
-        write('assets/minecraft/models/item/raynium_giant_diamond.json', {
+              'model': {'type': 'minecraft:model', 'model': 'minecraft:item/luciora_giant_diamond'}})
+        write('assets/minecraft/models/item/luciora_giant_diamond.json', {
             'parent': 'minecraft:item/generated', 'textures': {'layer0': 'minecraft:item/diamond'},
             'display': {'gui': {'scale': [3, 3, 3]}}})
     if args.translucent_sorting_items:
-        texture('item/raynium_sort_red', 16, 16, lambda x, y: (255, 0, 0, 128))
-        texture('item/raynium_sort_blue', 16, 16, lambda x, y: (0, 0, 255, 128))
+        texture('item/luciora_sort_red', 16, 16, lambda x, y: (255, 0, 0, 128))
+        texture('item/luciora_sort_blue', 16, 16, lambda x, y: (0, 0, 255, 128))
         for item, scale in [('chest', 1), ('diamond', 3)]:
-            model = 'minecraft:item/raynium_sort_' + item
+            model = 'minecraft:item/luciora_sort_' + item
             write('assets/minecraft/items/' + item + '.json', {
                 'oversized_in_gui': scale > 1, 'model': {'type': 'minecraft:model', 'model': model}})
             geometry = {
                 'gui_light': 'front',
-                'textures': {'red': 'minecraft:item/raynium_sort_red', 'blue': 'minecraft:item/raynium_sort_blue'},
+                'textures': {'red': 'minecraft:item/luciora_sort_red', 'blue': 'minecraft:item/luciora_sort_blue'},
                 'display': {'gui': {'rotation': [0, 0, 0], 'scale': [scale, scale, scale]}},
                 'elements': [
                     {'from': [4, 0, 10], 'to': [16, 16, 10], 'shade': False, 'faces': {'south': {'texture': '#blue'}}},
                     {'from': [0, 0, 6], 'to': [12, 16, 6], 'shade': False, 'faces': {'south': {'texture': '#red'}}}]}
             if scale == 1:
                 geometry['elements'].reverse()
-            write('assets/minecraft/models/item/raynium_sort_' + item + '.json', geometry)
+            write('assets/minecraft/models/item/luciora_sort_' + item + '.json', geometry)
     options = args.options.read_text(encoding='utf-8').splitlines()
     options = [line for line in options if not line.startswith(('resourcePacks:', 'incompatibleResourcePacks:'))]
-    options += ['resourcePacks:["vanilla","file/raynium-validation"]', 'incompatibleResourcePacks:[]']
+    options += ['resourcePacks:["vanilla","file/luciora-validation"]', 'incompatibleResourcePacks:[]']
     (args.output / 'options.txt').write_text('\n'.join(options) + '\n', encoding='utf-8')
     print(args.output.resolve())
 

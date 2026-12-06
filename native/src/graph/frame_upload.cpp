@@ -1,12 +1,12 @@
-#include <raynium/graph/frame_upload.h>
+#include <luciora/graph/frame_upload.h>
 
 #include <algorithm>
 #include <cstring>
 
 #include <radray/logger.h>
-#include <raynium/graph/frame_plan.h>
+#include <luciora/graph/frame_plan.h>
 
-namespace raynium {
+namespace luciora {
 radray::RDGBufferHandle FrameConstantBuffer(radray::RDGBuilder& graph, std::span<const radray::byte> bytes,
                                             radray::DynamicBufferResidency residency, uint64_t alignment) {
     const auto size = bytes.size() + (alignment - bytes.size() % alignment) % alignment;
@@ -135,4 +135,4 @@ uint64_t FrameIndirectOffset(radray::RDGBufferSlice slice, uint32_t record) noex
     }
     return slice.Offset + offset;
 }
-}  // namespace raynium
+}  // namespace luciora

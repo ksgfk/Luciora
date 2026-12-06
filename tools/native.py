@@ -44,7 +44,7 @@ def native_stage_dir(root, toolchain, config):
 def checked_dependencies(dll, environment, config):
     if HOST.windows:
         exports = run(['dumpbin', '/nologo', '/exports', str(dll)], dll.parent, environment, True).stdout
-        actual = set(re.findall(r'\b(rn_\w+)\b', exports))
+        actual = set(re.findall(r'\b(lc_\w+)\b', exports))
     else:
         exports = run(['nm', '-D', '--defined-only', '--format=posix', str(dll)], dll.parent, environment, True).stdout
         actual = set()
@@ -56,14 +56,14 @@ def checked_dependencies(dll, environment, config):
         symbols = run(['readelf', '-Ws', str(dll)], dll.parent, environment, True).stdout
         if re.search(r'\sUNIQUE\s', symbols):
             raise RuntimeError(f'GNU unique symbol in unloadable library: {dll}')
-    expected = {'rn_get_abi_version', 'rn_query_abi', 'rn_init_env', 'rn_destroy_env', 'rn_compile_shader_pack',
-                'rn_create_runtime', 'rn_destroy_runtime', 'rn_create_renderer', 'rn_destroy_renderer',
-                'rn_replace_shader_packs', 'rn_set_active_world_renderer',
-                'rn_register_material', 'rn_destroy_material', 'rn_register_pipeline', 'rn_destroy_pipeline', 'rn_create_buffer', 'rn_destroy_buffer', 'rn_create_query_pool', 'rn_destroy_query_pool', 'rn_sync_query_pool',
-                'rn_query_device_info', 'rn_wait_submit', 'rn_submit_frame', 'rn_flush_renderer', 'rn_drain_telemetry',
-                'rn_attach_surface', 'rn_detach_surface',
-                'rn_create_texture', 'rn_upload_texture', 'rn_destroy_texture', 'rn_wait_pacing', 'rn_mark_latency',
-                'rn_upsert_model_mesh', 'rn_remove_model_mesh'}
+    expected = {'lc_get_abi_version', 'lc_query_abi', 'lc_init_env', 'lc_destroy_env', 'lc_compile_shader_pack',
+                'lc_create_runtime', 'lc_destroy_runtime', 'lc_create_renderer', 'lc_destroy_renderer',
+                'lc_replace_shader_packs', 'lc_set_active_world_renderer',
+                'lc_register_material', 'lc_destroy_material', 'lc_register_pipeline', 'lc_destroy_pipeline', 'lc_create_buffer', 'lc_destroy_buffer', 'lc_create_query_pool', 'lc_destroy_query_pool', 'lc_sync_query_pool',
+                'lc_query_device_info', 'lc_wait_submit', 'lc_submit_frame', 'lc_flush_renderer', 'lc_drain_telemetry',
+                'lc_attach_surface', 'lc_detach_surface',
+                'lc_create_texture', 'lc_upload_texture', 'lc_destroy_texture', 'lc_wait_pacing', 'lc_mark_latency',
+                'lc_upsert_model_mesh', 'lc_remove_model_mesh'}
     if actual != expected:
         raise RuntimeError(f'ABI {ABI_VERSION} export mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}')
     return classify_dependencies(dll, environment, config)
@@ -262,7 +262,7 @@ def package_mod(root, toolchain, input_jar, output_jar, stages=None):
         with zipfile.ZipFile(input_jar) as source, zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as target:
             names = set()
             for item in source.infolist():
-                if item.filename in names or item.filename.startswith(('natives/', 'META-INF/licenses/raynium-native/')):
+                if item.filename in names or item.filename.startswith(('natives/', 'META-INF/licenses/luciora-native/')):
                     raise RuntimeError(f'Duplicate/reserved JAR path: {item.filename}')
                 if re.search(r'(?i)^META-INF/[^/]+\.(SF|RSA|DSA|EC)$', item.filename):
                     raise RuntimeError('Cannot merge native files into a signed JAR.')
@@ -277,7 +277,7 @@ def package_mod(root, toolchain, input_jar, output_jar, stages=None):
                 for entry in manifest['files'] + manifest['companions']:
                     target.write(snapshot / entry['path'], prefix + entry['path'])
                 for entry in manifest['licenses']:
-                    name = 'META-INF/licenses/raynium-native/' + entry['path'].removeprefix('licenses/')
+                    name = 'META-INF/licenses/luciora-native/' + entry['path'].removeprefix('licenses/')
                     if name not in licenses:
                         target.write(snapshot / entry['path'], name)
                         licenses[name] = entry
@@ -295,22 +295,22 @@ def verify_package(path):
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         for header in RADRAY_SHADER_HEADERS:
-            include = f'assets/radray/raynium/shaders/{header}.hlsli'
+            include = f'assets/radray/luciora/shaders/{header}.hlsli'
             if include not in names or not archive.read(include).strip():
                 raise RuntimeError(f'Missing or empty packaged RadRay shader include: {header}')
         for header in COMMON_SHADER_HEADERS:
-            include = f'assets/raynium/raynium/shaders/common/{header}.hlsli'
+            include = f'assets/luciora/luciora/shaders/common/{header}.hlsli'
             if include not in names or not archive.read(include).strip():
-                raise RuntimeError(f'Missing or empty packaged Raynium shader include: {header}')
+                raise RuntimeError(f'Missing or empty packaged Luciora shader include: {header}')
         verify_vanilla_inputs(archive.read(INPUT_INDEX_PATH), archive.read(SRP_PROGRAMS_PATH))
         verify_srp_default(read_pack(archive.read(SRP_DEFAULT_PATH)), archive.read(SRP_PROGRAMS_PATH))
         for name in names:
-            if name.endswith('.rnsp') and name != SRP_DEFAULT_PATH:
+            if name.endswith('.lcsp') and name != SRP_DEFAULT_PATH:
                 read_pack(archive.read(name))
         if len(names) != len(set(names)) or 'fabric.mod.json' not in names:
             raise RuntimeError('Invalid or duplicate mod JAR entries.')
-        if json.loads(archive.read('fabric.mod.json'))['id'] != 'raynium':
-            raise RuntimeError('Input is not the Raynium mod.')
+        if json.loads(archive.read('fabric.mod.json'))['id'] != 'luciora':
+            raise RuntimeError('Input is not the Luciora mod.')
         platforms = {name.split('/')[1] for name in names if name.startswith('natives/') and name != 'natives/'}
         if not platforms or platforms - PLATFORMS.keys():
             raise RuntimeError(f'Unsupported or missing native platforms: {platforms}')
@@ -326,13 +326,13 @@ def verify_package(path):
             check_distribution(manifest, locked)
             payload_paths.add(manifest_name)
             for entry in manifest['files'] + manifest['companions'] + manifest['licenses']:
-                name = ('META-INF/licenses/raynium-native/' + entry['path'].removeprefix('licenses/')
+                name = ('META-INF/licenses/luciora-native/' + entry['path'].removeprefix('licenses/')
                         if entry['path'].startswith('licenses/') else prefix + entry['path'])
                 data = archive.read(name)
                 if len(data) != entry['size'] or hashlib.sha256(data).hexdigest() != entry['sha256']:
                     raise RuntimeError(f'Packaged payload mismatch: {name}')
                 payload_paths.add(name)
-        unexpected = {name for name in names if not name.endswith('/') and name.startswith(('natives/', 'META-INF/licenses/raynium-native/'))} - payload_paths
+        unexpected = {name for name in names if not name.endswith('/') and name.startswith(('natives/', 'META-INF/licenses/luciora-native/'))} - payload_paths
         if unexpected:
             raise RuntimeError(f'Unlisted native payload: {sorted(unexpected)}')
     print(f'Package structure and hashes OK: {path.name}')
@@ -357,9 +357,9 @@ def build_vulkan_test_layer(root, radray, toolchain, environment):
     run(command, output, environment)
     write_json(output / 'surface_test.json', {
         'file_format_version': '1.2.0',
-        'layer': {'name': 'VK_LAYER_RAYNIUM_surface_test', 'type': 'GLOBAL',
+        'layer': {'name': 'VK_LAYER_LUCIORA_surface_test', 'type': 'GLOBAL',
                   'library_path': str(library), 'api_version': '1.3.0',
-                  'implementation_version': '1', 'description': 'Raynium surface test fixture'},
+                  'implementation_version': '1', 'description': 'Luciora surface test fixture'},
     })
 
 
@@ -394,9 +394,9 @@ def main():
         environment = native_environment(args.toolchain)
         if args.command == 'configure':
             run(['cmake', '--preset', HOST.preset(args.toolchain, args.config), '-DRADRAY_SOURCE_DIR=' + str(radray),
-                 '-DRAYNIUM_ENABLE_PROFILER=' + ('ON' if args.profiler else 'OFF')], root / 'native', environment)
+                 '-DLUCIORA_ENABLE_PROFILER=' + ('ON' if args.profiler else 'OFF')], root / 'native', environment)
         elif args.command in ('build', 'queue-gate'):
-            target = 'rayniumruntime' if args.command == 'build' else 'raynium_queue_gate'
+            target = 'lucioraruntime' if args.command == 'build' else 'luciora_queue_gate'
             run(['cmake', '--build', str(binary), '--target', target, '--parallel', str(args.parallel)], root, environment)
         else:
             stage_native(root, binary, radray, args.toolchain, args.config, environment)

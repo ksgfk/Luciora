@@ -1,4 +1,4 @@
-"""Prepare the selected RadRay dependencies for the Raynium native build."""
+"""Prepare the selected RadRay dependencies for the Luciora native build."""
 
 import argparse
 import json

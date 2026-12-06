@@ -1,4 +1,4 @@
-#include <raynium/session/modular_frame_pipeline.h>
+#include <luciora/session/modular_frame_pipeline.h>
 
 #include <algorithm>
 #include <chrono>
@@ -8,10 +8,10 @@
 #include <radray/logger.h>
 #include <radray/profiler.h>
 #include <radray/types.h>
-#include <raynium/abi/exception.h>
-#include <raynium/graph/frame_upload.h>
+#include <luciora/abi/exception.h>
+#include <luciora/graph/frame_upload.h>
 
-namespace raynium {
+namespace luciora {
 uint64_t ModularFramePipeline::QueueEndNs() const noexcept { return _queueEndNs; }
 
 uint64_t ModularFramePipeline::GraphStartNs() const noexcept { return _graphStartNs; }
@@ -78,8 +78,8 @@ uint64_t ModularFramePipeline::SubmittedSequence() const noexcept {
 bool ModularFramePipeline::CompileTape(
     radray::FrameSlot& slot,
     TapeCompiler& compiler,
-    const rn_batch_desc& batch,
-    rn_renderer* owner,
+    const lc_batch_desc& batch,
+    lc_renderer* owner,
     const StaticGeometryRegistry& meshes,
     const TerrainResidency& terrain) {
     auto& resources = _slots[slot.GetIndex()];
@@ -108,7 +108,7 @@ bool ModularFramePipeline::Create(
     const radray::shared_ptr<SrpPackSource>& defaults,
     bool indirect,
     radray::unique_ptr<ModularFramePipeline>& out) {
-    RADRAY_PROFILE_SCOPE_N("Raynium.Pipeline.Create");
+    RADRAY_PROFILE_SCOPE_N("Luciora.Pipeline.Create");
     if (out) RADRAY_ABORT("Frame pipeline output occupied");
     auto& d = device.GetDevice();
     auto library = radray::make_unique<SrpShaderLibrary>(device);
@@ -116,16 +116,16 @@ bool ModularFramePipeline::Create(
     radray::unique_ptr<MeshPassResources> urpResources;
     {
         if (!library->LoadDefaults(defaults)) return false;
-        const auto* terrain = library->Builtin("raynium:terrain");
-        const auto* outputMaterial = library->Builtin("raynium:output");
-        const auto* pass = outputMaterial ? outputMaterial->Find("raynium:immediate", 0) : nullptr;
+        const auto* terrain = library->Builtin("luciora:terrain");
+        const auto* outputMaterial = library->Builtin("luciora:output");
+        const auto* pass = outputMaterial ? outputMaterial->Find("luciora:immediate", 0) : nullptr;
         if (!pass || !OutputPassResources::Accepts(pass->Shader.Get()->GetFamilyDesc(), true) || !terrain ||
             !MeshPassResources::Create(d, *library, *terrain, resources)) {
             RADRAY_ERR_LOG("Default SRP pack lacks a usable output or resident terrain interface");
             return false;
         }
-        if (terrain->Find("raynium:urp_forward", 1) &&
-            !MeshPassResources::Create(d, *library, *terrain, urpResources, "raynium:urp_forward")) {
+        if (terrain->Find("luciora:urp_forward", 1) &&
+            !MeshPassResources::Create(d, *library, *terrain, urpResources, "luciora:urp_forward")) {
             RADRAY_ERR_LOG("Default SRP pack has an invalid URP terrain interface");
             return false;
         }
@@ -183,7 +183,7 @@ bool ModularFramePipeline::SubmitFrame(radray::FrameSlot& slot, radray::RDGSubmi
     if (_latencyId) plan.SetLatencyFrameId(_latencyId);
     plan.AddSignalFence(signal->Target, signal->Value);
     {
-        RADRAY_PROFILE_SCOPE_N("Raynium.Frame.QueueSubmit");
+        RADRAY_PROFILE_SCOPE_N("Luciora.Frame.QueueSubmit");
         if (!slot.GetQueue().Submit(plan.Build())) return false;
     }
     if (!_submitted) _submissionFence.store(signal->Target, std::memory_order_release);
@@ -206,7 +206,7 @@ void ModularFramePipeline::MeasureBatch(radray::FrameSlot& slot, bool enabled, u
     SetGpuProfiling(slot, enabled ? radray::RDGGpuProfilingMode::FrameOnly : radray::RDGGpuProfilingMode::Off, packet);
 }
 
-void ModularFramePipeline::RecordTelemetry(rn_batch_telemetry report, uint64_t latencyId, const radray::SurfacePacer& pacer) {
+void ModularFramePipeline::RecordTelemetry(lc_batch_telemetry report, uint64_t latencyId, const radray::SurfacePacer& pacer) {
     // The worker records CPU data before BeginFrame or WaitIdle can retire this slot.
     _inFlightTelemetry.push_back({report, latencyId, pacer, false});
 }
@@ -221,7 +221,7 @@ void ModularFramePipeline::OnFrameSlotRetired(radray::FrameSlot& slot, const rad
         if (item.Report.sequence != snapshot.UserSequence) continue;
         if (snapshot.Status == radray::RDGGpuTimingStatus::Valid) {
             item.Report.gpu_ns = snapshot.TotalNanoseconds;
-            item.Report.flags |= RN_TELEMETRY_HAS_GPU_NS;
+            item.Report.flags |= LC_TELEMETRY_HAS_GPU_NS;
         }
         item.Retired = true;
         ResolveRetiredTelemetry(false);
@@ -241,7 +241,7 @@ void ModularFramePipeline::ResolveRetiredTelemetry(bool flush) noexcept {
                 timing->OsRenderQueueStartTimeUs && timing->OsRenderQueueEndTimeUs >= timing->OsRenderQueueStartTimeUs) {
                 item.Report.driver_render_queue_ns = (timing->OsRenderQueueEndTimeUs - timing->OsRenderQueueStartTimeUs) * 1000;
                 item.Report.driver_pc_latency_ns = (timing->GpuRenderEndTimeUs - timing->InputSampleTimeUs) * 1000;
-                item.Report.flags |= RN_TELEMETRY_HAS_DRIVER_LATENCY;
+                item.Report.flags |= LC_TELEMETRY_HAS_DRIVER_LATENCY;
             } else if (!flush && _inFlightTelemetry.size() < kRetryWindow && item.Pacer.IsLowLatencyActive()) {
                 break;
             }
@@ -251,7 +251,7 @@ void ModularFramePipeline::ResolveRetiredTelemetry(bool flush) noexcept {
     }
 }
 
-bool ModularFramePipeline::PopTelemetry(rn_batch_telemetry& report) {
+bool ModularFramePipeline::PopTelemetry(lc_batch_telemetry& report) {
     if (_readyTelemetry.empty()) return false;
     report = _readyTelemetry.front();
     _readyTelemetry.pop_front();
@@ -259,4 +259,4 @@ bool ModularFramePipeline::PopTelemetry(rn_batch_telemetry& report) {
 }
 
 WorldRendererRegistry& ModularFramePipeline::WorldRenderers() noexcept { return _worldRenderers; }
-}  // namespace raynium
+}  // namespace luciora

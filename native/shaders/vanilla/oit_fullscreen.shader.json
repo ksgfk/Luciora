@@ -1,8 +1,8 @@
 {
-  "id": "raynium:oit_fullscreen",
-  "tags": { "raynium:draw_bases": "d3d12" },
+  "id": "luciora:oit_fullscreen",
+  "tags": { "luciora:draw_bases": "d3d12" },
   "passes": [{
-    "lightMode": "raynium:immediate",
+    "lightMode": "luciora:immediate",
     "source": "vanilla/oit_fullscreen.hlsl",
     "minecraftVariants": {
       "OPERATION=BLIT_COLOR": "BLIT_DEPTH_BOUNDS",

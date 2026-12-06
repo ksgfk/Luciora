@@ -1,12 +1,12 @@
-#include <raynium/pipeline/immediate_draw.h>
+#include <luciora/pipeline/immediate_draw.h>
 
 #include <algorithm>
 #include <bit>
 #include <cstring>
 
-#include <raynium/pipeline/raster_records.h>
+#include <luciora/pipeline/raster_records.h>
 
-namespace raynium {
+namespace luciora {
 ImmediateDraw::Binding ImmediateDraw::ReadBinding(const radray::byte* base, size_t index) noexcept {
     Binding b{};
     std::memcpy(&b, base + index * sizeof(Binding), sizeof(Binding));
@@ -20,14 +20,14 @@ size_t ImmediateDraw::BindingCount() const noexcept {
 bool ImmediateDraw::Decode(
     std::pmr::memory_resource& memory,
     std::span<const radray::byte> bytes,
-    rn_renderer* owner,
+    lc_renderer* owner,
     const RasterPassTargets& targets,
     const radray::Rect& area, ImmediatePipeline* selected) {
     wire::Draw h{};
     if (!wire::ReadRasterHeader(bytes, h)) return false;
     const auto payload = bytes.subspan(sizeof(h));
     const size_t bindingsBytes = size_t(h.Bindings) * sizeof(Binding);
-    return Decode(memory, rn_world_dynamic_draw{
+    return Decode(memory, lc_world_dynamic_draw{
                               h.Pipeline,
                               {reinterpret_cast<const Binding*>(payload.data()), reinterpret_cast<const uint8_t*>(payload.data() + bindingsBytes), h.Bindings, h.Push},
                               {h.Scissor.X, h.Scissor.Y, h.Scissor.Width, h.Scissor.Height},
@@ -43,8 +43,8 @@ bool ImmediateDraw::Decode(
 
 bool ImmediateDraw::Decode(
     std::pmr::memory_resource& memory,
-    const rn_world_dynamic_draw& draw,
-    rn_renderer* owner,
+    const lc_world_dynamic_draw& draw,
+    lc_renderer* owner,
     const RasterPassTargets& targets,
     const radray::Rect& area, ImmediatePipeline* selected) {
     const auto& scissor = draw.scissor;
@@ -74,15 +74,15 @@ bool ImmediateDraw::Decode(
         const auto b = ReadBinding(_bindingBytes, i);
         r.Kind = b.kind;
         if (b.kind == 5) {
-            auto* image = ResolveHandle(owner, reinterpret_cast<rn_texture*>(b.resource));
+            auto* image = ResolveHandle(owner, reinterpret_cast<lc_texture*>(b.resource));
             if (!image || !b.sampling.mip_count || b.sampling.base_mip >= image->Desc.MipLevels ||
                 b.sampling.mip_count > image->Desc.MipLevels - b.sampling.base_mip) {
                 return false;
             }
             r.Texture = image;
         } else {
-            constexpr uint32_t kUsage[]{RN_BUFFER_VERTEX, RN_BUFFER_INDEX, RN_BUFFER_INDIRECT, RN_BUFFER_UNIFORM, RN_BUFFER_TEXEL};
-            r.Buffer = ResolveHandle(owner, reinterpret_cast<rn_buffer*>(b.resource));
+            constexpr uint32_t kUsage[]{LC_BUFFER_VERTEX, LC_BUFFER_INDEX, LC_BUFFER_INDIRECT, LC_BUFFER_UNIFORM, LC_BUFFER_TEXEL};
+            r.Buffer = ResolveHandle(owner, reinterpret_cast<lc_buffer*>(b.resource));
             if (b.kind >= 5 || !r.Buffer || !(r.Buffer->Usage & kUsage[b.kind]) || !BufferContainsRange(*r.Buffer, b.offset, b.size)) {
                 return false;
             }
@@ -261,7 +261,7 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
                 bindings.Group(group).push_back({
                     b.slot,
                     0,
-                    radray::gpu::ShaderTexelBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, ToTextureFormat(rn_pixel_format(b.format))},
+                    radray::gpu::ShaderTexelBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, ToTextureFormat(lc_pixel_format(b.format))},
                 });
             }
             continue;
@@ -354,4 +354,4 @@ bool ImmediateDraw::Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePa
     }
     return enc.IsValid();
 }
-}  // namespace raynium
+}  // namespace luciora

@@ -1,11 +1,11 @@
 {
-  "id": "raynium:particle",
+  "id": "luciora:particle",
   "tags": {
-    "raynium:domain": "raynium:particle"
+    "luciora:domain": "luciora:particle"
   },
   "passes": [
     {
-      "lightMode": "raynium:vanilla_forward",
+      "lightMode": "luciora:vanilla_forward",
       "source": "vanilla/particle.hlsl",
       "stripRules": [
         { "PHASE": "BOUNDS" },
@@ -15,7 +15,7 @@
       "minecraftField": "OPAQUE_PARTICLE"
     },
     {
-      "lightMode": "raynium:oit_bounds",
+      "lightMode": "luciora:oit_bounds",
       "source": "vanilla/particle.hlsl",
       "stripRules": [
         { "PHASE": "FORWARD" },
@@ -25,7 +25,7 @@
       "minecraftField": "OIT_PARTICLE/DEPTH_BOUNDS"
     },
     {
-      "lightMode": "raynium:oit_transmittance",
+      "lightMode": "luciora:oit_transmittance",
       "source": "vanilla/particle.hlsl",
       "stripRules": [
         { "PHASE": "FORWARD" },
@@ -35,7 +35,7 @@
       "minecraftField": "OIT_PARTICLE/TRANSMITTANCE"
     },
     {
-      "lightMode": "raynium:oit_accumulate",
+      "lightMode": "luciora:oit_accumulate",
       "source": "vanilla/particle.hlsl",
       "stripRules": [
         { "PHASE": "FORWARD" },
@@ -45,7 +45,7 @@
       "minecraftField": "OIT_PARTICLE/ACCUMULATE"
     },
     {
-      "lightMode": "raynium:urp_forward",
+      "lightMode": "luciora:urp_forward",
       "source": "vanilla/particle.hlsl",
       "stripRules": [
         {

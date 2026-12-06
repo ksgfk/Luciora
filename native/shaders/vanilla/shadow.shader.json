@@ -1,11 +1,11 @@
 {
-  "id": "raynium:entity_shadow",
+  "id": "luciora:entity_shadow",
   "tags": {
-    "raynium:domain": "raynium:shadow"
+    "luciora:domain": "luciora:shadow"
   },
   "passes": [
     {
-      "lightMode": "raynium:vanilla_forward",
+      "lightMode": "luciora:vanilla_forward",
       "source": "vanilla/shadow.hlsl",
       "stripRules": [
         { "PHASE": "BOUNDS" },
@@ -15,7 +15,7 @@
       "minecraftField": "ENTITY_SHADOW"
     },
     {
-      "lightMode": "raynium:oit_bounds",
+      "lightMode": "luciora:oit_bounds",
       "source": "vanilla/shadow.hlsl",
       "stripRules": [
         { "PHASE": "FORWARD" },
@@ -25,7 +25,7 @@
       "minecraftField": "OIT_ENTITY_SHADOW/DEPTH_BOUNDS"
     },
     {
-      "lightMode": "raynium:oit_transmittance",
+      "lightMode": "luciora:oit_transmittance",
       "source": "vanilla/shadow.hlsl",
       "stripRules": [
         { "PHASE": "FORWARD" },
@@ -35,7 +35,7 @@
       "minecraftField": "OIT_ENTITY_SHADOW/TRANSMITTANCE"
     },
     {
-      "lightMode": "raynium:oit_accumulate",
+      "lightMode": "luciora:oit_accumulate",
       "source": "vanilla/shadow.hlsl",
       "stripRules": [
         { "PHASE": "FORWARD" },
@@ -45,7 +45,7 @@
       "minecraftField": "OIT_ENTITY_SHADOW/ACCUMULATE"
     },
     {
-      "lightMode": "raynium:urp_forward",
+      "lightMode": "luciora:urp_forward",
       "source": "vanilla/shadow.hlsl",
       "stripRules": [
         {

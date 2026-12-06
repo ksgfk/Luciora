@@ -1,12 +1,12 @@
-#include <raynium/pipeline/vanilla_oit_feature.h>
+#include <luciora/pipeline/vanilla_oit_feature.h>
 
 #include <limits>
 
-namespace raynium {
+namespace luciora {
 namespace {
 using Target = WorldPassBuilder::Target;
 
-bool WaterDepthMask(WorldPassBuilder& builder, const Target& water, const rn_world_helpers& helpers) {
+bool WaterDepthMask(WorldPassBuilder& builder, const Target& water, const lc_world_helpers& helpers) {
     auto* pass = builder.Begin("VanillaOitWaterMask", std::span<const Target>{}, &water);
     if (!pass || !builder.AddFullscreen(*pass, helpers.blit_depth) || !builder.AddQueue(*pass, WaterMask)) return false;
     builder.End(*pass);
@@ -15,19 +15,19 @@ bool WaterDepthMask(WorldPassBuilder& builder, const Target& water, const rn_wor
 
 }  // namespace
 
-bool VanillaOitFeature::Build(WorldPassBuilder& builder, const rn_world_helpers& helpers) {
+bool VanillaOitFeature::Build(WorldPassBuilder& builder, const lc_world_helpers& helpers) {
     const auto mainDepth = builder.Targets.MainDepth();
-    const auto water = builder.Targets.Attachment(RN_WORLD_WATER_DEPTH);
-    const auto cloud = builder.Targets.Attachment(RN_WORLD_CLOUD_DEPTH);
-    const auto culled = builder.Targets.Attachment(RN_WORLD_DEPTH_BOUNDS_CULLED);
-    auto bounds = builder.Targets.Attachment(RN_WORLD_DEPTH_BOUNDS);
-    auto accumulation = builder.Targets.Attachment(RN_WORLD_ACCUMULATION);
-    Target coefficients[]{builder.Targets.Attachment(RN_WORLD_TRANSMITTANCE_0), builder.Targets.Attachment(RN_WORLD_TRANSMITTANCE_1)};
+    const auto water = builder.Targets.Attachment(LC_WORLD_WATER_DEPTH);
+    const auto cloud = builder.Targets.Attachment(LC_WORLD_CLOUD_DEPTH);
+    const auto culled = builder.Targets.Attachment(LC_WORLD_DEPTH_BOUNDS_CULLED);
+    auto bounds = builder.Targets.Attachment(LC_WORLD_DEPTH_BOUNDS);
+    auto accumulation = builder.Targets.Attachment(LC_WORLD_ACCUMULATION);
+    Target coefficients[]{builder.Targets.Attachment(LC_WORLD_TRANSMITTANCE_0), builder.Targets.Attachment(LC_WORLD_TRANSMITTANCE_1)};
     if (!bounds.View.texture || !culled.View.texture || !accumulation.View.texture ||
         !coefficients[0].View.texture || !coefficients[1].View.texture) return false;
     auto terrainDepth = water.View.texture ? water : mainDepth;
     if (water.View.texture && !WaterDepthMask(builder, water, helpers)) return false;
-    const auto stage = [&](TerrainPass phase, std::span<const Target> colors, std::span<const rn_world_target> inputs) {
+    const auto stage = [&](TerrainPass phase, std::span<const Target> colors, std::span<const lc_world_target> inputs) {
         const auto queueOffset = 100u * (phase - OitBounds);
         auto* pass = builder.Begin("VanillaOitStage", colors, &terrainDepth);
         if (!pass || !builder.AddTerrain(*pass, phase, inputs)) return false;
@@ -80,7 +80,7 @@ bool VanillaOitFeature::Build(WorldPassBuilder& builder, const rn_world_helpers&
                              builder.QueueWritesDepth(OitBorder) || builder.QueueWritesDepth(OitWeather);
         if (changed && !WaterDepthMask(builder, water, helpers)) return false;
     }
-    const rn_world_target inputs[]{culled.View, coefficients[0].View, coefficients[1].View};
+    const lc_world_target inputs[]{culled.View, coefficients[0].View, coefficients[1].View};
     for (auto& coefficient : coefficients) coefficient.Clear = builder.Targets.IsLocal(coefficient);
     if (!stage(OitTransmittance, coefficients, std::span{inputs, 1})) return false;
     coefficients[0].Clear = coefficients[1].Clear = 0;
@@ -96,4 +96,4 @@ bool VanillaOitFeature::Build(WorldPassBuilder& builder, const rn_world_helpers&
     return true;
 }
 
-}  // namespace raynium
+}  // namespace luciora

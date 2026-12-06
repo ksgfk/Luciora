@@ -1,4 +1,4 @@
-#include <raynium/shader/srp_shader_pack.h>
+#include <luciora/shader/srp_shader_pack.h>
 
 #include <algorithm>
 #include <bit>
@@ -9,9 +9,9 @@
 #include <radray/json.h>
 #include <radray/logger.h>
 
-namespace raynium {
+namespace luciora {
 namespace {
-constexpr uint32_t kShaderPackMagic = 0x50534e52;
+constexpr uint32_t kShaderPackMagic = 0x5053434c;
 uint32_t ShaderPackCrc32(std::span<const radray::byte> data) noexcept {
     uint32_t crc = ~0u;
     for (auto byte : data) {
@@ -66,7 +66,7 @@ void Append(radray::vector<radray::byte>& dst, const T& value) {
 }
 
 bool Fail(std::string_view reason) {
-    RADRAY_ERR_LOG("Invalid RNSP v2 pack: {}", reason);
+    RADRAY_ERR_LOG("Invalid LCSP v2 pack: {}", reason);
     return false;
 }
 
@@ -285,4 +285,4 @@ bool WriteSrpShaderPack(const SrpShaderPack& pack, radray::vector<radray::byte>&
     output = std::move(result);
     return true;
 }
-}  // namespace raynium
+}  // namespace luciora

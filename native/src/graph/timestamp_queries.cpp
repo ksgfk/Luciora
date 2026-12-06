@@ -1,4 +1,4 @@
-#include <raynium/graph/timestamp_queries.h>
+#include <luciora/graph/timestamp_queries.h>
 
 #include <limits>
 #include <utility>
@@ -6,7 +6,7 @@
 #include <radray/logger.h>
 #include <radray/profiler.h>
 
-namespace raynium {
+namespace luciora {
 bool FrameTimestamps::Prepare(
     radray::gpu::Device& device,
     radray::gpu::CommandQueue& queue,
@@ -22,7 +22,7 @@ bool FrameTimestamps::Prepare(
     const auto count = uint32_t(writes.size() + (_sampleWorld ? 2 * _zones.size() : 0));
     if (!_storage || _storage->Queries->GetCount() < count) {
         const uint64_t size = uint64_t(count) * sizeof(uint64_t);
-        auto pool = device.CreateQueryPool({radray::gpu::QueryType::Timestamp, count, "Raynium frame timestamps"}).Release();
+        auto pool = device.CreateQueryPool({radray::gpu::QueryType::Timestamp, count, "Luciora frame timestamps"}).Release();
         if (!pool) return false;
         auto buffer = device.CreateBuffer({
                                               .Size = size,
@@ -143,4 +143,4 @@ bool FrameTimestamps::Collect(uint64_t completed, radray::vector<PublishedTimest
     _sequence = 0;
     return true;
 }
-}  // namespace raynium
+}  // namespace luciora

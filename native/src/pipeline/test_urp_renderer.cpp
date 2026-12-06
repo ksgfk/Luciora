@@ -1,15 +1,15 @@
-#include <raynium/pipeline/test_urp_renderer.h>
+#include <luciora/pipeline/test_urp_renderer.h>
 
-namespace raynium {
-WorldRenderPlan* TestUrpRenderer::Prepare(const rn_world_frame_desc& frame, const WorldDrawContext& context) const {
+namespace luciora {
+WorldRenderPlan* TestUrpRenderer::Prepare(const lc_world_frame_desc& frame, const WorldDrawContext& context) const {
     auto list = WorldDrawList::Create({frame.items, frame.item_count}, context.Scratch);
     if (!list) return nullptr;
     WorldPassBuilder builder(frame, context, *list);
     if (!builder.ClearAndSky()) return nullptr;
-    if (frame.flags & RN_WORLD_MAIN) {
+    if (frame.flags & LC_WORLD_MAIN) {
         constexpr uint32_t kQueues[]{Opaque, TranslucentBeforeTerrain, TranslucentAfterTerrain, Clouds, Weather, WorldBorder};
-        constexpr FilteringSettings kForward{{}, RN_WORLD_ORIGIN_CUSTOM, "raynium:urp_forward"};
-        constexpr FilteringSettings kCompat{RN_WORLD_ORIGIN_CUSTOM, {}, {}};
+        constexpr FilteringSettings kForward{{}, LC_WORLD_ORIGIN_CUSTOM, "luciora:urp_forward"};
+        constexpr FilteringSettings kCompat{LC_WORLD_ORIGIN_CUSTOM, {}, {}};
         const auto depth = builder.Targets.MainDepth();
         auto* primary = builder.Begin("TestUrpForwardPass", builder.Targets.MainColor(), &depth);
         if (!primary || !builder.AddTerrain(*primary, Solid) || !builder.AddTerrain(*primary, Cutout) ||
@@ -29,4 +29,4 @@ WorldRenderPlan* TestUrpRenderer::Prepare(const rn_world_frame_desc& frame, cons
     return builder.Finish();
 }
 
-}  // namespace raynium
+}  // namespace luciora

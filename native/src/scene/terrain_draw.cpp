@@ -1,4 +1,4 @@
-#include <raynium/scene/terrain_draw.h>
+#include <luciora/scene/terrain_draw.h>
 
 #include <algorithm>
 #include <bit>
@@ -13,10 +13,10 @@
 #include <radray/logger.h>
 #include <radray/types.h>
 
-namespace raynium {
+namespace luciora {
 bool SelectTerrainSubmission(uint32_t flags, const radray::gpu::GpuDeviceCapabilities& caps, bool& indirect) {
     indirect = false;
-    if (flags > RN_RENDERER_INDIRECT) {
+    if (flags > LC_RENDERER_INDIRECT) {
         RADRAY_ERR_LOG("Unknown or mutually exclusive terrain submission flags: {}", flags);
         return false;
     }
@@ -24,14 +24,14 @@ bool SelectTerrainSubmission(uint32_t flags, const radray::gpu::GpuDeviceCapabil
                                     : !caps.Features.IndirectFirstInstance  ? "nonzero indirect firstInstance unsupported"
                                     : caps.Limits.MaxDrawIndirectCount <= 1 ? "native multi-record indirect unsupported"
                                                                             : "";
-    indirect = flags != RN_RENDERER_DIRECT && reason.empty();
-    if (flags == RN_RENDERER_INDIRECT && !indirect) {
+    indirect = flags != LC_RENDERER_DIRECT && reason.empty();
+    if (flags == LC_RENDERER_INDIRECT && !indirect) {
         RADRAY_ERR_LOG("Terrain indirect submission unavailable: {}", reason);
         return false;
     }
     RADRAY_INFO_LOG(
         "Terrain submission requested={} actual={} indirect={} first_instance={} max_native_records={} fallback={}",
-        flags == RN_RENDERER_DIRECT ? "direct" : flags == RN_RENDERER_INDIRECT ? "indirect"
+        flags == LC_RENDERER_DIRECT ? "direct" : flags == LC_RENDERER_INDIRECT ? "indirect"
                                                                                : "auto",
         indirect ? "indirect" : "direct",
         caps.Features.IndirectDraw,
@@ -71,22 +71,22 @@ bool WriteCutoutIndices(std::span<radray::byte> output, const TerrainMeshLayout&
 }
 
 bool BuildPreanalyzedTerrainMeshLayout(
-    const rn_terrain_mesh_layout& source,
+    const lc_terrain_mesh_layout& source,
     uint32_t vertexCount,
-    rn_material_mode layer,
+    lc_material_mode layer,
     TerrainMeshLayout& layout) {
-    const bool ordered = (source.flags & RN_TERRAIN_LAYOUT_ORDERED_RANGES) != 0;
+    const bool ordered = (source.flags & LC_TERRAIN_LAYOUT_ORDERED_RANGES) != 0;
     const uint32_t faces = source.flags >> 8;
-    if ((ordered && (layer != RN_MATERIAL_CUTOUT || (faces >> 21))) || (!ordered && faces) ||
-        ((source.flags & RN_TERRAIN_LAYOUT_COMPACT_POSITION) && layer == RN_MATERIAL_TRANSLUCENT) || layer > RN_MATERIAL_TRANSLUCENT || vertexCount % 4 || vertexCount > 1048576 || source.reserved ||
-        ((source.flags & 255u) & ~(RN_TERRAIN_LAYOUT_FINITE_BOUNDS | RN_TERRAIN_LAYOUT_WIREFRAME_GROUPS | RN_TERRAIN_LAYOUT_ORDERED_RANGES | RN_TERRAIN_LAYOUT_COMPACT_POSITION | RN_TERRAIN_LAYOUT_CUTOUT_FACES))) {
+    if ((ordered && (layer != LC_MATERIAL_CUTOUT || (faces >> 21))) || (!ordered && faces) ||
+        ((source.flags & LC_TERRAIN_LAYOUT_COMPACT_POSITION) && layer == LC_MATERIAL_TRANSLUCENT) || layer > LC_MATERIAL_TRANSLUCENT || vertexCount % 4 || vertexCount > 1048576 || source.reserved ||
+        ((source.flags & 255u) & ~(LC_TERRAIN_LAYOUT_FINITE_BOUNDS | LC_TERRAIN_LAYOUT_WIREFRAME_GROUPS | LC_TERRAIN_LAYOUT_ORDERED_RANGES | LC_TERRAIN_LAYOUT_COMPACT_POSITION | LC_TERRAIN_LAYOUT_CUTOUT_FACES))) {
         RADRAY_ERR_LOG("Invalid preanalyzed terrain mesh layout header");
         return false;
     }
     const uint64_t expectedQuads = vertexCount / 4;
     uint64_t totalQuads = 0;
     for (uint32_t g = 0; g < 7; ++g) {
-        if (layer == RN_MATERIAL_TRANSLUCENT && g < 6 && source.group_quad_counts[g] != 0) {
+        if (layer == LC_MATERIAL_TRANSLUCENT && g < 6 && source.group_quad_counts[g] != 0) {
             RADRAY_ERR_LOG("Preanalyzed translucent mesh cannot use directional groups");
             return false;
         }
@@ -102,7 +102,7 @@ bool BuildPreanalyzedTerrainMeshLayout(
     layout.SourceOrdered = ordered;
     layout.Minimum.fill(std::numeric_limits<double>::infinity());
     layout.Maximum.fill(-std::numeric_limits<double>::infinity());
-    const bool finiteFlag = (source.flags & RN_TERRAIN_LAYOUT_FINITE_BOUNDS) != 0;
+    const bool finiteFlag = (source.flags & LC_TERRAIN_LAYOUT_FINITE_BOUNDS) != 0;
     if (finiteFlag) {
         if (!vertexCount) {
             RADRAY_ERR_LOG("Preanalyzed empty terrain mesh cannot declare finite bounds");
@@ -129,10 +129,10 @@ bool BuildPreanalyzedTerrainMeshLayout(
         }
         first += quads * 6;
     }
-    const bool needsWireframeGroups = !ordered && layer != RN_MATERIAL_TRANSLUCENT && layout.Ranges.size() > 1;
-    const bool hasWireframeFlag = (source.flags & RN_TERRAIN_LAYOUT_WIREFRAME_GROUPS) != 0;
-    layout.CutoutFaces = (source.flags & RN_TERRAIN_LAYOUT_CUTOUT_FACES) != 0;
-    if (layout.CutoutFaces && (layer != RN_MATERIAL_CUTOUT || vertexCount > 65536 || hasWireframeFlag))
+    const bool needsWireframeGroups = !ordered && layer != LC_MATERIAL_TRANSLUCENT && layout.Ranges.size() > 1;
+    const bool hasWireframeFlag = (source.flags & LC_TERRAIN_LAYOUT_WIREFRAME_GROUPS) != 0;
+    layout.CutoutFaces = (source.flags & LC_TERRAIN_LAYOUT_CUTOUT_FACES) != 0;
+    if (layout.CutoutFaces && (layer != LC_MATERIAL_CUTOUT || vertexCount > 65536 || hasWireframeFlag))
         return false;
     if (needsWireframeGroups || layout.CutoutFaces) {
         const uint64_t expectedBytes = (totalQuads * 3 + 7) / 8;
@@ -217,7 +217,7 @@ bool WriteOriginalQuadMap(std::span<uint32_t> destination, const TerrainMeshLayo
 }
 
 bool WriteWireframeIndices(std::span<radray::byte> destination, const TerrainMeshLayout& layout, uint32_t mask) noexcept {
-    if (layout.Ranges.size() > 7 || layout.VertexCount % 4 || layout.Layer == RN_MATERIAL_TRANSLUCENT ||
+    if (layout.Ranges.size() > 7 || layout.VertexCount % 4 || layout.Layer == LC_MATERIAL_TRANSLUCENT ||
         (mask & ~((1u << layout.Ranges.size()) - 1))) return false;
     uint64_t count = 0;
     for (size_t n = 0; n < layout.Ranges.size(); ++n) {
@@ -263,7 +263,7 @@ bool WriteLineIndices(std::span<radray::byte> destination, uint32_t vertexCount)
     return true;
 }
 
-TerrainEye ComputeTerrainEye(const rn_terrain_view_desc& frame) noexcept {
+TerrainEye ComputeTerrainEye(const lc_terrain_view_desc& frame) noexcept {
     const Eigen::Matrix4f matrix = Eigen::Map<const Eigen::Matrix4f>(frame.projection) * Eigen::Map<const Eigen::Matrix4f>(frame.view);
     if (!matrix.allFinite()) return {};
     const Eigen::FullPivLU<Eigen::Matrix4f> inverse(matrix);
@@ -277,10 +277,10 @@ TerrainEye ComputeTerrainEye(const rn_terrain_view_desc& frame) noexcept {
 uint32_t TerrainVisibleMask(
     const TerrainMeshLayout& layout,
     const TerrainEye& eye,
-    const rn_terrain_view_desc& frame,
-    std::span<const rn_instance> instances) noexcept {
+    const lc_terrain_view_desc& frame,
+    std::span<const lc_instance> instances) noexcept {
     const uint32_t full = (1u << layout.Ranges.size()) - 1;
-    if (layout.Layer == RN_MATERIAL_TRANSLUCENT || !layout.FiniteBounds || !eye.Valid) return full;
+    if (layout.Layer == LC_MATERIAL_TRANSLUCENT || !layout.FiniteBounds || !eye.Valid) return full;
     uint32_t mask = layout.GroupBits[6];
     for (const auto& instance : instances) {
         radray::array<double, 3> position;
@@ -294,4 +294,4 @@ uint32_t TerrainVisibleMask(
     }
     return mask;
 }
-}  // namespace raynium
+}  // namespace luciora

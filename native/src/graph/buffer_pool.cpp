@@ -1,33 +1,33 @@
-#include <raynium/graph/buffer_pool.h>
+#include <luciora/graph/buffer_pool.h>
 
 #include <algorithm>
 #include <climits>
 #include <cstring>
 
-namespace raynium {
-bool BufferPool::Valid(const rn_buffer_desc& desc, uint64_t maxSize) {
-    const uint32_t uses = desc.usage & ~RN_BUFFER_CLIENT_STORAGE;
+namespace luciora {
+bool BufferPool::Valid(const lc_buffer_desc& desc, uint64_t maxSize) {
+    const uint32_t uses = desc.usage & ~LC_BUFFER_CLIENT_STORAGE;
     return desc.struct_size == sizeof(desc) && uses && !(uses & ~2047u) && desc.size &&
-           (!(uses & RN_BUFFER_FENCE_ROTATED) || ((uses & RN_BUFFER_MAP_WRITE) && !(uses & RN_BUFFER_COPY_DST))) &&
+           (!(uses & LC_BUFFER_FENCE_ROTATED) || ((uses & LC_BUFFER_MAP_WRITE) && !(uses & LC_BUFFER_COPY_DST))) &&
            desc.size <= maxSize && desc.size <= PTRDIFF_MAX &&
-           (!(uses & RN_BUFFER_MAP_READ) || !(uses & ~(RN_BUFFER_MAP_READ | RN_BUFFER_COPY_DST)));
+           (!(uses & LC_BUFFER_MAP_READ) || !(uses & ~(LC_BUFFER_MAP_READ | LC_BUFFER_COPY_DST)));
 }
 
-radray::unique_ptr<rn_buffer> BufferPool::Allocate(radray::gpu::Device& gpu, uint32_t uses, uint64_t size) {
-    auto entry = radray::make_unique<rn_buffer>();
+radray::unique_ptr<lc_buffer> BufferPool::Allocate(radray::gpu::Device& gpu, uint32_t uses, uint64_t size) {
+    auto entry = radray::make_unique<lc_buffer>();
     entry->Size = size;
     entry->Usage = uses;
     radray::gpu::BufferUses gpuUses{};
-    if (uses & RN_BUFFER_COPY_SRC) gpuUses |= radray::gpu::BufferUse::CopySource;
-    if (uses & RN_BUFFER_COPY_DST) gpuUses |= radray::gpu::BufferUse::CopyDestination;
-    if (uses & RN_BUFFER_VERTEX) gpuUses |= radray::gpu::BufferUse::Vertex;
-    if (uses & RN_BUFFER_INDEX) gpuUses |= radray::gpu::BufferUse::Index;
-    if (uses & RN_BUFFER_UNIFORM) gpuUses |= radray::gpu::BufferUse::CBuffer;
-    if (uses & (RN_BUFFER_TEXEL | RN_BUFFER_VERTEX | RN_BUFFER_INDEX)) gpuUses |= radray::gpu::BufferUse::Resource;
-    if (uses & RN_BUFFER_INDIRECT) gpuUses |= radray::gpu::BufferUse::Indirect | radray::gpu::BufferUse::CopySource;
-    if (uses & RN_BUFFER_MAP_READ) return entry;
-    if (uses & (RN_BUFFER_VERTEX | RN_BUFFER_INDEX)) size = (size + 3u) & ~uint64_t{3};
-    if (uses & RN_BUFFER_FENCE_ROTATED) {
+    if (uses & LC_BUFFER_COPY_SRC) gpuUses |= radray::gpu::BufferUse::CopySource;
+    if (uses & LC_BUFFER_COPY_DST) gpuUses |= radray::gpu::BufferUse::CopyDestination;
+    if (uses & LC_BUFFER_VERTEX) gpuUses |= radray::gpu::BufferUse::Vertex;
+    if (uses & LC_BUFFER_INDEX) gpuUses |= radray::gpu::BufferUse::Index;
+    if (uses & LC_BUFFER_UNIFORM) gpuUses |= radray::gpu::BufferUse::CBuffer;
+    if (uses & (LC_BUFFER_TEXEL | LC_BUFFER_VERTEX | LC_BUFFER_INDEX)) gpuUses |= radray::gpu::BufferUse::Resource;
+    if (uses & LC_BUFFER_INDIRECT) gpuUses |= radray::gpu::BufferUse::Indirect | radray::gpu::BufferUse::CopySource;
+    if (uses & LC_BUFFER_MAP_READ) return entry;
+    if (uses & (LC_BUFFER_VERTEX | LC_BUFFER_INDEX)) size = (size + 3u) & ~uint64_t{3};
+    if (uses & LC_BUFFER_FENCE_ROTATED) {
         // A map-only allocation still needs a valid upload-buffer binding.
         if (!gpuUses) gpuUses = radray::gpu::BufferUse::CopySource;
         const auto memory = gpuUses == radray::gpu::BufferUse::CopySource
@@ -50,14 +50,14 @@ constexpr uint64_t kPoolBudget = 64u << 20;
 constexpr uint64_t kIdleSubmissions = 120;
 
 uint64_t PoolKey(uint32_t usage, uint64_t size) {
-    return (uint64_t(usage & ~(RN_BUFFER_COPY_DST | RN_BUFFER_MAP_WRITE)) << 32) | size;
+    return (uint64_t(usage & ~(LC_BUFFER_COPY_DST | LC_BUFFER_MAP_WRITE)) << 32) | size;
 }
 }  // namespace
 
 bool BufferPool::Prewarm(radray::gpu::Device& gpu) {
     constexpr uint64_t kPrewarmSize = 512u << 10;
-    for (uint32_t binding : {RN_BUFFER_UNIFORM, RN_BUFFER_COPY_SRC}) {
-        const uint32_t usage = RN_BUFFER_FENCE_ROTATED | RN_BUFFER_MAP_WRITE | binding;
+    for (uint32_t binding : {LC_BUFFER_UNIFORM, LC_BUFFER_COPY_SRC}) {
+        const uint32_t usage = LC_BUFFER_FENCE_ROTATED | LC_BUFFER_MAP_WRITE | binding;
         auto entry = Allocate(gpu, usage, kPrewarmSize);
         if (!entry) return false;
         _pool[PoolKey(usage, kPrewarmSize)].push_back({std::move(entry), 0});
@@ -67,8 +67,8 @@ bool BufferPool::Prewarm(radray::gpu::Device& gpu) {
     return true;
 }
 
-radray::unique_ptr<rn_buffer> BufferPool::Take(uint32_t uses, uint64_t size, uint64_t completed) {
-    if (size > kMaxPooledBuffer || (uses & RN_BUFFER_MAP_READ)) return {};
+radray::unique_ptr<lc_buffer> BufferPool::Take(uint32_t uses, uint64_t size, uint64_t completed) {
+    if (size > kMaxPooledBuffer || (uses & LC_BUFFER_MAP_READ)) return {};
     auto found = _pool.find(PoolKey(uses, size));
     if (found == _pool.end()) return {};
     auto& bucket = found->second;
@@ -86,7 +86,7 @@ radray::unique_ptr<rn_buffer> BufferPool::Take(uint32_t uses, uint64_t size, uin
     return {};
 }
 
-void BufferPool::Retire(radray::unique_ptr<rn_buffer> entry, uint64_t sequence) {
+void BufferPool::Retire(radray::unique_ptr<lc_buffer> entry, uint64_t sequence) {
     if (IsReadbackBuffer(*entry) || entry->Size > kMaxPooledBuffer || entry->Size > kPoolBudget - _poolBytes) return;
     radray::vector<radray::byte>().swap(entry->ShadowHost);
     entry->Mapped = entry->Gpu->GetMappedData().Get();
@@ -115,4 +115,4 @@ void BufferPool::Advance(uint64_t submitted) {
             ++it;
     }
 }
-}  // namespace raynium
+}  // namespace luciora

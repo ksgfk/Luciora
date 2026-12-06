@@ -1,4 +1,4 @@
-#include <raynium/scene/terrain_feature.h>
+#include <luciora/scene/terrain_feature.h>
 
 #include <algorithm>
 #include <bit>
@@ -6,9 +6,9 @@
 
 #include <radray/inline_vector.h>
 #include <radray/profiler.h>
-#include <raynium/scene/world_features.h>
+#include <luciora/scene/world_features.h>
 
-namespace raynium {
+namespace luciora {
 bool SubmitPreparedTerrainDirectDraws(
     radray::gpu::GraphicsCommandEncoder& encoder,
     std::span<const radray::VisibleMeshDrawCommand> reps,
@@ -23,7 +23,7 @@ radray::RDGBufferHandle TerrainView::Constants(radray::RDGBuilder& graph, uint32
     AtlasWidth = width;
     AtlasHeight = height;
     struct Source {
-        const rn_terrain_view_desc* Parameters;
+        const lc_terrain_view_desc* Parameters;
         uint32_t Width;
         uint32_t Height;
     };
@@ -49,7 +49,7 @@ radray::RDGBufferHandle TerrainView::Constants(radray::RDGBuilder& graph, uint32
                 std::copy_n(p.projection, 16, data.Projection);
                 std::copy_n(p.view, 16, data.View);
                 std::copy_n(p.camera_block, 3, data.Block);
-                data.Block[3] = (p.flags & RN_FRAME_RGSS) != 0;
+                data.Block[3] = (p.flags & LC_FRAME_RGSS) != 0;
                 std::copy_n(p.camera_fraction, 3, data.Fraction);
                 std::copy_n(p.fog_color, 4, data.Fog);
                 std::copy_n(p.fog_distances, 4, data.Distances);
@@ -118,9 +118,9 @@ void TerrainView::Import(radray::RDGBuilder& graph) {
     }
 }
 
-bool TerrainFeature::Decode(std::pmr::memory_resource& memory, const rn_world_terrain& terrain, uint32_t stage,
-                            std::span<const rn_world_target> inputs, std::span<TerrainView> views,
-                            rn_renderer* owner, const RasterPassTargets& targets, const radray::Rect& area, ImmediatePipeline* selected) {
+bool TerrainFeature::Decode(std::pmr::memory_resource& memory, const lc_world_terrain& terrain, uint32_t stage,
+                            std::span<const lc_world_target> inputs, std::span<TerrainView> views,
+                            lc_renderer* owner, const RasterPassTargets& targets, const radray::Rect& area, ImmediatePipeline* selected) {
     const auto& scissor = terrain.scissor;
     if (terrain.view_index >= views.size() || stage > OitAccumulate || scissor.x < area.X || scissor.y < area.Y ||
         uint64_t(scissor.x) + scissor.width > uint64_t(area.X) + area.Width ||
@@ -128,7 +128,7 @@ bool TerrainFeature::Decode(std::pmr::memory_resource& memory, const rn_world_te
     View = &views[terrain.view_index];
     Stage = stage;
     Scissor = {scissor.x, scissor.y, scissor.width, scissor.height};
-    const rn_world_terrain_sampler* materials[]{&terrain.atlas, &terrain.light};
+    const lc_world_terrain_sampler* materials[]{&terrain.atlas, &terrain.light};
     for (uint32_t i = 0; i < 2; ++i) {
         const auto& material = *materials[i];
         const auto* image = ResolveHandle(owner, material.texture);
@@ -150,11 +150,11 @@ bool TerrainFeature::Decode(std::pmr::memory_resource& memory, const rn_world_te
         const auto& bindings = override.bindings;
         const auto entries = std::as_bytes(std::span(bindings.entries, bindings.count));
         const uint32_t layer = std::min(Stage, uint32_t(Translucent));
-        if (!(View->Frame.Parameters.flags & (RN_FRAME_TERRAIN_COMPAT_SOLID << layer))) return false;
+        if (!(View->Frame.Parameters.flags & (LC_FRAME_TERRAIN_COMPAT_SOLID << layer))) return false;
         Compat = FrameArray<ShaderResourceBindings>(memory, 1).data();
         if (!Compat->Decode(memory, override.pipeline, Scissor, bindings.count, 0, entries, {}, owner, targets, area, selected)) return false;
         if (!Compat->Pipeline->SupportsResidentTerrain()) return false;
-        if (Compat->Pipeline->UsesTerrainDrawIds() && !(View->Frame.Parameters.flags & (RN_FRAME_TERRAIN_LOGICAL_SOLID << layer))) return false;
+        if (Compat->Pipeline->UsesTerrainDrawIds() && !(View->Frame.Parameters.flags & (LC_FRAME_TERRAIN_LOGICAL_SOLID << layer))) return false;
         _planMemory = &memory;
     }
     return true;
@@ -271,7 +271,7 @@ bool TerrainFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
 
 bool TerrainFeature::Record(radray::gpu::GraphicsCommandEncoder& enc) const {
     if (!Active) return true;
-    RADRAY_PROFILE_SCOPE_N("Raynium.Terrain.Record");
+    RADRAY_PROFILE_SCOPE_N("Luciora.Terrain.Record");
     enc.SetScissor(Scissor);
     radray::InlineVector<radray::MeshShaderParameterBinding, 3> passSets;
     for (uint32_t group = 0; group < ParameterSets.size(); ++group)
@@ -284,4 +284,4 @@ bool TerrainFeature::Record(radray::gpu::GraphicsCommandEncoder& enc) const {
     if (!View->UseIndirect) return SubmitPreparedTerrainDirectDraws(enc, Reps, layerData.Prepared, submitArgs);
     return radray::SubmitMeshPassIndirectDraws(enc, Reps, layerData.Prepared, IndirectSlice, {}, *View->Capabilities, submitArgs);
 }
-}  // namespace raynium
+}  // namespace luciora

@@ -1,4 +1,4 @@
-#include <raynium/shader/shader_pack_compiler.h>
+#include <luciora/shader/shader_pack_compiler.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -9,7 +9,7 @@
 #include <radray/scope_guard.h>
 #include <radray/shader/shader_reflector.h>
 
-namespace raynium {
+namespace luciora {
 namespace {
 bool Error(std::string_view where, std::string_view reason) {
     RADRAY_ERR_LOG("Shader pack compiler [{}]: {}", where, reason);
@@ -244,4 +244,4 @@ bool CompileShaderPack(const radray::shader::Client& compiler, const ShaderPackC
     }
     return WriteSrpShaderPack(pack, output);
 }
-}  // namespace raynium
+}  // namespace luciora

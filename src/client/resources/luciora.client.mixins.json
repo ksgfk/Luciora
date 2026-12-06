@@ -1,0 +1,53 @@
+{
+  "required": true,
+  "package": "dev.luciora.client.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixinextras": {
+    "minVersion": "0.5.5"
+  },
+  "plugin": "dev.luciora.client.mixin.LucioraMixinPlugin",
+  "client": [
+    "option.PreferredGraphicsApiMixin",
+    "option.VideoSettingsMixin",
+    "option.UnavailableGraphicsApiMixin",
+    "backend.MappableRingBufferMixin",
+    "backend.MinecraftFrameMixin",
+    "backend.PostChainMixin",
+    "backend.LucioraBackendMixin",
+    "backend.ShaderManagerMixin",
+    "backend.StagedBufferPoolMixin",
+    "backend.WindowMixin",
+    "terrain.CompiledSectionMeshMixin",
+    "terrain.LevelExtractorMixin",
+    "terrain.LevelTerrainHookMixin",
+    "terrain.RenderSectionIndicesMixin",
+    "terrain.RenderSectionStateMixin",
+    "terrain.SectionCompilerMixin",
+    "terrain.SectionOcclusionGraphMixin",
+    "terrain.SectionResultsMixin",
+    "terrain.SectionUploadMixin",
+    "terrain.ChunkSectionsViewOwnerMixin",
+    "terrain.TerrainProjectionMixin",
+    "terrain.UberBufferDrainMixin",
+    "terrain.ViewAreaAccessor",
+    "world.LevelWorldFeatureScopeMixin",
+    "world.WorldTransparencyMixin",
+    "world.WorldFrameGraphMixin",
+    "world.FeatureQueueMixin",
+    "world.CloudWorldQueueMixin",
+    "world.OitWorldPassMixin",
+    "world.SkyWorldPassMixin",
+    "world.ModelFeatureRendererMixin",
+    "world.ModelManagerReloadMixin",
+    "world.ModelPartCompileMixin",
+    "world.PoseStackPoseMixin",
+    "world.QuadParticleFeatureMixin",
+    "world.QuadParticleRenderStateMixin",
+    "world.RenderTypeFeatureRendererMixin",
+    "world.RenderTypeGroupMixin",
+    "world.ShadowFeatureRendererMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -1,8 +1,8 @@
 {
-  "id": "raynium:output",
+  "id": "luciora:output",
   "passes": [
     {
-      "lightMode": "raynium:immediate",
+      "lightMode": "luciora:immediate",
       "source": "ui/output.hlsl"
     }
   ]

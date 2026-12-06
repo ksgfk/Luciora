@@ -1,5 +1,5 @@
-#include <raynium/graph/resource_uploads.h>
-#include <raynium/graph/frame_upload.h>
+#include <luciora/graph/resource_uploads.h>
+#include <luciora/graph/frame_upload.h>
 
 #include <algorithm>
 #include <cmath>
@@ -10,7 +10,7 @@
 #include <radray/logger.h>
 #include <radray/types.h>
 
-namespace raynium {
+namespace luciora {
 void CopyRegion(
     radray::RDGBuilder& graph,
     radray::RDGTextureHandle source,
@@ -23,7 +23,7 @@ void CopyRegion(
         radray::gpu::TextureCopyDescriptor Copy;
     };
     graph.AddCopyPass(
-             "Raynium texture copy",
+             "Luciora texture copy",
              Pass{
                  source,
                  destination,
@@ -53,62 +53,62 @@ void CopyRegion(
         .WriteTexture(destination);
 }
 
-radray::gpu::TextureFormat ToTextureFormat(rn_pixel_format format) noexcept {
+radray::gpu::TextureFormat ToTextureFormat(lc_pixel_format format) noexcept {
     switch (format) {
-        case RN_PIXEL_RGBA8: return radray::gpu::TextureFormat::RGBA8_UNORM;
-        case RN_PIXEL_R8: return radray::gpu::TextureFormat::R8_UNORM;
-        case RN_PIXEL_RGBA16F: return radray::gpu::TextureFormat::RGBA16_FLOAT;
-        case RN_PIXEL_RGBA32F: return radray::gpu::TextureFormat::RGBA32_FLOAT;
-        case RN_PIXEL_DEPTH32F: return radray::gpu::TextureFormat::D32_FLOAT;
-        case RN_PIXEL_R8_SNORM: return radray::gpu::TextureFormat::R8_SNORM;
-        case RN_PIXEL_RG8_UNORM: return radray::gpu::TextureFormat::RG8_UNORM;
-        case RN_PIXEL_RG8_SNORM: return radray::gpu::TextureFormat::RG8_SNORM;
-        case RN_PIXEL_RGBA8_SNORM: return radray::gpu::TextureFormat::RGBA8_SNORM;
-        case RN_PIXEL_R16_UNORM: return radray::gpu::TextureFormat::R16_UNORM;
-        case RN_PIXEL_R16_SNORM: return radray::gpu::TextureFormat::R16_SNORM;
-        case RN_PIXEL_RG16_UNORM: return radray::gpu::TextureFormat::RG16_UNORM;
-        case RN_PIXEL_RG16_SNORM: return radray::gpu::TextureFormat::RG16_SNORM;
-        case RN_PIXEL_RGBA16_UNORM: return radray::gpu::TextureFormat::RGBA16_UNORM;
-        case RN_PIXEL_RGBA16_SNORM: return radray::gpu::TextureFormat::RGBA16_SNORM;
-        case RN_PIXEL_R8_UINT: return radray::gpu::TextureFormat::R8_UINT;
-        case RN_PIXEL_R8_SINT: return radray::gpu::TextureFormat::R8_SINT;
-        case RN_PIXEL_RG8_UINT: return radray::gpu::TextureFormat::RG8_UINT;
-        case RN_PIXEL_RG8_SINT: return radray::gpu::TextureFormat::RG8_SINT;
-        case RN_PIXEL_RGBA8_UINT: return radray::gpu::TextureFormat::RGBA8_UINT;
-        case RN_PIXEL_RGBA8_SINT: return radray::gpu::TextureFormat::RGBA8_SINT;
-        case RN_PIXEL_R16_UINT: return radray::gpu::TextureFormat::R16_UINT;
-        case RN_PIXEL_R16_SINT: return radray::gpu::TextureFormat::R16_SINT;
-        case RN_PIXEL_RG16_UINT: return radray::gpu::TextureFormat::RG16_UINT;
-        case RN_PIXEL_RG16_SINT: return radray::gpu::TextureFormat::RG16_SINT;
-        case RN_PIXEL_RGBA16_UINT: return radray::gpu::TextureFormat::RGBA16_UINT;
-        case RN_PIXEL_RGBA16_SINT: return radray::gpu::TextureFormat::RGBA16_SINT;
-        case RN_PIXEL_R32_UINT: return radray::gpu::TextureFormat::R32_UINT;
-        case RN_PIXEL_R32_SINT: return radray::gpu::TextureFormat::R32_SINT;
-        case RN_PIXEL_RG32_UINT: return radray::gpu::TextureFormat::RG32_UINT;
-        case RN_PIXEL_RG32_SINT: return radray::gpu::TextureFormat::RG32_SINT;
-        case RN_PIXEL_RGBA32_UINT: return radray::gpu::TextureFormat::RGBA32_UINT;
-        case RN_PIXEL_RGBA32_SINT: return radray::gpu::TextureFormat::RGBA32_SINT;
-        case RN_PIXEL_R16_FLOAT: return radray::gpu::TextureFormat::R16_FLOAT;
-        case RN_PIXEL_RG16_FLOAT: return radray::gpu::TextureFormat::RG16_FLOAT;
-        case RN_PIXEL_R32_FLOAT: return radray::gpu::TextureFormat::R32_FLOAT;
-        case RN_PIXEL_RG32_FLOAT: return radray::gpu::TextureFormat::RG32_FLOAT;
-        case RN_PIXEL_RGB10A2_UNORM: return radray::gpu::TextureFormat::RGB10A2_UNORM;
-        case RN_PIXEL_RGB10A2_UINT: return radray::gpu::TextureFormat::RGB10A2_UINT;
-        case RN_PIXEL_RG11B10_FLOAT: return radray::gpu::TextureFormat::RG11B10_FLOAT;
-        case RN_PIXEL_D32_FLOAT_S8_UINT: return radray::gpu::TextureFormat::D32_FLOAT_S8_UINT;
-        case RN_PIXEL_D24_UNORM_S8_UINT: return radray::gpu::TextureFormat::D24_UNORM_S8_UINT;
-        case RN_PIXEL_D16_UNORM: return radray::gpu::TextureFormat::D16_UNORM;
+        case LC_PIXEL_RGBA8: return radray::gpu::TextureFormat::RGBA8_UNORM;
+        case LC_PIXEL_R8: return radray::gpu::TextureFormat::R8_UNORM;
+        case LC_PIXEL_RGBA16F: return radray::gpu::TextureFormat::RGBA16_FLOAT;
+        case LC_PIXEL_RGBA32F: return radray::gpu::TextureFormat::RGBA32_FLOAT;
+        case LC_PIXEL_DEPTH32F: return radray::gpu::TextureFormat::D32_FLOAT;
+        case LC_PIXEL_R8_SNORM: return radray::gpu::TextureFormat::R8_SNORM;
+        case LC_PIXEL_RG8_UNORM: return radray::gpu::TextureFormat::RG8_UNORM;
+        case LC_PIXEL_RG8_SNORM: return radray::gpu::TextureFormat::RG8_SNORM;
+        case LC_PIXEL_RGBA8_SNORM: return radray::gpu::TextureFormat::RGBA8_SNORM;
+        case LC_PIXEL_R16_UNORM: return radray::gpu::TextureFormat::R16_UNORM;
+        case LC_PIXEL_R16_SNORM: return radray::gpu::TextureFormat::R16_SNORM;
+        case LC_PIXEL_RG16_UNORM: return radray::gpu::TextureFormat::RG16_UNORM;
+        case LC_PIXEL_RG16_SNORM: return radray::gpu::TextureFormat::RG16_SNORM;
+        case LC_PIXEL_RGBA16_UNORM: return radray::gpu::TextureFormat::RGBA16_UNORM;
+        case LC_PIXEL_RGBA16_SNORM: return radray::gpu::TextureFormat::RGBA16_SNORM;
+        case LC_PIXEL_R8_UINT: return radray::gpu::TextureFormat::R8_UINT;
+        case LC_PIXEL_R8_SINT: return radray::gpu::TextureFormat::R8_SINT;
+        case LC_PIXEL_RG8_UINT: return radray::gpu::TextureFormat::RG8_UINT;
+        case LC_PIXEL_RG8_SINT: return radray::gpu::TextureFormat::RG8_SINT;
+        case LC_PIXEL_RGBA8_UINT: return radray::gpu::TextureFormat::RGBA8_UINT;
+        case LC_PIXEL_RGBA8_SINT: return radray::gpu::TextureFormat::RGBA8_SINT;
+        case LC_PIXEL_R16_UINT: return radray::gpu::TextureFormat::R16_UINT;
+        case LC_PIXEL_R16_SINT: return radray::gpu::TextureFormat::R16_SINT;
+        case LC_PIXEL_RG16_UINT: return radray::gpu::TextureFormat::RG16_UINT;
+        case LC_PIXEL_RG16_SINT: return radray::gpu::TextureFormat::RG16_SINT;
+        case LC_PIXEL_RGBA16_UINT: return radray::gpu::TextureFormat::RGBA16_UINT;
+        case LC_PIXEL_RGBA16_SINT: return radray::gpu::TextureFormat::RGBA16_SINT;
+        case LC_PIXEL_R32_UINT: return radray::gpu::TextureFormat::R32_UINT;
+        case LC_PIXEL_R32_SINT: return radray::gpu::TextureFormat::R32_SINT;
+        case LC_PIXEL_RG32_UINT: return radray::gpu::TextureFormat::RG32_UINT;
+        case LC_PIXEL_RG32_SINT: return radray::gpu::TextureFormat::RG32_SINT;
+        case LC_PIXEL_RGBA32_UINT: return radray::gpu::TextureFormat::RGBA32_UINT;
+        case LC_PIXEL_RGBA32_SINT: return radray::gpu::TextureFormat::RGBA32_SINT;
+        case LC_PIXEL_R16_FLOAT: return radray::gpu::TextureFormat::R16_FLOAT;
+        case LC_PIXEL_RG16_FLOAT: return radray::gpu::TextureFormat::RG16_FLOAT;
+        case LC_PIXEL_R32_FLOAT: return radray::gpu::TextureFormat::R32_FLOAT;
+        case LC_PIXEL_RG32_FLOAT: return radray::gpu::TextureFormat::RG32_FLOAT;
+        case LC_PIXEL_RGB10A2_UNORM: return radray::gpu::TextureFormat::RGB10A2_UNORM;
+        case LC_PIXEL_RGB10A2_UINT: return radray::gpu::TextureFormat::RGB10A2_UINT;
+        case LC_PIXEL_RG11B10_FLOAT: return radray::gpu::TextureFormat::RG11B10_FLOAT;
+        case LC_PIXEL_D32_FLOAT_S8_UINT: return radray::gpu::TextureFormat::D32_FLOAT_S8_UINT;
+        case LC_PIXEL_D24_UNORM_S8_UINT: return radray::gpu::TextureFormat::D24_UNORM_S8_UINT;
+        case LC_PIXEL_D16_UNORM: return radray::gpu::TextureFormat::D16_UNORM;
         default: return radray::gpu::TextureFormat::UNKNOWN;
     }
 }
 
-radray::GpuTextureDescriptor DescribeSceneTexture(const rn_texture_desc& desc) {
+radray::GpuTextureDescriptor DescribeSceneTexture(const lc_texture_desc& desc) {
     const auto format = ToTextureFormat(desc.format);
     auto dimension = desc.array_layers == 1 ? radray::gpu::TextureDimension::Dim2D : radray::gpu::TextureDimension::Dim2DArray;
-    if (desc.flags & RN_TEXTURE_CUBE) dimension = desc.array_layers == 6 ? radray::gpu::TextureDimension::Cube : radray::gpu::TextureDimension::CubeArray;
+    if (desc.flags & LC_TEXTURE_CUBE) dimension = desc.array_layers == 6 ? radray::gpu::TextureDimension::Cube : radray::gpu::TextureDimension::CubeArray;
     auto usage = radray::gpu::TextureUse::CopyDestination | radray::gpu::TextureUse::Resource;
-    if (desc.flags & RN_TEXTURE_READBACK) usage |= radray::gpu::TextureUse::CopySource;
-    if (desc.flags & RN_TEXTURE_ATTACHMENT) {
+    if (desc.flags & LC_TEXTURE_READBACK) usage |= radray::gpu::TextureUse::CopySource;
+    if (desc.flags & LC_TEXTURE_ATTACHMENT) {
         if (radray::gpu::IsDepthStencilFormat(format))
             usage |= radray::gpu::TextureUse::DepthStencilRead | radray::gpu::TextureUse::DepthStencilWrite | radray::gpu::TextureUse::CopySource;
         else
@@ -117,8 +117,8 @@ radray::GpuTextureDescriptor DescribeSceneTexture(const rn_texture_desc& desc) {
     return {.Dim = dimension, .Width = desc.width, .Height = desc.height, .ArrayLayers = desc.array_layers, .MipLevels = desc.mip_levels, .Format = format, .Usage = usage};
 }
 
-radray::gpu::TextureView* GetSamplingView(radray::RDGPrepareContext& ctx, const rn_texture& texture, radray::RDGTextureHandle handle,
-                                          const rn_texture_sampling& sampling, bool arrayView) {
+radray::gpu::TextureView* GetSamplingView(radray::RDGPrepareContext& ctx, const lc_texture& texture, radray::RDGTextureHandle handle,
+                                          const lc_texture_sampling& sampling, bool arrayView) {
     if (texture.Texture) return GetSamplingView(ctx.GetSlot().GetDevice(), *texture.Texture, sampling, arrayView);
     if (sampling.base_mip || sampling.mip_count > 1) return nullptr;
     return ctx
@@ -131,7 +131,7 @@ radray::gpu::TextureView* GetSamplingView(radray::RDGPrepareContext& ctx, const 
         .Get();
 }
 
-radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::GpuTexture& owner, const rn_texture_sampling& sampling,
+radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::GpuTexture& owner, const lc_texture_sampling& sampling,
                                           bool arrayView) {
     auto* texture = owner.GetTexture();
     const auto& desc = texture->GetDesc();
@@ -159,7 +159,7 @@ radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::G
         .Get();
 }
 
-radray::gpu::Sampler* GetTextureSampler(radray::gpu::Device& device, uint32_t bits, const rn_texture_sampling& sampling) {
+radray::gpu::Sampler* GetTextureSampler(radray::gpu::Device& device, uint32_t bits, const lc_texture_sampling& sampling) {
     if ((bits & ~63u) || !std::isfinite(sampling.max_lod) || sampling.max_lod < 0 || !sampling.max_anisotropy ||
         sampling.max_anisotropy > device.GetCapabilities().Limits.MaxSamplerAnisotropy) {
         RADRAY_ERR_LOG("Invalid texture sampler LOD or anisotropy");
@@ -190,9 +190,9 @@ void FrameTextureImports::RegisterTextureWrite(const radray::GpuTexture* texture
     if (texture) _textureWrites.insert(texture);
 }
 
-radray::RDGTextureHandle FrameTextureImports::ImportSample(const rn_texture& texture) {
+radray::RDGTextureHandle FrameTextureImports::ImportSample(const lc_texture& texture) {
     auto* owner = texture.Texture.Get();
-    if (!owner || (texture.Flags & (RN_TEXTURE_ATTACHMENT | RN_TEXTURE_READBACK)) ||
+    if (!owner || (texture.Flags & (LC_TEXTURE_ATTACHMENT | LC_TEXTURE_READBACK)) ||
         owner->GetSubmittedState() != radray::gpu::TextureState::ShaderRead || _textureWrites.contains(owner)) {
         return Import(&texture);
     }
@@ -204,7 +204,7 @@ radray::RDGTextureHandle FrameTextureImports::ImportSample(const rn_texture& tex
     return {};
 }
 
-radray::RDGTextureHandle FrameTextureImports::Import(const rn_texture* texture, bool overwrite) {
+radray::RDGTextureHandle FrameTextureImports::Import(const lc_texture* texture, bool overwrite) {
     if (texture->Texture) return Import(texture->Texture, overwrite);
     auto [it, fresh] = _local.try_emplace(texture);
     if (fresh) {
@@ -332,13 +332,13 @@ radray::RDGTextureHandle FrameTextureImports::Import(
     }
     return handle;
 }
-bool ValidateTextureDesc(const radray::gpu::GpuDeviceCapabilities& caps, const rn_texture_desc& desc) {
+bool ValidateTextureDesc(const radray::gpu::GpuDeviceCapabilities& caps, const lc_texture_desc& desc) {
     uint32_t levels = 1;
     for (uint32_t side = std::max(desc.width, desc.height); side > 1; side >>= 1) ++levels;
     if (desc.struct_size != sizeof(desc) || desc.reserved || ToTextureFormat(desc.format) == radray::gpu::TextureFormat::UNKNOWN ||
         !desc.width || !desc.height || !desc.array_layers || desc.array_layers > caps.Limits.MaxTextureArrayLayers || (desc.flags & ~15u) ||
-        ((desc.flags & RN_TEXTURE_FRAME_LOCAL) && (!(desc.flags & RN_TEXTURE_ATTACHMENT) || desc.array_layers != 1 || desc.mip_levels != 1)) ||
-        ((desc.flags & RN_TEXTURE_CUBE) && (desc.array_layers % 6 || desc.width != desc.height)) ||
+        ((desc.flags & LC_TEXTURE_FRAME_LOCAL) && (!(desc.flags & LC_TEXTURE_ATTACHMENT) || desc.array_layers != 1 || desc.mip_levels != 1)) ||
+        ((desc.flags & LC_TEXTURE_CUBE) && (desc.array_layers % 6 || desc.width != desc.height)) ||
         desc.width > caps.Limits.MaxTexture2DDimension ||
         desc.height > caps.Limits.MaxTexture2DDimension || !desc.mip_levels || desc.mip_levels > levels) {
         RADRAY_ERR_LOG("Invalid texture descriptor: size={}x{} mips={} format={}", desc.width, desc.height, desc.mip_levels, uint32_t(desc.format));
@@ -347,7 +347,7 @@ bool ValidateTextureDesc(const radray::gpu::GpuDeviceCapabilities& caps, const r
     return true;
 }
 
-bool PrepareTextureUpload(const rn_texture& handle, const rn_texture_upload_desc& desc, PendingTextureUpload& pending) {
+bool PrepareTextureUpload(const lc_texture& handle, const lc_texture_upload_desc& desc, PendingTextureUpload& pending) {
     const auto& texture = handle.Desc;
     if (!handle.Texture || desc.struct_size != sizeof(desc) || !desc.pixels || desc.array_layer >= texture.ArrayLayers || desc.mip_level >= texture.MipLevels || !desc.width || !desc.height) {
         RADRAY_ERR_LOG("Invalid upload descriptor or missing texture: mip={}", desc.mip_level);
@@ -381,8 +381,8 @@ bool PrepareTextureUpload(const rn_texture& handle, const rn_texture_upload_desc
     return true;
 }
 
-void FrameTextureImports::SetWorldView(const rn_world_state* view) {
+void FrameTextureImports::SetWorldView(const lc_world_state* view) {
     _view = view;
     _viewBuffer = {};
 }
-}  // namespace raynium
+}  // namespace luciora

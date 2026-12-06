@@ -1,11 +1,11 @@
-#include <raynium/abi/exception.h>
+#include <luciora/abi/exception.h>
 
 #include <cstdlib>
 #include <exception>
 
 #include <radray/logger.h>
 
-namespace raynium {
+namespace luciora {
 void AbortUnexpectedException(std::string_view operation, std::source_location location) noexcept {
     try {
         throw;
@@ -16,4 +16,4 @@ void AbortUnexpectedException(std::string_view operation, std::source_location l
     }
     std::abort();
 }
-}  // namespace raynium
+}  // namespace luciora

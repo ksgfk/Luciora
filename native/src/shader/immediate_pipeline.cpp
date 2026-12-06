@@ -1,4 +1,4 @@
-#include <raynium/shader/immediate_pipeline.h>
+#include <luciora/shader/immediate_pipeline.h>
 
 #include <algorithm>
 #include <bit>
@@ -8,7 +8,7 @@
 
 #include <radray/logger.h>
 
-namespace raynium {
+namespace luciora {
 radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::WithMaterial(uint64_t material) const {
     auto copy = radray::make_unique<ImmediatePipeline>();
     copy->State = State;
@@ -23,13 +23,13 @@ radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::WithMaterial(uint64_t m
 
 bool ImmediatePipeline::UsesTerrainDrawIds() const noexcept {
     const radray::gpu::VertexBufferLayout logical{1, 32, radray::gpu::VertexStepMode::Instance};
-    return _mode == "raynium:vanilla_compat" && _mask == 1 && std::ranges::find(State.Vertices, logical) != State.Vertices.end();
+    return _mode == "luciora:vanilla_compat" && _mask == 1 && std::ranges::find(State.Vertices, logical) != State.Vertices.end();
 }
 
 bool ImmediatePipeline::SupportsResidentTerrain() const noexcept {
     using Step = radray::gpu::VertexStepMode;
     const radray::gpu::VertexBufferLayout mesh{0, 28, Step::Vertex}, instances{1, 16, Step::Instance};
-    return _mode == "raynium:vanilla_compat" && _mask == 1 && State.Primitive.Topology == radray::gpu::PrimitiveTopology::TriangleList &&
+    return _mode == "luciora:vanilla_compat" && _mask == 1 && State.Primitive.Topology == radray::gpu::PrimitiveTopology::TriangleList &&
            State.Vertices.size() == 2 && std::ranges::find(State.Vertices, mesh) != State.Vertices.end() &&
            (UsesTerrainDrawIds() || std::ranges::find(State.Vertices, instances) != State.Vertices.end());
 }
@@ -46,15 +46,15 @@ bool ImmediatePipeline::ResolveProgram() {
     auto layout = _library->Layout(*pass, *variant).Release();
     if (!layout) return false;
     auto program = radray::make_unique<RasterProgram>();
-    if (_mode != "raynium:immediate" && _mode != "raynium:vanilla_compat") {
+    if (_mode != "luciora:immediate" && _mode != "luciora:vanilla_compat") {
         const auto view = asset->FindBinding("PerView");
         if (view && view->Reference.GroupSlot == 0 && view->Kind == radray::gpu::BindingKind::CBuffer && view->Count == 1 &&
-            view->BufferByteSize <= sizeof(rn_world_state) && std::ranges::find(iface->ActiveBindings, view->Reference) != iface->ActiveBindings.end())
+            view->BufferByteSize <= sizeof(lc_world_state) && std::ranges::find(iface->ActiveBindings, view->Reference) != iface->ActiveBindings.end())
             program->PerViewSlot = view->Reference.BindingId;
     }
-    auto drawBases = asset->FindBinding("RnDrawParams");
+    auto drawBases = asset->FindBinding("LcDrawParams");
     const bool extended = bool(drawBases);
-    if (!drawBases) drawBases = asset->FindBinding("RnDrawBases");
+    if (!drawBases) drawBases = asset->FindBinding("LcDrawBases");
     if (State.Points) {
         auto slot = [&](std::string_view name, radray::gpu::BindingKind kind) -> std::optional<uint32_t> {
             auto b = asset->FindBinding(name);
@@ -63,18 +63,18 @@ bool ImmediatePipeline::ResolveProgram() {
                 return {};
             return b->Reference.BindingId;
         };
-        program->PointParams = slot("RnDrawParams", radray::gpu::BindingKind::CBuffer);
-        program->PointIndices = slot("RnPointIndices", radray::gpu::BindingKind::RawBuffer);
+        program->PointParams = slot("LcDrawParams", radray::gpu::BindingKind::CBuffer);
+        program->PointIndices = slot("LcPointIndices", radray::gpu::BindingKind::RawBuffer);
         for (size_t i = 0; i < program->PointVertices.size(); ++i)
-            program->PointVertices[i] = slot(radray::format("RnPointVertex{}", i), radray::gpu::BindingKind::RawBuffer);
+            program->PointVertices[i] = slot(radray::format("LcPointVertex{}", i), radray::gpu::BindingKind::RawBuffer);
     }
-    if (_mode == "raynium:vanilla_compat" && _mask == 1) {
-        const auto frame = asset->FindBinding("RnTerrainFrame");
+    if (_mode == "luciora:vanilla_compat" && _mask == 1) {
+        const auto frame = asset->FindBinding("LcTerrainFrame");
         if (frame && std::ranges::find(iface->ActiveBindings, frame->Reference) != iface->ActiveBindings.end()) {
             if (frame->Kind != radray::gpu::BindingKind::CBuffer || frame->BufferByteSize != 224 || frame->Count != 1) return false;
             program->ResidentFrame = frame->Reference;
         }
-        const auto quads = asset->FindBinding("RnOriginalQuads");
+        const auto quads = asset->FindBinding("LcOriginalQuads");
         if (quads && std::ranges::find(iface->ActiveBindings, quads->Reference) != iface->ActiveBindings.end()) {
             if (!UsesTerrainDrawIds() || quads->Kind != radray::gpu::BindingKind::TypedBuffer || quads->Count != 1) return false;
             program->OriginalQuads = quads->Reference;
@@ -121,16 +121,16 @@ bool ImmediatePipeline::ResolveProgram() {
     return true;
 }
 
-ImmediatePipeline* ImmediatePipeline::SelectWorldMode(std::string_view mode, rn_world_draw_origin origin) {
+ImmediatePipeline* ImmediatePipeline::SelectWorldMode(std::string_view mode, lc_world_draw_origin origin) {
     if (mode.empty()) {
-        if (origin != RN_WORLD_ORIGIN_NATIVE && _mode == "raynium:immediate" && _library &&
-            _library->Find(_material, "raynium:vanilla_compat", _mask))
-            mode = "raynium:vanilla_compat";
+        if (origin != LC_WORLD_ORIGIN_NATIVE && _mode == "luciora:immediate" && _library &&
+            _library->Find(_material, "luciora:vanilla_compat", _mask))
+            mode = "luciora:vanilla_compat";
         else
             return this;
     }
-    if (origin == RN_WORLD_ORIGIN_CUSTOM && mode != "raynium:vanilla_compat") return nullptr;
-    if (mode == _mode || (mode == "raynium:vanilla_compat" && origin != RN_WORLD_ORIGIN_NATIVE &&
+    if (origin == LC_WORLD_ORIGIN_CUSTOM && mode != "luciora:vanilla_compat") return nullptr;
+    if (mode == _mode || (mode == "luciora:vanilla_compat" && origin != LC_WORLD_ORIGIN_NATIVE &&
                           (!_library || !_library->Find(_material, mode, _mask)))) return this;
     if (!_library) return nullptr;
     const auto found = _worldPrograms.find(mode);
@@ -214,7 +214,7 @@ radray::gpu::GraphicsPipelineState* ImmediatePipeline::Resolve(
 
 radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
     radray::gpu::Device& device,
-    const rn_pipeline_desc& desc,
+    const lc_pipeline_desc& desc,
     SrpShaderLibrary& library) {
     if (desc.struct_size != sizeof(desc) || !desc.program || !desc.words || desc.word_count < 9) return {};
     const auto* w = desc.words;
@@ -272,7 +272,7 @@ radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
         item->_materialKey.VertexAttributes.push_back({w[0], w[2], "TEXCOORD", w[1], radray::gpu::VertexFormat(w[3])});
     }
     for (uint32_t i = 0; i < colors; ++i, w += 9) {
-        auto format = ToTextureFormat(rn_pixel_format(w[0]));
+        auto format = ToTextureFormat(lc_pixel_format(w[0]));
         if (format == radray::gpu::TextureFormat::UNKNOWN || radray::gpu::IsDepthStencilFormat(format) || w[1] > 15 || w[2] > 1) return {};
         auto target = radray::gpu::ColorTargetState::Default(format);
         target.WriteMask = radray::gpu::ColorWrite(w[1]);
@@ -289,4 +289,4 @@ radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
 }
 
 std::string_view ImmediatePipeline::LightMode() const noexcept { return _mode; }
-}  // namespace raynium
+}  // namespace luciora

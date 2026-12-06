@@ -1,4 +1,4 @@
-#include <raynium/session/batch_envelope.h>
+#include <luciora/session/batch_envelope.h>
 
 #include <bit>
 
@@ -6,7 +6,7 @@
 #include <cstring>
 #include <span>
 
-namespace raynium {
+namespace luciora {
 namespace {
 template <class T>
 bool ValidArray(const T* data, uint64_t count, uint64_t limit) {
@@ -21,14 +21,14 @@ T* Copy(std::pmr::memory_resource& arena, const T* data, size_t count, size_t al
     return copy;
 }
 
-bool ValidView(const rn_terrain_view_desc& view) {
+bool ValidView(const lc_terrain_view_desc& view) {
     if (view.struct_size != sizeof(view) ||
         !ValidArray(view.indices, view.index_count, 65536) || !ValidArray(view.meshes, view.mesh_count, 65536) ||
         !ValidArray(view.removed_meshes, view.removed_mesh_count, 1048576) ||
         !ValidArray(view.visible, view.visible_count, 1048576) || !ValidArray(view.instances, view.instance_count, 1048576)) {
         return false;
     }
-    const bool pooled = (view.flags & RN_FRAME_INSTANCE_POOL) != 0;
+    const bool pooled = (view.flags & LC_FRAME_INSTANCE_POOL) != 0;
     if (view.instance_reserved || (pooled
                                        ? (view.instance_capacity > 1048576 || !ValidArray(view.instance_slots, view.instance_count, 1048576))
                                        : (view.instance_slots || view.instance_capacity || view.instance_base_version))) {
@@ -37,13 +37,13 @@ bool ValidView(const rn_terrain_view_desc& view) {
     return true;
 }
 
-void CopyView(std::pmr::memory_resource& arena, rn_terrain_view_desc& view) {
-    if (view.flags & RN_FRAME_INSTANCE_POOL) view.instance_slots = Copy(arena, view.instance_slots, view.instance_count);
+void CopyView(std::pmr::memory_resource& arena, lc_terrain_view_desc& view) {
+    if (view.flags & LC_FRAME_INSTANCE_POOL) view.instance_slots = Copy(arena, view.instance_slots, view.instance_count);
     auto* meshes = Copy(arena, view.meshes, view.mesh_count);
     view.meshes = meshes;
     for (auto& mesh : std::span(meshes, view.mesh_count)) {
         if (mesh.vertices && mesh.vertex_count && mesh.vertex_count <= 1048576) {
-            mesh.vertices = Copy(arena, static_cast<const radray::byte*>(mesh.vertices), size_t(mesh.vertex_count) * (mesh.layout && (mesh.layout->flags & RN_TERRAIN_LAYOUT_COMPACT_POSITION) ? 24 : 28), 8);
+            mesh.vertices = Copy(arena, static_cast<const radray::byte*>(mesh.vertices), size_t(mesh.vertex_count) * (mesh.layout && (mesh.layout->flags & LC_TERRAIN_LAYOUT_COMPACT_POSITION) ? 24 : 28), 8);
         } else {
             mesh.vertices = nullptr;
         }
@@ -68,24 +68,24 @@ void CopyView(std::pmr::memory_resource& arena, rn_terrain_view_desc& view) {
         }
     }
     view.removed_meshes = Copy(arena, view.removed_meshes, view.removed_mesh_count);
-    const size_t visibleStride = sizeof(rn_visible_item) + ((view.flags & RN_FRAME_TERRAIN_VISIBLE_IDS) ? sizeof(rn_terrain_draw_ids) : 0);
-    view.visible = reinterpret_cast<const rn_visible_item*>(Copy(arena, reinterpret_cast<const radray::byte*>(view.visible),
-                                                                 visibleStride * view.visible_count, alignof(rn_visible_item)));
+    const size_t visibleStride = sizeof(lc_visible_item) + ((view.flags & LC_FRAME_TERRAIN_VISIBLE_IDS) ? sizeof(lc_terrain_draw_ids) : 0);
+    view.visible = reinterpret_cast<const lc_visible_item*>(Copy(arena, reinterpret_cast<const radray::byte*>(view.visible),
+                                                                 visibleStride * view.visible_count, alignof(lc_visible_item)));
     view.instances = Copy(arena, view.instances, view.instance_count);
 }
 
-bool ValidBindings(const rn_world_bindings& bindings) {
+bool ValidBindings(const lc_world_bindings& bindings) {
     return ValidArray(bindings.entries, bindings.count, 256) &&
            ValidArray(bindings.push, bindings.push_bytes, 65536) && bindings.push_bytes % 4 == 0;
 }
 
-void CopyBindings(std::pmr::memory_resource& arena, rn_world_bindings& bindings) {
+void CopyBindings(std::pmr::memory_resource& arena, lc_world_bindings& bindings) {
     bindings.entries = Copy(arena, bindings.entries, bindings.count);
     bindings.push = Copy(arena, bindings.push, bindings.push_bytes, 4);
 }
 
-bool ValidWorld(const rn_world_frame_desc& world, const rn_batch_desc& batch) {
-    constexpr uint32_t kAllowedFlags = RN_WORLD_CLEAR | RN_WORLD_SKY | RN_WORLD_MAIN;
+bool ValidWorld(const lc_world_frame_desc& world, const lc_batch_desc& batch) {
+    constexpr uint32_t kAllowedFlags = LC_WORLD_CLEAR | LC_WORLD_SKY | LC_WORLD_MAIN;
     if (world.struct_size != sizeof(world) || !world.flags || (world.flags & ~kAllowedFlags) || world.reserved ||
         !world.color.texture || !world.depth.texture ||
         world.area.x < 0 || world.area.y < 0 || !world.area.width || !world.area.height ||
@@ -93,16 +93,16 @@ bool ValidWorld(const rn_world_frame_desc& world, const rn_batch_desc& batch) {
         !ValidArray(world.items, world.item_count, 1048576) ||
         (world.terrain && (world.terrain->view_index >= batch.view_count || !world.terrain->stage_mask || (world.terrain->stage_mask & ~63u)))) return false;
     for (const auto& item : std::span(world.items, world.item_count)) {
-        if (item.origin > RN_WORLD_ORIGIN_CUSTOM ||
-            (item.kind == RN_WORLD_DYNAMIC_DRAW ? item.index >= world.draw_count
-                                                : item.kind != RN_WORLD_INSTANCE_BATCH || item.index >= world.instance_count)) return false;
+        if (item.origin > LC_WORLD_ORIGIN_CUSTOM ||
+            (item.kind == LC_WORLD_DYNAMIC_DRAW ? item.index >= world.draw_count
+                                                : item.kind != LC_WORLD_INSTANCE_BATCH || item.index >= world.instance_count)) return false;
     }
     for (const auto& draw : std::span(world.draws, world.draw_count)) {
         if (!draw.pipeline || draw.kind > 4 || !draw.count || !draw.instances ||
             !ValidBindings(draw.bindings)) return false;
     }
     for (const auto& instance : std::span(world.instances, world.instance_count)) {
-        if (!instance.pipeline || instance.reserved || instance.domain > RN_WORLD_SHADOW ||
+        if (!instance.pipeline || instance.reserved || instance.domain > LC_WORLD_SHADOW ||
             (instance.oit_stage_mask & ~7u) || !instance.instance_count || !instance.instance_stride || !instance.run_count ||
             instance.upload_offset > batch.instance_upload_bytes ||
             uint64_t(instance.instance_count) * instance.instance_stride > batch.instance_upload_bytes - instance.upload_offset ||
@@ -121,7 +121,7 @@ bool ValidWorld(const rn_world_frame_desc& world, const rn_batch_desc& batch) {
     return true;
 }
 
-void CopyWorld(std::pmr::memory_resource& arena, rn_world_frame_desc& world) {
+void CopyWorld(std::pmr::memory_resource& arena, lc_world_frame_desc& world) {
     auto& helpers = world.helpers;
     for (auto* helper : {&helpers.blit_depth, &helpers.blit_depth_during_depth_bounds, &helpers.blit_depth_bounds,
                          &helpers.oit_depth_bounds_cull, &helpers.oit_composite, &helpers.integrate_depth})
@@ -153,24 +153,24 @@ std::pmr::memory_resource& BatchEnvelope::Memory() noexcept {
     return _arena;
 }
 
-bool ValidSurfaceState(const rn_surface_state& state) noexcept {
-    constexpr uint32_t kAllowedFlags = RN_SURFACE_STATE_VISIBLE | RN_SURFACE_STATE_VSYNC | RN_SURFACE_STATE_ALLOW_TEARING | RN_SURFACE_STATE_RECREATE | RN_SURFACE_STATE_HIDDEN | RN_SURFACE_STATE_LOW_LATENCY | RN_SURFACE_STATE_DISABLE_PACING | RN_SURFACE_STATE_REFLEX | RN_SURFACE_STATE_REFLEX_BOOST;
-    constexpr uint32_t kLatency = RN_SURFACE_STATE_LOW_LATENCY | RN_SURFACE_STATE_DISABLE_PACING | RN_SURFACE_STATE_REFLEX | RN_SURFACE_STATE_REFLEX_BOOST;
+bool ValidSurfaceState(const lc_surface_state& state) noexcept {
+    constexpr uint32_t kAllowedFlags = LC_SURFACE_STATE_VISIBLE | LC_SURFACE_STATE_VSYNC | LC_SURFACE_STATE_ALLOW_TEARING | LC_SURFACE_STATE_RECREATE | LC_SURFACE_STATE_HIDDEN | LC_SURFACE_STATE_LOW_LATENCY | LC_SURFACE_STATE_DISABLE_PACING | LC_SURFACE_STATE_REFLEX | LC_SURFACE_STATE_REFLEX_BOOST;
+    constexpr uint32_t kLatency = LC_SURFACE_STATE_LOW_LATENCY | LC_SURFACE_STATE_DISABLE_PACING | LC_SURFACE_STATE_REFLEX | LC_SURFACE_STATE_REFLEX_BOOST;
     return (state.back_buffer_count == 0 || state.back_buffer_count == 2 || state.back_buffer_count == 3) &&
-           std::popcount(state.flags & kLatency) <= 1 && !(state.flags & ~kAllowedFlags) && !((state.flags & RN_SURFACE_STATE_VISIBLE) && (state.flags & RN_SURFACE_STATE_HIDDEN));
+           std::popcount(state.flags & kLatency) <= 1 && !(state.flags & ~kAllowedFlags) && !((state.flags & LC_SURFACE_STATE_VISIBLE) && (state.flags & LC_SURFACE_STATE_HIDDEN));
 }
 
-bool BatchEnvelope::Freeze(const rn_batch_desc& input) {
+bool BatchEnvelope::Freeze(const lc_batch_desc& input) {
     auto desc = input;
     if (!ValidSurfaceState(desc.surface) ||
         desc.struct_size != sizeof(desc) || desc.reserved || desc.view_reserved || desc.query_reserved || desc.world_reserved ||
-        (desc.flags & ~(RN_BATCH_MEASURE | RN_BATCH_BORROW_POOLED)) ||
+        (desc.flags & ~(LC_BATCH_MEASURE | LC_BATCH_BORROW_POOLED)) ||
         desc.dirty_ranges || desc.dirty_count || !ValidArray(desc.views, desc.view_count, 65536) ||
         !ValidArray(desc.queries, desc.query_count, UINT32_MAX) ||
         !ValidArray(desc.worlds, desc.world_count, 65536)) {
         return false;
     }
-    const bool borrow = (desc.flags & RN_BATCH_BORROW_POOLED) != 0;
+    const bool borrow = (desc.flags & LC_BATCH_BORROW_POOLED) != 0;
     auto freeze = [&](const void*& data, uint64_t size) {
         const auto* bytes = static_cast<const radray::byte*>(data);
         if (!ValidArray(bytes, size, PTRDIFF_MAX)) return false;
@@ -181,7 +181,7 @@ bool BatchEnvelope::Freeze(const rn_batch_desc& input) {
         !freeze(desc.instance_uploads, desc.instance_upload_bytes)) {
         return false;
     }
-    desc.flags &= ~RN_BATCH_BORROW_POOLED;
+    desc.flags &= ~LC_BATCH_BORROW_POOLED;
     for (const auto& view : std::span(desc.views, desc.view_count))
         if (!ValidView(view)) return false;
     for (const auto& world : std::span(desc.worlds, desc.world_count))
@@ -211,4 +211,4 @@ void BatchEnvelope::Reset() {
     Batch = {};
     _arena.release();
 }
-}  // namespace raynium
+}  // namespace luciora

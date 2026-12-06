@@ -1,4 +1,4 @@
-#include <raynium/shader/shader_pack_compiler.h>
+#include <luciora/shader/shader_pack_compiler.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -13,7 +13,7 @@
 #include <radray/logger.h>
 #include <radray/shader/client.h>
 #include <radray/types.h>
-#include <raynium/abi/exception.h>
+#include <luciora/abi/exception.h>
 
 namespace {
 struct ToolFailure {};
@@ -26,8 +26,8 @@ void Require(bool condition, std::string_view message, std::source_location loca
 }
 
 bool Verify(std::span<const radray::byte> data, std::string_view standalone) {
-    raynium::SrpShaderPack pack;
-    return raynium::ReadSrpShaderPack(data, pack) && (standalone.empty() ||
+    luciora::SrpShaderPack pack;
+    return luciora::ReadSrpShaderPack(data, pack) && (standalone.empty() ||
                                                       (pack.Shaders.size() == 1 && pack.Shaders.front().Id == standalone));
 }
 }  // namespace
@@ -76,12 +76,12 @@ int main(int argc, char** argv) {
         Require(compiler.IsAvailable(), "Pinned RadRay DXC compiler is unavailable");
         radray::vector<std::string_view> views(descriptors.begin(), descriptors.end());
         radray::vector<radray::byte> bytes;
-        if (!raynium::CompileShaderPack(compiler, {views, {}, includes, root}, bytes) || !Verify(bytes, standalone)) return 1;
+        if (!luciora::CompileShaderPack(compiler, {views, {}, includes, root}, bytes) || !Verify(bytes, standalone)) return 1;
         Require(radray::WriteBinaryFile(output, bytes), "Cannot write shader pack");
         return 0;
     } catch (const ToolFailure&) {
         return 1;
     } catch (...) {
-        raynium::AbortUnexpectedException("raynium_shader_pack");
+        luciora::AbortUnexpectedException("luciora_shader_pack");
     }
 }

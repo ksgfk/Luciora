@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
-  "id": "raynium-harness",
+  "id": "luciora-harness",
   "version": "${version}",
-  "name": "Raynium Harness",
-  "description": "Development benchmark and visual validation harness for Raynium.",
+  "name": "Luciora Harness",
+  "description": "Development benchmark and visual validation harness for Luciora.",
   "environment": "client",
-  "accessWidener": "raynium-harness.accesswidener",
+  "accessWidener": "luciora-harness.accesswidener",
   "entrypoints": {
-    "client": ["dev.raynium.harness.HarnessClient"]
+    "client": ["dev.luciora.harness.HarnessClient"]
   },
   "mixins": [
     {
-      "config": "raynium-harness.mixins.json",
+      "config": "luciora-harness.mixins.json",
       "environment": "client"
     }
   ],

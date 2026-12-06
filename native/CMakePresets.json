@@ -163,56 +163,56 @@
       "name": "win-x64-debug",
       "configurePreset": "win-x64-debug",
       "targets": [
-        "rayniumruntime"
+        "lucioraruntime"
       ]
     },
     {
       "name": "win-x64-release",
       "configurePreset": "win-x64-release",
       "targets": [
-        "rayniumruntime"
+        "lucioraruntime"
       ]
     },
     {
       "name": "win-x64-debug-msvc",
       "configurePreset": "win-x64-debug-msvc",
       "targets": [
-        "rayniumruntime"
+        "lucioraruntime"
       ]
     },
     {
       "name": "win-x64-release-msvc",
       "configurePreset": "win-x64-release-msvc",
       "targets": [
-        "rayniumruntime"
+        "lucioraruntime"
       ]
     },
     {
       "name": "linux-x64-debug",
       "configurePreset": "linux-x64-debug",
       "targets": [
-        "rayniumruntime"
+        "lucioraruntime"
       ]
     },
     {
       "name": "linux-x64-release",
       "configurePreset": "linux-x64-release",
       "targets": [
-        "rayniumruntime"
+        "lucioraruntime"
       ]
     },
     {
       "name": "linux-x64-debug-clang",
       "configurePreset": "linux-x64-debug-clang",
       "targets": [
-        "rayniumruntime"
+        "lucioraruntime"
       ]
     },
     {
       "name": "linux-x64-release-clang",
       "configurePreset": "linux-x64-release-clang",
       "targets": [
-        "rayniumruntime"
+        "lucioraruntime"
       ]
     }
   ]

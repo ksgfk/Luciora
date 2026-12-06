@@ -1,14 +1,14 @@
-#include <raynium/tape/output_pass.h>
+#include <luciora/tape/output_pass.h>
 
 #include <algorithm>
 #include <cstring>
 #include <utility>
 
 #include <radray/logger.h>
-#include <raynium/graph/frame_upload.h>
-#include <raynium/shader/srp_shader_library.h>
+#include <luciora/graph/frame_upload.h>
+#include <luciora/shader/srp_shader_library.h>
 
-namespace raynium {
+namespace luciora {
 bool OutputPassResources::Accepts(const radray::shader::ShaderFamilyLayoutDesc& family, bool requireScaling) {
     const auto variant = std::find_if(family.Variants.begin(), family.Variants.end(), [](const auto& v) { return v.Name == "Default"; });
     if (variant == family.Variants.end() || !variant->DXIL || !variant->SPIRV) return false;
@@ -79,7 +79,7 @@ void DrawOutput(radray::RDGBuilder& graph, const SrpShaderLibrary::FullscreenPas
         radray::gpu::ShaderParameterSet* Parameters{};
     };
     graph.AddRasterPass(
-             "Raynium Output",
+             "Luciora Output",
              Data{source, target.Width, target.Height, sourceMip, constants, &pass},
              +[](const Data& data, radray::RDGRasterPassContext& context) noexcept {
                  auto& encoder = context.GetEncoder();
@@ -126,9 +126,9 @@ void OutputPassResources::AddPass(
     uint32_t height,
     uint32_t sourceMip,
     bool flip) {
-    const auto* builtin = shaders.Builtin("raynium:output");
-    const auto* fallback = builtin ? builtin->Find("raynium:immediate", 0) : nullptr;
-    const auto* pass = shaders.Find("raynium:output", "raynium:immediate");
+    const auto* builtin = shaders.Builtin("luciora:output");
+    const auto* fallback = builtin ? builtin->Find("luciora:immediate", 0) : nullptr;
+    const auto* pass = shaders.Find("luciora:output", "luciora:immediate");
     if (!pass) pass = fallback;
     if (!pass) RADRAY_ABORT("Missing output shader");
     const auto target = *graph.GetTextureDescriptor(destination);
@@ -144,4 +144,4 @@ void OutputPassResources::AddPass(
     }
     DrawOutput(graph, cached, source, destination, width, height, sourceMip, flip, sizes);
 }
-}  // namespace raynium
+}  // namespace luciora

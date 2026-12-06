@@ -1,5 +1,5 @@
 #include <core/platform.hlsli>
-#include "common/rn_target.hlsli"
+#include "common/lc_target.hlsli"
 VK_BINDING(0, 2) cbuffer Projection : register(b0, space2) {
     column_major float4x4 ProjMat;
 };
@@ -15,5 +15,5 @@ float4 mcRawClipPosition(float3 position) {
 }
 
 float4 mcClipPosition(float3 position) {
-    return rnTargetClip(mcRawClipPosition(position));
+    return lcTargetClip(mcRawClipPosition(position));
 }
