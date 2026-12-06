@@ -243,7 +243,7 @@ def check_distribution(manifest, locked):
         raise RuntimeError('Distribution requires the pinned RadRay commit.')
 
 
-def package_mod(root, toolchain, input_jar, output_jar, stages=None):
+def package_mod(root, toolchain, input_jar, output_jar=None, stages=None):
     locked = read_json(root / 'native/radray.lock.json')['commit']
     snapshots = {}
     for stage in stages or [native_stage_dir(root, toolchain, 'Release')]:
@@ -254,6 +254,13 @@ def package_mod(root, toolchain, input_jar, output_jar, stages=None):
         if platform in snapshots:
             raise RuntimeError(f'Duplicate stage for {platform}')
         snapshots[platform] = (snapshot, manifest)
+    if output_jar is None:
+        with zipfile.ZipFile(input_jar) as source:
+            version = json.loads(source.read('fabric.mod.json')).get('version')
+        if not isinstance(version, str) or not version.strip() or re.search(r'[<>:"/\\|?*\x00-\x1f]', version):
+            raise RuntimeError('Fabric mod version is missing or cannot be used in a JAR filename.')
+        suffix = next(iter(snapshots)) if len(snapshots) == 1 else 'universal'
+        output_jar = input_jar.with_name(f'luciora-{version}-{suffix}.jar')
     if input_jar.resolve() == output_jar.resolve():
         raise RuntimeError('Native distribution must not overwrite the Java-only JAR.')
     output_jar.parent.mkdir(parents=True, exist_ok=True)
@@ -372,7 +379,7 @@ def main():
     parser.add_argument('--radray-source', type=Path)
     parser.add_argument('--profiler', action='store_true')
     parser.add_argument('--input-jar', type=Path)
-    parser.add_argument('--output-jar', type=Path)
+    parser.add_argument('--output-jar', type=Path, help='Override the package path (defaults to a platform or universal JAR next to --input-jar)')
     parser.add_argument('--stage', action='append', type=Path, help='Release stage to package (repeat for multiple platforms)')
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
@@ -383,8 +390,8 @@ def main():
     if args.command == 'vulkan-test-layer':
         build_vulkan_test_layer(root, radray, args.toolchain, native_environment(args.toolchain))
     elif args.command == 'package':
-        if args.input_jar is None or args.output_jar is None:
-            parser.error('package requires --input-jar and --output-jar')
+        if args.input_jar is None:
+            parser.error('package requires --input-jar')
         package_mod(root, args.toolchain, args.input_jar, args.output_jar, args.stage)
     elif args.command == 'verify':
         if args.input_jar is None:

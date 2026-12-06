@@ -9,7 +9,6 @@ import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import java.util.Arrays;
 import java.util.List;
 import net.minecraft.client.OptionInstance;
-import net.minecraft.client.Options;
 import net.minecraft.client.gui.screens.options.VideoSettingsScreen;
 import net.minecraft.network.chat.Component;
 import org.spongepowered.asm.mixin.Mixin;
@@ -27,9 +26,13 @@ abstract class VideoSettingsMixin {
                            : reflex ? List.of(PresentationLatency.AUTO, PresentationLatency.REFLEX, PresentationLatency.REFLEX_BOOST)
                                     : List.of(PresentationLatency.AUTO, PresentationLatency.LOW);
         var initial = device.presentationLatency() == PresentationLatency.OFF && !forced ? PresentationLatency.AUTO : device.presentationLatency();
-        var option = new OptionInstance<>(reflex ? "luciora.presentation.reflexTitle" : "luciora.presentation.latency",
-                                          OptionInstance.cachedConstantTooltip(Component.translatable("luciora.presentation.tooltip")),
-                                          (caption, mode) -> Options.genericValueLabel(caption, Component.translatable("luciora.presentation." + mode.id())), new OptionInstance.Enum<>(modes, Codec.STRING.xmap(PresentationLatency::parse, PresentationLatency::id)), initial, device::setPresentationLatency);
+        var option = new OptionInstance<>(
+            reflex ? "luciora.presentation.reflexTitle" : "luciora.presentation.latency",
+            OptionInstance.cachedConstantTooltip(Component.translatable("luciora.presentation.tooltip")),
+            (caption, mode) -> Component.translatable(reflex && mode == PresentationLatency.AUTO
+                ? "luciora.presentation.reflex_off" : "luciora.presentation." + mode.id()),
+            new OptionInstance.Enum<>(modes, Codec.STRING.xmap(PresentationLatency::parse, PresentationLatency::id)),
+            initial, device::setPresentationLatency);
         var result = Arrays.copyOf(original, original.length + 1);
         result[original.length] = option;
         return result;

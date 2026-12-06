@@ -138,7 +138,8 @@ tasks.withType(ProcessResources).configureEach {
     def properties = [
         version: project.version,
         minecraft_version: project.minecraft_version,
-        loader_version: project.loader_version
+        loader_version: project.loader_version,
+        fabric_api_min_version: project.fabric_api_min_version
     ]
     inputs.properties properties
     filesMatching('fabric.mod.json') {

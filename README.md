@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="src/main/resources/assets/luciora/icon.png" alt="Luciora 标志" width="160">
+</p>
+
 # Luciora
 
 基于 Fabric 的 Minecraft 26.3 客户端模组，包含 Java 25 FFM/C ABI 桥接与使用 RadRay RHI 的 C++20 native 设备会话。
@@ -21,6 +25,14 @@ python tools/build_dependencies.py --config Debug
 ```
 
 普通 Java `build` 不触发 native 构建；发布单平台 mod JAR 运行 `.\gradlew.bat packageNativeMod`。本机代理、工具链与路径覆盖可复制 `local.properties.example` 为 `local.properties`。
+
+合体包使用两端 `nativeStageRelease` 生成的快照。将 `build/libs/luciora-<版本>.jar` 和两个 stage 目录传给打包脚本，即可在输入 JAR 旁生成 `luciora-<版本>-universal.jar`。
+
+```powershell
+python tools/native.py package --input-jar "build/libs/luciora-<版本>.jar" `
+    --stage build/native/stage/windows-x86_64/clang-cl/Release `
+    --stage build/native/stage/linux-x86_64/gcc/Release
+```
 
 ## 呈现设置
 

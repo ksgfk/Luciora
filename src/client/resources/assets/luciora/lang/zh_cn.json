@@ -4,7 +4,8 @@
   "luciora.presentation.low": "开启",
   "luciora.presentation.off": "关闭主动等待",
   "luciora.presentation.tooltip": "在采样输入前减少排队帧数。加速模式还会请求更高的 GPU 频率。",
-  "luciora.presentation.reflexTitle": "NVIDIA Reflex 低延迟",
-  "luciora.presentation.reflex": "开启",
-  "luciora.presentation.reflex_boost": "开启 + 加速"
+  "luciora.presentation.reflexTitle": "NVIDIA Reflex",
+  "luciora.presentation.reflex_off": "关",
+  "luciora.presentation.reflex": "开",
+  "luciora.presentation.reflex_boost": "开 + 加速"
 }
