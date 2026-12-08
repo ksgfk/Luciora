@@ -9,6 +9,7 @@
   "client": [
     "benchmark.BenchmarkMinecraftMixin",
     "benchmark.BenchmarkReferenceTimerMixin",
+    "benchmark.BenchmarkReferenceTerrainMixin",
     "validation.VisualValidationBorderClockMixin",
     "validation.VisualValidationClockMixin",
     "validation.VisualValidationConsumerMixin",

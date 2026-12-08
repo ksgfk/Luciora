@@ -9,13 +9,72 @@
 #include <luciora/scene/world_features.h>
 
 namespace luciora {
-bool SubmitPreparedTerrainDirectDraws(
+bool SubmitTerrainDrawBatches(
     radray::gpu::GraphicsCommandEncoder& encoder,
-    std::span<const radray::VisibleMeshDrawCommand> reps,
-    const radray::PreparedMeshPassIndirectDraws& draws,
-    const radray::MeshPassSubmitArgs& bindings) noexcept {
-    const radray::gpu::GpuDeviceCapabilities direct{};
-    return radray::SubmitMeshPassIndirectDraws(encoder, reps, draws, {}, {}, direct, bindings);
+    std::span<const TerrainDrawBatch> batches,
+    std::span<const radray::gpu::DrawIndexedIndirectArguments> arguments,
+    const TerrainSubmitParams& params) noexcept {
+    radray::gpu::GraphicsPipelineState* boundPso = nullptr;
+    radray::gpu::Buffer* boundVb = nullptr;
+    radray::gpu::Buffer* boundIb = nullptr;
+    uint32_t boundIbStride = 0;
+    for (const auto& batch : batches) {
+        if (!batch.ArgumentCount) continue;
+        if (!batch.VertexBuffer || !batch.IndexBuffer ||
+            uint64_t(batch.FirstArgument) + batch.ArgumentCount > arguments.size()) {
+            return false;
+        }
+        auto* pso = batch.VertexStride == 24u ? params.CompactPipeline : params.RegularPipeline;
+        if (!pso) return false;
+        if (pso != boundPso) {
+            encoder.BindGraphicsPipelineState(pso);
+            boundPso = pso;
+            boundVb = nullptr;
+            for (uint32_t group = 0; group < params.ParameterSets.size(); ++group) {
+                if (params.ParameterSets[group]) {
+                    encoder.BindShaderParameterSet(group, params.ParameterSets[group]);
+                }
+            }
+            if (params.InstanceSlice.Buffer) {
+                const radray::gpu::VertexBufferBinding instBinding{1, FrameVertexView(params.InstanceSlice)};
+                encoder.BindVertexBuffers({&instBinding, 1});
+            }
+        }
+        auto* vb = batch.VertexBuffer->GetBuffer();
+        if (vb != boundVb) {
+            const radray::gpu::VertexBufferBinding vbBinding{0, radray::gpu::VertexBufferView{vb, 0, batch.VertexBuffer->GetDesc().Size}};
+            encoder.BindVertexBuffers({&vbBinding, 1});
+            boundVb = vb;
+        }
+        auto* ib = batch.IndexBuffer->GetBuffer();
+        if (ib != boundIb || batch.IndexStride != boundIbStride) {
+            encoder.BindIndexBuffer(radray::gpu::IndexBufferView{ib, 0u, batch.IndexStride});
+            boundIb = ib;
+            boundIbStride = batch.IndexStride;
+        }
+        const bool canBatchIndirect = params.UseIndirect &&
+                                      params.IndirectSlice.Buffer &&
+                                      (!batch.HasNonZeroFirstInstance || params.SupportsIndirectFirstInstance) &&
+                                      params.MaxDrawIndirectCount > 0;
+        if (canBatchIndirect) {
+            const uint64_t endByte = (uint64_t(batch.FirstArgument) + batch.ArgumentCount) * sizeof(radray::gpu::DrawIndexedIndirectArguments);
+            if (endByte > params.IndirectSlice.Size) return false;
+            uint32_t done = 0;
+            while (done < batch.ArgumentCount) {
+                const uint32_t chunk = std::min(batch.ArgumentCount - done, params.MaxDrawIndirectCount);
+                const uint64_t byteOffset = params.IndirectSlice.Offset +
+                                            (uint64_t(batch.FirstArgument) + done) * sizeof(radray::gpu::DrawIndexedIndirectArguments);
+                encoder.DrawIndexedIndirect(params.IndirectSlice.Buffer.Get(), byteOffset, chunk);
+                done += chunk;
+            }
+        } else {
+            for (uint32_t i = 0; i < batch.ArgumentCount; ++i) {
+                const auto& arg = arguments[batch.FirstArgument + i];
+                encoder.DrawIndexed(arg.IndexCount, arg.InstanceCount, arg.FirstIndex, arg.VertexOffset, arg.FirstInstance);
+            }
+        }
+    }
+    return encoder.IsValid();
 }
 
 radray::RDGBufferHandle TerrainView::Constants(radray::RDGBuilder& graph, uint32_t width, uint32_t height) {
@@ -106,7 +165,7 @@ void TerrainView::Import(radray::RDGBuilder& graph) {
     }
     if (UseIndirect) {
         for (uint32_t layer = 0; layer < 3; ++layer) {
-            const auto& args = Draws->Layers[layer].Prepared.IndexedArguments;
+            const auto& args = Draws->Layers[layer].IndexedArguments;
             if (!args.empty()) {
                 IndirectByLayer[layer] = import(
                     Frame.PersistentIndirect[layer],
@@ -145,6 +204,7 @@ bool TerrainFeature::Decode(std::pmr::memory_resource& memory, const lc_world_te
         Sources[i] = image;
         Mips[i] = inputs[i].mip;
     }
+    _planMemory = &memory;
     const auto& override = terrain.stages[Stage];
     if (override.pipeline) {
         const auto& bindings = override.bindings;
@@ -155,16 +215,33 @@ bool TerrainFeature::Decode(std::pmr::memory_resource& memory, const lc_world_te
         if (!Compat->Decode(memory, override.pipeline, Scissor, bindings.count, 0, entries, {}, owner, targets, area, selected)) return false;
         if (!Compat->Pipeline->SupportsResidentTerrain()) return false;
         if (Compat->Pipeline->UsesTerrainDrawIds() && !(View->Frame.Parameters.flags & (LC_FRAME_TERRAIN_LOGICAL_SOLID << layer))) return false;
-        _planMemory = &memory;
     }
     return true;
 }
 
 void TerrainFeature::Import(radray::RDGBuilder& graph, FrameTextureImports& imports) {
-    auto layer = std::min(Stage, uint32_t(Translucent));
+    const uint32_t layer = std::min(Stage, uint32_t(Translucent));
     InstanceInput = Compat && Compat->Pipeline->UsesTerrainDrawIds() ? View->LogicalInstances[layer] : View->Instances;
     if (Compat && Compat->Pipeline->Program->OriginalQuads) QuadInput = View->OriginalQuads[layer];
-    if (View->Draws->Layers[std::min(Stage, uint32_t(Translucent))].RecordCount) {
+    const auto& layerData = View->Draws->Layers[layer];
+    if (layerData.RecordCount) {
+        radray::InlineVector<radray::RDGBufferHandle, 16> vertexHandles;
+        radray::InlineVector<radray::RDGBufferHandle, 16> indexHandles;
+        const auto appendUnique = [](auto& list, radray::RDGBufferHandle handle) {
+            if (!handle.IsValid()) return;
+            for (auto existing : list) {
+                if (existing.Index == handle.Index) return;
+            }
+            list.push_back(handle);
+        };
+        for (const auto& batch : layerData.Batches) {
+            if (batch.VertexBuffer) appendUnique(vertexHandles, graph.ImportPersistentOwned(batch.VertexBuffer));
+            if (batch.IndexBuffer) appendUnique(indexHandles, graph.ImportPersistentOwned(batch.IndexBuffer));
+        }
+        VertexReads = FrameArray<radray::RDGBufferHandle>(*_planMemory, vertexHandles.size());
+        std::copy(vertexHandles.begin(), vertexHandles.end(), VertexReads.begin());
+        IndexReads = FrameArray<radray::RDGBufferHandle>(*_planMemory, indexHandles.size());
+        std::copy(indexHandles.begin(), indexHandles.end(), IndexReads.begin());
         const auto& atlas = Materials[0];
         FrameConstants = View->Constants(
             graph,
@@ -187,6 +264,8 @@ void TerrainFeature::Declare(radray::RDGRasterPassBuilder& pass) const {
     pass.ReadBuffer(FrameConstants, radray::gpu::BufferState::CBuffer).ReadBuffer(InstanceInput, radray::gpu::BufferState::Vertex);
     if (QuadInput.IsValid()) pass.ReadBuffer(QuadInput, radray::gpu::BufferState::ShaderRead);
     if (View->UseIndirect) pass.ReadBuffer(View->IndirectByLayer[layer], radray::gpu::BufferState::Indirect);
+    for (auto handle : VertexReads) pass.ReadBuffer(handle, radray::gpu::BufferState::Vertex);
+    for (auto handle : IndexReads) pass.ReadBuffer(handle, radray::gpu::BufferState::Index);
     if (Compat) {
         Compat->Declare(pass);
         return;
@@ -213,25 +292,27 @@ bool TerrainFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
         const auto base = ctx.ResolveBuffer(View->IndirectByLayer[layer]);
         IndirectSlice = {base.Buffer, base.Offset, layerData.IndirectSize};
     }
-    Reps = Stage >= OitBounds ? View->Draws->OitIndirectReps[Stage - OitBounds] : layerData.IndirectReps;
+    bool hasRegular = false;
+    bool hasCompact = false;
+    for (const auto& batch : layerData.Batches) {
+        if (!batch.ArgumentCount) continue;
+        if (batch.VertexStride == 24u)
+            hasCompact = true;
+        else
+            hasRegular = true;
+    }
     if (Compat) {
         if (!Compat->Prepare(ctx, depth, FrameConstants, QuadInput)) return false;
-        auto commands = FrameArray<radray::MeshDrawCommand>(*_planMemory, Reps.size());
-        auto reps = FrameArray<radray::VisibleMeshDrawCommand>(*_planMemory, Reps.size());
-        for (size_t i = 0; i < Reps.size(); ++i) {
-            commands[i] = *Reps[i].CachedCommand.Get();
-            const auto streams = commands[i].BindingStorage->GetVertexBuffers(commands[i].VertexBuffersIndex);
-            const bool compact = streams && !streams->StreamLayouts.empty() && streams->StreamLayouts.front().ArrayStride == 24;
-            commands[i].Pipeline = compact ? Compat->Pipeline->Resolve(depth, *Compat->Targets, true) : Compat->Pso;
-            if (!commands[i].Pipeline) return false;
-            reps[i] = Reps[i];
-            reps[i].CachedCommand = &commands[i];
-        }
-        Reps = reps;
+        RegularPipeline = hasRegular ? Compat->Pso : nullptr;
+        CompactPipeline = hasCompact ? Compat->Pipeline->Resolve(depth, *Compat->Targets, true) : nullptr;
+        if ((hasRegular && !RegularPipeline) || (hasCompact && !CompactPipeline)) return false;
         for (size_t i = 0; i < ParameterSets.size(); ++i) ParameterSets[i] = Compat->Sets[i];
         Active = true;
         return true;
     }
+    RegularPipeline = hasRegular ? View->Mesh->Pipeline(Stage, View->Draws->Wireframe, false) : nullptr;
+    CompactPipeline = hasCompact ? View->Mesh->Pipeline(Stage, View->Draws->Wireframe, true) : nullptr;
+    if ((hasRegular && !RegularPipeline) || (hasCompact && !CompactPipeline)) return false;
     auto& device = slot.GetDevice();
     const auto groups = View->Mesh->Groups(View->Draws->Wireframe && Stage <= Translucent ? Solid : Stage);
     for (uint32_t group = 0; group < groups.size(); ++group) {
@@ -273,15 +354,19 @@ bool TerrainFeature::Record(radray::gpu::GraphicsCommandEncoder& enc) const {
     if (!Active) return true;
     RADRAY_PROFILE_SCOPE_N("Luciora.Terrain.Record");
     enc.SetScissor(Scissor);
-    radray::InlineVector<radray::MeshShaderParameterBinding, 3> passSets;
-    for (uint32_t group = 0; group < ParameterSets.size(); ++group)
-        if (ParameterSets[group]) passSets.push_back({group, ParameterSets[group], {}});
-    radray::MeshPassSubmitArgs submitArgs{};
-    submitArgs.ParameterSets = {passSets.data(), passSets.size()};
-    submitArgs.InstanceStream = radray::gpu::VertexBufferBinding{1, FrameVertexView(InstanceSlice)};
+    enc.SetStencilReference(0u);
     const uint32_t layer = std::min(Stage, uint32_t(Translucent));
     const auto& layerData = View->Draws->Layers[layer];
-    if (!View->UseIndirect) return SubmitPreparedTerrainDirectDraws(enc, Reps, layerData.Prepared, submitArgs);
-    return radray::SubmitMeshPassIndirectDraws(enc, Reps, layerData.Prepared, IndirectSlice, {}, *View->Capabilities, submitArgs);
+    const TerrainSubmitParams params{
+        .RegularPipeline = RegularPipeline,
+        .CompactPipeline = CompactPipeline,
+        .ParameterSets = ParameterSets,
+        .InstanceSlice = InstanceSlice,
+        .IndirectSlice = IndirectSlice,
+        .UseIndirect = View->UseIndirect,
+        .SupportsIndirectFirstInstance = View->Capabilities && View->Capabilities->Features.IndirectFirstInstance,
+        .MaxDrawIndirectCount = View->IndirectLimit,
+    };
+    return SubmitTerrainDrawBatches(enc, layerData.Batches, layerData.IndexedArguments, params);
 }
 }  // namespace luciora

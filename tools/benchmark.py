@@ -25,6 +25,7 @@ DEFAULTS = {
     'captureTimeoutSeconds': 120, 'width': 1280, 'height': 720,
     'renderDistance': 32, 'simulationDistance': 8, 'jfrEnabled': False, 'terrainSubmission': 'auto',
     'vsync': False, 'maxFps': 260, 'presentationLatency': 'auto',
+    'vanillaTerrainTiming': False,
     'profilerEnabled': False, 'renderer': 'luciora', 'commands': [], 'clearBenchmarkEntities': False, 'screen': 'none', 'oit': False, 'playerMode': 'spectator',
 }
 PATH_KEYS = ('tracyCapture', 'world', 'optionsFile', 'outputDir')
@@ -141,9 +142,11 @@ def load_config(path, capture_override=None, *, profiler_override=None, renderer
         raise ValueError('Invalid benchmark scene screen or commands')
     if config['playerMode'] not in ('spectator', 'creative', 'survival'):
         raise ValueError('playerMode must be spectator, creative or survival')
-    for key in ('jfrEnabled', 'profilerEnabled', 'oit', 'clearBenchmarkEntities', 'vsync'):
+    for key in ('jfrEnabled', 'profilerEnabled', 'oit', 'clearBenchmarkEntities', 'vsync', 'vanillaTerrainTiming'):
         if type(config[key]) is not bool:
             raise ValueError(f'{key} must be a boolean')
+    if config['vanillaTerrainTiming'] and config['renderer'] != 'vanilla':
+        raise ValueError('vanillaTerrainTiming requires the vanilla renderer')
     for key in ('warmupSeconds', 'startupTimeoutSeconds', 'shutdownTimeoutSeconds', 'captureTimeoutSeconds'):
         number(config[key], key, 0 if key == 'warmupSeconds' else 1, 86400)
     for key, minimum, maximum in (('width', 320, 7680), ('height', 240, 4320),
@@ -204,6 +207,8 @@ def build_benchmark_command(spec, config, session, run, *, classpath_argfile=Non
         'org.lwjgl.util.NoFunctionChecks': 'true',
         'luciora.benchmark.config': str(session / 'benchmark.json'),
     }
+    if config.get('vanillaTerrainTiming', False):
+        extra_system_properties['luciora.benchmark.vanillaTerrainTiming'] = 'true'
     if is_luciora:
         # Explicit benchmark policies include the generic one-frame queue on Reflex-capable GPUs.
         extra_system_properties['luciora.presentation.latency'] = config.get('presentationLatency', 'auto')
@@ -353,7 +358,7 @@ def run_benchmark(config):
     print(f'Session: {session}', flush=True)
     summary = {'status': 'running', 'tracyVersion': version, 'configuration': 'Release',
                'nativeProfiler': profiler, 'rhiValidation': False, 'renderer': config['renderer'],
-               'measurement': 'diagnostic' if profiler or config['jfrEnabled'] else 'primary',
+               'measurement': 'diagnostic' if profiler or config['jfrEnabled'] or config['vanillaTerrainTiming'] else 'primary',
                'jfrEnabled': config['jfrEnabled'], 'terrainSubmission': config['terrainSubmission']}
     game = capture = build = gpu_memory = None
     try:
@@ -430,6 +435,8 @@ def run_benchmark(config):
                 capture.wait(timeout=config['captureTimeoutSeconds'])
         summary['client'] = check_result(session, game.returncode, capture.returncode if profiler else 0,
                                          config['jfrEnabled'], profiler, config['renderer'], config['backend'])
+        if config['vanillaTerrainTiming'] and not summary['client'].get('referenceTerrainSamples', 0):
+            raise RuntimeError('The vanilla benchmark did not collect paired terrain timings')
         if summary['client'].get('vsync') is not config['vsync']:
             raise RuntimeError('Game applied a different VSync setting')
         if config['renderer'] == 'luciora':

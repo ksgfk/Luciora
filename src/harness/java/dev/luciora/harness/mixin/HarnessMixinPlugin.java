@@ -13,6 +13,9 @@ public final class HarnessMixinPlugin implements IMixinConfigPlugin {
         if (mixin.startsWith("dev.luciora.harness.mixin.validation.")) {
             return System.getProperty("luciora.validation.config") != null;
         }
+        if (mixin.equals("dev.luciora.harness.mixin.benchmark.BenchmarkReferenceTerrainMixin")) {
+            return !FabricLoader.getInstance().isModLoaded("luciora") && Boolean.getBoolean("luciora.benchmark.vanillaTerrainTiming");
+        }
         if (mixin.equals("dev.luciora.harness.mixin.benchmark.BenchmarkReferenceTimerMixin")) {
             return !FabricLoader.getInstance().isModLoaded("luciora") && System.getProperty("luciora.benchmark.config") != null;
         }

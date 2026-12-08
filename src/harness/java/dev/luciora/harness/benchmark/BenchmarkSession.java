@@ -62,6 +62,7 @@ public final class BenchmarkSession {
     private final JsonArray commands;
     private final boolean clearBenchmarkEntities;
     private final BenchmarkMeasurements measurements;
+    private final ReferenceTerrainTiming referenceTerrainTiming;
     private final ThreadMXBean threadBean = ManagementFactory.getThreadMXBean();
     private final com.sun.management.ThreadMXBean allocationBean = (com.sun.management.ThreadMXBean)threadBean;
     private final long[] nativeTimes = new long[17];
@@ -88,6 +89,11 @@ public final class BenchmarkSession {
         route = new BenchmarkRoute(json.getAsJsonArray("route"));
         profiler = json.has("profilerEnabled") && json.get("profilerEnabled").getAsBoolean();
         oit = json.has("oit") && json.get("oit").getAsBoolean();
+        boolean terrainTiming = json.has("vanillaTerrainTiming") && json.get("vanillaTerrainTiming").getAsBoolean();
+        if (terrainTiming && lucioraLoaded) {
+            throw new IllegalArgumentException("Terrain timing requires the vanilla renderer");
+        }
+        referenceTerrainTiming = terrainTiming ? new ReferenceTerrainTiming(oit) : null;
         screen = json.has("screen") ? json.get("screen").getAsString() : "none";
         playerMode = switch (json.has("playerMode") ? json.get("playerMode").getAsString() : "spectator") {
             case "spectator" -> GameType.SPECTATOR;
@@ -207,6 +213,17 @@ public final class BenchmarkSession {
     public static void referenceGpuSample(long nanos) {
         if (active != null && active.phase.equals("measuring")) {
             active.measurements.gpu(nanos);
+        }
+    }
+
+    public static ReferenceTerrainTiming referenceTerrainTiming() {
+        return active == null ? null : active.referenceTerrainTiming;
+    }
+
+    public static void beginReferenceTerrainFrame() {
+        var timing = referenceTerrainTiming();
+        if (timing != null && isMeasuring()) {
+            timing.beginFrame(active.frameStarted - active.routeStarted);
         }
     }
 
@@ -446,6 +463,9 @@ public final class BenchmarkSession {
         phase = "finished";
         try {
             result.add("measurements", measurements.finish(directory));
+            if (referenceTerrainTiming != null) {
+                result.addProperty("referenceTerrainSamples", referenceTerrainTiming.write(directory));
+            }
             Files.writeString(directory.resolve("client-result.json"), new GsonBuilder().setPrettyPrinting().create().toJson(result));
         } catch (IOException failure) {
             LOGGER.error("Cannot save benchmark result", failure);

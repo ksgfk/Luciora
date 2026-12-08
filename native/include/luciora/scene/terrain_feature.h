@@ -3,9 +3,9 @@
 #include <cstdint>
 #include <memory_resource>
 #include <span>
+#include <type_traits>
 
 #include <radray/gpu/types.h>
-#include <radray/runtime/mesh_draw_command.h>
 #include <radray/runtime/rdg.h>
 #include <radray/types.h>
 #include <luciora/graph/frame_upload.h>
@@ -14,11 +14,23 @@
 namespace luciora {
 struct RasterPassTargets;
 class ImmediatePipeline;
-bool SubmitPreparedTerrainDirectDraws(
+
+struct TerrainSubmitParams {
+    radray::gpu::GraphicsPipelineState* RegularPipeline{};
+    radray::gpu::GraphicsPipelineState* CompactPipeline{};
+    std::span<radray::gpu::ShaderParameterSet* const> ParameterSets;
+    radray::RDGBufferSlice InstanceSlice{};
+    radray::RDGBufferSlice IndirectSlice{};
+    bool UseIndirect{};
+    bool SupportsIndirectFirstInstance{};
+    uint32_t MaxDrawIndirectCount{1};
+};
+
+bool SubmitTerrainDrawBatches(
     radray::gpu::GraphicsCommandEncoder& encoder,
-    std::span<const radray::VisibleMeshDrawCommand> reps,
-    const radray::PreparedMeshPassIndirectDraws& draws,
-    const radray::MeshPassSubmitArgs& bindings) noexcept;
+    std::span<const TerrainDrawBatch> batches,
+    std::span<const radray::gpu::DrawIndexedIndirectArguments> arguments,
+    const TerrainSubmitParams& params) noexcept;
 
 class TerrainView final {
 public:
@@ -34,12 +46,6 @@ public:
     radray::array<radray::RDGBufferHandle, 3> OriginalQuads;
     radray::array<radray::RDGBufferHandle, 3> IndirectByLayer;
     const MeshPassResources* Mesh{};
-    const radray::VertexBufferPool* VertexPool{};
-    const radray::VertexBufferPool* TranslucentVertexPool{};
-    const radray::IndexBufferPool* NarrowIndexPool{};
-    const radray::VertexBufferPool* CompactVertexPool{};
-    const radray::IndexBufferPool* QuadIndexPool{};
-    const radray::IndexBufferPool* TranslucentIndexPool{};
     const radray::gpu::GpuDeviceCapabilities* Capabilities{};
     bool UseIndirect{};
     uint32_t IndirectLimit{};
@@ -68,7 +74,10 @@ public:
 
     TerrainView* View{};
     ShaderResourceBindings* Compat{};
-    std::span<const radray::VisibleMeshDrawCommand> Reps;
+    std::span<radray::RDGBufferHandle> VertexReads;
+    std::span<radray::RDGBufferHandle> IndexReads;
+    radray::gpu::GraphicsPipelineState* RegularPipeline{};
+    radray::gpu::GraphicsPipelineState* CompactPipeline{};
     uint32_t Stage{};
     radray::Rect Scissor{};
     radray::array<const lc_texture*, 3> Sources{};
@@ -85,4 +94,5 @@ public:
 private:
     std::pmr::memory_resource* _planMemory{};
 };
+static_assert(std::is_trivially_destructible_v<TerrainFeature>);
 }  // namespace luciora

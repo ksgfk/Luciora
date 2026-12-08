@@ -152,14 +152,6 @@ bool ShaderResourceBindings::Bind(radray::gpu::GraphicsCommandEncoder& enc, Imme
     return true;
 }
 
-const radray::VertexBufferPool* InstancedGeometryFeature::StaticVertexPool() const noexcept {
-    return _staticVertexPool;
-}
-
-const radray::IndexBufferPool* InstancedGeometryFeature::IndexPool() const noexcept {
-    return _indexPool;
-}
-
 bool InstancedGeometryFeature::UsesIndirect() const noexcept {
     return _usesIndirect;
 }
@@ -187,7 +179,6 @@ bool InstancedGeometryFeature::Decode(
     const std::span runSpan{reinterpret_cast<const radray::byte*>(batch.runs), size_t(batch.run_count) * sizeof(lc_world_mesh_run)};
     if (!_shader.Decode(memory, batch.pipeline, {scissor.x, scissor.y, scissor.width, scissor.height},
                         bindings.count, bindings.push_bytes, bindingSpan, pushSpan, owner, targets, area, selected)) return false;
-    _indexPool = &terrain.QuadIndexPool();
     return DecodeRuns(
         memory,
         runSpan,
@@ -212,7 +203,7 @@ bool InstancedGeometryFeature::DecodeRuns(
     uint64_t uploadSize,
     std::span<const radray::gpu::VertexBufferLayout> layouts,
     const StaticGeometryRegistry& geometry,
-    const radray::IndexBufferSubAllocation& quadIndices,
+    const QuadIndexBinding& quadIndices,
     std::pmr::vector<radray::gpu::DrawIndexedIndirectArguments>& indirectArgs,
     bool canIndirect,
     uint32_t indirectLimit) {
@@ -224,8 +215,9 @@ bool InstancedGeometryFeature::DecodeRuns(
     }
     _instanceBytes = uint64_t(instanceCount) * stride;
     if (offset > uploadSize || _instanceBytes > uploadSize - offset) return false;
+    _planMemory = &memory;
     _uploadOffset = offset;
-    _quadFirstIndex = quadIndices.GetFirstIndex();
+    _quadFirstIndex = quadIndices.FirstIndex;
     _indirectLimit = std::max(1u, indirectLimit);
     _usesIndirect = false;
     auto batches = FrameArray<Batch>(memory, runs.size() / sizeof(WireRun));
@@ -235,14 +227,15 @@ bool InstancedGeometryFeature::DecodeRuns(
         std::memcpy(&r, runs.data() + i, sizeof(WireRun));
         if (r.Reserved || !r.InstanceCount || uint64_t(r.FirstInstance) + r.InstanceCount > instanceCount) return false;
         const StaticMesh* mesh = geometry.Find(r.MeshId);
-        if (!mesh || !mesh->Geometry || mesh->Geometry.GetFirstVertex() > INT32_MAX ||
-            mesh->IndexCount > quadIndices.GetIndexCount()) {
+        if (!mesh || !mesh->Geometry || mesh->Geometry.GetFirstElement() > INT32_MAX ||
+            mesh->IndexCount > quadIndices.IndexCount) {
             RADRAY_ERR_LOG("InstancedGeometryFeature invalid static mesh id={}", r.MeshId);
             return false;
         }
+        auto* gpuVb = mesh->Geometry.GetGpuBuffer().Get();
         auto* vb = mesh->Geometry.GetBuffer();
         const uint64_t vbSize = vb->GetDesc().Size;
-        const uint32_t firstVertex = uint32_t(mesh->Geometry.GetFirstVertex());
+        const uint32_t firstVertex = uint32_t(mesh->Geometry.GetFirstElement());
         if (canIndirect && !_batches.empty() && _batches.back().VertexBuffer == vb) {
             auto& prev = _batches.back();
             if (!prev.Indirect) {
@@ -262,11 +255,11 @@ bool InstancedGeometryFeature::DecodeRuns(
                 ++prev.IndexCountOrArgCount;
             }
         } else {
-            batches[_batches.size()] = {vb, vbSize, firstVertex, mesh->IndexCount, r.FirstInstance, r.InstanceCount, false};
+            batches[_batches.size()] = {gpuVb, vb, vbSize, firstVertex, mesh->IndexCount, r.FirstInstance, r.InstanceCount, false};
             _batches = batches.first(_batches.size() + 1);
         }
     }
-    _staticVertexPool = &geometry.VertexPool();
+    _quadIndexGpuBuffer = quadIndices.Buffer.Get();
     _indexView = quadIndices.GetIndexBufferView();
     return true;
 }
@@ -291,10 +284,31 @@ void InstancedGeometryFeature::Import(
     _shader.Import(graph, imports);
     _instanceBuffer = instanceBuffer;
     _indirectBuffer = indirectBuffer;
+    if (_quadIndexGpuBuffer) {
+        _quadIndexRead = graph.ImportPersistentOwned(radray::IntrusivePtr<radray::GpuBuffer>(_quadIndexGpuBuffer));
+    }
+    radray::InlineVector<radray::RDGBufferHandle, 16> vertexHandles;
+    for (const auto& b : _batches) {
+        if (!b.VertexGpuBuffer) continue;
+        const auto handle = graph.ImportPersistentOwned(radray::IntrusivePtr<radray::GpuBuffer>(b.VertexGpuBuffer));
+        if (!handle.IsValid()) continue;
+        bool seen = false;
+        for (auto existing : vertexHandles) {
+            if (existing.Index == handle.Index) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) vertexHandles.push_back(handle);
+    }
+    _vertexReads = FrameArray<radray::RDGBufferHandle>(*_planMemory, vertexHandles.size());
+    std::copy(vertexHandles.begin(), vertexHandles.end(), _vertexReads.begin());
 }
 
 void InstancedGeometryFeature::Declare(radray::RDGRasterPassBuilder& pass) const {
     _shader.Declare(pass);
+    if (_quadIndexRead.IsValid()) pass.ReadBuffer(_quadIndexRead, radray::gpu::BufferState::Index);
+    for (auto handle : _vertexReads) pass.ReadBuffer(handle, radray::gpu::BufferState::Vertex);
 }
 
 bool InstancedGeometryFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) {

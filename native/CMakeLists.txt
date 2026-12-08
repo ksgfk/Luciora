@@ -193,6 +193,7 @@ add_library(luciora_shader STATIC
 )
 target_link_libraries(luciora_shader PUBLIC luciora_graph)
 add_library(luciora_world STATIC
+    src/scene/geometry_pool.cpp
     src/scene/mesh_pass.cpp
     src/scene/static_geometry_registry.cpp
     src/scene/terrain_draw.cpp

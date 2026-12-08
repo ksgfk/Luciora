@@ -95,7 +95,7 @@ public:
         uint64_t uploadSize,
         std::span<const radray::gpu::VertexBufferLayout> layouts,
         const StaticGeometryRegistry& geometry,
-        const radray::IndexBufferSubAllocation& quadIndices,
+        const QuadIndexBinding& quadIndices,
         std::pmr::vector<radray::gpu::DrawIndexedIndirectArguments>& indirectArgs,
         bool canIndirect,
         uint32_t indirectLimit);
@@ -107,14 +107,13 @@ public:
     void Declare(radray::RDGRasterPassBuilder& pass) const;
     bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth);
     bool Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache) const noexcept;
-    const radray::VertexBufferPool* StaticVertexPool() const noexcept;
-    const radray::IndexBufferPool* IndexPool() const noexcept;
     bool UsesIndirect() const noexcept;
     size_t DrawCount() const noexcept;
     size_t BindingCount() const noexcept;
 
 private:
     struct Batch {
+        radray::GpuBuffer* VertexGpuBuffer{};
         radray::gpu::Buffer* VertexBuffer{};
         uint64_t VertexBufferSize{};
         uint32_t FirstVertexOrArgOffset{};
@@ -126,8 +125,10 @@ private:
 
     ShaderResourceBindings _shader;
     std::span<Batch> _batches;
-    const radray::VertexBufferPool* _staticVertexPool{};
-    const radray::IndexBufferPool* _indexPool{};
+    std::pmr::memory_resource* _planMemory{};
+    radray::GpuBuffer* _quadIndexGpuBuffer{};
+    std::span<radray::RDGBufferHandle> _vertexReads;
+    radray::RDGBufferHandle _quadIndexRead;
     radray::gpu::IndexBufferView _indexView{};
     uint32_t _quadFirstIndex{};
     uint32_t _indirectLimit{1};
@@ -139,4 +140,5 @@ private:
     radray::RDGBufferSlice _instanceSlice{};
     radray::RDGBufferSlice _indirectSlice{};
 };
+static_assert(std::is_trivially_destructible_v<InstancedGeometryFeature>);
 }  // namespace luciora

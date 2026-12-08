@@ -104,19 +104,7 @@ bool RasterPassPlan::AddTerrain(
 }
 
 void RasterPassPlan::AddTerrainFeature(TerrainFeature& feature, std::pmr::vector<RasterOp>& ops) {
-    auto* terrain = &feature;
-    const uint32_t layer = std::min(terrain->Stage, uint32_t(Translucent));
-    if (terrain->View->Draws->Layers[layer].RecordCount) {
-        if (layer == Translucent)
-            _translucentVertices = terrain->View->TranslucentVertexPool;
-        else
-            _terrainVertices = terrain->View->VertexPool;
-        if (layer == Translucent) _narrowIndices = terrain->View->NarrowIndexPool;
-        if (layer != Translucent) _compactVertices = terrain->View->CompactVertexPool;
-        if (layer != Translucent) _quadIndices = terrain->View->QuadIndexPool;
-        if (layer == Translucent || terrain->View->Draws->Wireframe) _translucentIndices = terrain->View->TranslucentIndexPool;
-    }
-    ops.emplace_back(terrain);
+    ops.emplace_back(&feature);
 }
 
 bool RasterPassPlan::AddDraw(
@@ -153,8 +141,6 @@ bool RasterPassPlan::AddInstancedGeometry(
 
 void RasterPassPlan::AddInstanceFeature(InstancedGeometryFeature& decoded, std::pmr::vector<RasterOp>& ops) {
     auto* feature = &decoded;
-    _staticVertices = feature->StaticVertexPool();
-    _quadIndices = feature->IndexPool();
     _needInstanceBuffer = true;
     _needGeometryIndirect |= feature->UsesIndirect();
     ops.emplace_back(feature);
@@ -182,7 +168,7 @@ void RasterPassPlan::Measure(lc_frame_metrics& metrics) const {
             const auto& layer = view.Draws->Layers[std::min(feature->Stage, uint32_t(Translucent))];
             metrics.terrain_records += layer.RecordCount;
             if (view.UseIndirect) {
-                for (const auto& b : layer.Prepared.Batches) {
+                for (const auto& b : layer.Batches) {
                     metrics.terrain_calls += (uint64_t(b.ArgumentCount) + view.IndirectLimit - 1) / view.IndirectLimit;
                 }
             } else {
@@ -287,13 +273,6 @@ void RasterPassPlan::Replay(
         else if (auto* staticGeometry = command.Get<InstancedGeometryFeature>())
             staticGeometry->Declare(pass);
     }
-    if (_compactVertices) _compactVertices->AddPassReadAccess(graph, pass);
-    if (_narrowIndices) _narrowIndices->AddPassReadAccess(graph, pass);
-    if (_terrainVertices) _terrainVertices->AddPassReadAccess(graph, pass);
-    if (_translucentVertices) _translucentVertices->AddPassReadAccess(graph, pass);
-    if (_staticVertices) _staticVertices->AddPassReadAccess(graph, pass);
-    if (_quadIndices) _quadIndices->AddPassReadAccess(graph, pass);
-    if (_translucentIndices) _translucentIndices->AddPassReadAccess(graph, pass);
     if (_needInstanceBuffer && instanceBuffer.IsValid()) pass.ReadBuffer(instanceBuffer, radray::gpu::BufferState::Vertex);
     if (_needGeometryIndirect && geometryIndirectBuffer.IsValid()) pass.ReadBuffer(geometryIndirectBuffer, radray::gpu::BufferState::Indirect);
     pass.SetRenderArea(_area);

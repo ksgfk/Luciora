@@ -85,13 +85,6 @@ private:
     RasterPassTargets _targets;
     Attachment _depth;
     std::span<RasterOp> _commands;
-    const radray::VertexBufferPool* _terrainVertices{};
-    const radray::VertexBufferPool* _translucentVertices{};
-    const radray::VertexBufferPool* _staticVertices{};
-    const radray::IndexBufferPool* _narrowIndices{};
-    const radray::VertexBufferPool* _compactVertices{};
-    const radray::IndexBufferPool* _quadIndices{};
-    const radray::IndexBufferPool* _translucentIndices{};
     bool _needInstanceBuffer{};
     bool _needGeometryIndirect{};
     bool _containsTimestamp{};

@@ -10,10 +10,10 @@
 #include <radray/inline_vector.h>
 #include <radray/nullable.h>
 #include <radray/runtime/frame_slot.h>
-#include <radray/runtime/geometry_buffer_pool.h>
 #include <radray/runtime/gpu_device.h>
-#include <radray/runtime/mesh_draw_command.h>
+#include <radray/runtime/rdg.h>
 #include <radray/types.h>
+#include <luciora/scene/geometry_pool.h>
 #include <luciora/scene/mesh_pass.h>
 #include <luciora/scene/terrain_draw.h>
 
@@ -106,13 +106,13 @@ void EmitHotSlotSolidIndirectArgs(
 
 struct TerrainWireframe {
     uint32_t Mask{};
-    radray::IndexBufferSubAllocation Indices;
+    GeometryAllocation Indices;
 };
 
 struct TerrainMesh {
     TerrainMeshLayout Layout;
-    radray::VertexBufferSubAllocation Geometry;
-    radray::IndexBufferSubAllocation Indices;
+    GeometryAllocation Geometry;
+    GeometryAllocation Indices;
     uint32_t FullMask{};
     uint32_t ValidMask{};
     uint32_t VertexPageId{};
@@ -122,6 +122,17 @@ struct TerrainMesh {
     radray::vector<TerrainWireframe> Wireframes;
 };
 static_assert(std::is_nothrow_destructible_v<TerrainMesh>);
+
+struct QuadIndexBinding {
+    radray::IntrusivePtr<radray::GpuBuffer> Buffer;
+    uint32_t FirstIndex{};
+    uint32_t IndexCount{};
+    uint32_t IndexStride{};
+
+    explicit operator bool() const noexcept;
+    radray::gpu::IndexBufferView GetIndexBufferView() const noexcept;
+    uint64_t GetByteSize() const noexcept;
+};
 
 struct GeometryCopyDestination {
     radray::IntrusivePtr<radray::GpuBuffer> Buffer;
@@ -134,7 +145,7 @@ struct GeometryUpload {
     radray::RDGUploadSource Source{};
     // When present, the packed source fills each destination's ranges in order.
     std::span<const GeometryCopyDestination> Destinations{};
-    // When present, copies CopyBytes from CopySource[0..CopyBytes) to Target[0..CopyBytes) on GPU.
+    // When present, copies CopyBytes from CopySource[CopySourceOffset..CopySourceOffset+CopyBytes) to Target[Offset..Offset+CopyBytes) on GPU.
     radray::IntrusivePtr<radray::GpuBuffer> CopySource{};
     uint64_t CopyBytes{};
     uint64_t CopySourceOffset{};
@@ -142,13 +153,20 @@ struct GeometryUpload {
 
 void ImportGeometryUpload(GeometryUpload& upload, radray::RDGBuilder& graph);
 
+struct TerrainDrawBatch {
+    radray::IntrusivePtr<radray::GpuBuffer> VertexBuffer;
+    radray::IntrusivePtr<radray::GpuBuffer> IndexBuffer;
+    uint32_t VertexStride{};
+    uint32_t IndexStride{};
+    uint32_t FirstArgument{};
+    uint32_t ArgumentCount{};
+    bool HasNonZeroFirstInstance{};
+};
+
 class TerrainLayerDrawData final {
 public:
-    radray::PreparedMeshPassIndirectDraws Prepared;
-    radray::vector<radray::VisibleMeshDrawCommand> IndirectReps;
-    // Per-layer representative commands for the direct MDI fast path (owned independently per layer).
-    radray::vector<radray::MeshDrawCommand> FastCommands;
-    radray::MeshDrawCommandBindingStorage FastBindings;
+    radray::vector<TerrainDrawBatch> Batches;
+    radray::vector<radray::gpu::DrawIndexedIndirectArguments> IndexedArguments;
 
     uint64_t IndirectSize{};
     uint32_t RecordCount{};
@@ -160,9 +178,6 @@ public:
 class TerrainViewDrawData final {
 public:
     radray::array<TerrainLayerDrawData, 3> Layers;
-    // OIT 3 stages share Layers[2].Prepared and a single RDG IndirectArgs slice;
-    // only the B representative VisibleMeshDrawCommands (typically B <= 4) are mapped per stage.
-    radray::array<radray::vector<radray::VisibleMeshDrawCommand>, 3> OitIndirectReps;
     bool Oit{};
     bool Wireframe{};
     const MeshPassResources* Resources{};
@@ -259,16 +274,32 @@ struct TerrainFrame {
     bool HasTranslucent{};
 };
 
+struct TerrainPoolConfig {
+    uint32_t SolidVertexPageCapacity{};
+    uint32_t SolidVertexMaxPageCapacity{};
+    uint32_t CompactVertexPageCapacity{};
+    uint32_t CompactVertexMaxPageCapacity{};
+    uint32_t TranslucentVertexPageCapacity{};
+    uint32_t TranslucentVertexMaxPageCapacity{};
+    uint32_t TranslucentIndexPageCapacity{};
+    uint32_t TranslucentIndexMaxPageCapacity{};
+    uint32_t NarrowIndexPageCapacity{};
+    uint32_t NarrowIndexMaxPageCapacity{};
+    uint32_t CompactQuadMaxIndexCapacity{};
+};
+
 class TerrainResidency final {
 public:
     static constexpr uint32_t kMaxMeshSlot = 1048576u;
 
-    TerrainResidency(
+    static bool Create(
         radray::DeviceContext& device,
-        radray::unique_ptr<radray::VertexBufferPool> vertices,
-        radray::unique_ptr<radray::VertexBufferPool> translucentVertices,
-        radray::unique_ptr<radray::IndexBufferPool> quadPool,
-        radray::unique_ptr<radray::IndexBufferPool> indices);
+        radray::unique_ptr<TerrainResidency>& out,
+        const TerrainPoolConfig& config = {});
+    ~TerrainResidency() noexcept = default;
+    TerrainResidency(const TerrainResidency&) = delete;
+    TerrainResidency& operator=(const TerrainResidency&) = delete;
+
     void BeginSlotViews(std::span<const lc_terrain_view_desc> views, radray::FrameSlot& slot);
     TerrainViewCacheSlot& View(size_t index);
     bool PrepareFrame(
@@ -279,13 +310,7 @@ public:
     void Reset() noexcept;
     uint64_t ResidentBytes() const noexcept;
     void MeasureGeometry(lc_frame_metrics& metrics) const noexcept;
-    const radray::VertexBufferPool& VertexPool() const noexcept;
-    const radray::VertexBufferPool& TranslucentVertexPool() const noexcept;
-    const radray::IndexBufferPool& QuadIndexPool() const noexcept;
-    const radray::IndexBufferPool* NarrowIndexPool() const noexcept;
-    const radray::VertexBufferPool* CompactVertexPool() const noexcept;
-    const radray::IndexBufferPool& TranslucentIndexPool() const noexcept;
-    const radray::IndexBufferSubAllocation& QuadIndices() const noexcept;
+    QuadIndexBinding QuadIndices() const noexcept;
 
     bool EnsureQuadIndices(
         uint32_t vertexCount,
@@ -296,14 +321,22 @@ public:
     bool ResyncQuadMeshes();
 
 private:
-    bool EvacuateSparseVertexPage(radray::VertexBufferPool& pool, uint32_t stride, SlotUploads slot);
+    TerrainResidency(
+        radray::DeviceContext& device,
+        const TerrainPoolConfig& config,
+        radray::unique_ptr<PagedGeometryPool> vertices,
+        radray::unique_ptr<ElasticGeometryPool> translucentVertices,
+        radray::unique_ptr<ElasticGeometryPool> indices);
+
+    bool EvacuateSparseVertexPage(PagedGeometryPool& pool, uint32_t stride, SlotUploads slot);
     bool AppendFilteredCutout(TerrainMesh& mesh, const lc_visible_item& item, const lc_instance& instance,
                               const radray::array<int32_t, 3>& cameraBlock, const radray::array<double, 3>& eye, SlotUploads slot,
                               radray::vector<radray::gpu::DrawIndexedIndirectArguments>& args, uint64_t& uploadBytes);
     bool BuildLogicalInputs(uint32_t layer, SlotUploads slot, TerrainFrame& frame) const;
     struct RetiredTerrainAllocations {
-        radray::vector<radray::VertexBufferSubAllocation> Vertices;
-        radray::vector<radray::IndexBufferSubAllocation> Indices;
+        radray::vector<GeometryAllocation> Vertices;
+        radray::vector<GeometryAllocation> Indices;
+        radray::vector<radray::IntrusivePtr<radray::GpuBuffer>> Buffers;
     };
 
     struct TerrainState {
@@ -344,14 +377,16 @@ private:
 
     RetiredTerrainAllocations* _retired{};
     radray::DeviceContext& _device;
-    radray::unique_ptr<radray::VertexBufferPool> _vertices;
-    radray::unique_ptr<radray::VertexBufferPool> _translucentVertices;
-    radray::unique_ptr<radray::IndexBufferPool> _quadPool;
-    radray::unique_ptr<radray::IndexBufferPool> _compactQuadPool;
-    radray::unique_ptr<radray::IndexBufferPool> _indices;
-    radray::unique_ptr<radray::IndexBufferPool> _narrowIndices;
-    radray::unique_ptr<radray::VertexBufferPool> _compactVertices;
-    radray::IndexBufferSubAllocation _quadIndices;
+    TerrainPoolConfig _config{};
+    radray::unique_ptr<PagedGeometryPool> _vertices;
+    radray::unique_ptr<PagedGeometryPool> _compactVertices;
+    radray::unique_ptr<ElasticGeometryPool> _translucentVertices;
+    radray::unique_ptr<ElasticGeometryPool> _indices;
+    radray::unique_ptr<ElasticGeometryPool> _narrowIndices;
+    radray::unique_ptr<ElasticGeometryPool> _compactQuadPool;
+    GeometryAllocation _quadIndices16;
+    radray::IntrusivePtr<radray::GpuBuffer> _quadBuffer32;
+    uint32_t _quadIndexCount32{};
     uint32_t _quadVertexCapacity{};
     TerrainState _state;
     radray::vector<TerrainHotSlot> _hotSlots;
@@ -366,7 +401,6 @@ private:
     radray::vector<FastClassicTranslucentItem> _fastClassicTranslucent;
     radray::vector<ProjectedTerrainBounds> _classicBounds;
     radray::vector<uint8_t> _classicBoundsState;
-    radray::vector<uint32_t> _fastBatchRepSlots;
     uint32_t _quietShrinkFrames{};
     uint32_t _cutoutWriteBudget{};
     uint64_t _evacuatedBytes{};

@@ -243,16 +243,10 @@ bool TapeCompiler::PrepareViews(
         auto& cache = terrain.View(i);
         view.Draws = &cache.Draws;
         view.Mesh = &mesh;
-        view.VertexPool = &terrain.VertexPool();
-        view.TranslucentVertexPool = &terrain.TranslucentVertexPool();
-        view.TranslucentIndexPool = &terrain.TranslucentIndexPool();
         view.Capabilities = &caps;
         view.UseIndirect = indirect;
         view.IndirectLimit = caps.Limits.MaxDrawIndirectCount;
         if (!terrain.PrepareFrame(batch.views[i], mesh, {slot, uploads, cache, indirect}, view.Frame)) return false;
-        view.QuadIndexPool = &terrain.QuadIndexPool();
-        view.NarrowIndexPool = terrain.NarrowIndexPool();
-        view.CompactVertexPool = terrain.CompactVertexPool();
         view.Uploads.assign(std::make_move_iterator(uploads.begin()), std::make_move_iterator(uploads.end()));
         uploads.clear();
     }

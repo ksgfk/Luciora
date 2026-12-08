@@ -64,16 +64,13 @@ private:
     Renderer(
         radray::DeviceContext& device,
         radray::unique_ptr<radray::FrameScheduler> scheduler,
-        radray::unique_ptr<radray::VertexBufferPool> vertices,
-        radray::unique_ptr<radray::VertexBufferPool> translucentVertices,
-        radray::unique_ptr<radray::IndexBufferPool> quadPool,
-        radray::unique_ptr<radray::IndexBufferPool> indices,
+        radray::unique_ptr<TerrainResidency> terrain,
         radray::unique_ptr<StaticGeometryRegistry> staticGeometry,
         ModularFramePipeline* pipeline);
 
     radray::DeviceContext& _device;
     radray::unique_ptr<radray::FrameScheduler> _scheduler;
-    TerrainResidency _terrain;
+    radray::unique_ptr<TerrainResidency> _terrain;
     radray::unique_ptr<StaticGeometryRegistry> _staticGeometry;
     ModularFramePipeline* _pipeline{};
     BufferPool _buffers;

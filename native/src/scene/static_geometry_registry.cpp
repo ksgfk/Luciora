@@ -12,12 +12,8 @@ bool StaticGeometryRegistry::HasUploads() const noexcept { return !_pendingUploa
 
 bool StaticGeometryRegistry::HasPending() const noexcept { return !_pendingUploads.empty() || !_retired.empty(); }
 
-StaticGeometryRegistry::StaticGeometryRegistry(radray::unique_ptr<radray::VertexBufferPool> vertices) noexcept
+StaticGeometryRegistry::StaticGeometryRegistry(radray::unique_ptr<PagedGeometryPool> vertices) noexcept
     : _vertices(std::move(vertices)) {}
-
-const radray::VertexBufferPool& StaticGeometryRegistry::VertexPool() const noexcept {
-    return *_vertices;
-}
 
 void StaticGeometryRegistry::BeginSlot() {
     _vertices->TrimEmptyPages();
@@ -25,30 +21,20 @@ void StaticGeometryRegistry::BeginSlot() {
 
 bool StaticGeometryRegistry::Create(radray::gpu::Device& device, radray::unique_ptr<StaticGeometryRegistry>& out) {
     if (out) RADRAY_ABORT("StaticGeometryRegistry output occupied");
-    const radray::array layouts{
-        radray::gpu::VertexBufferLayout{0, kModelVertexStride, radray::gpu::VertexStepMode::Vertex},
-    };
-    const radray::array attributes{
-        radray::VertexInputAttribute{0, 0, "TEXCOORD", 0, radray::gpu::VertexFormat::FLOAT32X3},
-        radray::VertexInputAttribute{0, 12, "TEXCOORD", 1, radray::gpu::VertexFormat::FLOAT32X2},
-        radray::VertexInputAttribute{0, 20, "TEXCOORD", 2, radray::gpu::VertexFormat::SNORM8X4},
-    };
     const auto limit = device.GetCapabilities().Limits.MaxBufferSize;
     const auto capacity = [limit](uint64_t bytes) { return uint32_t((limit ? std::min(bytes, limit) : bytes) / kModelVertexStride); };
-    auto vertices = radray::VertexBufferPool::Create(
-                        device,
-                        {
-                            .VertexStride = kModelVertexStride,
-                            .PageVertexCapacity = capacity(4u << 20),
-                            .AdditionalUsage = radray::gpu::BufferUse::Resource,
-                            .Layouts = layouts,
-                            .Attributes = attributes,
-                            .DebugNamePrefix = "StaticVertices",
-                            .MaxPageVertexCapacity = capacity(16u << 20),
-                        })
-                        .Release();
-    if (!vertices) {
-        RADRAY_ERR_LOG("Cannot create StaticVertices vertex buffer pool");
+    radray::unique_ptr<PagedGeometryPool> vertices;
+    if (!PagedGeometryPool::Create(
+            device,
+            {
+                .Stride = kModelVertexStride,
+                .InitialPageCapacity = capacity(4u << 20),
+                .MaxPageCapacity = capacity(16u << 20),
+                .Usage = radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::Resource,
+                .DebugNamePrefix = "StaticVertices",
+            },
+            vertices)) {
+        RADRAY_ERR_LOG("Cannot create StaticVertices geometry pool");
         return false;
     }
     auto registry = radray::unique_ptr<StaticGeometryRegistry>(new StaticGeometryRegistry(std::move(vertices)));
@@ -203,7 +189,7 @@ void StaticGeometryRegistry::FlushPending(radray::FrameSlot& slot, std::pmr::vec
 
 void StaticGeometryRegistry::RetireGeometry(radray::FrameSlot& slot) {
     if (!_retired.empty()) {
-        for (auto& item : _retired) slot.Emplace<radray::VertexBufferSubAllocation>(std::move(item));
+        for (auto& item : _retired) slot.Emplace<GeometryAllocation>(std::move(item));
         _retired.clear();
     }
 }

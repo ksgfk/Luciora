@@ -31,15 +31,12 @@ radray::SurfaceFrameRequest SurfaceRequest(const lc_surface_state& surface) noex
 Renderer::Renderer(
     radray::DeviceContext& device,
     radray::unique_ptr<radray::FrameScheduler> scheduler,
-    radray::unique_ptr<radray::VertexBufferPool> vertices,
-    radray::unique_ptr<radray::VertexBufferPool> translucentVertices,
-    radray::unique_ptr<radray::IndexBufferPool> quadPool,
-    radray::unique_ptr<radray::IndexBufferPool> indices,
+    radray::unique_ptr<TerrainResidency> terrain,
     radray::unique_ptr<StaticGeometryRegistry> staticGeometry,
     ModularFramePipeline* pipeline)
     : _device(device),
       _scheduler(std::move(scheduler)),
-      _terrain(device, std::move(vertices), std::move(translucentVertices), std::move(quadPool), std::move(indices)),
+      _terrain(std::move(terrain)),
       _staticGeometry(std::move(staticGeometry)),
       _pipeline(pipeline) {}
 
@@ -86,65 +83,8 @@ bool Renderer::Create(
     const auto& caps = device.GetDevice().GetCapabilities();
     bool indirect = false;
     if (!SelectTerrainSubmission(flags, caps, indirect)) return false;
-    const radray::array layouts{
-        radray::gpu::VertexBufferLayout{0, 28, radray::gpu::VertexStepMode::Vertex},
-        radray::gpu::VertexBufferLayout{1, 16, radray::gpu::VertexStepMode::Instance},
-    };
-    const radray::array attributes{
-        radray::VertexInputAttribute{0, 0, "POSITION", 0, radray::gpu::VertexFormat::FLOAT32X3},
-        radray::VertexInputAttribute{0, 12, "COLOR", 0, radray::gpu::VertexFormat::UNORM8X4},
-        radray::VertexInputAttribute{0, 16, "TEXCOORD", 0, radray::gpu::VertexFormat::FLOAT32X2},
-        radray::VertexInputAttribute{0, 24, "TEXCOORD", 1, radray::gpu::VertexFormat::UINT16X2},
-        radray::VertexInputAttribute{1, 0, "TEXCOORD", 2, radray::gpu::VertexFormat::SINT32X3},
-        radray::VertexInputAttribute{1, 12, "TEXCOORD", 3, radray::gpu::VertexFormat::UINT32},
-    };
-    const auto capacity = [&](uint64_t mib, uint32_t stride) {
-        const auto limit = caps.Limits.MaxBufferSize ? caps.Limits.MaxBufferSize : std::numeric_limits<uint32_t>::max();
-        return static_cast<uint32_t>(std::min<uint64_t>(mib << 20, limit) / stride);
-    };
-    auto vertices = radray::VertexBufferPool::Create(
-                        device.GetDevice(),
-                        {
-                            .VertexStride = 28,
-                            .PageVertexCapacity = capacity(32, 28),
-                            .AdditionalUsage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopySource,
-                            .Layouts = layouts,
-                            .Attributes = attributes,
-                            .DebugNamePrefix = "TerrainVertices",
-                            .MaxPageVertexCapacity = capacity(64, 28),
-                        })
-                        .Release();
-    auto translucentVertices = radray::VertexBufferPool::Create(
-                                   device.GetDevice(),
-                                   {
-                                       .VertexStride = 28,
-                                       .PageVertexCapacity = capacity(16, 28),
-                                       .AdditionalUsage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopySource,
-                                       .Layouts = layouts,
-                                       .Attributes = attributes,
-                                       .DebugNamePrefix = "TranslucentVertices",
-                                       .MaxPageVertexCapacity = capacity(512, 28),
-                                   })
-                                   .Release();
-    auto quadPool = radray::IndexBufferPool::Create(
-                        device.GetDevice(),
-                        {
-                            .PageIndexCapacity = capacity(2, 4),
-                            .AdditionalUsage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopySource,
-                            .DebugNamePrefix = "QuadIndices",
-                            .MaxPageIndexCapacity = capacity(16, 4),
-                        })
-                        .Release();
-    auto indices = radray::IndexBufferPool::Create(
-                       device.GetDevice(),
-                       {
-                           .PageIndexCapacity = capacity(8, 4),
-                           .AdditionalUsage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopySource,
-                           .DebugNamePrefix = "TranslucentIndices",
-                           .MaxPageIndexCapacity = capacity(128, 4),
-                       })
-                       .Release();
-    if (!vertices || !translucentVertices || !quadPool || !indices) return false;
+    radray::unique_ptr<TerrainResidency> terrain;
+    if (!TerrainResidency::Create(device, terrain)) return false;
     radray::unique_ptr<StaticGeometryRegistry> staticGeometry;
     if (!StaticGeometryRegistry::Create(device.GetDevice(), staticGeometry)) return false;
     radray::unique_ptr<ModularFramePipeline> pipeline;
@@ -155,10 +95,7 @@ bool Renderer::Create(
     auto renderer = radray::unique_ptr<Renderer>(new Renderer(
         device,
         std::move(scheduler),
-        std::move(vertices),
-        std::move(translucentVertices),
-        std::move(quadPool),
-        std::move(indices),
+        std::move(terrain),
         std::move(staticGeometry),
         borrowed));
     if (!renderer->_buffers.Prewarm(device.GetDevice())) return false;
@@ -169,7 +106,7 @@ bool Renderer::Create(
 Renderer::~Renderer() noexcept try {
     _scheduler->WaitIdle();
     _staticGeometry->Reset();
-    _terrain.Reset();
+    _terrain->Reset();
 } catch (...) {
     AbortUnexpectedException("Renderer::~Renderer");
 }
@@ -247,11 +184,11 @@ bool Renderer::SubmitFrame(
     auto& tape = _pipeline->BeginTape(slot);
     const bool geometryWork = _staticGeometry->HasPending();
     _staticGeometry->BeginSlot();
-    _terrain.BeginSlotViews({batch.views, batch.view_count}, slot);
+    _terrain->BeginSlotViews({batch.views, batch.view_count}, slot);
     std::pmr::vector<GeometryUpload> uploads(&slot.GetScratchMemoryResource());
-    if (!_staticGeometry->PrepareQuadIndices(_terrain, slot, uploads) ||
-        !tape.PrepareViews(batch, _terrain, _pipeline->Resources(), _pipeline->UsesIndirect()) ||
-        !_pipeline->CompileTape(slot, tape, batch, owner, *_staticGeometry, _terrain) || (tape.HasBlit() && !_presenter)) {
+    if (!_staticGeometry->PrepareQuadIndices(*_terrain, slot, uploads) ||
+        !tape.PrepareViews(batch, *_terrain, _pipeline->Resources(), _pipeline->UsesIndirect()) ||
+        !_pipeline->CompileTape(slot, tape, batch, owner, *_staticGeometry, *_terrain) || (tape.HasBlit() && !_presenter)) {
         RADRAY_ERR_LOG("Invalid command tape or view");
         return fail();
     }
@@ -264,7 +201,7 @@ bool Renderer::SubmitFrame(
     if (measure) {
         RADRAY_PROFILE_SCOPE_N("Luciora.Benchmark.BatchMetrics");
         tape.Measure(result.Metrics);
-        _terrain.MeasureGeometry(result.Metrics);
+        _terrain->MeasureGeometry(result.Metrics);
         _staticGeometry->MeasureGeometry(result.Metrics);
     }
     const auto prepared = now();

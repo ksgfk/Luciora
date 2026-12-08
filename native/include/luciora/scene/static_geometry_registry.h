@@ -6,14 +6,14 @@
 #include <type_traits>
 
 #include <radray/runtime/frame_slot.h>
-#include <radray/runtime/geometry_buffer_pool.h>
 #include <radray/runtime/gpu_device.h>
 #include <radray/types.h>
+#include <luciora/scene/geometry_pool.h>
 #include <luciora/scene/terrain_residency.h>
 
 namespace luciora {
 struct StaticMesh {
-    radray::VertexBufferSubAllocation Geometry;
+    GeometryAllocation Geometry;
     uint32_t VertexCount{};
     uint32_t IndexCount{};
 };
@@ -42,18 +42,16 @@ public:
     void FlushPending(radray::FrameSlot& slot, std::pmr::vector<GeometryUpload>& uploads);
     void MeasureGeometry(lc_frame_metrics& metrics) const noexcept;
     void Reset() noexcept;
-
-    const radray::VertexBufferPool& VertexPool() const noexcept;
     void BeginSlot();
 
 private:
-    explicit StaticGeometryRegistry(radray::unique_ptr<radray::VertexBufferPool> vertices) noexcept;
+    explicit StaticGeometryRegistry(radray::unique_ptr<PagedGeometryPool> vertices) noexcept;
     bool Store(int32_t meshId, std::span<const radray::byte> vertices, uint32_t vertexCount, uint32_t indexCount, uint32_t& outPageId);
 
-    radray::unique_ptr<radray::VertexBufferPool> _vertices;
+    radray::unique_ptr<PagedGeometryPool> _vertices;
     radray::vector<StaticMesh> _meshes;
     radray::vector<GeometryUpload> _pendingUploads;
-    radray::vector<radray::VertexBufferSubAllocation> _retired;
+    radray::vector<GeometryAllocation> _retired;
     uint32_t _maxVertexCount{};
 };
 }  // namespace luciora
