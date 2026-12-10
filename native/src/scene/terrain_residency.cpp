@@ -232,12 +232,16 @@ ProjectedTerrainBounds ProjectTerrainBoundsWithViewProj(
 }
 
 bool MatchesClassicCamera(const TerrainViewCacheSlot::Layer& layer, const lc_terrain_view_desc& f) noexcept {
+    // Cache identity includes the exact floating-point camera inputs used to sort translucent geometry.
+    const auto sameBits = [](const auto& cached, const auto& current) {
+        return std::ranges::equal(std::as_bytes(std::span{cached}), std::as_bytes(std::span{current}));
+    };
     return layer.ClassicCameraBlock[0] == f.camera_block[0] &&
            layer.ClassicCameraBlock[1] == f.camera_block[1] &&
            layer.ClassicCameraBlock[2] == f.camera_block[2] &&
-           std::memcmp(layer.ClassicCameraFraction.data(), f.camera_fraction, sizeof(f.camera_fraction)) == 0 &&
-           std::memcmp(layer.ClassicView.data(), f.view, sizeof(f.view)) == 0 &&
-           std::memcmp(layer.ClassicProjection.data(), f.projection, sizeof(f.projection)) == 0;
+           sameBits(layer.ClassicCameraFraction, f.camera_fraction) &&
+           sameBits(layer.ClassicView, f.view) &&
+           sameBits(layer.ClassicProjection, f.projection);
 }
 }  // namespace
 
@@ -581,9 +585,7 @@ bool TerrainResidency::EvacuateSparseVertexPage(PagedGeometryPool& pool, uint32_
     for (size_t i = 0; i < slots.size(); ++i) {
         auto& mesh = _state.MeshesBySlot[slots[i]];
         auto& target = replacements[i];
-        slot.Geometry.push_back({.Target = target.GetGpuBuffer(), .Offset = target.GetByteOffset(),
-                                 .CopySource = mesh.Geometry.GetGpuBuffer(), .CopyBytes = mesh.Geometry.GetByteSize(),
-                                 .CopySourceOffset = mesh.Geometry.GetByteOffset()});
+        slot.Geometry.push_back({.Target = target.GetGpuBuffer(), .Offset = target.GetByteOffset(), .CopySource = mesh.Geometry.GetGpuBuffer(), .CopyBytes = mesh.Geometry.GetByteSize(), .CopySourceOffset = mesh.Geometry.GetByteOffset()});
         Retired(slot.Frame).Vertices.push_back(std::move(mesh.Geometry));
         mesh.Geometry = std::move(target);
         mesh.VertexPageId = *destination * 2 + uint32_t(stride == 24);
@@ -596,8 +598,8 @@ bool TerrainResidency::EvacuateSparseVertexPage(PagedGeometryPool& pool, uint32_
 }
 
 bool TerrainResidency::AppendFilteredCutout(TerrainMesh& mesh, const lc_visible_item& item, const lc_instance& instance,
-                                           const radray::array<int32_t, 3>& cameraBlock, const radray::array<double, 3>& eye, SlotUploads slot,
-                                           radray::vector<radray::gpu::DrawIndexedIndirectArguments>& args, uint64_t& uploadBytes) {
+                                            const radray::array<int32_t, 3>& cameraBlock, const radray::array<double, 3>& eye, SlotUploads slot,
+                                            radray::vector<radray::gpu::DrawIndexedIndirectArguments>& args, uint64_t& uploadBytes) {
     uint8_t directions = 1u << 6;
     // A cached draw may survive less than one block of eye translation on each axis.
     for (uint32_t a = 0; a < 3; ++a) {
@@ -882,14 +884,18 @@ bool TerrainResidency::EnsureQuadIndices(
             if (_filteredIndicesBytes) {
                 for (auto& mesh : _state.MeshesBySlot) {
                     if (!mesh.Active || !mesh.Layout.CutoutFaces || !mesh.Indices) continue;
-                    if (retireSlot) Retired(*retireSlot).Indices.push_back(std::move(mesh.Indices));
-                    else mesh.Indices = {};
+                    if (retireSlot)
+                        Retired(*retireSlot).Indices.push_back(std::move(mesh.Indices));
+                    else
+                        mesh.Indices = {};
                 }
                 _filteredIndicesBytes = 0;
             }
             _cutoutSpaceReady = false;
-            if (retireSlot) Retired(*retireSlot).Indices.push_back(std::move(_quadIndices16));
-            else _quadIndices16.Reset();
+            if (retireSlot)
+                Retired(*retireSlot).Indices.push_back(std::move(_quadIndices16));
+            else
+                _quadIndices16.Reset();
         }
         if (_quadBuffer32 && retireSlot) Retired(*retireSlot).Buffers.push_back(std::move(_quadBuffer32));
         _quadBuffer32 = std::move(buffer);
@@ -1657,43 +1663,43 @@ bool TerrainResidency::PrepareFrame(
         if (canReuseCache) {
             for (uint32_t layer = 0; layer < 2; ++layer) {
                 if (!originsIdentical) {
-                    ++layerInputMisses;
+                    RADRAY_PROFILE_COUNTER_INC(layerInputMisses);
                     continue;
                 }
                 if (!cache.Layers[layer].Valid) {
-                    ++layerInvalidMisses;
+                    RADRAY_PROFILE_COUNTER_INC(layerInvalidMisses);
                     continue;
                 }
                 if (cache.Layers[layer].GeometryVersion != _layerGeometryVersion[layer]) {
-                    ++layerGeometryMisses;
+                    RADRAY_PROFILE_COUNTER_INC(layerGeometryMisses);
                     continue;
                 }
                 if ((compatLayers & (1u << layer)) ||
                     cache.Layers[layer].Crossing.Matches(camBlock, fracEye, fracEyeFinite, _hotSlots, activeInstances)) {
                     layerHit[layer] = true;
                 } else {
-                    ++layerCameraMisses;
+                    RADRAY_PROFILE_COUNTER_INC(layerCameraMisses);
                 }
             }
             if (!cache.Layers[2].Valid) {
-                ++layerInvalidMisses;
+                RADRAY_PROFILE_COUNTER_INC(layerInvalidMisses);
             } else if (cache.Layers[2].GeometryVersion != _layerGeometryVersion[2]) {
-                ++layerGeometryMisses;
+                RADRAY_PROFILE_COUNTER_INC(layerGeometryMisses);
             } else if (cache.Layers[2].ClassicReordered && !originsIdentical) {
-                ++layerInputMisses;
+                RADRAY_PROFILE_COUNTER_INC(layerInputMisses);
             } else if (cache.Layers[2].ClassicReordered && !MatchesClassicCamera(cache.Layers[2], f)) {
-                ++layerCameraMisses;
+                RADRAY_PROFILE_COUNTER_INC(layerCameraMisses);
             } else {
                 layerHit[2] = true;
             }
         } else if (!warm) {
-            layerColdMisses += 3;
+            RADRAY_PROFILE_COUNTER_ADD(layerColdMisses, 3);
         } else if (!sameDrawPolicy) {
-            layerPolicyMisses += 3;
+            RADRAY_PROFILE_COUNTER_ADD(layerPolicyMisses, 3);
         } else if (!visibleIdentical) {
-            layerVisibleMisses += 3;
+            RADRAY_PROFILE_COUNTER_ADD(layerVisibleMisses, 3);
         } else if (cache.PartitionVersion != _partitionVersion) {
-            layerPartitionMisses += 3;
+            RADRAY_PROFILE_COUNTER_ADD(layerPartitionMisses, 3);
         }
 
         if (!sameDrawPolicy) {

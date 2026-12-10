@@ -1,5 +1,6 @@
 {
   "defaults": {
+    "vignetteBrightness": 0.6,
     "blockAnimations": [{"position": [-3, 180, 1], "time": 200, "flip": 0, "open": 0.75, "rotation": 0.5}]
   },
   "scenes": [

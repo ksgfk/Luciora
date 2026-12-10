@@ -52,7 +52,7 @@ Pixel VSMain(PrimitiveVertex input) {
     Pixel output = (Pixel)0;
     output.position = mcClipPosition(input.position);
 #if HAS_COLOR
-    output.color = input.color;
+    output.color = mcWorldColor(input.color);
 #endif
 #if EFFECT == LEASH
     output.color *= ColorModulator * Sampler2.SampleLevel(Sampler2State, mcLightmapUV(input.light), 0);

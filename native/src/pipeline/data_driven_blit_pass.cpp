@@ -175,6 +175,12 @@ std::optional<DataDrivenBlitPass> DataDrivenBlitPass::Decode(std::span<const rad
     return pass;
 }
 
+const lc_texture* DataDrivenBlitPass::Destination() const noexcept { return _destination; }
+
+bool DataDrivenBlitPass::Samples(const lc_texture* texture) const noexcept {
+    return std::ranges::any_of(_inputs, [texture](const Input& i) { return i.Texture == texture; });
+}
+
 void DataDrivenBlitPass::AddPass(radray::RDGBuilder& graph, FrameTextureImports& imports, SrpShaderLibrary& library) const {
     const auto* material = _material ? library.Find(_material, _mode, _mask) : library.Find(_shader, _mode, _mask);
     if (!material) return;

@@ -19,6 +19,7 @@ public:
     struct TargetView {
         const lc_texture* Texture{};
         uint32_t Mip{}, Layer{};
+        bool ClearsTexture{};
     };
     TargetView Color(uint32_t slot) const noexcept;
     TargetView Depth() const noexcept;
@@ -39,9 +40,15 @@ public:
     };
     static RasterPassPlan* Create(
         std::pmr::memory_resource& memory, lc_renderer* owner, radray::Rect area,
-        std::span<const Target> colors, const Target* depth, bool world, std::string_view name = "RenderPearl raster pass");
+        std::span<const Target> colors, const Target* depth, bool world, std::string_view name = "RenderPearl raster pass", bool linearWorld = false);
     bool TryFoldClear(const lc_texture* texture, uint32_t mip, uint32_t layer, const radray::gpu::ColorClearValue& value) noexcept;
-    bool HasClear() const noexcept;
+    bool WritesColor(const lc_texture* texture) const noexcept;
+    uint32_t ColorCount() const noexcept;
+    bool Samples(const lc_texture* texture) const noexcept;
+    bool RetargetViewModel(LocalColor& scene);
+    bool CanReplayOverlay() const noexcept;
+    void ReplayOverlay(radray::RDGBuilder& graph, FrameTextureImports& imports, const FrameTimestamps& timestamps,
+                       SrpShaderLibrary& shaders, LocalColor& world, LocalColor& ui);
     void LoadAttachments() noexcept;
     bool AddDraw(
         std::pmr::memory_resource& memory,
@@ -83,6 +90,7 @@ private:
     void AddTerrainFeature(TerrainFeature& feature, std::pmr::vector<RasterOp>& ops);
     void AddInstanceFeature(InstancedGeometryFeature& decoded, std::pmr::vector<RasterOp>& ops);
 
+    std::pmr::memory_resource* _memory{};
     std::string_view _name;
     radray::Rect _area{};
     uint32_t _width{};
@@ -91,6 +99,7 @@ private:
     RasterPassTargets _targets;
     Attachment _depth;
     std::span<RasterOp> _commands;
+    bool _viewModel{};
     bool _needInstanceBuffer{};
     bool _needGeometryIndirect{};
     bool _containsTimestamp{};

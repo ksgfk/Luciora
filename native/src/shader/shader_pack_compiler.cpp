@@ -74,7 +74,7 @@ struct VariantSet {
 };
 
 bool SamePassShader(yyjson_val* left, yyjson_val* right) {
-    for (auto field : {"source", "spirv", "stripRules", "pushConstants"}) {
+    for (auto field : {"source", "spirv", "stripRules", "pushConstants", "linearWorld"}) {
         auto* a = yyjson_obj_get(left, field);
         auto* b = yyjson_obj_get(right, field);
         if (a != b && (!a || !b || !yyjson_equals(a, b))) return false;
@@ -96,6 +96,11 @@ bool CompileFamily(const radray::shader::Client& compiler, const ShaderPackCompi
         request.RootSource = std::move(*source);
     } else {
         return Error(sourceName, "missing in-memory source");
+    }
+    if (yyjson_get_bool(yyjson_obj_get(pass, "linearWorld"))) {
+        constexpr std::string_view kLinearWorldDefine = "#define LUCIORA_LINEAR_WORLD 1\n";
+        const auto prefix = std::as_bytes(std::span{kLinearWorldDefine});
+        request.RootSource.insert(request.RootSource.begin(), prefix.begin(), prefix.end());
     }
     auto* spirv = yyjson_obj_get(pass, "spirv");
     if (spirv && (!yyjson_is_obj(spirv) || yyjson_obj_size(spirv) != 2)) return Error(sourceName, "invalid spirv stages");

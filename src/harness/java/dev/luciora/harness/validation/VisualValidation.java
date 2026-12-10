@@ -36,10 +36,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.client.CloudStatus;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.debug.DebugScreenEntryStatus;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
@@ -466,6 +469,25 @@ public final class VisualValidation {
                 switch (screen) {
                     case "none" -> client.gui.setScreen(null);
                     case "inventory" -> client.gui.setScreen(new InventoryScreen(client.player));
+                    case "hdr" -> {
+                        LucioraHarnessBridge.openHdrSettings();
+                        if (scene.has("hdrControls")) {
+                            var controls = scene.getAsJsonArray("hdrControls");
+                            var widgets = client.gui.screen().children().stream().filter(AbstractWidget.class ::isInstance).map(AbstractWidget.class ::cast).toList();
+                            for (int i = 0; i < controls.size(); ++i) {
+                                var widget = widgets.get(i);
+                                double position = controls.get(i).getAsDouble();
+                                double x = widget.getX() + 4 + Math.clamp(position, 0, 1) * (widget.getWidth() - 8);
+                                var click = new MouseButtonEvent(x, widget.getY() + 10, new MouseButtonInfo(1, 0));
+                                int clicks = i == 0 ? (int)position : 1;
+                                for (int n = 0; n < clicks; ++n) {
+                                    if (!widget.mouseClicked(click, false))
+                                        throw new IllegalStateException("HDR widget rejected the test click at index " + i);
+                                    widget.mouseReleased(click);
+                                }
+                            }
+                        }
+                    }
                     case "pause" -> client.gui.setScreen(new PauseScreen(true));
                     case "gallery" -> client.gui.setScreen(new ValidationGalleryScreen(scene.has("galleryPhase") ? scene.get("galleryPhase").getAsFloat() : 0));
                     case "title" -> {
@@ -493,6 +515,9 @@ public final class VisualValidation {
                 if (scene.has("clearNotifications") && scene.get("clearNotifications").getAsBoolean()) {
                     client.gui.hud.getChat().clearMessages(true);
                     client.gui.toastManager().clear();
+                }
+                if (scene.has("onFire")) {
+                    client.player.setSharedFlagOnFire(scene.get("onFire").getAsBoolean());
                 }
                 if (scene.has("useItemTicks")) {
                     var hand = scene.has("useItemHand") && scene.get("useItemHand").getAsString().equals("offhand")
@@ -807,6 +832,8 @@ public final class VisualValidation {
             result.addProperty("height", client.getWindow().getHeight());
             result.addProperty("oit", client.options.improvedTransparency().get());
             results.add(result);
+            if (scene.has("recordDisplay"))
+                result.add("display", new Gson().toJsonTree(LucioraHarnessBridge.displayStatus()));
             result.addProperty("wireframe", client.wireframe);
             if (wireframeTerrain != null) {
                 result.addProperty("loadedTerrainColumns", wireframeTerrain.loadedColumns());

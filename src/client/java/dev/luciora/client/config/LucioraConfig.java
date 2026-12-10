@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import com.google.gson.stream.MalformedJsonException;
@@ -25,10 +26,80 @@ import java.util.function.Function;
 /** Immutable client configuration loaded from <gameDir>/config/luciora.json with in-memory -Dluciora.* overrides. */
 public record LucioraConfig(
     boolean rhiValidation, boolean singleThread,
-    NativeRenderer.SubmissionMode terrainSubmission, String renderPipeline, PresentationLatency presentationLatency, int backBufferCount) {
+    NativeRenderer.SubmissionMode terrainSubmission, String renderPipeline, PresentationLatency presentationLatency, int backBufferCount, HdrSettings hdr) {
     public static final LucioraConfig DEFAULT = new LucioraConfig(
         false, false,
         NativeRenderer.SubmissionMode.AUTO, "luciora:vanilla", PresentationLatency.AUTO, 0);
+
+    public enum HdrMode {
+        OFF,
+        AUTO,
+        SCRGB,
+        HDR10;
+        public String id() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+        public static HdrMode parse(String text) {
+            for (var mode : values())
+                if (mode.id().equals(text))
+                    return mode;
+            throw new IllegalArgumentException("Unknown HDR mode " + text);
+        }
+    }
+
+    public enum HdrLuminance {
+        PEAK("hdrPeakNits", 400, 4000, 50),
+        PAPER("hdrPaperWhiteNits", 80, 500, 10),
+        UI("hdrUiNits", 80, 400, 10);
+
+        public final String field;
+        public final int min, max, step;
+        HdrLuminance(String field, int min, int max, int step) {
+            this.field = field;
+            this.min = min;
+            this.max = max;
+            this.step = step;
+        }
+        int parse(String text) {
+            if ("auto".equals(text))
+                return 0;
+            int nits = Integer.parseInt(text);
+            if (nits < min || nits > max)
+                throw new IllegalArgumentException(field + " outside " + min + ".." + max);
+            return nits;
+        }
+        private int read(JsonReader reader) throws IOException {
+            if (reader.peek() == JsonToken.NUMBER)
+                return parse(reader.nextString());
+            if (reader.peek() == JsonToken.STRING && "auto".equals(reader.nextString()))
+                return 0;
+            throw new IllegalArgumentException(field + " requires auto or integer nits");
+        }
+    }
+
+    public record HdrSettings(HdrMode mode, int peak, int paper, int ui) {
+        public static final HdrSettings AUTO = new HdrSettings(HdrMode.AUTO, 0, 0, 0);
+        public HdrSettings {
+            Objects.requireNonNull(mode);
+            if ((peak != 0 && (peak < 400 || peak > 4000)) || (paper != 0 && (paper < 80 || paper > 500)) || (ui != 0 && (ui < 80 || ui > 400)))
+                throw new IllegalArgumentException("Invalid HDR luminance");
+        }
+        public int value(HdrLuminance control) {
+            return switch (control) { case PEAK -> peak; case PAPER -> paper; case UI -> ui; };
+        }
+        public HdrSettings with(HdrLuminance control, int nits) {
+            return switch (control) {
+                case PEAK -> new HdrSettings(mode, nits, paper, ui);
+                case PAPER -> new HdrSettings(mode, peak, nits, ui);
+                case UI -> new HdrSettings(mode, peak, paper, nits);
+            };
+        }
+    }
+
+    public LucioraConfig(boolean validation, boolean single, NativeRenderer.SubmissionMode submission, String pipeline,
+                         PresentationLatency latency, int buffers) {
+        this(validation, single, submission, pipeline, latency, buffers, HdrSettings.AUTO);
+    }
 
     public enum PresentationLatency {
         AUTO(0),
@@ -77,6 +148,7 @@ public record LucioraConfig(
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public LucioraConfig {
+        Objects.requireNonNull(hdr);
         Objects.requireNonNull(presentationLatency, "presentationLatency");
         if (backBufferCount != 0 && backBufferCount != 2 && backBufferCount != 3)
             throw new IllegalArgumentException("backBufferCount must be auto, 2 or 3");
@@ -121,9 +193,18 @@ public record LucioraConfig(
         String pipelineOverride = properties.apply(PROPERTY_RENDER_PIPELINE);
         String latencyOverride = properties.apply(PROPERTY_PRESENTATION_LATENCY);
         String buffersOverride = properties.apply(PROPERTY_BACK_BUFFER_COUNT);
+        var hdr = parsed.hdr();
+        String modeOverride = properties.apply("luciora.presentation.hdrMode");
+        if (modeOverride != null)
+            hdr = new HdrSettings(HdrMode.parse(modeOverride), hdr.peak(), hdr.paper(), hdr.ui());
+        for (var control : HdrLuminance.values()) {
+            String override = properties.apply("luciora.presentation." + control.field);
+            if (override != null)
+                hdr = hdr.with(control, control.parse(override));
+        }
         return new LucioraConfig(rhiValidation, singleThread, terrainSubmission, pipelineOverride == null ? parsed.renderPipeline() : pipelineOverride,
                                  latencyOverride == null ? parsed.presentationLatency() : PresentationLatency.parse(latencyOverride),
-                                 buffersOverride == null ? parsed.backBufferCount() : parseBuffers(buffersOverride));
+                                 buffersOverride == null ? parsed.backBufferCount() : parseBuffers(buffersOverride), hdr);
     }
 
     private static void writeDefault(Path path) throws IOException {
@@ -138,6 +219,9 @@ public record LucioraConfig(
         root.addProperty("renderPipeline", DEFAULT.renderPipeline());
         root.addProperty("presentationLatency", DEFAULT.presentationLatency().id());
         root.addProperty("backBufferCount", "auto");
+        root.addProperty("hdrMode", "auto");
+        for (var control : HdrLuminance.values())
+            root.addProperty(control.field, "auto");
         Files.writeString(path, PRETTY_GSON.toJson(root) + "\n", StandardCharsets.UTF_8);
     }
 
@@ -148,6 +232,8 @@ public record LucioraConfig(
         String renderPipeline = DEFAULT.renderPipeline();
         var latency = DEFAULT.presentationLatency();
         int buffers = DEFAULT.backBufferCount();
+        var mode = HdrMode.AUTO;
+        int peak = 0, paper = 0, ui = 0;
         var seen = new HashSet<String>();
         try (var reader = new JsonReader(new StringReader(content))) {
             if (reader.peek() != JsonToken.BEGIN_OBJECT) {
@@ -160,6 +246,10 @@ public record LucioraConfig(
                     throw new IllegalArgumentException("Duplicate field in luciora.json: '" + name + "'");
                 }
                 switch (name) {
+                    case "hdrMode" -> mode = HdrMode.parse(reader.nextString());
+                    case "hdrPeakNits" -> peak = HdrLuminance.PEAK.read(reader);
+                    case "hdrPaperWhiteNits" -> paper = HdrLuminance.PAPER.read(reader);
+                    case "hdrUiNits" -> ui = HdrLuminance.UI.read(reader);
                     case "backend" -> {
                         if (reader.peek() != JsonToken.STRING) {
                             throw new IllegalArgumentException("Field 'backend' in luciora.json must be a string");
@@ -215,7 +305,7 @@ public record LucioraConfig(
         } catch (IOException failure) {
             throw new IllegalStateException("Failed to read Luciora config string: " + path, failure);
         }
-        return new LucioraConfig(rhiValidation, singleThread, terrainSubmission, renderPipeline, latency, buffers);
+        return new LucioraConfig(rhiValidation, singleThread, terrainSubmission, renderPipeline, latency, buffers, new HdrSettings(mode, peak, paper, ui));
     }
 
     private static int parseBuffers(String value) {
@@ -237,14 +327,23 @@ public record LucioraConfig(
         return id;
     }
 
-    private static synchronized void saveStringSetting(Path gameDirectory, String name, String value) throws IOException {
+    public static void saveHdrMode(Path gameDirectory, HdrMode mode) throws IOException {
+        saveStringSetting(gameDirectory, "hdrMode", mode.id());
+    }
+    public static void saveHdrLuminance(Path gameDirectory, HdrLuminance control, int nits) throws IOException {
+        saveSetting(gameDirectory, control.field, nits == 0 ? new JsonPrimitive("auto") : new JsonPrimitive(control.parse(Integer.toString(nits))));
+    }
+    private static void saveStringSetting(Path gameDirectory, String name, String value) throws IOException {
+        saveSetting(gameDirectory, name, new JsonPrimitive(value));
+    }
+    private static synchronized void saveSetting(Path gameDirectory, String name, JsonPrimitive value) throws IOException {
         Path path = configPath(gameDirectory);
         if (Files.notExists(path))
             writeDefault(path);
         String content = Files.readString(path, StandardCharsets.UTF_8);
         parseFile(content, path);
         var root = JsonParser.parseString(content).getAsJsonObject();
-        root.addProperty(name, value);
+        root.add(name, value);
         Path tmp = Files.createTempFile(path.getParent(), "luciora", ".tmp");
         try {
             Files.writeString(tmp, PRETTY_GSON.toJson(root) + "\n", StandardCharsets.UTF_8);

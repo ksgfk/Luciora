@@ -135,12 +135,12 @@ EntityPixel VSMain(EntityVertex input) {
 #endif
 #if LIT
     float2 light = float2(dot(Light0.xyz, normal), dot(Light1.xyz, normal));
-    output.base.color = litColor(light, input.color);
+    output.base.color = litColor(light, mcWorldColor(input.color));
 #if PER_FACE
-    output.backColor = litColor(-light, input.color);
+    output.backColor = litColor(-light, mcWorldColor(input.color));
 #endif
 #else
-    output.base.color = input.color;
+    output.base.color = mcWorldColor(input.color);
 #endif
 #if LIGHTMAP
     output.light = Sampler2.SampleLevel(Sampler2State, mcLightmapUV(input.light), 0);

@@ -6,6 +6,14 @@ VK_BINDING(2, 2) cbuffer Fog : register(b2, space2) {
     float FogSkyEnd;
     float FogCloudsEnd;
 };
+#ifdef LUCIORA_LINEAR_WORLD
+#include <core/color.hlsli>
+float4 mcWorldColor(float4 encoded) { return float4(srgb_to_linear(encoded.rgb), encoded.a); }
+#define FogColor mcWorldColor(FogColor)
+#define ColorModulator mcWorldColor(ColorModulator)
+#else
+#define mcWorldColor(value) (value)
+#endif
 VK_BINDING(3, 2) Texture2D<float4> Sampler0 : register(t3, space2);
 VK_BINDING(4, 2) SamplerState Sampler0State : register(s4, space2);
 

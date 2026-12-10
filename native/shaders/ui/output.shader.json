@@ -4,6 +4,14 @@
     {
       "lightMode": "luciora:immediate",
       "source": "ui/output.hlsl"
+    },
+    {
+      "lightMode": "luciora:hdr_layers",
+      "source": "ui/hdr_layers.hlsl"
+    },
+    {
+      "lightMode": "luciora:hdr_crosshair",
+      "source": "ui/hdr_crosshair.hlsl"
     }
   ]
 }

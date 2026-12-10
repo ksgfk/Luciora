@@ -80,7 +80,7 @@ final class ShaderProgramCache {
         var manifest = environment.manifest();
         var fields = new TreeMap<String, String>();
         fields.put("core/platform.hlsli", NativeShaderPack.platformHeader());
-        fields.put("policy", ShaderPackResources.POLICY + ";spirv-il-v1;shaderc-vulkan1.2-debug-performance-auto-bind;spvc-hlsl60");
+        fields.put("policy", ShaderPackResources.POLICY + ";spirv-il-v2;shaderc-vulkan1.2-debug-performance-auto-bind;spvc-hlsl60");
         fields.put("residentTerrain", Boolean.toString(terrain));
         fields.put("points", Boolean.toString(pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS));
         if (pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS)
@@ -148,6 +148,14 @@ final class ShaderProgramCache {
             passes.add(Map.of("lightMode", GlslTranslator.COMPAT_MODE, "keywordMask", GlslTranslator.RESIDENT_MASK, "source", "resident.hlsl",
                               "spirv", Map.of("vertex", "resident.vs.spv", "pixel", "resident.fs.spv")));
         }
+        var linear = addLinearPass(compat, result.linear(), sources, "linear", GlslTranslator.LINEAR_WORLD_MASK);
+        passes.add(linear);
+        var viewModel = new LinkedHashMap<>(linear);
+        viewModel.put("lightMode", GlslTranslator.MODE);
+        passes.add(viewModel);
+        if (result.linearResident() != null)
+            passes.add(addLinearPass(compat, result.linearResident(), sources, "linearResident",
+                                     GlslTranslator.LINEAR_WORLD_MASK | GlslTranslator.RESIDENT_MASK));
         var descriptor = JSON.toJson(Map.of("id", shader, "tags", Map.of("luciora:draw_bases", "d3d12"), "passes", passes));
         Files.createDirectories(directory);
         var work = Files.createTempDirectory(directory, ".glsl-");
@@ -179,6 +187,17 @@ final class ShaderProgramCache {
         }
     }
 
+    private static Map<String, Object> addLinearPass(Map<String, Object> base, GlslTranslator.Sources program, Map<String, byte[]> sources,
+                                                     String name, long mask) {
+        var pass = new LinkedHashMap<>(base);
+        pass.put("keywordMask", mask);
+        pass.put("source", name + ".hlsl");
+        pass.put("spirv", Map.of("vertex", name + ".vs.spv", "pixel", name + ".fs.spv"));
+        sources.put(name + ".hlsl", program.hlsl().getBytes(StandardCharsets.UTF_8));
+        sources.put(name + ".vs.spv", program.vertex());
+        sources.put(name + ".fs.spv", program.fragment());
+        return pass;
+    }
     private Artifact artifact(GlslTranslator.Interface hints, String shader, NativeShaderPack pack) {
         var immediate = hints.program(shader, pack, environment.backend(), GlslTranslator.MODE, 0);
         var compatible = hints.program(shader, pack, environment.backend(), GlslTranslator.COMPAT_MODE, 0);

@@ -26,6 +26,7 @@ final class GlslTranslator {
     static final String MODE = "luciora:immediate";
     static final String COMPAT_MODE = "luciora:vanilla_compat";
     static final long RESIDENT_MASK = 1;
+    static final long LINEAR_WORLD_MASK = 1L << 31;
     static final String VARIANT = "Default";
     static final String LOGICAL_DRAW = "LcTerrainDraw";
     record Interface(Map<Integer, String> attributes, Map<String, Uniform> uniforms, boolean vertexBase, boolean instanceBase, int pushBytes, boolean resident) {
@@ -49,7 +50,7 @@ final class GlslTranslator {
         }
     }
     record Sources(String hlsl, byte[] vertex, byte[] fragment) {}
-    record Result(Sources ordinary, Sources resident, Interface hints) {}
+    record Result(Sources ordinary, Sources resident, Sources linear, Sources linearResident, Interface hints) {}
 
     static List<SpirvPipelineTransformer.Attribute> pointLayout(RenderPipeline pipeline) {
         var result = new ArrayList<SpirvPipelineTransformer.Attribute>();
@@ -86,6 +87,8 @@ final class GlslTranslator {
         boolean resident = terrain && main.pushBytes() == 0;
         return new Result(
             sources(main), resident ? sources(SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, true)) : null,
+            sources(SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, false, true)),
+            resident ? sources(SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, true, true)) : null,
             new Interface(new TreeMap<>(main.attributes()), uniforms, main.vertexIndex(), main.instanceIndex(), main.pushBytes(), resident));
     }
     static byte[] compile(String text, String name, boolean vertex) {

@@ -24,7 +24,7 @@ final class NativeBindings {
     private final MethodHandle query;
     private final MethodHandle initEnvironment;
     final MethodHandle compileShaderPack, replaceShaderPacks, registerMaterial, destroyMaterial;
-    final MethodHandle setActiveWorldRenderer;
+    final MethodHandle setActiveWorldRenderer, setHdrConfig, getDisplayStatus;
     private final MethodHandle destroyEnvironment;
     private final MethodHandle create;
     private final MethodHandle destroy;
@@ -51,6 +51,8 @@ final class NativeBindings {
         replaceShaderPacks = bind.apply("lc_replace_shader_packs",
                                         FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         registerMaterial = bind.apply("lc_register_material", signature(3));
+        setHdrConfig = bind.apply("lc_set_hdr_config", signature(2));
+        getDisplayStatus = bind.apply("lc_get_display_status", signature(2));
         setActiveWorldRenderer = bind.apply("lc_set_active_world_renderer", signature(2));
         destroyMaterial = bind.apply("lc_destroy_material", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
         destroyEnvironment = bind.apply("lc_destroy_env",

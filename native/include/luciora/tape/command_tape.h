@@ -11,6 +11,7 @@
 #include <radray/memory.h>
 #include <radray/runtime/rdg.h>
 #include <luciora/bridge.h>
+#include <luciora/tape/output_pass.h>
 #include <luciora/pipeline/data_driven_blit_pass.h>
 #include <luciora/graph/frame_readbacks.h>
 #include <luciora/pipeline/immediate_pass.h>
@@ -24,6 +25,8 @@ class SrpShaderLibrary;
 
 class FrameTapePlan {
 public:
+    radray::gpu::SwapChainFormat OutputFormat{radray::gpu::SwapChainFormat::BT709_G22_8BIT};
+    HdrPresentationParams Presentation{};
     void Measure(lc_frame_metrics& metrics) const;
     void Replay(
         radray::RDGBuilder& graph,

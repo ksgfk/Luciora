@@ -30,6 +30,7 @@
     "terrain.TerrainProjectionMixin",
     "terrain.UberBufferDrainMixin",
     "terrain.ViewAreaAccessor",
+    "world.GameRendererViewModelMixin",
     "world.LevelWorldFeatureScopeMixin",
     "world.WorldFrameGraphMixin",
     "world.FeatureQueueMixin",

@@ -182,8 +182,8 @@ bool SrpShaderLibrary::HasOutputSizes(const radray::shader::ShaderFamilyLayoutDe
 }
 
 const SrpShaderLibrary::FullscreenPass* SrpShaderLibrary::Fullscreen(
-    const SrpMaterialPass& pass, uint32_t variant, radray::gpu::TextureFormat format) {
-    const auto id = std::tuple{pass.Shader.GetHandle().Untyped(), variant, format};
+    const SrpMaterialPass& pass, uint32_t variant, radray::gpu::TextureFormat format, radray::gpu::TextureFormat second) {
+    const auto id = std::tuple{pass.Shader.GetHandle().Untyped(), variant, format, second};
     if (auto it = _fullscreen.find(id); it != _fullscreen.end()) {
 #ifdef RADRAY_ENABLE_PROFILER
         static uint64_t hits = 0;
@@ -209,6 +209,12 @@ const SrpShaderLibrary::FullscreenPass* SrpShaderLibrary::Fullscreen(
     key.ExplicitLayout = result.Layout;
     key.Primitive.Cull = radray::gpu::CullMode::None;
     key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(format));
+    if (second != radray::gpu::TextureFormat::UNKNOWN) key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(second));
+    if (pass.LightMode == "luciora:hdr_crosshair") {
+        using radray::gpu::BlendFactor;
+        const radray::gpu::BlendComponent over{BlendFactor::One, BlendFactor::OneMinusSrcAlpha, radray::gpu::BlendOperation::Add};
+        key.ColorTargets.front().Blend = radray::gpu::BlendState{over, over};
+    }
     result.Pipeline = Graphics(key).Get();
     if (!result.Pipeline) return nullptr;
     const auto& shared = asset.GetFamilyDesc().SharedLayout;

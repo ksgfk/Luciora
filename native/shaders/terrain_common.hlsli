@@ -1,4 +1,5 @@
 #include <core/platform.hlsli>
+#include <core/color.hlsli>
 #include "frame.hlsli"
 #include "common/mc_lighting.hlsli"
 #include "common/lc_target.hlsli"
@@ -47,6 +48,9 @@ Pixel terrainVertex(Vertex input) {
     output.color = input.color;
 #else
     float2 lightUV = mcLightmapUV(int2(input.light));
+#ifdef LUCIORA_LINEAR_WORLD
+    input.color.rgb = srgb_to_linear(input.color.rgb);
+#endif
     output.color = input.color * Lightmap.SampleLevel(LightSampler, lightUV, 0);
     output.sphericalDistance = length(position);
     output.cylindricalDistance = max(length(position.xz), abs(position.y));

@@ -10,5 +10,18 @@
   "luciora.presentation.reflexTitle": "NVIDIA Reflex",
   "luciora.presentation.reflex_off": "关",
   "luciora.presentation.reflex": "开",
-  "luciora.presentation.reflex_boost": "开 + 加速"
+  "luciora.presentation.reflex_boost": "开 + 加速",
+  "luciora.hdr.settings": "HDR 设置…",
+  "luciora.hdr.requiresUrp": "切换至 URP 渲染管线后生效",
+  "luciora.hdr.mode": "HDR 模式：%s",
+  "luciora.hdr.auto": "自动",
+  "luciora.hdr.off": "关闭",
+  "luciora.hdr.scrgb": "scRGB（FP16）",
+  "luciora.hdr.hdr10": "HDR10（PQ）",
+  "luciora.hdr.status": "当前输出：%s · 系统白点 %s nits · 面板峰值 %s nits",
+  "luciora.hdr.unavailable": "系统 HDR 未开启（当前输出：SDR）",
+  "luciora.hdr.automaticNits": "自动（%s cd/m²）",
+  "luciora.hdr.hdrPeakNits": "峰值亮度：%s",
+  "luciora.hdr.hdrPaperWhiteNits": "场景纸白：%s",
+  "luciora.hdr.hdrUiNits": "界面亮度：%s"
 }

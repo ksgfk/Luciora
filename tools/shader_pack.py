@@ -392,6 +392,9 @@ def verify_vanilla_inputs(data, srp_programs):
                 raise ValueError(f'Missing vanilla include digest: {name}')
 
 
+LINEAR_WORLD_MASK = 1 << 31
+
+
 def verify_srp_default(pack, catalog):
     image_types = {}
     stage_images = {}
@@ -475,12 +478,19 @@ def verify_srp_default(pack, catalog):
         expected = phases | {('luciora:immediate', 0)} if shader == 'luciora:text' else phases
         if shader == 'luciora:terrain':
             expected = expected | {(mode, 1) for mode, _ in phases}
+        expected |= {(mode, mask | LINEAR_WORLD_MASK) for mode, mask in expected
+                     if mode in ('luciora:vanilla_forward', 'luciora:oit_accumulate')}
         if set(shaders.get(shader, {})) != expected:
             raise ValueError(f'Incomplete vanilla pass coverage for {shader}')
     for shader, passes in shaders.items():
         if shader in ('luciora:output', 'luciora:urp_scene_color'):
             continue
         for (mode, mask), family in passes.items():
+            if mask & LINEAR_WORLD_MASK:
+                base = passes[mode, mask ^ LINEAR_WORLD_MASK]
+                if dict(family_interfaces(pack.families[family])).keys() != dict(family_interfaces(pack.families[base])).keys():
+                    raise ValueError(f'Incomplete linear world variants in {shader} / {mode}')
+                continue
             if shader == 'luciora:terrain' and mask == 1:
                 resident = dict(family_interfaces(pack.families[family]))
                 expected = {'SURFACE=SOLID', 'SURFACE=CUTOUT', 'SURFACE=TRANSLUCENT'} if mode == 'luciora:vanilla_forward' else {'Default'}
@@ -537,7 +547,18 @@ def build_default_pack(tool, root, radray, env, output):
     with tempfile.TemporaryDirectory(prefix='.srp-', dir=output.parent) as directory:
         # Resource reload matches .lcsp files recursively under the generated asset directory.
         binary = Path(directory) / 'pack.tmp'
-        pack = compile_descriptors(tool, root, radray, descriptors, binary, env)
+        compiled = []
+        for path in descriptors:
+            definition = json.loads(path.read_text(encoding='utf-8'))
+            passes = definition['passes']
+            companions = [dict(entry, linearWorld=True, keywordMask=entry.get('keywordMask', 0) | LINEAR_WORLD_MASK)
+                          for entry in passes if entry['lightMode'] in ('luciora:vanilla_forward', 'luciora:oit_accumulate')]
+            if companions:
+                passes.extend(companions)
+                path = Path(directory) / f'{len(compiled)}.shader.json'
+                path.write_text(json.dumps(definition), encoding='utf-8')
+            compiled.append(path)
+        pack = compile_descriptors(tool, root, radray, compiled, binary, env)
         yield pack, descriptors
         os.replace(binary, output)
     print(f'SRP shader pack ready: {output}')

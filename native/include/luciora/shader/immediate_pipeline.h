@@ -9,10 +9,17 @@
 #include <luciora/abi/resource_handles.h>
 
 namespace luciora {
+enum class OverlayBlend { None,
+                          Coverage,
+                          Attenuate,
+                          CrosshairMask };
+
 struct RasterPassTargets {
     std::span<const radray::gpu::TextureFormat> Formats;
     bool World{};
     uint32_t Width{}, Height{};
+    OverlayBlend Overlay{};
+    bool LinearWorld{};
 };
 
 class ImmediatePipeline final {
@@ -27,6 +34,7 @@ public:
     std::string_view LightMode() const noexcept;
     radray::gpu::GraphicsPipelineState* Resolve(radray::gpu::TextureFormat depthFormat, const RasterPassTargets& targets, bool compactTerrain = false);
 
+    ImmediatePipeline* LinearWorldProgram();
     bool ResolveProgram();
     bool SupportsResidentTerrain() const noexcept;
     bool UsesTerrainDrawIds() const noexcept;
@@ -36,12 +44,15 @@ public:
 
 private:
     SrpShaderLibrary* _library{};
+    static constexpr uint64_t kLinearWorld = uint64_t{1} << 31;
     uint64_t _material{}, _mask{};
+    radray::unique_ptr<ImmediatePipeline> _linearWorld;
     radray::string _mode, _variant;
     radray::unique_ptr<RasterProgram> _materialProgram;
     radray::map<radray::string, radray::unique_ptr<ImmediatePipeline>, std::less<>> _worldPrograms;
     struct CachedState {
         bool CompactTerrain{};
+        OverlayBlend Overlay{};
         radray::gpu::TextureFormat Depth;
         radray::InlineVector<radray::gpu::TextureFormat, 2> Colors;
         radray::gpu::GraphicsPipelineState* State;

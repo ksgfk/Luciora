@@ -3,6 +3,7 @@
 #include <bit>
 
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <span>
 
@@ -85,8 +86,8 @@ void CopyBindings(std::pmr::memory_resource& arena, lc_world_bindings& bindings)
 }
 
 bool ValidWorld(const lc_world_frame_desc& world, const lc_batch_desc& batch) {
-    constexpr uint32_t kAllowedFlags = LC_WORLD_CLEAR | LC_WORLD_SKY | LC_WORLD_MAIN;
-    if (world.struct_size != sizeof(world) || !world.flags || (world.flags & ~kAllowedFlags) || world.reserved ||
+    constexpr uint32_t kStages = LC_WORLD_CLEAR | LC_WORLD_SKY | LC_WORLD_MAIN;
+    if (world.struct_size != sizeof(world) || !(world.flags & kStages) || (world.flags & ~kStages) || world.reserved ||
         !world.color.texture || !world.depth.texture ||
         world.area.x < 0 || world.area.y < 0 || !world.area.width || !world.area.height ||
         !ValidArray(world.draws, world.draw_count, 1048576) || !ValidArray(world.instances, world.instance_count, 1048576) ||
@@ -154,7 +155,7 @@ std::pmr::memory_resource& BatchEnvelope::Memory() noexcept {
 }
 
 bool ValidSurfaceState(const lc_surface_state& state) noexcept {
-    constexpr uint32_t kAllowedFlags = LC_SURFACE_STATE_VISIBLE | LC_SURFACE_STATE_VSYNC | LC_SURFACE_STATE_ALLOW_TEARING | LC_SURFACE_STATE_RECREATE | LC_SURFACE_STATE_HIDDEN | LC_SURFACE_STATE_LOW_LATENCY | LC_SURFACE_STATE_DISABLE_PACING | LC_SURFACE_STATE_REFLEX | LC_SURFACE_STATE_REFLEX_BOOST;
+    constexpr uint32_t kAllowedFlags = LC_SURFACE_STATE_VISIBLE | LC_SURFACE_STATE_VSYNC | LC_SURFACE_STATE_ALLOW_TEARING | LC_SURFACE_STATE_RECREATE | LC_SURFACE_STATE_HIDDEN | LC_SURFACE_STATE_DISPLAY_CHANGED | LC_SURFACE_STATE_LOW_LATENCY | LC_SURFACE_STATE_DISABLE_PACING | LC_SURFACE_STATE_REFLEX | LC_SURFACE_STATE_REFLEX_BOOST;
     constexpr uint32_t kLatency = LC_SURFACE_STATE_LOW_LATENCY | LC_SURFACE_STATE_DISABLE_PACING | LC_SURFACE_STATE_REFLEX | LC_SURFACE_STATE_REFLEX_BOOST;
     return (state.back_buffer_count == 0 || state.back_buffer_count == 2 || state.back_buffer_count == 3) &&
            std::popcount(state.flags & kLatency) <= 1 && !(state.flags & ~kAllowedFlags) && !((state.flags & LC_SURFACE_STATE_VISIBLE) && (state.flags & LC_SURFACE_STATE_HIDDEN));

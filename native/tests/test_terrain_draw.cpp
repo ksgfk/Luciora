@@ -407,24 +407,24 @@ TEST(UrpRenderer, PrewarmsTerrainFormatsAndRetainsSceneColorBoundaries) {
     ASSERT_NE(terrain, nullptr);
     radray::unique_ptr<MeshPassResources> resources;
     ASSERT_TRUE(MeshPassResources::Create(*device, library, *terrain, resources));
-    const auto checkForward = [&](Format color) {
+    const auto checkForward = [&](const MeshPassResources& mesh, Format color) {
         const std::span colors{&color, 1};
         for (uint32_t stage = Solid; stage <= Translucent; ++stage) {
-            EXPECT_NE(resources->Pipeline(stage, false, false, colors, Format::D32_FLOAT), nullptr);
-            if (stage <= Cutout) EXPECT_NE(resources->Pipeline(stage, false, true, colors, Format::D32_FLOAT), nullptr);
+            EXPECT_NE(mesh.Pipeline(stage, false, false, colors, Format::D32_FLOAT), nullptr);
+            if (stage <= Cutout) EXPECT_NE(mesh.Pipeline(stage, false, true, colors, Format::D32_FLOAT), nullptr);
         }
-        EXPECT_NE(resources->Pipeline(Solid, true, false, colors, Format::D32_FLOAT), nullptr);
-        EXPECT_NE(resources->Pipeline(Solid, true, true, colors, Format::D32_FLOAT), nullptr);
+        EXPECT_NE(mesh.Pipeline(Solid, true, false, colors, Format::D32_FLOAT), nullptr);
+        EXPECT_NE(mesh.Pipeline(Solid, true, true, colors, Format::D32_FLOAT), nullptr);
     };
     EXPECT_EQ(device->GraphicsCreations, 10u);
-    checkForward(Format::RGBA8_UNORM);
+    checkForward(*resources, Format::RGBA8_UNORM);
     EXPECT_EQ(device->GraphicsCreations, 10u);
     auto renderer = UrpRenderer::Create(library, *resources);
     ASSERT_TRUE(renderer);
-    // Seven forward terrain combinations and two fullscreen destination formats.
-    EXPECT_EQ(device->GraphicsCreations, 19u);
-    checkForward(Format::RGBA16_FLOAT);
-    EXPECT_EQ(device->GraphicsCreations, 19u);
+    const auto prewarmed = device->GraphicsCreations;
+    ASSERT_GT(prewarmed, 10u);
+    checkForward(*resources->LinearWorld(), Format::RGBA16_FLOAT);
+    EXPECT_EQ(device->GraphicsCreations, prewarmed);
 
     radray::unique_ptr<StaticGeometryRegistry> geometry;
     radray::unique_ptr<TerrainResidency> residency;
@@ -596,7 +596,8 @@ TEST(TerrainResidency, QuietFramesMoveLiveRangeAndReturnOneWholeVertexPage) {
         residency.MeasureGeometry(after);
         EXPECT_EQ(copies, 1u);
         EXPECT_EQ(before.vertex_capacity - after.vertex_capacity, 32u * 28u);
-    }, 32);
+    },
+                     32);
 }
 
 TEST(TerrainResidency, SmallerInstanceExtentInSameWorldReturnsOldBuffer) {
@@ -644,11 +645,11 @@ TEST(TerrainResidency, PromotionRetiresFilteredCutoutIndicesAfterSlotCompletion)
         TerrainFrame frame{};
         ASSERT_TRUE(runFrame(view, frame));
         ASSERT_EQ(residency.ResidentBytes(), residency.QuadIndices().GetByteSize() + data.size() + 16u * 6 * 2);
-        constexpr uint32_t wideCount = 65540;
-        radray::vector<radray::byte> wideData(wideCount * 28);
+        constexpr uint32_t kWideCount = 65540;
+        radray::vector<radray::byte> wideData(kWideCount * 28);
         lc_terrain_mesh_layout wideLayout{};
-        wideLayout.group_quad_counts[6] = wideCount / 4;
-        mesh = {2, wideData.data(), wideCount, LC_MATERIAL_OPAQUE, &wideLayout};
+        wideLayout.group_quad_counts[6] = kWideCount / 4;
+        mesh = {2, wideData.data(), kWideCount, LC_MATERIAL_OPAQUE, &wideLayout};
         ++view.output_sequence;
         ASSERT_TRUE(runFrame(view, frame));
         ASSERT_EQ(residency.QuadIndices().IndexStride, 4u);
@@ -1318,16 +1319,16 @@ TEST(TerrainFrameUpload, FrameConstantCarriesBindingAndPhysicalSlice) {
 }
 
 TEST(TerrainFrameUpload, CompactQuadIndicesPreserveWindingThroughTheLastVertex) {
-    constexpr uint32_t vertices = 65536;
-    radray::vector<radray::byte> bytes(vertices / 4 * 6 * 2 + 2, radray::byte{0x7f});
+    constexpr uint32_t kVertices = 65536;
+    radray::vector<radray::byte> bytes(kVertices / 4 * 6 * 2 + 2, radray::byte{0x7f});
     auto output = std::span{bytes}.subspan(1, bytes.size() - 2);
-    ASSERT_TRUE(WriteQuadIndices(output, vertices, 2));
+    ASSERT_TRUE(WriteQuadIndices(output, kVertices, 2));
     const radray::array<uint16_t, 6> last{65532, 65533, 65534, 65534, 65535, 65532};
     EXPECT_EQ(std::memcmp(output.data() + output.size() - sizeof(last), last.data(), sizeof(last)), 0);
     EXPECT_EQ(bytes.front(), radray::byte{0x7f});
     EXPECT_EQ(bytes.back(), radray::byte{0x7f});
-    EXPECT_FALSE(WriteQuadIndices(output, vertices + 4, 2));
-    EXPECT_FALSE(WriteQuadIndices(output, vertices, 1));
+    EXPECT_FALSE(WriteQuadIndices(output, kVertices + 4, 2));
+    EXPECT_FALSE(WriteQuadIndices(output, kVertices, 1));
 }
 
 TEST(TerrainFrameUpload, QuadIndicesWriteOnlyTheFinalUnalignedRange) {

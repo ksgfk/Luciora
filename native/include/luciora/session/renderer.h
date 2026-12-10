@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory_resource>
+#include <optional>
+#include <mutex>
 #include <span>
 
 #include <radray/runtime/frame_scheduler.h>
@@ -47,6 +49,8 @@ public:
     bool AttachSurface(const radray::gpu::NativeSurfaceHandle& surface);
     radray::SurfacePacer GetPacer() const noexcept;
     bool HasSurface() const noexcept;
+    bool SetHdrConfig(const lc_hdr_config& config);
+    lc_display_status DisplayStatus() const;
     void DetachSurface();
     bool IsTerminal() const noexcept;
     void Finish();
@@ -76,6 +80,15 @@ private:
     BufferPool _buffers;
     radray::unique_ptr<radray::SurfacePresenter> _presenter;
     radray::SurfacePacer _pacer;
+    radray::SurfaceAcquireResult AcquireSurface(radray::SurfaceFrameRequest request, FrameTapePlan& tape, bool displayChanged);
+    mutable std::mutex _displayMutex;
+    lc_hdr_config _hdr{LC_HDR_MODE_AUTO, 0, 0, 0};
+    lc_display_status _status{LC_DISPLAY_SDR, 0, 0, 0, 203, 1000, 203};
+    std::optional<radray::gpu::DisplayDescriptor> _display;
+    std::optional<radray::gpu::SwapChainFormat> _appliedFormat;
+    lc_hdr_mode _lastMode{LC_HDR_MODE_OFF};
+    bool _worldHdr{};
+    bool _revalidate{true};
     bool _poisoned{};
 };
 }  // namespace luciora

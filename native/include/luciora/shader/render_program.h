@@ -33,6 +33,7 @@ public:
     uint32_t DrawBasesSlot{};
     radray::array<radray::vector<uint32_t>, kRasterBindingGroups> Required;
     radray::array<uint64_t, kRasterBindingGroups> RequiredMask{};
+    radray::InlineVector<radray::shader::ShaderBindingReference, 4> DiffuseTextures;
     bool HasHighBindings{};
     std::optional<radray::shader::ShaderBindingReference> ResidentFrame;
     std::optional<radray::shader::ShaderBindingReference> OriginalQuads;

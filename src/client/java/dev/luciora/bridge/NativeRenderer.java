@@ -2,6 +2,7 @@ package dev.luciora.bridge;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
@@ -73,6 +74,7 @@ public final class NativeRenderer implements AutoCloseable {
             memory.set(JAVA_INT, offset + 12, backBufferCount);
             memory.set(JAVA_INT, offset + 16, minimumIntervalUs);
         }
+        public static final int DISPLAY_CHANGED = 512;
         public static final int LOW_LATENCY = 32, DISABLE_PACING = 64, REFLEX = 128, REFLEX_BOOST = 256;
         public static final int VISIBLE = 1, VSYNC = 2, ALLOW_TEARING = 4, RECREATE = 8, HIDDEN = 16;
     }
@@ -180,7 +182,9 @@ public final class NativeRenderer implements AutoCloseable {
     private final MemorySegment pacingState = scratch.allocate(20, 4), pacingResult = scratch.allocate(16, 8);
     private long latencyFrameId;
     public enum LatencyMarker {
-        SIMULATION_END(1), INPUT_SAMPLE(6), TRIGGER_FLASH(7);
+        SIMULATION_END(1),
+        INPUT_SAMPLE(6),
+        TRIGGER_FLASH(7);
         private final int wire;
         LatencyMarker(int wire) {
             this.wire = wire;
@@ -257,6 +261,31 @@ public final class NativeRenderer implements AutoCloseable {
                 table.set(JAVA_LONG, 16L * i + 8, pack.size());
             }
             NativeBindings.call(bindings.replaceShaderPacks, "replace shader packs", handle, table, packs.size());
+        }
+    }
+
+    public record DisplayStatus(int outputMode, boolean hdrSupported, float whiteNits, float peakNits,
+                                float effectivePaperWhiteNits, float effectivePeakNits, float effectiveUiNits) {}
+
+    public void setHdrConfig(int mode, int peakNits, int paperWhiteNits, int uiNits) {
+        checkOpen();
+        try (var arena = Arena.ofConfined()) {
+            var config = arena.allocate(16, 4);
+            config.set(JAVA_INT, 0, mode);
+            config.set(JAVA_FLOAT, 4, peakNits);
+            config.set(JAVA_FLOAT, 8, paperWhiteNits);
+            config.set(JAVA_FLOAT, 12, uiNits);
+            NativeBindings.call(bindings.setHdrConfig, "configure HDR", handle, config);
+        }
+    }
+
+    public DisplayStatus displayStatus() {
+        checkOpen();
+        try (var arena = Arena.ofConfined()) {
+            var status = arena.allocate(28, 4);
+            NativeBindings.call(bindings.getDisplayStatus, "query display", handle, status);
+            return new DisplayStatus(status.get(JAVA_INT, 0), status.get(JAVA_INT, 4) != 0, status.get(JAVA_FLOAT, 8),
+                                     status.get(JAVA_FLOAT, 12), status.get(JAVA_FLOAT, 16), status.get(JAVA_FLOAT, 20), status.get(JAVA_FLOAT, 24));
         }
     }
 

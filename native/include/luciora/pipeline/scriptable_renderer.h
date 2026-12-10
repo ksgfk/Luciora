@@ -27,7 +27,7 @@ class WorldRenderPlan final {
 public:
     void Measure(lc_frame_metrics& metrics) const;
     void BuildGraph(radray::RDGBuilder& graph, FrameTextureImports& imports, const FrameTimestamps& timestamps,
-                    radray::RDGBufferHandle instances, radray::RDGBufferHandle indirect);
+                    radray::RDGBufferHandle instances, radray::RDGBufferHandle indirect, bool deferResolve = false);
 
     const lc_world_state* View{};
     std::span<RasterPassPlan*> Passes;

@@ -133,6 +133,11 @@ bool Renderer::AttachSurface(const radray::gpu::NativeSurfaceHandle& surface) {
 void Renderer::DetachSurface() {
     _pacer = {};
     _presenter.reset();
+    _display.reset();
+    _revalidate = true;
+    std::lock_guard lock(_displayMutex);
+    _status = {LC_DISPLAY_SDR, 0, 0, 0, 203, 1000, 203};
+    _appliedFormat.reset();
 }
 
 bool Renderer::SubmitFrame(
@@ -147,6 +152,7 @@ bool Renderer::SubmitFrame(
         return false;
     };
     const auto& batch = envelope.Batch;
+    if (batch.surface.flags & LC_SURFACE_STATE_DISPLAY_CHANGED) _revalidate = true;
     if (_poisoned || device.IsDeviceLost()) return fail();
     if (_presenter && (batch.surface.flags & LC_SURFACE_STATE_HIDDEN)) _presenter->NotifyHidden();
     const auto& resources = envelope.Resources;
@@ -215,7 +221,7 @@ bool Renderer::SubmitFrame(
     if (visible) {
         auto request = SurfaceRequest(surface);
         request.LatencyFrameId = latencyId;
-        auto acquired = _presenter->AcquireFrame(request);
+        auto acquired = AcquireSurface(request, tape, _revalidate);
         if (acquired.Status == radray::SurfaceAcquireStatus::DeviceLost || acquired.Status == radray::SurfaceAcquireStatus::Unsupported) return fail();
         image = std::move(acquired.Frame);
     }
@@ -268,5 +274,72 @@ bool Renderer::SubmitFrame(
     return true;
 }
 
-bool Renderer::SetActiveWorldRenderer(std::string_view id) { return _pipeline->WorldRenderers().SetActive(id); }
+bool Renderer::SetHdrConfig(const lc_hdr_config& config) {
+    const auto valid = [](float n, float lo, float hi) { return n == 0 || (n >= lo && n <= hi); };
+    if (config.hdr_mode > LC_HDR_MODE_HDR10 || !valid(config.peak_nits, 400, 4000) ||
+        !valid(config.paper_white_nits, 80, 500) || !valid(config.ui_nits, 80, 400)) {
+        RADRAY_ERR_LOG("Invalid HDR presentation configuration");
+        return false;
+    }
+    std::lock_guard lock(_displayMutex);
+    _hdr = config;
+    return true;
+}
+
+lc_display_status Renderer::DisplayStatus() const {
+    std::lock_guard lock(_displayMutex);
+    return _status;
+}
+
+radray::SurfaceAcquireResult Renderer::AcquireSurface(radray::SurfaceFrameRequest request, FrameTapePlan& tape, bool displayChanged) {
+    using radray::gpu::SwapChainFormat;
+    if (displayChanged) _display = _presenter->GetDisplayDesc();
+    const auto display = _display.value_or(radray::gpu::DisplayDescriptor{});
+    lc_hdr_config config;
+    {
+        std::lock_guard lock(_displayMutex);
+        config = _hdr;
+    }
+    const auto peak = config.peak_nits > 0 ? config.peak_nits : (display.MaxLuminance > 0 ? display.MaxLuminance : 1000.0f);
+    const auto paper = std::min(peak, config.paper_white_nits > 0 ? config.paper_white_nits : (display.SdrWhiteLevelNits > 0 ? display.SdrWhiteLevelNits : 203.0f));
+    const auto ui = config.ui_nits > 0 ? config.ui_nits : std::min(paper, 203.0f);
+    constexpr auto kSdr = SwapChainFormat::BT709_G22_8BIT;
+    constexpr auto kScRgb = SwapChainFormat::BT709_G10_16BIT;
+    constexpr auto kHdr10 = SwapChainFormat::BT2020_G2084_10BIT;
+    const bool hdr = _worldHdr && config.hdr_mode != LC_HDR_MODE_OFF && display.HdrSupported;
+    const radray::array formats{config.hdr_mode == LC_HDR_MODE_HDR10 ? kHdr10 : kScRgb, config.hdr_mode == LC_HDR_MODE_HDR10 ? kScRgb : kHdr10, kSdr};
+    size_t index = hdr ? 0 : 2;
+    request.ForceRecreate |= displayChanged;
+    if (hdr && !displayChanged && _lastMode == config.hdr_mode && _appliedFormat)
+        index = std::find(formats.begin(), formats.end(), *_appliedFormat) - formats.begin();
+    radray::SurfaceAcquireResult result;
+    for (; index < formats.size(); ++index) {
+        request.Format = formats[index];
+        request.HdrMetadata.reset();
+        if (request.Format == kHdr10) request.HdrMetadata = display.MakeHdr10Metadata(paper, peak);
+        result = _presenter->AcquireFrame(request);
+        if (result.Status != radray::SurfaceAcquireStatus::Unsupported) break;
+        RADRAY_WARN_LOG("Unsupported presentation format {}", request.Format);
+    }
+    if (result.Frame.HasImage()) {
+        if (_appliedFormat != request.Format) RADRAY_INFO_LOG("Luciora display output={} paper={} peak={} UI={} nits", request.Format, paper, peak, ui);
+        _appliedFormat = request.Format;
+        _lastMode = config.hdr_mode;
+        _revalidate = false;
+        tape.OutputFormat = request.Format;
+        tape.Presentation = {paper / 80.0f, ui / 80.0f, peak / paper};
+        std::lock_guard lock(_displayMutex);
+        _status = {request.Format == kScRgb ? LC_DISPLAY_SCRGB : request.Format == kHdr10 ? LC_DISPLAY_HDR10
+                                                                                          : LC_DISPLAY_SDR,
+                   uint32_t(display.HdrSupported), display.SdrWhiteLevelNits, display.MaxLuminance, paper, peak, ui};
+    }
+    return result;
+}
+
+bool Renderer::SetActiveWorldRenderer(std::string_view id) {
+    if (!_pipeline->WorldRenderers().SetActive(id)) return false;
+    _worldHdr = id == "luciora:urp";
+    _revalidate = true;
+    return true;
+}
 }  // namespace luciora

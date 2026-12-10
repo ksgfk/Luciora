@@ -64,7 +64,7 @@ static_assert(alignof(lc_runtime_desc) == 8);
 static_assert(!std::is_default_constructible_v<radray::DeviceContext>);
 static_assert(!std::is_default_constructible_v<radray::Environment>);
 static_assert(sizeof(lc_surface_handle) == 24 && offsetof(lc_surface_handle, display) == 8 && offsetof(lc_surface_handle, window) == 16);
-static_assert(sizeof(lc_surface_state) == 20 && sizeof(lc_pacing_result) == 16 && offsetof(lc_runtime_desc, compatible_surface) == 8);
+static_assert(sizeof(lc_hdr_config) == 16 && sizeof(lc_display_status) == 28 && sizeof(lc_surface_state) == 20 && sizeof(lc_pacing_result) == 16 && offsetof(lc_runtime_desc, compatible_surface) == 8);
 static_assert(sizeof(lc_wait_result) == 40 && offsetof(lc_wait_result, completed_sequence) == 16 && offsetof(lc_wait_result, flags) == 32);
 static_assert(sizeof(lc_batch_telemetry) == 240 && offsetof(lc_batch_telemetry, driver_render_queue_ns) == 224 && offsetof(lc_batch_telemetry, host_present_start_ns) == 216 && offsetof(lc_frame_metrics, slot_index) == 80 && offsetof(lc_frame_metrics, dynamic_capacity) == 152);
 static_assert(offsetof(lc_batch_telemetry, flags) == 8 && offsetof(lc_batch_telemetry, reserved) == 12 &&
@@ -445,6 +445,20 @@ lc_status lc_detach_surface(lc_renderer* renderer) noexcept {
 lc_status lc_replace_shader_packs(lc_renderer* renderer, const lc_shader_pack_bytes* packs, uint32_t count) noexcept {
     return Invoke("lc_replace_shader_packs", [&] {
         return FrontOwner(renderer) && (!count || packs) && renderer->Frames->Resources.ReplaceShaderPacks({packs, count});
+    });
+}
+
+lc_status lc_set_hdr_config(lc_renderer* renderer, const lc_hdr_config* config) noexcept {
+    return Invoke("lc_set_hdr_config", [&] {
+        return FrontOwner(renderer) && config && renderer->Renderer->SetHdrConfig(*config);
+    });
+}
+
+lc_status lc_get_display_status(lc_renderer* renderer, lc_display_status* status) noexcept {
+    return Invoke("lc_get_display_status", [&] {
+        if (!FrontOwner(renderer) || !status) return false;
+        *status = renderer->Renderer->DisplayStatus();
+        return true;
     });
 }
 

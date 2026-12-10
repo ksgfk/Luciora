@@ -60,9 +60,9 @@ private:
 
 radray::GpuTextureDescriptor DescribeSceneTexture(const lc_texture_desc& desc);
 radray::gpu::TextureView* GetSamplingView(radray::RDGPrepareContext& ctx, const lc_texture& texture, radray::RDGTextureHandle handle,
-                                          const lc_texture_sampling& sampling, bool arrayView = false);
+                                          const lc_texture_sampling& sampling, bool arrayView = false, bool srgb = false);
 radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::GpuTexture& owner, const lc_texture_sampling& sampling,
-                                          bool arrayView = false);
+                                          bool arrayView = false, bool srgb = false);
 radray::gpu::Sampler* GetTextureSampler(radray::gpu::Device& device, uint32_t bits, const lc_texture_sampling& sampling);
 
 struct PendingTextureUpload {

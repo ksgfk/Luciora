@@ -23,6 +23,7 @@ final class LucioraWindowSurface implements GpuSurface, GpuSurfaceBackend {
     private final SdlNativeSurface window;
     private Configuration config;
     private SurfaceState configuredState, pacingState, state;
+    private boolean displayChanged;
     private boolean slept;
     private boolean acquired, blitted, submittedBlit, closed, needsSync, recreate;
 
@@ -119,7 +120,7 @@ final class LucioraWindowSurface implements GpuSurface, GpuSurfaceBackend {
             needsSync = false;
             recreate = true;
         }
-        int options = pacingState.flags() | (recreate ? SurfaceState.RECREATE : 0);
+        int options = pacingState.flags() | (recreate ? SurfaceState.RECREATE : 0) | (displayChanged ? SurfaceState.DISPLAY_CHANGED : 0);
         if (state == null || state.width() != size.width() || state.height() != size.height() || state.flags() != options || state.minimumIntervalUs() != pacingState.minimumIntervalUs())
             state = new SurfaceState(size.width(), size.height(), options, device.backBufferCount, pacingState.minimumIntervalUs());
         acquired = true;
@@ -148,6 +149,7 @@ final class LucioraWindowSurface implements GpuSurface, GpuSurfaceBackend {
     private void onBlitEnqueued() {
         submittedBlit = true;
         recreate = false;
+        displayChanged = false;
     }
 
     private void releaseAcquisition() {
@@ -162,11 +164,16 @@ final class LucioraWindowSurface implements GpuSurface, GpuSurfaceBackend {
     }
 
     void windowModeChanging(long handle) {
-        if (window.isWayland() && window.matchesWindow(handle))
-            needsSync = true;
+        if (window.matchesWindow(handle)) {
+            displayChanged = true;
+            if (window.isWayland())
+                needsSync = true;
+        }
     }
 
     void onWindowEvent(long handle, int type) {
+        if (window.matchesWindow(handle) && (type == SDLEvents.SDL_EVENT_WINDOW_HDR_STATE_CHANGED || type == SDLEvents.SDL_EVENT_WINDOW_DISPLAY_CHANGED))
+            displayChanged = true;
         if (type == SDLEvents.SDL_EVENT_WINDOW_HIDDEN || type == SDLEvents.SDL_EVENT_WINDOW_SHOWN ||
             type == SDLEvents.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
             windowModeChanging(handle);

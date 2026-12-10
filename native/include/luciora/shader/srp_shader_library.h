@@ -81,7 +81,8 @@ public:
         uint32_t OutputBytes{};
         bool OutputSizes{};
     };
-    const FullscreenPass* Fullscreen(const SrpMaterialPass& pass, uint32_t variant, radray::gpu::TextureFormat format);
+    const FullscreenPass* Fullscreen(const SrpMaterialPass& pass, uint32_t variant, radray::gpu::TextureFormat format,
+                                     radray::gpu::TextureFormat second = radray::gpu::TextureFormat::UNKNOWN);
     void Apply(std::span<const MaterialChange> changes, radray::FrameSlot& slot);
     [[nodiscard]] bool IsRegistered(uint64_t handle) const noexcept;
     const SrpMaterialPass* Find(std::string_view shader, std::string_view lightMode, uint64_t mask = 0) const noexcept;
@@ -109,7 +110,7 @@ private:
     radray::map<radray::UntypedAssetHandle, radray::vector<CustomGraphicsPipeline>> _customGraphicsPipelines;
     radray::MaterialTagTable _tags;
     uint64_t _generation{};
-    radray::map<std::tuple<radray::UntypedAssetHandle, uint32_t, radray::gpu::TextureFormat>, FullscreenPass> _fullscreen;
+    radray::map<std::tuple<radray::UntypedAssetHandle, uint32_t, radray::gpu::TextureFormat, radray::gpu::TextureFormat>, FullscreenPass> _fullscreen;
     // Material aliases own the source. Packs stay here until all aliases and queued mounts expire.
     radray::vector<radray::shared_ptr<const CompiledPack>> _packs;
     radray::shared_ptr<SrpPackSource> _defaultSource;

@@ -18,7 +18,7 @@ class ImmediatePipeline;
 struct TerrainSubmitParams {
     radray::gpu::GraphicsPipelineState* RegularPipeline{};
     radray::gpu::GraphicsPipelineState* CompactPipeline{};
-    std::span<radray::gpu::ShaderParameterSet* const> ParameterSets;
+    std::span<radray::gpu::ShaderParameterSet* const> ParameterSets{};
     radray::RDGBufferSlice InstanceSlice{};
     radray::RDGBufferSlice IndirectSlice{};
     bool UseIndirect{};
@@ -34,7 +34,7 @@ bool SubmitTerrainDrawBatches(
 
 class TerrainView final {
 public:
-    radray::RDGBufferHandle Constants(radray::RDGBuilder& graph, uint32_t width, uint32_t height);
+    radray::RDGBufferHandle Constants(radray::RDGBuilder& graph, uint32_t width, uint32_t height, bool linearWorld);
     void Import(radray::RDGBuilder& graph);
 
     TerrainViewDrawData* Draws{};
@@ -51,6 +51,7 @@ public:
     uint32_t IndirectLimit{};
     uint32_t AtlasWidth{};
     uint32_t AtlasHeight{};
+    bool LinearConstants{};
 };
 
 class ShaderResourceBindings;
@@ -90,6 +91,7 @@ public:
     radray::RDGBufferSlice IndirectSlice{};
     radray::array<radray::gpu::ShaderParameterSet*, 3> ParameterSets{};
     bool Active{};
+    bool LinearWorld{};
 
 private:
     std::span<const radray::gpu::TextureFormat> _colors;

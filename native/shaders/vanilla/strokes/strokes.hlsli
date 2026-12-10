@@ -74,7 +74,7 @@ Pixel VSMain(
 #endif
 #endif
     output.position = lcTargetClip(output.position);
-    output.color = input.color;
+    output.color = mcWorldColor(input.color);
     return output;
 }
 

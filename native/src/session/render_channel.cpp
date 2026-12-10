@@ -161,10 +161,11 @@ void RenderChannel::WakeWorker() {
 
 bool RenderChannel::Barrier(std::function<bool()> task) {
     if (IsInline()) return task();
+    auto& state = *_state;
     State::BarrierSlot slot{&task, false};
-    _state->BarrierSlotPtr.store(&slot, std::memory_order_release);
-    _state->Wake->Signal();
-    WaitUntil([&] { return !_state->BarrierSlotPtr.load(std::memory_order_acquire); });
+    state.BarrierSlotPtr.store(&slot, std::memory_order_release);
+    state.Wake->Signal();
+    state.Wait([&state] { return !state.BarrierSlotPtr.load(std::memory_order_acquire); }, -1);
     return slot.Result;
 }
 

@@ -36,7 +36,7 @@ struct Draw {
 static_assert(sizeof(Pass) == 32 && sizeof(Draw) == 64);
 
 constexpr bool ValidWireHeader(const Pass& header, size_t length) noexcept {
-    return header.Depth <= 1 && length == sizeof(Pass) + (uint64_t(header.Colors) + header.Depth) * 40 &&
+    return header.Depth <= 3 && length == sizeof(Pass) + (uint64_t(header.Colors) + (header.Depth & 1u)) * 40 &&
            header.Area.X >= 0 && header.Area.Y >= 0 && header.Area.Width && header.Area.Height;
 }
 

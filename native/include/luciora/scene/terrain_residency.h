@@ -407,6 +407,8 @@ private:
     uint64_t _filteredIndicesBytes{}, _compactCutoutBytes{}, _cutoutVertexBytes{};
     bool _cutoutSpaceReady{};
     bool _retireQuadSpace{};
+#ifdef RADRAY_ENABLE_PROFILER
     uint32_t _geometrySampleFrames{};
+#endif
 };
 }  // namespace luciora

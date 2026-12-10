@@ -31,14 +31,14 @@ Pixel VSMain(uint vertex : SV_VertexID) {
     float shade = (flags & 32) ? 1 : shades[direction];
     Pixel output = (Pixel)0;
     output.position = mcClipPosition(position);
-    output.color = CloudColor * float4(shade, shade, shade, 1);
+    output.color = mcWorldColor(CloudColor) * float4(shade, shade, shade, 1);
     output.fogDistance.x = length(position);
     return output;
 }
 
 [shader("pixel")]
 MC_PHASE_TARGET PSMain(Pixel input) MC_PHASE_SEMANTIC {
-    float4 color = input.color;
+    float4 color = mcWorldColor(input.color);
 #if PHASE != BOUNDS
     color.a *= 1 - linearFogValue(input.fogDistance.x, 0, FogCloudsEnd);
 #endif

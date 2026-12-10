@@ -12,5 +12,18 @@
   "luciora.presentation.reflexTitle": "NVIDIA Reflex",
   "luciora.presentation.reflex_off": "Off",
   "luciora.presentation.reflex": "On",
-  "luciora.presentation.reflex_boost": "On + Boost"
+  "luciora.presentation.reflex_boost": "On + Boost",
+  "luciora.hdr.settings": "HDR Settings…",
+  "luciora.hdr.requiresUrp": "Switch to the URP render pipeline to enable HDR",
+  "luciora.hdr.mode": "HDR mode: %s",
+  "luciora.hdr.auto": "Auto",
+  "luciora.hdr.off": "Off",
+  "luciora.hdr.scrgb": "scRGB (FP16)",
+  "luciora.hdr.hdr10": "HDR10 (PQ)",
+  "luciora.hdr.status": "Output: %s · System white: %s nits · Display peak: %s nits",
+  "luciora.hdr.unavailable": "System HDR unavailable (output: SDR)",
+  "luciora.hdr.automaticNits": "Auto (%s cd/m²)",
+  "luciora.hdr.hdrPeakNits": "Peak brightness: %s",
+  "luciora.hdr.hdrPaperWhiteNits": "Game paper white: %s",
+  "luciora.hdr.hdrUiNits": "UI brightness: %s"
 }

@@ -46,7 +46,8 @@ struct TerrainBindingGroup {
 class MeshPassResources final {
 public:
     static bool Create(radray::gpu::Device& device, SrpShaderLibrary& library, const MaterialArchetype& terrain,
-                       radray::unique_ptr<MeshPassResources>& output);
+                       radray::unique_ptr<MeshPassResources>& output, bool linearWorld = false);
+    const MeshPassResources* LinearWorld() const;
     std::span<const TerrainBindingGroup> Groups(uint32_t stage) const noexcept;
     bool SupportsWireframe() const noexcept;
     radray::gpu::GraphicsPipelineState* Pipeline(uint32_t stage, bool wireframe, bool compact,
@@ -72,10 +73,13 @@ private:
         Program CompactWire;
     };
 
-    MeshPassResources(SrpShaderLibrary& library, radray::unique_ptr<Objects> objects);
+    MeshPassResources(radray::gpu::Device& device, SrpShaderLibrary& library, const MaterialArchetype& terrain);
     radray::gpu::GraphicsPipelineState* Resolve(Program& program, std::span<const radray::gpu::TextureFormat> colors,
                                                 radray::gpu::TextureFormat depth) const;
+    radray::gpu::Device& _device;
     SrpShaderLibrary& _library;
+    const MaterialArchetype& _terrain;
+    mutable radray::unique_ptr<MeshPassResources> _linear;
 
     radray::unique_ptr<Objects> _objects;
 };

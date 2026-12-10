@@ -26,7 +26,7 @@ Pixel VSMain(BlockVertex input) {
     float3 position = input.position + ModelOffset;
     Pixel output;
     output.position = mcClipPosition(position);
-    output.color = input.color;
+    output.color = mcWorldColor(input.color);
     output.uv = input.uv;
 #if PHASE == FORWARD || PHASE == ACCUMULATE
     output.fogDistance = float2(length(position), max(length(position.xz), abs(position.y)));

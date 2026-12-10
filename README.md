@@ -43,7 +43,32 @@ python tools/native.py package --input-jar "build/libs/luciora-<版本>.jar" `
 | `renderPipeline` | `"luciora:vanilla"` | 在视频设置的「渲染管线」中选择 Vanilla 或 URP，重启游戏生效。 |
 | `presentationLatency` | `"auto"` | `"auto"` 随垂直同步开启主动等待，目标为两帧。`"low"` 在后端支持时于输入前等待，目标为一帧。`"off"` 关闭主动呈现等待。 |
 | `backBufferCount` | `"auto"` | 默认向 RadRay 请求三张交换链图像，也可填写整数 `2` 或 `3`。驱动决定实际图像数。手动修改此项后重启游戏。 |
+| `hdrMode` | `"auto"` | 可选 `"off"`、`"scrgb"`、`"hdr10"`。URP 在系统支持 HDR 时优先选 scRGB，指定 HDR10 时优先选 PQ。首选不可用时试另一种 HDR 格式，最后回退 SDR。Vanilla 始终以 8-bit SDR 呈现。 |
+| `hdrPeakNits` | `"auto"` | 取显示器峰值，缺失时取 1000。手动范围 400–4000 nits，滑块步长 50。 |
+| `hdrPaperWhiteNits` | `"auto"` | 取系统 SDR 白点，缺失时取 203，并限制在有效峰值内。手动范围 80–500 nits，滑块步长 10。 |
+| `hdrUiNits` | `"auto"` | 跟随场景纸白，自动档最高 203 nits。手动范围 80–400 nits，滑块步长 10。 |
+
+在视频设置的「HDR 设置…」中可以直接观察当前输出格式、系统白点和面板峰值。世界内打开该页会保留清晰的游戏背景。四项设置在后续呈现时生效，启动参数 `-Dluciora.presentation.<字段>=<值>` 可分别锁定对应控件。
+
+URP 对颜色图集和光照贴图使用 sRGB 采样视图，将顶点染色、雾和天空颜色转入线性 Rec.709。手部和近景特效在世界结算前绘制。显示映射按最亮通道统一压缩 RGB，高光随压缩轻微去饱和。HDR 上限取峰值亮度与场景纸白的比值。SDR 的平滑压缩从线性亮度 0.8 开始，为高光保留层次。
+
+HDR 游玩帧同时生成持久的 RGBA8 SDR 镜像与瞬态浮点世界颜色，UI 独立按界面亮度合成。菜单模糊或外部滤镜覆写镜像时，该帧改为按界面亮度呈现完整镜像。F2、全景图和 Tracy 直接读取四字节 SDR 像素。自定义 `luciora:output` 的 `OutputSizes` 以实际输出尺寸执行缩放，后续由内置呈现步骤处理显示编码。
 
 设备诊断中的 `Presentation request` 显示 Luciora 请求的设置。支持呈现日志的 RadRay 会在交换链配置生效后输出 `SurfacePresenter: backend=` INFO 行。D3D12 记录同步间隔和撕裂标志，Vulkan 记录实际呈现模式。两者都记录等待机制、主动排队上限和实际图像数。`wait=unavailable` 表示本次请求的 Vulkan 呈现等待不可用，`queueLimit=0` 表示主动等待关闭或不可用。跑图结果 `summary.json` 的 `client.presentationApplied` 取路线开始时最近一次后端日志，有记录才写入。
+
+### HDR 跑图实测（2026-12-10）
+
+使用同一份 Newisle 1.3.1 存档原地测试，固定晴天、正午，视距 32 区块。Windows D3D12、RTX 4080、1920 × 1080、Release，关闭垂直同步与 profiler。每组预热 90 秒后跑同一条 60 秒路线，各采样一次。变更前基线为 Luciora `f06ca54` 与 RadRay `209f371`，基线同样应用了关闭 profiler 所需的地形计数器编译修正。
+
+| 管线与呈现 | 帧间隔 P50 / P95（ms） | GPU 帧耗时 P50 / P95（ms） | 采样专用显存（MiB） |
+| --- | ---: | ---: | ---: |
+| 变更前 Vanilla SDR | 2.752 / 6.174 | 0.863 / 1.117 | 1595.8 |
+| Vanilla SDR | 2.698 / 5.729 | 0.869 / 1.076 | 1595.8 |
+| URP SDR | 2.753 / 5.852 | 0.891 / 1.105 | 1595.9 |
+| URP scRGB | 2.737 / 5.977 | 0.936 / 1.146 | 1685.1 |
+
+相对 URP SDR，scRGB 的 GPU 帧耗时 P50 增加 0.045 ms，采样专用显存增加 89.3 MiB。该次 scRGB 呈现的场景纸白为 280 nits，面板峰值为 408.76 nits，界面亮度为 203 nits。
+
+同一 RTX 4080 上，固定暗角后的 10 个 Vanilla 场景在 D3D12 和 Vulkan 上共 20 张截图，逐像素复现了变更前 Luciora 的图像。与 Minecraft 原版 Vulkan 参考比较，20 张均通过 `tools/validate_visual.py --enforce-gate`，共有 51 个像素的通道值有差异。Vulkan 最大通道差为 1，D3D12 雨景边缘最大为 21（8-bit）。
 
 Luciora 采用 MIT 许可证。

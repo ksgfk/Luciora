@@ -597,7 +597,7 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, 0, 12);
         entry.set(JAVA_INT, 4, size);
         entry.set(JAVA_INT, 8, count);
-        entry.set(JAVA_INT, 12, depth);
+        entry.set(JAVA_INT, 12, depth | (LucioraGpuDevice.VIEW_MODEL.isBound() ? 2 : 0));
         var area = desc.renderArea();
         entry.set(JAVA_INT, 16, area.x());
         entry.set(JAVA_INT, 20, area.y());

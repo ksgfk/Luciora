@@ -34,6 +34,14 @@ public final class LucioraHarnessBridge {
         return !isLucioraLoaded() || LucioraCoreBridge.isTerrainReady();
     }
 
+    public static Object displayStatus() {
+        return isLucioraLoaded() ? LucioraCoreBridge.displayStatus() : null;
+    }
+
+    public static void openHdrSettings() {
+        LucioraCoreBridge.openHdrSettings();
+    }
+
     public static String activeBackendName() {
         return isLucioraLoaded() ? LucioraCoreBridge.activeBackendName() : "vulkan";
     }

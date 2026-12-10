@@ -132,6 +132,7 @@ class NativeWindowSurfaceTest {
         int width, height;
         PresentMode mode;
         private boolean wasHidden;
+        boolean displayChanged;
         Output(Window window, NativeRenderer renderer, int width, int height, PresentMode mode) {
             this.window = window;
             this.renderer = renderer;
@@ -152,6 +153,10 @@ class NativeWindowSurfaceTest {
             flags |= visible ? NativeRenderer.SurfaceState.VISIBLE : NativeRenderer.SurfaceState.HIDDEN;
             if (visible && wasHidden && window.surface.type() == NativeSurface.Type.WAYLAND)
                 flags |= NativeRenderer.SurfaceState.RECREATE;
+            if (visible && displayChanged) {
+                flags |= NativeRenderer.SurfaceState.DISPLAY_CHANGED;
+                displayChanged = false;
+            }
             wasHidden = !visible;
             return new NativeRenderer.SurfaceState(width, height, flags);
         }
@@ -254,6 +259,21 @@ class NativeWindowSurfaceTest {
                             awaitPresentation(window, renderer, chain);
                         }
                     resizeWithPresentsInFlight(window, renderer, chain);
+                    assertEquals(0, renderer.displayStatus().outputMode());
+                    renderer.setActiveWorldRenderer("luciora:urp");
+                    for (int mode : new int[] {1, 2, 3, 0}) {
+                        renderer.setHdrConfig(mode, 600, 200, 120);
+                        chain.displayChanged = true;
+                        awaitPresentation(window, renderer, chain);
+                        var status = renderer.displayStatus();
+                        assertEquals(600f, status.effectivePeakNits());
+                        assertEquals(200f, status.effectivePaperWhiteNits());
+                        assertEquals(120f, status.effectiveUiNits());
+                        assertTrue(status.outputMode() >= 0 && status.outputMode() <= 2);
+                        if (!status.hdrSupported() || mode == 0)
+                            assertEquals(0, status.outputMode());
+                    }
+                    renderer.setActiveWorldRenderer("luciora:vanilla");
                     boolean wayland = window.surface.type() == NativeSurface.Type.WAYLAND;
                     window.hide();
                     assertFalse(NativeTestSupport.blit(renderer, chain));

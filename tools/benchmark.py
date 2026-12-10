@@ -26,7 +26,7 @@ DEFAULTS = {
     'renderDistance': 32, 'simulationDistance': 8, 'jfrEnabled': False, 'terrainSubmission': 'auto',
     'vsync': False, 'maxFps': 260, 'presentationLatency': 'auto',
     'vanillaTerrainTiming': False,
-    'profilerEnabled': False, 'renderer': 'luciora', 'renderPipeline': None, 'commands': [], 'clearBenchmarkEntities': False, 'screen': 'none', 'oit': False, 'playerMode': 'spectator',
+    'profilerEnabled': False, 'renderer': 'luciora', 'renderPipeline': None, 'hdrMode': 'auto', 'commands': [], 'clearBenchmarkEntities': False, 'screen': 'none', 'oit': False, 'playerMode': 'spectator',
 }
 PATH_KEYS = ('tracyCapture', 'world', 'optionsFile', 'outputDir')
 
@@ -134,6 +134,8 @@ def load_config(path, capture_override=None, *, profiler_override=None, renderer
         raise ValueError('terrainSubmission must be auto, direct or indirect')
     if config['presentationLatency'] not in ('auto', 'low', 'off', 'reflex', 'reflex_boost'):
         raise ValueError('presentationLatency must be auto, low, off, reflex or reflex_boost')
+    if config['hdrMode'] not in ('auto', 'off', 'scrgb', 'hdr10'):
+        raise ValueError('hdrMode must be auto, off, scrgb or hdr10')
     if config['renderPipeline'] == 'luciora:modern':
         config['renderPipeline'] = 'luciora:urp'
     if config['renderPipeline'] not in (None, 'luciora:vanilla', 'luciora:urp'):
@@ -215,6 +217,7 @@ def build_benchmark_command(spec, config, session, run, *, classpath_argfile=Non
         extra_system_properties['luciora.benchmark.vanillaTerrainTiming'] = 'true'
     if is_luciora:
         # Explicit benchmark policies include the generic one-frame queue on Reflex-capable GPUs.
+        extra_system_properties['luciora.presentation.hdrMode'] = config.get('hdrMode', 'auto')
         extra_system_properties['luciora.presentation.latency'] = config.get('presentationLatency', 'auto')
     extra_program_args = ['--gameDir', str(run), '--username', 'LucioraTest', '--quickPlaySingleplayer', 'benchmark']
     backend = 'LUCIORA_' + config['backend'].upper() if is_luciora else 'VULKAN'

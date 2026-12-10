@@ -197,12 +197,14 @@ add_library(luciora_world STATIC
     src/scene/mesh_pass.cpp
     src/scene/static_geometry_registry.cpp
     src/scene/terrain_draw.cpp
+    src/scene/world_color.cpp
     src/scene/terrain_feature.cpp
     src/scene/terrain_residency.cpp
     src/scene/world_features.cpp
     src/pipeline/data_driven_blit_pass.cpp
     src/pipeline/frame_blackboard.cpp
     src/pipeline/immediate_draw.cpp
+    src/tape/output_pass.cpp
     src/pipeline/immediate_pass.cpp
     src/pipeline/scriptable_renderer.cpp
     src/pipeline/urp_renderer.cpp
@@ -213,7 +215,6 @@ add_library(luciora_world STATIC
 target_link_libraries(luciora_world PUBLIC luciora_shader)
 add_library(luciora_tape STATIC
     src/tape/command_tape.cpp
-    src/tape/output_pass.cpp
 )
 target_link_libraries(luciora_tape PUBLIC luciora_world)
 add_library(luciora_session STATIC
@@ -310,18 +311,26 @@ target_compile_features(luciora_shader_pack PRIVATE cxx_std_20)
 target_compile_options(luciora_shader_pack PRIVATE ${luciora_warnings})
 set_target_properties(luciora_shader_pack PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(LUCIORA_BUILD_TESTS)
-    set(legacy_output "${CMAKE_CURRENT_BINARY_DIR}/generated/legacy_output.lcsp")
-    add_custom_command(OUTPUT "${legacy_output}"
-        COMMAND luciora_shader_pack --root "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders"
-            --include "${CMAKE_CURRENT_SOURCE_DIR}/shaders" --include "${RADRAY_SOURCE_DIR}/shaderlib"
-            --descriptor "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/output.shader.json"
-            --output "${legacy_output}" --standalone luciora:output
-        DEPENDS luciora_shader_pack ${shader_worker_target} "${CMAKE_CURRENT_BINARY_DIR}/bin/${dxc_name}" tests/shaders/ui/output.hlsl
-            shaders/ui/output.shader.json shaders/screen.hlsli "${RADRAY_SOURCE_DIR}/shaderlib/core/platform.hlsli"
-        VERBATIM)
-    add_custom_target(luciora_legacy_output DEPENDS "${legacy_output}")
-    add_dependencies(test_luciora_terrain luciora_legacy_output)
-    target_compile_definitions(test_luciora_terrain PRIVATE
-        LUCIORA_LEGACY_OUTPUT_PATH="${legacy_output}")
+    foreach(fixture IN ITEMS legacy scaled)
+        if(fixture STREQUAL "legacy")
+            set(source output)
+        else()
+            set(source scaled)
+        endif()
+        set(pack "${CMAKE_CURRENT_BINARY_DIR}/generated/${fixture}_output.lcsp")
+        add_custom_command(OUTPUT "${pack}"
+            COMMAND luciora_shader_pack --root "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders"
+                --include "${CMAKE_CURRENT_SOURCE_DIR}/shaders" --include "${RADRAY_SOURCE_DIR}/shaderlib"
+                --descriptor "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ui/${source}.shader.json"
+                --output "${pack}" --standalone luciora:output
+            DEPENDS luciora_shader_pack ${shader_worker_target} "${CMAKE_CURRENT_BINARY_DIR}/bin/${dxc_name}"
+                tests/shaders/ui/${source}.hlsl tests/shaders/ui/${source}.shader.json tests/shaders/ui/overlay.hlsl shaders/screen.hlsli
+                "${RADRAY_SOURCE_DIR}/shaderlib/core/platform.hlsli"
+            VERBATIM)
+        add_custom_target(luciora_${fixture}_output DEPENDS "${pack}")
+        add_dependencies(test_luciora_terrain luciora_${fixture}_output)
+        string(TOUPPER "${fixture}" fixture_upper)
+        target_compile_definitions(test_luciora_terrain PRIVATE LUCIORA_${fixture_upper}_OUTPUT_PATH="${pack}")
+    endforeach()
     target_include_directories(test_luciora_terrain PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 endif()

@@ -12,6 +12,8 @@ class DataDrivenBlitPass final {
 public:
     static std::optional<DataDrivenBlitPass> Decode(std::span<const radray::byte> payload, lc_renderer* owner,
                                                     std::pmr::memory_resource& memory, const SrpShaderLibrary* registrations);
+    const lc_texture* Destination() const noexcept;
+    bool Samples(const lc_texture* texture) const noexcept;
     void AddPass(radray::RDGBuilder& graph, FrameTextureImports& imports, SrpShaderLibrary& library) const;
 
 private:

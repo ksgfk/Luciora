@@ -1,0 +1,82 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 180,
+      "z": 6.5,
+      "yaw": 180,
+      "pitch": 10
+    },
+    "oit": false,
+    "gameTime": 23000,
+    "animationMillis": 10000,
+    "rain": 0,
+    "thunder": 0,
+    "wireframe": false,
+    "recordDisplay": true,
+    "hideHud": false,
+    "onFire": false
+  },
+  "scenes": [
+    {
+      "name": "sunrise-lava-hand",
+      "commands": [
+        "weather clear",
+        "time set 23000",
+        "gamemode creative",
+        "fill -6 178 -6 6 178 8 minecraft:stone",
+        "fill -2 179 -5 0 179 0 minecraft:lava",
+        "fill 1 179 -4 2 180 -3 minecraft:glowstone",
+        "fill -4 180 -4 -3 182 -3 minecraft:oak_leaves[persistent=true]",
+        "item replace entity @s hotbar.0 with minecraft:glowstone",
+        "tick freeze"
+      ]
+    },
+    {
+      "name": "first-person-fire",
+      "onFire": true
+    },
+    {
+      "name": "hdr-auto",
+      "screen": "hdr"
+    },
+    {
+      "name": "hdr-off",
+      "screen": "hdr",
+      "hdrControls": [
+        1,
+        0.25,
+        0.5,
+        0.75
+      ]
+    },
+    {
+      "name": "hdr-scrgb",
+      "screen": "hdr",
+      "hdrControls": [
+        1,
+        0.15,
+        0.35,
+        0.45
+      ]
+    },
+    {
+      "name": "hdr-pq",
+      "screen": "hdr",
+      "hdrControls": [
+        1,
+        0.6,
+        0.7,
+        0.25
+      ]
+    },
+    {
+      "name": "hdr-pause",
+      "screen": "pause"
+    },
+    {
+      "name": "hdr-inventory",
+      "screen": "inventory"
+    }
+  ]
+}

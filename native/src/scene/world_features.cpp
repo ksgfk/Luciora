@@ -36,6 +36,7 @@ bool ShaderResourceBindings::Decode(
     }
     auto* handle = ResolveHandle(owner, pipelineId);
     Pipeline = handle ? (selected ? selected : handle->Impl.get()) : nullptr;
+    if (Pipeline && targets.LinearWorld) Pipeline = Pipeline->LinearWorldProgram();
     if (!Pipeline || !Pipeline->ResolveProgram() || Pipeline->Program->DrawBasesLayout || !Pipeline->Accepts(targets)) return false;
     Targets = &targets;
     Scissor = scissorRect;

@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include <luciora/pipeline/raster_records.h>
+#include <luciora/tape/output_pass.h>
 
 namespace luciora {
 RasterPassPlan* RasterPassPlan::Decode(
@@ -22,20 +23,25 @@ RasterPassPlan* RasterPassPlan::Decode(
     static_assert(sizeof(Wire) == 40);
     wire::Pass header{};
     if (!wire::ReadRasterHeader(record, header) || header.Colors > maxColors) return nullptr;
+    const bool viewModel = (header.Depth & 2u) != 0;
+    header.Depth &= 1u;
     radray::InlineVector<Target, 9> attachments;
     for (uint32_t i = 0; i < header.Colors + header.Depth; ++i) {
         Wire wire{};
         std::memcpy(&wire, record.data() + sizeof(header) + i * sizeof(Wire), sizeof(wire));
         attachments.push_back({{wire.Id, wire.Mip, wire.Layer}, wire.Clear, wire.Value});
     }
-    return Create(memory, owner, header.Area, {attachments.data(), header.Colors},
-                  header.Depth ? &attachments.back() : nullptr, world);
+    auto* pass = Create(memory, owner, header.Area, {attachments.data(), header.Colors},
+                        header.Depth ? &attachments.back() : nullptr, world);
+    if (pass) pass->_viewModel = viewModel;
+    return pass;
 }
 
 RasterPassPlan* RasterPassPlan::Create(
     std::pmr::memory_resource& memory, lc_renderer* owner, radray::Rect area,
-    std::span<const Target> colors, const Target* depth, bool world, std::string_view name) {
+    std::span<const Target> colors, const Target* depth, bool world, std::string_view name, bool linearWorld) {
     auto* result = FrameArray<RasterPassPlan>(memory, 1).data();
+    result->_memory = &memory;
     result->_name = name;
     result->_area = area;
     result->_colors = FrameArray<Attachment>(memory, colors.size());
@@ -77,7 +83,7 @@ RasterPassPlan* RasterPassPlan::Create(
     if (depth && !bind(*depth, result->_depth, true)) return nullptr;
     if (area.X < 0 || area.Y < 0 || !area.Width || !area.Height ||
         uint64_t(area.X) + area.Width > result->_width || uint64_t(area.Y) + area.Height > result->_height) return nullptr;
-    result->_targets = {formats, world, result->_width, result->_height};
+    result->_targets = {formats, world, result->_width, result->_height, OverlayBlend::None, linearWorld};
     return result;
 }
 
@@ -187,6 +193,98 @@ void RasterPassPlan::Measure(lc_frame_metrics& metrics) const {
     }
 }
 
+bool RasterPassPlan::Samples(const lc_texture* texture) const noexcept {
+    return std::ranges::any_of(_commands, [texture](const RasterOp& op) {
+        const auto* draw = op.Get<ImmediateDraw>();
+        return draw && draw->Samples(texture);
+    });
+}
+
+bool RasterPassPlan::RetargetViewModel(LocalColor& scene) {
+    if (!_viewModel || !CanReplayOverlay() || Samples(_colors[0].Texture)) return false;
+    for (const auto& op : _commands) {
+        const auto* draw = op.Get<ImmediateDraw>();
+        if (draw && !draw->PrepareLinearWorld()) return false;
+    }
+    for (const auto& op : _commands)
+        if (auto* draw = op.Get<ImmediateDraw>()) draw->SelectLinearWorld();
+    _colors[0] = {};
+    _colors[0].Local = &scene;
+    _targets.Formats = {&scene.Descriptor.Format, 1};
+    _targets.World = _targets.LinearWorld = true;
+    _name = "UrpViewModel";
+    return true;
+}
+
+bool RasterPassPlan::CanReplayOverlay() const noexcept {
+    return _colors.size() == 1 && !_colors[0].Clear && !_colors[0].Mip && !_colors[0].Layer &&
+           std::ranges::all_of(_commands, [](const RasterOp& op) { return op.Get<ImmediateDraw>() || op.Get<uint32_t>(); });
+}
+
+void RasterPassPlan::ReplayOverlay(radray::RDGBuilder& graph, FrameTextureImports& imports, const FrameTimestamps& timestamps,
+                                   SrpShaderLibrary& shaders, LocalColor& world, LocalColor& ui) {
+    auto& memory = *_memory;
+    auto replay = [&](std::span<RasterOp> commands, LocalColor* target, OverlayBlend mode) {
+        auto* pass = FrameArray<RasterPassPlan>(memory, 1).data();
+        *pass = *this;
+        pass->_commands = commands;
+        pass->_colors = FrameArray<Attachment>(memory, 1);
+        pass->_colors.front() = _colors.front();
+        if (target) {
+            pass->_name = "HDR overlay";
+            pass->_colors.front() = {};
+            pass->_colors.front().Local = target;
+            pass->_targets.Formats = {&target->Descriptor.Format, 1};
+            pass->_targets.Overlay = mode;
+            pass->_containsTimestamp = false;
+            pass->_commands = FrameArray<RasterOp>(memory, commands.size());
+            for (size_t i = 0; i < commands.size(); ++i)
+                pass->_commands[i] = RasterOp(commands[i].Get<ImmediateDraw>()->Clone(pass->_targets));
+        }
+        pass->Replay(graph, imports, timestamps, {}, {});
+    };
+    if (_depth.Clear) {
+        auto* clear = FrameArray<RasterPassPlan>(memory, 1).data();
+        *clear = *this;
+        clear->_commands = {};
+        clear->_containsTimestamp = false;
+        clear->Replay(graph, imports, timestamps, {}, {});
+        _depth.Clear = false;
+    }
+    auto remaining = _commands;
+    while (!remaining.empty()) {
+        const auto* draw = remaining.front().Get<ImmediateDraw>();
+        if (!draw) {
+            replay(remaining.first(1), nullptr, OverlayBlend::None);
+            remaining = remaining.subspan(1);
+            continue;
+        }
+        const auto mode = draw->OverlayMode();
+        size_t count = 1;
+        while (!draw->WritesDepth() && count < remaining.size() && remaining[count].Get<ImmediateDraw>() && !remaining[count].Get<ImmediateDraw>()->WritesDepth() && remaining[count].Get<ImmediateDraw>()->OverlayMode() == mode)
+            ++count;
+        const auto group = remaining.first(count);
+        remaining = remaining.subspan(count);
+        if (!ui.Handle.IsValid() && mode != OverlayBlend::Attenuate) {
+            ui.Handle = graph.CreateTexture(ui.Descriptor);
+            graph.AddClearColor(ui.Handle, {});
+        }
+        if (mode == OverlayBlend::Attenuate) replay(group, &world, mode);
+        if (mode == OverlayBlend::CrosshairMask) {
+            auto* mask = FrameArray<LocalColor>(memory, 1).data();
+            mask->Descriptor = ui.Descriptor;
+            mask->Handle = graph.CreateTexture(mask->Descriptor);
+            graph.AddClearColor(mask->Handle, {});
+            replay(group, mask, mode);
+            replay(group, nullptr, OverlayBlend::None);
+            OutputPassResources::AddCrosshair(graph, shaders, imports.Import(_colors[0].Texture), mask->Handle, ui.Handle);
+        } else {
+            if (ui.Handle.IsValid()) replay(group, &ui, mode);
+            replay(group, nullptr, OverlayBlend::None);
+        }
+    }
+}
+
 void RasterPassPlan::Replay(
     radray::RDGBuilder& graph,
     FrameTextureImports& imports,
@@ -238,10 +336,10 @@ void RasterPassPlan::Replay(
             uint32_t zone = UINT32_MAX;
             for (const auto& command : data.Pass->_commands) {
                 if (profile) {
-                    constexpr const char* names[]{"Luciora.GPU.Solid.Ns", "Luciora.GPU.Cutout.Ns", "Luciora.GPU.Translucent.Ns",
-                                                  "Luciora.GPU.OitBoundsTerrain.Ns", "Luciora.GPU.OitTransmittanceTerrain.Ns", "Luciora.GPU.OitAccumulateTerrain.Ns"};
+                    constexpr const char* kNames[]{"Luciora.GPU.Solid.Ns", "Luciora.GPU.Cutout.Ns", "Luciora.GPU.Translucent.Ns",
+                                                   "Luciora.GPU.OitBoundsTerrain.Ns", "Luciora.GPU.OitTransmittanceTerrain.Ns", "Luciora.GPU.OitAccumulateTerrain.Ns"};
                     const auto* terrain = command.Get<TerrainFeature>();
-                    const char* name = terrain ? names[terrain->Stage] : (data.Pass->_name == "VanillaOpaquePass" ? "Luciora.GPU.OpaqueFeatures.Ns" : "Luciora.GPU.OitOther.Ns");
+                    const char* name = terrain ? kNames[terrain->Stage] : (data.Pass->_name == "VanillaOpaquePass" ? "Luciora.GPU.OpaqueFeatures.Ns" : "Luciora.GPU.OitOther.Ns");
                     if (name != previous) {
                         data.Queries->EndWorldZone(*encoder.GetCommandBuffer(), zone);
                         zone = data.Queries->BeginWorldZone(*encoder.GetCommandBuffer(), name);
@@ -325,16 +423,18 @@ void RasterPassPlan::Replay(
 RasterPassPlan::TargetView RasterPassPlan::Color(uint32_t slot) const noexcept {
     if (slot >= _colors.size()) return {};
     const auto& color = _colors[slot];
-    return {color.Texture, color.Mip, color.Layer};
+    return {color.Texture, color.Mip, color.Layer,
+            color.Clear && color.Texture && !color.Mip && !color.Layer && color.Texture->Desc.MipLevels == 1 && color.Texture->Desc.ArrayLayers == 1 &&
+                _area.Width == color.Texture->Desc.Width && _area.Height == color.Texture->Desc.Height};
 }
 
 RasterPassPlan::TargetView RasterPassPlan::Depth() const noexcept { return {_depth.Texture, _depth.Mip, _depth.Layer}; }
 
-bool RasterPassPlan::HasClear() const noexcept {
-    for (const auto& color : _colors)
-        if (color.Clear) return true;
-    return _depth.Clear;
+bool RasterPassPlan::WritesColor(const lc_texture* texture) const noexcept {
+    return std::ranges::any_of(_colors, [texture](const Attachment& color) { return color.Texture == texture; });
 }
+
+uint32_t RasterPassPlan::ColorCount() const noexcept { return static_cast<uint32_t>(_colors.size()); }
 
 void RasterPassPlan::LoadAttachments() noexcept {
     for (auto& color : _colors) color.Clear = false;

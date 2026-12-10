@@ -44,6 +44,7 @@ import java.util.function.Supplier;
 import net.minecraft.client.renderer.LevelRenderer;
 import org.slf4j.LoggerFactory;
 public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
+    public static final ScopedValue<Boolean> VIEW_MODEL = ScopedValue.newInstance();
     private final LucioraGpuDeviceBackend backend;
     private final LucioraPrograms programs;
     private final ShaderPackResources shaderPacks;
@@ -86,6 +87,35 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
 
     private final Path gameDirectory;
     private final String startupRenderPipeline;
+    private boolean hdrPipeline;
+    private LucioraConfig.HdrSettings hdr;
+
+    public boolean supportsHdrPipeline() {
+        return hdrPipeline;
+    }
+    public LucioraConfig.HdrSettings hdrSettings() {
+        return hdr;
+    }
+    private void applyHdr(LucioraConfig.HdrSettings settings) {
+        nativeRenderer().setHdrConfig(settings.mode().ordinal(), settings.peak(), settings.paper(), settings.ui());
+        hdr = settings;
+    }
+    public void setHdrMode(LucioraConfig.HdrMode mode) {
+        applyHdr(new LucioraConfig.HdrSettings(mode, hdr.peak(), hdr.paper(), hdr.ui()));
+        try {
+            LucioraConfig.saveHdrMode(gameDirectory, mode);
+        } catch (IOException failure) {
+            LoggerFactory.getLogger("luciora").warn("Cannot save HDR mode", failure);
+        }
+    }
+    public void setHdrLuminance(LucioraConfig.HdrLuminance control, int nits) {
+        applyHdr(hdr.with(control, nits));
+        try {
+            LucioraConfig.saveHdrLuminance(gameDirectory, control, nits);
+        } catch (IOException failure) {
+            LoggerFactory.getLogger("luciora").warn("Cannot save {}", control.field, failure);
+        }
+    }
     private String preferredRenderPipeline;
     private final WorldResources terrain;
     public String preferredRenderPipeline() {
@@ -153,6 +183,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     public void setActiveWorldRenderer(String id) {
         encoder.submit();
         backend.renderer.setActiveWorldRenderer(id);
+        hdrPipeline = "luciora:urp".equals(id);
     }
     public NativeEnvironment.Backend backend() {
         return backend.runtime.backend();
@@ -214,11 +245,13 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
                      Supplier<WorldResources> worldResources, LucioraConfig config) {
         this.gameDirectory = gameDirectory;
         startupRenderPipeline = config.renderPipeline();
+        hdrPipeline = "luciora:urp".equals(startupRenderPipeline);
         preferredRenderPipeline = startupRenderPipeline;
         activePacks = ShaderPackReloader.Snapshot.of(List.of(renderer.initialSrpPack()));
         programs = new LucioraPrograms(gameDirectory, runtime.environment(), activePacks);
         shaderPacks = new ShaderPackResources(runtime.environment(), gameDirectory);
         backend = new LucioraGpuDeviceBackend(runtime, renderer, debug, config);
+        applyHdr(config.hdr());
         terrain = worldResources == null ? null : worldResources.get();
         encoder = new FrontendCommandEncoder(null, backend, backend.encoder) {
             @Override

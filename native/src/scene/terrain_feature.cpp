@@ -1,4 +1,5 @@
 #include <luciora/scene/terrain_feature.h>
+#include <luciora/scene/world_color.h>
 
 #include <algorithm>
 #include <bit>
@@ -77,20 +78,22 @@ bool SubmitTerrainDrawBatches(
     return encoder.IsValid();
 }
 
-radray::RDGBufferHandle TerrainView::Constants(radray::RDGBuilder& graph, uint32_t width, uint32_t height) {
-    if (width == AtlasWidth && height == AtlasHeight) return ConstantsBuffer;
+radray::RDGBufferHandle TerrainView::Constants(radray::RDGBuilder& graph, uint32_t width, uint32_t height, bool linearWorld) {
+    if (width == AtlasWidth && height == AtlasHeight && linearWorld == LinearConstants) return ConstantsBuffer;
     AtlasWidth = width;
     AtlasHeight = height;
+    LinearConstants = linearWorld;
     struct Source {
         const lc_terrain_view_desc* Parameters;
         uint32_t Width;
         uint32_t Height;
+        bool Linear;
     };
     ConstantsBuffer = graph.CreateDynamicBuffer(
         {.MaxSize = 256, .Usage = radray::gpu::BufferUse::CBuffer},
         radray::RDGUploadSource::Generated(
             256,
-            Source{&Frame.Parameters, width, height},
+            Source{&Frame.Parameters, width, height, linearWorld},
             +[](const Source& source, radray::RDGUploadWriteContext& ctx) noexcept {
                 struct ConstantsData {
                     float Projection[16];
@@ -111,6 +114,7 @@ radray::RDGBufferHandle TerrainView::Constants(radray::RDGBuilder& graph, uint32
                 data.Block[3] = (p.flags & LC_FRAME_RGSS) != 0;
                 std::copy_n(p.camera_fraction, 3, data.Fraction);
                 std::copy_n(p.fog_color, 4, data.Fog);
+                if (source.Linear) DecodeWorldRgb(data.Fog);
                 std::copy_n(p.fog_distances, 4, data.Distances);
                 data.Atlas[0] = float(source.Width);
                 data.Atlas[1] = float(source.Height);
@@ -187,6 +191,7 @@ bool TerrainFeature::Decode(std::pmr::memory_resource& memory, const lc_world_te
     View = &views[terrain.view_index];
     Stage = stage;
     _colors = targets.Formats;
+    LinearWorld = targets.LinearWorld;
     Scissor = {scissor.x, scissor.y, scissor.width, scissor.height};
     const lc_world_terrain_sampler* materials[]{&terrain.atlas, &terrain.light};
     for (uint32_t i = 0; i < 2; ++i) {
@@ -247,7 +252,7 @@ void TerrainFeature::Import(radray::RDGBuilder& graph, FrameTextureImports& impo
         FrameConstants = View->Constants(
             graph,
             std::max(1u, atlas.Image->Desc.Width >> atlas.Sampling.base_mip),
-            std::max(1u, atlas.Image->Desc.Height >> atlas.Sampling.base_mip));
+            std::max(1u, atlas.Image->Desc.Height >> atlas.Sampling.base_mip), LinearWorld && !Compat);
     }
     if (Compat) {
         Compat->Import(graph, imports);
@@ -311,11 +316,13 @@ bool TerrainFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
         Active = true;
         return true;
     }
-    RegularPipeline = hasRegular ? View->Mesh->Pipeline(Stage, View->Draws->Wireframe, false, _colors, depth) : nullptr;
-    CompactPipeline = hasCompact ? View->Mesh->Pipeline(Stage, View->Draws->Wireframe, true, _colors, depth) : nullptr;
+    const auto* mesh = LinearWorld ? View->Mesh->LinearWorld() : View->Mesh;
+    if (!mesh) return false;
+    RegularPipeline = hasRegular ? mesh->Pipeline(Stage, View->Draws->Wireframe, false, _colors, depth) : nullptr;
+    CompactPipeline = hasCompact ? mesh->Pipeline(Stage, View->Draws->Wireframe, true, _colors, depth) : nullptr;
     if ((hasRegular && !RegularPipeline) || (hasCompact && !CompactPipeline)) return false;
     auto& device = slot.GetDevice();
-    const auto groups = View->Mesh->Groups(View->Draws->Wireframe && Stage <= Translucent ? Solid : Stage);
+    const auto groups = mesh->Groups(View->Draws->Wireframe && Stage <= Translucent ? Solid : Stage);
     for (uint32_t group = 0; group < groups.size(); ++group) {
         if (!groups[group].Layout) continue;
         radray::InlineVector<radray::TransientParameterBinding, 8> bindings;
@@ -333,7 +340,7 @@ bool TerrainFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
                 radray::gpu::TextureView* view{};
                 if (input == I::Atlas || input == I::Lightmap) {
                     const auto& m = Materials[input == I::Lightmap ? 1 : 0];
-                    view = GetSamplingView(ctx, *m.Image, m.Handle, m.Sampling);
+                    view = GetSamplingView(ctx, *m.Image, m.Handle, m.Sampling, false, LinearWorld);
                 } else {
                     const uint32_t source = input == I::Coeff0 ? 1 : input == I::Coeff1 ? 2
                                                                                         : 0;

@@ -101,8 +101,8 @@ float4 PSMain(PostPixel pixel) : SV_Target0 {
     float3 color = center.rgb * center.a + left.rgb * left.a + right.rgb * right.a + up.rgb * up.a + down.rgb * down.a;
     return float4(color * 0.2, saturate(edge));
 #elif EFFECT == INVERT
-    float3 diffuse = sampleIn(uv).rgb;
-    return float4(lerp(diffuse, 1 - diffuse, InverseAmount), 1);
+    float3 diffuse = saturate(sampleIn(uv).rgb);
+    return float4(lerp(diffuse, 1 - diffuse, saturate(InverseAmount)), 1);
 #elif EFFECT == SPIDERCLIP
     float2 scaled = pixel.scaled;
     float4 blur = BlurSampler.Sample(BlurSamplerState, uv);

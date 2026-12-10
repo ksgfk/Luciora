@@ -11,15 +11,30 @@
 namespace luciora {
 bool ImmediatePipeline::UsesTerrainDrawIds() const noexcept {
     const radray::gpu::VertexBufferLayout logical{1, 32, radray::gpu::VertexStepMode::Instance};
-    return _mode == "luciora:vanilla_compat" && _mask == 1 && std::ranges::find(State.Vertices, logical) != State.Vertices.end();
+    return _mode == "luciora:vanilla_compat" && (_mask & ~kLinearWorld) == 1 && std::ranges::find(State.Vertices, logical) != State.Vertices.end();
 }
 
 bool ImmediatePipeline::SupportsResidentTerrain() const noexcept {
     using Step = radray::gpu::VertexStepMode;
     const radray::gpu::VertexBufferLayout mesh{0, 28, Step::Vertex}, instances{1, 16, Step::Instance};
-    return _mode == "luciora:vanilla_compat" && _mask == 1 && State.Primitive.Topology == radray::gpu::PrimitiveTopology::TriangleList &&
+    return _mode == "luciora:vanilla_compat" && (_mask & ~kLinearWorld) == 1 && State.Primitive.Topology == radray::gpu::PrimitiveTopology::TriangleList &&
            State.Vertices.size() == 2 && std::ranges::find(State.Vertices, mesh) != State.Vertices.end() &&
            (UsesTerrainDrawIds() || std::ranges::find(State.Vertices, instances) != State.Vertices.end());
+}
+
+ImmediatePipeline* ImmediatePipeline::LinearWorldProgram() {
+    if (_linearWorld) return _linearWorld.get();
+    if (!_library || (_mask & kLinearWorld) || !_library->Find(_material, _mode, _mask | kLinearWorld)) return this;
+    auto linear = radray::make_unique<ImmediatePipeline>();
+    linear->State = State;
+    linear->_materialKey.VertexAttributes = _materialKey.VertexAttributes;
+    linear->_library = _library;
+    linear->_material = _material;
+    linear->_mask = _mask | kLinearWorld;
+    linear->_mode = _mode;
+    linear->_variant = _variant;
+    _linearWorld = std::move(linear);
+    return _linearWorld.get();
 }
 
 bool ImmediatePipeline::ResolveProgram() {
@@ -34,6 +49,14 @@ bool ImmediatePipeline::ResolveProgram() {
     auto layout = _library->Layout(*pass, *variant).Release();
     if (!layout) return false;
     auto program = radray::make_unique<RasterProgram>();
+    if ((_mask & kLinearWorld) && _mode != "luciora:vanilla_compat" && _mode != "luciora:immediate") {
+        for (std::string_view name : {"Sampler0", "Sampler1", "Sampler2", "Atlas", "Lightmap", "GlintSampler"}) {
+            // Monochrome glyphs use the red channel as coverage.
+            if (name == "Sampler0" && _variant.find("GLYPH=GRAYSCALE") != _variant.npos) continue;
+            const auto entry = asset->FindBinding(name);
+            if (entry && entry->Kind == radray::gpu::BindingKind::Texture) program->DiffuseTextures.push_back(entry->Reference);
+        }
+    }
     if (_mode != "luciora:immediate" && _mode != "luciora:vanilla_compat") {
         const auto view = asset->FindBinding("PerView");
         if (view && view->Reference.GroupSlot == 0 && view->Kind == radray::gpu::BindingKind::CBuffer && view->Count == 1 &&
@@ -56,7 +79,7 @@ bool ImmediatePipeline::ResolveProgram() {
         for (size_t i = 0; i < program->PointVertices.size(); ++i)
             program->PointVertices[i] = slot(radray::format("LcPointVertex{}", i), radray::gpu::BindingKind::RawBuffer);
     }
-    if (_mode == "luciora:vanilla_compat" && _mask == 1) {
+    if (_mode == "luciora:vanilla_compat" && (_mask & ~kLinearWorld) == 1) {
         const auto frame = asset->FindBinding("LcTerrainFrame");
         if (frame && std::ranges::find(iface->ActiveBindings, frame->Reference) != iface->ActiveBindings.end()) {
             if (frame->Kind != radray::gpu::BindingKind::CBuffer || frame->BufferByteSize != 224 || frame->Count != 1) return false;
@@ -157,7 +180,7 @@ bool ImmediatePipeline::Accepts(const RasterPassTargets& targets) const noexcept
 radray::gpu::GraphicsPipelineState* ImmediatePipeline::Resolve(
     radray::gpu::TextureFormat depthFormat, const RasterPassTargets& targets, bool compactTerrain) {
     for (const auto& entry : _states) {
-        if (entry.CompactTerrain == compactTerrain && entry.Depth == depthFormat && std::ranges::equal(entry.Colors, targets.Formats)) return entry.State;
+        if (entry.CompactTerrain == compactTerrain && entry.Overlay == targets.Overlay && entry.Depth == depthFormat && std::ranges::equal(entry.Colors, targets.Formats)) return entry.State;
     }
     std::optional<radray::gpu::DepthStencilState> depth;
     if (depthFormat != radray::gpu::TextureFormat::UNKNOWN) {
@@ -171,7 +194,25 @@ radray::gpu::GraphicsPipelineState* ImmediatePipeline::Resolve(
             _materialKey.ColorTargets[i].Format = targets.Formats[i];
         _materialKey.DepthStencil = depth;
         radray::gpu::GraphicsPipelineState* state{};
-        if (compactTerrain) {
+        if (targets.Overlay != OverlayBlend::None) {
+            auto key = _materialKey;
+            if (key.DepthStencil) key.DepthStencil->DepthWriteEnable = false;
+            auto& color = key.ColorTargets.front();
+            using radray::gpu::BlendFactor;
+            using radray::gpu::BlendOperation;
+            if (targets.Overlay == OverlayBlend::CrosshairMask) {
+                color.Blend.reset();
+                color.WriteMask = radray::gpu::ColorWrite::All;
+            } else if (targets.Overlay == OverlayBlend::Attenuate) {
+                color.WriteMask = radray::gpu::ColorWrite::Color;
+            } else if (color.Blend) {
+                const bool additive = color.Blend->Color.Dst == BlendFactor::One;
+                color.Blend->Alpha = additive ? radray::gpu::BlendComponent{BlendFactor::Zero, BlendFactor::One, BlendOperation::Add}
+                                              : radray::gpu::BlendComponent{BlendFactor::One, BlendFactor::OneMinusSrcAlpha, BlendOperation::Add};
+                color.WriteMask = radray::gpu::ColorWrite::All;
+            }
+            state = _library->Graphics(key).Get();
+        } else if (compactTerrain) {
             auto key = _materialKey;
             for (auto& stream : key.VertexLayouts)
                 if (stream.Binding == 0) stream.ArrayStride = 24;
@@ -192,6 +233,7 @@ radray::gpu::GraphicsPipelineState* ImmediatePipeline::Resolve(
         if (state) {
             auto& entry = _states.emplace_back();
             entry.CompactTerrain = compactTerrain;
+            entry.Overlay = targets.Overlay;
             entry.Depth = depthFormat;
             entry.Colors.assign(targets.Formats.begin(), targets.Formats.end());
             entry.State = state;

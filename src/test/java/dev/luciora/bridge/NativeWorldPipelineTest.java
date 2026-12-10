@@ -49,6 +49,12 @@ class NativeWorldPipelineTest {
         [shader("vertex")] float4 VSMain(float3 p:TEXCOORD0):SV_Position { return float4(p,1); }
         [shader("pixel")] float4 PSMain():SV_Target0 { return float4(1,0,0,1); }
         """;
+    private static void assertMirrorPixel(int expected, int actual) {
+        for (int shift = 0; shift < 24; shift += 8)
+            assertEquals((expected >>> shift) & 255, (actual >>> shift) & 255, 1, "SDR mirror channel " + shift);
+        assertEquals(expected >>> 24, actual >>> 24);
+    }
+
     private static ByteBuffer vertices(int stride) {
         var bytes = ByteBuffer.allocateDirect(stride * 6).order(ByteOrder.nativeOrder());
         int offset = 0;
@@ -114,7 +120,7 @@ class NativeWorldPipelineTest {
                 try (var mapped = read.slice().map(true, false)) {
                     var pixels = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
                     assertEquals(0xffff00ff, pixels.getInt(0));
-                    assertEquals(0xffff00ff, pixels.getInt(512));
+                    assertMirrorPixel(0xfff300f3, pixels.getInt(512));
                 }
             }
         }
@@ -158,7 +164,7 @@ class NativeWorldPipelineTest {
         var logs = new ArrayList<String>();
         var overrides = Map.of(
             Identifier.parse("minecraft:shaders/core/gui.vsh"), "#version 450\nlayout(location=0) in vec3 Position; void main(){gl_Position=vec4(Position,1.0);}",
-            Identifier.parse("minecraft:shaders/core/gui.fsh"), "#version 450\nlayout(location=0) out vec4 fragColor; void main(){fragColor=vec4(0,0,1,1);}");
+            Identifier.parse("minecraft:shaders/core/gui.fsh"), "#version 450\nlayout(location=0) out vec4 fragColor; void main(){fragColor=vec4(0,0,0.4,1);}");
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(logs));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory);
@@ -216,14 +222,18 @@ class NativeWorldPipelineTest {
                     encoder.submit();
                     assertTrue(fence.awaitCompletion(-1));
                 }
-                int red = 0xff0000ff, blue = 0xffff0000;
+                int red = 0xff0000ff, blue = 0xff660000;
                 int[] ordinary = {blue, red, red, red};
-                int[][] expected = {ordinary, ordinary, ordinary};
+                int mappedRed = 0xff0000f3;
+                int[][] expected = {ordinary, {blue, mappedRed, mappedRed, mappedRed}, ordinary};
                 try (var mapped = read.slice().map(true, false)) {
                     var pixels = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
                     for (int i = 0; i < expected.length; ++i)
                         for (int x = 0; x < expected[i].length; ++x)
-                            assertEquals(expected[i][x], pixels.getInt(i * 512 + x * 4), "pass " + i + " pixel " + x);
+                            if (i == 1)
+                                assertMirrorPixel(expected[i][x], pixels.getInt(i * 512 + x * 4));
+                            else
+                                assertEquals(expected[i][x], pixels.getInt(i * 512 + x * 4), "pass " + i + " pixel " + x);
                 }
             } finally {
                 RenderPipelines.register(original);

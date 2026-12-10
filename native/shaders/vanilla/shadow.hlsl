@@ -37,7 +37,7 @@ Pixel VSMain(Vertex input) {
     output.uv = input.uv;
 #endif
     output.position = mcClipPosition(position);
-    output.color = input.color;
+    output.color = mcWorldColor(input.color);
 #if PHASE == FORWARD || PHASE == ACCUMULATE
     output.fogDistance = float2(length(position), max(length(position.xz), abs(position.y)));
 #endif

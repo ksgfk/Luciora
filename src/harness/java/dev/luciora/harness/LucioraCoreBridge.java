@@ -2,12 +2,14 @@ package dev.luciora.harness;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.luciora.bridge.NativeRenderer;
+import dev.luciora.client.gui.HdrSettingsScreen;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.terrain.TerrainCapture;
 import dev.luciora.client.world.ModelFastTrack;
 import dev.luciora.diagnostics.LucioraTelemetry;
 import java.lang.foreign.MemorySegment;
 import java.util.function.Consumer;
+import net.minecraft.client.Minecraft;
 
 /** Loaded exclusively when the Luciora core mod is present on the classpath. */
 final class LucioraCoreBridge {
@@ -20,6 +22,15 @@ final class LucioraCoreBridge {
 
     static boolean isTerrainReady() {
         return TerrainCapture.active();
+    }
+
+    static Object displayStatus() {
+        return RenderSystem.getDevice() instanceof LucioraGpuDevice device ? device.nativeRenderer().displayStatus() : null;
+    }
+
+    static void openHdrSettings() {
+        var client = Minecraft.getInstance();
+        client.gui.setScreen(new HdrSettingsScreen(client.gui.screen(), (LucioraGpuDevice)RenderSystem.getDevice()));
     }
 
     static String activeBackendName() {

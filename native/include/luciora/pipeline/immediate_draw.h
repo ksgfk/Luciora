@@ -28,6 +28,12 @@ public:
         lc_renderer* owner,
         const RasterPassTargets& targets,
         const radray::Rect& area, ImmediatePipeline* selected = nullptr);
+    bool PrepareLinearWorld() const;
+    void SelectLinearWorld();
+    bool WritesDepth() const noexcept;
+    OverlayBlend OverlayMode() const noexcept;
+    bool Samples(const lc_texture* texture) const noexcept;
+    ImmediateDraw* Clone(const RasterPassTargets& targets) const;
     void Import(radray::RDGBuilder& graph, FrameTextureImports& imports);
     void Declare(radray::RDGRasterPassBuilder& pass) const;
     bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth);

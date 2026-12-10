@@ -11,7 +11,7 @@
 #else
 #define LUCIORA_API __declspec(dllimport)
 #endif
-#define LC_ABI_VERSION 42u
+#define LC_ABI_VERSION 44u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -248,7 +248,21 @@ LC_ENUM(lc_surface_state_flags){
     LC_SURFACE_STATE_LOW_LATENCY = 32u,
     LC_SURFACE_STATE_DISABLE_PACING = 64u,
     LC_SURFACE_STATE_REFLEX = 128u,
-    LC_SURFACE_STATE_REFLEX_BOOST = 256u};
+    LC_SURFACE_STATE_REFLEX_BOOST = 256u,
+    LC_SURFACE_STATE_DISPLAY_CHANGED = 512u};
+
+LC_ENUM(lc_hdr_mode){LC_HDR_MODE_OFF = 0, LC_HDR_MODE_AUTO, LC_HDR_MODE_SCRGB, LC_HDR_MODE_HDR10};
+LC_ENUM(lc_display_mode){LC_DISPLAY_SDR = 0, LC_DISPLAY_SCRGB, LC_DISPLAY_HDR10};
+typedef struct lc_hdr_config {
+    lc_hdr_mode hdr_mode;
+    float peak_nits, paper_white_nits, ui_nits;  // Zero selects the display default.
+} lc_hdr_config;
+typedef struct lc_display_status {
+    lc_display_mode output_mode;
+    uint32_t hdr_supported;
+    float sdr_white_nits, peak_nits;
+    float effective_paper_white_nits, effective_peak_nits, effective_ui_nits;
+} lc_display_status;
 
 LC_ENUM(lc_latency_marker){
     LC_LATENCY_SIMULATION_START, LC_LATENCY_SIMULATION_END, LC_LATENCY_RENDER_SUBMIT_START, LC_LATENCY_RENDER_SUBMIT_END,
@@ -568,7 +582,7 @@ typedef struct lc_batch_desc {
     uint32_t query_count, query_reserved;
     const lc_world_frame_desc* worlds;
     uint32_t world_count, world_reserved;
-    uint64_t host_submit_ns;  // Optional host monotonic timestamp at entry, for measured batches.
+    uint64_t host_submit_ns;    // Optional host monotonic timestamp at entry, for measured batches.
     uint64_t latency_frame_id;  // Input frame associated with the presentation batch, zero if absent.
 } lc_batch_desc;
 
@@ -599,7 +613,6 @@ typedef struct lc_batch_telemetry {
     uint64_t host_present_start_ns;  // Successful Present call entry on the host clock, or zero.
     uint64_t driver_render_queue_ns, driver_pc_latency_ns;
 } lc_batch_telemetry;
-
 
 #ifdef __cplusplus
 extern "C" {
@@ -641,6 +654,8 @@ LUCIORA_API lc_status lc_destroy_runtime(lc_runtime* runtime) LC_NOEXCEPT;
 LUCIORA_API lc_status lc_create_renderer(lc_runtime*, const lc_renderer_desc*, lc_renderer**) LC_NOEXCEPT;
 
 // Tag IDs are case-sensitive, nonzero, and local to one renderer. Reloading packs preserves the table.
+LUCIORA_API lc_status lc_set_hdr_config(lc_renderer*, const lc_hdr_config*) LC_NOEXCEPT;
+LUCIORA_API lc_status lc_get_display_status(lc_renderer*, lc_display_status*) LC_NOEXCEPT;
 LUCIORA_API lc_status lc_set_active_world_renderer(lc_renderer*, const char* id) LC_NOEXCEPT;
 
 LUCIORA_API lc_status lc_destroy_renderer(lc_renderer*) LC_NOEXCEPT;

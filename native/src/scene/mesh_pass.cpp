@@ -97,8 +97,13 @@ radray::GraphicsPsoKey MeshPassResources::TerrainRasterState(uint32_t stage) {
     return state;
 }
 
-MeshPassResources::MeshPassResources(SrpShaderLibrary& library, radray::unique_ptr<Objects> objects)
-    : _library(library), _objects(std::move(objects)) {}
+MeshPassResources::MeshPassResources(radray::gpu::Device& device, SrpShaderLibrary& library, const MaterialArchetype& terrain)
+    : _device(device), _library(library), _terrain(terrain), _objects(radray::make_unique<Objects>()) {}
+
+const MeshPassResources* MeshPassResources::LinearWorld() const {
+    if (!_linear && !Create(_device, _library, _terrain, _linear, true)) return nullptr;
+    return _linear.get();
+}
 
 std::span<const TerrainBindingGroup> MeshPassResources::Groups(uint32_t stage) const noexcept {
     return _objects->Groups[stage];
@@ -136,9 +141,9 @@ radray::gpu::GraphicsPipelineState* MeshPassResources::Pipeline(uint32_t stage, 
 }
 
 bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& library, const MaterialArchetype& terrain,
-                               radray::unique_ptr<MeshPassResources>& output) {
+                               radray::unique_ptr<MeshPassResources>& output, bool linearWorld) {
     if (output || !SupportsTerrainTargets(device)) return false;
-    auto result = radray::unique_ptr<MeshPassResources>(new MeshPassResources(library, radray::make_unique<Objects>()));
+    auto result = radray::unique_ptr<MeshPassResources>(new MeshPassResources(device, library, terrain));
     auto& objects = *result->_objects;
     const auto prebuild = [&](Program& program, const radray::GraphicsPsoKey& key) {
         program.Key = key;
@@ -146,7 +151,7 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
         for (const auto& target : key.ColorTargets) colors.push_back(target.Format);
         return result->Resolve(program, colors, key.DepthStencil->Format);
     };
-    constexpr std::string_view modes[]{"luciora:vanilla_forward", "luciora:oit_bounds", "luciora:oit_transmittance", "luciora:oit_accumulate"};
+    constexpr std::string_view kModes[]{"luciora:vanilla_forward", "luciora:oit_bounds", "luciora:oit_transmittance", "luciora:oit_accumulate"};
     constexpr std::string_view kSurfaces[]{"SURFACE=SOLID", "SURFACE=CUTOUT", "SURFACE=TRANSLUCENT"};
     using K = radray::gpu::BindingKind;
     struct Input {
@@ -169,8 +174,8 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
         {"Coeff1", TerrainInput::Coeff1, K::Texture, 1, 1u << OitAccumulate},
     };
     for (uint32_t stage = Solid; stage <= OitAccumulate; ++stage) {
-        const auto mode = modes[stage < OitBounds ? 0 : stage - OitBounds + 1];
-        const auto* pass = terrain.Find(mode, 1);
+        const auto mode = kModes[stage < OitBounds ? 0 : stage - OitBounds + 1];
+        const auto* pass = terrain.Find(mode, linearWorld && (stage <= Translucent || stage == OitAccumulate) ? 0x80000001u : 1u);
         const auto variant = pass ? pass->FindVariant(stage <= Translucent ? kSurfaces[stage] : "Default") : std::nullopt;
         if (!variant) return false;
         auto& asset = *pass->Shader.Get();
@@ -194,6 +199,7 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
         }
         if (mapped != iface->ActiveBindings.size()) return false;
         auto key = TerrainRasterState(stage);
+        if (linearWorld && stage <= Translucent) key.ColorTargets.front().Format = radray::gpu::TextureFormat::RGBA16_FLOAT;
         key.Shader = pass->Shader.GetHandle();
         key.Variant = *variant;
         key.ExplicitLayout = std::move(layout);

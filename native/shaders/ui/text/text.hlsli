@@ -28,7 +28,7 @@ Pixel VSMain(TextVertex input) {
     Pixel output = (Pixel)0;
     output.position = mcClipPosition(input.position);
     output.uv = input.uv;
-    output.color = input.color;
+    output.color = mcWorldColor(input.color);
 #if LIGHT == WORLD
     output.color *= Sampler2.SampleLevel(Sampler2State, mcLightmapUV(input.light), 0);
 #if PHASE == FORWARD || PHASE == ACCUMULATE

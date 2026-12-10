@@ -1,0 +1,13 @@
+{
+  "id": "luciora:output",
+  "passes": [
+    {
+      "lightMode": "luciora:immediate",
+      "source": "ui/scaled.hlsl"
+    },
+    {
+      "lightMode": "test:overlay",
+      "source": "ui/overlay.hlsl"
+    }
+  ]
+}

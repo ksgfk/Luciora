@@ -44,11 +44,11 @@ Pixel VSMain(Vertex input) {
 #if GEOMETRY == INSTANCED
     float3 position = rotateCorner(input.corner, input.rotation) * input.posScale.w + input.posScale.xyz;
     pixel.uv = float2(input.uvMask.x > 0.5 ? input.uvRect.y : input.uvRect.x, input.uvMask.y > 0.5 ? input.uvRect.w : input.uvRect.z);
-    float4 color = input.color.bgra;
+    float4 color = mcWorldColor(input.color.bgra);
 #else
     float3 position = input.position;
     pixel.uv = input.uv;
-    float4 color = input.color;
+    float4 color = mcWorldColor(input.color);
 #endif
     pixel.position = mcClipPosition(position);
     pixel.color = color * Sampler2.SampleLevel(Sampler2State, mcLightmapUV(input.light), 0);

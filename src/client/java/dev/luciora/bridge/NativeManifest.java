@@ -10,7 +10,7 @@ import java.util.Optional;
 public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, String radrayCommit,
                              boolean radrayDirty, String configuration, String platform,
                              String toolchain, String crt, FileEntry library, Optional<FileEntry> worker, FileEntry compiler) {
-    public static final int ABI_VERSION = 42;
+    public static final int ABI_VERSION = 44;
     public record FileEntry(String path, long size, String sha256) {}
 
     List<FileEntry> payloadFiles() {

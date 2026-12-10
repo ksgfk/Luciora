@@ -53,6 +53,7 @@ bool ImmediateDraw::Decode(
         uint64_t(scissor.y) + scissor.height > uint64_t(area.Y) + area.Height) return false;
     auto* pipeline = ResolveHandle(owner, draw.pipeline);
     _pipeline = pipeline ? (selected ? selected : pipeline->Impl.get()) : nullptr;
+    if (_pipeline && targets.LinearWorld) _pipeline = _pipeline->LinearWorldProgram();
     if (!_pipeline || !_pipeline->ResolveProgram() || !_pipeline->Accepts(targets)) return false;
     _targets = &targets;
     _planMemory = &memory;
@@ -106,6 +107,39 @@ bool ImmediateDraw::Decode(
     _push = FramePushConstants(memory, {reinterpret_cast<const radray::byte*>(draw.bindings.push), draw.bindings.push_bytes},
                                _pipeline->Program->PushBytes);
     return true;
+}
+
+bool ImmediateDraw::WritesDepth() const noexcept {
+    return _pipeline->State.Depth && _pipeline->State.Depth->DepthWriteEnable;
+}
+
+OverlayBlend ImmediateDraw::OverlayMode() const noexcept {
+    using radray::gpu::BlendFactor;
+    const auto& blend = _pipeline->State.Colors.front().Blend;
+    if (blend && blend->Color.Src == BlendFactor::Zero && blend->Color.Dst == BlendFactor::OneMinusSrc) return OverlayBlend::Attenuate;
+    if (blend && (blend->Color.Src == BlendFactor::OneMinusDst || blend->Color.Dst == BlendFactor::OneMinusDst)) return OverlayBlend::CrosshairMask;
+    return OverlayBlend::Coverage;
+}
+
+bool ImmediateDraw::Samples(const lc_texture* texture) const noexcept {
+    return std::ranges::any_of(_resources, [texture](const Resource& r) { return r.Kind == 5 && r.Texture == texture; });
+}
+
+bool ImmediateDraw::PrepareLinearWorld() const {
+    return _pipeline->LinearWorldProgram()->ResolveProgram();
+}
+
+void ImmediateDraw::SelectLinearWorld() {
+    _pipeline = _pipeline->LinearWorldProgram();
+}
+
+ImmediateDraw* ImmediateDraw::Clone(const RasterPassTargets& targets) const {
+    auto* clone = FrameArray<ImmediateDraw>(*_planMemory, 1).data();
+    *clone = *this;
+    clone->_targets = &targets;
+    clone->_resources = FrameArray<Resource>(*_planMemory, _resources.size());
+    std::ranges::copy(_resources, clone->_resources.begin());
+    return clone;
 }
 
 void ImmediateDraw::Import(radray::RDGBuilder& graph, FrameTextureImports& imports) {

@@ -35,6 +35,11 @@ public final class SpirvPipelineTransformer {
     }
     public static Program transform(byte[] vertex, byte[] fragment, Map<String, String> texels, List<Attribute> attributes, boolean points,
                                     boolean resident) {
+        return transform(vertex, fragment, texels, attributes, points, resident, false);
+    }
+
+    public static Program transform(byte[] vertex, byte[] fragment, Map<String, String> texels, List<Attribute> attributes, boolean points,
+                                    boolean resident, boolean linearOutput) {
         var vs = parse(vertex);
         var fs = parse(fragment);
         if (vs.model() != SpvExecutionModelVertex || fs.model() != SpvExecutionModelFragment)
@@ -76,6 +81,8 @@ public final class SpirvPipelineTransformer {
         wrapVertex(dx, vid, iid, visibility, size, varying, attributes, points, resident, true);
         var pixel = new EntryPointWrapper(fs, "PSMain");
         pixel.call();
+        if (linearOutput)
+            pixel.decodeDisplayOutput();
         pixel.finish(false);
         var bindings = new LinkedHashMap<String, Binding>();
         resources.resources.values().forEach(r -> bindings.put(r.alias(), new Binding(r.name(), r.type(), r.format())));

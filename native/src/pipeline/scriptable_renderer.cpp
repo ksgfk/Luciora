@@ -39,7 +39,7 @@ WorldPassBuilder::WorldPassBuilder(const lc_world_frame_desc& frame, const World
 RasterPassPlan* WorldPassBuilder::Begin(std::string_view name, std::span<const Target> colors, const Target* depth) {
     _draws.clear();
     if (colors.size() > _context.MaxColors) return nullptr;
-    return RasterPassPlan::Create(_context.Memory, _context.Owner, _area, colors, depth, true, name);
+    return RasterPassPlan::Create(_context.Memory, _context.Owner, _area, colors, depth, true, name, Targets.MainColor().Local != nullptr && (colors.empty() || !colors[0].View.texture || colors[0].View.texture != _frame.attachments[LC_WORLD_ENTITY_OUTLINE].texture));
 }
 
 RasterPassPlan* WorldPassBuilder::Begin(std::string_view name, Target color, const Target* depth) {
@@ -144,11 +144,11 @@ void WorldRenderPlan::Measure(lc_frame_metrics& metrics) const {
 }
 
 void WorldRenderPlan::BuildGraph(radray::RDGBuilder& graph, FrameTextureImports& imports, const FrameTimestamps& timestamps,
-                                 radray::RDGBufferHandle instances, radray::RDGBufferHandle indirect) {
+                                 radray::RDGBufferHandle instances, radray::RDGBufferHandle indirect, bool deferResolve) {
     if (SceneColor) SceneColor->BeginGraph(graph, imports);
     imports.SetWorldView(View);
     for (auto* pass : Passes) pass->Replay(graph, imports, timestamps, instances, indirect);
     imports.SetWorldView(nullptr);
-    if (SceneColor) SceneColor->EndGraph(graph);
+    if (SceneColor && !deferResolve) SceneColor->EndGraph(graph);
 }
 }  // namespace luciora

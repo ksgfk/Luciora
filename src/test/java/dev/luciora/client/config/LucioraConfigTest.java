@@ -37,6 +37,18 @@ class LucioraConfigTest {
     }
 
     @Test
+    void hdrSettingsPreserveFileValuesAcrossPropertyOverrides() throws IOException {
+        LucioraConfig.saveHdrMode(gameDir, LucioraConfig.HdrMode.HDR10);
+        LucioraConfig.saveHdrLuminance(gameDir, LucioraConfig.HdrLuminance.PAPER, 420);
+        var config = LucioraConfig.load(gameDir, Map.of("luciora.presentation.hdrPaperWhiteNits", "auto",
+                                                        "luciora.presentation.hdrUiNits", "90")::get);
+        assertEquals(new LucioraConfig.HdrSettings(LucioraConfig.HdrMode.HDR10, 0, 0, 90), config.hdr());
+        assertEquals(420, LucioraConfig.load(gameDir, key -> null).hdr().paper());
+        assertThrows(IllegalArgumentException.class, () -> LucioraConfig.load(gameDir, Map.of("luciora.presentation.hdrPeakNits", "399")::get));
+        assertThrows(IllegalArgumentException.class, () -> LucioraConfig.load(gameDir, Map.of("luciora.presentation.hdrMode", "hdr")::get));
+    }
+
+    @Test
     void loadsTheRenamedUrpPipelineFromExistingConfigs() throws IOException {
         Path file = LucioraConfig.configPath(gameDir);
         Files.createDirectories(file.getParent());

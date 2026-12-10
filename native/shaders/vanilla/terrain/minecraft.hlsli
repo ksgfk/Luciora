@@ -60,7 +60,7 @@ TerrainPixel VSMain(TerrainVertex input) {
 #endif
     float3 position = input.position + (chunk - CameraBlockPos) + CameraOffset;
     output.base.position = lcTargetClip(mul(ProjMat, mul(TerrainViewMat, float4(position, 1))));
-    output.base.color = input.color;
+    output.base.color = mcWorldColor(input.color);
     output.base.uv = input.uv;
 #if SHADED
     output.base.color *= Sampler2.SampleLevel(Sampler2State, mcLightmapUV(input.light), 0);
