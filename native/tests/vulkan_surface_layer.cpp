@@ -6,6 +6,12 @@
 #endif
 // This layer runs in an isolated test worker with one live instance and device.
 #define VK_NO_PROTOTYPES
+#ifdef RADRAY_PLATFORM_WINDOWS
+#include <vulkan/vulkan_core.h>
+struct VkNegotiateLayerInterface;
+// MSVC requires the export on the first declaration, including the one in vk_layer.h.
+extern "C" LUCIORA_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface*);
+#endif
 #include <vulkan/vk_layer.h>
 #include <radray/types.h>
 #include <algorithm>

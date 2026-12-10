@@ -53,7 +53,7 @@ static_assert(sizeof(LUCIORA_BUILD_ID) <= sizeof(lc_abi_info::build_id));
 static_assert(sizeof(LUCIORA_RADRAY_REVISION) <= sizeof(lc_abi_info::radray_commit));
 static_assert(sizeof(LUCIORA_CONFIGURATION) <= sizeof(lc_abi_info::configuration));
 static_assert(sizeof(LUCIORA_TOOLCHAIN) <= sizeof(lc_abi_info::toolchain));
-static_assert(sizeof(lc_pipeline_desc) == 80 && offsetof(lc_pipeline_desc, material) == 40);
+static_assert(sizeof(lc_pipeline_desc) == 72 && offsetof(lc_pipeline_desc, material) == 40);
 static_assert(sizeof(lc_env_desc) == 24 && alignof(lc_env_desc) == 8);
 static_assert(offsetof(lc_env_desc, compiler_worker_path) == 16);
 static_assert(sizeof(lc_shader_pack_compile_desc) == 48 && offsetof(lc_shader_pack_compile_desc, output_path) == 40);
@@ -452,7 +452,7 @@ lc_status lc_set_active_world_renderer(lc_renderer* renderer, const char* id) no
     return Barrier("lc_set_active_world_renderer", [&] {
         if (!Owner(renderer) || !id || !renderer->Frames->Progress.Open()) return false;
         if (renderer->Renderer->SetActiveWorldRenderer(id)) return true;
-        RADRAY_ERR_LOG("Unknown built-in world renderer {}", id);
+        RADRAY_ERR_LOG("Cannot select built-in world renderer {}", id);
         return false;
     });
 }

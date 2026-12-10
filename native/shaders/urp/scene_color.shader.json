@@ -1,0 +1,9 @@
+{
+  "id": "luciora:urp_scene_color",
+  "passes": [
+    {
+      "lightMode": "luciora:immediate",
+      "source": "urp/scene_color.hlsl"
+    }
+  ]
+}

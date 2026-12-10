@@ -149,8 +149,6 @@ bool FrontendResourceRegistry::RegisterPipeline(const lc_pipeline_desc& desc, lc
     if (!_progress.Open()) return false;
     auto& runtime = _renderer.Runtime();
     if (desc.struct_size != sizeof(desc)) return false;
-    auto* worldSource = ResolveHandle(_owner, desc.world_source);
-    if (desc.world_source && !worldSource) return false;
     auto material = desc;
     radray::shared_ptr<SrpPackSource> pack;
     uint64_t originalHandle;
@@ -179,12 +177,6 @@ bool FrontendResourceRegistry::RegisterPipeline(const lc_pipeline_desc& desc, lc
         return false;
     }
     auto pipeline = radray::make_unique<lc_pipeline>();
-    if (worldSource) {
-        const auto alias = NextMaterialHandle();
-        pipeline->WorldSource = worldSource->Impl->WithMaterial(alias);
-        pipeline->WorldSourceMaterial = alias;
-        _pending.MaterialChanges.emplace_back(RetainMaterial{alias, worldSource->MaterialHandle});
-    }
     if (pack) {
         _pending.MaterialChanges.emplace_back(RegisterPackMaterial{material.material, std::move(pack), desc.program});
         pipeline->MaterialHandle = material.material;
@@ -200,8 +192,6 @@ bool FrontendResourceRegistry::RegisterPipeline(const lc_pipeline_desc& desc, lc
 bool FrontendResourceRegistry::RemovePipeline(lc_pipeline* pipeline) {
     if (!ResolveHandle(_owner, pipeline)) return false;
     if (pipeline->MaterialHandle) _pending.MaterialChanges.emplace_back(ReleaseMaterial{pipeline->MaterialHandle});
-    if (pipeline->WorldSourceMaterial) _pending.MaterialChanges.emplace_back(ReleaseMaterial{pipeline->WorldSourceMaterial});
-    if (pipeline->WorldSource) _pending.RetiredPipelines.push_back(std::move(pipeline->WorldSource));
     _pending.RetiredPipelines.push_back(std::move(pipeline->Impl));
     delete _pipelines.Remove(pipeline);
     return true;

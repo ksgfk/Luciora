@@ -234,11 +234,10 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
 
     private void recordGeometry(LucioraPipeline selected, long uploadOffset, int instanceCount, int instanceStride,
                                 int[] runMeshIds, int[] runFirstInstances, int[] runInstanceCounts, int runCount) {
-        var bindingSource = worldBindingSource(selected);
-        int bindingCount = bindingSource.instancedRoutes.size();
-        var entry = tape.beginInstancedGeometry(selected.instancedHandle == 0 ? bindingSource : selected, uploadOffset, instanceCount, instanceStride, runCount,
+        int bindingCount = selected.instancedRoutes.size();
+        var entry = tape.beginInstancedGeometry(selected, uploadOffset, instanceCount, instanceStride, runCount,
                                                 scissorX, scissorY, scissorW, scissorH, bindingCount, push, pushLength);
-        writeUniforms(entry, 0, bindingSource.instancedRoutes, bindingSource.instancedUniformMap);
+        writeUniforms(entry, 0, selected.instancedRoutes, selected.instancedUniformMap);
         long runAt = 48L * bindingCount;
         for (int i = 0; i < runCount; ++i) {
             entry.set(JAVA_INT, runAt, runMeshIds[i]);
@@ -279,8 +278,7 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
 
     private void recordDraw(LucioraPipeline selected, int kind, int count, int instances, int first, int baseVertex,
                             int firstInstance, GpuBufferSlice indirect, boolean indexed) {
-        var bindingSource = worldBindingSource(selected);
-        int bindings = Integer.bitCount(vertexMask) + (indexed ? 1 : 0) + (indirect != null ? 1 : 0) + bindingSource.routes.size();
+        int bindings = Integer.bitCount(vertexMask) + (indexed ? 1 : 0) + (indirect != null ? 1 : 0) + selected.routes.size();
         var entry = tape.beginDraw(selected, kind, count, instances, first, firstInstance, baseVertex, scissorX, scissorY, scissorW, scissorH, bindings, push, pushLength);
         long at = 0;
         for (int mask = vertexMask; mask != 0; mask &= mask - 1) {
@@ -296,14 +294,8 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
             writeSlice(entry, at, 2, 0, indirect, 0, GpuBuffer.USAGE_INDIRECT_PARAMETERS);
             at += 48;
         }
-        writeUniforms(entry, at, bindingSource.routes, bindingSource.uniformMap);
+        writeUniforms(entry, at, selected.routes, null);
     }
-    private LucioraPipeline worldBindingSource(LucioraPipeline selected) {
-        return tape.recordingWorldNode() && !selected.owner.usesVanillaWorld() && selected.urpSource != null
-            ? selected.urpSource
-            : selected;
-    }
-
     @Override
     public void draw(int count, int instances, int first, int firstInstance) {
         drawCommand(0, count, instances, first, 0, firstInstance, null);

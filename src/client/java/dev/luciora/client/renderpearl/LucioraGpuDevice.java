@@ -85,7 +85,18 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     }
 
     private final Path gameDirectory;
+    private final String startupRenderPipeline;
+    private String preferredRenderPipeline;
     private final WorldResources terrain;
+    public String preferredRenderPipeline() {
+        return preferredRenderPipeline;
+    }
+    public boolean isRenderPipelineRestartRequired() {
+        return !preferredRenderPipeline.equals(startupRenderPipeline);
+    }
+    public void saveRenderPipeline(String pipeline) throws IOException {
+        preferredRenderPipeline = LucioraConfig.saveRenderPipeline(gameDirectory, pipeline);
+    }
     public LucioraConfig.PresentationLatency presentationLatency() {
         return backend.latency;
     }
@@ -178,7 +189,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     public CommandTape.TerrainView captureTerrain(LevelRenderer level) {
         if (terrain == null)
             throw new IllegalStateException("No world resources attached");
-        return terrain.capture(level, backend.renderer, currentBatch(), needsTerrainIds && backend.renderer.usesVanillaWorld());
+        return terrain.capture(level, backend.renderer, currentBatch(), needsTerrainIds);
     }
     public static boolean hasResidentTerrain(CompiledRenderPipeline compiled) {
         return compiled instanceof FrontendRenderPipeline frontend &&
@@ -202,6 +213,8 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory,
                      Supplier<WorldResources> worldResources, LucioraConfig config) {
         this.gameDirectory = gameDirectory;
+        startupRenderPipeline = config.renderPipeline();
+        preferredRenderPipeline = startupRenderPipeline;
         activePacks = ShaderPackReloader.Snapshot.of(List.of(renderer.initialSrpPack()));
         programs = new LucioraPrograms(gameDirectory, runtime.environment(), activePacks);
         shaderPacks = new ShaderPackResources(runtime.environment(), gameDirectory);

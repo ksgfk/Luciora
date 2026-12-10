@@ -37,6 +37,16 @@ class LucioraConfigTest {
     }
 
     @Test
+    void loadsTheRenamedUrpPipelineFromExistingConfigs() throws IOException {
+        Path file = LucioraConfig.configPath(gameDir);
+        Files.createDirectories(file.getParent());
+        for (String id : new String[] {"luciora:modern", "luciora:urp"}) {
+            Files.writeString(file, "{\"renderPipeline\":\"" + id + "\"}", StandardCharsets.UTF_8);
+            assertEquals("luciora:urp", LucioraConfig.load(gameDir, key -> null).renderPipeline());
+        }
+    }
+
+    @Test
     void missingFieldsDefaultAndOverridesDoNotWriteBack() throws IOException {
         Path file = LucioraConfig.configPath(gameDir);
         Files.createDirectories(file.getParent());
@@ -105,6 +115,25 @@ class LucioraConfigTest {
         assertEquals(PresentationLatency.OFF, config.presentationLatency());
         assertEquals(2, config.backBufferCount());
         assertTrue(config.singleThread());
+    }
+
+    @Test
+    void savesPipelineForNextStartupAndPreservesOtherSettings() throws IOException {
+        Path file = LucioraConfig.configPath(gameDir);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "{\"backBufferCount\":2,\"singleThread\":true}");
+        LucioraConfig.saveRenderPipeline(gameDir, "luciora:urp");
+        LucioraConfig.savePresentationLatency(gameDir, PresentationLatency.LOW);
+        var saved = LucioraConfig.load(gameDir, key -> null);
+        assertEquals("luciora:urp", saved.renderPipeline());
+        assertEquals(2, saved.backBufferCount());
+        assertTrue(saved.singleThread());
+        assertEquals("luciora:vanilla", LucioraConfig.load(gameDir, Map.of(LucioraConfig.PROPERTY_RENDER_PIPELINE, "luciora:vanilla")::get).renderPipeline());
+        assertThrows(IllegalArgumentException.class, () -> LucioraConfig.saveRenderPipeline(gameDir, "broken"));
+        assertEquals(saved, LucioraConfig.load(gameDir, key -> null));
+        LucioraConfig.saveRenderPipeline(gameDir, "luciora:vanilla");
+        assertEquals("luciora:vanilla", LucioraConfig.load(gameDir, key -> null).renderPipeline());
+        assertEquals(PresentationLatency.LOW, LucioraConfig.load(gameDir, key -> null).presentationLatency());
     }
 
     @Test

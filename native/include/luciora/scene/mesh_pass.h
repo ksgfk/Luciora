@@ -3,10 +3,9 @@
 
 #include <cstdint>
 #include <span>
-#include <string_view>
 
 #include <radray/gpu/types.h>
-#include <radray/nullable.h>
+#include <radray/inline_vector.h>
 #include <radray/runtime/pso_cache.h>
 #include <radray/types.h>
 #include <luciora/bridge.h>
@@ -47,24 +46,36 @@ struct TerrainBindingGroup {
 class MeshPassResources final {
 public:
     static bool Create(radray::gpu::Device& device, SrpShaderLibrary& library, const MaterialArchetype& terrain,
-                       radray::unique_ptr<MeshPassResources>& output, std::string_view forwardMode = "luciora:vanilla_forward");
+                       radray::unique_ptr<MeshPassResources>& output);
     std::span<const TerrainBindingGroup> Groups(uint32_t stage) const noexcept;
     bool SupportsWireframe() const noexcept;
-    radray::gpu::GraphicsPipelineState* WireframePipeline() const noexcept;
-    radray::gpu::GraphicsPipelineState* Pipeline(uint32_t pass, bool wireframe = false, bool compact = false) const noexcept;
+    radray::gpu::GraphicsPipelineState* Pipeline(uint32_t stage, bool wireframe, bool compact,
+                                                 std::span<const radray::gpu::TextureFormat> colors,
+                                                 radray::gpu::TextureFormat depth) const;
 
 private:
     static bool SupportsTerrainTargets(radray::gpu::Device& device);
     static radray::GraphicsPsoKey TerrainRasterState(uint32_t stage);
+    struct Program {
+        struct State {
+            radray::InlineVector<radray::gpu::TextureFormat, 2> Colors;
+            radray::gpu::TextureFormat Depth;
+            radray::gpu::GraphicsPipelineState* Pso;
+        };
+        radray::GraphicsPsoKey Key;
+        radray::InlineVector<State, 2> States;
+    };
     struct Objects {
         radray::array<radray::array<TerrainBindingGroup, 3>, 6> Groups;
-        radray::array<radray::gpu::GraphicsPipelineState*, 7> States{};
-        radray::gpu::GraphicsPipelineState* CompactSolid{};
-        radray::gpu::GraphicsPipelineState* CompactCutout{};
-        radray::gpu::GraphicsPipelineState* CompactWire{};
+        radray::array<Program, 7> Regular;
+        radray::array<Program, 2> Compact;
+        Program CompactWire;
     };
 
-    explicit MeshPassResources(radray::unique_ptr<Objects> objects);
+    MeshPassResources(SrpShaderLibrary& library, radray::unique_ptr<Objects> objects);
+    radray::gpu::GraphicsPipelineState* Resolve(Program& program, std::span<const radray::gpu::TextureFormat> colors,
+                                                radray::gpu::TextureFormat depth) const;
+    SrpShaderLibrary& _library;
 
     radray::unique_ptr<Objects> _objects;
 };

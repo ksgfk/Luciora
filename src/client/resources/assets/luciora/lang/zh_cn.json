@@ -1,4 +1,7 @@
 {
+  "luciora.pipeline.title": "渲染管线",
+  "luciora.pipeline.forced": "启动参数已指定渲染管线。",
+  "luciora.pipeline.saveFailed": "无法保存渲染管线。请检查 config/luciora.json 后重试。",
   "luciora.presentation.latency": "低延迟模式",
   "luciora.presentation.auto": "关闭",
   "luciora.presentation.low": "开启",

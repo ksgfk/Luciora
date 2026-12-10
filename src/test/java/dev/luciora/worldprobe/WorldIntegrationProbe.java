@@ -147,7 +147,8 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
                 if (worldNodes < 4)
                     return;
                 require(externalBefore == worldNodes && externalWrites == worldNodes && externalReads == worldNodes, "external passes ran once per main node");
-                device.setActiveWorldRenderer("luciora:test_urp");
+                device.setActiveWorldRenderer("luciora:urp");
+                client.options.improvedTransparency().set(false);
                 overlay = new CustomOverlayProbe(device);
                 scenario = Scenario.URP;
                 resetCounts();
@@ -155,11 +156,12 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
             case URP -> {
                 if (worldNodes < 4)
                     return;
-                require(oitCalls == 0, "URP collected only classic transparency");
+                require(oitCalls == 0, "URP honored classic transparency");
                 require(externalReads == worldNodes, "CUSTOM overlay read back after each URP world node");
                 overlay.close();
                 replacement.destroyBuffers();
                 device.setActiveWorldRenderer("luciora:vanilla");
+                client.options.improvedTransparency().set(true);
                 scenario = Scenario.RELOAD;
                 reload = WorldResourceOverrides.enable(client);
             }
@@ -176,7 +178,7 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
                 require(logicalTerrainStages >= worldNodes, "terrain override used logical draw IDs in each world node");
                 require(externalReads == worldNodes, "read back the resource pack OIT composite marker");
                 Files.writeString(client.gameDirectory.toPath().resolve("world-integration.ok"),
-                                  "real LevelRenderer world nodes, classic instance/immediate/shadow/instance order and clouds, OIT boat water mask and all three cloud stages, 7 local OIT targets, external OIT consumer, replacement main, test_urp depth-tested CUSTOM overlay, GLSL terrain and OIT composite overrides");
+                                  "real LevelRenderer world nodes, classic instance/immediate/shadow/instance order and clouds, OIT boat water mask and all three cloud stages, 7 local OIT targets, external OIT consumer, replacement main, URP depth-tested CUSTOM overlay, GLSL terrain and OIT composite overrides");
                 scenario = Scenario.DONE;
                 client.stop();
             }

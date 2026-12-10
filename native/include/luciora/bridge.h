@@ -2,15 +2,16 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <radray/platform.h>
 
-#if !defined(_WIN32)
+#if !defined(RADRAY_PLATFORM_WINDOWS)
 #define LUCIORA_API __attribute__((visibility("default")))
 #elif defined(LUCIORA_RUNTIME_EXPORTS)
 #define LUCIORA_API __declspec(dllexport)
 #else
 #define LUCIORA_API __declspec(dllimport)
 #endif
-#define LC_ABI_VERSION 41u
+#define LC_ABI_VERSION 42u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -328,7 +329,6 @@ typedef struct lc_pipeline_desc {
     const char* light_mode;
     const char* variant;
     uint64_t keyword_mask;
-    lc_pipeline* world_source;
 } lc_pipeline_desc;
 
 typedef struct lc_texture_desc {

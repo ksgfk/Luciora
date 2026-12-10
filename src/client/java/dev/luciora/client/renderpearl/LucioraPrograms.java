@@ -14,7 +14,6 @@ import com.mojang.renderpearl.api.pipeline.UniformType;
 import dev.luciora.bridge.NativeEnvironment;
 import dev.luciora.bridge.NativeShaderPack;
 import dev.luciora.bridge.NativeTexture;
-import dev.luciora.bridge.SrpShaderInterface;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntList;
 import java.io.IOException;
@@ -47,7 +46,7 @@ final class LucioraPrograms {
     record Route(int group, int binding, int sampler, UniformType type, GpuFormat format, int dimension, char sampleType, int formatIndex) {}
     record InstancedPreparation(String mode, MaterialPass pass, String name, int[] words, List<Route> routes, List<String> uniforms, boolean logicalDrawIds) {}
     record Preparation(String name, int[] words, List<Route> routes, List<String> uniforms, NativeShaderPack pack, InstancedPreparation instanced,
-                       ShaderOrigins.Kind origin, MaterialPass material, Preparation urpSource) {}
+                       ShaderOrigins.Kind origin, MaterialPass material) {}
     private final Map<String, Program> programs;
 
     private final AtomicBoolean warnedTerrain = new AtomicBoolean();
@@ -110,50 +109,6 @@ final class LucioraPrograms {
     }
 
     Preparation prepare(RenderPipeline pipeline, ShaderSource source, ShaderPackReloader.Snapshot packs) {
-        var base = prepareBase(pipeline, source, packs);
-        if (base.origin() == ShaderOrigins.Kind.CUSTOM)
-            return base;
-        var original = VanillaShaderInputs.INSTANCE.variant(pipeline);
-        if (original == null)
-            return base;
-        var canonical = programs.get(original.program());
-        var family = canonical.material();
-        if (family.mode().startsWith("luciora:oit_"))
-            return base;
-        var pack = packs.shaders().get(family.shader());
-        if (pack == null || !pack.hasUrpForward(family.shader(), family.mask()))
-            return base;
-        var pass = new MaterialPass(family.shader(), "luciora:urp_forward", family.mask());
-        String variant = canonical.program();
-        SrpShaderInterface iface;
-        try {
-            iface = pack.shaderInterface(pass.shader(), pass.mode(), pass.mask(), variant, backend);
-        } catch (SrpShaderInterface.MissingVariant missing) {
-            variant = "Default";
-            try {
-                iface = pack.shaderInterface(pass.shader(), pass.mode(), pass.mask(), variant, backend);
-            } catch (SrpShaderInterface.MissingVariant unavailable) {
-                return base;
-            }
-        }
-        var routes = ShaderVariantRoutes.fromCatalog(iface, canonical.inputs(), canonical.resources(), true);
-        var stage = prepare(pipeline, new Program(variant, routes.inputs(), routes.resources(), routes.pushBytes(), null, pass), pack, base.origin());
-        var fast = canonical.instanced();
-        if (fast != null && pipeline.getPrimitiveTopology() == PrimitiveTopology.QUADS) {
-            try {
-                var inst = pack.shaderInterface(pass.shader(), pass.mode(), pass.mask(), fast.program(), backend);
-                var bindings = ShaderVariantRoutes.fromCatalog(inst, fast.inputs(), fast.resources(), true);
-                var fastProgram = new InstancedProgram(fast.mode(), fast.program(), bindings.inputs(), bindings.resources(), bindings.pushBytes());
-                var prepared = prepareInstanced(pipeline, BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()), fastProgram, pass);
-                stage = new Preparation(stage.name(), stage.words(), stage.routes(), stage.uniforms(), pack, prepared, base.origin(), pass, null);
-            } catch (SrpShaderInterface.MissingVariant unavailable) {
-                // The pass is also valid with the original immediate vertex stream.
-            }
-        }
-        return new Preparation(base.name(), base.words(), base.routes(), base.uniforms(), base.pack(), base.instanced(), base.origin(), base.material(), stage);
-    }
-
-    private Preparation prepareBase(RenderPipeline pipeline, ShaderSource source, ShaderPackReloader.Snapshot packs) {
         var stages = pipeline.getShaders();
         var defines = pipeline.getShaderDefines();
         var terrain = Identifier.parse("minecraft:core/terrain");
@@ -193,7 +148,7 @@ final class LucioraPrograms {
             var adapted = prepare(pipeline, external.resident(), external.pack(), origin);
             var companion = new InstancedPreparation("terrain", adapted.material(), adapted.name(), adapted.words(), adapted.routes(), adapted.uniforms(),
                                                      external.resident().inputs().containsKey(GlslTranslator.LOGICAL_DRAW));
-            return new Preparation(immediate.name(), immediate.words(), immediate.routes(), immediate.uniforms(), immediate.pack(), companion, origin, immediate.material(), null);
+            return new Preparation(immediate.name(), immediate.words(), immediate.routes(), immediate.uniforms(), immediate.pack(), companion, origin, immediate.material());
         } catch (IllegalArgumentException | IllegalStateException | UncheckedIOException error) {
             if (terrainFallback) {
                 if (warnedTerrain.compareAndSet(false, true))
@@ -293,7 +248,7 @@ final class LucioraPrograms {
         if (origin == ShaderOrigins.Kind.VANILLA && program.instanced() != null && pipeline.getPrimitiveTopology() == PrimitiveTopology.QUADS) {
             instanced = prepareInstanced(pipeline, declared, program.instanced(), program.material());
         }
-        return new Preparation(program.program(), words, List.copyOf(routes), List.copyOf(names), pack, instanced, origin, program.material(), null);
+        return new Preparation(program.program(), words, List.copyOf(routes), List.copyOf(names), pack, instanced, origin, program.material());
     }
 
     private static final class TexelFormatMismatch extends IllegalArgumentException {

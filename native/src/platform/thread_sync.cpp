@@ -5,8 +5,7 @@
 #include <radray/logger.h>
 #ifdef RADRAY_PLATFORM_WINDOWS
 #include <radray/scope_guard.h>
-#define NOMINMAX
-#include <windows.h>
+#include <radray/win32_headers.h>
 #endif
 
 namespace luciora::platform {

@@ -54,10 +54,6 @@
         "STYLE=EMISSIVE_TWO_SIDED": "OIT_ENTITY_EMISSIVE/ACCUMULATE",
         "STYLE=EYES_CUTOUT": "OIT_EYES/ACCUMULATE"
       }
-    },
-    {
-      "lightMode": "luciora:urp_forward",
-      "source": "vanilla/entity/forward.hlsl"
     }
   ],
   "minecraft": {

@@ -50,8 +50,7 @@ public final class WorldTerrainCollector {
             LucioraTelemetry.onPipelineSelected(selected == null ? layer.pipeline(indirect) : selected);
             // Both submission policies use the resident multidraw vertex and instance layouts.
             var compiled = RenderSystem.getCompiledPipeline(multi == null ? layer.pipeline(true) : multi);
-            boolean override = RenderSystem.getDevice() instanceof LucioraGpuDevice device &&
-                               device.nativeRenderer().usesVanillaWorld() && LucioraGpuDevice.hasResidentTerrain(compiled);
+            boolean override = RenderSystem.getDevice() instanceof LucioraGpuDevice && LucioraGpuDevice.hasResidentTerrain(compiled);
             if (override) {
                 if (transform == null)
                     transform = RenderSystem.getDynamicUniforms().writeTerrainTransform(owner.luciora$modelView(), atlas.getWidth(0), atlas.getHeight(0));

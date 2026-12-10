@@ -58,9 +58,13 @@ bool VanillaOverlays(WorldPassBuilder& builder, const lc_world_helpers& helpers)
 }  // namespace
 
 WorldRenderPlan* VanillaRenderer::Prepare(const lc_world_frame_desc& frame, const WorldDrawContext& context) const {
+    return Build(frame, context, {frame.color});
+}
+
+WorldRenderPlan* VanillaRenderer::Build(const lc_world_frame_desc& frame, const WorldDrawContext& context, RasterPassPlan::Target mainColor) {
     auto list = WorldDrawList::Create({frame.items, frame.item_count}, context.Scratch);
     if (!list) return nullptr;
-    WorldPassBuilder builder(frame, context, *list);
+    WorldPassBuilder builder(frame, context, *list, mainColor);
     if (!builder.ClearAndSky()) return nullptr;
     if (frame.flags & LC_WORLD_MAIN) {
         if (!VanillaOpaque(builder)) return nullptr;

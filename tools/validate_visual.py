@@ -294,7 +294,7 @@ def main():
     parser.add_argument('--modes', nargs='+', choices=['reference', *supported_backends()], default=['reference', *supported_backends()])
     parser.add_argument('--configuration', choices=['Debug', 'Release'], default='Debug')
     parser.add_argument('--mod', type=Path, action='append', default=[], help='Install this Fabric mod JAR in each isolated game directory')
-    parser.add_argument('--render-pipeline', choices=['luciora:vanilla', 'luciora:test_urp'])
+    parser.add_argument('--render-pipeline', choices=['luciora:vanilla', 'luciora:urp'])
     parser.add_argument('--no-validation', action='store_true')
     parser.add_argument('--tracy-images', action='store_true', help='Exercise explicit Minecraft Tracy image capture')
     parser.add_argument('--compare-only', action='store_true')

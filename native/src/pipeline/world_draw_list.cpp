@@ -38,10 +38,6 @@ size_t QueueIndex(uint32_t id) noexcept {
 }
 }  // namespace
 
-bool FilteringSettings::Accepts(lc_world_draw_origin origin) const noexcept {
-    return (!Include || *Include == origin) && (!Exclude || *Exclude != origin);
-}
-
 WorldDrawList::WorldDrawList(std::pmr::memory_resource& scratch) : _items(&scratch) {}
 
 std::optional<WorldDrawList> WorldDrawList::Create(std::span<const lc_ordered_world_item> items, std::pmr::memory_resource& scratch) {

@@ -30,14 +30,6 @@ enum WorldQueue : uint32_t {
     AlwaysOnTop = 720,
 };
 
-class FilteringSettings final {
-public:
-    std::optional<lc_world_draw_origin> Include;
-    std::optional<lc_world_draw_origin> Exclude;
-    std::string_view LightMode;
-    bool Accepts(lc_world_draw_origin origin) const noexcept;
-};
-
 class WorldDrawList final {
 public:
     static std::optional<WorldDrawList> Create(std::span<const lc_ordered_world_item> items, std::pmr::memory_resource& scratch);

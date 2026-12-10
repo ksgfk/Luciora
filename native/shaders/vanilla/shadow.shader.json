@@ -43,21 +43,6 @@
         { "PHASE": "TRANSMITTANCE" }
       ],
       "minecraftField": "OIT_ENTITY_SHADOW/ACCUMULATE"
-    },
-    {
-      "lightMode": "luciora:urp_forward",
-      "source": "vanilla/shadow.hlsl",
-      "stripRules": [
-        {
-          "PHASE": "BOUNDS"
-        },
-        {
-          "PHASE": "TRANSMITTANCE"
-        },
-        {
-          "PHASE": "ACCUMULATE"
-        }
-      ]
     }
   ],
   "minecraft": {

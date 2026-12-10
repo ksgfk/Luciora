@@ -92,6 +92,7 @@ public:
     bool Active{};
 
 private:
+    std::span<const radray::gpu::TextureFormat> _colors;
     std::pmr::memory_resource* _planMemory{};
 };
 static_assert(std::is_trivially_destructible_v<TerrainFeature>);

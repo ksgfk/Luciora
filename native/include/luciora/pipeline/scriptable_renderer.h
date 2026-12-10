@@ -21,6 +21,8 @@ struct WorldDrawContext {
     uint32_t IndirectLimit, MaxColors;
 };
 
+struct UrpSceneColor;
+
 class WorldRenderPlan final {
 public:
     void Measure(lc_frame_metrics& metrics) const;
@@ -29,6 +31,7 @@ public:
 
     const lc_world_state* View{};
     std::span<RasterPassPlan*> Passes;
+    UrpSceneColor* SceneColor{};
 };
 
 class ScriptableRenderer {
@@ -40,25 +43,26 @@ public:
 
 class WorldRendererRegistry final {
 public:
-    WorldRendererRegistry();
+    WorldRendererRegistry(SrpShaderLibrary& library, MeshPassResources& mesh);
     bool SetActive(std::string_view id);
     const ScriptableRenderer& Active() const noexcept;
-    bool UsesUrp() const noexcept;
 
 private:
-    const ScriptableRenderer* _active;
+    SrpShaderLibrary& _library;
+    MeshPassResources& _mesh;
+    radray::unique_ptr<ScriptableRenderer> _active;
 };
 
 class WorldPassBuilder final {
 public:
     using Target = RasterPassPlan::Target;
-    WorldPassBuilder(const lc_world_frame_desc& frame, const WorldDrawContext& context, const WorldDrawList& list);
+    WorldPassBuilder(const lc_world_frame_desc& frame, const WorldDrawContext& context, const WorldDrawList& list, Target mainColor);
     RasterPassPlan* Begin(std::string_view name, std::span<const Target> colors, const Target* depth = nullptr);
     RasterPassPlan* Begin(std::string_view name, Target color, const Target* depth = nullptr);
     void End(RasterPassPlan& pass);
     bool HasQueue(uint32_t queue) const noexcept;
     bool QueueWritesDepth(uint32_t queue) const noexcept;
-    bool AddQueue(RasterPassPlan& pass, uint32_t queue, const FilteringSettings& filter = {});
+    bool AddQueue(RasterPassPlan& pass, uint32_t queue);
     bool AddTerrain(RasterPassPlan& pass, TerrainPass stage, std::span<const lc_world_target> inputs = {});
     bool CanAttachDepth(const lc_world_helpers::Pass& helper, const Target& depth) const noexcept;
     bool AddFullscreen(RasterPassPlan& pass, const lc_world_helpers::Pass& helper);

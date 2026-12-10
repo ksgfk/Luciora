@@ -15,7 +15,6 @@ import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.luciora.client.pipeline.WorldFrameGraph;
 import dev.luciora.client.pipeline.WorldRenderQueue;
-import dev.luciora.client.pipeline.WorldViewState;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.renderpearl.ShaderPackReloader;
 import java.nio.ByteBuffer;
@@ -23,21 +22,14 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.function.Consumer;
 import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.client.renderer.state.OptionsRenderState;
-import net.minecraft.client.renderer.state.level.LevelRenderState;
-import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
-import net.minecraft.world.phys.Vec3;
-import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
@@ -50,21 +42,13 @@ class NativeWorldPipelineTest {
     Path directory;
     private static final String DESCRIPTOR = """
         {"id":"luciora:gui","passes":[
-          {"lightMode":"luciora:immediate","source":"gui.hlsl"},
-          {"lightMode":"luciora:urp_forward","source":"world.hlsl"}]}
+          {"lightMode":"luciora:immediate","source":"gui.hlsl"}]}
         """;
     private static final String GUI = """
         #pragma radray_keyword_group TEXTURE "SOLID" "SAMPLED"
         [shader("vertex")] float4 VSMain(float3 p:TEXCOORD0):SV_Position { return float4(p,1); }
         [shader("pixel")] float4 PSMain():SV_Target0 { return float4(1,0,0,1); }
         """;
-    private static final String WORLD = """
-        #include <core/platform.hlsli>
-        VK_BINDING(3,1) cbuffer Projection : register(b3,space1) { float4 tint; };
-        [shader("vertex")] float4 VSMain(float3 p:TEXCOORD0):SV_Position { return float4(p,1); }
-        [shader("pixel")] float4 PSMain():SV_Target0 { return tint; }
-        """;
-
     private static ByteBuffer vertices(int stride) {
         var bytes = ByteBuffer.allocateDirect(stride * 6).order(ByteOrder.nativeOrder());
         int offset = 0;
@@ -77,11 +61,10 @@ class NativeWorldPipelineTest {
 
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
-    void identicalEntityIncludeReusesBakedShaderWithImmediateGeometryAndBuiltinUrp(NativeEnvironment.Backend api) throws Exception {
+    void bothRenderersUseTheSameBakedEntityShader(NativeEnvironment.Backend api) throws Exception {
         var fog = Identifier.withDefaultNamespace("shaders/include/fog.glsl");
         String descriptor = """
-            {"id":"luciora:entity","passes":[{"lightMode":"luciora:vanilla_forward","source":"forward.hlsl"},
-                                              {"lightMode":"luciora:urp_forward","source":"urp.hlsl"}]}
+            {"id":"luciora:entity","passes":[{"lightMode":"luciora:vanilla_forward","source":"forward.hlsl"}]}
             """;
         String forward = """
             #pragma radray_keyword_group GEOMETRY "IMMEDIATE" "INSTANCED"
@@ -89,7 +72,6 @@ class NativeWorldPipelineTest {
             [shader("vertex")] float4 VSMain(float3 p:TEXCOORD0):SV_Position { return float4(p,1); }
             [shader("pixel")] float4 PSMain():SV_Target0 { return float4(1,0,1,1); }
             """;
-        String urp = forward.replace("float4(1,0,1,1)", "float4(0,1,0,1)");
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory); var vanilla = new NativeRenderPearlTest.Sources();
@@ -99,7 +81,7 @@ class NativeWorldPipelineTest {
              var view = device.createTextureView(target); var depthView = device.createTextureView(depth);
              var vb = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, vertices(DefaultVertexFormat.ENTITY.getVertexSize()));
              var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 1024)) {
-            var pack = env.compileShaderPack(descriptor, Map.of("forward.hlsl", forward.getBytes(StandardCharsets.UTF_8), "urp.hlsl", urp.getBytes(StandardCharsets.UTF_8)), List.of(), directory.resolve("entity.lcsp"));
+            var pack = env.compileShaderPack(descriptor, Map.of("forward.hlsl", forward.getBytes(StandardCharsets.UTF_8)), List.of(), directory.resolve("entity.lcsp"));
             device.replaceShaderPacks(List.of(pack));
             var entity = RenderPipelines.ENTITY_SOLID;
             try (var original = device.compilePipeline(entity, vanilla, Runnable::run).join().finishCompile()) {
@@ -113,7 +95,7 @@ class NativeWorldPipelineTest {
                 var attachment = RenderPassDescriptor.builder(() -> "entity include").withColorAttachment(view, Optional.of(new Vector4f())).withDepthAttachment(depthView, OptionalDouble.of(0)).build();
                 for (int stage = 0; stage < 2; ++stage) {
                     if (stage == 1)
-                        device.setActiveWorldRenderer("luciora:test_urp");
+                        device.setActiveWorldRenderer("luciora:urp");
                     device.recordWorldNode(attachment, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
                         assertThrows(IllegalStateException.class, encoder::submit);
                         try (var pass = device.openWorldStage(attachment)) {
@@ -132,7 +114,7 @@ class NativeWorldPipelineTest {
                 try (var mapped = read.slice().map(true, false)) {
                     var pixels = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
                     assertEquals(0xffff00ff, pixels.getInt(0));
-                    assertEquals(0xff00ff00, pixels.getInt(512));
+                    assertEquals(0xffff00ff, pixels.getInt(512));
                 }
             }
         }
@@ -140,79 +122,31 @@ class NativeWorldPipelineTest {
 
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
-    void worldDrawReadsTheViewOfItsOwnNodeAcrossBatches(NativeEnvironment.Backend api) throws Exception {
-        String descriptor = """
-            {"id":"luciora:gui","passes":[{"lightMode":"luciora:immediate","source":"gui.hlsl"},
-             {"lightMode":"luciora:urp_forward","source":"world.hlsl"}]}
-            """;
-        String draw = """
-            #include <luciora:common/per_view.hlsli>
-            #include <luciora:common/lc_target.hlsli>
-            [shader("vertex")] float4 VSMain(float3 p:TEXCOORD0):SV_Position { return lcTargetClip(float4(p,1)); }
-            [shader("pixel")] float4 PSMain(float4 position:SV_Position):SV_Target0 {
-                if (position.x >= 1) return float4(CameraFraction.x, ClearFogColor.y, WorldFlags & LC_WORLD_SKY, 1);
-                return float4(Proj[0][0], ViewRotation[1][0], InvViewRotation[0][1], 1);
-            }
-            """;
+    void urpLoadsPreviousOutputAndPreservesHdrUntilResolve(NativeEnvironment.Backend api) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
-             var device = new LucioraGpuDevice(runtime, renderer, true, directory); var sources = new NativeRenderPearlTest.Sources();
-             var target = device.createTexture("view samples", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA32_FLOAT, 2, 1, 1, 1);
-             var depth = device.createTexture("view depth", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, 2, 1, 1, 1);
-             var depthView = device.createTextureView(depth);
-             var targetView = device.createTextureView(target); var vertices = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, vertices(16));
-             var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 3 * 512)) {
-            String root = "assets/fixture/luciora/shaders/", common = "assets/luciora/luciora/shaders/common/";
-            var files = new HashMap<>(Map.of(root + "view.shader.json", descriptor, root + "gui.hlsl", GUI, root + "world.hlsl", draw));
-            for (String header : List.of("per_view.hlsli", "lc_target.hlsli")) {
-                try (var input = Objects.requireNonNull(getClass().getResourceAsStream("/" + common + header))) {
-                    files.put(common + header, new String(input.readAllBytes(), StandardCharsets.UTF_8));
-                }
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory);
+             var color = device.createTexture("world load", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC | GpuTexture.USAGE_COPY_DST, GpuFormat.RGBA32_FLOAT, 2, 1, 1, 1);
+             var depth = device.createTexture("world depth", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, 2, 1, 1, 1);
+             var view = device.createTextureView(color); var depthView = device.createTextureView(depth);
+             var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 512)) {
+            device.setActiveWorldRenderer("luciora:urp");
+            var encoder = device.createCommandEncoder();
+            var target = RenderPassDescriptor.builder(() -> "HDR round trip").withColorAttachment(view).withDepthAttachment(depthView).build();
+            encoder.clearColorTexture(color, new Vector4f(2.5f, -0.5f, 1.000244140625f, 0.75f));
+            device.recordWorldNode(target, Map.of(), null, WorldFrameGraph.MAIN, () -> {});
+            encoder.copyTextureToBuffer(color, read, 0, () -> {}, 0);
+            try (var fence = encoder.createFence()) {
+                encoder.submit();
+                assertTrue(fence.awaitCompletion(-1));
             }
-            var prepared = NativeShaderResourcesTest.loosePacks(env, directory, files);
-            assertEquals(1, prepared.size());
-            var pack = prepared.getFirst();
-            device.replaceShaderPacks(List.of(pack));
-            ShaderPackReloader.prepare(sources, Set.of(), List.of(pack));
-            try (var pipeline = device.compilePipeline(RenderPipelines.GUI, sources, Runnable::run).join().finishCompile()) {
-                assertNotNull(pipeline);
-                device.setActiveWorldRenderer("luciora:test_urp");
-                var encoder = device.createCommandEncoder();
-                var desc = RenderPassDescriptor.builder(() -> "world").withColorAttachment(targetView).withDepthAttachment(depthView).build();
-                var level = new LevelRenderState();
-                var options = new OptionsRenderState();
-                var camera = level.cameraRenderState;
-                camera.blockPos = new BlockPos(20_000_000, 0, 0);
-                camera.viewRotationMatrix.rotationZ((float)Math.PI / 2);
-                for (int i = 0; i < 3; ++i) {
-                    float f = 0.25f * (i + 1);
-                    camera.pos = new Vec3(20_000_000.0 + f, 0, 0);
-                    var view = new WorldViewState(new Matrix4f().scaling(f), camera, level, options, new Vector4f(0, 1 - f, 0, 1),
-                                                  i != 1, false, false, false, false);
-                    device.recordWorldNode(desc, Map.of(), view, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
-                        try (var pass = device.openWorldStage(desc)) {
-                            pass.setPipeline(pipeline);
-                            pass.setVertexBuffer(0, vertices.slice());
-                            pass.draw(6, 1, 0, 0);
-                        }
-                    });
-                    encoder.copyTextureToBuffer(target, read, i * 512, () -> {}, 0);
-                    if (i == 1)
-                        encoder.submit();
-                }
-                try (var fence = encoder.createFence()) {
-                    encoder.submit();
-                    assertTrue(fence.awaitCompletion(-1));
-                }
-                try (var mapped = read.slice().map(true, false)) {
-                    var pixels = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
-                    for (int i = 0; i < 3; ++i) {
-                        float f = 0.25f * (i + 1);
-                        float[] expected = {f, 1, 1, 1, f, 1 - f, i != 1 ? 1 : 0, 1};
-                        for (int j = 0; j < expected.length; ++j)
-                            assertEquals(expected[j], pixels.getFloat(512 * i + 4 * j), 0.00001f,
-                                         "view " + i + ", component " + j);
-                    }
+            try (var mapped = read.slice().map(true, false)) {
+                var pixels = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
+                for (int x = 0; x < 2; ++x) {
+                    assertEquals(2.5f, pixels.getFloat(x * 16));
+                    assertEquals(-0.5f, pixels.getFloat(x * 16 + 4));
+                    assertEquals(1.0f, pixels.getFloat(x * 16 + 8));
+                    assertEquals(0.75f, pixels.getFloat(x * 16 + 12));
                 }
             }
         }
@@ -220,7 +154,7 @@ class NativeWorldPipelineTest {
 
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
-    void builtinWorldPassSurvivesGlslOverridesAndOverlaysCustomGeometry(NativeEnvironment.Backend api) throws Exception {
+    void urpPreservesGlslOverridesAndCustomGeometry(NativeEnvironment.Backend api) throws Exception {
         var logs = new ArrayList<String>();
         var overrides = Map.of(
             Identifier.parse("minecraft:shaders/core/gui.vsh"), "#version 450\nlayout(location=0) in vec3 Position; void main(){gl_Position=vec4(Position,1.0);}",
@@ -235,7 +169,7 @@ class NativeWorldPipelineTest {
              var view = device.createTextureView(target); var vb = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, vertices(16));
              var tint = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM, ByteBuffer.allocateDirect(256).order(ByteOrder.nativeOrder()).putFloat(4, 1).putFloat(12, 1));
              var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 3 * 512)) {
-            var pack = env.compileShaderPack(DESCRIPTOR, Map.of("gui.hlsl", GUI.getBytes(StandardCharsets.UTF_8), "world.hlsl", WORLD.getBytes(StandardCharsets.UTF_8)),
+            var pack = env.compileShaderPack(DESCRIPTOR, Map.of("gui.hlsl", GUI.getBytes(StandardCharsets.UTF_8)),
                                              List.of(), directory.resolve("gui.lcsp"));
             for (var source : List.of(overridden, identical))
                 ShaderPackReloader.prepare(source, Set.of(), List.of(pack));
@@ -266,7 +200,7 @@ class NativeWorldPipelineTest {
                 var passTarget = RenderPassDescriptor.builder(() -> "isolation").withColorAttachment(view).withDepthAttachment(depthView).build();
                 for (int lane = 0; lane < 2; ++lane) {
                     if (lane == 1)
-                        device.setActiveWorldRenderer("luciora:test_urp");
+                        device.setActiveWorldRenderer("luciora:urp");
                     device.recordWorldNode(passTarget, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
                         try (var pass = device.openWorldStage(passTarget)) {
                             draws.accept(pass);
@@ -282,9 +216,9 @@ class NativeWorldPipelineTest {
                     encoder.submit();
                     assertTrue(fence.awaitCompletion(-1));
                 }
-                int red = 0xff0000ff, green = 0xff00ff00, blue = 0xffff0000;
-                int[] ordinary = {blue, red, red, red}, world = {green, red, red, green};
-                int[][] expected = {ordinary, world, ordinary};
+                int red = 0xff0000ff, blue = 0xffff0000;
+                int[] ordinary = {blue, red, red, red};
+                int[][] expected = {ordinary, ordinary, ordinary};
                 try (var mapped = read.slice().map(true, false)) {
                     var pixels = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
                     for (int i = 0; i < expected.length; ++i)

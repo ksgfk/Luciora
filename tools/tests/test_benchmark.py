@@ -56,7 +56,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
             session = root / 'session'
             run = benchmark.prepare_run(
                 {**benchmark.DEFAULTS, 'world': str(world), 'backend': 'vulkan', 'terrainSubmission': 'indirect',
-                 'vsync': True, 'presentationLatency': 'low', 'maxFps': 120},
+                 'vsync': True, 'presentationLatency': 'low', 'maxFps': 120, 'renderPipeline': 'luciora:urp'},
                 session,
             )
             link = run / 'saves/benchmark'
@@ -67,7 +67,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
             luciora_cfg = json.loads((run / 'config/luciora.json').read_text(encoding='utf-8'))
             self.assertIn('enableVsync:true', (session / 'options.txt').read_text().splitlines())
             self.assertIn('maxFps:120', (session / 'options.txt').read_text().splitlines())
-            self.assertEqual({'rhiValidation': False, 'terrainSubmission': 'indirect', 'presentationLatency': 'low'}, luciora_cfg)
+            self.assertEqual({'rhiValidation': False, 'terrainSubmission': 'indirect', 'presentationLatency': 'low', 'renderPipeline': 'luciora:urp'}, luciora_cfg)
 
     def test_completion_requires_frames_and_resource_shutdown_without_checkpoints(self):
         with tempfile.TemporaryDirectory() as directory:

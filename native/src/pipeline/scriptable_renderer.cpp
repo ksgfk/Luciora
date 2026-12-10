@@ -1,42 +1,34 @@
 #include <luciora/pipeline/scriptable_renderer.h>
 
 #include <algorithm>
+#include <utility>
 
-#include <luciora/pipeline/test_urp_renderer.h>
+#include <luciora/pipeline/urp_renderer.h>
 #include <luciora/pipeline/vanilla_renderer.h>
 
 namespace luciora {
-namespace {
-const ScriptableRenderer& Vanilla() noexcept {
-    static const VanillaRenderer kInstance{};
-    return kInstance;
-}
-
-const ScriptableRenderer& TestUrp() noexcept {
-    static const TestUrpRenderer kInstance{};
-    return kInstance;
-}
-}  // namespace
-
-WorldRendererRegistry::WorldRendererRegistry() : _active(&Vanilla()) {}
+WorldRendererRegistry::WorldRendererRegistry(SrpShaderLibrary& library, MeshPassResources& mesh)
+    : _library(library), _mesh(mesh), _active(radray::make_unique<VanillaRenderer>()) {}
 
 bool WorldRendererRegistry::SetActive(std::string_view id) {
-    if (id == "luciora:vanilla")
-        _active = &Vanilla();
-    else if (id == "luciora:test_urp")
-        _active = &TestUrp();
-    else
+    if (id == "luciora:vanilla") {
+        _active = radray::make_unique<VanillaRenderer>();
+    } else if (id == "luciora:urp") {
+        auto renderer = UrpRenderer::Create(_library, _mesh);
+        if (!renderer) return false;
+        _active = std::move(renderer);
+    } else {
         return false;
+    }
     return true;
 }
 
 const ScriptableRenderer& WorldRendererRegistry::Active() const noexcept { return *_active; }
-bool WorldRendererRegistry::UsesUrp() const noexcept { return _active == &TestUrp(); }
 
 using Target = WorldPassBuilder::Target;
 
-WorldPassBuilder::WorldPassBuilder(const lc_world_frame_desc& frame, const WorldDrawContext& context, const WorldDrawList& list)
-    : Targets(frame, context.Owner),
+WorldPassBuilder::WorldPassBuilder(const lc_world_frame_desc& frame, const WorldDrawContext& context, const WorldDrawList& list, Target mainColor)
+    : Targets(frame, context.Owner, mainColor),
       _frame(frame),
       _context(context),
       _area{frame.area.x, frame.area.y, frame.area.width, frame.area.height},
@@ -73,15 +65,13 @@ bool WorldPassBuilder::QueueWritesDepth(uint32_t queue) const noexcept {
     return false;
 }
 
-bool WorldPassBuilder::AddQueue(RasterPassPlan& pass, uint32_t queue, const FilteringSettings& filter) {
+bool WorldPassBuilder::AddQueue(RasterPassPlan& pass, uint32_t queue) {
     for (const auto& item : _list.Queue(queue)) {
-        if (!filter.Accepts(item.origin)) continue;
         const bool instanced = item.kind == LC_WORLD_INSTANCE_BATCH;
         const auto& frame = _frame;
         auto* handle = ResolveHandle(_context.Owner, instanced ? frame.instances[item.index].pipeline : frame.draws[item.index].pipeline);
         if (!handle) return false;
-        auto* source = !filter.LightMode.empty() && handle->WorldSource ? handle->WorldSource.get() : handle->Impl.get();
-        auto* program = source->SelectWorldMode(filter.LightMode, item.origin);
+        auto* program = handle->Impl->SelectWorldMode({}, item.origin);
         if (!program) continue;
         if (instanced) {
             if (!pass.AddInstancedGeometry(_context.Memory, _draws, frame.instances[item.index], _context.InstanceUploads,
@@ -155,8 +145,10 @@ void WorldRenderPlan::Measure(lc_frame_metrics& metrics) const {
 
 void WorldRenderPlan::BuildGraph(radray::RDGBuilder& graph, FrameTextureImports& imports, const FrameTimestamps& timestamps,
                                  radray::RDGBufferHandle instances, radray::RDGBufferHandle indirect) {
+    if (SceneColor) SceneColor->BeginGraph(graph, imports);
     imports.SetWorldView(View);
     for (auto* pass : Passes) pass->Replay(graph, imports, timestamps, instances, indirect);
     imports.SetWorldView(nullptr);
+    if (SceneColor) SceneColor->EndGraph(graph);
 }
 }  // namespace luciora

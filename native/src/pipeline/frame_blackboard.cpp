@@ -1,8 +1,9 @@
 #include <luciora/pipeline/frame_blackboard.h>
 
 namespace luciora {
-FrameBlackboard::FrameBlackboard(const lc_world_frame_desc& frame, lc_renderer* owner) noexcept : _frame(frame), _owner(owner) {}
-RasterPassPlan::Target FrameBlackboard::MainColor() const noexcept { return {_frame.color}; }
+FrameBlackboard::FrameBlackboard(const lc_world_frame_desc& frame, lc_renderer* owner, RasterPassPlan::Target mainColor) noexcept
+    : _frame(frame), _owner(owner), _mainColor(mainColor) {}
+RasterPassPlan::Target FrameBlackboard::MainColor() const noexcept { return _mainColor; }
 RasterPassPlan::Target FrameBlackboard::MainDepth() const noexcept { return {_frame.depth}; }
 RasterPassPlan::Target FrameBlackboard::Attachment(lc_world_attachment role) const noexcept { return {_frame.attachments[role]}; }
 

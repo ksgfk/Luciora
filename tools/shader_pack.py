@@ -415,6 +415,9 @@ def verify_srp_default(pack, catalog):
     shaders = {name: {(mode, mask): family for mode, _, family, mask in passes} for name, _, passes in pack.shaders}
     if ('luciora:immediate', 0) not in shaders.get('luciora:output', {}):
         raise ValueError('Missing luciora:output immediate pass')
+    copy = shaders.get('luciora:urp_scene_color', {})
+    if set(copy) != {('luciora:immediate', 0)}:
+        raise ValueError('Missing URP SceneColor transfer pass')
     world_shaders = {'luciora:entity_shadow': 'shadow', 'luciora:particle': 'particle', 'luciora:entity': 'entity'}
     world_modes = {name: set() for name in world_shaders}
     mapped_variants = set()
@@ -471,23 +474,23 @@ def verify_srp_default(pack, catalog):
                    'luciora:clouds', 'luciora:strokes', 'luciora:terrain'):
         expected = phases | {('luciora:immediate', 0)} if shader == 'luciora:text' else phases
         if shader == 'luciora:terrain':
-            expected = expected | {(mode, 1) for mode, _ in phases} | {('luciora:urp_forward', 1)}
+            expected = expected | {(mode, 1) for mode, _ in phases}
         if set(shaders.get(shader, {})) != expected:
             raise ValueError(f'Incomplete vanilla pass coverage for {shader}')
     for shader, passes in shaders.items():
-        if shader == 'luciora:output':
+        if shader in ('luciora:output', 'luciora:urp_scene_color'):
             continue
         for (mode, mask), family in passes.items():
             if shader == 'luciora:terrain' and mask == 1:
                 resident = dict(family_interfaces(pack.families[family]))
-                expected = {'SURFACE=SOLID', 'SURFACE=CUTOUT', 'SURFACE=TRANSLUCENT'} if mode in ('luciora:vanilla_forward', 'luciora:urp_forward') else {'Default'}
+                expected = {'SURFACE=SOLID', 'SURFACE=CUTOUT', 'SURFACE=TRANSLUCENT'} if mode == 'luciora:vanilla_forward' else {'Default'}
                 if set(resident) != expected:
                     raise ValueError(f'Missing resident terrain variant in {mode}')
                 for lanes in resident.values():
                     for stages, inputs, bindings, pushes in lanes:
                         names = {name: (kind, group) for name, kind, group, _ in bindings}
                         required = {'Frame': (0, 0), 'Atlas': (7, 2), 'AtlasSampler': (9, 2)}
-                        shaded = mode in ('luciora:vanilla_forward', 'luciora:urp_forward', 'luciora:oit_accumulate')
+                        shaded = mode in ('luciora:vanilla_forward', 'luciora:oit_accumulate')
                         if shaded:
                             required.update(Lightmap=(7, 2), LightSampler=(9, 2))
                         if mode in ('luciora:oit_transmittance', 'luciora:oit_accumulate'):
@@ -496,11 +499,6 @@ def verify_srp_default(pack, catalog):
                             required.update(Coeff0=(7, 1), Coeff1=(7, 1))
                         if stages != 3 or pushes or len(inputs) != (6 if shaded else 4) or names != required:
                             raise ValueError(f'Invalid resident terrain interface in {mode}')
-                continue
-            if mode == 'luciora:urp_forward':
-                vanilla = passes['luciora:vanilla_forward', mask]
-                if list(family_interfaces(pack.families[family])) != list(family_interfaces(pack.families[vanilla])):
-                    raise ValueError(f'URP forward interface differs from {shader} forward')
                 continue
             for variant, _ in family_interfaces(pack.families[family]):
                 if (shader, mode, mask, variant) not in mapped_variants:

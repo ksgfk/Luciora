@@ -27,10 +27,15 @@ public:
         std::span<const radray::byte> record,
         lc_renderer* owner,
         uint32_t maxColors, bool world = false);
+    struct LocalColor {
+        radray::gpu::TextureDescriptor Descriptor;
+        radray::RDGTextureHandle Handle;
+    };
     struct Target {
         lc_world_target View{};
         uint32_t Clear{};
         radray::gpu::ColorClearValue Value{};
+        const LocalColor* Local{};
     };
     static RasterPassPlan* Create(
         std::pmr::memory_resource& memory, lc_renderer* owner, radray::Rect area,
@@ -72,6 +77,7 @@ private:
         uint32_t Layer{};
         bool Clear{};
         radray::gpu::ColorClearValue Value{};
+        const LocalColor* Local{};
     };
 
     void AddTerrainFeature(TerrainFeature& feature, std::pmr::vector<RasterOp>& ops);

@@ -21,9 +21,7 @@ final class LucioraPipeline implements BackendRenderPipeline {
     final int pushBytes;
     final ShaderOrigins.Kind origin;
     final List<LucioraPrograms.Route> routes;
-    final int[] uniformMap;
     final int uniformCount;
-    final LucioraPipeline urpSource;
     final int worldHelper;
     final PrimitiveTopology topology;
     final boolean logicalTerrainIds;
@@ -33,7 +31,7 @@ final class LucioraPipeline implements BackendRenderPipeline {
     private boolean closed;
 
     private LucioraPipeline(NativeRenderer owner, LucioraPrograms.Preparation prepared, RenderPipeline pipeline,
-                            Object2IntOpenHashMap<String> baseIndices, Runnable onClose, boolean linkedVariant) {
+                            Object2IntOpenHashMap<String> baseIndices, Runnable onClose) {
         this.owner = owner;
         this.topology = pipeline.getPrimitiveTopology();
         this.pushBytes = pipeline.pushConstantSize();
@@ -41,23 +39,20 @@ final class LucioraPipeline implements BackendRenderPipeline {
         this.routes = prepared.routes();
         worldHelper = getWorldHelper(pipeline);
         this.uniformCount = baseIndices.size();
-        this.uniformMap = linkedVariant ? prepared.uniforms().stream().mapToInt(baseIndices::getInt).toArray() : null;
         this.onClose = onClose;
-        urpSource = prepared.urpSource() == null ? null : new LucioraPipeline(owner, prepared.urpSource(), pipeline, baseIndices, null, true);
         long primary = 0;
         long resident = 0;
         try {
             var material = prepared.pack();
             var pass = prepared.material();
-            primary = owner.registerMaterialPipeline(material, pass.shader(), pass.mode(), prepared.name(), pass.mask(), prepared.words(),
-                                                     urpSource == null ? 0 : urpSource.handle);
+            primary = owner.registerMaterialPipeline(material, pass.shader(), pass.mode(), prepared.name(), pass.mask(), prepared.words());
 
             var inst = prepared.instanced();
             logicalTerrainIds = inst != null && inst.logicalDrawIds();
             int[] map = inst == null ? new int[0] : inst.uniforms().stream().mapToInt(baseIndices::getInt).toArray();
             if (inst != null && Arrays.stream(map).allMatch(index -> index >= 0)) {
                 resident = owner.registerMaterialPipeline(material, inst.pass().shader(), inst.pass().mode(), inst.name(),
-                                                          inst.pass().mask(), inst.words(), urpSource == null ? 0 : urpSource.instancedHandle);
+                                                          inst.pass().mask(), inst.words());
                 instancedMode = inst.mode();
                 instancedRoutes = inst.routes();
                 instancedUniformMap = map;
@@ -73,8 +68,6 @@ final class LucioraPipeline implements BackendRenderPipeline {
                 owner.destroyPipeline(resident);
             if (primary != 0)
                 owner.destroyPipeline(primary);
-            if (urpSource != null)
-                urpSource.close();
             throw failure;
         }
     }
@@ -102,16 +95,8 @@ final class LucioraPipeline implements BackendRenderPipeline {
         indices.defaultReturnValue(-1);
         for (var name : prepared.uniforms())
             indices.put(name, indices.size());
-        var stage = prepared.urpSource();
-        if (stage != null) {
-            for (var name : stage.uniforms())
-                indices.putIfAbsent(name, indices.size());
-            if (stage.instanced() != null)
-                for (var name : stage.instanced().uniforms())
-                    indices.putIfAbsent(name, indices.size());
-        }
         var ref = new LucioraPipeline[1];
-        var backend = new LucioraPipeline(owner, prepared, pipeline, indices, () -> { if(onRelease!=null) onRelease.accept(pipeline,ref[0]); }, false);
+        var backend = new LucioraPipeline(owner, prepared, pipeline, indices, () -> { if(onRelease!=null) onRelease.accept(pipeline,ref[0]); });
         ref[0] = backend;
         if (onRegister != null)
             onRegister.accept(pipeline, backend);
@@ -121,8 +106,7 @@ final class LucioraPipeline implements BackendRenderPipeline {
     }
 
     boolean supportsInstanced(String mode) {
-        var source = !owner.usesVanillaWorld() && urpSource != null ? urpSource : this;
-        return !closed && source.instancedHandle != 0 && mode.equals(source.instancedMode);
+        return !closed && instancedHandle != 0 && mode.equals(instancedMode);
     }
 
     void retain() {
@@ -140,8 +124,6 @@ final class LucioraPipeline implements BackendRenderPipeline {
         owner.destroyPipeline(handle);
         if (instancedHandle != 0)
             owner.destroyPipeline(instancedHandle);
-        if (urpSource != null)
-            urpSource.close();
     }
 
     @Override

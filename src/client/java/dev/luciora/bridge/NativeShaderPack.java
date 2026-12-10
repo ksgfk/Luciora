@@ -53,38 +53,10 @@ public final class NativeShaderPack {
     public static final int MAX_SIZE = 64 << 20;
     public static final long TOOLCHAIN_IDENTITY = 0x10a0219L;
     private final byte[] bytes;
-    private record WorldKey(String shader, long mask) {}
-    private final ConcurrentMap<WorldKey, Boolean> urpModes = new ConcurrentHashMap<>();
     private final ConcurrentMap<SrpShaderInterface.Key, SrpShaderInterface> interfaces = new ConcurrentHashMap<>();
 
     public SrpShaderInterface shaderInterface(String shader, String mode, long mask, String variant, NativeEnvironment.Backend backend) {
         return interfaces.computeIfAbsent(new SrpShaderInterface.Key(shader, mode, mask, variant, backend), key -> SrpShaderInterface.read(bytes, key));
-    }
-
-    public boolean hasUrpForward(String shader, long mask) {
-        return urpModes.computeIfAbsent(new WorldKey(shader, mask), key -> {
-            var header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-            var names = section(header, 32);
-            var shaders = section(header, 40);
-            var passes = section(header, 48);
-            while (shaders.hasRemaining()) {
-                int id = shaders.getInt(), first = shaders.getInt(), count = shaders.getInt(), tags = shaders.getInt();
-                if (tags < 0 || tags > shaders.remaining() / 8)
-                    throw new IllegalArgumentException("Invalid shader tags");
-                shaders.position(shaders.position() + tags * 8);
-                if (!SrpShaderInterface.matches(names, id, key.shader()))
-                    continue;
-                if (first < 0 || count < 0 || (long)first + count > passes.limit() / 24)
-                    throw new IllegalArgumentException("Invalid shader passes");
-                for (int i = first; i < first + count; ++i) {
-                    int at = i * 24;
-                    if (passes.getLong(at + 16) == key.mask() && SrpShaderInterface.matches(names, passes.getInt(at), "luciora:urp_forward"))
-                        return true;
-                }
-                return false;
-            }
-            return false;
-        });
     }
 
     private NativeShaderPack(byte[] bytes) {

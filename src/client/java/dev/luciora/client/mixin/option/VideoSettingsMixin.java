@@ -6,35 +6,71 @@ import com.mojang.serialization.Codec;
 import dev.luciora.client.config.LucioraConfig;
 import dev.luciora.client.config.LucioraConfig.PresentationLatency;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.OptionInstance;
+import net.minecraft.client.gui.screens.AlertScreen;
 import net.minecraft.client.gui.screens.options.VideoSettingsScreen;
 import net.minecraft.network.chat.Component;
+import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 
 @Mixin(VideoSettingsScreen.class)
 abstract class VideoSettingsMixin {
     @ModifyReturnValue(method = "displayOptions", at = @At("RETURN"))
-    private static OptionInstance<?>[] luciora$presentationLatency(OptionInstance<?>[] original) {
+    private static OptionInstance<?>[] luciora$displayOptions(OptionInstance<?>[] original) {
         if (!(RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device))
             return original;
+        var result = Arrays.copyOf(original, original.length + 2);
+        result[original.length] = luciora$renderPipeline(device);
+        result[original.length + 1] = luciora$presentationLatency(device);
+        return result;
+    }
+
+    @Unique
+    private static OptionInstance<String> luciora$renderPipeline(LucioraGpuDevice device) {
+        String selected = device.preferredRenderPipeline();
+        boolean forced = System.getProperty(LucioraConfig.PROPERTY_RENDER_PIPELINE) != null;
+        var pipelines = forced ? List.of(selected) : List.of("luciora:vanilla", "luciora:urp");
+        return new OptionInstance<>(
+            "luciora.pipeline.title",
+            OptionInstance.cachedConstantTooltip(Component.translatable(forced ? "luciora.pipeline.forced" : "options.needsRestart")),
+            (caption, id) -> Component.literal(switch (id) {
+                case "luciora:vanilla" -> "Vanilla";
+                case "luciora:urp" -> "URP";
+                default -> id;
+            }),
+            new OptionInstance.Enum<>(pipelines, Codec.STRING), selected, pipeline -> {
+                try {
+                    device.saveRenderPipeline(pipeline);
+                } catch (IOException | IllegalArgumentException failure) {
+                    LoggerFactory.getLogger("luciora").warn("Cannot save render pipeline {}", pipeline, failure);
+                    var gui = Minecraft.getInstance().gui;
+                    var parent = gui.screen();
+                    gui.setScreen(new AlertScreen(() -> gui.setScreen(parent), Component.translatable("luciora.pipeline.title"),
+                                                  Component.translatable("luciora.pipeline.saveFailed")));
+                }
+            });
+    }
+
+    @Unique
+    private static OptionInstance<PresentationLatency> luciora$presentationLatency(LucioraGpuDevice device) {
         boolean forced = System.getProperty(LucioraConfig.PROPERTY_PRESENTATION_LATENCY) != null;
         boolean reflex = device.supportsLowLatency();
         var modes = forced ? List.of(device.presentationLatency())
                            : reflex ? List.of(PresentationLatency.AUTO, PresentationLatency.REFLEX, PresentationLatency.REFLEX_BOOST)
                                     : List.of(PresentationLatency.AUTO, PresentationLatency.LOW);
         var initial = device.presentationLatency() == PresentationLatency.OFF && !forced ? PresentationLatency.AUTO : device.presentationLatency();
-        var option = new OptionInstance<>(
+        return new OptionInstance<>(
             reflex ? "luciora.presentation.reflexTitle" : "luciora.presentation.latency",
             OptionInstance.cachedConstantTooltip(Component.translatable("luciora.presentation.tooltip")),
             (caption, mode) -> Component.translatable(reflex && mode == PresentationLatency.AUTO
                 ? "luciora.presentation.reflex_off" : "luciora.presentation." + mode.id()),
             new OptionInstance.Enum<>(modes, Codec.STRING.xmap(PresentationLatency::parse, PresentationLatency::id)),
             initial, device::setPresentationLatency);
-        var result = Arrays.copyOf(original, original.length + 1);
-        result[original.length] = option;
-        return result;
     }
 }

@@ -13,10 +13,6 @@ record ShaderVariantRoutes(Map<String, LucioraPrograms.Input> inputs, Map<String
     }
 
     static ShaderVariantRoutes resolve(SrpShaderInterface iface, Map<Integer, String> attributes, Map<String, Uniform> names) {
-        return resolve(iface, attributes, names, false);
-    }
-
-    private static ShaderVariantRoutes resolve(SrpShaderInterface iface, Map<Integer, String> attributes, Map<String, Uniform> names, boolean world) {
         if (iface.stages() != 3 || iface.constants().size() > 1)
             throw new IllegalArgumentException("Incompatible Minecraft raster interface");
         var inputs = new HashMap<String, LucioraPrograms.Input>();
@@ -40,8 +36,6 @@ record ShaderVariantRoutes(Map<String, LucioraPrograms.Input> inputs, Map<String
         var resources = new HashMap<String, LucioraPrograms.Resource>();
         for (var b : iface.bindings()) {
             if (b.kind() == 9)
-                continue;
-            if (world && b.name().equals("PerView") && b.kind() == 0 && b.group() == 0 && b.count() == 1)
                 continue;
             if (iface.d3d12DrawBases() && b.name().equals("LcDrawBases") && b.group() == 3 && b.kind() == 0)
                 continue;
@@ -72,14 +66,10 @@ record ShaderVariantRoutes(Map<String, LucioraPrograms.Input> inputs, Map<String
     }
 
     static ShaderVariantRoutes fromCatalog(SrpShaderInterface iface, Map<String, LucioraPrograms.Input> inputs, Map<String, LucioraPrograms.Resource> resources) {
-        return fromCatalog(iface, inputs, resources, false);
-    }
-
-    static ShaderVariantRoutes fromCatalog(SrpShaderInterface iface, Map<String, LucioraPrograms.Input> inputs, Map<String, LucioraPrograms.Resource> resources, boolean world) {
         var attributes = new HashMap<Integer, String>();
         inputs.forEach((name, input) -> attributes.put(input.location(), name));
         var names = new HashMap<String, Uniform>();
         resources.forEach((name, r) -> names.put(name, new Uniform(name, r.type(), r.texelFormat())));
-        return resolve(iface, attributes, names, world);
+        return resolve(iface, attributes, names);
     }
 }

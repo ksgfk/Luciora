@@ -75,7 +75,24 @@ tasks.register('testShaderPackTools', Exec) {
     workingDir layout.projectDirectory.asFile
     commandLine nativePython, '-m', 'unittest', 'discover', '-s', 'tools/tests', '-v'
 }
-tasks.named('check') { dependsOn tasks.named('testShaderPackTools') }
+// RadRay's checker recognizes public headers by their modules/<name>/include layout.
+def platformLintDir = layout.buildDirectory.dir('verification/platform-headers')
+def preparePlatformLint = tasks.register('preparePlatformHeaderCheck', Sync) {
+    into platformLintDir
+    from(new File(radrayDir, 'tools/lint_platform_headers.py')) { into 'tools' }
+    from('native') {
+        include 'include/**', 'src/**', 'tests/**', 'tools/**'
+        into 'modules/luciora'
+    }
+}
+def checkPlatformHeaders = tasks.register('checkPlatformHeaders', Exec) {
+    group = 'verification'
+    description = 'Apply RadRay platform, Windows SDK header and Win32 API rules to Luciora native code'
+    dependsOn preparePlatformLint
+    workingDir platformLintDir.get().asFile
+    commandLine nativePython, 'tools/lint_platform_headers.py'
+}
+tasks.named('check') { dependsOn tasks.named('testShaderPackTools'), checkPlatformHeaders }
 
 def registerNative = { String name, String command, String configuration ->
     tasks.register(name, Exec) {
@@ -160,7 +177,8 @@ def buildFaultLayer = tasks.register('buildVulkanSurfaceTestLayer', Exec) {
         args '--radray-source', radraySource
     }
     inputs.files('native/tests/vulkan_surface_layer.cpp', 'native/radray.lock.json', nativeScript)
-    inputs.dir(new File(file(radraySource ?: 'external/RadRay'), 'third_party/Vulkan-Headers/include/vulkan'))
+    inputs.file(new File(radrayDir, 'modules/core/include/radray/platform.h'))
+    inputs.dir(new File(radrayDir, 'third_party/Vulkan-Headers/include/vulkan'))
     outputs.files(new File(faultLayerDir, layerLibrary), new File(faultLayerDir, 'surface_test.json'))
 }
 

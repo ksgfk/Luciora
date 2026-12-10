@@ -9,7 +9,7 @@
   "client": [
     "option.PreferredGraphicsApiMixin",
     "option.VideoSettingsMixin",
-    "option.UnavailableGraphicsApiMixin",
+    "option.GraphicsOptionsMixin",
     "backend.MappableRingBufferMixin",
     "backend.MinecraftFrameMixin",
     "backend.PostChainMixin",
@@ -31,7 +31,6 @@
     "terrain.UberBufferDrainMixin",
     "terrain.ViewAreaAccessor",
     "world.LevelWorldFeatureScopeMixin",
-    "world.WorldTransparencyMixin",
     "world.WorldFrameGraphMixin",
     "world.FeatureQueueMixin",
     "world.CloudWorldQueueMixin",

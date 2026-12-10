@@ -186,6 +186,7 @@ bool TerrainFeature::Decode(std::pmr::memory_resource& memory, const lc_world_te
         uint64_t(scissor.y) + scissor.height > uint64_t(area.Y) + area.Height) return false;
     View = &views[terrain.view_index];
     Stage = stage;
+    _colors = targets.Formats;
     Scissor = {scissor.x, scissor.y, scissor.width, scissor.height};
     const lc_world_terrain_sampler* materials[]{&terrain.atlas, &terrain.light};
     for (uint32_t i = 0; i < 2; ++i) {
@@ -310,8 +311,8 @@ bool TerrainFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
         Active = true;
         return true;
     }
-    RegularPipeline = hasRegular ? View->Mesh->Pipeline(Stage, View->Draws->Wireframe, false) : nullptr;
-    CompactPipeline = hasCompact ? View->Mesh->Pipeline(Stage, View->Draws->Wireframe, true) : nullptr;
+    RegularPipeline = hasRegular ? View->Mesh->Pipeline(Stage, View->Draws->Wireframe, false, _colors, depth) : nullptr;
+    CompactPipeline = hasCompact ? View->Mesh->Pipeline(Stage, View->Draws->Wireframe, true, _colors, depth) : nullptr;
     if ((hasRegular && !RegularPipeline) || (hasCompact && !CompactPipeline)) return false;
     auto& device = slot.GetDevice();
     const auto groups = View->Mesh->Groups(View->Draws->Wireframe && Stage <= Translucent ? Solid : Stage);

@@ -5,6 +5,7 @@
 ## 硬规则
 
 - 平台差异集中在 C++ 的 `luciora::platform`、Java 的 `NativePlatform` 与 `SdlNativeSurface`，以及 Python 的 `tools/host_platform.py`。SDL 的 X11 路径直接借用 Xlib 表面。通用线程命名、UTF-8 路径与围栏信号使用 RadRay 接口。
+- Native 源码、工具、测试和 C ABI 头统一使用 `radray/platform.h` 判断平台与编译器。`<windows.h>` 只通过 `radray/win32_headers.h` 引入，该包装头须排在 Windows/DirectX SDK 头之前。Win32 字符串和窗口 API 显式调用 `*W` 版本。公共头保持与 Windows SDK 隔离。
 - 物理源码集隔离生产与测试驱动：`src/main` + `src/client`（`luciora`）不包含 benchmark、视觉验证或原版管线目录导出代码；`src/harness`（`luciora-harness`）仅用于参考运行、自动化脚本与测试，不进入任何发布 JAR。
 - Java 包单向分层：`dev.luciora.diagnostics` 零上层及 MC/RenderPearl 依赖；`dev.luciora.bridge` 不依赖 `dev.luciora.client`、`dev.luciora.harness` 或 `net.minecraft.*`。
 - Java 禁止通配符导入，代码体内消除无歧义冗余全限定类名（仅同名冲突保留限定名）；核心 Mixin 分置 `dev.luciora.client.mixin.{option,backend,terrain,world}`，Harness Mixin 新增成员使用 `lucioraHarness$` 前缀、Accessor 以 `*Accessor` 命名。

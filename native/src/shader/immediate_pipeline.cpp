@@ -9,18 +9,6 @@
 #include <radray/logger.h>
 
 namespace luciora {
-radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::WithMaterial(uint64_t material) const {
-    auto copy = radray::make_unique<ImmediatePipeline>();
-    copy->State = State;
-    copy->_materialKey.VertexAttributes = _materialKey.VertexAttributes;
-    copy->_library = _library;
-    copy->_material = material;
-    copy->_mode = _mode;
-    copy->_variant = _variant;
-    copy->_mask = _mask;
-    return copy;
-}
-
 bool ImmediatePipeline::UsesTerrainDrawIds() const noexcept {
     const radray::gpu::VertexBufferLayout logical{1, 32, radray::gpu::VertexStepMode::Instance};
     return _mode == "luciora:vanilla_compat" && _mask == 1 && std::ranges::find(State.Vertices, logical) != State.Vertices.end();

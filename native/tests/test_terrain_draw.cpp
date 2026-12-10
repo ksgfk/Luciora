@@ -17,6 +17,7 @@
 #include <luciora/graph/buffer_pool.h>
 #include <luciora/graph/frame_plan.h>
 #include <luciora/graph/frame_upload.h>
+#include <luciora/pipeline/urp_renderer.h>
 #include <luciora/scene/terrain_draw.h>
 #include <luciora/scene/terrain_feature.h>
 #include <luciora/scene/terrain_residency.h>
@@ -358,6 +359,7 @@ public:
 
 class TerrainFakeDevice final : public radray::test::FakeDevice {
 public:
+    uint32_t GraphicsCreations{};
     TerrainFakeDevice() {
         EnableHostBuffers = true;
         EnableTextures = true;
@@ -379,26 +381,102 @@ public:
         return radray::make_unique<radray::test::FakePipelineLayout>();
     }
     radray::Nullable<radray::unique_ptr<radray::gpu::GraphicsPipelineState>> CreateGraphicsPipelineState(const radray::gpu::GraphicsPipelineStateDescriptor& desc) noexcept override {
+        ++GraphicsCreations;
         return radray::make_unique<radray::test::FakePipeline>(desc.PipelineLayout);
     }
 };
 
+radray::shared_ptr<SrpPackSource> ReadDefaultShaderPack() {
+    std::ifstream file(LUCIORA_SHADER_PACK_PATH, std::ios::binary | std::ios::ate);
+    if (!file) return {};
+    radray::vector<radray::byte> bytes(size_t(file.tellg()));
+    file.seekg(0);
+    auto source = radray::make_shared<SrpPackSource>();
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(bytes.size())) ||
+        !ReadSrpShaderPack(bytes, source->Pack)) return {};
+    return source;
+}
+
+TEST(UrpRenderer, PrewarmsTerrainFormatsAndRetainsSceneColorBoundaries) {
+    using Format = radray::gpu::TextureFormat;
+    auto device = radray::make_shared<TerrainFakeDevice>();
+    radray::DeviceContext context{device, &device->Queue};
+    SrpShaderLibrary library(context);
+    ASSERT_TRUE(library.LoadDefaults(ReadDefaultShaderPack()));
+    const auto* terrain = library.Builtin("luciora:terrain");
+    ASSERT_NE(terrain, nullptr);
+    radray::unique_ptr<MeshPassResources> resources;
+    ASSERT_TRUE(MeshPassResources::Create(*device, library, *terrain, resources));
+    const auto checkForward = [&](Format color) {
+        const std::span colors{&color, 1};
+        for (uint32_t stage = Solid; stage <= Translucent; ++stage) {
+            EXPECT_NE(resources->Pipeline(stage, false, false, colors, Format::D32_FLOAT), nullptr);
+            if (stage <= Cutout) EXPECT_NE(resources->Pipeline(stage, false, true, colors, Format::D32_FLOAT), nullptr);
+        }
+        EXPECT_NE(resources->Pipeline(Solid, true, false, colors, Format::D32_FLOAT), nullptr);
+        EXPECT_NE(resources->Pipeline(Solid, true, true, colors, Format::D32_FLOAT), nullptr);
+    };
+    EXPECT_EQ(device->GraphicsCreations, 10u);
+    checkForward(Format::RGBA8_UNORM);
+    EXPECT_EQ(device->GraphicsCreations, 10u);
+    auto renderer = UrpRenderer::Create(library, *resources);
+    ASSERT_TRUE(renderer);
+    // Seven forward terrain combinations and two fullscreen destination formats.
+    EXPECT_EQ(device->GraphicsCreations, 19u);
+    checkForward(Format::RGBA16_FLOAT);
+    EXPECT_EQ(device->GraphicsCreations, 19u);
+
+    radray::unique_ptr<StaticGeometryRegistry> geometry;
+    radray::unique_ptr<TerrainResidency> residency;
+    ASSERT_TRUE(StaticGeometryRegistry::Create(*device, geometry));
+    ASSERT_TRUE(TerrainResidency::Create(context, residency));
+    auto scheduler = radray::FrameScheduler::Create(context, radray::make_unique<radray::test::CallbackPipeline>(), 1).Unwrap();
+    auto& slot = scheduler->BeginFrame();
+    auto& memory = slot.GetMemoryResource();
+    std::pmr::vector<radray::gpu::DrawIndexedIndirectArguments> arguments(&memory);
+    WorldDrawContext draw{nullptr, memory, slot.GetScratchMemoryResource(), {}, *geometry, *residency, {}, arguments, false, 1, 8};
+    lc_texture color{}, depth{};
+    color.Live = depth.Live = true;
+    color.Flags = depth.Flags = LC_TEXTURE_ATTACHMENT | LC_TEXTURE_FRAME_LOCAL;
+    color.Desc = {.Dim = radray::gpu::TextureDimension::Dim2D, .Width = 16, .Height = 8, .ArrayLayers = 1, .MipLevels = 1, .Format = Format::RGBA8_UNORM, .Usage = radray::gpu::TextureUse::RenderTarget | radray::gpu::TextureUse::Resource};
+    depth.Desc = color.Desc;
+    depth.Desc.Format = Format::D32_FLOAT;
+    depth.Desc.Usage = radray::gpu::TextureUse::DepthStencilWrite;
+    lc_world_frame_desc frame{};
+    frame.color.texture = &color;
+    frame.depth.texture = &depth;
+    frame.area = {2, 2, 4, 4};
+    for (bool clear : {true, false}) {
+        frame.flags = LC_WORLD_MAIN | (clear ? LC_WORLD_CLEAR : 0);
+        auto* plan = renderer->Prepare(frame, draw);
+        ASSERT_NE(plan, nullptr);
+        ASSERT_NE(plan->SceneColor, nullptr);
+        radray::RDGBuilder graph{slot};
+        FrameTextureImports imports{graph, slot, device->Capabilities.Limits};
+        FrameTimestamps timestamps;
+        plan->BuildGraph(graph, imports, timestamps, {}, {});
+        const auto desc = graph.GetTextureDescriptor(plan->SceneColor->Color.Handle);
+        ASSERT_TRUE(desc);
+        EXPECT_EQ(desc->Format, Format::RGBA16_FLOAT);
+        EXPECT_EQ(desc->Width, 16u);
+        EXPECT_EQ(desc->Height, 8u);
+        auto compiled = graph.Compile();
+        ASSERT_TRUE(compiled);
+        auto passes = compiled->GetRecordedPassNames();
+        ASSERT_FALSE(passes.empty());
+        EXPECT_EQ(passes.back(), "UrpResolve");
+        EXPECT_EQ(std::ranges::count(passes, "UrpLoad"), clear ? 0 : 1);
+        EXPECT_EQ(std::ranges::count(passes, "VanillaClearAndSkyPass"), clear ? 1 : 0);
+    }
+}
+
 template <class Test>
 void WithTerrainViews(Test test, uint32_t pageVertexCapacity = 4) {
-    std::ifstream file(LUCIORA_SHADER_PACK_PATH, std::ios::binary | std::ios::ate);
-    ASSERT_TRUE(file.is_open());
-    const auto packSize = size_t(file.tellg());
-    file.seekg(0);
-    radray::vector<radray::byte> packBytes(packSize);
-    ASSERT_TRUE(file.read(reinterpret_cast<char*>(packBytes.data()), std::streamsize(packSize)));
-
     auto fakeDevice = radray::make_shared<TerrainFakeDevice>();
     radray::DeviceContext context{fakeDevice, &fakeDevice->Queue};
     radray::unique_ptr<MeshPassResources> resources;
-    auto source = radray::make_shared<SrpPackSource>();
-    ASSERT_TRUE(ReadSrpShaderPack(packBytes, source->Pack));
     SrpShaderLibrary library(context);
-    ASSERT_TRUE(library.LoadDefaults(source));
+    ASSERT_TRUE(library.LoadDefaults(ReadDefaultShaderPack()));
     const auto* terrain = library.Builtin("luciora:terrain");
     ASSERT_NE(terrain, nullptr);
     ASSERT_TRUE(MeshPassResources::Create(context.GetDevice(), library, *terrain, resources));

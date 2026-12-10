@@ -56,11 +56,6 @@
       "lightMode": "luciora:oit_accumulate",
       "keywordMask": 1,
       "source": "vanilla/terrain/resident_accumulate.hlsl"
-    },
-    {
-      "lightMode": "luciora:urp_forward",
-      "keywordMask": 1,
-      "source": "vanilla/terrain/resident_forward.hlsl"
     }
   ],
   "minecraft": {

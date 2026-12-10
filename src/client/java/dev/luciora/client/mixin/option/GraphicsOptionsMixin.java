@@ -1,7 +1,9 @@
 package dev.luciora.client.mixin.option;
 
 import com.llamalad7.mixinextras.injector.ModifyReturnValue;
+import com.mojang.blaze3d.systems.RenderSystem;
 import dev.luciora.client.config.GraphicsApiSelection;
+import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import java.util.Arrays;
 import net.minecraft.client.Options;
 import net.minecraft.client.PreferredGraphicsApi;
@@ -10,7 +12,12 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 
 @Mixin(Options.class)
-abstract class UnavailableGraphicsApiMixin {
+abstract class GraphicsOptionsMixin {
+    @ModifyReturnValue(method = "isRestartRequiredToApplyVideoSettings", at = @At("RETURN"))
+    private boolean luciora$includeRenderPipelineChange(boolean original) {
+        return original || (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device && device.isRenderPipelineRestartRequired());
+    }
+
     @ModifyReturnValue(method = "dataFix", at = @At("RETURN"))
     private CompoundTag luciora$useVanillaDefault(CompoundTag options) {
         var saved = options.getString("preferredGraphicsBackend");

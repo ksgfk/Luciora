@@ -61,9 +61,18 @@ RasterPassPlan* RasterPassPlan::Create(
 
     for (size_t i = 0; i < colors.size(); ++i) {
         const auto& color = colors[i];
-        if (color.View.texture && !bind(color, result->_colors[i], false)) return nullptr;
-        const auto* texture = result->_colors[i].Texture;
-        formats[i] = texture ? texture->Desc.Format : radray::gpu::TextureFormat::UNKNOWN;
+        if (color.Local) {
+            const auto& desc = color.Local->Descriptor;
+            if (color.View.texture || (result->_width && (result->_width != desc.Width || result->_height != desc.Height))) return nullptr;
+            result->_width = desc.Width;
+            result->_height = desc.Height;
+            result->_colors[i] = {nullptr, {}, 0, 0, color.Clear != 0, color.Value, color.Local};
+            formats[i] = desc.Format;
+        } else {
+            if (color.View.texture && !bind(color, result->_colors[i], false)) return nullptr;
+            const auto* texture = result->_colors[i].Texture;
+            formats[i] = texture ? texture->Desc.Format : radray::gpu::TextureFormat::UNKNOWN;
+        }
     }
     if (depth && !bind(*depth, result->_depth, true)) return nullptr;
     if (area.X < 0 || area.Y < 0 || !area.Width || !area.Height ||
@@ -188,7 +197,11 @@ void RasterPassPlan::Replay(
     const bool full = _area.Width == _width && _area.Height == _height;
     // Initialization passes have to precede the raster node in the graph.
     for (size_t i = 0; i < _colors.size(); ++i) {
-        if (_colors[i].Texture) _colors[i].Handle = imports.Import(_colors[i].Texture, _colors[i].Clear && full);
+        auto& color = _colors[i];
+        if (color.Local)
+            color.Handle = color.Local->Handle;
+        else if (color.Texture)
+            color.Handle = imports.Import(color.Texture, color.Clear && full);
     }
     radray::RDGTextureHandle depth;
     if (_depth.Texture) {
@@ -286,7 +299,7 @@ void RasterPassPlan::Replay(
                 radray::gpu::StoreAction::Store,
                 a.Value,
                 radray::RDGAttachmentSlice{a.Mip, a.Layer, 1});
-            if (a.Texture->Texture) graph.MarkOutput(a.Handle);
+            if (a.Texture && a.Texture->Texture) graph.MarkOutput(a.Handle);
         }
     }
     if (depth.IsValid()) {

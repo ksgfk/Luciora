@@ -205,7 +205,7 @@ add_library(luciora_world STATIC
     src/pipeline/immediate_draw.cpp
     src/pipeline/immediate_pass.cpp
     src/pipeline/scriptable_renderer.cpp
-    src/pipeline/test_urp_renderer.cpp
+    src/pipeline/urp_renderer.cpp
     src/pipeline/vanilla_oit_feature.cpp
     src/pipeline/vanilla_renderer.cpp
     src/pipeline/world_draw_list.cpp

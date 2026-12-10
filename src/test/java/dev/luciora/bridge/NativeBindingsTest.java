@@ -15,7 +15,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class NativeBindingsTest {
     @ParameterizedTest
-    @ValueSource(ints = {19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 34, NativeManifest.ABI_VERSION + 1})
+    @ValueSource(ints = {19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 34, 41, NativeManifest.ABI_VERSION + 1})
     void rejectsIncompatibleDllBeforeLookingUpVersionSpecificExports(int version) {
         try (var arena = Arena.ofConfined()) {
             var versionAddress = Linker.nativeLinker().upcallStub(MethodHandles.constant(int.class, version),

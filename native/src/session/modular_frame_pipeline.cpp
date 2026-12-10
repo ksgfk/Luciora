@@ -20,12 +20,11 @@ ModularFramePipeline::ModularFramePipeline(
     radray::DeviceContext& device,
     radray::unique_ptr<SrpShaderLibrary> shaders,
     radray::unique_ptr<MeshPassResources> resources,
-    radray::unique_ptr<MeshPassResources> urpResources,
     bool indirect)
     : RenderGraphFramePipeline(device, 2, 8u << 20),
       _shaders(std::move(shaders)),
       _resources(std::move(resources)),
-      _urpResources(std::move(urpResources)),
+      _worldRenderers(*_shaders, *_resources),
       _indirect(indirect) {}
 
 bool ModularFramePipeline::UsesIndirect() const noexcept {
@@ -37,7 +36,6 @@ SrpShaderLibrary& ModularFramePipeline::ShaderLibrary() noexcept {
 }
 
 MeshPassResources& ModularFramePipeline::Resources() noexcept {
-    if (_worldRenderers.UsesUrp() && _urpResources) return *_urpResources;
     return *_resources;
 }
 
@@ -113,7 +111,6 @@ bool ModularFramePipeline::Create(
     auto& d = device.GetDevice();
     auto library = radray::make_unique<SrpShaderLibrary>(device);
     radray::unique_ptr<MeshPassResources> resources;
-    radray::unique_ptr<MeshPassResources> urpResources;
     {
         if (!library->LoadDefaults(defaults)) return false;
         const auto* terrain = library->Builtin("luciora:terrain");
@@ -124,14 +121,9 @@ bool ModularFramePipeline::Create(
             RADRAY_ERR_LOG("Default SRP pack lacks a usable output or resident terrain interface");
             return false;
         }
-        if (terrain->Find("luciora:urp_forward", 1) &&
-            !MeshPassResources::Create(d, *library, *terrain, urpResources, "luciora:urp_forward")) {
-            RADRAY_ERR_LOG("Default SRP pack has an invalid URP terrain interface");
-            return false;
-        }
     }
     out = radray::unique_ptr<ModularFramePipeline>(new ModularFramePipeline(
-        device, std::move(library), std::move(resources), std::move(urpResources), indirect));
+        device, std::move(library), std::move(resources), indirect));
     return true;
 }
 

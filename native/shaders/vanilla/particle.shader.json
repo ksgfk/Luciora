@@ -43,21 +43,6 @@
         { "PHASE": "TRANSMITTANCE" }
       ],
       "minecraftField": "OIT_PARTICLE/ACCUMULATE"
-    },
-    {
-      "lightMode": "luciora:urp_forward",
-      "source": "vanilla/particle.hlsl",
-      "stripRules": [
-        {
-          "PHASE": "BOUNDS"
-        },
-        {
-          "PHASE": "TRANSMITTANCE"
-        },
-        {
-          "PHASE": "ACCUMULATE"
-        }
-      ]
     }
   ],
   "minecraft": {

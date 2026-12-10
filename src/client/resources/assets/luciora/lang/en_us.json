@@ -1,4 +1,7 @@
 {
+  "luciora.pipeline.title": "Render Pipeline",
+  "luciora.pipeline.forced": "A launch argument sets the render pipeline.",
+  "luciora.pipeline.saveFailed": "Could not save the render pipeline. Check config/luciora.json and try again.",
   "luciora.graphicsApi.d3d12": "Luciora (D3D12)",
   "luciora.graphicsApi.vulkan": "Luciora (Vulkan)",
   "luciora.presentation.latency": "Low Latency Mode",

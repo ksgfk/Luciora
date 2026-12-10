@@ -23,7 +23,6 @@ public:
         SrpShaderLibrary& library);
 
     bool Accepts(const RasterPassTargets& targets) const noexcept;
-    radray::unique_ptr<ImmediatePipeline> WithMaterial(uint64_t material) const;
     ImmediatePipeline* SelectWorldMode(std::string_view mode, lc_world_draw_origin origin);
     std::string_view LightMode() const noexcept;
     radray::gpu::GraphicsPipelineState* Resolve(radray::gpu::TextureFormat depthFormat, const RasterPassTargets& targets, bool compactTerrain = false);
@@ -54,7 +53,5 @@ private:
 
 struct lc_pipeline : luciora::ResourceHandle<lc_pipeline> {
     uint64_t MaterialHandle{};
-    uint64_t WorldSourceMaterial{};
     radray::unique_ptr<luciora::ImmediatePipeline> Impl;
-    radray::unique_ptr<luciora::ImmediatePipeline> WorldSource;
 };

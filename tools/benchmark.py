@@ -26,7 +26,7 @@ DEFAULTS = {
     'renderDistance': 32, 'simulationDistance': 8, 'jfrEnabled': False, 'terrainSubmission': 'auto',
     'vsync': False, 'maxFps': 260, 'presentationLatency': 'auto',
     'vanillaTerrainTiming': False,
-    'profilerEnabled': False, 'renderer': 'luciora', 'commands': [], 'clearBenchmarkEntities': False, 'screen': 'none', 'oit': False, 'playerMode': 'spectator',
+    'profilerEnabled': False, 'renderer': 'luciora', 'renderPipeline': None, 'commands': [], 'clearBenchmarkEntities': False, 'screen': 'none', 'oit': False, 'playerMode': 'spectator',
 }
 PATH_KEYS = ('tracyCapture', 'world', 'optionsFile', 'outputDir')
 
@@ -134,6 +134,10 @@ def load_config(path, capture_override=None, *, profiler_override=None, renderer
         raise ValueError('terrainSubmission must be auto, direct or indirect')
     if config['presentationLatency'] not in ('auto', 'low', 'off', 'reflex', 'reflex_boost'):
         raise ValueError('presentationLatency must be auto, low, off, reflex or reflex_boost')
+    if config['renderPipeline'] == 'luciora:modern':
+        config['renderPipeline'] = 'luciora:urp'
+    if config['renderPipeline'] not in (None, 'luciora:vanilla', 'luciora:urp'):
+        raise ValueError('renderPipeline must be luciora:vanilla or luciora:urp')
     if config['renderer'] not in ('luciora', 'vanilla'):
         raise ValueError('renderer must be luciora or vanilla')
     if config['renderer'] == 'vanilla' and config['backend'] != 'vulkan':
@@ -261,7 +265,7 @@ def prepare_run(config, session):
     (run / 'options.txt').write_text(''.join(f'{key}:{value}\n' for key, value in options.items()), encoding='utf-8')
     shutil.copyfile(run / 'options.txt', session / 'options.txt')
     if config.get('renderer', 'luciora') == 'luciora':
-        write_luciora_config(run, rhi_validation=False, terrain_submission=config['terrainSubmission'],
+        write_luciora_config(run, rhi_validation=False, terrain_submission=config['terrainSubmission'], render_pipeline=config.get('renderPipeline'),
                              presentation_latency=config.get('presentationLatency', 'auto'))
     write_json(session / 'benchmark.json', config)
     return run

@@ -81,8 +81,13 @@ public record LucioraConfig(
         if (backBufferCount != 0 && backBufferCount != 2 && backBufferCount != 3)
             throw new IllegalArgumentException("backBufferCount must be auto, 2 or 3");
         Objects.requireNonNull(terrainSubmission, "terrainSubmission");
-        if (!renderPipeline.matches("[a-z0-9_.-]+:[a-z0-9/_.-]+"))
-            throw new IllegalArgumentException("Invalid render pipeline " + renderPipeline);
+        renderPipeline = parseRenderPipeline(renderPipeline);
+    }
+
+    private static String parseRenderPipeline(String id) {
+        if (!id.matches("[a-z0-9_.-]+:[a-z0-9/_.-]+"))
+            throw new IllegalArgumentException("Invalid render pipeline " + id);
+        return "luciora:modern".equals(id) ? "luciora:urp" : id;
     }
 
     public static Path configPath(Path gameDirectory) {
@@ -223,13 +228,23 @@ public record LucioraConfig(
     }
 
     public static void savePresentationLatency(Path gameDirectory, PresentationLatency latency) throws IOException {
+        saveStringSetting(gameDirectory, "presentationLatency", latency.id());
+    }
+
+    public static String saveRenderPipeline(Path gameDirectory, String pipeline) throws IOException {
+        String id = parseRenderPipeline(pipeline);
+        saveStringSetting(gameDirectory, "renderPipeline", id);
+        return id;
+    }
+
+    private static synchronized void saveStringSetting(Path gameDirectory, String name, String value) throws IOException {
         Path path = configPath(gameDirectory);
         if (Files.notExists(path))
             writeDefault(path);
         String content = Files.readString(path, StandardCharsets.UTF_8);
         parseFile(content, path);
         var root = JsonParser.parseString(content).getAsJsonObject();
-        root.addProperty("presentationLatency", latency.id());
+        root.addProperty(name, value);
         Path tmp = Files.createTempFile(path.getParent(), "luciora", ".tmp");
         try {
             Files.writeString(tmp, PRETTY_GSON.toJson(root) + "\n", StandardCharsets.UTF_8);

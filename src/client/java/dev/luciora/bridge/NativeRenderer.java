@@ -171,7 +171,6 @@ public final class NativeRenderer implements AutoCloseable {
 
     private Runnable releaseAcquiredSurface;
     private final Set<NativeBuffer> buffers = new HashSet<>();
-    private boolean vanillaWorld = true;
     private final List<NativeBuffer> writableBuffers = new ArrayList<>();
     private final Arena scratch = Arena.ofConfined();
     private final MemorySegment waitResult = scratch.allocate(NativeBindings.WAIT_BYTES, 8), batchDesc = scratch.allocate(NativeBindings.BATCH_BYTES, 8), submitResult = scratch.allocate(NativeBindings.SUBMIT_BYTES, 8);
@@ -261,18 +260,12 @@ public final class NativeRenderer implements AutoCloseable {
         }
     }
 
-    /** Returns a tag ID scoped to this renderer, stable across shader reloads. */
     public void setActiveWorldRenderer(String id) {
         checkOpen();
         Objects.requireNonNull(id);
         try (var arena = Arena.ofConfined()) {
             NativeBindings.call(bindings.setActiveWorldRenderer, "select world renderer", handle, arena.allocateFrom(id));
-            vanillaWorld = id.equals("luciora:vanilla");
         }
-    }
-
-    public boolean usesVanillaWorld() {
-        return vanillaWorld;
     }
 
     /** Registers the staged shader definition, keeping this version available through later pack replacements. */
@@ -418,30 +411,24 @@ public final class NativeRenderer implements AutoCloseable {
     }
     public long registerMaterialPipeline(NativeMaterial material, String mode, String variant, long mask, int[] words) {
         Objects.requireNonNull(material);
-        return registerPipeline(variant, words, material, null, mode, variant, mask, 0);
+        return registerPipeline(variant, words, material, null, mode, variant, mask);
     }
 
     public long registerMaterialPipeline(NativeShaderPack source, String shader, String mode, String variant, long mask, int[] words) {
-        return registerMaterialPipeline(source, shader, mode, variant, mask, words, 0);
-    }
-
-    public long registerMaterialPipeline(NativeShaderPack source, String shader, String mode, String variant, long mask, int[] words,
-                                         long worldSource) {
-        return registerPipeline(shader, words, null, Objects.requireNonNull(source), mode, variant, mask, worldSource);
+        return registerPipeline(shader, words, null, Objects.requireNonNull(source), mode, variant, mask);
     }
 
     private long registerPipeline(String program, int[] words, NativeMaterial material, NativeShaderPack source, String mode, String variant,
-                                  long mask, long worldSource) {
+                                  long mask) {
         checkOpen();
         try (var arena = Arena.ofConfined()) {
-            var desc = arena.allocate(80, 8);
+            var desc = arena.allocate(72, 8);
             var out = arena.allocate(JAVA_LONG);
-            desc.set(JAVA_INT, 0, 80);
+            desc.set(JAVA_INT, 0, 72);
             desc.set(JAVA_LONG, 40, material == null ? 0 : material.recordingHandle(this));
             desc.set(ADDRESS, 48, arena.allocateFrom(mode));
             desc.set(ADDRESS, 56, arena.allocateFrom(variant));
             desc.set(JAVA_LONG, 64, mask);
-            desc.set(JAVA_LONG, 72, worldSource);
             desc.set(JAVA_INT, 4, words.length);
             if (source != null && source != initialSrpPack) {
                 desc.set(ADDRESS, 24, source.copyTo(arena));

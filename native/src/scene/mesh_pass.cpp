@@ -97,31 +97,56 @@ radray::GraphicsPsoKey MeshPassResources::TerrainRasterState(uint32_t stage) {
     return state;
 }
 
-MeshPassResources::MeshPassResources(radray::unique_ptr<Objects> objects)
-    : _objects(std::move(objects)) {}
+MeshPassResources::MeshPassResources(SrpShaderLibrary& library, radray::unique_ptr<Objects> objects)
+    : _library(library), _objects(std::move(objects)) {}
 
 std::span<const TerrainBindingGroup> MeshPassResources::Groups(uint32_t stage) const noexcept {
     return _objects->Groups[stage];
 }
 
 bool MeshPassResources::SupportsWireframe() const noexcept {
-    return WireframePipeline() != nullptr;
+    return !_objects->Regular[Wireframe].States.empty();
 }
 
-radray::gpu::GraphicsPipelineState* MeshPassResources::WireframePipeline() const noexcept {
-    return _objects->States[Wireframe];
+radray::gpu::GraphicsPipelineState* MeshPassResources::Resolve(Program& program, std::span<const radray::gpu::TextureFormat> colors,
+                                                               radray::gpu::TextureFormat depth) const {
+    for (const auto& state : program.States)
+        if (state.Depth == depth && std::ranges::equal(colors, state.Colors)) return state.Pso;
+    if (program.Key.ColorTargets.size() != colors.size() || !radray::gpu::IsDepthStencilFormat(depth)) return nullptr;
+    auto key = program.Key;
+    for (size_t i = 0; i < colors.size(); ++i) key.ColorTargets[i].Format = colors[i];
+    key.DepthStencil->Format = depth;
+    auto* pso = _library.Graphics(key).Get();
+    if (pso) {
+        auto& state = program.States.emplace_back();
+        state.Colors.assign(colors.begin(), colors.end());
+        state.Depth = depth;
+        state.Pso = pso;
+    }
+    return pso;
 }
 
-radray::gpu::GraphicsPipelineState* MeshPassResources::Pipeline(uint32_t pass, bool wireframe, bool compact) const noexcept {
-    if (compact) return wireframe ? _objects->CompactWire : pass == Cutout ? _objects->CompactCutout : _objects->CompactSolid;
-    return _objects->States[wireframe && pass <= Translucent ? Wireframe : pass];
+radray::gpu::GraphicsPipelineState* MeshPassResources::Pipeline(uint32_t stage, bool wireframe, bool compact,
+                                                                std::span<const radray::gpu::TextureFormat> colors,
+                                                                radray::gpu::TextureFormat depth) const {
+    if (wireframe && stage <= Translucent)
+        return Resolve(compact ? _objects->CompactWire : _objects->Regular[Wireframe], colors, depth);
+    if (compact && stage > Cutout) return nullptr;
+    return Resolve(compact ? _objects->Compact[stage] : _objects->Regular[stage], colors, depth);
 }
 
 bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& library, const MaterialArchetype& terrain,
-                               radray::unique_ptr<MeshPassResources>& output, std::string_view forwardMode) {
+                               radray::unique_ptr<MeshPassResources>& output) {
     if (output || !SupportsTerrainTargets(device)) return false;
-    auto objects = radray::make_unique<Objects>();
-    const std::string_view modes[]{forwardMode, "luciora:oit_bounds", "luciora:oit_transmittance", "luciora:oit_accumulate"};
+    auto result = radray::unique_ptr<MeshPassResources>(new MeshPassResources(library, radray::make_unique<Objects>()));
+    auto& objects = *result->_objects;
+    const auto prebuild = [&](Program& program, const radray::GraphicsPsoKey& key) {
+        program.Key = key;
+        radray::InlineVector<radray::gpu::TextureFormat, 2> colors;
+        for (const auto& target : key.ColorTargets) colors.push_back(target.Format);
+        return result->Resolve(program, colors, key.DepthStencil->Format);
+    };
+    constexpr std::string_view modes[]{"luciora:vanilla_forward", "luciora:oit_bounds", "luciora:oit_transmittance", "luciora:oit_accumulate"};
     constexpr std::string_view kSurfaces[]{"SURFACE=SOLID", "SURFACE=CUTOUT", "SURFACE=TRANSLUCENT"};
     using K = radray::gpu::BindingKind;
     struct Input {
@@ -153,7 +178,7 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
         auto layout = library.Layout(*pass, *variant).Release();
         if (!iface || !layout || !iface->ActivePushConstants.empty() || iface->Stages != radray::gpu::ShaderStage::Graphics) return false;
         size_t mapped = 0;
-        auto& groups = objects->Groups[stage];
+        auto& groups = objects.Groups[stage];
         for (const auto& input : kInputs) {
             if (!(input.Stages & (1u << stage))) continue;
             const auto loc = asset.FindBinding(input.Name);
@@ -175,24 +200,21 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
         key.VertexLayouts = {{0, 28, radray::gpu::VertexStepMode::Vertex}, {1, 16, radray::gpu::VertexStepMode::Instance}};
         using F = radray::gpu::VertexFormat;
         key.VertexAttributes = {{0, 0, "POSITION", 0, F::FLOAT32X3}, {0, 12, "COLOR", 0, F::UNORM8X4}, {0, 16, "TEXCOORD", 0, F::FLOAT32X2}, {0, 24, "TEXCOORD", 1, F::UINT16X2}, {1, 0, "TEXCOORD", 2, F::SINT32X3}, {1, 12, "TEXCOORD", 3, F::UINT32}};
-        objects->States[stage] = library.Graphics(key).Get();
-        if (!objects->States[stage]) return false;
+        if (!prebuild(objects.Regular[stage], key)) return false;
         if (stage == Solid || stage == Cutout) {
             auto compact = key;
             compact.VertexLayouts[0].ArrayStride = 24;
             compact.VertexAttributes[0].Format = F::FLOAT16X4;
             for (size_t i = 1; i < 4; ++i) compact.VertexAttributes[i].Offset -= 4;
-            auto& state = stage == Solid ? objects->CompactSolid : objects->CompactCutout;
-            state = library.Graphics(compact).Get();
-            if (!state) return false;
+            if (!prebuild(objects.Compact[stage], compact)) return false;
             if (stage == Cutout) continue;
             SetPolygonMode(compact.Primitive, device, true);
-            objects->CompactWire = library.Graphics(compact).Get();
+            prebuild(objects.CompactWire, compact);
             SetPolygonMode(key.Primitive, device, true);
-            objects->States[Wireframe] = library.Graphics(key).Get();
+            prebuild(objects.Regular[Wireframe], key);
         }
     }
-    output = radray::unique_ptr<MeshPassResources>(new MeshPassResources(std::move(objects)));
+    output = std::move(result);
     return true;
 }
 }  // namespace luciora
