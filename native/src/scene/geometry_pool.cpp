@@ -7,6 +7,7 @@
 #include <fmt/format.h>
 #include <radray/allocator.h>
 #include <radray/logger.h>
+#include <radray/profiler.h>
 
 namespace luciora {
 namespace detail {
@@ -256,6 +257,11 @@ std::optional<GeometryAllocation> PagedGeometryPool::TryAllocateInPage(uint32_t 
     const auto alloc = page->Allocator.Allocate(count);
     if (!alloc) return std::nullopt;
     page->UsedElements += alloc->Count;
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t existingPageAllocations = 0;
+    if ((++existingPageAllocations & 63u) == 0u)
+        RADRAY_PROFILE_PLOT("Luciora.Geometry.Paged.ExistingPageAllocations", double(existingPageAllocations));
+#endif
     return GeometryAllocation{page, alloc->Offset, alloc->Count};
 }
 
@@ -286,8 +292,25 @@ std::optional<GeometryAllocation> PagedGeometryPool::Allocate(uint32_t count) {
             break;
         }
     }
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t pageMisses = 0;
+    RADRAY_PROFILE_PLOT("Luciora.Geometry.Paged.PageMisses", double(++pageMisses));
+#endif
     auto page = CreatePage(slot, ComputeSlotCapacity(slot, count));
-    if (!page) return std::nullopt;
+    if (!page) {
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t allocationFailures = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Geometry.Paged.AllocationFailures", double(++allocationFailures));
+#endif
+        return std::nullopt;
+    }
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t pagesCreated = 0;
+    static uint64_t pageBytes = 0;
+    RADRAY_PROFILE_PLOT("Luciora.Geometry.Paged.PagesCreated", double(++pagesCreated));
+    pageBytes += uint64_t{page->Capacity} * _stride;
+    RADRAY_PROFILE_PLOT("Luciora.Geometry.Paged.PageBytesCreated", double(pageBytes));
+#endif
     const auto alloc = page->Allocator.Allocate(count);
     if (!alloc) return std::nullopt;
     page->UsedElements += alloc->Count;
@@ -389,6 +412,11 @@ std::optional<GeometryAllocation> ElasticGeometryPool::TryAllocateInPage(uint32_
     const auto alloc = page->Allocator.Allocate(count);
     if (!alloc) return std::nullopt;
     page->UsedElements += alloc->Count;
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t existingPageAllocations = 0;
+    if ((++existingPageAllocations & 63u) == 0u)
+        RADRAY_PROFILE_PLOT("Luciora.Geometry.Elastic.ExistingPageAllocations", double(existingPageAllocations));
+#endif
     return GeometryAllocation{page, alloc->Offset, alloc->Count};
 }
 
@@ -397,11 +425,28 @@ std::optional<GeometryAllocation> ElasticGeometryPool::Allocate(
     std::optional<GeometryRelocation>& relocation) {
     if (!count || count > _maxDeviceElements) return std::nullopt;
     if (auto allocation = TryAllocateInPage(0u, count)) return allocation;
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t pageZeroMisses = 0;
+    RADRAY_PROFILE_PLOT("Luciora.Geometry.Elastic.PageZeroMisses", double(++pageZeroMisses));
+#endif
 
     if (_pages.empty() || !_pages[0]) {
         const uint32_t cap = ComputeGrowthCapacity(_initialPageCapacity, count);
         auto page = CreatePage(0u, cap);
-        if (!page) return std::nullopt;
+        if (!page) {
+#ifdef RADRAY_ENABLE_PROFILER
+            static uint64_t allocationFailures = 0;
+            RADRAY_PROFILE_PLOT("Luciora.Geometry.Elastic.AllocationFailures", double(++allocationFailures));
+#endif
+            return std::nullopt;
+        }
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t primaryPagesCreated = 0;
+        static uint64_t primaryPageBytes = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Geometry.Elastic.PrimaryPagesCreated", double(++primaryPagesCreated));
+        primaryPageBytes += uint64_t{cap} * _stride;
+        RADRAY_PROFILE_PLOT("Luciora.Geometry.Elastic.PrimaryPageBytes", double(primaryPageBytes));
+#endif
         const auto alloc = page->Allocator.Allocate(count);
         if (!alloc) return std::nullopt;
         page->UsedElements += alloc->Count;
@@ -415,6 +460,9 @@ std::optional<GeometryAllocation> ElasticGeometryPool::Allocate(
 
     auto& page0 = _pages[0];
     const uint32_t prevExtent = page0->Allocator.GetAllocatedExtent();
+#ifdef RADRAY_ENABLE_PROFILER
+    const uint32_t previousCapacity = page0->Capacity;
+#endif
     const uint64_t minRequired = uint64_t{prevExtent} + count;
     if (page0->Capacity < _maxPageCapacity && minRequired <= _maxPageCapacity) {
         const uint32_t newCap = ComputeGrowthCapacity(page0->Capacity, minRequired);
@@ -422,6 +470,13 @@ std::optional<GeometryAllocation> ElasticGeometryPool::Allocate(
         if (!newBuffer) return std::nullopt;
         page0->Allocator.Expand(newCap);
         page0->Capacity = newCap;
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t growths = 0;
+        static uint64_t growthBytes = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Geometry.Elastic.Growths", double(++growths));
+        growthBytes += uint64_t{newCap - previousCapacity} * _stride;
+        RADRAY_PROFILE_PLOT("Luciora.Geometry.Elastic.GrowthBytes", double(growthBytes));
+#endif
         auto oldBuffer = std::move(page0->Buffer);
         page0->Buffer = newBuffer;
         if (relocation) {
@@ -451,7 +506,20 @@ std::optional<GeometryAllocation> ElasticGeometryPool::Allocate(
     }
     const uint32_t cap = ComputeGrowthCapacity(_initialPageCapacity, count);
     auto page = CreatePage(slot, cap);
-    if (!page) return std::nullopt;
+    if (!page) {
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t allocationFailures = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Geometry.Elastic.AllocationFailures", double(++allocationFailures));
+#endif
+        return std::nullopt;
+    }
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t overflowPagesCreated = 0;
+    static uint64_t overflowPageBytes = 0;
+    RADRAY_PROFILE_PLOT("Luciora.Geometry.Elastic.OverflowPagesCreated", double(++overflowPagesCreated));
+    overflowPageBytes += uint64_t{cap} * _stride;
+    RADRAY_PROFILE_PLOT("Luciora.Geometry.Elastic.OverflowPageBytes", double(overflowPageBytes));
+#endif
     const auto alloc = page->Allocator.Allocate(count);
     if (!alloc) return std::nullopt;
     page->UsedElements += alloc->Count;
@@ -476,10 +544,20 @@ bool ElasticGeometryPool::TryShrinkSinglePage(std::optional<GeometryRelocation>&
     }
     if (newCap >= page0->Capacity) return false;
     const uint32_t shrunkCap = static_cast<uint32_t>(newCap);
+#ifdef RADRAY_ENABLE_PROFILER
+    const uint32_t previousCapacity = page0->Capacity;
+#endif
     auto newBuffer = CreatePoolBuffer(_device, uint64_t{shrunkCap} * _stride, _usage, _debugNamePrefix, 0u);
     if (!newBuffer) return false;
     if (!page0->Allocator.Shrink(shrunkCap)) RADRAY_ABORT("ElasticGeometryPool failed to shrink single page");
     page0->Capacity = shrunkCap;
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t shrinks = 0;
+    static uint64_t shrunkBytes = 0;
+    RADRAY_PROFILE_PLOT("Luciora.Geometry.Elastic.Shrinks", double(++shrinks));
+    shrunkBytes += uint64_t{previousCapacity - shrunkCap} * _stride;
+    RADRAY_PROFILE_PLOT("Luciora.Geometry.Elastic.ShrunkBytes", double(shrunkBytes));
+#endif
     auto oldBuffer = std::move(page0->Buffer);
     page0->Buffer = newBuffer;
     if (relocation) {

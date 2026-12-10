@@ -4,6 +4,7 @@
 #include <bit>
 
 #include <radray/logger.h>
+#include <radray/profiler.h>
 #include <radray/runtime/frame_slot.h>
 #include <radray/runtime/gpu_device.h>
 
@@ -183,7 +184,17 @@ bool SrpShaderLibrary::HasOutputSizes(const radray::shader::ShaderFamilyLayoutDe
 const SrpShaderLibrary::FullscreenPass* SrpShaderLibrary::Fullscreen(
     const SrpMaterialPass& pass, uint32_t variant, radray::gpu::TextureFormat format) {
     const auto id = std::tuple{pass.Shader.GetHandle().Untyped(), variant, format};
-    if (auto it = _fullscreen.find(id); it != _fullscreen.end()) return &it->second;
+    if (auto it = _fullscreen.find(id); it != _fullscreen.end()) {
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t hits = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Shader.FullscreenCacheHits", double(++hits));
+#endif
+        return &it->second;
+    }
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t misses = 0;
+    RADRAY_PROFILE_PLOT("Luciora.Shader.FullscreenCacheMisses", double(++misses));
+#endif
     const auto& asset = *pass.Shader.Get();
     const auto iface = asset.GetVariantInterface(variant);
     if (!iface || iface->Stages != radray::gpu::ShaderStage::Graphics || !iface->VertexInputs.empty() ||
@@ -310,7 +321,17 @@ radray::Nullable<radray::shared_ptr<radray::GpuPipelineLayout>> SrpShaderLibrary
     if (!iface) return nullptr;
     if (pass.VariantLayouts.empty()) pass.VariantLayouts.resize(shader.GetFamilyDesc().Variants.size());
     auto& cached = pass.VariantLayouts[variant];
-    if (cached) return cached;
+    if (cached) {
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t hits = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Shader.VariantLayoutCacheHits", double(++hits));
+#endif
+        return cached;
+    }
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t misses = 0;
+    RADRAY_PROFILE_PLOT("Luciora.Shader.VariantLayoutCacheMisses", double(++misses));
+#endif
 
     // RHI parameter sets require every slot in their GPU layout, even within a shared shader family.
     auto desc = shader.GetLayoutDesc();
@@ -332,9 +353,25 @@ radray::Nullable<radray::gpu::GraphicsPipelineState*> SrpShaderLibrary::Graphics
     auto id = key.Shader.Untyped();
     if (auto bucket = _customGraphicsPipelines.find(id); bucket != _customGraphicsPipelines.end()) {
         for (const auto& pipeline : bucket->second)
-            if (pipeline.Key == key) return pipeline.State.get();
+            if (pipeline.Key == key) {
+#ifdef RADRAY_ENABLE_PROFILER
+                static uint64_t customHits = 0;
+                RADRAY_PROFILE_PLOT("Luciora.Shader.CustomGraphicsCacheHits", double(++customHits));
+#endif
+                return pipeline.State.get();
+            }
     }
-    if (auto exact = _pipelines.AcquireGraphics(key)) return exact;
+    if (auto exact = _pipelines.AcquireGraphics(key)) {
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t psoSuccesses = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Shader.GraphicsPsoAcquireSuccess", double(++psoSuccesses));
+#endif
+        return exact;
+    }
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t psoFailures = 0;
+    RADRAY_PROFILE_PLOT("Luciora.Shader.GraphicsPsoAcquireFailure", double(++psoFailures));
+#endif
     const auto shader = _assets.Get(key.Shader);
     if (!shader || !key.ExplicitLayout) return nullptr;
     const auto iface = shader->GetVariantInterface(key.Variant);
@@ -360,10 +397,26 @@ radray::Nullable<radray::gpu::GraphicsPipelineState*> SrpShaderLibrary::Graphics
     if (!state) return nullptr;
     auto* result = state.get();
     _customGraphicsPipelines[id].push_back({key, std::move(state)});
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t customCreates = 0;
+    RADRAY_PROFILE_PLOT("Luciora.Shader.CustomGraphicsCreated", double(++customCreates));
+#endif
     return result;
 }
 
 bool SrpShaderLibrary::IsRegistered(uint64_t handle) const noexcept { return _registered.contains(handle); }
 
-radray::Nullable<radray::gpu::ComputePipelineState*> SrpShaderLibrary::Compute(const radray::ComputePsoKey& key) { return _pipelines.AcquireCompute(key); }
+radray::Nullable<radray::gpu::ComputePipelineState*> SrpShaderLibrary::Compute(const radray::ComputePsoKey& key) {
+    auto pipeline = _pipelines.AcquireCompute(key);
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t hits = 0;
+    static uint64_t misses = 0;
+    if (pipeline) {
+        RADRAY_PROFILE_PLOT("Luciora.Shader.ComputePsoAcquireSuccess", double(++hits));
+    } else {
+        RADRAY_PROFILE_PLOT("Luciora.Shader.ComputePsoAcquireFailure", double(++misses));
+    }
+#endif
+    return pipeline;
+}
 }  // namespace luciora

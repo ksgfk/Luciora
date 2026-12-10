@@ -4,6 +4,8 @@
 #include <climits>
 #include <cstring>
 
+#include <radray/profiler.h>
+
 namespace luciora {
 bool BufferPool::Valid(const lc_buffer_desc& desc, uint64_t maxSize) {
     const uint32_t uses = desc.usage & ~LC_BUFFER_CLIENT_STORAGE;
@@ -68,9 +70,21 @@ bool BufferPool::Prewarm(radray::gpu::Device& gpu) {
 }
 
 radray::unique_ptr<lc_buffer> BufferPool::Take(uint32_t uses, uint64_t size, uint64_t completed) {
-    if (size > kMaxPooledBuffer || (uses & LC_BUFFER_MAP_READ)) return {};
+    if (size > kMaxPooledBuffer || (uses & LC_BUFFER_MAP_READ)) {
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t bypasses = 0;
+        RADRAY_PROFILE_PLOT("Luciora.BufferPool.TakeBypasses", double(++bypasses));
+#endif
+        return {};
+    }
     auto found = _pool.find(PoolKey(uses, size));
-    if (found == _pool.end()) return {};
+    if (found == _pool.end()) {
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t misses = 0;
+        RADRAY_PROFILE_PLOT("Luciora.BufferPool.TakeMisses", double(++misses));
+#endif
+        return {};
+    }
     auto& bucket = found->second;
     for (size_t i = bucket.size(); i > 0; --i) {
         auto& retired = bucket[i - 1];
@@ -81,29 +95,79 @@ radray::unique_ptr<lc_buffer> BufferPool::Take(uint32_t uses, uint64_t size, uin
         if (bucket.empty()) _pool.erase(found);
         entry->Usage = uses;
         _poolBytes -= size;
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t hits = 0;
+        RADRAY_PROFILE_PLOT("Luciora.BufferPool.TakeHits", double(++hits));
+#endif
         return entry;
     }
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t unavailable = 0;
+    RADRAY_PROFILE_PLOT("Luciora.BufferPool.TakeUnavailable", double(++unavailable));
+#endif
     return {};
 }
 
 void BufferPool::Retire(radray::unique_ptr<lc_buffer> entry, uint64_t sequence) {
-    if (IsReadbackBuffer(*entry) || entry->Size > kMaxPooledBuffer || entry->Size > kPoolBudget - _poolBytes) return;
+    if (IsReadbackBuffer(*entry)) {
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t readback = 0;
+        RADRAY_PROFILE_PLOT("Luciora.BufferPool.RetireReadbackRejected", double(++readback));
+#endif
+        return;
+    }
+    if (entry->Size > kMaxPooledBuffer) {
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t oversized = 0;
+        RADRAY_PROFILE_PLOT("Luciora.BufferPool.RetireOversizedRejected", double(++oversized));
+#endif
+        return;
+    }
+    if (entry->Size > kPoolBudget - _poolBytes) {
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t overBudget = 0;
+        RADRAY_PROFILE_PLOT("Luciora.BufferPool.RetireOverBudgetRejected", double(++overBudget));
+#endif
+        return;
+    }
     radray::vector<radray::byte>().swap(entry->ShadowHost);
     entry->Mapped = entry->Gpu->GetMappedData().Get();
     const auto key = PoolKey(entry->Usage, entry->Size);
     _poolBytes += entry->Size;
     _pool[key].push_back({std::move(entry), sequence});
     _nextExpiry = std::min(_nextExpiry, sequence + kIdleSubmissions);
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t accepted = 0;
+    RADRAY_PROFILE_PLOT("Luciora.BufferPool.RetiredAccepted", double(++accepted));
+#endif
 }
 
 void BufferPool::Advance(uint64_t submitted) {
-    if (submitted < _nextExpiry) return;
+    if (submitted < _nextExpiry) {
+#ifdef RADRAY_ENABLE_PROFILER
+        uint64_t entries = 0;
+        for (const auto& [key, bucket] : _pool) {
+            (void)key;
+            entries += bucket.size();
+        }
+        RADRAY_PROFILE_PLOT("Luciora.BufferPool.Bytes", double(_poolBytes));
+        RADRAY_PROFILE_PLOT("Luciora.BufferPool.Entries", double(entries));
+#endif
+        return;
+    }
     _nextExpiry = UINT64_MAX;
     for (auto it = _pool.begin(); it != _pool.end();) {
         std::erase_if(it->second, [&](Retired& item) {
             const auto expiry = item.Sequence + kIdleSubmissions;
             if (expiry <= submitted) {
                 _poolBytes -= item.Entry->Size;
+#ifdef RADRAY_ENABLE_PROFILER
+                static uint64_t expired = 0;
+                static uint64_t expiredBytes = 0;
+                RADRAY_PROFILE_PLOT("Luciora.BufferPool.ExpiredEntries", double(++expired));
+                expiredBytes += item.Entry->Size;
+                RADRAY_PROFILE_PLOT("Luciora.BufferPool.ExpiredBytes", double(expiredBytes));
+#endif
                 return true;
             }
             _nextExpiry = std::min(_nextExpiry, expiry);
@@ -114,5 +178,14 @@ void BufferPool::Advance(uint64_t submitted) {
         else
             ++it;
     }
+#ifdef RADRAY_ENABLE_PROFILER
+    uint64_t entries = 0;
+    for (const auto& [key, bucket] : _pool) {
+        (void)key;
+        entries += bucket.size();
+    }
+    RADRAY_PROFILE_PLOT("Luciora.BufferPool.Bytes", double(_poolBytes));
+    RADRAY_PROFILE_PLOT("Luciora.BufferPool.Entries", double(entries));
+#endif
 }
 }  // namespace luciora

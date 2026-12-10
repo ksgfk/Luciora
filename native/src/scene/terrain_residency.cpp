@@ -732,6 +732,13 @@ bool SlotPromotedBuffer::Prepare(
     const uint64_t capacity = Buffer ? Buffer->GetDesc().Size : 0;
     const bool grow = persistent && bytes > capacity;
     const bool needUpload = persistent && (StableFrames < 2 || grow);
+#ifdef RADRAY_ENABLE_PROFILER
+    static uint64_t grownBytes = 0;
+    if (persistent && Buffer && !grow) {
+        static uint64_t reused = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.PromotedBuffer.Reuses", double(++reused));
+    }
+#endif
     if (grow) {
         const uint64_t deviceLimit = device.GetCapabilities().Limits.MaxBufferSize;
         const uint64_t limit = deviceLimit ? deviceLimit : std::numeric_limits<uint64_t>::max();
@@ -746,14 +753,41 @@ bool SlotPromotedBuffer::Prepare(
             RADRAY_ERR_LOG("Cannot promote terrain buffer to {} bytes", newCapacity);
             return false;
         }
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t grows = 0;
+        static uint64_t allocatedBytes = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.PromotedBuffer.Grows", double(++grows));
+        allocatedBytes += newCapacity;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.PromotedBuffer.AllocatedBytes", double(allocatedBytes));
+        grownBytes += newCapacity - capacity;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.PromotedBuffer.GrownBytes", double(grownBytes));
+#endif
         Buffer = created.Release();
     } else if (!bytes || (capacity > kMinCapacity && bytes < capacity / 4)) {
+#ifdef RADRAY_ENABLE_PROFILER
+        if (Buffer) {
+            static uint64_t releases = 0;
+            static uint64_t releasedBytes = 0;
+            RADRAY_PROFILE_PLOT("Luciora.Terrain.PromotedBuffer.Releases", double(++releases));
+            releasedBytes += capacity;
+            RADRAY_PROFILE_PLOT("Luciora.Terrain.PromotedBuffer.ReleasedBytes", double(releasedBytes));
+        }
+#endif
         Buffer = {};
     }
     LastBytes = bytes;
     StableFrames = nextStable;
     output = persistent ? Buffer : nullptr;
     upload = needUpload;
+#ifdef RADRAY_ENABLE_PROFILER
+    if (needUpload) {
+        static uint64_t uploads = 0;
+        static uint64_t uploadedBytes = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.PromotedBuffer.Uploads", double(++uploads));
+        uploadedBytes += bytes;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.PromotedBuffer.UploadBytes", double(uploadedBytes));
+    }
+#endif
     return true;
 }
 
@@ -1019,7 +1053,20 @@ bool UpdateInstancePool(const lc_terrain_view_desc& view, TerrainViewCacheSlot& 
     const bool grow = !cache.InstancePool || cache.InstancePool->GetDesc().Size < bytes.size();
     const bool shrink = reset && cache.InstancePool && cache.InstancePool->GetDesc().Size > 4096 &&
                         bytes.size() <= cache.InstancePool->GetDesc().Size / 4;
+#ifdef RADRAY_ENABLE_PROFILER
+    if (!grow && !shrink) {
+        static uint64_t reuse = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.InstancePool.Reuses", double(++reuse));
+    }
     if (grow || shrink) {
+        static uint64_t resizeAttempts = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.InstancePool.ResizeAttempts", double(++resizeAttempts));
+    }
+#endif
+    if (grow || shrink) {
+#ifdef RADRAY_ENABLE_PROFILER
+        const uint64_t oldCapacity = cache.InstancePool ? cache.InstancePool->GetDesc().Size : 0;
+#endif
         uint64_t capacity = std::max<uint64_t>(4096, std::bit_ceil(bytes.size()));
         const uint64_t limit = slot.Frame.GetDevice().GetCapabilities().Limits.MaxBufferSize;
         if (limit) capacity = std::min(capacity, limit);
@@ -1034,6 +1081,16 @@ bool UpdateInstancePool(const lc_terrain_view_desc& view, TerrainViewCacheSlot& 
             RADRAY_ERR_LOG("Cannot allocate terrain instance pool");
             return false;
         }
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t resizes = 0;
+        static uint64_t allocationBytes = 0;
+        static uint64_t changedCapacityBytes = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.InstancePool.Resizes", double(++resizes));
+        allocationBytes += capacity;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.InstancePool.AllocationBytes", double(allocationBytes));
+        changedCapacityBytes += capacity > oldCapacity ? capacity - oldCapacity : oldCapacity - capacity;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.InstancePool.ChangedCapacityBytes", double(changedCapacityBytes));
+#endif
         if (cache.InstancePool) slot.Frame.Emplace<radray::IntrusivePtr<radray::GpuBuffer>>(std::move(cache.InstancePool));
         cache.InstancePool = buffer.Release();
     }
@@ -1045,10 +1102,23 @@ bool UpdateInstancePool(const lc_terrain_view_desc& view, TerrainViewCacheSlot& 
         });
     };
     if (reset || grow || ids.size() > cache.Instances.size() / 2) {
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t fullUploads = 0;
+        static uint64_t fullUploadBytes = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.InstancePool.FullUploads", double(++fullUploads));
+        fullUploadBytes += bytes.size();
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.InstancePool.FullUploadBytes", double(fullUploadBytes));
+#endif
         upload({0, bytes.size()});
         return true;
     }
-    if (ids.empty() && previousSize == cache.Instances.size()) return true;
+    if (ids.empty() && previousSize == cache.Instances.size()) {
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t skippedUploads = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.InstancePool.SkippedUploads", double(++skippedUploads));
+#endif
+        return true;
+    }
     auto& scratch = slot.Frame.GetScratchMemoryResource();
     std::pmr::vector<uint32_t> sorted(&scratch);
     sorted.reserve(ids.size());
@@ -1070,11 +1140,25 @@ bool UpdateInstancePool(const lc_terrain_view_desc& view, TerrainViewCacheSlot& 
     for (auto id : sorted) append(id, id + 1);
     if (previousSize < cache.Instances.size()) append(previousSize, cache.Instances.size());
     if (ranges.size() == 1) {
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t partialUploads = 0;
+        static uint64_t partialUploadBytes = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.InstancePool.PartialUploads", double(++partialUploads));
+        partialUploadBytes += ranges.front().Size;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.InstancePool.PartialUploadBytes", double(partialUploadBytes));
+#endif
         upload(ranges.front());
     } else {
         const std::span copies = *slot.Frame.Emplace<std::pmr::vector<radray::gpu::BufferRange>>(ranges.begin(), ranges.end(), &slot.Frame.GetMemoryResource());
         size_t packedSize = 0;
         for (const auto& range : copies) packedSize += range.Size;
+#ifdef RADRAY_ENABLE_PROFILER
+        static uint64_t scatteredUploads = 0;
+        static uint64_t scatteredUploadBytes = 0;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.InstancePool.ScatteredUploads", double(++scatteredUploads));
+        scatteredUploadBytes += packedSize;
+        RADRAY_PROFILE_PLOT("Luciora.Terrain.InstancePool.ScatteredUploadBytes", double(scatteredUploadBytes));
+#endif
         struct Source {
             std::span<const radray::byte> Mirror;
             std::span<const radray::gpu::BufferRange> Ranges;
@@ -1244,6 +1328,24 @@ bool TerrainResidency::PrepareFrame(
     state.Epoch = f.epoch;
 
     uint64_t uploadBytes = 0;
+#ifdef RADRAY_ENABLE_PROFILER
+    uint64_t visibleCacheHits = 0;
+    uint64_t visibleCacheMisses = 0;
+    uint64_t originsCacheHits = 0;
+    uint64_t originsCacheMisses = 0;
+    uint64_t instancesCacheHits = 0;
+    uint64_t instancesCacheMisses = 0;
+    uint64_t layerColdMisses = 0;
+    uint64_t layerPolicyMisses = 0;
+    uint64_t layerVisibleMisses = 0;
+    uint64_t layerPartitionMisses = 0;
+    uint64_t layerInputMisses = 0;
+    uint64_t layerInvalidMisses = 0;
+    uint64_t layerGeometryMisses = 0;
+    uint64_t layerCameraMisses = 0;
+    radray::array<uint64_t, 3> layerCacheHits{};
+    radray::array<uint64_t, 3> layerCacheMisses{};
+#endif
     if (f.removed_mesh_count) {
         for (uint32_t i = 0; i < f.removed_mesh_count; ++i) {
             const uint64_t rawId = f.removed_meshes[i];
@@ -1486,6 +1588,14 @@ bool TerrainResidency::PrepareFrame(
                                       ? f.instance_base_version && f.origins_version && f.origins_version == cache.OriginsVersion
                                       : sameMode && (reuseInstances || cache.MatchesOrigins(f));
     const bool instancesIdentical = !pooled && sameMode && (reuseInstances || cache.MatchesInstances(f));
+#ifdef RADRAY_ENABLE_PROFILER
+    visibleCacheHits += visibleIdentical;
+    visibleCacheMisses += !visibleIdentical;
+    originsCacheHits += originsIdentical;
+    originsCacheMisses += !originsIdentical;
+    instancesCacheHits += instancesIdentical;
+    instancesCacheMisses += !instancesIdentical;
+#endif
     if (!visibleIdentical) {
         if (f.visible_count)
             cache.Visible.assign(f.visible, f.visible + f.visible_count);
@@ -1546,12 +1656,44 @@ bool TerrainResidency::PrepareFrame(
         radray::array<bool, 3> layerHit{false, false, false};
         if (canReuseCache) {
             for (uint32_t layer = 0; layer < 2; ++layer) {
-                layerHit[layer] = originsIdentical && cache.Layers[layer].Valid &&
-                                  cache.Layers[layer].GeometryVersion == _layerGeometryVersion[layer] &&
-                                  ((compatLayers & (1u << layer)) || cache.Layers[layer].Crossing.Matches(camBlock, fracEye, fracEyeFinite, _hotSlots, activeInstances));
+                if (!originsIdentical) {
+                    ++layerInputMisses;
+                    continue;
+                }
+                if (!cache.Layers[layer].Valid) {
+                    ++layerInvalidMisses;
+                    continue;
+                }
+                if (cache.Layers[layer].GeometryVersion != _layerGeometryVersion[layer]) {
+                    ++layerGeometryMisses;
+                    continue;
+                }
+                if ((compatLayers & (1u << layer)) ||
+                    cache.Layers[layer].Crossing.Matches(camBlock, fracEye, fracEyeFinite, _hotSlots, activeInstances)) {
+                    layerHit[layer] = true;
+                } else {
+                    ++layerCameraMisses;
+                }
             }
-            layerHit[2] = cache.Layers[2].Valid && cache.Layers[2].GeometryVersion == _layerGeometryVersion[2] &&
-                          (!cache.Layers[2].ClassicReordered || (originsIdentical && MatchesClassicCamera(cache.Layers[2], f)));
+            if (!cache.Layers[2].Valid) {
+                ++layerInvalidMisses;
+            } else if (cache.Layers[2].GeometryVersion != _layerGeometryVersion[2]) {
+                ++layerGeometryMisses;
+            } else if (cache.Layers[2].ClassicReordered && !originsIdentical) {
+                ++layerInputMisses;
+            } else if (cache.Layers[2].ClassicReordered && !MatchesClassicCamera(cache.Layers[2], f)) {
+                ++layerCameraMisses;
+            } else {
+                layerHit[2] = true;
+            }
+        } else if (!warm) {
+            layerColdMisses += 3;
+        } else if (!sameDrawPolicy) {
+            layerPolicyMisses += 3;
+        } else if (!visibleIdentical) {
+            layerVisibleMisses += 3;
+        } else if (cache.PartitionVersion != _partitionVersion) {
+            layerPartitionMisses += 3;
         }
 
         if (!sameDrawPolicy) {
@@ -1563,6 +1705,12 @@ bool TerrainResidency::PrepareFrame(
                 draws.Layers[layer].Clear();
             }
         }
+#ifdef RADRAY_ENABLE_PROFILER
+        for (size_t layer = 0; layer < 3; ++layer) {
+            layerCacheHits[layer] += layerHit[layer];
+            layerCacheMisses[layer] += !layerHit[layer];
+        }
+#endif
         draws.Oit = oit;
         draws.Resources = &resources;
         draws.Wireframe = wireframe;
@@ -1948,6 +2096,28 @@ bool TerrainResidency::PrepareFrame(
     RADRAY_PROFILE_PLOT("Luciora.Terrain.BuiltBatches", double(totalBuiltBatches));
     RADRAY_PROFILE_PLOT("Luciora.Terrain.OitParameterBuilds", double(frame.HasTranslucent && oit ? 1 : 0));
 #ifdef RADRAY_ENABLE_PROFILER
+    RADRAY_PROFILE_PLOT("Luciora.Terrain.Cache.Visible.Hits", double(visibleCacheHits));
+    RADRAY_PROFILE_PLOT("Luciora.Terrain.Cache.Visible.Misses", double(visibleCacheMisses));
+    RADRAY_PROFILE_PLOT("Luciora.Terrain.Cache.Origins.Hits", double(originsCacheHits));
+    RADRAY_PROFILE_PLOT("Luciora.Terrain.Cache.Origins.Misses", double(originsCacheMisses));
+    RADRAY_PROFILE_PLOT("Luciora.Terrain.Cache.Instances.Hits", double(instancesCacheHits));
+    RADRAY_PROFILE_PLOT("Luciora.Terrain.Cache.Instances.Misses", double(instancesCacheMisses));
+    RADRAY_PROFILE_PLOT("Luciora.Terrain.Cache.LayerMiss.Cold", double(layerColdMisses));
+    RADRAY_PROFILE_PLOT("Luciora.Terrain.Cache.LayerMiss.Policy", double(layerPolicyMisses));
+    RADRAY_PROFILE_PLOT("Luciora.Terrain.Cache.LayerMiss.Visible", double(layerVisibleMisses));
+    RADRAY_PROFILE_PLOT("Luciora.Terrain.Cache.LayerMiss.Partition", double(layerPartitionMisses));
+    RADRAY_PROFILE_PLOT("Luciora.Terrain.Cache.LayerMiss.Input", double(layerInputMisses));
+    RADRAY_PROFILE_PLOT("Luciora.Terrain.Cache.LayerMiss.Uninitialized", double(layerInvalidMisses));
+    RADRAY_PROFILE_PLOT("Luciora.Terrain.Cache.LayerMiss.Geometry", double(layerGeometryMisses));
+    RADRAY_PROFILE_PLOT("Luciora.Terrain.Cache.LayerMiss.Camera", double(layerCameraMisses));
+    const radray::array<const char*, 3> cacheHitNames{
+        "Luciora.Terrain.Cache.Solid.Hits", "Luciora.Terrain.Cache.Cutout.Hits", "Luciora.Terrain.Cache.Translucent.Hits"};
+    const radray::array<const char*, 3> cacheMissNames{
+        "Luciora.Terrain.Cache.Solid.Misses", "Luciora.Terrain.Cache.Cutout.Misses", "Luciora.Terrain.Cache.Translucent.Misses"};
+    for (size_t layer = 0; layer < 3; ++layer) {
+        RADRAY_PROFILE_PLOT(cacheHitNames[layer], double(layerCacheHits[layer]));
+        RADRAY_PROFILE_PLOT(cacheMissNames[layer], double(layerCacheMisses[layer]));
+    }
     const radray::array<const char*, 3> groups{"Luciora.Terrain.Solid.SelectedGroups", "Luciora.Terrain.Cutout.SelectedGroups", "Luciora.Terrain.Translucent.SelectedGroups"};
     const radray::array<const char*, 3> records{"Luciora.Terrain.Solid.Records", "Luciora.Terrain.Cutout.Records", "Luciora.Terrain.Translucent.Records"};
     const radray::array<const char*, 3> batches{"Luciora.Terrain.Solid.Batches", "Luciora.Terrain.Cutout.Batches", "Luciora.Terrain.Translucent.Batches"};
