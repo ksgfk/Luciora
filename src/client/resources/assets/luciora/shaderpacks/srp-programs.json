@@ -103,6 +103,91 @@
       }
     }
   },
+  "p_0a0d9de1e908ae676d4402ba2a4e14c5bb6c07c41d632659e63236b47292eefc": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUDS,SOURCE=SECTION,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "CloudsDepthSampler": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "CloudsSampler": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 13,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      }
+    }
+  },
   "p_0a440529628707b9c803674dc7366ffe4c4dd2b4366b424549739ea0c5524ebe": {
     "inputs": {
       "Color": {
@@ -159,6 +244,67 @@
         "group": 2,
         "sampler": 6,
         "type": "sampler2D"
+      }
+    }
+  },
+  "p_0b3fec02b40da13da328e0b7f34924137429da365b68150427aef4d15fb67f85": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=PLAIN,SOURCE=SECTION,SURFACE=SOLID",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
       }
     }
   },
@@ -330,6 +476,65 @@
       }
     }
   },
+  "p_0f7b1c08be82b34701f17d995d53be301f45295e09a1f1d0ce18394bff144522": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_transmittance",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "DepthBoundsSampler": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Globals": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 3,
+        "group": 2,
+        "sampler": 4,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 6,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
   "p_10ba0c3e3fe19b05c31f6f4d32cbe73ab200edbe124ee69faeafe2cb241c32e3": {
     "inputs": {},
     "material": {
@@ -381,6 +586,88 @@
         "group": 1,
         "sampler": 4,
         "type": "sampler2D"
+      }
+    }
+  },
+  "p_119e142113cc310a295736e0afd7df77bb28535d36ab56eae10b55b8abcfc7fe": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_accumulate",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=PLAIN,SOURCE=SECTION,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "Bins0": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Bins1": {
+        "binding": 1,
+        "group": 1,
+        "inputAttachment": 3,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "DepthBoundsSampler": {
+        "binding": 2,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
       }
     }
   },
@@ -487,6 +774,73 @@
       }
     }
   },
+  "p_1453ef8c8a38a3102c9401eb113bb042100b820aca8c1e214e11815d1125c8d7": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUD_FLAG,SOURCE=SECTION,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 13,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      }
+    }
+  },
   "p_17d24be4564625fe423deedaedfa452045abcacc4a2936d73032efd15afacd47": {
     "inputs": {
       "Color": {
@@ -533,6 +887,71 @@
         "binding": 2,
         "group": 2,
         "sampler": 3,
+        "type": "sampler2D"
+      }
+    }
+  },
+  "p_17e21e8ea779191424680c79967fe08d727bb55d9a19b38a779f030b6381e3c2": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_transmittance",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "SOURCE=MULTIDRAW,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "DepthBoundsSampler": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Globals": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 3,
+        "group": 2,
+        "sampler": 4,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 6,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 7,
+        "group": 2,
+        "sampler": -1,
         "type": "sampler2D"
       }
     }
@@ -662,7 +1081,7 @@
         }
       },
       "mode": "entity",
-      "program": "GEOMETRY=INSTANCED,STYLE=CUTOUT",
+      "program": "GEOMETRY=INSTANCED,STYLE=TWO_SIDED",
       "pushBytes": 0,
       "resources": {
         "DepthBoundsSampler": {
@@ -697,7 +1116,7 @@
       "mode": "luciora:oit_transmittance",
       "shader": "luciora:entity"
     },
-    "program": "GEOMETRY=IMMEDIATE,STYLE=CUTOUT",
+    "program": "GEOMETRY=IMMEDIATE,STYLE=TWO_SIDED",
     "pushBytes": 0,
     "resources": {
       "DepthBoundsSampler": {
@@ -825,6 +1244,86 @@
       }
     }
   },
+  "p_24e4493d9e7a4a01da2a140c59d1e085c4608a173958404b4ebdc7dd6ff79c56": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=SKY,SOURCE=MULTIDRAW,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 13,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      }
+    }
+  },
   "p_24f739e1b973a2b5958030b7a05a3eb059ed6e09f4948a4becc47498af4f60c2": {
     "inputs": {},
     "material": {
@@ -870,6 +1369,95 @@
         "group": 2,
         "sampler": 8,
         "type": "sampler2D"
+      }
+    }
+  },
+  "p_261877aecc7151ebcefd08d916237b334d15f29e76d268cb4f669d9335baeeb9": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_accumulate",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=PLAIN,SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "Bins0": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Bins1": {
+        "binding": 1,
+        "group": 1,
+        "inputAttachment": 3,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "DepthBoundsSampler": {
+        "binding": 2,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
       }
     }
   },
@@ -1021,6 +1609,119 @@
       }
     }
   },
+  "p_28b1fe205af9fcb1dcf55eb868e62b8d7890e2b2c4bec0b1412c71e3fcbf6c7f": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_accumulate",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUDS,SOURCE=MULTIDRAW,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "Bins0": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Bins1": {
+        "binding": 1,
+        "group": 1,
+        "inputAttachment": 3,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "CloudsDepthSampler": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "CloudsSampler": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "DepthBoundsSampler": {
+        "binding": 2,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 13,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      }
+    }
+  },
   "p_2edcebfe48557e531632197bc1a8dc2845424dd9c369e9222e83623761b81a8b": {
     "inputs": {
       "Color": {
@@ -1156,6 +1857,73 @@
         "group": 2,
         "sampler": -1,
         "type": "ubo"
+      }
+    }
+  },
+  "p_36036a6017745cbee292b5f92fa3c82a60882d5fad221728f1762c792ef564b2": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=PLAIN,SOURCE=SECTION,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 13,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
       }
     }
   },
@@ -1527,6 +2295,150 @@
       }
     }
   },
+  "p_45fcf4ea5b6272f8e9d67e81e33c2319ec8332129ad75e4dc08218696b984d19": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_accumulate",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=PLAIN,SOURCE=MULTIDRAW,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "Bins0": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Bins1": {
+        "binding": 1,
+        "group": 1,
+        "inputAttachment": 3,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "DepthBoundsSampler": {
+        "binding": 2,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 13,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      }
+    }
+  },
+  "p_4762d8dfeb09f1e27542eb5c3a65c94f3639b2018329283f9dcfc0a5ffb0a4a5": {
+    "inputs": {
+      "Color": {
+        "location": 1,
+        "type": "vec4"
+      },
+      "Position": {
+        "location": 0,
+        "type": "vec3"
+      },
+      "UV0": {
+        "location": 2,
+        "type": "vec2"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_bounds",
+      "shader": "luciora:item"
+    },
+    "program": "STYLE=CUTOUT_GLINT_SPECIAL",
+    "pushBytes": 0,
+    "resources": {
+      "DynamicTransforms": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 3,
+        "group": 2,
+        "sampler": 4,
+        "type": "sampler2D"
+      }
+    }
+  },
   "p_48ac8c781de7dc1de24225c31d71b9e66c2794475fc7c332986894905c64c14c": {
     "inputs": {
       "Color": {
@@ -1629,6 +2541,80 @@
       }
     }
   },
+  "p_4e3daf17c776af8b7559998e8d5d33b4e0ce635a061209e0e1bca1a83268011f": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=SKY,SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
   "p_50158a86ff0088fe2218f5a5c80079615e3836ca745deb06ded2b4f50b042d9e": {
     "inputs": {
       "Position": {
@@ -1665,6 +2651,36 @@
         "group": 2,
         "sampler": 5,
         "type": "sampler2D"
+      }
+    }
+  },
+  "p_50af6350c3568074bd19213ad01775ae0d90a0b7572d48c7358f6ed1ff72a041": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:sky_occluder"
+    },
+    "program": "Default",
+    "pushBytes": 0,
+    "resources": {
+      "DynamicTransforms": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "SkyOccluderInfo": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
       }
     }
   },
@@ -1889,6 +2905,73 @@
       }
     }
   },
+  "p_54c388d05f2e1d394b9ec38e95d4e1cdf676237ce9ef8d65346798374f0c2770": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=SKY,SOURCE=SECTION,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
   "p_558e5c3e161d1fc3ed5ddceebc0c0d31fdf8b4bcad42aab4bf417a0b494a265a": {
     "inputs": {
       "Color": {
@@ -1919,6 +3002,62 @@
         "group": 2,
         "sampler": -1,
         "type": "ubo"
+      }
+    }
+  },
+  "p_567f282187eedc738813151ed630f5e7b36da0dfb91a59c57babd12cc6c9645b": {
+    "inputs": {
+      "Color": {
+        "location": 1,
+        "type": "vec4"
+      },
+      "Position": {
+        "location": 0,
+        "type": "vec3"
+      },
+      "UV0": {
+        "location": 2,
+        "type": "vec2"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_transmittance",
+      "shader": "luciora:item"
+    },
+    "program": "STYLE=CUTOUT_GLINT",
+    "pushBytes": 0,
+    "resources": {
+      "DepthBoundsSampler": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "DynamicTransforms": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 3,
+        "group": 2,
+        "sampler": 4,
+        "type": "sampler2D"
       }
     }
   },
@@ -1976,6 +3115,191 @@
       }
     }
   },
+  "p_56e508aad4566e03acebd1527b128cf6582962ac0fbcc6a252575702a4321de3": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=PLAIN,SOURCE=SECTION,SURFACE=CUTOUT",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
+  "p_57fa87afb15ab350ec73444dcde859e1e0cbe93519c303b08190704b48a5cc8e": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUD_FLAG,SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
+  "p_58a3b76fdc8857578abbd77ce464c04746df2392a350debb1ff3494cd06becf5": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_transmittance",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "SOURCE=SECTION,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "DepthBoundsSampler": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Globals": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 3,
+        "group": 2,
+        "sampler": 4,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 6,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
   "p_5be40ac73a50d1ce6db3ca32dbd564338b2648d566027afcab914504f818c10b": {
     "inputs": {
       "Color": {
@@ -2016,6 +3340,87 @@
         "group": 2,
         "sampler": 3,
         "type": "sampler2D"
+      }
+    }
+  },
+  "p_5e9f97b80428199d4ac5b600d3d24f5da5c1c0b09b55c17c0e963e07eceea313": {
+    "inputs": {
+      "Position": {
+        "location": 0,
+        "type": "vec3"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:stars"
+    },
+    "program": "Default",
+    "pushBytes": 0,
+    "resources": {
+      "DynamicTransforms": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      }
+    }
+  },
+  "p_5eb1b49aa70182622625d500014a61ef4664c1bcd3a7a1213f4f6c7b1ed3a654": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_bounds",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "Globals": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 3,
+        "group": 2,
+        "sampler": 4,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 6,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
       }
     }
   },
@@ -2122,6 +3527,73 @@
         "group": 2,
         "sampler": 10,
         "type": "sampler2D"
+      }
+    }
+  },
+  "p_6101017dc9170b9516db6997fb69a8b880c544e99a8f766b58ba0d9ba323b8f7": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=SKY,SOURCE=SECTION,SURFACE=CUTOUT",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
       }
     }
   },
@@ -2263,6 +3735,132 @@
       }
     }
   },
+  "p_63db5c1754eca7ad0ea01b6f647c4bb50b8c92d0acf1b2a27443df5e3817eba9": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUD_FLAG,SOURCE=MULTIDRAW,SURFACE=CUTOUT",
+    "pushBytes": 0,
+    "resources": {
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
+  "p_6500fa4ff9e44b5106c6f02b1b8ba7163c63055ce1087bc6ba1c9a713684ffb8": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_bounds",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "SOURCE=MULTIDRAW,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "Globals": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 3,
+        "group": 2,
+        "sampler": 4,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 6,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 7,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      }
+    }
+  },
   "p_655d53a74ccc459ee44e4f2fae09b0e980553e7950c18d033655e2da693ac107": {
     "inputs": {
       "Color": {
@@ -2322,6 +3920,85 @@
       }
     }
   },
+  "p_69c0f2a66e5d874f0f2075c8726e42aa43fbaaf5f3436ddc609e6aaa25749359": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUDS,SOURCE=SECTION,SURFACE=SOLID",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "CloudsDepthSampler": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "CloudsSampler": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
   "p_69e422068ee172b963c014d4fad7e8a192c546fa697936a705c639a284c91f70": {
     "inputs": {
       "Color": {
@@ -2365,7 +4042,7 @@
         }
       },
       "mode": "entity",
-      "program": "GEOMETRY=INSTANCED,STYLE=CUTOUT",
+      "program": "GEOMETRY=INSTANCED,STYLE=TWO_SIDED",
       "pushBytes": 0,
       "resources": {
         "DynamicTransforms": {
@@ -2393,7 +4070,7 @@
       "mode": "luciora:oit_bounds",
       "shader": "luciora:entity"
     },
-    "program": "GEOMETRY=IMMEDIATE,STYLE=CUTOUT",
+    "program": "GEOMETRY=IMMEDIATE,STYLE=TWO_SIDED",
     "pushBytes": 0,
     "resources": {
       "DynamicTransforms": {
@@ -3267,6 +4944,160 @@
       }
     }
   },
+  "p_7205874c7be3bd9ce44a5ed66466e0dff341ff60a9db56232232e1223e3dabc6": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=PLAIN,SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
+  "p_731535465d03508820581c0a2153be0bceeb84ca0b1a8eba561a416d5088b0c3": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUDS,SOURCE=MULTIDRAW,SURFACE=CUTOUT",
+    "pushBytes": 0,
+    "resources": {
+      "CloudsDepthSampler": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "CloudsSampler": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
   "p_761383335863fe1fca44093587b84e78d1212d0eb48bc33d8abe61f889956a6d": {
     "inputs": {
       "Color": {
@@ -3287,7 +5118,7 @@
       "mode": "luciora:oit_bounds",
       "shader": "luciora:item"
     },
-    "program": "Default",
+    "program": "STYLE=CUTOUT",
     "pushBytes": 0,
     "resources": {
       "DynamicTransforms": {
@@ -3297,15 +5128,15 @@
         "type": "ubo"
       },
       "Projection": {
-        "binding": 1,
+        "binding": 2,
         "group": 2,
         "sampler": -1,
         "type": "ubo"
       },
       "Sampler0": {
-        "binding": 2,
+        "binding": 3,
         "group": 2,
-        "sampler": 3,
+        "sampler": 4,
         "type": "sampler2D"
       }
     }
@@ -3759,6 +5590,30 @@
       }
     }
   },
+  "p_82425950260db1536301b87e50e36c3717b2e89a83770b0012495f0cb3e25d0b": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:cloud_blit"
+    },
+    "program": "Default",
+    "pushBytes": 0,
+    "resources": {
+      "InDepthSampler": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "InSampler": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      }
+    }
+  },
   "p_82d1eb01d528d32c0f478f92b3d19157e818583a8f1e63fabe9294157f069a29": {
     "inputs": {
       "Color": {
@@ -3839,6 +5694,67 @@
         "group": 2,
         "sampler": 5,
         "type": "sampler2D"
+      }
+    }
+  },
+  "p_8505d63c1a575d25f44ecb13c850a8d565ed68bddf1e91db4a48bd4d18089fc5": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUD_FLAG,SOURCE=SECTION,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
       }
     }
   },
@@ -4062,6 +5978,168 @@
       }
     }
   },
+  "p_873022088e97e50ac3cf81d6ccc9f5c18c357ae3923d2647b2e89a5ac5b19525": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_accumulate",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUDS,SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "Bins0": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Bins1": {
+        "binding": 1,
+        "group": 1,
+        "inputAttachment": 3,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "CloudsDepthSampler": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "CloudsSampler": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "DepthBoundsSampler": {
+        "binding": 2,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
+  "p_8aa42c7e3e2c14183e5108efe4a136ba2dd8c7358ba76d528e83a73a91459620": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_bounds",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "SOURCE=SECTION,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 3,
+        "group": 2,
+        "sampler": 4,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 6,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 7,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      }
+    }
+  },
   "p_8ef72530a3d6e20406657df812d30dfc8a30c96a44b6422b6d2fa290ef24c9d6": {
     "inputs": {
       "Color": {
@@ -4082,7 +6160,7 @@
       "mode": "luciora:oit_transmittance",
       "shader": "luciora:item"
     },
-    "program": "Default",
+    "program": "STYLE=CUTOUT",
     "pushBytes": 0,
     "resources": {
       "DepthBoundsSampler": {
@@ -4099,15 +6177,89 @@
         "type": "ubo"
       },
       "Projection": {
-        "binding": 1,
+        "binding": 2,
         "group": 2,
         "sampler": -1,
         "type": "ubo"
       },
       "Sampler0": {
-        "binding": 2,
+        "binding": 3,
         "group": 2,
-        "sampler": 3,
+        "sampler": 4,
+        "type": "sampler2D"
+      }
+    }
+  },
+  "p_8f4108ac618ba152d1824525a5b3b1a2711fee0ebecf7e4db851249a727fccb5": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUD_FLAG,SOURCE=MULTIDRAW,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 13,
+        "group": 2,
+        "sampler": -1,
         "type": "sampler2D"
       }
     }
@@ -4253,6 +6405,62 @@
         "binding": 2,
         "group": 2,
         "sampler": 3,
+        "type": "sampler2D"
+      }
+    }
+  },
+  "p_92e4ea7e9c1a07db143b6d278548692d45dedd9c98e64cd7371a43a15a603528": {
+    "inputs": {
+      "Color": {
+        "location": 1,
+        "type": "vec4"
+      },
+      "Position": {
+        "location": 0,
+        "type": "vec3"
+      },
+      "UV0": {
+        "location": 2,
+        "type": "vec2"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_transmittance",
+      "shader": "luciora:item"
+    },
+    "program": "STYLE=CUTOUT_GLINT_SPECIAL",
+    "pushBytes": 0,
+    "resources": {
+      "DepthBoundsSampler": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "DynamicTransforms": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 3,
+        "group": 2,
+        "sampler": 4,
         "type": "sampler2D"
       }
     }
@@ -4814,6 +7022,171 @@
       }
     }
   },
+  "p_a1b192cc7fc75cecc191415c6788ec120b7b6f836c30b07416e8346028687b31": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUDS,SOURCE=SECTION,SURFACE=CUTOUT",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "CloudsDepthSampler": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "CloudsSampler": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
+  "p_a5c0f81db2e5fd8c3e4c481bbccd450418255ed3668359c5e36766fc57b1889a": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUDS,SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "CloudsDepthSampler": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "CloudsSampler": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
   "p_a6c314fd25ce24f9e259f77d43d56f471d0f1735a04b76d374be340e597c30bf": {
     "inputs": {
       "Color": {
@@ -4956,6 +7329,68 @@
       }
     }
   },
+  "p_a8690c4fda40d87c48ef7bbd86a7d437dded01e6e25645ed40b1426d0d2fa47d": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_transmittance",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "SOURCE=SECTION,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "DepthBoundsSampler": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Globals": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 3,
+        "group": 2,
+        "sampler": 4,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 6,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 7,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      }
+    }
+  },
   "p_a95d6a16ddeecfec535ec7728c7344c74d3d2d46c483cb5bf86a2ff466524cba": {
     "inputs": {
       "Color": {
@@ -5055,6 +7490,214 @@
         "group": 2,
         "sampler": 3,
         "type": "sampler2D"
+      }
+    }
+  },
+  "p_aa26da7d0686a5e5ebf00a2338b4109e75da0c9961980e1c58cf10060e5b9b65": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=PLAIN,SOURCE=MULTIDRAW,SURFACE=SOLID",
+    "pushBytes": 0,
+    "resources": {
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
+  "p_aa8fb01f413a90ae01467f8936bf3ec1461c5309d8394549eb654f589777cd60": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUDS,SOURCE=SECTION,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "CloudsDepthSampler": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "CloudsSampler": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
+  "p_aac325e2c0f3e3fb0f194d8cdc250284c9a181c8f5c1fa14665217294643e958": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUD_FLAG,SOURCE=SECTION,SURFACE=CUTOUT",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
       }
     }
   },
@@ -5159,6 +7802,142 @@
       }
     }
   },
+  "p_af44cd07c5b547469034ae3987c18dd52829749b781b9f1e5c60d29188945a5f": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUD_FLAG,SOURCE=MULTIDRAW,SURFACE=SOLID",
+    "pushBytes": 0,
+    "resources": {
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
+  "p_b087af0ce061bcbb5414402b0cc102abe7dacf346d0491bdf6ec5210d6252cfc": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=PLAIN,SOURCE=MULTIDRAW,SURFACE=CUTOUT",
+    "pushBytes": 0,
+    "resources": {
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
   "p_b111ebd7199e78143cf0b7ea8ba14e4ee6a38f0b1e71035479b43cbac83dcd05": {
     "inputs": {
       "Position": {
@@ -5189,6 +7968,79 @@
         "group": 2,
         "sampler": -1,
         "type": "ubo"
+      }
+    }
+  },
+  "p_b30f6dddee76af67ac46995440f7d29255fe897f5ed4c54cc3808f340ce07e7d": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=SKY,SOURCE=SECTION,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 13,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
       }
     }
   },
@@ -5520,6 +8372,129 @@
         "binding": 12,
         "group": 2,
         "sampler": 13,
+        "type": "sampler2D"
+      }
+    }
+  },
+  "p_b6e849d6e757a52b9e8922d55815185524180533e7819421acb3afd3efa23f36": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=SKY,SOURCE=MULTIDRAW,SURFACE=CUTOUT",
+    "pushBytes": 0,
+    "resources": {
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
+  "p_b7728202d792a398b690f257972e1bbe649ca60bb05aa0e08f50e1c1245c0f16": {
+    "inputs": {
+      "Color": {
+        "location": 1,
+        "type": "vec4"
+      },
+      "Position": {
+        "location": 0,
+        "type": "vec3"
+      },
+      "UV0": {
+        "location": 2,
+        "type": "vec2"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_bounds",
+      "shader": "luciora:item"
+    },
+    "program": "STYLE=CUTOUT_GLINT",
+    "pushBytes": 0,
+    "resources": {
+      "DynamicTransforms": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 3,
+        "group": 2,
+        "sampler": 4,
         "type": "sampler2D"
       }
     }
@@ -6283,6 +9258,94 @@
       }
     }
   },
+  "p_c9eb3f13df038f71ed5425aa1638eef3eb3d51f6c8a49fd39f59c4d423ae2162": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_accumulate",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=PLAIN,SOURCE=SECTION,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "Bins0": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Bins1": {
+        "binding": 1,
+        "group": 1,
+        "inputAttachment": 3,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "DepthBoundsSampler": {
+        "binding": 2,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 13,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      }
+    }
+  },
   "p_cabf684467e149c25c37f37573112b20777ba73a59bb685641a343d66400eaea": {
     "inputs": {},
     "material": {
@@ -6599,6 +9662,192 @@
       }
     }
   },
+  "p_d40524bb4cbc74f00029105c1030f3cb042c46394f12f7afdfbead3d49ce3ceb": {
+    "inputs": {
+      "Color": {
+        "location": 1,
+        "type": "vec4"
+      },
+      "Position": {
+        "location": 0,
+        "type": "vec3"
+      },
+      "UV0": {
+        "location": 2,
+        "type": "vec2"
+      }
+    },
+    "instanced": {
+      "inputs": {
+        "InstColor": {
+          "location": 6,
+          "type": "vec4"
+        },
+        "InstRow0": {
+          "location": 3,
+          "type": "vec4"
+        },
+        "InstRow1": {
+          "location": 4,
+          "type": "vec4"
+        },
+        "InstRow2": {
+          "location": 5,
+          "type": "vec4"
+        },
+        "LocalPos": {
+          "location": 0,
+          "type": "vec3"
+        },
+        "UV0": {
+          "location": 1,
+          "type": "vec2"
+        }
+      },
+      "mode": "entity",
+      "program": "GEOMETRY=INSTANCED,STYLE=CUTOUT",
+      "pushBytes": 0,
+      "resources": {
+        "DynamicTransforms": {
+          "binding": 0,
+          "group": 2,
+          "sampler": -1,
+          "type": "ubo"
+        },
+        "Projection": {
+          "binding": 1,
+          "group": 2,
+          "sampler": -1,
+          "type": "ubo"
+        },
+        "Sampler0": {
+          "binding": 2,
+          "group": 2,
+          "sampler": 3,
+          "type": "sampler2D"
+        }
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_bounds",
+      "shader": "luciora:entity"
+    },
+    "program": "GEOMETRY=IMMEDIATE,STYLE=CUTOUT",
+    "pushBytes": 0,
+    "resources": {
+      "DynamicTransforms": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 2,
+        "group": 2,
+        "sampler": 3,
+        "type": "sampler2D"
+      }
+    }
+  },
+  "p_d4a09474080d55da9e46e66942b0d01c8683cb91bb601729817de968e2076dc1": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUDS,SOURCE=MULTIDRAW,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "CloudsDepthSampler": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "CloudsSampler": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 13,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      }
+    }
+  },
   "p_d794063a96142a8a2a5e4a5eda894443db2579961333570dd2f391206780c449": {
     "inputs": {},
     "material": {
@@ -6861,6 +10110,80 @@
         "binding": 2,
         "group": 2,
         "sampler": 3,
+        "type": "sampler2D"
+      }
+    }
+  },
+  "p_db3ba329edc9f6a564df8fc286111b9af22ae70911f4b3dfb975311f48b859da": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=PLAIN,SOURCE=MULTIDRAW,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 13,
+        "group": 2,
+        "sampler": -1,
         "type": "sampler2D"
       }
     }
@@ -7334,6 +10657,80 @@
       }
     }
   },
+  "p_e5e41d55e020d134fb4289f445db746c031aec9e486e3b3cedfdf865ef69acb4": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=SKY,SOURCE=MULTIDRAW,SURFACE=SOLID",
+    "pushBytes": 0,
+    "resources": {
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
   "p_e6c91271b4f7a50441bd2a1ffaa2c6b0a5e4c59dce1f9cdbf1acb00228ca4fea": {
     "inputs": {
       "Color": {
@@ -7437,6 +10834,92 @@
         "group": 2,
         "sampler": 4,
         "type": "sampler2D"
+      }
+    }
+  },
+  "p_e717cc78ad70c94b648506d16b7444df365c4c5aff49b961dc14c0e16f11e118": {
+    "inputs": {
+      "BufferStartOffsets": {
+        "location": 2,
+        "type": "ivec2"
+      },
+      "ChunkPosition": {
+        "location": 0,
+        "type": "ivec3"
+      },
+      "ChunkVisibility": {
+        "location": 1,
+        "type": "float"
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUDS,SOURCE=MULTIDRAW,SURFACE=SOLID",
+    "pushBytes": 0,
+    "resources": {
+      "CloudsDepthSampler": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "CloudsSampler": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
       }
     }
   },
@@ -7763,6 +11246,67 @@
       }
     }
   },
+  "p_ed33f8d9f904f7f9e5c66cc5f842307b0bebc1573f5edd6f693b72efd6cf993c": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUD_FLAG,SOURCE=SECTION,SURFACE=SOLID",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
   "p_ee458e9f262a5f785a4936575f0fc5e8cba23d0155c26771bc7fc037d9714903": {
     "inputs": {
       "Position": {
@@ -8036,6 +11580,67 @@
       }
     }
   },
+  "p_eec768d2e09264ecbd80a68c21f43c819b9c1291e54aa4e862e3774a4df3bd6d": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=PLAIN,SOURCE=SECTION,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
   "p_f0eac2274b7552315e4225b043bdf5a74337d67327c6496facccd22a2344abca": {
     "inputs": {
       "Color": {
@@ -8093,6 +11698,230 @@
         "group": 2,
         "sampler": -1,
         "type": "ubo"
+      }
+    }
+  },
+  "p_f1d9aec5f44fbbc3736d47294564ddca50b11ec3d1295c8cee39b977301f3f6f": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:vanilla_forward",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=SKY,SOURCE=SECTION,SURFACE=SOLID",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
+  "p_f2493bb75229bb2cc6c6b6b83663d596ecc24c58d4cbb1ea3685bc5830541ade": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_bounds",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "SOURCE=SECTION,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 3,
+        "group": 2,
+        "sampler": 4,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 6,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      }
+    }
+  },
+  "p_f7394c2e66491fdd06102bab4daf55a62cb251f7f80d5f797c3478dbfb82f9fb": {
+    "inputs": {
+      "Color": {
+        "location": 1,
+        "type": "vec4"
+      },
+      "Position": {
+        "location": 0,
+        "type": "vec3"
+      },
+      "UV0": {
+        "location": 2,
+        "type": "vec2"
+      }
+    },
+    "instanced": {
+      "inputs": {
+        "InstColor": {
+          "location": 6,
+          "type": "vec4"
+        },
+        "InstRow0": {
+          "location": 3,
+          "type": "vec4"
+        },
+        "InstRow1": {
+          "location": 4,
+          "type": "vec4"
+        },
+        "InstRow2": {
+          "location": 5,
+          "type": "vec4"
+        },
+        "LocalPos": {
+          "location": 0,
+          "type": "vec3"
+        },
+        "UV0": {
+          "location": 1,
+          "type": "vec2"
+        }
+      },
+      "mode": "entity",
+      "program": "GEOMETRY=INSTANCED,STYLE=CUTOUT",
+      "pushBytes": 0,
+      "resources": {
+        "DepthBoundsSampler": {
+          "binding": 0,
+          "group": 1,
+          "inputAttachment": 0,
+          "sampler": -1,
+          "type": "sampler2D"
+        },
+        "DynamicTransforms": {
+          "binding": 0,
+          "group": 2,
+          "sampler": -1,
+          "type": "ubo"
+        },
+        "Projection": {
+          "binding": 1,
+          "group": 2,
+          "sampler": -1,
+          "type": "ubo"
+        },
+        "Sampler0": {
+          "binding": 2,
+          "group": 2,
+          "sampler": 3,
+          "type": "sampler2D"
+        }
+      }
+    },
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_transmittance",
+      "shader": "luciora:entity"
+    },
+    "program": "GEOMETRY=IMMEDIATE,STYLE=CUTOUT",
+    "pushBytes": 0,
+    "resources": {
+      "DepthBoundsSampler": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "DynamicTransforms": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 2,
+        "group": 2,
+        "sampler": 3,
+        "type": "sampler2D"
       }
     }
   },
@@ -8173,6 +12002,106 @@
         "group": 2,
         "sampler": 6,
         "type": "sampler2D"
+      }
+    }
+  },
+  "p_f8177bca0357478946a0fc3f3f189353cd2c358a1d80033c9c644f0ac2120a7f": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_accumulate",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUDS,SOURCE=SECTION,SURFACE=TRANSLUCENT",
+    "pushBytes": 0,
+    "resources": {
+      "Bins0": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Bins1": {
+        "binding": 1,
+        "group": 1,
+        "inputAttachment": 3,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "CloudsDepthSampler": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "CloudsSampler": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "DepthBoundsSampler": {
+        "binding": 2,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
       }
     }
   },
@@ -8558,6 +12487,112 @@
         "binding": 12,
         "group": 2,
         "sampler": 13,
+        "type": "sampler2D"
+      }
+    }
+  },
+  "p_fca40cacdd17f12d809f6223dea0c5ad0b218c4a16658bcf98b8fa60a595fa08": {
+    "inputs": {},
+    "material": {
+      "mask": 0,
+      "mode": "luciora:oit_accumulate",
+      "shader": "luciora:packed_terrain"
+    },
+    "program": "FOG_MODE=CLOUDS,SOURCE=SECTION,SURFACE=WATER",
+    "pushBytes": 0,
+    "resources": {
+      "Bins0": {
+        "binding": 0,
+        "group": 1,
+        "inputAttachment": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Bins1": {
+        "binding": 1,
+        "group": 1,
+        "inputAttachment": 3,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "ChunkSection": {
+        "binding": 0,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "CloudsDepthSampler": {
+        "binding": 1,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "CloudsSampler": {
+        "binding": 2,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "DepthBoundsSampler": {
+        "binding": 2,
+        "group": 1,
+        "inputAttachment": 0,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "Fog": {
+        "binding": 3,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Globals": {
+        "binding": 4,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Projection": {
+        "binding": 5,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "Sampler0": {
+        "binding": 6,
+        "group": 2,
+        "sampler": 7,
+        "type": "sampler2D"
+      },
+      "Sampler2": {
+        "binding": 8,
+        "group": 2,
+        "sampler": 9,
+        "type": "sampler2D"
+      },
+      "SkySampler": {
+        "binding": 10,
+        "group": 2,
+        "sampler": -1,
+        "type": "sampler2D"
+      },
+      "TerrainUniform": {
+        "binding": 11,
+        "group": 2,
+        "sampler": -1,
+        "type": "ubo"
+      },
+      "TerrainVertexBuffer": {
+        "binding": 12,
+        "group": 2,
+        "sampler": -1,
+        "texelFormat": "RGBA32_UINT",
+        "type": "samplerBuffer"
+      },
+      "WaterMaskSampler": {
+        "binding": 13,
+        "group": 2,
+        "sampler": -1,
         "type": "sampler2D"
       }
     }

@@ -44,7 +44,9 @@ void CopyView(std::pmr::memory_resource& arena, lc_terrain_view_desc& view) {
     view.meshes = meshes;
     for (auto& mesh : std::span(meshes, view.mesh_count)) {
         if (mesh.vertices && mesh.vertex_count && mesh.vertex_count <= 1048576) {
-            mesh.vertices = Copy(arena, static_cast<const radray::byte*>(mesh.vertices), size_t(mesh.vertex_count) * (mesh.layout && (mesh.layout->flags & LC_TERRAIN_LAYOUT_COMPACT_POSITION) ? 24 : 28), 8);
+            const bool packed = mesh.layout && (mesh.layout->flags & LC_TERRAIN_LAYOUT_PACKED);
+            const size_t bytes = packed ? mesh.layout->packed_bytes : size_t(mesh.vertex_count) * (mesh.layout && (mesh.layout->flags & LC_TERRAIN_LAYOUT_COMPACT_POSITION) ? 24 : 28);
+            mesh.vertices = bytes <= (256u << 20) ? Copy(arena, static_cast<const radray::byte*>(mesh.vertices), bytes, 8) : nullptr;
         } else {
             mesh.vertices = nullptr;
         }
@@ -111,7 +113,7 @@ bool ValidWorld(const lc_world_frame_desc& world, const lc_batch_desc& batch) {
     }
     if (world.terrain) {
         for (const auto& stage : world.terrain->stages) {
-            if ((!stage.pipeline && stage.bindings.count) || stage.bindings.push_bytes || !ValidBindings(stage.bindings)) return false;
+            if ((!stage.pipeline && (stage.bindings.count || stage.bindings.push_bytes)) || !ValidBindings(stage.bindings)) return false;
         }
     }
     auto& helpers = world.helpers;

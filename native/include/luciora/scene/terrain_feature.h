@@ -21,6 +21,9 @@ struct TerrainSubmitParams {
     std::span<radray::gpu::ShaderParameterSet* const> ParameterSets{};
     radray::RDGBufferSlice InstanceSlice{};
     radray::RDGBufferSlice IndirectSlice{};
+    std::span<radray::gpu::ShaderParameterSet* const> PackedSets{};
+    std::span<const radray::byte> Push;
+    uint32_t PushId{};
     bool UseIndirect{};
     bool SupportsIndirectFirstInstance{};
     uint32_t MaxDrawIndirectCount{1};
@@ -77,6 +80,8 @@ public:
     ShaderResourceBindings* Compat{};
     std::span<radray::RDGBufferHandle> VertexReads;
     std::span<radray::RDGBufferHandle> IndexReads;
+    std::span<radray::RDGBufferHandle> PackedReads;
+    std::span<radray::gpu::ShaderParameterSet*> PackedSets;
     radray::gpu::GraphicsPipelineState* RegularPipeline{};
     radray::gpu::GraphicsPipelineState* CompactPipeline{};
     uint32_t Stage{};

@@ -80,7 +80,7 @@ final class ShaderProgramCache {
         var manifest = environment.manifest();
         var fields = new TreeMap<String, String>();
         fields.put("core/platform.hlsli", NativeShaderPack.platformHeader());
-        fields.put("policy", ShaderPackResources.POLICY + ";spirv-il-v4-resident-terrain;shaderc-vulkan1.2-debug-performance-auto-bind;spvc-hlsl60");
+        fields.put("policy", ShaderPackResources.POLICY + ";spirv-il-v6-packed-terrain;shaderc-vulkan1.2-debug-performance-auto-bind;spvc-hlsl60");
         fields.put("residentTerrain", Boolean.toString(terrain));
         fields.put("points", Boolean.toString(pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS));
         if (pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS)
@@ -141,20 +141,15 @@ final class ShaderProgramCache {
         var compat = new LinkedHashMap<>(pass);
         compat.put("lightMode", GlslTranslator.COMPAT_MODE);
         passes.add(compat);
-        if (result.hints().resident()) {
-            sources.put("resident.hlsl", result.resident().hlsl().getBytes(StandardCharsets.UTF_8));
-            sources.put("resident.vs.spv", result.resident().vertex());
-            sources.put("resident.fs.spv", result.resident().fragment());
-            passes.add(Map.of("lightMode", GlslTranslator.COMPAT_MODE, "keywordMask", GlslTranslator.RESIDENT_MASK, "source", "resident.hlsl",
-                              "spirv", Map.of("vertex", "resident.vs.spv", "pixel", "resident.fs.spv")));
-        }
-        var linear = addLinearPass(compat, result.linear(), sources, "linear", GlslTranslator.LINEAR_WORLD_MASK);
+        if (result.hints().resident())
+            passes.add(addVariantPass(compat, result.resident(), sources, "resident", GlslTranslator.RESIDENT_MASK));
+        var linear = addVariantPass(compat, result.linear(), sources, "linear", GlslTranslator.LINEAR_WORLD_MASK);
         passes.add(linear);
         var viewModel = new LinkedHashMap<>(linear);
         viewModel.put("lightMode", GlslTranslator.MODE);
         passes.add(viewModel);
         if (result.linearResident() != null)
-            passes.add(addLinearPass(compat, result.linearResident(), sources, "linearResident",
+            passes.add(addVariantPass(compat, result.linearResident(), sources, "linearResident",
                                      GlslTranslator.LINEAR_WORLD_MASK | GlslTranslator.RESIDENT_MASK));
         var descriptor = JSON.toJson(Map.of("id", shader, "tags", Map.of("luciora:draw_bases", "d3d12"), "passes", passes));
         Files.createDirectories(directory);
@@ -187,7 +182,7 @@ final class ShaderProgramCache {
         }
     }
 
-    private static Map<String, Object> addLinearPass(Map<String, Object> base, GlslTranslator.Sources program, Map<String, byte[]> sources,
+    private static Map<String, Object> addVariantPass(Map<String, Object> base, GlslTranslator.Sources program, Map<String, byte[]> sources,
                                                      String name, long mask) {
         var pass = new LinkedHashMap<>(base);
         pass.put("keywordMask", mask);

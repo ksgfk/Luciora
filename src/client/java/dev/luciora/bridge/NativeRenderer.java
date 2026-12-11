@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 /** Owner-thread frontend for the renderer and its asynchronous submission stream. */
 public final class NativeRenderer implements AutoCloseable {
-    public static final int WORLD_FRAME_BYTES = 448;
+    public static final int WORLD_FRAME_BYTES = 640;
     /** Renderer creation policy; auto requires native multi-record indirect and nonzero firstInstance. */
     public enum SubmissionMode {
         AUTO(0, "auto"),

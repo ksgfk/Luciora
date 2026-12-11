@@ -14,6 +14,7 @@ import static org.lwjgl.util.spvc.Spv.SpvStorageClassInput;
 import static org.lwjgl.util.spvc.Spv.SpvStorageClassOutput;
 import static org.lwjgl.util.spvc.Spv.SpvStorageClassPushConstant;
 import static org.lwjgl.util.spvc.Spv.SpvStorageClassUniform;
+import static org.lwjgl.util.spvc.Spv.SpvStorageClassUniformConstant;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -33,6 +34,10 @@ public final class SpirvPipelineTransformer {
             throw SpirvModule.invalid("unaligned module size");
         return new SpirvModule(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer());
     }
+    public static Map<String, Integer> inputAttachments(byte[] fragment) {
+        return InputAttachments.indices(parse(fragment));
+    }
+
     public static Program transform(byte[] vertex, byte[] fragment, Map<String, String> texels, List<Attribute> attributes, boolean points,
                                     boolean resident) {
         return transform(vertex, fragment, texels, attributes, points, resident, false);
@@ -44,12 +49,24 @@ public final class SpirvPipelineTransformer {
         var fs = parse(fragment);
         if (vs.model() != SpvExecutionModelVertex || fs.model() != SpvExecutionModelFragment)
             throw SpirvModule.invalid("unexpected shader stage");
+        InputAttachments.lower(fs);
         DeadVaryingPruner.run(vs, fs);
         var resources = new ResourceBindingRewriter(texels);
         resources.scan(vs);
         resources.scan(fs);
         resources.rewrite(vs);
         resources.rewrite(fs);
+        var packed = resources.resources.get("TerrainVertexBuffer");
+        if (resident && packed != null) {
+            for (var module : List.of(vs, fs)) {
+                for (int id : module.globals(SpvStorageClassUniformConstant)) {
+                    if (module.name(id).equals(packed.alias())) {
+                        module.name(id, "LcPackedTerrain");
+                        ResourceBindingRewriter.binding(module, id, 0, 2);
+                    }
+                }
+            }
+        }
         var names = new LinkedHashMap<Integer, String>();
         int visibility = 0;
         for (int id : vs.globals(SpvStorageClassInput)) {

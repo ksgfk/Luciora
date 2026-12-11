@@ -29,7 +29,8 @@
       "minecraftVariants": {
         "STYLE=WIND": "required:minecraft:pipeline/oit_depth_bounds_entity_breeze_wind",
         "STYLE=SWIRL": "required:minecraft:pipeline/oit_depth_bounds_entity_energy_swirl",
-        "STYLE=CUTOUT": "required:minecraft:pipeline/oit_depth_bounds_entity_translucent",
+        "STYLE=TWO_SIDED": "required:minecraft:pipeline/oit_depth_bounds_entity_translucent",
+        "STYLE=CUTOUT": "required:minecraft:pipeline/oit_depth_bounds_entity_translucent_cull",
         "STYLE=EYES_CUTOUT": "required:minecraft:pipeline/oit_depth_bounds_entity_eyes"
       }
     },
@@ -39,7 +40,8 @@
       "minecraftVariants": {
         "STYLE=WIND": "required:minecraft:pipeline/oit_transmittance_entity_breeze_wind",
         "STYLE=SWIRL": "required:minecraft:pipeline/oit_transmittance_entity_energy_swirl",
-        "STYLE=CUTOUT": "required:minecraft:pipeline/oit_transmittance_entity_translucent",
+        "STYLE=TWO_SIDED": "required:minecraft:pipeline/oit_transmittance_entity_translucent",
+        "STYLE=CUTOUT": "required:minecraft:pipeline/oit_transmittance_entity_translucent_cull",
         "STYLE=EYES_CUTOUT": "required:minecraft:pipeline/oit_transmittance_entity_eyes"
       }
     },

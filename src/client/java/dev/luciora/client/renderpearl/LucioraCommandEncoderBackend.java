@@ -30,7 +30,6 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
     private CommandTape tape;
     private LucioraRenderPassBackend activePass;
     private RenderPassDescriptor worldFrame;
-    private Map<? extends WorldFrameData.Attachment, GpuTexture> worldAttachments;
 
     LucioraCommandEncoderBackend(NativeRenderer renderer, long hostCoherentAtomSize) {
         this.renderer = renderer;
@@ -50,7 +49,6 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
                          int flags, Runnable stages) {
         tape.beginWorldNode(main, attachments, view, flags);
         worldFrame = main;
-        worldAttachments = attachments;
         try {
             stages.run();
             tape.finishWorldNode();
@@ -63,7 +61,6 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
             throw failure;
         } finally {
             worldFrame = null;
-            worldAttachments = null;
         }
     }
 
@@ -122,10 +119,7 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
     public RenderPassBackend createRenderPass(RenderPassDescriptor descriptor) {
         if (activePass != null)
             throw new IllegalStateException("A render pass is already open");
-        if (worldFrame != null && descriptor.attachments().stream().allMatch(attachment -> {
-            var texture = attachment.textureView().texture();
-            return worldFrame.attachments().stream().anyMatch(main -> main.textureView().texture() == texture) || worldAttachments.containsValue(texture);
-        })) {
+        if (worldFrame != null && LucioraGpuDevice.WORLD_STAGE.orElse(false)) {
             tape.beginWorldNodeStage();
         } else {
             tape.beginRaster(descriptor);

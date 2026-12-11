@@ -1,0 +1,18 @@
+{
+  "id": "luciora:cloud_blit",
+  "tags": {
+    "luciora:draw_bases": "d3d12"
+  },
+  "passes": [
+    {
+      "lightMode": "luciora:vanilla_forward",
+      "source": "vanilla/clouds/cloud_blit.hlsl",
+      "minecraftField": "required:minecraft:pipeline/blit_clouds"
+    }
+  ],
+  "minecraft": {
+    "attributes": {
+      "IMMEDIATE": []
+    }
+  }
+}

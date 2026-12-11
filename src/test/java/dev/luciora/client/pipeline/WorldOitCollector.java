@@ -24,7 +24,7 @@ public final class WorldOitCollector {
         descriptor.withAttachment(first);
         descriptor.withAttachment(second);
         descriptor.withAttachment(accumulated);
-        try (var pass = device.createCommandEncoder().createRenderPass(descriptor.build(main.renderArea()))) {
+        try (var pass = device.openWorldStage(descriptor.build(main.renderArea()))) {
             defaults.accept(pass);
             pass.setUniform("DepthBoundsSampler", bounds);
             pass.setUniform("Bins0", first);

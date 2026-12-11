@@ -16,9 +16,9 @@ import java.util.Map;
 
 /** Stores descriptor offsets while the batch can grow. Resolves them once before handing the batch to native. */
 final class WorldFrameRecording implements AutoCloseable {
-    private static final int DRAW_BYTES = 72, INSTANCE_BYTES = 88, ITEM_BYTES = 16, TERRAIN_BYTES = 280;
-    private static final int HELPER = 200, VIEW = 392, TERRAIN = 400, DRAWS = 408, INSTANCES = 416, ITEMS = 424;
-    private static final int COUNTS = 432;
+    private static final int DRAW_BYTES = 72, INSTANCE_BYTES = 88, ITEM_BYTES = 32, TERRAIN_BYTES = 456;
+    private static final int HELPER = 200, VIEW = 584, TERRAIN = 592, DRAWS = 600, INSTANCES = 608, ITEMS = 616;
+    private static final int COUNTS = 624;
     private static final int BINDING_BYTES = 48;
     private static final int HELPER_COUNT = 6;
     private static final int FRAME_BYTES = NativeRenderer.WORLD_FRAME_BYTES;
@@ -94,7 +94,21 @@ final class WorldFrameRecording implements AutoCloseable {
     boolean active() {
         return frame != null;
     }
+    private int viewportX, viewportY, viewportWidth, viewportHeight;
+
+    void viewport(int x, int y, int width, int height) {
+        viewportX = x;
+        viewportY = y;
+        viewportWidth = width;
+        viewportHeight = height;
+    }
+
+    private void writeViewport(MemorySegment entry, long offset) {
+        rectangle(entry, offset, viewportX, viewportY, viewportWidth, viewportHeight);
+    }
+
     void beginStage() {
+        viewport(0, 0, 0, 0);
         queue = 210;
     }
     void queue(int value) {
@@ -115,7 +129,7 @@ final class WorldFrameRecording implements AutoCloseable {
         instances.truncate(savedInstances);
         items.truncate(savedItems);
         if (savedHelper >= 0)
-            frame.asSlice(HELPER + 32L * savedHelper, 32).fill((byte)0);
+            frame.asSlice(HELPER + 64L * savedHelper, 64).fill((byte)0);
     }
 
     MemorySegment draw(LucioraPipeline pipeline, int kind, int count, int instanceCount, int first, int firstInstance, int baseVertex,
@@ -123,10 +137,12 @@ final class WorldFrameRecording implements AutoCloseable {
         if (pipeline.worldHelper >= 0) {
             if (kind != 0 || count != 3 || instanceCount != 1 || first != 0 || firstInstance != 0)
                 throw new IllegalArgumentException("Invalid world fullscreen draw");
-            var descriptor = frame.asSlice(HELPER + 32L * pipeline.worldHelper, 32);
+            var descriptor = frame.asSlice(HELPER + 64L * pipeline.worldHelper, 64);
             if (descriptor.get(JAVA_LONG, 0) != 0)
                 throw new IllegalStateException("A world fullscreen helper was captured twice");
             savedHelper = pipeline.worldHelper;
+            writeViewport(descriptor, 32);
+            rectangle(descriptor, 48, x, y, width, height);
             descriptor.set(JAVA_LONG, 0, pipeline.handle);
             return allocateBindings(descriptor, 8, bindings, 0, push, pushBytes);
         }
@@ -167,7 +183,7 @@ final class WorldFrameRecording implements AutoCloseable {
     }
 
     MemorySegment terrain(CommandTape tape, int view, int stage, int x, int y, int width, int height,
-                          TextureViewAndSampler atlas, TextureViewAndSampler light, LucioraPipeline pipeline) {
+                          TextureViewAndSampler atlas, TextureViewAndSampler light, LucioraPipeline pipeline, byte[] push, int pushBytes) {
         if (stage < 0 || stage >= 6)
             throw new IllegalArgumentException("Invalid world terrain stage " + stage);
         if (viewIndex == -1) {
@@ -177,22 +193,24 @@ final class WorldFrameRecording implements AutoCloseable {
             writeSampler(tape, descriptor, 0, atlas);
             writeSampler(tape, descriptor, 32, light);
             descriptor.set(JAVA_INT, 256, view);
-            rectangle(descriptor, 264, x, y, width, height);
             viewIndex = view;
         } else if (view != viewIndex) {
             throw new IllegalArgumentException("A world frame can have one retained terrain view");
         }
         var world = terrain.slice(terrain.position() - TERRAIN_BYTES, TERRAIN_BYTES);
+        rectangle(world, 264L + 16L * stage, x, y, width, height);
+        writeViewport(world, 360L + 16L * stage);
         world.set(JAVA_INT, 260, world.get(JAVA_INT, 260) | 1 << stage);
         if (pipeline == null)
             return MemorySegment.NULL;
         var descriptor = world.asSlice(64L + 32L * stage, 32);
         descriptor.set(JAVA_LONG, 0, pipeline.instancedHandle);
-        return allocateBindings(descriptor, 8, pipeline.instancedRoutes.size(), 0, null, 0);
+        return allocateBindings(descriptor, 8, pipeline.instancedRoutes.size(), 0, push, pushBytes);
     }
 
     private void addItem(int kind, int index, ShaderOrigins.Kind origin) {
         var entry = items.append(ITEM_BYTES);
+        writeViewport(entry, 16);
         entry.set(JAVA_INT, 0, kind);
         entry.set(JAVA_INT, 4, index);
         entry.set(JAVA_INT, 8, queue);
@@ -237,7 +255,7 @@ final class WorldFrameRecording implements AutoCloseable {
         }
         for (long at = 0; at < worlds.byteSize(); at += FRAME_BYTES) {
             for (int i = 0; i < HELPER_COUNT; ++i)
-                fixBindings(worlds, at + HELPER + 8L + 32L * i, data);
+                fixBindings(worlds, at + HELPER + 8L + 64L * i, data);
             address(worlds, at + VIEW, data);
             address(worlds, at + TERRAIN, terrainTable);
             address(worlds, at + DRAWS, drawTable);

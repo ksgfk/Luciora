@@ -19,7 +19,8 @@ bool SubmitTerrainDrawBatches(
     radray::gpu::Buffer* boundVb = nullptr;
     radray::gpu::Buffer* boundIb = nullptr;
     uint32_t boundIbStride = 0;
-    for (const auto& batch : batches) {
+    for (size_t batchIndex = 0; batchIndex < batches.size(); ++batchIndex) {
+        const auto& batch = batches[batchIndex];
         if (!batch.ArgumentCount) continue;
         if (!batch.VertexBuffer || !batch.IndexBuffer ||
             uint64_t(batch.FirstArgument) + batch.ArgumentCount > arguments.size()) {
@@ -29,6 +30,7 @@ bool SubmitTerrainDrawBatches(
         if (!pso) return false;
         if (pso != boundPso) {
             encoder.BindGraphicsPipelineState(pso);
+            if (!params.Push.empty() && !encoder.SetPushConstants(params.PushId, 0, {params.Push.data(), params.Push.size()})) return false;
             boundPso = pso;
             boundVb = nullptr;
             for (uint32_t group = 0; group < params.ParameterSets.size(); ++group) {
@@ -37,12 +39,14 @@ bool SubmitTerrainDrawBatches(
                 }
             }
             if (params.InstanceSlice.Buffer) {
-                const radray::gpu::VertexBufferBinding instBinding{1, FrameVertexView(params.InstanceSlice)};
+                const radray::gpu::VertexBufferBinding instBinding{batch.VertexStride == 16 ? 0u : 1u, FrameVertexView(params.InstanceSlice)};
                 encoder.BindVertexBuffers({&instBinding, 1});
             }
         }
         auto* vb = batch.VertexBuffer->GetBuffer();
-        if (vb != boundVb) {
+        if (batch.VertexStride == 16) {
+            if (!params.PackedSets.empty()) encoder.BindShaderParameterSet(0, params.PackedSets[batchIndex]);
+        } else if (vb != boundVb) {
             const radray::gpu::VertexBufferBinding vbBinding{0, radray::gpu::VertexBufferView{vb, 0, batch.VertexBuffer->GetDesc().Size}};
             encoder.BindVertexBuffers({&vbBinding, 1});
             boundVb = vb;
@@ -184,8 +188,9 @@ void TerrainView::Import(radray::RDGBuilder& graph) {
 bool TerrainFeature::Decode(std::pmr::memory_resource& memory, const lc_world_terrain& terrain, uint32_t stage,
                             std::span<const lc_world_target> inputs, std::span<TerrainView> views,
                             lc_renderer* owner, const RasterPassTargets& targets, const radray::Rect& area, ImmediatePipeline* selected) {
-    const auto& scissor = terrain.scissor;
-    if (terrain.view_index >= views.size() || stage > OitAccumulate || scissor.x < area.X || scissor.y < area.Y ||
+    if (stage > OitAccumulate) return false;
+    const auto& scissor = terrain.scissors[stage];
+    if (terrain.view_index >= views.size() || scissor.x < area.X || scissor.y < area.Y ||
         uint64_t(scissor.x) + scissor.width > uint64_t(area.X) + area.Width ||
         uint64_t(scissor.y) + scissor.height > uint64_t(area.Y) + area.Height) return false;
     View = &views[terrain.view_index];
@@ -216,9 +221,10 @@ bool TerrainFeature::Decode(std::pmr::memory_resource& memory, const lc_world_te
         const auto& bindings = override.bindings;
         const auto entries = std::as_bytes(std::span(bindings.entries, bindings.count));
         const uint32_t layer = std::min(Stage, uint32_t(Translucent));
-        if (!(View->Frame.Parameters.flags & (LC_FRAME_TERRAIN_COMPAT_SOLID << layer))) return false;
+        if (!(View->Frame.Parameters.flags & ((LC_FRAME_TERRAIN_COMPAT_SOLID | LC_FRAME_TERRAIN_LOGICAL_SOLID) << layer))) return false;
         Compat = FrameArray<ShaderResourceBindings>(memory, 1).data();
-        if (!Compat->Decode(memory, override.pipeline, Scissor, bindings.count, 0, entries, {}, owner, targets, area, selected)) return false;
+        if (!Compat->Decode(memory, override.pipeline, Scissor, bindings.count, bindings.push_bytes, entries,
+                            std::as_bytes(std::span(bindings.push, bindings.push_bytes)), owner, targets, area, selected)) return false;
         if (!Compat->Pipeline->SupportsResidentTerrain()) return false;
         if (Compat->Pipeline->UsesTerrainDrawIds() && !(View->Frame.Parameters.flags & (LC_FRAME_TERRAIN_LOGICAL_SOLID << layer))) return false;
     }
@@ -240,8 +246,12 @@ void TerrainFeature::Import(radray::RDGBuilder& graph, FrameTextureImports& impo
             }
             list.push_back(handle);
         };
-        for (const auto& batch : layerData.Batches) {
-            if (batch.VertexBuffer) appendUnique(vertexHandles, graph.ImportPersistentOwned(batch.VertexBuffer));
+        PackedReads = FrameArray<radray::RDGBufferHandle>(*_planMemory, layerData.Batches.size());
+        if (Compat && Compat->Pipeline->Program->PackedTerrain) PackedSets = FrameArray<radray::gpu::ShaderParameterSet*>(*_planMemory, PackedReads.size());
+        for (size_t i = 0; i < layerData.Batches.size(); ++i) {
+            const auto& batch = layerData.Batches[i];
+            if (batch.VertexStride == 16) PackedReads[i] = graph.ImportPersistentOwned(batch.VertexBuffer);
+            else if (batch.VertexBuffer) appendUnique(vertexHandles, graph.ImportPersistentOwned(batch.VertexBuffer));
             if (batch.IndexBuffer) appendUnique(indexHandles, graph.ImportPersistentOwned(batch.IndexBuffer));
         }
         VertexReads = FrameArray<radray::RDGBufferHandle>(*_planMemory, vertexHandles.size());
@@ -271,6 +281,7 @@ void TerrainFeature::Declare(radray::RDGRasterPassBuilder& pass) const {
     if (QuadInput.IsValid()) pass.ReadBuffer(QuadInput, radray::gpu::BufferState::ShaderRead);
     if (View->UseIndirect) pass.ReadBuffer(View->IndirectByLayer[layer], radray::gpu::BufferState::Indirect);
     for (auto handle : VertexReads) pass.ReadBuffer(handle, radray::gpu::BufferState::Vertex);
+    for (auto handle : PackedReads) if (handle.IsValid()) pass.ReadBuffer(handle, radray::gpu::BufferState::ShaderRead);
     for (auto handle : IndexReads) pass.ReadBuffer(handle, radray::gpu::BufferState::Index);
     if (Compat) {
         Compat->Declare(pass);
@@ -308,7 +319,12 @@ bool TerrainFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
             hasRegular = true;
     }
     if (Compat) {
-        if (!Compat->Prepare(ctx, depth, FrameConstants, QuadInput)) return false;
+        if (Compat->Pipeline->Program->PackedTerrain) {
+            for (size_t i = 0; i < PackedReads.size(); ++i) {
+                if (!Compat->Prepare(ctx, depth, FrameConstants, QuadInput, PackedReads[i])) return false;
+                PackedSets[i] = Compat->Sets[0];
+            }
+        } else if (!Compat->Prepare(ctx, depth, FrameConstants, QuadInput)) return false;
         RegularPipeline = hasRegular ? Compat->Pso : nullptr;
         CompactPipeline = hasCompact ? Compat->Pipeline->Resolve(depth, *Compat->Targets, true) : nullptr;
         if ((hasRegular && !RegularPipeline) || (hasCompact && !CompactPipeline)) return false;
@@ -371,6 +387,9 @@ bool TerrainFeature::Record(radray::gpu::GraphicsCommandEncoder& enc) const {
         .ParameterSets = ParameterSets,
         .InstanceSlice = InstanceSlice,
         .IndirectSlice = IndirectSlice,
+        .PackedSets = PackedSets,
+        .Push = Compat ? Compat->Push : std::span<const radray::byte>{},
+        .PushId = Compat ? Compat->Pipeline->Program->PushId : 0,
         .UseIndirect = View->UseIndirect,
         .SupportsIndirectFirstInstance = View->Capabilities && View->Capabilities->Features.IndirectFirstInstance,
         .MaxDrawIndirectCount = View->IndirectLimit,

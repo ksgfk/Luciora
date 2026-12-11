@@ -1,0 +1,18 @@
+{
+  "id": "luciora:sky_occluder",
+  "tags": {
+    "luciora:draw_bases": "d3d12"
+  },
+  "passes": [
+    {
+      "lightMode": "luciora:vanilla_forward",
+      "source": "vanilla/environment/sky_occluder.hlsl",
+      "minecraftField": "required:minecraft:pipeline/sky_occluder"
+    }
+  ],
+  "minecraft": {
+    "attributes": {
+      "IMMEDIATE": []
+    }
+  }
+}

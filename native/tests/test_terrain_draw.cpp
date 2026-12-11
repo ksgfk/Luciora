@@ -1477,9 +1477,9 @@ TEST(TerrainPreanalyzedLayout, DecodesGroupRangesAndRejectsMalformedLayouts) {
     auto badWf = wire;
     badWf.original_quad_groups_bytes -= 1;
     EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badWf, kVertexCount, LC_MATERIAL_OPAQUE, actual));
-    auto badReserved = wire;
-    badReserved.reserved = 1;
-    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badReserved, kVertexCount, LC_MATERIAL_OPAQUE, actual));
+    auto unexpectedPackedBytes = wire;
+    unexpectedPackedBytes.packed_bytes = 1;
+    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(unexpectedPackedBytes, kVertexCount, LC_MATERIAL_OPAQUE, actual));
     auto badTranslucent = wire;
     EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badTranslucent, kVertexCount, LC_MATERIAL_TRANSLUCENT, actual));
 

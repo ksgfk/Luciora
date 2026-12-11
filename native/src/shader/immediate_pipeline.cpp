@@ -10,16 +10,13 @@
 
 namespace luciora {
 bool ImmediatePipeline::UsesTerrainDrawIds() const noexcept {
-    const radray::gpu::VertexBufferLayout logical{1, 32, radray::gpu::VertexStepMode::Instance};
-    return _mode == "luciora:vanilla_compat" && (_mask & ~kLinearWorld) == 1 && std::ranges::find(State.Vertices, logical) != State.Vertices.end();
+    const radray::gpu::VertexBufferLayout logical{0, 40, radray::gpu::VertexStepMode::Instance};
+    return (_mask & ~kLinearWorld) == 1 && std::ranges::find(State.Vertices, logical) != State.Vertices.end();
 }
 
 bool ImmediatePipeline::SupportsResidentTerrain() const noexcept {
-    using Step = radray::gpu::VertexStepMode;
-    const radray::gpu::VertexBufferLayout mesh{0, 28, Step::Vertex}, instances{1, 16, Step::Instance};
-    return _mode == "luciora:vanilla_compat" && (_mask & ~kLinearWorld) == 1 && State.Primitive.Topology == radray::gpu::PrimitiveTopology::TriangleList &&
-           State.Vertices.size() == 2 && std::ranges::find(State.Vertices, mesh) != State.Vertices.end() &&
-           (UsesTerrainDrawIds() || std::ranges::find(State.Vertices, instances) != State.Vertices.end());
+    return UsesTerrainDrawIds() && State.Vertices.size() == 1 &&
+           State.Primitive.Topology == radray::gpu::PrimitiveTopology::TriangleList;
 }
 
 ImmediatePipeline* ImmediatePipeline::LinearWorldProgram() {
@@ -79,7 +76,12 @@ bool ImmediatePipeline::ResolveProgram() {
         for (size_t i = 0; i < program->PointVertices.size(); ++i)
             program->PointVertices[i] = slot(radray::format("LcPointVertex{}", i), radray::gpu::BindingKind::RawBuffer);
     }
-    if (_mode == "luciora:vanilla_compat" && (_mask & ~kLinearWorld) == 1) {
+    if (SupportsResidentTerrain()) {
+        const auto packed = asset->FindBinding("LcPackedTerrain");
+        if (packed && std::ranges::find(iface->ActiveBindings, packed->Reference) != iface->ActiveBindings.end()) {
+            if (packed->Reference.GroupSlot != 0 || packed->Kind != radray::gpu::BindingKind::TypedBuffer || packed->Count != 1) return false;
+            program->PackedTerrain = packed->Reference;
+        }
         const auto frame = asset->FindBinding("LcTerrainFrame");
         if (frame && std::ranges::find(iface->ActiveBindings, frame->Reference) != iface->ActiveBindings.end()) {
             if (frame->Kind != radray::gpu::BindingKind::CBuffer || frame->BufferByteSize != 224 || frame->Count != 1) return false;

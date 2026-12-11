@@ -1,0 +1,115 @@
+{
+  "id": "luciora:packed_terrain",
+  "tags": {
+    "luciora:draw_bases": "d3d12"
+  },
+  "passes": [
+    {
+      "lightMode": "luciora:vanilla_forward",
+      "source": "vanilla/terrain/packed_forward.hlsl",
+      "minecraftVariants": {
+        "FOG_MODE=PLAIN,SOURCE=SECTION,SURFACE=SOLID": "required:minecraft:pipeline/terrain_solid",
+        "FOG_MODE=CLOUD_FLAG,SOURCE=SECTION,SURFACE=SOLID": "required:minecraft:pipeline/terrain_solid_with_clouds",
+        "FOG_MODE=SKY,SOURCE=SECTION,SURFACE=SOLID": "required:minecraft:pipeline/terrain_solid_improved_fog",
+        "FOG_MODE=CLOUDS,SOURCE=SECTION,SURFACE=SOLID": "required:minecraft:pipeline/terrain_solid_improved_fog_with_clouds",
+        "FOG_MODE=PLAIN,SOURCE=SECTION,SURFACE=CUTOUT": "required:minecraft:pipeline/terrain_cutout",
+        "FOG_MODE=CLOUD_FLAG,SOURCE=SECTION,SURFACE=CUTOUT": "required:minecraft:pipeline/terrain_cutout_with_clouds",
+        "FOG_MODE=SKY,SOURCE=SECTION,SURFACE=CUTOUT": "required:minecraft:pipeline/terrain_cutout_improved_fog",
+        "FOG_MODE=CLOUDS,SOURCE=SECTION,SURFACE=CUTOUT": "required:minecraft:pipeline/terrain_cutout_improved_fog_with_clouds",
+        "FOG_MODE=PLAIN,SOURCE=SECTION,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/terrain_translucent",
+        "FOG_MODE=CLOUD_FLAG,SOURCE=SECTION,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/terrain_translucent_with_clouds",
+        "FOG_MODE=SKY,SOURCE=SECTION,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/terrain_translucent_improved_fog",
+        "FOG_MODE=CLOUDS,SOURCE=SECTION,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/terrain_translucent_improved_fog_with_clouds",
+        "FOG_MODE=PLAIN,SOURCE=SECTION,SURFACE=WATER": "required:minecraft:pipeline/terrain_translucent#water_mask",
+        "FOG_MODE=CLOUD_FLAG,SOURCE=SECTION,SURFACE=WATER": "required:minecraft:pipeline/terrain_translucent_with_clouds#water_mask",
+        "FOG_MODE=SKY,SOURCE=SECTION,SURFACE=WATER": "required:minecraft:pipeline/terrain_translucent_improved_fog#water_mask",
+        "FOG_MODE=CLOUDS,SOURCE=SECTION,SURFACE=WATER": "required:minecraft:pipeline/terrain_translucent_improved_fog_with_clouds#water_mask",
+        "FOG_MODE=PLAIN,SOURCE=MULTIDRAW,SURFACE=SOLID": "required:minecraft:pipeline/terrain_solid_multi_draw",
+        "FOG_MODE=CLOUD_FLAG,SOURCE=MULTIDRAW,SURFACE=SOLID": "required:minecraft:pipeline/terrain_solid_with_clouds_multi_draw",
+        "FOG_MODE=SKY,SOURCE=MULTIDRAW,SURFACE=SOLID": "required:minecraft:pipeline/terrain_solid_improved_fog_multi_draw",
+        "FOG_MODE=CLOUDS,SOURCE=MULTIDRAW,SURFACE=SOLID": "required:minecraft:pipeline/terrain_solid_improved_fog_with_clouds_multi_draw",
+        "FOG_MODE=PLAIN,SOURCE=MULTIDRAW,SURFACE=CUTOUT": "required:minecraft:pipeline/terrain_cutout_multi_draw",
+        "FOG_MODE=CLOUD_FLAG,SOURCE=MULTIDRAW,SURFACE=CUTOUT": "required:minecraft:pipeline/terrain_cutout_with_clouds_multi_draw",
+        "FOG_MODE=SKY,SOURCE=MULTIDRAW,SURFACE=CUTOUT": "required:minecraft:pipeline/terrain_cutout_improved_fog_multi_draw",
+        "FOG_MODE=CLOUDS,SOURCE=MULTIDRAW,SURFACE=CUTOUT": "required:minecraft:pipeline/terrain_cutout_improved_fog_with_clouds_multi_draw",
+        "FOG_MODE=PLAIN,SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/terrain_translucent_multi_draw",
+        "FOG_MODE=CLOUD_FLAG,SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/terrain_translucent_with_clouds_multi_draw",
+        "FOG_MODE=SKY,SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/terrain_translucent_improved_fog_multi_draw",
+        "FOG_MODE=CLOUDS,SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/terrain_translucent_improved_fog_with_clouds_multi_draw",
+        "FOG_MODE=PLAIN,SOURCE=MULTIDRAW,SURFACE=WATER": "required:minecraft:pipeline/terrain_translucent_multi_draw#water_mask",
+        "FOG_MODE=CLOUD_FLAG,SOURCE=MULTIDRAW,SURFACE=WATER": "required:minecraft:pipeline/terrain_translucent_with_clouds_multi_draw#water_mask",
+        "FOG_MODE=SKY,SOURCE=MULTIDRAW,SURFACE=WATER": "required:minecraft:pipeline/terrain_translucent_improved_fog_multi_draw#water_mask",
+        "FOG_MODE=CLOUDS,SOURCE=MULTIDRAW,SURFACE=WATER": "required:minecraft:pipeline/terrain_translucent_improved_fog_with_clouds_multi_draw#water_mask"
+      }
+    },
+    {
+      "lightMode": "luciora:oit_bounds",
+      "source": "vanilla/terrain/packed_bounds.hlsl",
+      "minecraftVariants": {
+        "SOURCE=SECTION,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/oit_depth_bounds_terrain_translucent_improved_fog_with_clouds",
+        "SOURCE=SECTION,SURFACE=WATER": "required:minecraft:pipeline/oit_depth_bounds_terrain_translucent_improved_fog_with_clouds#water_mask",
+        "SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/oit_depth_bounds_terrain_translucent_improved_fog_with_clouds_multi_draw",
+        "SOURCE=MULTIDRAW,SURFACE=WATER": "required:minecraft:pipeline/oit_depth_bounds_terrain_translucent_improved_fog_with_clouds_multi_draw#water_mask"
+      }
+    },
+    {
+      "lightMode": "luciora:oit_transmittance",
+      "source": "vanilla/terrain/packed_transmittance.hlsl",
+      "minecraftVariants": {
+        "SOURCE=SECTION,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/oit_transmittance_terrain_translucent_improved_fog_with_clouds",
+        "SOURCE=SECTION,SURFACE=WATER": "required:minecraft:pipeline/oit_transmittance_terrain_translucent_improved_fog_with_clouds#water_mask",
+        "SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/oit_transmittance_terrain_translucent_improved_fog_with_clouds_multi_draw",
+        "SOURCE=MULTIDRAW,SURFACE=WATER": "required:minecraft:pipeline/oit_transmittance_terrain_translucent_improved_fog_with_clouds_multi_draw#water_mask"
+      }
+    },
+    {
+      "lightMode": "luciora:oit_accumulate",
+      "source": "vanilla/terrain/packed_accumulate.hlsl",
+      "minecraftVariants": {
+        "FOG_MODE=PLAIN,SOURCE=SECTION,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/oit_accumulate_terrain_translucent_with_clouds",
+        "FOG_MODE=CLOUDS,SOURCE=SECTION,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/oit_accumulate_terrain_translucent_improved_fog_with_clouds",
+        "FOG_MODE=PLAIN,SOURCE=SECTION,SURFACE=WATER": "required:minecraft:pipeline/oit_accumulate_terrain_translucent_with_clouds#water_mask",
+        "FOG_MODE=CLOUDS,SOURCE=SECTION,SURFACE=WATER": "required:minecraft:pipeline/oit_accumulate_terrain_translucent_improved_fog_with_clouds#water_mask",
+        "FOG_MODE=PLAIN,SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/oit_accumulate_terrain_translucent_with_clouds_multi_draw",
+        "FOG_MODE=CLOUDS,SOURCE=MULTIDRAW,SURFACE=TRANSLUCENT": "required:minecraft:pipeline/oit_accumulate_terrain_translucent_improved_fog_with_clouds_multi_draw",
+        "FOG_MODE=PLAIN,SOURCE=MULTIDRAW,SURFACE=WATER": "required:minecraft:pipeline/oit_accumulate_terrain_translucent_with_clouds_multi_draw#water_mask",
+        "FOG_MODE=CLOUDS,SOURCE=MULTIDRAW,SURFACE=WATER": "required:minecraft:pipeline/oit_accumulate_terrain_translucent_improved_fog_with_clouds_multi_draw#water_mask"
+      }
+    },
+    {
+      "lightMode": "luciora:vanilla_forward",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_packed_forward.hlsl"
+    },
+    {
+      "lightMode": "luciora:oit_bounds",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_packed_bounds.hlsl"
+    },
+    {
+      "lightMode": "luciora:oit_transmittance",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_packed_transmittance.hlsl"
+    },
+    {
+      "lightMode": "luciora:oit_accumulate",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_packed_accumulate.hlsl"
+    }
+  ],
+  "minecraft": {
+    "attributes": {
+      "IMMEDIATE": [
+        "ChunkPosition",
+        "ChunkVisibility",
+        "BufferStartOffsets"
+      ]
+    },
+    "resourceTypes": {
+      "TerrainVertexBuffer": {
+        "type": "samplerBuffer",
+        "texelFormat": "RGBA32_UINT"
+      }
+    }
+  }
+}

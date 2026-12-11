@@ -169,11 +169,11 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
                  boolean useOverride) {
         long checkpoint = tape().drawCheckpoint();
         var entry = tape.terrain(view, stage, scissorX, scissorY, scissorW, scissorH, atlas, light,
-                                 useOverride ? Objects.requireNonNull(pipeline) : null);
+                                 useOverride ? Objects.requireNonNull(pipeline) : null, push, useOverride ? pushLength : 0);
         if (useOverride) {
             try {
                 writeUniforms(entry, 0, pipeline.instancedRoutes, pipeline.instancedUniformMap);
-                tape.markTerrainOverride(view, stage, pipeline.logicalTerrainIds);
+                tape.markTerrainOverride(view, stage, pipeline.logicalTerrainIds, pipeline.origin != ShaderOrigins.Kind.VANILLA);
             } catch (RuntimeException | Error failure) {
                 tape.discardDrawGroup(checkpoint);
                 throw failure;

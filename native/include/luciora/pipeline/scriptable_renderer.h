@@ -72,6 +72,8 @@ public:
     const FrameBlackboard Targets;
 
 private:
+    bool SetViewport(const lc_world_rect& viewport);
+    lc_world_rect _viewport{};
     const lc_world_frame_desc& _frame;
     const WorldDrawContext& _context;
     radray::Rect _area;

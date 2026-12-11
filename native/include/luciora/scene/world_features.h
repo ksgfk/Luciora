@@ -50,7 +50,7 @@ public:
     void Import(radray::RDGBuilder& graph, FrameTextureImports& imports);
     void Declare(radray::RDGRasterPassBuilder& pass) const;
     bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth,
-                 radray::RDGBufferHandle terrainFrame = {}, radray::RDGBufferHandle originalQuads = {});
+                 radray::RDGBufferHandle terrainFrame = {}, radray::RDGBufferHandle originalQuads = {}, radray::RDGBufferHandle packedTerrain = {});
     bool Bind(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache) const noexcept;
     size_t BindingCount() const noexcept;
 

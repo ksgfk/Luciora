@@ -383,9 +383,8 @@ def verify_vanilla_inputs(data, srp_programs):
                                                   for digest in (*files.values(), *index['chains'].values())):
         raise ValueError('Invalid vanilla shader source digests')
     known = {record['program'] for record in variants.values()}
-    translated = set(index.get('translatedPrograms', []))
     native = json.loads(srp_programs).keys()
-    if sorted(translated) != index.get('translatedPrograms') or not known or native | translated != known or native & translated:
+    if not known or native != known:
         raise ValueError('Vanilla SRP program coverage differs from the source index')
     for signature, record in variants.items():
         if not re.fullmatch(r'p_[0-9a-f]{64}', signature) or record['includes'] != sorted(set(record['includes'])):
@@ -408,7 +407,8 @@ def verify_srp_default(pack, catalog):
         variants = family_interfaces(family, slots)
         interfaces.append(({name: (i, lanes) for i, (name, lanes) in enumerate(variants)}, slots))
     image_formats = {('sampler2D', None): (1, 0), ('samplerCube', None): (3, 0),
-                     ('samplerBuffer', 'R8_SINT'): (5, 29), ('samplerBuffer', 'R32_SINT'): (5, 24)}
+                     ('samplerBuffer', 'R8_SINT'): (5, 29), ('samplerBuffer', 'R32_SINT'): (5, 24),
+                     ('samplerBuffer', 'RGBA32_UINT'): (5, 30)}
     for family_id, variant_id, _, _, index in pack.stages:
         target, blob = pack.code[index]
         if target != 1:
@@ -494,6 +494,12 @@ def verify_srp_default(pack, catalog):
                 base = passes[mode, mask ^ LINEAR_WORLD_MASK]
                 if dict(family_interfaces(pack.families[family])).keys() != dict(family_interfaces(pack.families[base])).keys():
                     raise ValueError(f'Incomplete linear world variants in {shader} / {mode}')
+                continue
+            if shader == 'luciora:packed_terrain' and mask == 1:
+                immediate_family = passes[mode, 0]
+                expected = {','.join(k for k in v.split(',') if not k.startswith('SOURCE=')) for v, _ in family_interfaces(pack.families[immediate_family]) if 'SOURCE=MULTIDRAW' in v}
+                if expected != {v for v, _ in family_interfaces(pack.families[family])}:
+                    raise ValueError(f'Incomplete packed resident terrain variants in {mode}')
                 continue
             if shader == 'luciora:terrain' and mask == 1:
                 resident = dict(family_interfaces(pack.families[family]))

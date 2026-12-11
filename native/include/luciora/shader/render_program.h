@@ -36,7 +36,7 @@ public:
     radray::InlineVector<radray::shader::ShaderBindingReference, 4> DiffuseTextures;
     bool HasHighBindings{};
     std::optional<radray::shader::ShaderBindingReference> ResidentFrame;
-    std::optional<radray::shader::ShaderBindingReference> OriginalQuads;
+    std::optional<radray::shader::ShaderBindingReference> OriginalQuads, PackedTerrain;
     std::optional<uint32_t> PerViewSlot;
     bool BindWorldView(FrameParameterBindings& bindings, radray::RDGPrepareContext& ctx, radray::RDGBufferHandle handle) const;
 

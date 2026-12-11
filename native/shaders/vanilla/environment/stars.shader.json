@@ -1,0 +1,17 @@
+{
+  "id": "luciora:stars",
+  "passes": [
+    {
+      "lightMode": "luciora:vanilla_forward",
+      "source": "vanilla/environment/stars.hlsl",
+      "minecraftField": "required:minecraft:pipeline/stars"
+    }
+  ],
+  "minecraft": {
+    "attributes": {
+      "IMMEDIATE": [
+        "Position"
+      ]
+    }
+  }
+}

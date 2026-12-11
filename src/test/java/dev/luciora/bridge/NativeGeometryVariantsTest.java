@@ -250,11 +250,13 @@ class NativeGeometryVariantsTest {
              var first = device.createTexture(label, usage, format, WIDTH, HEIGHT, 1, 1); var firstView = device.createTextureView(first);
              var second = device.createTexture(label, usage, format, WIDTH, HEIGHT, 1, 1); var secondView = device.createTextureView(second);
              var depth = device.createTexture(label, usage, GpuFormat.D32_FLOAT, WIDTH, HEIGHT, 1, 1); var depthView = device.createTextureView(depth);
-             var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 3L * laneStride)) {
+             var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 4L * laneStride)) {
             assertNotNull(reference, label + " GLSL");
             assertNotNull(baked, label);
-            if (resident || rigid && device.supportsInstanced(pipeline, "entity"))
-                lanes = 3;
+            boolean instanced = rigid && pipeline.getPrimitiveTopology() == PrimitiveTopology.QUADS;
+            assertEquals(instanced, LucioraGpuDevice.supportsInstanced(baked, "entity"), label);
+            if (resident || instanced)
+                lanes = resident ? 4 : 3;
             if (resident)
                 assertTrue(LucioraGpuDevice.hasResidentTerrain(reference), label);
             var encoder = device.createCommandEncoder();
@@ -281,7 +283,7 @@ class NativeGeometryVariantsTest {
                         pass.setUniform(name, aux, sampler);
                     for (String name : List.of("WaterMaskSampler", "SkySampler", "CloudsSampler", "CloudsDepthSampler"))
                         pass.setUniform(name, oit, sampler);
-                    if (index == 2 && resident) {
+                    if (index >= 2 && resident) {
                         int stage = phase >= 0 ? 3 + phase : label.contains("cutout") ? 1
                                                          : label.contains("translucent") ? 2
                                                                                                                      : 0;
@@ -289,13 +291,14 @@ class NativeGeometryVariantsTest {
                         var frame = NativeTestSupport.solidFrame(NativeRenderer.nextFrameId());
                         frame.epoch = frame.outputSequence;
                         frame.flags = stage >= 3 ? NativeRenderer.IMPROVED_TRANSPARENCY : 0;
-                        var mesh = new byte[8 * 28];
-                        terrainData(false).get(mesh);
-                        frame.meshes = List.of(new TerrainFixture.Mesh(1, mesh, 8, layer));
+                        var mesh = new byte[320];
+                        terrainData(true).get(mesh);
+                        frame.meshes = List.of(new TerrainFixture.Mesh(1, mesh, 8, layer, true));
                         if (layer == 2)
                             frame.indices = List.of(new TerrainFixture.Index(1, new int[] {0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4}));
                         frame.instances = List.of(new TerrainFixture.Instance(24, 0, 0, 1000));
                         frame.visible = List.of(new TerrainFixture.Visible(1, -1, 0, 0, 1));
+                        frame.logicalDrawIds = new int[] {0, 0};
                         frame.fadeNowMs = 1650;
                         frame.fadeDurationMs = 1000;
                         var tape = LucioraGpuDevice.activeTape(pass);

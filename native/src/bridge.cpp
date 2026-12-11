@@ -78,7 +78,7 @@ static_assert(sizeof(lc_renderer_desc) == 24 && offsetof(lc_renderer_desc, shade
 static_assert(sizeof(lc_terrain_mesh_layout) == 72 && alignof(lc_terrain_mesh_layout) == 8);
 static_assert(offsetof(lc_terrain_mesh_layout, flags) == 28 && offsetof(lc_terrain_mesh_layout, minimum) == 32 &&
               offsetof(lc_terrain_mesh_layout, maximum) == 44 && offsetof(lc_terrain_mesh_layout, original_quad_groups) == 56 &&
-              offsetof(lc_terrain_mesh_layout, original_quad_groups_bytes) == 64 && offsetof(lc_terrain_mesh_layout, reserved) == 68);
+              offsetof(lc_terrain_mesh_layout, original_quad_groups_bytes) == 64 && offsetof(lc_terrain_mesh_layout, packed_bytes) == 68);
 static_assert(sizeof(lc_index_update) == 24);
 static_assert(sizeof(lc_mesh_update) == 32);
 static_assert(offsetof(lc_mesh_update, vertex_count) == 16 && offsetof(lc_mesh_update, layer) == 20 && offsetof(lc_mesh_update, layout) == 24);
@@ -595,9 +595,9 @@ lc_status lc_destroy_buffer(lc_renderer* renderer, lc_buffer* id) noexcept {
 static_assert(sizeof(lc_buffer_desc) == 24 && sizeof(lc_buffer_result) == 16 && sizeof(lc_mapped_range) == 24);
 static_assert(sizeof(lc_world_binding) == 48 && sizeof(lc_world_bindings) == 24 &&
               sizeof(lc_world_dynamic_draw) == 72 && sizeof(lc_world_instance_batch) == 88 &&
-              sizeof(lc_ordered_world_item) == 16 && sizeof(lc_world_terrain) == 280 &&
-              sizeof(lc_world_helper_pass) == 32 && sizeof(lc_world_frame_desc) == 448 &&
-              offsetof(lc_world_frame_desc, helpers) == 200 && offsetof(lc_world_frame_desc, view) == 392);
+              sizeof(lc_ordered_world_item) == 32 && sizeof(lc_world_terrain) == 456 &&
+              sizeof(lc_world_helper_pass) == 64 && sizeof(lc_world_frame_desc) == 640 &&
+              offsetof(lc_world_frame_desc, helpers) == 200 && offsetof(lc_world_frame_desc, view) == 584);
 static_assert(sizeof(lc_batch_desc) == 160 && offsetof(lc_batch_desc, latency_frame_id) == 152 && offsetof(lc_batch_desc, host_submit_ns) == 144 && sizeof(lc_submit_result) == 48 && offsetof(lc_submit_result, progress) == 8);
 static_assert(offsetof(lc_batch_desc, instance_uploads) == 64 && offsetof(lc_batch_desc, dirty_ranges) == 80 && offsetof(lc_batch_desc, views) == 96);
 

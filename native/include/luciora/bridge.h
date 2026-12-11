@@ -11,7 +11,7 @@
 #else
 #define LUCIORA_API __declspec(dllimport)
 #endif
-#define LC_ABI_VERSION 45u
+#define LC_ABI_VERSION 46u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -127,7 +127,8 @@ LC_ENUM(lc_terrain_mesh_layout_flags){
     // Position is an exactly representable float16x4, followed by the original color, UV and light.
     LC_TERRAIN_LAYOUT_COMPACT_POSITION = 8u,
     // Three bits per source-order quad. Used only for unchanged, back-face-culled CUTOUT draws.
-    LC_TERRAIN_LAYOUT_CUTOUT_FACES = 16u};
+    LC_TERRAIN_LAYOUT_CUTOUT_FACES = 16u,
+    LC_TERRAIN_LAYOUT_PACKED = 32u};
 
 LC_ENUM(lc_frame_flags){
     LC_FRAME_RGSS = 1,
@@ -388,7 +389,7 @@ typedef struct lc_terrain_mesh_layout {
     float maximum[3];
     const uint8_t* original_quad_groups;
     uint32_t original_quad_groups_bytes;
-    uint32_t reserved;
+    uint32_t packed_bytes;
 } lc_terrain_mesh_layout;
 
 typedef struct lc_mesh_update {
@@ -504,6 +505,7 @@ typedef struct lc_ordered_world_item {
     lc_world_item_kind kind;
     uint32_t index, queue;
     lc_world_draw_origin origin;
+    lc_world_rect viewport;
 } lc_ordered_world_item;
 
 typedef struct lc_world_terrain_sampler {
@@ -522,12 +524,13 @@ typedef struct lc_world_terrain {
     lc_world_terrain_sampler atlas, light;
     lc_world_terrain_override stages[6];
     uint32_t view_index, stage_mask;
-    lc_world_rect scissor;
+    lc_world_rect scissors[6], viewports[6];
 } lc_world_terrain;
 
 typedef struct lc_world_helper_pass {
     lc_pipeline* pipeline;
     lc_world_bindings bindings;
+    lc_world_rect viewport, scissor;
 } lc_world_helper_pass;
 
 typedef struct lc_world_helpers {

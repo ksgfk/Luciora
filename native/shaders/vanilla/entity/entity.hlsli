@@ -87,7 +87,7 @@ struct EntityVertex {
 #if LIT
     VK_LOCATION(5) float3 normal : TEXCOORD5;
 #endif
-#if STYLE == CUTOUT_GLINT_SPECIAL
+#if FULL_COLOR && STYLE == CUTOUT_GLINT_SPECIAL
     VK_LOCATION(6) float2 glintUv : TEXCOORD6;
 #endif
 #endif
@@ -104,7 +104,7 @@ struct EntityPixel {
 #if OVERLAY
     VK_LOCATION(5) float4 overlay : TEXCOORD4;
 #endif
-#if GLINT
+#if FULL_COLOR && GLINT
     VK_LOCATION(6) float2 glintUv : TEXCOORD5;
 #endif
 };
@@ -153,8 +153,8 @@ EntityPixel VSMain(EntityVertex input) {
 #else
     output.base.uv = input.uv;
 #endif
-#if GLINT
-#if STYLE == CUTOUT_GLINT_SPECIAL
+#if FULL_COLOR && GLINT
+#if FULL_COLOR && STYLE == CUTOUT_GLINT_SPECIAL
     output.glintUv = mul(TextureMat, float4(input.glintUv, 0, 1)).xy;
 #else
     output.glintUv = mul(TextureMat, float4(input.uv, 0, 1)).xy;
@@ -199,7 +199,7 @@ MC_PHASE_TARGET PSMain(EntityPixel input
 #if LIGHTMAP
     color *= input.light;
 #endif
-#if GLINT
+#if FULL_COLOR && GLINT
     float3 glint = GlintAlpha * GlintSampler.Sample(GlintSamplerState, input.glintUv).rgb;
     color.rgb += glint * glint;
 #endif

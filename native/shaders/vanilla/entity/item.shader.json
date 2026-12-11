@@ -11,8 +11,16 @@
         "STYLE=CUTOUT_GLINT_SPECIAL": "required:minecraft:pipeline/item_cutout_glint_special"
       }
     },
-    { "lightMode": "luciora:oit_bounds", "source": "vanilla/entity/item_bounds.hlsl", "minecraftField": "required:minecraft:pipeline/oit_depth_bounds_item_translucent" },
-    { "lightMode": "luciora:oit_transmittance", "source": "vanilla/entity/item_transmittance.hlsl", "minecraftField": "required:minecraft:pipeline/oit_transmittance_item_translucent" },
+    { "lightMode": "luciora:oit_bounds", "source": "vanilla/entity/item_bounds.hlsl", "minecraftVariants": {
+      "STYLE=CUTOUT": "required:minecraft:pipeline/oit_depth_bounds_item_translucent",
+      "STYLE=CUTOUT_GLINT": "required:minecraft:pipeline/oit_depth_bounds_item_translucent_glint",
+      "STYLE=CUTOUT_GLINT_SPECIAL": "required:minecraft:pipeline/oit_depth_bounds_item_translucent_glint_special"
+    } },
+    { "lightMode": "luciora:oit_transmittance", "source": "vanilla/entity/item_transmittance.hlsl", "minecraftVariants": {
+      "STYLE=CUTOUT": "required:minecraft:pipeline/oit_transmittance_item_translucent",
+      "STYLE=CUTOUT_GLINT": "required:minecraft:pipeline/oit_transmittance_item_translucent_glint",
+      "STYLE=CUTOUT_GLINT_SPECIAL": "required:minecraft:pipeline/oit_transmittance_item_translucent_glint_special"
+    } },
     {
       "lightMode": "luciora:oit_accumulate",
       "source": "vanilla/entity/item_accumulate.hlsl",

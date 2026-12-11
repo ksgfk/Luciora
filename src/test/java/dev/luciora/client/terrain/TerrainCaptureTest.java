@@ -24,7 +24,7 @@ class TerrainCaptureTest {
         return new SectionPayload(TerrainCapture.epoch(), new MeshPayload(TerrainCapture.epoch(), ByteBuffer.allocate(112)));
     }
     @Test
-    void expandsTwoSectionFacesSharingOneBakedQuad() {
+    void preservesTwoSectionFacesSharingOneBakedQuad() {
         int faceBytes = 32, quadBytes = 128;
         var packed = ByteBuffer.allocateDirect(2 * faceBytes + quadBytes).order(ByteOrder.nativeOrder());
         for (int face = 0; face < 2; ++face) {
@@ -43,18 +43,11 @@ class TerrainCaptureTest {
         }
         var mesh = MeshPayload.fromSection(TerrainCapture.epoch(), packed, 8, faceBytes, quadBytes, 2);
         try {
-            var vertices = mesh.directVertices();
-            for (int i = 0; i < 8; ++i) {
-                int at = i * 28, corner = i % 4;
-                assertEquals(i / 4 + (corner & 1), vertices.getFloat(at));
-                assertEquals(1 + (corner >>> 1), vertices.getFloat(at + 4));
-                assertEquals(2.5f, vertices.getFloat(at + 8));
-                assertEquals(0xff004080, vertices.getInt(at + 12));
-                assertEquals(0.125f * corner, vertices.getFloat(at + 16));
-                assertEquals(1f, vertices.getFloat(at + 20));
-                assertEquals(16, vertices.getShort(at + 24));
-                assertEquals(224, vertices.getShort(at + 26));
-            }
+            assertEquals(packed, mesh.directVertices());
+            assertEquals(192, mesh.vertexBytes());
+            assertEquals(0, mesh.uploadLayout().minBounds[0]);
+            assertEquals(2, mesh.uploadLayout().maxBounds[0]);
+            assertEquals(2.5f, mesh.uploadLayout().maxBounds[2]);
         } finally {
             mesh.releaseVertices();
         }

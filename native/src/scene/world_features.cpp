@@ -87,7 +87,7 @@ void ShaderResourceBindings::Declare(radray::RDGRasterPassBuilder& pass) const {
 }
 
 bool ShaderResourceBindings::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth,
-                                     radray::RDGBufferHandle terrainFrame, radray::RDGBufferHandle originalQuads) {
+                                     radray::RDGBufferHandle terrainFrame, radray::RDGBufferHandle originalQuads, radray::RDGBufferHandle packedTerrain) {
     auto& slot = ctx.GetSlot();
     Pso = Pipeline->Resolve(depth, *Targets);
     if (!Pso) return false;
@@ -97,6 +97,12 @@ bool ShaderResourceBindings::Prepare(radray::RDGPrepareContext& ctx, radray::gpu
         if (!terrainFrame.IsValid()) return false;
         const auto ref = *program.ResidentFrame;
         bindings.Group(ref.GroupSlot).push_back(FrameConstantBinding(ref.BindingId, ctx.ResolveBuffer(terrainFrame)));
+    }
+    if (program.PackedTerrain) {
+        if (!packedTerrain.IsValid()) return false;
+        const auto ref = *program.PackedTerrain;
+        const auto slice = ctx.ResolveBuffer(packedTerrain);
+        bindings.Group(ref.GroupSlot).push_back({ref.BindingId, 0, radray::gpu::ShaderTexelBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, radray::gpu::TextureFormat::RGBA32_UINT}});
     }
     if (program.OriginalQuads) {
         if (!originalQuads.IsValid()) return false;

@@ -564,21 +564,21 @@ bool TerrainResidency::EvacuateSparseVertexPage(PagedGeometryPool& pool, uint32_
     }
     if (source == UINT32_MAX) return false;
     const auto destination = pool.FindMostFilledPage(used, source);
-    if (!destination || *destination > (UINT16_MAX >> 1) || !pool.GetPageUsedElements(*destination)) return false;
+    if (!destination || *destination > (UINT16_MAX - 2) / 3 || !pool.GetPageUsedElements(*destination)) return false;
     radray::InlineVector<uint32_t, 8> slots;
     uint32_t owned = 0;
     for (uint32_t id = 1; id < _state.MeshesBySlot.size(); ++id) {
         const auto& mesh = _state.MeshesBySlot[id];
-        if (!mesh.Active || mesh.Layout.Layer == LC_MATERIAL_TRANSLUCENT || mesh.Geometry.GetStride() != stride ||
+        if (!mesh.Active || (stride != 16 && mesh.Layout.Layer == LC_MATERIAL_TRANSLUCENT) || mesh.Geometry.GetStride() != stride ||
             mesh.Geometry.GetPageIndex() != source) continue;
         if (slots.size() == 8) return false;
         slots.push_back(id);
-        owned += mesh.Layout.VertexCount;
+        owned += mesh.Geometry.GetElementCount();
     }
     if (owned != used) return false;
     radray::InlineVector<GeometryAllocation, 8> replacements;
     for (uint32_t id : slots) {
-        auto allocation = pool.TryAllocateInPage(*destination, _state.MeshesBySlot[id].Layout.VertexCount);
+        auto allocation = pool.TryAllocateInPage(*destination, _state.MeshesBySlot[id].Geometry.GetElementCount());
         if (!allocation) return false;
         replacements.push_back(std::move(*allocation));
     }
@@ -588,7 +588,7 @@ bool TerrainResidency::EvacuateSparseVertexPage(PagedGeometryPool& pool, uint32_
         slot.Geometry.push_back({.Target = target.GetGpuBuffer(), .Offset = target.GetByteOffset(), .CopySource = mesh.Geometry.GetGpuBuffer(), .CopyBytes = mesh.Geometry.GetByteSize(), .CopySourceOffset = mesh.Geometry.GetByteOffset()});
         Retired(slot.Frame).Vertices.push_back(std::move(mesh.Geometry));
         mesh.Geometry = std::move(target);
-        mesh.VertexPageId = *destination * 2 + uint32_t(stride == 24);
+        mesh.VertexPageId = *destination * 3 + (stride == 16 ? 2u : uint32_t(stride == 24));
         ++_layerGeometryVersion[mesh.Layout.Layer];
         // The destination page and vertex range were validated by the same pool at allocation.
         if (!ValidateAndSyncHotSlot(slots[i])) AbortUnexpectedException("Terrain page evacuation hot slot");
@@ -628,7 +628,7 @@ bool TerrainResidency::AppendFilteredCutout(TerrainMesh& mesh, const lc_visible_
         mesh.FilterDirections = directions;
         mesh.Indices = std::move(*selected);
     }
-    args.push_back({mesh.Indices.GetElementCount(), 1, mesh.Indices.GetFirstElement(), int32_t(mesh.Geometry.GetFirstElement()), item.first_instance});
+    args.push_back({mesh.Indices.GetElementCount(), 1, mesh.Indices.GetFirstElement(), mesh.Geometry.GetStride() == 16 ? 0 : int32_t(mesh.Geometry.GetFirstElement()), item.first_instance});
     return true;
 }
 
@@ -701,6 +701,7 @@ void TerrainResidency::BeginSlotViews(std::span<const lc_terrain_view_desc> view
     _indices->TrimEmptyPages();
     if (_narrowIndices) _narrowIndices->TrimEmptyPages();
     if (_compactVertices) _compactVertices->TrimEmptyPages();
+    if (_packedVertices) _packedVertices->TrimEmptyPages();
 #ifdef RADRAY_ENABLE_PROFILER
     lc_frame_metrics afterTrim{};
     MeasureGeometry(afterTrim);
@@ -949,7 +950,7 @@ bool TerrainResidency::ValidateAndSyncHotSlot(uint32_t slotId) {
         RADRAY_ERR_LOG("Invalid terrain range layout");
         return false;
     }
-    const uint64_t vertex = mesh.Geometry.GetFirstElement();
+    const uint64_t vertex = mesh.Geometry.GetStride() == 16 ? 0 : mesh.Geometry.GetFirstElement();
     if (vertex > INT32_MAX) {
         RADRAY_ERR_LOG("Invalid terrain vertex offset");
         return false;
@@ -1219,7 +1220,8 @@ bool TerrainResidency::BuildLogicalInputs(uint32_t layer, SlotUploads slot, Terr
         for (uint32_t j = 0; j < item.instance_count; ++j) {
             const auto physical = item.first_instance + j;
             auto [it, added] = assigned.try_emplace(physical, records.size());
-            if (added) records.push_back({physical, {frame.Instances[physical], ids.first_instance + j, ids.base_vertex, hot.FirstVertex, offset}});
+            if (added) records.push_back({physical, {frame.Instances[physical], ids.first_instance + j, ids.base_vertex, hot.FirstVertex, offset,
+                                                     mesh.Geometry.GetFirstElement(), mesh.Geometry.GetFirstElement() + mesh.Layout.VertexCount / 2}});
             const auto& record = records[it->second].Value;
             if (!added && (record.OriginalInstance != ids.first_instance + j || record.OriginalVertex != ids.base_vertex ||
                            record.PhysicalVertex != hot.FirstVertex || record.QuadOffset != offset)) {
@@ -1260,7 +1262,7 @@ bool TerrainResidency::PrepareFrame(
     const bool translucentOverride = (compatLayers & (1u << Translucent)) != 0;
     const bool hasDrawIds = (f.flags & LC_FRAME_TERRAIN_VISIBLE_IDS) != 0;
     const uint32_t logicalLayers = (f.flags / LC_FRAME_TERRAIN_LOGICAL_SOLID) & 7u;
-    if ((logicalLayers & ~compatLayers) || (logicalLayers && !hasDrawIds)) return false;
+    if (logicalLayers && !hasDrawIds) return false;
     const bool pooled = (f.flags & LC_FRAME_INSTANCE_POOL) != 0;
     const bool reuseVisible = (f.flags & LC_FRAME_REUSE_VISIBLE) != 0;
     const bool reuseInstances = (f.flags & LC_FRAME_REUSE_INSTANCES) != 0;
@@ -1418,7 +1420,7 @@ bool TerrainResidency::PrepareFrame(
         _quietShrinkFrames = 0;
     } else if (++_quietShrinkFrames >= 120u) {
         _quietShrinkFrames = 0;
-        if (!EvacuateSparseVertexPage(*_vertices, 28, slot) && _compactVertices)
+        if ((!_packedVertices || !EvacuateSparseVertexPage(*_packedVertices, 16, slot)) && !EvacuateSparseVertexPage(*_vertices, 28, slot) && _compactVertices)
             EvacuateSparseVertexPage(*_compactVertices, 24, slot);
         _translucentVertices->TryShrinkSinglePage(translucentVertexReloc);
         _indices->TryShrinkSinglePage(translucentIndexReloc);
@@ -1452,7 +1454,18 @@ bool TerrainResidency::PrepareFrame(
             TerrainMesh mesh;
             mesh.Active = true;
             const bool compact = (x.layout->flags & LC_TERRAIN_LAYOUT_COMPACT_POSITION) != 0;
-            const std::span<const radray::byte> vertexBytes{static_cast<const radray::byte*>(x.vertices), size_t(x.vertex_count) * (compact ? 24 : 28)};
+            const bool packed = (x.layout->flags & LC_TERRAIN_LAYOUT_PACKED) != 0;
+            const std::span<const radray::byte> vertexBytes{static_cast<const radray::byte*>(x.vertices), packed ? x.layout->packed_bytes : size_t(x.vertex_count) * (compact ? 24 : 28)};
+            if (packed && !_packedVertices) {
+                auto& gpu = _device.GetDevice();
+                if (!PagedGeometryPool::Create(gpu, {
+                        .Stride = 16,
+                        .InitialPageCapacity = DefaultElementsForMiB(gpu, 16, 16),
+                        .MaxPageCapacity = DefaultElementsForMiB(gpu, 64, 16),
+                        .Usage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopySource,
+                        .DebugNamePrefix = "TerrainFaceTexels",
+                    }, _packedVertices)) return false;
+            }
             if (!BuildPreanalyzedTerrainMeshLayout(*x.layout, x.vertex_count, x.layer, mesh.Layout)) return false;
             if (compact && !_compactVertices) {
                 auto& gpuDevice = _device.GetDevice();
@@ -1474,7 +1487,7 @@ bool TerrainResidency::PrepareFrame(
                     return false;
                 }
             }
-            auto allocation = x.layer == LC_MATERIAL_TRANSLUCENT
+            auto allocation = packed ? _packedVertices->AllocateMostFilled(x.layout->packed_bytes / 16) : x.layer == LC_MATERIAL_TRANSLUCENT
                                   ? _translucentVertices->Allocate(x.vertex_count, translucentVertexReloc)
                                   : (compact ? _compactVertices : _vertices)->AllocateMostFilled(x.vertex_count);
             if (!allocation) {
@@ -1486,11 +1499,11 @@ bool TerrainResidency::PrepareFrame(
                 _cutoutVertexBytes += mesh.Geometry.GetByteSize();
                 if (compact) _compactCutoutBytes += mesh.Geometry.GetByteSize();
             }
-            mesh.VertexPageId = x.layer != LC_MATERIAL_TRANSLUCENT ? mesh.Geometry.GetPageIndex() * 2 + uint32_t(compact) : mesh.Geometry.GetPageIndex();
+            mesh.VertexPageId = mesh.Geometry.GetPageIndex() * 3 + (packed ? 2 : uint32_t(compact));
             uploadBytes += vertexBytes.size();
             const uint32_t slotId = uint32_t(x.id);
             meshWrites.push_back({
-                uint8_t(x.layer == LC_MATERIAL_TRANSLUCENT ? 1u : 0u),
+                uint8_t(packed ? 4u : x.layer == LC_MATERIAL_TRANSLUCENT ? 1u : 0u),
                 mesh.VertexPageId,
                 mesh.Geometry.GetGpuBuffer(),
                 mesh.Geometry.GetByteOffset(),
@@ -1653,7 +1666,7 @@ bool TerrainResidency::PrepareFrame(
 
         bool classicReordered = false;
         const bool sameDrawPolicy = warm && draws.Oit == oit && draws.Wireframe == wireframe &&
-                                    draws.Resources == &resources && draws.CompatLayers == compatLayers;
+                                    draws.Resources == &resources && draws.CompatLayers == (compatLayers | (logicalLayers << 3));
         const bool canReuseCache = sameDrawPolicy && visibleIdentical && cache.PartitionVersion == _partitionVersion;
         if (visibleIdentical && cache.PartitionVersion == _partitionVersion && cache.MaxInstanceEnd > activeInstances.size()) {
             RADRAY_ERR_LOG("Cached visible instance range exceeds current instance count");
@@ -1720,7 +1733,7 @@ bool TerrainResidency::PrepareFrame(
         draws.Oit = oit;
         draws.Resources = &resources;
         draws.Wireframe = wireframe;
-        draws.CompatLayers = compatLayers;
+        draws.CompatLayers = compatLayers | (logicalLayers << 3);
 
         for (uint32_t layer = 0; layer < 3; ++layer) {
             if (layerHit[layer]) visibleCounts[layer] = cache.Layers[layer].VisibleCount;
@@ -1760,7 +1773,7 @@ bool TerrainResidency::PrepareFrame(
             radray::array<uint64_t, 2> lastPageKeys{};
             bool preparedItems = true;
             const auto processItem = [&](const lc_visible_item& item, const TerrainHotSlot& hot, uint32_t layer) {
-                if (hasDrawIds && (compatLayers & (1u << layer)) &&
+                if (hasDrawIds && ((logicalLayers | compatLayers) & (1u << layer)) &&
                     cache.DrawIds[size_t(&item - cache.Visible.data())].first_instance == UINT32_MAX) return;
                 const uint32_t requested = item.element_mask == UINT32_MAX ? uint32_t(hot.FullMask) : item.element_mask;
                 if (layer < 2u) {
@@ -2224,9 +2237,9 @@ uint64_t TerrainResidency::ResidentBytes() const noexcept {
 
 void TerrainResidency::MeasureGeometry(lc_frame_metrics& metrics) const noexcept {
     const uint64_t quad32Bytes = _quadBuffer32 ? _quadBuffer32->GetDesc().Size : 0u;
-    metrics.vertex_capacity = _vertices->GetCapacityBytes() + _translucentVertices->GetCapacityBytes() + (_compactVertices ? _compactVertices->GetCapacityBytes() : 0);
+    metrics.vertex_capacity = (_packedVertices ? _packedVertices->GetCapacityBytes() : 0) + _vertices->GetCapacityBytes() + _translucentVertices->GetCapacityBytes() + (_compactVertices ? _compactVertices->GetCapacityBytes() : 0);
     metrics.index_capacity = _indices->GetCapacityBytes() + (_narrowIndices ? _narrowIndices->GetCapacityBytes() : 0) + quad32Bytes + (_compactQuadPool ? _compactQuadPool->GetCapacityBytes() : 0);
-    metrics.geometry_allocated = _vertices->GetAllocatedBytes() + _translucentVertices->GetAllocatedBytes() + (_compactVertices ? _compactVertices->GetAllocatedBytes() : 0) +
+    metrics.geometry_allocated = (_packedVertices ? _packedVertices->GetAllocatedBytes() : 0) + _vertices->GetAllocatedBytes() + _translucentVertices->GetAllocatedBytes() + (_compactVertices ? _compactVertices->GetAllocatedBytes() : 0) +
                                  _indices->GetAllocatedBytes() + (_narrowIndices ? _narrowIndices->GetAllocatedBytes() : 0) + quad32Bytes + (_compactQuadPool ? _compactQuadPool->GetAllocatedBytes() : 0);
 }
 }  // namespace luciora

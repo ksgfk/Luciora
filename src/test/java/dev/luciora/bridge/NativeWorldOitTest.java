@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.oit.OitStage;
 import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.resources.Identifier;
@@ -176,7 +177,7 @@ class NativeWorldOitTest {
 
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
-    void boatMaskWritesDepthOnlyInsideItsScissor(NativeEnvironment.Backend api) throws Exception {
+    void boatMaskClipsWaterThroughAllOitStages(NativeEnvironment.Backend api) throws Exception {
         var vertices = ByteBuffer.allocateDirect(48).order(ByteOrder.nativeOrder());
         vertices.asFloatBuffer().put(new float[] {-1, -1, .5f, 1, -1, .5f, 1, 1, .5f, -1, 1, .5f});
         var indices = ByteBuffer.allocateDirect(24).order(ByteOrder.nativeOrder());
@@ -192,11 +193,41 @@ class NativeWorldOitTest {
              var projection = NativeWorldFeaturesTest.makeUbo(device, 64, b -> b.putMat4f(new Matrix4f()));
              var transforms = NativeWorldFeaturesTest.makeUbo(device, 192, b -> b.putMat4f(new Matrix4f()));
              var vb = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, vertices); var ib = device.createBuffer(null, GpuBuffer.USAGE_INDEX, indices);
-             var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, STRIDE)) {
+             var raw = device.createTexture("bounds", USAGE, GpuFormat.RGBA32_FLOAT, 2, 1, 1, 1); var rv = device.createTextureView(raw);
+             var culled = device.createTexture("culled", USAGE, GpuFormat.RGBA32_FLOAT, 2, 1, 1, 1); var fv = device.createTextureView(culled);
+             var bins0 = device.createTexture("bins0", USAGE, GpuFormat.RGBA16_FLOAT, 2, 1, 1, 1); var b0 = device.createTextureView(bins0);
+             var bins1 = device.createTexture("bins1", USAGE, GpuFormat.RGBA16_FLOAT, 2, 1, 1, 1); var b1 = device.createTextureView(bins1);
+             var accum = device.createTexture("accumulation", USAGE, GpuFormat.RGBA16_FLOAT, 2, 1, 1, 1); var av = device.createTextureView(accum);
+             var atlas = device.createTexture("water tint", USAGE, GpuFormat.RGBA8_UNORM, 1, 1, 1, 1); var at = device.createTextureView(atlas);
+             var light = device.createTexture("light", USAGE, GpuFormat.RGBA8_UNORM, 1, 1, 1, 1); var lv = device.createTextureView(light);
+             var nearest = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty());
+             var terrain = NativeWorldFeaturesTest.makeUbo(device, 80, b -> b.putMat4f(new Matrix4f()).putInt(1).putInt(1));
+             var section = NativeWorldFeaturesTest.makeUbo(device, 32, b -> b.putInt(0).putInt(0).putInt(0).putFloat(1).putInt(0).putInt(2));
+             var fog = NativeWorldFeaturesTest.makeUbo(device, 48, b -> b.putVec4(0,0,0,1).putVec4(100,200,100,200).putVec2(200,200));
+             var globals = NativeWorldFeaturesTest.makeUbo(device, 48, b -> b.putVec4(0,0,0,0).putVec4(0,0,0,0).putVec4(2,1,0,0));
+             var waterProjection = NativeWorldFeaturesTest.makeUbo(device, 64, b -> b.putMat4f(new Matrix4f().translation(0,0,0.25f)));
+             var packed = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER, waterQuad(vertices));
+             var copy = TestPipelines.compile(device, RenderPipelines.BLIT_DEPTH_BOUNDS, sources, Runnable::run).join().finishCompile();
+             var cull = TestPipelines.compile(device, RenderPipelines.OIT_DEPTH_BOUNDS_CULL, sources, Runnable::run).join().finishCompile();
+             var composite = TestPipelines.compile(device, RenderPipelines.OIT_COMPOSITE, sources, Runnable::run).join().finishCompile();
+             var waterBounds = TestPipelines.compile(device, ChunkSectionLayer.TRANSLUCENT.pipeline(false,false,false,false,OitStage.DEPTH_BOUNDS,true), sources, Runnable::run).join().finishCompile();
+             var waterBins = TestPipelines.compile(device, ChunkSectionLayer.TRANSLUCENT.pipeline(false,false,false,false,OitStage.TRANSMITTANCE,true), sources, Runnable::run).join().finishCompile();
+             var waterColor = TestPipelines.compile(device, ChunkSectionLayer.TRANSLUCENT.pipeline(false,false,false,false,OitStage.ACCUMULATE,true), sources, Runnable::run).join().finishCompile();
+             var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 5 * STRIDE)) {
             var main = new TestRenderTarget(() -> "world").withColorAttachment(cv).withDepthAttachment(dv).build();
             var target = new TestRenderTarget(() -> "water mask").withColorAttachment(mv).build();
             var encoder = device.createCommandEncoder();
-            device.recordWorldNode(main, Map.of(WorldAttachment.WATER_MASK, mask), null, WorldFrameGraph.MAIN, () -> {
+            encoder.clearColorTexture(color, new Vector4f(0,0,0,1));
+            encoder.clearDepthTexture(depth, 0);
+            encoder.clearColorTexture(raw, new Vector4f(-Float.MAX_VALUE,0,0,0));
+            for (var texture : List.of(culled, bins0, bins1, accum))
+                encoder.clearColorTexture(texture, new Vector4f(0));
+            encoder.clearColorTexture(atlas, new Vector4f(1,0,0,.5f));
+            encoder.clearColorTexture(light, new Vector4f(1));
+            var water = List.of(waterBounds, waterBins, waterColor);
+            device.recordWorldNode(main, Map.of(WorldAttachment.WATER_MASK, mask, WorldAttachment.DEPTH_BOUNDS, raw,
+                WorldAttachment.CULLED_BOUNDS, culled, WorldAttachment.TRANSMITTANCE_0, bins0,
+                WorldAttachment.TRANSMITTANCE_1, bins1, WorldAttachment.ACCUMULATION, accum), null, WorldFrameGraph.MAIN, () -> {
                 try (var pass = device.openWorldStage(target)) {
                     WorldRenderQueue.WATER_MASK.mark(pass);
                     pass.setPipeline(program);
@@ -207,8 +238,27 @@ class NativeWorldOitTest {
                     pass.enableScissor(0, 0, 1, 1);
                     pass.drawIndexed(12, 1, 0, 0, 0);
                 }
+                WorldOitCollector.record(device, main, rv, fv, b0, b1, av, copy, cull, composite,
+                    pass -> pass.setUniform("Projection", waterProjection), (stage, pass) -> {
+                        WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass, stage);
+                        pass.setPipeline(water.get(stage.ordinal()));
+                        pass.setUniform("TerrainUniform", terrain);
+                        pass.setUniform("ChunkSection", section);
+                        pass.setUniform("TerrainVertexBuffer", packed);
+                        pass.setUniform("Globals", globals);
+                        pass.setUniform("Fog", fog);
+                        pass.setUniform("WaterMaskSampler", mv, nearest);
+                        pass.setUniform("Sampler0", at, nearest);
+                        pass.setUniform("Sampler2", lv, nearest);
+                        pass.setIndexBuffer(ib, IndexType.SHORT);
+                        pass.drawIndexed(12, 1, 0, 0, 0);
+                    });
             });
+            encoder.copyTextureToBuffer(color, read, STRIDE, 0);
             encoder.copyTextureToBuffer(mask, read, 0, 0);
+            encoder.copyTextureToBuffer(raw, read, 2 * STRIDE, 0);
+            encoder.copyTextureToBuffer(bins1, read, 3 * STRIDE, 0);
+            encoder.copyTextureToBuffer(accum, read, 4 * STRIDE, 0);
             try (var fence = encoder.createFence()) {
                 encoder.submit();
                 assertTrue(fence.awaitCompletion(-1));
@@ -217,7 +267,27 @@ class NativeWorldOitTest {
                 var pixels = mapped.data().order(ByteOrder.nativeOrder());
                 assertEquals(.5f, pixels.getFloat(0));
                 assertEquals(-1f, pixels.getFloat(4));
+                assertEquals(0, pixels.getInt(STRIDE) & 0xffffff, "water under boat");
+                assertEquals(0, pixels.getFloat(2 * STRIDE + 8), "masked depth bounds");
+                assertEquals(.5f, pixels.getFloat(2 * STRIDE + 24), "water depth bounds");
+                assertEquals(0, pixels.getShort(3 * STRIDE + 6), "masked absorbance");
+                assertTrue(Float.float16ToFloat(pixels.getShort(3 * STRIDE + 14)) > 0, "water absorbance");
+                assertEquals(0, pixels.getShort(4 * STRIDE), "masked accumulation");
+                assertTrue(Float.float16ToFloat(pixels.getShort(4 * STRIDE + 8)) > 0, "water red accumulation");
+                assertEquals(128, pixels.get(STRIDE + 4) & 255, 2, "composited water");
+                assertEquals(0, pixels.getInt(STRIDE + 4) & 0xffff00);
             }
         }
+    }
+
+    private static ByteBuffer waterQuad(ByteBuffer positions) {
+        var face = ByteBuffer.allocateDirect(160).order(ByteOrder.nativeOrder());
+        face.putInt(0, 0x070707).putInt(4, -1).putInt(8, -1);
+        for (int i = 0; i < 4; ++i) {
+            int at = 32 + i * 32;
+            face.putFloat(at, positions.getFloat(i * 12)).putFloat(at + 4, positions.getFloat(i * 12 + 4)).putFloat(at + 8, 0.25f);
+            face.putFloat(at + 12, i % 2).putFloat(at + 16, i / 2);
+        }
+        return face;
     }
 }

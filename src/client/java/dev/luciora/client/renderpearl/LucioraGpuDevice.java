@@ -177,12 +177,14 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         return backend.encoder.activeWorldMain();
     }
 
+    public static final ScopedValue<Boolean> WORLD_STAGE = ScopedValue.newInstance();
+
     public RenderPass openWorldStage() {
         return openWorldStage(backend.encoder.activeWorldMain());
     }
 
     public RenderPass openWorldStage(RenderPassDescriptor target) {
-        return encoder.createRenderPass(target);
+        return ScopedValue.where(WORLD_STAGE, true).call(() -> encoder.createRenderPass(target));
     }
     public NativeRenderer nativeRenderer() {
         return backend.renderer;
@@ -230,8 +232,11 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         return terrain.capture(level, backend.renderer, currentBatch(), needsTerrainIds);
     }
     public static boolean hasResidentTerrain(CompiledRenderPipeline compiled) {
+        return supportsInstanced(compiled, "terrain");
+    }
+    public static boolean supportsInstanced(CompiledRenderPipeline compiled, String mode) {
         return compiled instanceof FrontendRenderPipeline frontend &&
-            frontend.backendRenderPipeline() instanceof LucioraPipeline pipeline && pipeline.supportsInstanced("terrain");
+            frontend.backendRenderPipeline() instanceof LucioraPipeline pipeline && pipeline.supportsInstanced(mode);
     }
     public static void recordTerrainStage(RenderPass pass, CommandTape.TerrainView view, int stage,
                                           TextureViewAndSampler atlas, TextureViewAndSampler light,

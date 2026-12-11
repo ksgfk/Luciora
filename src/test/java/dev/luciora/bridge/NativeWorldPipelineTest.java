@@ -30,6 +30,7 @@ import net.minecraft.client.gui.GuiPipeline;
 import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVariant;
 import net.minecraft.resources.Identifier;
+import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
@@ -97,6 +98,9 @@ class NativeWorldPipelineTest {
             try (var compiled = TestPipelines.compile(device, entity, identical, Runnable::run).join().finishCompile()) {
                 assertNotNull(compiled);
                 assertFalse(device.supportsInstanced(entity, "entity"));
+            }
+            try (var compiled = TestPipelines.compile(device, entity, vanilla, Runnable::run).join().finishCompile()) {
+                assertNotNull(compiled);
                 var encoder = device.createCommandEncoder();
                 var attachment = new TestRenderTarget(() -> "entity include").withColorAttachment(view, Optional.of(new Vector4f())).withDepthAttachment(depthView, OptionalDouble.of(0)).build();
                 for (int stage = 0; stage < 2; ++stage) {
@@ -173,7 +177,7 @@ class NativeWorldPipelineTest {
              var depth = device.createTexture("isolation depth", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, 4, 1, 1, 1);
              var depthView = device.createTextureView(depth);
              var view = device.createTextureView(target); var vb = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, vertices(16));
-             var tint = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM, ByteBuffer.allocateDirect(256).order(ByteOrder.nativeOrder()).putFloat(4, 1).putFloat(12, 1));
+             var tint = NativeWorldFeaturesTest.makeUbo(device, 192, b -> b.putMat4f(new Matrix4f()).putMat4f(new Matrix4f()).putVec4(0, 1, 0, 1));
              var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 3 * 512)) {
             var pack = env.compileShaderPack(DESCRIPTOR, Map.of("gui.hlsl", GUI.getBytes(StandardCharsets.UTF_8)),
                                              List.of(), directory.resolve("gui.lcsp"));
@@ -199,7 +203,8 @@ class NativeWorldPipelineTest {
                     for (int x = 0; x < all.size(); ++x) {
                         (x == 0 ? WorldRenderQueue.CLOUDS : WorldRenderQueue.WEATHER).mark(pass);
                         pass.setPipeline(all.get(x));
-                        pass.enableScissor(x, 0, 1, 1);
+                        pass.setViewport(x, 0, 1, 1);
+                        pass.enableScissor(x, 0, 4 - x, 1);
                         pass.draw(6, 1, 0, 0);
                     }
                 };
@@ -222,10 +227,10 @@ class NativeWorldPipelineTest {
                     encoder.submit();
                     assertTrue(fence.awaitCompletion(-1));
                 }
-                int red = 0xff0000ff, blue = 0xff660000;
-                int[] ordinary = {blue, red, red, red};
-                int mappedRed = 0xff0000f3;
-                int[][] expected = {ordinary, {blue, mappedRed, mappedRed, mappedRed}, ordinary};
+                int green = 0xff00ff00, blue = 0xff660000;
+                int[] ordinary = {blue, green, green, green};
+                int mappedGreen = 0xff00f300;
+                int[][] expected = {ordinary, {blue, mappedGreen, mappedGreen, mappedGreen}, ordinary};
                 try (var mapped = read.slice().map(true, false)) {
                     var pixels = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
                     for (int i = 0; i < expected.length; ++i)

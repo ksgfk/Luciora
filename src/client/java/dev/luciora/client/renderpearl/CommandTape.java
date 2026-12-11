@@ -320,8 +320,14 @@ public final class CommandTape implements AutoCloseable {
     }
 
     void viewport(int x, int y, int width, int height) {
-        if (!rasterOpen || worldStage)
-            throw new IllegalStateException("Viewport command requires an immediate raster pass");
+        if (!rasterOpen)
+            throw new IllegalStateException("Viewport requires an open raster pass");
+        if (x < 0 || y < 0 || width <= 0 || height <= 0)
+            throw new IllegalArgumentException("Invalid viewport");
+        if (worldStage) {
+            storage.worlds.viewport(x, y, width, height);
+            return;
+        }
         var entry = storage.commands.append(24);
         entry.set(JAVA_INT, 0, 20);
         entry.set(JAVA_INT, 4, 24);
@@ -723,7 +729,7 @@ public final class CommandTape implements AutoCloseable {
         storage.acquiredViews.remove(view);
     }
     MemorySegment terrain(TerrainView view, int stage, int scissorX, int scissorY, int scissorW, int scissorH,
-                          TextureViewAndSampler atlas, TextureViewAndSampler light, LucioraPipeline compat) {
+                          TextureViewAndSampler atlas, TextureViewAndSampler light, LucioraPipeline compat, byte[] push, int pushBytes) {
         checkRecording();
         if (!rasterOpen || view.batch() != this || view.id() < 0 || view.id() >= viewCount())
             throw new IllegalStateException("Terrain view belongs to another batch");
@@ -739,13 +745,13 @@ public final class CommandTape implements AutoCloseable {
             throw new IllegalStateException("Terrain requires an open world collector");
         if (compat != null)
             retain(compat);
-        return storage.worlds.terrain(this, view.id(), stage, scissorX, scissorY, scissorW, scissorH, atlas, light, compat);
+        return storage.worlds.terrain(this, view.id(), stage, scissorX, scissorY, scissorW, scissorH, atlas, light, compat, push, pushBytes);
     }
 
-    void markTerrainOverride(TerrainView view, int stage, boolean logicalIds) {
+    void markTerrainOverride(TerrainView view, int stage, boolean logicalIds, boolean overridden) {
         var parameters = storage.viewTable.slice((long)view.id() * NativeFrameBuffer.BYTE_SIZE, NativeFrameBuffer.BYTE_SIZE);
         int layerBit = 2048 << Math.min(stage, 2);
-        parameters.set(JAVA_INT, 4, parameters.get(JAVA_INT, 4) | layerBit | (logicalIds ? layerBit << 4 : 0));
+        parameters.set(JAVA_INT, 4, parameters.get(JAVA_INT, 4) | (overridden ? layerBit : 0) | (logicalIds ? layerBit << 4 : 0));
     }
     public long reserveInstanceUpload(long bytes, int alignment) {
         checkRecording();

@@ -347,7 +347,8 @@ void RasterPassPlan::Replay(
                     }
                 }
                 if (auto* viewport = command.Get<radray::Rect>()) {
-                    encoder.SetViewport({float(viewport->X), float(viewport->Y), float(viewport->Width), float(viewport->Height), 0, 1});
+                    encoder.SetViewport({float(viewport->X), float(viewport->Y), float(viewport->Width ? viewport->Width : data.Pass->_width),
+                                         float(viewport->Height ? viewport->Height : data.Pass->_height), 0, 1});
                 } else if (auto idx = command.Get<uint32_t>()) {
                     data.Queries->WriteInline(*encoder.GetCommandBuffer(), *idx);
                 } else if (auto* draw = command.Get<ImmediateDraw>()) {
@@ -356,7 +357,6 @@ void RasterPassPlan::Replay(
                     if (!staticGeometry->Record(encoder, stateCache)) return false;
                 } else {
                     if (!command.Get<TerrainFeature>()->Record(encoder)) return false;
-                    encoder.SetViewport({0, 0, float(data.Pass->_width), float(data.Pass->_height), 0, 1});
                     const auto scissor = command.Get<TerrainFeature>()->Scissor;
                     encoder.SetScissor(scissor);
                     stateCache.Invalidate();

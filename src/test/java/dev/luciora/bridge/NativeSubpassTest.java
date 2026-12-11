@@ -45,7 +45,7 @@ class NativeSubpassTest {
         public String getShader(Identifier id, ShaderType stage) {
             return stage == ShaderType.VERTEX
                 ? "#version 450\nvoid main(){vec2 p=vec2((gl_VertexIndex<<1)&2, gl_VertexIndex&2);gl_Position=vec4(p*2-1,0,1);}"
-                : "#version 450\nlayout(input_attachment_index=0) uniform subpassInput Previous;"
+                : "#version 450\n#define PREVIOUS_INDEX 0\nlayout(binding=3, input_attachment_index=PREVIOUS_INDEX, set=1) uniform subpassInput Previous;"
                     + "layout(location=0) out vec4 color;void main(){color=subpassLoad(Previous).grba;}";
         }
         @Override

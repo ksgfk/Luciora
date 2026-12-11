@@ -64,19 +64,34 @@ class NativeTerrainOverrideTest {
         try (var source = new VanillaTestShaders()) {
             var vertex = source.getShader(Identifier.parse("minecraft:core/terrain"), ShaderType.VERTEX);
             return vertex.substring(0, vertex.indexOf("layout(location = 0) out")) +
-                vertex.substring(vertex.indexOf("vec3 unpackPosition"), vertex.indexOf("void main()")) + body;
+                vertex.substring(vertex.indexOf("vec3 unpackPosition"), vertex.indexOf("void main()"))
+                    .replace("return VertexData(position,", "return VertexData(position + vec3(17, 0, 0),") + body;
         }
+    }
+
+    private static TerrainFixture.Mesh packedPositions(int id, byte[] vertices, int layer) {
+        int count = vertices.length / 28;
+        var packed = ByteBuffer.allocate(count * 40).order(ByteOrder.nativeOrder());
+        var original = ByteBuffer.wrap(vertices).order(ByteOrder.nativeOrder());
+        for (int i = 0; i < count; ++i) {
+            int face = i / 4;
+            packed.putInt(face * 32, 0x070707);
+            packed.putInt(face * 32 + 20, face);
+            for (int axis = 0; axis < 3; ++axis)
+                packed.putFloat(count * 8 + i * 32 + axis * 4, original.getFloat(i * 28 + axis * 4));
+        }
+        return new TerrainFixture.Mesh(id, packed.array(), count, layer, true);
     }
 
     private static final String VERTEX = """
         layout(location = 0) out vec3 probe;
         void main() {
-            vec3 Position = decodeVertex(TerrainVertexBuffer, BufferStartOffsets, gl_VertexIndex).position;
+            vec3 Position = decodeVertex(TerrainVertexBuffer, BufferStartOffsets, gl_VertexIndex).position - vec3(17, 0, 0);
             vec3 pos = vec3(-Position.x, Position.yz) + vec3(ChunkPosition);
             gl_Position = ProjMat * ModelViewMat * vec4(pos, 1);
             probe = vec3(GameTime, ChunkVisibility, float(TextureSize.x) / 16.0);
             int corner = Position.y > 0 ? (Position.x > 0 ? 1 : 0) : (Position.x > 0 ? 2 : 3);
-            if (gl_VertexIndex != 80 + corner || gl_InstanceIndex != 9) probe = vec3(1, 0, 1);
+            if (gl_VertexIndex != corner || gl_InstanceIndex != 9) probe = vec3(1, 0, 1);
         }
         """;
     private static final String FRAGMENT = """
@@ -120,10 +135,10 @@ class NativeTerrainOverrideTest {
                 var reversed = new byte[faces.length];
                 System.arraycopy(faces, 4 * 28, reversed, 0, 4 * 28);
                 System.arraycopy(faces, 0, reversed, 4 * 28, 4 * 28);
-                frame.meshes = List.of(new TerrainFixture.Mesh(1, Arrays.copyOf(faces, 4 * 28), 4, 0), new TerrainFixture.Mesh(2, reversed, 8, 0));
+                frame.meshes = List.of(packedPositions(1, Arrays.copyOf(faces, 4 * 28), 0), packedPositions(2, reversed, 0));
                 frame.instances = List.of(new TerrainFixture.Instance(64, 0, 0, 0), new TerrainFixture.Instance(24, 0, 0, 1000));
                 frame.visible = List.of(new TerrainFixture.Visible(2, -1, 0, 1, 1));
-                frame.logicalDrawIds = new int[] {80, 9};
+                frame.logicalDrawIds = new int[] {0, 9};
                 var batch = device.currentBatch();
                 var storage = batch.acquireViewStorage();
                 var view = batch.addView(storage, frame.marshal(storage));
@@ -153,7 +168,7 @@ class NativeTerrainOverrideTest {
                             packed.putFloat((44 + face * 8 + corner * 2) * 16 + axis * 4, original.getFloat((face * 4 + corner) * 28 + axis * 4));
                 }
                 var originalInstances = ByteBuffer.allocateDirect(10 * 24).order(ByteOrder.nativeOrder());
-                originalInstances.position(9 * 24).putInt(24).putInt(0).putInt(0).putFloat(0.5f).putInt(0).putInt(44).flip();
+                originalInstances.position(9 * 24).putInt(24).putInt(0).putInt(0).putFloat(0.5f).putInt(40).putInt(44).flip();
                 var originalIndices = ByteBuffer.allocateDirect(24).order(ByteOrder.nativeOrder());
                 for (short index : new short[] {0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4})
                     originalIndices.putShort(index);
@@ -171,7 +186,7 @@ class NativeTerrainOverrideTest {
                     pass.setUniform("TerrainVertexBuffer", vertices);
                     pass.setVertexBuffer(0, instances.slice());
                     pass.setIndexBuffer(indices, IndexType.SHORT);
-                    pass.drawIndexed(12, 1, 0, 80, 9);
+                    pass.drawIndexed(12, 1, 0, 0, 9);
                 }
                 enc.copyTextureToBuffer(color, read, 64, 0);
                 try (var fence = enc.createFence()) {
@@ -199,7 +214,7 @@ class NativeTerrainOverrideTest {
         String vertex = """
             layout(location=0) out vec3 tint;
             void main() {
-                vec3 Position = decodeVertex(TerrainVertexBuffer, BufferStartOffsets, gl_VertexIndex).position;
+                vec3 Position = decodeVertex(TerrainVertexBuffer, BufferStartOffsets, gl_VertexIndex).position - vec3(17, 0, 0);
                 gl_Position = vec4(Position, 1);
                 tint = ChunkPosition.x == 0 ? vec3(1,0,0) : ChunkPosition.x == 10 ? vec3(0,1,0) : vec3(0,0,1);
             }
@@ -229,10 +244,11 @@ class NativeTerrainOverrideTest {
                 var material = new TextureViewAndSampler(tex, sampler);
                 var quad = Arrays.copyOf(NativeRenderPearlTest.terrainQuad(255), 4 * 28);
                 var frame = NativeTestSupport.solidFrame(NativeRenderer.nextFrameId());
-                frame.meshes = List.of(new TerrainFixture.Mesh(1, quad, 4, 2), new TerrainFixture.Mesh(2, quad, 4, 2));
+                frame.meshes = List.of(packedPositions(1, quad, 2), packedPositions(2, quad, 2));
                 int[] indices = {0, 1, 2, 2, 3, 0};
                 frame.indices = List.of(new TerrainFixture.Index(1, indices), new TerrainFixture.Index(2, indices));
                 frame.instances = List.of(new TerrainFixture.Instance(0, 0, 0, 0), new TerrainFixture.Instance(10, 0, 0, 0), new TerrainFixture.Instance(20, 0, 0, 0));
+                frame.logicalDrawIds = new int[] {0, 0, 0, 1, 0, 2};
                 for (int order : List.of(1, -1)) {
                     frame.visible = List.of(new TerrainFixture.Visible(1, -1, 2 - order, 0, 1), new TerrainFixture.Visible(2, -1, 2, 1, 1),
                                             new TerrainFixture.Visible(1, -1, 2 + order, 2, 1));

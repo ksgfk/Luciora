@@ -254,8 +254,9 @@ struct TerrainFrame {
     struct LogicalInstance {
         lc_instance Instance;
         uint32_t OriginalInstance, OriginalVertex, PhysicalVertex, QuadOffset;
+        uint32_t FaceTexel, BakedTexel;
     };
-    static_assert(sizeof(LogicalInstance) == 32);
+    static_assert(sizeof(LogicalInstance) == 40);
     struct LogicalRecord {
         uint32_t Slot;
         LogicalInstance Value;
@@ -380,6 +381,7 @@ private:
     TerrainPoolConfig _config{};
     radray::unique_ptr<PagedGeometryPool> _vertices;
     radray::unique_ptr<PagedGeometryPool> _compactVertices;
+    radray::unique_ptr<PagedGeometryPool> _packedVertices;
     radray::unique_ptr<ElasticGeometryPool> _translucentVertices;
     radray::unique_ptr<ElasticGeometryPool> _indices;
     radray::unique_ptr<ElasticGeometryPool> _narrowIndices;

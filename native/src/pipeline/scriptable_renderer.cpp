@@ -38,6 +38,7 @@ WorldPassBuilder::WorldPassBuilder(const lc_world_frame_desc& frame, const World
 
 RasterPassPlan* WorldPassBuilder::Begin(std::string_view name, std::span<const Target> colors, const Target* depth) {
     _draws.clear();
+    _viewport = {};
     if (colors.size() > _context.MaxColors) return nullptr;
     return RasterPassPlan::Create(_context.Memory, _context.Owner, _area, colors, depth, true, name, Targets.MainColor().Local != nullptr && (colors.empty() || !colors[0].View.texture || colors[0].View.texture != _frame.attachments[LC_WORLD_ENTITY_OUTLINE].texture));
 }
@@ -65,6 +66,17 @@ bool WorldPassBuilder::QueueWritesDepth(uint32_t queue) const noexcept {
     return false;
 }
 
+bool WorldPassBuilder::SetViewport(const lc_world_rect& next) {
+    if (next.x < 0 || next.y < 0 || (!next.width != !next.height) ||
+        (!next.width && (next.x || next.y))) return false;
+    if (next.x == _viewport.x && next.y == _viewport.y && next.width == _viewport.width && next.height == _viewport.height) return true;
+    auto* rect = FrameArray<radray::Rect>(_context.Memory, 1).data();
+    *rect = {next.x, next.y, next.width, next.height};
+    _draws.emplace_back(rect);
+    _viewport = next;
+    return true;
+}
+
 bool WorldPassBuilder::AddQueue(RasterPassPlan& pass, uint32_t queue) {
     for (const auto& item : _list.Queue(queue)) {
         const bool instanced = item.kind == LC_WORLD_INSTANCE_BATCH;
@@ -73,6 +85,7 @@ bool WorldPassBuilder::AddQueue(RasterPassPlan& pass, uint32_t queue) {
         if (!handle) return false;
         auto* program = handle->Impl->SelectWorldMode({}, item.origin);
         if (!program) continue;
+        if (!SetViewport(item.viewport)) return false;
         if (instanced) {
             if (!pass.AddInstancedGeometry(_context.Memory, _draws, frame.instances[item.index], _context.InstanceUploads,
                                            _context.IndirectArguments, _context.CanDrawIndirect, _context.IndirectLimit,
@@ -86,6 +99,7 @@ bool WorldPassBuilder::AddQueue(RasterPassPlan& pass, uint32_t queue) {
 
 bool WorldPassBuilder::AddTerrain(RasterPassPlan& pass, TerrainPass stage, std::span<const lc_world_target> inputs) {
     if (!_frame.terrain || !(_frame.terrain->stage_mask & (1u << stage))) return true;
+    if (!SetViewport(_frame.terrain->viewports[stage])) return false;
     return pass.AddTerrain(_context.Memory, _draws, *_frame.terrain, stage, inputs, _context.Views, _context.Owner);
 }
 
@@ -98,11 +112,11 @@ bool WorldPassBuilder::CanAttachDepth(const lc_world_helpers::Pass& helper, cons
 }
 
 bool WorldPassBuilder::AddFullscreen(RasterPassPlan& pass, const lc_world_helpers::Pass& helper) {
-    if (!helper.pipeline) return false;
+    if (!helper.pipeline || !SetViewport(helper.viewport)) return false;
     return pass.AddDraw(_context.Memory, _draws, lc_world_dynamic_draw{
                                                      helper.pipeline,
                                                      helper.bindings,
-                                                     _frame.area,
+                                                     helper.scissor.width ? helper.scissor : _frame.area,
                                                      0,
                                                      3,
                                                      1,

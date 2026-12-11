@@ -22,7 +22,7 @@ import net.minecraft.resources.Identifier;
 /** The offline catalog names vanilla static fields and the files read by each preprocessed variant. */
 final class VanillaShaderInputs {
     record Variant(String program, List<String> includes, Map<String, Integer> inputAttachments) {}
-    private record Catalog(List<String> fields, Map<String, String> files, Map<String, Variant> variants, Map<String, String> chains, Set<String> translatedPrograms) {}
+    private record Catalog(List<String> fields, Map<String, String> files, Map<String, Variant> variants, Map<String, String> chains) {}
     record Match(String program, ShaderOrigins.Kind origin) {}
     static final VanillaShaderInputs INSTANCE = new VanillaShaderInputs();
 
@@ -42,10 +42,6 @@ final class VanillaShaderInputs {
 
     boolean isOriginal(RenderPipeline pipeline, ShaderSource source) {
         return originalPipelines.contains(pipeline) || RenderPipelines.DYNAMIC_PIPELINES_CACHE.containsValue(pipeline) || ShaderOrigins.isVanillaPostStage(pipeline, source, ShaderOrigins.reload(source), catalog.chains());
-    }
-
-    boolean translated(Variant variant) {
-        return variant != null && catalog.translatedPrograms().contains(variant.program());
     }
 
     Variant variant(RenderPipeline pipeline) {
