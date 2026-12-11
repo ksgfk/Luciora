@@ -19,12 +19,11 @@ uint64_t ModularFramePipeline::GraphStartNs() const noexcept { return _graphStar
 ModularFramePipeline::ModularFramePipeline(
     radray::DeviceContext& device,
     radray::unique_ptr<SrpShaderLibrary> shaders,
-    radray::unique_ptr<MeshPassResources> resources,
+    radray::unique_ptr<WorldRendererRegistry> renderers,
     bool indirect)
     : RenderGraphFramePipeline(device, 2, 8u << 20),
       _shaders(std::move(shaders)),
-      _resources(std::move(resources)),
-      _worldRenderers(*_shaders, *_resources),
+      _worldRenderers(std::move(renderers)),
       _indirect(indirect) {}
 
 bool ModularFramePipeline::UsesIndirect() const noexcept {
@@ -36,7 +35,7 @@ SrpShaderLibrary& ModularFramePipeline::ShaderLibrary() noexcept {
 }
 
 MeshPassResources& ModularFramePipeline::Resources() noexcept {
-    return *_resources;
+    return _worldRenderers->Active().Mesh();
 }
 
 TapeCompiler& ModularFramePipeline::BeginTape(radray::FrameSlot& slot) {
@@ -85,7 +84,6 @@ bool ModularFramePipeline::CompileTape(
         batch,
         owner,
         *_shaders,
-        _worldRenderers.Active(),
         meshes,
         terrain,
         resources.Readbacks,
@@ -108,22 +106,21 @@ bool ModularFramePipeline::Create(
     radray::unique_ptr<ModularFramePipeline>& out) {
     RADRAY_PROFILE_SCOPE_N("Luciora.Pipeline.Create");
     if (out) RADRAY_ABORT("Frame pipeline output occupied");
-    auto& d = device.GetDevice();
     auto library = radray::make_unique<SrpShaderLibrary>(device);
-    radray::unique_ptr<MeshPassResources> resources;
-    {
-        if (!library->LoadDefaults(defaults)) return false;
-        const auto* terrain = library->Builtin("luciora:terrain");
-        const auto* outputMaterial = library->Builtin("luciora:output");
-        const auto* pass = outputMaterial ? outputMaterial->Find("luciora:immediate", 0) : nullptr;
-        if (!pass || !OutputPassResources::Accepts(pass->Shader.Get()->GetFamilyDesc(), true) || !terrain ||
-            !MeshPassResources::Create(d, *library, *terrain, resources)) {
-            RADRAY_ERR_LOG("Default SRP pack lacks a usable output or resident terrain interface");
-            return false;
-        }
+    if (!library->LoadDefaults(defaults)) return false;
+    const auto* output = library->Builtin("luciora:output");
+    const auto* pass = output ? output->Find("luciora:immediate", 0) : nullptr;
+    if (!pass || !OutputPassResources::Accepts(pass->Shader.Get()->GetFamilyDesc(), true)) {
+        RADRAY_ERR_LOG("Default SRP pack lacks a usable output interface");
+        return false;
+    }
+    auto renderers = WorldRendererRegistry::Create(device, *library);
+    if (!renderers) {
+        RADRAY_ERR_LOG("Cannot create the default world renderer");
+        return false;
     }
     out = radray::unique_ptr<ModularFramePipeline>(new ModularFramePipeline(
-        device, std::move(library), std::move(resources), indirect));
+        device, std::move(library), std::move(renderers), indirect));
     return true;
 }
 
@@ -165,18 +162,19 @@ void ModularFramePipeline::SetupGraph(radray::RDGBuilder& graph, radray::FrameSl
     FrameTextureImports imports{graph, slot, limits};
     _pending->Resources.AddUploads(graph, imports, _pending->Shadows);
     const auto backBuffer = _surface->HasImage() ? _surface->ImportToGraph(graph) : radray::RDGTextureHandle{};
-    _tape->Replay(graph, imports, *_shaders, resources.Timestamps, resources.Readbacks, backBuffer);
+    _recorded = _tape->Replay(graph, imports, *_shaders, resources.Timestamps, resources.Readbacks, backBuffer, &_worldRenderers->Active());
     resources.Timestamps.Resolve(graph);
 }
 
 bool ModularFramePipeline::SubmitFrame(radray::FrameSlot& slot, radray::RDGSubmitPlan& plan) noexcept {
+    if (!_recorded) return false;
     const auto signal = slot.ReserveCompletionSignal();
     if (!signal) return false;
     if (_latencyId) plan.SetLatencyFrameId(_latencyId);
     plan.AddSignalFence(signal->Target, signal->Value);
     {
         RADRAY_PROFILE_SCOPE_N("Luciora.Frame.QueueSubmit");
-        if (!slot.GetQueue().Submit(plan.Build())) return false;
+        if (!plan.Submit(slot.GetQueue())) return false;
     }
     if (!_submitted) _submissionFence.store(signal->Target, std::memory_order_release);
     _submitted = signal->Value;
@@ -195,7 +193,7 @@ void ModularFramePipeline::Wait(radray::FrameSlot& slot) noexcept {
 
 void ModularFramePipeline::MeasureBatch(radray::FrameSlot& slot, bool enabled, uint64_t packet) {
     _measure = enabled;
-    SetGpuProfiling(slot, enabled ? radray::RDGGpuProfilingMode::FrameOnly : radray::RDGGpuProfilingMode::Off, packet);
+    SetGpuProfiling(slot, enabled ? radray::RDGGpuProfilingMode::FrameAndPasses : radray::RDGGpuProfilingMode::Off, packet);
 }
 
 void ModularFramePipeline::RecordTelemetry(lc_batch_telemetry report, uint64_t latencyId, const radray::SurfacePacer& pacer) {
@@ -213,6 +211,13 @@ void ModularFramePipeline::OnFrameSlotRetired(radray::FrameSlot& slot, const rad
         if (item.Report.sequence != snapshot.UserSequence) continue;
         if (snapshot.Status == radray::RDGGpuTimingStatus::Valid) {
             item.Report.gpu_ns = snapshot.TotalNanoseconds;
+#ifdef RADRAY_ENABLE_PROFILER
+            // Tracy retains plot names past retirement of the timing snapshot.
+            static thread_local radray::set<radray::string> names;
+            for (const auto& pass : snapshot.Passes) {
+                RADRAY_PROFILE_PLOT(names.emplace(pass.Name).first->c_str(), double(pass.Nanoseconds));
+            }
+#endif
             item.Report.flags |= LC_TELEMETRY_HAS_GPU_NS;
         }
         item.Retired = true;
@@ -250,5 +255,5 @@ bool ModularFramePipeline::PopTelemetry(lc_batch_telemetry& report) {
     return true;
 }
 
-WorldRendererRegistry& ModularFramePipeline::WorldRenderers() noexcept { return _worldRenderers; }
+WorldRendererRegistry& ModularFramePipeline::WorldRenderers() noexcept { return *_worldRenderers; }
 }  // namespace luciora

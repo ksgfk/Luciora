@@ -158,6 +158,7 @@ class NativeGeometryVariantsTest {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), LoggerFactory.getLogger("geometry-variants"));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory); var vanilla = new NativeRenderPearlTest.Sources();
+             var controls = new OffscreenOitWorld.Controls(device);
              var glsl = reference(vanilla, variants.keySet()); var indices = device.createBuffer(null, GpuBuffer.USAGE_INDEX, indices());
              var lineIndices = device.createBuffer(null, GpuBuffer.USAGE_INDEX, ByteBuffer.allocateDirect(12).order(ByteOrder.LITTLE_ENDIAN).putShort((short)0).putShort((short)1).putShort((short)2).putShort((short)3).putShort((short)2).putShort((short)1).flip());
              var projection = NativeWorldFeaturesTest.makeUbo(device, 64, b -> b.putMat4f(new Matrix4f().translation(0, 0, 0.25f)));
@@ -202,7 +203,7 @@ class NativeGeometryVariantsTest {
                 try (var positions = cloud || id.getPath().equals("core/terrain") ? null : device.createBuffer(null, GpuBuffer.USAGE_VERTEX, vertices(pipeline))) {
                     if (id.getPath().equals("core/rendertype_lines") || id.getPath().equals("core/rendertype_outline"))
                         buffers.put("Projection", tilted);
-                    compare(device, pipeline, vanilla, glsl, positions, pipeline.getPrimitiveTopology() == PrimitiveTopology.LINES ? lineIndices : indices,
+                    compare(device, controls, pipeline, vanilla, glsl, positions, pipeline.getPrimitiveTopology() == PrimitiveTopology.LINES ? lineIndices : indices,
                             multidraw ? sections : null, buffers, id.getPath().equals("core/panorama") ? cubeView : image,
                             aux, oitView, sampler, id.equals(entity));
                 } catch (AssertionError | IllegalArgumentException | IllegalStateException failure) {
@@ -225,7 +226,7 @@ class NativeGeometryVariantsTest {
                 faceWords.putInt(value);
             try (var wideFaces = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER, faceWords.flip())) {
                 buffers.put("CloudFaces", wideFaces);
-                compare(device, wideClouds, vanilla, glsl, null, indices, null, buffers, image, aux, oitView, sampler, false);
+                compare(device, controls, wideClouds, vanilla, glsl, null, indices, null, buffers, image, aux, oitView, sampler, false);
             }
             assertTrue(mismatches.isEmpty(), String.join("\n", mismatches));
             variants.forEach((id, count) -> assertEquals(count.intValue(), seen.getOrDefault(id, Set.of()).size(), id.toString()));
@@ -233,11 +234,16 @@ class NativeGeometryVariantsTest {
         }
     }
 
-    private static void compare(LucioraGpuDevice device, RenderPipeline pipeline, NativeRenderPearlTest.Sources vanilla, NativeRenderPearlTest.Sources glsl,
+    private static void compare(LucioraGpuDevice device, OffscreenOitWorld.Controls controls, RenderPipeline pipeline, NativeRenderPearlTest.Sources vanilla, NativeRenderPearlTest.Sources glsl,
                                 GpuBuffer vertices, GpuBuffer indices, GpuBuffer sections, Map<String, GpuBuffer> buffers, GpuTextureView image, GpuTextureView aux,
                                 GpuTextureView oit, GpuSampler sampler, boolean rigid) {
-        int attachments = pipeline.getColorTargetStates().size();
-        var format = attachments == 0 ? GpuFormat.RGBA8_UNORM : TestPipelines.subpass(pipeline).renderPassLayout().attachmentFormats().get(TestPipelines.subpass(pipeline).colorAttachments().getByte(0));
+        var flags = pipeline.getShaderDefines().flags();
+            var bounds = flags.contains("OIT_DEPTH_BOUNDS");
+            int phase = bounds ? 0 : flags.contains("OIT_TRANSMITTANCE") ? 1
+                                 : flags.contains("OIT_ACCUMULATE")      ? 2
+                                                                         : -1;
+        int attachments = phase >= 0 ? 1 : pipeline.getColorTargetStates().size();
+        var format = phase >= 0 || attachments == 0 ? GpuFormat.RGBA8_UNORM : TestPipelines.subpass(pipeline).renderPassLayout().attachmentFormats().get(TestPipelines.subpass(pipeline).colorAttachments().getByte(0));
         var depthState = TestPipelines.subpass(pipeline).depthStencilAttachment() < 0 ? null : pipeline.getDepthStencilState();
         float clearDepth = depthState != null && depthState.depthTest().name().equals("EQUAL") ? 0.5f : 0;
         boolean resident = sections != null;
@@ -250,23 +256,20 @@ class NativeGeometryVariantsTest {
              var first = device.createTexture(label, usage, format, WIDTH, HEIGHT, 1, 1); var firstView = device.createTextureView(first);
              var second = device.createTexture(label, usage, format, WIDTH, HEIGHT, 1, 1); var secondView = device.createTextureView(second);
              var depth = device.createTexture(label, usage, GpuFormat.D32_FLOAT, WIDTH, HEIGHT, 1, 1); var depthView = device.createTextureView(depth);
-             var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 3L * laneStride)) {
+             var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 4L * laneStride)) {
             assertNotNull(reference, label + " GLSL");
             assertNotNull(baked, label);
-            if (resident || rigid && device.supportsInstanced(pipeline, "entity"))
-                lanes = 3;
+            boolean instanced = rigid && pipeline.getPrimitiveTopology() == PrimitiveTopology.QUADS;
+            assertEquals(instanced, LucioraGpuDevice.supportsInstanced(baked, "entity"), label);
+            if (resident || instanced)
+                lanes = resident ? 4 : 3;
             if (resident)
                 assertTrue(LucioraGpuDevice.hasResidentTerrain(reference), label);
             var encoder = device.createCommandEncoder();
-            var flags = pipeline.getShaderDefines().flags();
-            var bounds = flags.contains("OIT_DEPTH_BOUNDS");
-            int phase = bounds ? 0 : flags.contains("OIT_TRANSMITTANCE") ? 1
-                                 : flags.contains("OIT_ACCUMULATE")      ? 2
-                                                                         : -1;
             for (int lane = 0; lane < lanes; ++lane) {
                 var desc = new TestRenderTarget(() -> label);
                 if (attachments > 0)
-                    desc.withColorAttachment(firstView, Optional.of(bounds ? new Vector4f(-100, 0, 0, 0) : new Vector4f(0)));
+                    desc.withColorAttachment(firstView, Optional.of(new Vector4f(0)));
                 if (attachments == 2)
                     desc.withColorAttachment(secondView, Optional.of(new Vector4f(0)));
                 if (depthState != null)
@@ -281,7 +284,7 @@ class NativeGeometryVariantsTest {
                         pass.setUniform(name, aux, sampler);
                     for (String name : List.of("WaterMaskSampler", "SkySampler", "CloudsSampler", "CloudsDepthSampler"))
                         pass.setUniform(name, oit, sampler);
-                    if (index == 2 && resident) {
+                    if (index >= 2 && resident) {
                         int stage = phase >= 0 ? 3 + phase : label.contains("cutout") ? 1
                                                          : label.contains("translucent") ? 2
                                                                                                                      : 0;
@@ -289,13 +292,14 @@ class NativeGeometryVariantsTest {
                         var frame = NativeTestSupport.solidFrame(NativeRenderer.nextFrameId());
                         frame.epoch = frame.outputSequence;
                         frame.flags = stage >= 3 ? NativeRenderer.IMPROVED_TRANSPARENCY : 0;
-                        var mesh = new byte[8 * 28];
-                        terrainData(false).get(mesh);
-                        frame.meshes = List.of(new TerrainFixture.Mesh(1, mesh, 8, layer));
+                        var mesh = new byte[320];
+                        terrainData(true).get(mesh);
+                        frame.meshes = List.of(new TerrainFixture.Mesh(1, mesh, 8, layer, true));
                         if (layer == 2)
                             frame.indices = List.of(new TerrainFixture.Index(1, new int[] {0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4}));
                         frame.instances = List.of(new TerrainFixture.Instance(24, 0, 0, 1000));
                         frame.visible = List.of(new TerrainFixture.Visible(1, -1, 0, 0, 1));
+                        frame.logicalDrawIds = new int[] {0, 0};
                         frame.fadeNowMs = 1650;
                         frame.fadeDurationMs = 1000;
                         var tape = LucioraGpuDevice.activeTape(pass);
@@ -330,41 +334,27 @@ class NativeGeometryVariantsTest {
                         draws.accept(pass);
                     }
                 } else {
-                    var clear = bounds ? new Vector4f(-100, 0, 0, 0) : new Vector4f(0);
+                    var clear = new Vector4f(0);
                     encoder.clearColorTexture(first, clear);
                     if (attachments == 2)
                         encoder.clearColorTexture(second, new Vector4f(0));
                     encoder.clearDepthTexture(depth, clearDepth);
                     if (phase < 0) {
                         var main = new TestRenderTarget(() -> label).withColorAttachment(firstView).withDepthAttachment(depthView).build();
-                        device.recordWorldNode(main, Map.of(), null, WorldFrameGraph.MAIN, () -> {
+                        device.recordWorldNode(main, null, null, WorldFrameGraph.MAIN, () -> {
                             try (var pass = device.openWorldStage(main)) {
                                 draws.accept(pass);
                             }
                         });
                     } else {
-                        try (var helpers = new OffscreenOitWorld(device, true);
-                             var mainColor = device.createTexture("variant world", usage, GpuFormat.RGBA8_UNORM, WIDTH, HEIGHT, 1, 1);
-                             var mainView = device.createTextureView(mainColor);
-                             var rawExtra = device.createTexture("variant raw", usage, GpuFormat.RGBA32_FLOAT, WIDTH, HEIGHT, 1, 1);
-                             var rawView = device.createTextureView(rawExtra);
-                             var clipped = device.createTexture("variant culled", usage, GpuFormat.RGBA32_FLOAT, WIDTH, HEIGHT, 1, 1);
-                             var clippedView = device.createTextureView(clipped);
-                             var coeff0 = device.createTexture("variant transmittance 0", usage, GpuFormat.RGBA16_FLOAT, WIDTH, HEIGHT, 1, 1);
-                             var coeff1 = device.createTexture("variant transmittance 1", usage, GpuFormat.RGBA16_FLOAT, WIDTH, HEIGHT, 1, 1);
-                             var accum = device.createTexture("variant accumulation", usage, GpuFormat.RGBA16_FLOAT, WIDTH, HEIGHT, 1, 1)) {
-                            var main = new TestRenderTarget(() -> label).withColorAttachment(mainView).withDepthAttachment(depthView).build();
-                            encoder.clearColorTexture(clipped, new Vector4f(-0.125f, .5f, .5f, 0));
-                            encoder.clearColorTexture(coeff0, new Vector4f(.25f));
-                            encoder.clearColorTexture(coeff1, new Vector4f(.25f));
-                            helpers.record(main, phase == 0 ? firstView : rawView, clippedView, phase == 1 ? first : coeff0,
-                                           phase == 1 ? second : coeff1, phase == 2 ? first : accum, sampler, (stage, pass) -> {
-                                               if (stage.ordinal() == phase) {
-                                                   WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass, stage);
-                                                   draws.accept(pass);
-                                               }
-                                           });
-                        }
+                        var main = new TestRenderTarget(() -> label).withColorAttachment(firstView).withDepthAttachment(depthView).build();
+                        OffscreenOitWorld.record(device, main, (stage, pass) -> {
+                            WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass, stage);
+                            if (stage.ordinal() == phase)
+                                draws.accept(pass);
+                            else
+                                controls.draw(stage, pass);
+                        });
                     }
                 }
                 if (attachments > 0)
@@ -385,7 +375,7 @@ class NativeGeometryVariantsTest {
                     for (int channel = 0; channel < WIDTH * HEIGHT * format.componentCount(); ++channel) {
                         int offset = attachment * READ_STRIDE + channel * format.blockSize() / format.componentCount();
                         float expected = channel(data, format, offset);
-                        wrote |= expected != (bounds && channel % 4 == 0 ? -100 : 0);
+                        wrote |= expected != 0;
                         for (int lane = 1; lane < lanes; ++lane) {
                             float actual = channel(data, format, offset + lane * laneStride);
                             assertEquals(expected, actual, format == GpuFormat.RGBA8_UNORM ? 2f / 255 : 0.002f,

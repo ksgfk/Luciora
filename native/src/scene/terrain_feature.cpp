@@ -1,5 +1,4 @@
 #include <luciora/scene/terrain_feature.h>
-#include <luciora/scene/world_color.h>
 
 #include <algorithm>
 #include <bit>
@@ -19,7 +18,8 @@ bool SubmitTerrainDrawBatches(
     radray::gpu::Buffer* boundVb = nullptr;
     radray::gpu::Buffer* boundIb = nullptr;
     uint32_t boundIbStride = 0;
-    for (const auto& batch : batches) {
+    for (size_t batchIndex = 0; batchIndex < batches.size(); ++batchIndex) {
+        const auto& batch = batches[batchIndex];
         if (!batch.ArgumentCount) continue;
         if (!batch.VertexBuffer || !batch.IndexBuffer ||
             uint64_t(batch.FirstArgument) + batch.ArgumentCount > arguments.size()) {
@@ -29,6 +29,7 @@ bool SubmitTerrainDrawBatches(
         if (!pso) return false;
         if (pso != boundPso) {
             encoder.BindGraphicsPipelineState(pso);
+            if (!params.Push.empty() && !encoder.SetPushConstants(params.PushId, 0, {params.Push.data(), params.Push.size()})) return false;
             boundPso = pso;
             boundVb = nullptr;
             for (uint32_t group = 0; group < params.ParameterSets.size(); ++group) {
@@ -37,12 +38,14 @@ bool SubmitTerrainDrawBatches(
                 }
             }
             if (params.InstanceSlice.Buffer) {
-                const radray::gpu::VertexBufferBinding instBinding{1, FrameVertexView(params.InstanceSlice)};
+                const radray::gpu::VertexBufferBinding instBinding{batch.VertexStride == 16 ? 0u : 1u, FrameVertexView(params.InstanceSlice)};
                 encoder.BindVertexBuffers({&instBinding, 1});
             }
         }
         auto* vb = batch.VertexBuffer->GetBuffer();
-        if (vb != boundVb) {
+        if (batch.VertexStride == 16) {
+            if (!params.PackedSets.empty()) encoder.BindShaderParameterSet(params.PackedGroup, params.PackedSets[batchIndex]);
+        } else if (vb != boundVb) {
             const radray::gpu::VertexBufferBinding vbBinding{0, radray::gpu::VertexBufferView{vb, 0, batch.VertexBuffer->GetDesc().Size}};
             encoder.BindVertexBuffers({&vbBinding, 1});
             boundVb = vb;
@@ -65,6 +68,7 @@ bool SubmitTerrainDrawBatches(
                 const uint32_t chunk = std::min(batch.ArgumentCount - done, params.MaxDrawIndirectCount);
                 const uint64_t byteOffset = params.IndirectSlice.Offset +
                                             (uint64_t(batch.FirstArgument) + done) * sizeof(radray::gpu::DrawIndexedIndirectArguments);
+
                 encoder.DrawIndexedIndirect(params.IndirectSlice.Buffer.Get(), byteOffset, chunk);
                 done += chunk;
             }
@@ -78,54 +82,25 @@ bool SubmitTerrainDrawBatches(
     return encoder.IsValid();
 }
 
-radray::RDGBufferHandle TerrainView::Constants(radray::RDGBuilder& graph, uint32_t width, uint32_t height, bool linearWorld) {
-    if (width == AtlasWidth && height == AtlasHeight && linearWorld == LinearConstants) return ConstantsBuffer;
+radray::RDGBufferHandle TerrainView::Parameters(radray::RDGBuilder& graph, uint32_t width, uint32_t height) {
+    if (width == AtlasWidth && height == AtlasHeight) return ConstantsBuffer;
     AtlasWidth = width;
     AtlasHeight = height;
-    LinearConstants = linearWorld;
-    struct Source {
-        const lc_terrain_view_desc* Parameters;
-        uint32_t Width;
-        uint32_t Height;
-        bool Linear;
+    struct ParametersData {
+        float Atlas[4];
+        uint32_t Fade[4];
     };
+    static_assert(sizeof(ParametersData) == 32);
+    const auto& p = Frame.Parameters;
+    const ParametersData value{{float(width), float(height), 1.f / float(width), 1.f / float(height)},
+                               {p.fade_now_ms, p.fade_duration_ms, std::bit_cast<uint32_t>(p.fade_duration_ms ? 1.f / float(p.fade_duration_ms) : 0.f),
+                                uint32_t((p.flags & LC_FRAME_RGSS) != 0)}};
     ConstantsBuffer = graph.CreateDynamicBuffer(
         {.MaxSize = 256, .Usage = radray::gpu::BufferUse::CBuffer},
-        radray::RDGUploadSource::Generated(
-            256,
-            Source{&Frame.Parameters, width, height, linearWorld},
-            +[](const Source& source, radray::RDGUploadWriteContext& ctx) noexcept {
-                struct ConstantsData {
-                    float Projection[16];
-                    float View[16];
-                    int32_t Block[4];
-                    float Fraction[4];
-                    float Fog[4];
-                    float Distances[4];
-                    float Atlas[4];
-                    uint32_t Fade[4];
-                    uint32_t Padding[8];
-                } data{};
-                static_assert(sizeof(ConstantsData) == 256 && offsetof(ConstantsData, Fade) == 208);
-                const auto& p = *source.Parameters;
-                std::copy_n(p.projection, 16, data.Projection);
-                std::copy_n(p.view, 16, data.View);
-                std::copy_n(p.camera_block, 3, data.Block);
-                data.Block[3] = (p.flags & LC_FRAME_RGSS) != 0;
-                std::copy_n(p.camera_fraction, 3, data.Fraction);
-                std::copy_n(p.fog_color, 4, data.Fog);
-                if (source.Linear) DecodeWorldRgb(data.Fog);
-                std::copy_n(p.fog_distances, 4, data.Distances);
-                data.Atlas[0] = float(source.Width);
-                data.Atlas[1] = float(source.Height);
-                data.Atlas[2] = 1.f / data.Atlas[0];
-                data.Atlas[3] = 1.f / data.Atlas[1];
-                data.Fade[0] = p.fade_now_ms;
-                data.Fade[1] = p.fade_duration_ms;
-                data.Fade[2] = std::bit_cast<uint32_t>(p.fade_duration_ms ? 1.f / float(p.fade_duration_ms) : 0.f);
-                std::memcpy(ctx.Bytes.data(), &data, sizeof(data));
-                return true;
-            }));
+        radray::RDGUploadSource::Generated(256, value, +[](const ParametersData& source, radray::RDGUploadWriteContext& ctx) noexcept {
+            std::memcpy(ctx.Bytes.data(), &source, sizeof(source));
+            std::fill(ctx.Bytes.begin() + sizeof(source), ctx.Bytes.end(), radray::byte{});
+            return true; }));
     return ConstantsBuffer;
 }
 
@@ -182,16 +157,18 @@ void TerrainView::Import(radray::RDGBuilder& graph) {
 }
 
 bool TerrainFeature::Decode(std::pmr::memory_resource& memory, const lc_world_terrain& terrain, uint32_t stage,
-                            std::span<const lc_world_target> inputs, std::span<TerrainView> views,
+                            std::span<TerrainView> views,
                             lc_renderer* owner, const RasterPassTargets& targets, const radray::Rect& area, ImmediatePipeline* selected) {
-    const auto& scissor = terrain.scissor;
-    if (terrain.view_index >= views.size() || stage > OitAccumulate || scissor.x < area.X || scissor.y < area.Y ||
+    if (stage > OitAccumulate) return false;
+    const auto& scissor = terrain.scissors[stage];
+    if (terrain.view_index >= views.size() || scissor.x < area.X || scissor.y < area.Y ||
         uint64_t(scissor.x) + scissor.width > uint64_t(area.X) + area.Width ||
         uint64_t(scissor.y) + scissor.height > uint64_t(area.Y) + area.Height) return false;
     View = &views[terrain.view_index];
     Stage = stage;
     _colors = targets.Formats;
-    LinearWorld = targets.LinearWorld;
+    RenderWidth = targets.Width;
+    RenderHeight = targets.Height;
     Scissor = {scissor.x, scissor.y, scissor.width, scissor.height};
     const lc_world_terrain_sampler* materials[]{&terrain.atlas, &terrain.light};
     for (uint32_t i = 0; i < 2; ++i) {
@@ -201,24 +178,18 @@ bool TerrainFeature::Decode(std::pmr::memory_resource& memory, const lc_world_te
             !material.sampling.mip_count || uint64_t(material.sampling.base_mip) + material.sampling.mip_count > image->Desc.MipLevels) return false;
         Materials[i] = {image, material.sampling, material.sampler_flags, {}};
     }
-    const uint32_t required = Stage == OitTransmittance ? 1 : Stage == OitAccumulate ? 3
-                                                                                     : 0;
-    if (inputs.size() < required) return false;
-    for (uint32_t i = 0; i < required; ++i) {
-        auto* image = ResolveHandle(owner, inputs[i].texture);
-        if (!image || inputs[i].mip >= image->Desc.MipLevels || inputs[i].layer || image->Desc.ArrayLayers != 1) return false;
-        Sources[i] = image;
-        Mips[i] = inputs[i].mip;
-    }
+    Tiled = targets.Stage;
+    if (Stage >= OitBounds && !Tiled) return false;
     _planMemory = &memory;
     const auto& override = terrain.stages[Stage];
     if (override.pipeline) {
         const auto& bindings = override.bindings;
         const auto entries = std::as_bytes(std::span(bindings.entries, bindings.count));
         const uint32_t layer = std::min(Stage, uint32_t(Translucent));
-        if (!(View->Frame.Parameters.flags & (LC_FRAME_TERRAIN_COMPAT_SOLID << layer))) return false;
+        if (!(View->Frame.Parameters.flags & ((LC_FRAME_TERRAIN_COMPAT_SOLID | LC_FRAME_TERRAIN_LOGICAL_SOLID) << layer))) return false;
         Compat = FrameArray<ShaderResourceBindings>(memory, 1).data();
-        if (!Compat->Decode(memory, override.pipeline, Scissor, bindings.count, 0, entries, {}, owner, targets, area, selected)) return false;
+        if (!Compat->Decode(memory, override.pipeline, Scissor, bindings.count, bindings.push_bytes, entries,
+                            std::as_bytes(std::span(bindings.push, bindings.push_bytes)), owner, targets, area, selected)) return false;
         if (!Compat->Pipeline->SupportsResidentTerrain()) return false;
         if (Compat->Pipeline->UsesTerrainDrawIds() && !(View->Frame.Parameters.flags & (LC_FRAME_TERRAIN_LOGICAL_SOLID << layer))) return false;
     }
@@ -240,8 +211,14 @@ void TerrainFeature::Import(radray::RDGBuilder& graph, FrameTextureImports& impo
             }
             list.push_back(handle);
         };
-        for (const auto& batch : layerData.Batches) {
-            if (batch.VertexBuffer) appendUnique(vertexHandles, graph.ImportPersistentOwned(batch.VertexBuffer));
+        PackedReads = FrameArray<radray::RDGBufferHandle>(*_planMemory, layerData.Batches.size());
+        if (Compat && Compat->Pipeline->Program->PackedTerrain) PackedSets = FrameArray<radray::gpu::ShaderParameterSet*>(*_planMemory, PackedReads.size());
+        for (size_t i = 0; i < layerData.Batches.size(); ++i) {
+            const auto& batch = layerData.Batches[i];
+            if (batch.VertexStride == 16)
+                PackedReads[i] = graph.ImportPersistentOwned(batch.VertexBuffer);
+            else if (batch.VertexBuffer)
+                appendUnique(vertexHandles, graph.ImportPersistentOwned(batch.VertexBuffer));
             if (batch.IndexBuffer) appendUnique(indexHandles, graph.ImportPersistentOwned(batch.IndexBuffer));
         }
         VertexReads = FrameArray<radray::RDGBufferHandle>(*_planMemory, vertexHandles.size());
@@ -249,29 +226,31 @@ void TerrainFeature::Import(radray::RDGBuilder& graph, FrameTextureImports& impo
         IndexReads = FrameArray<radray::RDGBufferHandle>(*_planMemory, indexHandles.size());
         std::copy(indexHandles.begin(), indexHandles.end(), IndexReads.begin());
         const auto& atlas = Materials[0];
-        FrameConstants = View->Constants(
+        TerrainConstants = View->Parameters(
             graph,
             std::max(1u, atlas.Image->Desc.Width >> atlas.Sampling.base_mip),
-            std::max(1u, atlas.Image->Desc.Height >> atlas.Sampling.base_mip), LinearWorld && !Compat);
+            std::max(1u, atlas.Image->Desc.Height >> atlas.Sampling.base_mip));
+        if (!Compat) PerView = imports.WorldViewBuffer(RenderWidth, RenderHeight);
     }
     if (Compat) {
         Compat->Import(graph, imports);
         return;
     }
     for (auto& m : Materials) m.Handle = imports.ImportSample(*m.Image);
-    for (uint32_t i = 0; i < 3; ++i) {
-        if (Sources[i]) Reads[i] = imports.Import(Sources[i]);
-    }
 }
 
-void TerrainFeature::Declare(radray::RDGRasterPassBuilder& pass) const {
+template <class Builder>
+void TerrainFeature::Declare(Builder& pass) const {
     const uint32_t layer = std::min(Stage, uint32_t(Translucent));
     if (!View->Draws->Layers[layer].RecordCount) return;
-    pass.ReadBuffer(FrameConstants, radray::gpu::BufferState::CBuffer).ReadBuffer(InstanceInput, radray::gpu::BufferState::Vertex);
-    if (QuadInput.IsValid()) pass.ReadBuffer(QuadInput, radray::gpu::BufferState::ShaderRead);
-    if (View->UseIndirect) pass.ReadBuffer(View->IndirectByLayer[layer], radray::gpu::BufferState::Indirect);
-    for (auto handle : VertexReads) pass.ReadBuffer(handle, radray::gpu::BufferState::Vertex);
-    for (auto handle : IndexReads) pass.ReadBuffer(handle, radray::gpu::BufferState::Index);
+    if (PerView.IsValid()) pass.ReadBuffer(PerView, radray::gpu::BufferSyncState::CBuffer());
+    pass.ReadBuffer(TerrainConstants, radray::gpu::BufferSyncState::CBuffer()).ReadBuffer(InstanceInput, radray::gpu::BufferSyncState::Vertex());
+    if (QuadInput.IsValid()) pass.ReadBuffer(QuadInput, radray::gpu::BufferSyncState::ShaderRead());
+    if (View->UseIndirect) pass.ReadBuffer(View->IndirectByLayer[layer], radray::gpu::BufferSyncState::Indirect());
+    for (auto handle : VertexReads) pass.ReadBuffer(handle, radray::gpu::BufferSyncState::Vertex());
+    for (auto handle : PackedReads)
+        if (handle.IsValid()) pass.ReadBuffer(handle, radray::gpu::BufferSyncState::ShaderRead());
+    for (auto handle : IndexReads) pass.ReadBuffer(handle, radray::gpu::BufferSyncState::Index());
     if (Compat) {
         Compat->Declare(pass);
         return;
@@ -279,10 +258,9 @@ void TerrainFeature::Declare(radray::RDGRasterPassBuilder& pass) const {
     for (const auto& m : Materials) {
         if (m.Handle.IsValid()) pass.ReadTexture(m.Handle);
     }
-    for (auto h : Reads) {
-        if (h.IsValid()) pass.ReadTexture(h);
-    }
 }
+template void TerrainFeature::Declare(radray::RDGRasterPassBuilder&) const;
+template void TerrainFeature::Declare(radray::RDGTiledStageBuilder&) const;
 
 bool TerrainFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) {
     const uint32_t layer = std::min(Stage, uint32_t(Translucent));
@@ -308,29 +286,38 @@ bool TerrainFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
             hasRegular = true;
     }
     if (Compat) {
-        if (!Compat->Prepare(ctx, depth, FrameConstants, QuadInput)) return false;
+        if (Compat->Pipeline->Program->PackedTerrain) {
+            for (size_t i = 0; i < PackedReads.size(); ++i) {
+                if (!Compat->Prepare(ctx, depth, TerrainConstants, QuadInput, PackedReads[i])) return false;
+                PackedSets[i] = Compat->Sets[Compat->Pipeline->Program->PackedTerrain->GroupSlot];
+            }
+        } else if (!Compat->Prepare(ctx, depth, TerrainConstants, QuadInput))
+            return false;
         RegularPipeline = hasRegular ? Compat->Pso : nullptr;
         CompactPipeline = hasCompact ? Compat->Pipeline->Resolve(depth, *Compat->Targets, true) : nullptr;
         if ((hasRegular && !RegularPipeline) || (hasCompact && !CompactPipeline)) return false;
         for (size_t i = 0; i < ParameterSets.size(); ++i) ParameterSets[i] = Compat->Sets[i];
+        if (!PackedSets.empty()) ParameterSets[Compat->Pipeline->Program->PackedTerrain->GroupSlot] = nullptr;
         Active = true;
         return true;
     }
-    const auto* mesh = LinearWorld ? View->Mesh->LinearWorld() : View->Mesh;
+    const auto* mesh = View->Mesh;
     if (!mesh) return false;
-    RegularPipeline = hasRegular ? mesh->Pipeline(Stage, View->Draws->Wireframe, false, _colors, depth) : nullptr;
-    CompactPipeline = hasCompact ? mesh->Pipeline(Stage, View->Draws->Wireframe, true, _colors, depth) : nullptr;
+    RegularPipeline = hasRegular ? mesh->Pipeline(Stage, View->Draws->Wireframe, false, _colors, depth, Tiled) : nullptr;
+    CompactPipeline = hasCompact ? mesh->Pipeline(Stage, View->Draws->Wireframe, true, _colors, depth, Tiled) : nullptr;
     if ((hasRegular && !RegularPipeline) || (hasCompact && !CompactPipeline)) return false;
     auto& device = slot.GetDevice();
-    const auto groups = mesh->Groups(View->Draws->Wireframe && Stage <= Translucent ? Solid : Stage);
+    const auto groups = mesh->Groups(View->Draws->Wireframe && Stage <= Translucent ? Solid : Stage, Tiled);
     for (uint32_t group = 0; group < groups.size(); ++group) {
         if (!groups[group].Layout) continue;
         radray::InlineVector<radray::TransientParameterBinding, 8> bindings;
         for (const auto& binding : groups[group].Bindings) {
             using I = TerrainInput;
             const auto input = binding.Input;
-            if (input == I::Frame) {
-                bindings.push_back(FrameConstantBinding(binding.Id, ctx.ResolveBuffer(FrameConstants)));
+            if (input == I::PerView) {
+                bindings.push_back(FrameConstantBinding(binding.Id, ctx.ResolveBuffer(PerView)));
+            } else if (input == I::Parameters) {
+                bindings.push_back(FrameConstantBinding(binding.Id, ctx.ResolveBuffer(TerrainConstants)));
             } else if (input == I::AtlasSampler || input == I::LightSampler) {
                 const auto& m = Materials[input == I::LightSampler ? 1 : 0];
                 auto* sampler = GetTextureSampler(device, m.Flags, m.Sampling);
@@ -340,17 +327,18 @@ bool TerrainFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
                 radray::gpu::TextureView* view{};
                 if (input == I::Atlas || input == I::Lightmap) {
                     const auto& m = Materials[input == I::Lightmap ? 1 : 0];
-                    view = GetSamplingView(ctx, *m.Image, m.Handle, m.Sampling, false, LinearWorld);
+                    view = GetSamplingView(ctx, *m.Image, m.Handle, m.Sampling, false, binding.Srgb);
                 } else {
-                    const uint32_t source = input == I::Coeff0 ? 1 : input == I::Coeff1 ? 2
-                                                                                        : 0;
-                    if (!Sources[source]) return false;
-                    view = GetSamplingView(ctx, *Sources[source], Reads[source], {Mips[source], 1, 0, 1});
+                    if (!Tiled) return false;
+                    const uint32_t slotIndex = input == I::Coeff0 ? 2 : input == I::Coeff1 ? 3
+                                                                                           : 0;
+                    view = ctx.ResolvePixelLocal(slotIndex).Get();
                 }
                 if (!view) return false;
                 bindings.push_back({binding.Id, 0, view});
             }
         }
+        EnsureOrderedBindings({bindings.data(), bindings.size()});
         ParameterSets[group] = slot.AcquireParameterSet(groups[group].Layout, {bindings.data(), bindings.size()}).Get();
         if (!ParameterSets[group]) return false;
     }
@@ -371,6 +359,10 @@ bool TerrainFeature::Record(radray::gpu::GraphicsCommandEncoder& enc) const {
         .ParameterSets = ParameterSets,
         .InstanceSlice = InstanceSlice,
         .IndirectSlice = IndirectSlice,
+        .PackedSets = PackedSets,
+        .PackedGroup = PackedSets.empty() ? 0u : Compat->Pipeline->Program->PackedTerrain->GroupSlot,
+        .Push = Compat ? Compat->Push : std::span<const radray::byte>{},
+        .PushId = Compat ? Compat->Pipeline->Program->PushId : 0,
         .UseIndirect = View->UseIndirect,
         .SupportsIndirectFirstInstance = View->Capabilities && View->Capabilities->Features.IndirectFirstInstance,
         .MaxDrawIndirectCount = View->IndirectLimit,

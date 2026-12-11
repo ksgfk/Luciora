@@ -36,6 +36,17 @@ def sample_launch_spec():
 
 
 class BenchmarkCompletionTest(unittest.TestCase):
+    def test_driver_and_device_validation_must_agree_for_each_backend(self):
+        environment = '[info] Environment: ready backend=Vulkan driver validation=true\n'
+        device = '[info] DeviceContext: ready backend=Vulkan GPU=test Direct queues=1 validation=true\n'
+        self.assertEqual({'vulkan'}, benchmark.confirmed_backends(environment + device, validation=True))
+        self.assertFalse(benchmark.confirmed_backends(environment + device, validation=False))
+        for log in (device, environment, environment.replace('Vulkan', 'D3D12') + device,
+                    environment.replace('true', 'false') + device, environment + device.replace('true', 'false'),
+                    environment + device + environment + device.replace('true', 'false')):
+            with self.subTest(log=log):
+                self.assertFalse(benchmark.confirmed_backends(log, validation=True))
+
     def test_presentation_uses_last_configuration_of_selected_backend_before_route(self):
         log = ('[info] SurfacePresenter: backend=Vulkan pacing=Disabled vsync=true wait=off\n'
                '[info] SurfacePresenter: backend=Vulkan pacing=Enabled vsync=false wait=unavailable buffers=4\n'
@@ -50,8 +61,8 @@ class BenchmarkCompletionTest(unittest.TestCase):
     def test_run_opens_source_world_and_isolates_options_and_luciora_config(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            world = root / 'source map'
-            world.mkdir()
+            world = root / 'maps/source map'
+            world.mkdir(parents=True)
             (world / 'level.dat').write_bytes(b'world')
             session = root / 'session'
             run = benchmark.prepare_run(
@@ -59,8 +70,8 @@ class BenchmarkCompletionTest(unittest.TestCase):
                  'vsync': True, 'presentationLatency': 'low', 'maxFps': 120, 'renderPipeline': 'luciora:urp'},
                 session,
             )
-            link = run / 'saves/benchmark'
-            self.assertTrue(link.samefile(world))
+            link = run / 'saves'
+            self.assertTrue((link / world.name).samefile(world))
             benchmark.unlink_directory(link)
             self.assertEqual((world / 'level.dat').read_bytes(), b'world')
             self.assertEqual((session / 'options.txt').read_bytes(), (run / 'options.txt').read_bytes())
@@ -76,7 +87,9 @@ class BenchmarkCompletionTest(unittest.TestCase):
             logs.mkdir(parents=True)
             shutdown = 'Luciora runtime destroyed\nLuciora native environment destroyed\nLuciora native library closed\n'
             (logs / 'latest.log').write_text('Using graphics backend Luciora, using drivers: test\n' + shutdown)
-            (session / 'game.log').write_text(f'DeviceContext: ready backend={benchmark.DEFAULTS["backend"].upper()} GPU=test Direct queues=1 RHI validation=false driver validation=false')
+            backend = benchmark.DEFAULTS['backend'].upper()
+            (session / 'game.log').write_text(f'Environment: ready backend={backend} driver validation=false\n'
+                                              f'DeviceContext: ready backend={backend} GPU=test Direct queues=1 validation=false\n')
             result = {'status': 'completed', 'routeNativeFrames': 12, 'javaTracyLoaded': False,
                       'jfrRecording': False, 'lwjglChecks': False, 'javaAssertions': False}
             (session / 'client-result.json').write_text(json.dumps(result))
@@ -115,7 +128,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             session = Path(directory)
             run = session / 'game'
-            vanilla_cmd = benchmark.build_benchmark_command(spec, {**benchmark.DEFAULTS, 'renderer': 'vanilla', 'backend': 'vulkan'}, session, run)
+            vanilla_cmd = benchmark.build_benchmark_command(spec, {**benchmark.DEFAULTS, 'world': str(session / 'test'), 'renderer': 'vanilla', 'backend': 'vulkan'}, session, run)
             self.assertEqual(spec['javaExecutable'], vanilla_cmd[0])
             self.assertIn('--graphicsBackend', vanilla_cmd)
             self.assertIn('VULKAN', vanilla_cmd)
@@ -128,10 +141,14 @@ class BenchmarkCompletionTest(unittest.TestCase):
             self.assertNotIn('build/classes/java/client', groups)
             self.assertNotIn(os.pathsep * 2, groups)
 
-            luciora_cmd = benchmark.build_benchmark_command(spec, {**benchmark.DEFAULTS, 'renderer': 'luciora', 'jfrEnabled': True, 'presentationLatency': 'low'}, session, run)
+            luciora_cmd = benchmark.build_benchmark_command(spec, {**benchmark.DEFAULTS, 'world': str(session / 'test'), 'renderer': 'luciora', 'jfrEnabled': True, 'presentationLatency': 'low'}, session, run)
             self.assertIn('-Dluciora.native.dir=' + spec['nativeStageDirs']['Release'], luciora_cmd)
             self.assertIn('-Dluciora.presentation.latency=low', luciora_cmd)
             self.assertTrue(any(arg.startswith('-XX:StartFlightRecording=') for arg in luciora_cmd))
+            for command in (vanilla_cmd, luciora_cmd):
+                self.assertIn('-DMC_DEBUG_DONT_SAVE_WORLD=true', command)
+                self.assertIn('-DMC_DEBUG_ENABLED=true', command)
+                self.assertEqual('test', command[command.index('--quickPlaySingleplayer') + 1])
             self.assertEqual('LUCIORA_' + benchmark.DEFAULTS['backend'].upper(), luciora_cmd[luciora_cmd.index('--graphicsBackend') + 1])
             luciora_cp = luciora_cmd[luciora_cmd.index('-cp') + 1]
             self.assertIn('build/classes/java/client', luciora_cp)
@@ -177,7 +194,7 @@ class BenchmarkCompletionTest(unittest.TestCase):
                 'schemaVersion': 3,
                 'platform': 'windows-x86_64',
                 'abiVersion': native_tool.ABI_VERSION,
-                'abiInfoSize': 240,
+                'abiInfoSize': 248,
                 'configuration': 'Release',
                 'toolchain': 'Clang-test',
                 'crt': 'MD',

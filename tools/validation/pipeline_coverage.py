@@ -119,8 +119,6 @@ def main():
         if interface:
             material = interface['material']
             artifacts.append(artifact(material, interface['program']))
-        elif key in index['translatedPrograms']:
-            adapters += [JAVA+'renderpearl/GlslTranslator.java', JAVA+'renderpearl/ShaderProgramCache.java']
         else:
             raise ValueError('Missing shader route for ' + entry['location'])
         if kind == 'terrain':
@@ -134,7 +132,7 @@ def main():
             native = [*native, *WORLD_NATIVE]
         require_sources(adapters + native)
         rows.append({**entry, 'minecraftConsumers': origins, 'adapter': kind, 'javaSources': adapters, 'nativeSources': native,
-                     'execution': 'baked-native-raster' if interface else 'translated-native-raster',
+                     'execution': 'baked-native-raster',
                      'sourceProgramKey': key, 'artifacts': artifacts,
                      'selectedInCaptures': selections.get(entry['id'], []), 'visualAcceptance': 'requires-review'})
     posts = []

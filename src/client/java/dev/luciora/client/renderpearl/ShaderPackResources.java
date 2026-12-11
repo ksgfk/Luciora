@@ -28,7 +28,7 @@ import net.minecraft.server.packs.resources.ResourceManager;
 
 public final class ShaderPackResources {
     private static final String ROOT = "luciora/shaders/";
-    static final String POLICY = "lcsp2;radray-layout1;packer1;hlsl2021;sm60;dxil+spirv-vulkan1.2;optimize1;debug0;allResourcesBound0;warnings-default";
+    static final String POLICY = "lcsp3;radray-layout2;packer2;hlsl2021;sm60;dxil+spirv-vulkan1.2;optimize1;debug0;allResourcesBound0;warnings-default";
     private static final Pattern COMMENTS = Pattern.compile("\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|/\\*[\\s\\S]*?\\*/|//[^\\n]*");
     private static final Pattern INCLUDE = Pattern.compile("(?m)^\\h*(?:#|%:)\\h*(include(?:_next)?|import)\\b([^\\n]*)");
     private static final Pattern PATH = Pattern.compile("(?:\"([^\"]+)\"|<([^>]+)>)");
@@ -89,7 +89,7 @@ public final class ShaderPackResources {
         }
 
         var manifest = environment.manifest();
-        String compilerIdentity = manifest.worker().map(worker -> worker.sha256()).orElse("") + manifest.compiler().sha256();
+        String compilerIdentity = Long.toUnsignedString(environment.shaderToolchain(), 16) + manifest.worker().map(worker -> worker.sha256()).orElse("") + manifest.compiler().sha256();
         String key = cacheKey(POLICY, compilerIdentity, manifest.library().sha256(), descriptorId, descriptor, sources);
         Path output = cache.resolve(key + ".lcsp");
         try (var input = Files.newInputStream(output)) {
@@ -124,7 +124,7 @@ public final class ShaderPackResources {
     static String cacheKey(String policy, String compilerDigest, String libraryDigest, Identifier descriptorId, String descriptor,
                            SortedMap<Identifier, String> sources) {
         var hash = sha256();
-        field(hash, Long.toUnsignedString(NativeShaderPack.TOOLCHAIN_IDENTITY, 16));
+        NativeShaderPack.headers().forEach((name, source) -> { field(hash, name); field(hash, source); });
         field(hash, policy);
         field(hash, compilerDigest);
         field(hash, libraryDigest);

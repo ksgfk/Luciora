@@ -25,7 +25,7 @@ public final class BuiltinShaderPack {
                 if (supplier == null)
                     continue;
                 try (var input = supplier.get()) {
-                    return NativeShaderPack.readSrp(input);
+                    return NativeShaderPack.read(input);
                 } catch (IOException failure) {
                     throw new UncheckedIOException("Reading Luciora built-in shader pack " + DEFAULT, failure);
                 }

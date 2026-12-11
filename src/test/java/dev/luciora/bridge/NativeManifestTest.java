@@ -15,7 +15,7 @@ class NativeManifestTest {
         JsonObject object = new JsonObject();
         object.addProperty("schemaVersion", 3);
         object.addProperty("abiVersion", NativeManifest.ABI_VERSION);
-        object.addProperty("abiInfoSize", 240);
+        object.addProperty("abiInfoSize", 248);
         object.addProperty("platform", "windows-x86_64");
         object.addProperty("configuration", configuration);
         object.addProperty("crt", configuration.equals("Debug") ? "MDd" : "MD");

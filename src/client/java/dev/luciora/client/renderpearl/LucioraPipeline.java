@@ -8,6 +8,8 @@ import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.luciora.bridge.NativeRenderer;
+import dev.luciora.bridge.SrpShaderInterface;
+import net.minecraft.client.gui.GuiPipeline;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import java.util.ArrayList;
@@ -19,15 +21,19 @@ import net.minecraft.client.renderer.pipeline.RenderPipelines;
 final class LucioraPipeline implements BackendRenderPipeline {
     final NativeRenderer owner;
     final long handle;
+    final long hdrUiHandle;
+    final SrpShaderInterface.Binding hdrReference;
     final long instancedHandle;
     final String instancedMode;
     final List<LucioraPrograms.Route> instancedRoutes;
     final int[] instancedUniformMap;
     final int pushBytes;
+    final int vertexMask;
     final ShaderOrigins.Kind origin;
     final List<LucioraPrograms.Route> routes;
     final int uniformCount;
-    final int worldHelper;
+    final boolean nativeWorldKernel;
+    final int waterMaskUniform;
     final PrimitiveTopology topology;
     final boolean logicalTerrainIds;
     private final Consumer<LucioraPipeline> onClose;
@@ -36,28 +42,49 @@ final class LucioraPipeline implements BackendRenderPipeline {
     private boolean closed;
 
     private LucioraPipeline(NativeRenderer owner, LucioraPrograms.Preparation prepared, RenderPipeline pipeline,
-                            Object2IntOpenHashMap<String> baseIndices, Consumer<LucioraPipeline> onClose) {
+                            Object2IntOpenHashMap<String> baseIndices, RenderPassLayout.Subpass subpass, Consumer<LucioraPipeline> onClose) {
         this.owner = owner;
         this.topology = pipeline.getPrimitiveTopology();
         this.pushBytes = pipeline.pushConstantSize();
+        int slots = 0;
+        var formats = pipeline.getVertexFormatBindings();
+        for (int i = 0; i < formats.size(); ++i)
+            if (formats.get(i) != null)
+                slots |= 1 << i;
+        vertexMask = slots;
         this.origin = prepared.origin();
         this.routes = prepared.routes();
-        worldHelper = getWorldHelper(pipeline);
+        nativeWorldKernel = pipeline == RenderPipelines.BLIT_DEPTH_BOUNDS || pipeline == RenderPipelines.OIT_DEPTH_BOUNDS_CULL ||
+            pipeline == RenderPipelines.OIT_COMPOSITE || pipeline == RenderPipelines.INTEGRATE_DEPTH;
+        waterMaskUniform = baseIndices.getInt("WaterMaskSampler");
         this.uniformCount = baseIndices.size();
         this.onClose = onClose;
         long primary = 0;
+        long hdrUi = 0;
         long resident = 0;
         try {
             var material = prepared.pack();
             var pass = prepared.material();
-            primary = owner.registerMaterialPipeline(material, pass.shader(), pass.mode(), prepared.name(), pass.mask(), prepared.words());
+            primary = owner.registerMaterialPipeline(material, pass.shader(), pass.mode(), prepared.name(), pass.mask(), prepared.words(), subpass);
 
+            SrpShaderInterface.Binding reference = null;
+            if (pipeline == GuiPipeline.CROSSHAIR.pipeline() || pipeline == GuiPipeline.VIGNETTE.pipeline()) {
+                boolean crosshair = pipeline == GuiPipeline.CROSSHAIR.pipeline();
+                String mode = crosshair ? "luciora:hdr_crosshair_ui" : "luciora:hdr_vignette_ui";
+                var builtins = owner.initialSrpPack();
+                var iface = builtins.shaderInterface("luciora:gui", mode, 0, "TEXTURE=SAMPLED", owner.backend());
+                if (crosshair)
+                    reference = iface.bindings().stream().filter(b -> b.name().equals("SceneColor")).findFirst().orElseThrow();
+                hdrUi = owner.registerMaterialPipeline(builtins, "luciora:gui", mode, "TEXTURE=SAMPLED", 0, prepared.words(), subpass);
+            }
+            hdrUiHandle = hdrUi;
+            hdrReference = reference;
             var inst = prepared.instanced();
             logicalTerrainIds = inst != null && inst.logicalDrawIds();
             int[] map = inst == null ? new int[0] : inst.uniforms().stream().mapToInt(baseIndices::getInt).toArray();
             if (inst != null && Arrays.stream(map).allMatch(index -> index >= 0)) {
                 resident = owner.registerMaterialPipeline(material, inst.pass().shader(), inst.pass().mode(), inst.name(),
-                                                          inst.pass().mask(), inst.words());
+                                                          inst.pass().mask(), inst.words(), subpass);
                 instancedMode = inst.mode();
                 instancedRoutes = inst.routes();
                 instancedUniformMap = map;
@@ -69,24 +96,14 @@ final class LucioraPipeline implements BackendRenderPipeline {
             handle = primary;
             instancedHandle = resident;
         } catch (RuntimeException | Error failure) {
+            if (hdrUi != 0)
+                owner.destroyPipeline(hdrUi);
             if (resident != 0)
                 owner.destroyPipeline(resident);
             if (primary != 0)
                 owner.destroyPipeline(primary);
             throw failure;
         }
-    }
-
-    private static int getWorldHelper(RenderPipeline pipeline) {
-        if (pipeline == RenderPipelines.BLIT_DEPTH_BOUNDS)
-            return 2;
-        if (pipeline == RenderPipelines.OIT_DEPTH_BOUNDS_CULL)
-            return 3;
-        if (pipeline == RenderPipelines.OIT_COMPOSITE)
-            return 4;
-        if (pipeline == RenderPipelines.INTEGRATE_DEPTH)
-            return 5;
-        return -1;
     }
 
     static FrontendRenderPipeline register(NativeRenderer owner, RenderPipeline pipeline, RenderPassLayout.Subpass subpass, LucioraPrograms.Preparation prepared,
@@ -96,7 +113,7 @@ final class LucioraPipeline implements BackendRenderPipeline {
         indices.defaultReturnValue(-1);
         for (var name : prepared.uniforms())
             indices.put(name, indices.size());
-        var backend = new LucioraPipeline(owner, prepared, pipeline, indices,
+        var backend = new LucioraPipeline(owner, prepared, pipeline, indices, subpass,
             onRelease == null ? null : value -> onRelease.accept(pipeline, value));
         if (onRegister != null)
             onRegister.accept(pipeline, backend);
@@ -133,6 +150,8 @@ final class LucioraPipeline implements BackendRenderPipeline {
 
     private void destroyNative() {
         owner.destroyPipeline(handle);
+        if (hdrUiHandle != 0)
+            owner.destroyPipeline(hdrUiHandle);
         if (instancedHandle != 0)
             owner.destroyPipeline(instancedHandle);
     }

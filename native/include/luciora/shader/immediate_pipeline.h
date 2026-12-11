@@ -9,17 +9,11 @@
 #include <luciora/abi/resource_handles.h>
 
 namespace luciora {
-enum class OverlayBlend { None,
-                          Coverage,
-                          Attenuate,
-                          CrosshairMask };
-
 struct RasterPassTargets {
     std::span<const radray::gpu::TextureFormat> Formats;
     bool World{};
     uint32_t Width{}, Height{};
-    OverlayBlend Overlay{};
-    bool LinearWorld{};
+    const radray::gpu::TiledStageTarget* Stage{};
 };
 
 class ImmediatePipeline final {
@@ -30,11 +24,12 @@ public:
         SrpShaderLibrary& library);
 
     bool Accepts(const RasterPassTargets& targets) const noexcept;
-    ImmediatePipeline* SelectWorldMode(std::string_view mode, lc_world_draw_origin origin);
-    std::string_view LightMode() const noexcept;
+    ImmediatePipeline* SelectVanillaPass(lc_world_draw_origin origin);
+    ImmediatePipeline* SelectUrpPass();
     radray::gpu::GraphicsPipelineState* Resolve(radray::gpu::TextureFormat depthFormat, const RasterPassTargets& targets, bool compactTerrain = false);
 
-    ImmediatePipeline* LinearWorldProgram();
+    ImmediatePipeline* SelectStage(const RasterPassTargets& targets);
+    bool Prewarm();
     bool ResolveProgram();
     bool SupportsResidentTerrain() const noexcept;
     bool UsesTerrainDrawIds() const noexcept;
@@ -44,19 +39,25 @@ public:
 
 private:
     SrpShaderLibrary* _library{};
-    static constexpr uint64_t kLinearWorld = uint64_t{1} << 31;
+    const SrpPassStateTemplate* _state{};
+    ImmediatePipeline* SelectWorldPass(std::string_view mode, bool remap);
     uint64_t _material{}, _mask{};
-    radray::unique_ptr<ImmediatePipeline> _linearWorld;
+    radray::string _sourceMode;
+    std::optional<radray::gpu::TiledStageTarget> _compatible;
+    radray::unique_ptr<ImmediatePipeline> _local;
+    bool _pixelLocal{};
     radray::string _mode, _variant;
     radray::unique_ptr<RasterProgram> _materialProgram;
     radray::map<radray::string, radray::unique_ptr<ImmediatePipeline>, std::less<>> _worldPrograms;
     struct CachedState {
+        std::optional<radray::gpu::TiledStageTarget> Stage;
         bool CompactTerrain{};
-        OverlayBlend Overlay{};
         radray::gpu::TextureFormat Depth;
         radray::InlineVector<radray::gpu::TextureFormat, 2> Colors;
         radray::gpu::GraphicsPipelineState* State;
     };
+    uint64_t _worldRevision{};
+    radray::InlineVector<CachedState, 2> _worldStates;
     radray::InlineVector<CachedState, 2> _states;
     radray::GraphicsPsoKey _materialKey;
 };

@@ -14,12 +14,15 @@ import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.blaze3d.resource.RenderTargetDescriptor;
 import com.mojang.blaze3d.resource.ResourceHandle;
 import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.device.GpuDeviceLossException;
 import com.mojang.renderpearl.api.device.GpuSurface;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.backend.api.GpuDeviceBackend;
 import dev.luciora.client.config.LucioraConfig.PresentationLatency;
 import dev.luciora.client.pipeline.WorldFrameGraph;
+import dev.luciora.client.pipeline.WorldOitCollector;
+import dev.luciora.client.renderpearl.WorldFrameData;
 import dev.luciora.client.renderpearl.CommandTape;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.renderpearl.TerrainTestPass;
@@ -38,6 +41,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
@@ -113,7 +117,8 @@ class NativeSurfaceFailureTest {
         }
     }
 
-    private static void worldAttachments(LucioraGpuDevice device, int width) {
+    private static void worldAttachments(LucioraGpuDevice device, RenderPassDescriptor main) {
+        int width = main.renderArea().width();
         var graph = new FrameGraphBuilder();
         var world = new WorldFrameGraph(graph);
         var before = graph.addPass("before");
@@ -128,22 +133,20 @@ class NativeSurfaceFailureTest {
             var properties = new RenderTargetDescriptor.TextureProperties(new Vector4f(), depth ? GpuFormat.D32_FLOAT : GpuFormat.RGBA8_UNORM);
             var desc = new RenderTargetDescriptor(width, 4, depth ? null : properties, depth ? properties : null);
             var handle = graph.createInternal(name, desc);
-            world.offerAttachment(handle, desc, name, device);
+            world.offerLayout(handle, desc, name);
             attachments.add(stage.readsAndWrites(handle));
         }
         stage.executes(() -> {
-            var tape = device.currentBatch();
             assertTrue(attachments.get(2).get() != attachments.get(3).get());
             for (var handle : attachments) {
                 var target = handle.get();
                 var color = target.getColorTexture();
-                var texture = (NativeTexture)(color == null ? target.getDepthTexture() : color);
-                var region = new CommandTape.Region(texture, 0, 0, 0, 0, width, 4);
-                if (color != null)
-                    tape.clearColor(region, 0, 0, 0, 0);
-                else
-                    tape.clearDepth(region, 1);
+                var texture = color == null ? target.getDepthTexture() : color;
+                assertTrue(texture instanceof WorldFrameData.StageView);
+                assertEquals(width, texture.getWidth(0));
             }
+            device.recordWorldNode(main, null, WorldOitCollector.view(new Matrix4f(), 2),
+                                   WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {});
         });
         graph.execute(GraphicsResourceAllocator.UNPOOLED, new FrameGraphBuilder.Inspector() {
             @Override
@@ -164,7 +167,15 @@ class NativeSurfaceFailureTest {
             try (var runtime = env.createRuntime(d.bindings); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
                  var device = new LucioraGpuDevice(runtime, renderer, true, directory); var surface = device.createSurface(window.handle, () -> window.iconified, device.getDeviceInfo().features().dxgiSurface());
                  var texture = device.createTexture("output", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 8, 4, 1, 1);
-                 var view = device.createTextureView(texture)) {
+                 var view = device.createTextureView(texture);
+                 var depth = device.createTexture("depth", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, 8, 4, 1, 1);
+                 var depthView = device.createTextureView(depth);
+                 var largeColor = device.createTexture("resized", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.RGBA8_UNORM, 12, 4, 1, 1);
+                 var largeDepth = device.createTexture("resized depth", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, 12, 4, 1, 1);
+                 var largeView = device.createTextureView(largeColor);
+                 var largeDepthView = device.createTextureView(largeDepth)) {
+                var main = new TestRenderTarget(() -> "world").withColorAttachment(view).withDepthAttachment(depthView).build();
+                var resized = new TestRenderTarget(() -> "resized world").withColorAttachment(largeView).withDepthAttachment(largeDepthView).build();
                 var encoder = device.createCommandEncoder();
                 var region = new CommandTape.Region((NativeTexture)texture, 0, 0, 0, 0, 8, 4);
                 surface.configure(CONFIG);
@@ -193,12 +204,12 @@ class NativeSurfaceFailureTest {
                 var slots = Collections.newSetFromMap(new IdentityHashMap<>());
                 var storage = CommandTape.class.getDeclaredField("storage");
                 storage.setAccessible(true);
-                worldAttachments(device, 8);
+                worldAttachments(device, main);
                 encoder.submit();
                 renderer.flush();
                 d.calls.clear();
                 for (int i = 0; i < 64; ++i) {
-                    worldAttachments(device, 8);
+                    worldAttachments(device, main);
                     slots.add(storage.get(device.currentBatch()));
                     surface.configure(CONFIG);
                     surface.acquireNextTexture();
@@ -234,7 +245,7 @@ class NativeSurfaceFailureTest {
                 surface.configure(new GpuSurface.Configuration(64, 32, GpuSurface.PresentMode.FIFO));
                 for (int frame = 0; frame < 8; ++frame) {
                     device.paceBeforeInput();
-                    worldAttachments(device, 8);
+                    worldAttachments(device, main);
                     surface.acquireNextTexture();
                     surface.blitFromTexture(encoder, view);
                     encoder.submit();
@@ -284,13 +295,14 @@ class NativeSurfaceFailureTest {
                 device.paceBeforeInput();
                 window.iconified = false;
                 assertTrue(d.calls.isEmpty());
-                worldAttachments(device, 12);
+                worldAttachments(device, resized);
                 encoder.submit();
                 renderer.flush();
-                assertEquals(7, d.calls.getOrDefault("lc_create_texture", 0));
-                assertEquals(7, d.calls.getOrDefault("lc_destroy_texture", 0));
+                // Even the first frame at a new size owns all transient OIT attachments inside RDG.
+                assertEquals(0, d.calls.getOrDefault("lc_create_texture", 0));
+                assertEquals(0, d.calls.getOrDefault("lc_destroy_texture", 0));
                 d.calls.clear();
-                worldAttachments(device, 12);
+                worldAttachments(device, resized);
                 encoder.submit();
                 assertEquals(Map.of("lc_submit_frame", 1), d.calls);
                 renderer.flush();
@@ -304,7 +316,7 @@ class NativeSurfaceFailureTest {
         var payload = NativeTestSupport.locate(directory);
         try (var env = new NativeEnvironment(payload, api, NativeTestSupport.validation(), true, NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var device = new LucioraGpuDevice(runtime, renderer, true);
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory);
              var image = renderer.createTexture(4, 2, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK)) {
             var backend = LucioraGpuDevice.class.getDeclaredField("backend");
             backend.setAccessible(true);
@@ -332,7 +344,7 @@ class NativeSurfaceFailureTest {
     void closingWindowCancelsOnlyUnsubmittedBlit(NativeEnvironment.Backend api) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var window = new NativeWindowSurfaceTest.Window(); var device = new LucioraGpuDevice(runtime, renderer, true);
+             var window = new NativeWindowSurfaceTest.Window(); var device = new LucioraGpuDevice(runtime, renderer, true, directory);
              var old = device.createSurface(window.handle, () -> false, device.getDeviceInfo().features().dxgiSurface());
              var replacement = device.createSurface(window.handle, () -> false, device.getDeviceInfo().features().dxgiSurface());
              var source = device.createTexture("source", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 4, 2, 1, 1);
@@ -371,7 +383,7 @@ class NativeSurfaceFailureTest {
                 d.status = d.flags = 0;
                 d.failBeforeSubmit = d.loseOnWait = false;
                 try (var runtime = env.createRuntime(d.bindings); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-                     var device = new LucioraGpuDevice(runtime, renderer, true);
+                     var device = new LucioraGpuDevice(runtime, renderer, true, directory);
                      var surface = device.createSurface(window.handle, () -> false, device.getDeviceInfo().features().dxgiSurface());
                      var texture = device.createTexture("display", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 8, 4, 1, 1);
                      var view = device.createTextureView(texture)) {

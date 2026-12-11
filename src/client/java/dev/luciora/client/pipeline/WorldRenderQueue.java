@@ -2,6 +2,7 @@ package dev.luciora.client.pipeline;
 
 import com.mojang.renderpearl.api.commands.RenderPass;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
+import dev.luciora.client.renderpearl.WorldFrameData;
 import net.minecraft.client.renderer.oit.OitStage;
 
 /** Identifies the queues collected from Minecraft world callbacks. */
@@ -16,7 +17,8 @@ public enum WorldRenderQueue {
     WATER_MASK(390),
     OUTLINE(700),
     SEE_THROUGH(710),
-    ALWAYS_ON_TOP(720);
+    ALWAYS_ON_TOP(720),
+    VIEW_MODEL(WorldFrameData.VIEW_MODEL_QUEUE);
 
     private final int queue, stageOffset;
 

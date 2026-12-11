@@ -21,6 +21,10 @@ struct TerrainSubmitParams {
     std::span<radray::gpu::ShaderParameterSet* const> ParameterSets{};
     radray::RDGBufferSlice InstanceSlice{};
     radray::RDGBufferSlice IndirectSlice{};
+    std::span<radray::gpu::ShaderParameterSet* const> PackedSets{};
+    uint32_t PackedGroup{};
+    std::span<const radray::byte> Push{};
+    uint32_t PushId{};
     bool UseIndirect{};
     bool SupportsIndirectFirstInstance{};
     uint32_t MaxDrawIndirectCount{1};
@@ -34,7 +38,7 @@ bool SubmitTerrainDrawBatches(
 
 class TerrainView final {
 public:
-    radray::RDGBufferHandle Constants(radray::RDGBuilder& graph, uint32_t width, uint32_t height, bool linearWorld);
+    radray::RDGBufferHandle Parameters(radray::RDGBuilder& graph, uint32_t width, uint32_t height);
     void Import(radray::RDGBuilder& graph);
 
     TerrainViewDrawData* Draws{};
@@ -51,7 +55,6 @@ public:
     uint32_t IndirectLimit{};
     uint32_t AtlasWidth{};
     uint32_t AtlasHeight{};
-    bool LinearConstants{};
 };
 
 class ShaderResourceBindings;
@@ -66,10 +69,11 @@ public:
     };
 
     bool Decode(std::pmr::memory_resource& memory, const lc_world_terrain& terrain, uint32_t stage,
-                std::span<const lc_world_target> inputs, std::span<TerrainView> views, lc_renderer* owner,
+                std::span<TerrainView> views, lc_renderer* owner,
                 const RasterPassTargets& targets, const radray::Rect& area, ImmediatePipeline* selected = nullptr);
     void Import(radray::RDGBuilder& graph, FrameTextureImports& imports);
-    void Declare(radray::RDGRasterPassBuilder& pass) const;
+    template <class Builder>
+    void Declare(Builder& pass) const;
     bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth);
     bool Record(radray::gpu::GraphicsCommandEncoder& enc) const;
 
@@ -77,21 +81,21 @@ public:
     ShaderResourceBindings* Compat{};
     std::span<radray::RDGBufferHandle> VertexReads;
     std::span<radray::RDGBufferHandle> IndexReads;
+    std::span<radray::RDGBufferHandle> PackedReads;
+    std::span<radray::gpu::ShaderParameterSet*> PackedSets;
     radray::gpu::GraphicsPipelineState* RegularPipeline{};
     radray::gpu::GraphicsPipelineState* CompactPipeline{};
     uint32_t Stage{};
     radray::Rect Scissor{};
-    radray::array<const lc_texture*, 3> Sources{};
-    radray::array<uint32_t, 3> Mips{};
-    radray::array<radray::RDGTextureHandle, 3> Reads;
-    radray::RDGBufferHandle FrameConstants;
+    const radray::gpu::TiledStageTarget* Tiled{};
+    radray::RDGBufferHandle TerrainConstants, PerView;
+    uint32_t RenderWidth{}, RenderHeight{};
     radray::RDGBufferHandle InstanceInput, QuadInput;
     radray::array<MaterialBinding, 2> Materials;
     radray::RDGBufferSlice InstanceSlice{};
     radray::RDGBufferSlice IndirectSlice{};
     radray::array<radray::gpu::ShaderParameterSet*, 3> ParameterSets{};
     bool Active{};
-    bool LinearWorld{};
 
 private:
     std::span<const radray::gpu::TextureFormat> _colors;

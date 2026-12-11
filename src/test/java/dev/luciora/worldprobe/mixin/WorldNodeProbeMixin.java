@@ -1,14 +1,12 @@
 package dev.luciora.worldprobe.mixin;
 
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
-import com.mojang.renderpearl.api.textures.GpuTexture;
-import dev.luciora.client.pipeline.WorldAttachment;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.luciora.client.pipeline.WorldViewState;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.renderpearl.WorldFrameData;
 import dev.luciora.worldprobe.WorldIntegrationProbe;
 import java.lang.foreign.MemorySegment;
-import java.util.Map;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.gen.Accessor;
@@ -21,9 +19,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(value = LucioraGpuDevice.class, remap = false)
 abstract class WorldNodeProbeMixin {
     @Inject(method = "recordWorldNode", at = @At("HEAD"))
-    private void lucioraProbe$inspect(RenderPassDescriptor main, Map<WorldAttachment, GpuTexture> attachments,
+    private void lucioraProbe$inspect(RenderPassDescriptor main, GpuTextureView outline,
                                       WorldFrameData view, int flags, Runnable stages, CallbackInfo ci) {
-        WorldIntegrationProbe.world(main, attachments, (WorldViewState)view, flags);
+        WorldIntegrationProbe.world(main, (WorldViewState)view, flags);
     }
 }
 

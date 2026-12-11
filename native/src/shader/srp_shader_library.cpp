@@ -117,7 +117,30 @@ SrpShaderLibrary::SrpShaderLibrary(radray::DeviceContext& device)
     : _device(device.GetDevice()),
       // D3D12 starts with an empty driver library. The runtime PSO cache already retains every state created here.
       _nativeCache(_device.GetBackend() == radray::gpu::GpuBackend::D3D12 ? nullptr : device.GetPipelineCache()),
-      _layouts(_device), _pipelines(_device, _assets, _layouts, _nativeCache) {}
+      _assets(radray::make_shared<radray::AssetManager>()),
+      _layouts(_device), _pipelines(_device, *_assets, _layouts, _nativeCache) {}
+
+SrpShaderLibrary::SrpShaderLibrary(const SrpShaderLibrary& session, WorldTag)
+    : _device(session._device), _nativeCache(session._nativeCache), _world(true),
+      _assets(session._assets), _layouts(_device), _pipelines(_device, *_assets, _layouts, _nativeCache),
+      _defaults(session._defaults), _materials(session._materials) {}
+
+radray::unique_ptr<SrpShaderLibrary> SrpShaderLibrary::CreateWorldLibrary() const {
+    return radray::unique_ptr<SrpShaderLibrary>(new SrpShaderLibrary(*this, WorldTag{}));
+}
+
+void SrpShaderLibrary::ActivateWorldLibrary(SrpShaderLibrary& world) noexcept {
+    _activeWorld = &world;
+    ++_worldRevision;
+}
+
+SrpShaderLibrary& SrpShaderLibrary::WorldLibrary() noexcept {
+    return _activeWorld ? *_activeWorld : *this;
+}
+
+uint64_t SrpShaderLibrary::WorldRevision() const noexcept {
+    return _worldRevision;
+}
 
 radray::shared_ptr<const SrpShaderLibrary::CompiledPack> SrpShaderLibrary::ResolvePack(const radray::shared_ptr<SrpPackSource>& source) {
     for (const auto& compiled : _packs)
@@ -137,9 +160,13 @@ radray::shared_ptr<const SrpShaderLibrary::CompiledPack> SrpShaderLibrary::Resol
     }
     radray::vector<radray::AssetRef<radray::ShaderAsset>> shaders;
     for (const auto& family : families) {
+        if (family.Stages.empty()) {
+            shaders.emplace_back();
+            continue;
+        }
         auto asset = radray::ShaderAsset::Create(_device, family);
         if (!asset) return {};
-        shaders.push_back(_assets.Emplace(std::move(*asset)));
+        shaders.push_back(_assets->Emplace(std::move(*asset)));
         if (!shaders.back()) return {};
     }
     auto compiled = radray::make_shared<CompiledPack>();
@@ -153,8 +180,11 @@ radray::shared_ptr<const SrpShaderLibrary::CompiledPack> SrpShaderLibrary::Resol
         }
         const auto bases = shader.Tags.find("luciora:draw_bases");
         const bool usesDrawBases = bases != shader.Tags.end() && bases->second == "d3d12";
-        for (const auto& pass : shader.Passes)
-            material.Passes.push_back({pass.LightMode, pass.KeywordMask, pass.RenderState, shaders[pass.Family], {}, usesDrawBases});
+        for (const auto& pass : shader.Passes) {
+            auto state = SrpPassStateTemplate::Parse(pass.RenderState, pack.Families[pass.Family]);
+            if (!state) return {};
+            material.Passes.push_back({pass.LightMode, pass.KeywordMask, std::move(*state), shaders[pass.Family], {}, usesDrawBases, pass.PixelLocalFamily >= 0 ? shaders[pass.PixelLocalFamily] : radray::AssetRef<radray::ShaderAsset>{}, {}});
+        }
         if (!compiled->Materials.emplace(shader.Id, std::move(material)).second) return {};
     }
     _packs.push_back(compiled);
@@ -169,6 +199,10 @@ bool SrpShaderLibrary::LoadDefaults(const radray::shared_ptr<SrpPackSource>& sou
 }
 
 const MaterialArchetype* SrpShaderLibrary::Builtin(std::string_view shader) const noexcept {
+    if (_world) {
+        auto current = _materials.find(shader);
+        if (current != _materials.end()) return current->second.get();
+    }
     if (!_defaults) return nullptr;
     const auto found = _defaults->Materials.find(shader);
     return found == _defaults->Materials.end() ? nullptr : &found->second;
@@ -183,7 +217,7 @@ bool SrpShaderLibrary::HasOutputSizes(const radray::shader::ShaderFamilyLayoutDe
 
 const SrpShaderLibrary::FullscreenPass* SrpShaderLibrary::Fullscreen(
     const SrpMaterialPass& pass, uint32_t variant, radray::gpu::TextureFormat format, radray::gpu::TextureFormat second) {
-    const auto id = std::tuple{pass.Shader.GetHandle().Untyped(), variant, format, second};
+    const auto id = std::tuple{pass.Shader.GetHandle().Untyped(), variant, format, second, pass.LightMode, pass.KeywordMask};
     if (auto it = _fullscreen.find(id); it != _fullscreen.end()) {
 #ifdef RADRAY_ENABLE_PROFILER
         static uint64_t hits = 0;
@@ -210,11 +244,7 @@ const SrpShaderLibrary::FullscreenPass* SrpShaderLibrary::Fullscreen(
     key.Primitive.Cull = radray::gpu::CullMode::None;
     key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(format));
     if (second != radray::gpu::TextureFormat::UNKNOWN) key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(second));
-    if (pass.LightMode == "luciora:hdr_crosshair") {
-        using radray::gpu::BlendFactor;
-        const radray::gpu::BlendComponent over{BlendFactor::One, BlendFactor::OneMinusSrcAlpha, radray::gpu::BlendOperation::Add};
-        key.ColorTargets.front().Blend = radray::gpu::BlendState{over, over};
-    }
+    if (!pass.State.Apply(key.Primitive, key.DepthStencil, key.ColorTargets)) return nullptr;
     result.Pipeline = Graphics(key).Get();
     if (!result.Pipeline) return nullptr;
     const auto& shared = asset.GetFamilyDesc().SharedLayout;
@@ -251,13 +281,17 @@ bool SrpShaderLibrary::Replace(std::span<const radray::shared_ptr<SrpPackSource>
     return true;
 }
 
-void SrpShaderLibrary::Apply(std::span<const MaterialChange> changes, radray::FrameSlot& slot) {
+bool SrpShaderLibrary::Publish(std::span<const MaterialChange> changes, const std::function<bool()>& rebuildWorld) {
     for (const auto& change : changes) {
         if (const auto* mount = std::get_if<MountShaderPacks>(&change)) {
-            if (Replace(mount->Packs))
+            auto previous = std::move(_materials);
+            if (Replace(mount->Packs) && (!rebuildWorld || rebuildWorld())) {
                 _generation = mount->Generation;
-            else
+            } else {
+                _materials = std::move(previous);
                 RADRAY_ERR_LOG("Could not materialize reloaded shader packs; retaining previous shader library");
+                return false;
+            }
         } else if (const auto* add = std::get_if<RegisterMaterial>(&change)) {
             auto material = _materials.find(add->Shader);
             if (add->Generation == _generation && material != _materials.end()) {
@@ -283,20 +317,30 @@ void SrpShaderLibrary::Apply(std::span<const MaterialChange> changes, radray::Fr
             _registered.erase(std::get<ReleaseMaterial>(change).Handle);
         }
     }
+    return true;
+}
+
+void SrpShaderLibrary::Apply(std::span<const MaterialChange> changes, radray::FrameSlot& slot) {
+    if (!Publish(changes)) return;
     std::erase_if(_packs, [](const auto& pack) { return pack->Source.expired(); });
-    if (_assets.HasPendingGarbage()) {
+    if (_assets->HasPendingGarbage()) {
         auto* retired = slot.Emplace<radray::AssetGarbageBatch>();
-        _assets.CollectGarbage(*retired);
-        std::erase_if(_fullscreen, [&](const auto& item) { return !_assets.GetRevision(std::get<0>(item.first)); });
-        _pipelines.RetireInvalidated(slot);
-        for (auto it = _customGraphicsPipelines.begin(); it != _customGraphicsPipelines.end();) {
-            if (_assets.GetRevision(it->first)) {
-                ++it;
-                continue;
-            }
-            for (auto& pso : it->second) slot.Emplace<CustomGraphicsPipeline>(std::move(pso));
-            it = _customGraphicsPipelines.erase(it);
+        _assets->CollectGarbage(*retired);
+        RetireInvalidated(slot);
+        if (_activeWorld) _activeWorld->RetireInvalidated(slot);
+    }
+}
+
+void SrpShaderLibrary::RetireInvalidated(radray::FrameSlot& slot) {
+    std::erase_if(_fullscreen, [&](const auto& item) { return !_assets->GetRevision(std::get<0>(item.first)); });
+    _pipelines.RetireInvalidated(slot);
+    for (auto it = _customGraphicsPipelines.begin(); it != _customGraphicsPipelines.end();) {
+        if (_assets->GetRevision(it->first)) {
+            ++it;
+            continue;
         }
+        for (auto& pso : it->second) slot.Emplace<CustomGraphicsPipeline>(std::move(pso));
+        it = _customGraphicsPipelines.erase(it);
     }
 }
 
@@ -321,12 +365,13 @@ const SrpMaterialPass* SrpShaderLibrary::Find(uint64_t handle, std::string_view 
     return material ? material->Find(lightMode, mask) : nullptr;
 }
 
-radray::Nullable<radray::shared_ptr<radray::GpuPipelineLayout>> SrpShaderLibrary::Layout(const SrpMaterialPass& pass, uint32_t variant) {
-    const auto& shader = *pass.Shader.Get();
+radray::Nullable<radray::shared_ptr<radray::GpuPipelineLayout>> SrpShaderLibrary::Layout(const SrpMaterialPass& pass, uint32_t variant, bool pixelLocal) {
+    const auto& shader = *(pixelLocal ? pass.PixelLocalShader : pass.Shader).Get();
+    auto& layouts = pixelLocal ? pass.PixelLocalLayouts : pass.VariantLayouts;
     const auto iface = shader.GetVariantInterface(variant);
     if (!iface) return nullptr;
-    if (pass.VariantLayouts.empty()) pass.VariantLayouts.resize(shader.GetFamilyDesc().Variants.size());
-    auto& cached = pass.VariantLayouts[variant];
+    if (layouts.empty()) layouts.resize(shader.GetFamilyDesc().Variants.size());
+    auto& cached = layouts[variant];
     if (cached) {
 #ifdef RADRAY_ENABLE_PROFILER
         static uint64_t hits = 0;
@@ -355,11 +400,14 @@ radray::Nullable<radray::shared_ptr<radray::GpuPipelineLayout>> SrpShaderLibrary
     return cached;
 }
 
-radray::Nullable<radray::gpu::GraphicsPipelineState*> SrpShaderLibrary::Graphics(const radray::GraphicsPsoKey& key) {
-    auto id = key.Shader.Untyped();
+radray::Nullable<radray::gpu::GraphicsPipelineState*> SrpShaderLibrary::Graphics(const radray::GraphicsPsoKey& key, const radray::gpu::TiledStageTarget* target) {
+    const bool native = target && target->Layout->IsNativeTiled();
+    const auto* local = native && key.PixelLocalVariant ? &*key.PixelLocalVariant : nullptr;
+    const auto handle = local ? local->Shader : key.Shader;
+    auto id = handle.Untyped();
     if (auto bucket = _customGraphicsPipelines.find(id); bucket != _customGraphicsPipelines.end()) {
         for (const auto& pipeline : bucket->second)
-            if (pipeline.Key == key) {
+            if (pipeline.Key == key && bool(pipeline.Target) == native && (!native || *pipeline.Target == *target)) {
 #ifdef RADRAY_ENABLE_PROFILER
                 static uint64_t customHits = 0;
                 RADRAY_PROFILE_PLOT("Luciora.Shader.CustomGraphicsCacheHits", double(++customHits));
@@ -367,7 +415,7 @@ radray::Nullable<radray::gpu::GraphicsPipelineState*> SrpShaderLibrary::Graphics
                 return pipeline.State.get();
             }
     }
-    if (auto exact = _pipelines.AcquireGraphics(key)) {
+    if (auto exact = target ? _pipelines.AcquireGraphics(key, *target) : _pipelines.AcquireGraphics(key)) {
 #ifdef RADRAY_ENABLE_PROFILER
         static uint64_t psoSuccesses = 0;
         RADRAY_PROFILE_PLOT("Luciora.Shader.GraphicsPsoAcquireSuccess", double(++psoSuccesses));
@@ -378,9 +426,11 @@ radray::Nullable<radray::gpu::GraphicsPipelineState*> SrpShaderLibrary::Graphics
     static uint64_t psoFailures = 0;
     RADRAY_PROFILE_PLOT("Luciora.Shader.GraphicsPsoAcquireFailure", double(++psoFailures));
 #endif
-    const auto shader = _assets.Get(key.Shader);
-    if (!shader || !key.ExplicitLayout) return nullptr;
-    const auto iface = shader->GetVariantInterface(key.Variant);
+    const auto shader = _assets->Get(handle);
+    const auto& layout = local ? local->ExplicitLayout : key.ExplicitLayout;
+    const auto variant = local ? local->Variant : key.Variant;
+    if (!shader || !layout) return nullptr;
+    const auto iface = shader->GetVariantInterface(variant);
     if (!iface) return nullptr;
     const radray::VertexInput mesh{key.VertexLayouts, key.VertexAttributes, {}};
     auto inputs = iface->VertexInputs;
@@ -399,10 +449,11 @@ radray::Nullable<radray::gpu::GraphicsPipelineState*> SrpShaderLibrary::Graphics
     }
     radray::ResolvedVertexInputState vertices;
     if (!widened || !radray::ResolveVertexInputState(mesh, inputs, vertices)) return nullptr;
-    auto state = _device.CreateGraphicsPipelineState({.PipelineLayout = &key.ExplicitLayout->GetLayout(), .VS = shader->GetStage(key.Variant, radray::gpu::ShaderStage::Vertex), .PS = key.EnablePixelStage ? shader->GetStage(key.Variant, radray::gpu::ShaderStage::Pixel) : std::nullopt, .VertexInput = {vertices.Layouts, vertices.Attributes}, .Primitive = key.Primitive, .DepthStencil = key.DepthStencil, .MultiSample = key.MultiSample, .ColorTargets = key.ColorTargets, .Cache = _nativeCache}).Release();
+    radray::gpu::GraphicsPipelineStateDescriptor desc{.PipelineLayout = &layout->GetLayout(), .VS = shader->GetStage(variant, radray::gpu::ShaderStage::Vertex), .PS = key.EnablePixelStage ? shader->GetStage(variant, radray::gpu::ShaderStage::Pixel) : std::nullopt, .VertexInput = {vertices.Layouts, vertices.Attributes}, .Primitive = key.Primitive, .DepthStencil = key.DepthStencil, .MultiSample = key.MultiSample, .ColorTargets = key.ColorTargets, .Cache = _nativeCache};
+    auto state = (native ? target->Layout->CreatePipeline(desc, target->Index) : _device.CreateGraphicsPipelineState(desc)).Release();
     if (!state) return nullptr;
     auto* result = state.get();
-    _customGraphicsPipelines[id].push_back({key, std::move(state)});
+    _customGraphicsPipelines[id].push_back({key, native ? std::optional{*target} : std::nullopt, std::move(state)});
 #ifdef RADRAY_ENABLE_PROFILER
     static uint64_t customCreates = 0;
     RADRAY_PROFILE_PLOT("Luciora.Shader.CustomGraphicsCreated", double(++customCreates));

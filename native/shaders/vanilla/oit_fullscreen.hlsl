@@ -1,4 +1,5 @@
-#include <core/platform.hlsli>
+#include <core/pixel_local.hlsli>
+#define LC_INPUT_REGISTER(reg) reg, space1
 #pragma radray_keyword_group OPERATION "BLIT_COLOR" "BLIT_SCREEN" "INTEGRATE_DEPTH" "CULL_BOUNDS" "COMPOSITE"
 #define BLIT_COLOR 0
 #define BLIT_SCREEN 1
@@ -6,16 +7,17 @@
 #define CULL_BOUNDS 3
 #define COMPOSITE 4
 #include "common/mc_screenquad.hlsli"
+#include "common/oit_composite.hlsli"
 #if OPERATION == COMPOSITE
 #include "common/oit_bins.hlsli"
 #endif
 
 VK_BINDING(0, 1) Texture2D<float4> InSampler : register(t0, space1);
 VK_BINDING(1, 1) SamplerState InSamplerState : register(s1, space1);
-VK_BINDING(2, 1) Texture2D<float4> DepthBoundsSampler : register(t2, space1);
-VK_BINDING(3, 1) Texture2D<float4> AccumulateSampler : register(t3, space1);
-VK_BINDING(4, 1) Texture2D<float4> Bins0 : register(t4, space1);
-VK_BINDING(5, 1) Texture2D<float4> Bins1 : register(t5, space1);
+VK_BINDING(2, 1) RR_PIXEL_LOCAL(float4, DepthBoundsSampler, 0, LC_INPUT_REGISTER(t2));
+VK_BINDING(3, 1) RR_PIXEL_LOCAL(float4, AccumulateSampler, 1, LC_INPUT_REGISTER(t3));
+VK_BINDING(4, 1) RR_PIXEL_LOCAL(float4, Bins0, 2, LC_INPUT_REGISTER(t4));
+VK_BINDING(5, 1) RR_PIXEL_LOCAL(float4, Bins1, 3, LC_INPUT_REGISTER(t5));
 VK_BINDING(0, 2) cbuffer Projection : register(b0, space2) { column_major float4x4 ProjMat; };
 
 struct ScreenPixel { float4 position : SV_Position; VK_LOCATION(0) float2 uv : TEXCOORD0; };
@@ -38,7 +40,7 @@ struct ScreenResult {
 ScreenResult PSMain(ScreenPixel input) {
     ScreenResult output;
 #if OPERATION == BLIT_COLOR
-    output.color = DepthBoundsSampler.Load(int3(input.position.xy, 0));
+    output.color = RR_LOAD_PIXEL_LOCAL(DepthBoundsSampler, int3(input.position.xy, 0));
 #elif OPERATION == BLIT_SCREEN
     output.color = InSampler.Sample(InSamplerState, input.uv);
 #elif OPERATION == INTEGRATE_DEPTH
@@ -46,20 +48,17 @@ ScreenResult PSMain(ScreenPixel input) {
     if (output.depth == 0) discard;
 #else
     int3 pixel = int3(input.position.xy, 0);
-    float4 bounds = DepthBoundsSampler.Load(pixel);
+    float4 bounds = RR_LOAD_PIXEL_LOCAL(DepthBoundsSampler, pixel);
 #if OPERATION == CULL_BOUNDS
-    float opaqueDepth = ProjMat[2][3] / (bounds.a + ProjMat[2][2]);
-    output.color = float4(bounds.r, min(bounds.g, opaqueDepth), bounds.ba);
+    output.color = lcCullBounds(bounds, ProjMat);
     output.depth = bounds.a;
 #else
-    float4 accumulated = AccumulateSampler.Load(pixel);
-    float transmittance = clamp(exp(-Bins1.Load(pixel).w), 0.0001, 1);
-    float coverage = 1 - (transmittance < 0.02 ? 0 : transmittance);
-    if (coverage < 0.00001 && dot(accumulated.rgb, float3(1, 1, 1)) < 0.00001) discard;
-    float normalization = accumulated.a > 0.00001 ? coverage / accumulated.a : 1;
-    output.color = float4(accumulated.rgb * normalization, coverage);
+    float4 accumulated = RR_LOAD_PIXEL_LOCAL(AccumulateSampler, pixel);
+    output.color = lcComposite(accumulated, RR_LOAD_PIXEL_LOCAL(Bins1, pixel).w);
     output.depth = bounds.b;
 #endif
 #endif
     return output;
 }
+
+#undef LC_INPUT_REGISTER

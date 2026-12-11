@@ -14,8 +14,8 @@ VK_BINDING(5, 2) cbuffer Globals : register(b5, space2) { float2 ScreenSize : pa
 #endif
 #if STROKE == POINT
 LC_DECLARE_POINT_PARAMS
-VK_BINDING(2, 3) ByteAddressBuffer LcPointIndices : register(t2, space3);
-VK_BINDING(3, 3) ByteAddressBuffer LcPointVertex0 : register(t3, space3);
+VK_BINDING(2, 3) Buffer<uint> LcPointIndices : register(t2, space3);
+VK_BINDING(3, 3) Buffer<uint> LcPointVertex0 : register(t3, space3);
 #else
 LC_DECLARE_STROKE_BASE
 #endif
@@ -45,14 +45,15 @@ Pixel VSMain(
 #if STROKE == POINT
     uint pointIndex = vertex / 6;
     uint address = lcParams[1].x + pointIndex * lcParams[1].y;
-    if (lcParams[1].y == 2) pointIndex = (LcPointIndices.Load(address & ~3u) >> ((address & 2u) * 8)) & 65535u;
-    else if (lcParams[1].y == 4) pointIndex = LcPointIndices.Load(address);
+    if (lcParams[1].y == 2) pointIndex = (LcPointIndices[address >> 2] >> ((address & 2u) * 8)) & 65535u;
+    else if (lcParams[1].y == 4) pointIndex = LcPointIndices[address >> 2];
     uint offset = lcParams[2].x + (pointIndex + lcParams[0].x) * 20;
     StrokeVertex input;
-    input.position = asfloat(LcPointVertex0.Load3(offset));
-    uint rgba = LcPointVertex0.Load(offset + 12);
+    offset >>= 2;
+    input.position = asfloat(uint3(LcPointVertex0[offset], LcPointVertex0[offset + 1], LcPointVertex0[offset + 2]));
+    uint rgba = LcPointVertex0[offset + 3];
     input.color = float4((rgba >> uint4(0,8,16,24)) & 255) / 255.0;
-    input.width = asfloat(LcPointVertex0.Load(offset + 16));
+    input.width = asfloat(LcPointVertex0[offset + 4]);
 #else
     vertex = lcStrokeVertex(vertex);
 #endif

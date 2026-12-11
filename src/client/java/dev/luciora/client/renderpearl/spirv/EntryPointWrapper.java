@@ -16,13 +16,9 @@ import static org.lwjgl.util.spvc.Spv.SpvOpBranch;
 import static org.lwjgl.util.spvc.Spv.SpvOpBranchConditional;
 import static org.lwjgl.util.spvc.Spv.SpvOpCompositeExtract;
 import static org.lwjgl.util.spvc.Spv.SpvOpConvertUToF;
-import static org.lwjgl.util.spvc.Spv.SpvOpExtInst;
-import static org.lwjgl.util.spvc.Spv.SpvOpFAdd;
-import static org.lwjgl.util.spvc.Spv.SpvOpFDiv;
 import static org.lwjgl.util.spvc.Spv.SpvOpFMul;
 import static org.lwjgl.util.spvc.Spv.SpvOpFNegate;
 import static org.lwjgl.util.spvc.Spv.SpvOpFOrdLessThan;
-import static org.lwjgl.util.spvc.Spv.SpvOpFOrdLessThanEqual;
 import static org.lwjgl.util.spvc.Spv.SpvOpFunction;
 import static org.lwjgl.util.spvc.Spv.SpvOpFunctionCall;
 import static org.lwjgl.util.spvc.Spv.SpvOpFunctionEnd;
@@ -150,25 +146,6 @@ final class EntryPointWrapper {
     void call() {
         op(SpvOpFunctionCall, voidType, original);
     }
-    void decodeDisplayOutput() {
-        final int glslPow = 26;
-        for (int output : m.globals(SpvStorageClassOutput)) {
-            if (m.decoration(output, -1, SpvDecorationLocation, -1) != 0)
-                continue;
-            var type = m.def(m.pointee(output));
-            if (type.op() != SpvOpTypeVector || type.get(1) != fp || type.get(2) < 3)
-                continue;
-            for (int channel = 0; channel < 3; ++channel) {
-                int ptr = op(SpvOpAccessChain, m.pointer(SpvStorageClassOutput, fp), output, u(channel));
-                int value = op(SpvOpLoad, fp, ptr);
-                int toe = op(SpvOpFDiv, fp, value, f(12.92f));
-                int base = op(SpvOpFDiv, fp, op(SpvOpFAdd, fp, value, f(0.055f)), f(1.055f));
-                int positive = op(SpvOpSelect, fp, op(SpvOpFOrdLessThan, bool, base, f(0)), f(0), base);
-                int curve = op(SpvOpExtInst, fp, m.glsl(), glslPow, positive, f(2.4f));
-                store(ptr, op(SpvOpSelect, fp, op(SpvOpFOrdLessThanEqual, bool, value, f(0.04045f)), toe, curve));
-            }
-        }
-    }
     void finish(boolean flip) {
         if (flip) {
             int position = builtin(m, SpvStorageClassOutput, SpvBuiltInPosition);
@@ -184,12 +161,12 @@ final class EntryPointWrapper {
     void resident(int vertex, int instance, int visibility, boolean dx) {
         if (visibility != 0) {
             int start = load(privatizeInput(visibility, uint));
-            int frame = uniform("LcTerrainFrame", 0, 0, 14);
-            int now = uniformWord(frame, 52), duration = uniformWord(frame, 53);
+            int frame = uniform("LcTerrainParams", 2, 63, 2);
+            int now = uniformWord(frame, 4), duration = uniformWord(frame, 5);
             int elapsed = op(SpvOpSelect, uint, op(SpvOpUGreaterThan, bool, now, start), op(SpvOpISub, uint, now, start), u(0));
             int done = op(SpvOpLogicalOr, bool, op(SpvOpIEqual, bool, start, u(0)), op(SpvOpIEqual, bool, now, u(0)));
             done = op(SpvOpLogicalOr, bool, done, op(SpvOpUGreaterThanEqual, bool, elapsed, duration));
-            int fraction = op(SpvOpFMul, fp, op(SpvOpConvertUToF, fp, elapsed), op(SpvOpBitcast, fp, uniformWord(frame, 54)));
+            int fraction = op(SpvOpFMul, fp, op(SpvOpConvertUToF, fp, elapsed), op(SpvOpBitcast, fp, uniformWord(frame, 6)));
             store(visibility, op(SpvOpSelect, fp, done, f(1), op(SpvOpSelect, fp, op(SpvOpFOrdLessThan, bool, fraction, f(1)), fraction, f(1))));
         }
         if (vertex == 0 && instance == 0)

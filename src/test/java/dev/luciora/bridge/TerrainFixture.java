@@ -9,7 +9,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class TerrainFixture extends NativeRenderer.Frame {
-    record Mesh(long id, byte[] vertices, int vertexCount, int layer) {}
+    record Mesh(long id, byte[] vertices, int vertexCount, int layer, boolean packed) {
+        Mesh(long id, byte[] vertices, int vertexCount, int layer) {
+            this(id, vertices, vertexCount, layer, false);
+        }
+    }
     record Index(long meshId, int[] values) {}
     record Visible(long mesh, int mask, int sortKey, int first, int count) {}
     record Instance(int x, int y, int z, int fadeStartMs) {}
@@ -25,7 +29,8 @@ final class TerrainFixture extends NativeRenderer.Frame {
         try {
             long bytes = 0;
             for (var mesh : meshes) {
-                var payload = new MeshPayload(epoch, ByteBuffer.wrap(mesh.vertices), mesh.layer, compactPositions);
+                var payload = mesh.packed ? MeshPayload.fromSection(epoch, ByteBuffer.wrap(mesh.vertices), mesh.vertexCount, 32, 128, mesh.layer)
+                                          : new MeshPayload(epoch, ByteBuffer.wrap(mesh.vertices), mesh.layer, compactPositions);
                 payloads.add(payload);
                 if (payload.vertexCount != mesh.vertexCount)
                     throw new IllegalArgumentException("Vertex count mismatch");

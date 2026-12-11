@@ -1,4 +1,5 @@
 #include <luciora/graph/resource_uploads.h>
+#include <luciora/graph/world_view_globals.h>
 #include <luciora/graph/frame_upload.h>
 
 #include <algorithm>
@@ -49,8 +50,8 @@ void CopyRegion(
                  pass.Copy.Destination = &context.Resolve(pass.Destination);
                  return true;
              })
-        .ReadTexture(source)
-        .WriteTexture(destination);
+        .ReadTexture(source, {from.ArrayLayer, 1, from.MipLevel, 1})
+        .WriteTexture(destination, {to.ArrayLayer, 1, to.MipLevel, 1});
 }
 
 radray::gpu::TextureFormat ToTextureFormat(lc_pixel_format format) noexcept {
@@ -109,6 +110,7 @@ radray::GpuTextureDescriptor DescribeSceneTexture(const lc_texture_desc& desc) {
     auto usage = radray::gpu::TextureUse::CopyDestination | radray::gpu::TextureUse::Resource;
     if (desc.flags & LC_TEXTURE_READBACK) usage |= radray::gpu::TextureUse::CopySource;
     if (desc.flags & LC_TEXTURE_ATTACHMENT) {
+        usage |= radray::gpu::TextureUse::PixelLocal;
         if (radray::gpu::IsDepthStencilFormat(format))
             usage |= radray::gpu::TextureUse::DepthStencilRead | radray::gpu::TextureUse::DepthStencilWrite | radray::gpu::TextureUse::CopySource;
         else
@@ -117,14 +119,12 @@ radray::GpuTextureDescriptor DescribeSceneTexture(const lc_texture_desc& desc) {
     return {.Dim = dimension, .Width = desc.width, .Height = desc.height, .ArrayLayers = desc.array_layers, .MipLevels = desc.mip_levels, .Format = format, .Usage = usage};
 }
 
-namespace {
 radray::gpu::TextureFormat SamplingFormat(radray::gpu::TextureFormat format, bool srgb) noexcept {
     using radray::gpu::TextureFormat;
     if (srgb && format == TextureFormat::RGBA8_UNORM) return TextureFormat::RGBA8_UNORM_SRGB;
     if (srgb && format == TextureFormat::BGRA8_UNORM) return TextureFormat::BGRA8_UNORM_SRGB;
     return format;
 }
-}  // namespace
 
 radray::gpu::TextureView* GetSamplingView(radray::RDGPrepareContext& ctx, const lc_texture& texture, radray::RDGTextureHandle handle,
                                           const lc_texture_sampling& sampling, bool arrayView, bool srgb) {
@@ -193,8 +193,10 @@ radray::gpu::Sampler* GetTextureSampler(radray::gpu::Device& device, uint32_t bi
 FrameTextureImports::FrameTextureImports(
     radray::RDGBuilder& graph, radray::FrameSlot& slot, const radray::gpu::DeviceLimits& limits)
     : _graph(graph), _slot(slot), _limits(limits), _drawBases(&slot.GetScratchMemoryResource()),
-      _cleared(&slot.GetScratchMemoryResource()), _local(&slot.GetScratchMemoryResource()),
+      _cleared(&slot.GetScratchMemoryResource()),
       _textureWrites(&slot.GetScratchMemoryResource()), _stableSamples(&slot.GetScratchMemoryResource()) {}
+
+radray::FrameSlot& FrameTextureImports::Slot() const noexcept { return _slot; }
 
 void FrameTextureImports::RegisterTextureWrite(const radray::GpuTexture* texture) {
     if (texture) _textureWrites.insert(texture);
@@ -203,7 +205,7 @@ void FrameTextureImports::RegisterTextureWrite(const radray::GpuTexture* texture
 radray::RDGTextureHandle FrameTextureImports::ImportSample(const lc_texture& texture) {
     auto* owner = texture.Texture.Get();
     if (!owner || (texture.Flags & (LC_TEXTURE_ATTACHMENT | LC_TEXTURE_READBACK)) ||
-        owner->GetSubmittedState() != radray::gpu::TextureState::ShaderRead || _textureWrites.contains(owner)) {
+        owner->GetSubmittedStates().UniformState() != radray::gpu::TextureSyncState::ShaderRead(radray::gpu::PipelineStage::VertexShader | radray::gpu::PipelineStage::PixelShader) || _textureWrites.contains(owner)) {
         return Import(&texture);
     }
     // These persistent images are already in the requested state on this queue. The tape and pending uploads account for every write.
@@ -215,27 +217,19 @@ radray::RDGTextureHandle FrameTextureImports::ImportSample(const lc_texture& tex
 }
 
 radray::RDGTextureHandle FrameTextureImports::Import(const lc_texture* texture, bool overwrite) {
-    if (texture->Texture) return Import(texture->Texture, overwrite);
-    auto [it, fresh] = _local.try_emplace(texture);
-    if (fresh) {
-        const auto& desc = texture->Desc;
-        it->second = _graph.CreateTexture({.Dim = desc.Dim, .Width = desc.Width, .Height = desc.Height, .DepthOrArraySize = 1, .MipLevels = 1, .SampleCount = 1, .Format = desc.Format, .Usage = desc.Usage});
-        if (!overwrite) {
-            if (radray::gpu::IsDepthStencilFormat(desc.Format))
-                _graph.AddClearDepthStencil(it->second, {0, 0}, true, bool(radray::gpu::GetTextureFormatAspects(desc.Format) & radray::gpu::TextureAspect::Stencil));
-            else
-                _graph.AddClearColor(it->second, {});
-        }
-    }
-    return it->second;
+    return Import(texture->Texture, overwrite);
 }
 
-radray::RDGBufferHandle FrameTextureImports::WorldViewBuffer() {
-    if (!_viewBuffer.IsValid() && _view) _viewBuffer = FrameConstantBuffer(_graph, std::as_bytes(std::span{_view, 1}));
+radray::RDGBufferHandle FrameTextureImports::WorldViewBuffer(uint32_t width, uint32_t height, const lc_world_state* fallback) {
+    const auto* camera = _view ? _view : fallback;
+    if (!_viewBuffer.IsValid() && camera) {
+        auto* globals = _slot.Emplace<PerViewUniforms>(WorldViewGlobals::Build(*camera, width, height, _outputWidth, _outputHeight, _frameIndex, _previous));
+        _viewBuffer = FrameConstantBuffer(_graph, std::as_bytes(std::span{globals, 1}));
+    }
     return _viewBuffer;
 }
 
-uint64_t FrameTextureImports::PointBufferAlignment() const noexcept { return std::max(uint64_t{16}, _limits.StorageBufferOffsetAlignment); }
+uint64_t FrameTextureImports::PointBufferAlignment() const noexcept { return std::max(uint64_t{16}, _limits.TexelBufferOffsetAlignment); }
 
 radray::RDGBufferHandle FrameTextureImports::EmptyPointIndices() {
     if (!_emptyPointIndices.IsValid()) {
@@ -284,7 +278,7 @@ radray::RDGTextureHandle FrameTextureImports::Import(
     bool overwritesWholeSubresource) {
     const auto handle = _graph.ImportPersistentOwned(texture);
     const auto& desc = texture->GetDesc();
-    if (texture->GetSubmittedState() != radray::gpu::TextureState::Undefined || !_cleared.insert(texture.Get()).second ||
+    if (texture->GetSubmittedStates().UniformState() != radray::gpu::TextureSyncState::Undefined() || !_cleared.insert(texture.Get()).second ||
         (overwritesWholeSubresource && desc.ArrayLayers == 1 && desc.MipLevels == 1)) {
         return handle;
     }
@@ -346,8 +340,7 @@ bool ValidateTextureDesc(const radray::gpu::GpuDeviceCapabilities& caps, const l
     uint32_t levels = 1;
     for (uint32_t side = std::max(desc.width, desc.height); side > 1; side >>= 1) ++levels;
     if (desc.struct_size != sizeof(desc) || desc.reserved || ToTextureFormat(desc.format) == radray::gpu::TextureFormat::UNKNOWN ||
-        !desc.width || !desc.height || !desc.array_layers || desc.array_layers > caps.Limits.MaxTextureArrayLayers || (desc.flags & ~15u) ||
-        ((desc.flags & LC_TEXTURE_FRAME_LOCAL) && (!(desc.flags & LC_TEXTURE_ATTACHMENT) || desc.array_layers != 1 || desc.mip_levels != 1)) ||
+        !desc.width || !desc.height || !desc.array_layers || desc.array_layers > caps.Limits.MaxTextureArrayLayers || (desc.flags & ~7u) ||
         ((desc.flags & LC_TEXTURE_CUBE) && (desc.array_layers % 6 || desc.width != desc.height)) ||
         desc.width > caps.Limits.MaxTexture2DDimension ||
         desc.height > caps.Limits.MaxTexture2DDimension || !desc.mip_levels || desc.mip_levels > levels) {
@@ -391,7 +384,11 @@ bool PrepareTextureUpload(const lc_texture& handle, const lc_texture_upload_desc
     return true;
 }
 
-void FrameTextureImports::SetWorldView(const lc_world_state* view) {
+void FrameTextureImports::SetWorldView(const lc_world_state* view, uint32_t outputWidth, uint32_t outputHeight, uint32_t frameIndex, const float* previous) {
+    _outputWidth = outputWidth;
+    _outputHeight = outputHeight;
+    _frameIndex = frameIndex;
+    _previous = previous;
     _view = view;
     _viewBuffer = {};
 }

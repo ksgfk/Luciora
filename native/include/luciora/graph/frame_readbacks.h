@@ -52,6 +52,6 @@ private:
     uint32_t _idle{};
     uint64_t _size{};
     uint64_t _sequence{};
-    radray::gpu::BufferStates _state{radray::gpu::BufferState::Undefined};
+    radray::gpu::BufferSyncState _state{radray::gpu::BufferSyncState::Undefined()};
 };
 }  // namespace luciora

@@ -9,6 +9,7 @@ import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import dev.luciora.harness.catalog.VanillaPipelineCatalog;
+import dev.luciora.client.renderpearl.spirv.SpirvPipelineTransformer;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.JarURLConnection;
@@ -110,9 +111,7 @@ public final class ExportVanillaShaderInputs implements ShaderSource {
         String vertex = getShader(vs, ShaderType.VERTEX), fragment = getShader(fs, ShaderType.FRAGMENT);
         var preprocessed = GlslInputs.preprocess(pipeline, this, vertex, fragment);
         var active = preprocessed.includes();
-        var attachments = new TreeMap<String, Integer>();
-        GlslTranslator.INPUT_ATTACHMENT.matcher(preprocessed.fragment()).results().forEach(match ->
-            attachments.put(match.group(3), Integer.parseInt(match.group(1))));
+        var attachments = SpirvPipelineTransformer.inputAttachments(GlslTranslator.compile(preprocessed.fragment(), fs.toString(), false));
         var vsFile = vs.withPrefix("shaders/").withSuffix(ShaderType.VERTEX.getExtension());
         var fsFile = fs.withPrefix("shaders/").withSuffix(ShaderType.FRAGMENT.getExtension());
         files.put(vsFile.toString(), LucioraPrograms.digest(vertex));

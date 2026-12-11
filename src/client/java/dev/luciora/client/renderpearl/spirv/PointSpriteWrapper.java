@@ -3,12 +3,10 @@ package dev.luciora.client.renderpearl.spirv;
 import static org.lwjgl.util.spvc.Spv.SpvBuiltInInstanceIndex;
 import static org.lwjgl.util.spvc.Spv.SpvBuiltInPosition;
 import static org.lwjgl.util.spvc.Spv.SpvBuiltInVertexIndex;
-import static org.lwjgl.util.spvc.Spv.SpvDecorationArrayStride;
-import static org.lwjgl.util.spvc.Spv.SpvDecorationBlock;
+import static org.lwjgl.util.spvc.Spv.SpvCapabilitySampledBuffer;
 import static org.lwjgl.util.spvc.Spv.SpvDecorationLocation;
-import static org.lwjgl.util.spvc.Spv.SpvDecorationNonWritable;
-import static org.lwjgl.util.spvc.Spv.SpvDecorationOffset;
-import static org.lwjgl.util.spvc.Spv.SpvOpAccessChain;
+import static org.lwjgl.util.spvc.Spv.SpvDimBuffer;
+import static org.lwjgl.util.spvc.Spv.SpvImageFormatR32ui;
 import static org.lwjgl.util.spvc.Spv.SpvOpBitFieldSExtract;
 import static org.lwjgl.util.spvc.Spv.SpvOpBitFieldUExtract;
 import static org.lwjgl.util.spvc.Spv.SpvOpBitcast;
@@ -31,6 +29,7 @@ import static org.lwjgl.util.spvc.Spv.SpvOpIAdd;
 import static org.lwjgl.util.spvc.Spv.SpvOpIEqual;
 import static org.lwjgl.util.spvc.Spv.SpvOpIMul;
 import static org.lwjgl.util.spvc.Spv.SpvOpINotEqual;
+import static org.lwjgl.util.spvc.Spv.SpvOpImageFetch;
 import static org.lwjgl.util.spvc.Spv.SpvOpLabel;
 import static org.lwjgl.util.spvc.Spv.SpvOpLoad;
 import static org.lwjgl.util.spvc.Spv.SpvOpLogicalAnd;
@@ -39,8 +38,7 @@ import static org.lwjgl.util.spvc.Spv.SpvOpSelect;
 import static org.lwjgl.util.spvc.Spv.SpvOpSelectionMerge;
 import static org.lwjgl.util.spvc.Spv.SpvOpShiftLeftLogical;
 import static org.lwjgl.util.spvc.Spv.SpvOpShiftRightLogical;
-import static org.lwjgl.util.spvc.Spv.SpvOpTypeRuntimeArray;
-import static org.lwjgl.util.spvc.Spv.SpvOpTypeStruct;
+import static org.lwjgl.util.spvc.Spv.SpvOpTypeImage;
 import static org.lwjgl.util.spvc.Spv.SpvOpTypeVector;
 import static org.lwjgl.util.spvc.Spv.SpvOpUDiv;
 import static org.lwjgl.util.spvc.Spv.SpvOpUGreaterThanEqual;
@@ -48,7 +46,7 @@ import static org.lwjgl.util.spvc.Spv.SpvOpULessThanEqual;
 import static org.lwjgl.util.spvc.Spv.SpvOpUMod;
 import static org.lwjgl.util.spvc.Spv.SpvStorageClassInput;
 import static org.lwjgl.util.spvc.Spv.SpvStorageClassOutput;
-import static org.lwjgl.util.spvc.Spv.SpvStorageClassStorageBuffer;
+import static org.lwjgl.util.spvc.Spv.SpvStorageClassUniformConstant;
 
 import dev.luciora.client.renderpearl.spirv.SpirvModule.Inst;
 import java.util.HashMap;
@@ -78,23 +76,19 @@ final class PointSpriteWrapper {
     private int buffer(int slot) {
         return buffers.computeIfAbsent(slot, k -> {
             if (words == 0) {
-                int array = m.type(SpvOpTypeRuntimeArray, e.uint);
-                m.decorate(array, SpvDecorationArrayStride, 4);
-                words = m.type(SpvOpTypeStruct, array);
-                m.decorate(words, SpvDecorationBlock);
-                m.memberDecorate(words, 0, SpvDecorationOffset, 0);
-                m.memberDecorate(words, 0, SpvDecorationNonWritable);
+                m.capability(SpvCapabilitySampledBuffer);
+                words = m.type(SpvOpTypeImage, e.uint, SpvDimBuffer, 0, 0, 0, 1, SpvImageFormatR32ui);
             }
-            int id = m.variable(SpvStorageClassStorageBuffer, words);
+            int id = m.variable(SpvStorageClassUniformConstant, words);
             m.name(id, k < 0 ? "LcPointIndices" : "LcPointVertex" + k);
             ResourceBindingRewriter.binding(m, id, 3, k < 0 ? 2 : 3 + k);
             return id;
         });
     }
     private int word(int buffer, int address) {
-        int ptr = op(SpvOpAccessChain, m.pointer(SpvStorageClassStorageBuffer, e.uint), buffer, u(0),
-                     op(SpvOpShiftRightLogical, e.uint, address, u(2)));
-        return op(SpvOpLoad, e.uint, ptr);
+        int image = op(SpvOpLoad, words, buffer);
+        int value = op(SpvOpImageFetch, m.type(SpvOpTypeVector, e.uint, 4), image, op(SpvOpShiftRightLogical, e.uint, address, u(2)));
+        return op(SpvOpCompositeExtract, e.uint, value, 0);
     }
     private int bits(int buffer, int address, int width) {
         int value = u(0);

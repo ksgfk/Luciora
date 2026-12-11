@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from host_platform import link_directory, supported_backends, unlink_directory
+from host_platform import supported_backends
 from benchmark import (
     LAUNCH_SPEC_PATH,
     ROOT,
@@ -90,21 +90,27 @@ def link_region_storage(world, save, cleanup):
         target.mkdir(parents=True, exist_ok=True)
         for folder in tuple(folders):
             if folder in {'region', 'poi', 'entities'}:
-                link = target / folder
-                link_directory(source / folder, link)
-                cleanup.callback(unlink_directory, link)
+                # 26.4 rejects linked directories inside saves. Share only existing files
+                # while the world is locked and the validation client has saving disabled.
+                storage = source / folder
+                for original in storage.rglob('*'):
+                    if original.is_file():
+                        link = target / original.relative_to(source)
+                        link.parent.mkdir(parents=True, exist_ok=True)
+                        link.hardlink_to(original)
+                        cleanup.callback(link.unlink, missing_ok=True)
                 folders.remove(folder)
         for name in files:
             if name not in {'session.lock', 'level.dat_old'}:
                 shutil.copy2(source / name, target / name)
 
 
-def capture(world, options, scenes, output, mode, configuration, validation, tracy_images=False, in_place_world=False, spec=None, mod_jars=(), render_pipeline=None):
+def capture(world, options, scenes, output, mode, configuration, validation, tracy_images=False, in_place_world=False, spec=None, mod_jars=(), render_pipeline=None, render_scale=None):
     with ExitStack() as cleanup:
-        return capture_session(world, options, scenes, output, mode, configuration, validation, tracy_images, in_place_world, cleanup, spec, mod_jars, render_pipeline)
+        return capture_session(world, options, scenes, output, mode, configuration, validation, tracy_images, in_place_world, cleanup, spec, mod_jars, render_pipeline, render_scale)
 
 
-def capture_session(world, options, scenes, output, mode, configuration, validation, tracy_images, in_place_world, cleanup, spec=None, mod_jars=(), render_pipeline=None):
+def capture_session(world, options, scenes, output, mode, configuration, validation, tracy_images, in_place_world, cleanup, spec=None, mod_jars=(), render_pipeline=None, render_scale=None):
     if spec is None:
         spec = read_json(LAUNCH_SPEC_PATH)
     session = output / mode
@@ -126,7 +132,8 @@ def capture_session(world, options, scenes, output, mode, configuration, validat
         for jar in mod_jars:
             shutil.copyfile(jar, mods / jar.name)
     if mode != 'reference':
-        write_luciora_config(game, rhi_validation=validation, terrain_submission='auto', render_pipeline=render_pipeline)
+        settings = {'luciora:urp': {'renderScale': render_scale}} if render_scale is not None else None
+        write_luciora_config(game, rhi_validation=validation, terrain_submission='auto', render_pipeline=render_pipeline, world_renderers=settings)
     scenes_copy = session / 'scenes.json'
     shutil.copyfile(scenes, scenes_copy)
     command = build_validation_command(
@@ -295,6 +302,7 @@ def main():
     parser.add_argument('--configuration', choices=['Debug', 'Release'], default='Debug')
     parser.add_argument('--mod', type=Path, action='append', default=[], help='Install this Fabric mod JAR in each isolated game directory')
     parser.add_argument('--render-pipeline', choices=['luciora:vanilla', 'luciora:urp'])
+    parser.add_argument('--render-scale', type=float, help='Internal URP render scale, from 0.25 to 1.0')
     parser.add_argument('--no-validation', action='store_true')
     parser.add_argument('--tracy-images', action='store_true', help='Exercise explicit Minecraft Tracy image capture')
     parser.add_argument('--compare-only', action='store_true')
@@ -302,6 +310,8 @@ def main():
     parser.add_argument('--max-edge-jitter', type=int, default=16, help='Maximum edge-jitter pixels per image (default: 16)')
     parser.add_argument('--enforce-gate', action='store_true', help='Exit with status 1 if any image fails comparison')
     args = parser.parse_args()
+    if args.render_scale is not None and (args.render_pipeline != 'luciora:urp' or not 0.25 <= args.render_scale <= 1.0):
+        parser.error('--render-scale requires --render-pipeline luciora:urp and a value between 0.25 and 1.0')
     if len({jar.name for jar in args.mod}) != len(args.mod) or any(not jar.is_file() or jar.suffix != '.jar' for jar in args.mod):
         parser.error('--mod requires existing JARs with distinct names')
     if args.max_edge_jitter < 0:
@@ -316,7 +326,7 @@ def main():
         spec = build_artifacts(output, args.modes, args.configuration)
         for mode in args.modes:
             capture(args.world.resolve(), args.options.resolve(), args.scenes.resolve(), output, mode,
-                    args.configuration, not args.no_validation, args.tracy_images, args.in_place_world, spec, args.mod, args.render_pipeline)
+                    args.configuration, not args.no_validation, args.tracy_images, args.in_place_world, spec, args.mod, args.render_pipeline, args.render_scale)
     reports = compare(output, args.modes, args.max_edge_jitter)
     if args.enforce_gate:
         if not reports:

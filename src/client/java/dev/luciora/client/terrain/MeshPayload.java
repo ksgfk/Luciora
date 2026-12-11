@@ -125,43 +125,11 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
         }
     }
 
-    /** Expands 26.4 section face instances and their shared baked corners for the resident vertex stream. */
+    /** Keeps both MC texel ranges in their original order, including shared baked corners. */
     public static MeshPayload fromSection(long epoch, ByteBuffer source, int vertexCount, int faceStride, int bakedStride, int mode) {
-        var packed = source.slice().order(ByteOrder.nativeOrder());
-        int faces = vertexCount / 4;
-        int bakedStart = Math.multiplyExact(faces, faceStride);
-        if (vertexCount < 0 || vertexCount % 4 != 0 || faceStride < 24 || bakedStride % 4 != 0 || bakedStride / 4 < 20 ||
-            bakedStart > packed.remaining() || (packed.remaining() - bakedStart) % bakedStride != 0)
-            throw new IllegalArgumentException("Invalid packed section geometry");
-        int bakedCount = (packed.remaining() - bakedStart) / bakedStride;
-        var vertices = DirectUploadPool.acquire(Math.multiplyExact(vertexCount, 28), epoch);
-        try {
-            for (int face = 0; face < faces; ++face) {
-                int offset = face * faceStride;
-                int position = packed.getInt(offset);
-                int color = packed.getInt(offset + 4);
-                int baked = packed.getInt(offset + 20);
-                if (baked < 0 || baked >= bakedCount)
-                    throw new IllegalArgumentException("Baked face index outside section geometry");
-                for (int corner = 0; corner < 4; ++corner) {
-                    int data = bakedStart + baked * bakedStride + corner * (bakedStride / 4);
-                    for (int axis = 0; axis < 3; ++axis) {
-                        float origin = (((position >>> (axis * 8)) & 255) - 7) / 15.0f;
-                        vertices.putFloat(origin + packed.getFloat(data + axis * 4));
-                    }
-                    int brightness = Byte.toUnsignedInt(packed.get(offset + 8 + corner));
-                    for (int channel = 1; channel <= 3; ++channel)
-                        vertices.put((byte)((((color >>> (channel * 8)) & 255) * brightness + 127) / 255));
-                    vertices.put((byte)255);
-                    vertices.putLong(packed.getLong(data + 12));
-                    vertices.putShort((short)Byte.toUnsignedInt(packed.get(offset + 12 + 2 * corner)));
-                    vertices.putShort((short)Byte.toUnsignedInt(packed.get(offset + 13 + 2 * corner)));
-                }
-            }
-            return new MeshPayload(epoch, vertices.flip(), mode, true);
-        } finally {
-            DirectUploadPool.release(vertices, epoch);
-        }
+        if (vertexCount < 0 || faceStride != 32 || bakedStride != 128)
+            throw new IllegalArgumentException("Unsupported packed terrain strides");
+        return new MeshPayload(epoch, source, mode, true, vertexCount);
     }
 
     public MeshPayload(long epoch, ByteBuffer source) {
@@ -173,15 +141,26 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
     }
 
     public MeshPayload(long epoch, ByteBuffer source, int mode, boolean canonicalBlock) {
+        this(epoch, source, mode, canonicalBlock, -1);
+    }
+
+    private final int packedBytes;
+
+    private MeshPayload(long epoch, ByteBuffer source, int mode, boolean canonicalBlock, int packedCount) {
         if (mode < 0 || mode > 2)
             throw new IllegalArgumentException("Invalid terrain material mode: " + mode);
         this.epoch = epoch;
         this.mode = mode;
         ByteBuffer data = source.slice().order(ByteOrder.nativeOrder());
         int byteSize = data.remaining();
-        if (byteSize % 112 != 0)
-            throw new IllegalArgumentException("Terrain mesh is not a 28-byte quad stream");
-        int quadCount = byteSize / 112;
+        boolean packed = packedCount >= 0;
+        if (packed ? packedCount % 4 != 0 : byteSize % 112 != 0)
+            throw new IllegalArgumentException("Invalid terrain quad stream");
+        int quadCount = packed ? packedCount / 4 : byteSize / 112;
+        int bakedStart = packed ? Math.multiplyExact(quadCount, 32) : 0;
+        if (packed && (bakedStart > byteSize || (byteSize - bakedStart) % 128 != 0))
+            throw new IllegalArgumentException("Invalid baked quad table");
+        packedBytes = packed ? byteSize : 0;
         this.vertexCount = quadCount * 4;
         if (quadCount == 0) {
             this.layoutFlags = 0;
@@ -195,7 +174,7 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
         var minBounds = layout.minBounds;
         var maxBounds = layout.maxBounds;
         boolean finite = true;
-        boolean compact = canonicalBlock && mode <= 1;
+        boolean compact = !packed && canonicalBlock && mode <= 1;
         boolean classify = mode == 0 || (mode == 1 && canonicalBlock);
         float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
         float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
@@ -204,12 +183,25 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
         // contiguous runs can be culled without changing equal-depth coverage.
         byte[] groups = classify ? new byte[(quadCount * 3 + 7) / 8] : null;
         int cutoutRuns = 0, directionalQuads = 0, previousGroup = -1, rangeFaces = 0;
+        var positions = packed ? ByteBuffer.allocate(112).order(ByteOrder.nativeOrder()) : data;
+        boolean ordered = mode == 1 || (packed && mode == 0);
         for (int q = 0; q < quadCount; q++) {
-            int base = q * 112;
-            float x0 = data.getFloat(base), y0 = data.getFloat(base + 4), z0 = data.getFloat(base + 8);
-            float x1 = data.getFloat(base + 28), y1 = data.getFloat(base + 32), z1 = data.getFloat(base + 36);
-            float x2 = data.getFloat(base + 56), y2 = data.getFloat(base + 60), z2 = data.getFloat(base + 64);
-            float x3 = data.getFloat(base + 84), y3 = data.getFloat(base + 88), z3 = data.getFloat(base + 92);
+            int base = packed ? 0 : q * 112;
+            if (packed) {
+                int baked = data.getInt(q * 32 + 20);
+                if (baked < 0 || baked >= (byteSize - bakedStart) / 128)
+                    throw new IllegalArgumentException("Baked face index outside section geometry");
+                int pos = data.getInt(q * 32);
+                for (int axis = 0; axis < 3; ++axis) {
+                    float origin = (((pos >>> (axis * 8)) & 255) - 7) / 15.0f;
+                    for (int corner = 0; corner < 4; ++corner)
+                        positions.putFloat(corner * 28 + axis * 4, origin + data.getFloat(bakedStart + baked * 128 + corner * 32 + axis * 4));
+                }
+            }
+            float x0 = positions.getFloat(base), y0 = positions.getFloat(base + 4), z0 = positions.getFloat(base + 8);
+            float x1 = positions.getFloat(base + 28), y1 = positions.getFloat(base + 32), z1 = positions.getFloat(base + 36);
+            float x2 = positions.getFloat(base + 56), y2 = positions.getFloat(base + 60), z2 = positions.getFloat(base + 64);
+            float x3 = positions.getFloat(base + 84), y3 = positions.getFloat(base + 88), z3 = positions.getFloat(base + 92);
 
             if (compact)
                 compact = exactHalf(x0) && exactHalf(y0) && exactHalf(z0) && exactHalf(x1) && exactHalf(y1) && exactHalf(z1) &&
@@ -233,7 +225,7 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
                 if (shift > 5)
                     groups[(bit >>> 3) + 1] |= (byte)(g >>> (8 - shift));
             }
-            if (mode == 1) {
+            if (ordered) {
                 if (g < 6)
                     ++directionalQuads;
                 if (g != previousGroup) {
@@ -250,7 +242,7 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
         }
         if (cutoutRuns > 7) {
             rangeFaces = longestCutoutRuns(groups, quadCount, groupQuadCounts);
-            if (quadCount >= 32 && vertexCount <= 65536 && directionalQuads >= quadCount / 3)
+            if (mode == 1 && quadCount >= 32 && vertexCount <= 65536 && directionalQuads >= quadCount / 3)
                 layout.originalQuadGroups = groups;
         }
 
@@ -261,12 +253,12 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
         }
 
         int quadBytes = compact ? 96 : 112;
-        int uploadBytes = quadCount * quadBytes;
+        int uploadBytes = packed ? byteSize : quadCount * quadBytes;
         ByteBuffer direct = DirectUploadPool.acquire(uploadBytes, epoch);
         MemorySegment srcSeg = MemorySegment.ofBuffer(data);
         MemorySegment dstSeg = MemorySegment.ofBuffer(direct);
         int[] offsets = null;
-        if (mode == 0 && nonEmptyGroups > 1) {
+        if (!packed && mode == 0 && nonEmptyGroups > 1) {
             offsets = new int[7];
             int cursor = 0;
             for (int g = 0; g < 7; g++) {
@@ -301,8 +293,8 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
             }
         }
         this.vertices = new PinnedBytes(direct, uploadBytes, epoch);
-        int flags = 0;
-        if (mode == 1) {
+        int flags = packed ? NativeFrameBuffer.LAYOUT_FLAG_PACKED : 0;
+        if (ordered) {
             if (nonEmptyGroups == 1 && rangeFaces == 6) {
                 groupQuadCounts[0] = 0;
                 groupQuadCounts[6] = quadCount;
@@ -389,7 +381,7 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
     }
 
     public int vertexBytes() {
-        return vertexCount * ((layoutFlags & NativeFrameBuffer.LAYOUT_FLAG_COMPACT_POSITION) != 0 ? 24 : 28);
+        return packedBytes != 0 ? packedBytes : vertexCount * ((layoutFlags & NativeFrameBuffer.LAYOUT_FLAG_COMPACT_POSITION) != 0 ? 24 : 28);
     }
 
     private static int classifyQuad(

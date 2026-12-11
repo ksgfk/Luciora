@@ -43,6 +43,8 @@ MC_PHASE_TARGET PSMain(Pixel input) MC_PHASE_SEMANTIC {
     float4 texel = Sampler0.Sample(Sampler0State, input.uv);
 #if GLYPH == GRAYSCALE
     texel = texel.rrrr;
+#else
+    texel = mcWorldColor(texel);
 #endif
     float4 color = texel * input.color * ColorModulator;
     if (color.a < 0.1) discard;

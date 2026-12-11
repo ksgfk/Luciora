@@ -16,13 +16,49 @@
     },
     {
       "lightMode": "luciora:oit_transmittance",
+      "pixelLocal": true,
       "source": "vanilla/clouds/transmittance.hlsl",
       "minecraftField": "required:minecraft:pipeline/oit_transmittance_blit_clouds"
     },
     {
       "lightMode": "luciora:oit_accumulate",
+      "pixelLocal": true,
       "source": "vanilla/clouds/accumulate.hlsl",
       "minecraftField": "required:minecraft:pipeline/oit_accumulate_blit_clouds"
+    },
+    {
+      "lightMode": "luciora:urp_forward",
+      "source": "vanilla/clouds/forward.hlsl",
+      "defines": {
+        "LUCIORA_URP": "1"
+      },
+      "srgbTextures": []
+    },
+    {
+      "lightMode": "luciora:urp_oit_bounds",
+      "source": "vanilla/clouds/bounds.hlsl",
+      "srgbTextures": [],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_oit_transmittance",
+      "pixelLocal": true,
+      "source": "vanilla/clouds/transmittance.hlsl",
+      "srgbTextures": [],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_oit_accumulate",
+      "pixelLocal": true,
+      "source": "vanilla/clouds/accumulate.hlsl",
+      "defines": {
+        "LUCIORA_URP": "1"
+      },
+      "srgbTextures": []
     }
   ],
   "minecraft": {

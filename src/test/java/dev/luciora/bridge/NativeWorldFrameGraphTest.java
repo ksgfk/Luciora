@@ -1,30 +1,26 @@
 package dev.luciora.bridge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.mojang.blaze3d.framegraph.FrameGraphBuilder;
-import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
-import com.mojang.blaze3d.resource.ResourceDescriptor;
-import com.mojang.blaze3d.resource.ResourceHandle;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.GpuFormat;
-import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
-import com.mojang.renderpearl.api.textures.AddressMode;
-import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.CompareOp;
+import com.mojang.renderpearl.api.pipeline.DepthStencilState;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.luciora.client.pipeline.WorldFrameGraph;
+import dev.luciora.client.pipeline.WorldOitCollector;
+import dev.luciora.client.pipeline.WorldRenderQueue;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.OptionalDouble;
-import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.resources.Identifier;
+import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
@@ -38,125 +34,129 @@ class NativeWorldFrameGraphTest {
     private static final int USAGE = GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC |
                                      GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING;
 
-    private static ResourceHandle<GpuTexture> target(String name, GpuFormat format, FrameGraphBuilder graph, WorldFrameGraph world, LucioraGpuDevice device) {
-        var descriptor = new ResourceDescriptor<GpuTexture>() {
-            public GpuTexture allocate() {
-                return device.createTexture(name, USAGE, format, 2, 1, 1, 1);
+    @ParameterizedTest
+    @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
+    void viewModelClearsWorldDepthAcrossAdjacentAndObservedBoundaries(NativeEnvironment.Backend api) throws Exception {
+        var id = Identifier.parse("fixture:hand");
+        var marker = RenderPipeline.builder().withLocation(id).withVertexShader(id).withFragmentShader(id)
+            .withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withColorTargetState(ColorTargetState.DEFAULT)
+            .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN, true)).build();
+        var shaders = Map.of(Identifier.parse("fixture:shaders/hand.vsh"), """
+            #version 450
+            void main() {
+                vec2 v = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+                gl_Position = vec4(v * 2.0 - 1.0, 0.625, 1.0);
             }
-            public void free(GpuTexture texture) {
-                texture.close();
+            """, Identifier.parse("fixture:shaders/hand.fsh"), """
+            #version 450
+            layout(location=0) out vec4 color;
+            void main(){color=vec4(1,0,0,1);}
+            """);
+        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory);
+             var source = new NativeRenderPearlTest.Sources(shaders);
+             var program = TestPipelines.compile(device, marker, source, Runnable::run).join().finishCompile();
+             var color = device.createTexture("main", USAGE, GpuFormat.RGBA8_UNORM, 2, 1, 1, 1);
+             var depth = device.createTexture("MainDepth", USAGE, GpuFormat.D32_FLOAT, 2, 1, 1, 1);
+             var mainView = device.createTextureView(color); var depthView = device.createTextureView(depth);
+             var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 3072)) {
+            var encoder = device.createCommandEncoder();
+            var main = new TestRenderTarget(() -> "world").withColorAttachment(mainView).withDepthAttachment(depthView).build();
+            for (int i = 0; i < 2; ++i) {
+                encoder.clearColorAndDepthTextures(color, new Vector4f(0, 1, 0, 1), depth, .95);
+                device.recordWorldNode(main, null, WorldOitCollector.view(new Matrix4f(), 0), WorldFrameGraph.MAIN, () -> {});
+                if (i == 1)
+                    encoder.copyTextureToBuffer(depth, read, 2048, 0);
+                encoder.clearDepthTexture(depth, 0);
+                var projection = new Matrix4f().perspective(1.2f, 2, .05f, 100);
+                try (var pass = ScopedValue.where(LucioraGpuDevice.VIEW_MODEL_PROJECTION, projection).call(() -> encoder.createRenderPass(main))) {
+                    // The vanilla feature dispatcher marks its sub-queues inside the hand pass.
+                    LucioraGpuDevice.markWorldQueue(pass, i == 0 ? 210 : 300);
+                    pass.setPipeline(program);
+                    pass.enableScissor(1, 0, 1, 1);
+                    pass.draw(3, 1, 0, 0);
+                }
+                encoder.copyTextureToBuffer(color, read, i * 1024, 0);
+                encoder.copyTextureToBuffer(depth, read, i * 1024 + 512, 0);
             }
-        };
-        var handle = graph.createInternal(name, descriptor);
-        world.offerLocal(handle, descriptor, () -> device.nativeRenderer().createFrameAttachment(name, format, 2, 1));
-        return handle;
+            try (var fence = encoder.createFence()) {
+                encoder.submit();
+                assertTrue(fence.awaitCompletion(-1));
+            }
+            try (var mapped = read.slice().map(true, false)) {
+                var data = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
+                for (int i = 0; i < 2; ++i) {
+                    assertEquals(0xff00ff00, data.getInt(i * 1024));
+                    assertEquals(0xff0000ff, data.getInt(i * 1024 + 4));
+                    assertEquals(0f, data.getFloat(i * 1024 + 512));
+                    assertEquals(.625f, data.getFloat(i * 1024 + 516), .00001f);
+                }
+                assertEquals(.95f, data.getFloat(2048), .00001f);
+            }
+        }
     }
 
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
-    void localColorAndDepthAreSampledWhileSharedOitSurvivesExternalFence(NativeEnvironment.Backend api) throws Exception {
-        var depthShader = Identifier.withDefaultNamespace("shaders/core/integrate_depth.fsh");
+    void independentGizmoDepthOnlyIntegratesCoveredPixels(NativeEnvironment.Backend api) throws Exception {
+        var id = Identifier.parse("fixture:gizmo");
+        var marker = RenderPipeline.builder().withLocation(id).withVertexShader(id).withFragmentShader(id)
+            .withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withColorTargetState(ColorTargetState.DEFAULT)
+            .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN, true)).build();
+        var shaders = Map.of(Identifier.parse("fixture:shaders/gizmo.vsh"), """
+            #version 450
+            void main() {
+                vec2 v = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+                gl_Position = vec4(v * 2.0 - 1.0, 0.625, 1.0);
+            }
+            """, Identifier.parse("fixture:shaders/gizmo.fsh"), """
+            #version 450
+            layout(location=0) out vec4 color;
+            void main(){color=vec4(1,0,0,1);}
+            """);
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
-             var device = new LucioraGpuDevice(runtime, renderer, true, directory); var vanilla = new NativeRenderPearlTest.Sources();
-             var override = new NativeRenderPearlTest.Sources(Map.of(depthShader, "#version 450\nvoid main(){gl_FragDepth=0.625;}"));
-             var writeDepth = TestPipelines.compile(device, RenderPipelines.INTEGRATE_DEPTH, override, Runnable::run).join().finishCompile();
-             var sampleDepth = TestPipelines.compile(device, RenderPipelines.INTEGRATE_DEPTH, vanilla, Runnable::run).join().finishCompile();
-             var sampleColor = device.compilePipeline(RenderPipelines.TRACY_BLIT, RenderPassLayout.simple("bounds", GpuFormat.RGBA32_FLOAT).subpass(0), vanilla, Runnable::run).join().finishCompile();
-             var color = device.createTexture("main", USAGE, GpuFormat.RGBA32_FLOAT, 2, 1, 1, 1);
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory);
+             var source = new NativeRenderPearlTest.Sources(shaders);
+             var program = TestPipelines.compile(device, marker, source, Runnable::run).join().finishCompile();
+             var color = device.createTexture("main", USAGE, GpuFormat.RGBA8_UNORM, 2, 1, 1, 1);
              var depth = device.createTexture("MainDepth", USAGE, GpuFormat.D32_FLOAT, 2, 1, 1, 1);
+             var outline = device.createTexture("outline", USAGE, GpuFormat.RGBA8_UNORM, 2, 1, 1, 1);
              var mainView = device.createTextureView(color); var depthView = device.createTextureView(depth);
-             var sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty());
-             var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 4096)) {
-            assertNotNull(writeDepth);
-            assertNotNull(sampleDepth);
-            assertNotNull(sampleColor);
-            var graph = new FrameGraphBuilder();
-            var world = new WorldFrameGraph(graph);
+             var outlineView = device.createTextureView(outline);
+             var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 3072)) {
             var encoder = device.createCommandEncoder();
-            var main = graph.importExternal("main", color);
-            var sink = graph.importExternal("readback", read);
-            var bounds = target("bounds", GpuFormat.RGBA32_FLOAT, graph, world, device);
-            var shared = target("transmittance", GpuFormat.RGBA32_FLOAT, graph, world, device);
-            var localDepth = target("water patch", GpuFormat.D32_FLOAT, graph, world, device);
-            var before = graph.addPass("external writer");
-            var initial = before.readsAndWrites(shared);
-            before.executes(() -> encoder.clearColorTexture(initial.get(), new Vector4f(0.125f, 0, 0, 1)));
-            var stage = world.stage("main", () -> graph.addPass("luciora_world"));
-            var drawn = world.writeMain(stage, main, () -> stage.readsAndWrites(main));
-            var coeff = stage.readsAndWrites(initial);
-            var input = stage.readsAndWrites(bounds);
-            var patch = stage.readsAndWrites(localDepth);
-            var stages = world.append(stage, () -> {
-                assertTrue((((NativeTexture)input.get()).flags() & NativeTexture.FRAME_LOCAL) != 0);
-                assertTrue((((NativeTexture)patch.get()).flags() & NativeTexture.FRAME_LOCAL) != 0);
-                assertEquals(0, ((NativeTexture)coeff.get()).flags() & NativeTexture.FRAME_LOCAL);
-                encoder.clearColorTexture(input.get(), new Vector4f(0.75f, 0.5f, 0.25f, 1));
-                try (var boundsView = device.createTextureView(input.get()); var patchView = device.createTextureView(patch.get())) {
-                    var descriptor = new TestRenderTarget(() -> "private bounds").withColorAttachment(mainView, Optional.empty()).build();
-                    try (var pass = encoder.createRenderPass(descriptor)) {
-                        pass.setPipeline(sampleColor);
-                        pass.setUniform("InSampler", boundsView, sampler);
+            var main = new TestRenderTarget(() -> "world").withColorAttachment(mainView).withDepthAttachment(depthView).build();
+            for (int i = 0; i < 2; ++i) {
+                encoder.clearColorAndDepthTextures(color, new Vector4f(0, 1, 0, 1), depth, .875);
+                encoder.clearColorTexture(outline, new Vector4f(1));
+                var view = WorldOitCollector.view(new Matrix4f(), 8 | i * 16);
+                device.recordWorldNode(main, outlineView, view, WorldFrameGraph.MAIN, () -> {
+                    try (var pass = device.openWorldStage(main)) {
+                        WorldRenderQueue.ALWAYS_ON_TOP.mark(pass);
+                        pass.setPipeline(program);
+                        pass.enableScissor(1, 0, 1, 1);
                         pass.draw(3, 1, 0, 0);
                     }
-                    encoder.copyTextureToTexture(drawn.get(), coeff.get(), 0, 0, 0, 0, 0, 1, 1);
-                    try (var pass = encoder.createRenderPass(new TestRenderTarget(() -> "resource pack water patch")
-                                                                 .withDepthAttachment(patchView, OptionalDouble.of(0))
-                                                                 .build())) {
-                        pass.setPipeline(writeDepth);
-                        pass.draw(3, 1, 0, 0);
-                    }
-                    try (var pass = encoder.createRenderPass(new TestRenderTarget(() -> "read water patch")
-                                                                 .withDepthAttachment(depthView, OptionalDouble.of(0))
-                                                                 .build())) {
-                        pass.setPipeline(sampleDepth);
-                        pass.setUniform("InSampler", patchView, sampler);
-                        pass.draw(3, 1, 0, 0);
-                    }
-                }
-            });
-            stage.executes(stages);
-            var after = graph.addPass("external reader");
-            after.reads(drawn);
-            after.reads(coeff);
-            var destination = after.readsAndWrites(sink);
-            after.executes(() -> {
-                for (int batch = 0; batch < 2; ++batch) {
-                    encoder.copyTextureToBuffer(drawn.get(), destination.get(), batch * 1536, 0);
-                    encoder.copyTextureToBuffer(coeff.get(), destination.get(), batch * 1536 + 512, 0);
-                    encoder.copyTextureToBuffer(depth, destination.get(), batch * 1536 + 1024, 0);
-                    try (var fence = encoder.createFence()) {
-                        encoder.submit();
-                        assertTrue(fence.awaitCompletion(-1));
-                    }
-                }
-            });
-            var acquired = new ArrayList<String>();
-            graph.execute(GraphicsResourceAllocator.UNPOOLED, new FrameGraphBuilder.Inspector() {
-                @Override
-                public void beforeExecutePass(String name) {
-                    if (name.equals("external writer"))
-                        world.bindLocalAttachments();
-                }
-                @Override
-                public void acquireResource(String name) {
-                    acquired.add(name);
-                }
-            });
-            assertEquals(List.of("transmittance"), acquired);
+                });
+                encoder.copyTextureToBuffer(color, read, 1536 * i, 0);
+                encoder.copyTextureToBuffer(depth, read, 1536 * i + 512, 0);
+                encoder.copyTextureToBuffer(outline, read, 1536 * i + 1024, 0);
+            }
+            try (var fence = encoder.createFence()) {
+                encoder.submit();
+                assertTrue(fence.awaitCompletion(-1));
+            }
             try (var mapped = read.slice().map(true, false)) {
-                var pixels = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
-                float[] expected = {0.75f, 0.5f, 0.25f, 1};
-                for (int batch = 0; batch < 2; ++batch) {
-                    int base = batch * 1536;
-                    for (int c = 0; c < 4; ++c) {
-                        assertEquals(expected[c], pixels.getFloat(base + 4 * c));
-                        assertEquals(expected[c], pixels.getFloat(base + 16 + 4 * c));
-                        assertEquals(expected[c], pixels.getFloat(base + 512 + 4 * c));
-                    }
-                    assertEquals(0.125f, pixels.getFloat(base + 528));
-                    assertEquals(0.625f, pixels.getFloat(base + 1024));
-                    assertEquals(0.625f, pixels.getFloat(base + 1028));
+                var data = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
+                for (int i = 0; i < 2; ++i) {
+                    int base = 1536 * i;
+                    assertEquals(0xff00ff00, data.getInt(base));
+                    assertEquals(0xff0000ff, data.getInt(base + 4));
+                    assertEquals(.875f, data.getFloat(base + 512));
+                    assertEquals(i == 0 ? .875f : .625f, data.getFloat(base + 516));
+                    assertEquals(0L, data.getLong(base + 1024), "external outline cleared independently");
                 }
             }
         }

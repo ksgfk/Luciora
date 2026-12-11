@@ -6,7 +6,7 @@
 #include <tuple>
 
 #include <radray/hash.h>
-#include <radray/json.h>
+#include <luciora/shader/pass_state.h>
 #include <radray/logger.h>
 
 namespace luciora {
@@ -42,8 +42,9 @@ struct ShaderRow {
     uint32_t Id, FirstPass, PassCount, TagCount;
 };
 struct PassRow {
-    uint32_t Mode, State, Family, Reserved;
-    uint64_t Mask;
+    uint32_t Mode, State, Family;
+    int32_t PixelLocalFamily;
+    uint64_t Mask, Reserved;
 };
 struct CodeRow {
     uint32_t Target, Size;
@@ -54,7 +55,7 @@ struct StageRow {
 };
 static_assert(std::endian::native == std::endian::little);
 static_assert(sizeof(Header) == 80 && offsetof(Header, Directory) == 32 && offsetof(Header, Crc) == 12);
-static_assert(sizeof(ShaderRow) == 16 && sizeof(PassRow) == 24 && sizeof(CodeRow) == 24 && sizeof(StageRow) == 20);
+static_assert(sizeof(ShaderRow) == 16 && sizeof(PassRow) == 32 && sizeof(CodeRow) == 24 && sizeof(StageRow) == 20);
 
 void AppendBytes(radray::vector<radray::byte>& dst, std::span<const radray::byte> bytes) {
     dst.insert(dst.end(), bytes.begin(), bytes.end());
@@ -66,7 +67,7 @@ void Append(radray::vector<radray::byte>& dst, const T& value) {
 }
 
 bool Fail(std::string_view reason) {
-    RADRAY_ERR_LOG("Invalid LCSP v2 pack: {}", reason);
+    RADRAY_ERR_LOG("Invalid LCSP v3 pack: {}", reason);
     return false;
 }
 
@@ -77,6 +78,7 @@ bool Valid(const SrpShaderPack& pack) {
         if ((!dxil && code.Target != radray::shader::ShaderTarget::SPIRV) || code.Bytes.size() < 4 ||
             std::memcmp(code.Bytes.data(), dxil ? "DXBC" : "\x03\x02\x23\x07", 4) != 0) return Fail("bytecode target");
     }
+    radray::set<uint32_t> paired, ordinary;
     radray::set<std::string_view> ids;
     for (const auto& shader : pack.Shaders) {
         if (shader.Id.empty() || !ids.insert(shader.Id).second || shader.Passes.empty()) return Fail("shader ID or pass slice");
@@ -85,8 +87,39 @@ bool Valid(const SrpShaderPack& pack) {
         radray::set<std::pair<std::string_view, uint64_t>> modes;
         for (const auto& pass : shader.Passes) {
             if (!modes.emplace(pass.LightMode, pass.KeywordMask).second) return Fail("duplicate pass light mode and mask");
-            auto state = radray::JsonDocument::Parse(pass.RenderState);
-            if (pass.LightMode.empty() || pass.Family >= pack.Families.size() || !state || !state->Root().IsObject()) return Fail("pass family, state or light mode");
+            if (pass.LightMode.empty() || pass.Family >= pack.Families.size() ||
+                !SrpPassStateTemplate::Parse(pass.RenderState, pack.Families[pass.Family])) return Fail("pass family, state or light mode");
+            ordinary.insert(pass.Family);
+            if (pass.PixelLocalFamily < -1) return Fail("invalid pixel-local family index");
+            if (pass.PixelLocalFamily >= 0) {
+                const auto index = uint32_t(pass.PixelLocalFamily);
+                if (index >= pack.Families.size() || index == pass.Family) return Fail("invalid pixel-local family");
+                paired.insert(index);
+                const auto& a = pack.Families[pass.Family].Variants;
+                const auto& b = pack.Families[index].Variants;
+                if (a.size() != b.size()) return Fail("pixel-local variant count");
+                const auto& sampled = pack.Families[pass.Family].SharedLayout.Groups;
+                for (const auto& group : pack.Families[index].SharedLayout.Groups) {
+                    const auto origin = std::ranges::find(sampled, group.GroupSlot, &radray::shader::ShaderBindingGroupDesc::GroupSlot);
+                    if (origin == sampled.end()) return Fail("unpaired pixel-local group");
+                    for (const auto& binding : group.Bindings) {
+                        const auto src = std::ranges::find(origin->Bindings, binding.Name, &radray::shader::ShaderBindingDesc::Name);
+                        if (src == origin->Bindings.end() || src->Binding.BindingId != binding.Binding.BindingId ||
+                            src->Binding.Kind != binding.Binding.Kind || src->Binding.Count != binding.Binding.Count ||
+                            src->BufferByteSize != binding.BufferByteSize || !src->Binding.Vulkan || !binding.Binding.Vulkan ||
+                            src->Binding.Vulkan->InputAttachmentIndex) return Fail("incompatible pixel-local binding");
+                    }
+                }
+                for (size_t i = 0; i < a.size(); ++i) {
+                    if (a[i].Name != b[i].Name || !a[i].DXIL || !a[i].SPIRV || !b[i].SPIRV || b[i].DXIL ||
+                        a[i].SPIRV->Stages != b[i].SPIRV->Stages || a[i].SPIRV->VertexInputs != b[i].SPIRV->VertexInputs ||
+                        !std::ranges::is_permutation(a[i].SPIRV->ActiveBindings, b[i].SPIRV->ActiveBindings) || !std::ranges::is_permutation(a[i].SPIRV->ActivePushConstants, b[i].SPIRV->ActivePushConstants)) {
+                        RADRAY_ERR_LOG("Incompatible pixel-local variant {} / {} / {} ({} vs {} bindings)", shader.Id, pass.LightMode, a[i].Name,
+                                       a[i].SPIRV ? a[i].SPIRV->ActiveBindings.size() : 0, b[i].SPIRV ? b[i].SPIRV->ActiveBindings.size() : 0);
+                        return Fail("incompatible pixel-local variant");
+                    }
+                }
+            }
         }
     }
     radray::set<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>> bindings;
@@ -100,10 +133,16 @@ bool Valid(const SrpShaderPack& pack) {
     for (uint32_t f = 0; f < pack.Families.size(); ++f) {
         const auto& family = pack.Families[f];
         if (family.Variants.empty()) return Fail("empty family");
+        if (ordinary.contains(f) == paired.contains(f)) return Fail("ambiguous or unowned shader family");
         for (uint32_t v = 0; v < family.Variants.size(); ++v) {
             const auto& variant = family.Variants[v];
             for (uint32_t t = 0; t < 2; ++t) {
                 const auto& iface = t == 0 ? variant.DXIL : variant.SPIRV;
+                if (t == 0 && paired.contains(f)) {
+                    for (uint32_t i = 0; i < kStages.size(); ++i)
+                        if (bindings.contains({f, v, t, i})) return Fail("unexpected pixel-local DXIL");
+                    continue;
+                }
                 if (!iface) return Fail("missing target interface");
                 for (uint32_t i = 0; i < kStages.size(); ++i)
                     if (iface->Stages.HasFlag(kStages[i]) != bindings.contains({f, v, t, i})) return Fail("stage/interface mismatch");
@@ -135,10 +174,10 @@ private:
     std::span<const radray::byte> _bytes;
 };
 
-bool Decode(std::span<const radray::byte> bytes, SrpShaderPack& pack) {
+bool Decode(std::span<const radray::byte> bytes, SrpShaderPack& pack, radray::vector<uint32_t>* offsets) {
     Header h;
     if (bytes.size() > kShaderPackMaxSize || !Cursor(bytes).Read(h) ||
-        h.Magic != kShaderPackMagic || h.Version != 2 || h.Total != bytes.size() ||
+        h.Magic != kShaderPackMagic || h.Version != 3 || h.Total != bytes.size() ||
         h.Toolchain != radray::shader::kShaderToolchainIdentity || h.Flags || h.Reserved) return Fail("header");
     {
         radray::vector<radray::byte> checksum(bytes.begin(), bytes.end());
@@ -189,6 +228,7 @@ bool Decode(std::span<const radray::byte> bytes, SrpShaderPack& pack) {
             auto& pass = shader.Passes.emplace_back();
             if (!passRows.Read(src) || src.Reserved || !readString(src.Mode, pass.LightMode) || !readString(src.State, pass.RenderState)) return Fail("pass record");
             pass.Family = src.Family;
+            pass.PixelLocalFamily = src.PixelLocalFamily;
             pass.KeywordMask = src.Mask;
             ++nextPass;
         }
@@ -202,18 +242,22 @@ bool Decode(std::span<const radray::byte> bytes, SrpShaderPack& pack) {
     }
     Cursor codes(segment(Code));
     radray::set<std::pair<uint32_t, radray::Hash128>> seen;
+    radray::vector<CodeRow> records;
     while (!codes.Empty()) {
         CodeRow row;
         if (!codes.Read(row) || row.Target > 1 || !row.Size || !seen.emplace(row.Target, row.Digest).second) return Fail("bytecode record");
         auto body = codes.Take(row.Size);
         if (body.empty() || radray::HashData128(body.data(), body.size()) != row.Digest) return Fail("bytecode hash");
+        if (offsets) offsets->push_back(uint32_t(body.data() - bytes.data()));
+        records.push_back(row);
         pack.Bytecode.push_back({radray::shader::ShaderTarget(row.Target), {body.begin(), body.end()}});
     }
     Cursor stages(segment(Stages));
     while (!stages.Empty()) {
         StageRow row;
-        if (!stages.Read(row) || row.Stage > 2) return Fail("stage record");
-        SrpStageBinding stage{row.Family, row.Variant, radray::shader::ShaderStage(row.Stage), {}, row.CodeIndex};
+        if (!stages.Read(row) || row.Stage > 2 || row.CodeIndex >= pack.Bytecode.size()) return Fail("stage record");
+        const auto& code = records[row.CodeIndex];
+        SrpStageBinding stage{row.Family, row.Variant, radray::shader::ShaderStage(row.Stage), {}, row.CodeIndex, code.Size, code.Digest};
         if (!readString(row.Entry, stage.Entry)) return Fail("stage entry point");
         pack.Stages.push_back(std::move(stage));
     }
@@ -221,9 +265,19 @@ bool Decode(std::span<const radray::byte> bytes, SrpShaderPack& pack) {
 }
 }  // namespace
 
-bool ReadSrpShaderPack(std::span<const radray::byte> bytes, SrpShaderPack& output) {
+const SrpStageBinding* SrpShaderPack::PixelLocalFragment(const SrpShaderPass& pass, uint32_t variant) const noexcept {
+    if (pass.PixelLocalFamily < 0) return nullptr;
+    for (const auto& stage : Stages) {
+        if (stage.Family == uint32_t(pass.PixelLocalFamily) && stage.Variant == variant && stage.Stage == radray::shader::ShaderStage::Pixel) return &stage;
+    }
+    return nullptr;
+}
+
+bool ReadSrpShaderPack(std::span<const radray::byte> bytes, SrpShaderPack& output, radray::vector<uint32_t>* payloadOffsets) {
     SrpShaderPack parsed;
-    if (!Decode(bytes, parsed)) return false;
+    radray::vector<uint32_t> offsets;
+    if (!Decode(bytes, parsed, payloadOffsets ? &offsets : nullptr)) return false;
+    if (payloadOffsets) *payloadOffsets = std::move(offsets);
     output = std::move(parsed);
     return true;
 }
@@ -245,7 +299,7 @@ bool WriteSrpShaderPack(const SrpShaderPack& pack, radray::vector<radray::byte>&
         Append(segments[Shaders], ShaderRow{intern(shader.Id), uint32_t(segments[Passes].size() / sizeof(PassRow)), uint32_t(shader.Passes.size()), uint32_t(shader.Tags.size())});
         for (const auto& [key, value] : shader.Tags) Append(segments[Shaders], Range{intern(key), intern(value)});
         for (const auto& pass : shader.Passes)
-            Append(segments[Passes], PassRow{intern(pass.LightMode), intern(pass.RenderState), pass.Family, 0, pass.KeywordMask});
+            Append(segments[Passes], PassRow{intern(pass.LightMode), intern(pass.RenderState), pass.Family, pass.PixelLocalFamily, pass.KeywordMask, 0});
     }
     for (const auto& family : pack.Families) {
         auto layout = radray::shader::WriteShaderFamilyLayoutBinary(family);
@@ -270,7 +324,7 @@ bool WriteSrpShaderPack(const SrpShaderPack& pack, radray::vector<radray::byte>&
     }
     for (const auto& stage : pack.Stages)
         Append(segments[Stages], StageRow{stage.Family, stage.Variant, uint32_t(stage.Stage), intern(stage.Entry), remap[stage.Bytecode]});
-    Header h{kShaderPackMagic, 2, 0, 0, radray::shader::kShaderToolchainIdentity, 0, 0, {}};
+    Header h{kShaderPackMagic, 3, 0, 0, radray::shader::kShaderToolchainIdentity, 0, 0, {}};
     radray::vector<radray::byte> result(sizeof(h));
     for (size_t i = 0; i < segments.size(); ++i) {
         result.resize((result.size() + 7) & ~size_t(7));

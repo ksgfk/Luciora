@@ -9,12 +9,13 @@ import sys
 import tempfile
 
 from shader_pack import (INPUT_INDEX_PATH, SRP_BUILD_PATH, SRP_PROGRAMS_PATH, add_build_arguments,
-                         build_default_pack, build_shader_tool, family_interfaces, program_interface,
+                         build_default_pack, build_shader_tool, reflected_variants, program_interface,
                          program_key, verify_default_catalogs)
 
 
 def build_programs(pack, descriptors, pipelines, vanilla_inputs):
-    fields = {name: p['identity'] for p in pipelines for name in p['names']}
+    fields = {name + ('#water_mask' if 'CHECK_WATER_MASK' in p['identity']['defineFlags'] else ''): p['identity']
+              for p in pipelines for name in p['names']}
     shaders = {name: passes for name, _, passes in pack.shaders}
     programs = {}
     for descriptor in descriptors:
@@ -24,13 +25,15 @@ def build_programs(pack, descriptors, pipelines, vanilla_inputs):
         shader = descriptor['id']
         families = {(mode, mask): family for mode, _, family, mask in shaders[shader]}
         for definition in descriptor['passes']:
+            if definition['lightMode'].startswith(('luciora:urp_', 'luciora:hdr_')):
+                continue
             mode, mask = definition['lightMode'], definition.get('keywordMask', 0)
-            if shader == 'luciora:terrain' and mask == 1:
+            if shader in ('luciora:terrain', 'luciora:packed_terrain') and mask != 0:
                 continue  # The resident mesh has its own native vertex stream and bindings.
             family = families[mode, mask]
             by_field = {}
             variant_fields = definition.get('minecraftVariants')
-            for variant, lanes in family_interfaces(pack.families[family]):
+            for variant, lanes in reflected_variants(pack.families[family]):
                 keywords = {} if variant == 'Default' else dict(pair.split('=', 1) for pair in variant.split(','))
                 geometry = keywords.pop('GEOMETRY', 'IMMEDIATE')
                 material_variant = ','.join(f'{k}={v}' for k, v in keywords.items()) or 'Default'
@@ -71,23 +74,6 @@ def build_programs(pack, descriptors, pipelines, vanilla_inputs):
     return programs
 
 
-def translated_programs(pipelines, inputs, programs):
-    translated = set()
-    for pipeline in pipelines:
-        identity = pipeline['identity']
-        shaders = identity['shaders']
-        key = inputs['variants'][program_key(shaders, identity)]['program']
-        if key in programs:
-            continue
-        vertex, fragment = (shaders[stage].removeprefix('minecraft:core/') for stage in ('VERTEX', 'FRAGMENT'))
-        packed_or_procedural = vertex == fragment and vertex in ('terrain', 'sky_occluder', 'stars')
-        alpha_only = vertex == fragment and vertex in ('entity', 'item') and 'OIT_ALPHA_ONLY' in identity['defineFlags']
-        if not (packed_or_procedural or alpha_only or (vertex, fragment) == ('screentriangle', 'blit_clouds')):
-            raise ValueError(f"Missing native or translated shader route for {pipeline['location']}")
-        translated.add(key)
-    return sorted(translated)
-
-
 def publish_catalog(path, content):
     if path.is_file() and path.read_bytes() == content:
         return
@@ -115,7 +101,6 @@ def main():
 
     with build_default_pack(tool, root, radray, env, output) as (pack, descriptors):
         programs = build_programs(pack, [json.loads(path.read_bytes()) for path in descriptors], pipelines, inputs)
-        inputs['translatedPrograms'] = translated_programs(pipelines, inputs, programs)
         origins = (json.dumps(inputs, indent=2, sort_keys=True) + '\n').encode('utf-8')
         catalog = (json.dumps(programs, indent=2, sort_keys=True) + '\n').encode('utf-8')
         verify_default_catalogs(pack, origins, catalog)

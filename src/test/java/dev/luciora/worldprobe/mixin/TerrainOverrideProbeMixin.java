@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = CommandTape.class, remap = false)
 abstract class TerrainOverrideProbeMixin {
     @Inject(method = "markTerrainOverride", at = @At("HEAD"))
-    private void lucioraProbe$logicalDrawIds(CommandTape.TerrainView view, int stage, boolean logicalIds, CallbackInfo ci) {
-        WorldIntegrationProbe.terrainOverride(logicalIds);
+    private void lucioraProbe$logicalDrawIds(CommandTape.TerrainView view, int stage, boolean logicalIds, boolean overridden, CallbackInfo ci) {
+        WorldIntegrationProbe.terrainOverride(overridden && logicalIds);
     }
 }

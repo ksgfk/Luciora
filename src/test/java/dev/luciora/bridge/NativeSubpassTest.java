@@ -45,7 +45,7 @@ class NativeSubpassTest {
         public String getShader(Identifier id, ShaderType stage) {
             return stage == ShaderType.VERTEX
                 ? "#version 450\nvoid main(){vec2 p=vec2((gl_VertexIndex<<1)&2, gl_VertexIndex&2);gl_Position=vec4(p*2-1,0,1);}"
-                : "#version 450\nlayout(input_attachment_index=0) uniform subpassInput Previous;"
+                : "#version 450\n#define PREVIOUS_INDEX 0\nlayout(binding=3, input_attachment_index=PREVIOUS_INDEX, set=1) uniform subpassInput Previous;"
                     + "layout(location=0) out vec4 color;void main(){color=subpassLoad(Previous).grba;}";
         }
         @Override
@@ -82,6 +82,7 @@ class NativeSubpassTest {
              var redView = device.createTextureView(red);
              var greenView = device.createTextureView(green);
              var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 520)) {
+            assertEquals(renderer.passLayout(passLayout), renderer.passLayout(passLayout));
             var builder = RenderPassDescriptor.builder(passLayout);
             builder.withAttachment(redView, new Vector4f(1, 0, 0, 1));
             builder.withAttachment(greenView, new Vector4f(0, 0, 1, 1));
@@ -89,6 +90,22 @@ class NativeSubpassTest {
             try (var pass = encoder.createRenderPass(builder.build())) {
                 pass.nextSubpass();
                 pass.setPipeline(compiled);
+                pass.setUniform("Previous", redView);
+                pass.draw(3, 1, 0, 0);
+                pass.nextSubpass();
+            }
+            try (var fence = encoder.createFence()) {
+                encoder.submit();
+                assertTrue(fence.awaitCompletion(-1));
+            }
+            // Register the translated pair again after the worker has released the uploaded bytecode.
+            var load = RenderPassDescriptor.builder(passLayout);
+            load.withAttachment(redView);
+            load.withAttachment(greenView, new Vector4f());
+            try (var cached = Objects.requireNonNull(device.compilePipeline(definition, passLayout.subpass(1), COPY, Runnable::run).join().finishCompile());
+                 var pass = encoder.createRenderPass(load.build())) {
+                pass.nextSubpass();
+                pass.setPipeline(cached);
                 pass.setUniform("Previous", redView);
                 pass.draw(3, 1, 0, 0);
                 pass.nextSubpass();
@@ -118,14 +135,17 @@ class NativeSubpassTest {
              var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeRenderer.SubmissionMode.AUTO);
              var device = new LucioraGpuDevice(runtime, renderer, true, directory);
              var sources = new VanillaTestShaders();
-             var compiled = Objects.requireNonNull(device.compilePipeline(RenderPipelines.OIT_COMPOSITE,
+             var initial = Objects.requireNonNull(device.compilePipeline(RenderPipelines.OIT_COMPOSITE,
                  RenderPassLayouts.OIT_COMPOSITE_SUBPASS, sources, Runnable::run).join().finishCompile());
              var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 8)) {
             var images = new ArrayList<GpuTexture>();
             var views = new ArrayList<GpuTextureView>();
             var clear = List.of(new Vector4f(), new Vector4f(), new Vector4f(), new Vector4f(0, 1, 0.5f, 0),
                                 new Vector4f(), new Vector4f((float)Math.log(2)), new Vector4f(1, 0, 0, 1));
-            try {
+            // A resource reload creates a distinct Java object for the same native pack.
+            device.replaceShaderPacks(List.of(NativeShaderPack.builtinSrp()));
+            try (var compiled = Objects.requireNonNull(device.compilePipeline(RenderPipelines.OIT_COMPOSITE,
+                     RenderPassLayouts.OIT_COMPOSITE_SUBPASS, sources, Runnable::run).join().finishCompile())) {
                 var descriptor = RenderPassDescriptor.builder(layout);
                 for (var format : layout.attachmentFormats()) {
                     int index = images.size();

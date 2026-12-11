@@ -18,15 +18,17 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 
 /** Immutable client configuration loaded from <gameDir>/config/luciora.json with in-memory -Dluciora.* overrides. */
 public record LucioraConfig(
     boolean rhiValidation, boolean singleThread,
-    NativeRenderer.SubmissionMode terrainSubmission, String renderPipeline, PresentationLatency presentationLatency, int backBufferCount, HdrSettings hdr) {
+    NativeRenderer.SubmissionMode terrainSubmission, String renderPipeline, PresentationLatency presentationLatency, int backBufferCount, HdrSettings hdr, Map<String, String> worldRenderers) {
     public static final LucioraConfig DEFAULT = new LucioraConfig(
         false, false,
         NativeRenderer.SubmissionMode.AUTO, "luciora:vanilla", PresentationLatency.AUTO, 0);
@@ -97,6 +99,15 @@ public record LucioraConfig(
     }
 
     public LucioraConfig(boolean validation, boolean single, NativeRenderer.SubmissionMode submission, String pipeline,
+                         PresentationLatency latency, int buffers, HdrSettings hdr) {
+        this(validation, single, submission, pipeline, latency, buffers, hdr, Map.of());
+    }
+
+    public String rendererConfig(String id) {
+        return worldRenderers.getOrDefault(id, "{}");
+    }
+
+    public LucioraConfig(boolean validation, boolean single, NativeRenderer.SubmissionMode submission, String pipeline,
                          PresentationLatency latency, int buffers) {
         this(validation, single, submission, pipeline, latency, buffers, HdrSettings.AUTO);
     }
@@ -149,6 +160,7 @@ public record LucioraConfig(
 
     public LucioraConfig {
         Objects.requireNonNull(hdr);
+        worldRenderers = Map.copyOf(worldRenderers);
         Objects.requireNonNull(presentationLatency, "presentationLatency");
         if (backBufferCount != 0 && backBufferCount != 2 && backBufferCount != 3)
             throw new IllegalArgumentException("backBufferCount must be auto, 2 or 3");
@@ -204,7 +216,7 @@ public record LucioraConfig(
         }
         return new LucioraConfig(rhiValidation, singleThread, terrainSubmission, pipelineOverride == null ? parsed.renderPipeline() : pipelineOverride,
                                  latencyOverride == null ? parsed.presentationLatency() : PresentationLatency.parse(latencyOverride),
-                                 buffersOverride == null ? parsed.backBufferCount() : parseBuffers(buffersOverride), hdr);
+                                 buffersOverride == null ? parsed.backBufferCount() : parseBuffers(buffersOverride), hdr, parsed.worldRenderers());
     }
 
     private static void writeDefault(Path path) throws IOException {
@@ -217,6 +229,7 @@ public record LucioraConfig(
         root.addProperty("rhiValidation", DEFAULT.rhiValidation());
         root.addProperty("terrainSubmission", DEFAULT.terrainSubmission().propertyValue());
         root.addProperty("renderPipeline", DEFAULT.renderPipeline());
+        root.add("worldRenderers", new JsonObject());
         root.addProperty("presentationLatency", DEFAULT.presentationLatency().id());
         root.addProperty("backBufferCount", "auto");
         root.addProperty("hdrMode", "auto");
@@ -230,6 +243,7 @@ public record LucioraConfig(
         boolean singleThread = DEFAULT.singleThread();
         NativeRenderer.SubmissionMode terrainSubmission = DEFAULT.terrainSubmission();
         String renderPipeline = DEFAULT.renderPipeline();
+        var worldRenderers = new HashMap<String, String>();
         var latency = DEFAULT.presentationLatency();
         int buffers = DEFAULT.backBufferCount();
         var mode = HdrMode.AUTO;
@@ -288,6 +302,24 @@ public record LucioraConfig(
                             throw new IllegalArgumentException("A manual backBufferCount must be an integer");
                         buffers = parseBuffers(value);
                     }
+                    case "worldRenderers" -> {
+                        reader.beginObject();
+                        while (reader.hasNext()) {
+                            String id = parseRenderPipeline(reader.nextName());
+                            var settings = new JsonObject();
+                            reader.beginObject();
+                            while (reader.hasNext()) {
+                                String key = reader.nextName();
+                                if (settings.has(key))
+                                    throw new IllegalArgumentException("Duplicate renderer setting " + key);
+                                settings.add(key, JsonParser.parseReader(reader));
+                            }
+                            reader.endObject();
+                            if (worldRenderers.putIfAbsent(id, settings.toString()) != null)
+                                throw new IllegalArgumentException("Duplicate renderer settings " + id);
+                        }
+                        reader.endObject();
+                    }
                     case "renderPipeline" -> {
                         if (reader.peek() != JsonToken.STRING)
                             throw new IllegalArgumentException("Field 'renderPipeline' must be a string");
@@ -305,7 +337,7 @@ public record LucioraConfig(
         } catch (IOException failure) {
             throw new IllegalStateException("Failed to read Luciora config string: " + path, failure);
         }
-        return new LucioraConfig(rhiValidation, singleThread, terrainSubmission, renderPipeline, latency, buffers, new HdrSettings(mode, peak, paper, ui));
+        return new LucioraConfig(rhiValidation, singleThread, terrainSubmission, renderPipeline, latency, buffers, new HdrSettings(mode, peak, paper, ui), worldRenderers);
     }
 
     private static int parseBuffers(String value) {

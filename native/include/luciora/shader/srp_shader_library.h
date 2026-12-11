@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -12,16 +13,19 @@
 #include <radray/runtime/pso_cache.h>
 #include <radray/runtime/shader_asset.h>
 #include <luciora/shader/srp_shader_pack.h>
+#include <luciora/shader/pass_state.h>
 
 namespace luciora {
 class SrpMaterialPass {
 public:
     radray::string LightMode;
     uint64_t KeywordMask;
-    radray::string RenderState;
+    SrpPassStateTemplate State;
     radray::AssetRef<radray::ShaderAsset> Shader;
     mutable radray::vector<radray::shared_ptr<radray::GpuPipelineLayout>> VariantLayouts;
     bool UsesD3D12DrawBases{};
+    radray::AssetRef<radray::ShaderAsset> PixelLocalShader;
+    mutable radray::vector<radray::shared_ptr<radray::GpuPipelineLayout>> PixelLocalLayouts;
     std::optional<uint32_t> FindVariant(std::string_view name) const noexcept;
 };
 
@@ -66,6 +70,11 @@ void SetPolygonMode(radray::gpu::PrimitiveState& primitive, const radray::gpu::D
 class SrpShaderLibrary final {
 public:
     explicit SrpShaderLibrary(radray::DeviceContext& device);
+    // A world owns its PSOs and shares immutable shader assets with the session.
+    radray::unique_ptr<SrpShaderLibrary> CreateWorldLibrary() const;
+    void ActivateWorldLibrary(SrpShaderLibrary& world) noexcept;
+    SrpShaderLibrary& WorldLibrary() noexcept;
+    uint64_t WorldRevision() const noexcept;
     const MaterialArchetype* Material(uint64_t handle) const noexcept;
     bool LoadDefaults(const radray::shared_ptr<SrpPackSource>& source);
     const MaterialArchetype* Builtin(std::string_view shader) const noexcept;
@@ -83,12 +92,13 @@ public:
     };
     const FullscreenPass* Fullscreen(const SrpMaterialPass& pass, uint32_t variant, radray::gpu::TextureFormat format,
                                      radray::gpu::TextureFormat second = radray::gpu::TextureFormat::UNKNOWN);
+    bool Publish(std::span<const MaterialChange> changes, const std::function<bool()>& rebuildWorld = {});
     void Apply(std::span<const MaterialChange> changes, radray::FrameSlot& slot);
     [[nodiscard]] bool IsRegistered(uint64_t handle) const noexcept;
     const SrpMaterialPass* Find(std::string_view shader, std::string_view lightMode, uint64_t mask = 0) const noexcept;
     const SrpMaterialPass* Find(uint64_t handle, std::string_view lightMode, uint64_t mask) const noexcept;
-    radray::Nullable<radray::shared_ptr<radray::GpuPipelineLayout>> Layout(const SrpMaterialPass& pass, uint32_t variant);
-    radray::Nullable<radray::gpu::GraphicsPipelineState*> Graphics(const radray::GraphicsPsoKey& key);
+    radray::Nullable<radray::shared_ptr<radray::GpuPipelineLayout>> Layout(const SrpMaterialPass& pass, uint32_t variant, bool pixelLocal = false);
+    radray::Nullable<radray::gpu::GraphicsPipelineState*> Graphics(const radray::GraphicsPsoKey& key, const radray::gpu::TiledStageTarget* target = nullptr);
     radray::Nullable<radray::gpu::ComputePipelineState*> Compute(const radray::ComputePsoKey& key);
 
 private:
@@ -97,20 +107,27 @@ private:
         radray::map<radray::string, MaterialArchetype, std::less<>> Materials;
     };
     radray::shared_ptr<const CompiledPack> ResolvePack(const radray::shared_ptr<SrpPackSource>& source);
+    void RetireInvalidated(radray::FrameSlot& slot);
     bool Replace(std::span<const radray::shared_ptr<SrpPackSource>> packs);
     radray::gpu::Device& _device;
     radray::Nullable<radray::gpu::PipelineCache*> _nativeCache;
-    radray::AssetManager _assets;
+    struct WorldTag {};
+    SrpShaderLibrary(const SrpShaderLibrary& session, WorldTag);
+    SrpShaderLibrary* _activeWorld{};
+    uint64_t _worldRevision{};
+    bool _world{};
+    radray::shared_ptr<radray::AssetManager> _assets;
     radray::PipelineLayoutRegistry _layouts;
     radray::PsoCache _pipelines;
     struct CustomGraphicsPipeline {
         radray::GraphicsPsoKey Key;
+        std::optional<radray::gpu::TiledStageTarget> Target;
         radray::unique_ptr<radray::gpu::GraphicsPipelineState> State;
     };
     radray::map<radray::UntypedAssetHandle, radray::vector<CustomGraphicsPipeline>> _customGraphicsPipelines;
     radray::MaterialTagTable _tags;
     uint64_t _generation{};
-    radray::map<std::tuple<radray::UntypedAssetHandle, uint32_t, radray::gpu::TextureFormat, radray::gpu::TextureFormat>, FullscreenPass> _fullscreen;
+    radray::map<std::tuple<radray::UntypedAssetHandle, uint32_t, radray::gpu::TextureFormat, radray::gpu::TextureFormat, radray::string, uint64_t>, FullscreenPass> _fullscreen;
     // Material aliases own the source. Packs stay here until all aliases and queued mounts expire.
     radray::vector<radray::shared_ptr<const CompiledPack>> _packs;
     radray::shared_ptr<SrpPackSource> _defaultSource;

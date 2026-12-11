@@ -57,6 +57,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.client.gui.GuiPipeline;
 import net.minecraft.client.renderer.BindGroupLayouts;
 import net.minecraft.client.renderer.RenderPassLayouts;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.oit.OitStage;
 import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVariant;
@@ -117,13 +118,16 @@ class NativeRenderPearlTest {
              var device = new LucioraGpuDevice(runtime, renderer, true, directory); var executor = Executors.newSingleThreadExecutor()) {
             var builder = pushPipeline();
             assertNull(TestPipelines.compile(device, builder.withPushConstantSize(4).build(), PUSH_SHADER, executor).join().finishCompile());
-            var pending = TestPipelines.compile(device, builder.withPushConstantSize(16).build(), MATRIX_SHADER, executor).join();
+            var pipeline = builder.withPushConstantSize(16).build();
+            var pending = TestPipelines.compile(device, pipeline, MATRIX_SHADER, executor).join();
             var wrongThread = executor.submit(() -> assertThrows(IllegalStateException.class, pending::finishCompile));
             wrongThread.get();
             try (var shader = Objects.requireNonNull(pending.finishCompile());
                  var texture = device.createTexture("push", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 4, 2, 1, 1);
                  var view = device.createTextureView(texture); var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 32)) {
-                mixedTerrainViews(device, renderer, shader);
+                try (var depthShader = device.compilePipeline(pipeline, RenderPassLayouts.COLOR_DEPTH.subpass(0), MATRIX_SHADER, executor).join().finishCompile()) {
+                    mixedTerrainViews(device, renderer, Objects.requireNonNull(depthShader));
+                }
                 var encoder = device.createCommandEncoder();
                 var previousPass = encoder.createRenderPass(() -> "closed", RenderPassLayouts.COLOR_ONLY, view, Optional.empty());
                 previousPass.setPipeline(shader);
@@ -152,8 +156,8 @@ class NativeRenderPearlTest {
                         assertEquals(i % 4 < 2 ? 0xff00ff00 : 0xffff0000, mapped.data().getInt(i * 4));
                 }
             }
-            var terrain = VanillaPipelineCatalog.create().entries().stream().filter(e -> e.names().contains("SOLID_TERRAIN")).findFirst().orElseThrow();
-            try (var compiled = TestPipelines.compile(device, terrain.pipeline(), PUSH_SHADER, executor).join().finishCompile()) {
+            var terrain = ChunkSectionLayer.SOLID.pipeline(true, false, false, false, null, false);
+            try (var compiled = TestPipelines.compile(device, terrain, PUSH_SHADER, executor).join().finishCompile()) {
                 assertNotNull(compiled);
             }
         }
@@ -198,7 +202,7 @@ class NativeRenderPearlTest {
                            .withColorAttachment(color, Optional.of(new Vector4f(0, 0, 0, 1)))
                            .withDepthAttachment(z, OptionalDouble.of(0))
                            .build();
-            var push = ByteBuffer.allocateDirect(160).order(ByteOrder.nativeOrder());
+            var push = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
             push.putFloat(4, 1f).putFloat(12, 1f);
             try (var pass = encoder.createRenderPass(desc)) {
                 pass.setPipeline(shader);
@@ -209,7 +213,7 @@ class NativeRenderPearlTest {
             var drawn = new TestRenderTarget(() -> "retained terrain views").withColorAttachment(color).withDepthAttachment(z).build();
             for (int y = 0; y < height; ++y) {
                 int row = y;
-                device.recordWorldNode(drawn, Map.of(), null, WorldFrameGraph.MAIN, () -> {
+                device.recordWorldNode(drawn, null, null, WorldFrameGraph.MAIN, () -> {
                     try (var pass = device.openWorldStage(drawn)) {
                         pass.enableScissor(8, row, 8, 1);
                         LucioraGpuDevice.recordTerrainStage(pass, views[height - 1 - row], 0,
@@ -340,7 +344,7 @@ class NativeRenderPearlTest {
         int bytes = 3 * 2 * Integer.BYTES;
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
-             var device = new LucioraGpuDevice(runtime, renderer, true);
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory);
              var source = device.createBuffer(null, GpuBuffer.USAGE_COPY_SRC, pixels.flip());
              var texture = device.createTexture("unaligned transfer", GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 3, 2, 1, 1);
              var intermediate = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_COPY_SRC, bytes + Integer.BYTES);
@@ -368,7 +372,7 @@ class NativeRenderPearlTest {
         var mipZero = spriteConstants(0);
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
-             var device = new LucioraGpuDevice(runtime, renderer, true); var sources = new Sources(); var executor = Executors.newSingleThreadExecutor();
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory); var sources = new Sources(); var executor = Executors.newSingleThreadExecutor();
              var shader = TestPipelines.compile(device, RenderPipelines.ANIMATE_SPRITE_BLIT, sources, executor).join().finishCompile();
              var image = renderer.createTexture(4, 4, 2, NativeTexture.Format.RGBA8);
              var full = device.createTextureView(image); var sub = device.createTextureView(image, 1, 1);
@@ -467,6 +471,81 @@ class NativeRenderPearlTest {
         }
     }
 
+    @ParameterizedTest
+    @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
+    void hdrUiUsesTheMirrorOnceForVignetteAndCrosshair(NativeEnvironment.Backend api) throws Exception {
+        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), LoggerFactory.getLogger("hdr-ui"));
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory); var sources = new Sources();
+             var vignette = device.compilePipeline(GuiPipeline.VIGNETTE.pipeline(), RenderPassLayouts.COLOR_DEPTH.subpass(0), sources, Runnable::run).join().finishCompile();
+             var crosshair = device.compilePipeline(GuiPipeline.CROSSHAIR.pipeline(), RenderPassLayouts.COLOR_DEPTH.subpass(0), sources, Runnable::run).join().finishCompile();
+             var projection = NativeWorldFeaturesTest.makeUbo(device, 64, b -> b.putMat4f(new Matrix4f()));
+             var transforms = NativeWorldFeaturesTest.makeUbo(device, 192, b -> b.putMat4f(new Matrix4f()).putMat4f(new Matrix4f()).putVec4(1, 1, 1, 1).putVec3(0, 0, 0));
+             var white = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, guiTriangle(true, 0xffffffff));
+             var gray = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, guiTriangle(true, 0xff808080));
+             var image = renderer.createTexture(1, 1, 1, NativeTexture.Format.RGBA8); var imageView = device.createTextureView(image);
+             var sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty());
+             var color = device.createTexture("SDR mirror", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_SRC | GpuTexture.USAGE_COPY_DST,
+                                              GpuFormat.RGBA8_UNORM, 3, 1, 1, 1);
+             var depth = device.createTexture("GUI depth", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, 3, 1, 1, 1);
+             var depthView = device.createTextureView(depth);
+             var mirror = device.createTextureView(color);
+             var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 2048)) {
+            assertNotNull(vignette);
+            assertNotNull(crosshair);
+            image.upload(0, 0, 0, 1, 1, new byte[] {-1, -1, -1, -1});
+            var encoder = device.createCommandEncoder();
+            var descriptor = new TestRenderTarget(() -> "HDR UI").withColorAttachment(mirror).withDepthAttachment(depthView, OptionalDouble.of(0)).build();
+            for (int frame = 0; frame < 3; ++frame) {
+                encoder.clearColorTexture(color, new Vector4f(.6f, .4f, .2f, 1));
+                boolean draw = frame != 1;
+                boolean blur = frame == 2;
+                device.renderHdrUi(mirror, () -> {
+                    if (!draw)
+                        return;
+                    try (var pass = encoder.createRenderPass(descriptor)) {
+                        for (int i = 0; i < 2; ++i) {
+                            pass.setPipeline(i == 0 ? vignette : crosshair);
+                            pass.setUniform("Projection", projection);
+                            pass.setUniform("DynamicTransforms", transforms);
+                            pass.setUniform("Sampler0", imageView, sampler);
+                            pass.enableScissor(i, 0, 1, 1);
+                            pass.setVertexBuffer(0, i == 0 ? gray.slice() : white.slice());
+                            pass.draw(3, 1, 0, 0);
+                        }
+                    }
+                    if (blur) {
+                        device.processUiEffect(() -> {
+                            encoder.copyTextureToBuffer(color, read, 1536, 0);
+                            try (var pass = encoder.createRenderPass(() -> "post", RenderPassLayouts.COLOR_ONLY, mirror, Optional.of(new Vector4f(0, 1, 0, 1)))) {
+                                // The clear simulates a post chain replacing the main image.
+                            }
+                        });
+                    }
+                });
+                encoder.copyTextureToBuffer(color, read, frame * 512, 0);
+            }
+            try (var fence = encoder.createFence()) {
+                encoder.submit();
+                assertTrue(fence.awaitCompletion(-1));
+            }
+            try (var mapped = read.slice().map(true, false)) {
+                var pixels = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
+                int[] expected = {
+                    0xff19334c, 0xffcc9966, 0xff336699, // HUD
+                    0xff336699, 0xff336699, 0xff336699, // next frame without UI
+                    0xff00ff00, 0xff00ff00, 0xff00ff00, // effect output without a second copy of the HUD
+                    0xff19334c, 0xffcc9966, 0xff336699  // effect input
+                };
+                for (int i = 0; i < expected.length; ++i) {
+                    int pixel = pixels.getInt(i / 3 * 512 + i % 3 * 4);
+                    for (int shift = 0; shift < 32; shift += 8)
+                        assertEquals(expected[i] >>> shift & 255, pixel >>> shift & 255, 1, "pixel " + i + " channel " + shift);
+                }
+            }
+        }
+    }
+
     private static ByteBuffer guiTriangle(boolean textured, int color) {
         var data = ByteBuffer.allocateDirect(3 * (textured ? 24 : 16)).order(ByteOrder.nativeOrder());
         for (float[] xy : new float[][] {{-1, -1}, {3, -1}, {-1, 3}}) {
@@ -487,11 +566,12 @@ class NativeRenderPearlTest {
         String hlsl = """
             #include <core/platform.hlsli>
             #pragma radray_keyword_group TEXTURE "SOLID" "SAMPLED"
-            VK_BINDING(6,0) cbuffer DynamicTransforms : register(b6,space0) { float4 Tint; };
-            [shader("vertex")] float4 VSMain(float3 pos:TEXCOORD0):SV_Position { return float4(pos,1); }
+            #include <common/lc_target.hlsli>
+            VK_BINDING(6,2) cbuffer DynamicTransforms : register(b6,space2) { float4 Tint; };
+            [shader("vertex")] float4 VSMain(float3 pos:TEXCOORD0):SV_Position { return lcTargetClip(float4(pos,1)); }
             [shader("pixel")] float4 PSMain():SV_Target0 { return Tint; }
             """;
-        var pipeline = TestPipelines.copy(GuiPipeline.DEFAULT.pipeline()).withLocation(Identifier.parse("fixture:gui_layout")).withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
+        var pipeline = GuiPipeline.DEFAULT.pipeline();
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), LoggerFactory.getLogger("gui-layout"));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory); var vanilla = new Sources()) {
@@ -553,7 +633,7 @@ class NativeRenderPearlTest {
             Identifier.parse("fixture:shaders/include/block.glsl"), header,
             Identifier.parse("fixture:shaders/include/tint.glsl"), "#include <fixture:leaf.glsl>\n",
             leaf, "#define CHANNEL vec4(1,0,0,1)\n"));
-        Path cache = directory.resolve(".luciora/shader-cache/v4");
+        Path cache = directory.resolve(".luciora/shader-cache/v6");
         var payload = NativeTestSupport.locate(directory);
         for (int run = 0; run < 4; ++run) {
             if (run == 2) {
@@ -599,11 +679,12 @@ class NativeRenderPearlTest {
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
     void guiFamilySamplesModulatesAndDiscards(NativeEnvironment.Backend api) throws Exception {
-        var solid = TestPipelines.copy(GuiPipeline.DEFAULT.pipeline()).withLocation(Identifier.parse("luciora:gui_solid_test")).withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
-        var textured = TestPipelines.copy(GuiPipeline.TEXTURED.pipeline()).withLocation(Identifier.parse("luciora:gui_texture_test")).withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
+        // Copies of vanilla pipelines are custom GLSL and would bypass the SRP catalog under test.
+        var solid = GuiPipeline.DEFAULT.pipeline();
+        var textured = GuiPipeline.TEXTURED.pipeline();
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), LoggerFactory.getLogger("gui-test"));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
-             var device = new LucioraGpuDevice(runtime, renderer, true); var sources = new Sources(); var executor = Executors.newSingleThreadExecutor();
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory); var sources = new Sources(); var executor = Executors.newSingleThreadExecutor();
              var solidPipeline = TestPipelines.compile(device, solid, sources, executor).join().finishCompile();
              var texturePipeline = TestPipelines.compile(device, textured, sources, executor).join().finishCompile();
              var projection = NativeWorldFeaturesTest.makeUbo(device, 64, b -> b.putMat4f(new Matrix4f()));
@@ -706,7 +787,7 @@ class NativeRenderPearlTest {
     void registersVanillaPipelinesAndReplaysDrawsThroughTheFrontend(NativeEnvironment.Backend api) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
-             var device = new LucioraGpuDevice(runtime, renderer, true); var sources = new Sources(); var executor = Executors.newSingleThreadExecutor()) {
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory); var sources = new Sources(); var executor = Executors.newSingleThreadExecutor()) {
             var limits = device.getDeviceInfo().limits();
             assertTrue(limits.maxMemoryAllocationSize() > 0);
             assertTrue(limits.maxTextureSizeForFormat(GpuFormat.RGBA8_UNORM) >= 1024);

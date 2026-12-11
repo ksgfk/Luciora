@@ -58,12 +58,12 @@ bool FrameReadbacks::Prepare(radray::gpu::Device& device) {
     auto* mapped = static_cast<const radray::byte*>(buffer->GetMappedData().Get());
     if (!mapped) return false;
     _storage = radray::IntrusivePtr<MappedReadback>(new MappedReadback(std::move(buffer), mapped));
-    _state = radray::gpu::BufferState::Undefined;
+    _state = radray::gpu::BufferSyncState::Undefined();
     return true;
 }
 
 radray::RDGBufferHandle FrameReadbacks::Import(radray::RDGBuilder& graph) const {
-    return graph.ImportBuffer(_storage->Buffer.get(), _state, radray::gpu::BufferState::HostRead);
+    return graph.ImportBuffer(_storage->Buffer.get(), _state, radray::gpu::BufferSyncState::HostRead());
 }
 
 void FrameReadbacks::TrimIdle() noexcept {
@@ -75,7 +75,7 @@ void FrameReadbacks::Submitted(uint64_t sequence) {
     if (!_entries.empty()) _sequence = sequence;
     if (_size) {
         _idle = 0;
-        _state = radray::gpu::BufferState::HostRead;
+        _state = radray::gpu::BufferSyncState::HostRead();
     } else {
         TrimIdle();
     }

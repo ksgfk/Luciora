@@ -33,14 +33,28 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
         super(parent, options, title);
     }
 
+    @Unique private Button luciora$hdrButton;
+
     @Inject(method = "addOptions", at = @At("TAIL"))
     private void luciora$addHdrPage(CallbackInfo ci) {
         if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device && list != null) {
-            var button = Button.builder(Component.translatable("luciora.hdr.settings"), ignored -> minecraft.gui.setScreen(new HdrSettingsScreen(this, device))).build();
-            if (!device.supportsHdrPipeline())
-                button.setTooltip(Tooltip.create(Component.translatable("luciora.hdr.requiresUrp")));
-            list.addBig(button);
+            luciora$hdrButton = Button.builder(Component.translatable("luciora.hdr.settings"), ignored -> minecraft.gui.setScreen(new HdrSettingsScreen(this, device))).build();
+            list.addBig(luciora$hdrButton);
+            luciora$refreshHdrButton(device);
         }
+    }
+
+    @Inject(method = "tick", at = @At("TAIL"))
+    private void luciora$followPipeline(CallbackInfo ci) {
+        if (luciora$hdrButton != null && RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device &&
+            luciora$hdrButton.active != device.supportsHdrPipeline())
+            luciora$refreshHdrButton(device);
+    }
+
+    @Unique
+    private void luciora$refreshHdrButton(LucioraGpuDevice device) {
+        luciora$hdrButton.active = device.supportsHdrPipeline();
+        luciora$hdrButton.setTooltip(luciora$hdrButton.active ? null : Tooltip.create(Component.translatable("luciora.hdr.requiresUrp")));
     }
 
     @ModifyReturnValue(method = "displayOptions", at = @At("RETURN"))
@@ -60,7 +74,7 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
         var pipelines = forced ? List.of(selected) : List.of("luciora:vanilla", "luciora:urp");
         return new OptionInstance<>(
             "luciora.pipeline.title",
-            OptionInstance.cachedConstantTooltip(Component.translatable(forced ? "luciora.pipeline.forced" : "options.needsRestart")),
+            OptionInstance.cachedConstantTooltip(Component.translatable(forced ? "luciora.pipeline.forced" : "luciora.pipeline.reload")),
             (caption, id) -> Component.literal(switch (id) {
                 case "luciora:vanilla" -> "Vanilla";
                 case "luciora:urp" -> "URP";

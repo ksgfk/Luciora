@@ -77,9 +77,12 @@ bool BuildPreanalyzedTerrainMeshLayout(
     TerrainMeshLayout& layout) {
     const bool ordered = (source.flags & LC_TERRAIN_LAYOUT_ORDERED_RANGES) != 0;
     const uint32_t faces = source.flags >> 8;
-    if ((ordered && (layer != LC_MATERIAL_CUTOUT || (faces >> 21))) || (!ordered && faces) ||
-        ((source.flags & LC_TERRAIN_LAYOUT_COMPACT_POSITION) && layer == LC_MATERIAL_TRANSLUCENT) || layer > LC_MATERIAL_TRANSLUCENT || vertexCount % 4 || vertexCount > 1048576 || source.reserved ||
-        ((source.flags & 255u) & ~(LC_TERRAIN_LAYOUT_FINITE_BOUNDS | LC_TERRAIN_LAYOUT_WIREFRAME_GROUPS | LC_TERRAIN_LAYOUT_ORDERED_RANGES | LC_TERRAIN_LAYOUT_COMPACT_POSITION | LC_TERRAIN_LAYOUT_CUTOUT_FACES))) {
+    const bool packed = (source.flags & LC_TERRAIN_LAYOUT_PACKED) != 0;
+    if ((ordered && ((layer != LC_MATERIAL_CUTOUT && !(packed && layer == LC_MATERIAL_OPAQUE)) || (faces >> 21))) || (!ordered && faces) ||
+        ((source.flags & LC_TERRAIN_LAYOUT_COMPACT_POSITION) && layer == LC_MATERIAL_TRANSLUCENT) || layer > LC_MATERIAL_TRANSLUCENT || vertexCount % 4 || vertexCount > 1048576 ||
+        (packed ? (source.packed_bytes < uint64_t(vertexCount) * 8 || (source.packed_bytes - vertexCount * 8) % 128 ||
+                   source.flags & LC_TERRAIN_LAYOUT_COMPACT_POSITION) : source.packed_bytes != 0) ||
+        ((source.flags & 255u) & ~(LC_TERRAIN_LAYOUT_PACKED | LC_TERRAIN_LAYOUT_FINITE_BOUNDS | LC_TERRAIN_LAYOUT_WIREFRAME_GROUPS | LC_TERRAIN_LAYOUT_ORDERED_RANGES | LC_TERRAIN_LAYOUT_COMPACT_POSITION | LC_TERRAIN_LAYOUT_CUTOUT_FACES))) {
         RADRAY_ERR_LOG("Invalid preanalyzed terrain mesh layout header");
         return false;
     }

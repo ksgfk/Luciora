@@ -2,8 +2,16 @@
   "id": "luciora:urp_scene_color",
   "passes": [
     {
-      "lightMode": "luciora:immediate",
-      "source": "urp/scene_color.hlsl"
+      "lightMode": "luciora:tonemap",
+      "source": "urp/scene_color.hlsl",
+      "pushConstants": ["Transfer"],
+      "state": {"cull": "none", "blend": "off"}
+    },
+    {
+      "lightMode": "luciora:resolve_depth",
+      "source": "urp/scene_depth.hlsl",
+      "pushConstants": ["Transfer"],
+      "state": {"cull": "none", "depthTest": "always", "depthWrite": true, "attachments": []}
     }
   ]
 }

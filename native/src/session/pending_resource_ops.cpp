@@ -33,6 +33,7 @@ void PendingResourceOps::Clear() noexcept {
     RemovedModelMeshes.clear();
     RetiredPipelines.clear();
     MaterialChanges.clear();
+    Warmup.clear();
 }
 
 }  // namespace luciora

@@ -152,7 +152,7 @@ class NativeOutlineChainTest {
             var world = graph.addPass("world");
             targets.main = world.readsAndWrites(targets.main);
             targets.entityOutline = world.readsAndWrites(targets.entityOutline);
-            world.executes(() -> device.recordWorldNode(new TestRenderTarget(() -> "world").withColorAttachment(main.getColorTextureView()).withDepthAttachment(main.getDepthTextureView()).build(), Map.of(), null, WorldFrameGraph.MAIN, () -> {
+            world.executes(() -> device.recordWorldNode(new TestRenderTarget(() -> "world").withColorAttachment(main.getColorTextureView()).withDepthAttachment(main.getDepthTextureView()).build(), null, null, WorldFrameGraph.MAIN, () -> {
                 encoder.copyTextureToBuffer(main.getColorTexture(), read, 0, 0);
                 encoder.clearColorTexture(main.getColorTexture(), new Vector4f(0, 0, 1, 1));
                 encoder.clearColorTexture(mask.getColorTexture(), new Vector4f(0));

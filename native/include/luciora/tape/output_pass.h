@@ -19,8 +19,8 @@ struct HdrPresentationParams {
 class SrpShaderLibrary;
 class OutputPassResources final {
 public:
-    static void AddCrosshair(radray::RDGBuilder& graph, SrpShaderLibrary& shaders, radray::RDGTextureHandle mirror,
-                             radray::RDGTextureHandle mask, radray::RDGTextureHandle ui);
+    static bool CompositeUi(radray::RDGBuilder& graph, SrpShaderLibrary& shaders, radray::RDGTextureHandle mirror,
+                            radray::RDGTextureHandle ui, radray::RDGTextureHandle& display, bool hdr);
     static bool Accepts(const radray::shader::ShaderFamilyLayoutDesc& family, bool requireScaling = false);
     static void AddPass(
         radray::RDGBuilder& graph,

@@ -44,7 +44,7 @@ class NativeFullscreenVariantsTest {
 
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
-    void comparesFullscreenColorAndDepthWithGlsl(NativeEnvironment.Backend api) throws Exception {
+    void standaloneRenderPearlPassesMatchGlslOutsideWorldCollection(NativeEnvironment.Backend api) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), LoggerFactory.getLogger("fullscreen"));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory); var vanilla = new NativeRenderPearlTest.Sources();

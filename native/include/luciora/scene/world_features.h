@@ -48,9 +48,10 @@ public:
         const RasterPassTargets& targets,
         const radray::Rect& area, ImmediatePipeline* selected = nullptr);
     void Import(radray::RDGBuilder& graph, FrameTextureImports& imports);
-    void Declare(radray::RDGRasterPassBuilder& pass) const;
+    template <class Builder>
+    void Declare(Builder& pass) const;
     bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth,
-                 radray::RDGBufferHandle terrainFrame = {}, radray::RDGBufferHandle originalQuads = {});
+                 radray::RDGBufferHandle terrainFrame = {}, radray::RDGBufferHandle originalQuads = {}, radray::RDGBufferHandle packedTerrain = {});
     bool Bind(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache) const noexcept;
     size_t BindingCount() const noexcept;
 
@@ -76,15 +77,7 @@ public:
 
     bool Decode(
         std::pmr::memory_resource& memory,
-        const lc_world_instance_batch& batch,
-        std::span<const radray::byte> instanceUploads,
-        std::pmr::vector<radray::gpu::DrawIndexedIndirectArguments>& indirectArgs,
-        bool canIndirect,
-        uint32_t indirectLimit,
-        lc_renderer* owner,
-        const StaticGeometryRegistry& staticGeometry,
-        const TerrainResidency& terrain,
-        const RasterPassTargets& targets,
+        const lc_world_instance_batch& batch, lc_renderer* owner, const RasterPassTargets& targets,
         const radray::Rect& area, ImmediatePipeline* selected = nullptr);
     bool DecodeRuns(
         std::pmr::memory_resource& memory,
@@ -104,7 +97,8 @@ public:
         FrameTextureImports& imports,
         radray::RDGBufferHandle instanceBuffer,
         radray::RDGBufferHandle indirectBuffer);
-    void Declare(radray::RDGRasterPassBuilder& pass) const;
+    template <class Builder>
+    void Declare(Builder& pass) const;
     bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth);
     bool Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache) const noexcept;
     bool UsesIndirect() const noexcept;

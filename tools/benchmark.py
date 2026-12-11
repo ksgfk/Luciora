@@ -39,7 +39,7 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
 
-def write_luciora_config(game_dir, *, rhi_validation, terrain_submission='auto', render_pipeline=None, presentation_latency=None):
+def write_luciora_config(game_dir, *, rhi_validation, terrain_submission='auto', render_pipeline=None, presentation_latency=None, world_renderers=None):
     config_path = Path(game_dir) / 'config/luciora.json'
     config_path.parent.mkdir(parents=True, exist_ok=True)
     write_json(config_path, {
@@ -47,6 +47,7 @@ def write_luciora_config(game_dir, *, rhi_validation, terrain_submission='auto',
         'terrainSubmission': terrain_submission,
         **({'presentationLatency': presentation_latency} if presentation_latency is not None else {}),
         **({'renderPipeline': render_pipeline} if render_pipeline else {}),
+        **({'worldRenderers': world_renderers} if world_renderers else {}),
     })
     return config_path
 
@@ -212,6 +213,8 @@ def build_benchmark_command(spec, config, session, run, *, classpath_argfile=Non
         'org.lwjgl.util.NoChecks': 'true',
         'org.lwjgl.util.NoFunctionChecks': 'true',
         'luciora.benchmark.config': str(session / 'benchmark.json'),
+        'MC_DEBUG_ENABLED': 'true',
+        'MC_DEBUG_DONT_SAVE_WORLD': 'true',
     }
     if config.get('vanillaTerrainTiming', False):
         extra_system_properties['luciora.benchmark.vanillaTerrainTiming'] = 'true'
@@ -219,7 +222,7 @@ def build_benchmark_command(spec, config, session, run, *, classpath_argfile=Non
         # Explicit benchmark policies include the generic one-frame queue on Reflex-capable GPUs.
         extra_system_properties['luciora.presentation.hdrMode'] = config.get('hdrMode', 'auto')
         extra_system_properties['luciora.presentation.latency'] = config.get('presentationLatency', 'auto')
-    extra_program_args = ['--gameDir', str(run), '--username', 'LucioraTest', '--quickPlaySingleplayer', 'benchmark']
+    extra_program_args = ['--gameDir', str(run), '--username', 'LucioraTest', '--quickPlaySingleplayer', Path(config['world']).name]
     backend = 'LUCIORA_' + config['backend'].upper() if is_luciora else 'VULKAN'
     extra_program_args.extend(['--graphicsBackend', backend])
     return build_jvm_launch_command(
@@ -247,9 +250,9 @@ def prepare_run(config, session):
     world = Path(config['world'])
     run = session / 'game'
     saves = run / 'saves'
-    saves.mkdir(parents=True)
+    run.mkdir(parents=True)
     with locked_world(world):
-        link_directory(world, saves / 'benchmark')
+        link_directory(world.parent, saves)
     options = {}
     if 'optionsFile' in config:
         for line in Path(config['optionsFile']).read_text(encoding='utf-8').splitlines():
@@ -306,6 +309,25 @@ def presentation_at_route_start(native_log, backend):
     return None
 
 
+def confirmed_backends(native_log, *, validation):
+    """Require matching driver and device validation for every session of a backend."""
+    drivers = {}
+    ready = set()
+    mismatched = set()
+    for line in native_log.splitlines():
+        environment = re.search(r'Environment: ready backend=(\w+) driver validation=(true|false)\b', line)
+        if environment:
+            drivers[environment[1].lower()] = environment[2] == 'true'
+        device = re.search(r'DeviceContext: ready backend=(\w+) .* Direct queues=\d+ validation=(true|false)\b', line)
+        if device:
+            backend = device[1].lower()
+            if drivers.get(backend) is validation and (device[2] == 'true') is validation:
+                ready.add(backend)
+            else:
+                mismatched.add(backend)
+    return ready - mismatched
+
+
 def check_result(session, game_code, capture_code, jfr_enabled, profiler=True, renderer='luciora', backend=supported_backends()[0]):
     if game_code != 0 or capture_code != 0:
         raise RuntimeError(f'Process failed: game={game_code}, Tracy={capture_code}')
@@ -326,8 +348,7 @@ def check_result(session, game_code, capture_code, jfr_enabled, profiler=True, r
     if f'Using graphics backend {expected},' not in game_log:
         raise RuntimeError(f'Client did not select the requested graphics backend {expected}')
     if renderer == 'luciora':
-        if not re.search(rf'DeviceContext: ready backend={re.escape(backend)} .* RHI validation=false driver validation=false\b',
-                         native_log, re.IGNORECASE):
+        if backend.lower() not in confirmed_backends(native_log, validation=False):
             raise RuntimeError(f'Missing device confirmation for {backend} with both validation layers off')
         applied = presentation_at_route_start(native_log, backend)
         if applied is not None:
@@ -491,8 +512,8 @@ def run_benchmark(config):
         terminate_process_tree(build)
         terminate_process_tree(game)
         terminate_process_tree(capture)
-        link = session / 'game/saves/benchmark'
-        if link.is_dir() and link.resolve() == Path(config['world']):
+        link = session / 'game/saves'
+        if link.is_dir() and link.resolve() == Path(config['world']).parent:
             unlink_directory(link)
         summary['finishedAt'] = datetime.now().astimezone().isoformat()
         write_json(session / 'summary.json', summary)

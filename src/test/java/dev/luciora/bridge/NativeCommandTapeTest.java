@@ -483,7 +483,7 @@ class NativeCommandTapeTest {
     void writableSliceSurvivesTwoEncoderSubmissionsAndTransientReuse(NativeEnvironment.Backend backend) throws Exception {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var device = new LucioraGpuDevice(runtime, renderer, true);
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory);
              var gpu = (NativeBuffer)device.createBuffer(null, GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_COPY_SRC, 8);
              var host = (NativeBuffer)device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 16);
              var mapped = host.map(true, false)) {

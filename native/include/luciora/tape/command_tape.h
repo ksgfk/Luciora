@@ -17,7 +17,7 @@
 #include <luciora/pipeline/immediate_pass.h>
 #include <luciora/graph/resource_uploads.h>
 #include <luciora/graph/timestamp_queries.h>
-#include <luciora/pipeline/scriptable_renderer.h>
+#include <luciora/pipeline/world_renderer.h>
 
 namespace luciora {
 class OutputPassResources;
@@ -28,13 +28,13 @@ public:
     radray::gpu::SwapChainFormat OutputFormat{radray::gpu::SwapChainFormat::BT709_G22_8BIT};
     HdrPresentationParams Presentation{};
     void Measure(lc_frame_metrics& metrics) const;
-    void Replay(
+    bool Replay(
         radray::RDGBuilder& graph,
         FrameTextureImports& imports,
         SrpShaderLibrary& shaders,
         const FrameTimestamps& timestamps,
         const FrameReadbacks& readbacks,
-        radray::RDGTextureHandle backBuffer);
+        radray::RDGTextureHandle backBuffer, WorldRenderer* renderer = nullptr);
 
 protected:
     struct Region {
@@ -85,6 +85,11 @@ protected:
         uint32_t PhysicalIndex{};
     };
 
+    struct CompositeUi {
+        lc_texture* Mirror;
+        lc_texture* Ui;
+    };
+
     struct Blit {
         Region Source;
     };
@@ -94,8 +99,8 @@ protected:
         Region Destination;
     };
 
-    using TapeOp = FrameOp<Clear, Upload, Copy, Blit, Timestamp, WriteBuffer, CopyBuffer, TextureBuffer, RasterPassPlan,
-                           DataDrivenBlitPass, WorldRenderPlan>;
+    using TapeOp = FrameOp<Clear, Upload, Copy, Blit, Timestamp, WriteBuffer, CopyBuffer, TextureBuffer, RasterPassPlan, TiledRasterPlan,
+                           DataDrivenBlitPass, CompiledWorldInput, CompositeUi>;
     static void MeasureCommands(std::span<const TapeOp> commands, lc_frame_metrics& metrics);
 
     void ReplayTextureBuffer(
@@ -128,7 +133,6 @@ public:
         const lc_batch_desc& batch,
         lc_renderer* owner,
         const SrpShaderLibrary& shaders,
-        const ScriptableRenderer& worldRenderer,
         const StaticGeometryRegistry& staticGeometry,
         const TerrainResidency& terrain,
         FrameReadbacks& frame,

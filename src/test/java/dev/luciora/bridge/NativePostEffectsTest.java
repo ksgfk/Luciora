@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 import com.google.gson.JsonParser;
 import com.mojang.blaze3d.buffers.Std140SizeCalculator;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
@@ -19,21 +20,32 @@ import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
-import com.mojang.serialization.JsonOps;
+import dev.luciora.client.renderpearl.ShaderOrigins;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.HashSet;
+import java.net.JarURLConnection;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import net.minecraft.client.renderer.PostChainConfig;
 import net.minecraft.client.renderer.RenderPassLayouts;
 import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.resources.Identifier;
+import net.minecraft.client.renderer.ShaderManager;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.packs.FilePackResources;
+import net.minecraft.server.packs.PackLocationInfo;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.repository.Pack;
+import net.minecraft.server.packs.repository.PackCompatibility;
+import net.minecraft.server.packs.repository.PackSource;
+import net.minecraft.server.packs.resources.MultiPackResourceManager;
+import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.world.flag.FeatureFlagSet;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
@@ -46,27 +58,48 @@ class NativePostEffectsTest {
     @TempDir
     Path directory;
 
-    static List<PostChainConfig.Pass> vanillaStages() throws Exception {
-        var stages = new ArrayList<PostChainConfig.Pass>();
-        for (String chain : List.of("blur", "creeper", "entity_outline", "invert", "spider")) {
-            try (var reader = new InputStreamReader(Objects.requireNonNull(NativePostEffectsTest.class.getResourceAsStream("/assets/minecraft/post_effect/" + chain + ".json")),
-                                                    StandardCharsets.UTF_8)) {
-                stages.addAll(PostChainConfig.CODEC.parse(JsonOps.INSTANCE, JsonParser.parseReader(reader)).getOrThrow().passes());
+    static ShaderManager.Configs configs() throws Exception {
+        var jar = (JarURLConnection)Objects.requireNonNull(NativePostEffectsTest.class.getResource("/assets/minecraft/post_effect/blur.json")).openConnection();
+        var metadata = new Pack.Metadata(Component.literal("vanilla"), PackCompatibility.COMPATIBLE, FeatureFlagSet.of(), List.of());
+        var location = new PackLocationInfo("vanilla", Component.literal("vanilla"), PackSource.BUILT_IN, Optional.empty());
+        var packs = new FilePackResources.FileResourcesSupplier(Path.of(jar.getJarFileURL().toURI())).openResources(location, metadata).toList();
+        try (var manager = new MultiPackResourceManager(PackType.CLIENT_RESOURCES, packs)) {
+            var load = ShaderManager.class.getDeclaredMethod("loadConfigs", ResourceManager.class);
+            load.setAccessible(true);
+            var configs = (ShaderManager.Configs)load.invoke(null, manager);
+            var files = new HashSet<>(manager.listResources("shaders", id -> true).keySet());
+            for (var entry : manager.listResources("post_effect", id -> id.getPath().endsWith(".json")).entrySet()) {
+                var file = entry.getKey();
+                var chain = Identifier.fromNamespaceAndPath(file.getNamespace(), file.getPath().substring("post_effect/".length(), file.getPath().length() - 5));
+                try (var reader = entry.getValue().openAsReader()) {
+                    ShaderOrigins.recordDefinition(configs.postChains().get(chain), JsonParser.parseReader(reader));
+                }
+                files.add(file);
             }
+            ShaderOrigins.attach(configs, files);
+            return configs;
         }
-        return List.copyOf(stages);
+    }
+
+    static List<ShaderOrigins.PostStage> vanillaStages(ShaderManager.Configs source) {
+        var stages = new ArrayList<ShaderOrigins.PostStage>();
+        source.postChains().forEach((id, definition) -> {
+            for (int i = 0; i < definition.passes().size(); ++i)
+                stages.add(new ShaderOrigins.PostStage(id, definition, i));
+        });
+        return stages;
     }
 
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
     void comparesPackagedStagesWithVanillaGlsl(NativeEnvironment.Backend api) throws Exception {
-        var stages = vanillaStages();
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), LoggerFactory.getLogger("post-test"));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
-             var device = new LucioraGpuDevice(runtime, renderer, true, directory); var vanilla = new NativeRenderPearlTest.Sources()) {
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory); var vanilla = configs()) {
+            var stages = vanillaStages(vanilla);
             var changed = new HashMap<Identifier, String>();
             for (var stage : stages) {
-                var id = stage.fragmentShaderId();
+                var id = stage.definition().passes().get(stage.index()).fragmentShaderId();
                 changed.put(id.withPrefix("shaders/").withSuffix(ShaderType.FRAGMENT.getExtension()), vanilla.getShader(id, ShaderType.FRAGMENT) + "\n// compile the GLSL reference\n");
             }
             assertEquals(8, changed.size());
@@ -76,23 +109,27 @@ class NativePostEffectsTest {
             }
             device.replaceShaderPacks(List.of());
             for (var stage : stages)
-                assertNull(TestPipelines.compile(device, pipeline(stage), vanilla, Runnable::run).join().finishCompile(), stage.fragmentShaderId().toString());
+                assertNull(TestPipelines.compile(device, pipeline(stage), vanilla, Runnable::run).join().finishCompile(), stage.chain().toString());
         }
     }
 
-    static RenderPipeline pipeline(PostChainConfig.Pass stage) {
+    static RenderPipeline pipeline(ShaderOrigins.PostStage origin) {
+        var stage = origin.definition().passes().get(origin.index());
         var layout = BindGroupLayout.builder().withUniform("SamplerInfo", UniformType.UNIFORM_BUFFER);
         for (var input : stage.inputs())
             layout.withUniform(input.samplerName() + "Sampler", UniformType.COMBINED_IMAGE_SAMPLER);
         for (String name : stage.uniforms().keySet())
             layout.withUniform(name, UniformType.UNIFORM_BUFFER);
-        return RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withLocation(stage.fragmentShaderId()).withVertexShader(stage.vertexShaderId()).withFragmentShader(stage.fragmentShaderId()).withBindGroupLayout(layout.build()).withColorTargetState(ColorTargetState.DEFAULT).build();
+        var pipeline = RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withLocation(origin.chain().withSuffix("/" + origin.index())).withVertexShader(stage.vertexShaderId()).withFragmentShader(stage.fragmentShaderId()).withBindGroupLayout(layout.build()).withColorTargetState(ColorTargetState.DEFAULT).build();
+        ScopedValue.where(ShaderOrigins.BUILDING_POST_STAGE, origin).run(() -> ShaderOrigins.recordPostPipeline(pipeline, stage));
+        return pipeline;
     }
 
-    private static void compareStage(LucioraGpuDevice device, NativeRenderer renderer, PostChainConfig.Pass stage,
-                                     NativeRenderPearlTest.Sources vanilla, NativeRenderPearlTest.Sources external) {
+    private static void compareStage(LucioraGpuDevice device, NativeRenderer renderer, ShaderOrigins.PostStage origin,
+                                     ShaderSource vanilla, NativeRenderPearlTest.Sources external) {
         final int width = 8, height = 6, bytes = width * height * 4;
-        var pipeline = pipeline(stage);
+        var stage = origin.definition().passes().get(origin.index());
+        var pipeline = pipeline(origin);
         var uniforms = new HashMap<String, GpuBuffer>();
         try (var baked = TestPipelines.compile(device, pipeline, vanilla, Runnable::run).join().finishCompile();
              var reference = TestPipelines.compile(device, pipeline, external, Runnable::run).join().finishCompile();

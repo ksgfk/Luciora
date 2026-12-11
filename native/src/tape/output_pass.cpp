@@ -8,6 +8,7 @@
 #include <radray/logger.h>
 #include <radray/inline_vector.h>
 #include <luciora/graph/frame_upload.h>
+#include <luciora/pipeline/kernel_pass.h>
 #include <luciora/shader/srp_shader_library.h>
 
 namespace luciora {
@@ -54,21 +55,28 @@ struct DisplayTransfer {
     radray::RDGTextureHandle Ui;
 };
 
-const SrpShaderLibrary::FullscreenPass& ResolveOutput(SrpShaderLibrary& library, const SrpMaterialPass& pass, radray::gpu::TextureFormat format) {
+struct OutputKernel {
+    SrpShaderLibrary& Library;
+    const SrpMaterialPass& Material;
+    uint32_t Variant;
+    const SrpShaderLibrary::FullscreenPass& Layout;
+};
+
+OutputKernel ResolveOutput(SrpShaderLibrary& library, const SrpMaterialPass& pass, radray::gpu::TextureFormat format) {
     const auto variant = pass.FindVariant("Default");
     const auto* cached = variant ? library.Fullscreen(pass, *variant, format) : nullptr;
     if (!cached || !cached->OutputGroup) RADRAY_ABORT("Invalid fullscreen output pipeline");
-    return *cached;
+    return {library, pass, *variant, *cached};
 }
 
-void DrawOutput(radray::RDGBuilder& graph, const SrpShaderLibrary::FullscreenPass& pass,
+void DrawOutput(radray::RDGBuilder& graph, const OutputKernel& pass,
                 radray::RDGTextureHandle source, radray::RDGTextureHandle destination, uint32_t width, uint32_t height,
-                uint32_t sourceMip, bool flip, bool sizes, DisplayTransfer transfer = {}, bool preserve = false) {
+                uint32_t sourceMip, bool flip, bool sizes, DisplayTransfer transfer = {}) {
     const auto target = *graph.GetTextureDescriptor(destination);
     const radray::array<uint32_t, 12> words{flip ? target.Height : 0, uint32_t(transfer.LinearSource), uint32_t(transfer.Encoding), std::bit_cast<uint32_t>(transfer.PaperScale),
                                             sizes ? width : 0, sizes ? height : 0, sizes ? target.Width : 0, sizes ? target.Height : 0, std::bit_cast<uint32_t>(transfer.UiScale)};
-    const auto alignment = pass.UniformAlignment;
-    const auto bytes = std::max<uint64_t>(sizeof(words), pass.OutputBytes);
+    const auto alignment = pass.Layout.UniformAlignment;
+    const auto bytes = std::max<uint64_t>(sizeof(words), pass.Layout.OutputBytes);
     const auto size = bytes + (alignment - bytes % alignment) % alignment;
     const auto constants = graph.CreateDynamicBuffer(
         {.MaxSize = size, .Usage = radray::gpu::BufferUse::CBuffer},
@@ -80,74 +88,37 @@ void DrawOutput(radray::RDGBuilder& graph, const SrpShaderLibrary::FullscreenPas
                 std::memcpy(ctx.Bytes.data(), constants.data(), sizeof(constants));
                 return true;
             }));
-    struct Data {
-        radray::RDGTextureHandle Source;
-        radray::RDGTextureHandle Ui;
-        uint32_t Width;
-        uint32_t Height;
-        uint32_t Mip;
-        radray::RDGBufferHandle Constants;
-        const SrpShaderLibrary::FullscreenPass* Pass;
-        radray::gpu::GraphicsPipelineState* Pipeline{};
-        uint32_t Group{};
-        radray::gpu::ShaderParameterSet* Parameters{};
-    };
-    auto raster = graph.AddRasterPass(
-        "Luciora Output",
-        Data{source, transfer.Ui, target.Width, target.Height, sourceMip, constants, &pass},
-        +[](const Data& data, radray::RDGRasterPassContext& context) noexcept {
-            auto& encoder = context.GetEncoder();
-            encoder.SetViewport({0, 0, float(data.Width), float(data.Height), 0, 1});
-            encoder.SetScissor({0, 0, data.Width, data.Height});
-            encoder.BindGraphicsPipelineState(data.Pipeline);
-            encoder.BindShaderParameterSet(data.Group, data.Parameters);
-            encoder.Draw(3, 1, 0, 0);
-            return encoder.IsValid();
-        },
-        +[](Data& data, radray::RDGPrepareContext& context) noexcept {
-            auto view = context.ResolveView(data.Source, {
-                                                             .Dim = radray::gpu::TextureDimension::Dim2D,
-                                                             .Range = {0, 1, data.Mip, 1, radray::gpu::TextureAspect::Color},
-                                                             .Usage = radray::gpu::TextureViewUsage::Resource,
-                                                         });
-            if (!view) return false;
-            const auto& cached = *data.Pass;
-            const auto scene = cached.SceneColor;
-            const auto parameters = cached.OutputParameters;
-            const auto sceneId = scene.BindingId;
-            const auto parametersId = parameters.BindingId;
-            data.Group = scene.GroupSlot;
-            data.Pipeline = cached.Pipeline;
-            radray::InlineVector<radray::TransientParameterBinding, 3> bindings{
-                {sceneId, 0, view.Get()},
-                FrameConstantBinding(parametersId, context.ResolveBuffer(data.Constants)),
-            };
-            if (data.Ui.IsValid()) {
-                const auto ui = context.ResolveView(data.Ui, {.Dim = radray::gpu::TextureDimension::Dim2D,
-                                                              .Range = {0, 1, 0, 1, radray::gpu::TextureAspect::Color},
-                                                              .Usage = radray::gpu::TextureViewUsage::Resource});
-                if (!ui) return false;
-                const auto layer = cached.Bindings.find("UiLayer");
-                if (layer == cached.Bindings.end()) return false;
-                bindings.push_back({layer->second.Reference.BindingId, 0, ui.Get()});
-            }
-            EnsureOrderedBindings({bindings.data(), bindings.size()});
-            data.Parameters = context.GetSlot().AcquireParameterSet(cached.OutputGroup, bindings).Get();
-            return data.Parameters != nullptr;
-        });
-    if (transfer.Ui.IsValid()) raster.ReadTexture(transfer.Ui);
-    raster.ReadBuffer(constants, radray::gpu::BufferState::CBuffer)
-        .ReadTexture(source)
-        .WriteColor(0, destination, preserve ? radray::gpu::LoadAction::Load : radray::gpu::LoadAction::DontCare, radray::gpu::StoreAction::Store);
+    const radray::array inputs{
+        KernelPass::Binding{.Name = "SceneColor", .Texture = source, .View = {.Dim = radray::gpu::TextureDimension::Dim2D, .Range = {0, 1, sourceMip, 1, radray::gpu::TextureAspect::Color}}},
+        KernelPass::Binding{.Name = "OutputParameters", .Buffer = constants},
+        KernelPass::Binding{.Name = "UiLayer", .Texture = transfer.Ui}};
+    auto kernel = KernelPass::Create(pass.Library, pass.Material, pass.Variant, inputs);
+    const KernelPass::Target color{.Texture = destination, .Load = radray::gpu::LoadAction::DontCare};
+    if (!kernel || !std::move(*kernel).AddFullscreenRaster(graph, "Output.Present", {0, 0, target.Width, target.Height}, {&color, 1}))
+        RADRAY_ABORT("Cannot record output kernel");
 }
 }  // namespace
 
-void OutputPassResources::AddCrosshair(radray::RDGBuilder& graph, SrpShaderLibrary& shaders, radray::RDGTextureHandle mirror,
-                                       radray::RDGTextureHandle mask, radray::RDGTextureHandle ui) {
-    const auto target = *graph.GetTextureDescriptor(ui);
-    const auto* shader = shaders.Builtin("luciora:output")->Find("luciora:hdr_crosshair", 0);
-    if (!shader) RADRAY_ABORT("Missing HDR crosshair shader");
-    DrawOutput(graph, ResolveOutput(shaders, *shader, target.Format), mirror, ui, target.Width, target.Height, 0, false, true, {.Ui = mask}, true);
+bool OutputPassResources::CompositeUi(radray::RDGBuilder& graph, SrpShaderLibrary& shaders, radray::RDGTextureHandle mirror,
+                                      radray::RDGTextureHandle ui, radray::RDGTextureHandle& display, bool hdr) {
+    const auto* builtin = shaders.Builtin("luciora:output");
+    const auto* material = builtin ? builtin->Find("luciora:ui_mirror", 0) : nullptr;
+    const auto* transfer = builtin ? builtin->Find("luciora:immediate", 0) : nullptr;
+    if (!material || !transfer) return false;
+    const auto target = *graph.GetTextureDescriptor(mirror);
+    // An SDR post chain may have replaced the scene. Preserve its result before adding GUI to the screenshot mirror.
+    if (hdr && !display.IsValid()) {
+        auto desc = target;
+        desc.Format = radray::gpu::TextureFormat::RGBA16_FLOAT;
+        desc.Usage = radray::gpu::TextureUse::RenderTarget | radray::gpu::TextureUse::Resource;
+        display = graph.CreateTexture(desc);
+        DrawOutput(graph, ResolveOutput(shaders, *transfer, desc.Format), mirror, display, target.Width, target.Height,
+                   0, false, true, {.Encoding = DisplayEncoding::ScRgb, .Ui = {}});
+    }
+    const KernelPass::Binding texture{.Name = "UiLayer", .Texture = ui};
+    const KernelPass::Target color{.Texture = mirror};
+    auto kernel = KernelPass::Create(shaders, *material, 0, {&texture, 1});
+    return kernel && std::move(*kernel).AddFullscreenRaster(graph, "Output.UiMirror", {0, 0, target.Width, target.Height}, {&color, 1});
 }
 
 void OutputPassResources::AddPass(
@@ -200,15 +171,15 @@ void OutputPassResources::AddPass(
             composite = fallback;
         }
         const auto& custom = ResolveOutput(shaders, *pass, intermediateFormat);
-        if (!needsConversion && (custom.OutputSizes || (width == target.Width && height == target.Height))) {
-            DrawOutput(graph, custom, source, destination, width, height, sourceMip, flip, custom.OutputSizes);
+        if (!needsConversion && (custom.Layout.OutputSizes || (width == target.Width && height == target.Height))) {
+            DrawOutput(graph, custom, source, destination, width, height, sourceMip, flip, custom.Layout.OutputSizes);
             return;
         }
         // Legacy packs operate on scene values. Apply display encoding once, after their pass.
-        const auto outWidth = custom.OutputSizes ? target.Width : width;
-        const auto outHeight = custom.OutputSizes ? target.Height : height;
+        const auto outWidth = custom.Layout.OutputSizes ? target.Width : width;
+        const auto outHeight = custom.Layout.OutputSizes ? target.Height : height;
         auto intermediate = graph.CreateTexture({.Dim = radray::gpu::TextureDimension::Dim2D, .Width = outWidth, .Height = outHeight, .DepthOrArraySize = 1, .MipLevels = 1, .SampleCount = 1, .Format = intermediateFormat, .Usage = radray::gpu::TextureUse::RenderTarget | radray::gpu::TextureUse::Resource});
-        DrawOutput(graph, custom, source, intermediate, width, height, sourceMip, flip, custom.OutputSizes);
+        DrawOutput(graph, custom, source, intermediate, width, height, sourceMip, flip, custom.Layout.OutputSizes);
         width = outWidth;
         height = outHeight;
         source = intermediate;

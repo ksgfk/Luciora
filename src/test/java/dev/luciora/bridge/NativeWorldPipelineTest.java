@@ -30,6 +30,7 @@ import net.minecraft.client.gui.GuiPipeline;
 import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVariant;
 import net.minecraft.resources.Identifier;
+import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
@@ -49,6 +50,32 @@ class NativeWorldPipelineTest {
         [shader("vertex")] float4 VSMain(float3 p:TEXCOORD0):SV_Position { return float4(p,1); }
         [shader("pixel")] float4 PSMain():SV_Target0 { return float4(1,0,0,1); }
         """;
+    @ParameterizedTest
+    @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
+    void rendererConfigurationAndFailedReplacementKeepTheLastValidRenderer(NativeEnvironment.Backend api) throws Exception {
+        try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
+             var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory)) {
+            renderer.configureWorldRenderer("luciora:urp", """
+                {"renderScale":0.67,"translucencyMode":"tiled_oit","exposureEv":-1.5,"tonemapOperator":"aces"}
+                """);
+            for (var json : List.of("[]", "{", "{\"renderScale\":1.1}", "{\"renderScale\":0.249}", "{\"renderScale\":true}",
+                                    "{\"renderScale\":1,\"renderScale\":0.5}", "{\"translucencyMode\":\"other\"}", "{\"tonemapOperator\":\"x\"}",
+                                    "{\"exposureEv\":null}", "{\"other\":1}"))
+                assertThrows(IllegalStateException.class, () -> renderer.configureWorldRenderer("luciora:urp", json));
+            assertThrows(IllegalArgumentException.class, () -> renderer.configureWorldRenderer("luciora:urp", "{}\0x"));
+            for (int i = 0; i < 3; ++i) {
+                device.setActiveWorldRenderer("luciora:urp");
+                assertTrue(device.supportsHdrPipeline());
+                assertThrows(IllegalStateException.class, () -> device.setActiveWorldRenderer("fixture:missing"));
+                assertTrue(device.supportsHdrPipeline());
+                device.replaceShaderPacks(List.of(renderer.initialSrpPack()));
+                device.setActiveWorldRenderer("luciora:vanilla");
+                assertFalse(device.supportsHdrPipeline());
+            }
+        }
+    }
+
     private static void assertMirrorPixel(int expected, int actual) {
         for (int shift = 0; shift < 24; shift += 8)
             assertEquals((expected >>> shift) & 255, (actual >>> shift) & 255, 1, "SDR mirror channel " + shift);
@@ -67,10 +94,12 @@ class NativeWorldPipelineTest {
 
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
-    void bothRenderersUseTheSameBakedEntityShader(NativeEnvironment.Backend api) throws Exception {
+    void eachRendererSelectsItsOwnNativeEntityPass(NativeEnvironment.Backend api) throws Exception {
         var fog = Identifier.withDefaultNamespace("shaders/include/fog.glsl");
         String descriptor = """
-            {"id":"luciora:entity","passes":[{"lightMode":"luciora:vanilla_forward","source":"forward.hlsl"}]}
+            {"id":"luciora:entity","passes":[
+             {"lightMode":"luciora:vanilla_forward","source":"forward.hlsl"},
+             {"lightMode":"luciora:urp_forward","source":"urp.hlsl"}]}
             """;
         String forward = """
             #pragma radray_keyword_group GEOMETRY "IMMEDIATE" "INSTANCED"
@@ -87,7 +116,8 @@ class NativeWorldPipelineTest {
              var view = device.createTextureView(target); var depthView = device.createTextureView(depth);
              var vb = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, vertices(DefaultVertexFormat.ENTITY.getVertexSize()));
              var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 1024)) {
-            var pack = env.compileShaderPack(descriptor, Map.of("forward.hlsl", forward.getBytes(StandardCharsets.UTF_8)), List.of(), directory.resolve("entity.lcsp"));
+            var pack = env.compileShaderPack(descriptor, Map.of("forward.hlsl", forward.getBytes(StandardCharsets.UTF_8),
+                "urp.hlsl", forward.replace("1,0,1,1", "0,1,0,1").getBytes(StandardCharsets.UTF_8)), List.of(), directory.resolve("entity.lcsp"));
             device.replaceShaderPacks(List.of(pack));
             var entity = RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.SOLID, null));
             try (var original = TestPipelines.compile(device, entity, vanilla, Runnable::run).join().finishCompile()) {
@@ -97,12 +127,17 @@ class NativeWorldPipelineTest {
             try (var compiled = TestPipelines.compile(device, entity, identical, Runnable::run).join().finishCompile()) {
                 assertNotNull(compiled);
                 assertFalse(device.supportsInstanced(entity, "entity"));
+            }
+            try (var compiled = TestPipelines.compile(device, entity, vanilla, Runnable::run).join().finishCompile()) {
+                assertNotNull(compiled);
                 var encoder = device.createCommandEncoder();
                 var attachment = new TestRenderTarget(() -> "entity include").withColorAttachment(view, Optional.of(new Vector4f())).withDepthAttachment(depthView, OptionalDouble.of(0)).build();
                 for (int stage = 0; stage < 2; ++stage) {
-                    if (stage == 1)
+                    if (stage == 1) {
                         device.setActiveWorldRenderer("luciora:urp");
-                    device.recordWorldNode(attachment, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
+                        renderer.configureWorldRenderer("luciora:urp", "{\"tonemapOperator\":\"neutral\"}");
+                    }
+                    device.recordWorldNode(attachment, null, null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
                         assertThrows(IllegalStateException.class, encoder::submit);
                         try (var pass = device.openWorldStage(attachment)) {
                             WorldRenderQueue.SOLID_FEATURES.mark(pass);
@@ -120,7 +155,7 @@ class NativeWorldPipelineTest {
                 try (var mapped = read.slice().map(true, false)) {
                     var pixels = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
                     assertEquals(0xffff00ff, pixels.getInt(0));
-                    assertMirrorPixel(0xfff300f3, pixels.getInt(512));
+                    assertMirrorPixel(0xff00f300, pixels.getInt(512));
                 }
             }
         }
@@ -140,7 +175,7 @@ class NativeWorldPipelineTest {
             var encoder = device.createCommandEncoder();
             var target = new TestRenderTarget(() -> "HDR round trip").withColorAttachment(view).withDepthAttachment(depthView).build();
             encoder.clearColorTexture(color, new Vector4f(2.5f, -0.5f, 1.000244140625f, 0.75f));
-            device.recordWorldNode(target, Map.of(), null, WorldFrameGraph.MAIN, () -> {});
+            device.recordWorldNode(target, null, null, WorldFrameGraph.MAIN, () -> {});
             encoder.copyTextureToBuffer(color, read, 0, 0);
             try (var fence = encoder.createFence()) {
                 encoder.submit();
@@ -160,7 +195,7 @@ class NativeWorldPipelineTest {
 
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
-    void urpPreservesGlslOverridesAndCustomGeometry(NativeEnvironment.Backend api) throws Exception {
+    void urpSkipsGlslOnlyDrawsWithoutAffectingVanillaOrImmediateRendering(NativeEnvironment.Backend api) throws Exception {
         var logs = new ArrayList<String>();
         var overrides = Map.of(
             Identifier.parse("minecraft:shaders/core/gui.vsh"), "#version 450\nlayout(location=0) in vec3 Position; void main(){gl_Position=vec4(Position,1.0);}",
@@ -173,7 +208,7 @@ class NativeWorldPipelineTest {
              var depth = device.createTexture("isolation depth", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, 4, 1, 1, 1);
              var depthView = device.createTextureView(depth);
              var view = device.createTextureView(target); var vb = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, vertices(16));
-             var tint = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM, ByteBuffer.allocateDirect(256).order(ByteOrder.nativeOrder()).putFloat(4, 1).putFloat(12, 1));
+             var tint = NativeWorldFeaturesTest.makeUbo(device, 192, b -> b.putMat4f(new Matrix4f()).putMat4f(new Matrix4f()).putVec4(0, 1, 0, 1));
              var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 3 * 512)) {
             var pack = env.compileShaderPack(DESCRIPTOR, Map.of("gui.hlsl", GUI.getBytes(StandardCharsets.UTF_8)),
                                              List.of(), directory.resolve("gui.lcsp"));
@@ -199,7 +234,8 @@ class NativeWorldPipelineTest {
                     for (int x = 0; x < all.size(); ++x) {
                         (x == 0 ? WorldRenderQueue.CLOUDS : WorldRenderQueue.WEATHER).mark(pass);
                         pass.setPipeline(all.get(x));
-                        pass.enableScissor(x, 0, 1, 1);
+                        pass.setViewport(x, 0, 1, 1);
+                        pass.enableScissor(x, 0, 4 - x, 1);
                         pass.draw(6, 1, 0, 0);
                     }
                 };
@@ -207,7 +243,7 @@ class NativeWorldPipelineTest {
                 for (int lane = 0; lane < 2; ++lane) {
                     if (lane == 1)
                         device.setActiveWorldRenderer("luciora:urp");
-                    device.recordWorldNode(passTarget, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
+                    device.recordWorldNode(passTarget, null, null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
                         try (var pass = device.openWorldStage(passTarget)) {
                             draws.accept(pass);
                         }
@@ -222,10 +258,9 @@ class NativeWorldPipelineTest {
                     encoder.submit();
                     assertTrue(fence.awaitCompletion(-1));
                 }
-                int red = 0xff0000ff, blue = 0xff660000;
-                int[] ordinary = {blue, red, red, red};
-                int mappedRed = 0xff0000f3;
-                int[][] expected = {ordinary, {blue, mappedRed, mappedRed, mappedRed}, ordinary};
+                int green = 0xff00ff00, blue = 0xff660000;
+                int[] ordinary = {blue, green, green, green};
+                int[][] expected = {ordinary, {0, 0, 0, 0}, ordinary};
                 try (var mapped = read.slice().map(true, false)) {
                     var pixels = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
                     for (int i = 0; i < expected.length; ++i)

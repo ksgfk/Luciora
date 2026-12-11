@@ -29,22 +29,26 @@
       "minecraftVariants": {
         "STYLE=WIND": "required:minecraft:pipeline/oit_depth_bounds_entity_breeze_wind",
         "STYLE=SWIRL": "required:minecraft:pipeline/oit_depth_bounds_entity_energy_swirl",
-        "STYLE=CUTOUT": "required:minecraft:pipeline/oit_depth_bounds_entity_translucent",
+        "STYLE=TWO_SIDED": "required:minecraft:pipeline/oit_depth_bounds_entity_translucent",
+        "STYLE=CUTOUT": "required:minecraft:pipeline/oit_depth_bounds_entity_translucent_cull",
         "STYLE=EYES_CUTOUT": "required:minecraft:pipeline/oit_depth_bounds_entity_eyes"
       }
     },
     {
       "lightMode": "luciora:oit_transmittance",
+      "pixelLocal": true,
       "source": "vanilla/entity/transmittance.hlsl",
       "minecraftVariants": {
         "STYLE=WIND": "required:minecraft:pipeline/oit_transmittance_entity_breeze_wind",
         "STYLE=SWIRL": "required:minecraft:pipeline/oit_transmittance_entity_energy_swirl",
-        "STYLE=CUTOUT": "required:minecraft:pipeline/oit_transmittance_entity_translucent",
+        "STYLE=TWO_SIDED": "required:minecraft:pipeline/oit_transmittance_entity_translucent",
+        "STYLE=CUTOUT": "required:minecraft:pipeline/oit_transmittance_entity_translucent_cull",
         "STYLE=EYES_CUTOUT": "required:minecraft:pipeline/oit_transmittance_entity_eyes"
       }
     },
     {
       "lightMode": "luciora:oit_accumulate",
+      "pixelLocal": true,
       "source": "vanilla/entity/accumulate.hlsl",
       "minecraftVariants": {
         "STYLE=WIND": "required:minecraft:pipeline/oit_accumulate_entity_breeze_wind",
@@ -53,6 +57,53 @@
         "STYLE=CUTOUT": "required:minecraft:pipeline/oit_accumulate_entity_translucent_cull",
         "STYLE=EMISSIVE_TWO_SIDED": "required:minecraft:pipeline/oit_accumulate_entity_translucent_emissive",
         "STYLE=EYES_CUTOUT": "required:minecraft:pipeline/oit_accumulate_entity_eyes"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_forward",
+      "source": "vanilla/entity/forward.hlsl",
+      "srgbTextures": [
+        "GlintSampler",
+        "Sampler0",
+        "Sampler1",
+        "Sampler2"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_oit_bounds",
+      "source": "vanilla/entity/bounds.hlsl",
+      "srgbTextures": [
+        "Sampler0"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_oit_transmittance",
+      "pixelLocal": true,
+      "source": "vanilla/entity/transmittance.hlsl",
+      "srgbTextures": [
+        "Sampler0"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_oit_accumulate",
+      "pixelLocal": true,
+      "source": "vanilla/entity/accumulate.hlsl",
+      "srgbTextures": [
+        "Sampler0",
+        "Sampler1",
+        "Sampler2"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
       }
     }
   ],

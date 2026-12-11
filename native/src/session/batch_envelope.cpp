@@ -44,7 +44,9 @@ void CopyView(std::pmr::memory_resource& arena, lc_terrain_view_desc& view) {
     view.meshes = meshes;
     for (auto& mesh : std::span(meshes, view.mesh_count)) {
         if (mesh.vertices && mesh.vertex_count && mesh.vertex_count <= 1048576) {
-            mesh.vertices = Copy(arena, static_cast<const radray::byte*>(mesh.vertices), size_t(mesh.vertex_count) * (mesh.layout && (mesh.layout->flags & LC_TERRAIN_LAYOUT_COMPACT_POSITION) ? 24 : 28), 8);
+            const bool packed = mesh.layout && (mesh.layout->flags & LC_TERRAIN_LAYOUT_PACKED);
+            const size_t bytes = packed ? mesh.layout->packed_bytes : size_t(mesh.vertex_count) * (mesh.layout && (mesh.layout->flags & LC_TERRAIN_LAYOUT_COMPACT_POSITION) ? 24 : 28);
+            mesh.vertices = bytes <= (256u << 20) ? Copy(arena, static_cast<const radray::byte*>(mesh.vertices), bytes, 8) : nullptr;
         } else {
             mesh.vertices = nullptr;
         }
@@ -86,13 +88,17 @@ void CopyBindings(std::pmr::memory_resource& arena, lc_world_bindings& bindings)
 }
 
 bool ValidWorld(const lc_world_frame_desc& world, const lc_batch_desc& batch) {
-    constexpr uint32_t kStages = LC_WORLD_CLEAR | LC_WORLD_SKY | LC_WORLD_MAIN;
+    constexpr uint32_t kStages = LC_WORLD_CLEAR | LC_WORLD_SKY | LC_WORLD_MAIN | LC_WORLD_HAS_VIEW_MODEL;
     if (world.struct_size != sizeof(world) || !(world.flags & kStages) || (world.flags & ~kStages) || world.reserved ||
         !world.color.texture || !world.depth.texture ||
         world.area.x < 0 || world.area.y < 0 || !world.area.width || !world.area.height ||
         !ValidArray(world.draws, world.draw_count, 1048576) || !ValidArray(world.instances, world.instance_count, 1048576) ||
         !ValidArray(world.items, world.item_count, 1048576) ||
         (world.terrain && (world.terrain->view_index >= batch.view_count || !world.terrain->stage_mask || (world.terrain->stage_mask & ~63u)))) return false;
+    if (world.flags & LC_WORLD_HAS_VIEW_MODEL) {
+        for (float value : world.view_model_projection)
+            if (!std::isfinite(value)) return false;
+    }
     for (const auto& item : std::span(world.items, world.item_count)) {
         if (item.origin > LC_WORLD_ORIGIN_CUSTOM ||
             (item.kind == LC_WORLD_DYNAMIC_DRAW ? item.index >= world.draw_count
@@ -111,22 +117,13 @@ bool ValidWorld(const lc_world_frame_desc& world, const lc_batch_desc& batch) {
     }
     if (world.terrain) {
         for (const auto& stage : world.terrain->stages) {
-            if ((!stage.pipeline && stage.bindings.count) || stage.bindings.push_bytes || !ValidBindings(stage.bindings)) return false;
+            if ((!stage.pipeline && (stage.bindings.count || stage.bindings.push_bytes)) || !ValidBindings(stage.bindings)) return false;
         }
-    }
-    auto& helpers = world.helpers;
-    for (auto* helper : {&helpers.blit_depth, &helpers.blit_depth_during_depth_bounds, &helpers.blit_depth_bounds,
-                         &helpers.oit_depth_bounds_cull, &helpers.oit_composite, &helpers.integrate_depth}) {
-        if ((!helper->pipeline && helper->bindings.count) || !ValidBindings(helper->bindings)) return false;
     }
     return true;
 }
 
 void CopyWorld(std::pmr::memory_resource& arena, lc_world_frame_desc& world) {
-    auto& helpers = world.helpers;
-    for (auto* helper : {&helpers.blit_depth, &helpers.blit_depth_during_depth_bounds, &helpers.blit_depth_bounds,
-                         &helpers.oit_depth_bounds_cull, &helpers.oit_composite, &helpers.integrate_depth})
-        CopyBindings(arena, helper->bindings);
     auto* draws = Copy(arena, world.draws, world.draw_count);
     auto* instances = Copy(arena, world.instances, world.instance_count);
     world.draws = draws;

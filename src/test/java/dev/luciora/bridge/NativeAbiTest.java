@@ -106,22 +106,22 @@ class NativeAbiTest {
 
     @Test
     void queryRejectsNullInfo() throws Throwable {
-        assertEquals(1, abi.query(MemorySegment.NULL, 240));
+        assertEquals(1, abi.query(MemorySegment.NULL, 248));
     }
 
     @Test
     void queryRejectsShortBufferWithoutWritingInfo() throws Throwable {
         abi.info.fill((byte)0x7f);
         byte[] before = abi.info.toArray(ValueLayout.JAVA_BYTE);
-        assertEquals(1, abi.query(abi.info, 239));
+        assertEquals(1, abi.query(abi.info, 247));
 
         assertArrayEquals(before, abi.info.toArray(ValueLayout.JAVA_BYTE));
     }
 
     @Test
     void queryReportsAbi() throws Throwable {
-        assertEquals(0, abi.query(abi.info, 240));
-        assertEquals(240, abi.info.get(ValueLayout.JAVA_INT, 0));
+        assertEquals(0, abi.query(abi.info, 248));
+        assertEquals(248, abi.info.get(ValueLayout.JAVA_INT, 0));
         assertEquals(NativeManifest.ABI_VERSION, abi.info.get(ValueLayout.JAVA_INT, 4));
     }
 

@@ -77,7 +77,7 @@ MC_PHASE_TARGET PSMain(EnvironmentPixel input) MC_PHASE_SEMANTIC {
     return float4(lerp(ColorModulator.rgb, FogColor.rgb, fog * FogColor.a), ColorModulator.a);
 #elif EFFECT == BORDER
 #if PHASE == TRANSMITTANCE
-    discard;
+    // Zero is the identity for both additive log-transmittance targets.
     return (OitBins)0;
 #else
     float4 color = Sampler0.Sample(Sampler0State, input.base.uv);

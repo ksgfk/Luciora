@@ -8,11 +8,37 @@
         "TEXTURE=SOLID": "required:minecraft:pipeline/gui_default",
         "TEXTURE=SAMPLED": "required:minecraft:pipeline/gui_textured"
       }
+    },
+    {
+      "lightMode": "luciora:hdr_crosshair_ui",
+      "source": "ui/gui.hlsl",
+      "defines": {
+        "LC_HDR_CROSSHAIR": "1"
+      },
+      "state": {
+        "blend": "premultiplied",
+        "colorWriteMask": "rgba"
+      }
+    },
+    {
+      "lightMode": "luciora:hdr_vignette_ui",
+      "source": "ui/gui.hlsl",
+      "defines": {
+        "LC_HDR_VIGNETTE": "1"
+      },
+      "state": {
+        "blend": "premultiplied",
+        "colorWriteMask": "rgba"
+      }
     }
   ],
   "minecraft": {
     "attributes": {
-      "IMMEDIATE": ["Position", "Color", "UV0"]
+      "IMMEDIATE": [
+        "Position",
+        "Color",
+        "UV0"
+      ]
     }
   }
 }

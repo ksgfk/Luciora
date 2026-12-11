@@ -40,6 +40,7 @@ public:
         radray::unique_ptr<Renderer>& out);
     ModularFramePipeline& Pipeline() noexcept;
     bool SetActiveWorldRenderer(std::string_view id);
+    bool ConfigureWorldRenderer(std::string_view id, std::string_view json);
     BufferPool& Buffers() noexcept;
     bool SubmitFrame(
         lc_renderer* owner,

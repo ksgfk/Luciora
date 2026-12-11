@@ -6,12 +6,10 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
-import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.luciora.bridge.TestPipelines;
 import dev.luciora.bridge.TestRenderTarget;
-import dev.luciora.client.pipeline.WorldAttachment;
 import dev.luciora.client.pipeline.WorldFrameGraph;
 import dev.luciora.client.pipeline.WorldOitCollector;
 import dev.luciora.client.pipeline.WorldRenderQueue;
@@ -20,7 +18,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -30,7 +27,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BindGroupLayouts;
 import net.minecraft.client.renderer.LevelTargetBundle;
 import net.minecraft.client.renderer.PostChain;
-import net.minecraft.client.renderer.RenderPassLayouts;
 import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
@@ -39,7 +35,7 @@ import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVariant;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.shapes.Shapes;
-import org.joml.Vector4f;
+import org.joml.Matrix4f;
 
 /** Loaded as a separate Fabric mod by tools/test_shader_origins.py. */
 public final class ShaderOriginsGameProbe implements ClientModInitializer {
@@ -125,11 +121,6 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
         nodes.setUseImprovedTransparency(true);
         nodes.submitShadow(new PoseStack(), 1, List.of(new EntityRenderState.ShadowPiece(0, 0, 0, Shapes.block(), 0.5f)));
         try (var main = target(device, GpuFormat.RGBA8_UNORM); var mainView = device.createTextureView(main);
-             var culled = target(device, GpuFormat.RGBA32_FLOAT); var culledView = device.createTextureView(culled);
-             var bounds = target(device, GpuFormat.RGBA32_FLOAT); var boundsView = device.createTextureView(bounds);
-             var coefficients0 = target(device, GpuFormat.RGBA16_FLOAT); var view0 = device.createTextureView(coefficients0);
-             var coefficients1 = target(device, GpuFormat.RGBA16_FLOAT); var view1 = device.createTextureView(coefficients1);
-             var accumulation = target(device, GpuFormat.RGBA16_FLOAT); var accumulationView = device.createTextureView(accumulation);
              var depth = target(device, GpuFormat.D32_FLOAT); var depthView = device.createTextureView(depth)) {
             FeatureRenderDispatcher.PreparedFrame frame;
             WorldModelCaptureScope.enter();
@@ -140,22 +131,12 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
             }
             try (frame) {
                 RenderSystem.resizeAllAutoStorageIndexBuffers();
-                var encoder = device.createCommandEncoder();
-                encoder.clearColorTexture(bounds, new Vector4f(-Float.MAX_VALUE, 0, 0, 0));
                 var target = new TestRenderTarget(() -> "Shadow group fixture").withColorAttachment(mainView).withDepthAttachment(depthView).build();
-                var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
                 var worlds = ((CommandTape.Storage)field(device.currentBatch(), "storage")).worlds;
                 var draws = (CommandTape.Stream)field(worlds, "draws");
                 var instances = (CommandTape.Stream)field(worlds, "instances");
-                var attachments = Map.of(WorldAttachment.DEPTH_BOUNDS, bounds, WorldAttachment.CULLED_BOUNDS, culled,
-                                         WorldAttachment.TRANSMITTANCE_0, coefficients0, WorldAttachment.TRANSMITTANCE_1, coefficients1,
-                                         WorldAttachment.ACCUMULATION, accumulation);
-                device.recordWorldNode(target, attachments, null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
-                    var cullStage = RenderPassLayouts.OIT_DEPTH_BOUNDS_CULL_SUBPASS;
-                    WorldOitCollector.record(device, target, boundsView, culledView, view0, view1, accumulationView,
-                        RenderSystem.getCompiledPipeline(RenderPipelines.BLIT_DEPTH_BOUNDS, cullStage),
-                        RenderSystem.getCompiledPipeline(RenderPipelines.OIT_DEPTH_BOUNDS_CULL, cullStage),
-                        RenderSystem.getCompiledPipeline(RenderPipelines.OIT_COMPOSITE, RenderPassLayouts.OIT_COMPOSITE_SUBPASS),
+                device.recordWorldNode(target, null, WorldOitCollector.view(new Matrix4f(), 2), WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
+                    WorldOitCollector.record(device, target,
                         RenderSystem::bindDefaultUniforms, (stage, pass) -> {
                             long drawStart = draws.position(), instanceStart = instances.position();
                             WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass, stage);

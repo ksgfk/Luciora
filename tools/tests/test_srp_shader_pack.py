@@ -9,8 +9,13 @@ import unittest
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from shader_pack import (CODE, RANGE, SRP_BUILD_PATH, SRP_PROGRAMS_PATH, STAGE, U32,
-                         program_interface, read_pack, verify_srp_default, write_pack)
+from shader_pack import SRP_BUILD_PATH, SRP_PROGRAMS_PATH, program_interface, read_pack, verify_srp_default, write_pack
+
+# Wire offsets are used only to construct corrupt inputs for the native reader.
+RANGE = struct.Struct('<2I')
+CODE = struct.Struct('<II16s')
+STAGE = struct.Struct('<5I')
+U32 = struct.Struct('<I')
 
 
 class SrpShaderPackTest(unittest.TestCase):
@@ -36,6 +41,24 @@ class SrpShaderPackTest(unittest.TestCase):
         self.assertEqual(self.data, rebuilt)
         self.check_native_reader(rebuilt, True)
 
+    def test_pixel_local_pairs_preserve_variant_interfaces(self):
+        self.assertEqual(3, U32.unpack_from(self.data, 4)[0])
+        pack = read_pack(self.data)
+        self.assertTrue(pack.pairs)
+        for main, local in pack.pairs.items():
+            first, second = pack.families[main], pack.families[local]
+            self.assertEqual(len(first['Variants']), len(second['Variants']))
+            for a, b in zip(first['Variants'], second['Variants']):
+                self.assertIn('DXIL', a)
+                self.assertNotIn('DXIL', b)
+                self.assertEqual((a['Name'], a['SPIRV']), (b['Name'], b['SPIRV']))
+        composite = next(f for shader, _, passes in pack.shaders if shader == 'luciora:oit_fullscreen'
+                         for mode, _, f, mask in passes if mode == 'luciora:immediate' and not mask)
+        groups = pack.families[pack.pairs[composite]]['SharedLayout']['Groups']
+        inputs = {b['Name']: b['Binding']['Vulkan']['InputAttachmentIndex']
+                  for g in groups for b in g['Bindings'] if 'InputAttachmentIndex' in b['Binding'].get('Vulkan', {})}
+        self.assertEqual({'DepthBoundsSampler': 0, 'AccumulateSampler': 1, 'Bins1': 3}, inputs)
+
     def test_catalog_preserves_active_push_bytes_and_sparse_vertex_semantics(self):
         lane = (3, [('TEXCOORD', 2, 0, 2)], [], [(1, 16)])
         program = program_interface('Default', [lane, lane], {2: 'UV0'})
@@ -60,7 +83,8 @@ class SrpShaderPackTest(unittest.TestCase):
                     verify_srp_default(pack, json.dumps(catalog))
 
     def test_corrupted_containers(self):
-        for case in ('CRC', 'toolchain', 'overlap', 'wrong target', 'unknown variant', 'mislabeled bytecode'):
+        for case in ('CRC', 'toolchain', 'overlap', 'wrong target', 'unknown variant', 'mislabeled bytecode',
+                     'invalid pair', 'self pair', 'old version'):
             with self.subTest(case=case):
                 data = bytearray(self.data)
                 code, _ = RANGE.unpack_from(data, 64)
@@ -71,6 +95,12 @@ class SrpShaderPackTest(unittest.TestCase):
                     data[16] ^= 1
                 elif case == 'overlap':
                     U32.pack_into(data, 40, U32.unpack_from(data, 32)[0])
+                elif case == 'old version':
+                    U32.pack_into(data, 4, 2)
+                elif case in ('invalid pair', 'self pair'):
+                    passes, _ = RANGE.unpack_from(data, 48)
+                    first = U32.unpack_from(data, passes + 8)[0]
+                    U32.pack_into(data, passes + 12, 0x7fffffff if case == 'invalid pair' else first)
                 elif case == 'unknown variant':
                     U32.pack_into(data, stages + 4, 0xffffffff)
                 elif case == 'wrong target':

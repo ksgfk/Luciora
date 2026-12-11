@@ -11,9 +11,8 @@
 #include <radray/logger.h>
 #include <radray/profiler.h>
 #include <luciora/tape/output_pass.h>
-#include <luciora/pipeline/urp_renderer.h>
 #include <luciora/pipeline/raster_records.h>
-#include <luciora/pipeline/scriptable_renderer.h>
+#include <luciora/pipeline/world_renderer.h>
 
 namespace luciora {
 bool TapeCompiler::HasOffscreenCommands() const noexcept { return _hasOffscreenCommands; }
@@ -40,7 +39,11 @@ enum class Opcode : uint32_t {
     BlitMaterial = 17,
     BlitRegisteredMaterial,
     ExecuteWorld,
-    SetViewport
+    SetViewport,
+    BeginTiledPass,
+    NextTiledStage,
+    EndTiledPass,
+    CompositeUi
 };
 
 struct Header {
@@ -218,8 +221,10 @@ void FrameTapePlan::MeasureCommands(std::span<const TapeOp> commands, lc_frame_m
     for (const auto& command : commands) {
         if (const auto* raster = command.Get<RasterPassPlan>())
             raster->Measure(metrics);
-        else if (const auto* worldPlan = command.Get<WorldRenderPlan>())
-            worldPlan->Measure(metrics);
+        else if (const auto* tiled = command.Get<TiledRasterPlan>()) {
+            for (auto* stage : tiled->Stages) stage->Measure(metrics);
+        } else if (const auto* world = command.Get<CompiledWorldInput>())
+            world->Measure(metrics);
         else if (const auto* upload = command.Get<Upload>())
             metrics.texture_upload_bytes += upload->Pixels.size();
         else if (const auto* write = command.Get<WriteBuffer>())
@@ -259,7 +264,6 @@ bool TapeCompiler::Compile(
     const lc_batch_desc& batch,
     lc_renderer* owner,
     const SrpShaderLibrary& shaders,
-    const ScriptableRenderer& worldRenderer,
     const StaticGeometryRegistry& staticGeometry,
     const TerrainResidency& terrain,
     FrameReadbacks& frame,
@@ -323,9 +327,9 @@ bool TapeCompiler::Compile(
     _instanceUploads = {static_cast<const radray::byte*>(batch.instance_uploads), size_t(batch.instance_upload_bytes)};
     uint32_t queries = 0;
     uint32_t worldIndex = 0;
-    const WorldDrawContext worldContext{owner, memory, _slot.GetScratchMemoryResource(), _views, staticGeometry, terrain,
-                                        _instanceUploads, arguments, canGeometryIndirect, indirectLimit, maxColors};
     RasterPassPlan* raster = nullptr;
+    TiledRasterPlan* tiled = nullptr;
+    size_t stageIndex = 0;
     while (!commands.empty()) {
         Header header{};
         if (commands.size() < sizeof(header)) return false;
@@ -339,7 +343,8 @@ bool TapeCompiler::Compile(
         const auto bytes = commands.first(header.Size);
         commands = commands.subspan(header.Size);
         if (raster && header.Op != Opcode::Draw &&
-            header.Op != Opcode::WriteTimestamp && header.Op != Opcode::SetViewport && header.Op != Opcode::EndPass) {
+            header.Op != Opcode::WriteTimestamp && header.Op != Opcode::SetViewport &&
+            (tiled ? (header.Op != Opcode::NextTiledStage && header.Op != Opcode::EndTiledPass) : header.Op != Opcode::EndPass)) {
             return false;
         }
         // Buffer-only transfers cannot observe or modify a pending texture clear.
@@ -394,8 +399,25 @@ bool TapeCompiler::Compile(
                 append(clear);
                 break;
             }
+            case Opcode::CompositeUi: {
+                struct WireUi {
+                    Header Info;
+                    lc_texture* Mirror;
+                    lc_texture* Ui;
+                };
+                WireUi wire{};
+                if (!Read(bytes, wire) || !ResolveHandle(owner, wire.Mirror) || !ResolveHandle(owner, wire.Ui) || wire.Mirror == wire.Ui ||
+                    !(wire.Mirror->Flags & LC_TEXTURE_ATTACHMENT) || !(wire.Ui->Flags & LC_TEXTURE_ATTACHMENT) ||
+                    wire.Ui->Desc.Format != radray::gpu::TextureFormat::RGBA8_UNORM || wire.Mirror->Desc.Width != wire.Ui->Desc.Width ||
+                    wire.Mirror->Desc.Height != wire.Ui->Desc.Height || radray::gpu::IsDepthStencilFormat(wire.Mirror->Desc.Format)) return false;
+                append(CompositeUi{wire.Mirror, wire.Ui});
+                break;
+            }
             case Opcode::SetViewport: {
-                struct WireViewport { Header Head; radray::Rect Area; } wire{};
+                struct WireViewport {
+                    Header Head;
+                    radray::Rect Area;
+                } wire{};
                 if (!raster || !Read(bytes, wire) || wire.Area.X < 0 || wire.Area.Y < 0 || !wire.Area.Width || !wire.Area.Height) return false;
                 auto* area = FrameArray<radray::Rect>(memory, 1).data();
                 *area = wire.Area;
@@ -564,16 +586,42 @@ bool TapeCompiler::Compile(
                 if (!Read(bytes, anchor) || anchor.Reserved ||
                     anchor.Index != worldIndex || worldIndex >= batch.world_count) return false;
                 const auto& descriptor = batch.worlds[worldIndex++];
-                auto* worldPlan = worldRenderer.Prepare(descriptor, worldContext);
-                if (!worldPlan) {
+                auto* world = CompiledWorldInput::Compile(descriptor, owner, memory, _views, staticGeometry, terrain, _instanceUploads.size(),
+                                                          arguments, canGeometryIndirect, indirectLimit);
+                if (!world) {
                     RADRAY_ERR_LOG("Invalid world frame {}", anchor.Index);
                     return false;
                 }
-                ops.emplace_back(worldPlan);
+                ops.emplace_back(world);
                 break;
             }
             case Opcode::Draw:
                 if (!raster || !raster->AddDraw(memory, rasterOps, bytes, owner)) return false;
+                break;
+            case Opcode::BeginTiledPass:
+                tiled = TiledRasterPlan::Decode(_slot, memory, bytes, owner, maxColors);
+                if (!tiled) {
+                    RADRAY_ERR_LOG("Invalid tiled render pass");
+                    return false;
+                }
+                stageIndex = 0;
+                raster = tiled->Stages.front();
+                ops.emplace_back(tiled);
+                break;
+            case Opcode::NextTiledStage:
+            case Opcode::EndTiledPass:
+                if (!tiled || !raster || bytes.size() != sizeof(Header)) return false;
+                raster->Finish(memory, rasterOps);
+                rasterOps.clear();
+                ++stageIndex;
+                if (header.Op == Opcode::NextTiledStage) {
+                    if (stageIndex >= tiled->Stages.size()) return false;
+                    raster = tiled->Stages[stageIndex];
+                } else {
+                    if (stageIndex != tiled->Stages.size()) return false;
+                    raster = nullptr;
+                    tiled = nullptr;
+                }
                 break;
             case Opcode::BeginPass:
                 raster = RasterPassPlan::Decode(memory, bytes, owner, maxColors);
@@ -593,13 +641,9 @@ bool TapeCompiler::Compile(
     flushClears();
     _commands = FreezeFrameArray(memory, ops);
     _geometryIndirectArgs = FreezeFrameArray(memory, arguments);
-    bool sampleWorld = false;
-#ifdef RADRAY_ENABLE_PROFILER
-    sampleWorld = batch.world_count && (batch.flags & LC_BATCH_MEASURE) && (_slot.GetFrameId() % 64 == 0);
-#endif
     return !raster && worldIndex == batch.world_count &&
            queries == batch.query_count &&
-           frame.Prepare(device) && timestamps.Prepare(device, _slot.GetQueue(), timestampTargets, sampleWorld);
+           frame.Prepare(device) && timestamps.Prepare(device, _slot.GetQueue(), timestampTargets);
 }
 
 void FrameTapePlan::ReplayTextureBuffer(
@@ -667,10 +711,10 @@ void FrameTapePlan::ReplayTextureBuffer(
             return true;
         });
     if (op.ToImage) {
-        pass.ReadBuffer(buffer).WriteTexture(texture);
+        pass.ReadBuffer(buffer).WriteTexture(texture, {region.ArrayLayer, 1, region.MipLevel, 1});
         if (op.Image.Texture->Texture) graph.MarkOutput(texture);
     } else {
-        pass.ReadTexture(texture).WriteBuffer(buffer);
+        pass.ReadTexture(texture, {region.ArrayLayer, 1, region.MipLevel, 1}).WriteBuffer(buffer);
         if (intermediate) {
             CopyBytes(graph, buffer, 0, real, op.Offset, row, region.Height, pitch, op.Pitch);
         }
@@ -678,13 +722,13 @@ void FrameTapePlan::ReplayTextureBuffer(
     }
 }
 
-void FrameTapePlan::Replay(
+bool FrameTapePlan::Replay(
     radray::RDGBuilder& graph,
     FrameTextureImports& imports,
     SrpShaderLibrary& shaders,
     const FrameTimestamps& timestamps,
     const FrameReadbacks& readbacks,
-    radray::RDGTextureHandle backBuffer) {
+    radray::RDGTextureHandle backBuffer, WorldRenderer* renderer) {
     for (const auto command : _commands) {
         if (auto* upload = command.Get<Upload>()) {
             imports.RegisterTextureWrite(upload->Target.Texture->Texture.Get());
@@ -715,42 +759,24 @@ void FrameTapePlan::Replay(
         for (auto command : _commands)
             if (auto* blit = command.Get<Blit>(); blit && !blit->Source.Area.MipLevel) presented = blit->Source.Texture;
     }
-    UrpSceneColor* layers{};
-    UrpSceneColor* pending{};
-    const lc_world_state* pendingView{};
-    auto resolve = [&] {
-        if (pending) pending->EndGraph(graph);
-        pending = nullptr;
-    };
-    std::pmr::unordered_set<const lc_texture*> derived{imports.Scratch()};
+    WorldGraphResources shared{timestamps, instanceBuffer, geometryIndirectBuffer, presented, Presentation.Headroom};
+    auto& output = shared.Output;
     for (auto command : _commands) {
-        if (auto* worldPlan = command.Get<WorldRenderPlan>()) {
-            auto* scene = worldPlan->SceneColor;
-            if (pending && scene && scene->Load && scene->Output.texture == pending->Output.texture &&
-                scene->Output.mip == pending->Output.mip && scene->Output.layer == pending->Output.layer &&
-                pending->Area.Width == pending->Color.Descriptor.Width && pending->Area.Height == pending->Color.Descriptor.Height &&
-                scene->Area.Width == scene->Color.Descriptor.Width && scene->Area.Height == scene->Color.Descriptor.Height) {
-                scene->Color.Handle = pending->Color.Handle;
-                pending = nullptr;
+        if (const auto* world = command.Get<CompiledWorldInput>()) {
+            if (!renderer || !renderer->RecordWorld(graph, imports, *world, shared)) {
+                RADRAY_ERR_LOG("Failed to record world graph for {}", renderer ? renderer->Id() : "unknown renderer");
+                return false;
             }
-            resolve();
-            if (scene && scene->Output.texture == presented) {
-                scene->Headroom = Presentation.Headroom;
-                scene->DualLayer = !scene->Output.mip && !scene->Output.layer && scene->Area.Width == scene->Color.Descriptor.Width && scene->Area.Height == scene->Color.Descriptor.Height;
-                layers = scene->DualLayer ? scene : nullptr;
-                derived.clear();
-                if (layers) derived.insert(presented);
-            }
-            worldPlan->BuildGraph(graph, imports, timestamps, instanceBuffer, geometryIndirectBuffer, true);
-            pending = scene;
-            pendingView = worldPlan->View;
+        } else if (auto* ui = command.Get<CompositeUi>()) {
+            const auto mirror = imports.Import(ui->Mirror);
+            const auto layer = imports.Import(ui->Ui);
+            if (output.Mirror != ui->Mirror) output = {ui->Mirror};
+            if (!OutputPassResources::CompositeUi(graph, shaders, mirror, layer, output.Display, ui->Mirror == presented)) return false;
+            output.Ui = layer;
+            graph.MarkOutput(mirror);
         } else if (auto* clear = command.Get<Clear>()) {
             const auto& target = clear->Target;
-            if (pending && target.Texture == pending->Output.texture) resolve();
-            if (target.Texture == presented)
-                layers = nullptr;
-            else if (layers && target.Full)
-                derived.erase(target.Texture);
+            output.Invalidate(target.Texture);
             auto handle = imports.Import(
                 target.Texture,
                 target.Full && !(radray::gpu::GetTextureFormatAspects(target.Texture->Desc.Format) & radray::gpu::TextureAspect::Stencil));
@@ -767,11 +793,7 @@ void FrameTapePlan::Replay(
                 graph.AddClearColor(handle, clear->Value, slice, rect);
             if (target.Texture->Texture) graph.MarkOutput(handle);
         } else if (auto* upload = command.Get<Upload>()) {
-            if (pending && upload->Target.Texture == pending->Output.texture) resolve();
-            if (upload->Target.Texture == presented)
-                layers = nullptr;
-            else if (layers && upload->Target.Full)
-                derived.erase(upload->Target.Texture);
+            output.Invalidate(upload->Target.Texture);
             auto handle = imports.Import(upload->Target.Texture, upload->Target.Full);
             graph.UploadTexture(handle, upload->Target.Area, radray::RDGTextureUploadSource::BorrowedBytes(upload->Pixels, upload->Pitch));
             if (upload->Target.Texture->Texture) graph.MarkOutput(handle);
@@ -797,76 +819,30 @@ void FrameTapePlan::Replay(
             }
             graph.MarkOutput(dst);
         } else if (auto* transfer = command.Get<TextureBuffer>()) {
-            if (pending && transfer->Image.Texture == pending->Output.texture) resolve();
-            if (transfer->ToImage && transfer->Image.Texture == presented)
-                layers = nullptr;
-            else if (layers && transfer->ToImage && transfer->Image.Full)
-                derived.erase(transfer->Image.Texture);
+            if (transfer->ToImage) output.Invalidate(transfer->Image.Texture);
             ReplayTextureBuffer(graph, imports, readbacks, *transfer);
+        } else if (auto* tiled = command.Get<TiledRasterPlan>()) {
+            if (output.Mirror && tiled->WritesColor(output.Mirror)) output = {};
+            if (!tiled->Replay(graph, imports, timestamps, instanceBuffer, geometryIndirectBuffer)) return false;
         } else if (auto* raster = command.Get<RasterPassPlan>()) {
-            if (pending) {
-                const auto* target = raster->Color(0).Texture;
-                if (target == pending->Output.texture && !pending->Output.mip && !pending->Output.layer &&
-                    pending->Area.Width == pending->Color.Descriptor.Width && pending->Area.Height == pending->Color.Descriptor.Height && raster->RetargetViewModel(pending->Color)) {
-                    imports.SetWorldView(pendingView);
-                    raster->Replay(graph, imports, timestamps, instanceBuffer, geometryIndirectBuffer);
-                    imports.SetWorldView(nullptr);
-                    continue;
-                }
-                if (raster->WritesColor(pending->Output.texture) || raster->Samples(pending->Output.texture)) resolve();
-            }
-            if (layers) {
-                const bool rewritten = std::ranges::any_of(derived, [raster](const auto* texture) { return raster->Samples(texture); });
-                if (raster->WritesColor(presented)) {
-                    if (!rewritten && raster->CanReplayOverlay()) {
-                        raster->ReplayOverlay(graph, imports, timestamps, shaders, layers->HdrWorld, layers->Ui);
-                        continue;
-                    }
-                    layers = nullptr;
-                } else {
-                    for (uint32_t slot = 0; slot < raster->ColorCount(); ++slot) {
-                        const auto color = raster->Color(slot);
-                        if (rewritten && color.Texture)
-                            derived.insert(color.Texture);
-                        else if (color.ClearsTexture)
-                            derived.erase(color.Texture);
-                    }
-                }
-            }
+            if (output.Mirror && raster->WritesColor(output.Mirror)) output = {};
             raster->Replay(graph, imports, timestamps, instanceBuffer, geometryIndirectBuffer);
         } else if (auto timestamp = command.Get<Timestamp>()) {
             timestamps.Write(graph, timestamp->PhysicalIndex);
         } else if (auto* material = command.Get<DataDrivenBlitPass>()) {
-            if (pending && (material->Destination() == pending->Output.texture || material->Samples(pending->Output.texture))) resolve();
-            if (layers) {
-                if (material->Destination() == presented)
-                    layers = nullptr;
-                else if (std::ranges::any_of(derived, [material](const auto* texture) { return material->Samples(texture); }))
-                    derived.insert(material->Destination());
-                else
-                    derived.erase(material->Destination());
-            }
+            output.Invalidate(material->Destination());
             material->AddPass(graph, imports, shaders);
         } else if (auto* blit = command.Get<Blit>()) {
-            resolve();
             if (backBuffer.IsValid()) {
                 const auto& r = blit->Source.Area;
                 const auto source = imports.Import(blit->Source.Texture);
-                const bool useLayers = layers && blit->Source.Texture == presented && !r.MipLevel;
+                const bool useLayers = output.Mirror == presented && blit->Source.Texture == presented && !r.MipLevel;
                 OutputPassResources::AddPass(graph, shaders, source, backBuffer, r.Width, r.Height, r.MipLevel, true, OutputFormat, Presentation,
-                                             useLayers ? layers->HdrWorld.Handle : radray::RDGTextureHandle{}, useLayers ? layers->Ui.Handle : radray::RDGTextureHandle{});
+                                             useLayers ? output.Display : radray::RDGTextureHandle{}, useLayers ? output.Ui : radray::RDGTextureHandle{});
             }
         } else {
             const auto& imageCopy = *command.Get<Copy>();
-            if (pending && (imageCopy.Source.Texture == pending->Output.texture || imageCopy.Destination.Texture == pending->Output.texture)) resolve();
-            if (layers) {
-                if (imageCopy.Destination.Texture == presented)
-                    layers = nullptr;
-                else if (derived.contains(imageCopy.Source.Texture))
-                    derived.insert(imageCopy.Destination.Texture);
-                else if (imageCopy.Destination.Full)
-                    derived.erase(imageCopy.Destination.Texture);
-            }
+            output.Invalidate(imageCopy.Destination.Texture);
             auto src = imports.Import(imageCopy.Source.Texture);
             auto dst = imports.Import(imageCopy.Destination.Texture, imageCopy.Destination.Full);
             const auto& r = imageCopy.Source.Area;
@@ -891,6 +867,6 @@ void FrameTapePlan::Replay(
             if (imageCopy.Destination.Texture->Texture) graph.MarkOutput(dst);
         }
     }
-    resolve();
+    return true;
 }
 }  // namespace luciora

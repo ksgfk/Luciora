@@ -84,7 +84,7 @@ final class LucioraGpuDeviceBackend implements GpuDeviceBackend {
     @Override
     public GpuTextureView createTextureView(GpuTexture texture, int base, int mips) {
         ((NativeTexture)texture).checkRecordingOwner(renderer);
-        return new LucioraTextureView(texture, base, mips);
+        return new LucioraTextureView((NativeTexture)texture, base, mips);
     }
     @Override
     public GpuSampler createSampler(AddressMode u, AddressMode v, FilterMode min, FilterMode mag, int anisotropy, OptionalDouble maxLod) {

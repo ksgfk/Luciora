@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Function;
 import org.slf4j.Logger;
 
 /** Owns the native library and its singleton environment until all device sessions are closed. */
@@ -38,6 +39,25 @@ public final class NativeEnvironment implements AutoCloseable {
         }
     }
 
+    private static volatile NativeEnvironment current;
+
+    static <T> T reflect(Function<NativeBindings, T> operation) {
+        var env = Objects.requireNonNull(current, "Shader reflection needs an active native environment");
+        var lock = env.compilerLifetime.readLock();
+        lock.lock();
+        try {
+            if (env.closed)
+                throw new IllegalStateException("Native environment is closed");
+            return operation.apply(env.library.bindings());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public long shaderToolchain() {
+        return library.bindings().shaderToolchain;
+    }
+
     private final Thread owner = Thread.currentThread();
     private final Backend backend;
     private final NativeManifest manifest;
@@ -63,6 +83,7 @@ public final class NativeEnvironment implements AutoCloseable {
             library.close();
             throw failure;
         }
+        current = this;
         logger.info("Luciora native environment initialized: backend={} driver validation={}", backend.propertyValue(), validation);
     }
 
@@ -135,6 +156,7 @@ public final class NativeEnvironment implements AutoCloseable {
         lock.lock();
         try {
             library.bindings().destroyEnvironment();
+            current = null;
             logger.info("Luciora native environment destroyed");
             library.close();
             closed = true;

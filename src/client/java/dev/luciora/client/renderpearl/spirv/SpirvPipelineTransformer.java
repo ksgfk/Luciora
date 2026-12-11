@@ -14,6 +14,7 @@ import static org.lwjgl.util.spvc.Spv.SpvStorageClassInput;
 import static org.lwjgl.util.spvc.Spv.SpvStorageClassOutput;
 import static org.lwjgl.util.spvc.Spv.SpvStorageClassPushConstant;
 import static org.lwjgl.util.spvc.Spv.SpvStorageClassUniform;
+import static org.lwjgl.util.spvc.Spv.SpvStorageClassUniformConstant;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -25,7 +26,7 @@ public final class SpirvPipelineTransformer {
     public record Attribute(String name, int slot, int stride, boolean perInstance, int offset, String encoding, int bits, int components) {}
     public record Binding(String name, String type, String format) {}
     public record Stage(byte[] vulkan, byte[] d3d, boolean input, boolean output) {}
-    public record Program(Stage vertex, Stage fragment, Map<Integer, String> attributes, Map<String, Binding> bindings, boolean vertexIndex,
+    public record Program(Stage vertex, Stage fragment, byte[] pixelLocalFragment, Map<Integer, String> attributes, Map<String, Binding> bindings, boolean vertexIndex,
                           boolean instanceIndex, int pushBytes) {}
 
     private static SpirvModule parse(byte[] bytes) {
@@ -33,23 +34,38 @@ public final class SpirvPipelineTransformer {
             throw SpirvModule.invalid("unaligned module size");
         return new SpirvModule(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer());
     }
-    public static Program transform(byte[] vertex, byte[] fragment, Map<String, String> texels, List<Attribute> attributes, boolean points,
-                                    boolean resident) {
-        return transform(vertex, fragment, texels, attributes, points, resident, false);
+    public static Map<String, Integer> inputAttachments(byte[] fragment) {
+        return InputAttachments.indices(parse(fragment));
     }
 
     public static Program transform(byte[] vertex, byte[] fragment, Map<String, String> texels, List<Attribute> attributes, boolean points,
-                                    boolean resident, boolean linearOutput) {
+                                    boolean resident) {
         var vs = parse(vertex);
         var fs = parse(fragment);
         if (vs.model() != SpvExecutionModelVertex || fs.model() != SpvExecutionModelFragment)
             throw SpirvModule.invalid("unexpected shader stage");
         DeadVaryingPruner.run(vs, fs);
-        var resources = new ResourceBindingRewriter(texels);
+        var inputs = InputAttachments.indices(fs);
+        var local = inputs.isEmpty() ? null : parse(fs.bytes());
+        InputAttachments.lower(fs);
+        var resources = new ResourceBindingRewriter(texels, inputs);
         resources.scan(vs);
         resources.scan(fs);
         resources.rewrite(vs);
         resources.rewrite(fs);
+        if (local != null)
+            resources.rewrite(local);
+        var packed = resources.resources.get("TerrainVertexBuffer");
+        if (resident && packed != null) {
+            for (var module : local == null ? List.of(vs, fs) : List.of(vs, fs, local)) {
+                for (int id : module.globals(SpvStorageClassUniformConstant)) {
+                    if (module.name(id).equals(packed.alias())) {
+                        module.name(id, "LcPackedTerrain");
+                        ResourceBindingRewriter.binding(module, id, 0, 2);
+                    }
+                }
+            }
+        }
         var names = new LinkedHashMap<Integer, String>();
         int visibility = 0;
         for (int id : vs.globals(SpvStorageClassInput)) {
@@ -72,6 +88,10 @@ public final class SpirvPipelineTransformer {
             int location = DeadVaryingPruner.freeLocation(vs, fs);
             fs.undecorate(coord, SpvDecorationBuiltIn);
             fs.decorate(coord, SpvDecorationLocation, location);
+            if (local != null) {
+                local.undecorate(coord, SpvDecorationBuiltIn);
+                local.decorate(coord, SpvDecorationLocation, location);
+            }
             varying = vs.variable(SpvStorageClassOutput, vs.type(SpvOpTypeVector, vs.type(SpvOpTypeFloat, 32), 2));
             vs.decorate(varying, SpvDecorationLocation, location);
         }
@@ -79,31 +99,41 @@ public final class SpirvPipelineTransformer {
         var dx = parse(vs.bytes());
         wrapVertex(vk, vid, iid, visibility, size, varying, attributes, points, resident, false);
         wrapVertex(dx, vid, iid, visibility, size, varying, attributes, points, resident, true);
-        var pixel = new EntryPointWrapper(fs, "PSMain");
-        pixel.call();
-        if (linearOutput)
-            pixel.decodeDisplayOutput();
-        pixel.finish(false);
+        wrapFragment(fs);
+        if (local != null) {
+            wrapFragment(local);
+            nameBlocks(local);
+        }
         var bindings = new LinkedHashMap<String, Binding>();
         resources.resources.values().forEach(r -> bindings.put(r.alias(), new Binding(r.name(), r.type(), r.format())));
         var vertexStage = stage(vk, dx);
         var fragmentStage = stage(fs, parse(fs.bytes()));
-        return new Program(vertexStage, fragmentStage, Map.copyOf(names), Map.copyOf(bindings), vid != 0, iid != 0, resources.pushBytes);
+        return new Program(vertexStage, fragmentStage, local == null ? null : local.bytes(), Map.copyOf(names), Map.copyOf(bindings), vid != 0, iid != 0, resources.pushBytes);
+    }
+    private static void wrapFragment(SpirvModule fs) {
+        var pixel = new EntryPointWrapper(fs, "PSMain");
+        pixel.call();
+        pixel.finish(false);
     }
     private static Stage stage(SpirvModule vk, SpirvModule dx) {
         for (int push : dx.globals(SpvStorageClassPushConstant)) {
             DeadVaryingPruner.changeStorage(dx, push, SpvStorageClassUniform);
             ResourceBindingRewriter.binding(dx, push, 3, 0);
         }
-        // SPIRV-Cross qualifies HLSL cbuffer members with their instance name.
-        // Publish the same member identity in the Vulkan lane of the shader family.
-        for (int storage : new int[] {SpvStorageClassUniform, SpvStorageClassPushConstant})
-            for (int block : vk.globals(storage))
-                vk.memberName(vk.pointee(block), 0, vk.name(block) + "_raw");
+        nameBlocks(vk);
         byte[] vulkan = vk.bytes(), d3d = dx.bytes();
         parse(vulkan);
         parse(d3d);
         return new Stage(vulkan, d3d, !dx.globals(SpvStorageClassInput).isEmpty(), !dx.globals(SpvStorageClassOutput).isEmpty());
+    }
+    private static void nameBlocks(SpirvModule vk) {
+        // SPIRV-Cross qualifies HLSL cbuffer members with their instance name.
+        // Publish the same member identity in the Vulkan lane of the shader family.
+        for (int storage : new int[] {SpvStorageClassUniform, SpvStorageClassPushConstant})
+            for (int block : vk.globals(storage)) {
+                vk.memberName(vk.pointee(block), 0, vk.name(block) + "_raw");
+                vk.name(block, vk.name(vk.pointee(block)));
+            }
     }
     private static void wrapVertex(SpirvModule m, int vid, int iid, int visibility, int size, int varying, List<Attribute> attributes,
                                    boolean points, boolean resident, boolean dx) {

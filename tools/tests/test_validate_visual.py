@@ -44,6 +44,15 @@ class VisualInputTest(unittest.TestCase):
                 check_capture_log(text)
         check_capture_log('WARNING-Shader-OutputNotConsumed\nMinecraft started')
 
+    def test_render_scale_requires_urp_and_a_valid_range(self):
+        command = [sys.executable, str(Path(__file__).resolve().parents[1] / 'validate_visual.py'),
+                   '--compare-only', '--output', '.', '--render-scale']
+        for args in (['0.67'], ['0.24', '--render-pipeline', 'luciora:urp'], ['nan', '--render-pipeline', 'luciora:urp']):
+            with self.subTest(args=args):
+                result = subprocess.run([*command, *args], capture_output=True, text=True)
+                self.assertEqual(2, result.returncode)
+                self.assertIn('--render-scale requires', result.stderr)
+
     def test_build_gradle_args_and_direct_validation_commands(self):
         self.assertEqual(['harnessClasses', 'writeLaunchSpec'], build_gradle_args(['reference'], 'Debug'))
         self.assertEqual(['harnessClasses', 'classes', 'clientClasses', 'generateShaderPack', 'nativeStageDebug', 'writeLaunchSpec'],

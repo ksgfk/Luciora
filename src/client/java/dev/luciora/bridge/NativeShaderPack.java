@@ -6,21 +6,20 @@ import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.TreeMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.zip.CRC32;
 /** Immutable CPU asset; native creation borrows a temporary copy for one call. */
 public final class NativeShaderPack {
     public static final String DEFAULT_SRP = "assets/luciora/luciora/shaders/default.lcsp";
@@ -33,30 +32,44 @@ public final class NativeShaderPack {
         }
     }
 
-    private static final class PlatformHeader {
-        static final String SOURCE = load();
-        private static String load() {
-            try (var input = NativeShaderPack.class.getResourceAsStream("/assets/radray/luciora/shaders/core/platform.hlsli")) {
-                if (input == null)
-                    throw new IllegalStateException("Missing packaged RadRay platform header");
-                return new String(input.readAllBytes(), StandardCharsets.UTF_8);
-            } catch (IOException failure) {
-                throw new UncheckedIOException(failure);
+    private static final class Headers {
+        static final Map<String, String> SOURCES = load();
+
+        private static Map<String, String> load() {
+            var headers = new TreeMap<String, String>();
+            for (String path : List.of("core/platform", "core/pixel_local", "core/math", "core/frame", "core/color",
+                                       "lighting/lights", "bsdf/fresnel", "bsdf/principled", "bsdf/microfacet",
+                                       "common/per_view", "common/lc_target")) {
+                String name = path + ".hlsli";
+                String namespace = path.startsWith("common/") ? "luciora" : "radray";
+                try (var input = NativeShaderPack.class.getResourceAsStream("/assets/" + namespace + "/luciora/shaders/" + name)) {
+                    if (input == null)
+                        throw new IllegalStateException("Missing packaged shader header " + name);
+                    headers.put(name, new String(input.readAllBytes(), StandardCharsets.UTF_8));
+                } catch (IOException failure) {
+                    throw new UncheckedIOException(failure);
+                }
             }
+            return Collections.unmodifiableMap(headers);
         }
     }
 
-    public static String platformHeader() {
-        return PlatformHeader.SOURCE;
+    public static Map<String, String> headers() {
+        return Headers.SOURCES;
     }
 
     public static final int MAX_SIZE = 64 << 20;
-    public static final long TOOLCHAIN_IDENTITY = 0x10a0219L;
+    private volatile Set<String> ids;
     private final byte[] bytes;
-    private final ConcurrentMap<SrpShaderInterface.Key, SrpShaderInterface> interfaces = new ConcurrentHashMap<>();
+    private final ConcurrentMap<SrpShaderInterface.Key, SrpShaderInterface.Reflection> interfaces = new ConcurrentHashMap<>();
 
     public SrpShaderInterface shaderInterface(String shader, String mode, long mask, String variant, NativeEnvironment.Backend backend) {
-        return interfaces.computeIfAbsent(new SrpShaderInterface.Key(shader, mode, mask, variant, backend), key -> SrpShaderInterface.read(bytes, key));
+        return reflection(shader, mode, mask, variant, backend).layout();
+    }
+
+    SrpShaderInterface.Reflection reflection(String shader, String mode, long mask, String variant, NativeEnvironment.Backend backend) {
+        var pass = new SrpShaderInterface.Key(shader, mode, mask, variant, backend);
+        return interfaces.computeIfAbsent(pass, key -> NativeEnvironment.reflect(api -> SrpShaderInterface.read(api, this, key)));
     }
 
     private NativeShaderPack(byte[] bytes) {
@@ -80,12 +93,13 @@ public final class NativeShaderPack {
         Path destination = target.toAbsolutePath().normalize();
         Files.createDirectories(destination.getParent());
         Path scratch = Files.createTempDirectory(destination.getParent(), ".compile-");
-        Path core = scratch.resolve("core");
-        Path header = core.resolve("platform.hlsli");
         Path temp = scratch.resolve("program.lcsp");
         try (Arena arena = Arena.ofConfined()) {
-            Files.createDirectory(core);
-            Files.writeString(header, platformHeader(), StandardCharsets.UTF_8);
+            for (var entry : headers().entrySet()) {
+                Path path = scratch.resolve(entry.getKey());
+                Files.createDirectories(path.getParent());
+                Files.writeString(path, entry.getValue(), StandardCharsets.UTF_8);
+            }
             var args = arena.allocate(48, 8);
             var input = arena.allocate(24L * sources.size(), 8);
             var includes = arena.allocate(ValueLayout.ADDRESS, includeDirs.size() + 1);
@@ -128,68 +142,52 @@ public final class NativeShaderPack {
             return pack;
         } finally {
             Files.deleteIfExists(temp);
-            Files.deleteIfExists(header);
-            Files.deleteIfExists(core);
+            for (String name : headers().keySet())
+                Files.deleteIfExists(scratch.resolve(name));
+            for (String folder : List.of("core", "lighting", "bsdf", "common"))
+                Files.deleteIfExists(scratch.resolve(folder));
             Files.deleteIfExists(scratch);
         }
     }
 
     public static NativeShaderPack readSrp(InputStream input) throws IOException {
         var pack = read(input);
-        var header = ByteBuffer.wrap(pack.bytes).order(ByteOrder.LITTLE_ENDIAN);
-        if (header.remaining() < 80 || header.getInt(0) != 0x5053434c || header.getInt(4) != 2 ||
-            header.getInt(8) != header.remaining() || header.getLong(16) != TOOLCHAIN_IDENTITY || header.getLong(24) != 0)
-            throw new IOException("Invalid LCSP v2 header");
-        var crc = new CRC32();
-        crc.update(pack.bytes, 0, 12);
-        for (int i = 0; i < 4; ++i)
-            crc.update(0);
-        crc.update(pack.bytes, 16, pack.bytes.length - 16);
-        if ((int)crc.getValue() != header.getInt(12))
-            throw new IOException("Invalid LCSP v2 checksum");
+        try {
+            pack.shaderIds();
+        } catch (IllegalArgumentException failure) {
+            throw new IOException("Invalid LCSP pack", failure);
+        }
         return pack;
     }
 
-    /** Read the shader IDs needed for CPU routing. Native registration validates the complete container. */
     public Set<String> shaderIds() {
-        var header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-        if (bytes.length < 80 || header.getInt(4) != 2)
-            throw new IllegalArgumentException("Expected LCSP v2");
-        var names = section(header, 32);
-        var shaders = section(header, 40);
-        var ids = new HashSet<String>();
-        int nameBudget = MAX_SIZE;
-        while (shaders.hasRemaining()) {
-            if (shaders.remaining() < 16)
-                throw new IllegalArgumentException("Truncated shader record");
-            int start = shaders.getInt();
-            if (start < 0 || start >= names.limit() || (start != 0 && names.get(start - 1) != 0))
-                throw new IllegalArgumentException("Invalid shader ID offset");
-            int end = start;
-            while (end < names.limit() && names.get(end) != 0) {
-                if (--nameBudget < 0)
-                    throw new IllegalArgumentException("Excessive shader ID bytes");
-                ++end;
-            }
-            if (start == end || end == names.limit())
-                throw new IllegalArgumentException("Invalid shader ID");
-            String id = new String(bytes, names.arrayOffset() + start, end - start, StandardCharsets.UTF_8);
-            if (!ids.add(id))
-                throw new IllegalArgumentException("Duplicate shader " + id);
-            shaders.position(shaders.position() + 8);
-            int tags = shaders.getInt();
-            if (tags < 0 || tags > shaders.remaining() / 8)
-                throw new IllegalArgumentException("Invalid shader tags");
-            shaders.position(shaders.position() + tags * 8);
-        }
-        return Set.copyOf(ids);
+        if (ids == null)
+            ids = NativeEnvironment.reflect(this::inspect);
+        return ids;
     }
 
-    static ByteBuffer section(ByteBuffer header, int directoryOffset) {
-        int start = header.getInt(directoryOffset), size = header.getInt(directoryOffset + 4);
-        if (start < 80 || size <= 0 || start > header.limit() - size)
-            throw new IllegalArgumentException("Invalid shader pack section");
-        return header.slice(start, size).order(ByteOrder.LITTLE_ENDIAN);
+    private Set<String> inspect(NativeBindings api) {
+        try (Arena arena = Arena.ofConfined()) {
+            var data = copyTo(arena);
+            var size = arena.allocate(ValueLayout.JAVA_INT);
+            var count = arena.allocate(ValueLayout.JAVA_INT);
+            if ((int)api.inspectShaderPack.invokeExact(data, data.byteSize(), MemorySegment.NULL, 0, size, count) != 0)
+                throw new IllegalArgumentException("Invalid shader pack");
+            int length = size.get(ValueLayout.JAVA_INT, 0);
+            var names = arena.allocate(length);
+            NativeBindings.checkStatus("lc_inspect_shader_pack", (int)api.inspectShaderPack.invokeExact(data, data.byteSize(), names, length, size, count));
+            var result = new HashSet<String>();
+            for (int i = 0, offset = 0; i < count.get(ValueLayout.JAVA_INT, 0); ++i) {
+                String name = names.getString(offset);
+                result.add(name);
+                offset += name.getBytes(StandardCharsets.UTF_8).length + 1;
+            }
+            return Set.copyOf(result);
+        } catch (RuntimeException | Error e) {
+            throw e;
+        } catch (Throwable e) {
+            throw new IllegalStateException("Cannot inspect shader pack", e);
+        }
     }
 
     public int size() {

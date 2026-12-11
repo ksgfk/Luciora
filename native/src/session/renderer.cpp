@@ -158,7 +158,7 @@ bool Renderer::SubmitFrame(
     const auto& resources = envelope.Resources;
     const bool pendingWork = batch.view_count || batch.query_count || batch.world_count ||
                              !envelope.Shadows.empty() || !resources.TextureUploads.empty() || !resources.BufferUploads.empty();
-    const bool changes = !resources.MaterialChanges.empty() || !resources.RemovedModelMeshes.empty() || !resources.RetiredPipelines.empty();
+    const bool changes = !resources.MaterialChanges.empty() || !resources.Warmup.empty() || !resources.RemovedModelMeshes.empty() || !resources.RetiredPipelines.empty();
     if (!batch.command_bytes && !pendingWork && !changes && !_staticGeometry->HasPending()) return true;
     const auto latencyId = batch.latency_frame_id;
     const bool measure = (batch.flags & LC_BATCH_MEASURE) != 0;
@@ -175,8 +175,14 @@ bool Renderer::SubmitFrame(
     }
     if (device.IsDeviceLost()) return fail();
     if (!collect()) return fail();
-    if (!envelope.Resources.MaterialChanges.empty()) {
-        _pipeline->ShaderLibrary().Apply(envelope.Resources.MaterialChanges, slot);
+    _pipeline->ShaderLibrary().Apply(envelope.Resources.MaterialChanges, slot);
+    if (!envelope.Resources.Warmup.empty()) {
+        for (auto* pipeline : envelope.Resources.Warmup) {
+            if (!pipeline->Prewarm()) {
+                RADRAY_ERR_LOG("Unable to prepare a RenderPearl subpass pipeline");
+                return fail();
+            }
+        }
         if (device.IsDeviceLost()) return fail();
     }
     for (auto id : resources.RemovedModelMeshes) RemoveModelMesh(id);
@@ -187,6 +193,7 @@ bool Renderer::SubmitFrame(
         _scheduler->WaitIdle();
         return collect();
     }
+    _pipeline->WorldRenderers().RetireOnSlot(slot);
     auto& tape = _pipeline->BeginTape(slot);
     const bool geometryWork = _staticGeometry->HasPending();
     _staticGeometry->BeginSlot();
@@ -245,8 +252,11 @@ bool Renderer::SubmitFrame(
         if (latencyId) _pacer.SetMarker(latencyId, radray::gpu::LatencyMarker::PresentEnd);
         if (status == radray::SurfacePresentStatus::DeviceLost) return fail();
         result.Presented = status == radray::SurfacePresentStatus::Presented;
-        if (result.Presented && envelope.NativeSubmitNs)
-            hostPresentStart = batch.host_submit_ns + (presentStart - envelope.NativeSubmitNs);
+        if (result.Presented) {
+            RADRAY_PROFILE_FRAME();
+            if (envelope.NativeSubmitNs)
+                hostPresentStart = batch.host_submit_ns + (presentStart - envelope.NativeSubmitNs);
+        }
     }
     const auto finished = now();
     if (measure) {
@@ -336,9 +346,13 @@ radray::SurfaceAcquireResult Renderer::AcquireSurface(radray::SurfaceFrameReques
     return result;
 }
 
+bool Renderer::ConfigureWorldRenderer(std::string_view id, std::string_view json) {
+    return _pipeline->WorldRenderers().Configure(id, json);
+}
+
 bool Renderer::SetActiveWorldRenderer(std::string_view id) {
     if (!_pipeline->WorldRenderers().SetActive(id)) return false;
-    _worldHdr = id == "luciora:urp";
+    _worldHdr = _pipeline->WorldRenderers().Active().SupportsHdrScene();
     _revalidate = true;
     return true;
 }

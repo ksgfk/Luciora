@@ -123,7 +123,7 @@ class VulkanSurfaceFaultTest {
         try (var arena = Arena.ofShared();
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var device = new LucioraGpuDevice(runtime, renderer, true);
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory);
              var window = new NativeWindowSurfaceTest.Window(); var chain = window.attach(renderer, 64, 32, PresentMode.IMMEDIATE);
              var texture = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var pool = new LucioraQueryPool(renderer, 1)) {
@@ -199,7 +199,7 @@ class VulkanSurfaceFaultTest {
              var env = new NativeEnvironment(NativeTestSupport.locate(directory), NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(),
                                              NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var device = new LucioraGpuDevice(runtime, renderer, true);
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory);
              var window = new NativeWindowSurfaceTest.Window(); var chain = window.attach(renderer, 64, 32, PresentMode.IMMEDIATE);
              var output = renderer.createTexture(4, 2, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var first = new CommandTape(renderer); var earlier = first.createFence(); var presenting = new CommandTape(renderer);
@@ -290,7 +290,7 @@ class VulkanSurfaceFaultTest {
         try (var arena = Arena.ofShared();
              var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var device = new LucioraGpuDevice(runtime, renderer, true);
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory);
              var window = new NativeWindowSurfaceTest.Window();
              var chain = window.attach(renderer, 64, 32, PresentMode.IMMEDIATE);
              var color = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
@@ -403,7 +403,7 @@ class VulkanSurfaceFaultTest {
             var probe = Probe.load(arena);
             try (var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
                  var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-                 var window = new NativeWindowSurfaceTest.Window(); var device = new LucioraGpuDevice(runtime, renderer, true);
+                 var window = new NativeWindowSurfaceTest.Window(); var device = new LucioraGpuDevice(runtime, renderer, true, directory);
                  var surface = device.createSurface(window.handle, () -> false, device.getDeviceInfo().features().dxgiSurface());
                  var texture = device.createTexture("source", TEXTURE_USAGE, GpuFormat.RGBA8_UNORM, 8, 4, 1, 1);
                  var view = device.createTextureView(texture); var first = new CommandTape(renderer); var oldFence = first.createFence()) {
@@ -1037,7 +1037,7 @@ class VulkanSurfaceFaultTest {
              var env = new NativeEnvironment(NativeTestSupport.locate(directory), NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(),
                                              NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-             var window = new NativeWindowSurfaceTest.Window(); var device = new LucioraGpuDevice(runtime, renderer, true);
+             var window = new NativeWindowSurfaceTest.Window(); var device = new LucioraGpuDevice(runtime, renderer, true, directory);
              var surface = device.createSurface(window.handle, () -> false, device.getDeviceInfo().features().dxgiSurface());
              var color = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.READBACK | NativeTexture.ATTACHMENT);
              var tape = new CommandTape(renderer)) {
@@ -1104,7 +1104,7 @@ class VulkanSurfaceFaultTest {
             var probe = Probe.load(arena);
             try (var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
                  var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-                 var window = new NativeWindowSurfaceTest.Window(); var device = new LucioraGpuDevice(runtime, renderer, true);
+                 var window = new NativeWindowSurfaceTest.Window(); var device = new LucioraGpuDevice(runtime, renderer, true, directory);
                  var surface = device.createSurface(window.handle, () -> false, device.getDeviceInfo().features().dxgiSurface());
                  var texture = device.createTexture("terrain", TEXTURE_USAGE, GpuFormat.RGBA8_UNORM, 8, 4, 1, 1);
                  var view = device.createTextureView(texture);

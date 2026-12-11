@@ -16,7 +16,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.regex.Pattern;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.util.shaderc.Shaderc;
@@ -27,7 +26,6 @@ final class GlslTranslator {
     static final String MODE = "luciora:immediate";
     static final String COMPAT_MODE = "luciora:vanilla_compat";
     static final long RESIDENT_MASK = 1;
-    static final long LINEAR_WORLD_MASK = 1L << 31;
     static final String VARIANT = "Default";
     static final String LOGICAL_DRAW = "LcTerrainDraw";
     record Interface(Map<Integer, String> attributes, Map<String, Uniform> uniforms, boolean vertexBase, boolean instanceBase, int pushBytes, boolean resident, Map<Integer, String> residentAttributes, Map<String, Uniform> residentUniforms) {
@@ -38,7 +36,7 @@ final class GlslTranslator {
             if (mask == RESIDENT_MASK && COMPAT_MODE.equals(mode)) {
                 names = residentAttributes;
                 resources = residentUniforms;
-                var bindings = iface.bindings().stream().filter(b -> !b.name().equals("LcTerrainFrame") && !b.name().equals("LcOriginalQuads")).toList();
+                var bindings = iface.bindings().stream().filter(b -> !b.name().equals("LcTerrainParams") && !b.name().equals("LcOriginalQuads") && !b.name().equals("LcPackedTerrain")).toList();
                 iface = new SrpShaderInterface(iface.stages(), iface.vertices(), bindings, iface.constants(), iface.d3d12DrawBases());
                 if (vertexBase || instanceBase) {
                     names = new HashMap<>(names);
@@ -53,8 +51,8 @@ final class GlslTranslator {
                                                new LucioraPrograms.MaterialPass(shader, mode, mask));
         }
     }
-    record Sources(String hlsl, byte[] vertex, byte[] fragment) {}
-    record Result(Sources ordinary, Sources resident, Sources linear, Sources linearResident, Interface hints) {}
+    record Sources(String hlsl, byte[] vertex, byte[] fragment, byte[] pixelLocalFragment) {}
+    record Result(Sources ordinary, Sources resident, Interface hints) {}
 
     static List<SpirvPipelineTransformer.Attribute> pointLayout(RenderPipeline pipeline) {
         var result = new ArrayList<SpirvPipelineTransformer.Attribute>();
@@ -76,20 +74,10 @@ final class GlslTranslator {
         return List.copyOf(result);
     }
 
-    static final Pattern INPUT_ATTACHMENT = Pattern.compile(
-        "layout\\s*\\(\\s*input_attachment_index\\s*=\\s*(\\d+)\\s*\\)\\s*uniform\\s+([iu]?)subpassInput\\s+(\\w+)\\s*;");
-    private static final Pattern SUBPASS_LOAD = Pattern.compile("subpassLoad\\s*\\(\\s*(\\w+)\\s*\\)");
-
     static Result translate(GlslInputs inputs, RenderPipeline pipeline, boolean terrain) {
         var vs = compile(inputs.vertex(), pipeline.getShaders().get(ShaderType.VERTEX).toString(), true);
-        var indices = new HashMap<String, Integer>();
-        var declarations = INPUT_ATTACHMENT.matcher(inputs.fragment());
-        String fragment = declarations.replaceAll(match -> {
-            indices.put(match.group(3), Integer.parseInt(match.group(1)));
-            return "uniform " + match.group(2) + "sampler2D " + match.group(3) + ";";
-        });
-        fragment = SUBPASS_LOAD.matcher(fragment).replaceAll("texelFetch($1, ivec2(gl_FragCoord.xy), 0)");
-        var fs = compile(fragment, pipeline.getShaders().get(ShaderType.FRAGMENT).toString(), false);
+        var fs = compile(inputs.fragment(), pipeline.getShaders().get(ShaderType.FRAGMENT).toString(), false);
+        var indices = SpirvPipelineTransformer.inputAttachments(fs);
         var texels = new TreeMap<String, String>();
         for (var u : BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()))
             if (u.type() == UniformType.TEXEL_BUFFER)
@@ -97,12 +85,9 @@ final class GlslTranslator {
         boolean points = pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS;
         var layout = points ? pointLayout(pipeline) : List.<SpirvPipelineTransformer.Attribute>of();
         var main = SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, false);
-        boolean resident = terrain && main.pushBytes() == 0;
-        var residentVs = resident ? compile(residentVertex(inputs.vertex()), pipeline.getLocation().toString(), true) : null;
-        var companion = resident ? SpirvPipelineTransformer.transform(residentVs, fs, texels, layout, points, true) : null;
+        boolean resident = terrain;
+        var companion = resident ? SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, true) : null;
         return new Result(sources(main), resident ? sources(companion) : null,
-            sources(SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, false, true)),
-            resident ? sources(SpirvPipelineTransformer.transform(residentVs, fs, texels, layout, points, true, true)) : null,
             new Interface(new TreeMap<>(main.attributes()), uniforms(main, indices), resident && companion.vertexIndex(),
                           resident && companion.instanceIndex(), main.pushBytes(), resident,
                           resident ? new TreeMap<>(companion.attributes()) : Map.of(), resident ? uniforms(companion, indices) : Map.of()));
@@ -112,18 +97,6 @@ final class GlslTranslator {
         var uniforms = new TreeMap<String, Uniform>();
         program.bindings().forEach((alias, b) -> uniforms.put(alias, new Uniform(b.name(), b.type(), b.format(), indices.get(b.name()))));
         return uniforms;
-    }
-
-    private static String residentVertex(String source) {
-        if (!source.contains("BufferStartOffsets"))
-            return source;
-        String layout = "layout\\s*\\(\\s*location\\s*=\\s*";
-        return source.replaceAll(layout + "0\\s*\\)\\s*in\\s+ivec3\\s+ChunkPosition", "layout(location=4) in ivec3 ChunkPosition")
-            .replaceAll(layout + "1\\s*\\)\\s*in\\s+float\\s+ChunkVisibility", "layout(location=5) in float ChunkVisibility")
-            .replaceAll(layout + "2\\s*\\)\\s*in\\s+ivec2\\s+BufferStartOffsets\\s*;",
-                        "layout(location=0) in vec3 Position; layout(location=1) in vec4 Color; layout(location=2) in vec2 UV0; layout(location=3) in ivec2 UV2;")
-            .replaceAll("decodeVertex\\s*\\(\\s*TerrainVertexBuffer\\s*,\\s*BufferStartOffsets\\s*,\\s*gl_VertexIndex\\s*\\)",
-                        "VertexData(Position, Color, UV0, vec2(UV2) / 255.0)");
     }
 
     static byte[] compile(String text, String name, boolean vertex) {
@@ -193,14 +166,16 @@ final class GlslTranslator {
                            : "") +
             (stage.output() ? "struct SPIRV_Cross_Output { float4 value : " + (vertex ? "SV_Position" : "SV_Target0") + "; };\n" : "") + result +
             " LcMain(" + arg + ") { " + (stage.output() ? "return (SPIRV_Cross_Output)0;" : "") + " }\n";
-        return "namespace " + scope + " {\n#if __SHADER_TARGET_STAGE == __SHADER_STAGE_" + (vertex ? "VERTEX" : "PIXEL") + "\n" +
-            hlsl(stage, vertex) + "\n#else\n" + stub + "#endif\n}\n[shader(\"" + (vertex ? "vertex" : "pixel") + "\")] " +
-            (stage.output() ? scope + "::" + result : "void") + " " + (vertex ? "VSMain" : "PSMain") + "(" +
-            (stage.input() ? scope + "::" + arg : "") + ") { " + (stage.output() ? "return " : "") + scope + "::LcMain(" +
-            (stage.input() ? "input" : "") + "); }\n";
+        // Keep resources at global scope. DXC preserves namespace qualifiers in reflection.
+        return "#define LcMain " + scope + "Main\n#define SPIRV_Cross_Input " + scope + "Input\n#define SPIRV_Cross_Output " + scope +
+            "Output\n#if __SHADER_TARGET_STAGE == __SHADER_STAGE_" + (vertex ? "VERTEX" : "PIXEL") + "\n" +
+            hlsl(stage, vertex) + "\n#else\n" + stub + "#endif\n[shader(\"" + (vertex ? "vertex" : "pixel") + "\")] " +
+            result + " " + (vertex ? "VSMain" : "PSMain") + "(" + arg + ") { " +
+            (stage.output() ? "return " : "") + "LcMain(" + (stage.input() ? "input" : "") +
+            "); }\n#undef LcMain\n#undef SPIRV_Cross_Input\n#undef SPIRV_Cross_Output\n";
     }
     private static Sources sources(SpirvPipelineTransformer.Program p) {
         String source = entrySource(p.vertex(), true) + entrySource(p.fragment(), false);
-        return new Sources(source, p.vertex().vulkan(), p.fragment().vulkan());
+        return new Sources(source, p.vertex().vulkan(), p.fragment().vulkan(), p.pixelLocalFragment());
     }
 }

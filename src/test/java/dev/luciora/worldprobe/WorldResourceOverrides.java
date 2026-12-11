@@ -32,14 +32,6 @@ final class WorldResourceOverrides {
                     gl_Position.x += float(gl_VertexIndex & 1) * 0.000001;
                 #endif
                 """));
-            put(zip, "assets/minecraft/shaders/core/oit_composite.fsh", """
-                #version 450
-                layout(location = 0) out vec4 color;
-                void main() {
-                    color = vec4(1, 0, 1, 1);
-                    gl_FragDepth = 1.0;
-                }
-                """);
         }
         var repository = client.getResourcePackRepository();
         repository.reload();

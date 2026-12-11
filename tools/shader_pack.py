@@ -1,4 +1,4 @@
-"""Build and verify Luciora LCSP v2 shader packs."""
+"""Build and verify Luciora LCSP v3 shader packs."""
 
 import argparse
 from contextlib import contextmanager
@@ -12,7 +12,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import zlib
 
 
 INPUT_INDEX_PATH = 'assets/luciora/shaderpacks/vanilla-inputs.json'
@@ -20,267 +19,81 @@ SRP_DEFAULT_PATH = 'assets/luciora/luciora/shaders/default.lcsp'
 SRP_BUILD_PATH = 'build/generated/shader-pack/' + SRP_DEFAULT_PATH
 COMMON_SHADER_HEADERS = ('per_view', 'lc_target')
 SRP_PROGRAMS_PATH = 'assets/luciora/shaderpacks/srp-programs.json'
-
-
-HEADER = struct.Struct('<4s3IQ2I')
-RANGE = struct.Struct('<2I')
-SHADER = struct.Struct('<4I')
-PASS = struct.Struct('<4IQ')
-CODE = struct.Struct('<II16s')
-STAGE = struct.Struct('<5I')
-U32 = struct.Struct('<I')
-TOOLCHAIN = 0x10a0219
 LIMIT = 64 << 20
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError('Invalid LCSP v2: ' + message)
-
-
-def stage_digest(blob):
-    import xxhash
-    return xxhash.xxh3_128_intdigest(blob).to_bytes(16, 'little')
 
 
 @dataclass
 class ShaderFamilyPack:
-    shaders: list  # (id, tag pairs, passes), each pass = (mode, JSON state, family, keyword mask)
-    families: list  # WriteShaderFamilyLayoutBinary payloads
-    code: list  # (target, stage bytes)
-    stages: list  # (family, variant, stage, entry, code index)
+    shaders: list
+    families: list
+    code: list
+    stages: list
+    data: bytes
+    toolchain: int
+    pairs: dict
 
 
-class Cursor:
-    def __init__(self, data):
-        self.data = memoryview(data)
-        self.pos = 0
-
-    def __bool__(self):
-        return self.pos < len(self.data)
-
-    def take(self, size):
-        require(0 <= size <= len(self.data) - self.pos, 'short segment')
-        start = self.pos
-        self.pos += size
-        return self.data[start:self.pos]
-
-    def read(self, record):
-        return record.unpack(self.take(record.size))
-
-    def u32(self):
-        return self.read(U32)[0]
-
-    def string(self):
-        return bytes(self.take(self.u32())).decode('utf-8')
-
-    def flag(self):
-        value = self.take(1)[0]
-        require(value <= 1, 'layout boolean')
-        return bool(value)
-
-    def optional_words(self, count):
-        present = self.flag()
-        if present:
-            self.take(4 * count)
-        return present
+def reflection_tool():
+    from host_platform import HOST
+    if tool := os.environ.get('LUCIORA_SHADER_PACK_TOOL'):
+        return Path(tool)
+    root = Path(__file__).resolve().parents[1] / 'build/shader-tools'
+    for compiler in HOST.toolchains:
+        exe = root / HOST.triplet(compiler, 'Release') / 'Release/bin' / HOST.executable_name('luciora_shader_pack')
+        if exe.is_file():
+            return exe
+    raise FileNotFoundError('Build luciora_shader_pack first or set LUCIORA_SHADER_PACK_TOOL')
 
 
-def family_interfaces(data, vulkan_slots=None):
-    """Walk RadRay layout wire v1 in VisitLayoutFields order and resolve each target interface."""
-    c = Cursor(data)
-    require(c.read(struct.Struct('<3I')) == (0x4C535252, 1, 3), 'family layout header')
-    bindings, pushes, declarations = {}, {}, {}
-    for _ in range(c.u32()):
-        c.string()  # group name
-        group = c.u32()
-        for _ in range(c.u32()):
-            binding_name = c.string()
-            ident, kind, count, stages = c.read(struct.Struct('<4I'))
-            d3d = c.optional_words(4)
-            vk = c.read(struct.Struct('<3I')) if c.flag() else None
-            targets = (d3d, vk is not None)
-            if vk is not None and vulkan_slots is not None:
-                vulkan_slots[group, ident] = vk[:2]
-            if c.flag():  # immutable SamplerDescriptor
-                c.take(8 * 4)
-                c.optional_words(1)
-                c.take(4 * 4)
-                c.flag()
-            c.optional_words(1)  # TypeIndex
-            c.u32()  # BufferByteSize
-            require(count and any(targets) and (group, ident) not in bindings, 'layout binding')
-            bindings[group, ident] = (stages, targets)
-            declarations[group, ident] = (binding_name, kind, group, ident)
-    for _ in range(c.u32()):
-        c.string()
-        ident, size, stages = c.read(struct.Struct('<3I'))
-        targets = (c.optional_words(2), c.optional_words(1))
-        c.optional_words(1)
-        require(size and any(targets) and ident not in pushes, 'layout push constant')
-        pushes[ident] = (stages, targets, size)
-    for _ in range(c.u32()):  # ShaderTypeRecord
-        c.string()
-        c.optional_words(1)
-        c.take(8 * 4)  # kind through matrix stride
-        c.optional_words(1)
-        c.take(3 * 4)  # scalar kind, rows, columns
-        c.flag()
-    variants = []
-    names = set()
-    for _ in range(c.u32()):
-        name = c.string()
-        require(name and name not in names, 'layout variant name')
-        names.add(name)
+def reflected_variants(family, vulkan_slots=None):
+    layout = family['SharedLayout']
+    bindings = {}
+    kinds = ('CBuffer', 'StructuredBuffer', 'RWStructuredBuffer', 'RawBuffer', 'RWRawBuffer',
+             'TypedBuffer', 'RWTypedBuffer', 'Texture', 'RWTexture', 'Sampler', 'InputAttachment')
+    for group in layout['Groups']:
+        for item in group['Bindings']:
+            b = item['Binding']
+            key = (group['GroupSlot'], b['BindingId'])
+            bindings[key] = (item['Name'], kinds.index(b['Kind']), *key)
+            if vulkan_slots is not None and (vk := b.get('Vulkan')):
+                vulkan_slots[key] = (vk['Set'], vk['Binding'])
+    pushes = {p['Push']['PushId']: p['Push']['Size'] for p in layout['PushConstants']}
+    components = ('Float', 'Sint', 'Uint')
+    for variant in family['Variants']:
         lanes = []
-        for target in range(2):
-            require(c.flag(), 'missing target interface')
-            mask = c.u32()
-            require(0 < mask <= 7, 'invalid target stages')
-            attributes = []
-            active = []
-            constants = []
-            for _ in range(c.u32()):
-                semantic_name = c.string()
-                semantic, location, component, width = c.read(struct.Struct('<4I'))
-                require(mask & 1 and component <= 2 and 1 <= width <= 4, 'vertex input')
-                attributes.append((semantic_name, semantic, component, width))
-            for table in (bindings, pushes):
-                used = set()
-                for _ in range(c.u32()):
-                    key = c.read(RANGE) if table is bindings else c.u32()
-                    require(key not in used and key in table and table[key][0] & mask and table[key][1][target],
-                            'inactive or duplicate interface binding')
-                    used.add(key)
-                    if table is bindings:
-                        active.append(declarations[key])
-                    else:
-                        constants.append((key, pushes[key][2]))
-            lanes.append((mask, attributes, active, constants))
-        variants.append((name, lanes))
-    require(variants and not c, 'empty family or trailing layout bytes')
-    return variants
+        for target in ('DXIL', 'SPIRV'):
+            if not variant.get(target):
+                continue
+            lane = variant[target]
+            inputs = [(v['Semantic'], v['SemanticIndex'], components.index(v['ComponentKind']), v['ComponentCount'])
+                      for v in lane['VertexInputs']]
+            active = [bindings[b['GroupSlot'], b['BindingId']] for b in lane['ActiveBindings']]
+            constants = [(i, pushes[i]) for i in lane['ActivePushConstants']]
+            lanes.append((lane['Stages'], inputs, active, constants))
+        yield variant['Name'], lanes
 
 
-def read_pack(data):
-    require(80 <= len(data) <= LIMIT, 'size')
-    magic, version, total, crc, toolchain, flags, reserved = HEADER.unpack_from(data)
-    require((magic, version, total, toolchain, flags, reserved) == (b'LCSP', 2, len(data), TOOLCHAIN, 0, 0),
-            'header or toolchain')
-    checksum = zlib.crc32(bytes(4), zlib.crc32(data[:12]))
-    require(zlib.crc32(memoryview(data)[16:], checksum) == crc, 'whole-pack CRC32')
-    ranges = list(RANGE.iter_unpack(data[32:80]))
-    end = 80
-    for offset, size in sorted(ranges):
-        require(size and end <= offset and offset % 8 == 0 and offset + size <= len(data), 'range or overlap')
-        end = offset + size
-    strings, shaders, passes, families, code, stages = [Cursor(memoryview(data)[a:a+b]) for a, b in ranges]
-    pool = bytes(strings.data)
-    require(pool.endswith(bytes(1)), 'unterminated string')
-    names = {}
-    start = 0
-    for value in pool[:-1].split(bytes(1)):
-        names[start] = value.decode('utf-8')
-        start += len(value) + 1
-
-    def string(offset):
-        require(offset in names, 'unknown string')
-        return names[offset]
-
-    result = ShaderFamilyPack([], [], [], [])
-    expected_stages = set()
-    while families:
-        length, = families.read(U32)
-        layout = bytes(families.take(length))
-        for variant, (_, lanes) in enumerate(family_interfaces(layout)):
-            for target, (mask, _, _, _) in enumerate(lanes):
-                for stage in range(3):
-                    if mask & (1 << stage):
-                        expected_stages.add((len(result.families), variant, stage, target))
-        result.families.append(layout)
-    seen_code = set()
-    while code:
-        target, length, digest = code.read(CODE)
-        blob = bytes(code.take(length))
-        require(target < 2 and length and stage_digest(blob) == digest, 'stage bytecode')
-        require(blob.startswith((b'DXBC', b'\x03\x02\x23\x07')[target]), 'bytecode target')
-        require((target, digest) not in seen_code, 'duplicate stage bytecode')
-        seen_code.add((target, digest))
-        result.code.append((target, blob))
-    used_stages = set()
-    while stages:
-        family, variant, stage, entry, index = stages.read(STAGE)
-        require(family < len(result.families) and index < len(result.code) and stage < 3 and string(entry), 'stage binding')
-        key = (family, variant, stage, result.code[index][0])
-        require(key not in used_stages, 'duplicate stage binding')
-        used_stages.add(key)
-        result.stages.append((family, variant, stage, string(entry), index))
-    require(used_stages == expected_stages, 'stage bindings differ from target interfaces')
-    next_pass = 0
-    ids = set()
-    while shaders:
-        ident, first, count, tags = shaders.read(SHADER)
-        ident = string(ident)
-        require(ident and ident not in ids and first == next_pass and count, 'shader or pass slice')
-        ids.add(ident)
-        pairs = [tuple(string(off) for off in shaders.read(RANGE)) for _ in range(tags)]
-        require(len(dict(pairs)) == len(pairs) and all(k and v for k, v in pairs), 'tags')
-        records = []
-        for _ in range(count):
-            mode, state, family, reserved, mask = passes.read(PASS)
-            require(not reserved and family < len(result.families) and string(mode) and isinstance(json.loads(string(state)), dict), 'pass')
-            records.append((string(mode), string(state), family, mask))
-        require(len({(mode, mask) for mode, _, _, mask in records}) == count, 'duplicate pass light mode and mask')
-        next_pass += count
-        result.shaders.append((ident, pairs, records))
-    require(not passes and result.shaders and result.families and result.stages, 'unused passes or empty pack')
-    return result
+def read_pack(data, tool=None):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / 'input.lcsp'
+        path.write_bytes(data)
+        result = subprocess.run([tool or reflection_tool(), '--inspect-json', path], capture_output=True, timeout=90)
+        if result.returncode:
+            raise ValueError('Invalid LCSP: ' + (result.stderr or result.stdout).decode(errors='replace')[-1000:])
+        doc = json.loads(result.stdout)
+    shaders = [(s['id'], s['tags'], [(p['lightMode'], p['state'], p['family'], p['keywordMask']) for p in s['passes']])
+               for s in doc['shaders']]
+    code = [(entry['target'], data[entry['offset']:entry['offset'] + entry['size']]) for entry in doc['bytecode']]
+    pairs = {p['family']: p['pixelLocalFamily'] for s in doc['shaders'] for p in s['passes'] if p['hasPixelLocalFamily']}
+    return ShaderFamilyPack(shaders, [f['Data'] for f in doc['families']], code, doc['stages'], data, doc['toolchain'], pairs)
 
 
 def write_pack(pack):
-    segments = [bytearray() for _ in range(6)]
-    strings, shaders, passes, families, code, stages = segments
-    offsets = {}
-
-    def intern(name):
-        if name not in offsets:
-            offsets[name] = len(strings)
-            strings.extend(name.encode('utf-8') + bytes(1))
-        return offsets[name]
-
-    for ident, tags, records in pack.shaders:
-        shaders.extend(SHADER.pack(intern(ident), len(passes) // PASS.size, len(records), len(tags)))
-        for key, value in tags:
-            shaders.extend(RANGE.pack(intern(key), intern(value)))
-        for mode, state, family, mask in records:
-            passes.extend(PASS.pack(intern(mode), intern(state), family, 0, mask))
-    for layout in pack.families:
-        families.extend(U32.pack(len(layout)))
-        families.extend(layout)
-    unique = {}
-    remap = []
-    for target, blob in pack.code:
-        digest = stage_digest(blob)
-        key = (target, digest)
-        if key not in unique:
-            unique[key] = len(unique), blob
-            code.extend(CODE.pack(target, len(blob), digest))
-            code.extend(blob)
-        index, original = unique[key]
-        require(original == blob, 'stage digest collision')
-        remap.append(index)
-    for family, variant, stage, entry, index in pack.stages:
-        stages.extend(STAGE.pack(family, variant, stage, intern(entry), remap[index]))
-    result = bytearray(80)
-    for i, segment in enumerate(segments):
-        result.extend(bytes(-len(result) % 8))
-        require(len(result) + len(segment) <= LIMIT, 'size')
-        RANGE.pack_into(result, 32 + i * RANGE.size, len(result), len(segment))
-        result.extend(segment)
-    HEADER.pack_into(result, 0, b'LCSP', 2, len(result), 0, TOOLCHAIN, 0, 0)
-    U32.pack_into(result, 12, zlib.crc32(result))
-    read_pack(result)
-    return bytes(result)
+    with tempfile.TemporaryDirectory() as folder:
+        src, dst = Path(folder) / 'input.lcsp', Path(folder) / 'result.lcsp'
+        src.write_bytes(pack.data)
+        subprocess.run([reflection_tool(), '--verify', src, '--output', dst], check=True, timeout=90)
+        return dst.read_bytes()
 
 
 def program_key(sources, identity):
@@ -322,7 +135,7 @@ def spirv_images(blob):
 
 def program_interface(variant, lanes, attributes, draw_bases=False, resource_types=None, point_pull=False):
     if point_pull:
-        system = {'LcDrawParams': 0, 'LcPointIndices': 3, 'LcPointVertex0': 3}
+        system = {'LcDrawParams': 0, 'LcPointIndices': 5, 'LcPointVertex0': 5}
         filtered = []
         for stages, inputs, bindings, constants in lanes:
             slots = {name: kind for name, kind, group, _ in bindings if group == 3}
@@ -383,9 +196,8 @@ def verify_vanilla_inputs(data, srp_programs):
                                                   for digest in (*files.values(), *index['chains'].values())):
         raise ValueError('Invalid vanilla shader source digests')
     known = {record['program'] for record in variants.values()}
-    translated = set(index.get('translatedPrograms', []))
     native = json.loads(srp_programs).keys()
-    if sorted(translated) != index.get('translatedPrograms') or not known or native | translated != known or native & translated:
+    if not known or native != known:
         raise ValueError('Vanilla SRP program coverage differs from the source index')
     for signature, record in variants.items():
         if not re.fullmatch(r'p_[0-9a-f]{64}', signature) or record['includes'] != sorted(set(record['includes'])):
@@ -396,7 +208,11 @@ def verify_vanilla_inputs(data, srp_programs):
                 raise ValueError(f'Missing vanilla include digest: {name}')
 
 
-LINEAR_WORLD_MASK = 1 << 31
+URP_PHASES = {'luciora:urp_unlit': 'luciora:immediate',
+              'luciora:urp_forward': 'luciora:vanilla_forward',
+              'luciora:urp_oit_bounds': 'luciora:oit_bounds',
+              'luciora:urp_oit_transmittance': 'luciora:oit_transmittance',
+              'luciora:urp_oit_accumulate': 'luciora:oit_accumulate'}
 
 
 def verify_srp_default(pack, catalog):
@@ -405,10 +221,11 @@ def verify_srp_default(pack, catalog):
     interfaces = []
     for family in pack.families:
         slots = {}
-        variants = family_interfaces(family, slots)
+        variants = reflected_variants(family, slots)
         interfaces.append(({name: (i, lanes) for i, (name, lanes) in enumerate(variants)}, slots))
     image_formats = {('sampler2D', None): (1, 0), ('samplerCube', None): (3, 0),
-                     ('samplerBuffer', 'R8_SINT'): (5, 29), ('samplerBuffer', 'R32_SINT'): (5, 24)}
+                     ('samplerBuffer', 'R8_SINT'): (5, 29), ('samplerBuffer', 'R32_SINT'): (5, 24),
+                     ('samplerBuffer', 'RGBA32_UINT'): (5, 30)}
     for family_id, variant_id, _, _, index in pack.stages:
         target, blob = pack.code[index]
         if target != 1:
@@ -423,7 +240,7 @@ def verify_srp_default(pack, catalog):
     if ('luciora:immediate', 0) not in shaders.get('luciora:output', {}):
         raise ValueError('Missing luciora:output immediate pass')
     copy = shaders.get('luciora:urp_scene_color', {})
-    if set(copy) != {('luciora:immediate', 0)}:
+    if set(copy) != {('luciora:tonemap', 0), ('luciora:resolve_depth', 0)}:
         raise ValueError('Missing URP SceneColor transfer pass')
     world_shaders = {'luciora:entity_shadow': 'shadow', 'luciora:particle': 'particle', 'luciora:entity': 'entity'}
     world_modes = {name: set() for name in world_shaders}
@@ -482,31 +299,62 @@ def verify_srp_default(pack, catalog):
         expected = phases | {('luciora:immediate', 0)} if shader == 'luciora:text' else phases
         if shader == 'luciora:terrain':
             expected = {(mode, 1) for mode, _ in phases}
-        expected |= {(mode, mask | LINEAR_WORLD_MASK) for mode, mask in expected
-                     if mode in ('luciora:vanilla_forward', 'luciora:oit_accumulate')}
+        expected |= {(urp, mask) for mode, mask in expected for urp, base in URP_PHASES.items() if mode == base}
         if set(shaders.get(shader, {})) != expected:
             raise ValueError(f'Incomplete vanilla pass coverage for {shader}')
+    kernels = shaders.get('luciora:world_kernels', {})
+    expected = {'luciora:' + name for name in ('blit_depth_bounds', 'oit_depth_bounds_cull', 'oit_composite', 'integrate_depth')}
+    if set(kernels) != {(mode, 0) for mode in expected}:
+        raise ValueError('Missing built-in world kernels')
+    for (mode, _), family in kernels.items():
+        if (family in pack.pairs) != (mode != 'luciora:integrate_depth'):
+            raise ValueError(f'Incorrect pixel-local world kernel {mode}')
     for shader, passes in shaders.items():
-        if shader in ('luciora:output', 'luciora:urp_scene_color'):
+        if shader in ('luciora:output', 'luciora:urp_scene_color', 'luciora:world_kernels'):
             continue
         for (mode, mask), family in passes.items():
-            if mask & LINEAR_WORLD_MASK:
-                base = passes[mode, mask ^ LINEAR_WORLD_MASK]
-                if dict(family_interfaces(pack.families[family])).keys() != dict(family_interfaces(pack.families[base])).keys():
+            if shader == 'luciora:gui' and mode in ('luciora:hdr_crosshair_ui', 'luciora:hdr_vignette_ui'):
+                variants = dict(reflected_variants(pack.families[family]))
+                if 'TEXTURE=SAMPLED' not in variants or mask:
+                    raise ValueError(f'Invalid GUI overlay pass {mode}')
+                for _, _, bindings, _ in variants['TEXTURE=SAMPLED']:
+                    names = {name for name, _, _, _ in bindings}
+                    if ('SceneColor' in names) != (mode == 'luciora:hdr_crosshair_ui'):
+                        raise ValueError(f'Invalid GUI overlay reference in {mode}')
+                continue
+            if mode in URP_PHASES:
+                for variant, lanes in reflected_variants(pack.families[family]):
+                    for _, _, bindings, _ in lanes:
+                        names = {name for name, _, _, _ in bindings}
+                        if {'Projection', 'Fog'} & names or 'PerView' not in names:
+                            raise ValueError(f'Expected space0 PerView in {shader} / {mode} / {variant}')
+                base = passes[URP_PHASES[mode], mask]
+                if dict(reflected_variants(pack.families[family])).keys() != dict(reflected_variants(pack.families[base])).keys():
                     raise ValueError(f'Incomplete linear world variants in {shader} / {mode}')
                 continue
+            if shader == 'luciora:packed_terrain' and mask in (2, 3):
+                base = passes[mode, mask - 2]
+                if dict(reflected_variants(pack.families[family])).keys() != dict(reflected_variants(pack.families[base])).keys():
+                    raise ValueError(f'Incomplete extended terrain variants in {mode}')
+                continue
+            if shader == 'luciora:packed_terrain' and mask == 1:
+                immediate_family = passes[mode, 0]
+                expected = {','.join(k for k in v.split(',') if not k.startswith('SOURCE=')) for v, _ in reflected_variants(pack.families[immediate_family]) if 'SOURCE=MULTIDRAW' in v}
+                if expected != {v for v, _ in reflected_variants(pack.families[family])}:
+                    raise ValueError(f'Incomplete packed resident terrain variants in {mode}')
+                continue
             if shader == 'luciora:terrain' and mask == 1:
-                resident = dict(family_interfaces(pack.families[family]))
+                resident = dict(reflected_variants(pack.families[family]))
                 expected = {'SURFACE=SOLID', 'SURFACE=CUTOUT', 'SURFACE=TRANSLUCENT'} if mode == 'luciora:vanilla_forward' else {'Default'}
                 if set(resident) != expected:
                     raise ValueError(f'Missing resident terrain variant in {mode}')
                 for lanes in resident.values():
                     for stages, inputs, bindings, pushes in lanes:
                         names = {name: (kind, group) for name, kind, group, _ in bindings}
-                        required = {'Frame': (0, 0), 'Atlas': (7, 2), 'AtlasSampler': (9, 2)}
+                        required = {'PerView': (0, 0), 'LcTerrainParams': (0, 2), 'Atlas': (7, 2), 'AtlasSampler': (9, 2)}
                         shaded = mode in ('luciora:vanilla_forward', 'luciora:oit_accumulate')
                         if shaded:
-                            required.update(Lightmap=(7, 2), LightSampler=(9, 2))
+                            required.update(Lightmap=(7, 2), LightmapSampler=(9, 0))
                         if mode in ('luciora:oit_transmittance', 'luciora:oit_accumulate'):
                             required['DepthBounds'] = (7, 1)
                         if mode == 'luciora:oit_accumulate':
@@ -514,7 +362,7 @@ def verify_srp_default(pack, catalog):
                         if stages != 3 or pushes or len(inputs) != (6 if shaded else 4) or names != required:
                             raise ValueError(f'Invalid resident terrain interface in {mode}')
                 continue
-            for variant, _ in family_interfaces(pack.families[family]):
+            for variant, _ in reflected_variants(pack.families[family]):
                 if (shader, mode, mask, variant) not in mapped_variants:
                     raise ValueError(f'Unmapped vanilla variant {shader} / {mode} / {variant}')
 
@@ -538,7 +386,7 @@ def compile_descriptors(tool, root, radray, descriptors, output, env, shader_roo
         for descriptor in descriptors:
             command.extend(['--descriptor', descriptor.resolve()])
         run(list(map(str, command)), root, env)
-        pack = read_pack(temporary.read_bytes())
+        pack = read_pack(temporary.read_bytes(), tool)
         os.replace(temporary, output)
     return pack
 
@@ -551,18 +399,7 @@ def build_default_pack(tool, root, radray, env, output):
     with tempfile.TemporaryDirectory(prefix='.srp-', dir=output.parent) as directory:
         # Resource reload matches .lcsp files recursively under the generated asset directory.
         binary = Path(directory) / 'pack.tmp'
-        compiled = []
-        for path in descriptors:
-            definition = json.loads(path.read_text(encoding='utf-8'))
-            passes = definition['passes']
-            companions = [dict(entry, linearWorld=True, keywordMask=entry.get('keywordMask', 0) | LINEAR_WORLD_MASK)
-                          for entry in passes if entry['lightMode'] in ('luciora:vanilla_forward', 'luciora:oit_accumulate')]
-            if companions:
-                passes.extend(companions)
-                path = Path(directory) / f'{len(compiled)}.shader.json'
-                path.write_text(json.dumps(definition), encoding='utf-8')
-            compiled.append(path)
-        pack = compile_descriptors(tool, root, radray, compiled, binary, env)
+        pack = compile_descriptors(tool, root, radray, descriptors, binary, env)
         yield pack, descriptors
         os.replace(binary, output)
     print(f'SRP shader pack ready: {output}')
@@ -645,7 +482,7 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     build = commands.add_parser('build', help='Compile the default pack or selected descriptors')
     add_build_arguments(build, root)
-    build.add_argument('--descriptor', action='append', type=Path, help='Compile .shader.json descriptors into one v2 pack')
+    build.add_argument('--descriptor', action='append', type=Path, help='Compile .shader.json descriptors into one v3 pack')
     build.add_argument('--shader-root', type=Path, help='Source and include root for --descriptor')
 
     verify = commands.add_parser('verify', help='Validate the default pack or an explicitly supplied pack')

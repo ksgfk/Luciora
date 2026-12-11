@@ -6,7 +6,6 @@ import com.mojang.renderpearl.util.TextureViewAndSampler;
 import dev.luciora.bridge.NativeTexture;
 import dev.luciora.bridge.TestRenderTarget;
 import dev.luciora.client.pipeline.WorldFrameGraph;
-import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import org.joml.Vector4f;
@@ -37,12 +36,12 @@ public final class TerrainTestPass {
             var pass = new TestRenderTarget(() -> "retained view").withColorAttachment(target, Optional.of(new Vector4f(0, 0, 0, 1))).withDepthAttachment(z, OptionalDouble.of(0)).build();
             tape.clearColor(new CommandTape.Region(color, 0, 0, 0, 0, color.getWidth(0), color.getHeight(0)), 0, 0, 0, 1);
             tape.clearDepth(new CommandTape.Region(depth, 0, 0, 0, 0, depth.getWidth(0), depth.getHeight(0)), 0);
-            tape.beginWorldNode(pass, Map.of(), null, WorldFrameGraph.MAIN);
+            tape.beginWorldNode(pass, null, null, WorldFrameGraph.MAIN);
             tape.beginWorldNodeStage();
             var area = pass.renderArea();
             for (int layer = 0; layer < 3; ++layer)
                 tape.terrain(view, layer, area.x(), area.y(), area.width(), area.height(), new TextureViewAndSampler(block, sampler),
-                             new TextureViewAndSampler(lighting, sampler), null);
+                             new TextureViewAndSampler(lighting, sampler), null, null, 0);
             tape.finishWorldNodeStage();
             tape.finishWorldNode();
         }

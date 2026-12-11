@@ -25,7 +25,6 @@ import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalDouble;
 import java.util.concurrent.Executors;
@@ -177,7 +176,7 @@ class NativeWorldFeaturesTest {
                 };
                 for (var outputDepth : List.of(otherDepthView, depthView)) {
                     var target = new TestRenderTarget(() -> "model world").withColorAttachment(colorView).withDepthAttachment(outputDepth).build();
-                    device.recordWorldNode(target, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
+                    device.recordWorldNode(target, null, null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
                         try (var pass = device.openWorldStage(target)) {
                             models.accept(pass);
                         }
@@ -189,7 +188,7 @@ class NativeWorldFeaturesTest {
                     encoder.writeToTexture(whiteTex, whitePixel.duplicate(), 0, 0, 0, 0, 1, 1);
                 }
                 var particleTarget = new TestRenderTarget(() -> "particles").withColorAttachment(colorView).withDepthAttachment(depthView).build();
-                device.recordWorldNode(particleTarget, Map.of(), null, WorldFrameGraph.MAIN, () -> {
+                device.recordWorldNode(particleTarget, null, null, WorldFrameGraph.MAIN, () -> {
                     try (var pass = device.openWorldStage(particleTarget)) {
                         CommandTape tape = LucioraGpuDevice.activeTape(pass);
                         // The particle instances cover the bottom two rows.
@@ -242,7 +241,7 @@ class NativeWorldFeaturesTest {
                     assertEquals(0xFF00FFFF, botRight, "Expected yellow particle in bottom-right");
                 }
                 var shadowTarget = new TestRenderTarget(() -> "shadow").withColorAttachment(colorView).withDepthAttachment(depthView).build();
-                device.recordWorldNode(shadowTarget, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
+                device.recordWorldNode(shadowTarget, null, null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
                     try (var pass = device.openWorldStage(shadowTarget)) {
                         var tape = LucioraGpuDevice.activeTape(pass);
                         long offset = tape.reserveInstanceUpload(56, 8);

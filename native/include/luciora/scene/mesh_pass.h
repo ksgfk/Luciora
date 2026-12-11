@@ -25,7 +25,8 @@ enum TerrainPass : uint32_t {
 class SrpShaderLibrary;
 class MaterialArchetype;
 
-enum class TerrainInput { Frame,
+enum class TerrainInput { PerView,
+                          Parameters,
                           Atlas,
                           Lightmap,
                           AtlasSampler,
@@ -38,6 +39,7 @@ struct TerrainBindingGroup {
     struct Binding {
         TerrainInput Input;
         uint32_t Id;
+        bool Srgb{};
     };
     radray::shared_ptr<radray::gpu::BindingGroupLayout> Layout;
     radray::vector<Binding> Bindings;
@@ -46,13 +48,12 @@ struct TerrainBindingGroup {
 class MeshPassResources final {
 public:
     static bool Create(radray::gpu::Device& device, SrpShaderLibrary& library, const MaterialArchetype& terrain,
-                       radray::unique_ptr<MeshPassResources>& output, bool linearWorld = false);
-    const MeshPassResources* LinearWorld() const;
-    std::span<const TerrainBindingGroup> Groups(uint32_t stage) const noexcept;
+                       radray::unique_ptr<MeshPassResources>& output, bool urp = false);
+    std::span<const TerrainBindingGroup> Groups(uint32_t stage, const radray::gpu::TiledStageTarget* target = nullptr) const noexcept;
     bool SupportsWireframe() const noexcept;
     radray::gpu::GraphicsPipelineState* Pipeline(uint32_t stage, bool wireframe, bool compact,
                                                  std::span<const radray::gpu::TextureFormat> colors,
-                                                 radray::gpu::TextureFormat depth) const;
+                                                 radray::gpu::TextureFormat depth, const radray::gpu::TiledStageTarget* target = nullptr) const;
 
 private:
     static bool SupportsTerrainTargets(radray::gpu::Device& device);
@@ -62,24 +63,23 @@ private:
             radray::InlineVector<radray::gpu::TextureFormat, 2> Colors;
             radray::gpu::TextureFormat Depth;
             radray::gpu::GraphicsPipelineState* Pso;
+            std::optional<radray::gpu::TiledStageTarget> Target;
         };
         radray::GraphicsPsoKey Key;
+        std::optional<radray::PixelLocalShaderVariant> PixelLocal;
         radray::InlineVector<State, 2> States;
     };
     struct Objects {
-        radray::array<radray::array<TerrainBindingGroup, 3>, 6> Groups;
+        radray::array<radray::array<TerrainBindingGroup, 3>, 6> Groups, LocalGroups;
         radray::array<Program, 7> Regular;
         radray::array<Program, 2> Compact;
         Program CompactWire;
     };
 
-    MeshPassResources(radray::gpu::Device& device, SrpShaderLibrary& library, const MaterialArchetype& terrain);
+    explicit MeshPassResources(SrpShaderLibrary& library);
     radray::gpu::GraphicsPipelineState* Resolve(Program& program, std::span<const radray::gpu::TextureFormat> colors,
-                                                radray::gpu::TextureFormat depth) const;
-    radray::gpu::Device& _device;
+                                                radray::gpu::TextureFormat depth, const radray::gpu::TiledStageTarget* target = nullptr) const;
     SrpShaderLibrary& _library;
-    const MaterialArchetype& _terrain;
-    mutable radray::unique_ptr<MeshPassResources> _linear;
 
     radray::unique_ptr<Objects> _objects;
 };

@@ -13,13 +13,63 @@
     },
     {
       "lightMode": "luciora:oit_transmittance",
+      "pixelLocal": true,
       "keywordMask": 1,
       "source": "vanilla/terrain/resident_transmittance.hlsl"
     },
     {
       "lightMode": "luciora:oit_accumulate",
+      "pixelLocal": true,
       "keywordMask": 1,
       "source": "vanilla/terrain/resident_accumulate.hlsl"
+    },
+    {
+      "lightMode": "luciora:urp_forward",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_forward.hlsl",
+      "srgbTextures": [
+        "Atlas",
+        "Lightmap"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_oit_bounds",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_bounds.hlsl",
+      "srgbTextures": [
+        "Atlas"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_oit_transmittance",
+      "pixelLocal": true,
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_transmittance.hlsl",
+      "srgbTextures": [
+        "Atlas"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_oit_accumulate",
+      "pixelLocal": true,
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_accumulate.hlsl",
+      "srgbTextures": [
+        "Atlas",
+        "Lightmap"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
     }
   ]
 }

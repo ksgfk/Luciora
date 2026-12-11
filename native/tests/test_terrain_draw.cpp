@@ -17,7 +17,7 @@
 #include <luciora/graph/buffer_pool.h>
 #include <luciora/graph/frame_plan.h>
 #include <luciora/graph/frame_upload.h>
-#include <luciora/pipeline/urp_renderer.h>
+#include <luciora/pipeline/urp_world_renderer.h>
 #include <luciora/scene/terrain_draw.h>
 #include <luciora/scene/terrain_feature.h>
 #include <luciora/scene/terrain_residency.h>
@@ -110,6 +110,7 @@ public:
     radray::Nullable<void*> GetMappedData() noexcept override { return nullptr; }
     bool FlushMappedRange(radray::gpu::BufferRange) noexcept override { return true; }
     bool InvalidateMappedRange(radray::gpu::BufferRange) noexcept override { return true; }
+    uint64_t GetBindingIdentity() const noexcept override { return reinterpret_cast<uintptr_t>(this); }
     radray::gpu::BufferDescriptor GetDesc() const noexcept override { return _desc; }
     radray::gpu::BufferMemoryProperties GetMemoryProperties() const noexcept override { return {}; }
 
@@ -357,12 +358,25 @@ public:
     radray::gpu::BindingGroupLayoutDescriptor GetDesc() const noexcept override { return {}; }
 };
 
+class TerrainSamplerProbe final : public radray::gpu::Sampler {
+public:
+    bool IsValid() const noexcept override { return true; }
+    void Destroy() noexcept override {}
+    void SetDebugName(std::string_view) noexcept override {}
+    uint64_t GetBindingIdentity() const noexcept override { return 0; }
+};
+
 class TerrainFakeDevice final : public radray::test::FakeDevice {
 public:
     uint32_t GraphicsCreations{};
+    TerrainSamplerProbe Linear;
+    radray::Nullable<radray::gpu::Sampler*> GetOrCreateSampler(const radray::gpu::SamplerDescriptor&) noexcept override { return &Linear; }
     TerrainFakeDevice() {
         EnableHostBuffers = true;
         EnableTextures = true;
+        Capabilities.Limits.MaxTexture2DDimension = 4096;
+        Capabilities.Limits.MaxSamplerAnisotropy = 1;
+        Capabilities.Limits.MaxTextureArrayLayers = 1;
         Capabilities.Limits.MaxColorAttachments = 8;
         Capabilities.Limits.MaxBufferSize = 512ull << 20;
     }
@@ -397,7 +411,7 @@ radray::shared_ptr<SrpPackSource> ReadDefaultShaderPack() {
     return source;
 }
 
-TEST(UrpRenderer, PrewarmsTerrainFormatsAndRetainsSceneColorBoundaries) {
+TEST(UrpWorldRenderer, PrewarmsTerrainFormatsAndRetainsSceneColorBoundaries) {
     using Format = radray::gpu::TextureFormat;
     auto device = radray::make_shared<TerrainFakeDevice>();
     radray::DeviceContext context{device, &device->Queue};
@@ -411,7 +425,9 @@ TEST(UrpRenderer, PrewarmsTerrainFormatsAndRetainsSceneColorBoundaries) {
         const std::span colors{&color, 1};
         for (uint32_t stage = Solid; stage <= Translucent; ++stage) {
             EXPECT_NE(mesh.Pipeline(stage, false, false, colors, Format::D32_FLOAT), nullptr);
-            if (stage <= Cutout) EXPECT_NE(mesh.Pipeline(stage, false, true, colors, Format::D32_FLOAT), nullptr);
+            if (stage <= Cutout) {
+                EXPECT_NE(mesh.Pipeline(stage, false, true, colors, Format::D32_FLOAT), nullptr);
+            }
         }
         EXPECT_NE(mesh.Pipeline(Solid, true, false, colors, Format::D32_FLOAT), nullptr);
         EXPECT_NE(mesh.Pipeline(Solid, true, true, colors, Format::D32_FLOAT), nullptr);
@@ -419,11 +435,11 @@ TEST(UrpRenderer, PrewarmsTerrainFormatsAndRetainsSceneColorBoundaries) {
     EXPECT_EQ(device->GraphicsCreations, 10u);
     checkForward(*resources, Format::RGBA8_UNORM);
     EXPECT_EQ(device->GraphicsCreations, 10u);
-    auto renderer = UrpRenderer::Create(library, *resources);
+    auto renderer = UrpWorldRenderer::Create(context, library, {});
     ASSERT_TRUE(renderer);
     const auto prewarmed = device->GraphicsCreations;
     ASSERT_GT(prewarmed, 10u);
-    checkForward(*resources->LinearWorld(), Format::RGBA16_FLOAT);
+    checkForward(renderer->Mesh(), Format::RGBA16_FLOAT);
     EXPECT_EQ(device->GraphicsCreations, prewarmed);
 
     radray::unique_ptr<StaticGeometryRegistry> geometry;
@@ -434,39 +450,40 @@ TEST(UrpRenderer, PrewarmsTerrainFormatsAndRetainsSceneColorBoundaries) {
     auto& slot = scheduler->BeginFrame();
     auto& memory = slot.GetMemoryResource();
     std::pmr::vector<radray::gpu::DrawIndexedIndirectArguments> arguments(&memory);
-    WorldDrawContext draw{nullptr, memory, slot.GetScratchMemoryResource(), {}, *geometry, *residency, {}, arguments, false, 1, 8};
     lc_texture color{}, depth{};
     color.Live = depth.Live = true;
-    color.Flags = depth.Flags = LC_TEXTURE_ATTACHMENT | LC_TEXTURE_FRAME_LOCAL;
+    color.Flags = depth.Flags = LC_TEXTURE_ATTACHMENT;
     color.Desc = {.Dim = radray::gpu::TextureDimension::Dim2D, .Width = 16, .Height = 8, .ArrayLayers = 1, .MipLevels = 1, .Format = Format::RGBA8_UNORM, .Usage = radray::gpu::TextureUse::RenderTarget | radray::gpu::TextureUse::Resource};
     depth.Desc = color.Desc;
     depth.Desc.Format = Format::D32_FLOAT;
-    depth.Desc.Usage = radray::gpu::TextureUse::DepthStencilWrite;
+    depth.Desc.Usage = radray::gpu::TextureUse::DepthStencilWrite | radray::gpu::TextureUse::Resource;
+    color.Texture = radray::GpuTexture::Create(*device, color.Desc).Release();
+    depth.Texture = radray::GpuTexture::Create(*device, depth.Desc).Release();
+    ASSERT_TRUE(color.Texture && depth.Texture);
     lc_world_frame_desc frame{};
     frame.color.texture = &color;
     frame.depth.texture = &depth;
     frame.area = {2, 2, 4, 4};
     for (bool clear : {true, false}) {
-        frame.flags = LC_WORLD_MAIN | (clear ? LC_WORLD_CLEAR : 0);
-        auto* plan = renderer->Prepare(frame, draw);
-        ASSERT_NE(plan, nullptr);
-        ASSERT_NE(plan->SceneColor, nullptr);
+        frame.flags = clear ? (LC_WORLD_MAIN | LC_WORLD_CLEAR) : static_cast<uint32_t>(LC_WORLD_MAIN);
+        auto* input = CompiledWorldInput::Compile(frame, nullptr, memory, {}, *geometry, *residency, 0, arguments, false, 1);
+        ASSERT_NE(input, nullptr);
         radray::RDGBuilder graph{slot};
         FrameTextureImports imports{graph, slot, device->Capabilities.Limits};
         FrameTimestamps timestamps;
-        plan->BuildGraph(graph, imports, timestamps, {}, {});
-        const auto desc = graph.GetTextureDescriptor(plan->SceneColor->Color.Handle);
-        ASSERT_TRUE(desc);
-        EXPECT_EQ(desc->Format, Format::RGBA16_FLOAT);
-        EXPECT_EQ(desc->Width, 16u);
-        EXPECT_EQ(desc->Height, 8u);
+        WorldGraphResources shared{timestamps};
+        ASSERT_TRUE(renderer->RecordWorld(graph, imports, *input, shared));
+        EXPECT_EQ(shared.Output.Mirror, nullptr);
+        EXPECT_FALSE(shared.Output.Scene.IsValid());
         auto compiled = graph.Compile();
         ASSERT_TRUE(compiled);
         auto passes = compiled->GetRecordedPassNames();
         ASSERT_FALSE(passes.empty());
-        EXPECT_EQ(passes.back(), "UrpResolve");
-        EXPECT_EQ(std::ranges::count(passes, "UrpLoad"), clear ? 0 : 1);
-        EXPECT_EQ(std::ranges::count(passes, "VanillaClearAndSkyPass"), clear ? 1 : 0);
+        EXPECT_EQ(std::ranges::count(passes, "Urp.Tonemap"), 1);
+        EXPECT_EQ(std::ranges::count(passes, "Urp.ResolveDepth"), 1);
+        EXPECT_EQ(std::ranges::count(passes, "Urp.LoadColor"), 1);
+        EXPECT_EQ(std::ranges::count(passes, "Urp.LoadDepth"), 1);
+        EXPECT_EQ(std::ranges::count(passes, "Urp.Sky"), clear ? 1 : 0);
     }
 }
 
@@ -1477,9 +1494,9 @@ TEST(TerrainPreanalyzedLayout, DecodesGroupRangesAndRejectsMalformedLayouts) {
     auto badWf = wire;
     badWf.original_quad_groups_bytes -= 1;
     EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badWf, kVertexCount, LC_MATERIAL_OPAQUE, actual));
-    auto badReserved = wire;
-    badReserved.reserved = 1;
-    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badReserved, kVertexCount, LC_MATERIAL_OPAQUE, actual));
+    auto unexpectedPackedBytes = wire;
+    unexpectedPackedBytes.packed_bytes = 1;
+    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(unexpectedPackedBytes, kVertexCount, LC_MATERIAL_OPAQUE, actual));
     auto badTranslucent = wire;
     EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(badTranslucent, kVertexCount, LC_MATERIAL_TRANSLUCENT, actual));
 

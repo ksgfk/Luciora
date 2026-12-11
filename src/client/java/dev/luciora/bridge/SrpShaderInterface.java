@@ -1,10 +1,9 @@
 package dev.luciora.bridge;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 
 /** Active interface of one baked variant on the selected GPU backend. */
@@ -14,128 +13,67 @@ public record SrpShaderInterface(int stages, List<Vertex> vertices, List<Binding
     public record Push(int id, int bytes) {}
     record Key(String shader, String mode, long mask, String variant, NativeEnvironment.Backend backend) {}
 
-    static SrpShaderInterface read(byte[] bytes, Key key) {
-        var header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-        if (header.remaining() < 80 || header.getInt(4) != 2)
-            throw invalid();
-        var names = NativeShaderPack.section(header, 32);
-        var shaders = NativeShaderPack.section(header, 40);
-        var passes = NativeShaderPack.section(header, 48);
-        var families = NativeShaderPack.section(header, 56);
-        while (shaders.hasRemaining()) {
-            int name = shaders.getInt(), first = shaders.getInt(), count = shaders.getInt(), tags = shaders.getInt();
-            if (!matches(names, name, key.shader())) {
-                skip(shaders, Math.multiplyExact(tags, 8));
-                continue;
-            }
-            if (tags < 0 || tags > shaders.remaining() / 8)
-                throw invalid();
-            boolean drawBases = false;
-            for (int i = 0; i < tags; ++i) {
-                int tag = shaders.getInt(), value = shaders.getInt();
-                if (matches(names, tag, "luciora:draw_bases") && matches(names, value, "d3d12"))
-                    drawBases = true;
-            }
-            if (first < 0 || count < 0 || (long)first + count > passes.limit() / 24)
-                throw invalid();
-            for (int i = first; i < first + count; ++i) {
-                int at = i * 24;
-                if (passes.getLong(at + 16) != key.mask() || !matches(names, passes.getInt(at), key.mode()))
-                    continue;
-                int family = passes.getInt(at + 8);
-                if (family < 0)
-                    throw invalid();
-                for (int j = 0; j < family; ++j)
-                    skip(families, families.getInt());
-                int size = families.getInt();
-                return readFamily(families.slice(families.position(), size).order(ByteOrder.LITTLE_ENDIAN), key, drawBases);
-            }
-            break;
-        }
-        throw new IllegalArgumentException("Missing shader pass " + key);
+    private static int number(MemorySegment data, long offset) {
+        return data.get(ValueLayout.JAVA_INT, offset);
     }
 
-    private static SrpShaderInterface readFamily(ByteBuffer data, Key key, boolean drawBases) {
-        if (data.getInt() != 0x4c535252 || data.getInt() != 1 || data.getInt() != 3)
-            throw invalid();
-        var slots = new HashMap<Long, Binding>();
-        var pushes = new HashMap<Integer, Push>();
-        for (int groups = count(data); groups > 0; --groups) {
-            skip(data, data.getInt());
-            int group = data.getInt();
-            for (int n = count(data); n > 0; --n) {
-                String name = string(data);
-                int id = data.getInt(), kind = data.getInt(), length = data.getInt();
-                skip(data, 4);
-                optional(data, 16);
-                optional(data, 12);
-                if (flag(data)) {
-                    skip(data, 32);
-                    optional(data, 4);
-                    skip(data, 16);
-                    flag(data);
-                }
-                optional(data, 4);
-                skip(data, 4);
-                if (slots.put(slot(group, id), new Binding(name, group, id, kind, length)) != null)
-                    throw invalid();
-            }
+    private static String name(MemorySegment data, long offset) {
+        return data.get(ValueLayout.ADDRESS, offset).reinterpret(number(data, offset + 8) + 1L).getString(0);
+    }
+
+    // Cache only offsets. The FFM arena used by a reflection query is closed before the PSO is registered.
+    record Reflection(SrpShaderInterface layout, int pixelLocalOffset, int pixelLocalWordCount) {
+        MemorySegment pixelLocalWords(MemorySegment pack) {
+            return pack.asSlice(pixelLocalOffset, Integer.BYTES * (long)pixelLocalWordCount, Integer.BYTES);
         }
-        for (int n = count(data); n > 0; --n) {
-            skip(data, data.getInt());
-            int id = data.getInt(), size = data.getInt();
-            skip(data, 4);
-            optional(data, 8);
-            optional(data, 4);
-            optional(data, 4);
-            if (pushes.put(id, new Push(id, size)) != null)
-                throw invalid();
+    }
+
+    static Reflection read(NativeBindings api, NativeShaderPack pack, Key key) {
+        try (Arena arena = Arena.ofConfined()) {
+            var query = arena.allocate(136, 8);
+            query.set(ValueLayout.JAVA_INT, 0, 136);
+            query.set(ValueLayout.JAVA_INT, 4, key.backend().nativeValue());
+            query.set(ValueLayout.ADDRESS, 8, pack.copyTo(arena));
+            query.set(ValueLayout.JAVA_LONG, 16, pack.size());
+            query.set(ValueLayout.ADDRESS, 24, arena.allocateFrom(key.shader()));
+            query.set(ValueLayout.ADDRESS, 32, arena.allocateFrom(key.mode()));
+            query.set(ValueLayout.ADDRESS, 40, arena.allocateFrom(key.variant()));
+            query.set(ValueLayout.JAVA_LONG, 48, key.mask());
+            if ((int)api.queryShaderInterface.invokeExact(query) != 0)
+                throw new IllegalArgumentException("Missing shader pass " + key);
+            int flags = number(query, 60);
+            if ((flags & 1) != 0)
+                throw new MissingVariant(key);
+            var vertices = allocate(arena, query, 64, 24);
+            var bindings = allocate(arena, query, 80, 32);
+            var pushes = allocate(arena, query, 96, 8);
+            allocate(arena, query, 112, 1);
+            NativeBindings.checkStatus("lc_query_shader_interface", (int)api.queryShaderInterface.invokeExact(query));
+            var inputs = new ArrayList<Vertex>();
+            var resources = new ArrayList<Binding>();
+            var constants = new ArrayList<Push>();
+            for (long i = 0; i < vertices.byteSize(); i += 24)
+                inputs.add(new Vertex(name(vertices, i), number(vertices, i + 12), number(vertices, i + 16), number(vertices, i + 20)));
+            for (long i = 0; i < bindings.byteSize(); i += 32)
+                resources.add(new Binding(name(bindings, i), number(bindings, i + 12), number(bindings, i + 16),
+                                          number(bindings, i + 20), number(bindings, i + 24)));
+            for (long i = 0; i < pushes.byteSize(); i += 8)
+                constants.add(new Push(number(pushes, i), number(pushes, i + 4)));
+            var layout = new SrpShaderInterface(number(query, 56), List.copyOf(inputs), List.copyOf(resources), List.copyOf(constants), (flags & 2) != 0);
+            return new Reflection(layout, number(query, 128), number(query, 132));
+        } catch (RuntimeException | Error failure) {
+            throw failure;
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Cannot query shader interface", failure);
         }
-        for (int n = count(data); n > 0; --n) {
-            skip(data, data.getInt());
-            optional(data, 4);
-            skip(data, 32);
-            optional(data, 4);
-            skip(data, 12);
-            flag(data);
-        }
-        for (int n = count(data); n > 0; --n) {
-            String variant = string(data);
-            for (int lane = 0; lane < 2; ++lane) {
-                if (!flag(data))
-                    continue;
-                boolean selected = key.variant().equals(variant) && (lane == 0) == (key.backend() == NativeEnvironment.Backend.D3D12);
-                int stages = data.getInt();
-                var vertices = new ArrayList<Vertex>();
-                for (int i = count(data); i > 0; --i) {
-                    String semantic = string(data);
-                    int index = data.getInt();
-                    skip(data, 4);
-                    int component = data.getInt(), width = data.getInt();
-                    if (selected)
-                        vertices.add(new Vertex(semantic, index, component, width));
-                }
-                var bindings = new ArrayList<Binding>();
-                for (int i = count(data); i > 0; --i) {
-                    var bound = slots.get(slot(data.getInt(), data.getInt()));
-                    if (bound == null)
-                        throw invalid();
-                    if (selected)
-                        bindings.add(bound);
-                }
-                var constants = new ArrayList<Push>();
-                for (int i = count(data); i > 0; --i) {
-                    var push = pushes.get(data.getInt());
-                    if (push == null)
-                        throw invalid();
-                    if (selected)
-                        constants.add(push);
-                }
-                if (selected)
-                    return new SrpShaderInterface(stages, List.copyOf(vertices), List.copyOf(bindings), List.copyOf(constants), lane == 0 && drawBases);
-            }
-        }
-        throw new MissingVariant(key);
+    }
+
+    private static MemorySegment allocate(Arena arena, MemorySegment query, long offset, long stride) {
+        int count = number(query, offset + 4);
+        var output = arena.allocate(count * stride, 8);
+        query.set(ValueLayout.JAVA_INT, offset, count);
+        query.set(ValueLayout.ADDRESS, offset + 8, output);
+        return output;
     }
 
     public static final class MissingVariant extends IllegalArgumentException {
@@ -144,47 +82,4 @@ public record SrpShaderInterface(int stages, List<Vertex> vertices, List<Binding
         }
     }
 
-    private static long slot(int group, int id) {
-        return (long)group << 32 | Integer.toUnsignedLong(id);
-    }
-    private static int count(ByteBuffer data) {
-        int n = data.getInt();
-        if (n < 0 || n > data.remaining())
-            throw invalid();
-        return n;
-    }
-    private static boolean flag(ByteBuffer data) {
-        byte value = data.get();
-        if (value != 0 && value != 1)
-            throw invalid();
-        return value == 1;
-    }
-    private static void optional(ByteBuffer data, int size) {
-        if (flag(data))
-            skip(data, size);
-    }
-    private static void skip(ByteBuffer data, int n) {
-        if (n < 0 || n > data.remaining())
-            throw invalid();
-        data.position(data.position() + n);
-    }
-    private static String string(ByteBuffer data) {
-        int n = data.getInt(), at = data.position();
-        skip(data, n);
-        return new String(data.array(), data.arrayOffset() + at, n, StandardCharsets.UTF_8);
-    }
-    static boolean matches(ByteBuffer names, int offset, String value) {
-        byte[] utf8 = value.getBytes(StandardCharsets.UTF_8);
-        if (offset < 0 || offset >= names.limit() || (offset > 0 && names.get(offset - 1) != 0))
-            throw invalid();
-        if (utf8.length >= names.limit() - offset || names.get(offset + utf8.length) != 0)
-            return false;
-        for (int i = 0; i < utf8.length; ++i)
-            if (names.get(offset + i) != utf8[i])
-                return false;
-        return true;
-    }
-    private static IllegalArgumentException invalid() {
-        return new IllegalArgumentException("Invalid LCSP shader interface");
-    }
 }

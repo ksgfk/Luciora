@@ -6,7 +6,6 @@
 #include <optional>
 #include <span>
 #include <string_view>
-#include <vector>
 
 #include <radray/types.h>
 #include <luciora/bridge.h>
@@ -28,6 +27,7 @@ enum WorldQueue : uint32_t {
     Outline = 700,
     SeeThrough = 710,
     AlwaysOnTop = 720,
+    ViewModel = 730,
 };
 
 class WorldDrawList final {
@@ -36,9 +36,8 @@ public:
     std::span<const lc_ordered_world_item> Queue(uint32_t id) const noexcept;
 
 private:
-    static constexpr size_t kQueueCount = 23;
-    explicit WorldDrawList(std::pmr::memory_resource& scratch);
-    std::pmr::vector<lc_ordered_world_item> _items;
+    static constexpr size_t kQueueCount = 24;
+    std::span<const lc_ordered_world_item> _items;
     radray::array<size_t, kQueueCount + 1> _starts{};
 };
 }  // namespace luciora

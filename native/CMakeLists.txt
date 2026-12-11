@@ -179,12 +179,15 @@ add_library(luciora_graph STATIC
     src/graph/buffer_pool.cpp
     src/graph/frame_readbacks.cpp
     src/graph/frame_upload.cpp
+    src/graph/world_view_globals.cpp
     src/graph/resource_uploads.cpp
+    src/pipeline/pass_layout.cpp
     src/graph/timestamp_queries.cpp
 )
 target_link_libraries(luciora_graph PUBLIC luciora_base)
 add_library(luciora_shader STATIC
     src/shader/immediate_pipeline.cpp
+    src/shader/pass_state.cpp
     src/shader/lazy_shader_compiler.cpp
     src/shader/render_program.cpp
     src/shader/shader_pack_compiler.cpp
@@ -202,17 +205,18 @@ add_library(luciora_world STATIC
     src/scene/terrain_residency.cpp
     src/scene/world_features.cpp
     src/pipeline/data_driven_blit_pass.cpp
-    src/pipeline/frame_blackboard.cpp
+    src/pipeline/kernel_pass.cpp
     src/pipeline/immediate_draw.cpp
     src/tape/output_pass.cpp
     src/pipeline/immediate_pass.cpp
-    src/pipeline/scriptable_renderer.cpp
-    src/pipeline/urp_renderer.cpp
-    src/pipeline/vanilla_oit_feature.cpp
-    src/pipeline/vanilla_renderer.cpp
+    src/pipeline/world_renderer.cpp
+    src/pipeline/urp_world_renderer.cpp
+    src/pipeline/world_renderer_registry.cpp
+    src/pipeline/world_oit.cpp
+    src/pipeline/vanilla_world_renderer.cpp
     src/pipeline/world_draw_list.cpp
 )
-target_link_libraries(luciora_world PUBLIC luciora_shader)
+target_link_libraries(luciora_world PUBLIC luciora_shader PRIVATE yyjson::yyjson)
 add_library(luciora_tape STATIC
     src/tape/command_tape.cpp
 )
@@ -241,7 +245,7 @@ target_compile_features(lucioraruntime PRIVATE cxx_std_20)
 target_include_directories(lucioraruntime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(lucioraruntime PRIVATE LUCIORA_RUNTIME_EXPORTS)
 target_compile_options(lucioraruntime PRIVATE ${luciora_warnings})
-target_link_libraries(lucioraruntime PRIVATE luciora_session)
+target_link_libraries(lucioraruntime PRIVATE luciora_session RadRay::gpu_impl)
 set_target_properties(lucioraruntime PROPERTIES
     CXX_EXTENSIONS OFF
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
@@ -281,18 +285,19 @@ if(LUCIORA_BUILD_TESTS)
         "${RADRAY_SOURCE_DIR}/modules/runtime/tests/test_fakes.cpp"
         tests/test_terrain_draw.cpp
         tests/test_frame_packet.cpp
-        tests/test_output_pass.cpp)
+        tests/test_output_pass.cpp
+        tests/test_kernel_pass.cpp)
     target_compile_features(test_luciora_terrain PRIVATE cxx_std_20)
     target_compile_definitions(test_luciora_terrain PRIVATE LUCIORA_SHADER_PACK_PATH="${LUCIORA_ROOT}/build/generated/shader-pack/assets/luciora/luciora/shaders/default.lcsp")
     target_include_directories(test_luciora_terrain PRIVATE include "${RADRAY_SOURCE_DIR}/modules/runtime/tests")
     target_compile_options(test_luciora_terrain PRIVATE ${luciora_warnings})
-    target_link_libraries(test_luciora_terrain PRIVATE luciora_session GTest::gtest)
+    target_link_libraries(test_luciora_terrain PRIVATE luciora_session RadRay::gpu_impl GTest::gtest)
     add_test(NAME luciora_generate_shader_pack
-        COMMAND "${LUCIORA_ROOT}/${gradle_wrapper}" generateShaderPack "-PradraySourceDir=${RADRAY_SOURCE_DIR}"
+        COMMAND "${LUCIORA_ROOT}/${gradle_wrapper}" --offline generateShaderPack "-PradraySourceDir=${RADRAY_SOURCE_DIR}"
             "-PlucioraNativeToolchain=${host_toolchain}"
         WORKING_DIRECTORY "${LUCIORA_ROOT}")
     add_test(NAME luciora_mod_shader_compat
-        COMMAND "${LUCIORA_ROOT}/${gradle_wrapper}" nativeTestDebug --tests dev.luciora.bridge.NativeModShaderCompatTest
+        COMMAND "${LUCIORA_ROOT}/${gradle_wrapper}" --offline nativeTestDebug --tests dev.luciora.bridge.NativeModShaderCompatTest
             "-Dluciora.rhi.validation=true" -x vulkanSurfaceTestDebug "-PradraySourceDir=${RADRAY_SOURCE_DIR}"
             "-PlucioraNativeToolchain=${host_toolchain}"
         WORKING_DIRECTORY "${LUCIORA_ROOT}")
@@ -304,28 +309,34 @@ endif()
 if(NOT LUCIORA_BUILD_SHADER_TOOLS)
     set(shader_tool_exclude EXCLUDE_FROM_ALL)
 endif()
-add_executable(luciora_shader_pack ${shader_tool_exclude} tools/shader_pack.cpp src/shader/srp_shader_pack.cpp src/shader/shader_pack_compiler.cpp src/abi/exception.cpp)
+add_executable(luciora_shader_pack ${shader_tool_exclude} tools/shader_pack.cpp src/shader/pass_state.cpp src/shader/srp_shader_pack.cpp src/shader/shader_pack_compiler.cpp src/abi/exception.cpp)
 target_include_directories(luciora_shader_pack PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(luciora_shader_pack PRIVATE RadRay::shader yyjson::yyjson)
 target_compile_features(luciora_shader_pack PRIVATE cxx_std_20)
 target_compile_options(luciora_shader_pack PRIVATE ${luciora_warnings})
 set_target_properties(luciora_shader_pack PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(LUCIORA_BUILD_TESTS)
-    foreach(fixture IN ITEMS legacy scaled)
+    foreach(fixture IN ITEMS legacy scaled kernel)
+        set(shader_id luciora:output)
         if(fixture STREQUAL "legacy")
             set(source output)
         else()
-            set(source scaled)
+            set(source ${fixture})
+            if(fixture STREQUAL "kernel")
+                set(shader_id test:kernel)
+            endif()
         endif()
         set(pack "${CMAKE_CURRENT_BINARY_DIR}/generated/${fixture}_output.lcsp")
         add_custom_command(OUTPUT "${pack}"
             COMMAND luciora_shader_pack --root "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders"
                 --include "${CMAKE_CURRENT_SOURCE_DIR}/shaders" --include "${RADRAY_SOURCE_DIR}/shaderlib"
                 --descriptor "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ui/${source}.shader.json"
-                --output "${pack}" --standalone luciora:output
+                --output "${pack}" --standalone ${shader_id}
             DEPENDS luciora_shader_pack ${shader_worker_target} "${CMAKE_CURRENT_BINARY_DIR}/bin/${dxc_name}"
                 tests/shaders/ui/${source}.hlsl tests/shaders/ui/${source}.shader.json tests/shaders/ui/overlay.hlsl shaders/screen.hlsli
+                tests/shaders/ui/depth.hlsl tests/shaders/ui/compute.hlsl
                 "${RADRAY_SOURCE_DIR}/shaderlib/core/platform.hlsli"
+                "${RADRAY_SOURCE_DIR}/shaderlib/core/pixel_local.hlsli"
             VERBATIM)
         add_custom_target(luciora_${fixture}_output DEPENDS "${pack}")
         add_dependencies(test_luciora_terrain luciora_${fixture}_output)

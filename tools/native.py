@@ -16,8 +16,8 @@ import zipfile
 from build_dependencies import enabled_packages
 from host_platform import HOST, PLATFORMS, add_toolchain_option, native_environment, run
 
-ABI_VERSION = 45
-RADRAY_SHADER_HEADERS = ('core/platform', 'core/math', 'core/frame', 'core/color', 'lighting/lights',
+ABI_VERSION = 47
+RADRAY_SHADER_HEADERS = ('core/platform', 'core/pixel_local', 'core/math', 'core/frame', 'core/color', 'lighting/lights',
                          'bsdf/fresnel', 'bsdf/principled', 'bsdf/microfacet')
 
 
@@ -56,10 +56,10 @@ def checked_dependencies(dll, environment, config):
         symbols = run(['readelf', '-Ws', str(dll)], dll.parent, environment, True).stdout
         if re.search(r'\sUNIQUE\s', symbols):
             raise RuntimeError(f'GNU unique symbol in unloadable library: {dll}')
-    expected = {'lc_get_abi_version', 'lc_query_abi', 'lc_init_env', 'lc_destroy_env', 'lc_compile_shader_pack',
+    expected = {'lc_get_abi_version', 'lc_query_abi', 'lc_init_env', 'lc_destroy_env', 'lc_compile_shader_pack', 'lc_inspect_shader_pack', 'lc_query_shader_interface',
                 'lc_create_runtime', 'lc_destroy_runtime', 'lc_create_renderer', 'lc_destroy_renderer',
-                'lc_replace_shader_packs', 'lc_set_active_world_renderer', 'lc_set_hdr_config', 'lc_get_display_status',
-                'lc_register_material', 'lc_destroy_material', 'lc_register_pipeline', 'lc_destroy_pipeline', 'lc_create_buffer', 'lc_destroy_buffer', 'lc_create_query_pool', 'lc_destroy_query_pool', 'lc_sync_query_pool',
+                'lc_replace_shader_packs', 'lc_set_active_world_renderer', 'lc_configure_world_renderer', 'lc_set_hdr_config', 'lc_get_display_status',
+                'lc_register_material', 'lc_destroy_material', 'lc_create_pass_layout', 'lc_destroy_pass_layout', 'lc_register_pipeline', 'lc_destroy_pipeline', 'lc_create_buffer', 'lc_destroy_buffer', 'lc_create_query_pool', 'lc_destroy_query_pool', 'lc_sync_query_pool',
                 'lc_query_device_info', 'lc_wait_submit', 'lc_submit_frame', 'lc_flush_renderer', 'lc_drain_telemetry',
                 'lc_attach_surface', 'lc_detach_surface',
                 'lc_create_texture', 'lc_upload_texture', 'lc_destroy_texture', 'lc_wait_pacing', 'lc_mark_latency',
@@ -142,7 +142,7 @@ def collect_licenses(radray, destination, profiler=False):
 def check_manifest(manifest):
     platform = PLATFORMS.get(manifest.get('platform'))
     if (manifest.get('schemaVersion') != 3 or platform is None
-            or manifest.get('abiVersion') != ABI_VERSION or manifest.get('abiInfoSize') != 240
+            or manifest.get('abiVersion') != ABI_VERSION or manifest.get('abiInfoSize') != 248
             or manifest.get('configuration') not in ('Debug', 'Release')
             or manifest.get('crt') != platform.crt(manifest['configuration'])
             or not isinstance(manifest.get('radrayDirty'), bool)

@@ -141,7 +141,7 @@ public final class NativeTestSupport implements AutoCloseable {
             desc = arena.allocate(32, 8);
             desc.set(ValueLayout.JAVA_INT, 0, 32);
             output = arena.allocate(ValueLayout.ADDRESS);
-            info = arena.allocate(240, 4);
+            info = arena.allocate(248, 8);
         } catch (IOException | RuntimeException | Error failure) {
             arena.close();
             throw failure;

@@ -6,15 +6,14 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.resource.RenderTargetDescriptor;
 import com.mojang.blaze3d.resource.ResourceDescriptor;
 import com.mojang.blaze3d.resource.ResourceHandle;
-import dev.luciora.client.renderpearl.LucioraGpuDevice;
+import dev.luciora.client.renderpearl.WorldFrameData;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.function.Supplier;
 
 /** Groups consecutive Minecraft world stages on their actual frame graph. */
 public final class WorldFrameGraph {
-    public static final int CLEAR = 1, SKY = 2, MAIN = 4;
+    public static final int CLEAR = WorldFrameData.CLEAR, SKY = WorldFrameData.SKY, MAIN = WorldFrameData.MAIN;
     public interface Owner {
         WorldFrameGraph luciora$worldGraph();
     }
@@ -100,15 +99,25 @@ public final class WorldFrameGraph {
         return () -> stages.forEach(Runnable::run);
     }
 
-    private HashMap<String, Integer> attachmentCounts;
-
-    public void offerAttachment(ResourceHandle<RenderTarget> handle, RenderTargetDescriptor descriptor, String name, LucioraGpuDevice device) {
-        // Transmittance layers can have the same name and format in one graph.
-        if (attachmentCounts == null)
-            attachmentCounts = new HashMap<>();
-        int index = attachmentCounts.merge(name, 1, Integer::sum);
-        String key = index == 1 ? name : name + "#" + index;
-        offerLocal(handle, descriptor, () -> device.frameTarget(key, descriptor), false);
+    public void offerLayout(ResourceHandle<RenderTarget> handle, RenderTargetDescriptor descriptor, String name) {
+        var color = descriptor.color() == null ? null : descriptor.color().format();
+        var depth = descriptor.depth() == null ? null : descriptor.depth().format();
+        offerLocal(handle, descriptor, () -> new RenderTarget(name, color, depth) {
+            {
+                width = descriptor.width();
+                height = descriptor.height();
+                if (color != null) {
+                    var view = new WorldFrameData.StageView(name, color, width, height);
+                    colorTexture = view;
+                    colorTextureView = view;
+                }
+                if (depth != null) {
+                    var view = new WorldFrameData.StageView(name, depth, width, height);
+                    depthTexture = view;
+                    depthTextureView = view;
+                }
+            }
+        }, false);
     }
 
     public <T> void offerLocal(ResourceHandle<T> handle, ResourceDescriptor<T> descriptor, Supplier<T> create) {
@@ -128,7 +137,6 @@ public final class WorldFrameGraph {
     public void bindLocalAttachments() {
         var offered = candidates;
         candidates = null;
-        attachmentCounts = null;
         if (offered == null || !(pass instanceof FrameGraphBuilder.Pass node))
             return;
         var local = new ArrayList<LocalTarget<?>>();

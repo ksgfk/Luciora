@@ -40,7 +40,7 @@ record ShaderVariantRoutes(Map<String, LucioraPrograms.Input> inputs, Map<String
             if (iface.d3d12DrawBases() && b.name().equals("LcDrawBases") && b.group() == 3 && b.kind() == 0)
                 continue;
             if (b.group() == 3 && (b.kind() == 0 && b.name().equals("LcDrawParams") ||
-                                   b.kind() == 3 && (b.name().equals("LcPointIndices") || b.name().startsWith("LcPointVertex"))))
+                                   b.kind() == 5 && (b.name().equals("LcPointIndices") || b.name().startsWith("LcPointVertex"))))
                 continue;
             var u = names.get(b.name());
             if (u == null || b.count() != 1)

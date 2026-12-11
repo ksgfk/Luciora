@@ -49,6 +49,23 @@ class LucioraConfigTest {
     }
 
     @Test
+    void rendererSettingsSurvivePipelineSwitches() throws IOException {
+        var file = LucioraConfig.configPath(gameDir);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, """
+            {"worldRenderers":{"luciora:urp":{"renderScale":0.67,"tonemapOperator":"neutral"}}}
+            """);
+        LucioraConfig.saveRenderPipeline(gameDir, "luciora:urp");
+        var config = LucioraConfig.load(gameDir, key -> null);
+        assertEquals("{\"renderScale\":0.67,\"tonemapOperator\":\"neutral\"}", config.rendererConfig("luciora:urp"));
+        assertEquals("{}", config.rendererConfig("luciora:vanilla"));
+        Files.writeString(file, """
+            {"worldRenderers":{"luciora:urp":{"renderScale":1,"renderScale":0.25}}}
+            """);
+        assertThrows(IllegalArgumentException.class, () -> LucioraConfig.load(gameDir, key -> null));
+    }
+
+    @Test
     void loadsTheRenamedUrpPipelineFromExistingConfigs() throws IOException {
         Path file = LucioraConfig.configPath(gameDir);
         Files.createDirectories(file.getParent());

@@ -9,7 +9,9 @@
 #include <string_view>
 #include <utility>
 
+#include <yyjson.h>
 #include <radray/file.h>
+#include <radray/scope_guard.h>
 #include <radray/logger.h>
 #include <radray/shader/client.h>
 #include <radray/types.h>
@@ -25,6 +27,64 @@ void Require(bool condition, std::string_view message, std::source_location loca
     }
 }
 
+void Inspect(std::span<const radray::byte> data) {
+    luciora::SrpShaderPack pack;
+    radray::vector<uint32_t> offsets;
+    Require(luciora::ReadSrpShaderPack(data, pack, &offsets), "Invalid shader pack");
+    radray::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)> owner(yyjson_mut_doc_new(nullptr), yyjson_mut_doc_free);
+    auto* doc = owner.get();
+    auto* root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_uint(doc, root, "toolchain", radray::shader::kShaderToolchainIdentity);
+    auto* shaders = yyjson_mut_obj_add_arr(doc, root, "shaders");
+    for (const auto& shader : pack.Shaders) {
+        auto* entry = yyjson_mut_arr_add_obj(doc, shaders);
+        yyjson_mut_obj_add_str(doc, entry, "id", shader.Id.c_str());
+        auto* tags = yyjson_mut_obj_add_obj(doc, entry, "tags");
+        for (const auto& [key, value] : shader.Tags)
+            yyjson_mut_obj_add_str(doc, tags, key.c_str(), value.c_str());
+        auto* passes = yyjson_mut_obj_add_arr(doc, entry, "passes");
+        for (const auto& pass : shader.Passes) {
+            auto* row = yyjson_mut_arr_add_obj(doc, passes);
+            yyjson_mut_obj_add_str(doc, row, "lightMode", pass.LightMode.c_str());
+            radray::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> meta(yyjson_read(pass.RenderState.data(), pass.RenderState.size(), 0), yyjson_doc_free);
+            auto* state = yyjson_val_mut_copy(doc, yyjson_doc_get_root(meta.get()));
+            auto* srgb = yyjson_mut_obj_remove_key(state, "srgbTextures");
+            yyjson_mut_obj_add_val(doc, row, "state", state);
+            yyjson_mut_obj_add_val(doc, row, "srgbTextures", srgb ? srgb : yyjson_mut_arr(doc));
+            yyjson_mut_obj_add_uint(doc, row, "family", pass.Family);
+            yyjson_mut_obj_add_bool(doc, row, "hasPixelLocalFamily", pass.PixelLocalFamily >= 0);
+            yyjson_mut_obj_add_int(doc, row, "pixelLocalFamily", pass.PixelLocalFamily);
+            yyjson_mut_obj_add_uint(doc, row, "keywordMask", pass.KeywordMask);
+        }
+    }
+    auto* families = yyjson_mut_obj_add_arr(doc, root, "families");
+    for (const auto& family : pack.Families) {
+        auto json = radray::shader::WriteShaderFamilyLayoutJson(family);
+        Require(json.has_value(), "Cannot serialize family layout");
+        yyjson_mut_arr_append(families, yyjson_mut_rawcpy(doc, json->c_str()));
+    }
+    auto* bytecode = yyjson_mut_obj_add_arr(doc, root, "bytecode");
+    for (size_t i = 0; i < pack.Bytecode.size(); ++i) {
+        const auto& code = pack.Bytecode[i];
+        auto* row = yyjson_mut_arr_add_obj(doc, bytecode);
+        yyjson_mut_obj_add_uint(doc, row, "target", uint32_t(code.Target));
+        yyjson_mut_obj_add_uint(doc, row, "offset", offsets[i]);
+        yyjson_mut_obj_add_uint(doc, row, "size", code.Bytes.size());
+    }
+    auto* stages = yyjson_mut_obj_add_arr(doc, root, "stages");
+    for (const auto& stage : pack.Stages) {
+        auto* row = yyjson_mut_arr_add_arr(doc, stages);
+        yyjson_mut_arr_add_uint(doc, row, stage.Family);
+        yyjson_mut_arr_add_uint(doc, row, stage.Variant);
+        yyjson_mut_arr_add_uint(doc, row, uint32_t(stage.Stage));
+        yyjson_mut_arr_add_str(doc, row, stage.Entry.c_str());
+        yyjson_mut_arr_add_uint(doc, row, stage.Bytecode);
+    }
+    radray::unique_ptr<char, decltype(&std::free)> output(yyjson_mut_write(doc, 0, nullptr), std::free);
+    Require(output && std::puts(output.get()) >= 0, "Cannot write shader reflection");
+}
+
 bool Verify(std::span<const radray::byte> data, std::string_view standalone) {
     luciora::SrpShaderPack pack;
     return luciora::ReadSrpShaderPack(data, pack) && (standalone.empty() ||
@@ -34,6 +94,12 @@ bool Verify(std::span<const radray::byte> data, std::string_view standalone) {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--inspect-json") {
+            auto data = radray::ReadBinaryFile(std::filesystem::path(argv[2]));
+            Require(data.has_value(), "Cannot read shader pack");
+            Inspect(*data);
+            return 0;
+        }
         std::filesystem::path root;
         std::filesystem::path output;
         std::filesystem::path verify;
@@ -62,6 +128,15 @@ int main(int argc, char** argv) {
                 RADRAY_ERR_LOG("Unknown option: {}", key);
                 return 1;
             }
+        }
+        if (!verify.empty() && !output.empty()) {
+            auto bytes = radray::ReadBinaryFile(verify);
+            luciora::SrpShaderPack pack;
+            radray::vector<radray::byte> result;
+            Require(bytes && luciora::ReadSrpShaderPack(*bytes, pack) && luciora::WriteSrpShaderPack(pack, result) &&
+                        radray::WriteBinaryFile(output, result),
+                    "Cannot round-trip shader pack");
+            return 0;
         }
         if (!verify.empty()) {
             auto bytes = radray::ReadBinaryFile(verify);

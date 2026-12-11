@@ -14,7 +14,7 @@
 #include <luciora/tape/command_tape.h>
 #include <luciora/tape/output_pass.h>
 #include <luciora/shader/srp_shader_library.h>
-#include <luciora/pipeline/scriptable_renderer.h>
+#include <luciora/pipeline/world_renderer_registry.h>
 #include <luciora/scene/terrain_residency.h>
 
 namespace luciora {
@@ -72,7 +72,7 @@ private:
     ModularFramePipeline(
         radray::DeviceContext& device,
         radray::unique_ptr<SrpShaderLibrary> shaders,
-        radray::unique_ptr<MeshPassResources> resources,
+        radray::unique_ptr<WorldRendererRegistry> renderers,
         bool indirect);
 
     void OnFrameSlotRetired(radray::FrameSlot& slot, const radray::RDGGpuTimingSnapshot& snapshot) noexcept override;
@@ -81,8 +81,8 @@ private:
     bool SubmitFrame(radray::FrameSlot& slot, radray::RDGSubmitPlan& plan) noexcept override;
 
     radray::unique_ptr<SrpShaderLibrary> _shaders;
-    radray::unique_ptr<MeshPassResources> _resources;
-    WorldRendererRegistry _worldRenderers;
+    radray::unique_ptr<WorldRendererRegistry> _worldRenderers;
+    bool _recorded{};
     radray::array<SlotResources, 2> _slots;
     // Published once, owned by the scheduler through frontend shutdown.
     std::atomic<radray::gpu::Fence*> _submissionFence{};

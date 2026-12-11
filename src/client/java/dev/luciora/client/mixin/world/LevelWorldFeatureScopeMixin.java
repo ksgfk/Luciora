@@ -12,14 +12,12 @@ import com.mojang.blaze3d.resource.ResourceHandle;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
-import dev.luciora.client.pipeline.WorldAttachment;
 import dev.luciora.client.pipeline.WorldFrameGraph;
 import dev.luciora.client.pipeline.WorldRenderQueue;
 import dev.luciora.client.pipeline.WorldViewState;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.terrain.TerrainCapture;
 import dev.luciora.client.world.WorldModelCaptureScope;
-import java.util.Map;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LevelTargetBundle;
@@ -74,10 +72,10 @@ abstract class LevelWorldFeatureScopeMixin {
     private ResourceHandle<RenderTarget> luciora$worldTarget(FrameGraphBuilder graph, String name, ResourceDescriptor<RenderTarget> descriptor,
                                                              Operation<ResourceHandle<RenderTarget>> original) {
         var handle = original.call(graph, name, descriptor);
-        if (RenderSystem.getDevice() instanceof LucioraGpuDevice device && descriptor instanceof RenderTargetDescriptor target) {
+        if (RenderSystem.getDevice() instanceof LucioraGpuDevice && descriptor instanceof RenderTargetDescriptor target) {
             switch (name) {
                 case "depth_bounds", "depth_bounds_culled", "transmittance", "accumulate", "water_mask", "always_on_top_depth" ->
-                    ((WorldFrameGraph.Owner)graph).luciora$worldGraph().offerAttachment(handle, target, name, device);
+                    ((WorldFrameGraph.Owner)graph).luciora$worldGraph().offerLayout(handle, target, name);
             }
         }
         return handle;
@@ -104,9 +102,7 @@ abstract class LevelWorldFeatureScopeMixin {
             var world = ((WorldFrameGraph.Owner)graph).luciora$worldGraph();
             var stages = world.append(pass, world.isClearStage() ? () -> {} : task);
             int flags = world.stages() | WorldFrameGraph.CLEAR | WorldFrameGraph.SKY;
-            var attachments = world.finishesWorld()
-                                  ? WorldAttachment.capture(targets, gameRenderer.useImprovedTransparency(), currentFrameRendersEntityOutline)
-                                  : null;
+            var outline = world.finishesWorld() && currentFrameRendersEntityOutline ? targets.entityOutline : null;
             var mainVersion = targets.main;
             original.call(pass, (Runnable)() -> {
                 var main = mainVersion.get();
@@ -114,7 +110,7 @@ abstract class LevelWorldFeatureScopeMixin {
                 builder.withAttachment(main.getColorTextureView());
                 builder.withAttachment(main.getDepthTextureView());
                 var target = builder.build();
-                device.recordWorldNode(target, attachments == null ? Map.of() : WorldAttachment.resolve(pass, attachments), world.view(), flags, stages);
+                device.recordWorldNode(target, outline == null ? null : outline.get().getColorTextureView(), world.view(), flags, stages);
             });
         } else
             original.call(pass, task);

@@ -2,6 +2,7 @@
 
 #include <span>
 
+#include <radray/hash.h>
 #include <radray/shader/shader_layout.h>
 #include <radray/types.h>
 
@@ -13,6 +14,7 @@ struct SrpShaderPass {
     radray::string RenderState{"{}"};
     uint32_t Family{};
     uint64_t KeywordMask{};
+    int32_t PixelLocalFamily{-1};
 };
 
 struct SrpShaderRecord {
@@ -32,6 +34,9 @@ struct SrpStageBinding {
     radray::shader::ShaderStage Stage{};
     radray::string Entry;
     uint32_t Bytecode{};
+    // Remains immutable after upload. Pipeline registration may outlive the CPU bytecode.
+    uint32_t ByteSize{};
+    radray::Hash128 Digest{};
 };
 
 struct SrpShaderPack {
@@ -39,8 +44,11 @@ struct SrpShaderPack {
     radray::vector<radray::shader::ShaderFamilyLayoutDesc> Families;
     radray::vector<SrpBytecode> Bytecode;
     radray::vector<SrpStageBinding> Stages;
+
+    const SrpStageBinding* PixelLocalFragment(const SrpShaderPass& pass, uint32_t variant) const noexcept;
 };
 
 bool WriteSrpShaderPack(const SrpShaderPack& pack, radray::vector<radray::byte>& output);
-bool ReadSrpShaderPack(std::span<const radray::byte> bytes, SrpShaderPack& output);
+// Inspection tools may request the verified byte ranges to examine SPIR-V without re-parsing LCSP.
+bool ReadSrpShaderPack(std::span<const radray::byte> bytes, SrpShaderPack& output, radray::vector<uint32_t>* payloadOffsets = nullptr);
 }  // namespace luciora

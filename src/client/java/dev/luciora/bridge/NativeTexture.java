@@ -87,11 +87,11 @@ public final class NativeTexture implements GpuTexture {
             };
         }
     }
-    public static final int CUBE = 1, ATTACHMENT = 2, READBACK = 4, FRAME_LOCAL = 8;
+    public static final int CUBE = 1, ATTACHMENT = 2, READBACK = 4;
     private final NativeRenderer owner;
     private final long handle;
     private final int width, height, mips, layers, flags;
-    private int recordingReferences;
+    private int recordingReferences, viewReferences;
     private long lastRetainedTapeId;
     private final Format format;
     private final String label;
@@ -157,15 +157,45 @@ public final class NativeTexture implements GpuTexture {
     public void setLastRetainedTapeId(long tapeId) {
         lastRetainedTapeId = tapeId;
     }
-    public void retainRecording() {
+    // A view may outlive the texture object. Closing the last view cannot release a recorded command.
+    public void retainView() {
         checkOpen();
+        viewReferences = Math.incrementExact(viewReferences);
+    }
+    public void releaseView() {
+        owner.checkThread();
+        if (viewReferences <= 0)
+            throw new IllegalStateException("Unbalanced texture view reference");
+        --viewReferences;
+        destroyIfUnused();
+    }
+    public void checkViewOwner(NativeRenderer renderer) {
+        viewHandle();
+        if (owner != renderer)
+            throw new IllegalArgumentException("Texture belongs to a different renderer");
+    }
+    public long viewHandle() {
+        owner.checkOpen();
+        if (viewReferences == 0)
+            throw new IllegalStateException("Texture has no live view");
+        return handle;
+    }
+    public void retainRecording() {
+        if (viewReferences == 0)
+            checkOpen();
+        else
+            owner.checkOpen();
         recordingReferences = Math.incrementExact(recordingReferences);
     }
     public void releaseRecording() {
         owner.checkThread();
         if (recordingReferences <= 0)
             throw new IllegalStateException("Unbalanced texture recording reference");
-        if (--recordingReferences == 0 && closed && !owner.isClosed())
+        --recordingReferences;
+        destroyIfUnused();
+    }
+    private void destroyIfUnused() {
+        if (closed && recordingReferences == 0 && viewReferences == 0 && !owner.isClosed())
             owner.destroyTexture(handle);
     }
     public long handle() {
@@ -226,8 +256,7 @@ public final class NativeTexture implements GpuTexture {
         owner.checkThread();
         if (closed)
             return;
-        if (recordingReferences == 0 && !owner.isClosed())
-            owner.destroyTexture(handle);
         closed = true;
+        destroyIfUnused();
     }
 }

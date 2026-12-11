@@ -10,7 +10,7 @@ import java.util.Optional;
 public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, String radrayCommit,
                              boolean radrayDirty, String configuration, String platform,
                              String toolchain, String crt, FileEntry library, Optional<FileEntry> worker, FileEntry compiler) {
-    public static final int ABI_VERSION = 45;
+    public static final int ABI_VERSION = 47;
     public record FileEntry(String path, long size, String sha256) {}
 
     List<FileEntry> payloadFiles() {
@@ -19,7 +19,7 @@ public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, St
 
     public static NativeManifest parse(byte[] bytes) {
         JsonObject object = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
-        if (object.get("schemaVersion").getAsInt() != 3 || object.get("abiVersion").getAsInt() != ABI_VERSION || object.get("abiInfoSize").getAsInt() != 240) {
+        if (object.get("schemaVersion").getAsInt() != 3 || object.get("abiVersion").getAsInt() != ABI_VERSION || object.get("abiInfoSize").getAsInt() != 248) {
             throw new IllegalArgumentException("Unsupported Luciora native manifest schema, ABI or CRT");
         }
         String platform = object.get("platform").getAsString();
@@ -34,7 +34,7 @@ public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, St
         }
         var worker = target.compilerWorker().map(name -> readFile(object, "companions", 0, 2, name));
         int compilerIndex = worker.isPresent() ? 1 : 0;
-        return new NativeManifest(ABI_VERSION, 240, buildId, commit, object.get("radrayDirty").getAsBoolean(),
+        return new NativeManifest(ABI_VERSION, 248, buildId, commit, object.get("radrayDirty").getAsBoolean(),
                                   configuration, platform, toolchain, crt,
                                   readFile(object, "files", 0, 1, target.runtimeLibrary()),
                                   worker, readFile(object, "companions", compilerIndex, compilerIndex + 1, target.compilerLibrary()));

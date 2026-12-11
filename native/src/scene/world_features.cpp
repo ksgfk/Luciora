@@ -36,16 +36,26 @@ bool ShaderResourceBindings::Decode(
     }
     auto* handle = ResolveHandle(owner, pipelineId);
     Pipeline = handle ? (selected ? selected : handle->Impl.get()) : nullptr;
-    if (Pipeline && targets.LinearWorld) Pipeline = Pipeline->LinearWorldProgram();
+    if (Pipeline) Pipeline = Pipeline->SelectStage(targets);
     if (!Pipeline || !Pipeline->ResolveProgram() || Pipeline->Program->DrawBasesLayout || !Pipeline->Accepts(targets)) return false;
     Targets = &targets;
     Scissor = scissorRect;
+    bindingSpan = Pipeline->Program->RouteWorldBindings(memory, bindingSpan);
+    bindingCount = uint32_t(bindingSpan.size() / sizeof(Binding));
     BindingBytes = bindingSpan.data();
     Resources = FrameArray<Resource>(memory, bindingCount);
     for (uint32_t i = 0; i < bindingCount; ++i) {
         auto& r = Resources[i];
         const auto b = ReadBinding(BindingBytes, i);
         r.Kind = b.kind;
+        if (b.kind == 7) {
+            if (!targets.World || b.resource || (b.format >> 6u)) return false;
+            continue;
+        }
+        if (b.kind == 6) {
+            if (!targets.Stage || b.resource || b.format >= targets.Stage->Layout->GetDescription().Stages[targets.Stage->Index].Inputs.size()) return false;
+            continue;
+        }
         if (b.kind == 5) {
             auto* image = ResolveHandle(owner, reinterpret_cast<lc_texture*>(b.resource));
             if (!image || !b.sampling.mip_count || b.sampling.base_mip >= image->Desc.MipLevels ||
@@ -66,28 +76,35 @@ bool ShaderResourceBindings::Decode(
 }
 
 void ShaderResourceBindings::Import(radray::RDGBuilder& graph, FrameTextureImports& imports) {
-    if (Targets->World && Pipeline->Program->PerViewSlot) WorldView = imports.WorldViewBuffer();
+    if (Targets->World && Pipeline->Program->Globals.PerView) WorldView = imports.WorldViewBuffer(Targets->Width, Targets->Height);
     for (auto& r : Resources) {
-        if (r.Kind == 5)
+        if (r.Kind == 6) continue;
+        if (r.Kind == 7)
+            r.ImageHandle = imports.WaterMask;
+        else if (r.Kind == 5)
             r.ImageHandle = imports.ImportSample(*r.Texture);
         else
             r.BufferHandle = ImportBuffer(*r.Buffer, graph);
     }
 }
 
-void ShaderResourceBindings::Declare(radray::RDGRasterPassBuilder& pass) const {
-    if (WorldView.IsValid()) pass.ReadBuffer(WorldView, radray::gpu::BufferState::CBuffer);
+template <class Builder>
+void ShaderResourceBindings::Declare(Builder& pass) const {
+    if (WorldView.IsValid()) pass.ReadBuffer(WorldView, radray::gpu::BufferSyncState::CBuffer());
     for (const auto& r : Resources) {
-        if (r.Kind == 5) {
+        if (r.Kind == 6) continue;
+        if (r.Kind == 5 || r.Kind == 7) {
             if (r.ImageHandle.IsValid()) pass.ReadTexture(r.ImageHandle);
         } else {
-            pass.ReadBuffer(r.BufferHandle, r.Kind == 3 ? radray::gpu::BufferState::CBuffer : radray::gpu::BufferState::ShaderRead);
+            pass.ReadBuffer(r.BufferHandle, r.Kind == 3 ? radray::gpu::BufferSyncState::CBuffer() : radray::gpu::BufferSyncState::ShaderRead());
         }
     }
 }
+template void ShaderResourceBindings::Declare(radray::RDGRasterPassBuilder&) const;
+template void ShaderResourceBindings::Declare(radray::RDGTiledStageBuilder&) const;
 
 bool ShaderResourceBindings::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth,
-                                     radray::RDGBufferHandle terrainFrame, radray::RDGBufferHandle originalQuads) {
+                                     radray::RDGBufferHandle terrainFrame, radray::RDGBufferHandle originalQuads, radray::RDGBufferHandle packedTerrain) {
     auto& slot = ctx.GetSlot();
     Pso = Pipeline->Resolve(depth, *Targets);
     if (!Pso) return false;
@@ -98,6 +115,12 @@ bool ShaderResourceBindings::Prepare(radray::RDGPrepareContext& ctx, radray::gpu
         const auto ref = *program.ResidentFrame;
         bindings.Group(ref.GroupSlot).push_back(FrameConstantBinding(ref.BindingId, ctx.ResolveBuffer(terrainFrame)));
     }
+    if (program.PackedTerrain) {
+        if (!packedTerrain.IsValid()) return false;
+        const auto ref = *program.PackedTerrain;
+        const auto slice = ctx.ResolveBuffer(packedTerrain);
+        bindings.Group(ref.GroupSlot).push_back({ref.BindingId, 0, radray::gpu::ShaderTexelBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, radray::gpu::TextureFormat::RGBA32_UINT}});
+    }
     if (program.OriginalQuads) {
         if (!originalQuads.IsValid()) return false;
         const auto ref = *program.OriginalQuads;
@@ -107,6 +130,14 @@ bool ShaderResourceBindings::Prepare(radray::RDGPrepareContext& ctx, radray::gpu
     for (size_t i = 0; i < Resources.size(); ++i) {
         const auto& r = Resources[i];
         const auto b = ReadBinding(BindingBytes, i);
+        if (r.Kind == 6) {
+            if (!program.BindPixelLocal(bindings, ctx, b.slot, b.routing, b.format)) return false;
+            continue;
+        }
+        if (r.Kind == 7) {
+            if (!program.BindWaterMask(bindings, ctx, r.ImageHandle, b.slot, b.routing, b.format, b.sampling)) return false;
+            continue;
+        }
         if (r.Kind == 5) {
             if (!program.BindTexture(bindings, ctx, *r.Texture, r.ImageHandle, b.slot, b.routing, b.format, b.sampling)) return false;
             continue;
@@ -163,36 +194,14 @@ size_t InstancedGeometryFeature::BindingCount() const noexcept {
 
 bool InstancedGeometryFeature::Decode(
     std::pmr::memory_resource& memory,
-    const lc_world_instance_batch& batch,
-    std::span<const radray::byte> instanceUploads,
-    std::pmr::vector<radray::gpu::DrawIndexedIndirectArguments>& indirectArgs,
-    bool canIndirect,
-    uint32_t indirectLimit,
-    lc_renderer* owner,
-    const StaticGeometryRegistry& staticGeometry,
-    const TerrainResidency& terrain,
-    const RasterPassTargets& targets,
+    const lc_world_instance_batch& batch, lc_renderer* owner, const RasterPassTargets& targets,
     const radray::Rect& area, ImmediatePipeline* selected) {
     const auto& scissor = batch.scissor;
     const auto& bindings = batch.bindings;
     const std::span bindingSpan{reinterpret_cast<const radray::byte*>(bindings.entries), size_t(bindings.count) * sizeof(lc_world_binding)};
     const std::span pushSpan{reinterpret_cast<const radray::byte*>(bindings.push), size_t(bindings.push_bytes)};
-    const std::span runSpan{reinterpret_cast<const radray::byte*>(batch.runs), size_t(batch.run_count) * sizeof(lc_world_mesh_run)};
-    if (!_shader.Decode(memory, batch.pipeline, {scissor.x, scissor.y, scissor.width, scissor.height},
-                        bindings.count, bindings.push_bytes, bindingSpan, pushSpan, owner, targets, area, selected)) return false;
-    return DecodeRuns(
-        memory,
-        runSpan,
-        batch.instance_count,
-        batch.instance_stride,
-        batch.upload_offset,
-        instanceUploads.size(),
-        _shader.Pipeline->State.Vertices,
-        staticGeometry,
-        terrain.QuadIndices(),
-        indirectArgs,
-        canIndirect,
-        indirectLimit);
+    return _shader.Decode(memory, batch.pipeline, {scissor.x, scissor.y, scissor.width, scissor.height},
+                          bindings.count, bindings.push_bytes, bindingSpan, pushSpan, owner, targets, area, selected);
 }
 
 bool InstancedGeometryFeature::DecodeRuns(
@@ -306,11 +315,14 @@ void InstancedGeometryFeature::Import(
     std::copy(vertexHandles.begin(), vertexHandles.end(), _vertexReads.begin());
 }
 
-void InstancedGeometryFeature::Declare(radray::RDGRasterPassBuilder& pass) const {
+template <class Builder>
+void InstancedGeometryFeature::Declare(Builder& pass) const {
     _shader.Declare(pass);
-    if (_quadIndexRead.IsValid()) pass.ReadBuffer(_quadIndexRead, radray::gpu::BufferState::Index);
-    for (auto handle : _vertexReads) pass.ReadBuffer(handle, radray::gpu::BufferState::Vertex);
+    if (_quadIndexRead.IsValid()) pass.ReadBuffer(_quadIndexRead, radray::gpu::BufferSyncState::Index());
+    for (auto handle : _vertexReads) pass.ReadBuffer(handle, radray::gpu::BufferSyncState::Vertex());
 }
+template void InstancedGeometryFeature::Declare(radray::RDGRasterPassBuilder&) const;
+template void InstancedGeometryFeature::Declare(radray::RDGTiledStageBuilder&) const;
 
 bool InstancedGeometryFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) {
     if (!_shader.Prepare(ctx, depth)) return false;
@@ -339,6 +351,7 @@ bool InstancedGeometryFeature::Record(radray::gpu::GraphicsCommandEncoder& enc, 
             while (done < b.IndexCountOrArgCount) {
                 const uint32_t chunk = std::min(b.IndexCountOrArgCount - done, _indirectLimit);
                 const uint64_t byteOffset = _indirectSlice.Offset + (uint64_t(b.FirstVertexOrArgOffset) + done) * sizeof(radray::gpu::DrawIndexedIndirectArguments);
+
                 enc.DrawIndexedIndirect(_indirectSlice.Buffer.Get(), byteOffset, chunk);
                 done += chunk;
             }

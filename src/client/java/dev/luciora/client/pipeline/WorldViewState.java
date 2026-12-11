@@ -47,6 +47,7 @@ public final class WorldViewState implements WorldFrameData {
         data.putInt(level.cloudColor).putInt(border.tint).putInt(options.cloudRange).putInt(weather.radius);
         var color = skyState.skyColor;
         data.putFloat(color == null ? 0 : color.x()).putFloat(color == null ? 0 : color.y()).putFloat(color == null ? 0 : color.z()).putFloat(skyState.endFlashIntensity);
+        data.putFloat(fog.skyEnd).putFloat(fog.cloudEnd);
     }
 
     public void writeTo(MemorySegment destination) {

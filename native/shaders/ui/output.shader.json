@@ -10,8 +10,13 @@
       "source": "ui/hdr_layers.hlsl"
     },
     {
-      "lightMode": "luciora:hdr_crosshair",
-      "source": "ui/hdr_crosshair.hlsl"
+      "lightMode": "luciora:ui_mirror",
+      "source": "ui/ui_mirror.hlsl",
+      "state": {
+        "blend": "premultiplied",
+        "cull": "none",
+        "colorWriteMask": "rgba"
+      }
     }
   ]
 }

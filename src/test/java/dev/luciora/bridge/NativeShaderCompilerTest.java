@@ -56,7 +56,7 @@ class NativeShaderCompilerTest {
                 assertFalse(Files.readString(Path.of("/proc/self/maps")).contains("libdxcompiler.so"));
             byte[] bytes = Files.readAllBytes(output);
             var buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-            assertEquals(2, buffer.getInt(4));
+            assertEquals(3, buffer.getInt(4));
             int codeOffset = buffer.getInt(64);
             int codeEnd = codeOffset + buffer.getInt(68);
             int codeCount = 0;
@@ -66,11 +66,28 @@ class NativeShaderCompilerTest {
             }
             assertEquals(codeEnd, codeOffset);
             assertEquals(4, codeCount);
-            var passes = NativeShaderPack.section(buffer, 48);
-            assertEquals(2 * 24, passes.remaining());
-            assertNotEquals(passes.getInt(0), passes.getInt(24)); // Independent LightMode names.
-            assertNotEquals(passes.getInt(4), passes.getInt(28)); // Independent render state.
-            assertEquals(passes.getInt(8), passes.getInt(32));    // Shared compiled family.
+            assertEquals(env.shaderToolchain(), buffer.getLong(16));
+            var pack = first.get();
+            assertEquals(List.of("test:shader"), List.copyOf(pack.shaderIds()));
+            var builtin = NativeShaderPack.builtinSrp();
+            for (var backend : NativeTestSupport.supportedBackends()) {
+                assertEquals(0, pack.reflection("test:shader", "test:first", 0, "QUALITY=high", backend).pixelLocalWordCount());
+                var paired = builtin.reflection("luciora:world_kernels", "luciora:oit_composite", 0, "Default", backend);
+                try (var arena = Arena.ofConfined()) {
+                    var spirv = paired.pixelLocalWords(builtin.copyTo(arena));
+                    assertEquals(0x07230203, spirv.get(ValueLayout.JAVA_INT, 0));
+                    assertEquals((long)paired.pixelLocalWordCount() * Integer.BYTES, spirv.byteSize());
+                }
+                var info = pack.shaderInterface("test:shader", "test:first", 0, "QUALITY=high", backend);
+                assertEquals(3, info.stages());
+                assertEquals(new SrpShaderInterface.Vertex("POSITION", 0, 0, 3), info.vertices().getFirst());
+                assertThrows(SrpShaderInterface.MissingVariant.class, () -> pack.shaderInterface("test:shader", "test:first", 0, "QUALITY=low", backend));
+            }
+            var passes = buffer.slice(buffer.getInt(48), buffer.getInt(52)).order(ByteOrder.LITTLE_ENDIAN);
+            assertEquals(2 * 32, passes.remaining());
+            assertNotEquals(passes.getInt(0), passes.getInt(32)); // Independent LightMode names.
+            assertNotEquals(passes.getInt(4), passes.getInt(36)); // Independent render state.
+            assertEquals(passes.getInt(8), passes.getInt(40));    // Shared compiled family.
             assertEquals(4 * 20, buffer.getInt(76));              // One retained variant, two stages, two targets.
             assertThrows(IllegalStateException.class, () -> env.compileShaderPack(DESCRIPTOR, Map.of("test.hlsl", new byte[] {0}), List.of(), output));
             var mixed = """

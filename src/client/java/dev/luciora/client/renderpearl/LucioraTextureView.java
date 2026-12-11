@@ -2,21 +2,23 @@ package dev.luciora.client.renderpearl;
 
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
+import dev.luciora.bridge.NativeTexture;
 import java.util.Objects;
 public final class LucioraTextureView implements GpuTextureView {
-    private final GpuTexture texture;
+    private final NativeTexture texture;
     private final int base, mips;
     private boolean closed;
-    public LucioraTextureView(GpuTexture texture, int base, int mips) {
+    public LucioraTextureView(NativeTexture texture, int base, int mips) {
         if (texture.isClosed() || base < 0 || mips <= 0 || base > texture.getMipLevels() - mips)
             throw new IllegalArgumentException("Invalid texture view range");
+        texture.retainView();
         this.texture = texture;
         this.base = base;
         this.mips = mips;
     }
     @Override
     public boolean isClosed() {
-        return closed || texture.isClosed();
+        return closed;
     }
     @Override
     public GpuTexture texture() {
@@ -40,6 +42,9 @@ public final class LucioraTextureView implements GpuTextureView {
     }
     @Override
     public void close() {
-        closed = true;
+        if (!closed) {
+            texture.releaseView();
+            closed = true;
+        }
     }
 }

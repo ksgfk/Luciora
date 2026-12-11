@@ -6,23 +6,27 @@ import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
+import com.google.gson.JsonParser;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.device.GpuDeviceLossException;
+import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import dev.luciora.diagnostics.LucioraTelemetry;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 /** Owner-thread frontend for the renderer and its asynchronous submission stream. */
 public final class NativeRenderer implements AutoCloseable {
-    public static final int WORLD_FRAME_BYTES = 448;
+    public static final int WORLD_FRAME_BYTES = 192;
     /** Renderer creation policy; auto requires native multi-record indirect and nonzero firstInstance. */
     public enum SubmissionMode {
         AUTO(0, "auto"),
@@ -226,10 +230,14 @@ public final class NativeRenderer implements AutoCloseable {
     }
     private NativeSurface attachedSurface;
     private final NativeShaderPack initialSrpPack;
+    private volatile Boolean urpOit;
     private NativeRenderer(NativeRuntime owner, NativeBindings bindings, NativeShaderPack initialSrpPack) {
         this.owner = owner;
         this.bindings = bindings;
         this.initialSrpPack = initialSrpPack;
+    }
+    public NativeEnvironment.Backend backend() {
+        return owner.backend();
     }
     public NativeShaderPack initialSrpPack() {
         return initialSrpPack;
@@ -289,9 +297,29 @@ public final class NativeRenderer implements AutoCloseable {
         }
     }
 
+    public void configureWorldRenderer(String id, String json) {
+        checkOpen();
+        if (id.indexOf('\0') >= 0 || json.indexOf('\0') >= 0)
+            throw new IllegalArgumentException("Embedded NUL in renderer configuration");
+        try (var arena = Arena.ofConfined()) {
+            NativeBindings.call(bindings.configureWorldRenderer, "configure world renderer", handle, arena.allocateFrom(id), arena.allocateFrom(json));
+        }
+        // The collector must select the matching Minecraft queues before any pipeline is bound.
+        if ("luciora:urp".equals(id)) {
+            var mode = JsonParser.parseString(json).getAsJsonObject().get("translucencyMode");
+            urpOit = mode == null || "auto".equals(mode.getAsString()) ? null : Boolean.valueOf("tiled_oit".equals(mode.getAsString()));
+        }
+    }
+
+    public boolean urpUsesOit(boolean gameSetting) {
+        var policy = urpOit;
+        return policy == null ? gameSetting : policy;
+    }
+
     public void setActiveWorldRenderer(String id) {
         checkOpen();
-        Objects.requireNonNull(id);
+        if (id.indexOf('\0') >= 0)
+            throw new IllegalArgumentException("Embedded NUL in renderer ID");
         try (var arena = Arena.ofConfined()) {
             NativeBindings.call(bindings.setActiveWorldRenderer, "select world renderer", handle, arena.allocateFrom(id));
         }
@@ -360,12 +388,6 @@ public final class NativeRenderer implements AutoCloseable {
                     ((usage & NativeTexture.USAGE_COPY_SRC) != 0 ? NativeTexture.READBACK : 0) |
                     ((usage & NativeTexture.USAGE_CUBEMAP_COMPATIBLE) != 0 ? NativeTexture.CUBE : 0);
         return createTexture(width, height, mips, layers, NativeTexture.Format.from(format), flags, usage, label);
-    }
-    /** The descriptor can be reused. Its pixels are private to each native frame graph. */
-    public NativeTexture createFrameAttachment(String label, GpuFormat format, int width, int height) {
-        int usage = NativeTexture.USAGE_TEXTURE_BINDING | NativeTexture.USAGE_RENDER_ATTACHMENT | NativeTexture.USAGE_COPY_SRC | NativeTexture.USAGE_COPY_DST;
-        return createTexture(width, height, 1, 1, NativeTexture.Format.from(format),
-                             NativeTexture.FRAME_LOCAL | NativeTexture.ATTACHMENT | NativeTexture.READBACK, usage, label);
     }
     private NativeTexture createTexture(int width, int height, int mips, int layers, NativeTexture.Format format, int flags, int usage, String label) {
         checkOpen();
@@ -438,30 +460,94 @@ public final class NativeRenderer implements AutoCloseable {
         checkOpen();
         return GENERATIONS.incrementAndGet();
     }
+    private final Map<RenderPassLayout, Long> passLayouts = new HashMap<>();
+
+    public long passLayout(RenderPassLayout layout) {
+        checkOpen();
+        if (layout.subpasses().size() == 1 && layout.subpass(0).inputAttachments().isEmpty())
+            return 0;
+        return passLayouts.computeIfAbsent(layout, this::createPassLayout);
+    }
+
+    private static MemorySegment attachmentRefs(Arena arena, List<Byte> slots) {
+        if (slots.isEmpty())
+            return MemorySegment.NULL;
+        var refs = arena.allocate(16L * slots.size(), 4);
+        for (int i = 0; i < slots.size(); i++)
+            refs.set(JAVA_INT, 16L * i, slots.get(i));
+        return refs;
+    }
+
+    private long createPassLayout(RenderPassLayout layout) {
+        try (var arena = Arena.ofConfined()) {
+            var formats = layout.attachmentFormats();
+            var attachments = arena.allocate(8L * formats.size(), 4);
+            for (int i = 0; i < formats.size(); ++i) {
+                attachments.set(JAVA_INT, 8L * i, NativeTexture.Format.from(formats.get(i)).ordinal());
+                attachments.set(JAVA_INT, 8L * i + 4, 1);
+            }
+            var stages = arena.allocate(64L * layout.subpasses().size(), 8);
+            for (var subpass : layout.subpasses()) {
+                long at = 64L * subpass.index();
+                stages.set(ADDRESS, at, attachmentRefs(arena, subpass.colorAttachments()));
+                stages.set(ADDRESS, at + 16, attachmentRefs(arena, subpass.inputAttachments()));
+                stages.set(JAVA_INT, at + 32, subpass.colorAttachments().size());
+                stages.set(JAVA_INT, at + 36, subpass.inputAttachments().size());
+                stages.set(JAVA_INT, at + 48, subpass.depthStencilAttachment());
+            }
+            var desc = arena.allocate(32, 8);
+            desc.set(JAVA_INT, 0, 32);
+            desc.set(ADDRESS, 8, attachments);
+            desc.set(JAVA_INT, 16, formats.size());
+            desc.set(JAVA_INT, 20, layout.subpasses().size());
+            desc.set(ADDRESS, 24, stages);
+            var out = arena.allocate(JAVA_LONG);
+            NativeBindings.call(bindings.createPassLayout, "create render pass layout", handle, desc, out);
+            return out.get(JAVA_LONG, 0);
+        }
+    }
+
     public long registerMaterialPipeline(NativeMaterial material, String mode, String variant, long mask, int[] words) {
         Objects.requireNonNull(material);
-        return registerPipeline(variant, words, material, null, mode, variant, mask);
+        return registerPipeline(variant, words, material, null, mode, variant, mask, null);
     }
 
     public long registerMaterialPipeline(NativeShaderPack source, String shader, String mode, String variant, long mask, int[] words) {
-        return registerPipeline(shader, words, null, Objects.requireNonNull(source), mode, variant, mask);
+        return registerMaterialPipeline(source, shader, mode, variant, mask, words, null);
+    }
+
+    public long registerMaterialPipeline(NativeShaderPack source, String shader, String mode, String variant, long mask, int[] words,
+                                         RenderPassLayout.Subpass subpass) {
+        return registerPipeline(shader, words, null, Objects.requireNonNull(source), mode, variant, mask, subpass);
     }
 
     private long registerPipeline(String program, int[] words, NativeMaterial material, NativeShaderPack source, String mode, String variant,
-                                  long mask) {
+                                  long mask, RenderPassLayout.Subpass subpass) {
         checkOpen();
         try (var arena = Arena.ofConfined()) {
-            var desc = arena.allocate(72, 8);
+            var desc = arena.allocate(96, 8);
             var out = arena.allocate(JAVA_LONG);
-            desc.set(JAVA_INT, 0, 72);
-            desc.set(JAVA_LONG, 40, material == null ? 0 : material.recordingHandle(this));
-            desc.set(ADDRESS, 48, arena.allocateFrom(mode));
-            desc.set(ADDRESS, 56, arena.allocateFrom(variant));
-            desc.set(JAVA_LONG, 64, mask);
+            desc.set(JAVA_INT, 0, 96);
+            if (subpass != null) {
+                desc.set(JAVA_INT, 36, subpass.index());
+                desc.set(JAVA_LONG, 88, passLayout(subpass.renderPassLayout()));
+            }
+            desc.set(JAVA_LONG, 56, material == null ? 0 : material.recordingHandle(this));
+            desc.set(ADDRESS, 64, arena.allocateFrom(mode));
+            desc.set(ADDRESS, 72, arena.allocateFrom(variant));
+            desc.set(JAVA_LONG, 80, mask);
             desc.set(JAVA_INT, 4, words.length);
             if (source != null && source != initialSrpPack) {
-                desc.set(ADDRESS, 24, source.copyTo(arena));
-                desc.set(JAVA_LONG, 32, source.size());
+                var pack = source.copyTo(arena);
+                desc.set(ADDRESS, 40, pack);
+                desc.set(JAVA_LONG, 48, source.size());
+                if (subpass != null && !subpass.inputAttachments().isEmpty()) {
+                    var reflected = source.reflection(program, mode, mask, variant, backend());
+                    if (reflected.pixelLocalWordCount() != 0) {
+                        desc.set(ADDRESS, 24, reflected.pixelLocalWords(pack));
+                        desc.set(JAVA_INT, 32, reflected.pixelLocalWordCount());
+                    }
+                }
             }
             desc.set(ADDRESS, 8, arena.allocateFrom(program));
             desc.set(ADDRESS, 16, arena.allocateFrom(JAVA_INT, words));
@@ -826,6 +912,11 @@ public final class NativeRenderer implements AutoCloseable {
         try {
             if (!isPoisoned() && !inFlightBatches.isEmpty())
                 flush();
+            if (!isPoisoned()) {
+                for (long id : passLayouts.values())
+                    NativeBindings.call(bindings.destroyPassLayout, "destroy render pass layout", handle, id);
+            }
+            passLayouts.clear();
         } finally {
             NativeBindings.call(bindings.destroyRenderer, "destroy renderer", handle);
             handle = MemorySegment.NULL;

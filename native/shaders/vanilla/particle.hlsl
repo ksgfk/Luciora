@@ -20,12 +20,16 @@ struct Vertex {
     VK_LOCATION(3) float4 rotation : TEXCOORD3;
     VK_LOCATION(4) float4 uvRect : TEXCOORD4;
     VK_LOCATION(5) float4 color : TEXCOORD5;
+#if PHASE == FORWARD || PHASE == ACCUMULATE
     VK_LOCATION(6) int2 light : TEXCOORD6;
+#endif
 #else
     VK_LOCATION(0) float3 position : TEXCOORD0;
     VK_LOCATION(1) float2 uv : TEXCOORD1;
     VK_LOCATION(2) float4 color : TEXCOORD2;
+#if PHASE == FORWARD || PHASE == ACCUMULATE
     VK_LOCATION(3) int2 light : TEXCOORD3;
+#endif
 #endif
 };
 

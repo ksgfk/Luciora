@@ -7,34 +7,46 @@
 #include <utility>
 
 #include <radray/logger.h>
+#include <luciora/pipeline/pass_layout.h>
 
 namespace luciora {
 bool ImmediatePipeline::UsesTerrainDrawIds() const noexcept {
-    const radray::gpu::VertexBufferLayout logical{1, 32, radray::gpu::VertexStepMode::Instance};
-    return _mode == "luciora:vanilla_compat" && (_mask & ~kLinearWorld) == 1 && std::ranges::find(State.Vertices, logical) != State.Vertices.end();
+    const radray::gpu::VertexBufferLayout logical{0, 40, radray::gpu::VertexStepMode::Instance};
+    return (_mask & 1) != 0 && std::ranges::find(State.Vertices, logical) != State.Vertices.end();
 }
 
 bool ImmediatePipeline::SupportsResidentTerrain() const noexcept {
-    using Step = radray::gpu::VertexStepMode;
-    const radray::gpu::VertexBufferLayout mesh{0, 28, Step::Vertex}, instances{1, 16, Step::Instance};
-    return _mode == "luciora:vanilla_compat" && (_mask & ~kLinearWorld) == 1 && State.Primitive.Topology == radray::gpu::PrimitiveTopology::TriangleList &&
-           State.Vertices.size() == 2 && std::ranges::find(State.Vertices, mesh) != State.Vertices.end() &&
-           (UsesTerrainDrawIds() || std::ranges::find(State.Vertices, instances) != State.Vertices.end());
+    return UsesTerrainDrawIds() && State.Vertices.size() == 1 &&
+           State.Primitive.Topology == radray::gpu::PrimitiveTopology::TriangleList;
 }
 
-ImmediatePipeline* ImmediatePipeline::LinearWorldProgram() {
-    if (_linearWorld) return _linearWorld.get();
-    if (!_library || (_mask & kLinearWorld) || !_library->Find(_material, _mode, _mask | kLinearWorld)) return this;
-    auto linear = radray::make_unique<ImmediatePipeline>();
-    linear->State = State;
-    linear->_materialKey.VertexAttributes = _materialKey.VertexAttributes;
-    linear->_library = _library;
-    linear->_material = _material;
-    linear->_mask = _mask | kLinearWorld;
-    linear->_mode = _mode;
-    linear->_variant = _variant;
-    _linearWorld = std::move(linear);
-    return _linearWorld.get();
+ImmediatePipeline* ImmediatePipeline::SelectStage(const RasterPassTargets& targets) {
+    if (_compatible && !targets.World && (!targets.Stage || *_compatible != *targets.Stage)) return nullptr;
+    if (!targets.Stage || !targets.Stage->Layout->IsNativeTiled() || _pixelLocal) return this;
+    if (_local) return _local.get();
+    const auto* pass = _library->Find(_material, _mode, _mask);
+    if (!pass || !pass->PixelLocalShader) return this;
+    auto local = radray::make_unique<ImmediatePipeline>();
+    local->State = State;
+    local->_materialKey.VertexAttributes = _materialKey.VertexAttributes;
+    local->_library = _library;
+    local->_material = _material;
+    local->_mode = _mode;
+    local->_sourceMode = _sourceMode;
+    local->_mask = _mask;
+    local->_variant = _variant;
+    local->_pixelLocal = true;
+    _local = std::move(local);
+    return _local.get();
+}
+
+bool ImmediatePipeline::Prewarm() {
+    if (!_compatible || !_library->IsRegistered(_material)) return true;
+    const auto& signature = _compatible->Layout->StageSignature(_compatible->Index);
+    RasterPassTargets target{.Formats = signature.Colors, .Stage = &*_compatible};
+    auto* selected = SelectStage(target);
+    return selected && selected->ResolveProgram() && selected->Accepts(target) &&
+           selected->Resolve(signature.DepthStencil.value_or(radray::gpu::TextureFormat::UNKNOWN), target);
 }
 
 bool ImmediatePipeline::ResolveProgram() {
@@ -43,25 +55,20 @@ bool ImmediatePipeline::ResolveProgram() {
     if (!pass) return false;
     auto variant = pass->FindVariant(_variant);
     if (!variant) return false;
-    const auto* asset = pass->Shader.Get().Get();
+    const auto* asset = (_pixelLocal ? pass->PixelLocalShader : pass->Shader).Get().Get();
     auto iface = asset->GetVariantInterface(*variant);
     if (!iface || iface->Stages != radray::gpu::ShaderStage::Graphics || iface->ActivePushConstants.size() > 1) return false;
-    auto layout = _library->Layout(*pass, *variant).Release();
+    auto layout = _library->Layout(*pass, *variant, _pixelLocal).Release();
     if (!layout) return false;
     auto program = radray::make_unique<RasterProgram>();
-    if ((_mask & kLinearWorld) && _mode != "luciora:vanilla_compat" && _mode != "luciora:immediate") {
-        for (std::string_view name : {"Sampler0", "Sampler1", "Sampler2", "Atlas", "Lightmap", "GlintSampler"}) {
-            // Monochrome glyphs use the red channel as coverage.
-            if (name == "Sampler0" && _variant.find("GLYPH=GRAYSCALE") != _variant.npos) continue;
-            const auto entry = asset->FindBinding(name);
-            if (entry && entry->Kind == radray::gpu::BindingKind::Texture) program->DiffuseTextures.push_back(entry->Reference);
-        }
+    if (!_sourceMode.empty()) {
+        const auto* source = _library->Find(_material, _sourceMode, _mask);
+        if (!source || !program->MapWorldBindings(*source->Shader.Get(), *asset, *iface)) return false;
     }
+    _state = &pass->State;
+    program->DiffuseTextures.assign(_state->SrgbTextures.begin(), _state->SrgbTextures.end());
     if (_mode != "luciora:immediate" && _mode != "luciora:vanilla_compat") {
-        const auto view = asset->FindBinding("PerView");
-        if (view && view->Reference.GroupSlot == 0 && view->Kind == radray::gpu::BindingKind::CBuffer && view->Count == 1 &&
-            view->BufferByteSize <= sizeof(lc_world_state) && std::ranges::find(iface->ActiveBindings, view->Reference) != iface->ActiveBindings.end())
-            program->PerViewSlot = view->Reference.BindingId;
+        program->Globals = WorldViewGlobals::Reflect(*asset, *iface);
     }
     auto drawBases = asset->FindBinding("LcDrawParams");
     const bool extended = bool(drawBases);
@@ -75,14 +82,19 @@ bool ImmediatePipeline::ResolveProgram() {
             return b->Reference.BindingId;
         };
         program->PointParams = slot("LcDrawParams", radray::gpu::BindingKind::CBuffer);
-        program->PointIndices = slot("LcPointIndices", radray::gpu::BindingKind::RawBuffer);
+        program->PointIndices = slot("LcPointIndices", radray::gpu::BindingKind::TypedBuffer);
         for (size_t i = 0; i < program->PointVertices.size(); ++i)
-            program->PointVertices[i] = slot(radray::format("LcPointVertex{}", i), radray::gpu::BindingKind::RawBuffer);
+            program->PointVertices[i] = slot(radray::format("LcPointVertex{}", i), radray::gpu::BindingKind::TypedBuffer);
     }
-    if (_mode == "luciora:vanilla_compat" && (_mask & ~kLinearWorld) == 1) {
-        const auto frame = asset->FindBinding("LcTerrainFrame");
+    if (SupportsResidentTerrain()) {
+        const auto packed = asset->FindBinding("LcPackedTerrain");
+        if (packed && std::ranges::find(iface->ActiveBindings, packed->Reference) != iface->ActiveBindings.end()) {
+            if ((packed->Reference.GroupSlot != 0 && packed->Reference.GroupSlot != 2) || packed->Kind != radray::gpu::BindingKind::TypedBuffer || packed->Count != 1) return false;
+            program->PackedTerrain = packed->Reference;
+        }
+        const auto frame = asset->FindBinding("LcTerrainParams");
         if (frame && std::ranges::find(iface->ActiveBindings, frame->Reference) != iface->ActiveBindings.end()) {
-            if (frame->Kind != radray::gpu::BindingKind::CBuffer || frame->BufferByteSize != 224 || frame->Count != 1) return false;
+            if (frame->Kind != radray::gpu::BindingKind::CBuffer || frame->BufferByteSize != 32 || frame->Count != 1) return false;
             program->ResidentFrame = frame->Reference;
         }
         const auto quads = asset->FindBinding("LcOriginalQuads");
@@ -123,7 +135,13 @@ bool ImmediatePipeline::ResolveProgram() {
     }
     _materialKey.Shader = pass->Shader.GetHandle();
     _materialKey.Variant = *variant;
-    _materialKey.ExplicitLayout = std::move(layout);
+    if (_pixelLocal) {
+        _materialKey.PixelLocalVariant = radray::PixelLocalShaderVariant{pass->PixelLocalShader.GetHandle(), *variant, std::move(layout)};
+        _materialKey.ExplicitLayout = _library->Layout(*pass, *variant).Release();
+        if (!_materialKey.ExplicitLayout) return false;
+    } else {
+        _materialKey.ExplicitLayout = std::move(layout);
+    }
     _materialKey.Primitive = State.Primitive;
     _materialKey.ColorTargets = State.Colors;
     _materialKey.VertexLayouts = State.Vertices;
@@ -132,25 +150,34 @@ bool ImmediatePipeline::ResolveProgram() {
     return true;
 }
 
-ImmediatePipeline* ImmediatePipeline::SelectWorldMode(std::string_view mode, lc_world_draw_origin origin) {
-    if (mode.empty()) {
-        if (origin != LC_WORLD_ORIGIN_NATIVE && _mode == "luciora:immediate" && _library &&
-            _library->Find(_material, "luciora:vanilla_compat", _mask))
-            mode = "luciora:vanilla_compat";
-        else
-            return this;
-    }
-    if (origin == LC_WORLD_ORIGIN_CUSTOM && mode != "luciora:vanilla_compat") return nullptr;
-    if (mode == _mode || (mode == "luciora:vanilla_compat" && origin != LC_WORLD_ORIGIN_NATIVE &&
-                          (!_library || !_library->Find(_material, mode, _mask)))) return this;
-    if (!_library) return nullptr;
+ImmediatePipeline* ImmediatePipeline::SelectVanillaPass(lc_world_draw_origin origin) {
+    if (origin == LC_WORLD_ORIGIN_NATIVE || _mode != "luciora:immediate") return this;
+    auto* compat = SelectWorldPass("luciora:vanilla_compat", false);
+    return compat ? compat : this;
+}
+
+ImmediatePipeline* ImmediatePipeline::SelectUrpPass() {
+    if (_mode.starts_with("luciora:urp_")) return this;
+    std::string_view mode = "luciora:urp_forward";
+    if (_mode == "luciora:immediate" && _library->Find(_material, "luciora:urp_unlit", _mask))
+        mode = "luciora:urp_unlit";
+    else if (_mode == "luciora:oit_bounds")
+        mode = "luciora:urp_oit_bounds";
+    else if (_mode == "luciora:oit_transmittance")
+        mode = "luciora:urp_oit_transmittance";
+    else if (_mode == "luciora:oit_accumulate")
+        mode = "luciora:urp_oit_accumulate";
+    return SelectWorldPass(mode, true);
+}
+
+ImmediatePipeline* ImmediatePipeline::SelectWorldPass(std::string_view mode, bool remap) {
     const auto found = _worldPrograms.find(mode);
     if (found != _worldPrograms.end()) return found->second.get();
     const auto* pass = _library->Find(_material, mode, _mask);
     if (!pass) return nullptr;
     std::string_view variant = _variant;
     if (!pass->FindVariant(variant)) {
-        if (!pass->FindVariant("Default")) return nullptr;
+        if (remap || !pass->FindVariant("Default")) return nullptr;
         variant = "Default";
     }
     auto child = radray::make_unique<ImmediatePipeline>();
@@ -160,6 +187,7 @@ ImmediatePipeline* ImmediatePipeline::SelectWorldMode(std::string_view mode, lc_
     child->_material = _material;
     child->_mask = _mask;
     child->_mode.assign(mode);
+    if (remap) child->_sourceMode = _mode;
     child->_variant.assign(variant);
     auto* result = child.get();
     _worldPrograms.emplace(radray::string(mode), std::move(child));
@@ -167,7 +195,8 @@ ImmediatePipeline* ImmediatePipeline::SelectWorldMode(std::string_view mode, lc_
 }
 
 bool ImmediatePipeline::Accepts(const RasterPassTargets& targets) const noexcept {
-    if (targets.Formats.size() != State.Colors.size()) return false;
+    if (_state && !_state->Accepts(targets.Formats.size())) return false;
+    if (targets.Formats.size() != State.Colors.size()) return targets.World && _state && _state->HasAttachments();
     for (size_t i = 0; i < targets.Formats.size(); ++i) {
         const auto format = targets.Formats[i];
         const auto original = State.Colors[i].Format;
@@ -179,8 +208,16 @@ bool ImmediatePipeline::Accepts(const RasterPassTargets& targets) const noexcept
 
 radray::gpu::GraphicsPipelineState* ImmediatePipeline::Resolve(
     radray::gpu::TextureFormat depthFormat, const RasterPassTargets& targets, bool compactTerrain) {
-    for (const auto& entry : _states) {
-        if (entry.CompactTerrain == compactTerrain && entry.Overlay == targets.Overlay && entry.Depth == depthFormat && std::ranges::equal(entry.Colors, targets.Formats)) return entry.State;
+    // A material handle can outlive many renderer switches. PSO pointers are valid only in their owning generation.
+    if (targets.World && _worldRevision != _library->WorldRevision()) {
+        _worldStates.clear();
+        _worldRevision = _library->WorldRevision();
+    }
+    auto& cache = targets.World ? _worldStates : _states;
+    auto& shaders = targets.World ? _library->WorldLibrary() : *_library;
+    for (const auto& entry : cache) {
+        if (bool(entry.Stage) == bool(targets.Stage) && (!targets.Stage || *entry.Stage == *targets.Stage) &&
+            entry.CompactTerrain == compactTerrain && entry.Depth == depthFormat && std::ranges::equal(entry.Colors, targets.Formats)) return entry.State;
     }
     std::optional<radray::gpu::DepthStencilState> depth;
     if (depthFormat != radray::gpu::TextureFormat::UNKNOWN) {
@@ -190,29 +227,15 @@ radray::gpu::GraphicsPipelineState* ImmediatePipeline::Resolve(
         return nullptr;
     }
     {
-        for (size_t i = 0; i < State.Colors.size(); ++i)
+        _materialKey.ColorTargets = State.Colors;
+        _materialKey.Primitive = State.Primitive;
+        _materialKey.ColorTargets.resize(targets.Formats.size(), radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::UNKNOWN));
+        for (size_t i = 0; i < targets.Formats.size(); ++i)
             _materialKey.ColorTargets[i].Format = targets.Formats[i];
         _materialKey.DepthStencil = depth;
+        if (_state && !_state->Apply(_materialKey.Primitive, _materialKey.DepthStencil, _materialKey.ColorTargets)) return nullptr;
         radray::gpu::GraphicsPipelineState* state{};
-        if (targets.Overlay != OverlayBlend::None) {
-            auto key = _materialKey;
-            if (key.DepthStencil) key.DepthStencil->DepthWriteEnable = false;
-            auto& color = key.ColorTargets.front();
-            using radray::gpu::BlendFactor;
-            using radray::gpu::BlendOperation;
-            if (targets.Overlay == OverlayBlend::CrosshairMask) {
-                color.Blend.reset();
-                color.WriteMask = radray::gpu::ColorWrite::All;
-            } else if (targets.Overlay == OverlayBlend::Attenuate) {
-                color.WriteMask = radray::gpu::ColorWrite::Color;
-            } else if (color.Blend) {
-                const bool additive = color.Blend->Color.Dst == BlendFactor::One;
-                color.Blend->Alpha = additive ? radray::gpu::BlendComponent{BlendFactor::Zero, BlendFactor::One, BlendOperation::Add}
-                                              : radray::gpu::BlendComponent{BlendFactor::One, BlendFactor::OneMinusSrcAlpha, BlendOperation::Add};
-                color.WriteMask = radray::gpu::ColorWrite::All;
-            }
-            state = _library->Graphics(key).Get();
-        } else if (compactTerrain) {
+        if (compactTerrain) {
             auto key = _materialKey;
             for (auto& stream : key.VertexLayouts)
                 if (stream.Binding == 0) stream.ArrayStride = 24;
@@ -225,15 +248,15 @@ radray::gpu::GraphicsPipelineState* ImmediatePipeline::Resolve(
                 else
                     return nullptr;
             }
-            state = _library->Graphics(key).Get();
+            state = shaders.Graphics(key, targets.Stage).Get();
         } else {
-            state = _library->Graphics(_materialKey).Get();
+            state = shaders.Graphics(_materialKey, targets.Stage).Get();
         }
         if (!state) RADRAY_ERR_LOG("Cannot create material {} graphics pipeline for {} variant {}", _material, _mode, _variant);
         if (state) {
-            auto& entry = _states.emplace_back();
+            auto& entry = cache.emplace_back();
+            if (targets.Stage) entry.Stage = *targets.Stage;
             entry.CompactTerrain = compactTerrain;
-            entry.Overlay = targets.Overlay;
             entry.Depth = depthFormat;
             entry.Colors.assign(targets.Formats.begin(), targets.Formats.end());
             entry.State = state;
@@ -265,6 +288,7 @@ radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
     auto item = radray::make_unique<ImmediatePipeline>();
     if (!desc.material || !desc.light_mode || !*desc.light_mode || !desc.variant || !*desc.variant || desc.shader_pack_size) return {};
     item->_library = &library;
+    if (desc.pass_layout) item->_compatible = radray::gpu::TiledStageTarget{desc.pass_layout->Impl->Compatible(), desc.subpass_index};
     item->_material = desc.material;
     item->_mode = desc.light_mode;
     item->_variant = desc.variant;
@@ -318,5 +342,4 @@ radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
     return item;
 }
 
-std::string_view ImmediatePipeline::LightMode() const noexcept { return _mode; }
 }  // namespace luciora

@@ -79,7 +79,7 @@ MC_PHASE_TARGET PSMain(Pixel input) MC_PHASE_SEMANTIC {
     return mcFoggedFragment(input, input.color * ColorModulator);
 #elif EFFECT == LIGHTNING
 #if PHASE == TRANSMITTANCE
-    discard;
+    // Zero is the identity for both additive log-transmittance targets.
     return (OitBins)0;
 #else
     float4 color = input.color * ColorModulator * (1 - mcFogValue(input.fogDistance));

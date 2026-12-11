@@ -24,11 +24,6 @@ float4 PSMain(ScreenPixel input) : SV_Target0 {
         pixel = clamp((pixel * OutputSizes.xy) / OutputSizes.zw, int2(0, 0), OutputSizes.xy - 1);
     if (OutputRegion.x > 0) pixel.y = (OutputSizes.y > 0 ? OutputSizes.y : OutputRegion.x) - 1 - pixel.y;
     float4 color = SceneColor.Load(int3(pixel, 0));
-#ifdef LUCIORA_CROSSHAIR
-    float coverage = UiLayer.Load(int3(pixel, 0)).a;
-    if (coverage == 0) discard;
-    return float4(color.rgb * coverage, coverage);
-#endif
     if (OutputRegion.z == 0 && OutputRegion.y == 0) return color;
     float3 scRGB = (OutputRegion.y != 0 ? color.rgb : extended_srgb_to_linear(color.rgb)) * asfloat(OutputRegion.w);
 #ifdef LUCIORA_HDR_LAYERS

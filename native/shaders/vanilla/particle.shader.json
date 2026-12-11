@@ -8,9 +8,15 @@
       "lightMode": "luciora:vanilla_forward",
       "source": "vanilla/particle.hlsl",
       "stripRules": [
-        { "PHASE": "BOUNDS" },
-        { "PHASE": "TRANSMITTANCE" },
-        { "PHASE": "ACCUMULATE" }
+        {
+          "PHASE": "BOUNDS"
+        },
+        {
+          "PHASE": "TRANSMITTANCE"
+        },
+        {
+          "PHASE": "ACCUMULATE"
+        }
       ],
       "minecraftField": "required:minecraft:pipeline/particles_opaque"
     },
@@ -18,37 +24,158 @@
       "lightMode": "luciora:oit_bounds",
       "source": "vanilla/particle.hlsl",
       "stripRules": [
-        { "PHASE": "FORWARD" },
-        { "PHASE": "TRANSMITTANCE" },
-        { "PHASE": "ACCUMULATE" }
+        {
+          "PHASE": "FORWARD"
+        },
+        {
+          "PHASE": "TRANSMITTANCE"
+        },
+        {
+          "PHASE": "ACCUMULATE"
+        }
       ],
       "minecraftField": "required:minecraft:pipeline/oit_depth_bounds_particles_translucent"
     },
     {
       "lightMode": "luciora:oit_transmittance",
+      "pixelLocal": true,
       "source": "vanilla/particle.hlsl",
       "stripRules": [
-        { "PHASE": "FORWARD" },
-        { "PHASE": "BOUNDS" },
-        { "PHASE": "ACCUMULATE" }
+        {
+          "PHASE": "FORWARD"
+        },
+        {
+          "PHASE": "BOUNDS"
+        },
+        {
+          "PHASE": "ACCUMULATE"
+        }
       ],
       "minecraftField": "required:minecraft:pipeline/oit_transmittance_particles_translucent"
     },
     {
       "lightMode": "luciora:oit_accumulate",
+      "pixelLocal": true,
       "source": "vanilla/particle.hlsl",
       "stripRules": [
-        { "PHASE": "FORWARD" },
-        { "PHASE": "BOUNDS" },
-        { "PHASE": "TRANSMITTANCE" }
+        {
+          "PHASE": "FORWARD"
+        },
+        {
+          "PHASE": "BOUNDS"
+        },
+        {
+          "PHASE": "TRANSMITTANCE"
+        }
       ],
       "minecraftField": "required:minecraft:pipeline/oit_accumulate_particles_translucent"
+    },
+    {
+      "lightMode": "luciora:urp_forward",
+      "source": "vanilla/particle.hlsl",
+      "stripRules": [
+        {
+          "PHASE": "BOUNDS"
+        },
+        {
+          "PHASE": "TRANSMITTANCE"
+        },
+        {
+          "PHASE": "ACCUMULATE"
+        }
+      ],
+      "srgbTextures": [
+        "Sampler0",
+        "Sampler2"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_oit_bounds",
+      "source": "vanilla/particle.hlsl",
+      "stripRules": [
+        {
+          "PHASE": "FORWARD"
+        },
+        {
+          "PHASE": "TRANSMITTANCE"
+        },
+        {
+          "PHASE": "ACCUMULATE"
+        }
+      ],
+      "srgbTextures": [
+        "Sampler0"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_oit_transmittance",
+      "pixelLocal": true,
+      "source": "vanilla/particle.hlsl",
+      "stripRules": [
+        {
+          "PHASE": "FORWARD"
+        },
+        {
+          "PHASE": "BOUNDS"
+        },
+        {
+          "PHASE": "ACCUMULATE"
+        }
+      ],
+      "srgbTextures": [
+        "Sampler0"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_oit_accumulate",
+      "pixelLocal": true,
+      "source": "vanilla/particle.hlsl",
+      "stripRules": [
+        {
+          "PHASE": "FORWARD"
+        },
+        {
+          "PHASE": "BOUNDS"
+        },
+        {
+          "PHASE": "TRANSMITTANCE"
+        }
+      ],
+      "srgbTextures": [
+        "Sampler0",
+        "Sampler2"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
     }
   ],
   "minecraft": {
     "attributes": {
-      "IMMEDIATE": ["Position", "UV0", "Color", "UV2"],
-      "INSTANCED": ["CornerPos", "CornerUvMask", "InstPosScale", "InstRot", "InstUvRect", "InstColor", "InstUV2"]
+      "IMMEDIATE": [
+        "Position",
+        "UV0",
+        "Color",
+        "UV2"
+      ],
+      "INSTANCED": [
+        "CornerPos",
+        "CornerUvMask",
+        "InstPosScale",
+        "InstRot",
+        "InstUvRect",
+        "InstColor",
+        "InstUV2"
+      ]
     },
     "instanceMode": "particle"
   }

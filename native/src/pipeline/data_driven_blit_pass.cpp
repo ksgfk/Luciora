@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
-#include <tuple>
+#include <luciora/pipeline/kernel_pass.h>
 
 #include <radray/logger.h>
 #include <luciora/graph/frame_plan.h>
@@ -54,85 +54,6 @@ private:
     std::span<const radray::byte> _bytes;
 };
 
-struct BlitBinding {
-    radray::shader::ShaderBindingReference Reference{};
-    radray::RDGTextureHandle Texture;
-    radray::RDGBufferHandle Constants;
-    radray::gpu::SubresourceRange Range{0, 1, 0, 1, radray::gpu::TextureAspect::Color};
-};
-struct BlitGroup {
-    uint32_t Slot{};
-    radray::gpu::ShaderParameterSet* Set{};
-};
-struct BlitData {
-    const SrpShaderLibrary::FullscreenPass* Cached;
-    uint32_t Width, Height;
-    std::span<BlitBinding> Bindings;
-    std::span<BlitGroup> Groups;
-    radray::gpu::GraphicsPipelineState* Pipeline{};
-};
-
-// RDGBuilder::AddRasterPass requires a noexcept prepare callback; OOM in frame scratch terminates.
-bool PrepareBlit(BlitData& pass, radray::RDGPrepareContext& ctx) noexcept {  // NOLINT(bugprone-exception-escape)
-    const auto& layout = pass.Cached->Layout;
-    pass.Pipeline = pass.Cached->Pipeline;
-
-    size_t groupCount = 0;
-    auto pending = pass.Bindings;
-    std::pmr::vector<radray::TransientParameterBinding> values(&ctx.GetSlot().GetScratchMemoryResource());
-    while (!pending.empty()) {
-        uint32_t slot = pending.front().Reference.GroupSlot;
-        values.clear();
-        do {
-            auto& binding = pending.front();
-            uint32_t id = binding.Reference.BindingId;
-            if (binding.Texture.IsValid()) {
-                auto view = ctx.ResolveView(binding.Texture, {
-                                                                 .Dim = radray::gpu::TextureDimension::Dim2D,
-                                                                 .Range = binding.Range,
-                                                                 .Usage = radray::gpu::TextureViewUsage::Resource,
-                                                             });
-                if (!view) return false;
-                values.push_back({id, 0, view.Get()});
-            } else {
-                values.push_back(FrameConstantBinding(id, ctx.ResolveBuffer(binding.Constants)));
-            }
-            pending = pending.subspan(1);
-        } while (!pending.empty() && pending.front().Reference.GroupSlot == slot);
-        auto group = layout->GetGroupLayout(slot).Release();
-        if (!group) return false;
-        auto set = ctx.GetSlot().AcquireParameterSet(group, values);
-        if (!set) return false;
-        pass.Groups[groupCount++] = {slot, set.Get()};
-    }
-    pass.Groups = pass.Groups.first(groupCount);
-    return true;
-}
-
-bool RecordBlit(const BlitData& pass, radray::RDGRasterPassContext& ctx) noexcept {
-    auto& encoder = ctx.GetEncoder();
-    encoder.SetViewport({0, 0, float(pass.Width), float(pass.Height), 0, 1});
-    encoder.SetScissor({0, 0, pass.Width, pass.Height});
-    encoder.BindGraphicsPipelineState(pass.Pipeline);
-    for (auto& group : pass.Groups) encoder.BindShaderParameterSet(group.Slot, group.Set);
-    encoder.Draw(3, 1, 0, 0);
-    return encoder.IsValid();
-}
-
-void SortBindings(std::span<BlitBinding> bindings) {
-    std::sort(bindings.begin(), bindings.end(), [](const auto& a, const auto& b) {
-        return std::tie(a.Reference.GroupSlot, a.Reference.BindingId) < std::tie(b.Reference.GroupSlot, b.Reference.BindingId);
-    });
-}
-
-void DeclareReads(radray::RDGRasterPassBuilder& pass, std::span<const BlitBinding> bindings) {
-    for (const auto& binding : bindings) {
-        if (binding.Texture.IsValid())
-            pass.ReadTexture(binding.Texture);
-        else
-            pass.ReadBuffer(binding.Constants, radray::gpu::BufferState::CBuffer);
-    }
-}
 }  // namespace
 
 std::optional<DataDrivenBlitPass> DataDrivenBlitPass::Decode(std::span<const radray::byte> payload, lc_renderer* owner,
@@ -186,45 +107,35 @@ void DataDrivenBlitPass::AddPass(radray::RDGBuilder& graph, FrameTextureImports&
     if (!material) return;
     auto variant = material->FindVariant(_variant);
     if (!variant) return;
-    if (material->RenderState != "{}") return;
-    const auto* cached = library.Fullscreen(*material, *variant, _destination->Desc.Format);
-    if (!cached) {
-        RADRAY_ERR_LOG("Unsupported fullscreen pass interface for {} / {}", _shader, _mode);
-        return;
-    }
-    auto bindings = FrameArray<BlitBinding>(*_memory, cached->Bindings.size());
-    auto sources = FrameArray<const Input*>(*_memory, bindings.size());
+    auto bindings = FrameArray<KernelPass::Binding>(*_memory, _inputs.size());
     size_t used = 0;
     for (const auto& input : _inputs) {
-        const auto it = cached->Bindings.find(input.Name);
-        if (it == cached->Bindings.end()) continue;
-        const auto* loc = &it->second;
-        using Kind = radray::gpu::BindingKind;
-        if (used >= bindings.size() || loc->Count != 1 || loc->Kind != (input.Texture ? Kind::Texture : Kind::CBuffer) ||
+        const auto loc = material->Shader.Get()->FindBinding(input.Name);
+        if (!loc) continue;
+        using radray::gpu::BindingKind;
+        if (loc->Count != 1 || loc->Kind != (input.Texture ? BindingKind::Texture : BindingKind::CBuffer) ||
             (!input.Texture && input.Constants.size() < loc->BufferByteSize)) {
             RADRAY_ERR_LOG("Incompatible fullscreen binding {} in {}", input.Name, _shader);
             return;
         }
-        bindings[used].Reference = loc->Reference;
-        sources[used++] = &input;
-    }
-    if (used != bindings.size()) {
-        RADRAY_ERR_LOG("Missing active fullscreen binding in {} / {}", _shader, _mode);
-        return;
-    }
-    for (size_t i = 0; i < used; ++i) {
-        const auto& input = *sources[i];
+        auto& binding = bindings[used++];
+        binding.Name = input.Name;
         if (input.Texture) {
-            bindings[i].Texture = imports.Import(input.Texture);
+            binding.Texture = imports.Import(input.Texture);
+            binding.View = {.Dim = radray::gpu::TextureDimension::Dim2D, .Range = {0, 1, 0, 1, radray::gpu::TextureAspect::Color}};
         } else {
-            bindings[i].Constants = FrameConstantBuffer(graph, input.Constants, radray::DynamicBufferResidency::PreferDevice, cached->UniformAlignment);
+            binding.Buffer = FrameConstantBuffer(graph, input.Constants);
         }
     }
-    SortBindings(bindings);
-    auto dst = imports.Import(_destination);
-    auto pass = graph.AddRasterPass(_shader.empty() ? _mode : _shader, BlitData{cached, _destination->Desc.Width, _destination->Desc.Height, bindings, FrameArray<BlitGroup>(*_memory, used)}, RecordBlit, PrepareBlit);
-    DeclareReads(pass, bindings);
-    pass.WriteColor(0, dst, radray::gpu::LoadAction::Load, radray::gpu::StoreAction::Store);
+    auto kernel = KernelPass::Create(library, *material, *variant, bindings.first(used));
+    if (!kernel) return;
+    const auto dst = imports.Import(_destination);
+    const KernelPass::Target target{dst};
+    const radray::Rect area{0, 0, _destination->Desc.Width, _destination->Desc.Height};
+    if (!std::move(*kernel).AddFullscreenRaster(graph, _shader.empty() ? _mode : _shader, area, {&target, 1})) {
+        RADRAY_ERR_LOG("Unsupported fullscreen pass interface for {} / {}", _shader, _mode);
+        return;
+    }
     if (_destination->Texture) graph.MarkOutput(dst);
 }
 

@@ -27,10 +27,15 @@ struct CloudResult {
 
 [shader("pixel")]
 CloudResult PSMain(Pixel input) {
+#ifdef LUCIORA_URP
+    int3 pixel = int3(input.position.xy * ViewportRect.zw * OutputRect.xy, 0);
+#else
     int3 pixel = int3(input.position.xy, 0);
+#endif
     float4 color = InSampler.Load(pixel);
     if (color.a <= 0) discard;
     color.rgb /= color.a;
+    color = mcWorldColor(color);
     CloudResult output;
     output.depth = InDepthSampler.Load(pixel);
     input.position.z = output.depth;

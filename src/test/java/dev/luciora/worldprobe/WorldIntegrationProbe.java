@@ -6,27 +6,25 @@ import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
-import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.luciora.bridge.NativeModuleProbe;
 import dev.luciora.bridge.NativePlatform;
-import dev.luciora.bridge.NativeTexture;
-import dev.luciora.client.pipeline.WorldAttachment;
 import dev.luciora.client.pipeline.WorldFrameGraph;
 import dev.luciora.client.pipeline.WorldRenderQueue;
 import dev.luciora.client.pipeline.WorldViewState;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
-import java.util.EnumSet;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.CloudStatus;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.LoadingOverlay;
 import net.minecraft.client.model.geom.ModelLayers;
 import net.minecraft.client.model.monster.slime.SlimeModel;
 import net.minecraft.client.renderer.LevelTargetBundle;
@@ -49,8 +47,10 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
     private enum Scenario { WAIT,
                             CLASSIC,
                             LOCAL_OIT,
-                            SHARED_OIT,
+                            REPLACED_MAIN,
+                            SWITCH_URP,
                             URP,
+                            SWITCH_VANILLA,
                             RELOAD,
                             OVERRIDES,
                             DONE }
@@ -58,7 +58,6 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
                                IMMEDIATE,
                                SHADOW_INSTANCE }
 
-    private static final EnumSet<WorldAttachment> OIT = EnumSet.range(WorldAttachment.DEPTH_BOUNDS, WorldAttachment.WATER_MASK);
     private static final OitStage[] OIT_STAGES = OitStage.values();
     private static final AtomicIntegerArray compilerCalls = new AtomicIntegerArray(3);
     private static final List<ClassicDraw> CLASSIC_ORDER = List.of(ClassicDraw.ENTITY_INSTANCE, ClassicDraw.IMMEDIATE,
@@ -75,10 +74,17 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
         }
     };
     private static Scenario scenario = Scenario.WAIT;
+    private static int urpStep;
+    private static final String[] URP_CONFIGS = {
+        "{}",
+        "{\"translucencyMode\":\"tiled_oit\"}",
+        "{\"renderScale\":0.67,\"translucencyMode\":\"sorted_forward\",\"tonemapOperator\":\"aces\"}",
+        "{\"renderScale\":0.67,\"translucencyMode\":\"tiled_oit\",\"tonemapOperator\":\"neutral\"}"
+    };
     private static int worldNodes, oitCalls, externalBefore, externalWrites, externalReads;
     private static int logicalTerrainStages;
     private static int cloudStages;
-    private static boolean waterMask, localTargets, classicOrder;
+    private static boolean waterMask, waterInView, classicOrder;
     private static SlimeModel classicModel;
     private static RenderType classicMaterial;
     private static RenderTarget replacement;
@@ -134,34 +140,58 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
             case LOCAL_OIT -> {
                 if (worldNodes >= 900) {
                     require(waterMask, "OIT captured the boat water mask");
-                    require(localTargets, "OIT exposed all seven local attachments");
+                    require(waterInView, "OIT supplied the water mask flag");
                     require(cloudStages == (1 << OIT_STAGES.length) - 1, "OIT captured all cloud stages");
                 }
-                if (worldNodes < 4 || !waterMask || !localTargets || cloudStages != (1 << OIT_STAGES.length) - 1)
+                if (worldNodes < 4 || !waterMask || !waterInView || cloudStages != (1 << OIT_STAGES.length) - 1)
                     return;
                 require(oitCalls >= 4, "Vanilla executed OIT");
                 assertColdCompilerState();
-                scenario = Scenario.SHARED_OIT;
+                overlay = new CustomOverlayProbe(device);
+                scenario = Scenario.REPLACED_MAIN;
                 resetCounts();
             }
-            case SHARED_OIT -> {
+            case REPLACED_MAIN -> {
                 if (worldNodes < 4)
                     return;
                 require(externalBefore == worldNodes && externalWrites == worldNodes && externalReads == worldNodes, "external passes ran once per main node");
-                device.setActiveWorldRenderer("luciora:urp");
+                scenario = Scenario.SWITCH_URP;
+                reload = device.saveRenderPipeline("luciora:urp");
+                require(client.gui.overlay() instanceof LoadingOverlay, "pipeline switch opens the vanilla loading overlay");
+            }
+            case SWITCH_URP -> {
+                if (!reload.isDone())
+                    return;
+                reload.join();
+                require(device.supportsHdrPipeline(), "URP published during resource reload");
+                require(device.preferredRenderPipeline().equals("luciora:urp"), "video settings retain URP");
                 client.options.improvedTransparency().set(false);
-                overlay = new CustomOverlayProbe(device);
                 scenario = Scenario.URP;
                 resetCounts();
             }
             case URP -> {
                 if (worldNodes < 4)
                     return;
-                require(oitCalls == 0, "URP honored classic transparency");
-                require(externalReads == worldNodes, "CUSTOM overlay read back after each URP world node");
+                require((urpStep & 1) == 0 ? oitCalls == 0 : oitCalls == worldNodes, "URP collected the configured transparency path");
+                require(externalReads == worldNodes, "URP main read back after each world node");
+                if (++urpStep < URP_CONFIGS.length) {
+                    client.options.improvedTransparency().set(urpStep == 2);
+                    device.nativeRenderer().configureWorldRenderer("luciora:urp", URP_CONFIGS[urpStep]);
+                    resetCounts();
+                    return;
+                }
                 overlay.close();
                 replacement.destroyBuffers();
-                device.setActiveWorldRenderer("luciora:vanilla");
+                scenario = Scenario.SWITCH_VANILLA;
+                reload = device.saveRenderPipeline("luciora:vanilla");
+                require(client.gui.overlay() instanceof LoadingOverlay, "return to vanilla opens the loading overlay");
+            }
+            case SWITCH_VANILLA -> {
+                if (!reload.isDone())
+                    return;
+                reload.join();
+                require(!device.supportsHdrPipeline(), "vanilla restored during resource reload");
+                require(device.preferredRenderPipeline().equals("luciora:vanilla"), "video settings retain vanilla");
                 client.options.improvedTransparency().set(true);
                 scenario = Scenario.RELOAD;
                 reload = WorldResourceOverrides.enable(client);
@@ -177,9 +207,9 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
                 if (worldNodes < 4)
                     return;
                 require(logicalTerrainStages >= worldNodes, "terrain override used logical draw IDs in each world node");
-                require(externalReads == worldNodes, "read back the resource pack OIT composite marker");
+                require(externalReads == worldNodes, "read back the world after a terrain override");
                 Files.writeString(client.gameDirectory.toPath().resolve("world-integration.ok"),
-                                  "real LevelRenderer world nodes, classic instance/immediate/shadow/instance order and clouds, OIT boat water mask and all three cloud stages, 7 local OIT targets, external OIT consumer, replacement main, URP depth-tested CUSTOM overlay, GLSL terrain and OIT composite overrides");
+                                  "real LevelRenderer world nodes, classic instance/immediate/shadow/instance order and clouds, OIT boat water mask and all three cloud stages, replacement main and external reader, URP classic and tiled OIT at 1.0 and 0.67, GLSL filtering, live pipeline reload in both directions, GLSL terrain override");
                 scenario = Scenario.DONE;
                 client.stop();
             }
@@ -203,7 +233,7 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
         worldNodes = oitCalls = externalBefore = externalWrites = externalReads = 0;
         cloudStages = 0;
         waterMask = false;
-        localTargets = false;
+        waterInView = false;
     }
 
     private static void assertColdCompilerState() throws Throwable {
@@ -225,7 +255,7 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
     }
 
     public static void beforeClear(FrameGraphBuilder graph, LevelTargetBundle targets) {
-        if (scenario != Scenario.SHARED_OIT)
+        if (scenario != Scenario.REPLACED_MAIN)
             return;
         var pass = graph.addPass("probe: before world clear");
         var target = targets.main = pass.readsAndWrites(targets.main);
@@ -238,7 +268,7 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
     }
 
     public static void beforeMain(FrameGraphBuilder graph, LevelTargetBundle targets) {
-        if (scenario != Scenario.SHARED_OIT && scenario != Scenario.URP)
+        if (scenario != Scenario.REPLACED_MAIN && scenario != Scenario.URP)
             return;
         var original = targets.main;
         var base = Minecraft.getInstance().gameRenderer.mainRenderTarget();
@@ -253,12 +283,12 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
             var source = original.get();
             var destination = current.get();
             var encoder = RenderSystem.getDevice().createCommandEncoder();
-            if (scenario == Scenario.URP) {
-                encoder.clearColorAndDepthTextures(destination.getColorTexture(), new Vector4f(1, 0, 1, 1), destination.getDepthTexture(), 0.9);
-            } else {
+            if (scenario == Scenario.REPLACED_MAIN) {
                 require(externalBefore == externalWrites + 1, "pre-world pass executed before the mid-world target copy");
                 encoder.copyTextureToTexture(source.getColorTexture(), destination.getColorTexture(), 0, 0, 0, 0, 0, source.width, source.height);
                 encoder.copyTextureToTexture(source.getDepthTexture(), destination.getDepthTexture(), 0, 0, 0, 0, 0, source.width, source.height);
+            } else {
+                encoder.clearColorAndDepthTextures(destination.getColorTexture(), new Vector4f(1, 0, 1, 1), destination.getDepthTexture(), 0.9);
             }
             encoder.submit();
             ++externalWrites;
@@ -274,26 +304,24 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
             after.executes(() -> {
                 if (scenario == Scenario.URP) {
                     require(main.get() == replacement, "external reader observes the URP main version");
-                    overlay.verify(main.get());
+                    overlay.verifySkipped(main.get());
                 } else {
                     var device = (LucioraGpuDevice)RenderSystem.getDevice();
-                    CustomOverlayProbe.verifyPixels(device, main.get(), 0xffff00ff, 0xffff00ff, "resource pack OIT composite painted the main target");
+                    CustomOverlayProbe.verifyScene(device, main.get());
                 }
                 ++externalReads;
             });
             return;
         }
-        if (scenario != Scenario.SHARED_OIT)
+        if (scenario != Scenario.REPLACED_MAIN)
             return;
         var main = targets.main;
-        var coefficient = targets.transmittance.getFirst();
-        var after = graph.addPass("probe: read shared OIT");
+        var after = graph.addPass("probe: read replacement main");
         after.reads(main);
-        after.reads(coefficient);
         after.disableCulling();
         after.executes(() -> {
             require(main.get() == replacement, "external reader observes the replacement main version");
-            require(!isLocal(coefficient.get().getColorTexture()), "external reader owns a physical OIT target");
+            overlay.verify(main.get());
             ++externalReads;
         });
     }
@@ -303,7 +331,7 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
     }
 
     public static void drawCustomGeometry() {
-        if (scenario == Scenario.URP)
+        if (scenario == Scenario.URP || scenario == Scenario.REPLACED_MAIN)
             overlay.draw();
     }
 
@@ -342,6 +370,7 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
         if (classicDraws.size() == CLASSIC_ORDER.size())
             classicDraws.removeFirst();
         classicDraws.addLast(draw);
+        classicOrder |= CLASSIC_ORDER.equals(List.copyOf(classicDraws));
     }
 
     public static void capturedDraw(int queue, int kind) {
@@ -363,36 +392,29 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
         }
     }
 
-    public static void world(RenderPassDescriptor main, Map<WorldAttachment, GpuTexture> attachments, WorldViewState view, int flags) {
-        if ((flags & WorldFrameGraph.MAIN) == 0 || scenario == Scenario.WAIT || scenario == Scenario.RELOAD || scenario == Scenario.DONE)
+    public static void world(RenderPassDescriptor main, WorldViewState view, int flags) {
+        if ((flags & WorldFrameGraph.MAIN) == 0 || scenario == Scenario.WAIT || scenario == Scenario.SWITCH_URP || scenario == Scenario.SWITCH_VANILLA || scenario == Scenario.RELOAD || scenario == Scenario.DONE)
             return;
         require(view != null, "world supplies the current PerView snapshot");
+        var snapshot = MemorySegment.ofArray(new byte[WorldViewState.BYTES]);
+        view.writeTo(snapshot);
+        int viewFlags = snapshot.get(ValueLayout.JAVA_INT_UNALIGNED, 204);
         ++worldNodes;
-        if (scenario == Scenario.CLASSIC || scenario == Scenario.URP) {
-            require(attachments.keySet().stream().noneMatch(OIT::contains), "classic world did not prepare OIT attachments");
-            if (scenario == Scenario.CLASSIC) {
-                classicOrder |= CLASSIC_ORDER.equals(List.copyOf(classicDraws));
-                classicDraws.clear();
-            }
-            if (scenario == Scenario.URP)
-                require(main.attachments().get(main.layout().subpass(0).colorAttachments().getByte(0)).textureView().texture() == replacement.getColorTexture(), "URP uses the external main target");
+        if (scenario == Scenario.CLASSIC) {
+            require((viewFlags & 2) == 0, "classic transparency selected in the world snapshot");
+            classicDraws.clear();
             return;
         }
-        for (var role : EnumSet.range(WorldAttachment.DEPTH_BOUNDS, WorldAttachment.ACCUMULATION))
-            require(attachments.containsKey(role), "missing OIT target " + role);
-        attachments.forEach((role, texture) -> {
-            if (OIT.contains(role))
-                require(isLocal(texture) == (scenario != Scenario.SHARED_OIT || role != WorldAttachment.TRANSMITTANCE_0),
-                        "physical allocation for " + role);
-        });
+        if (scenario == Scenario.URP) {
+            require(((viewFlags & 2) != 0) == ((urpStep & 1) != 0), "URP selected transparency before extraction");
+            require(main.attachments().get(main.layout().subpass(0).colorAttachments().getByte(0)).textureView().texture() == replacement.getColorTexture(), "URP uses the external main target");
+            return;
+        }
+        require((viewFlags & 2) != 0, "OIT enabled in the world snapshot");
         if (scenario == Scenario.LOCAL_OIT)
-            localTargets |= attachments.keySet().containsAll(OIT);
-        if (scenario == Scenario.SHARED_OIT)
+            waterInView |= (viewFlags & 4) != 0;
+        if (scenario == Scenario.REPLACED_MAIN)
             require(main.attachments().get(main.layout().subpass(0).colorAttachments().getByte(0)).textureView().texture() == replacement.getColorTexture(), "main snapshot uses the external target");
-    }
-
-    private static boolean isLocal(GpuTexture texture) {
-        return texture instanceof NativeTexture nativeTexture && (nativeTexture.flags() & NativeTexture.FRAME_LOCAL) != 0;
     }
 
     static void require(boolean condition, String message) {

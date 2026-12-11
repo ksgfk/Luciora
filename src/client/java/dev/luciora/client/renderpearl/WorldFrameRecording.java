@@ -6,21 +6,19 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
-import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
 import dev.luciora.bridge.NativeRenderer;
 import dev.luciora.bridge.NativeTexture;
+import org.joml.Matrix4fc;
 import java.lang.foreign.MemorySegment;
-import java.util.Map;
 
 /** Stores descriptor offsets while the batch can grow. Resolves them once before handing the batch to native. */
 final class WorldFrameRecording implements AutoCloseable {
-    private static final int DRAW_BYTES = 72, INSTANCE_BYTES = 88, ITEM_BYTES = 16, TERRAIN_BYTES = 280;
-    private static final int HELPER = 200, VIEW = 392, TERRAIN = 400, DRAWS = 408, INSTANCES = 416, ITEMS = 424;
-    private static final int COUNTS = 432;
+    private static final int DRAW_BYTES = 72, INSTANCE_BYTES = 88, ITEM_BYTES = 32, TERRAIN_BYTES = 456;
+    private static final int VIEW = 72, HAND_PROJECTION = 80, TERRAIN = 144, DRAWS = 152, INSTANCES = 160, ITEMS = 168;
+    private static final int COUNTS = 176;
     private static final int BINDING_BYTES = 48;
-    private static final int HELPER_COUNT = 6;
     private static final int FRAME_BYTES = NativeRenderer.WORLD_FRAME_BYTES;
 
     private final CommandTape.Stream frames = new CommandTape.Stream(FRAME_BYTES);
@@ -30,13 +28,13 @@ final class WorldFrameRecording implements AutoCloseable {
     private final CommandTape.Stream payload = new CommandTape.Stream(8192);
     private final CommandTape.Stream terrain = new CommandTape.Stream(TERRAIN_BYTES);
     private MemorySegment frame;
+    private WorldFrameData lastView;
     private int viewIndex, queue;
     private long drawStart, instanceStart, itemStart;
     private long frameStart, terrainStart, payloadStart;
     private long savedPayload, savedDraws, savedInstances, savedItems;
-    private int savedHelper;
 
-    void begin(CommandTape tape, RenderPassDescriptor main, Map<? extends WorldFrameData.Attachment, GpuTexture> attachments, WorldFrameData view, int flags) {
+    void begin(CommandTape tape, RenderPassDescriptor main, GpuTextureView outline, WorldFrameData view, int flags) {
         if (frame != null)
             throw new IllegalStateException("A world frame is already open");
         var subpass = main.layout().subpass(0);
@@ -56,19 +54,46 @@ final class WorldFrameRecording implements AutoCloseable {
         rectangle(descriptor, 8, area.x(), area.y(), area.width(), area.height());
         writeTarget(tape, descriptor, 24, main.attachments().get(subpass.colorAttachments().getByte(0)).textureView());
         writeTarget(tape, descriptor, 40, main.attachments().get(subpass.depthStencilAttachment()).textureView());
-        for (var entry : attachments.entrySet()) {
-            if (!(entry.getValue() instanceof NativeTexture texture) || (texture.flags() & NativeTexture.ATTACHMENT) == 0 ||
-                texture.arrayLayers() != 1 || texture.getFormat().hasDepthAspect() != entry.getKey().depth())
-                throw new IllegalArgumentException("Invalid world attachment " + entry.getKey());
-            tape.validateTexture(texture);
-            tape.retain(texture);
-            descriptor.set(JAVA_LONG, 56 + 16L * entry.getKey().ordinal(), texture.handle());
-        }
+        if (outline != null)
+            writeTarget(tape, descriptor, 56, outline);
+        lastView = view;
         if (view != null) {
             encodeOffset(descriptor, VIEW, payload.position());
             view.writeTo(payload.append(WorldFrameData.BYTES));
         }
         viewIndex = -1;
+    }
+
+    private boolean matchesTarget(MemorySegment previous, int offset, GpuTextureView target) {
+        return target != null && !target.isClosed() && target.texture() instanceof NativeTexture texture &&
+            previous.get(JAVA_LONG, offset) == texture.viewHandle() && previous.get(JAVA_INT, offset + 8) == target.baseMipLevel();
+    }
+
+    boolean beginViewModel(CommandTape tape, RenderPassDescriptor main, Matrix4fc projection, boolean adjacent) {
+        var subpass = main.layout().subpass(0);
+        var area = main.renderArea();
+        if (subpass.colorAttachments().size() != 1 || subpass.depthStencilAttachment() < 0)
+            throw new IllegalArgumentException("View model requires color and depth");
+        boolean same = false;
+        if (frames.position() > 0) {
+            var previous = frames.slice(frames.position() - FRAME_BYTES, FRAME_BYTES);
+            same = (previous.get(JAVA_INT, 4) & (WorldFrameData.MAIN | WorldFrameData.HAS_VIEW_MODEL)) != 0 &&
+                matchesTarget(previous, 24, main.attachments().get(subpass.colorAttachments().getByte(0)).textureView()) &&
+                matchesTarget(previous, 40, main.attachments().get(subpass.depthStencilAttachment()).textureView()) &&
+                previous.get(JAVA_INT, 8) == area.x() && previous.get(JAVA_INT, 12) == area.y() &&
+                previous.get(JAVA_INT, 16) == area.width() && previous.get(JAVA_INT, 20) == area.height();
+            if (same && adjacent)
+                frame = previous;
+        }
+        // An intervening post pass or readback is an ordering boundary. Its successor gets a separate ExecuteWorld.
+        boolean resumed = frame != null;
+        if (!resumed)
+            begin(tape, main, null, same ? lastView : null, WorldFrameData.HAS_VIEW_MODEL);
+        frame.set(JAVA_INT, 4, frame.get(JAVA_INT, 4) | WorldFrameData.HAS_VIEW_MODEL);
+        for (int column = 0; column < 4; ++column)
+            for (int row = 0; row < 4; ++row)
+                frame.set(JAVA_FLOAT, HAND_PROJECTION + 4L * (column * 4 + row), projection.get(column, row));
+        return resumed;
     }
 
     void cancel() {
@@ -94,11 +119,27 @@ final class WorldFrameRecording implements AutoCloseable {
     boolean active() {
         return frame != null;
     }
+    private int viewportX, viewportY, viewportWidth, viewportHeight;
+
+    void viewport(int x, int y, int width, int height) {
+        viewportX = x;
+        viewportY = y;
+        viewportWidth = width;
+        viewportHeight = height;
+    }
+
+    private void writeViewport(MemorySegment entry, long offset) {
+        rectangle(entry, offset, viewportX, viewportY, viewportWidth, viewportHeight);
+    }
+
     void beginStage() {
+        viewport(0, 0, 0, 0);
         queue = 210;
     }
     void queue(int value) {
-        queue = value;
+        // The hand also uses FeatureRenderDispatcher. Its solid and translucent draws share one depth domain.
+        if (queue != WorldFrameData.VIEW_MODEL_QUEUE)
+            queue = value;
     }
 
     void checkpoint() {
@@ -106,7 +147,6 @@ final class WorldFrameRecording implements AutoCloseable {
         savedDraws = draws.position();
         savedInstances = instances.position();
         savedItems = items.position();
-        savedHelper = -1;
     }
 
     void rollback() {
@@ -114,22 +154,10 @@ final class WorldFrameRecording implements AutoCloseable {
         draws.truncate(savedDraws);
         instances.truncate(savedInstances);
         items.truncate(savedItems);
-        if (savedHelper >= 0)
-            frame.asSlice(HELPER + 32L * savedHelper, 32).fill((byte)0);
     }
 
     MemorySegment draw(LucioraPipeline pipeline, int kind, int count, int instanceCount, int first, int firstInstance, int baseVertex,
                        int x, int y, int width, int height, int bindings, byte[] push, int pushBytes) {
-        if (pipeline.worldHelper >= 0) {
-            if (kind != 0 || count != 3 || instanceCount != 1 || first != 0 || firstInstance != 0)
-                throw new IllegalArgumentException("Invalid world fullscreen draw");
-            var descriptor = frame.asSlice(HELPER + 32L * pipeline.worldHelper, 32);
-            if (descriptor.get(JAVA_LONG, 0) != 0)
-                throw new IllegalStateException("A world fullscreen helper was captured twice");
-            savedHelper = pipeline.worldHelper;
-            descriptor.set(JAVA_LONG, 0, pipeline.handle);
-            return allocateBindings(descriptor, 8, bindings, 0, push, pushBytes);
-        }
         int index = Math.toIntExact((draws.position() - drawStart) / DRAW_BYTES);
         var descriptor = draws.append(DRAW_BYTES);
         descriptor.set(JAVA_LONG, 0, pipeline.handle);
@@ -167,7 +195,7 @@ final class WorldFrameRecording implements AutoCloseable {
     }
 
     MemorySegment terrain(CommandTape tape, int view, int stage, int x, int y, int width, int height,
-                          TextureViewAndSampler atlas, TextureViewAndSampler light, LucioraPipeline pipeline) {
+                          TextureViewAndSampler atlas, TextureViewAndSampler light, LucioraPipeline pipeline, byte[] push, int pushBytes) {
         if (stage < 0 || stage >= 6)
             throw new IllegalArgumentException("Invalid world terrain stage " + stage);
         if (viewIndex == -1) {
@@ -177,22 +205,24 @@ final class WorldFrameRecording implements AutoCloseable {
             writeSampler(tape, descriptor, 0, atlas);
             writeSampler(tape, descriptor, 32, light);
             descriptor.set(JAVA_INT, 256, view);
-            rectangle(descriptor, 264, x, y, width, height);
             viewIndex = view;
         } else if (view != viewIndex) {
             throw new IllegalArgumentException("A world frame can have one retained terrain view");
         }
         var world = terrain.slice(terrain.position() - TERRAIN_BYTES, TERRAIN_BYTES);
+        rectangle(world, 264L + 16L * stage, x, y, width, height);
+        writeViewport(world, 360L + 16L * stage);
         world.set(JAVA_INT, 260, world.get(JAVA_INT, 260) | 1 << stage);
         if (pipeline == null)
             return MemorySegment.NULL;
         var descriptor = world.asSlice(64L + 32L * stage, 32);
         descriptor.set(JAVA_LONG, 0, pipeline.instancedHandle);
-        return allocateBindings(descriptor, 8, pipeline.instancedRoutes.size(), 0, null, 0);
+        return allocateBindings(descriptor, 8, pipeline.instancedRoutes.size(), 0, push, pushBytes);
     }
 
     private void addItem(int kind, int index, ShaderOrigins.Kind origin) {
         var entry = items.append(ITEM_BYTES);
+        writeViewport(entry, 16);
         entry.set(JAVA_INT, 0, kind);
         entry.set(JAVA_INT, 4, index);
         entry.set(JAVA_INT, 8, queue);
@@ -236,8 +266,6 @@ final class WorldFrameRecording implements AutoCloseable {
                 fixBindings(terrainTable, at + 72L + 32L * stage, data);
         }
         for (long at = 0; at < worlds.byteSize(); at += FRAME_BYTES) {
-            for (int i = 0; i < HELPER_COUNT; ++i)
-                fixBindings(worlds, at + HELPER + 8L + 32L * i, data);
             address(worlds, at + VIEW, data);
             address(worlds, at + TERRAIN, terrainTable);
             address(worlds, at + DRAWS, drawTable);
@@ -284,14 +312,14 @@ final class WorldFrameRecording implements AutoCloseable {
             throw new IllegalArgumentException("Invalid world target");
         tape.validateTexture(texture);
         tape.retain(texture);
-        desc.set(JAVA_LONG, at, texture.handle());
+        desc.set(JAVA_LONG, at, texture.viewHandle());
         desc.set(JAVA_INT, at + 8, view.baseMipLevel());
     }
 
     private static void writeSampler(CommandTape tape, MemorySegment descriptor, int at, TextureViewAndSampler pair) {
         var image = (NativeTexture)pair.view().texture();
         tape.retain(image);
-        descriptor.set(JAVA_LONG, at, image.handle());
+        descriptor.set(JAVA_LONG, at, image.viewHandle());
         descriptor.set(JAVA_INT, at + 8, pair.view().baseMipLevel());
         descriptor.set(JAVA_INT, at + 12, pair.view().mipLevels());
         descriptor.set(JAVA_FLOAT, at + 16, (float)pair.sampler().getMaxLod().orElse(1000));
@@ -306,6 +334,7 @@ final class WorldFrameRecording implements AutoCloseable {
     void reset() {
         frame = null;
         frames.reset();
+        lastView = null;
         draws.reset();
         instances.reset();
         items.reset();

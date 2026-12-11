@@ -5,22 +5,17 @@ import subprocess
 import tempfile
 
 from host_platform import supported_backends
-from benchmark import ROOT, gradle_command, process_options
+from benchmark import ROOT, confirmed_backends, gradle_command, process_options
 
 
 def check_log(log):
-    ready = set()
-    problems = []
-    with log.open(encoding='utf-8', errors='replace') as stream:
-        for line in stream:
-            device = re.search(r'DeviceContext: ready backend=(D3D12|Vulkan) .*RHI validation=true driver validation=true', line)
-            if device:
-                ready.add(device.group(1))
-            if re.search(r'^\[[\d :.\-]+\]\[(?:warning|error|critical)\]', line):
-                problems.append(line.strip())
+    native_log = log.read_text(encoding='utf-8', errors='replace')
+    ready = confirmed_backends(native_log, validation=True)
+    problems = [line.strip() for line in native_log.splitlines()
+                if re.match(r'^\[[\d :.\-]+\]\[(?:warning|error|critical)\]', line)]
     if problems:
         raise RuntimeError(f'{len(problems)} native warnings or errors in {log}\n' + '\n'.join(problems[:8]))
-    if {name.lower() for name in ready} != set(supported_backends()):
+    if ready != set(supported_backends()):
         raise RuntimeError(f'Missing validated device sessions in {log}: observed {sorted(ready)}')
 
 

@@ -3,6 +3,7 @@
   "tags": { "luciora:draw_bases": "d3d12" },
   "passes": [{
     "lightMode": "luciora:immediate",
+    "pixelLocal": true,
     "source": "vanilla/oit_fullscreen.hlsl",
     "minecraftVariants": {
       "OPERATION=BLIT_COLOR": "BLIT_DEPTH_BOUNDS",

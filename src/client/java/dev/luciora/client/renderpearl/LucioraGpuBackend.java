@@ -72,6 +72,7 @@ public final class LucioraGpuBackend implements GpuBackend {
             var renderer = runtime.createRenderer(BuiltinShaderPack.load(), config.terrainSubmission());
             try {
                 renderer.setActiveWorldRenderer(config.renderPipeline());
+                renderer.configureWorldRenderer(config.renderPipeline(), config.rendererConfig(config.renderPipeline()));
                 return new LucioraGpuDevice(runtime, renderer, options.useLabels(), FabricLoader.getInstance().getGameDir(), worldResources, config);
             } catch (RuntimeException | Error failure) {
                 renderer.close();

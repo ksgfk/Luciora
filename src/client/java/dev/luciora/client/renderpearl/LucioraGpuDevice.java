@@ -2,7 +2,6 @@ package dev.luciora.client.renderpearl;
 
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.ShaderSource;
-import com.mojang.blaze3d.resource.RenderTargetDescriptor;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
@@ -32,27 +31,28 @@ import com.mojang.renderpearl.util.TextureViewAndSampler;
 import dev.luciora.bridge.NativeBuffer;
 import dev.luciora.bridge.NativeEnvironment;
 import dev.luciora.bridge.NativeRenderer;
+import dev.luciora.bridge.NativeTexture;
 import dev.luciora.bridge.NativeRuntime;
 import dev.luciora.bridge.NativeShaderPack;
 import dev.luciora.client.config.LucioraConfig;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
+import org.joml.Matrix4fc;
 import org.slf4j.LoggerFactory;
 public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
-    public static final ScopedValue<Boolean> VIEW_MODEL = ScopedValue.newInstance();
+    public static final ScopedValue<Matrix4fc> VIEW_MODEL_PROJECTION = ScopedValue.newInstance();
     private final LucioraGpuDeviceBackend backend;
     private final FrontendGpuDevice frontend;
     private final LucioraPrograms programs;
@@ -68,7 +68,16 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     }
 
     void publishShaderReload(ShaderOrigins.Reload reload) {
+        var previous = activePacks;
+        String previousPipeline = activeRenderPipeline;
         replaceShaderPacks(reload.packs());
+        try {
+            applyWorldRenderer(preferredRenderPipeline);
+        } catch (RuntimeException failure) {
+            replaceShaderPacks(previous);
+            applyWorldRenderer(previousPipeline);
+            throw failure;
+        }
         compiledPipelines = reload.pipelines();
         refreshTerrainIds();
     }
@@ -95,9 +104,56 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     }
 
     private final Path gameDirectory;
-    private final String startupRenderPipeline;
+    private final LucioraConfig config;
+    private String activeRenderPipeline;
     private boolean hdrPipeline;
     private LucioraConfig.HdrSettings hdr;
+
+    private GpuTextureView uiTarget;
+    record UiLayer(GpuTextureView mirror, GpuTextureView target) {}
+    static final ScopedValue<UiLayer> UI_LAYER = ScopedValue.newInstance();
+
+    public boolean isHdrDisplayActive() {
+        return hdrPipeline && hdr.mode() != LucioraConfig.HdrMode.OFF && nativeRenderer().displayStatus().outputMode() != 0;
+    }
+
+    public void renderHdrUi(GpuTextureView main, Runnable render) {
+        int width = main.getWidth(0), height = main.getHeight(0);
+        if (uiTarget == null || uiTarget.getWidth(0) != width || uiTarget.getHeight(0) != height) {
+            releaseFrameTargets();
+            var image = createTexture("Luciora UI", GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT,
+                                      GpuFormat.RGBA8_UNORM, width, height, 1, 1);
+            try {
+                uiTarget = createTextureView(image);
+            } catch (RuntimeException | Error failure) {
+                image.close();
+                throw failure;
+            }
+        }
+        var layer = new UiLayer(main, uiTarget);
+        clearUi(layer);
+        ScopedValue.where(UI_LAYER, layer).run(render);
+        currentBatch().compositeUi(layer);
+    }
+
+    public void processUiEffect(Runnable effect) {
+        var layer = UI_LAYER.isBound() ? UI_LAYER.get() : null;
+        if (layer == null) {
+            effect.run();
+            return;
+        }
+        // A full-screen effect reads the world and the HUD, then replaces the main image.
+        // Keep its writes on the mirror and start a fresh layer for the menu.
+        currentBatch().compositeUi(layer);
+        ScopedValue.where(UI_LAYER, null).run(effect);
+        clearUi(layer);
+    }
+
+    private void clearUi(UiLayer layer) {
+        var target = layer.target();
+        var region = new CommandTape.Region((NativeTexture)target.texture(), 0, 0, 0, 0, target.getWidth(0), target.getHeight(0));
+        currentBatch().clearColor(region, 0, 0, 0, 0);
+    }
 
     public boolean supportsHdrPipeline() {
         return hdrPipeline;
@@ -130,11 +186,21 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     public String preferredRenderPipeline() {
         return preferredRenderPipeline;
     }
-    public boolean isRenderPipelineRestartRequired() {
-        return !preferredRenderPipeline.equals(startupRenderPipeline);
-    }
-    public void saveRenderPipeline(String pipeline) throws IOException {
+    public CompletableFuture<Void> saveRenderPipeline(String pipeline) throws IOException {
+        if (preferredRenderPipeline.equals(pipeline))
+            return CompletableFuture.completedFuture(null);
         preferredRenderPipeline = LucioraConfig.saveRenderPipeline(gameDirectory, pipeline);
+        return Minecraft.getInstance().reloadResourcePacks().whenComplete((ignored, failure) -> {
+            if (failure != null && preferredRenderPipeline.equals(pipeline)) {
+                preferredRenderPipeline = activeRenderPipeline;
+                try {
+                    LucioraConfig.saveRenderPipeline(gameDirectory, activeRenderPipeline);
+                } catch (IOException error) {
+                    failure.addSuppressed(error);
+                }
+                LoggerFactory.getLogger("luciora").warn("Cannot reload render pipeline {}", pipeline, failure);
+            }
+        });
     }
     public LucioraConfig.PresentationLatency presentationLatency() {
         return backend.latency;
@@ -150,46 +216,46 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         if (backend.activeSurface != null)
             backend.activeSurface.updatePresentationPolicy();
     }
-    private final Map<String, WorldFrameTarget> frameTargets = new HashMap<>();
-
-    public WorldFrameTarget frameTarget(String name, RenderTargetDescriptor descriptor) {
-        backend.renderer.checkOpen();
-        var previous = frameTargets.get(name);
-        if (previous != null && previous.matches(descriptor))
-            return previous;
-        var target = new WorldFrameTarget(name, descriptor, this);
-        frameTargets.put(name, target);
-        if (previous != null)
-            previous.release();
-        return target;
-    }
     private IdentityHashMap<RenderPipeline, Set<LucioraPipeline>> compiledPipelines = new IdentityHashMap<>();
     public CommandTape currentBatch() {
         return backend.encoder.tape();
     }
 
-    public void recordWorldNode(RenderPassDescriptor main, Map<? extends WorldFrameData.Attachment, GpuTexture> attachments, WorldFrameData view,
+    public void recordWorldNode(RenderPassDescriptor main, GpuTextureView outline, WorldFrameData view,
                                 int flags, Runnable stages) {
-        backend.encoder.recordWorldNode(main, attachments, view, flags, stages);
+        backend.encoder.recordWorldNode(main, outline, view, flags, stages);
     }
 
     public RenderPassDescriptor activeWorldMain() {
         return backend.encoder.activeWorldMain();
     }
 
+    public static final ScopedValue<Boolean> WORLD_STAGE = ScopedValue.newInstance();
+
     public RenderPass openWorldStage() {
         return openWorldStage(backend.encoder.activeWorldMain());
     }
 
     public RenderPass openWorldStage(RenderPassDescriptor target) {
-        return encoder.createRenderPass(target);
+        return ScopedValue.where(WORLD_STAGE, true).call(() -> encoder.createRenderPass(target));
     }
     public NativeRenderer nativeRenderer() {
         return backend.renderer;
     }
     public void setActiveWorldRenderer(String id) {
         encoder.submit();
+        applyWorldRenderer(id);
+        preferredRenderPipeline = id;
+    }
+    private void applyWorldRenderer(String id) {
         backend.renderer.setActiveWorldRenderer(id);
+        try {
+            backend.renderer.configureWorldRenderer(id, config.rendererConfig(id));
+        } catch (RuntimeException failure) {
+            backend.renderer.setActiveWorldRenderer(activeRenderPipeline);
+            throw failure;
+        }
+        activeRenderPipeline = id;
         hdrPipeline = "luciora:urp".equals(id);
     }
     public NativeEnvironment.Backend backend() {
@@ -230,8 +296,11 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         return terrain.capture(level, backend.renderer, currentBatch(), needsTerrainIds);
     }
     public static boolean hasResidentTerrain(CompiledRenderPipeline compiled) {
+        return supportsInstanced(compiled, "terrain");
+    }
+    public static boolean supportsInstanced(CompiledRenderPipeline compiled, String mode) {
         return compiled instanceof FrontendRenderPipeline frontend &&
-            frontend.backendRenderPipeline() instanceof LucioraPipeline pipeline && pipeline.supportsInstanced("terrain");
+            frontend.backendRenderPipeline() instanceof LucioraPipeline pipeline && pipeline.supportsInstanced(mode);
     }
     public static void recordTerrainStage(RenderPass pass, CommandTape.TerrainView view, int stage,
                                           TextureViewAndSampler atlas, TextureViewAndSampler light,
@@ -251,9 +320,10 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory,
                      Supplier<WorldResources> worldResources, LucioraConfig config) {
         this.gameDirectory = gameDirectory;
-        startupRenderPipeline = config.renderPipeline();
-        hdrPipeline = "luciora:urp".equals(startupRenderPipeline);
-        preferredRenderPipeline = startupRenderPipeline;
+        this.config = config;
+        activeRenderPipeline = config.renderPipeline();
+        hdrPipeline = "luciora:urp".equals(activeRenderPipeline);
+        preferredRenderPipeline = activeRenderPipeline;
         activePacks = ShaderPackReloader.Snapshot.of(List.of(renderer.initialSrpPack()));
         programs = new LucioraPrograms(gameDirectory, runtime.environment(), activePacks);
         shaderPacks = new ShaderPackResources(runtime.environment(), gameDirectory);
@@ -264,7 +334,8 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         encoder = new FrontendCommandEncoder(null, frontend, backend.encoder) {
             @Override
             public RenderPass createRenderPass(RenderPassDescriptor descriptor) {
-                CommandTape.validatePass(descriptor);
+                if (!WORLD_STAGE.orElse(false) || activeWorldMain() == null)
+                    CommandTape.validatePass(descriptor);
                 return super.createRenderPass(descriptor);
             }
             @Override
@@ -423,8 +494,12 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         releaseFrameTargets();
     }
     private void releaseFrameTargets() {
-        frameTargets.values().forEach(WorldFrameTarget::release);
-        frameTargets.clear();
+        if (uiTarget != null) {
+            var image = uiTarget.texture();
+            uiTarget.close();
+            image.close();
+            uiTarget = null;
+        }
     }
     @Override
     public void close() {

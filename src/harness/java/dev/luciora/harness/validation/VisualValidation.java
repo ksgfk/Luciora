@@ -399,6 +399,15 @@ public final class VisualValidation {
                         entities.forEach(Entity::discard);
                     }
                     if (scene.has("commands")) {
+                        // Commands can target the camera before the player has left the previous scene.
+                        if (scene.has("camera")) {
+                            var view = scene.getAsJsonObject("camera");
+                            int cx = (int)Math.floor(number(view, "x") / 16);
+                            int cz = (int)Math.floor(number(view, "z") / 16);
+                            for (int x = cx - 1; x <= cx + 1; ++x)
+                                for (int z = cz - 1; z <= cz + 1; ++z)
+                                    player.level().getChunk(x, z);
+                        }
                         for (var command : scene.getAsJsonArray("commands")) {
                             var failure = new AtomicBoolean();
                             server.getCommands().performPrefixedCommand(source.withCallback((ok, result) -> {

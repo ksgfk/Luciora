@@ -86,6 +86,7 @@ public final class NativeFrameBuffer implements AutoCloseable {
     public static final int LAYOUT_FLAG_ORDERED_RANGES = 4;
     public static final int LAYOUT_FLAG_COMPACT_POSITION = 8;
     public static final int LAYOUT_FLAG_CUTOUT_FACES = 16;
+    public static final int LAYOUT_FLAG_PACKED = 32;
 
     private final boolean pooledTerrain;
     public NativeFrameBuffer() {
@@ -211,7 +212,7 @@ public final class NativeFrameBuffer implements AutoCloseable {
     }
     public void meshDirect(long id, MemorySegment nativeVertices, int vertexCount, int layer, Object owner,
                            int[] groupQuadCounts, int layoutFlags, float[] minBounds, float[] maxBounds, byte[] wireframeGroups) {
-        long bytes = vertexCount * ((layoutFlags & LAYOUT_FLAG_COMPACT_POSITION) != 0 ? 24L : 28L);
+        long bytes = (layoutFlags & LAYOUT_FLAG_PACKED) != 0 ? nativeVertices.byteSize() : vertexCount * ((layoutFlags & LAYOUT_FLAG_COMPACT_POSITION) != 0 ? 24L : 28L);
         if (nativeVertices == null || !nativeVertices.isNative() || nativeVertices.byteSize() < bytes)
             throw new IllegalArgumentException("Direct terrain vertex storage is smaller than the mesh layout requires");
         meshRecord(id, own(nativeVertices, bytes), vertexCount, layer, groupQuadCounts, layoutFlags, minBounds, maxBounds, wireframeGroups);
@@ -239,7 +240,7 @@ public final class NativeFrameBuffer implements AutoCloseable {
         }
         ls.set(ADDRESS, lo + 56, wfPtr);
         ls.set(JAVA_INT, lo + 64, wfLen);
-        ls.set(JAVA_INT, lo + 68, 0);
+        ls.set(JAVA_INT, lo + 68, (layoutFlags & LAYOUT_FLAG_PACKED) != 0 ? Math.toIntExact(nativeVertices.byteSize()) : 0);
 
         var s = arrays[1].segment;
         long o = counts[1]++ * (long)MESH_UPDATE_STRIDE;

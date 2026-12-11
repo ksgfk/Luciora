@@ -1,0 +1,28 @@
+{
+  "id": "luciora:world_kernels",
+  "passes": [
+    {
+      "lightMode": "luciora:blit_depth_bounds",
+      "source": "vanilla/blit_depth_bounds.hlsl",
+      "pixelLocal": true,
+      "state": {"cull":"none", "depthWrite":false, "blend":"off"}
+    },
+    {
+      "lightMode": "luciora:oit_depth_bounds_cull",
+      "source": "vanilla/oit_depth_bounds_cull.hlsl",
+      "pixelLocal": true,
+      "state": {"cull":"none", "depthTest":"gequal", "depthWrite":true, "blend":"off"}
+    },
+    {
+      "lightMode": "luciora:oit_composite",
+      "source": "vanilla/oit_composite.hlsl",
+      "pixelLocal": true,
+      "state": {"cull":"none", "depthTest":"always", "depthWrite":true, "blend":"premultiplied"}
+    },
+    {
+      "lightMode": "luciora:integrate_depth",
+      "source": "vanilla/integrate_depth.hlsl",
+      "state": {"cull":"none", "depthTest":"always", "depthWrite":true, "attachments":[]}
+    }
+  ]
+}

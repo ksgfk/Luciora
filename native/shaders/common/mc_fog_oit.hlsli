@@ -1,28 +1,28 @@
-#include <core/platform.hlsli>
+#include <core/pixel_local.hlsli>
+#define LC_INPUT_REGISTER(reg) reg, space1
 #include "common/mc_transforms.hlsli"
+#ifdef LUCIORA_URP
+#define FogColor WorldFogColor
+#define FogDistances WorldFogDistances
+#define FogSkyEnd WorldSkyFogEnd
+#define FogCloudsEnd WorldCloudFogEnd
+#else
 VK_BINDING(2, 2) cbuffer Fog : register(b2, space2) {
     float4 FogColor;
     float4 FogDistances;
     float FogSkyEnd;
     float FogCloudsEnd;
 };
-#ifdef LUCIORA_LINEAR_WORLD
-#include <core/color.hlsli>
-float4 mcWorldColor(float4 encoded) { return float4(srgb_to_linear(encoded.rgb), encoded.a); }
-#define FogColor mcWorldColor(FogColor)
-#define ColorModulator mcWorldColor(ColorModulator)
-#else
-#define mcWorldColor(value) (value)
 #endif
 VK_BINDING(3, 2) Texture2D<float4> Sampler0 : register(t3, space2);
 VK_BINDING(4, 2) SamplerState Sampler0State : register(s4, space2);
 
 #if PHASE == TRANSMITTANCE || PHASE == ACCUMULATE
-VK_BINDING(0, 1) Texture2D<float4> DepthBoundsSampler : register(t0, space1);
+VK_BINDING(0, 1) RR_PIXEL_LOCAL(float4, DepthBoundsSampler, 0, LC_INPUT_REGISTER(t0));
 #endif
 #if PHASE == ACCUMULATE
-VK_BINDING(1, 1) Texture2D<float4> Bins0 : register(t1, space1);
-VK_BINDING(2, 1) Texture2D<float4> Bins1 : register(t2, space1);
+VK_BINDING(1, 1) RR_PIXEL_LOCAL(float4, Bins0, 2, LC_INPUT_REGISTER(t1));
+VK_BINDING(2, 1) RR_PIXEL_LOCAL(float4, Bins1, 3, LC_INPUT_REGISTER(t2));
 #endif
 
 struct Pixel {
@@ -67,15 +67,15 @@ MC_PHASE_TARGET mcFoggedFragment(Pixel input, float4 color) {
     return float4(-linearDepth, linearDepth, input.position.z, color.a > 0.99 ? input.position.z : 0);
 #else
     int3 pixel = int3(input.position.xy, 0);
-    float depth = oitNormalizeDepth(DepthBoundsSampler.Load(pixel), linearDepth);
+    float depth = oitNormalizeDepth(RR_LOAD_PIXEL_LOCAL(DepthBoundsSampler, pixel), linearDepth);
 #if PHASE == TRANSMITTANCE
     return oitBins(depth, 1 - color.a);
 #else
 #ifdef MC_OIT_ADDITIVE
-    float visibility = oitSampleTransmittance(Bins0.Load(pixel), Bins1.Load(pixel), depth, 1);
+    float visibility = oitSampleTransmittance(RR_LOAD_PIXEL_LOCAL(Bins0, pixel), RR_LOAD_PIXEL_LOCAL(Bins1, pixel), depth, 1);
     color = float4(color.rgb * color.a, 0) * visibility;
 #else
-    float visibility = oitSampleTransmittance(Bins0.Load(pixel), Bins1.Load(pixel), depth, 1 - color.a);
+    float visibility = oitSampleTransmittance(RR_LOAD_PIXEL_LOCAL(Bins0, pixel), RR_LOAD_PIXEL_LOCAL(Bins1, pixel), depth, 1 - color.a);
     color = float4(color.rgb * color.a, color.a) * visibility;
 #endif
 #endif
@@ -85,3 +85,5 @@ MC_PHASE_TARGET mcFoggedFragment(Pixel input, float4 color) {
     return color;
 #endif
 }
+
+#undef LC_INPUT_REGISTER

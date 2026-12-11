@@ -1,6 +1,8 @@
 {
   "id": "luciora:item",
-  "tags": { "luciora:domain": "luciora:entity" },
+  "tags": {
+    "luciora:domain": "luciora:entity"
+  },
   "passes": [
     {
       "lightMode": "luciora:vanilla_forward",
@@ -11,17 +13,95 @@
         "STYLE=CUTOUT_GLINT_SPECIAL": "required:minecraft:pipeline/item_cutout_glint_special"
       }
     },
-    { "lightMode": "luciora:oit_bounds", "source": "vanilla/entity/item_bounds.hlsl", "minecraftField": "required:minecraft:pipeline/oit_depth_bounds_item_translucent" },
-    { "lightMode": "luciora:oit_transmittance", "source": "vanilla/entity/item_transmittance.hlsl", "minecraftField": "required:minecraft:pipeline/oit_transmittance_item_translucent" },
+    {
+      "lightMode": "luciora:oit_bounds",
+      "source": "vanilla/entity/item_bounds.hlsl",
+      "minecraftVariants": {
+        "STYLE=CUTOUT": "required:minecraft:pipeline/oit_depth_bounds_item_translucent",
+        "STYLE=CUTOUT_GLINT": "required:minecraft:pipeline/oit_depth_bounds_item_translucent_glint",
+        "STYLE=CUTOUT_GLINT_SPECIAL": "required:minecraft:pipeline/oit_depth_bounds_item_translucent_glint_special"
+      }
+    },
+    {
+      "lightMode": "luciora:oit_transmittance",
+      "pixelLocal": true,
+      "source": "vanilla/entity/item_transmittance.hlsl",
+      "minecraftVariants": {
+        "STYLE=CUTOUT": "required:minecraft:pipeline/oit_transmittance_item_translucent",
+        "STYLE=CUTOUT_GLINT": "required:minecraft:pipeline/oit_transmittance_item_translucent_glint",
+        "STYLE=CUTOUT_GLINT_SPECIAL": "required:minecraft:pipeline/oit_transmittance_item_translucent_glint_special"
+      }
+    },
     {
       "lightMode": "luciora:oit_accumulate",
+      "pixelLocal": true,
       "source": "vanilla/entity/item_accumulate.hlsl",
       "minecraftVariants": {
         "STYLE=CUTOUT": "required:minecraft:pipeline/oit_accumulate_item_translucent",
         "STYLE=CUTOUT_GLINT": "required:minecraft:pipeline/oit_accumulate_item_translucent_glint",
         "STYLE=CUTOUT_GLINT_SPECIAL": "required:minecraft:pipeline/oit_accumulate_item_translucent_glint_special"
       }
+    },
+    {
+      "lightMode": "luciora:urp_forward",
+      "source": "vanilla/entity/item_forward.hlsl",
+      "srgbTextures": [
+        "GlintSampler",
+        "Sampler0",
+        "Sampler1",
+        "Sampler2"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_oit_bounds",
+      "source": "vanilla/entity/item_bounds.hlsl",
+      "srgbTextures": [
+        "Sampler0"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_oit_transmittance",
+      "pixelLocal": true,
+      "source": "vanilla/entity/item_transmittance.hlsl",
+      "srgbTextures": [
+        "Sampler0"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_oit_accumulate",
+      "pixelLocal": true,
+      "source": "vanilla/entity/item_accumulate.hlsl",
+      "srgbTextures": [
+        "GlintSampler",
+        "Sampler0",
+        "Sampler1",
+        "Sampler2"
+      ],
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
     }
   ],
-  "minecraft": { "attributes": { "IMMEDIATE": ["Position", "Color", "UV0", "UV1", "UV2", "Normal", "UV3"] } }
+  "minecraft": {
+    "attributes": {
+      "IMMEDIATE": [
+        "Position",
+        "Color",
+        "UV0",
+        "UV1",
+        "UV2",
+        "Normal",
+        "UV3"
+      ]
+    }
+  }
 }

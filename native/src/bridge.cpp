@@ -1,5 +1,7 @@
 #include <luciora/bridge.h>
 
+#include <algorithm>
+#include <mutex>
 #include <atomic>
 #include <cstddef>
 #include <cstring>
@@ -45,15 +47,16 @@ static_assert(std::is_same_v<std::underlying_type_t<lc_status>, uint32_t>);
 static_assert(std::is_same_v<std::underlying_type_t<lc_backend>, uint32_t>);
 static_assert(std::is_same_v<std::underlying_type_t<lc_env_flags>, uint32_t>);
 
-static_assert(sizeof(lc_world_state) == 352 && offsetof(lc_world_state, flags) == 204);
-static_assert(sizeof(lc_abi_info) == 240);
-static_assert(offsetof(lc_abi_info, build_id) == 16);
-static_assert(offsetof(lc_abi_info, toolchain) == 176);
+static_assert(sizeof(lc_world_state) == 368 && offsetof(lc_world_state, flags) == 204);
+static_assert(sizeof(lc_abi_info) == 248 && offsetof(lc_abi_info, shader_toolchain) == 16);
+static_assert(sizeof(lc_shader_interface_query) == 136 && sizeof(lc_shader_vertex_attr) == 24 && sizeof(lc_shader_binding_info) == 32);
+static_assert(offsetof(lc_abi_info, build_id) == 24);
+static_assert(offsetof(lc_abi_info, toolchain) == 184);
 static_assert(sizeof(LUCIORA_BUILD_ID) <= sizeof(lc_abi_info::build_id));
 static_assert(sizeof(LUCIORA_RADRAY_REVISION) <= sizeof(lc_abi_info::radray_commit));
 static_assert(sizeof(LUCIORA_CONFIGURATION) <= sizeof(lc_abi_info::configuration));
 static_assert(sizeof(LUCIORA_TOOLCHAIN) <= sizeof(lc_abi_info::toolchain));
-static_assert(sizeof(lc_pipeline_desc) == 72 && offsetof(lc_pipeline_desc, material) == 40);
+static_assert(sizeof(lc_pipeline_desc) == 96 && offsetof(lc_pipeline_desc, material) == 56 && offsetof(lc_pipeline_desc, pass_layout) == 88);
 static_assert(sizeof(lc_env_desc) == 24 && alignof(lc_env_desc) == 8);
 static_assert(offsetof(lc_env_desc, compiler_worker_path) == 16);
 static_assert(sizeof(lc_shader_pack_compile_desc) == 48 && offsetof(lc_shader_pack_compile_desc, output_path) == 40);
@@ -78,7 +81,7 @@ static_assert(sizeof(lc_renderer_desc) == 24 && offsetof(lc_renderer_desc, shade
 static_assert(sizeof(lc_terrain_mesh_layout) == 72 && alignof(lc_terrain_mesh_layout) == 8);
 static_assert(offsetof(lc_terrain_mesh_layout, flags) == 28 && offsetof(lc_terrain_mesh_layout, minimum) == 32 &&
               offsetof(lc_terrain_mesh_layout, maximum) == 44 && offsetof(lc_terrain_mesh_layout, original_quad_groups) == 56 &&
-              offsetof(lc_terrain_mesh_layout, original_quad_groups_bytes) == 64 && offsetof(lc_terrain_mesh_layout, reserved) == 68);
+              offsetof(lc_terrain_mesh_layout, original_quad_groups_bytes) == 64 && offsetof(lc_terrain_mesh_layout, packed_bytes) == 68);
 static_assert(sizeof(lc_index_update) == 24);
 static_assert(sizeof(lc_mesh_update) == 32);
 static_assert(offsetof(lc_mesh_update, vertex_count) == 16 && offsetof(lc_mesh_update, layer) == 20 && offsetof(lc_mesh_update, layout) == 24);
@@ -115,6 +118,10 @@ thread_local luciora::RenderChannel* frontend = nullptr;
 radray::unique_ptr<radray::Environment> environment;
 std::shared_mutex compilerLifetime;
 radray::unique_ptr<luciora::LazyShaderCompiler> shaderCompiler;
+std::mutex reflectionMutex;
+radray::vector<radray::byte> reflectionBytes;
+luciora::SrpShaderPack reflectionPack;
+radray::vector<uint32_t> reflectionOffsets;
 lc_runtime* activeRuntime = nullptr;
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables,fuchsia-statically-constructed-objects)
 
@@ -132,6 +139,19 @@ bool Owner(lc_renderer* renderer) {
         RADRAY_ERR_LOG("Invalid renderer owner or thread");
         return false;
     }
+    return true;
+}
+
+// A hot pack may serve hundreds of queries. Never key this cache by a borrowed FFM address.
+bool ReflectPack(const void* data, uint64_t size) {
+    if (!data || !size || size > luciora::kShaderPackMaxSize) {
+        RADRAY_ERR_LOG("Missing or oversized shader pack");
+        return false;
+    }
+    const std::span bytes(static_cast<const radray::byte*>(data), size);
+    if (size == reflectionBytes.size() && std::memcmp(data, reflectionBytes.data(), size) == 0) return true;
+    if (!luciora::ReadSrpShaderPack(bytes, reflectionPack, &reflectionOffsets)) return false;
+    reflectionBytes.assign(bytes.begin(), bytes.end());
     return true;
 }
 
@@ -163,12 +183,13 @@ lc_status lc_query_abi(lc_abi_info* info, uint32_t capacity) noexcept {
             return false;
         }
         if (capacity < sizeof(lc_abi_info)) {
-            RADRAY_ERR_LOG("lc_query_abi: info capacity {} must be at least 240 bytes", capacity);
+            RADRAY_ERR_LOG("lc_query_abi: info capacity {} must be at least 248 bytes", capacity);
             return false;
         }
         *info = {};
         info->struct_size = sizeof(lc_abi_info);
         info->abi_version = lc_get_abi_version();
+        info->shader_toolchain = radray::shader::kShaderToolchainIdentity;
         info->pointer_size = sizeof(void*);
         info->flags = 4u | (LUCIORA_STATIC_CRT << 1) | LUCIORA_RADRAY_DIRTY;
         std::memcpy(info->build_id, LUCIORA_BUILD_ID, sizeof(LUCIORA_BUILD_ID));
@@ -229,6 +250,120 @@ lc_status lc_init_env(const lc_env_desc* desc) noexcept {
             frontend = session.release();
         }
         return started;
+    });
+}
+
+lc_status lc_inspect_shader_pack(const void* data, uint64_t size, char* ids, uint32_t capacity, uint32_t* bytes, uint32_t* count) noexcept {
+    return Invoke("lc_inspect_shader_pack", [&] {
+        if (!bytes || !count || (capacity && !ids)) {
+            RADRAY_ERR_LOG("Invalid shader ID output buffers");
+            return false;
+        }
+        std::lock_guard lock(reflectionMutex);
+        if (!ReflectPack(data, size)) return false;
+        *count = uint32_t(reflectionPack.Shaders.size());
+        *bytes = 0;
+        for (const auto& shader : reflectionPack.Shaders) *bytes += uint32_t(shader.Id.size() + 1);
+        if (!capacity) return true;
+        if (capacity < *bytes) {
+            RADRAY_ERR_LOG("Insufficient shader ID capacity");
+            return false;
+        }
+        for (const auto& shader : reflectionPack.Shaders) {
+            std::memcpy(ids, shader.Id.c_str(), shader.Id.size() + 1);
+            ids += shader.Id.size() + 1;
+        }
+        return true;
+    });
+}
+
+lc_status lc_query_shader_interface(lc_shader_interface_query* q) noexcept {
+    return Invoke("lc_query_shader_interface", [&] {
+        if (!q || q->struct_size != sizeof(*q) || !q->shader_id || !q->light_mode || !q->variant ||
+            (q->backend != LC_BACKEND_D3D12 && q->backend != LC_BACKEND_VULKAN)) {
+            RADRAY_ERR_LOG("Invalid shader interface query");
+            return false;
+        }
+        std::lock_guard lock(reflectionMutex);
+        if (!ReflectPack(q->pack_data, q->pack_size)) return false;
+        q->flags = q->stage_mask = q->vertex_count = q->binding_count = q->push_count = q->name_bytes = 0;
+        q->pixel_local_offset = q->pixel_local_word_count = 0;
+        const bool dx = q->backend == LC_BACKEND_D3D12;
+        for (const auto& shader : reflectionPack.Shaders) {
+            if (shader.Id != q->shader_id) continue;
+            const auto tag = shader.Tags.find("luciora:draw_bases");
+            if (dx && tag != shader.Tags.end() && tag->second == "d3d12") q->flags = 2;
+            for (const auto& pass : shader.Passes) {
+                if (pass.LightMode != q->light_mode || pass.KeywordMask != q->keyword_mask) continue;
+                const auto& family = reflectionPack.Families[pass.Family];
+                for (const auto& variant : family.Variants) {
+                    if (variant.Name != q->variant) continue;
+                    const auto& lane = dx ? variant.DXIL : variant.SPIRV;
+                    if (!lane) break;
+                    const auto index = uint32_t(&variant - family.Variants.data());
+                    if (const auto* stage = reflectionPack.PixelLocalFragment(pass, index)) {
+                        const auto offset = reflectionOffsets[stage->Bytecode];
+                        const auto size = stage->ByteSize;
+                        if (offset % alignof(uint32_t) || size % sizeof(uint32_t)) {
+                            RADRAY_ERR_LOG("Invalid pixel-local SPIR-V word range");
+                            return false;
+                        }
+                        q->pixel_local_offset = offset;
+                        q->pixel_local_word_count = uint32_t(size / sizeof(uint32_t));
+                    }
+                    q->stage_mask = lane->Stages.value();
+                    q->vertex_count = uint32_t(lane->VertexInputs.size());
+                    q->binding_count = uint32_t(lane->ActiveBindings.size());
+                    q->push_count = uint32_t(lane->ActivePushConstants.size());
+                    const auto& layout = family.SharedLayout;
+                    radray::vector<const radray::shader::ShaderBindingDesc*> bindings;
+                    for (const auto& v : lane->VertexInputs) q->name_bytes += uint32_t(v.Semantic.size() + 1);
+                    for (const auto& ref : lane->ActiveBindings) {
+                        for (const auto& group : layout.Groups) {
+                            if (group.GroupSlot != ref.GroupSlot) continue;
+                            for (const auto& b : group.Bindings) {
+                                if (b.Binding.BindingId != ref.BindingId) continue;
+                                bindings.push_back(&b);
+                                q->name_bytes += uint32_t(b.Name.size() + 1);
+                            }
+                        }
+                    }
+                    if (!(q->vertex_capacity || q->binding_capacity || q->push_capacity || q->name_capacity)) return true;
+                    if (q->vertex_count > q->vertex_capacity || q->binding_count > q->binding_capacity ||
+                        q->push_count > q->push_capacity || q->name_bytes > q->name_capacity ||
+                        (q->vertex_count && !q->vertices) || (q->binding_count && !q->bindings) ||
+                        (q->push_count && !q->pushes) || (q->name_bytes && !q->names) || bindings.size() != q->binding_count) {
+                        RADRAY_ERR_LOG("Insufficient shader interface capacity");
+                        return false;
+                    }
+                    char* next = q->names;
+                    auto copy = [&](const radray::string& name) {
+                        auto* dest = next;
+                        std::memcpy(dest, name.c_str(), name.size() + 1);
+                        next += name.size() + 1;
+                        return dest;
+                    };
+                    for (uint32_t i = 0; i < q->vertex_count; ++i) {
+                        const auto& v = lane->VertexInputs[i];
+                        q->vertices[i] = {copy(v.Semantic), uint32_t(v.Semantic.size()), v.SemanticIndex, uint32_t(v.ComponentKind) - 1, v.ComponentCount};
+                    }
+                    for (uint32_t i = 0; i < q->binding_count; ++i) {
+                        const auto& b = *bindings[i];
+                        q->bindings[i] = {copy(b.Name), uint32_t(b.Name.size()), lane->ActiveBindings[i].GroupSlot, b.Binding.BindingId, uint32_t(b.Binding.Kind), b.Binding.Count};
+                    }
+                    for (uint32_t i = 0; i < q->push_count; ++i) {
+                        const auto id = lane->ActivePushConstants[i];
+                        for (const auto& pc : layout.PushConstants)
+                            if (pc.Push.PushId == id) q->pushes[i] = {id, pc.Push.Size};
+                    }
+                    return true;
+                }
+                q->flags |= 1;
+                return true;
+            }
+        }
+        RADRAY_ERR_LOG("Missing shader pass {} / {}", q->shader_id, q->light_mode);
+        return false;
     });
 }
 
@@ -299,6 +434,10 @@ lc_status lc_destroy_env(void) noexcept {
         {
             std::unique_lock lock(compilerLifetime);
             shaderCompiler.reset();
+            std::lock_guard guard(reflectionMutex);
+            reflectionBytes = {};
+            reflectionPack = {};
+            reflectionOffsets = {};
         }
         session->Barrier([] {
             RADRAY_PROFILE_SCOPE_N("Luciora.Environment.Destroy");
@@ -443,8 +582,8 @@ lc_status lc_detach_surface(lc_renderer* renderer) noexcept {
 }
 
 lc_status lc_replace_shader_packs(lc_renderer* renderer, const lc_shader_pack_bytes* packs, uint32_t count) noexcept {
-    return Invoke("lc_replace_shader_packs", [&] {
-        return FrontOwner(renderer) && (!count || packs) && renderer->Frames->Resources.ReplaceShaderPacks({packs, count});
+    return Barrier("lc_replace_shader_packs", [&] {
+        return Owner(renderer) && (!count || packs) && renderer->Frames->Resources.ReplaceShaderPacks({packs, count});
     });
 }
 
@@ -459,6 +598,15 @@ lc_status lc_get_display_status(lc_renderer* renderer, lc_display_status* status
         if (!FrontOwner(renderer) || !status) return false;
         *status = renderer->Renderer->DisplayStatus();
         return true;
+    });
+}
+
+lc_status lc_configure_world_renderer(lc_renderer* renderer, const char* id, const char* json_utf8) noexcept {
+    return Barrier("lc_configure_world_renderer", [&] {
+        if (!Owner(renderer) || !id || !json_utf8 || !renderer->Frames->Progress.Open()) return false;
+        if (renderer->Renderer->ConfigureWorldRenderer(id, json_utf8)) return true;
+        RADRAY_ERR_LOG("Invalid world renderer configuration for {}", id);
+        return false;
     });
 }
 
@@ -565,6 +713,19 @@ lc_status lc_sync_query_pool(
     });
 }
 
+lc_status lc_create_pass_layout(lc_renderer* renderer, const lc_pass_layout_desc* desc, lc_pass_layout** out) noexcept {
+    if (out) *out = nullptr;
+    return Invoke("lc_create_pass_layout", [&] {
+        return FrontOwner(renderer) && desc && out && renderer->Frames->Resources.CreatePassLayout(*desc, *out);
+    });
+}
+
+lc_status lc_destroy_pass_layout(lc_renderer* renderer, lc_pass_layout* id) noexcept {
+    return Invoke("lc_destroy_pass_layout", [&] {
+        return FrontOwner(renderer) && renderer->Frames->Resources.RemovePassLayout(id);
+    });
+}
+
 lc_status lc_register_pipeline(lc_renderer* renderer, const lc_pipeline_desc* desc, lc_pipeline** id) noexcept {
     if (id) *id = nullptr;
     return Invoke("lc_register_pipeline", [&] {
@@ -595,9 +756,9 @@ lc_status lc_destroy_buffer(lc_renderer* renderer, lc_buffer* id) noexcept {
 static_assert(sizeof(lc_buffer_desc) == 24 && sizeof(lc_buffer_result) == 16 && sizeof(lc_mapped_range) == 24);
 static_assert(sizeof(lc_world_binding) == 48 && sizeof(lc_world_bindings) == 24 &&
               sizeof(lc_world_dynamic_draw) == 72 && sizeof(lc_world_instance_batch) == 88 &&
-              sizeof(lc_ordered_world_item) == 16 && sizeof(lc_world_terrain) == 280 &&
-              sizeof(lc_world_helper_pass) == 32 && sizeof(lc_world_frame_desc) == 448 &&
-              offsetof(lc_world_frame_desc, helpers) == 200 && offsetof(lc_world_frame_desc, view) == 392);
+              sizeof(lc_ordered_world_item) == 32 && sizeof(lc_world_terrain) == 456 &&
+              sizeof(lc_world_frame_desc) == 192 && offsetof(lc_world_frame_desc, view_model_projection) == 80 && offsetof(lc_world_frame_desc, terrain) == 144 &&
+              offsetof(lc_world_frame_desc, entity_outline) == 56 && offsetof(lc_world_frame_desc, view) == 72);
 static_assert(sizeof(lc_batch_desc) == 160 && offsetof(lc_batch_desc, latency_frame_id) == 152 && offsetof(lc_batch_desc, host_submit_ns) == 144 && sizeof(lc_submit_result) == 48 && offsetof(lc_submit_result, progress) == 8);
 static_assert(offsetof(lc_batch_desc, instance_uploads) == 64 && offsetof(lc_batch_desc, dirty_ranges) == 80 && offsetof(lc_batch_desc, views) == 96);
 

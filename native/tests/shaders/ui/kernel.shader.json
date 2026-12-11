@@ -1,0 +1,30 @@
+{
+  "id": "test:kernel",
+  "passes": [
+    {
+      "lightMode": "test:depth",
+      "source": "ui/depth.hlsl",
+      "state": {"depthTest":"always", "depthWrite":true, "attachments":[]}
+    },
+    {
+      "lightMode": "test:mrt",
+      "source": "ui/kernel.hlsl",
+      "state": {
+        "cull": "none",
+        "polygonMode": "fill",
+        "depthTest": "equal",
+        "depthWrite": false,
+        "attachments": [
+          {"colorWriteMask":"ra"},
+          {"blend":{"src":"one","dst":"one","op":"add"},"colorWriteMask":6}
+        ]
+      }
+    },
+    {
+      "lightMode": "test:compute",
+      "source": "ui/compute.hlsl",
+      "pushConstants": ["Offset"],
+      "srgbTextures": ["Surface"]
+    }
+  ]
+}

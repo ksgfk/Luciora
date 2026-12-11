@@ -4,6 +4,7 @@
 #include <cstring>
 #include <utility>
 
+#include <radray/hash.h>
 #include <radray/logger.h>
 #include <radray/profiler.h>
 #include <luciora/tape/output_pass.h>
@@ -65,8 +66,15 @@ bool FrontendResourceRegistry::ReplaceShaderPacks(std::span<const lc_shader_pack
         }
     }
     auto& changes = _pending.MaterialChanges;
-    if (!changes.empty() && std::holds_alternative<MountShaderPacks>(changes.back())) changes.pop_back();
-    changes.emplace_back(MountShaderPacks{++_shaderGeneration, std::move(packs)});
+    // This barrier orders pending registrations before the mount, even without a frame between them.
+    auto& pipeline = _renderer.Pipeline();
+    changes.emplace_back(MountShaderPacks{_shaderGeneration + 1, std::move(packs)});
+    const bool mounted = pipeline.ShaderLibrary().Publish(changes, [&] {
+        return _shaderGeneration == 0 || pipeline.WorldRenderers().Reload();
+    });
+    changes.clear();
+    if (!mounted) return false;
+    ++_shaderGeneration;
     _shaderIds.swap(ids);
     return true;
 }
@@ -120,12 +128,11 @@ bool FrontendResourceRegistry::CreateTexture(const lc_texture_desc& desc, lc_tex
     auto texture = radray::make_unique<lc_texture>();
     texture->Desc = DescribeSceneTexture(desc);
     texture->Flags = desc.flags;
-    if (!(desc.flags & LC_TEXTURE_FRAME_LOCAL)) {
-        texture->Texture = radray::GpuTexture::Create(device, texture->Desc).Release();
-        if (!texture->Texture) {
-            _progress.SettleDeviceLoss();
-            return false;
-        }
+
+    texture->Texture = radray::GpuTexture::Create(device, texture->Desc).Release();
+    if (!texture->Texture) {
+        _progress.SettleDeviceLoss();
+        return false;
     }
     out = _textures.Insert(_owner, std::move(texture));
     return true;
@@ -145,10 +152,38 @@ bool FrontendResourceRegistry::UploadTexture(const lc_texture_upload_desc& desc)
     return true;
 }
 
+bool FrontendResourceRegistry::CreatePassLayout(const lc_pass_layout_desc& desc, lc_pass_layout*& out) {
+    if (!_progress.Open()) return false;
+    auto layout = PassLayout::Create(_renderer.Runtime().GetDevice(), desc);
+    if (!layout) {
+        RADRAY_ERR_LOG("Invalid or unsupported tiled pass layout ({} attachments, {} stages)", desc.attachment_count, desc.stage_count);
+        return false;
+    }
+    auto handle = radray::make_unique<lc_pass_layout>();
+    handle->Impl = std::move(layout);
+    out = _layouts.Insert(_owner, std::move(handle));
+    return true;
+}
+
+bool FrontendResourceRegistry::RemovePassLayout(lc_pass_layout* layout) {
+    if (!ResolveHandle(_owner, layout)) return false;
+    delete _layouts.Remove(layout);
+    return true;
+}
+
 bool FrontendResourceRegistry::RegisterPipeline(const lc_pipeline_desc& desc, lc_pipeline*& out) {
     if (!_progress.Open()) return false;
     auto& runtime = _renderer.Runtime();
     if (desc.struct_size != sizeof(desc)) return false;
+    if (desc.pass_layout ? (!ResolveHandle(_owner, desc.pass_layout) || desc.subpass_index >= desc.pass_layout->Impl->Compatible()->GetDescription().Stages.size()) : desc.subpass_index != 0) {
+        RADRAY_ERR_LOG("Pipeline subpass does not belong to its render pass layout");
+        return false;
+    }
+    if (bool(desc.pixel_local_words) != bool(desc.pixel_local_word_count) || desc.pixel_local_word_count > kShaderPackMaxSize / sizeof(uint32_t) ||
+        (desc.pixel_local_words && (!desc.pass_layout || desc.material))) {
+        RADRAY_ERR_LOG("Invalid SPIR-V fragment descriptor for a tiled pipeline");
+        return false;
+    }
     auto material = desc;
     radray::shared_ptr<SrpPackSource> pack;
     uint64_t originalHandle;
@@ -164,8 +199,24 @@ bool FrontendResourceRegistry::RegisterPipeline(const lc_pipeline_desc& desc, lc
             const auto pass = std::ranges::find_if(shader->Passes, [&](const auto& p) {
                 return p.LightMode == material.light_mode && p.KeywordMask == material.keyword_mask;
             });
-            if (pass == shader->Passes.end() || !std::ranges::any_of(pack->Pack.Families[pass->Family].Variants,
-                                                                     [&](const auto& v) { return v.Name == material.variant; })) return false;
+            if (pass == shader->Passes.end()) return false;
+            const auto& variants = pack->Pack.Families[pass->Family].Variants;
+            const auto entry = std::ranges::find(variants, std::string_view(material.variant), &radray::shader::ShaderVariantInterfaceDesc::Name);
+            if (entry == variants.end()) return false;
+            if (desc.pixel_local_words) {
+                const auto* stage = pack->Pack.PixelLocalFragment(*pass, uint32_t(entry - variants.begin()));
+                if (!stage) {
+                    RADRAY_ERR_LOG("Shader pass has no paired pixel-local stage");
+                    return false;
+                }
+                const auto size = size_t(desc.pixel_local_word_count) * sizeof(uint32_t);
+                if (stage->ByteSize != size || radray::HashData128(desc.pixel_local_words, size) != stage->Digest) {
+                    RADRAY_ERR_LOG("Pixel-local SPIR-V does not match the registered shader pass");
+                    return false;
+                }
+                material.pixel_local_words = nullptr;
+                material.pixel_local_word_count = 0;
+            }
             material.shader_pack = nullptr;
             material.shader_pack_size = 0;
         }
@@ -184,6 +235,7 @@ bool FrontendResourceRegistry::RegisterPipeline(const lc_pipeline_desc& desc, lc
         _pending.MaterialChanges.emplace_back(RetainMaterial{material.material, originalHandle});
         pipeline->MaterialHandle = material.material;
     }
+    if (desc.pass_layout) _pending.Warmup.push_back(impl.get());
     pipeline->Impl = std::move(impl);
     out = _pipelines.Insert(_owner, std::move(pipeline));
     return true;

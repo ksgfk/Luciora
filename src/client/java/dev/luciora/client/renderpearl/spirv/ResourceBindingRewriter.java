@@ -79,9 +79,11 @@ final class ResourceBindingRewriter {
     final Map<String, Resource> resources = new LinkedHashMap<>();
     int pushBytes;
     private final Map<String, String> formats;
+    private final Map<String, Integer> inputs;
 
-    ResourceBindingRewriter(Map<String, String> formats) {
+    ResourceBindingRewriter(Map<String, String> formats, Map<String, Integer> inputs) {
         this.formats = formats;
+        this.inputs = inputs;
     }
 
     private static String signature(SpirvModule m, int id) {
@@ -211,6 +213,12 @@ final class ResourceBindingRewriter {
         var images = new HashMap<Integer, Image>();
         for (int id : m.globals(SpvStorageClassUniformConstant)) {
             var r = resources.get(m.name(id));
+            // InputAttachments.lower validated the same variable in the sampled lane.
+            if (m.def(m.pointee(id)).op() == SpvOpTypeImage) {
+                m.name(id, r.alias());
+                binding(m, id, 2, r.index * 2);
+                continue;
+            }
             int imageType = m.def(m.pointee(id)).get(1);
             int sampler = 0;
             if (r.format != null) {
@@ -220,7 +228,7 @@ final class ResourceBindingRewriter {
                 imageType = m.type(SpvOpTypeImage, args);
                 if (args[6] != SpvImageFormatRgba32f && args[6] != SpvImageFormatRgba32i && args[6] != SpvImageFormatRgba32ui)
                     m.capability(SpvCapabilityStorageImageExtendedFormats);
-            } else {
+            } else if (!inputs.containsKey(r.name)) {
                 sampler = m.variable(SpvStorageClassUniformConstant, m.type(SpvOpTypeSampler));
                 m.name(sampler, r.alias() + "State");
                 binding(m, sampler, 2, r.index * 2 + 1);

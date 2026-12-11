@@ -7,6 +7,7 @@ import com.mojang.renderpearl.api.commands.GpuFence;
 import com.mojang.renderpearl.api.commands.GpuQueryPool;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.backend.api.CommandEncoderBackend;
 import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import dev.luciora.bridge.NativeBuffer;
@@ -17,7 +18,6 @@ import dev.luciora.diagnostics.LucioraTelemetry;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
-import java.util.Map;
 import java.util.Objects;
 import org.joml.Vector4fc;
 
@@ -30,7 +30,6 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
     private CommandTape tape;
     private LucioraRenderPassBackend activePass;
     private RenderPassDescriptor worldFrame;
-    private Map<? extends WorldFrameData.Attachment, GpuTexture> worldAttachments;
 
     LucioraCommandEncoderBackend(NativeRenderer renderer, long hostCoherentAtomSize) {
         this.renderer = renderer;
@@ -46,11 +45,10 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
         tape.writeBuffer(target, offset, source);
     }
 
-    void recordWorldNode(RenderPassDescriptor main, Map<? extends WorldFrameData.Attachment, GpuTexture> attachments, WorldFrameData view,
+    void recordWorldNode(RenderPassDescriptor main, GpuTextureView outline, WorldFrameData view,
                          int flags, Runnable stages) {
-        tape.beginWorldNode(main, attachments, view, flags);
+        tape.beginWorldNode(main, outline, view, flags);
         worldFrame = main;
-        worldAttachments = attachments;
         try {
             stages.run();
             tape.finishWorldNode();
@@ -63,7 +61,6 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
             throw failure;
         } finally {
             worldFrame = null;
-            worldAttachments = null;
         }
     }
 
@@ -122,10 +119,9 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
     public RenderPassBackend createRenderPass(RenderPassDescriptor descriptor) {
         if (activePass != null)
             throw new IllegalStateException("A render pass is already open");
-        if (worldFrame != null && descriptor.attachments().stream().allMatch(attachment -> {
-            var texture = attachment.textureView().texture();
-            return worldFrame.attachments().stream().anyMatch(main -> main.textureView().texture() == texture) || worldAttachments.containsValue(texture);
-        })) {
+        if (worldFrame == null && LucioraGpuDevice.VIEW_MODEL_PROJECTION.isBound()) {
+            tape.beginViewModel(descriptor);
+        } else if (worldFrame != null && LucioraGpuDevice.WORLD_STAGE.orElse(false)) {
             tape.beginWorldNodeStage();
         } else {
             tape.beginRaster(descriptor);
@@ -143,10 +139,13 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
         if (activePass == null)
             throw new IllegalStateException("No open render pass");
         try {
-            if (tape.collectingWorldDraws())
+            if (tape.collectingWorldDraws()) {
                 tape.finishWorldNodeStage();
-            else
+                if (worldFrame == null)
+                    tape.finishWorldNode();
+            } else {
                 tape.endRaster();
+            }
         } finally {
             activePass.close();
             activePass = null;

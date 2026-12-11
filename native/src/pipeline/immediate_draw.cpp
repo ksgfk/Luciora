@@ -53,7 +53,7 @@ bool ImmediateDraw::Decode(
         uint64_t(scissor.y) + scissor.height > uint64_t(area.Y) + area.Height) return false;
     auto* pipeline = ResolveHandle(owner, draw.pipeline);
     _pipeline = pipeline ? (selected ? selected : pipeline->Impl.get()) : nullptr;
-    if (_pipeline && targets.LinearWorld) _pipeline = _pipeline->LinearWorldProgram();
+    if (_pipeline) _pipeline = _pipeline->SelectStage(targets);
     if (!_pipeline || !_pipeline->ResolveProgram() || !_pipeline->Accepts(targets)) return false;
     _targets = &targets;
     _planMemory = &memory;
@@ -66,14 +66,23 @@ bool ImmediateDraw::Decode(
     _scissor = {scissor.x, scissor.y, scissor.width, scissor.height};
     if (_pipeline->State.Points && (_kind > 1 || _count > UINT32_MAX / 6)) return false;
     if (_kind == 4 && (_count < 3 || _count > UINT32_MAX / 3)) return false;
-    _bindingBytes = reinterpret_cast<const radray::byte*>(draw.bindings.entries);
-    _resources = FrameArray<Resource>(memory, draw.bindings.count);
+    const auto routed = _pipeline->Program->RouteWorldBindings(memory, std::as_bytes(std::span{draw.bindings.entries, draw.bindings.count}));
+    _bindingBytes = routed.data();
+    _resources = FrameArray<Resource>(memory, routed.size() / sizeof(Binding));
     bool hasIndirect = false;
     bool hasIndex = false;
-    for (uint32_t i = 0; i < draw.bindings.count; ++i) {
+    for (size_t i = 0; i < _resources.size(); ++i) {
         auto& r = _resources[i];
         const auto b = ReadBinding(_bindingBytes, i);
         r.Kind = b.kind;
+        if (b.kind == 7) {
+            if (!targets.World || b.resource || (b.format >> 6u)) return false;
+            continue;
+        }
+        if (b.kind == 6) {
+            if (!targets.Stage || b.resource || b.format >= targets.Stage->Layout->GetDescription().Stages[targets.Stage->Index].Inputs.size()) return false;
+            continue;
+        }
         if (b.kind == 5) {
             auto* image = ResolveHandle(owner, reinterpret_cast<lc_texture*>(b.resource));
             if (!image || !b.sampling.mip_count || b.sampling.base_mip >= image->Desc.MipLevels ||
@@ -109,43 +118,13 @@ bool ImmediateDraw::Decode(
     return true;
 }
 
-bool ImmediateDraw::WritesDepth() const noexcept {
-    return _pipeline->State.Depth && _pipeline->State.Depth->DepthWriteEnable;
-}
-
-OverlayBlend ImmediateDraw::OverlayMode() const noexcept {
-    using radray::gpu::BlendFactor;
-    const auto& blend = _pipeline->State.Colors.front().Blend;
-    if (blend && blend->Color.Src == BlendFactor::Zero && blend->Color.Dst == BlendFactor::OneMinusSrc) return OverlayBlend::Attenuate;
-    if (blend && (blend->Color.Src == BlendFactor::OneMinusDst || blend->Color.Dst == BlendFactor::OneMinusDst)) return OverlayBlend::CrosshairMask;
-    return OverlayBlend::Coverage;
-}
-
-bool ImmediateDraw::Samples(const lc_texture* texture) const noexcept {
-    return std::ranges::any_of(_resources, [texture](const Resource& r) { return r.Kind == 5 && r.Texture == texture; });
-}
-
-bool ImmediateDraw::PrepareLinearWorld() const {
-    return _pipeline->LinearWorldProgram()->ResolveProgram();
-}
-
-void ImmediateDraw::SelectLinearWorld() {
-    _pipeline = _pipeline->LinearWorldProgram();
-}
-
-ImmediateDraw* ImmediateDraw::Clone(const RasterPassTargets& targets) const {
-    auto* clone = FrameArray<ImmediateDraw>(*_planMemory, 1).data();
-    *clone = *this;
-    clone->_targets = &targets;
-    clone->_resources = FrameArray<Resource>(*_planMemory, _resources.size());
-    std::ranges::copy(_resources, clone->_resources.begin());
-    return clone;
-}
-
 void ImmediateDraw::Import(radray::RDGBuilder& graph, FrameTextureImports& imports) {
-    if (_targets->World && _pipeline->Program->PerViewSlot) _worldView = imports.WorldViewBuffer();
+    if (_targets->World && _pipeline->Program->Globals.PerView) _worldView = imports.WorldViewBuffer(_targets->Width, _targets->Height);
     for (auto& r : _resources) {
-        if (r.Kind == 5)
+        if (r.Kind == 6) continue;
+        if (r.Kind == 7)
+            r.ImageHandle = imports.WaterMask;
+        else if (r.Kind == 5)
             r.ImageHandle = imports.ImportSample(*r.Texture);
         else
             r.BufferHandle = ImportBuffer(*r.Buffer, graph);
@@ -233,27 +212,31 @@ void ImmediateDraw::Import(radray::RDGBuilder& graph, FrameTextureImports& impor
     }
 }
 
-void ImmediateDraw::Declare(radray::RDGRasterPassBuilder& pass) const {
-    constexpr radray::gpu::BufferState kStates[]{
-        radray::gpu::BufferState::Vertex,
-        radray::gpu::BufferState::Index,
-        radray::gpu::BufferState::Indirect,
-        radray::gpu::BufferState::CBuffer,
-        radray::gpu::BufferState::ShaderRead,
+template <class Builder>
+void ImmediateDraw::Declare(Builder& pass) const {
+    constexpr radray::gpu::BufferSyncState kStates[]{
+        radray::gpu::BufferSyncState::Vertex(),
+        radray::gpu::BufferSyncState::Index(),
+        radray::gpu::BufferSyncState::Indirect(),
+        radray::gpu::BufferSyncState::CBuffer(),
+        radray::gpu::BufferSyncState::ShaderRead(),
     };
     for (const auto& r : _resources) {
-        if (r.Kind == 5) {
+        if (r.Kind == 6) continue;
+        if (r.Kind == 5 || r.Kind == 7) {
             if (r.ImageHandle.IsValid()) pass.ReadTexture(r.ImageHandle);
         } else {
-            pass.ReadBuffer(r.BufferHandle, _pipeline->State.Points && r.Kind < 2 ? radray::gpu::BufferState::ShaderRead : kStates[r.Kind]);
+            pass.ReadBuffer(r.BufferHandle, _pipeline->State.Points && r.Kind < 2 ? radray::gpu::BufferSyncState::ShaderRead() : kStates[r.Kind]);
         }
     }
-    if (_pointParams.IsValid()) pass.ReadBuffer(_pointParams, radray::gpu::BufferState::CBuffer);
-    if (_emptyPointIndices.IsValid()) pass.ReadBuffer(_emptyPointIndices, radray::gpu::BufferState::ShaderRead);
-    if (_drawBases.IsValid()) pass.ReadBuffer(_drawBases, radray::gpu::BufferState::CBuffer);
-    if (_worldView.IsValid()) pass.ReadBuffer(_worldView, radray::gpu::BufferState::CBuffer);
-    if (_fan.IsValid()) pass.ReadBuffer(_fan, radray::gpu::BufferState::Index);
+    if (_pointParams.IsValid()) pass.ReadBuffer(_pointParams, radray::gpu::BufferSyncState::CBuffer());
+    if (_emptyPointIndices.IsValid()) pass.ReadBuffer(_emptyPointIndices, radray::gpu::BufferSyncState::ShaderRead());
+    if (_drawBases.IsValid()) pass.ReadBuffer(_drawBases, radray::gpu::BufferSyncState::CBuffer());
+    if (_worldView.IsValid()) pass.ReadBuffer(_worldView, radray::gpu::BufferSyncState::CBuffer());
+    if (_fan.IsValid()) pass.ReadBuffer(_fan, radray::gpu::BufferSyncState::Index());
 }
+template void ImmediateDraw::Declare(radray::RDGRasterPassBuilder&) const;
+template void ImmediateDraw::Declare(radray::RDGTiledStageBuilder&) const;
 
 bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) {
     auto& slot = ctx.GetSlot();
@@ -265,13 +248,23 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
     for (const auto& r : _resources) vertexCount += r.Kind == 0;
     if (_pipeline->State.Points) vertexCount = 0;
     if (_pointParams.IsValid()) bindings.Group(3).push_back(FrameConstantBinding(*program.PointParams, ctx.ResolveBuffer(_pointParams)));
-    if (_emptyPointIndices.IsValid())
-        bindings.Group(3).push_back(FrameConstantBinding(*program.PointIndices, ctx.ResolveBuffer(_emptyPointIndices)));
+    auto bindWords = [&](uint32_t id, const auto& slice) {
+        bindings.Group(3).push_back({id, 0, radray::gpu::ShaderTexelBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, radray::gpu::TextureFormat::R32_UINT}});
+    };
+    if (_emptyPointIndices.IsValid()) bindWords(*program.PointIndices, ctx.ResolveBuffer(_emptyPointIndices));
     _vertices = FrameArray<radray::gpu::VertexBufferBinding>(*_planMemory, vertexCount);
     size_t vertex = 0;
     for (size_t i = 0; i < _resources.size(); ++i) {
         const auto& r = _resources[i];
         const auto b = ReadBinding(_bindingBytes, i);
+        if (r.Kind == 6) {
+            if (!program.BindPixelLocal(bindings, ctx, b.slot, b.routing, b.format)) return false;
+            continue;
+        }
+        if (r.Kind == 7) {
+            if (!program.BindWaterMask(bindings, ctx, r.ImageHandle, b.slot, b.routing, b.format, b.sampling)) return false;
+            continue;
+        }
         if (r.Kind == 5) {
             if (!program.BindTexture(bindings, ctx, *r.Texture, r.ImageHandle, b.slot, b.routing, b.format, b.sampling)) return false;
             continue;
@@ -309,7 +302,7 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
                 const auto delta = b.offset % _storageAlignment;
                 slice.Offset -= delta;
                 slice.Size = (slice.Size + delta + 3u) & ~uint64_t{3};
-                bindings.Group(3).push_back(FrameConstantBinding(*binding, slice));
+                bindWords(*binding, slice);
             }
             continue;
         }

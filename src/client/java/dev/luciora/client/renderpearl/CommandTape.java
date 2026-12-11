@@ -9,7 +9,6 @@ import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.GpuFence;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
-import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
 import dev.luciora.bridge.NativeBuffer;
@@ -26,7 +25,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 /** One recording batch. Its texture owners survive application close until native replay has imported them. */
@@ -247,7 +245,7 @@ public final class CommandTape implements AutoCloseable {
         for (int i = 0; i < count; i++)
             models.add(owners[ownerIndices[i]]);
     }
-    private boolean finalized, rasterOpen, worldStage;
+    private boolean finalized, rasterOpen, worldStage, tiled;
     private TerrainFrameEvent terrainEvent;
 
     public TerrainFrameEvent measureTerrain() {
@@ -301,11 +299,22 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_FLOAT, 48, blue);
         entry.set(JAVA_FLOAT, 52, alpha);
     }
+    private long lastWorldEnd = -1;
+    private long handClearEnd = -1;
+    private NativeTexture handDepth;
+
     public void clearDepth(Region target, float depth) {
         validateAttachment(target, true);
         if (!(depth >= 0 && depth <= 1))
             throw new IllegalArgumentException("Invalid depth");
+        boolean adjacentClear = storage.commands.position() == lastWorldEnd && depth == 0 &&
+            target.x == 0 && target.y == 0 && target.mip == 0 && target.layer == 0 &&
+            target.width == target.texture.getWidth(0) && target.height == target.texture.getHeight(0);
         var entry = command(2, 56, target);
+        if (adjacentClear) {
+            handDepth = target.texture;
+            handClearEnd = storage.commands.position();
+        }
         entry.set(JAVA_FLOAT, 40, depth);
         entry.set(JAVA_FLOAT, 44, 0f);
         entry.set(JAVA_FLOAT, 48, 0f);
@@ -320,8 +329,14 @@ public final class CommandTape implements AutoCloseable {
     }
 
     void viewport(int x, int y, int width, int height) {
-        if (!rasterOpen || worldStage)
-            throw new IllegalStateException("Viewport command requires an immediate raster pass");
+        if (!rasterOpen)
+            throw new IllegalStateException("Viewport requires an open raster pass");
+        if (x < 0 || y < 0 || width <= 0 || height <= 0)
+            throw new IllegalArgumentException("Invalid viewport");
+        if (worldStage) {
+            storage.worlds.viewport(x, y, width, height);
+            return;
+        }
         var entry = storage.commands.append(24);
         entry.set(JAVA_INT, 0, 20);
         entry.set(JAVA_INT, 4, 24);
@@ -507,10 +522,36 @@ public final class CommandTape implements AutoCloseable {
             throw new IllegalArgumentException("Invalid render pass attachment");
         return image;
     }
+    private NativeTexture uiReference;
+
+    NativeTexture uiReference() {
+        return uiReference;
+    }
+
+    void compositeUi(LucioraGpuDevice.UiLayer layer) {
+        checkOutsideWorldDraws();
+        if (rasterOpen)
+            throw new IllegalStateException("The UI pass must be closed before presentation");
+        var mirror = (NativeTexture)layer.mirror().texture();
+        var ui = (NativeTexture)layer.target().texture();
+        retain(mirror);
+        retain(ui);
+        var entry = storage.commands.append(24);
+        entry.set(JAVA_INT, 0, 24);
+        entry.set(JAVA_INT, 4, 24);
+        entry.set(JAVA_LONG, 8, mirror.viewHandle());
+        entry.set(JAVA_LONG, 16, ui.viewHandle());
+    }
+
     private NativeTexture putAttachment(MemorySegment entry, long at, GpuTextureView view, boolean clear) {
+        var layer = LucioraGpuDevice.UI_LAYER.isBound() ? LucioraGpuDevice.UI_LAYER.get() : null;
+        if (layer != null && view.texture() == layer.mirror().texture() && view.baseMipLevel() == 0) {
+            uiReference = (NativeTexture)view.texture();
+            view = layer.target();
+        }
         var texture = (NativeTexture)view.texture();
         retain(texture);
-        entry.set(JAVA_LONG, at, texture.handle());
+        entry.set(JAVA_LONG, at, texture.viewHandle());
         entry.set(JAVA_INT, at + 8, view.baseMipLevel());
         entry.set(JAVA_INT, at + 12, 0);
         entry.set(JAVA_INT, at + 16, clear ? 1 : 0);
@@ -518,17 +559,28 @@ public final class CommandTape implements AutoCloseable {
         return texture;
     }
     void beginRaster(RenderPassDescriptor desc) {
+        uiReference = null;
         validatePass(desc);
-        writeRasterTarget(desc, 0);
+        checkRecording();
+        if (rasterOpen)
+            throw new IllegalStateException("A render pass is already open");
+        for (var a : desc.attachments())
+            ((NativeTexture)a.textureView().texture()).checkViewOwner(renderer);
+        long layout = renderer.passLayout(desc.layout());
+        tiled = layout != 0;
+        if (tiled)
+            writeTiledTarget(desc, layout);
+        else
+            writeRasterTarget(desc);
         rasterOpen = true;
     }
 
-    void beginWorldNode(RenderPassDescriptor main, Map<? extends WorldFrameData.Attachment, GpuTexture> attachments, WorldFrameData view, int flags) {
+    void beginWorldNode(RenderPassDescriptor main, GpuTextureView outline, WorldFrameData view, int flags) {
         checkRecording();
         if (rasterOpen || recordingWorldNode())
             throw new IllegalStateException("A pass is already open");
         try {
-            storage.worlds.begin(this, main, attachments, view, flags);
+            storage.worlds.begin(this, main, outline, view, flags);
         } catch (RuntimeException | Error failure) {
             storage.worlds.cancel();
             throw failure;
@@ -549,6 +601,26 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, 4, 16);
         entry.set(JAVA_INT, 8, storage.worlds.finish());
         entry.set(JAVA_INT, 12, 0);
+        lastWorldEnd = storage.commands.position();
+    }
+
+    void beginViewModel(RenderPassDescriptor main) {
+        checkRecording();
+        if (rasterOpen || recordingWorldNode())
+            throw new IllegalStateException("Cannot nest view model passes");
+        var depthIndex = main.layout().subpass(0).depthStencilAttachment();
+        var depth = depthIndex < 0 ? null : main.attachments().get(depthIndex).textureView();
+        boolean adjacentClear = handClearEnd == storage.commands.position() && depth != null &&
+            depth.texture() == handDepth && depth.baseMipLevel() == 0;
+        if (storage.worlds.beginViewModel(this, main, LucioraGpuDevice.VIEW_MODEL_PROJECTION.get(),
+                                         adjacentClear || lastWorldEnd == storage.commands.position())) {
+            // Replace the previous ExecuteWorld and the matching hand depth clear with one extended node.
+            storage.commands.truncate(lastWorldEnd - 16);
+        }
+        handClearEnd = -1;
+        handDepth = null;
+        beginWorldNodeStage();
+        setWorldQueue(WorldFrameData.VIEW_MODEL_QUEUE);
     }
 
     boolean recordingWorldNode() {
@@ -556,6 +628,7 @@ public final class CommandTape implements AutoCloseable {
     }
 
     void beginWorldNodeStage() {
+        uiReference = null;
         if (rasterOpen || !recordingWorldNode())
             throw new IllegalStateException("World collector cannot open a stage");
         storage.worlds.beginStage();
@@ -592,29 +665,49 @@ public final class CommandTape implements AutoCloseable {
         storage.commands.used = checkpoint;
     }
 
-    void nextRasterSubpass(RenderPassDescriptor descriptor, int subpass) {
-        endRaster();
-        writeRasterTarget(descriptor, subpass);
-        rasterOpen = true;
-    }
-
-    private static boolean firstUse(RenderPassDescriptor descriptor, int subpass, int attachment) {
-        for (int i = 0; i < subpass; ++i) {
-            var prior = descriptor.layout().subpass(i);
-            if (prior.depthStencilAttachment() == attachment || prior.colorAttachments().contains((byte)attachment) ||
-                prior.inputAttachments().contains((byte)attachment))
-                return false;
-        }
-        return true;
-    }
-
-    private void writeRasterTarget(RenderPassDescriptor desc, int subpassIndex) {
+    void nextRasterSubpass() {
         checkRecording();
-        if (rasterOpen)
-            throw new IllegalStateException("A render pass is already open");
-        for (var a : desc.attachments())
-            ((NativeTexture)a.textureView().texture()).checkRecordingOwner(renderer);
-        var subpass = desc.layout().subpass(subpassIndex);
+        if (!rasterOpen || !tiled)
+            throw new IllegalStateException("No tiled render pass is open");
+        var entry = storage.commands.append(8);
+        entry.set(JAVA_INT, 0, 22);
+        entry.set(JAVA_INT, 4, 8);
+    }
+
+    private void writeTiledTarget(RenderPassDescriptor desc, long layout) {
+        int size = 32 + 40 * desc.attachments().size();
+        var entry = storage.commands.append(size);
+        entry.set(JAVA_INT, 0, 21);
+        entry.set(JAVA_INT, 4, size);
+        entry.set(JAVA_LONG, 8, layout);
+        var area = desc.renderArea();
+        entry.set(JAVA_INT, 16, area.x());
+        entry.set(JAVA_INT, 20, area.y());
+        entry.set(JAVA_INT, 24, area.width());
+        entry.set(JAVA_INT, 28, area.height());
+        for (int i = 0; i < desc.attachments().size(); ++i) {
+            var attachment = desc.attachments().get(i);
+            var clear = attachment.clearValue();
+            int at = 32 + 40 * i;
+            putAttachment(entry, at, attachment.textureView(), clear != null);
+            entry.set(JAVA_INT, at + 20, (attachment.store() ? 0 : 1) | (attachment.load() || clear != null ? 0 : 2));
+            entry.asSlice(at + 24, 16).fill((byte)0);
+            if (clear != null) {
+                if (desc.layout().attachmentFormats().get(i).hasDepthAspect())
+                    entry.set(JAVA_FLOAT, at + 24, clear.depth());
+                else {
+                    var c = clear.color();
+                    entry.set(JAVA_FLOAT, at + 24, c.x());
+                    entry.set(JAVA_FLOAT, at + 28, c.y());
+                    entry.set(JAVA_FLOAT, at + 32, c.z());
+                    entry.set(JAVA_FLOAT, at + 36, c.w());
+                }
+            }
+        }
+    }
+
+    private void writeRasterTarget(RenderPassDescriptor desc) {
+        var subpass = desc.layout().subpass(0);
         int count = subpass.colorAttachments().size();
         int depthIndex = subpass.depthStencilAttachment();
         int depth = depthIndex < 0 ? 0 : 1;
@@ -623,7 +716,7 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, 0, 12);
         entry.set(JAVA_INT, 4, size);
         entry.set(JAVA_INT, 8, count);
-        entry.set(JAVA_INT, 12, depth | (LucioraGpuDevice.VIEW_MODEL.isBound() ? 2 : 0));
+        entry.set(JAVA_INT, 12, depth);
         var area = desc.renderArea();
         entry.set(JAVA_INT, 16, area.x());
         entry.set(JAVA_INT, 20, area.y());
@@ -637,7 +730,7 @@ public final class CommandTape implements AutoCloseable {
                 continue;
             }
             var a = desc.attachments().get(slot);
-            var clearValue = firstUse(desc, subpassIndex, slot) ? a.clearValue() : null;
+            var clearValue = a.clearValue();
             putAttachment(entry, at, a.textureView(), clearValue != null);
             if (clearValue != null) {
                 var c = clearValue.color();
@@ -654,7 +747,7 @@ public final class CommandTape implements AutoCloseable {
         }
         if (depth != 0) {
             var a = desc.attachments().get(depthIndex);
-            var clear = firstUse(desc, subpassIndex, depthIndex) ? a.clearValue() : null;
+            var clear = a.clearValue();
             int at = 32 + 40 * count;
             putAttachment(entry, at, a.textureView(), clear != null);
             entry.set(JAVA_FLOAT, at + 24, clear == null ? 0f : clear.depth());
@@ -668,8 +761,9 @@ public final class CommandTape implements AutoCloseable {
         if (!rasterOpen)
             throw new IllegalStateException("No render pass is open");
         var entry = storage.commands.append(8);
-        entry.set(JAVA_INT, 0, 13);
+        entry.set(JAVA_INT, 0, tiled ? 23 : 13);
         entry.set(JAVA_INT, 4, 8);
+        tiled = false;
         rasterOpen = false;
     }
     public record TerrainView(CommandTape batch, int id) {}
@@ -723,7 +817,7 @@ public final class CommandTape implements AutoCloseable {
         storage.acquiredViews.remove(view);
     }
     MemorySegment terrain(TerrainView view, int stage, int scissorX, int scissorY, int scissorW, int scissorH,
-                          TextureViewAndSampler atlas, TextureViewAndSampler light, LucioraPipeline compat) {
+                          TextureViewAndSampler atlas, TextureViewAndSampler light, LucioraPipeline compat, byte[] push, int pushBytes) {
         checkRecording();
         if (!rasterOpen || view.batch() != this || view.id() < 0 || view.id() >= viewCount())
             throw new IllegalStateException("Terrain view belongs to another batch");
@@ -739,13 +833,13 @@ public final class CommandTape implements AutoCloseable {
             throw new IllegalStateException("Terrain requires an open world collector");
         if (compat != null)
             retain(compat);
-        return storage.worlds.terrain(this, view.id(), stage, scissorX, scissorY, scissorW, scissorH, atlas, light, compat);
+        return storage.worlds.terrain(this, view.id(), stage, scissorX, scissorY, scissorW, scissorH, atlas, light, compat, push, pushBytes);
     }
 
-    void markTerrainOverride(TerrainView view, int stage, boolean logicalIds) {
+    void markTerrainOverride(TerrainView view, int stage, boolean logicalIds, boolean overridden) {
         var parameters = storage.viewTable.slice((long)view.id() * NativeFrameBuffer.BYTE_SIZE, NativeFrameBuffer.BYTE_SIZE);
         int layerBit = 2048 << Math.min(stage, 2);
-        parameters.set(JAVA_INT, 4, parameters.get(JAVA_INT, 4) | layerBit | (logicalIds ? layerBit << 4 : 0));
+        parameters.set(JAVA_INT, 4, parameters.get(JAVA_INT, 4) | (overridden ? layerBit : 0) | (logicalIds ? layerBit << 4 : 0));
     }
     public long reserveInstanceUpload(long bytes, int alignment) {
         checkRecording();
@@ -793,7 +887,7 @@ public final class CommandTape implements AutoCloseable {
         retain(pipeline);
         entry.set(JAVA_INT, 0, 14);
         entry.set(JAVA_INT, 4, size);
-        entry.set(JAVA_LONG, 8, pipeline.handle);
+        entry.set(JAVA_LONG, 8, uiReference != null && pipeline.hdrUiHandle != 0 ? pipeline.hdrUiHandle : pipeline.handle);
         entry.set(JAVA_INT, 16, kind);
         entry.set(JAVA_INT, 20, count);
         entry.set(JAVA_INT, 24, instances);
@@ -814,7 +908,7 @@ public final class CommandTape implements AutoCloseable {
         buffer.checkRange(renderer, offset, length, uses);
     }
     void validateTexture(NativeTexture image) {
-        image.checkRecordingOwner(renderer);
+        image.checkViewOwner(renderer);
     }
     void retain(NativeTexture image) {
         if (image.lastRetainedTapeId() == tapeId)

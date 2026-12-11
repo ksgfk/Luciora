@@ -15,16 +15,18 @@ final class NativeBindings {
     private final StructLayout abiLayout = MemoryLayout.structLayout(
         ValueLayout.JAVA_INT.withName("struct_size"), ValueLayout.JAVA_INT.withName("abi_version"),
         ValueLayout.JAVA_INT.withName("pointer_size"), ValueLayout.JAVA_INT.withName("flags"),
+        ValueLayout.JAVA_LONG.withName("shader_toolchain"),
         MemoryLayout.sequenceLayout(72, ValueLayout.JAVA_BYTE).withName("build_id"),
         MemoryLayout.sequenceLayout(48, ValueLayout.JAVA_BYTE).withName("radray_commit"),
         MemoryLayout.sequenceLayout(16, ValueLayout.JAVA_BYTE).withName("configuration"),
         MemoryLayout.sequenceLayout(24, ValueLayout.JAVA_BYTE).withName("platform"),
         MemoryLayout.sequenceLayout(64, ValueLayout.JAVA_BYTE).withName("toolchain"));
     private final MethodHandle version;
+    long shaderToolchain;
     private final MethodHandle query;
     private final MethodHandle initEnvironment;
-    final MethodHandle compileShaderPack, replaceShaderPacks, registerMaterial, destroyMaterial;
-    final MethodHandle setActiveWorldRenderer, setHdrConfig, getDisplayStatus;
+    final MethodHandle inspectShaderPack, queryShaderInterface, compileShaderPack, replaceShaderPacks, registerMaterial, destroyMaterial;
+    final MethodHandle setActiveWorldRenderer, configureWorldRenderer, setHdrConfig, getDisplayStatus;
     private final MethodHandle destroyEnvironment;
     private final MethodHandle create;
     private final MethodHandle destroy;
@@ -32,6 +34,7 @@ final class NativeBindings {
     static final int BATCH_BYTES = 160, WAIT_BYTES = 40, SUBMIT_BYTES = 48, TELEMETRY_BYTES = 240;
     final MethodHandle createRenderer, destroyRenderer, flushRenderer, drainTelemetry;
     final MethodHandle queryDeviceInfo, attachSurface, detachSurface;
+    final MethodHandle createPassLayout, destroyPassLayout;
     final MethodHandle createBuffer, destroyBuffer, registerPipeline, destroyPipeline;
     final MethodHandle createQueryPool, destroyQueryPool, syncQueryPool;
     final MethodHandle createTexture, uploadTexture, destroyTexture, upsertModelMesh, removeModelMesh, waitPacing, markLatency, waitSubmit, submitFrame;
@@ -47,12 +50,16 @@ final class NativeBindings {
         query = bind.apply("lc_query_abi", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         initEnvironment = bind.apply("lc_init_env",
                                      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        inspectShaderPack = bind.apply("lc_inspect_shader_pack", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+            ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        queryShaderInterface = bind.apply("lc_query_shader_interface", signature(1));
         compileShaderPack = bind.apply("lc_compile_shader_pack", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
         replaceShaderPacks = bind.apply("lc_replace_shader_packs",
                                         FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         registerMaterial = bind.apply("lc_register_material", signature(3));
         setHdrConfig = bind.apply("lc_set_hdr_config", signature(2));
         getDisplayStatus = bind.apply("lc_get_display_status", signature(2));
+        configureWorldRenderer = bind.apply("lc_configure_world_renderer", signature(3));
         setActiveWorldRenderer = bind.apply("lc_set_active_world_renderer", signature(2));
         destroyMaterial = bind.apply("lc_destroy_material", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
         destroyEnvironment = bind.apply("lc_destroy_env",
@@ -71,6 +78,8 @@ final class NativeBindings {
         removeModelMesh = bind.apply("lc_remove_model_mesh", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         waitPacing = bind.apply("lc_wait_pacing", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS));
         markLatency = bind.apply("lc_mark_latency", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT));
+        createPassLayout = bind.apply("lc_create_pass_layout", signature(3));
+        destroyPassLayout = bind.apply("lc_destroy_pass_layout", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
         registerPipeline = bind.apply("lc_register_pipeline", signature(3));
         destroyPipeline = bind.apply("lc_destroy_pipeline", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
         createBuffer = bind.apply("lc_create_buffer", signature(3));
@@ -106,6 +115,7 @@ final class NativeBindings {
             MemorySegment info = scratch.allocate(abiLayout);
             int status = (int)query.invokeExact(info, (int)abiLayout.byteSize());
             checkStatus("lc_query_abi", status);
+            shaderToolchain = info.get(ValueLayout.JAVA_LONG, 16);
             int flags = NativePlatform.fromId(expected.platform()).expectedAbiFlags(expected.radrayDirty());
             if (number(info, "struct_size") != expected.abiInfoSize() || number(info, "abi_version") != abi || number(info, "pointer_size") != ValueLayout.ADDRESS.byteSize() || number(info, "flags") != flags || !text(info, "build_id").equals(expected.buildId()) || !text(info, "radray_commit").equals(expected.radrayCommit()) || !text(info, "configuration").equals(expected.configuration()) || !text(info, "platform").equals(expected.platform()) || !text(info, "toolchain").equals(expected.toolchain())) {
                 throw new IllegalStateException("Loaded library build identity/layout does not match native-manifest.json");

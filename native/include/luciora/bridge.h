@@ -11,7 +11,7 @@
 #else
 #define LUCIORA_API __declspec(dllimport)
 #endif
-#define LC_ABI_VERSION 45u
+#define LC_ABI_VERSION 47u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -97,8 +97,7 @@ LC_ENUM(lc_pixel_format){
 LC_ENUM(lc_texture_flags){
     LC_TEXTURE_CUBE = 1,
     LC_TEXTURE_ATTACHMENT = 2,
-    LC_TEXTURE_READBACK = 4,
-    LC_TEXTURE_FRAME_LOCAL = 8};
+    LC_TEXTURE_READBACK = 4};
 
 LC_ENUM(lc_buffer_usage){
     LC_BUFFER_MAP_READ = 1,
@@ -127,7 +126,8 @@ LC_ENUM(lc_terrain_mesh_layout_flags){
     // Position is an exactly representable float16x4, followed by the original color, UV and light.
     LC_TERRAIN_LAYOUT_COMPACT_POSITION = 8u,
     // Three bits per source-order quad. Used only for unchanged, back-face-culled CUTOUT draws.
-    LC_TERRAIN_LAYOUT_CUTOUT_FACES = 16u};
+    LC_TERRAIN_LAYOUT_CUTOUT_FACES = 16u,
+    LC_TERRAIN_LAYOUT_PACKED = 32u};
 
 LC_ENUM(lc_frame_flags){
     LC_FRAME_RGSS = 1,
@@ -158,19 +158,8 @@ LC_ENUM(lc_world_view_flags){
 LC_ENUM(lc_world_frame_flags){
     LC_WORLD_CLEAR = 1,
     LC_WORLD_SKY = 2,
-    LC_WORLD_MAIN = 4};
-
-LC_ENUM(lc_world_attachment){
-    LC_WORLD_DEPTH_BOUNDS,
-    LC_WORLD_DEPTH_BOUNDS_CULLED,
-    LC_WORLD_TRANSMITTANCE_0,
-    LC_WORLD_TRANSMITTANCE_1,
-    LC_WORLD_ACCUMULATION,
-    LC_WORLD_CLOUD_DEPTH,
-    LC_WORLD_WATER_MASK,
-    LC_WORLD_GIZMO_DEPTH,
-    LC_WORLD_ENTITY_OUTLINE,
-    LC_WORLD_ATTACHMENT_COUNT};
+    LC_WORLD_MAIN = 4,
+    LC_WORLD_HAS_VIEW_MODEL = 8};
 
 LC_ENUM(lc_world_instance_domain){
     LC_WORLD_ENTITY,
@@ -212,6 +201,7 @@ typedef struct lc_abi_info {
     uint32_t abi_version;
     uint32_t pointer_size;
     uint32_t flags;  // bit 0: dirty RadRay; bit 1: static CRT; bit 2: mimalloc enabled.
+    uint64_t shader_toolchain;
     char build_id[72];
     char radray_commit[48];
     char configuration[16];
@@ -332,10 +322,48 @@ typedef struct lc_shader_pack_bytes {
     uint64_t size;
 } lc_shader_pack_bytes;
 
+typedef struct lc_pass_layout lc_pass_layout;
+
+LC_ENUM(lc_attachment_aspect){
+    LC_ASPECT_COLOR = 1u,
+    LC_ASPECT_DEPTH = 2u,
+    LC_ASPECT_STENCIL = 4u};
+
+typedef struct lc_tiled_attachment_desc {
+    lc_pixel_format format;
+    uint32_t samples;
+} lc_tiled_attachment_desc;
+
+typedef struct lc_tiled_attachment_ref {
+    uint32_t attachment; /* UINT32_MAX denotes an unused slot. */
+    uint32_t aspects;
+    uint32_t read_only;
+    uint32_t reserved;
+} lc_tiled_attachment_ref;
+
+typedef struct lc_tiled_stage_desc {
+    const lc_tiled_attachment_ref* colors;
+    const lc_tiled_attachment_ref* resolves;
+    const lc_tiled_attachment_ref* inputs;
+    const uint32_t* preserves;
+    uint32_t color_count, input_count, preserve_count, view_mask;
+    lc_tiled_attachment_ref depth_stencil;
+} lc_tiled_stage_desc;
+
+typedef struct lc_pass_layout_desc {
+    uint32_t struct_size, flags;
+    const lc_tiled_attachment_desc* attachments;
+    uint32_t attachment_count, stage_count;
+    const lc_tiled_stage_desc* stages;
+} lc_pass_layout_desc;
+
 typedef struct lc_pipeline_desc {
     uint32_t struct_size, word_count;
     const char* program;
     const uint32_t* words;
+    /* Optional pre-imported SPIR-V stage, matched against the paired program. */
+    const uint32_t* pixel_local_words;
+    uint32_t pixel_local_word_count, subpass_index;
     /* When material and both pack fields are zero, resolve program from the immutable default pack. */
     const void* shader_pack;
     uint64_t shader_pack_size;
@@ -343,6 +371,7 @@ typedef struct lc_pipeline_desc {
     const char* light_mode;
     const char* variant;
     uint64_t keyword_mask;
+    lc_pass_layout* pass_layout;
 } lc_pipeline_desc;
 
 typedef struct lc_texture_desc {
@@ -388,7 +417,7 @@ typedef struct lc_terrain_mesh_layout {
     float maximum[3];
     const uint8_t* original_quad_groups;
     uint32_t original_quad_groups_bytes;
-    uint32_t reserved;
+    uint32_t packed_bytes;
 } lc_terrain_mesh_layout;
 
 typedef struct lc_mesh_update {
@@ -449,6 +478,7 @@ typedef struct lc_world_state {
     float fog_color[4], fog_distances[4], clear_color[4], sky_angles[4], weather[4], relative_border[4];
     uint32_t cloud_color, border_tint, cloud_range, weather_radius;
     float sky_color_flash[4];
+    float sky_fog_end, cloud_fog_end, reserved[2];
 } lc_world_state;
 
 typedef struct lc_world_rect {
@@ -504,6 +534,7 @@ typedef struct lc_ordered_world_item {
     lc_world_item_kind kind;
     uint32_t index, queue;
     lc_world_draw_origin origin;
+    lc_world_rect viewport;
 } lc_ordered_world_item;
 
 typedef struct lc_world_terrain_sampler {
@@ -522,33 +553,15 @@ typedef struct lc_world_terrain {
     lc_world_terrain_sampler atlas, light;
     lc_world_terrain_override stages[6];
     uint32_t view_index, stage_mask;
-    lc_world_rect scissor;
+    lc_world_rect scissors[6], viewports[6];
 } lc_world_terrain;
-
-typedef struct lc_world_helper_pass {
-    lc_pipeline* pipeline;
-    lc_world_bindings bindings;
-} lc_world_helper_pass;
-
-typedef struct lc_world_helpers {
-#ifdef __cplusplus
-    using Pass = lc_world_helper_pass;
-#endif
-    lc_world_helper_pass blit_depth;
-    lc_world_helper_pass blit_depth_during_depth_bounds;
-    lc_world_helper_pass blit_depth_bounds;
-    lc_world_helper_pass oit_depth_bounds_cull;
-    lc_world_helper_pass oit_composite;
-    lc_world_helper_pass integrate_depth;
-} lc_world_helpers;
 
 typedef struct lc_world_frame_desc {
     uint32_t struct_size, flags;
     lc_world_rect area;
-    lc_world_target color, depth;
-    lc_world_target attachments[LC_WORLD_ATTACHMENT_COUNT];
-    lc_world_helpers helpers;
+    lc_world_target color, depth, entity_outline;
     const lc_world_state* view;
+    float view_model_projection[16];
     const lc_world_terrain* terrain;
     const lc_world_dynamic_draw* draws;
     const lc_world_instance_batch* instances;
@@ -657,12 +670,56 @@ LUCIORA_API lc_status lc_create_renderer(lc_runtime*, const lc_renderer_desc*, l
 LUCIORA_API lc_status lc_set_hdr_config(lc_renderer*, const lc_hdr_config*) LC_NOEXCEPT;
 LUCIORA_API lc_status lc_get_display_status(lc_renderer*, lc_display_status*) LC_NOEXCEPT;
 LUCIORA_API lc_status lc_set_active_world_renderer(lc_renderer*, const char* id) LC_NOEXCEPT;
+/* Replaces the named renderer's configuration atomically. An empty JSON object restores defaults. */
+LUCIORA_API lc_status lc_configure_world_renderer(lc_renderer*, const char* id, const char* json_utf8) LC_NOEXCEPT;
 
 LUCIORA_API lc_status lc_destroy_renderer(lc_renderer*) LC_NOEXCEPT;
 
 // The host keeps the window and display alive until synchronous detach returns.
 LUCIORA_API lc_status lc_attach_surface(lc_renderer*, const lc_surface_handle*) LC_NOEXCEPT;
 LUCIORA_API lc_status lc_detach_surface(lc_renderer*) LC_NOEXCEPT;
+
+typedef struct lc_shader_vertex_attr {
+    const char* semantic;
+    uint32_t semantic_len, index, component, width;
+} lc_shader_vertex_attr;
+
+typedef struct lc_shader_binding_info {
+    const char* name;
+    uint32_t name_len, group, slot, kind, count;
+} lc_shader_binding_info;
+
+typedef struct lc_shader_push_info {
+    uint32_t id, bytes;
+} lc_shader_push_info;
+
+typedef struct lc_shader_interface_query {
+    uint32_t struct_size;
+    lc_backend backend;
+    const void* pack_data;
+    uint64_t pack_size;
+    const char* shader_id;
+    const char* light_mode;
+    const char* variant;
+    uint64_t keyword_mask;
+
+    uint32_t stage_mask, flags;
+    uint32_t vertex_capacity, vertex_count;
+    lc_shader_vertex_attr* vertices;
+    uint32_t binding_capacity, binding_count;
+    lc_shader_binding_info* bindings;
+    uint32_t push_capacity, push_count;
+    lc_shader_push_info* pushes;
+    uint32_t name_capacity, name_bytes;
+    char* names;
+    // Byte offset into pack_data and word count of the paired SPIR-V fragment, both zero if absent.
+    uint32_t pixel_local_offset, pixel_local_word_count;
+} lc_shader_interface_query;
+
+// Counts include the NUL terminators. With zero capacities only sizes are reported.
+// Interface string pointers borrow the caller's names buffer until it is released.
+LUCIORA_API lc_status lc_inspect_shader_pack(const void* pack_data, uint64_t pack_size, char* ids, uint32_t capacity, uint32_t* bytes, uint32_t* count) LC_NOEXCEPT;
+LUCIORA_API lc_status lc_query_shader_interface(lc_shader_interface_query* query) LC_NOEXCEPT;
 
 LUCIORA_API lc_status lc_compile_shader_pack(const lc_shader_pack_compile_desc* desc) LC_NOEXCEPT;
 
@@ -673,6 +730,9 @@ LUCIORA_API lc_status lc_replace_shader_packs(lc_renderer*, const lc_shader_pack
 LUCIORA_API lc_status lc_register_material(lc_renderer*, const char* shader_id, uint64_t* handle) LC_NOEXCEPT;
 
 LUCIORA_API lc_status lc_destroy_material(lc_renderer*, uint64_t handle) LC_NOEXCEPT;
+
+LUCIORA_API lc_status lc_create_pass_layout(lc_renderer*, const lc_pass_layout_desc*, lc_pass_layout**) LC_NOEXCEPT;
+LUCIORA_API lc_status lc_destroy_pass_layout(lc_renderer*, lc_pass_layout*) LC_NOEXCEPT;
 
 LUCIORA_API lc_status lc_register_pipeline(lc_renderer*, const lc_pipeline_desc*, lc_pipeline**) LC_NOEXCEPT;
 

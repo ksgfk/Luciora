@@ -15,6 +15,7 @@ public:
     radray::vector<PendingBufferUpload> BufferUploads;
     radray::vector<int32_t> RemovedModelMeshes;
     radray::vector<MaterialChange> MaterialChanges;
+    radray::vector<ImmediatePipeline*> Warmup;
 
     void AddUploads(radray::RDGBuilder& graph, FrameTextureImports& imports, std::span<const ShadowWrite> shadows);
     void Clear() noexcept;

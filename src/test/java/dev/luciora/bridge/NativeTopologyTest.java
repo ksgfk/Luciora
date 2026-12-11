@@ -85,7 +85,7 @@ class NativeTopologyTest {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime();
              var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
-             var device = new LucioraGpuDevice(runtime, renderer, true);
+             var device = new LucioraGpuDevice(runtime, renderer, true, directory);
              var source = new NativeRenderPearlTest.Sources();
              var executor = Executors.newSingleThreadExecutor();
              var transforms = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM, NativeRenderPearlTest.constants(true));
@@ -118,10 +118,10 @@ class NativeTopologyTest {
             for (var draw : draws) {
                 var pipeline = draw.wide ? RenderPipelines.lines(new RenderPipelines.LinesParameters(LineRenderPipelineVariant.SOLID, null)) : draw.mode == PrimitiveTopology.POINTS ? RenderPipelines.debugPrimitive(new RenderPipelines.DebugPrimitiveParameters(DebugPrimitiveRenderPipelineVariant.POINTS, null))
                                                                                                          : TestPipelines.copy(GuiPipeline.DEFAULT.pipeline()).withLocation(Identifier.parse("luciora:topology")).withCull(false).withPrimitiveTopology(draw.mode).build();
-                try (var compiled = TestPipelines.compile(device, pipeline, source, executor).join().finishCompile();
+                var desc = new TestRenderTarget(() -> draw.mode.name()).withColorAttachment(view, Optional.of(new Vector4f(0, 0, 0, 1))).withDepthAttachment(z, OptionalDouble.of(0)).build();
+                try (var compiled = device.compilePipeline(pipeline, desc.layout().subpass(0), source, executor).join().finishCompile();
                      var vb = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, draw.vertices.duplicate());
                      var ib = draw.indices == null ? null : device.createBuffer(null, GpuBuffer.USAGE_INDEX, draw.indices)) {
-                    var desc = new TestRenderTarget(() -> draw.mode.name()).withColorAttachment(view, Optional.of(new Vector4f(0, 0, 0, 1))).withDepthAttachment(z, OptionalDouble.of(0)).build();
                     try (var pass = encoder.createRenderPass(desc)) {
                         pass.setPipeline(compiled);
                         pass.setVertexBuffer(0, vb.slice());

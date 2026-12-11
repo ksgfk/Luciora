@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include <radray/types.h>
+#include <luciora/graph/frame_plan.h>
 
 namespace luciora {
 namespace {
@@ -30,6 +31,7 @@ constexpr uint32_t kQueues[]{
     Outline,
     SeeThrough,
     AlwaysOnTop,
+    ViewModel,
 };
 
 size_t QueueIndex(uint32_t id) noexcept {
@@ -38,11 +40,9 @@ size_t QueueIndex(uint32_t id) noexcept {
 }
 }  // namespace
 
-WorldDrawList::WorldDrawList(std::pmr::memory_resource& scratch) : _items(&scratch) {}
-
 std::optional<WorldDrawList> WorldDrawList::Create(std::span<const lc_ordered_world_item> items, std::pmr::memory_resource& scratch) {
     static_assert(std::size(kQueues) == kQueueCount);
-    WorldDrawList list(scratch);
+    WorldDrawList list;
     if (items.empty()) return list;
     radray::array<size_t, kQueueCount> counts{};
     for (const auto& item : items) {
@@ -50,7 +50,8 @@ std::optional<WorldDrawList> WorldDrawList::Create(std::span<const lc_ordered_wo
         if (index == counts.size()) return {};
         ++counts[index];
     }
-    list._items.resize(items.size());
+    auto sorted = FrameArray<lc_ordered_world_item>(scratch, items.size());
+    list._items = sorted;
     radray::array<size_t, kQueueCount> cursors{};
     size_t consumed = 0;
     for (size_t i = 0; i < counts.size(); ++i) {
@@ -59,7 +60,7 @@ std::optional<WorldDrawList> WorldDrawList::Create(std::span<const lc_ordered_wo
         consumed += counts[i];
     }
     list._starts[kQueueCount] = consumed;
-    for (const auto& item : items) list._items[cursors[QueueIndex(item.queue)]++] = item;
+    for (const auto& item : items) sorted[cursors[QueueIndex(item.queue)]++] = item;
     return list;
 }
 

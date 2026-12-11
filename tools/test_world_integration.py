@@ -9,6 +9,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from host_platform import supported_backends
+from shader_pack import read_pack
 from benchmark import (
     LAUNCH_SPEC_PATH, ROOT, build_jvm_launch_command, gradle_command, process_options,
     read_json, terminate_process_tree, write_luciora_config,
@@ -42,6 +43,36 @@ def probe_jar(path):
         }))
 
 
+def check_glsl_families(game):
+    """Every GLSL program has one ordinary family and, for terrain, one resident companion."""
+    programs = families = paired = 0
+    for path in (game / '.luciora/shader-cache/v6').glob('*.zip'):
+        with zipfile.ZipFile(path) as archive:
+            resident = json.loads(archive.read('interface.json'))['resident']
+            pack = read_pack(archive.read('program.lcsp'))
+        if len(pack.shaders) != 1:
+            raise RuntimeError(f'Expected one translated GLSL shader in {path}')
+        passes = pack.shaders[0][2]
+        index = {(mode, mask): family for mode, _, family, mask in passes}
+        expected = {('luciora:immediate', 0), ('luciora:vanilla_compat', 0)}
+        if resident:
+            expected.add(('luciora:vanilla_compat', 1))
+        if set(index) != expected or len(passes) != len(expected):
+            raise RuntimeError(f'Unexpected GLSL passes in {path}: {index}')
+        ordinary = set(index.values())
+        local = set(pack.pairs.values())
+        if (index['luciora:immediate', 0] != index['luciora:vanilla_compat', 0] or
+                len(ordinary) != 1 + int(resident) or ordinary & local or
+                ordinary | local != set(range(len(pack.families)))):
+            raise RuntimeError(f'Unexpected GLSL families in {path}: {index}, {pack.pairs}')
+        programs += 1
+        families += len(ordinary)
+        paired += len(local)
+    if not paired or families <= programs:
+        raise RuntimeError('Expected the terrain override to exercise resident and pixel-local variants')
+    return f'{programs} GLSL programs, {families} ordinary/resident families, {paired} pixel-local companions'
+
+
 def run(spec, probe, game, world, options, backend, configuration):
     game.mkdir()
     shutil.copyfile(options, game / 'options.txt')
@@ -62,13 +93,15 @@ def run(spec, probe, game, world, options, backend, configuration):
         with log_path.open('wb') as log:
             process = subprocess.Popen(command, cwd=game, stdout=log, stderr=subprocess.STDOUT, **process_options())
             try:
-                status = process.wait(timeout=180)
+                # Two live renderer switches and a resource-pack override each complete a full game reload.
+                status = process.wait(timeout=360)
             finally:
                 terminate_process_tree(process)
     if status or not (game / 'world-integration.ok').is_file():
         raise RuntimeError(f'{backend} world integration probe failed; see {log_path}')
     check_capture_log(log_path.read_text(encoding='utf-8', errors='replace'))
-    print(f'{backend}: {(game / "world-integration.ok").read_text(encoding="utf-8")}', flush=True)
+    variants = check_glsl_families(game)
+    print(f'{backend}: {(game / "world-integration.ok").read_text(encoding="utf-8")}, {variants}', flush=True)
 
 
 def main():

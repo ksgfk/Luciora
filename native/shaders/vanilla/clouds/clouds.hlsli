@@ -38,7 +38,7 @@ Pixel VSMain(uint vertex : SV_VertexID) {
 
 [shader("pixel")]
 MC_PHASE_TARGET PSMain(Pixel input) MC_PHASE_SEMANTIC {
-    float4 color = mcWorldColor(input.color);
+    float4 color = input.color;
 #if PHASE != BOUNDS
     color.a *= 1 - linearFogValue(input.fogDistance.x, 0, FogCloudsEnd);
 #endif

@@ -74,7 +74,7 @@ struct VariantSet {
 };
 
 bool SamePassShader(yyjson_val* left, yyjson_val* right) {
-    for (auto field : {"source", "spirv", "stripRules", "pushConstants", "linearWorld"}) {
+    for (auto field : {"source", "spirv", "stripRules", "pushConstants", "defines", "pixelLocal"}) {
         auto* a = yyjson_obj_get(left, field);
         auto* b = yyjson_obj_get(right, field);
         if (a != b && (!a || !b || !yyjson_equals(a, b))) return false;
@@ -83,7 +83,7 @@ bool SamePassShader(yyjson_val* left, yyjson_val* right) {
 }
 
 bool CompileFamily(const radray::shader::Client& compiler, const ShaderPackCompileInput& input, std::string_view sourceName,
-                   yyjson_val* descriptor, yyjson_val* pass, SrpShaderPack& pack) {
+                   yyjson_val* descriptor, yyjson_val* pass, SrpShaderPack& pack, const radray::shader::ShaderFamilyLayoutDesc* ordinary = nullptr) {
     if (!radray::shader::IsLogicalSourceName(sourceName)) return Error(sourceName, "expected logical HLSL source path");
     radray::shader::CompileVariantRequest request;
     request.SourceName.assign(sourceName);
@@ -97,15 +97,21 @@ bool CompileFamily(const radray::shader::Client& compiler, const ShaderPackCompi
     } else {
         return Error(sourceName, "missing in-memory source");
     }
-    if (yyjson_get_bool(yyjson_obj_get(pass, "linearWorld"))) {
-        constexpr std::string_view kLinearWorldDefine = "#define LUCIORA_LINEAR_WORLD 1\n";
-        const auto prefix = std::as_bytes(std::span{kLinearWorldDefine});
-        request.RootSource.insert(request.RootSource.begin(), prefix.begin(), prefix.end());
+    if (auto* defines = yyjson_obj_get(pass, "defines")) {
+        radray::map<radray::string, radray::string> values;
+        if (!ReadTags(defines, values)) return Error(sourceName, "expected macro names and values");
+        for (const auto& [key, value] : values) request.Defines.push_back({key, value});
     }
     auto* spirv = yyjson_obj_get(pass, "spirv");
-    if (spirv && (!yyjson_is_obj(spirv) || yyjson_obj_size(spirv) != 2)) return Error(sourceName, "invalid spirv stages");
-    request.Targets = spirv ? radray::shader::ShaderTargetMask::DXIL : radray::shader::ShaderTargetMask::All;
-    auto discovery = compiler.DiscoverSourceContract({request.SourceName, request.RootSource, {}, request.Targets, request.Policy}, input.IncludePaths);
+    if (spirv && (!yyjson_is_obj(spirv) || yyjson_obj_size(spirv) != (yyjson_obj_get(spirv, "pixelLocal") ? 3u : 2u)))
+        return Error(sourceName, "invalid spirv stages");
+    if (ordinary && !spirv) {
+        request.Defines.push_back({"RR_NATIVE_PIXEL_LOCAL", "1"});
+        request.Targets = radray::shader::ShaderTargetMask::SPIRV;
+    } else {
+        request.Targets = spirv ? radray::shader::ShaderTargetMask::DXIL : radray::shader::ShaderTargetMask::All;
+    }
+    auto discovery = compiler.DiscoverSourceContract({request.SourceName, request.RootSource, request.Defines, request.Targets, request.Policy}, input.IncludePaths);
     if (!discovery.Succeeded()) return Error(sourceName, discovery.Diagnostics);
     const auto& contract = *discovery.Value;
     request.ExpectedContract = contract.Hash;
@@ -130,24 +136,29 @@ bool CompileFamily(const radray::shader::Client& compiler, const ShaderPackCompi
         }
         auto& variant = reflected.emplace_back();
         variant.Name = variantName.empty() ? "Default" : std::move(variantName);
-        auto compiled = compiler.CompileVariant(request, input.IncludePaths);
-        if (!compiled.Succeeded()) return Error(sourceName, compiled.Diagnostics);
+        radray::vector<radray::shader::CompileTargetLane> lanes;
+        if (!spirv || !ordinary) {
+            auto compiled = compiler.CompileVariant(request, input.IncludePaths);
+            if (!compiled.Succeeded()) return Error(sourceName, compiled.Diagnostics);
+            lanes = std::move(*compiled.Value);
+        }
         if (spirv) {
             radray::shader::SpirvImportRequest import;
             for (const bool vertex : {true, false}) {
-                const auto path = Text(yyjson_obj_get(spirv, vertex ? "vertex" : "pixel"));
+                const auto path = Text(yyjson_obj_get(spirv, vertex ? "vertex" : ordinary ? "pixelLocal"
+                                                                                          : "pixel"));
                 const auto src = std::ranges::find(input.Sources, path, &ShaderSourceInput::Name);
                 if (path.empty() || src == input.Sources.end()) return Error(path, "missing precompiled stage");
                 import.Stages.push_back({vertex ? radray::shader::ShaderStage::Vertex : radray::shader::ShaderStage::Pixel, {}, src->Source});
             }
             auto lane = compiler.ImportSpirv(import);
             if (!lane.Succeeded()) return Error(sourceName, lane.Diagnostics);
-            compiled.Value->push_back(std::move(*lane.Value));
+            lanes.push_back(std::move(*lane.Value));
         }
-        for (auto& lane : *compiled.Value) {
+        for (auto& lane : lanes) {
             radray::shader::WireMetadataEnvelope envelope{};
             auto metadata = std::span<const radray::byte>(lane.Metadata);
-            if (metadata.size() < sizeof(envelope) || !radray::shader::DecodeShaderMetadataEnvelope(metadata.first(sizeof(envelope)), envelope))
+            if (!radray::shader::DecodeShaderMetadataEnvelope(metadata, envelope))
                 return Error(sourceName, "invalid reflection envelope");
             radray::shader::ShaderArtifactDecodeOptions options{lane.Target, envelope.GpuArtifact, radray::shader::kShaderToolchainIdentity};
             if (lane.Target == radray::shader::ShaderTarget::DXIL) {
@@ -166,7 +177,7 @@ bool CompileFamily(const radray::shader::Client& compiler, const ShaderPackCompi
                 pack.Bytecode.push_back({lane.Target, std::move(stage.Bytecode)});
             }
         }
-        if (!variant.DXIL || (!spirv && !variant.SPIRV)) return Error(sourceName, "missing compile target");
+        if ((!ordinary && !variant.DXIL) || !variant.SPIRV) return Error(sourceName, "missing compile target");
     }
     radray::shader::ShaderReflectionPolicy policy;
     policy.AllowTargetOnlyBindings = true;
@@ -175,11 +186,16 @@ bool CompileFamily(const radray::shader::Client& compiler, const ShaderPackCompi
         for (size_t i = 0; i < yyjson_arr_size(push); ++i) {
             auto name = Text(yyjson_arr_get(push, i));
             if (name.empty()) return Error(sourceName, "empty push constant name");
-            bool dxActive = !spirv || dx.front().Generic().FindBinding(name).has_value();
+            bool dxActive = !spirv || (!dx.empty() && dx.front().Generic().FindBinding(name).has_value());
             if (dxActive) policy.PushConstants.push_back({radray::string(name), uint32_t(i), true, false});
         }
     }
-    if (spirv) {
+    if (ordinary) {
+        for (const auto& group : ordinary->SharedLayout.Groups)
+            for (const auto& b : group.Bindings)
+                if (b.Binding.Vulkan && std::ranges::any_of(vk, [&](const auto& v) { return v.Generic().FindBinding(b.Name).has_value(); }))
+                    policy.Bindings.push_back({b.Name, group.GroupSlot, b.Binding.BindingId, {}});
+    } else if (spirv) {
         const auto& artifact = dx.front().Generic();
         for (const auto& binding : artifact.Bindings()) {
             const radray::string name(*artifact.GetName(binding.Name));
@@ -228,23 +244,37 @@ bool CompileShaderPack(const radray::shader::Client& compiler, const ShaderPackC
                 if (!yyjson_is_uint(mask)) return Error(shader.Id, "invalid keyword mask");
                 pass.KeywordMask = yyjson_get_uint(mask);
             }
-            if (auto state = yyjson_obj_get(definition, "state")) {
-                if (!yyjson_is_obj(state)) return Error(shader.Id, "invalid render state");
+            auto* state = yyjson_obj_get(definition, "state");
+            auto* srgb = yyjson_obj_get(definition, "srgbTextures");
+            if (!srgb) srgb = yyjson_obj_get(root, "srgbTextures");
+            if (state || srgb) {
+                if (state && (!yyjson_is_obj(state) || yyjson_obj_get(state, "srgbTextures"))) return Error(shader.Id, "invalid render state");
+                radray::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)> meta(yyjson_mut_doc_new(nullptr), yyjson_mut_doc_free);
+                auto* values = state ? yyjson_val_mut_copy(meta.get(), state) : yyjson_mut_obj(meta.get());
+                if (srgb) yyjson_mut_obj_add_val(meta.get(), values, "srgbTextures", yyjson_val_mut_copy(meta.get(), srgb));
+                yyjson_mut_doc_set_root(meta.get(), values);
                 size_t length = 0;
-                char* json = yyjson_val_write(state, 0, &length);
+                radray::unique_ptr<char, decltype(&std::free)> json(yyjson_mut_write(meta.get(), 0, &length), std::free);
                 if (!json) return Error(shader.Id, "cannot encode render state");
-                auto freeJson = radray::MakeScopeGuard([&]() noexcept { std::free(json); });
-                pass.RenderState.assign(json, length);
+                pass.RenderState.assign(json.get(), length);
             }
             pass.Family = uint32_t(pack.Families.size());
             for (size_t previous = 0; previous < i; ++previous) {
                 if (SamePassShader(definition, yyjson_arr_get(passes, previous))) {
                     pass.Family = shader.Passes[previous].Family;
+                    pass.PixelLocalFamily = shader.Passes[previous].PixelLocalFamily;
                     break;
                 }
             }
-            if (pass.Family == pack.Families.size() &&
-                !CompileFamily(compiler, input, Text(yyjson_obj_get(definition, "source")), root, definition, pack)) return false;
+            if (pass.Family != pack.Families.size()) continue;
+            const auto name = Text(yyjson_obj_get(definition, "source"));
+            if (!CompileFamily(compiler, input, name, root, definition, pack)) return false;
+            auto local = yyjson_obj_get(definition, "pixelLocal");
+            if (local && !yyjson_is_bool(local)) return Error(name, "invalid pixelLocal flag");
+            if (yyjson_get_bool(local) || yyjson_obj_get(yyjson_obj_get(definition, "spirv"), "pixelLocal")) {
+                pass.PixelLocalFamily = int32_t(pack.Families.size());
+                if (!CompileFamily(compiler, input, name, root, definition, pack, &pack.Families[pass.Family])) return false;
+            }
         }
     }
     return WriteSrpShaderPack(pack, output);

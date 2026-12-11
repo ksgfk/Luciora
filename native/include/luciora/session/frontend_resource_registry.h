@@ -1,5 +1,6 @@
 #pragma once
 #include <luciora/session/submission_tracker.h>
+#include <luciora/pipeline/pass_layout.h>
 namespace luciora {
 class FrontendResourceRegistry final {
 public:
@@ -9,6 +10,8 @@ public:
     bool CreateTexture(const lc_texture_desc& desc, lc_texture*& out);
     bool RemoveTexture(lc_texture* texture);
     bool UploadTexture(const lc_texture_upload_desc& desc);
+    bool CreatePassLayout(const lc_pass_layout_desc& desc, lc_pass_layout*& out);
+    bool RemovePassLayout(lc_pass_layout* layout);
     bool RegisterPipeline(const lc_pipeline_desc& desc, lc_pipeline*& out);
     bool ReplaceShaderPacks(std::span<const lc_shader_pack_bytes> blobs);
     bool RegisterMaterial(std::string_view shader, uint64_t& handle);
@@ -34,6 +37,7 @@ private:
     HandleList<lc_texture> _textures;
     HandleList<lc_buffer> _buffers;
     HandleList<lc_pipeline> _pipelines;
+    HandleList<lc_pass_layout> _layouts;
     HandleList<lc_query_pool> _queries;
 };
 }  // namespace luciora

@@ -129,7 +129,7 @@ class NativeShaderResourcesTest {
             String outputResource = "/" + NativeShaderPack.DEFAULT_SRP;
             NativeShaderPack builtins;
             try (var input = jar == null ? NativeShaderResourcesTest.class.getResourceAsStream(outputResource) : Files.newInputStream(jar.getPath(outputResource))) {
-                builtins = NativeShaderPack.readSrp(input);
+                builtins = NativeShaderPack.read(input);
             }
             var api = NativeEnvironment.Backend.valueOf(args[2]);
             try (var env = new NativeEnvironment(payload, api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(fixture.logs));
@@ -182,9 +182,9 @@ class NativeShaderResourcesTest {
         var pipelines = new ArrayList<RenderPipeline>();
         for (var entry : VanillaPipelineCatalog.create().entries())
             pipelines.add(entry.pipeline());
-        for (var stage : NativePostEffectsTest.vanillaStages())
-            pipelines.add(NativePostEffectsTest.pipeline(stage));
-        try (var source = new NativeRenderPearlTest.Sources()) {
+        try (var source = NativePostEffectsTest.configs()) {
+            for (var stage : NativePostEffectsTest.vanillaStages(source))
+                pipelines.add(NativePostEffectsTest.pipeline(stage));
             for (var pipeline : pipelines) {
                 if (pipeline.getPolygonMode() == PolygonMode.WIREFRAME && !device.getDeviceInfo().features().wireframeFillMode())
                     continue;

@@ -40,16 +40,9 @@ public:
     };
     static RasterPassPlan* Create(
         std::pmr::memory_resource& memory, lc_renderer* owner, radray::Rect area,
-        std::span<const Target> colors, const Target* depth, bool world, std::string_view name = "RenderPearl raster pass", bool linearWorld = false);
+        std::span<const Target> colors, const Target* depth, bool world, std::string_view name = "RenderPearl raster pass");
     bool TryFoldClear(const lc_texture* texture, uint32_t mip, uint32_t layer, const radray::gpu::ColorClearValue& value) noexcept;
     bool WritesColor(const lc_texture* texture) const noexcept;
-    uint32_t ColorCount() const noexcept;
-    bool Samples(const lc_texture* texture) const noexcept;
-    bool RetargetViewModel(LocalColor& scene);
-    bool CanReplayOverlay() const noexcept;
-    void ReplayOverlay(radray::RDGBuilder& graph, FrameTextureImports& imports, const FrameTimestamps& timestamps,
-                       SrpShaderLibrary& shaders, LocalColor& world, LocalColor& ui);
-    void LoadAttachments() noexcept;
     bool AddDraw(
         std::pmr::memory_resource& memory,
         std::pmr::vector<RasterOp>& ops,
@@ -60,12 +53,9 @@ public:
         const lc_world_dynamic_draw& draw, lc_renderer* owner, ImmediatePipeline* selected = nullptr);
     bool AddTerrain(
         std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, const lc_world_terrain& terrain,
-        uint32_t stage, std::span<const lc_world_target> inputs, std::span<TerrainView> views, lc_renderer* owner);
+        uint32_t stage, std::span<TerrainView> views, lc_renderer* owner, ImmediatePipeline* selected);
     bool AddInstancedGeometry(
-        std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, const lc_world_instance_batch& batch,
-        std::span<const radray::byte> instanceUploads, std::pmr::vector<radray::gpu::DrawIndexedIndirectArguments>& indirectArgs,
-        bool canIndirect, uint32_t indirectLimit, lc_renderer* owner, const StaticGeometryRegistry& staticGeometry,
-        const TerrainResidency& terrain, ImmediatePipeline* selected = nullptr);
+        std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, const lc_world_instance_batch& batch, const InstancedGeometryFeature& geometry, lc_renderer* owner, ImmediatePipeline* selected = nullptr);
     void Measure(lc_frame_metrics& metrics) const;
     void WriteTimestamp(std::pmr::vector<RasterOp>& ops, uint32_t physicalIndex);
     void Finish(std::pmr::memory_resource& memory, const std::pmr::vector<RasterOp>& ops);
@@ -77,6 +67,17 @@ public:
         radray::RDGBufferHandle geometryIndirectBuffer);
 
 private:
+    friend class TiledRasterPlan;
+    struct StageData {
+        RasterPassPlan* Pass;
+        const FrameTimestamps* Queries;
+    };
+    static bool Record(const StageData& data, radray::RDGRasterPassContext& context) noexcept;
+    static bool Prepare(StageData& data, radray::RDGPrepareContext& ctx) noexcept;
+    void ImportResources(radray::RDGBuilder& graph, FrameTextureImports& imports, radray::RDGBufferHandle instanceBuffer,
+                         radray::RDGBufferHandle geometryIndirectBuffer);
+    template <class Builder>
+    void Declare(Builder& pass, radray::RDGBufferHandle instanceBuffer, radray::RDGBufferHandle geometryIndirectBuffer);
     struct Attachment {
         const lc_texture* Texture{};
         radray::RDGTextureHandle Handle;
@@ -90,7 +91,6 @@ private:
     void AddTerrainFeature(TerrainFeature& feature, std::pmr::vector<RasterOp>& ops);
     void AddInstanceFeature(InstancedGeometryFeature& decoded, std::pmr::vector<RasterOp>& ops);
 
-    std::pmr::memory_resource* _memory{};
     std::string_view _name;
     radray::Rect _area{};
     uint32_t _width{};
@@ -99,9 +99,27 @@ private:
     RasterPassTargets _targets;
     Attachment _depth;
     std::span<RasterOp> _commands;
-    bool _viewModel{};
     bool _needInstanceBuffer{};
     bool _needGeometryIndirect{};
     bool _containsTimestamp{};
+};
+
+class KernelPass;
+class TiledRasterPlan final {
+public:
+    static TiledRasterPlan* Decode(radray::FrameSlot& slot, std::pmr::memory_resource& memory,
+                                   std::span<const radray::byte> record, lc_renderer* owner, uint32_t maxColors);
+    static TiledRasterPlan* Create(radray::FrameSlot& slot, std::pmr::memory_resource& memory, lc_renderer* owner, radray::Rect area,
+                                   const radray::shared_ptr<const radray::gpu::TiledPassLayout>& layout,
+                                   std::span<const RasterPassPlan::Target> attachments, std::string_view name,
+                                   std::span<const std::string_view> stageNames = {}, bool world = false);
+    bool Replay(radray::RDGBuilder& graph, FrameTextureImports& imports, const FrameTimestamps& timestamps,
+                radray::RDGBufferHandle instanceBuffer, radray::RDGBufferHandle geometryIndirectBuffer, std::span<const std::span<KernelPass>> kernels = {});
+    bool WritesColor(const lc_texture* texture) const noexcept;
+    std::span<RasterPassPlan*> Stages;
+
+private:
+    std::string_view _name;
+    std::span<RasterPassPlan::Attachment> _attachments;
 };
 }  // namespace luciora

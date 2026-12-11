@@ -40,7 +40,8 @@ python tools/native.py package --input-jar "build/libs/luciora-<版本>.jar" `
 
 | 字段 | 默认值 | 可选值与作用 |
 | --- | --- | --- |
-| `renderPipeline` | `"luciora:vanilla"` | 在视频设置的「渲染管线」中选择 Vanilla 或 URP，重启游戏生效。 |
+| `renderPipeline` | `"luciora:vanilla"` | 在视频设置的「渲染管线」中选择 Vanilla 或 URP。游戏显示资源重载进度，加载成功后立即切换。 |
+| `worldRenderers` | `{}` | 按管线 ID 配置世界渲染。Vanilla 接受空对象，URP 的选项见下文。 |
 | `presentationLatency` | `"auto"` | `"auto"` 随垂直同步开启主动等待，目标为两帧。`"low"` 在后端支持时于输入前等待，目标为一帧。`"off"` 关闭主动呈现等待。 |
 | `backBufferCount` | `"auto"` | 默认向 RadRay 请求三张交换链图像，也可填写整数 `2` 或 `3`。驱动决定实际图像数。手动修改此项后重启游戏。 |
 | `hdrMode` | `"auto"` | 可选 `"off"`、`"scrgb"`、`"hdr10"`。URP 在系统支持 HDR 时优先选 scRGB，指定 HDR10 时优先选 PQ。首选不可用时试另一种 HDR 格式，最后回退 SDR。Vanilla 始终以 8-bit SDR 呈现。 |
@@ -50,9 +51,29 @@ python tools/native.py package --input-jar "build/libs/luciora-<版本>.jar" `
 
 在视频设置的「HDR 设置…」中可以直接观察当前输出格式、系统白点和面板峰值。世界内打开该页会保留清晰的游戏背景。四项设置在后续呈现时生效，启动参数 `-Dluciora.presentation.<字段>=<值>` 可分别锁定对应控件。
 
-URP 对颜色图集和光照贴图使用 sRGB 采样视图，将顶点染色、雾和天空颜色转入线性 Rec.709。手部和近景特效在世界结算前绘制。显示映射按最亮通道统一压缩 RGB，高光随压缩轻微去饱和。HDR 上限取峰值亮度与场景纸白的比值。SDR 的平滑压缩从线性亮度 0.8 开始，为高光保留层次。
+URP 使用线性 Rec.709 渲染世界和第一人称手部。需要第三方模组自定义 GLSL 世界绘制时，请选择 Vanilla。URP 会跳过缺少对应原生材质 Pass 的绘制。
 
-HDR 游玩帧同时生成持久的 RGBA8 SDR 镜像与瞬态浮点世界颜色，UI 独立按界面亮度合成。菜单模糊或外部滤镜覆写镜像时，该帧改为按界面亮度呈现完整镜像。F2、全景图和 Tracy 直接读取四字节 SDR 像素。自定义 `luciora:output` 的 `OutputSizes` 以实际输出尺寸执行缩放，后续由内置呈现步骤处理显示编码。
+在 `config/luciora.json` 中可以按以下方式降低世界分辨率，同时保留界面原生分辨率。
+
+```json
+{
+  "renderPipeline": "luciora:urp",
+  "worldRenderers": {
+    "luciora:urp": {
+      "renderScale": 0.67,
+      "translucencyMode": "auto",
+      "tonemapOperator": "agx",
+      "exposureEv": 0
+    }
+  }
+}
+```
+
+- `renderScale` 默认 `1.0`，取值范围为 `0.25` 至 `1.0`，同时缩放世界颜色和深度缓冲的宽高。
+- `translucencyMode` 默认 `"auto"`，跟随游戏的透明度设置。`"tiled_oit"` 使用分块顺序无关透明，`"sorted_forward"` 使用排序前向透明。
+- `tonemapOperator` 控制 SDR 色调映射，默认 `"agx"`，也支持 `"aces"` 和 `"neutral"`。`exposureEv` 默认 `0`，每增加 1 EV，世界亮度在映射前翻倍。HDR 亮度上限由面板峰值和场景纸白决定。
+
+HDR 输出保留 RGBA8 SDR 镜像，F2、全景图和 Tracy 都可读取。界面独立绘制并按界面亮度合成。打开暂停菜单时，先把 HUD 合入镜像供背景模糊读取，再绘制菜单。自定义 `luciora:output` 的 `OutputSizes` 以实际输出尺寸执行缩放，后续由内置呈现步骤处理显示编码。
 
 设备诊断中的 `Presentation request` 显示 Luciora 请求的设置。支持呈现日志的 RadRay 会在交换链配置生效后输出 `SurfacePresenter: backend=` INFO 行。D3D12 记录同步间隔和撕裂标志，Vulkan 记录实际呈现模式。两者都记录等待机制、主动排队上限和实际图像数。`wait=unavailable` 表示本次请求的 Vulkan 呈现等待不可用，`queueLimit=0` 表示主动等待关闭或不可用。跑图结果 `summary.json` 的 `client.presentationApplied` 取路线开始时最近一次后端日志，有记录才写入。
 
