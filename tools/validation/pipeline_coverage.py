@@ -13,7 +13,7 @@ from shader_pack import (INPUT_INDEX_PATH, SRP_BUILD_PATH, SRP_PROGRAMS_PATH, pr
 
 JAVA = 'src/client/java/dev/luciora/client/'
 IMMEDIATE_JAVA = [JAVA+'renderpearl/LucioraRenderPassBackend.java', JAVA+'renderpearl/LucioraPrograms.java']
-IMMEDIATE_NATIVE = ['native/src/tape/immediate_pass.cpp', 'native/src/tape/immediate_draw.cpp']
+IMMEDIATE_NATIVE = ['native/src/pipeline/immediate_pass.cpp', 'native/src/pipeline/immediate_draw.cpp']
 TERRAIN_JAVA = [JAVA+'terrain/WorldTerrainCollector.java', JAVA+'terrain/RetainedTerrain.java']
 TERRAIN_NATIVE = ['native/src/scene/terrain_feature.cpp', 'native/src/scene/terrain_residency.cpp', 'native/src/scene/terrain_draw.cpp', 'native/src/scene/mesh_pass.cpp']
 MODEL_JAVA = [JAVA+'world/RetainedModelManager.java', JAVA+'world/ModelFastTrack.java']
@@ -43,26 +43,11 @@ def references(source):
     return result
 
 
-def route(name, consumers):
-    if name in ('GUI','GUI_INVERT','GUI_NAUSEA_OVERLAY','GUI_OPAQUE_TEXTURED_BACKGROUND','GUI_TEXT','GUI_TEXTURED',
-                'GUI_TEXTURED_PREMULTIPLIED_ALPHA','GUI_TEXT_GRAYSCALE','GUI_TEXT_HIGHLIGHT','MOJANG_LOGO','CROSSHAIR','VIGNETTE'): return 'gui'
-    if name.startswith('ANIMATE_SPRITE_'): return 'atlas'
-    if name == 'LIGHTMAP': return 'lightmap'
-    if name == 'TRACY_BLIT': return 'tracy'
-    if name == 'ENTITY_OUTLINE_BLIT': return 'outline'
-    if name == 'OIT_COMPOSITE': return 'composite'
-    if name in ('BLIT_DEPTH_BOUNDS','OIT_DEPTH_BOUNDS_CULL'): return 'bounds'
-    if name in ('BLIT_DEPTH','BLIT_DEPTH_DURING_DEPTH_BOUNDS','INTEGRATE_DEPTH'): return 'depth'
-    if any('/rendertype/' in item['path'] for item in consumers): return 'features'
-    classes = {
-        'SingleQuadParticle.java':'particles', 'SkyRenderer.java':'sky', 'CloudRenderer.java':'clouds',
-        'WeatherEffectRenderer.java':'weather', 'WorldBorderRenderer.java':'border', 'CubeMap.java':'panorama',
-        'ChunkSectionLayer.java':'terrain', 'ChunkSectionsToRender.java':'terrain',
-    }
-    for item in consumers:
-        class_name = Path(item['path']).name
-        if class_name in classes: return classes[class_name]
-    raise ValueError('Pipeline has no explicit adapter route: '+name)
+def route(location):
+    name = location.rsplit('/', 1)[-1]
+    for prefix in ('oit_depth_bounds_', 'oit_transmittance_', 'oit_accumulate_'):
+        name = name.removeprefix(prefix)
+    return name.split('_')[0]
 
 
 def observed(paths):
@@ -84,7 +69,7 @@ def observed(paths):
 def matched_program(identity, variants, programs):
     signature = program_key(identity['shaders'], identity)
     key = variants[signature]['program']
-    return key, programs[key]
+    return key, programs.get(key)
 
 
 def artifact(material, variant):
@@ -126,20 +111,22 @@ def main():
     selections, effects = observed(args.captures)
     rows = []
     for entry in catalog:
-        name = entry['names'][0].split('/')[0]
-        origins = consumers.get(name, [])
-        kind = route(name, origins)
-        adapters, native = (TERRAIN_JAVA, TERRAIN_NATIVE) if kind == "terrain" else (IMMEDIATE_JAVA, IMMEDIATE_NATIVE)
+        origins = [ref for name in entry['names'] for ref in consumers.get(name, [])]
+        kind = route(entry['location'])
+        adapters, native = list(IMMEDIATE_JAVA), list(IMMEDIATE_NATIVE)
         key, interface = matched_program(entry['identity'], index['variants'], programs)
-        material = interface['material']
-        artifacts = [artifact(material, interface['program'])]
+        artifacts = []
+        if interface:
+            material = interface['material']
+            artifacts.append(artifact(material, interface['program']))
+        elif key in index['translatedPrograms']:
+            adapters += [JAVA+'renderpearl/GlslTranslator.java', JAVA+'renderpearl/ShaderProgramCache.java']
+        else:
+            raise ValueError('Missing shader route for ' + entry['location'])
         if kind == 'terrain':
-            if material['shader'] != 'luciora:terrain':
-                raise ValueError('Terrain adapter uses an unrelated material: ' + name)
-            keywords = dict(pair.split('=', 1) for pair in interface['program'].split(','))
-            variant = 'SURFACE=' + keywords['SURFACE'] if material['mode'] == 'luciora:vanilla_forward' else 'Default'
-            artifacts.append(artifact({**material, 'mask': 1}, variant))
-        instanced = interface.get('instanced')
+            adapters += TERRAIN_JAVA
+            native += TERRAIN_NATIVE
+        instanced = interface.get('instanced') if interface else None
         if instanced:
             artifacts.append(artifact(material, instanced['program']))
             extra_java = {'entity': MODEL_JAVA, 'particle': PARTICLE_JAVA, 'shadow': SHADOW_JAVA}[instanced['mode']]
@@ -147,7 +134,7 @@ def main():
             native = [*native, *WORLD_NATIVE]
         require_sources(adapters + native)
         rows.append({**entry, 'minecraftConsumers': origins, 'adapter': kind, 'javaSources': adapters, 'nativeSources': native,
-                     'execution': 'native-raster',
+                     'execution': 'baked-native-raster' if interface else 'translated-native-raster',
                      'sourceProgramKey': key, 'artifacts': artifacts,
                      'selectedInCaptures': selections.get(entry['id'], []), 'visualAcceptance': 'requires-review'})
     posts = []
@@ -165,7 +152,7 @@ def main():
             passes.append({**stage, 'sourceProgramKey': key, 'artifact': artifact(program['material'], program['program'])})
         posts.append({**chain, 'name': name, 'passes': passes, 'javaSource': IMMEDIATE_JAVA[0], 'nativeSource': IMMEDIATE_NATIVE[0],
                       'requestedInCaptures': effects.get(name, []), 'visualAcceptance': 'requires-review'})
-    report = {'minecraft': '26.3', 'status': 'implementation-inventory-with-selection-evidence' if args.captures else 'implementation-inventory',
+    report = {'minecraft': '26.4', 'status': 'implementation-inventory-with-selection-evidence' if args.captures else 'implementation-inventory',
               'captureCount': len(args.captures),
               'notes': ['Selection and image review are recorded independently.',
                         'Retained terrain binds its stage-specific program at the vanilla terrain draw.',

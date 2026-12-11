@@ -30,10 +30,11 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.geom.ModelLayers;
 import net.minecraft.client.model.monster.slime.SlimeModel;
 import net.minecraft.client.renderer.LevelTargetBundle;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.oit.OitStage;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVariant;
 import net.minecraft.client.renderer.rendertype.RenderSetup;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.texture.OverlayTexture;
@@ -57,7 +58,7 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
                                IMMEDIATE,
                                SHADOW_INSTANCE }
 
-    private static final EnumSet<WorldAttachment> OIT = EnumSet.range(WorldAttachment.DEPTH_BOUNDS, WorldAttachment.WATER_DEPTH);
+    private static final EnumSet<WorldAttachment> OIT = EnumSet.range(WorldAttachment.DEPTH_BOUNDS, WorldAttachment.WATER_MASK);
     private static final OitStage[] OIT_STAGES = OitStage.values();
     private static final AtomicIntegerArray compilerCalls = new AtomicIntegerArray(3);
     private static final List<ClassicDraw> CLASSIC_ORDER = List.of(ClassicDraw.ENTITY_INSTANCE, ClassicDraw.IMMEDIATE,
@@ -107,7 +108,7 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
                 client.options.cloudStatus().set(CloudStatus.FANCY);
                 client.options.improvedTransparency().set(false);
                 classicModel = new SlimeModel(client.getEntityModels().bakeLayer(ModelLayers.SLIME_OUTER));
-                classicMaterial = RenderType.create("probe_translucent_model", RenderSetup.builder(RenderPipelines.ENTITY_TRANSLUCENT_EMISSIVE)
+                classicMaterial = RenderType.create("probe_translucent_model", RenderSetup.nonOitBuilder(RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.TRANSLUCENT_EMISSIVE, null)))
                                                                                    .withTexture("Sampler0", Identifier.withDefaultNamespace("textures/entity/slime/slime.png"))
                                                                                    .useOverlay()
                                                                                    .createRenderSetup());
@@ -374,7 +375,7 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
                 classicDraws.clear();
             }
             if (scenario == Scenario.URP)
-                require(main.colorAttachments().getFirst().textureView().texture() == replacement.getColorTexture(), "URP uses the external main target");
+                require(main.attachments().get(main.layout().subpass(0).colorAttachments().getByte(0)).textureView().texture() == replacement.getColorTexture(), "URP uses the external main target");
             return;
         }
         for (var role : EnumSet.range(WorldAttachment.DEPTH_BOUNDS, WorldAttachment.ACCUMULATION))
@@ -387,7 +388,7 @@ public final class WorldIntegrationProbe implements ClientModInitializer {
         if (scenario == Scenario.LOCAL_OIT)
             localTargets |= attachments.keySet().containsAll(OIT);
         if (scenario == Scenario.SHARED_OIT)
-            require(main.colorAttachments().getFirst().textureView().texture() == replacement.getColorTexture(), "main snapshot uses the external target");
+            require(main.attachments().get(main.layout().subpass(0).colorAttachments().getByte(0)).textureView().texture() == replacement.getColorTexture(), "main snapshot uses the external target");
     }
 
     private static boolean isLocal(GpuTexture texture) {

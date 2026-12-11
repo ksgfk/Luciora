@@ -2,16 +2,17 @@ package dev.luciora.worldprobe;
 
 import static dev.luciora.worldprobe.WorldIntegrationProbe.require;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.CompareOp;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
+import dev.luciora.bridge.TestPipelines;
 import dev.luciora.client.pipeline.WorldRenderQueue;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import java.nio.ByteBuffer;
@@ -52,7 +53,7 @@ final class CustomOverlayProbe implements AutoCloseable {
             @Override
             public void close() {}
         }) {
-            pipeline = device.compilePipeline(marker, source, Runnable::run).join().finishCompile();
+            pipeline = TestPipelines.compile(device, marker, source, Runnable::run).join().finishCompile();
         }
     }
 
@@ -76,7 +77,7 @@ final class CustomOverlayProbe implements AutoCloseable {
     static void verifyPixels(LucioraGpuDevice device, RenderTarget target, int first, int second, String description) {
         var encoder = device.createCommandEncoder();
         try (var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 512)) {
-            encoder.copyTextureToBuffer(target.getColorTexture(), read, 0, () -> {}, 0, 0, 0, 2, 1);
+            encoder.copyTextureToBuffer(target.getColorTexture(), read, 0, 0, 0, 0, 2, 1);
             try (var fence = encoder.createFence()) {
                 encoder.submit();
                 require(fence.awaitCompletion(-1), "overlay readback completed");

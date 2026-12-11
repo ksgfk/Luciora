@@ -3,41 +3,23 @@ package dev.luciora.client.terrain;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPass;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.diagnostics.LucioraTelemetry;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.client.renderer.chunk.ChunkSectionLayerGroup;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
-import net.minecraft.client.renderer.oit.OitRenderPassProvider;
 import net.minecraft.client.renderer.oit.OitStage;
 
 /** Records the captured resident view in the order of Minecraft's terrain groups and OIT callbacks. */
 public final class WorldTerrainCollector {
     private WorldTerrainCollector() {}
 
-    public static void group(ChunkSectionsToRender sections, ChunkSectionLayerGroup group, RenderPass pass,
-                             GpuSampler sampler, GpuTextureView atlas, boolean wire) {
-        collect(sections, group, pass, sampler, atlas, Minecraft.getInstance().gameRenderer.lightmap(),
-                wire ? RenderPipelines.WIREFRAME : null, wire ? RenderPipelines.WIREFRAME_MULTIDRAW : null, null);
-    }
-
-    public static void oit(ChunkSectionsToRender sections, GpuSampler sampler, OitStage stage, OitRenderPassProvider.Parameters params,
-                           GpuTextureView atlas, GpuTextureView light) {
-        try (var pass = OitRenderPassProvider.createRenderPass(stage, () -> "Terrain", params)) {
-            collect(sections, ChunkSectionLayerGroup.TRANSLUCENT, pass, sampler, atlas, light,
-                    RenderPipelines.OIT_TERRAIN.getPipeline(stage), RenderPipelines.OIT_TERRAIN_MULTIDRAW.getPipeline(stage), stage);
-        }
-    }
-
-    private static void collect(ChunkSectionsToRender sections, ChunkSectionLayerGroup group, RenderPass pass, GpuSampler sampler,
-                                GpuTextureView atlas, GpuTextureView light, RenderPipeline single, RenderPipeline multi,
-                                OitStage stage) {
+    public static void collect(ChunkSectionsToRender sections, ChunkSectionLayer[] layers, RenderPass pass, GpuSampler sampler,
+                               GpuTextureView atlas, GpuTextureView light, ChunkSectionsToRender.ImprovedFogTextures fog,
+                               boolean wireframe, OitStage stage, boolean waterMask) {
         var owner = (RetainedTerrain.ViewOwner)sections;
         var view = owner.luciora$view();
         boolean indirect = sections instanceof ChunkSectionsToRender.DrawIndirect;
@@ -45,11 +27,12 @@ public final class WorldTerrainCollector {
         var linear = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
         var lightBinding = new TextureViewAndSampler(light, linear);
         GpuBufferSlice transform = null;
-        for (var layer : group.layers()) {
-            var selected = indirect ? multi : single;
-            LucioraTelemetry.onPipelineSelected(selected == null ? layer.pipeline(indirect) : selected);
+        for (var layer : layers) {
+            boolean cloudsInFog = fog != null && fog.cloudsView() != null;
+            var selected = layer.pipeline(indirect, fog != null, cloudsInFog, wireframe, stage, waterMask);
+            LucioraTelemetry.onPipelineSelected(selected);
             // Both submission policies use the resident multidraw vertex and instance layouts.
-            var compiled = RenderSystem.getCompiledPipeline(multi == null ? layer.pipeline(true) : multi);
+            var compiled = RenderSystem.getCompiledPipeline(layer.pipeline(true, fog != null, cloudsInFog, wireframe, stage, waterMask), pass.activeSubpass());
             boolean override = RenderSystem.getDevice() instanceof LucioraGpuDevice && LucioraGpuDevice.hasResidentTerrain(compiled);
             if (override) {
                 if (transform == null)
@@ -58,6 +41,14 @@ public final class WorldTerrainCollector {
                 pass.setUniform("TerrainUniform", transform);
                 pass.setUniform("Sampler0", atlas, sampler);
                 pass.setUniform("Sampler2", light, linear);
+                if (fog != null) {
+                    var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+                    pass.setUniform("SkySampler", fog.skyView(), nearest);
+                    if (cloudsInFog) {
+                        pass.setUniform("CloudsSampler", fog.cloudsView(), nearest);
+                        pass.setUniform("CloudsDepthSampler", fog.cloudsDepthView(), nearest);
+                    }
+                }
             }
             LucioraGpuDevice.recordTerrainStage(pass, view, stage == null ? layer.ordinal() : 3 + stage.ordinal(), atlasBinding, lightBinding, override);
         }

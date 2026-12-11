@@ -54,15 +54,38 @@ def build_programs(pack, descriptors, pipelines, vanilla_inputs):
                 else:
                     identity = fields[field]
                     declared = {u['name']: u for u in identity['uniforms']}
-                    for name, resource in entry['resources'].items():
-                        if resource['type'] == 'samplerBuffer' and declared[name]['gpuFormat'] != resource['texelFormat']:
-                            raise ValueError(f'Texel format differs from the Minecraft declaration for {field} / {name}')
+                    for interface in [entry] + ([entry['instanced']] if 'instanced' in entry else []):
+                        for name, resource in interface['resources'].items():
+                            if name not in declared:
+                                raise ValueError(f'{field} uses undeclared {name}')
+                            uniform = declared[name]
+                            if resource['type'] == 'samplerBuffer' and uniform['gpuFormat'] != resource['texelFormat']:
+                                raise ValueError(f'Texel format differs from the Minecraft declaration for {field} / {name}')
+                            if uniform['type'] == 'INPUT_ATTACHMENT':
+                                resource['inputAttachment'] = vanilla_inputs['variants'][program_key(identity['shaders'], identity)]['inputAttachments'][name]
                 signature = program_key(identity['shaders'], identity)
                 key = vanilla_inputs['variants'][signature]['program']
                 if key in programs or compiled:
                     raise ValueError(f'Ambiguous vanilla program for {field}')
                 programs[key] = entry
     return programs
+
+
+def translated_programs(pipelines, inputs, programs):
+    translated = set()
+    for pipeline in pipelines:
+        identity = pipeline['identity']
+        shaders = identity['shaders']
+        key = inputs['variants'][program_key(shaders, identity)]['program']
+        if key in programs:
+            continue
+        vertex, fragment = (shaders[stage].removeprefix('minecraft:core/') for stage in ('VERTEX', 'FRAGMENT'))
+        packed_or_procedural = vertex == fragment and vertex in ('terrain', 'sky_occluder', 'stars')
+        alpha_only = vertex == fragment and vertex in ('entity', 'item') and 'OIT_ALPHA_ONLY' in identity['defineFlags']
+        if not (packed_or_procedural or alpha_only or (vertex, fragment) == ('screentriangle', 'blit_clouds')):
+            raise ValueError(f"Missing native or translated shader route for {pipeline['location']}")
+        translated.add(key)
+    return sorted(translated)
 
 
 def publish_catalog(path, content):
@@ -84,7 +107,7 @@ def main():
 
     inputs = json.loads((args.vanilla_export_dir / 'vanilla-inputs.json').read_bytes())
     pipelines = json.loads((args.vanilla_export_dir / 'pipelines.json').read_bytes())
-    origins = (json.dumps(inputs, indent=2, sort_keys=True) + '\n').encode('utf-8')
+
     radray = args.radray_source.resolve()
     tool, env = build_shader_tool(root, radray, args.toolchain, args.parallel, args.clean)
     output = args.output.resolve() if args.output else root / SRP_BUILD_PATH
@@ -92,6 +115,8 @@ def main():
 
     with build_default_pack(tool, root, radray, env, output) as (pack, descriptors):
         programs = build_programs(pack, [json.loads(path.read_bytes()) for path in descriptors], pipelines, inputs)
+        inputs['translatedPrograms'] = translated_programs(pipelines, inputs, programs)
+        origins = (json.dumps(inputs, indent=2, sort_keys=True) + '\n').encode('utf-8')
         catalog = (json.dumps(programs, indent=2, sort_keys=True) + '\n').encode('utf-8')
         verify_default_catalogs(pack, origins, catalog)
         publish_catalog(resources / SRP_PROGRAMS_PATH, catalog)

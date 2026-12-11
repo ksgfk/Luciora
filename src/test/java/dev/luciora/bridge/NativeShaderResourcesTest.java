@@ -8,9 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.device.GpuSurface.PresentMode;
 import com.mojang.renderpearl.api.pipeline.PolygonMode;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import dev.luciora.client.renderpearl.CommandTape;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.renderpearl.ShaderPackResources;
@@ -166,7 +166,7 @@ class NativeShaderResourcesTest {
             try (var env = new NativeEnvironment(payload, api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(fixture.logs));
                  var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
                  var device = new LucioraGpuDevice(runtime, renderer, false, fixture.game);
-                 var shader = device.compilePipeline(NativeRenderPearlTest.pushPipeline().withPushConstantSize(16).build(),
+                 var shader = TestPipelines.compile(device, NativeRenderPearlTest.pushPipeline().withPushConstantSize(16).build(),
                                                      NativeRenderPearlTest.PUSH_SHADER, Runnable::run)
                                   .join()
                                   .finishCompile()) {
@@ -188,7 +188,7 @@ class NativeShaderResourcesTest {
             for (var pipeline : pipelines) {
                 if (pipeline.getPolygonMode() == PolygonMode.WIREFRAME && !device.getDeviceInfo().features().wireframeFillMode())
                     continue;
-                try (var compiled = device.compilePipeline(pipeline, source, Runnable::run).join().finishCompile()) {
+                try (var compiled = TestPipelines.compile(device, pipeline, source, Runnable::run).join().finishCompile()) {
                     assertNotNull(compiled, pipeline.getLocation().toString());
                 }
             }

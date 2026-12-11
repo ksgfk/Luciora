@@ -11,9 +11,8 @@ import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.terrain.RetainedTerrain;
 import dev.luciora.client.terrain.WorldTerrainCollector;
 import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.client.renderer.chunk.ChunkSectionLayerGroup;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
-import net.minecraft.client.renderer.oit.OitRenderPassProvider;
 import net.minecraft.client.renderer.oit.OitStage;
 import org.joml.Matrix4fc;
 import org.spongepowered.asm.mixin.Mixin;
@@ -45,20 +44,13 @@ abstract class ChunkSectionsViewOwnerMixin implements RetainedTerrain.ViewOwner 
         return luciora$modelView;
     }
 
-    @WrapMethod(method = "renderGroup")
-    private void luciora$recordGroup(ChunkSectionLayerGroup group, RenderPass pass, GpuSampler sampler, GpuTextureView atlas, boolean wire, Operation<Void> original) {
+    @WrapMethod(method = "renderLayers")
+    private void luciora$recordLayers(ChunkSectionLayer[] layers, GpuSampler sampler, RenderPass pass, GpuTextureView atlas,
+                                     GpuTextureView light, ChunkSectionsToRender.ImprovedFogTextures fog,
+                                     boolean wireframe, OitStage stage, boolean waterMask, Operation<Void> original) {
         if (luciora$level == null)
-            original.call(group, pass, sampler, atlas, wire);
+            original.call(layers, sampler, pass, atlas, light, fog, wireframe, stage, waterMask);
         else
-            WorldTerrainCollector.group((ChunkSectionsToRender)(Object)this, group, pass, sampler, atlas, wire);
-    }
-
-    @WrapMethod(method = "renderOit")
-    private void luciora$recordOit(GpuSampler sampler, OitStage stage, OitRenderPassProvider.Parameters params, GpuTextureView atlas, GpuTextureView light,
-                                   Operation<Void> original) {
-        if (luciora$level == null)
-            original.call(sampler, stage, params, atlas, light);
-        else
-            WorldTerrainCollector.oit((ChunkSectionsToRender)(Object)this, sampler, stage, params, atlas, light);
+            WorldTerrainCollector.collect((ChunkSectionsToRender)(Object)this, layers, pass, sampler, atlas, light, fog, wireframe, stage, waterMask);
     }
 }

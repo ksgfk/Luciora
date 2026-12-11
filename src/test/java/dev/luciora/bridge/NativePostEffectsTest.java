@@ -8,11 +8,12 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import com.google.gson.JsonParser;
 import com.mojang.blaze3d.buffers.Std140SizeCalculator;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.AddressMode;
@@ -30,7 +31,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import net.minecraft.client.renderer.PostChainConfig;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.RenderPassLayouts;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
@@ -65,7 +67,7 @@ class NativePostEffectsTest {
             var changed = new HashMap<Identifier, String>();
             for (var stage : stages) {
                 var id = stage.fragmentShaderId();
-                changed.put(ShaderType.FRAGMENT.idConverter().idToFile(id), vanilla.getShader(id, ShaderType.FRAGMENT) + "\n// compile the GLSL reference\n");
+                changed.put(id.withPrefix("shaders/").withSuffix(ShaderType.FRAGMENT.getExtension()), vanilla.getShader(id, ShaderType.FRAGMENT) + "\n// compile the GLSL reference\n");
             }
             assertEquals(8, changed.size());
             try (var external = new NativeRenderPearlTest.Sources(changed)) {
@@ -74,7 +76,7 @@ class NativePostEffectsTest {
             }
             device.replaceShaderPacks(List.of());
             for (var stage : stages)
-                assertNull(device.compilePipeline(pipeline(stage), vanilla, Runnable::run).join().finishCompile(), stage.fragmentShaderId().toString());
+                assertNull(TestPipelines.compile(device, pipeline(stage), vanilla, Runnable::run).join().finishCompile(), stage.fragmentShaderId().toString());
         }
     }
 
@@ -84,7 +86,7 @@ class NativePostEffectsTest {
             layout.withUniform(input.samplerName() + "Sampler", UniformType.COMBINED_IMAGE_SAMPLER);
         for (String name : stage.uniforms().keySet())
             layout.withUniform(name, UniformType.UNIFORM_BUFFER);
-        return RenderPipeline.builder(RenderPipelines.POST_PROCESSING_SNIPPET).withLocation(stage.fragmentShaderId()).withVertexShader(stage.vertexShaderId()).withFragmentShader(stage.fragmentShaderId()).withBindGroupLayout(layout.build()).withColorTargetState(ColorTargetState.DEFAULT).build();
+        return RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withLocation(stage.fragmentShaderId()).withVertexShader(stage.vertexShaderId()).withFragmentShader(stage.fragmentShaderId()).withBindGroupLayout(layout.build()).withColorTargetState(ColorTargetState.DEFAULT).build();
     }
 
     private static void compareStage(LucioraGpuDevice device, NativeRenderer renderer, PostChainConfig.Pass stage,
@@ -92,8 +94,8 @@ class NativePostEffectsTest {
         final int width = 8, height = 6, bytes = width * height * 4;
         var pipeline = pipeline(stage);
         var uniforms = new HashMap<String, GpuBuffer>();
-        try (var baked = device.compilePipeline(pipeline, vanilla, Runnable::run).join().finishCompile();
-             var reference = device.compilePipeline(pipeline, external, Runnable::run).join().finishCompile();
+        try (var baked = TestPipelines.compile(device, pipeline, vanilla, Runnable::run).join().finishCompile();
+             var reference = TestPipelines.compile(device, pipeline, external, Runnable::run).join().finishCompile();
              var main = renderer.createTexture(width, height, 1, NativeTexture.Format.RGBA8); var mainView = device.createTextureView(main);
              var blur = renderer.createTexture(width, height, 1, NativeTexture.Format.RGBA8); var blurView = device.createTextureView(blur);
              var nearest = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty());
@@ -122,7 +124,7 @@ class NativePostEffectsTest {
             });
             var encoder = device.createCommandEncoder();
             for (int lane = 0; lane < 2; ++lane) {
-                try (var pass = encoder.createRenderPass(stage.fragmentShaderId()::toString, view, Optional.of(new Vector4f(lane, 0, 1 - lane, 1)))) {
+                try (var pass = encoder.createRenderPass(stage.fragmentShaderId()::toString, RenderPassLayouts.COLOR_ONLY, view, Optional.of(new Vector4f(lane, 0, 1 - lane, 1)))) {
                     pass.setPipeline(lane == 0 ? baked : reference);
                     uniforms.forEach(pass::setUniform);
                     for (var input : stage.inputs()) {
@@ -131,7 +133,7 @@ class NativePostEffectsTest {
                     }
                     pass.draw(3, 1, 0, 0);
                 }
-                encoder.copyTextureToBuffer(target, read, lane * bytes, () -> {}, 0);
+                encoder.copyTextureToBuffer(target, read, lane * bytes, 0);
             }
             try (var fence = encoder.createFence()) {
                 encoder.submit();

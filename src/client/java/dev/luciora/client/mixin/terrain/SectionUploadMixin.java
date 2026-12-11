@@ -32,7 +32,7 @@ abstract class SectionUploadMixin implements TerrainDrain.Dispatcher {
 
     @Override
     public void luciora$resetVertexAddresses() {
-        chunkUberBuffers.forEach((layer, buffers) -> ((TerrainDrain)buffers.vertexBuffer()).luciora$trackVertices(layer.ordinal()));
+        chunkUberBuffers.forEach((layer, buffers) -> ((TerrainDrain)buffers.vertexBuffer()).luciora$trackVertices());
     }
 
     @WrapOperation(method = "<init>", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/StagingBuffer;create(Ljava/lang/String;Lcom/mojang/renderpearl/api/device/GpuDevice;I)Lcom/mojang/blaze3d/vertex/StagingBuffer;"))

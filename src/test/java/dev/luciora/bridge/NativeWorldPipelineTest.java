@@ -10,8 +10,6 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.RenderPass;
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.luciora.client.pipeline.WorldFrameGraph;
 import dev.luciora.client.pipeline.WorldRenderQueue;
@@ -28,7 +26,9 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.function.Consumer;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.gui.GuiPipeline;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVariant;
 import net.minecraft.resources.Identifier;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
@@ -89,16 +89,16 @@ class NativeWorldPipelineTest {
              var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 1024)) {
             var pack = env.compileShaderPack(descriptor, Map.of("forward.hlsl", forward.getBytes(StandardCharsets.UTF_8)), List.of(), directory.resolve("entity.lcsp"));
             device.replaceShaderPacks(List.of(pack));
-            var entity = RenderPipelines.ENTITY_SOLID;
-            try (var original = device.compilePipeline(entity, vanilla, Runnable::run).join().finishCompile()) {
+            var entity = RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.SOLID, null));
+            try (var original = TestPipelines.compile(device, entity, vanilla, Runnable::run).join().finishCompile()) {
                 assertNotNull(original);
                 assertTrue(device.supportsInstanced(entity, "entity"));
             }
-            try (var compiled = device.compilePipeline(entity, identical, Runnable::run).join().finishCompile()) {
+            try (var compiled = TestPipelines.compile(device, entity, identical, Runnable::run).join().finishCompile()) {
                 assertNotNull(compiled);
                 assertFalse(device.supportsInstanced(entity, "entity"));
                 var encoder = device.createCommandEncoder();
-                var attachment = RenderPassDescriptor.builder(() -> "entity include").withColorAttachment(view, Optional.of(new Vector4f())).withDepthAttachment(depthView, OptionalDouble.of(0)).build();
+                var attachment = new TestRenderTarget(() -> "entity include").withColorAttachment(view, Optional.of(new Vector4f())).withDepthAttachment(depthView, OptionalDouble.of(0)).build();
                 for (int stage = 0; stage < 2; ++stage) {
                     if (stage == 1)
                         device.setActiveWorldRenderer("luciora:urp");
@@ -111,7 +111,7 @@ class NativeWorldPipelineTest {
                             pass.draw(6, 1, 0, 0);
                         }
                     });
-                    encoder.copyTextureToBuffer(target, read, stage * 512, () -> {}, 0);
+                    encoder.copyTextureToBuffer(target, read, stage * 512, 0);
                 }
                 try (var fence = encoder.createFence()) {
                     encoder.submit();
@@ -138,10 +138,10 @@ class NativeWorldPipelineTest {
              var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 512)) {
             device.setActiveWorldRenderer("luciora:urp");
             var encoder = device.createCommandEncoder();
-            var target = RenderPassDescriptor.builder(() -> "HDR round trip").withColorAttachment(view).withDepthAttachment(depthView).build();
+            var target = new TestRenderTarget(() -> "HDR round trip").withColorAttachment(view).withDepthAttachment(depthView).build();
             encoder.clearColorTexture(color, new Vector4f(2.5f, -0.5f, 1.000244140625f, 0.75f));
             device.recordWorldNode(target, Map.of(), null, WorldFrameGraph.MAIN, () -> {});
-            encoder.copyTextureToBuffer(color, read, 0, () -> {}, 0);
+            encoder.copyTextureToBuffer(color, read, 0, 0);
             try (var fence = encoder.createFence()) {
                 encoder.submit();
                 assertTrue(fence.awaitCompletion(-1));
@@ -179,13 +179,14 @@ class NativeWorldPipelineTest {
                                              List.of(), directory.resolve("gui.lcsp"));
             for (var source : List.of(overridden, identical))
                 ShaderPackReloader.prepare(source, Set.of(), List.of(pack));
-            var original = RenderPipelines.GUI;
-            var registered = RenderPipelines.register(RenderPipeline.builder(RenderPipelines.GUI_SNIPPET).withLocation(original.getLocation()).build());
-            var lazy = RenderPipeline.builder(RenderPipelines.GUI_SNIPPET).withLocation(Identifier.parse("fixture:lazy_gui")).build();
-            try (var changed = device.compilePipeline(original, overridden, Runnable::run).join().finishCompile();
-                 var mod = device.compilePipeline(registered, identical, Runnable::run).join().finishCompile();
-                 var dynamic = device.compilePipeline(lazy, identical, Runnable::run).join().finishCompile();
-                 var reused = device.compilePipeline(original, identical, Runnable::run).join().finishCompile()) {
+            var original = GuiPipeline.DEFAULT.pipeline();
+            var registered = TestPipelines.copy(GuiPipeline.DEFAULT.pipeline()).withLocation(original.getLocation()).build();
+            var lazy = TestPipelines.copy(GuiPipeline.DEFAULT.pipeline()).withLocation(Identifier.parse("fixture:lazy_gui")).build();
+            var passTarget = new TestRenderTarget(() -> "isolation").withColorAttachment(view).withDepthAttachment(depthView).build();
+            try (var changed = device.compilePipeline(original, passTarget.layout().subpass(0), overridden, Runnable::run).join().finishCompile();
+                 var mod = device.compilePipeline(registered, passTarget.layout().subpass(0), identical, Runnable::run).join().finishCompile();
+                 var dynamic = device.compilePipeline(lazy, passTarget.layout().subpass(0), identical, Runnable::run).join().finishCompile();
+                 var reused = device.compilePipeline(original, passTarget.layout().subpass(0), identical, Runnable::run).join().finishCompile()) {
                 assertNotNull(changed);
                 assertNotNull(mod);
                 assertNotNull(dynamic);
@@ -203,7 +204,6 @@ class NativeWorldPipelineTest {
                     }
                 };
                 var encoder = device.createCommandEncoder();
-                var passTarget = RenderPassDescriptor.builder(() -> "isolation").withColorAttachment(view).withDepthAttachment(depthView).build();
                 for (int lane = 0; lane < 2; ++lane) {
                     if (lane == 1)
                         device.setActiveWorldRenderer("luciora:urp");
@@ -212,12 +212,12 @@ class NativeWorldPipelineTest {
                             draws.accept(pass);
                         }
                     });
-                    encoder.copyTextureToBuffer(target, read, lane * 512, () -> {}, 0);
+                    encoder.copyTextureToBuffer(target, read, lane * 512, 0);
                 }
                 try (var pass = encoder.createRenderPass(passTarget)) {
                     draws.accept(pass);
                 }
-                encoder.copyTextureToBuffer(target, read, 1024, () -> {}, 0);
+                encoder.copyTextureToBuffer(target, read, 1024, 0);
                 try (var fence = encoder.createFence()) {
                     encoder.submit();
                     assertTrue(fence.awaitCompletion(-1));
@@ -235,8 +235,6 @@ class NativeWorldPipelineTest {
                             else
                                 assertEquals(expected[i][x], pixels.getInt(i * 512 + x * 4), "pass " + i + " pixel " + x);
                 }
-            } finally {
-                RenderPipelines.register(original);
             }
             assertTrue(logs.stream().noneMatch(line -> line.contains("VALIDATION") || line.contains("ERROR")), logs.toString());
         }

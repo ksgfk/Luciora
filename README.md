@@ -4,7 +4,7 @@
 
 # Luciora
 
-基于 Fabric 的 Minecraft 26.3 客户端模组，包含 Java 25 FFM/C ABI 桥接与使用 RadRay RHI 的 C++20 native 设备会话。
+基于 Fabric 的 Minecraft 客户端模组，包含 Java 25 FFM/C ABI 桥接与使用 RadRay RHI 的 C++20 native 设备会话。
 
 Windows x86-64 支持 D3D12 和 Vulkan，Linux x86-64 支持 Vulkan（X11 Xlib / Wayland）。
 

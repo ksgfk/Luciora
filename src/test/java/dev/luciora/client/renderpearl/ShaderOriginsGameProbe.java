@@ -1,16 +1,16 @@
 package dev.luciora.client.renderpearl;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.GpuFormat;
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
-import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
+import dev.luciora.bridge.TestPipelines;
+import dev.luciora.bridge.TestRenderTarget;
 import dev.luciora.client.pipeline.WorldAttachment;
 import dev.luciora.client.pipeline.WorldFrameGraph;
 import dev.luciora.client.pipeline.WorldOitCollector;
@@ -30,12 +30,13 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BindGroupLayouts;
 import net.minecraft.client.renderer.LevelTargetBundle;
 import net.minecraft.client.renderer.PostChain;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
-import net.minecraft.client.renderer.oit.OitRenderPassProvider;
 import net.minecraft.client.renderer.oit.OitStage;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVariant;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.shapes.Shapes;
 import org.joml.Vector4f;
@@ -54,7 +55,7 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
                 return;
             started = true;
             try {
-                var registered = RenderPipelines.register(cloneEntity("registered"));
+                var registered = cloneEntity("registered");
                 var lazy = cloneEntity("lazy");
                 verify(client, registered, lazy, false);
                 verifyMarker(0, 0xff0000);
@@ -89,19 +90,19 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
     }
 
     private static RenderPipeline cloneEntity(String name) {
-        return RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET).withLocation(Identifier.fromNamespaceAndPath("luciora_origin_test", name)).withBindGroupLayout(BindGroupLayouts.SAMPLER1).withColorTargetState(ColorTargetState.DEFAULT).build();
+        return TestPipelines.copy(RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.SOLID, null))).withLocation(Identifier.fromNamespaceAndPath("luciora_origin_test", name)).withBindGroupLayout(BindGroupLayouts.SAMPLER1).withColorTargetState(ColorTargetState.DEFAULT).build();
     }
 
     private static void verify(Minecraft client, RenderPipeline registered, RenderPipeline lazy, boolean overridden) {
         var device = (LucioraGpuDevice)RenderSystem.getDevice();
         for (var clone : List.of(registered, lazy)) {
-            var frontend = (FrontendRenderPipeline)RenderSystem.getCompiledPipeline(clone);
+            var frontend = (FrontendRenderPipeline)RenderSystem.getCompiledPipeline(clone, TestPipelines.subpass(clone));
             require(((LucioraPipeline)frontend.backendRenderPipeline()).origin == ShaderOrigins.Kind.CUSTOM, "custom pipeline provenance");
             require(!device.supportsInstanced(clone, "entity"), "custom pipeline stays on immediate draws");
         }
-        require(device.supportsInstanced(RenderPipelines.ENTITY_SOLID, "entity"), "default solid entity");
-        require(device.supportsInstanced(RenderPipelines.OIT_ENTITY.depthBoundsPipeline(), "entity") == !overridden, "nested bounds include owner");
-        require(device.supportsInstanced(RenderPipelines.OIT_ENTITY.accumulatePipeline(), "entity"), "accumulation ignores inactive include");
+        require(device.supportsInstanced(RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.SOLID, null)), "entity"), "default solid entity");
+        require(device.supportsInstanced(RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.TRANSLUCENT, OitStage.DEPTH_BOUNDS)), "entity") == !overridden, "nested bounds include owner");
+        require(device.supportsInstanced(RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.TRANSLUCENT, OitStage.ACCUMULATE)), "entity"), "accumulation ignores inactive include");
         verifyShadowGroup(client, overridden);
         for (String name : List.of("blur", "creeper", "entity_outline", "invert", "spider")) {
             var id = Identifier.withDefaultNamespace(name);
@@ -112,11 +113,10 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
 
     private static void verifyShadowGroup(Minecraft client, boolean overridden) {
         var device = (LucioraGpuDevice)RenderSystem.getDevice();
-        var oit = RenderPipelines.OIT_ENTITY_SHADOW;
-        require(device.supportsInstanced(RenderPipelines.ENTITY_SHADOW, "shadow"), "ordinary shadow companion");
-        require(device.supportsInstanced(oit.depthBoundsPipeline(), "shadow") == !overridden, "shadow bounds source");
-        require(device.supportsInstanced(oit.transmittancePipeline(), "shadow"), "shadow transmittance source");
-        require(device.supportsInstanced(oit.accumulatePipeline(), "shadow"), "shadow accumulation source");
+        require(device.supportsInstanced(RenderPipelines.entityShadow(null), "shadow"), "ordinary shadow companion");
+        require(device.supportsInstanced(RenderPipelines.entityShadow(OitStage.DEPTH_BOUNDS), "shadow") == !overridden, "shadow bounds source");
+        require(device.supportsInstanced(RenderPipelines.entityShadow(OitStage.TRANSMITTANCE), "shadow"), "shadow transmittance source");
+        require(device.supportsInstanced(RenderPipelines.entityShadow(OitStage.ACCUMULATE), "shadow"), "shadow accumulation source");
 
         var state = client.gameRenderer.gameRenderState();
         boolean improved = state.optionsRenderState.improvedTransparency;
@@ -131,7 +131,6 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
              var coefficients1 = target(device, GpuFormat.RGBA16_FLOAT); var view1 = device.createTextureView(coefficients1);
              var accumulation = target(device, GpuFormat.RGBA16_FLOAT); var accumulationView = device.createTextureView(accumulation);
              var depth = target(device, GpuFormat.D32_FLOAT); var depthView = device.createTextureView(depth)) {
-            var parameters = new OitRenderPassProvider.Parameters(boundsView, new GpuTextureView[] {view0, view1}, accumulationView, depthView);
             FeatureRenderDispatcher.PreparedFrame frame;
             WorldModelCaptureScope.enter();
             try {
@@ -143,7 +142,7 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
                 RenderSystem.resizeAllAutoStorageIndexBuffers();
                 var encoder = device.createCommandEncoder();
                 encoder.clearColorTexture(bounds, new Vector4f(-Float.MAX_VALUE, 0, 0, 0));
-                var target = RenderPassDescriptor.builder(() -> "Shadow group fixture").withColorAttachment(mainView).withDepthAttachment(depthView).build();
+                var target = new TestRenderTarget(() -> "Shadow group fixture").withColorAttachment(mainView).withDepthAttachment(depthView).build();
                 var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
                 var worlds = ((CommandTape.Storage)field(device.currentBatch(), "storage")).worlds;
                 var draws = (CommandTape.Stream)field(worlds, "draws");
@@ -152,31 +151,18 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
                                          WorldAttachment.TRANSMITTANCE_0, coefficients0, WorldAttachment.TRANSMITTANCE_1, coefficients1,
                                          WorldAttachment.ACCUMULATION, accumulation);
                 device.recordWorldNode(target, attachments, null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
-                    try (var pass = device.openWorldStage()) {
-                        RenderSystem.bindDefaultUniforms(pass);
-                        pass.setPipeline(RenderSystem.getCompiledPipeline(RenderPipelines.BLIT_DEPTH_BOUNDS));
-                        pass.setUniform("InSampler", boundsView, nearest);
-                        pass.draw(3, 1, 0, 0);
-                        pass.setPipeline(RenderSystem.getCompiledPipeline(RenderPipelines.OIT_DEPTH_BOUNDS_CULL));
-                        pass.setUniform("DepthBoundsSampler", boundsView, nearest);
-                        pass.draw(3, 1, 0, 0);
-                        pass.setPipeline(RenderSystem.getCompiledPipeline(RenderPipelines.OIT_COMPOSITE));
-                        pass.setUniform("Sampler0", accumulationView, nearest);
-                        pass.setUniform("Coeff0", view0, nearest);
-                        pass.setUniform("Coeff1", view1, nearest);
-                        pass.draw(3, 1, 0, 0);
-                    }
-                    for (var stage : OitStage.values()) {
-                        long drawStart = draws.position(), instanceStart = instances.position();
-                        try (var pass = WorldOitCollector.open(device, stage, parameters, RenderSystem::bindDefaultUniforms, nearest)) {
+                    var cullStage = RenderPassLayouts.OIT_DEPTH_BOUNDS_CULL_SUBPASS;
+                    WorldOitCollector.record(device, target, boundsView, culledView, view0, view1, accumulationView,
+                        RenderSystem.getCompiledPipeline(RenderPipelines.BLIT_DEPTH_BOUNDS, cullStage),
+                        RenderSystem.getCompiledPipeline(RenderPipelines.OIT_DEPTH_BOUNDS_CULL, cullStage),
+                        RenderSystem.getCompiledPipeline(RenderPipelines.OIT_COMPOSITE, RenderPassLayouts.OIT_COMPOSITE_SUBPASS),
+                        RenderSystem::bindDefaultUniforms, (stage, pass) -> {
+                            long drawStart = draws.position(), instanceStart = instances.position();
                             WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass, stage);
                             frame.executeOit(stage, pass);
-                        }
-                        require((draws.position() - drawStart) / 72 == (overridden ? 1 : 0), stage + " shadow draw count");
-                        require((instances.position() - instanceStart) / 88 == (overridden ? 0 : 1), stage + " shadow instance count");
-                        if (stage == OitStage.DEPTH_BOUNDS)
-                            parameters.setDepthBoundsTargetView(culledView);
-                    }
+                            require((draws.position() - drawStart) / 72 == (overridden ? 1 : 0), stage + " shadow draw count");
+                            require((instances.position() - instanceStart) / 88 == (overridden ? 0 : 1), stage + " shadow instance count");
+                        });
                 });
             }
             var encoder = device.createCommandEncoder();
@@ -202,7 +188,7 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
             require(!passes.isEmpty(), "loaded outline chain");
             for (var pass : passes) {
                 var pipeline = (RenderPipeline)field(pass, "pipeline");
-                var frontend = (FrontendRenderPipeline)RenderSystem.getCompiledPipeline(pipeline);
+                var frontend = (FrontendRenderPipeline)RenderSystem.getCompiledPipeline(pipeline, TestPipelines.subpass(pipeline));
                 var compiled = (LucioraPipeline)frontend.backendRenderPipeline();
                 require(compiled.origin == expected, "post stage provenance " + pipeline.getLocation());
             }
@@ -220,13 +206,13 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
     private static void verifyMarker(int round, int rgb) {
         var device = (LucioraGpuDevice)RenderSystem.getDevice();
         long base = 800000 + 10L * round;
-        var lazy = RenderPipeline.builder(RenderPipelines.ENTITY_SHADOW_SNIPPET)
+        var lazy = TestPipelines.copy(RenderPipelines.entityShadow(null))
                        .withLocation(Identifier.fromNamespaceAndPath("luciora_origin_test", "shadow_" + round))
                        .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
                        .build();
-        var required = RenderSystem.getCompiledPipeline(RenderPipelines.ENTITY_SHADOW);
+        var required = RenderSystem.getCompiledPipeline(RenderPipelines.entityShadow(null), TestPipelines.subpass(RenderPipelines.entityShadow(null)));
         ShadowReloadProbe.record(device, required, base, base + 1);
-        ShadowReloadProbe.record(device, RenderSystem.getCompiledPipeline(lazy), base + 2, base + 3);
+        ShadowReloadProbe.record(device, RenderSystem.getCompiledPipeline(lazy, TestPipelines.subpass(lazy)), base + 2, base + 3);
         device.createCommandEncoder().submit();
         device.nativeRenderer().flush();
         for (int i = 0; i < 4; ++i)

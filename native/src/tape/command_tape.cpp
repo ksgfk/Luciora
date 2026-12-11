@@ -25,6 +25,7 @@ enum class Opcode : uint32_t {
     Nop = 0,
     ClearColor = 1,
     ClearDepth,
+    ClearStencil,
     UploadTexture = 4,
     CopyTexture,
     BlitToSurface,
@@ -38,7 +39,8 @@ enum class Opcode : uint32_t {
     Draw,
     BlitMaterial = 17,
     BlitRegisteredMaterial,
-    ExecuteWorld
+    ExecuteWorld,
+    SetViewport
 };
 
 struct Header {
@@ -337,7 +339,7 @@ bool TapeCompiler::Compile(
         const auto bytes = commands.first(header.Size);
         commands = commands.subspan(header.Size);
         if (raster && header.Op != Opcode::Draw &&
-            header.Op != Opcode::WriteTimestamp && header.Op != Opcode::EndPass) {
+            header.Op != Opcode::WriteTimestamp && header.Op != Opcode::SetViewport && header.Op != Opcode::EndPass) {
             return false;
         }
         // Buffer-only transfers cannot observe or modify a pending texture clear.
@@ -379,6 +381,25 @@ bool TapeCompiler::Compile(
                     }
                     pendingClears.push_back({region, value});
                 }
+                break;
+            }
+            case Opcode::ClearStencil: {
+                WireClear wire{};
+                if (!Read(bytes, wire) || !resolve(wire.Target, region)) return false;
+                const auto& desc = region.Texture->Desc;
+                if (!(radray::gpu::GetTextureFormatAspects(desc.Format) & radray::gpu::TextureAspect::Stencil) ||
+                    !(desc.Usage & radray::gpu::TextureUse::DepthStencilWrite) || !(wire.Value[0] >= 0 && wire.Value[0] <= 255)) return false;
+                Clear clear{region, {}, true};
+                clear.Value.Value[0] = wire.Value[0];
+                append(clear);
+                break;
+            }
+            case Opcode::SetViewport: {
+                struct WireViewport { Header Head; radray::Rect Area; } wire{};
+                if (!raster || !Read(bytes, wire) || wire.Area.X < 0 || wire.Area.Y < 0 || !wire.Area.Width || !wire.Area.Height) return false;
+                auto* area = FrameArray<radray::Rect>(memory, 1).data();
+                *area = wire.Area;
+                rasterOps.emplace_back(area);
                 break;
             }
             case Opcode::UploadTexture: {
@@ -738,7 +759,9 @@ void FrameTapePlan::Replay(
             const radray::RDGAttachmentSlice slice{r.MipLevel, r.ArrayLayer, 1};
             std::optional<radray::Rect> rect;
             if (!target.Full) rect = radray::Rect{int32_t(r.X), int32_t(r.Y), r.Width, r.Height};
-            if (depth)
+            if (clear->Stencil)
+                graph.AddClearDepthStencil(handle, {0, static_cast<uint8_t>(clear->Value.Value[0])}, slice, false, true, rect);
+            else if (depth)
                 graph.AddClearDepthStencil(handle, {clear->Value.Value[0], 0}, slice, true, false, rect);
             else
                 graph.AddClearColor(handle, clear->Value, slice, rect);

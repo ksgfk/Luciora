@@ -11,18 +11,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.blaze3d.buffers.Std140Builder;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.RenderPass;
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.PolygonMode;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.AddressMode;
@@ -33,12 +32,9 @@ import com.mojang.renderpearl.util.TextureViewAndSampler;
 import dev.luciora.client.pipeline.WorldFrameGraph;
 import dev.luciora.client.renderpearl.CommandTape;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
-import dev.luciora.client.renderpearl.ShaderOrigins;
 import dev.luciora.client.renderpearl.TerrainTestPass;
 import dev.luciora.harness.catalog.VanillaPipelineCatalog;
 import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.net.JarURLConnection;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -47,22 +43,24 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.jar.JarEntry;
+import net.minecraft.client.gui.GuiPipeline;
 import net.minecraft.client.renderer.BindGroupLayouts;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.RenderPassLayouts;
+import net.minecraft.client.renderer.oit.OitStage;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVariant;
+import net.minecraft.client.renderer.pipeline.variant.ItemRenderPipelineVariant;
 import net.minecraft.resources.Identifier;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
@@ -77,54 +75,10 @@ class NativeRenderPearlTest {
     @TempDir
     Path directory;
 
-    static final class Sources implements ShaderSource {
-        private final Map<Identifier, CachedIncludeSource> includes = new ConcurrentHashMap<>();
-        private final Map<Identifier, String> overrides;
-
-        Sources() {
-            this(Map.of());
-        }
-
+    static final class Sources extends VanillaTestShaders {
+        Sources() {}
         Sources(Map<Identifier, String> overrides) {
-            this.overrides = overrides;
-            try {
-                var url = Objects.requireNonNull(getClass().getResource("/assets/minecraft/shaders/core/entity.vsh"));
-                var connection = (JarURLConnection)url.openConnection();
-                connection.setUseCaches(false);
-                try (var jar = connection.getJarFile()) {
-                    var files = new HashSet<Identifier>();
-                    jar.stream().filter(entry -> !entry.isDirectory()).map(JarEntry::getName).filter(name -> name.startsWith("assets/minecraft/shaders/")).map(name -> Identifier.withDefaultNamespace(name.substring("assets/minecraft/".length()))).filter(file -> !overrides.containsKey(file)).forEach(files::add);
-                    ShaderOrigins.attach(this, files);
-                }
-            } catch (IOException failure) {
-                throw new UncheckedIOException(failure);
-            }
-        }
-
-        String load(Identifier id, String path) {
-            var override = overrides.get(Identifier.fromNamespaceAndPath(id.getNamespace(), "shaders/" + path));
-            if (override != null)
-                return override;
-            String resource = "/assets/" + id.getNamespace() + "/shaders/" + path;
-            try (var stream = getClass().getResourceAsStream(resource)) {
-                if (stream == null)
-                    throw new IllegalStateException("Missing game resource " + resource);
-                return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
-            } catch (IOException error) {
-                throw new UncheckedIOException(error);
-            }
-        }
-        @Override
-        public String getShader(Identifier id, ShaderType type) {
-            return load(id, id.getPath() + (type == ShaderType.VERTEX ? ".vsh" : ".fsh"));
-        }
-        @Override
-        public CachedIncludeSource getInclude(Identifier id) {
-            return includes.computeIfAbsent(id, key -> CachedIncludeSource.create(key, load(key, "include/" + key.getPath())));
-        }
-        @Override
-        public void close() {
-            includes.values().forEach(CachedIncludeSource::close);
+            super(overrides);
         }
     }
 
@@ -162,8 +116,8 @@ class NativeRenderPearlTest {
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory); var executor = Executors.newSingleThreadExecutor()) {
             var builder = pushPipeline();
-            assertNull(device.compilePipeline(builder.withPushConstantSize(4).build(), PUSH_SHADER, executor).join().finishCompile());
-            var pending = device.compilePipeline(builder.withPushConstantSize(16).build(), MATRIX_SHADER, executor).join();
+            assertNull(TestPipelines.compile(device, builder.withPushConstantSize(4).build(), PUSH_SHADER, executor).join().finishCompile());
+            var pending = TestPipelines.compile(device, builder.withPushConstantSize(16).build(), MATRIX_SHADER, executor).join();
             var wrongThread = executor.submit(() -> assertThrows(IllegalStateException.class, pending::finishCompile));
             wrongThread.get();
             try (var shader = Objects.requireNonNull(pending.finishCompile());
@@ -171,10 +125,10 @@ class NativeRenderPearlTest {
                  var view = device.createTextureView(texture); var read = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, 32)) {
                 mixedTerrainViews(device, renderer, shader);
                 var encoder = device.createCommandEncoder();
-                var previousPass = encoder.createRenderPass(() -> "closed", view, Optional.empty());
+                var previousPass = encoder.createRenderPass(() -> "closed", RenderPassLayouts.COLOR_ONLY, view, Optional.empty());
                 previousPass.setPipeline(shader);
                 previousPass.close();
-                try (var pass = encoder.createRenderPass(() -> "push", view, Optional.of(new Vector4f(0, 0, 0, 1)))) {
+                try (var pass = encoder.createRenderPass(() -> "push", RenderPassLayouts.COLOR_ONLY, view, Optional.of(new Vector4f(0, 0, 0, 1)))) {
                     assertThrows(IllegalStateException.class, () -> previousPass.draw(3, 1, 0, 0));
                     assertThrows(IllegalStateException.class, () -> LucioraGpuDevice.activeTape(previousPass));
                     assertThrows(IllegalStateException.class, () -> LucioraGpuDevice.recordTerrainStage(previousPass, null, 0, null, null, false));
@@ -188,7 +142,7 @@ class NativeRenderPearlTest {
                     pass.pushConstants(push);
                     pass.draw(3, 1, 0, 0);
                 }
-                encoder.copyTextureToBuffer(texture, read, 0, () -> {}, 0);
+                encoder.copyTextureToBuffer(texture, read, 0, 0);
                 try (var done = encoder.createFence()) {
                     encoder.submit();
                     assertTrue(done.awaitCompletion(-1));
@@ -199,7 +153,7 @@ class NativeRenderPearlTest {
                 }
             }
             var terrain = VanillaPipelineCatalog.create().entries().stream().filter(e -> e.names().contains("SOLID_TERRAIN")).findFirst().orElseThrow();
-            try (var compiled = device.compilePipeline(terrain.pipeline(), PUSH_SHADER, executor).join().finishCompile()) {
+            try (var compiled = TestPipelines.compile(device, terrain.pipeline(), PUSH_SHADER, executor).join().finishCompile()) {
                 assertNotNull(compiled);
             }
         }
@@ -240,7 +194,7 @@ class NativeRenderPearlTest {
                 var storage = storageByView[i] = batch.acquireViewStorage();
                 views[i] = batch.addView(storage, f.marshal(storage));
             }
-            var desc = RenderPassDescriptor.builder(() -> "immediate and retained")
+            var desc = new TestRenderTarget(() -> "immediate and retained")
                            .withColorAttachment(color, Optional.of(new Vector4f(0, 0, 0, 1)))
                            .withDepthAttachment(z, OptionalDouble.of(0))
                            .build();
@@ -252,7 +206,7 @@ class NativeRenderPearlTest {
                 pass.enableScissor(0, 0, 8, height);
                 pass.draw(3, 1, 0, 0);
             }
-            var drawn = RenderPassDescriptor.builder(() -> "retained terrain views").withColorAttachment(color).withDepthAttachment(z).build();
+            var drawn = new TestRenderTarget(() -> "retained terrain views").withColorAttachment(color).withDepthAttachment(z).build();
             for (int y = 0; y < height; ++y) {
                 int row = y;
                 device.recordWorldNode(drawn, Map.of(), null, WorldFrameGraph.MAIN, () -> {
@@ -269,7 +223,7 @@ class NativeRenderPearlTest {
                 pass.enableScissor(16, 0, 8, height);
                 pass.draw(3, 1, 0, 0);
             }
-            encoder.copyTextureToBuffer(texture, read, 0, () -> {}, 0);
+            encoder.copyTextureToBuffer(texture, read, 0, 0);
             try (var done = encoder.createFence()) {
                 encoder.submit();
                 var next = TerrainTestPass.batch(device);
@@ -300,10 +254,10 @@ class NativeRenderPearlTest {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory); var sources = new Sources(); var executor = Executors.newSingleThreadExecutor()) {
-            assertNull(device.compilePipeline(builder.build(), sources, executor).join().finishCompile());
+            assertNull(TestPipelines.compile(device, builder.build(), sources, executor).join().finishCompile());
             var wrongLayout = BindGroupLayout.builder().withUniform("Rows", UniformType.COMBINED_IMAGE_SAMPLER).withUniform("Faces", UniformType.TEXEL_BUFFER, GpuFormat.R8_UINT).build();
             var wrong = RenderPipeline.builder().withLocation(id).withVertexShader(id).withFragmentShader(id).withBindGroupLayout(wrongLayout).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withColorTargetState(ColorTargetState.DEFAULT).build();
-            assertNull(device.compilePipeline(wrong, sources, executor).join().finishCompile());
+            assertNull(TestPipelines.compile(device, wrong, sources, executor).join().finishCompile());
             builder.withBindGroupLayout(layout);
             var backing = ByteBuffer.allocateDirect(3);
             backing.put(1, (byte)-7).position(1).limit(2);
@@ -316,8 +270,8 @@ class NativeRenderPearlTest {
             draws.flip();
             indexed.flip();
             var indexData = ByteBuffer.allocateDirect(6).order(ByteOrder.nativeOrder()).putShort((short)0).putShort((short)1).putShort((short)2).flip();
-            try (var both = device.compilePipeline(builder.withCull(false).build(), sources, executor).join().finishCompile();
-                 var front = device.compilePipeline(builder.withCull(true).build(), sources, executor).join().finishCompile();
+            try (var both = TestPipelines.compile(device, builder.withCull(false).build(), sources, executor).join().finishCompile();
+                 var front = TestPipelines.compile(device, builder.withCull(true).build(), sources, executor).join().finishCompile();
                  var commands = device.createBuffer(null, GpuBuffer.USAGE_INDIRECT_PARAMETERS, draws);
                  var indexedCommands = device.createBuffer(null, GpuBuffer.USAGE_INDIRECT_PARAMETERS, indexed);
                  var indices = device.createBuffer(null, GpuBuffer.USAGE_INDEX, indexData);
@@ -332,7 +286,7 @@ class NativeRenderPearlTest {
                 Arrays.fill(pixels, 48, 96, (byte)-1);
                 image.upload(0, 0, 0, 12, 2, pixels);
                 var encoder = device.createCommandEncoder();
-                try (var pass = encoder.createRenderPass(() -> "fragment coordinates", view, Optional.of(new Vector4f(0, 0, 0, 1)))) {
+                try (var pass = encoder.createRenderPass(() -> "fragment coordinates", RenderPassLayouts.COLOR_ONLY, view, Optional.of(new Vector4f(0, 0, 0, 1)))) {
                     for (int x = 0; x < 12; ++x) {
                         pass.setPipeline(x % 4 < 2 ? both : front);
                         pass.setUniform("Rows", rows, sampler);
@@ -348,7 +302,7 @@ class NativeRenderPearlTest {
                         }
                     }
                 }
-                encoder.copyTextureToBuffer(target, read, 0, () -> {}, 0);
+                encoder.copyTextureToBuffer(target, read, 0, 0);
                 try (var done = encoder.createFence()) {
                     encoder.submit();
                     assertTrue(done.awaitCompletion(-1));
@@ -393,7 +347,7 @@ class NativeRenderPearlTest {
              var readback = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, bytes)) {
             var encoder = device.createCommandEncoder();
             encoder.copyBufferToTexture(source.slice(), 1, 1, 5, 4, texture, 0, 0, 3, 2, 0, 0);
-            encoder.copyTextureToBuffer(texture, intermediate, Integer.BYTES, () -> {}, 0);
+            encoder.copyTextureToBuffer(texture, intermediate, Integer.BYTES, 0);
             encoder.copyToBuffer(intermediate.slice(Integer.BYTES, bytes), readback.slice());
             try (var fence = encoder.createFence()) {
                 encoder.submit();
@@ -415,7 +369,7 @@ class NativeRenderPearlTest {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true); var sources = new Sources(); var executor = Executors.newSingleThreadExecutor();
-             var shader = device.compilePipeline(RenderPipelines.ANIMATE_SPRITE_BLIT, sources, executor).join().finishCompile();
+             var shader = TestPipelines.compile(device, RenderPipelines.ANIMATE_SPRITE_BLIT, sources, executor).join().finishCompile();
              var image = renderer.createTexture(4, 4, 2, NativeTexture.Format.RGBA8);
              var full = device.createTextureView(image); var sub = device.createTextureView(image, 1, 1);
              var target = device.createTexture("atlas", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 4, 4, 1, 2);
@@ -446,7 +400,7 @@ class NativeRenderPearlTest {
                         encoder.writeToTexture(image, blue.flip(), 1, 0, 0, 0, 2, 2);
                     }
                     Optional<Vector4fc> clear = column == 0 ? Optional.of(new Vector4f(0)) : Optional.empty();
-                    try (var pass = encoder.createRenderPass(() -> "sprite mips", output, clear)) {
+                    try (var pass = encoder.createRenderPass(() -> "sprite mips", RenderPassLayouts.COLOR_ONLY, output, clear)) {
                         pass.setPipeline(shader);
                         pass.setUniform("Sprite", column == 0 ? full : sub, sampler);
                         pass.setUniform("SpriteAnimationInfo", column == 0 ? original : relative);
@@ -454,7 +408,7 @@ class NativeRenderPearlTest {
                         pass.draw(6, 1, 0, 0);
                     }
                 }
-                encoder.copyTextureToBuffer(target, read, 0, () -> {}, 1);
+                encoder.copyTextureToBuffer(target, read, 0, 1);
                 try (var fence = encoder.createFence()) {
                     encoder.submit();
                     assertTrue(fence.awaitCompletion(-1));
@@ -477,9 +431,9 @@ class NativeRenderPearlTest {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory); var sources = new Sources();
-             var override = new Sources(Map.of(ShaderType.VERTEX.idConverter().idToFile(vertex), sources.getShader(vertex, ShaderType.VERTEX) + "\n// GLSL atlas override\n"));
-             var baked = device.compilePipeline(pipeline, sources, Runnable::run).join().finishCompile();
-             var translated = device.compilePipeline(pipeline, override, Runnable::run).join().finishCompile();
+             var override = new Sources(Map.of(vertex.withPrefix("shaders/").withSuffix(ShaderType.VERTEX.getExtension()), sources.getShader(vertex, ShaderType.VERTEX) + "\n// GLSL atlas override\n"));
+             var baked = TestPipelines.compile(device, pipeline, sources, Runnable::run).join().finishCompile();
+             var translated = TestPipelines.compile(device, pipeline, override, Runnable::run).join().finishCompile();
              var current = renderer.createTexture(1, 1, 1, NativeTexture.Format.RGBA8); var currentView = device.createTextureView(current);
              var next = renderer.createTexture(1, 1, 1, NativeTexture.Format.RGBA8); var nextView = device.createTextureView(next);
              var target = device.createTexture("sprite animation", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 4, 1, 1, 1);
@@ -490,7 +444,7 @@ class NativeRenderPearlTest {
             current.upload(0, 0, 0, 1, 1, new byte[] {(byte)200, 0, 0, -1});
             next.upload(0, 0, 0, 1, 1, new byte[] {0, (byte)200, 0, -1});
             var encoder = device.createCommandEncoder();
-            try (var pass = encoder.createRenderPass(() -> "atlas interpolation", output, Optional.of(new Vector4f(0)))) {
+            try (var pass = encoder.createRenderPass(() -> "atlas interpolation", RenderPassLayouts.COLOR_ONLY, output, Optional.of(new Vector4f(0)))) {
                 for (int x = 0; x < 4; ++x) {
                     pass.setPipeline(x < 2 ? baked : translated);
                     pass.setUniform("SpriteAnimationInfo", info);
@@ -501,7 +455,7 @@ class NativeRenderPearlTest {
                     pass.draw(6, 1, progress << 3, 0);
                 }
             }
-            encoder.copyTextureToBuffer(target, read, 0, () -> {}, 0);
+            encoder.copyTextureToBuffer(target, read, 0, 0);
             try (var fence = encoder.createFence()) {
                 encoder.submit();
                 assertTrue(fence.awaitCompletion(-1));
@@ -537,26 +491,26 @@ class NativeRenderPearlTest {
             [shader("vertex")] float4 VSMain(float3 pos:TEXCOORD0):SV_Position { return float4(pos,1); }
             [shader("pixel")] float4 PSMain():SV_Target0 { return Tint; }
             """;
-        var pipeline = RenderPipeline.builder(RenderPipelines.GUI_SNIPPET).withLocation(Identifier.parse("fixture:gui_layout")).withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
+        var pipeline = TestPipelines.copy(GuiPipeline.DEFAULT.pipeline()).withLocation(Identifier.parse("fixture:gui_layout")).withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), LoggerFactory.getLogger("gui-layout"));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory); var vanilla = new Sources()) {
             var pack = env.compileShaderPack(descriptor, Map.of("gui.hlsl", hlsl.getBytes(StandardCharsets.UTF_8)), List.of(), directory.resolve("gui.lcsp"));
             device.replaceShaderPacks(List.of(pack));
-            try (var shader = device.compilePipeline(pipeline, vanilla, Runnable::run).join().finishCompile();
+            try (var shader = TestPipelines.compile(device, pipeline, vanilla, Runnable::run).join().finishCompile();
                  var tint = NativeWorldFeaturesTest.makeUbo(device, 16, b -> b.putVec4(0, 1, 0, 1));
                  var vertices = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, guiTriangle(false, 0xff0000ff));
                  var target = device.createTexture("GUI override", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 1, 1, 1, 1);
                  var view = device.createTextureView(target); var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 4)) {
                 assertNotNull(shader);
                 var encoder = device.createCommandEncoder();
-                try (var pass = encoder.createRenderPass(() -> "GUI override", view, Optional.of(new Vector4f(1, 0, 0, 1)))) {
+                try (var pass = encoder.createRenderPass(() -> "GUI override", RenderPassLayouts.COLOR_ONLY, view, Optional.of(new Vector4f(1, 0, 0, 1)))) {
                     pass.setPipeline(shader);
                     pass.setUniform("DynamicTransforms", tint);
                     pass.setVertexBuffer(0, vertices.slice());
                     pass.draw(3, 1, 0, 0);
                 }
-                encoder.copyTextureToBuffer(target, read, 0, () -> {}, 0);
+                encoder.copyTextureToBuffer(target, read, 0, 0);
                 try (var fence = encoder.createFence()) {
                     encoder.submit();
                     assertTrue(fence.awaitCompletion(-1));
@@ -572,7 +526,7 @@ class NativeRenderPearlTest {
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
     void glslIncludesAndSharedUniformsSurviveDiskReload(NativeEnvironment.Backend api) throws Exception {
         var id = Identifier.parse("fixture:gui");
-        var pipeline = RenderPipeline.builder(RenderPipelines.GUI_SNIPPET).withLocation(id).withVertexShader(id).withFragmentShader(id).withShaderDefine("TINT").withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
+        var pipeline = TestPipelines.copy(GuiPipeline.DEFAULT.pipeline()).withLocation(id).withVertexShader(id).withFragmentShader(id).withShaderDefine("TINT").withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
         String header = "layout(std140) uniform DynamicTransforms { mat4 transform; vec4 tint; };\n";
         var leaf = Identifier.parse("fixture:shaders/include/leaf.glsl");
         var files = new HashMap<>(Map.of(
@@ -612,20 +566,20 @@ class NativeRenderPearlTest {
             try (var env = new NativeEnvironment(payload, api, NativeTestSupport.validation(), LoggerFactory.getLogger("glsl-include-test"));
                  var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
                  var device = new LucioraGpuDevice(runtime, renderer, true, directory); var sources = new Sources(files);
-                 var shader = device.compilePipeline(pipeline, sources, Runnable::run).join().finishCompile();
+                 var shader = TestPipelines.compile(device, pipeline, sources, Runnable::run).join().finishCompile();
                  var ubo = NativeWorldFeaturesTest.makeUbo(device, 80, b -> b.putMat4f(new Matrix4f()).putVec4(1f / 3, 2f / 3, 1, 1));
                  var vertices = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, guiTriangle(false, 0xffffffff));
                  var target = device.createTexture("GLSL", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 2, 1, 1, 1);
                  var view = device.createTextureView(target); var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 8)) {
                 assertNotNull(shader);
                 var encoder = device.createCommandEncoder();
-                try (var pass = encoder.createRenderPass(() -> "shared uniform", view, Optional.of(new Vector4f(0, 0, 1, 1)))) {
+                try (var pass = encoder.createRenderPass(() -> "shared uniform", RenderPassLayouts.COLOR_ONLY, view, Optional.of(new Vector4f(0, 0, 1, 1)))) {
                     pass.setPipeline(shader);
                     pass.setUniform("DynamicTransforms", ubo);
                     pass.setVertexBuffer(0, vertices.slice());
                     pass.draw(3, 1, 0, 0);
                 }
-                encoder.copyTextureToBuffer(target, read, 0, () -> {}, 0);
+                encoder.copyTextureToBuffer(target, read, 0, 0);
                 try (var fence = encoder.createFence()) {
                     encoder.submit();
                     assertTrue(fence.awaitCompletion(-1));
@@ -645,13 +599,13 @@ class NativeRenderPearlTest {
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
     void guiFamilySamplesModulatesAndDiscards(NativeEnvironment.Backend api) throws Exception {
-        var solid = RenderPipeline.builder(RenderPipelines.GUI_SNIPPET).withLocation(Identifier.parse("luciora:gui_solid_test")).withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
-        var textured = RenderPipeline.builder(RenderPipelines.GUI_TEXTURED_SNIPPET).withLocation(Identifier.parse("luciora:gui_texture_test")).withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
+        var solid = TestPipelines.copy(GuiPipeline.DEFAULT.pipeline()).withLocation(Identifier.parse("luciora:gui_solid_test")).withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
+        var textured = TestPipelines.copy(GuiPipeline.TEXTURED.pipeline()).withLocation(Identifier.parse("luciora:gui_texture_test")).withColorTargetState(ColorTargetState.DEFAULT).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), LoggerFactory.getLogger("gui-test"));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true); var sources = new Sources(); var executor = Executors.newSingleThreadExecutor();
-             var solidPipeline = device.compilePipeline(solid, sources, executor).join().finishCompile();
-             var texturePipeline = device.compilePipeline(textured, sources, executor).join().finishCompile();
+             var solidPipeline = TestPipelines.compile(device, solid, sources, executor).join().finishCompile();
+             var texturePipeline = TestPipelines.compile(device, textured, sources, executor).join().finishCompile();
              var projection = NativeWorldFeaturesTest.makeUbo(device, 64, b -> b.putMat4f(new Matrix4f()));
              var transforms = NativeWorldFeaturesTest.makeUbo(device, 192, b -> b.putMat4f(new Matrix4f()).putMat4f(new Matrix4f()).putVec4(0.5f, 1, 0.5f, 1).putVec3(0, 0, 0));
              var opaque = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, guiTriangle(false, 0xff8040c0));
@@ -664,11 +618,11 @@ class NativeRenderPearlTest {
             assertNotNull(solidPipeline);
             assertNotNull(texturePipeline);
             device.replaceShaderPacks(List.of());
-            assertNull(device.compilePipeline(solid, sources, executor).join().finishCompile());
-            assertNull(device.compilePipeline(textured, sources, executor).join().finishCompile());
+            assertNull(TestPipelines.compile(device, solid, sources, executor).join().finishCompile());
+            assertNull(TestPipelines.compile(device, textured, sources, executor).join().finishCompile());
             image.upload(0, 0, 0, 2, 1, new byte[] {(byte)128, -1, 0, -1, -1, -1, -1, 0});
             var encoder = device.createCommandEncoder();
-            try (var pass = encoder.createRenderPass(() -> "GUI variants", view, Optional.of(new Vector4f(1, 0, 1, 1)))) {
+            try (var pass = encoder.createRenderPass(() -> "GUI variants", RenderPassLayouts.COLOR_ONLY, view, Optional.of(new Vector4f(1, 0, 1, 1)))) {
                 pass.setPipeline(solidPipeline);
                 pass.setUniform("Projection", projection);
                 pass.setUniform("DynamicTransforms", transforms);
@@ -686,7 +640,7 @@ class NativeRenderPearlTest {
                 pass.setVertexBuffer(0, sampled.slice());
                 pass.draw(3, 1, 0, 0);
             }
-            encoder.copyTextureToBuffer(target, read, 0, () -> {}, 0);
+            encoder.copyTextureToBuffer(target, read, 0, 0);
             try (var fence = encoder.createFence()) {
                 encoder.submit();
                 assertTrue(fence.awaitCompletion(-1));
@@ -715,35 +669,32 @@ class NativeRenderPearlTest {
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
     void fastTrackRequiresOriginalPipelineAndActiveResourceOwners(NativeEnvironment.Backend api) throws Exception {
-        var original = RenderPipelines.ENTITY_SOLID;
-        var clone = RenderPipeline.builder(RenderPipelines.ENTITY_SNIPPET).withLocation(original.getLocation()).withBindGroupLayout(BindGroupLayouts.SAMPLER1).withColorTargetState(ColorTargetState.DEFAULT).build();
+        var original = RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.SOLID, null));
+        var clone = TestPipelines.copy(RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.SOLID, null))).withLocation(original.getLocation()).withBindGroupLayout(BindGroupLayouts.SAMPLER1).withColorTargetState(ColorTargetState.DEFAULT).build();
         var nestedBounds = Identifier.withDefaultNamespace("shaders/include/oit_depth_bounds.glsl");
-        var bounds = RenderPipelines.OIT_ENTITY.depthBoundsPipeline();
-        var accumulation = RenderPipelines.OIT_ENTITY.accumulatePipeline();
+        var bounds = RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.TRANSLUCENT, OitStage.DEPTH_BOUNDS));
+        var accumulation = RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.TRANSLUCENT, OitStage.ACCUMULATE));
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, true, NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory); var vanilla = new Sources();
              var identical = new Sources(Map.of(nestedBounds, vanilla.load(nestedBounds, "include/oit_depth_bounds.glsl")));
              var inactive = new Sources(Map.of(nestedBounds, "#error inactive header must not be read"));
              var executor = Executors.newSingleThreadExecutor()) {
-            RenderPipelines.register(clone);
-            try (var a = device.compilePipeline(original, vanilla, executor).join().finishCompile();
-                 var b = device.compilePipeline(clone, vanilla, executor).join().finishCompile()) {
+            try (var a = TestPipelines.compile(device, original, vanilla, executor).join().finishCompile();
+                 var b = TestPipelines.compile(device, clone, vanilla, executor).join().finishCompile()) {
                 assertNotNull(a);
                 assertNotNull(b);
                 assertTrue(device.supportsInstanced(original, "entity"));
                 assertFalse(device.supportsInstanced(clone, "entity"));
-            } finally {
-                RenderPipelines.register(original);
             }
-            try (var a = device.compilePipeline(bounds, identical, executor).join().finishCompile();
-                 var b = device.compilePipeline(accumulation, inactive, executor).join().finishCompile()) {
+            try (var a = TestPipelines.compile(device, bounds, identical, executor).join().finishCompile();
+                 var b = TestPipelines.compile(device, accumulation, inactive, executor).join().finishCompile()) {
                 assertNotNull(a);
                 assertNotNull(b);
                 assertFalse(device.supportsInstanced(bounds, "entity"));
                 assertTrue(device.supportsInstanced(accumulation, "entity"));
             }
-            try (var restored = device.compilePipeline(bounds, vanilla, executor).join().finishCompile()) {
+            try (var restored = TestPipelines.compile(device, bounds, vanilla, executor).join().finishCompile()) {
                 assertNotNull(restored);
                 assertTrue(device.supportsInstanced(bounds, "entity"));
             }
@@ -773,7 +724,7 @@ class NativeRenderPearlTest {
                 }
                 public void close() {}
             };
-            var future = device.compilePipeline(RenderPipelines.GUI, checked, task -> executor.execute(() -> {
+            var future = TestPipelines.compile(device, GuiPipeline.DEFAULT.pipeline(), checked, task -> executor.execute(() -> {
                 try {
                     if (!gate.await(5, TimeUnit.SECONDS))
                         throw new AssertionError("Owner blocked in compilePipeline");
@@ -791,8 +742,8 @@ class NativeRenderPearlTest {
                 assertNotNull(compiled);
                 assertTrue(witnessed.get());
             }
-            var variants = List.of(RenderPipelines.GUI_TEXTURED, RenderPipelines.GUI_TEXTURED_PREMULTIPLIED_ALPHA,
-                                   RenderPipelines.OIT_ITEM_GLINT.depthBoundsPipeline(), RenderPipelines.OIT_ITEM_GLINT_SPECIAL.depthBoundsPipeline(), RenderPipelines.CLOUDS);
+            var variants = List.of(GuiPipeline.TEXTURED.pipeline(), GuiPipeline.TEXTURED_PREMULTIPLIED_ALPHA.pipeline(),
+                                   RenderPipelines.item(new RenderPipelines.ItemParameters(ItemRenderPipelineVariant.TRANSLUCENT_GLINT, OitStage.DEPTH_BOUNDS)), RenderPipelines.item(new RenderPipelines.ItemParameters(ItemRenderPipelineVariant.TRANSLUCENT_GLINT_SPECIAL, OitStage.DEPTH_BOUNDS)), RenderPipelines.clouds(new RenderPipelines.CloudParameters(true)));
             try (var parallel = Executors.newFixedThreadPool(variants.size())) {
                 var ready = new CyclicBarrier(variants.size());
                 Executor startTogether = task -> parallel.execute(() -> {
@@ -803,7 +754,7 @@ class NativeRenderPearlTest {
                     }
                     task.run();
                 });
-                var futures = variants.stream().map(p -> device.compilePipeline(p, sources, startTogether)).toList();
+                var futures = variants.stream().map(p -> TestPipelines.compile(device, p, sources, startTogether)).toList();
                 for (int i = variants.size() - 1; i >= 0; --i) {
                     try (var compiled = (FrontendRenderPipeline)
                                             futures.get(i)
@@ -811,9 +762,11 @@ class NativeRenderPearlTest {
                                                 .finishCompile()) {
                         assertNotNull(compiled);
                         assertEquals(variants.get(i).getColorTargetStates(), compiled.colorTargetStates());
-                        assertEquals(variants.get(i).getVertexFormatBindings(), compiled.vertexFormats());
+                        var bindings = variants.get(i).getVertexFormatBindings();
+                        for (int slot = 0; slot < bindings.size(); ++slot)
+                            assertEquals(bindings.get(slot) != null, compiled.usedVertexBufferSlots().contains(slot));
                         if (i == 2 || i == 3)
-                            assertEquals(i == 2 ? 36 : 44, compiled.vertexFormats().getFirst().getVertexSize());
+                            assertEquals(i == 2 ? 36 : 44, bindings.getFirst().getVertexSize());
                         if (i == 4) {
                             assertTrue(compiled.uniformIndices().containsKey("CloudInfo"));
                             assertTrue(compiled.uniformIndices().containsKey("CloudFaces"));
@@ -826,20 +779,20 @@ class NativeRenderPearlTest {
                 var pipe = entry.pipeline();
                 if (pipe.getPolygonMode() == PolygonMode.WIREFRAME && !device.getDeviceInfo().features().wireframeFillMode())
                     continue;
-                var pending = device.compilePipeline(pipe, sources, executor).join();
+                var pending = TestPipelines.compile(device, pipe, sources, executor).join();
                 try (var compiled = pending.finishCompile()) {
                     assertNotNull(compiled, entry.names().toString());
                 } catch (RuntimeException error) {
                     throw new AssertionError(entry.names().toString(), error);
                 }
             }
-            var pipeline = RenderPipeline.builder(RenderPipelines.GUI_SNIPPET).withLocation(Identifier.parse("luciora:test_gui")).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
+            var pipeline = TestPipelines.copy(GuiPipeline.DEFAULT.pipeline()).withLocation(Identifier.parse("luciora:test_gui")).withCull(false).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).build();
             var vertices = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder());
             vertices.position(8);
             for (float[] xy : new float[][] {{-1, -1}, {3, -1}, {-1, 3}})
                 vertices.putFloat(xy[0]).putFloat(xy[1]).putFloat(0).putInt(-1);
             vertices.limit(vertices.position()).position(8);
-            try (var shader = device.compilePipeline(pipeline, sources, executor).join().finishCompile();
+            try (var shader = TestPipelines.compile(device, pipeline, sources, executor).join().finishCompile();
                  var texture = device.createTexture("draw", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 8, 4, 1, 1);
                  var target = device.createTextureView(texture);
                  var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 128);
@@ -850,7 +803,7 @@ class NativeRenderPearlTest {
                 while (vertices.hasRemaining())
                     vertices.put((byte)0);
                 assertSame(encoder, device.createCommandEncoder());
-                try (var p = encoder.createRenderPass(() -> "partial", target, Optional.of(new Vector4f(1, 0, 0, 1)))) {
+                try (var p = encoder.createRenderPass(() -> "partial", RenderPassLayouts.COLOR_ONLY, target, Optional.of(new Vector4f(1, 0, 0, 1)))) {
                     assertThrows(IllegalStateException.class, encoder::submit);
                     p.setPipeline(shader);
                     p.setVertexBuffer(0, vb.slice());
@@ -860,13 +813,12 @@ class NativeRenderPearlTest {
                     p.draw(3, 1, 0, 0);
                     p.writeTimestamp(pool, 0);
                 }
-                var calls = new ArrayList<Integer>(2);
-                encoder.copyTextureToBuffer(texture, read, 0, () -> calls.add(1), 0);
+
+                encoder.copyTextureToBuffer(texture, read, 0, 0);
                 try (var fence = encoder.createFence()) {
                     encoder.submit();
                     assertTrue(fence.awaitCompletion(-1));
                 }
-                assertEquals(List.of(1), calls);
                 assertTrue(pool.getValue(0).isPresent());
                 try (var mapped = read.slice().map(true, false)) {
                     for (int y = 0; y < 4; ++y)
@@ -877,12 +829,11 @@ class NativeRenderPearlTest {
                 for (float[] xy : new float[][] {{-1, -1}, {0, -1}, {0, 1}, {0, 1}, {-1, 1}, {-1, -1}})
                     half.putFloat(xy[0]).putFloat(xy[1]).putFloat(0).putInt(-1);
                 try (var left = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, half.flip())) {
-                    try (var clear = encoder.createRenderPass(() -> "reset", target, Optional.of(new Vector4f(0, 0, 1, 1)))) {
+                    try (var clear = encoder.createRenderPass(() -> "reset", RenderPassLayouts.COLOR_ONLY, target, Optional.of(new Vector4f(0, 0, 1, 1)))) {
                     }
-                    var partial = RenderPassDescriptor.builder(() -> "adjacent logical passes")
+                    var partial = new TestRenderTarget(() -> "adjacent logical passes")
                                       .withColorAttachment(target, Optional.empty())
-                                      .withRenderArea(new RenderPass.RenderArea(1, 1, 4, 2))
-                                      .build();
+                                      .build(new RenderPass.RenderArea(1, 1, 4, 2));
                     for (int i = 0; i < 2; ++i)
                         try (var p = encoder.createRenderPass(partial)) {
                             p.setPipeline(shader);
@@ -893,7 +844,7 @@ class NativeRenderPearlTest {
                                 p.enableScissor(1, 1, 1, 1);
                             p.draw(6, 1, 0, 0);
                         }
-                    encoder.copyTextureToBuffer(texture, read, 0, () -> {}, 0);
+                    encoder.copyTextureToBuffer(texture, read, 0, 0);
                     try (var fence = encoder.createFence()) {
                         encoder.submit();
                         assertTrue(fence.awaitCompletion(-1));
@@ -912,14 +863,14 @@ class NativeRenderPearlTest {
                         for (float[] xy : new float[][] {{-1, -1}, {3, -1}, {-1, 3}})
                             bytes.putFloat(xy[0]).putFloat(xy[1]).putFloat(0).putInt(-1);
                     }
-                    try (var p = encoder.createRenderPass(() -> "restore default scissor", target, Optional.empty())) {
+                    try (var p = encoder.createRenderPass(() -> "restore default scissor", RenderPassLayouts.COLOR_ONLY, target, Optional.empty())) {
                         p.setPipeline(shader);
                         p.setVertexBuffer(0, oversized.slice(0, 48));
                         p.setUniform("DynamicTransforms", cb);
                         p.setUniform("Projection", cb);
                         p.draw(3, 1, 0, 0);
                     }
-                    encoder.copyTextureToBuffer(texture, read, 0, () -> calls.add(2), 0);
+                    encoder.copyTextureToBuffer(texture, read, 0, 0);
                     shader.close();
                     vb.close();
                     cb.close();

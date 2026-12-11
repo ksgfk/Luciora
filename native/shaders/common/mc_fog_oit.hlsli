@@ -21,8 +21,8 @@ VK_BINDING(4, 2) SamplerState Sampler0State : register(s4, space2);
 VK_BINDING(0, 1) Texture2D<float4> DepthBoundsSampler : register(t0, space1);
 #endif
 #if PHASE == ACCUMULATE
-VK_BINDING(1, 1) Texture2D<float4> Coeff0 : register(t1, space1);
-VK_BINDING(2, 1) Texture2D<float4> Coeff1 : register(t2, space1);
+VK_BINDING(1, 1) Texture2D<float4> Bins0 : register(t1, space1);
+VK_BINDING(2, 1) Texture2D<float4> Bins1 : register(t2, space1);
 #endif
 
 struct Pixel {
@@ -46,17 +46,20 @@ float mcFogValue(float2 distances) {
 }
 
 #if PHASE != FORWARD
-#include "common/oit_wavelet.hlsli"
+#include "common/oit_bins.hlsli"
 #endif
 
 #if PHASE == TRANSMITTANCE
-#define MC_PHASE_TARGET OitCoefficients
+#define MC_PHASE_TARGET OitBins
 #define MC_PHASE_SEMANTIC
 #else
 #define MC_PHASE_TARGET float4
 #define MC_PHASE_SEMANTIC : SV_Target0
 #endif
 MC_PHASE_TARGET mcFoggedFragment(Pixel input, float4 color) {
+#if (PHASE == FORWARD || PHASE == ACCUMULATE) && !defined(MC_UNFOGGED)
+    color.rgb = lerp(color.rgb, FogColor.rgb, mcFogValue(input.fogDistance) * FogColor.a);
+#endif
 #if PHASE != FORWARD
     float linearDepth = ProjMat[2][3] / (input.position.z + ProjMat[2][2]);
 #if PHASE == BOUNDS
@@ -66,27 +69,19 @@ MC_PHASE_TARGET mcFoggedFragment(Pixel input, float4 color) {
     int3 pixel = int3(input.position.xy, 0);
     float depth = oitNormalizeDepth(DepthBoundsSampler.Load(pixel), linearDepth);
 #if PHASE == TRANSMITTANCE
-    return oitCoefficients(depth, 1 - color.a);
+    return oitBins(depth, 1 - color.a);
 #else
 #ifdef MC_OIT_ADDITIVE
-    float visibility = oitSampleTransmittance(Coeff0.Load(pixel), Coeff1.Load(pixel), depth, 1);
+    float visibility = oitSampleTransmittance(Bins0.Load(pixel), Bins1.Load(pixel), depth, 1);
     color = float4(color.rgb * color.a, 0) * visibility;
 #else
-    float visibility = oitSampleTransmittance(Coeff0.Load(pixel), Coeff1.Load(pixel), depth, 1 - color.a);
+    float visibility = oitSampleTransmittance(Bins0.Load(pixel), Bins1.Load(pixel), depth, 1 - color.a);
     color = float4(color.rgb * color.a, color.a) * visibility;
 #endif
 #endif
 #endif
 #endif
 #if PHASE == FORWARD || PHASE == ACCUMULATE
-#ifndef MC_UNFOGGED
-    float fog = mcFogValue(input.fogDistance);
-    float3 fogColor = FogColor.rgb;
-#if PHASE == ACCUMULATE
-    fogColor *= color.a;
-#endif
-    color.rgb = lerp(color.rgb, fogColor, fog * FogColor.a);
-#endif
     return color;
 #endif
 }

@@ -5,8 +5,9 @@ import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.sugar.Local;
 import com.llamalad7.mixinextras.sugar.Share;
 import com.llamalad7.mixinextras.sugar.ref.LocalRef;
+import com.mojang.blaze3d.pipeline.PipelineBuilder;
 import com.mojang.blaze3d.pipeline.PipelineCache;
-import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.blaze3d.systems.RenderSystem;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.renderpearl.ShaderOrigins;
 import dev.luciora.client.renderpearl.ShaderPackReloader;
@@ -58,8 +59,8 @@ abstract class ShaderManagerMixin {
     }
 
     @Inject(method = "apply", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/ShaderManager$PostChainCache;close()V"))
-    private void luciora$publishShaderPacks(GpuDevice gpu, ShaderManager.PendingResults results, CallbackInfo ci, @Local PipelineCache candidate) {
-        if (gpu instanceof LucioraGpuDevice device) {
+    private void luciora$publishShaderPacks(PipelineBuilder builder, ShaderManager.PendingResults results, CallbackInfo ci, @Local PipelineCache candidate) {
+        if (RenderSystem.getDevice() instanceof LucioraGpuDevice device) {
             try {
                 ShaderPackReloader.publish(results.configs(), device);
             } catch (RuntimeException | Error failure) {

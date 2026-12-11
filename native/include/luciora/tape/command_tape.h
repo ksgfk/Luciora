@@ -46,6 +46,7 @@ protected:
     struct Clear {
         Region Target;
         radray::gpu::ColorClearValue Value{};
+        bool Stencil{};
     };
 
     struct Upload {

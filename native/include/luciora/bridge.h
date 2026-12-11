@@ -11,7 +11,7 @@
 #else
 #define LUCIORA_API __declspec(dllimport)
 #endif
-#define LC_ABI_VERSION 44u
+#define LC_ABI_VERSION 45u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -167,7 +167,7 @@ LC_ENUM(lc_world_attachment){
     LC_WORLD_TRANSMITTANCE_1,
     LC_WORLD_ACCUMULATION,
     LC_WORLD_CLOUD_DEPTH,
-    LC_WORLD_WATER_DEPTH,
+    LC_WORLD_WATER_MASK,
     LC_WORLD_GIZMO_DEPTH,
     LC_WORLD_ENTITY_OUTLINE,
     LC_WORLD_ATTACHMENT_COUNT};

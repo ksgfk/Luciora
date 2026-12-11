@@ -247,7 +247,7 @@ public final class CommandTape implements AutoCloseable {
         for (int i = 0; i < count; i++)
             models.add(owners[ownerIndices[i]]);
     }
-    private boolean finalized, rasterOpen;
+    private boolean finalized, rasterOpen, worldStage;
     private TerrainFrameEvent terrainEvent;
 
     public TerrainFrameEvent measureTerrain() {
@@ -311,6 +311,26 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_FLOAT, 48, 0f);
         entry.set(JAVA_FLOAT, 52, 0f);
     }
+    void clearStencil(Region target, byte value) {
+        validateAttachment(target, true);
+        if (!target.texture.getFormat().hasStencilAspect())
+            throw new IllegalArgumentException("Texture has no stencil aspect");
+        var entry = command(3, 56, target);
+        entry.set(JAVA_FLOAT, 40, Byte.toUnsignedInt(value));
+    }
+
+    void viewport(int x, int y, int width, int height) {
+        if (!rasterOpen || worldStage)
+            throw new IllegalStateException("Viewport command requires an immediate raster pass");
+        var entry = storage.commands.append(24);
+        entry.set(JAVA_INT, 0, 20);
+        entry.set(JAVA_INT, 4, 24);
+        entry.set(JAVA_INT, 8, x);
+        entry.set(JAVA_INT, 12, y);
+        entry.set(JAVA_INT, 16, width);
+        entry.set(JAVA_INT, 20, height);
+    }
+
     public void uploadTexture(Region target, int pitch, MemorySegment pixels) {
         checkOutsideWorldDraws();
         target.validate(renderer);
@@ -462,35 +482,22 @@ public final class CommandTape implements AutoCloseable {
         if (area.x() < 0 || area.y() < 0 || area.width() <= 0 || area.height() <= 0 ||
             (long)area.x() + area.width() > Integer.MAX_VALUE || (long)area.y() + area.height() > Integer.MAX_VALUE)
             throw new IllegalArgumentException("Invalid render area");
-        var colors = desc.colorAttachments();
-        int count = colors.size();
-        int present = 0;
-        for (int i = 0; i < count; ++i) {
-            var a = colors.get(i);
-            if (a == null)
-                continue;
-            var image = validateAttachmentView(a.textureView(), area, false);
-            for (int j = 0; j < i; ++j) {
-                var prev = colors.get(j);
-                if (prev != null && prev.textureView().texture() == image)
-                    throw new IllegalArgumentException("Invalid render pass attachment");
-            }
-            ++present;
-        }
-        var depth = desc.depthAttachment();
-        if (depth != null) {
-            var depthImage = validateAttachmentView(depth.textureView(), area, true);
-            for (int i = 0; i < count; ++i) {
-                var prev = colors.get(i);
-                if (prev != null && prev.textureView().texture() == depthImage)
-                    throw new IllegalArgumentException("Invalid render pass attachment");
-            }
-            if (depth.clearValue().isPresent() && !(depth.clearValue().getAsDouble() >= 0 && depth.clearValue().getAsDouble() <= 1))
+        var attachments = desc.attachments();
+        if (attachments.isEmpty() || attachments.size() != desc.layout().attachmentFormats().size())
+            throw new IllegalArgumentException("Invalid render pass attachment count");
+        for (int i = 0; i < attachments.size(); ++i) {
+            var attachment = attachments.get(i);
+            var format = desc.layout().attachmentFormats().get(i);
+            var image = validateAttachmentView(attachment.textureView(), area, format.hasDepthAspect());
+            if (image.getFormat() != format)
+                throw new IllegalArgumentException("Render pass attachment format mismatch");
+            for (int j = 0; j < i; ++j)
+                if (attachments.get(j).textureView().texture() == image)
+                    throw new IllegalArgumentException("Duplicate render pass attachment");
+            if (format.hasDepthAspect() && attachment.clearValue() != null &&
+                !(attachment.clearValue().depth() >= 0 && attachment.clearValue().depth() <= 1))
                 throw new IllegalArgumentException("Invalid depth clear value");
-            ++present;
         }
-        if (present == 0)
-            throw new IllegalArgumentException("Render pass has no attachments");
     }
     private static NativeTexture validateAttachmentView(GpuTextureView view,
                                                         RenderPass.RenderArea area, boolean depth) {
@@ -511,7 +518,8 @@ public final class CommandTape implements AutoCloseable {
         return texture;
     }
     void beginRaster(RenderPassDescriptor desc) {
-        writeRasterTarget(desc);
+        validatePass(desc);
+        writeRasterTarget(desc, 0);
         rasterOpen = true;
     }
 
@@ -529,6 +537,7 @@ public final class CommandTape implements AutoCloseable {
 
     void cancelWorldNode() {
         storage.worlds.cancel();
+        worldStage = false;
         rasterOpen = false;
     }
 
@@ -550,12 +559,14 @@ public final class CommandTape implements AutoCloseable {
         if (rasterOpen || !recordingWorldNode())
             throw new IllegalStateException("World collector cannot open a stage");
         storage.worlds.beginStage();
+        worldStage = true;
         rasterOpen = true;
     }
 
     void finishWorldNodeStage() {
         if (!rasterOpen || !recordingWorldNode())
             throw new IllegalStateException("World collector has no open stage");
+        worldStage = false;
         rasterOpen = false;
     }
 
@@ -566,32 +577,47 @@ public final class CommandTape implements AutoCloseable {
     }
 
     boolean collectingWorldDraws() {
-        return recordingWorldNode() && rasterOpen;
+        return worldStage;
     }
 
     long drawCheckpoint() {
-        if (recordingWorldNode())
+        if (worldStage)
             storage.worlds.checkpoint();
         return storage.commands.used;
     }
 
     void discardDrawGroup(long checkpoint) {
-        if (recordingWorldNode())
+        if (worldStage)
             storage.worlds.rollback();
         storage.commands.used = checkpoint;
     }
 
-    private void writeRasterTarget(RenderPassDescriptor desc) {
+    void nextRasterSubpass(RenderPassDescriptor descriptor, int subpass) {
+        endRaster();
+        writeRasterTarget(descriptor, subpass);
+        rasterOpen = true;
+    }
+
+    private static boolean firstUse(RenderPassDescriptor descriptor, int subpass, int attachment) {
+        for (int i = 0; i < subpass; ++i) {
+            var prior = descriptor.layout().subpass(i);
+            if (prior.depthStencilAttachment() == attachment || prior.colorAttachments().contains((byte)attachment) ||
+                prior.inputAttachments().contains((byte)attachment))
+                return false;
+        }
+        return true;
+    }
+
+    private void writeRasterTarget(RenderPassDescriptor desc, int subpassIndex) {
         checkRecording();
         if (rasterOpen)
             throw new IllegalStateException("A render pass is already open");
-        validatePass(desc);
-        for (var a : desc.colorAttachments())
-            if (a != null)
-                ((NativeTexture)a.textureView().texture()).checkRecordingOwner(renderer);
-        if (desc.depthAttachment() != null)
-            ((NativeTexture)desc.depthAttachment().textureView().texture()).checkRecordingOwner(renderer);
-        int count = desc.colorAttachments().size(), depth = desc.depthAttachment() == null ? 0 : 1;
+        for (var a : desc.attachments())
+            ((NativeTexture)a.textureView().texture()).checkRecordingOwner(renderer);
+        var subpass = desc.layout().subpass(subpassIndex);
+        int count = subpass.colorAttachments().size();
+        int depthIndex = subpass.depthStencilAttachment();
+        int depth = depthIndex < 0 ? 0 : 1;
         int size = 32 + 40 * (count + depth);
         var entry = storage.commands.append(size);
         entry.set(JAVA_INT, 0, 12);
@@ -604,16 +630,17 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, 24, area.width());
         entry.set(JAVA_INT, 28, area.height());
         for (int i = 0; i < count; ++i) {
-            var a = desc.colorAttachments().get(i);
+            int slot = subpass.colorAttachments().getByte(i);
             int at = 32 + 40 * i;
-            if (a == null) {
+            if (slot < 0) {
                 entry.set(JAVA_LONG, at, 0);
                 continue;
             }
-            var clearValue = a.clearValue();
-            putAttachment(entry, at, a.textureView(), clearValue.isPresent());
-            if (clearValue.isPresent()) {
-                var c = clearValue.get();
+            var a = desc.attachments().get(slot);
+            var clearValue = firstUse(desc, subpassIndex, slot) ? a.clearValue() : null;
+            putAttachment(entry, at, a.textureView(), clearValue != null);
+            if (clearValue != null) {
+                var c = clearValue.color();
                 entry.set(JAVA_FLOAT, at + 24, c.x());
                 entry.set(JAVA_FLOAT, at + 28, c.y());
                 entry.set(JAVA_FLOAT, at + 32, c.z());
@@ -626,10 +653,11 @@ public final class CommandTape implements AutoCloseable {
             }
         }
         if (depth != 0) {
-            var a = desc.depthAttachment();
+            var a = desc.attachments().get(depthIndex);
+            var clear = firstUse(desc, subpassIndex, depthIndex) ? a.clearValue() : null;
             int at = 32 + 40 * count;
-            putAttachment(entry, at, a.textureView(), a.clearValue().isPresent());
-            entry.set(JAVA_FLOAT, at + 24, (float)a.clearValue().orElse(0));
+            putAttachment(entry, at, a.textureView(), clear != null);
+            entry.set(JAVA_FLOAT, at + 24, clear == null ? 0f : clear.depth());
             entry.set(JAVA_FLOAT, at + 28, 0f);
             entry.set(JAVA_FLOAT, at + 32, 0f);
             entry.set(JAVA_FLOAT, at + 36, 0f);
@@ -755,7 +783,7 @@ public final class CommandTape implements AutoCloseable {
             throw new IllegalStateException("Invalid draw pipeline");
         if (pushLength < 0 || pushLength > push.length)
             throw new IllegalArgumentException("Invalid push constant length");
-        if (recordingWorldNode()) {
+        if (worldStage) {
             retain(pipeline);
             return storage.worlds.draw(pipeline, kind, count, instances, first, firstInstance, baseVertex,
                                        x, y, width, height, bindings, push, pushLength);

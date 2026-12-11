@@ -15,6 +15,7 @@ import java.nio.ByteOrder;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 
@@ -60,7 +61,7 @@ final class ShadowReloadProbe {
              var sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty())) {
             var encoder = device.createCommandEncoder();
             encoder.clearColorTexture(red, new Vector4f(1, 0, 0, 1));
-            try (var pass = encoder.createRenderPass(() -> "reload shadow", imageView, Optional.of(new Vector4f(0)), depthView, OptionalDouble.of(0))) {
+            try (var pass = encoder.createRenderPass(() -> "reload shadow", RenderPassLayouts.COLOR_DEPTH, imageView, Optional.of(new Vector4f(0)), depthView, OptionalDouble.of(0))) {
                 pass.setPipeline(pipeline);
                 pass.setVertexBuffer(0, vb.slice());
                 pass.setIndexBuffer(ib, IndexType.SHORT);

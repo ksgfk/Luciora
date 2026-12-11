@@ -8,51 +8,51 @@
       "lightMode": "luciora:vanilla_forward",
       "source": "vanilla/entity/forward.hlsl",
       "minecraftVariants": {
-        "STYLE=ARMOR": "ARMOR_CUTOUT_NO_CULL",
-        "STYLE=ARMOR_GLINT": "ARMOR_CUTOUT_NO_CULL_GLINT",
-        "STYLE=BANNER": "BANNER_PATTERN",
-        "STYLE=WIND": "BREEZE_WIND",
-        "STYLE=BEAM": "END_CRYSTAL_BEAM",
-        "STYLE=SWIRL": "ENERGY_SWIRL",
-        "STYLE=TWO_SIDED": "ENTITY_CUTOUT",
-        "STYLE=CUTOUT": "ENTITY_CUTOUT_CULL",
-        "STYLE=DISSOLVING": "ENTITY_CUTOUT_DISSOLVE",
-        "STYLE=SOLID": "ENTITY_SOLID",
-        "STYLE=SOLID_GLINT": "ENTITY_SOLID_GLINT",
-        "STYLE=EMISSIVE_TWO_SIDED": "ENTITY_TRANSLUCENT_EMISSIVE",
-        "STYLE=EYES": "EYES"
+        "STYLE=ARMOR": "required:minecraft:pipeline/entity_armor_cutout_no_cull",
+        "STYLE=ARMOR_GLINT": "required:minecraft:pipeline/entity_armor_cutout_no_cull_glint",
+        "STYLE=BANNER": "required:minecraft:pipeline/entity_banner_pattern",
+        "STYLE=WIND": "required:minecraft:pipeline/entity_breeze_wind",
+        "STYLE=BEAM": "required:minecraft:pipeline/entity_end_crystal_beam",
+        "STYLE=SWIRL": "required:minecraft:pipeline/entity_energy_swirl",
+        "STYLE=TWO_SIDED": "required:minecraft:pipeline/entity_cutout",
+        "STYLE=CUTOUT": "required:minecraft:pipeline/entity_cutout_cull",
+        "STYLE=DISSOLVING": "required:minecraft:pipeline/entity_cutout_dissolve",
+        "STYLE=SOLID": "required:minecraft:pipeline/entity_solid",
+        "STYLE=SOLID_GLINT": "required:minecraft:pipeline/entity_solid_glint",
+        "STYLE=EMISSIVE_TWO_SIDED": "required:minecraft:pipeline/entity_translucent_emissive",
+        "STYLE=EYES": "required:minecraft:pipeline/entity_eyes"
       }
     },
     {
       "lightMode": "luciora:oit_bounds",
       "source": "vanilla/entity/bounds.hlsl",
       "minecraftVariants": {
-        "STYLE=WIND": "OIT_BREEZE_WIND/DEPTH_BOUNDS",
-        "STYLE=SWIRL": "OIT_ENERGY_SWIRL/DEPTH_BOUNDS",
-        "STYLE=CUTOUT": "OIT_ENTITY/DEPTH_BOUNDS",
-        "STYLE=EYES_CUTOUT": "OIT_EYES/DEPTH_BOUNDS"
+        "STYLE=WIND": "required:minecraft:pipeline/oit_depth_bounds_entity_breeze_wind",
+        "STYLE=SWIRL": "required:minecraft:pipeline/oit_depth_bounds_entity_energy_swirl",
+        "STYLE=CUTOUT": "required:minecraft:pipeline/oit_depth_bounds_entity_translucent",
+        "STYLE=EYES_CUTOUT": "required:minecraft:pipeline/oit_depth_bounds_entity_eyes"
       }
     },
     {
       "lightMode": "luciora:oit_transmittance",
       "source": "vanilla/entity/transmittance.hlsl",
       "minecraftVariants": {
-        "STYLE=WIND": "OIT_BREEZE_WIND/TRANSMITTANCE",
-        "STYLE=SWIRL": "OIT_ENERGY_SWIRL/TRANSMITTANCE",
-        "STYLE=CUTOUT": "OIT_ENTITY/TRANSMITTANCE",
-        "STYLE=EYES_CUTOUT": "OIT_EYES/TRANSMITTANCE"
+        "STYLE=WIND": "required:minecraft:pipeline/oit_transmittance_entity_breeze_wind",
+        "STYLE=SWIRL": "required:minecraft:pipeline/oit_transmittance_entity_energy_swirl",
+        "STYLE=CUTOUT": "required:minecraft:pipeline/oit_transmittance_entity_translucent",
+        "STYLE=EYES_CUTOUT": "required:minecraft:pipeline/oit_transmittance_entity_eyes"
       }
     },
     {
       "lightMode": "luciora:oit_accumulate",
       "source": "vanilla/entity/accumulate.hlsl",
       "minecraftVariants": {
-        "STYLE=WIND": "OIT_BREEZE_WIND/ACCUMULATE",
-        "STYLE=SWIRL": "OIT_ENERGY_SWIRL/ACCUMULATE",
-        "STYLE=TWO_SIDED": "OIT_ENTITY/ACCUMULATE",
-        "STYLE=CUTOUT": "OIT_ENTITY_CULL/ACCUMULATE",
-        "STYLE=EMISSIVE_TWO_SIDED": "OIT_ENTITY_EMISSIVE/ACCUMULATE",
-        "STYLE=EYES_CUTOUT": "OIT_EYES/ACCUMULATE"
+        "STYLE=WIND": "required:minecraft:pipeline/oit_accumulate_entity_breeze_wind",
+        "STYLE=SWIRL": "required:minecraft:pipeline/oit_accumulate_entity_energy_swirl",
+        "STYLE=TWO_SIDED": "required:minecraft:pipeline/oit_accumulate_entity_translucent",
+        "STYLE=CUTOUT": "required:minecraft:pipeline/oit_accumulate_entity_translucent_cull",
+        "STYLE=EMISSIVE_TWO_SIDED": "required:minecraft:pipeline/oit_accumulate_entity_translucent_emissive",
+        "STYLE=EYES_CUTOUT": "required:minecraft:pipeline/oit_accumulate_entity_eyes"
       }
     }
   ],

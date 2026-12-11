@@ -6,11 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.device.GpuSurface.PresentMode;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.PolygonMode;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import dev.luciora.client.renderpearl.CommandTape;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.renderpearl.TerrainTestPass;
@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.locks.LockSupport;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import net.minecraft.resources.Identifier;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
@@ -145,11 +146,11 @@ class NativeWireframeTest {
                                  void main() { color = vec4(1, 0, 0, 1); }
                                  """);
         try (var source = new NativeRenderPearlTest.Sources(sources);
-             var shader = device.compilePipeline(pipeline, source, Runnable::run).join().finishCompile();
+             var shader = TestPipelines.compile(device, pipeline, source, Runnable::run).join().finishCompile();
              var target = renderer.createTexture(128, 128, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT | NativeTexture.READBACK);
              var view = device.createTextureView(target)) {
             var encoder = device.createCommandEncoder();
-            try (var pass = encoder.createRenderPass(() -> "immediate wireframe", view, Optional.of(new Vector4f(0, 0, 0, 1)))) {
+            try (var pass = encoder.createRenderPass(() -> "immediate wireframe", RenderPassLayouts.COLOR_ONLY, view, Optional.of(new Vector4f(0, 0, 0, 1)))) {
                 pass.setPipeline(shader);
                 pass.draw(3, 1, 0, 0);
             }

@@ -1,2 +1,2 @@
 #define PHASE TRANSMITTANCE
-#include "vanilla/clouds/clouds.hlsli"
+#include "vanilla/clouds/blit.hlsli"

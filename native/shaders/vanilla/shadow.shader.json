@@ -12,7 +12,7 @@
         { "PHASE": "TRANSMITTANCE" },
         { "PHASE": "ACCUMULATE" }
       ],
-      "minecraftField": "ENTITY_SHADOW"
+      "minecraftField": "required:minecraft:pipeline/entity_shadow"
     },
     {
       "lightMode": "luciora:oit_bounds",
@@ -22,7 +22,7 @@
         { "PHASE": "TRANSMITTANCE" },
         { "PHASE": "ACCUMULATE" }
       ],
-      "minecraftField": "OIT_ENTITY_SHADOW/DEPTH_BOUNDS"
+      "minecraftField": "required:minecraft:pipeline/oit_depth_bounds_entity_shadow"
     },
     {
       "lightMode": "luciora:oit_transmittance",
@@ -32,7 +32,7 @@
         { "PHASE": "BOUNDS" },
         { "PHASE": "ACCUMULATE" }
       ],
-      "minecraftField": "OIT_ENTITY_SHADOW/TRANSMITTANCE"
+      "minecraftField": "required:minecraft:pipeline/oit_transmittance_entity_shadow"
     },
     {
       "lightMode": "luciora:oit_accumulate",
@@ -42,7 +42,7 @@
         { "PHASE": "BOUNDS" },
         { "PHASE": "TRANSMITTANCE" }
       ],
-      "minecraftField": "OIT_ENTITY_SHADOW/ACCUMULATE"
+      "minecraftField": "required:minecraft:pipeline/oit_accumulate_entity_shadow"
     }
   ],
   "minecraft": {

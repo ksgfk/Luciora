@@ -5,6 +5,6 @@ public interface TerrainDrain {
         void luciora$resetVertexAddresses();
     }
 
-    void luciora$trackVertices(int layer);
+    void luciora$trackVertices();
     boolean luciora$drain(StagingBuffer.Uploader uploader);
 }

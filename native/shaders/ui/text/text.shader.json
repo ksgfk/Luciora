@@ -4,32 +4,30 @@
     {
       "lightMode": "luciora:immediate",
       "source": "ui/text/gui.hlsl",
-      "minecraftVariants": { "GLYPH=BITMAP": "GUI_TEXT", "GLYPH=GRAYSCALE": "GUI_TEXT_GRAYSCALE" }
+      "minecraftVariants": { "GLYPH=BITMAP": "required:minecraft:pipeline/text_gui", "GLYPH=GRAYSCALE": "required:minecraft:pipeline/text_gui_grayscale" }
     },
     {
       "lightMode": "luciora:vanilla_forward",
       "source": "ui/text/forward.hlsl",
       "minecraftVariants": {
-        "GLYPH=BITMAP,LIGHT=WORLD": "TEXT",
-        "GLYPH=GRAYSCALE,LIGHT=WORLD": "TEXT_GRAYSCALE",
-        "GLYPH=BITMAP,LIGHT=SEE_THROUGH": "TEXT_SEE_THROUGH",
-        "GLYPH=GRAYSCALE,LIGHT=SEE_THROUGH": "TEXT_GRAYSCALE_SEE_THROUGH"
+        "GLYPH=BITMAP": "required:minecraft:pipeline/text_world",
+        "GLYPH=GRAYSCALE": "required:minecraft:pipeline/text_world_grayscale"
       }
     },
     {
       "lightMode": "luciora:oit_bounds",
       "source": "ui/text/bounds.hlsl",
-      "minecraftVariants": { "GLYPH=BITMAP": "OIT_TEXT/DEPTH_BOUNDS", "GLYPH=GRAYSCALE": "OIT_TEXT_GRAYSCALE/DEPTH_BOUNDS" }
+      "minecraftVariants": { "GLYPH=BITMAP": "required:minecraft:pipeline/oit_depth_bounds_text_world", "GLYPH=GRAYSCALE": "required:minecraft:pipeline/oit_depth_bounds_text_world_grayscale" }
     },
     {
       "lightMode": "luciora:oit_transmittance",
       "source": "ui/text/transmittance.hlsl",
-      "minecraftVariants": { "GLYPH=BITMAP": "OIT_TEXT/TRANSMITTANCE", "GLYPH=GRAYSCALE": "OIT_TEXT_GRAYSCALE/TRANSMITTANCE" }
+      "minecraftVariants": { "GLYPH=BITMAP": "required:minecraft:pipeline/oit_transmittance_text_world", "GLYPH=GRAYSCALE": "required:minecraft:pipeline/oit_transmittance_text_world_grayscale" }
     },
     {
       "lightMode": "luciora:oit_accumulate",
       "source": "ui/text/accumulate.hlsl",
-      "minecraftVariants": { "GLYPH=BITMAP": "OIT_TEXT/ACCUMULATE", "GLYPH=GRAYSCALE": "OIT_TEXT_GRAYSCALE/ACCUMULATE" }
+      "minecraftVariants": { "GLYPH=BITMAP": "required:minecraft:pipeline/oit_accumulate_text_world", "GLYPH=GRAYSCALE": "required:minecraft:pipeline/oit_accumulate_text_world_grayscale" }
     }
   ],
   "minecraft": { "attributes": { "IMMEDIATE": ["Position", "Color", "UV0", "UV2"] } }

@@ -65,6 +65,10 @@ final class LucioraWindowSurface implements GpuSurface, GpuSurfaceBackend {
         return MODES;
     }
     @Override
+    public boolean isDXGI() {
+        return device.info.features().dxgiSurface();
+    }
+    @Override
     public boolean isSuboptimal() {
         return false;
     }

@@ -9,6 +9,7 @@ import com.mojang.renderpearl.api.device.DeviceLimits;
 import com.mojang.renderpearl.api.device.DeviceType;
 import com.mojang.renderpearl.api.device.GpuSurface;
 import com.mojang.renderpearl.api.device.HintsAndWorkarounds;
+import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
@@ -16,6 +17,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
 import com.mojang.renderpearl.backend.api.GpuDeviceBackend;
+import dev.luciora.bridge.NativeEnvironment;
 import dev.luciora.bridge.NativeRenderer;
 import dev.luciora.bridge.NativeRuntime;
 import dev.luciora.bridge.NativeTexture;
@@ -55,14 +57,14 @@ final class LucioraGpuDeviceBackend implements GpuDeviceBackend {
         boolean canIndirect = (data.flags() & 2) != 0;
         var limits = new DeviceLimits(Math.max(1, (int)data.maxAnisotropy()), Math.toIntExact(data.uniformOffsetAlignment()), data.maxTextureSize(),
                                       caps.maxBufferSize(), Integer.MAX_VALUE, data.maxColorAttachments(), indirect);
-        var features = new DeviceFeatures(data.wireframe(), false, true, true, canIndirect && indirect > 1, canIndirect, (data.flags() & 4) != 0, (data.flags() & 16) != 0);
+        var features = new DeviceFeatures(runtime.backend() == NativeEnvironment.Backend.D3D12, data.wireframe(), false, true, true, canIndirect && indirect > 1, canIndirect, (data.flags() & 4) != 0, (data.flags() & 16) != 0);
         var type = switch (data.deviceType()) { case 1->DeviceType.INTEGRATED; case 2->DeviceType.DISCRETE; case 3->DeviceType.CPU; default->DeviceType.OTHER; };
         info = new DeviceInfo(data.name(), data.vendor(), data.driver(), true, "Luciora", (float)data.timestamps().tickPeriodNs(), limits, features,
                               Set.of(), new HintsAndWorkarounds(false, false, false, false), type);
         encoder = new LucioraCommandEncoderBackend(renderer, caps.hostCoherentAtomSize());
     }
     @Override
-    public LucioraWindowSurface createSurface(long window, BooleanSupplier iconified) {
+    public LucioraWindowSurface createSurface(long window, BooleanSupplier iconified, boolean dxgi) {
         return new LucioraWindowSurface(this, window, iconified);
     }
     @Override
@@ -131,7 +133,7 @@ final class LucioraGpuDeviceBackend implements GpuDeviceBackend {
         return debug;
     }
     @Override
-    public BackendRenderPipeline.Pending compilePipeline(BackendRenderPipeline.CreateInfo unused) {
+    public BackendRenderPipeline.Pending compilePipeline(CompiledRenderPipeline.CreateInfo unused) {
         throw new UnsupportedOperationException("RenderPearl pipelines are compiled through GpuDevice.compilePipeline");
     }
     @Override

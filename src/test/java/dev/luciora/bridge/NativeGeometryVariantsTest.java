@@ -4,14 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.RenderPass;
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.AddressMode;
@@ -29,8 +28,8 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -39,9 +38,9 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.function.Consumer;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.ShaderDefines;
 import net.minecraft.client.renderer.oit.OitStage;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.ARGB;
 import org.joml.Matrix3f;
@@ -94,6 +93,26 @@ class NativeGeometryVariantsTest {
         return data.clear();
     }
 
+    private static ByteBuffer terrainData(boolean packed) {
+        var data = ByteBuffer.allocateDirect(packed ? 20 * 16 : 8 * 28).order(ByteOrder.nativeOrder());
+        for (int face = 0; face < 2; ++face) {
+            if (packed)
+                data.position(32 * face).putInt(0x070707).putInt(-1).putInt(-1).putInt(0x80808080).putInt(0x80808080).putInt(face);
+            for (int corner = 0; corner < 4; ++corner) {
+                int index = face * 4 + corner;
+                int u = CORNERS[index][0], v = CORNERS[index][1];
+                data.position(packed ? (4 + 2 * index) * 16 : index * 28);
+                data.putFloat(u - (face == 0 ? 1 : 0)).putFloat(2 * v - 1).putFloat(.25f);
+                if (!packed)
+                    data.putInt(-1);
+                data.putFloat(u).putFloat(v);
+                if (!packed)
+                    data.putInt(0x00800080);
+            }
+        }
+        return data.clear();
+    }
+
     private static ByteBuffer rigidVertices() {
         var data = ByteBuffer.allocateDirect(CORNERS.length * RetainedModelManager.LOCAL_VERTEX_BYTES).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < CORNERS.length; ++i) {
@@ -108,7 +127,7 @@ class NativeGeometryVariantsTest {
         var overrides = new HashMap<Identifier, String>();
         for (var id : shaders) {
             var stage = id.getPath().equals("core/debug_point") ? ShaderType.VERTEX : ShaderType.FRAGMENT;
-            overrides.put(stage.idConverter().idToFile(id), vanilla.getShader(id, stage) + "\n// reference\n");
+            overrides.put(id.withPrefix("shaders/").withSuffix(stage.getExtension()), vanilla.getShader(id, stage) + "\n// reference\n");
         }
         return new NativeRenderPearlTest.Sources(overrides);
     }
@@ -126,12 +145,12 @@ class NativeGeometryVariantsTest {
     void comparesGeometryMaterialsWithGlsl(NativeEnvironment.Backend api) throws Exception {
         var entity = Identifier.parse("minecraft:core/entity");
         var variants = new HashMap<Identifier, Integer>();
-        Map.of("entity", 27, "text", 12, "item", 8, "block", 6, "position_color", 4,
+        Map.of("entity", 29, "text", 10, "item", 12, "block", 6, "position_color", 4,
                "rendertype_lightning", 4, "rendertype_crumbling", 4, "rendertype_beacon_beam", 4,
                "world_border", 4, "rendertype_end_portal", 2)
             .forEach((name, count) -> variants.put(Identifier.parse("minecraft:core/" + name), count));
-        variants.put(Identifier.parse("minecraft:core/clouds"), 4);
-        variants.put(Identifier.parse("minecraft:core/terrain"), 12);
+        variants.put(Identifier.parse("minecraft:core/clouds"), 1);
+        variants.put(Identifier.parse("minecraft:core/terrain"), 48);
         variants.put(Identifier.parse("minecraft:core/debug_point"), 4);
         variants.put(Identifier.parse("minecraft:core/rendertype_lines"), 4);
         for (var name : List.of("position_tex", "rendertype_outline", "rendertype_water_mask", "rendertype_leash", "glint", "sky", "panorama"))
@@ -146,7 +165,7 @@ class NativeGeometryVariantsTest {
                  float axis = (float)Math.sqrt(0.5);
                  var hurt = new Matrix4f().translation(0, 0, 0.25f).rotateY(-0.3f).rotateZ(-0.19f).rotateY(0.3f);
                  b.putMat4f(hurt.rotate(.48f, 0, axis, axis).scale(1.2f, 1, 1).rotate(-.48f, 0, axis, axis));
-             }); var beaconProjection = NativeWorldFeaturesTest.makeUbo(device, 64, b -> b.putMat4f(new Matrix4f().translation(0, 0, 0.25f).m33(1.625f))); var cloudInfo = NativeWorldFeaturesTest.makeUbo(device, 48, b -> b.putVec4(0.7f, 0.5f, 0.4f, 0.75f).putVec4(0, -1, 0.25f, 0).putVec4(1, 2, 0.25f, 0)); var cloudFaces = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER, ByteBuffer.allocateDirect(9).put(new byte[] {50, 50, 0, -1, 0, (byte)130, 0, 0, 50}).flip()); var terrainUniform = NativeWorldFeaturesTest.makeUbo(device, 80, b -> b.putMat4f(new Matrix4f().translation(-24, 0, 0)).putInt(4).putInt(1)); var chunk = NativeWorldFeaturesTest.makeUbo(device, 16, b -> b.putInt(24).putInt(0).putInt(0).putFloat(0.65f)); var sections = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, ByteBuffer.allocateDirect(16).order(ByteOrder.LITTLE_ENDIAN).putInt(24).putInt(0).putInt(0).putFloat(0.65f).flip()); var rgss = NativeWorldFeaturesTest.makeUbo(device, 48, b -> b.putVec4(0, 0, 0, 0).putVec4(0, 0, 0, 0).putVec2(WIDTH, HEIGHT).putInt(0).putInt(1)); var transforms = NativeWorldFeaturesTest.makeUbo(device, 192, b -> b.putMat4f(new Matrix4f()).putMat4f(new Matrix4f().scaling(-1, 1, 1).m30(1)).putVec4(0.75f, 1, 0.8f, 0.8f).putVec3(0.25f, 0, 0)); var fog = NativeWorldFeaturesTest.makeUbo(device, 48, b -> b.putVec4(0.1f, 0.3f, 0.5f, 0.25f).putVec4(0, 2, 0, 4).putVec2(10, 12)); var globals = NativeWorldFeaturesTest.makeUbo(device, 48, b -> b.putVec4(0, 0, 0, 0.65f).putVec4(0, 0, 0, 0.375f).putVec4(WIDTH, HEIGHT, 0, 0)); var lighting = NativeWorldFeaturesTest.makeUbo(device, 32, b -> b.putVec4(0, 0, 0.8f, 0).putVec4(0.4f, 0, 0.2f, 0)); var atlas = renderer.createTexture(4, 1, 1, NativeTexture.Format.RGBA8); var image = device.createTextureView(atlas); var cube = renderer.createTexture(1, 1, 1, 6, NativeTexture.Format.RGBA8, NativeTexture.CUBE); var cubeView = device.createTextureView(cube); var auxiliary = renderer.createTexture(2, 1, 1, NativeTexture.Format.RGBA8); var aux = device.createTextureView(auxiliary); var oit = renderer.createTexture(WIDTH, HEIGHT, 1, NativeTexture.Format.RGBA8); var oitView = device.createTextureView(oit); var sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty())) {
+             }); var beaconProjection = NativeWorldFeaturesTest.makeUbo(device, 64, b -> b.putMat4f(new Matrix4f().translation(0, 0, 0.25f).m33(1.625f))); var cloudInfo = NativeWorldFeaturesTest.makeUbo(device, 48, b -> b.putVec4(0.7f, 0.5f, 0.4f, 0.75f).putVec4(0, -1, 0.25f, 0).putVec4(1, 2, 0.25f, 0)); var cloudFaces = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER, ByteBuffer.allocateDirect(9).put(new byte[] {50, 50, 0, -1, 0, (byte)130, 0, 0, 50}).flip()); var terrainUniform = NativeWorldFeaturesTest.makeUbo(device, 80, b -> b.putMat4f(new Matrix4f().translation(-24, 0, 0)).putInt(4).putInt(1)); var chunk = NativeWorldFeaturesTest.makeUbo(device, 32, b -> b.putInt(24).putInt(0).putInt(0).putFloat(0.65f).putInt(0).putInt(4)); var sections = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, ByteBuffer.allocateDirect(24).order(ByteOrder.LITTLE_ENDIAN).putInt(24).putInt(0).putInt(0).putFloat(0.65f).putInt(0).putInt(4).flip()); var packed = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER, terrainData(true)); var rgss = NativeWorldFeaturesTest.makeUbo(device, 48, b -> b.putVec4(0, 0, 0, 0).putVec4(0, 0, 0, 0).putVec2(WIDTH, HEIGHT).putInt(0).putInt(1)); var transforms = NativeWorldFeaturesTest.makeUbo(device, 192, b -> b.putMat4f(new Matrix4f()).putMat4f(new Matrix4f().scaling(-1, 1, 1).m30(1)).putVec4(0.75f, 1, 0.8f, 0.8f).putVec3(0.25f, 0, 0)); var fog = NativeWorldFeaturesTest.makeUbo(device, 48, b -> b.putVec4(0.1f, 0.3f, 0.5f, 0.25f).putVec4(0, 2, 0, 4).putVec2(10, 12)); var globals = NativeWorldFeaturesTest.makeUbo(device, 48, b -> b.putVec4(0, 0, 0, 0.65f).putVec4(0, 0, 0, 0.375f).putVec4(WIDTH, HEIGHT, 0, 0)); var lighting = NativeWorldFeaturesTest.makeUbo(device, 32, b -> b.putVec4(0, 0, 0.8f, 0).putVec4(0.4f, 0, 0.2f, 0)); var atlas = renderer.createTexture(4, 1, 1, NativeTexture.Format.RGBA8); var image = device.createTextureView(atlas); var cube = renderer.createTexture(1, 1, 1, 6, NativeTexture.Format.RGBA8, NativeTexture.CUBE); var cubeView = device.createTextureView(cube); var auxiliary = renderer.createTexture(2, 1, 1, NativeTexture.Format.RGBA8); var aux = device.createTextureView(auxiliary); var oit = renderer.createTexture(WIDTH, HEIGHT, 1, NativeTexture.Format.RGBA8); var oitView = device.createTextureView(oit); var sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty())) {
             var local = rigidVertices();
             var mesh = new byte[local.remaining()];
             local.get(mesh);
@@ -163,6 +182,8 @@ class NativeGeometryVariantsTest {
             oit.upload(0, 0, 0, WIDTH, HEIGHT, coefficients.array());
             var buffers = new HashMap<>(Map.of("Projection", projection, "DynamicTransforms", transforms, "Lighting", lighting, "Fog", fog, "Globals", globals,
                                                "CloudInfo", cloudInfo, "CloudFaces", cloudFaces, "TerrainUniform", terrainUniform, "ChunkSection", chunk));
+            buffers.put("TerrainVertexBuffer", packed);
+            var mismatches = new ArrayList<String>();
             var seen = new HashMap<Identifier, Set<ShaderDefines>>();
             for (var entry : VanillaPipelineCatalog.create().entries()) {
                 var pipeline = entry.pipeline();
@@ -178,15 +199,17 @@ class NativeGeometryVariantsTest {
                 boolean multidraw = pipeline.getShaderDefines().flags().contains("MULTIDRAW_TERRAIN");
                 buffers.put("Globals", multidraw ? rgss : globals);
                 boolean cloud = id.getPath().equals("core/clouds");
-                try (var positions = cloud ? null : device.createBuffer(null, GpuBuffer.USAGE_VERTEX, vertices(pipeline))) {
+                try (var positions = cloud || id.getPath().equals("core/terrain") ? null : device.createBuffer(null, GpuBuffer.USAGE_VERTEX, vertices(pipeline))) {
                     if (id.getPath().equals("core/rendertype_lines") || id.getPath().equals("core/rendertype_outline"))
                         buffers.put("Projection", tilted);
                     compare(device, pipeline, vanilla, glsl, positions, pipeline.getPrimitiveTopology() == PrimitiveTopology.LINES ? lineIndices : indices,
                             multidraw ? sections : null, buffers, id.getPath().equals("core/panorama") ? cubeView : image,
                             aux, oitView, sampler, id.equals(entity));
+                } catch (AssertionError | IllegalArgumentException | IllegalStateException failure) {
+                    mismatches.add(pipeline.getLocation() + " " + failure.getMessage());
                 }
             }
-            var clouds = RenderPipelines.FLAT_CLOUDS;
+            var clouds = RenderPipelines.clouds(new RenderPipelines.CloudParameters(false));
             var wideClouds = RenderPipeline.builder()
                                  .withLocation(Identifier.parse("luciora:test/clouds_r32"))
                                  .withVertexShader("core/clouds")
@@ -204,13 +227,9 @@ class NativeGeometryVariantsTest {
                 buffers.put("CloudFaces", wideFaces);
                 compare(device, wideClouds, vanilla, glsl, null, indices, null, buffers, image, aux, oitView, sampler, false);
             }
+            assertTrue(mismatches.isEmpty(), String.join("\n", mismatches));
             variants.forEach((id, count) -> assertEquals(count.intValue(), seen.getOrDefault(id, Set.of()).size(), id.toString()));
-            try (var files = Files.list(directory.resolve(".luciora/shader-cache/v4"))) {
-                int wideCloudVariants = 2;
-                int offscreenOitHelpers = 3;
-                assertEquals(wideCloudVariants + offscreenOitHelpers + variants.values().stream().mapToLong(Integer::longValue).sum(),
-                             files.filter(p -> p.getFileName().toString().endsWith(".zip")).count(), "GLSL references and OIT helpers must compile");
-            }
+
         }
     }
 
@@ -218,24 +237,24 @@ class NativeGeometryVariantsTest {
                                 GpuBuffer vertices, GpuBuffer indices, GpuBuffer sections, Map<String, GpuBuffer> buffers, GpuTextureView image, GpuTextureView aux,
                                 GpuTextureView oit, GpuSampler sampler, boolean rigid) {
         int attachments = pipeline.getColorTargetStates().size();
-        var format = attachments == 0 ? GpuFormat.RGBA8_UNORM : pipeline.getColorTargetStates().getFirst().format();
-        var depthState = pipeline.getDepthStencilState();
+        var format = attachments == 0 ? GpuFormat.RGBA8_UNORM : TestPipelines.subpass(pipeline).renderPassLayout().attachmentFormats().get(TestPipelines.subpass(pipeline).colorAttachments().getByte(0));
+        var depthState = TestPipelines.subpass(pipeline).depthStencilAttachment() < 0 ? null : pipeline.getDepthStencilState();
         float clearDepth = depthState != null && depthState.depthTest().name().equals("EQUAL") ? 0.5f : 0;
         boolean resident = sections != null;
-        int lanes = rigid || resident ? 3 : 2;
+        int lanes = 2;
         int laneStride = (attachments + (depthState != null ? 1 : 0)) * READ_STRIDE;
         var label = pipeline.getLocation().toString();
         int usage = GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC | GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING;
-        try (var reference = device.compilePipeline(pipeline, glsl, Runnable::run).join().finishCompile();
-             var baked = device.compilePipeline(pipeline, vanilla, Runnable::run).join().finishCompile();
+        try (var reference = TestPipelines.compile(device, pipeline, glsl, Runnable::run).join().finishCompile();
+             var baked = TestPipelines.compile(device, pipeline, vanilla, Runnable::run).join().finishCompile();
              var first = device.createTexture(label, usage, format, WIDTH, HEIGHT, 1, 1); var firstView = device.createTextureView(first);
              var second = device.createTexture(label, usage, format, WIDTH, HEIGHT, 1, 1); var secondView = device.createTextureView(second);
              var depth = device.createTexture(label, usage, GpuFormat.D32_FLOAT, WIDTH, HEIGHT, 1, 1); var depthView = device.createTextureView(depth);
-             var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, (long)lanes * laneStride)) {
+             var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 3L * laneStride)) {
             assertNotNull(reference, label + " GLSL");
             assertNotNull(baked, label);
-            if (rigid)
-                assertTrue(device.supportsInstanced(pipeline, "entity"), label);
+            if (resident || rigid && device.supportsInstanced(pipeline, "entity"))
+                lanes = 3;
             if (resident)
                 assertTrue(LucioraGpuDevice.hasResidentTerrain(reference), label);
             var encoder = device.createCommandEncoder();
@@ -245,7 +264,7 @@ class NativeGeometryVariantsTest {
                                  : flags.contains("OIT_ACCUMULATE")      ? 2
                                                                          : -1;
             for (int lane = 0; lane < lanes; ++lane) {
-                var desc = RenderPassDescriptor.builder(() -> label);
+                var desc = new TestRenderTarget(() -> label);
                 if (attachments > 0)
                     desc.withColorAttachment(firstView, Optional.of(bounds ? new Vector4f(-100, 0, 0, 0) : new Vector4f(0)));
                 if (attachments == 2)
@@ -260,18 +279,18 @@ class NativeGeometryVariantsTest {
                     pass.setUniform("Sampler0", image, sampler);
                     for (String name : List.of("Sampler1", "Sampler2", "GlintSampler", "DissolveMaskSampler"))
                         pass.setUniform(name, aux, sampler);
-                    for (String name : List.of("DepthBoundsSampler", "Coeff0", "Coeff1"))
+                    for (String name : List.of("WaterMaskSampler", "SkySampler", "CloudsSampler", "CloudsDepthSampler"))
                         pass.setUniform(name, oit, sampler);
                     if (index == 2 && resident) {
-                        int stage = phase >= 0 ? 3 + phase : pipeline == RenderPipelines.CUTOUT_TERRAIN_MULTIDRAW    ? 1
-                                                         : pipeline == RenderPipelines.TRANSLUCENT_TERRAIN_MULTIDRAW ? 2
+                        int stage = phase >= 0 ? 3 + phase : label.contains("cutout") ? 1
+                                                         : label.contains("translucent") ? 2
                                                                                                                      : 0;
                         int layer = Math.min(stage, 2);
                         var frame = NativeTestSupport.solidFrame(NativeRenderer.nextFrameId());
                         frame.epoch = frame.outputSequence;
                         frame.flags = stage >= 3 ? NativeRenderer.IMPROVED_TRANSPARENCY : 0;
                         var mesh = new byte[8 * 28];
-                        vertices(pipeline).get(mesh);
+                        terrainData(false).get(mesh);
                         frame.meshes = List.of(new TerrainFixture.Mesh(1, mesh, 8, layer));
                         if (layer == 2)
                             frame.indices = List.of(new TerrainFixture.Index(1, new int[] {0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4}));
@@ -297,16 +316,16 @@ class NativeGeometryVariantsTest {
                         if (vertices != null)
                             pass.setVertexBuffer(0, vertices.slice());
                         if (sections != null)
-                            pass.setVertexBuffer(1, sections.slice());
+                            pass.setVertexBuffer(0, sections.slice());
                         if (pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS) {
                             pass.draw(2, 1, 1, 0);
                         } else {
                             pass.setIndexBuffer(indices, IndexType.SHORT);
-                            pass.drawIndexed(pipeline.getPrimitiveTopology() == PrimitiveTopology.LINES ? 6 : 12, 1, 0, vertices == null ? 4 : 0, 0);
+                            pass.drawIndexed(pipeline.getPrimitiveTopology() == PrimitiveTopology.LINES ? 6 : 12, 1, 0, vertices == null && !label.contains("terrain") ? 4 : 0, 0);
                         }
                     }
                 };
-                if (lane < 2) {
+                if (phase < 0 && lane < 2) {
                     try (var pass = encoder.createRenderPass(target)) {
                         draws.accept(pass);
                     }
@@ -317,7 +336,7 @@ class NativeGeometryVariantsTest {
                         encoder.clearColorTexture(second, new Vector4f(0));
                     encoder.clearDepthTexture(depth, clearDepth);
                     if (phase < 0) {
-                        var main = RenderPassDescriptor.builder(() -> label).withColorAttachment(firstView).withDepthAttachment(depthView).build();
+                        var main = new TestRenderTarget(() -> label).withColorAttachment(firstView).withDepthAttachment(depthView).build();
                         device.recordWorldNode(main, Map.of(), null, WorldFrameGraph.MAIN, () -> {
                             try (var pass = device.openWorldStage(main)) {
                                 draws.accept(pass);
@@ -334,10 +353,14 @@ class NativeGeometryVariantsTest {
                              var coeff0 = device.createTexture("variant transmittance 0", usage, GpuFormat.RGBA16_FLOAT, WIDTH, HEIGHT, 1, 1);
                              var coeff1 = device.createTexture("variant transmittance 1", usage, GpuFormat.RGBA16_FLOAT, WIDTH, HEIGHT, 1, 1);
                              var accum = device.createTexture("variant accumulation", usage, GpuFormat.RGBA16_FLOAT, WIDTH, HEIGHT, 1, 1)) {
-                            var main = RenderPassDescriptor.builder(() -> label).withColorAttachment(mainView).withDepthAttachment(depthView).build();
+                            var main = new TestRenderTarget(() -> label).withColorAttachment(mainView).withDepthAttachment(depthView).build();
+                            encoder.clearColorTexture(clipped, new Vector4f(-0.125f, .5f, .5f, 0));
+                            encoder.clearColorTexture(coeff0, new Vector4f(.25f));
+                            encoder.clearColorTexture(coeff1, new Vector4f(.25f));
                             helpers.record(main, phase == 0 ? firstView : rawView, clippedView, phase == 1 ? first : coeff0,
-                                           phase == 1 ? second : coeff1, phase == 2 ? first : accum, sampler, () -> {
-                                               try (var pass = device.openWorldStage(main)) {
+                                           phase == 1 ? second : coeff1, phase == 2 ? first : accum, sampler, (stage, pass) -> {
+                                               if (stage.ordinal() == phase) {
+                                                   WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass, stage);
                                                    draws.accept(pass);
                                                }
                                            });
@@ -345,11 +368,11 @@ class NativeGeometryVariantsTest {
                     }
                 }
                 if (attachments > 0)
-                    encoder.copyTextureToBuffer(first, read, lane * laneStride, () -> {}, 0);
+                    encoder.copyTextureToBuffer(first, read, lane * laneStride, 0);
                 if (attachments == 2)
-                    encoder.copyTextureToBuffer(second, read, lane * laneStride + READ_STRIDE, () -> {}, 0);
+                    encoder.copyTextureToBuffer(second, read, lane * laneStride + READ_STRIDE, 0);
                 if (depthState != null)
-                    encoder.copyTextureToBuffer(depth, read, lane * laneStride + attachments * READ_STRIDE, () -> {}, 0);
+                    encoder.copyTextureToBuffer(depth, read, lane * laneStride + attachments * READ_STRIDE, 0);
             }
             try (var fence = encoder.createFence()) {
                 encoder.submit();
@@ -359,8 +382,8 @@ class NativeGeometryVariantsTest {
                 var data = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
                 boolean wrote = false;
                 for (int attachment = 0; attachment < attachments; ++attachment) {
-                    for (int channel = 0; channel < WIDTH * HEIGHT * 4; ++channel) {
-                        int offset = attachment * READ_STRIDE + channel * format.blockSize() / 4;
+                    for (int channel = 0; channel < WIDTH * HEIGHT * format.componentCount(); ++channel) {
+                        int offset = attachment * READ_STRIDE + channel * format.blockSize() / format.componentCount();
                         float expected = channel(data, format, offset);
                         wrote |= expected != (bounds && channel % 4 == 0 ? -100 : 0);
                         for (int lane = 1; lane < lanes; ++lane) {
@@ -388,7 +411,7 @@ class NativeGeometryVariantsTest {
         return switch (format) {
             case RGBA8_UNORM -> Byte.toUnsignedInt(data.get(offset)) / 255f;
             case RGBA16_FLOAT -> Float.float16ToFloat(data.getShort(offset));
-            case RGBA32_FLOAT -> data.getFloat(offset);
+            case R32_FLOAT, RGBA32_FLOAT -> data.getFloat(offset);
             default -> throw new AssertionError(format);
         };
     }

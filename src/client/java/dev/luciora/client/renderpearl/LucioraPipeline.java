@@ -1,16 +1,21 @@
 package dev.luciora.client.renderpearl;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
+import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.luciora.bridge.NativeRenderer;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.BiConsumer;
-import net.minecraft.client.renderer.RenderPipelines;
+import java.util.function.Consumer;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
 final class LucioraPipeline implements BackendRenderPipeline {
     final NativeRenderer owner;
     final long handle;
@@ -25,13 +30,13 @@ final class LucioraPipeline implements BackendRenderPipeline {
     final int worldHelper;
     final PrimitiveTopology topology;
     final boolean logicalTerrainIds;
-    private final Runnable onClose;
+    private final Consumer<LucioraPipeline> onClose;
     private int recording;
     long lastRetainedTapeId;
     private boolean closed;
 
     private LucioraPipeline(NativeRenderer owner, LucioraPrograms.Preparation prepared, RenderPipeline pipeline,
-                            Object2IntOpenHashMap<String> baseIndices, Runnable onClose) {
+                            Object2IntOpenHashMap<String> baseIndices, Consumer<LucioraPipeline> onClose) {
         this.owner = owner;
         this.topology = pipeline.getPrimitiveTopology();
         this.pushBytes = pipeline.pushConstantSize();
@@ -73,10 +78,6 @@ final class LucioraPipeline implements BackendRenderPipeline {
     }
 
     private static int getWorldHelper(RenderPipeline pipeline) {
-        if (pipeline == RenderPipelines.BLIT_DEPTH)
-            return 0;
-        if (pipeline == RenderPipelines.BLIT_DEPTH_DURING_DEPTH_BOUNDS)
-            return 1;
         if (pipeline == RenderPipelines.BLIT_DEPTH_BOUNDS)
             return 2;
         if (pipeline == RenderPipelines.OIT_DEPTH_BOUNDS_CULL)
@@ -88,21 +89,31 @@ final class LucioraPipeline implements BackendRenderPipeline {
         return -1;
     }
 
-    static FrontendRenderPipeline register(NativeRenderer owner, RenderPipeline pipeline, LucioraPrograms.Preparation prepared,
+    static FrontendRenderPipeline register(NativeRenderer owner, RenderPipeline pipeline, RenderPassLayout.Subpass subpass, LucioraPrograms.Preparation prepared,
                                            BiConsumer<RenderPipeline, LucioraPipeline> onRegister,
                                            BiConsumer<RenderPipeline, LucioraPipeline> onRelease) {
         var indices = new Object2IntOpenHashMap<String>(prepared.uniforms().size());
         indices.defaultReturnValue(-1);
         for (var name : prepared.uniforms())
             indices.put(name, indices.size());
-        var ref = new LucioraPipeline[1];
-        var backend = new LucioraPipeline(owner, prepared, pipeline, indices, () -> { if(onRelease!=null) onRelease.accept(pipeline,ref[0]); });
-        ref[0] = backend;
+        var backend = new LucioraPipeline(owner, prepared, pipeline, indices,
+            onRelease == null ? null : value -> onRelease.accept(pipeline, value));
         if (onRegister != null)
             onRegister.accept(pipeline, backend);
-        return new FrontendRenderPipeline(pipeline.getLocation().toString(), backend,
-                                          pipeline.getVertexFormatBindings(), indices, BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()),
-                                          pipeline.getColorTargetStates(), pipeline.getDepthStencilState() != null, pipeline.pushConstantSize());
+        var slots = new IntArrayList();
+        var bindings = pipeline.getVertexFormatBindings();
+        for (int i = 0; i < bindings.size(); ++i)
+            if (bindings.get(i) != null)
+                slots.add(i);
+        var uniforms = new ArrayList<CompiledRenderPipeline.CreateInfo.Uniform>();
+        for (var uniform : BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts())) {
+            int index = indices.getInt(uniform.name());
+            if (index >= 0)
+                uniforms.add(new CompiledRenderPipeline.CreateInfo.Uniform(uniform.name(), prepared.routes().get(index).inputAttachment(), index, uniform.type(), uniform.gpuFormat()));
+        }
+        uniforms.sort(java.util.Comparator.comparingInt(CompiledRenderPipeline.CreateInfo.Uniform::binding));
+        return new FrontendRenderPipeline(pipeline.getLocation().toString(), backend, slots, indices, uniforms,
+                                          pipeline.getColorTargetStates(), pipeline.getDepthStencilState() != null, pipeline.pushConstantSize(), subpass);
     }
 
     boolean supportsInstanced(String mode) {
@@ -136,7 +147,7 @@ final class LucioraPipeline implements BackendRenderPipeline {
             return;
         closed = true;
         if (onClose != null)
-            onClose.run();
+            onClose.accept(this);
         if (recording == 0)
             destroyNative();
     }

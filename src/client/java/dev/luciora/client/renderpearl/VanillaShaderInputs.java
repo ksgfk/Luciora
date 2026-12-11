@@ -1,8 +1,9 @@
 package dev.luciora.client.renderpearl;
 
 import com.google.gson.Gson;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.pipeline.ShaderSource;
+import com.mojang.blaze3d.pipeline.PipelineCache;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -15,15 +16,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
-import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.client.renderer.oit.OitPipelineSet;
-import net.minecraft.client.renderer.oit.OitStage;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.resources.Identifier;
 
 /** The offline catalog names vanilla static fields and the files read by each preprocessed variant. */
 final class VanillaShaderInputs {
-    record Variant(String program, List<String> includes) {}
-    private record Catalog(List<String> fields, Map<String, String> files, Map<String, Variant> variants, Map<String, String> chains) {}
+    record Variant(String program, List<String> includes, Map<String, Integer> inputAttachments) {}
+    private record Catalog(List<String> fields, Map<String, String> files, Map<String, Variant> variants, Map<String, String> chains, Set<String> translatedPrograms) {}
     record Match(String program, ShaderOrigins.Kind origin) {}
     static final VanillaShaderInputs INSTANCE = new VanillaShaderInputs();
 
@@ -34,24 +33,19 @@ final class VanillaShaderInputs {
         try (var resource = Objects.requireNonNull(getClass().getResourceAsStream("/assets/luciora/shaderpacks/vanilla-inputs.json"));
              var reader = new InputStreamReader(resource, StandardCharsets.UTF_8)) {
             catalog = new Gson().fromJson(reader, Catalog.class);
-            for (String name : catalog.fields()) {
-                Object field = RenderPipelines.class.getField(name).get(null);
-                if (field instanceof OitPipelineSet set) {
-                    for (var stage : OitStage.values())
-                        originalPipelines.add(set.getPipeline(stage));
-                } else {
-                    originalPipelines.add((RenderPipeline)field);
-                }
-            }
+            RenderPipelines.staticPipelinesToPrecompile().map(PipelineCache.Key::pipeline).forEach(originalPipelines::add);
         } catch (IOException error) {
             throw new UncheckedIOException(error);
-        } catch (ReflectiveOperationException error) {
-            throw new IllegalStateException("Cannot resolve vanilla pipeline field", error);
+
         }
     }
 
     boolean isOriginal(RenderPipeline pipeline, ShaderSource source) {
-        return originalPipelines.contains(pipeline) || ShaderOrigins.isVanillaPostStage(pipeline, source, ShaderOrigins.reload(source), catalog.chains());
+        return originalPipelines.contains(pipeline) || RenderPipelines.DYNAMIC_PIPELINES_CACHE.containsValue(pipeline) || ShaderOrigins.isVanillaPostStage(pipeline, source, ShaderOrigins.reload(source), catalog.chains());
+    }
+
+    boolean translated(Variant variant) {
+        return variant != null && catalog.translatedPrograms().contains(variant.program());
     }
 
     Variant variant(RenderPipeline pipeline) {
@@ -66,8 +60,8 @@ final class VanillaShaderInputs {
         if (variant == null)
             return null;
         var reload = ShaderOrigins.reload(source);
-        var vertexFile = ShaderType.VERTEX.idConverter().idToFile(vs);
-        var fragmentFile = ShaderType.FRAGMENT.idConverter().idToFile(fs);
+        var vertexFile = vs.withPrefix("shaders/").withSuffix(ShaderType.VERTEX.getExtension());
+        var fragmentFile = fs.withPrefix("shaders/").withSuffix(ShaderType.FRAGMENT.getExtension());
         if (!matches(reload, vertexFile, () -> vertex) || !matches(reload, fragmentFile, () -> fragment))
             return null;
         boolean vanilla = reload != null && reload.vanillaFiles().contains(vertexFile) && reload.vanillaFiles().contains(fragmentFile);

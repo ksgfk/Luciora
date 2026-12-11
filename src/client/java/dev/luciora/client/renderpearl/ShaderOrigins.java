@@ -2,8 +2,8 @@ package dev.luciora.client.renderpearl;
 
 import com.google.common.collect.MapMaker;
 import com.google.gson.JsonElement;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.pipeline.ShaderSource;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.ShaderSource;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -20,7 +20,7 @@ public final class ShaderOrigins {
                 CUSTOM }
 
     record Reload(Set<Identifier> vanillaFiles, ConcurrentMap<Identifier, Boolean> matchingFiles, ShaderPackReloader.Snapshot packs,
-                  IdentityHashMap<RenderPipeline, LucioraPipeline> pipelines) {}
+                  IdentityHashMap<RenderPipeline, Set<LucioraPipeline>> pipelines) {}
     public record PostStage(Identifier chain, PostChainConfig definition, int index) {}
 
     private static final ConcurrentMap<ShaderSource, Reload> RELOADS = new MapMaker().weakKeys().makeMap();

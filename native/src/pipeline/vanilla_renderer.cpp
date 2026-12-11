@@ -67,6 +67,14 @@ WorldRenderPlan* VanillaRenderer::Build(const lc_world_frame_desc& frame, const 
     WorldPassBuilder builder(frame, context, *list, mainColor);
     if (!builder.ClearAndSky()) return nullptr;
     if (frame.flags & LC_WORLD_MAIN) {
+        auto mask = builder.Targets.Attachment(LC_WORLD_WATER_MASK);
+        if (mask.View.texture && builder.HasQueue(WaterMask)) {
+            mask.Clear = 1;
+            mask.Value = {{-1.0f, 0.0f, 0.0f, 0.0f}};
+            auto* pass = builder.Begin("VanillaWaterMask", mask);
+            if (!pass || !builder.AddQueue(*pass, WaterMask)) return nullptr;
+            builder.End(*pass);
+        }
         if (!VanillaOpaque(builder)) return nullptr;
         const bool oit = frame.view ? (frame.view->flags & LC_WORLD_VIEW_OIT) != 0 : frame.helpers.oit_composite.pipeline != nullptr;
         if (oit ? !VanillaOitFeature::Build(builder, frame.helpers) : !VanillaClassicTransparency(builder)) return nullptr;

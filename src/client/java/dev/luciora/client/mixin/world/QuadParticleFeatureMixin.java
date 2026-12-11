@@ -5,8 +5,8 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
-import dev.luciora.client.world.ParticleFastTrack;
 import dev.luciora.client.world.ParticleFastTrack.PreparedLayers;
+import dev.luciora.client.world.ParticleFastTrack;
 import it.unimi.dsi.fastutil.objects.Reference2IntArrayMap;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,7 +17,7 @@ import net.minecraft.client.renderer.feature.FeatureFrameContext;
 import net.minecraft.client.renderer.feature.QuadParticleFeatureRenderer;
 import net.minecraft.client.renderer.oit.OitStage;
 import net.minecraft.client.renderer.state.level.QuadParticleRenderState;
-import net.minecraft.client.renderer.texture.AbstractTexture;
+import net.minecraft.client.renderer.texture.TextureHandle;
 import org.jspecify.annotations.Nullable;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -90,7 +90,7 @@ abstract class QuadParticleFeatureMixin {
             for (SingleQuadParticle.Layer layer : particles.layers()) {
                 if (layer.translucent() != submit.translucent())
                     continue;
-                AbstractTexture texture = context.textureManager().getTexture(layer.textureAtlasLocation());
+                TextureHandle texture = context.textureManager().getTexture(layer.textureAtlasLocation());
                 int sliceCount = slices.getOrDefault(layer, -1);
                 if (sliceCount >= 0) {
                     var batch = prepared.batch(layer, sliceCount);

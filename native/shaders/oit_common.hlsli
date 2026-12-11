@@ -1,5 +1,5 @@
 #include <core/platform.hlsli>
-#include "common/oit_wavelet.hlsli"
+#include "common/oit_bins.hlsli"
 
 float deviceToLinearDepth(float depth) { return Projection[2][3]/(depth+Projection[2][2]); }
 #ifdef OIT_BOUNDS_INPUT

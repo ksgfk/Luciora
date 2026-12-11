@@ -9,32 +9,32 @@
       "lightMode": "luciora:vanilla_forward",
       "source": "vanilla/strokes/forward.hlsl",
       "minecraftVariants": {
-        "STROKE=LINE": "LINES",
-        "STROKE=POINT": "DEBUG_POINTS"
+        "STROKE=LINE": "required:minecraft:pipeline/lines_solid",
+        "STROKE=POINT": "optional:minecraft:pipeline/debug_primitive_points"
       }
     },
     {
       "lightMode": "luciora:oit_bounds",
       "source": "vanilla/strokes/bounds.hlsl",
       "minecraftVariants": {
-        "STROKE=LINE": "OIT_LINES_TRANSLUCENT/DEPTH_BOUNDS",
-        "STROKE=POINT": "OIT_DEBUG_POINTS/DEPTH_BOUNDS"
+        "STROKE=LINE": "required:minecraft:pipeline/oit_depth_bounds_lines_translucent_no_depth_write",
+        "STROKE=POINT": "optional:minecraft:pipeline/oit_depth_bounds_debug_primitive_points"
       }
     },
     {
       "lightMode": "luciora:oit_transmittance",
       "source": "vanilla/strokes/transmittance.hlsl",
       "minecraftVariants": {
-        "STROKE=LINE": "OIT_LINES_TRANSLUCENT/TRANSMITTANCE",
-        "STROKE=POINT": "OIT_DEBUG_POINTS/TRANSMITTANCE"
+        "STROKE=LINE": "required:minecraft:pipeline/oit_transmittance_lines_translucent_no_depth_write",
+        "STROKE=POINT": "optional:minecraft:pipeline/oit_transmittance_debug_primitive_points"
       }
     },
     {
       "lightMode": "luciora:oit_accumulate",
       "source": "vanilla/strokes/accumulate.hlsl",
       "minecraftVariants": {
-        "STROKE=LINE": "OIT_LINES_TRANSLUCENT/ACCUMULATE",
-        "STROKE=POINT": "OIT_DEBUG_POINTS/ACCUMULATE"
+        "STROKE=LINE": "required:minecraft:pipeline/oit_accumulate_lines_translucent_no_depth_write",
+        "STROKE=POINT": "optional:minecraft:pipeline/oit_accumulate_debug_primitive_points"
       }
     }
   ],

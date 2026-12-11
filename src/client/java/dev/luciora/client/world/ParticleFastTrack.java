@@ -2,7 +2,6 @@ package dev.luciora.client.world;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.commands.RenderPass;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import dev.luciora.client.renderpearl.CommandTape;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import java.lang.foreign.MemorySegment;
@@ -11,9 +10,8 @@ import java.util.Arrays;
 import java.util.IdentityHashMap;
 import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.client.renderer.StagedVertexBuffer;
-import net.minecraft.client.renderer.oit.OitPipelineSet;
 import net.minecraft.client.renderer.oit.OitStage;
-import net.minecraft.client.renderer.texture.AbstractTexture;
+import net.minecraft.client.renderer.texture.TextureHandle;
 import org.jspecify.annotations.Nullable;
 
 /** Packs 56 B/particle compact instance streams directly into the dedicated CommandTape instance stream (Opcode 16). */
@@ -32,7 +30,7 @@ public final class ParticleFastTrack {
 
     public static final class PreparedLayers {
         public final IdentityHashMap<SingleQuadParticle.Layer, StagedVertexBuffer.Draw> draws;
-        public final IdentityHashMap<SingleQuadParticle.Layer, AbstractTexture> textures;
+        public final IdentityHashMap<SingleQuadParticle.Layer, TextureHandle> textures;
         private final IdentityHashMap<SingleQuadParticle.Layer, CompactLayerBatch> multiple;
         private CompactLayerBatch single;
 
@@ -69,13 +67,13 @@ public final class ParticleFastTrack {
     }
 
     public static boolean isLayerEligible(LucioraGpuDevice device, SingleQuadParticle.Layer layer, boolean useOit) {
-        if (!device.supportsInstanced(layer.pipeline(), "particle"))
+        if (!device.supportsInstanced(layer.pipelineProvider().apply(null), "particle"))
             return false;
         if (layer.translucent() && useOit) {
-            OitPipelineSet oitSet = layer.oitPipelineSet();
-            if (oitSet == null)
+            var oitSet = layer.pipelineProvider();
+            if (oitSet.apply(OitStage.DEPTH_BOUNDS) == null)
                 return false;
-            return device.supportsInstanced(oitSet.getPipeline(OitStage.DEPTH_BOUNDS), "particle") && device.supportsInstanced(oitSet.getPipeline(OitStage.TRANSMITTANCE), "particle") && device.supportsInstanced(oitSet.getPipeline(OitStage.ACCUMULATE), "particle");
+            return device.supportsInstanced(oitSet.apply(OitStage.DEPTH_BOUNDS), "particle") && device.supportsInstanced(oitSet.apply(OitStage.TRANSMITTANCE), "particle") && device.supportsInstanced(oitSet.apply(OitStage.ACCUMULATE), "particle");
         }
         return true;
     }
@@ -135,7 +133,7 @@ public final class ParticleFastTrack {
     public static final class CompactLayerBatch {
         private final int[] runCount = new int[1];
         private final SingleQuadParticle.Layer layer;
-        private AbstractTexture texture;
+        private TextureHandle texture;
         private float[][] sliceFloats;
         private int[][] sliceInts;
         private int[] sliceCounts;
@@ -155,7 +153,7 @@ public final class ParticleFastTrack {
             sliceCounts = new int[slices];
         }
 
-        public void setTexture(AbstractTexture texture) {
+        public void setTexture(TextureHandle texture) {
             this.texture = texture;
         }
         public int particleCount() {
@@ -199,17 +197,9 @@ public final class ParticleFastTrack {
                 uploadedTapeId = tape.id();
                 uploadedOffset = offset;
             }
-            RenderPipeline targetPipeline;
-            if (stage != null) {
-                OitPipelineSet oitSet = layer.oitPipelineSet();
-                if (oitSet == null)
-                    throw new IllegalStateException("OIT pipeline set for particle layer not specified.");
-                targetPipeline = oitSet.getPipeline(stage);
-            } else {
-                targetPipeline = layer.pipeline();
-            }
-            renderPass.setPipeline(RenderSystem.getCompiledPipeline(targetPipeline));
-            renderPass.setUniform("Sampler0", texture.getTextureView(), texture.getSampler());
+            var targetPipeline = layer.pipelineProvider().apply(stage);
+            renderPass.setPipeline(RenderSystem.getCompiledPipeline(targetPipeline, renderPass.activeSubpass()));
+            renderPass.setUniform("Sampler0", texture.textureView(), texture.sampler());
             runCount[0] = particleCount;
             if (!LucioraGpuDevice.recordInstancedGeometry(renderPass, "particle", uploadedOffset, particleCount, INSTANCE_BYTES, QUAD, FIRST_INSTANCE, runCount, 1)) {
                 throw new IllegalStateException("Instanced compact particle pipeline unavailable during execute for " + targetPipeline.getLocation());

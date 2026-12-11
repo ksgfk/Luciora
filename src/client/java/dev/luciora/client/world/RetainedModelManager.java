@@ -12,7 +12,6 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.util.ARGB;
-import net.minecraft.util.Mth;
 import org.joml.Math;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
@@ -116,7 +115,7 @@ public final class RetainedModelManager {
 
     /** Matches BufferBuilder.normalIntValue bit-for-bit. */
     public static byte normalIntValue(float c) {
-        return (byte)((int)(Mth.clamp(c, -1.0F, 1.0F) * 127.0F) & 0xFF);
+        return (byte)((int)(Math.clamp(c, -1.0F, 1.0F) * 127.0F) & 0xFF);
     }
 
     public static int packNormalByte4(float nx, float ny, float nz) {

@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
@@ -120,16 +119,11 @@ class NativeTerrainFadeTest {
         try (var color = device.createTextureView(main); var z = device.createTextureView(depth);
              var blocks = device.createTextureView(atlas); var lighting = device.createTextureView(light);
              var raw = device.createTextureView(bounds); var clipped = device.createTextureView(culled)) {
-            var descriptor = RenderPassDescriptor.builder(() -> "terrain fade OIT").withColorAttachment(color).withDepthAttachment(z).build();
+            var descriptor = new TestRenderTarget(() -> "terrain fade OIT").withColorAttachment(color).withDepthAttachment(z).build();
             var blockSampler = new TextureViewAndSampler(blocks, sampler);
             var lightSampler = new TextureViewAndSampler(lighting, sampler);
-            oit.record(descriptor, raw, clipped, first, second, accumulation, sampler, () -> {
-                try (var pass = device.openWorldStage(descriptor)) {
-                    LucioraGpuDevice.recordTerrainStage(pass, view, 3, blockSampler, lightSampler, false);
-                    LucioraGpuDevice.recordTerrainStage(pass, view, 4, blockSampler, lightSampler, false);
-                    LucioraGpuDevice.recordTerrainStage(pass, view, 5, blockSampler, lightSampler, false);
-                }
-            });
+            oit.record(descriptor, raw, clipped, first, second, accumulation, sampler, (stage, pass) ->
+                LucioraGpuDevice.recordTerrainStage(pass, view, 3 + stage.ordinal(), blockSampler, lightSampler, false));
         }
     }
 }

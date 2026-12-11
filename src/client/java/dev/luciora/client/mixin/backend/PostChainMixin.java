@@ -4,7 +4,7 @@ import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import dev.luciora.client.renderpearl.ShaderOrigins;
 import net.minecraft.client.renderer.PostChain;
 import net.minecraft.client.renderer.PostChainConfig;
@@ -27,7 +27,7 @@ abstract class PostChainMixin {
     }
 
     @ModifyExpressionValue(method = "createPass", at = @At(value = "INVOKE",
-                                                           target = "Lcom/mojang/renderpearl/api/pipeline/RenderPipeline$Builder;build()Lcom/mojang/renderpearl/api/pipeline/RenderPipeline;"))
+                                                           target = "Lcom/mojang/blaze3d/pipeline/RenderPipeline$Builder;build()Lcom/mojang/blaze3d/pipeline/RenderPipeline;"))
     private static RenderPipeline
     luciora$identifyStage(RenderPipeline pipeline, @Local(argsOnly = true) PostChainConfig.Pass pass) {
         ShaderOrigins.recordPostPipeline(pipeline, pass);

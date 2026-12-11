@@ -6,20 +6,20 @@
       "lightMode": "luciora:vanilla_forward",
       "source": "vanilla/entity/item_forward.hlsl",
       "minecraftVariants": {
-        "STYLE=CUTOUT": "ITEM_CUTOUT",
-        "STYLE=CUTOUT_GLINT": "ITEM_CUTOUT_GLINT",
-        "STYLE=CUTOUT_GLINT_SPECIAL": "ITEM_CUTOUT_GLINT_SPECIAL"
+        "STYLE=CUTOUT": "required:minecraft:pipeline/item_cutout",
+        "STYLE=CUTOUT_GLINT": "required:minecraft:pipeline/item_cutout_glint",
+        "STYLE=CUTOUT_GLINT_SPECIAL": "required:minecraft:pipeline/item_cutout_glint_special"
       }
     },
-    { "lightMode": "luciora:oit_bounds", "source": "vanilla/entity/item_bounds.hlsl", "minecraftField": "OIT_ITEM/DEPTH_BOUNDS" },
-    { "lightMode": "luciora:oit_transmittance", "source": "vanilla/entity/item_transmittance.hlsl", "minecraftField": "OIT_ITEM/TRANSMITTANCE" },
+    { "lightMode": "luciora:oit_bounds", "source": "vanilla/entity/item_bounds.hlsl", "minecraftField": "required:minecraft:pipeline/oit_depth_bounds_item_translucent" },
+    { "lightMode": "luciora:oit_transmittance", "source": "vanilla/entity/item_transmittance.hlsl", "minecraftField": "required:minecraft:pipeline/oit_transmittance_item_translucent" },
     {
       "lightMode": "luciora:oit_accumulate",
       "source": "vanilla/entity/item_accumulate.hlsl",
       "minecraftVariants": {
-        "STYLE=CUTOUT": "OIT_ITEM/ACCUMULATE",
-        "STYLE=CUTOUT_GLINT": "OIT_ITEM_GLINT/ACCUMULATE",
-        "STYLE=CUTOUT_GLINT_SPECIAL": "OIT_ITEM_GLINT_SPECIAL/ACCUMULATE"
+        "STYLE=CUTOUT": "required:minecraft:pipeline/oit_accumulate_item_translucent",
+        "STYLE=CUTOUT_GLINT": "required:minecraft:pipeline/oit_accumulate_item_translucent_glint",
+        "STYLE=CUTOUT_GLINT_SPECIAL": "required:minecraft:pipeline/oit_accumulate_item_translucent_glint_special"
       }
     }
   ],

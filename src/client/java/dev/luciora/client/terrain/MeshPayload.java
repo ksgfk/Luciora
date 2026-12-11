@@ -15,7 +15,6 @@ import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
     /** Render-thread dense slot ID (1..maxSlot) assigned by TerrainResidency while staged/resident; 0 when unassigned. */
     public int slotId;
-    public int logicalBaseVertex;
     public final long epoch;
     private volatile PinnedBytes vertices;
     public final int vertexCount;
@@ -123,6 +122,45 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
             var owned = indices;
             if (owned != null && owned.release())
                 indices = null;
+        }
+    }
+
+    /** Expands 26.4 section face instances and their shared baked corners for the resident vertex stream. */
+    public static MeshPayload fromSection(long epoch, ByteBuffer source, int vertexCount, int faceStride, int bakedStride, int mode) {
+        var packed = source.slice().order(ByteOrder.nativeOrder());
+        int faces = vertexCount / 4;
+        int bakedStart = Math.multiplyExact(faces, faceStride);
+        if (vertexCount < 0 || vertexCount % 4 != 0 || faceStride < 24 || bakedStride % 4 != 0 || bakedStride / 4 < 20 ||
+            bakedStart > packed.remaining() || (packed.remaining() - bakedStart) % bakedStride != 0)
+            throw new IllegalArgumentException("Invalid packed section geometry");
+        int bakedCount = (packed.remaining() - bakedStart) / bakedStride;
+        var vertices = DirectUploadPool.acquire(Math.multiplyExact(vertexCount, 28), epoch);
+        try {
+            for (int face = 0; face < faces; ++face) {
+                int offset = face * faceStride;
+                int position = packed.getInt(offset);
+                int color = packed.getInt(offset + 4);
+                int baked = packed.getInt(offset + 20);
+                if (baked < 0 || baked >= bakedCount)
+                    throw new IllegalArgumentException("Baked face index outside section geometry");
+                for (int corner = 0; corner < 4; ++corner) {
+                    int data = bakedStart + baked * bakedStride + corner * (bakedStride / 4);
+                    for (int axis = 0; axis < 3; ++axis) {
+                        float origin = (((position >>> (axis * 8)) & 255) - 7) / 15.0f;
+                        vertices.putFloat(origin + packed.getFloat(data + axis * 4));
+                    }
+                    int brightness = Byte.toUnsignedInt(packed.get(offset + 8 + corner));
+                    for (int channel = 1; channel <= 3; ++channel)
+                        vertices.put((byte)((((color >>> (channel * 8)) & 255) * brightness + 127) / 255));
+                    vertices.put((byte)255);
+                    vertices.putLong(packed.getLong(data + 12));
+                    vertices.putShort((short)Byte.toUnsignedInt(packed.get(offset + 12 + 2 * corner)));
+                    vertices.putShort((short)Byte.toUnsignedInt(packed.get(offset + 13 + 2 * corner)));
+                }
+            }
+            return new MeshPayload(epoch, vertices.flip(), mode, true);
+        } finally {
+            DirectUploadPool.release(vertices, epoch);
         }
     }
 

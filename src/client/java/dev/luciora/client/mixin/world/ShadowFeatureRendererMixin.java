@@ -26,15 +26,17 @@ abstract class ShadowFeatureRendererMixin {
 
     @Inject(method = "buildGroup", at = @At("HEAD"), cancellable = true)
     private void luciora$prepareShadows(FeatureFrameContext context, List<ShadowFeatureRenderer.Submit> submits, CallbackInfo ci) {
-        if (!WorldModelCaptureScope.isActive() || !(RenderSystem.getDevice() instanceof LucioraGpuDevice device) || !device.supportsInstanced(SHADOW_RENDER_TYPE.pipeline(), "shadow"))
+        if (!WorldModelCaptureScope.isActive() || !(RenderSystem.getDevice() instanceof LucioraGpuDevice device))
             return;
         var group = ((ModelFastTrack.FeatureRendererAccess)this).luciora$currentGroupAccess();
         var prepared = group.luciora$prepareRenderType(SHADOW_RENDER_TYPE);
-        var oit = prepared.oitPipelineSet();
-        if (Minecraft.getInstance().gameRenderer.useImprovedTransparency() && oit != null &&
-            !(device.supportsInstanced(oit.getPipeline(OitStage.DEPTH_BOUNDS), "shadow") &&
-              device.supportsInstanced(oit.getPipeline(OitStage.TRANSMITTANCE), "shadow") &&
-              device.supportsInstanced(oit.getPipeline(OitStage.ACCUMULATE), "shadow")))
+        var oit = prepared.pipelineProvider();
+        if (!device.supportsInstanced(oit.apply(null), "shadow"))
+            return;
+        if (Minecraft.getInstance().gameRenderer.useImprovedTransparency() && oit.apply(OitStage.DEPTH_BOUNDS) != null &&
+            !(device.supportsInstanced(oit.apply(OitStage.DEPTH_BOUNDS), "shadow") &&
+              device.supportsInstanced(oit.apply(OitStage.TRANSMITTANCE), "shadow") &&
+              device.supportsInstanced(oit.apply(OitStage.ACCUMULATE), "shadow")))
             return;
         group.luciora$extension().addShadow(new ShadowFastTrack(prepared, submits, device.currentBatch()));
         ci.cancel();

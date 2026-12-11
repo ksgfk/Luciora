@@ -5,9 +5,10 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.platform.TextureUtil;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.serialization.JsonOps;
 import dev.luciora.harness.LucioraHarnessBridge;
 import dev.luciora.harness.catalog.VanillaPipelineCatalog;
@@ -36,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.client.CloudStatus;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.core.registries.ClientRegistries;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.debug.DebugScreenEntryStatus;
 import net.minecraft.client.gui.screens.PauseScreen;
@@ -48,10 +50,7 @@ import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
 import net.minecraft.client.renderer.entity.state.GuardianRenderState;
 import net.minecraft.client.renderer.state.gui.pip.PictureInPictureRenderState;
-import net.minecraft.client.renderer.texture.Dumpable;
-import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.renderer.texture.SpriteContents;
-import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.component.DataComponents;
@@ -59,6 +58,7 @@ import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.Util;
 import net.minecraft.world.InteractionHand;
@@ -370,11 +370,11 @@ public final class VisualValidation {
                 client.player.stopUsingItem();
                 client.player.itemActivation().reset();
                 for (String entry : List.of("entity_hitboxes", "chunk_borders", "3d_crosshair")) {
-                    client.debugEntries.setStatus(Identifier.withDefaultNamespace(entry), DebugScreenEntryStatus.NEVER);
+                    client.debugEntries.setStatus(ResourceKey.create(ClientRegistries.DEBUG_SCREEN_ENTRY, Identifier.withDefaultNamespace(entry)), DebugScreenEntryStatus.NEVER);
                 }
                 if (scene.has("debugEntries")) {
                     for (var entry : scene.getAsJsonArray("debugEntries")) {
-                        client.debugEntries.setStatus(Identifier.parse(entry.getAsString()), DebugScreenEntryStatus.ALWAYS_ON);
+                        client.debugEntries.setStatus(ResourceKey.create(ClientRegistries.DEBUG_SCREEN_ENTRY, Identifier.parse(entry.getAsString())), DebugScreenEntryStatus.ALWAYS_ON);
                     }
                 }
                 client.level.destroyBlockProgress(Integer.MAX_VALUE, BlockPos.ZERO, -1);
@@ -632,7 +632,7 @@ public final class VisualValidation {
                     }
                     // Frozen worlds do not tick textures; apply the explicit fixture time after reload completes.
                     if (scene.has("animationMillis")) {
-                        client.getTextureManager().tick();
+                        client.getAtlasManager().tick();
                     }
                     texturesPrepared = true;
                 }
@@ -689,23 +689,12 @@ public final class VisualValidation {
         if (scene.has("textureExports")) {
             for (var entry : scene.getAsJsonArray("textureExports")) {
                 var id = Identifier.parse(entry.getAsString());
-                var texture = client.getTextureManager().getTexture(id);
-                if (!(texture instanceof Dumpable dumpable)) {
-                    throw new IllegalArgumentException("Texture is not exportable: " + id);
-                }
+                var texture = client.getTextureManager().getTexture(id).textureView().texture();
                 Files.createDirectories(exports);
-                dumpable.dumpContents(id, exports);
-                if (texture instanceof TextureAtlas) {
-                    int mipLevels = texture.getTexture().getMipLevels();
-                    captureFiles.ensureCapacity(Math.addExact(captureFiles.size(), mipLevels));
-                    for (int mip = 0; mip < mipLevels; mip++) {
-                        captureFiles.add(exports.resolve(id.toDebugFileName() + "_" + mip + ".png"));
-                    }
-                } else if (texture instanceof DynamicTexture) {
-                    captureFiles.add(exports.resolve(id.toDebugFileName() + ".png"));
-                } else {
-                    throw new IllegalArgumentException("Unknown texture export file naming: " + texture.getClass());
-                }
+                int mipLevels = texture.getMipLevels();
+                TextureUtil.writeAsPNG(exports, id.toDebugFileName(), texture, mipLevels - 1, pixel -> pixel);
+                for (int mip = 0; mip < mipLevels; mip++)
+                    captureFiles.add(exports.resolve(id.toDebugFileName() + "_" + mip + ".png"));
             }
         }
         var files = new JsonArray(captureFiles.size());

@@ -10,6 +10,7 @@ import dev.luciora.client.world.WorldModelCaptureScope;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.Model;
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
+import net.minecraft.client.renderer.oit.OitStage;
 import net.minecraft.client.renderer.rendertype.PreparedRenderType;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import org.spongepowered.asm.mixin.Final;
@@ -42,12 +43,12 @@ abstract class ModelFeatureRendererMixin {
         boolean useOit = Minecraft.getInstance().gameRenderer.useImprovedTransparency();
         if (renderType.sortOnUpload() && !useOit)
             return;
-        if (!device.supportsInstanced(renderType.pipeline(), "entity"))
-            return;
 
         ModelFastTrack.GroupAccess group = ((ModelFastTrack.FeatureRendererAccess)this).luciora$currentGroupAccess();
         PreparedRenderType prepared = group.luciora$prepareRenderType(renderType);
-        if (useOit && prepared.oitPipelineSet() != null && !ModelFastTrack.supportsOitInstanced(device, prepared.oitPipelineSet())) {
+        var provider = prepared.pipelineProvider();
+        if (!device.supportsInstanced(provider.apply(null), "entity") ||
+            useOit && provider.apply(OitStage.DEPTH_BOUNDS) != null && !ModelFastTrack.supportsOitInstanced(device, provider)) {
             return;
         }
 

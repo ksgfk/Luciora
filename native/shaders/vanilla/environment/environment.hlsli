@@ -78,7 +78,7 @@ MC_PHASE_TARGET PSMain(EnvironmentPixel input) MC_PHASE_SEMANTIC {
 #elif EFFECT == BORDER
 #if PHASE == TRANSMITTANCE
     discard;
-    return (OitCoefficients)0;
+    return (OitBins)0;
 #else
     float4 color = Sampler0.Sample(Sampler0State, input.base.uv);
     if (color.a == 0) discard;

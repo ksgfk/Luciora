@@ -367,6 +367,8 @@ def program_interface(variant, lanes, attributes, draw_bases=False, resource_typ
             if not hint.get('texelFormat'):
                 raise ValueError(f'Missing vanilla texel format for {name}')
             resources[name]['texelFormat'] = hint['texelFormat']
+        if 'inputAttachment' in hint:
+            resources[name]['inputAttachment'] = hint['inputAttachment']
     if samplers:
         raise ValueError(f'Unpaired sampler in {variant}')
     return {'program': variant, 'inputs': inputs, 'resources': resources, 'pushBytes': constants[0][1] if constants else 0}
@@ -381,7 +383,9 @@ def verify_vanilla_inputs(data, srp_programs):
                                                   for digest in (*files.values(), *index['chains'].values())):
         raise ValueError('Invalid vanilla shader source digests')
     known = {record['program'] for record in variants.values()}
-    if not known or json.loads(srp_programs).keys() != known:
+    translated = set(index.get('translatedPrograms', []))
+    native = json.loads(srp_programs).keys()
+    if sorted(translated) != index.get('translatedPrograms') or not known or native | translated != known or native & translated:
         raise ValueError('Vanilla SRP program coverage differs from the source index')
     for signature, record in variants.items():
         if not re.fullmatch(r'p_[0-9a-f]{64}', signature) or record['includes'] != sorted(set(record['includes'])):
@@ -429,7 +433,7 @@ def verify_srp_default(pack, catalog):
         'luciora:animate_sprite': {'ANIMATION=BLIT', 'ANIMATION=INTERPOLATE'},
         'luciora:lightmap': {'Default'},
         'luciora:panorama': {'Default'},
-        'luciora:oit_fullscreen': {f'OPERATION={name}' for name in ('BLIT_COLOR', 'BLIT_DEPTH', 'INTEGRATE_DEPTH', 'CULL_BOUNDS', 'COMPOSITE')},
+        'luciora:oit_fullscreen': {f'OPERATION={name}' for name in ('BLIT_COLOR', 'BLIT_SCREEN', 'INTEGRATE_DEPTH', 'CULL_BOUNDS', 'COMPOSITE')},
         'luciora:post_effect': {f'EFFECT={name}' for name in ('BITS', 'BLIT', 'BOX_BLUR', 'COLOR_CONVOLVE', 'OUTLINE_BLUR', 'SOBEL', 'INVERT', 'SPIDERCLIP')},
     }
     mapped_immediate = {shader: set() for shader in immediate}
@@ -477,7 +481,7 @@ def verify_srp_default(pack, catalog):
                    'luciora:clouds', 'luciora:strokes', 'luciora:terrain'):
         expected = phases | {('luciora:immediate', 0)} if shader == 'luciora:text' else phases
         if shader == 'luciora:terrain':
-            expected = expected | {(mode, 1) for mode, _ in phases}
+            expected = {(mode, 1) for mode, _ in phases}
         expected |= {(mode, mask | LINEAR_WORLD_MASK) for mode, mask in expected
                      if mode in ('luciora:vanilla_forward', 'luciora:oit_accumulate')}
         if set(shaders.get(shader, {})) != expected:

@@ -3,9 +3,10 @@ package dev.luciora.client.renderpearl;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.pipeline.ShaderSource;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import dev.luciora.harness.catalog.VanillaPipelineCatalog;
 import java.io.IOException;
@@ -24,7 +25,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.resources.Identifier;
 
 /** Generates source identities and active dependencies from the same Minecraft JAR as the pipeline catalog. */
@@ -67,7 +68,7 @@ public final class ExportVanillaShaderInputs implements ShaderSource {
                         var stage = pass.getAsJsonObject();
                         var fs = Identifier.parse(stage.get("fragment_shader").getAsString());
                         var vs = Identifier.parse(stage.get("vertex_shader").getAsString());
-                        source.index(RenderPipeline.builder(RenderPipelines.POST_PROCESSING_SNIPPET).withLocation(fs).withVertexShader(vs).withFragmentShader(fs).withColorTargetState(ColorTargetState.DEFAULT).build());
+                        source.index(RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withLocation(fs).withVertexShader(vs).withFragmentShader(fs).withColorTargetState(ColorTargetState.DEFAULT).build());
                     }
                 }
             }
@@ -107,19 +108,23 @@ public final class ExportVanillaShaderInputs implements ShaderSource {
         if (variants.containsKey(signature))
             return;
         String vertex = getShader(vs, ShaderType.VERTEX), fragment = getShader(fs, ShaderType.FRAGMENT);
-        var active = GlslInputs.preprocess(pipeline, this, vertex, fragment).includes();
-        var vsFile = ShaderType.VERTEX.idConverter().idToFile(vs);
-        var fsFile = ShaderType.FRAGMENT.idConverter().idToFile(fs);
+        var preprocessed = GlslInputs.preprocess(pipeline, this, vertex, fragment);
+        var active = preprocessed.includes();
+        var attachments = new TreeMap<String, Integer>();
+        GlslTranslator.INPUT_ATTACHMENT.matcher(preprocessed.fragment()).results().forEach(match ->
+            attachments.put(match.group(3), Integer.parseInt(match.group(1))));
+        var vsFile = vs.withPrefix("shaders/").withSuffix(ShaderType.VERTEX.getExtension());
+        var fsFile = fs.withPrefix("shaders/").withSuffix(ShaderType.FRAGMENT.getExtension());
         files.put(vsFile.toString(), LucioraPrograms.digest(vertex));
         files.put(fsFile.toString(), LucioraPrograms.digest(fragment));
         active.forEach((id, digest) -> files.put(Identifier.parse(id).withPrefix("shaders/include/").toString(), digest));
         String program = LucioraPrograms.key(expand(vsFile, new HashSet<>()), expand(fsFile, new HashSet<>()), defines);
-        variants.put(signature, new VanillaShaderInputs.Variant(program, active.keySet().stream().sorted().toList()));
+        variants.put(signature, new VanillaShaderInputs.Variant(program, active.keySet().stream().sorted().toList(), attachments));
     }
 
     @Override
     public String getShader(Identifier id, ShaderType type) {
-        return read(type.idConverter().idToFile(id));
+        return read(id.withPrefix("shaders/").withSuffix(type.getExtension()));
     }
 
     @Override

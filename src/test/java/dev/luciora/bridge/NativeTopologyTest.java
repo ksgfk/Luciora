@@ -9,10 +9,8 @@ import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import java.nio.ByteBuffer;
@@ -22,7 +20,10 @@ import java.util.ArrayList;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.concurrent.Executors;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.gui.GuiPipeline;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.variant.DebugPrimitiveRenderPipelineVariant;
+import net.minecraft.client.renderer.pipeline.variant.LineRenderPipelineVariant;
 import net.minecraft.resources.Identifier;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
@@ -115,12 +116,12 @@ class NativeTopologyTest {
                 new Draw(PrimitiveTopology.LINES, wideLine(), sequential(0, 1, 2, 3, 2, 1), 6, 0, 0, true)};
             boolean[] expectedTriangles = null;
             for (var draw : draws) {
-                var pipeline = draw.wide ? RenderPipelines.LINES : draw.mode == PrimitiveTopology.POINTS ? RenderPipelines.DEBUG_POINTS
-                                                                                                         : RenderPipeline.builder(RenderPipelines.GUI_SNIPPET).withLocation(Identifier.parse("luciora:topology")).withCull(false).withPrimitiveTopology(draw.mode).build();
-                try (var compiled = device.compilePipeline(pipeline, source, executor).join().finishCompile();
+                var pipeline = draw.wide ? RenderPipelines.lines(new RenderPipelines.LinesParameters(LineRenderPipelineVariant.SOLID, null)) : draw.mode == PrimitiveTopology.POINTS ? RenderPipelines.debugPrimitive(new RenderPipelines.DebugPrimitiveParameters(DebugPrimitiveRenderPipelineVariant.POINTS, null))
+                                                                                                         : TestPipelines.copy(GuiPipeline.DEFAULT.pipeline()).withLocation(Identifier.parse("luciora:topology")).withCull(false).withPrimitiveTopology(draw.mode).build();
+                try (var compiled = TestPipelines.compile(device, pipeline, source, executor).join().finishCompile();
                      var vb = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, draw.vertices.duplicate());
                      var ib = draw.indices == null ? null : device.createBuffer(null, GpuBuffer.USAGE_INDEX, draw.indices)) {
-                    var desc = RenderPassDescriptor.builder(() -> draw.mode.name()).withColorAttachment(view, Optional.of(new Vector4f(0, 0, 0, 1))).withDepthAttachment(z, OptionalDouble.of(0)).build();
+                    var desc = new TestRenderTarget(() -> draw.mode.name()).withColorAttachment(view, Optional.of(new Vector4f(0, 0, 0, 1))).withDepthAttachment(z, OptionalDouble.of(0)).build();
                     try (var pass = encoder.createRenderPass(desc)) {
                         pass.setPipeline(compiled);
                         pass.setVertexBuffer(0, vb.slice());
@@ -136,7 +137,7 @@ class NativeTopologyTest {
                         } else
                             pass.draw(draw.count, 1, draw.first, 0);
                     }
-                    encoder.copyTextureToBuffer(target, read, 0, () -> {}, 0);
+                    encoder.copyTextureToBuffer(target, read, 0, 0);
                     try (var done = encoder.createFence()) {
                         encoder.submit();
                         assertTrue(done.awaitCompletion(-1));

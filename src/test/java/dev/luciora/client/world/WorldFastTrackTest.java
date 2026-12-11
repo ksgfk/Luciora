@@ -1,5 +1,8 @@
 package dev.luciora.client.world;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import net.minecraft.client.renderer.oit.OitStage;
+import java.util.function.Function;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -19,7 +22,8 @@ import java.util.List;
 import java.util.Random;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.particle.SingleQuadParticle;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVariant;
 import net.minecraft.client.renderer.rendertype.PreparedRenderType;
 import net.minecraft.client.renderer.rendertype.RenderSetup;
 import net.minecraft.client.renderer.rendertype.RenderType;
@@ -412,9 +416,10 @@ class WorldFastTrackTest {
 
     @Test
     void equivalentTransientRenderTypesHitTheSameBucket() {
-        var setup = RenderSetup.builder(
-                                   RenderPipelines.ENTITY_SOLID)
-                        .createRenderSetup();
+        var solid = RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.SOLID, null));
+        Function<OitStage, RenderPipeline> provider =
+            stage -> stage == null ? solid : null;
+        var setup = RenderSetup.builder(provider).createRenderSetup();
         var ext = ModelFastTrack.acquireGroupExtension(true, 0);
         var groups = new ModelFastTrack.FastBucket[32];
         try {
@@ -422,7 +427,7 @@ class WorldFastTrackTest {
                 int key = i % groups.length;
                 var rt = RenderType.create("dynamic", setup);
                 var prepared = new PreparedRenderType("material" + key,
-                                                      rt.pipeline(), null, null, null, List.of());
+                                                      provider, null, List.of());
                 var bucket = ext.acquireFastBucket(rt, prepared);
                 if (groups[key] == null)
                     groups[key] = bucket;

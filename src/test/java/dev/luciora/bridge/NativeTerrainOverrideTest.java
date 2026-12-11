@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.mojang.blaze3d.vertex.UberGpuBuffer;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.textures.AddressMode;
@@ -25,7 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.resources.Identifier;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
@@ -61,16 +60,18 @@ class NativeTerrainOverrideTest {
         }
     }
 
+    private static String terrainVertex(String body) {
+        try (var source = new VanillaTestShaders()) {
+            var vertex = source.getShader(Identifier.parse("minecraft:core/terrain"), ShaderType.VERTEX);
+            return vertex.substring(0, vertex.indexOf("layout(location = 0) out")) +
+                vertex.substring(vertex.indexOf("vec3 unpackPosition"), vertex.indexOf("void main()")) + body;
+        }
+    }
+
     private static final String VERTEX = """
-        #version 450
-        #include <minecraft:projection.glsl>
-        #include <minecraft:terrainglobals.glsl>
-        #include <minecraft:globals.glsl>
-        layout(location = 0) in vec3 Position;
-        layout(location = 4) in ivec3 ChunkPosition;
-        layout(location = 5) in float ChunkVisibility;
         layout(location = 0) out vec3 probe;
         void main() {
+            vec3 Position = decodeVertex(TerrainVertexBuffer, BufferStartOffsets, gl_VertexIndex).position;
             vec3 pos = vec3(-Position.x, Position.yz) + vec3(ChunkPosition);
             gl_Position = ProjMat * ModelViewMat * vec4(pos, 1);
             probe = vec3(GameTime, ChunkVisibility, float(TextureSize.x) / 16.0);
@@ -93,9 +94,9 @@ class NativeTerrainOverrideTest {
             try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), LoggerFactory.getLogger("terrain-override"));
                  var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), policy);
                  var device = new LucioraGpuDevice(runtime, renderer, false, directory);
-                 var sources = new NativeRenderPearlTest.Sources(Map.of(ShaderType.VERTEX.idConverter().idToFile(terrain), VERTEX,
-                                                                        ShaderType.FRAGMENT.idConverter().idToFile(terrain), FRAGMENT));
-                 var pipeline = device.compilePipeline(RenderPipelines.SOLID_TERRAIN_MULTIDRAW, sources, Runnable::run).join().finishCompile();
+                 var sources = new NativeRenderPearlTest.Sources(Map.of(terrain.withPrefix("shaders/").withSuffix(ShaderType.VERTEX.getExtension()), terrainVertex(VERTEX),
+                                                                        terrain.withPrefix("shaders/").withSuffix(ShaderType.FRAGMENT.getExtension()), FRAGMENT));
+                 var pipeline = TestPipelines.compile(device, ChunkSectionLayer.SOLID.pipeline(true, false, false, false, null, false), sources, Runnable::run).join().finishCompile();
                  var atlas = renderer.createTexture(1, 1, 1, 1, NativeTexture.Format.RGBA8);
                  var tex = device.createTextureView(atlas);
                  var sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty());
@@ -127,7 +128,7 @@ class NativeTerrainOverrideTest {
                 var storage = batch.acquireViewStorage();
                 var view = batch.addView(storage, frame.marshal(storage));
                 var enc = device.createCommandEncoder();
-                var node = RenderPassDescriptor.builder(() -> "resident override")
+                var node = new TestRenderTarget(() -> "resident override")
                                .withColorAttachment(colorView, Optional.of(new Vector4f()))
                                .withDepthAttachment(depthView, OptionalDouble.of(0))
                                .build();
@@ -141,18 +142,25 @@ class NativeTerrainOverrideTest {
                         LucioraGpuDevice.recordTerrainStage(pass, view, 0, material, material, true);
                     }
                 });
-                enc.copyTextureToBuffer(color, read, 0, () -> {}, 0);
-                var originalVertices = ByteBuffer.allocateDirect(88 * 28).order(ByteOrder.nativeOrder());
-                originalVertices.position(80 * 28).put(reversed).flip();
-                var originalInstances = ByteBuffer.allocateDirect(10 * 16).order(ByteOrder.nativeOrder());
-                originalInstances.position(9 * 16).putInt(24).putInt(0).putInt(0).putFloat(0.5f).flip();
+                enc.copyTextureToBuffer(color, read, 0, 0);
+                var packed = ByteBuffer.allocateDirect(60 * 16).order(ByteOrder.nativeOrder());
+                var original = ByteBuffer.wrap(reversed).order(ByteOrder.nativeOrder());
+                for (int face = 0; face < 2; ++face) {
+                    packed.putInt((40 + face * 2) * 16, 0x070707);
+                    packed.putInt((41 + face * 2) * 16 + 4, face);
+                    for (int corner = 0; corner < 4; ++corner)
+                        for (int axis = 0; axis < 3; ++axis)
+                            packed.putFloat((44 + face * 8 + corner * 2) * 16 + axis * 4, original.getFloat((face * 4 + corner) * 28 + axis * 4));
+                }
+                var originalInstances = ByteBuffer.allocateDirect(10 * 24).order(ByteOrder.nativeOrder());
+                originalInstances.position(9 * 24).putInt(24).putInt(0).putInt(0).putFloat(0.5f).putInt(0).putInt(44).flip();
                 var originalIndices = ByteBuffer.allocateDirect(24).order(ByteOrder.nativeOrder());
                 for (short index : new short[] {0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4})
                     originalIndices.putShort(index);
-                try (var vertices = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, originalVertices);
+                try (var vertices = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER, packed);
                      var instances = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, originalInstances);
                      var indices = device.createBuffer(null, GpuBuffer.USAGE_INDEX, originalIndices.flip());
-                     var pass = enc.createRenderPass(RenderPassDescriptor.builder(() -> "original multidraw IDs")
+                     var pass = enc.createRenderPass(new TestRenderTarget(() -> "original multidraw IDs")
                                                          .withColorAttachment(colorView, Optional.of(new Vector4f()))
                                                          .withDepthAttachment(depthView, OptionalDouble.of(0))
                                                          .build())) {
@@ -160,12 +168,12 @@ class NativeTerrainOverrideTest {
                     pass.setUniform("Projection", projection);
                     pass.setUniform("TerrainUniform", transform);
                     pass.setUniform("Globals", globals);
-                    pass.setVertexBuffer(0, vertices.slice());
-                    pass.setVertexBuffer(1, instances.slice());
+                    pass.setUniform("TerrainVertexBuffer", vertices);
+                    pass.setVertexBuffer(0, instances.slice());
                     pass.setIndexBuffer(indices, IndexType.SHORT);
                     pass.drawIndexed(12, 1, 0, 80, 9);
                 }
-                enc.copyTextureToBuffer(color, read, 64, () -> {}, 0);
+                enc.copyTextureToBuffer(color, read, 64, 0);
                 try (var fence = enc.createFence()) {
                     enc.submit();
                     assertTrue(fence.awaitCompletion(5_000_000_000L));
@@ -189,11 +197,9 @@ class NativeTerrainOverrideTest {
     void classicTranslucentOverrideBlendsDisjointSectionsInDrawOrder(NativeEnvironment.Backend backend) throws Exception {
         var terrain = Identifier.parse("minecraft:core/terrain");
         String vertex = """
-            #version 450
-            layout(location=0) in vec3 Position;
-            layout(location=4) in ivec3 ChunkPosition;
             layout(location=0) out vec3 tint;
             void main() {
+                vec3 Position = decodeVertex(TerrainVertexBuffer, BufferStartOffsets, gl_VertexIndex).position;
                 gl_Position = vec4(Position, 1);
                 tint = ChunkPosition.x == 0 ? vec3(1,0,0) : ChunkPosition.x == 10 ? vec3(0,1,0) : vec3(0,0,1);
             }
@@ -208,9 +214,9 @@ class NativeTerrainOverrideTest {
             try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), backend, NativeTestSupport.validation(), LoggerFactory.getLogger("terrain-order"));
                  var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), policy);
                  var device = new LucioraGpuDevice(runtime, renderer, false, directory);
-                 var sources = new NativeRenderPearlTest.Sources(Map.of(ShaderType.VERTEX.idConverter().idToFile(terrain), vertex,
-                                                                        ShaderType.FRAGMENT.idConverter().idToFile(terrain), fragment));
-                 var pipeline = device.compilePipeline(RenderPipelines.TRANSLUCENT_TERRAIN_MULTIDRAW, sources, Runnable::run).join().finishCompile();
+                 var sources = new NativeRenderPearlTest.Sources(Map.of(terrain.withPrefix("shaders/").withSuffix(ShaderType.VERTEX.getExtension()), terrainVertex(vertex),
+                                                                        terrain.withPrefix("shaders/").withSuffix(ShaderType.FRAGMENT.getExtension()), fragment));
+                 var pipeline = TestPipelines.compile(device, ChunkSectionLayer.TRANSLUCENT.pipeline(true, false, false, false, null, false), sources, Runnable::run).join().finishCompile();
                  var atlas = renderer.createTexture(1, 1, 1, 1, NativeTexture.Format.RGBA8);
                  var tex = device.createTextureView(atlas);
                  var sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty());
@@ -234,7 +240,7 @@ class NativeTerrainOverrideTest {
                     var storage = batch.acquireViewStorage();
                     var view = batch.addView(storage, frame.marshal(storage));
                     var enc = device.createCommandEncoder();
-                    var node = RenderPassDescriptor.builder(() -> "overlapping sections")
+                    var node = new TestRenderTarget(() -> "overlapping sections")
                                    .withColorAttachment(colorView, Optional.of(new Vector4f(0)))
                                    .withDepthAttachment(depthView, OptionalDouble.of(0))
                                    .build();
@@ -244,7 +250,7 @@ class NativeTerrainOverrideTest {
                             LucioraGpuDevice.recordTerrainStage(pass, view, 2, material, material, true);
                         }
                     });
-                    enc.copyTextureToBuffer(color, read, 0, () -> {}, 0);
+                    enc.copyTextureToBuffer(color, read, 0, 0);
                     try (var fence = enc.createFence()) {
                         enc.submit();
                         assertTrue(fence.awaitCompletion(5_000_000_000L));

@@ -6,6 +6,6 @@
 [shader("vertex")]
 Pixel VSMain(Vertex input) { return terrainVertex(input); }
 [shader("pixel")]
-OitCoefficients PSMain(Pixel input) {
-    return oitCoefficients(normalizeDepth(int2(input.position.xy), input.position.z), 1 - terrainColor(input).a);
+OitBins PSMain(Pixel input) {
+    return oitBins(normalizeDepth(int2(input.position.xy), input.position.z), 1 - terrainColor(input).a);
 }

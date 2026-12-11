@@ -4,8 +4,8 @@ import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
-import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.backend.common.BaseGpuBuffer;
 import dev.luciora.diagnostics.LucioraTelemetry;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -16,7 +16,7 @@ import java.util.Arrays;
 import java.util.List;
 import org.lwjgl.system.MemoryUtil;
 
-public final class NativeBuffer implements GpuBuffer {
+public final class NativeBuffer extends BaseGpuBuffer {
     public enum WriteSource { HOST_SHADOW,
                               TRANSIENT,
                               MAPPABLE_RING,
@@ -30,8 +30,7 @@ public final class NativeBuffer implements GpuBuffer {
     private final NativeRenderer owner;
     private final StagingWriter stagingWriter;
     private final long handle;
-    private final int usage;
-    private final long size, address;
+    private final long address;
     private final ArrayList<OpenView> openWrites = new ArrayList<>();
     private final ArrayList<StagingView> openStaging = new ArrayList<>();
     private final Arena bufferArena;
@@ -68,12 +67,11 @@ public final class NativeBuffer implements GpuBuffer {
         return new NativeBuffer(owner, stagingWriter, result.get(JAVA_LONG, 0), usage, size, result.get(ADDRESS, 8).address(), source);
     }
     private NativeBuffer(NativeRenderer owner, StagingWriter stagingWriter, long handle, int usage, long size, long address, WriteSource source) {
+        super(usage & 1023, size);
         this.writeSource = source;
         this.owner = owner;
         this.stagingWriter = stagingWriter;
         this.handle = handle;
-        this.usage = usage & 1023;
-        this.size = size;
         this.address = address;
         bufferArena = address == 0 ? null : Arena.ofConfined();
         base = address == 0 ? null : MemorySegment.ofAddress(address).reinterpret(size, bufferArena, null);
@@ -83,12 +81,10 @@ public final class NativeBuffer implements GpuBuffer {
         return closed;
     }
     @Override
-    public int usage() {
-        return usage;
-    }
-    @Override
-    public long size() {
-        return size;
+    public void checkCanBeUsed() {
+        owner.checkOpen();
+        if (closed)
+            throw new IllegalStateException("Buffer is closed");
     }
     public long handle() {
         return handle;
@@ -100,9 +96,9 @@ public final class NativeBuffer implements GpuBuffer {
     private void checkLiveRange(NativeRenderer renderer, long offset, long length, int requiredUsage) {
         if (closed || owner != renderer)
             throw new IllegalStateException("Buffer is closed or belongs to another device");
-        if ((usage & requiredUsage) != requiredUsage)
+        if ((usage() & requiredUsage) != requiredUsage)
             throw new IllegalArgumentException("Missing buffer usage");
-        if (offset < 0 || offset > size || length <= 0 || length > size - offset)
+        if (offset < 0 || offset > size() || length <= 0 || length > size() - offset)
             throw new IllegalArgumentException("Invalid buffer range");
     }
     public long lastRetainedTapeId() {

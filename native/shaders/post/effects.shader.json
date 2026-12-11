@@ -6,13 +6,13 @@
       "lightMode": "luciora:immediate",
       "source": "post/effects.hlsl",
       "minecraftVariants": {
-        "EFFECT=BITS": ["minecraft:core/screenquad", "minecraft:post/bits"],
-        "EFFECT=BLIT": ["minecraft:core/screenquad", "minecraft:post/blit"],
-        "EFFECT=BOX_BLUR": ["minecraft:core/screenquad", "minecraft:post/box_blur"],
-        "EFFECT=COLOR_CONVOLVE": ["minecraft:core/screenquad", "minecraft:post/color_convolve"],
-        "EFFECT=OUTLINE_BLUR": ["minecraft:core/screenquad", "minecraft:post/entity_outline_box_blur"],
-        "EFFECT=SOBEL": ["minecraft:core/screenquad", "minecraft:post/entity_sobel"],
-        "EFFECT=INVERT": ["minecraft:core/screenquad", "minecraft:post/invert"],
+        "EFFECT=BITS": ["minecraft:core/screentriangle", "minecraft:post/bits"],
+        "EFFECT=BLIT": ["minecraft:core/screentriangle", "minecraft:post/blit"],
+        "EFFECT=BOX_BLUR": ["minecraft:core/screentriangle", "minecraft:post/box_blur"],
+        "EFFECT=COLOR_CONVOLVE": ["minecraft:core/screentriangle", "minecraft:post/color_convolve"],
+        "EFFECT=OUTLINE_BLUR": ["minecraft:core/screentriangle", "minecraft:post/entity_outline_box_blur"],
+        "EFFECT=SOBEL": ["minecraft:core/screentriangle", "minecraft:post/entity_sobel"],
+        "EFFECT=INVERT": ["minecraft:core/screentriangle", "minecraft:post/invert"],
         "EFFECT=SPIDERCLIP": ["minecraft:post/rotscale", "minecraft:post/spiderclip"]
       }
     }

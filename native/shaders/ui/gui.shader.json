@@ -5,8 +5,8 @@
       "lightMode": "luciora:immediate",
       "source": "ui/gui.hlsl",
       "minecraftVariants": {
-        "TEXTURE=SOLID": "GUI",
-        "TEXTURE=SAMPLED": "GUI_TEXTURED"
+        "TEXTURE=SOLID": "required:minecraft:pipeline/gui_default",
+        "TEXTURE=SAMPLED": "required:minecraft:pipeline/gui_textured"
       }
     }
   ],

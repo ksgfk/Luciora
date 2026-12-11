@@ -354,8 +354,11 @@ final class TerrainResidency {
         for (int i = 0; i < count; i++) {
             var p = payloads[i];
             int mask = elementMask[i];
-            // Minecraft numbers drawable sections before the native upload budget selects this frame's meshes.
-            int sectionInfo = mask != 0 ? nextSectionInfo++ : -1;
+            // Minecraft emits one instance per drawable section layer before native upload budgeting.
+            int solidInfo = nextSectionInfo;
+            int cutoutInfo = solidInfo + ((mask & 127) == 0 ? 0 : 1);
+            int translucentInfo = cutoutInfo + ((mask & 0x7f00) == 0 ? 0 : 1);
+            nextSectionInfo = translucentInfo + ((mask & 0x7f0000) == 0 ? 0 : 1);
             if (p.uploadedEpoch != epoch && p.stagedFrame != frameId) {
                 long key = SectionPos.asLong(originX[i] >> 4, originY[i] >> 4, originZ[i] >> 4);
                 p = residentBySection.get(key);
@@ -402,7 +405,7 @@ final class TerrainResidency {
                 visArr[visOff + 4] = instance;
                 visArr[visOff + 5] = 1;
                 if (needsDrawIds)
-                    visibleChanged |= setDrawIds(visCount, l0, sectionInfo);
+                    visibleChanged |= setDrawIds(visCount, solidInfo);
                 visOff += 6;
                 visCount++;
             }
@@ -418,7 +421,7 @@ final class TerrainResidency {
                 visArr[visOff + 4] = instance;
                 visArr[visOff + 5] = 1;
                 if (needsDrawIds)
-                    visibleChanged |= setDrawIds(visCount, l1, sectionInfo);
+                    visibleChanged |= setDrawIds(visCount, cutoutInfo);
                 visOff += 6;
                 visCount++;
             }
@@ -435,7 +438,7 @@ final class TerrainResidency {
                 visArr[visOff + 4] = instance;
                 visArr[visOff + 5] = 1;
                 if (needsDrawIds)
-                    visibleChanged |= setDrawIds(visCount, l2, sectionInfo);
+                    visibleChanged |= setDrawIds(visCount, translucentInfo);
                 visOff += 6;
                 visCount++;
             }
@@ -472,10 +475,11 @@ final class TerrainResidency {
         lastVisCount = visCount;
         lastInstanceCapacity = nextInstanceSlot;
     }
-    private boolean setDrawIds(int item, MeshPayload mesh, int sectionInfo) {
+    private boolean setDrawIds(int item, int sectionInfo) {
         int at = 2 * item;
-        boolean changed = drawIds[at] != mesh.logicalBaseVertex || drawIds[at + 1] != sectionInfo;
-        drawIds[at] = mesh.logicalBaseVertex;
+        boolean changed = drawIds[at + 1] != sectionInfo;
+        // Packed terrain addresses live in BufferStartOffsets. Minecraft issues every draw with base vertex zero.
+        drawIds[at] = 0;
         drawIds[at + 1] = sectionInfo;
         return changed;
     }

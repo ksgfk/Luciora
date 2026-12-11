@@ -1,5 +1,7 @@
 package dev.luciora.client.renderpearl;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.blaze3d.resource.RenderTargetDescriptor;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
@@ -8,20 +10,24 @@ import com.mojang.renderpearl.api.commands.GpuQueryPool;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.device.DeviceInfo;
+import com.mojang.renderpearl.api.device.GpuDebugOptions;
 import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.device.GpuSurface;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.PolygonMode;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.pipeline.ShaderSource;
+import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
+import com.mojang.renderpearl.api.pipeline.ShaderType;
+import com.mojang.renderpearl.api.pipeline.SpvModule;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder;
+import com.mojang.renderpearl.frontend.FrontendGpuDevice;
 import com.mojang.renderpearl.frontend.FrontendRenderPass;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
+import com.mojang.renderpearl.util.ShaderCompileException;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
 import dev.luciora.bridge.NativeBuffer;
 import dev.luciora.bridge.NativeEnvironment;
@@ -33,10 +39,12 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
@@ -46,6 +54,7 @@ import org.slf4j.LoggerFactory;
 public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     public static final ScopedValue<Boolean> VIEW_MODEL = ScopedValue.newInstance();
     private final LucioraGpuDeviceBackend backend;
+    private final FrontendGpuDevice frontend;
     private final LucioraPrograms programs;
     private final ShaderPackResources shaderPacks;
     private volatile ShaderPackReloader.Snapshot activePacks;
@@ -75,7 +84,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     private boolean needsTerrainIds;
 
     private void refreshTerrainIds() {
-        needsTerrainIds = compiledPipelines.values().stream().anyMatch(pipeline -> pipeline.logicalTerrainIds);
+        needsTerrainIds = compiledPipelines.values().stream().flatMap(Set::stream).anyMatch(pipeline -> pipeline.logicalTerrainIds);
     }
 
     public interface WorldResources {
@@ -154,9 +163,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
             previous.release();
         return target;
     }
-    // The bundled catalog has 192 registered required/optional pipelines before custom additions.
-    private static final int EXPECTED_COMPILED_PIPELINES = 192;
-    private IdentityHashMap<RenderPipeline, LucioraPipeline> compiledPipelines = new IdentityHashMap<>(EXPECTED_COMPILED_PIPELINES);
+    private IdentityHashMap<RenderPipeline, Set<LucioraPipeline>> compiledPipelines = new IdentityHashMap<>();
     public CommandTape currentBatch() {
         return backend.encoder.tape();
     }
@@ -171,11 +178,11 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     }
 
     public RenderPass openWorldStage() {
-        return backend.encoder.openWorldStage(backend, null);
+        return openWorldStage(backend.encoder.activeWorldMain());
     }
 
     public RenderPass openWorldStage(RenderPassDescriptor target) {
-        return backend.encoder.openWorldStage(backend, target.renderArea());
+        return encoder.createRenderPass(target);
     }
     public NativeRenderer nativeRenderer() {
         return backend.renderer;
@@ -190,7 +197,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     }
     public boolean supportsInstanced(RenderPipeline pipeline, String mode) {
         var compiled = compiledPipelines.get(pipeline);
-        return compiled != null && compiled.supportsInstanced(mode);
+        return compiled != null && compiled.stream().allMatch(value -> value.supportsInstanced(mode));
     }
     private static LucioraRenderPassBackend recorder(RenderPass pass) {
         if (!(pass instanceof FrontendRenderPass frontend))
@@ -253,7 +260,8 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         backend = new LucioraGpuDeviceBackend(runtime, renderer, debug, config);
         applyHdr(config.hdr());
         terrain = worldResources == null ? null : worldResources.get();
-        encoder = new FrontendCommandEncoder(null, backend, backend.encoder) {
+        frontend = new FrontendGpuDevice(backend, new GpuDebugOptions(0, false, debug, false, false, debug));
+        encoder = new FrontendCommandEncoder(null, frontend, backend.encoder) {
             @Override
             public RenderPass createRenderPass(RenderPassDescriptor descriptor) {
                 CommandTape.validatePass(descriptor);
@@ -272,8 +280,8 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         return encoder;
     }
     @Override
-    public GpuSurface createSurface(long window, BooleanSupplier iconified) {
-        return backend.createSurface(window, iconified);
+    public GpuSurface createSurface(long window, BooleanSupplier iconified, boolean dxgi) {
+        return backend.createSurface(window, iconified, dxgi);
     }
 
     public void windowClosing(long window) {
@@ -355,7 +363,16 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         return backend.createTimestampQueryPool(size);
     }
     @Override
-    public CompletableFuture<CompiledRenderPipeline.Pending> compilePipeline(RenderPipeline pipeline, ShaderSource source, Executor executor) {
+    public SpvModule createSpvModule(String name, ByteBuffer source, ShaderType stage, String entryPoint) throws ShaderCompileException {
+        return frontend.createSpvModule(name, source, stage, entryPoint);
+    }
+
+    @Override
+    public CompiledRenderPipeline.Pending compilePipeline(CompiledRenderPipeline.CreateInfo info) {
+        return frontend.compilePipeline(info);
+    }
+
+    public CompletableFuture<CompiledRenderPipeline.Pending> compilePipeline(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, ShaderSource source, Executor executor) {
         if (pipeline.getPolygonMode() == PolygonMode.WIREFRAME && !backend.info.features().wireframeFillMode()) {
             LoggerFactory.getLogger("luciora").warn("Wireframe pipeline unavailable on this device: {}", pipeline.getLocation());
             return CompletableFuture.completedFuture(CompiledRenderPipeline.Pending.NULL);
@@ -367,15 +384,24 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
                     throw new IllegalArgumentException("Unsupported push constant range " + pushBytes);
                 var reload = ShaderOrigins.reload(source);
                 var packs = reload != null && reload.packs() != null ? reload.packs() : activePacks;
-                var prepared = programs.prepare(pipeline, source, packs);
+                var prepared = programs.prepare(pipeline, subpass, source, packs);
                 return () -> {
                     backend.renderer.checkOpen();
                     var registry = reload != null && reload.packs() != null ? reload.pipelines() : compiledPipelines;
                     try {
-                        return LucioraPipeline.register(backend.renderer, pipeline, prepared, (key, value) -> {
-                            var previous = registry.put(key, value);
-                            if (registry == compiledPipelines && (value.logicalTerrainIds || previous != null && previous.logicalTerrainIds)) refreshTerrainIds(); }, (key, value) -> {
-                            if (registry.remove(key, value) && registry == compiledPipelines && value.logicalTerrainIds) refreshTerrainIds(); });
+                        return LucioraPipeline.register(backend.renderer, pipeline, subpass, prepared, (key, value) -> {
+                            registry.computeIfAbsent(key, ignored -> new HashSet<>()).add(value);
+                            if (registry == compiledPipelines && value.logicalTerrainIds)
+                                needsTerrainIds = true;
+                        }, (key, value) -> {
+                            var variants = registry.get(key);
+                            if (variants != null && variants.remove(value)) {
+                                if (variants.isEmpty())
+                                    registry.remove(key);
+                                if (registry == compiledPipelines && value.logicalTerrainIds)
+                                    refreshTerrainIds();
+                            }
+                        });
                     } catch (RuntimeException failure) {
                         LoggerFactory.getLogger("luciora").error("Cannot register pipeline {}", pipeline.getLocation(), failure);
                         return null;

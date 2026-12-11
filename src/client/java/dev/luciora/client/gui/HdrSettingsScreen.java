@@ -62,9 +62,9 @@ public final class HdrSettingsScreen extends Screen {
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor graphics, int x, int y, float delta) {
+    public void extractBackground(GuiGraphicsExtractor graphics) {
         if (minecraft.level == null) {
-            super.extractBackground(graphics, x, y, delta);
+            super.extractBackground(graphics);
             return;
         }
         graphics.fill(0, 0, width, 38, 0x85000000);
@@ -78,8 +78,8 @@ public final class HdrSettingsScreen extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int x, int y, float delta) {
-        super.extractRenderState(graphics, x, y, delta);
+    public void extractRenderState(GuiGraphicsExtractor graphics) {
+        super.extractRenderState(graphics);
         graphics.centeredText(font, title, width / 2, 5, -1);
         String output = switch (status.outputMode()) { case 1 -> "scRGB"; case 2 -> "HDR10"; default -> "SDR"; };
         Component line = status.hdrSupported() ? Component.translatable("luciora.hdr.status", output, measured(status.whiteNits()), measured(status.peakNits()))

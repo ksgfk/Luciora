@@ -54,7 +54,7 @@ class SrpShaderPackTest(unittest.TestCase):
                                            ('luciora:clouds', 'CloudFaces', 'texelFormat', 'R32_SINT')]:
             with self.subTest(shader=shader):
                 catalog = json.loads(resource.read_bytes())
-                entry = next(p for p in catalog.values() if p['material']['shader'] == shader)
+                entry = next(p for p in catalog.values() if p['material']['shader'] == shader and name in p['resources'])
                 entry['resources'][name][field] = value
                 with self.assertRaisesRegex(ValueError, 'SPIR-V image declaration'):
                     verify_srp_default(pack, json.dumps(catalog))

@@ -14,10 +14,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.device.GpuDeviceLossException;
-import com.mojang.renderpearl.api.device.GpuSurface;
 import com.mojang.renderpearl.api.device.GpuSurface.PresentMode;
+import com.mojang.renderpearl.api.device.GpuSurface;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.luciora.client.renderpearl.CommandTape;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
@@ -41,7 +40,8 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.gui.GuiPipeline;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import net.minecraft.resources.Identifier;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -208,12 +208,12 @@ class VulkanSurfaceFaultTest {
             var atomSize = Linker.nativeLinker().downcallHandle(library.find("surfaceTestAtomSize").orElseThrow(), FunctionDescriptor.of(ValueLayout.JAVA_LONG));
             assertEquals((long)atomSize.invokeExact(), runtime.deviceInfo().transfer().hostCoherentAtomSize());
             var gpuGate = NativeShaderResourcesTest.queueGate(arena);
-            var pipeline = RenderPipeline.builder(RenderPipelines.GUI_SNIPPET)
+            var pipeline = TestPipelines.copy(GuiPipeline.DEFAULT.pipeline())
                                .withLocation(Identifier.parse("luciora:test_gui"))
                                .withCull(false)
                                .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
                                .build();
-            var pending = device.compilePipeline(pipeline, sources, Runnable::run).join();
+            var pending = TestPipelines.compile(device, pipeline, sources, Runnable::run).join();
             var encoder = device.createCommandEncoder();
             gpuGate.set(runtime, true);
             boolean held = true;
@@ -255,7 +255,7 @@ class VulkanSurfaceFaultTest {
                         for (float[] xy : new float[][] {{-1, -1}, {3, -1}, {-1, 3}})
                             bytes.putFloat(xy[0]).putFloat(xy[1]).putFloat(0).putInt(-1);
                     }
-                    try (var pass = encoder.createRenderPass(() -> "cold resources", view, Optional.empty())) {
+                    try (var pass = encoder.createRenderPass(() -> "cold resources", RenderPassLayouts.COLOR_ONLY, view, Optional.empty())) {
                         pass.setPipeline(shader);
                         pass.setVertexBuffer(0, vertices.slice(0, 48));
                         pass.setUniform("DynamicTransforms", cb);
@@ -404,7 +404,7 @@ class VulkanSurfaceFaultTest {
             try (var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
                  var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
                  var window = new NativeWindowSurfaceTest.Window(); var device = new LucioraGpuDevice(runtime, renderer, true);
-                 var surface = device.createSurface(window.handle, () -> false);
+                 var surface = device.createSurface(window.handle, () -> false, device.getDeviceInfo().features().dxgiSurface());
                  var texture = device.createTexture("source", TEXTURE_USAGE, GpuFormat.RGBA8_UNORM, 8, 4, 1, 1);
                  var view = device.createTextureView(texture); var first = new CommandTape(renderer); var oldFence = first.createFence()) {
                 surface.configure(CONFIG);
@@ -1038,7 +1038,7 @@ class VulkanSurfaceFaultTest {
                                              NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
              var window = new NativeWindowSurfaceTest.Window(); var device = new LucioraGpuDevice(runtime, renderer, true);
-             var surface = device.createSurface(window.handle, () -> false);
+             var surface = device.createSurface(window.handle, () -> false, device.getDeviceInfo().features().dxgiSurface());
              var color = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.READBACK | NativeTexture.ATTACHMENT);
              var tape = new CommandTape(renderer)) {
             surface.configure(CONFIG);
@@ -1105,7 +1105,7 @@ class VulkanSurfaceFaultTest {
             try (var env = new NativeEnvironment(payload, NativeEnvironment.Backend.VULKAN, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
                  var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
                  var window = new NativeWindowSurfaceTest.Window(); var device = new LucioraGpuDevice(runtime, renderer, true);
-                 var surface = device.createSurface(window.handle, () -> false);
+                 var surface = device.createSurface(window.handle, () -> false, device.getDeviceInfo().features().dxgiSurface());
                  var texture = device.createTexture("terrain", TEXTURE_USAGE, GpuFormat.RGBA8_UNORM, 8, 4, 1, 1);
                  var view = device.createTextureView(texture);
                  var depth = renderer.createTexture(8, 4, 1, 1, NativeTexture.Format.DEPTH32F, NativeTexture.ATTACHMENT);
@@ -1133,7 +1133,7 @@ class VulkanSurfaceFaultTest {
                     var snapshot = batch.addView(storage, frame.marshal(storage));
                     TerrainTestPass.record(batch, snapshot, image, depth, atlas, light);
                     encoder.writeTimestamp(queries, 0);
-                    encoder.copyTextureToBuffer(texture, read, 0, () -> {}, 0);
+                    encoder.copyTextureToBuffer(texture, read, 0, 0);
                     surface.blitFromTexture(encoder, view);
                     try (var fence = encoder.createFence()) {
                         probe.inject(pass == 0 ? fault.operation : 0, fault.status);

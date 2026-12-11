@@ -6,7 +6,7 @@ import java.util.Map;
 
 /** Maps the active bindings of a baked target to Minecraft vertex and uniform names. */
 record ShaderVariantRoutes(Map<String, LucioraPrograms.Input> inputs, Map<String, LucioraPrograms.Resource> resources, int pushBytes) {
-    record Uniform(String name, String type, String format) {}
+    record Uniform(String name, String type, String format, Integer inputAttachment) {}
 
     static String shape(String type) {
         return type.startsWith("isampler") || type.startsWith("usampler") ? type.substring(1) : type;
@@ -56,7 +56,7 @@ record ShaderVariantRoutes(Map<String, LucioraPrograms.Input> inputs, Map<String
             var sampler = samplers.remove(b.name() + "State");
             if (sampler != null && (kind != 7 || sampler.group() != b.group() || sampler.count() != 1))
                 throw new IllegalArgumentException("Incompatible sampler for " + b.name());
-            var route = new LucioraPrograms.Resource(b.group(), b.slot(), u.type(), sampler == null ? -1 : sampler.slot(), u.format());
+            var route = new LucioraPrograms.Resource(b.group(), b.slot(), u.type(), sampler == null ? -1 : sampler.slot(), u.format(), u.inputAttachment());
             if (resources.put(u.name(), route) != null)
                 throw new IllegalArgumentException("Duplicate Minecraft uniform " + u.name());
         }
@@ -69,7 +69,7 @@ record ShaderVariantRoutes(Map<String, LucioraPrograms.Input> inputs, Map<String
         var attributes = new HashMap<Integer, String>();
         inputs.forEach((name, input) -> attributes.put(input.location(), name));
         var names = new HashMap<String, Uniform>();
-        resources.forEach((name, r) -> names.put(name, new Uniform(name, r.type(), r.texelFormat())));
+        resources.forEach((name, r) -> names.put(name, new Uniform(name, r.type(), r.texelFormat(), r.inputAttachment())));
         return resolve(iface, attributes, names);
     }
 }

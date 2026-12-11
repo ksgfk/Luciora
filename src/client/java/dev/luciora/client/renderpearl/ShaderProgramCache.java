@@ -6,10 +6,10 @@ import com.google.common.cache.CacheBuilder;
 import com.google.common.hash.Hashing;
 import com.google.common.util.concurrent.UncheckedExecutionException;
 import com.google.gson.Gson;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import dev.luciora.bridge.NativeEnvironment;
@@ -80,7 +80,7 @@ final class ShaderProgramCache {
         var manifest = environment.manifest();
         var fields = new TreeMap<String, String>();
         fields.put("core/platform.hlsli", NativeShaderPack.platformHeader());
-        fields.put("policy", ShaderPackResources.POLICY + ";spirv-il-v2;shaderc-vulkan1.2-debug-performance-auto-bind;spvc-hlsl60");
+        fields.put("policy", ShaderPackResources.POLICY + ";spirv-il-v4-resident-terrain;shaderc-vulkan1.2-debug-performance-auto-bind;spvc-hlsl60");
         fields.put("residentTerrain", Boolean.toString(terrain));
         fields.put("points", Boolean.toString(pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS));
         if (pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS)

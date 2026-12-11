@@ -9,7 +9,6 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.RenderPass;
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
@@ -31,7 +30,9 @@ import java.util.Objects;
 import java.util.OptionalDouble;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.particle.SingleQuadParticle;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVariant;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.junit.jupiter.api.Tag;
@@ -111,14 +112,14 @@ class NativeWorldFeaturesTest {
 
             // Compile vanilla ENTITY_SOLID and OPAQUE_PARTICLE and confirm built-in instanced pipelines registered.
             var entityPipeline = Objects.requireNonNull(
-                device.compilePipeline(RenderPipelines.ENTITY_SOLID, sources, executor).join().finishCompile());
+                TestPipelines.compile(device, RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.SOLID, null)), sources, executor).join().finishCompile());
             var particlePipeline = Objects.requireNonNull(
-                device.compilePipeline(RenderPipelines.OPAQUE_PARTICLE, sources, executor).join().finishCompile());
-            assertTrue(device.supportsInstanced(RenderPipelines.ENTITY_SOLID, "entity"));
-            assertTrue(device.supportsInstanced(RenderPipelines.OPAQUE_PARTICLE, "particle"));
+                TestPipelines.compile(device, SingleQuadParticle.Layer.OPAQUE.pipelineProvider().apply(null), sources, executor).join().finishCompile());
+            assertTrue(device.supportsInstanced(RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.SOLID, null)), "entity"));
+            assertTrue(device.supportsInstanced(SingleQuadParticle.Layer.OPAQUE.pipelineProvider().apply(null), "particle"));
 
-            var shadowPipeline = Objects.requireNonNull(device.compilePipeline(RenderPipelines.ENTITY_SHADOW, sources, executor).join().finishCompile());
-            assertTrue(device.supportsInstanced(RenderPipelines.ENTITY_SHADOW, "shadow"));
+            var shadowPipeline = Objects.requireNonNull(TestPipelines.compile(device, RenderPipelines.entityShadow(null), sources, executor).join().finishCompile());
+            assertTrue(device.supportsInstanced(RenderPipelines.entityShadow(null), "shadow"));
             try (entityPipeline; particlePipeline; shadowPipeline;
                  var colorTex = device.createTexture("world-color", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 4, 4, 1, 1);
                  var depthTex = device.createTexture("world-depth", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.D32_FLOAT, 4, 4, 1, 1);
@@ -175,19 +176,19 @@ class NativeWorldFeaturesTest {
                     assertTrue(LucioraGpuDevice.recordInstancedGeometry(pass, "entity", modelOffset, 2, 80, new int[] {16, 18}, new int[] {0, 1}, new int[] {1, 1}, 2));
                 };
                 for (var outputDepth : List.of(otherDepthView, depthView)) {
-                    var target = RenderPassDescriptor.builder(() -> "model world").withColorAttachment(colorView).withDepthAttachment(outputDepth).build();
+                    var target = new TestRenderTarget(() -> "model world").withColorAttachment(colorView).withDepthAttachment(outputDepth).build();
                     device.recordWorldNode(target, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
                         try (var pass = device.openWorldStage(target)) {
                             models.accept(pass);
                         }
                     });
-                    encoder.copyTextureToBuffer(outputDepth.texture(), readback, outputDepth == otherDepthView ? 64 : 128, () -> {}, 0);
+                    encoder.copyTextureToBuffer(outputDepth.texture(), readback, outputDepth == otherDepthView ? 64 : 128, 0);
                 }
                 try (var transfer = device.createBuffer(() -> "interleaved upload", GpuBuffer.USAGE_COPY_DST, 2 << 20)) {
                     encoder.writeToBuffer(transfer.slice(), ByteBuffer.allocateDirect(2 << 20));
                     encoder.writeToTexture(whiteTex, whitePixel.duplicate(), 0, 0, 0, 0, 1, 1);
                 }
-                var particleTarget = RenderPassDescriptor.builder(() -> "particles").withColorAttachment(colorView).withDepthAttachment(depthView).build();
+                var particleTarget = new TestRenderTarget(() -> "particles").withColorAttachment(colorView).withDepthAttachment(depthView).build();
                 device.recordWorldNode(particleTarget, Map.of(), null, WorldFrameGraph.MAIN, () -> {
                     try (var pass = device.openWorldStage(particleTarget)) {
                         CommandTape tape = LucioraGpuDevice.activeTape(pass);
@@ -215,7 +216,7 @@ class NativeWorldFeaturesTest {
                         assertTrue(LucioraGpuDevice.recordInstancedGeometry(pass, "particle", particleOffset, 2, 56, new int[] {1}, new int[] {0}, new int[] {2}, 1));
                     }
                 });
-                encoder.copyTextureToBuffer(colorTex, readback, 0, () -> {}, 0);
+                encoder.copyTextureToBuffer(colorTex, readback, 0, 0);
                 try (var fence = encoder.createFence()) {
                     encoder.submit();
                     assertTrue(fence.awaitCompletion(-1));
@@ -240,7 +241,7 @@ class NativeWorldFeaturesTest {
                     assertEquals(0xFFFF0000, botLeft, "Expected blue particle in bottom-left");
                     assertEquals(0xFF00FFFF, botRight, "Expected yellow particle in bottom-right");
                 }
-                var shadowTarget = RenderPassDescriptor.builder(() -> "shadow").withColorAttachment(colorView).withDepthAttachment(depthView).build();
+                var shadowTarget = new TestRenderTarget(() -> "shadow").withColorAttachment(colorView).withDepthAttachment(depthView).build();
                 device.recordWorldNode(shadowTarget, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
                     try (var pass = device.openWorldStage(shadowTarget)) {
                         var tape = LucioraGpuDevice.activeTape(pass);
@@ -258,7 +259,7 @@ class NativeWorldFeaturesTest {
                                                                             new int[] {2}, new int[] {0}, new int[] {1}, 1));
                     }
                 });
-                encoder.copyTextureToBuffer(colorTex, readback, 0, () -> {}, 0);
+                encoder.copyTextureToBuffer(colorTex, readback, 0, 0);
                 try (var fence = encoder.createFence()) {
                     encoder.submit();
                     assertTrue(fence.awaitCompletion(-1));

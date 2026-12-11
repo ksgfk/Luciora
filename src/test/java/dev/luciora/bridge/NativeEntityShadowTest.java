@@ -3,18 +3,16 @@ package dev.luciora.bridge;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.RenderPass;
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
-import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.luciora.client.pipeline.WorldFrameGraph;
-import dev.luciora.client.pipeline.WorldOitCollector;
 import dev.luciora.client.pipeline.WorldRenderQueue;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.world.ParticleFastTrack;
@@ -29,9 +27,10 @@ import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
-import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.client.renderer.oit.OitRenderPassProvider;
+import java.util.function.Function;
+import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.client.renderer.oit.OitStage;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
@@ -119,13 +118,13 @@ class NativeEntityShadowTest {
 
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
-    void immediateAndInstancedShadowsMatchVanillaForwardAndWaveletOutputs(NativeEnvironment.Backend api) throws Exception {
+    void immediateAndInstancedShadowsMatchVanillaForwardAndBinnedOutputs(NativeEnvironment.Backend api) throws Exception {
         checkWorldStages(api, false);
     }
 
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
-    void immediateAndInstancedParticlesMatchVanillaForwardAndWaveletOutputs(NativeEnvironment.Backend api) throws Exception {
+    void immediateAndInstancedParticlesMatchVanillaForwardAndBinnedOutputs(NativeEnvironment.Backend api) throws Exception {
         checkWorldStages(api, true);
     }
 
@@ -160,10 +159,10 @@ class NativeEntityShadowTest {
             var encoder = device.createCommandEncoder();
             encoder.writeToTexture(white, ByteBuffer.allocateDirect(4).putInt(-1).flip(), 0, 0, 0, 0, 1, 1);
             var zero = new Vector4f(0);
-            var forwardPipeline = particle ? RenderPipelines.TRANSLUCENT_PARTICLE : RenderPipelines.ENTITY_SHADOW;
-            var oit = particle ? RenderPipelines.OIT_PARTICLE : RenderPipelines.OIT_ENTITY_SHADOW;
+            var forwardPipeline = particle ? SingleQuadParticle.Layer.TRANSLUCENT.pipelineProvider().apply(null) : RenderPipelines.entityShadow(null);
+            Function<OitStage, RenderPipeline> oit = particle ? SingleQuadParticle.Layer.TRANSLUCENT.pipelineProvider() : RenderPipelines::entityShadow;
             List<GpuTexture> outputs = List.of(color, bounds, coeff0, coeff1, accumulated);
-            var main = RenderPassDescriptor.builder(() -> "shadow world").withColorAttachment(colorView).withDepthAttachment(depthView).build();
+            var main = new TestRenderTarget(() -> "shadow world").withColorAttachment(colorView).withDepthAttachment(depthView).build();
             Consumer<RenderPass> defaults = pass -> {
                 pass.setUniform("Projection", projection);
                 pass.setUniform("DynamicTransforms", transforms);
@@ -172,7 +171,7 @@ class NativeEntityShadowTest {
                     pass.setUniform("Sampler2", whiteView, sampler);
                 pass.setUniform("Fog", fog);
             };
-            try (var forward = device.compilePipeline(forwardPipeline, sources, executor).join().finishCompile()) {
+            try (var forward = TestPipelines.compile(device, forwardPipeline, sources, executor).join().finishCompile()) {
                 assertTrue(device.supportsInstanced(forwardPipeline, particle ? "particle" : "shadow"));
                 device.recordWorldNode(main, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
                     try (var pass = device.openWorldStage(main)) {
@@ -186,59 +185,53 @@ class NativeEntityShadowTest {
             encoder.clearColorTexture(bounds, new Vector4f(-Float.MAX_VALUE, 0, 0, 0));
             // Include the extents of earlier geometry. This fragment falls halfway through the interval.
             encoder.clearColorTexture(culled, new Vector4f(-0.125f, 0.25f, 0.5f, 0));
-            encoder.clearColorTexture(coeff0, new Vector4f((float)Math.log(2), 0, 0, 0));
-            encoder.clearColorTexture(coeff1, zero);
+            encoder.clearColorTexture(coeff0, new Vector4f((float)Math.log(2)));
+            encoder.clearColorTexture(coeff1, new Vector4f((float)Math.log(2)));
             encoder.clearColorTexture(accumulated, zero);
             try (var helpers = new OffscreenOitWorld(device, true);
-                 var stage0 = device.compilePipeline(oit.depthBoundsPipeline(), sources, executor).join().finishCompile();
-                 var stage1 = device.compilePipeline(oit.transmittancePipeline(), sources, executor).join().finishCompile();
-                 var stage2 = device.compilePipeline(oit.accumulatePipeline(), sources, executor).join().finishCompile()) {
+                 var stage0 = TestPipelines.compile(device, oit.apply(OitStage.DEPTH_BOUNDS), sources, executor).join().finishCompile();
+                 var stage1 = TestPipelines.compile(device, oit.apply(OitStage.TRANSMITTANCE), sources, executor).join().finishCompile();
+                 var stage2 = TestPipelines.compile(device, oit.apply(OitStage.ACCUMULATE), sources, executor).join().finishCompile()) {
                 var programs = List.of(stage0, stage1, stage2);
-                var parameters = new OitRenderPassProvider.Parameters(boundsView, new GpuTextureView[] {coeff0View, coeff1View}, accumulatedView, depthView);
-                helpers.record(main, boundsView, culledView, coeff0, coeff1, accumulated, sampler, () -> {
-                    for (var stage : OitStage.values()) {
-                        try (var pass = WorldOitCollector.open(device, stage, parameters, defaults, sampler)) {
-                            WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass, stage);
-                            pass.setPipeline(programs.get(stage.ordinal()));
-                            drawBoth(pass, vertices, indices, particle);
-                        }
-                        if (stage == OitStage.DEPTH_BOUNDS)
-                            parameters.setDepthBoundsTargetView(culledView);
-                    }
+                helpers.record(main, boundsView, culledView, coeff0, coeff1, accumulated, sampler, (stage, pass) -> {
+                    defaults.accept(pass);
+                    WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass, stage);
+                    pass.setPipeline(programs.get(stage.ordinal()));
+                    drawBoth(pass, vertices, indices, particle);
                 });
             }
-            encoder.copyTextureToBuffer(bounds, readback, READBACK_STRIDE, () -> {}, 0);
+            encoder.copyTextureToBuffer(bounds, readback, READBACK_STRIDE, 0);
             for (int i : new int[] {0, 2, 3, 4})
-                encoder.copyTextureToBuffer(outputs.get(i), readback, i * READBACK_STRIDE, () -> {}, 0);
+                encoder.copyTextureToBuffer(outputs.get(i), readback, i * READBACK_STRIDE, 0);
             if (!particle) {
-                try (var compiled = device.compilePipeline(forwardPipeline, sources, Runnable::run).join().finishCompile()) {
-                    Consumer<RenderPass> orderedDraws = pass -> {
-                        pass.setPipeline(compiled);
-                        pass.setUniform("Projection", projection);
-                        pass.setUniform("DynamicTransforms", transforms);
-                        pass.setUniform("Sampler0", whiteView, sampler);
-                        pass.setUniform("Fog", fog);
-                        var tape = LucioraGpuDevice.activeTape(pass);
-                        long first = tape.reserveInstanceUpload(112, 8);
-                        WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass);
-                        drawShadowInstance(pass, first, tape.instanceUploadSlice(first, 56), 0x800000ff);
-                        pass.setVertexBuffer(0, vertices.slice());
-                        pass.setIndexBuffer(indices, IndexType.SHORT);
-                        pass.drawIndexed(6, 1, 0, 0, 0);
-                        drawShadowInstance(pass, first + 56, tape.instanceUploadSlice(first + 56, 56), 0x80ff0000);
-                    };
-                    for (var view : List.of(colorView, accumulatedView)) {
-                        var target = RenderPassDescriptor.builder(() -> "ordered shadows")
-                                         .withColorAttachment(view)
-                                         .withDepthAttachment(depthView)
-                                         .build();
+                Consumer<RenderPass> orderedDraws = pass -> {
+                    pass.setUniform("Projection", projection);
+                    pass.setUniform("DynamicTransforms", transforms);
+                    pass.setUniform("Sampler0", whiteView, sampler);
+                    pass.setUniform("Fog", fog);
+                    var tape = LucioraGpuDevice.activeTape(pass);
+                    long first = tape.reserveInstanceUpload(112, 8);
+                    WorldRenderQueue.TRANSLUCENT_BEFORE_TERRAIN.mark(pass);
+                    drawShadowInstance(pass, first, tape.instanceUploadSlice(first, 56), 0x800000ff);
+                    pass.setVertexBuffer(0, vertices.slice());
+                    pass.setIndexBuffer(indices, IndexType.SHORT);
+                    pass.drawIndexed(6, 1, 0, 0, 0);
+                    drawShadowInstance(pass, first + 56, tape.instanceUploadSlice(first + 56, 56), 0x80ff0000);
+                };
+                for (var view : List.of(colorView, accumulatedView)) {
+                    var target = new TestRenderTarget(() -> "ordered shadows")
+                                     .withColorAttachment(view)
+                                     .withDepthAttachment(depthView)
+                                     .build();
+                    try (var compiled = device.compilePipeline(forwardPipeline, target.layout().subpass(0), sources, Runnable::run).join().finishCompile()) {
                         device.recordWorldNode(target, Map.of(), null, WorldFrameGraph.CLEAR | WorldFrameGraph.MAIN, () -> {
                             try (var pass = device.openWorldStage(target)) {
+                                pass.setPipeline(compiled);
                                 orderedDraws.accept(pass);
                             }
                         });
-                        encoder.copyTextureToBuffer(view.texture(), readback, (view == colorView ? 5 : 6) * READBACK_STRIDE, () -> {}, 0);
                     }
+                    encoder.copyTextureToBuffer(view.texture(), readback, (view == colorView ? 5 : 6) * READBACK_STRIDE, 0);
                 }
             }
             try (var fence = encoder.createFence()) {
@@ -249,9 +242,10 @@ class NativeEntityShadowTest {
             float alpha = 128f / 255f;
             float[] forward = {64f / 255f * alpha, 128f / 255f * alpha, 192f / 255f * alpha, alpha};
             float absorption = (float)-Math.log(1 - alpha);
-            // At normalized depth 1/2, wavelet depth is 7/16 and the tree visits nodes 5, 2, 1.
-            float[] firstCoeffs = {(float)Math.log(2) + 9f / 16 * absorption, 7f / 16 * absorption, (float)Math.sqrt(2) / 16 * absorption, 0};
-            float[] lastCoeffs = {0, absorption / 8, 0, 0};
+            float background = (float)Math.log(2);
+            // A fragment halfway between bins 3 and 4 adds half its absorbance to bin 3.
+            float[] firstCoeffs = {background, background, background, background + absorption / 2};
+            float[] lastCoeffs = {background + absorption, background + absorption, background + absorption, background + absorption};
             // Removing this fragment's own contribution leaves the background optical depth log(2).
             float[] accum = {forward[0] / 2, forward[1] / 2, forward[2] / 2, alpha / 2};
             try (var mapped = readback.slice().map(true, false)) {
@@ -259,7 +253,7 @@ class NativeEntityShadowTest {
                 checkPixels(pixels, 0, GpuFormat.RGBA8_UNORM, forward, 1f / 255);
                 checkPixels(pixels, 1, GpuFormat.RGBA32_FLOAT, new float[] {-0.1875f, 0.1875f, 0.5f, 0}, 1e-6f);
                 checkPixels(pixels, 2, GpuFormat.RGBA16_FLOAT, firstCoeffs, 0.001f);
-                checkPixels(pixels, 3, GpuFormat.RGBA16_FLOAT, lastCoeffs, 0.0001f);
+                checkPixels(pixels, 3, GpuFormat.RGBA16_FLOAT, lastCoeffs, 0.001f);
                 checkPixels(pixels, 4, GpuFormat.RGBA16_FLOAT, accum, 0.0005f);
                 if (!particle) {
                     float middle = alpha * (1 - alpha), first = middle * (1 - alpha);

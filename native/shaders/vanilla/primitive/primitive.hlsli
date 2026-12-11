@@ -71,7 +71,7 @@ Pixel VSMain(PrimitiveVertex input) {
 [shader("pixel")]
 MC_PHASE_TARGET PSMain(Pixel input) MC_PHASE_SEMANTIC {
 #if EFFECT == WATER_MASK
-    return ColorModulator;
+    return input.position.zzzz;
 #elif EFFECT == LEASH
     return mcFoggedFragment(input, input.color);
 #elif EFFECT == COLOR_ONLY
@@ -80,7 +80,7 @@ MC_PHASE_TARGET PSMain(Pixel input) MC_PHASE_SEMANTIC {
 #elif EFFECT == LIGHTNING
 #if PHASE == TRANSMITTANCE
     discard;
-    return (OitCoefficients)0;
+    return (OitBins)0;
 #else
     float4 color = input.color * ColorModulator * (1 - mcFogValue(input.fogDistance));
     return mcFoggedFragment(input, color);

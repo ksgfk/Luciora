@@ -5,7 +5,6 @@ import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.buffers.TransientMemory;
 import com.mojang.renderpearl.api.commands.GpuFence;
 import com.mojang.renderpearl.api.commands.GpuQueryPool;
-import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.backend.api.CommandEncoderBackend;
@@ -30,8 +29,8 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
     private final ArrayDeque<CommandTape.Storage> freeStorage = new ArrayDeque<>(CommandTape.MAX_IDLE_ITEMS);
     private CommandTape tape;
     private LucioraRenderPassBackend activePass;
-    private WorldDrawCollector collector;
     private RenderPassDescriptor worldFrame;
+    private Map<? extends WorldFrameData.Attachment, GpuTexture> worldAttachments;
 
     LucioraCommandEncoderBackend(NativeRenderer renderer, long hostCoherentAtomSize) {
         this.renderer = renderer;
@@ -51,13 +50,12 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
                          int flags, Runnable stages) {
         tape.beginWorldNode(main, attachments, view, flags);
         worldFrame = main;
+        worldAttachments = attachments;
         try {
             stages.run();
             tape.finishWorldNode();
         } catch (RuntimeException | Error failure) {
             if (activePass != null) {
-                if (collector != null)
-                    collector.reset();
                 activePass.close();
                 activePass = null;
             }
@@ -65,6 +63,7 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
             throw failure;
         } finally {
             worldFrame = null;
+            worldAttachments = null;
         }
     }
 
@@ -123,12 +122,15 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
     public RenderPassBackend createRenderPass(RenderPassDescriptor descriptor) {
         if (activePass != null)
             throw new IllegalStateException("A render pass is already open");
-        if (tape.recordingWorldNode()) {
+        if (worldFrame != null && descriptor.attachments().stream().allMatch(attachment -> {
+            var texture = attachment.textureView().texture();
+            return worldFrame.attachments().stream().anyMatch(main -> main.textureView().texture() == texture) || worldAttachments.containsValue(texture);
+        })) {
             tape.beginWorldNodeStage();
         } else {
             tape.beginRaster(descriptor);
         }
-        activePass = recorder.open(tape, descriptor.renderArea());
+        activePass = recorder.open(tape, descriptor);
         return activePass;
     }
 
@@ -136,32 +138,12 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
         return worldFrame;
     }
 
-    RenderPass openWorldStage(LucioraGpuDeviceBackend device, RenderPass.RenderArea area) {
-        if (worldFrame == null || activePass != null)
-            throw new IllegalStateException("World stage requires an open world frame and a free encoder");
-        if (collector == null)
-            collector = new WorldDrawCollector(recorder, device);
-        var renderArea = area == null ? worldFrame.renderArea() : area;
-        tape.beginWorldNodeStage();
-        activePass = recorder.open(tape, renderArea);
-        collector.open(renderArea, () -> {
-            try {
-                tape.finishWorldNodeStage();
-            } finally {
-                collector.reset();
-                recorder.close();
-                activePass = null;
-            }
-        });
-        return collector;
-    }
-
     @Override
     public void submitRenderPass() {
         if (activePass == null)
             throw new IllegalStateException("No open render pass");
         try {
-            if (tape.recordingWorldNode())
+            if (tape.collectingWorldDraws())
                 tape.finishWorldNodeStage();
             else
                 tape.endRaster();
@@ -202,6 +184,12 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
     }
 
     @Override
+    public void clearStencilTexture(GpuTexture target, byte value) {
+        var texture = image(target);
+        for (int mip = 0; mip < texture.mipLevels(); ++mip)
+            tape.clearStencil(full(texture, mip), value);
+    }
+    @Override
     public void clearColorAndDepthTextures(GpuTexture color, Vector4fc clearColor, GpuTexture depth, double clearDepth) {
         tape.validateAttachment(full(image(color), 0), false);
         validateDepth(full(image(depth), 0), clearDepth);
@@ -213,16 +201,6 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
         tape.validateAttachment(region, true);
         if (!(depth >= 0 && depth <= 1))
             throw new IllegalArgumentException("Invalid depth clear value");
-    }
-
-    @Override
-    public void clearColorAndDepthTextures(GpuTexture color, Vector4fc value, GpuTexture depth, double clearDepth,
-                                           int x, int y, int width, int height, int mip) {
-        var colorRegion = new CommandTape.Region(image(color), mip, 0, x, y, width, height);
-        var depthRegion = new CommandTape.Region(image(depth), mip, 0, x, y, width, height);
-        validateDepth(depthRegion, clearDepth);
-        tape.clearColor(colorRegion, value.x(), value.y(), value.z(), value.w());
-        tape.clearDepth(depthRegion, (float)clearDepth);
     }
 
     @Override
@@ -264,13 +242,8 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
     }
 
     @Override
-    public void copyTextureToBuffer(GpuTexture source, GpuBuffer destination, long offset, Runnable callback, int mip) {
-        tape.textureToBuffer(full(image(source), mip), buffer(destination), offset, callback);
-    }
-
-    @Override
-    public void copyTextureToBuffer(GpuTexture source, GpuBuffer destination, long offset, Runnable callback, int mip, int x, int y, int width, int height) {
-        tape.textureToBuffer(new CommandTape.Region(image(source), mip, 0, x, y, width, height), buffer(destination), offset, callback);
+    public void copyTextureToBuffer(GpuTexture source, GpuBuffer destination, long offset, int mip, int x, int y, int width, int height) {
+        tape.textureToBuffer(new CommandTape.Region(image(source), mip, 0, x, y, width, height), buffer(destination), offset, null);
     }
 
     @Override

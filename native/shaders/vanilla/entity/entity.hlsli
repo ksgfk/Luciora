@@ -171,13 +171,13 @@ MC_PHASE_TARGET PSMain(EntityPixel input
                        ) MC_PHASE_SEMANTIC {
 #if defined(MC_OIT_ADDITIVE) && PHASE == TRANSMITTANCE
     discard;
-    return (OitCoefficients)0;
+    return (OitBins)0;
 #else
     float4 color = Sampler0.Sample(Sampler0State, input.base.uv);
 #ifdef MC_OIT_ADDITIVE
     color.a = min(0.99, color.a);
 #endif
-#if STYLE != SOLID && STYLE != SOLID_GLINT && STYLE != BANNER && STYLE != EYES
+#if STYLE != SOLID && STYLE != SOLID_GLINT && STYLE != BANNER
     if (color.a < 0.1) discard;
 #endif
 #if PER_FACE

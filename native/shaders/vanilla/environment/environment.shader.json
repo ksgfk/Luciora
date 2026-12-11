@@ -5,26 +5,26 @@
       "lightMode": "luciora:vanilla_forward",
       "source": "vanilla/environment/forward.hlsl",
       "minecraftVariants": {
-        "EFFECT=SKY": "SKY",
-        "EFFECT=BORDER": "WORLD_BORDER",
-        "EFFECT=PORTAL": "END_PORTAL",
-        "EFFECT=GATEWAY": "END_GATEWAY"
+        "EFFECT=SKY": "required:minecraft:pipeline/sky_disc",
+        "EFFECT=BORDER": "required:minecraft:pipeline/world_border",
+        "EFFECT=PORTAL": "required:minecraft:pipeline/end_portal",
+        "EFFECT=GATEWAY": "required:minecraft:pipeline/end_gateway"
       }
     },
     {
       "lightMode": "luciora:oit_bounds",
       "source": "vanilla/environment/bounds.hlsl",
-      "minecraftField": "OIT_WORLD_BORDER/DEPTH_BOUNDS"
+      "minecraftField": "required:minecraft:pipeline/oit_depth_bounds_world_border"
     },
     {
       "lightMode": "luciora:oit_transmittance",
       "source": "vanilla/environment/transmittance.hlsl",
-      "minecraftField": "OIT_WORLD_BORDER/TRANSMITTANCE"
+      "minecraftField": "required:minecraft:pipeline/oit_transmittance_world_border"
     },
     {
       "lightMode": "luciora:oit_accumulate",
       "source": "vanilla/environment/accumulate.hlsl",
-      "minecraftField": "OIT_WORLD_BORDER/ACCUMULATE"
+      "minecraftField": "required:minecraft:pipeline/oit_accumulate_world_border"
     }
   ],
   "minecraft": {

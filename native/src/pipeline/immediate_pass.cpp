@@ -346,7 +346,9 @@ void RasterPassPlan::Replay(
                         previous = name;
                     }
                 }
-                if (auto idx = command.Get<uint32_t>()) {
+                if (auto* viewport = command.Get<radray::Rect>()) {
+                    encoder.SetViewport({float(viewport->X), float(viewport->Y), float(viewport->Width), float(viewport->Height), 0, 1});
+                } else if (auto idx = command.Get<uint32_t>()) {
                     data.Queries->WriteInline(*encoder.GetCommandBuffer(), *idx);
                 } else if (auto* draw = command.Get<ImmediateDraw>()) {
                     if (!draw->Record(encoder, stateCache)) return false;

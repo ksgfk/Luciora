@@ -4,10 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
@@ -20,6 +19,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -58,9 +58,9 @@ class NativeFullscreenVariantsTest {
              var projection = NativeWorldFeaturesTest.makeUbo(device, 64, b -> b.putMat4f(new Matrix4f().translation(0, 0, 0.5f)));
              var lighting = NativeWorldFeaturesTest.makeUbo(device, 96, b -> b.putVec4(0.8f, 0.6f, 0.3f, 0.02f).putVec4(0.3f, 0.4f, 0, 0).putVec4(1, 0.7f, 0.2f, 0).putVec4(0.4f, 0.7f, 1, 0).putVec4(0.07f, 0.1f, 0.14f, 0).putVec4(0.9f, 0.2f, 0.4f, 0));
              var sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty())) {
-            var names = Set.of("BLIT_DEPTH", "BLIT_DEPTH_DURING_DEPTH_BOUNDS", "BLIT_DEPTH_BOUNDS", "INTEGRATE_DEPTH", "OIT_COMPOSITE", "OIT_DEPTH_BOUNDS_CULL", "LIGHTMAP");
+            var names = Set.of("TRACY_BLIT", "BLIT_DEPTH_BOUNDS", "INTEGRATE_DEPTH", "OIT_COMPOSITE", "OIT_DEPTH_BOUNDS_CULL", "LIGHTMAP");
             var seen = new HashSet<String>();
-            var images = Map.of("InSampler", incomingView, "DepthBoundsSampler", boundsView, "Sampler0", accumulatedView, "Coeff0", coeffView, "Coeff1", zeroView);
+            var images = Map.of("InSampler", incomingView, "DepthBoundsSampler", boundsView, "AccumulateSampler", accumulatedView, "Bins0", coeffView, "Bins1", zeroView);
             for (var entry : VanillaPipelineCatalog.create().entries()) {
                 String name = entry.names().getFirst();
                 if (names.contains(name)) {
@@ -76,7 +76,7 @@ class NativeFullscreenVariantsTest {
         var data = ByteBuffer.allocate(PIXELS * 4).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < PIXELS; ++i)
             data.putInt(rgba.applyAsInt(i % SIZE));
-        var texture = renderer.createTexture(SIZE, SIZE, 1, NativeTexture.Format.RGBA8);
+        var texture = renderer.createTexture(SIZE, SIZE, 1, 1, NativeTexture.Format.RGBA8, NativeTexture.ATTACHMENT);
         texture.upload(0, 0, 0, SIZE, SIZE, data.array());
         return texture;
     }
@@ -85,34 +85,41 @@ class NativeFullscreenVariantsTest {
                                 Map<String, GpuTextureView> images, GpuSampler sampler, GpuBuffer projection, GpuBuffer lightmap) {
         var fragment = pipeline.getShaders().get(ShaderType.FRAGMENT);
         boolean hasColor = !pipeline.getColorTargetStates().isEmpty(), hasDepth = pipeline.getDepthStencilState() != null;
-        var format = hasColor ? pipeline.getColorTargetStates().getFirst().format() : GpuFormat.RGBA8_UNORM;
+        var format = hasColor ? TestPipelines.subpass(pipeline).renderPassLayout().attachmentFormats().get(TestPipelines.subpass(pipeline).colorAttachments().getByte(0)) : GpuFormat.RGBA8_UNORM;
         int usage = GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC;
-        try (var glsl = new NativeRenderPearlTest.Sources(Map.of(ShaderType.FRAGMENT.idConverter().idToFile(fragment), vanilla.getShader(fragment, ShaderType.FRAGMENT) + "\n// reference\n"));
-             var reference = device.compilePipeline(pipeline, glsl, Runnable::run).join().finishCompile();
-             var baked = device.compilePipeline(pipeline, vanilla, Runnable::run).join().finishCompile();
+        try (var glsl = new NativeRenderPearlTest.Sources(Map.of(fragment.withPrefix("shaders/").withSuffix(ShaderType.FRAGMENT.getExtension()), vanilla.getShader(fragment, ShaderType.FRAGMENT) + "\n// reference\n"));
              var color = device.createTexture(name, usage, format, SIZE, SIZE, 1, 1); var colorView = device.createTextureView(color);
              var depth = device.createTexture(name, usage, GpuFormat.D32_FLOAT, SIZE, SIZE, 1, 1); var depthView = device.createTextureView(depth);
              var read = device.createBuffer(null, GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, STRIDE * 4)) {
-            assertNotNull(reference, name);
-            assertNotNull(baked, name);
             var encoder = device.createCommandEncoder();
+            var desc = new TestRenderTarget(() -> name);
+            if (hasColor)
+                desc.withColorAttachment(colorView, Optional.of(new Vector4f(0)));
+            if (hasDepth)
+                desc.withDepthAttachment(depthView, OptionalDouble.of(CLEAR_DEPTH));
+            var slots = TestPipelines.subpass(pipeline).inputAttachments();
+            var inputNames = List.of("DepthBoundsSampler", "AccumulateSampler", "Bins0", "Bins1");
+            for (int slot = 0; slot < slots.size(); ++slot)
+                if (slots.getByte(slot) >= 0)
+                    desc.withInputAttachment(slot, images.get(inputNames.get(slot)));
+            var target = desc.build();
             for (int lane = 0; lane < 2; ++lane) {
-                var desc = RenderPassDescriptor.builder(() -> name);
-                if (hasColor)
-                    desc.withColorAttachment(colorView, Optional.of(new Vector4f(0)));
-                if (hasDepth)
-                    desc.withDepthAttachment(depthView, OptionalDouble.of(CLEAR_DEPTH));
-                try (var pass = encoder.createRenderPass(desc.build())) {
-                    pass.setPipeline(lane == 0 ? reference : baked);
+                try (var program = device.compilePipeline(pipeline, target.layout().subpass(0), lane == 0 ? glsl : vanilla, Runnable::run).join().finishCompile();
+                     var pass = encoder.createRenderPass(target)) {
+                    assertNotNull(program, name);
+                    pass.setPipeline(program);
                     pass.setUniform("Projection", projection);
                     pass.setUniform("LightmapInfo", lightmap);
-                    images.forEach((key, view) -> pass.setUniform(key, view, sampler));
+                    pass.setUniform("InSampler", images.get("InSampler"), sampler);
+                    for (int slot = 0; slot < slots.size(); ++slot)
+                        if (slots.getByte(slot) >= 0)
+                            pass.setUniform(inputNames.get(slot), images.get(inputNames.get(slot)));
                     pass.draw(3, 1, 0, 0);
                 }
                 if (hasColor)
-                    encoder.copyTextureToBuffer(color, read, (2 * lane) * STRIDE, () -> {}, 0);
+                    encoder.copyTextureToBuffer(color, read, (2 * lane) * STRIDE, 0);
                 if (hasDepth)
-                    encoder.copyTextureToBuffer(depth, read, (2 * lane + 1) * STRIDE, () -> {}, 0);
+                    encoder.copyTextureToBuffer(depth, read, (2 * lane + 1) * STRIDE, 0);
             }
             try (var fence = encoder.createFence()) {
                 encoder.submit();
@@ -136,8 +143,7 @@ class NativeFullscreenVariantsTest {
                         wrote |= a != CLEAR_DEPTH;
                     }
                     float first = bytes.getFloat(STRIDE);
-                    if (name.startsWith("BLIT_DEPTH"))
-                        assertEquals(0, first);
+
                     if (name.equals("INTEGRATE_DEPTH") || name.equals("OIT_COMPOSITE"))
                         assertEquals(CLEAR_DEPTH, first);
                 }

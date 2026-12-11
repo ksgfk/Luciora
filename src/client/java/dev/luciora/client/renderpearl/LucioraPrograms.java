@@ -2,13 +2,14 @@ package dev.luciora.client.renderpearl;
 
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.BlendFactor;
 import com.mojang.renderpearl.api.pipeline.PolygonMode;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.pipeline.ShaderSource;
+import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import dev.luciora.bridge.NativeEnvironment;
@@ -31,19 +32,20 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.ShaderDefines;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.variant.DebugPrimitiveRenderPipelineVariant;
 import net.minecraft.resources.Identifier;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.util.shaderc.ShadercIncludeResult;
 import org.slf4j.LoggerFactory;
 final class LucioraPrograms {
     record Input(int location, String type) {}
-    record Resource(int group, int binding, String type, int sampler, String texelFormat) {}
+    record Resource(int group, int binding, String type, int sampler, String texelFormat, Integer inputAttachment) {}
     record InstancedProgram(String mode, String program, Map<String, Input> inputs, Map<String, Resource> resources, int pushBytes) {}
     record MaterialPass(String shader, String mode, long mask) {}
     record Program(String program, Map<String, Input> inputs, Map<String, Resource> resources, int pushBytes, InstancedProgram instanced, MaterialPass material) {}
-    record Route(int group, int binding, int sampler, UniformType type, GpuFormat format, int dimension, char sampleType, int formatIndex) {}
+    record Route(int group, int binding, int sampler, UniformType type, GpuFormat format, int dimension, char sampleType, int formatIndex, int inputAttachment) {}
     record InstancedPreparation(String mode, MaterialPass pass, String name, int[] words, List<Route> routes, List<String> uniforms, boolean logicalDrawIds) {}
     record Preparation(String name, int[] words, List<Route> routes, List<String> uniforms, NativeShaderPack pack, InstancedPreparation instanced,
                        ShaderOrigins.Kind origin, MaterialPass material) {}
@@ -108,7 +110,7 @@ final class LucioraPrograms {
         return "p_" + digest(String.join("\0", fields));
     }
 
-    Preparation prepare(RenderPipeline pipeline, ShaderSource source, ShaderPackReloader.Snapshot packs) {
+    Preparation prepare(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, ShaderSource source, ShaderPackReloader.Snapshot packs) {
         var stages = pipeline.getShaders();
         var defines = pipeline.getShaderDefines();
         var terrain = Identifier.parse("minecraft:core/terrain");
@@ -123,21 +125,21 @@ final class LucioraPrograms {
             var match = inputs.match(pipeline, source, vertex, fragment, variant);
             Program candidate = null;
             if (match != null) {
-                candidate = Objects.requireNonNull(programs.get(match.program()), "Missing program " + match.program());
+                candidate = inputs.translated(variant) ? null : Objects.requireNonNull(programs.get(match.program()), "Missing program " + match.program());
                 origin = match.origin();
             } else if (vertex != null && fragment != null) {
                 candidate = programs.get(key(vertex, fragment, defines));
             }
             if (candidate != null && acceptsCatalogTopology(candidate, pipeline)) {
                 try {
-                    return fromCatalog(pipeline, candidate, packs, origin);
+                    return fromCatalog(pipeline, subpass, candidate, packs, origin);
                 } catch (TexelFormatMismatch mismatch) {
                     // The same GLSL can require a different typed Buffer declaration in SPIR-V.
                 }
             }
             boolean resident = terrainFallback && defines.flags().contains("MULTIDRAW_TERRAIN");
             var external = cache.resolve(pipeline, source, vertex, fragment, resident);
-            var immediate = prepare(pipeline, external.program(), external.pack(), origin);
+            var immediate = prepare(pipeline, subpass, external.program(), external.pack(), origin);
             if (!resident)
                 return immediate;
             if (external.resident() == null) {
@@ -145,15 +147,15 @@ final class LucioraPrograms {
                     LoggerFactory.getLogger("luciora").warn("Using packaged resident terrain for unsupported push constants in {}", pipeline.getLocation());
                 return immediate;
             }
-            var adapted = prepare(pipeline, external.resident(), external.pack(), origin);
+            var adapted = prepare(pipeline, subpass, external.resident(), external.pack(), origin);
             var companion = new InstancedPreparation("terrain", adapted.material(), adapted.name(), adapted.words(), adapted.routes(), adapted.uniforms(),
                                                      external.resident().inputs().containsKey(GlslTranslator.LOGICAL_DRAW));
             return new Preparation(immediate.name(), immediate.words(), immediate.routes(), immediate.uniforms(), immediate.pack(), companion, origin, immediate.material());
         } catch (IllegalArgumentException | IllegalStateException | UncheckedIOException error) {
-            if (terrainFallback) {
+            if (terrainFallback && programs.containsKey(variant.program())) {
                 if (warnedTerrain.compareAndSet(false, true))
                     LoggerFactory.getLogger("luciora").warn("Using packaged terrain shader after override failed for {}", pipeline.getLocation(), error);
-                return fromCatalog(pipeline, Objects.requireNonNull(programs.get(variant.program())), builtinPacks, ShaderOrigins.Kind.OVERRIDDEN_VANILLA);
+                return fromCatalog(pipeline, subpass, Objects.requireNonNull(programs.get(variant.program())), builtinPacks, ShaderOrigins.Kind.OVERRIDDEN_VANILLA);
             }
             throw error;
         }
@@ -164,10 +166,10 @@ final class LucioraPrograms {
         boolean pointVariant = candidate.material().shader().equals("luciora:strokes") && candidate.program().equals("STROKE=POINT");
         if (points != pointVariant)
             return false;
-        return !points || GlslTranslator.pointLayout(pipeline).equals(GlslTranslator.pointLayout(RenderPipelines.DEBUG_POINTS));
+        return !points || GlslTranslator.pointLayout(pipeline).equals(GlslTranslator.pointLayout(RenderPipelines.debugPrimitive(new RenderPipelines.DebugPrimitiveParameters(DebugPrimitiveRenderPipelineVariant.POINTS, null))));
     }
 
-    private Preparation fromCatalog(RenderPipeline pipeline, Program program, ShaderPackReloader.Snapshot packs, ShaderOrigins.Kind origin) {
+    private Preparation fromCatalog(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, Program program, ShaderPackReloader.Snapshot packs, ShaderOrigins.Kind origin) {
         var pass = program.material();
         var pack = packs.shaders().get(pass.shader());
         if (pack == null)
@@ -186,10 +188,10 @@ final class LucioraPrograms {
             }
         }
         var active = new Program(program.program(), routes.inputs(), routes.resources(), routes.pushBytes(), instanced, pass);
-        return prepare(pipeline, active, pack, origin);
+        return prepare(pipeline, subpass, active, pack, origin);
     }
 
-    private static Preparation prepare(RenderPipeline pipeline, Program program, NativeShaderPack pack, ShaderOrigins.Kind origin) {
+    private static Preparation prepare(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, Program program, NativeShaderPack pack, ShaderOrigins.Kind origin) {
         if (program.pushBytes() > pipeline.pushConstantSize())
             throw new IllegalArgumentException("Push constant range exceeds pipeline layout");
         var declared = BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts());
@@ -207,12 +209,22 @@ final class LucioraPrograms {
         var used = HashSet.<String>newHashSet(program.inputs().size());
         boolean adaptedTerrain = GlslTranslator.COMPAT_MODE.equals(program.material().mode()) && program.material().mask() == GlslTranslator.RESIDENT_MASK;
         var logical = adaptedTerrain ? program.inputs().get(GlslTranslator.LOGICAL_DRAW) : null;
-        for (int slot = 0; slot < formats.size(); ++slot) {
+        if (adaptedTerrain) {
+            bindings.addElements(0, new int[]{0, 28, 0, 1, logical == null ? 16 : 32, 1});
+            for (var element : RESIDENT_ATTRIBUTES) {
+                var input = program.inputs().get(element.name());
+                if (input == null)
+                    continue;
+                used.add(element.name());
+                attributes.addElements(attributes.size(), new int[]{element.slot(), input.location(), element.offset(), vertexFormat(element.format(), input.type())});
+            }
+        }
+        for (int slot = 0; !adaptedTerrain && slot < formats.size(); ++slot) {
             var format = formats.get(slot);
             if (format == null)
                 continue;
             bindings.add(slot);
-            bindings.add(slot == 1 && logical != null ? 32 : format.getVertexSize());
+            bindings.add(format.getVertexSize());
             bindings.add(format.getStepRate());
             for (var element : format.getElements()) {
                 var input = program.inputs().get(element.name());
@@ -220,10 +232,7 @@ final class LucioraPrograms {
                     continue;
                 if (!used.add(element.name()))
                     throw new IllegalArgumentException("Duplicate active vertex element " + element.name());
-                var formatForInput = element.format();
-                if (adaptedTerrain && element.name().equals("ChunkVisibility"))
-                    formatForInput = GpuFormat.R32_UINT;
-                int value = vertexFormat(formatForInput, input.type());
+                int value = vertexFormat(element.format(), input.type());
                 attributes.add(slot);
                 attributes.add(input.location());
                 attributes.add(element.offset());
@@ -243,10 +252,10 @@ final class LucioraPrograms {
             bindings.clear();
             attributes.clear();
         }
-        int[] words = encodeStateWords(pipeline, bindings, attributes);
+        int[] words = encodeStateWords(pipeline, subpass, bindings, attributes);
         InstancedPreparation instanced = null;
         if (origin == ShaderOrigins.Kind.VANILLA && program.instanced() != null && pipeline.getPrimitiveTopology() == PrimitiveTopology.QUADS) {
-            instanced = prepareInstanced(pipeline, declared, program.instanced(), program.material());
+            instanced = prepareInstanced(pipeline, subpass, declared, program.instanced(), program.material());
         }
         return new Preparation(program.program(), words, List.copyOf(routes), List.copyOf(names), pack, instanced, origin, program.material());
     }
@@ -269,6 +278,8 @@ final class LucioraPrograms {
                 case "samplerBuffer" -> UniformType.TEXEL_BUFFER;
                 default -> throw new IllegalArgumentException("Unsupported shader resource type " + r.type());
             };
+            if (r.inputAttachment() != null && shape.equals("sampler2D"))
+                type = UniformType.INPUT_ATTACHMENT;
             if (uniform.type() != type)
                 throw new IllegalArgumentException("Resource type mismatch for " + entry.getKey());
             if (type == UniformType.TEXEL_BUFFER) {
@@ -277,13 +288,21 @@ final class LucioraPrograms {
                     throw new TexelFormatMismatch(uniform.name());
             }
             names.add(uniform.name());
-            routes.add(new Route(r.group(), r.binding(), type == UniformType.COMBINED_IMAGE_SAMPLER ? r.sampler() : -1, type,
+            routes.add(new Route(r.group(), r.binding(), type == UniformType.COMBINED_IMAGE_SAMPLER || type == UniformType.INPUT_ATTACHMENT ? r.sampler() : -1, type,
                                  uniform.gpuFormat(), (shape.startsWith("samplerCube") ? 2 : 0) | (shape.endsWith("Array") ? 1 : 0),
-                                 r.type().charAt(0), type == UniformType.TEXEL_BUFFER ? NativeTexture.Format.from(uniform.gpuFormat()).ordinal() : -1));
+                                 r.type().charAt(0), type == UniformType.TEXEL_BUFFER ? NativeTexture.Format.from(uniform.gpuFormat()).ordinal() : -1,
+                                 r.inputAttachment() == null ? -1 : r.inputAttachment()));
         }
     }
 
     private record InstancedAttr(int slot, String name, int offset, GpuFormat format) {}
+    private static final List<InstancedAttr> RESIDENT_ATTRIBUTES = List.of(
+        new InstancedAttr(0, "Position", 0, GpuFormat.RGB32_FLOAT),
+        new InstancedAttr(0, "Color", 12, GpuFormat.RGBA8_UNORM),
+        new InstancedAttr(0, "UV0", 16, GpuFormat.RG32_FLOAT),
+        new InstancedAttr(0, "UV2", 24, GpuFormat.RG16_SINT),
+        new InstancedAttr(1, "ChunkPosition", 0, GpuFormat.RGB32_SINT),
+        new InstancedAttr(1, "ChunkVisibility", 12, GpuFormat.R32_UINT));
     private static final List<InstancedAttr> ENTITY_INSTANCED_ATTRS = List.of(
         new InstancedAttr(0, "LocalPos", 0, GpuFormat.RGB32_FLOAT),
         new InstancedAttr(0, "UV0", 12, GpuFormat.RG32_FLOAT),
@@ -314,7 +333,7 @@ final class LucioraPrograms {
         new InstancedAttr(1, "InstV1", 48, GpuFormat.R32_FLOAT),
         new InstancedAttr(1, "InstColor", 52, GpuFormat.RGBA8_UNORM));
 
-    private static InstancedPreparation prepareInstanced(RenderPipeline pipeline, List<BindGroupLayout.UniformDescription> declared, InstancedProgram inst, MaterialPass pass) {
+    private static InstancedPreparation prepareInstanced(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, List<BindGroupLayout.UniformDescription> declared, InstancedProgram inst, MaterialPass pass) {
         if (inst.pushBytes() > pipeline.pushConstantSize())
             return null;
         int stride0, stride1;
@@ -350,17 +369,17 @@ final class LucioraPrograms {
         }
         if (attributes.size() / 4 != inst.inputs().size())
             throw new IllegalArgumentException("Missing active instanced vertex input for " + inst.program());
-        return new InstancedPreparation(inst.mode(), pass, inst.program(), encodeStateWords(pipeline, bindings, attributes), List.copyOf(routes), List.copyOf(names), false);
+        return new InstancedPreparation(inst.mode(), pass, inst.program(), encodeStateWords(pipeline, subpass, bindings, attributes), List.copyOf(routes), List.copyOf(names), false);
     }
 
-    private static int[] encodeStateWords(RenderPipeline pipeline, IntList bindings, IntList attributes) {
+    private static int[] encodeStateWords(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, IntList bindings, IntList attributes) {
         int topology = switch (pipeline.getPrimitiveTopology()) {
             case DEBUG_LINES -> 1;
             case DEBUG_LINE_STRIP -> 2;
             case TRIANGLE_STRIP -> 3;
             default -> 0;
         };
-        var depth = pipeline.getDepthStencilState();
+        var depth = subpass.depthStencilAttachment() < 0 ? null : pipeline.getDepthStencilState();
         int compare = depth == null ? 8 : switch (depth.depthTest()) {
             case NEVER_PASS -> 0;
             case LESS_THAN -> 1;
@@ -388,11 +407,12 @@ final class LucioraPrograms {
         offset += bindings.size();
         attributes.getElements(0, words, offset, attributes.size());
         offset += attributes.size();
-        for (var color : colors) {
+        for (int slot = 0; slot < colors.size(); slot++) {
+            var color = colors.get(slot);
             if (color == null)
                 throw new IllegalArgumentException("Unbound color target slot");
             var blend = color.blendFunction().orElse(null);
-            words[offset++] = NativeTexture.Format.from(color.format()).ordinal();
+            words[offset++] = NativeTexture.Format.from(subpass.renderPassLayout().attachmentFormats().get(subpass.colorAttachments().getByte(slot))).ordinal();
             words[offset++] = color.writeMask();
             words[offset++] = blend == null ? 0 : 1;
             if (blend == null)

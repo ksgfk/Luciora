@@ -162,7 +162,7 @@ class NativeSurfaceFailureTest {
              var scratch = Arena.ofConfined(); var window = new NativeWindowSurfaceTest.Window()) {
             var d = new Driver(scratch, payload.libraryPath());
             try (var runtime = env.createRuntime(d.bindings); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
-                 var device = new LucioraGpuDevice(runtime, renderer, true, directory); var surface = device.createSurface(window.handle, () -> window.iconified);
+                 var device = new LucioraGpuDevice(runtime, renderer, true, directory); var surface = device.createSurface(window.handle, () -> window.iconified, device.getDeviceInfo().features().dxgiSurface());
                  var texture = device.createTexture("output", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 8, 4, 1, 1);
                  var view = device.createTextureView(texture)) {
                 var encoder = device.createCommandEncoder();
@@ -333,8 +333,8 @@ class NativeSurfaceFailureTest {
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
              var window = new NativeWindowSurfaceTest.Window(); var device = new LucioraGpuDevice(runtime, renderer, true);
-             var old = device.createSurface(window.handle, () -> false);
-             var replacement = device.createSurface(window.handle, () -> false);
+             var old = device.createSurface(window.handle, () -> false, device.getDeviceInfo().features().dxgiSurface());
+             var replacement = device.createSurface(window.handle, () -> false, device.getDeviceInfo().features().dxgiSurface());
              var source = device.createTexture("source", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 4, 2, 1, 1);
              var view = device.createTextureView(source)) {
             var encoder = device.createCommandEncoder();
@@ -372,7 +372,7 @@ class NativeSurfaceFailureTest {
                 d.failBeforeSubmit = d.loseOnWait = false;
                 try (var runtime = env.createRuntime(d.bindings); var renderer = runtime.createRenderer(NativeTestSupport.shaders(), NativeTestSupport.submissionMode());
                      var device = new LucioraGpuDevice(runtime, renderer, true);
-                     var surface = device.createSurface(window.handle, () -> false);
+                     var surface = device.createSurface(window.handle, () -> false, device.getDeviceInfo().features().dxgiSurface());
                      var texture = device.createTexture("display", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 8, 4, 1, 1);
                      var view = device.createTextureView(texture)) {
                     surface.configure(CONFIG);
@@ -381,7 +381,7 @@ class NativeSurfaceFailureTest {
                         oldBatch.submit(); // Keep the result unpublished until the explicit wait below.
                         surface.acquireNextTexture();
                         // An unconfigured frontend shares the device without owning its native swapchain.
-                        try (var unused = device.createSurface(window.handle, () -> false)) {
+                        try (var unused = device.createSurface(window.handle, () -> false, device.getDeviceInfo().features().dxgiSurface())) {
                             assertFalse(unused.isAcquired());
                         }
                         if (fault == 3) {

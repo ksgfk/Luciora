@@ -1,226 +1,114 @@
 {
   "chains": {
-    "minecraft:blur": "e7a9d290f7d6b8fd1dfc8ea0b8abfb77a781e4f863548baa0bfef69ae07d5451",
-    "minecraft:creeper": "e466bc36adcb280eb242472e7e7d9f0e55ce4e886d2121afb82bd485a3c048f2",
-    "minecraft:entity_outline": "8bb93249410b81b6b460fa2be2fdd317760f8c4481adc30c3d0220fb735d8683",
-    "minecraft:invert": "4688ae05ae9ad3c2a2873ba281c2bf88e94c3546b0dc516dff8f5c2fb5f2c139",
-    "minecraft:spider": "3128a61b7ab748c738e99d177c12594667d2cf7463967ded493a94082476a910"
+    "minecraft:blur": "42eba81c4b007d43b5dce0c42532282ac9a4c12af2d159d3897cc9ca325da434",
+    "minecraft:creeper": "0eb3fae7071cfdc7fec428be987fab7ceb21a8f9535bc3ab647f79f22ea48e36",
+    "minecraft:entity_outline": "a52b8bc61a233235134f29f825405df92d8d129b7314e1227f30635602230fdf",
+    "minecraft:invert": "9426ac09a0866aaeeafc02af790e01c9e44759503f4d1eb26a665541252dd094",
+    "minecraft:spider": "8b1c34ca6d0a9ed87f6ce9ab5cb50d022fadcd242c4f293c614ceb5a0d6ad009"
   },
   "fields": [
     "ANIMATE_SPRITE_BLIT",
     "ANIMATE_SPRITE_INTERPOLATE",
-    "ARMOR_CUTOUT_NO_CULL",
-    "ARMOR_CUTOUT_NO_CULL_GLINT",
-    "ARMOR_DECAL_CUTOUT_NO_CULL",
-    "BANNER_PATTERN",
-    "BEACON_BEAM_OPAQUE",
-    "BEACON_BEAM_TRANSLUCENT",
-    "BLIT_DEPTH",
     "BLIT_DEPTH_BOUNDS",
-    "BLIT_DEPTH_DURING_DEPTH_BOUNDS",
-    "BLOCK_SCREEN_EFFECT",
-    "BREEZE_WIND",
-    "CELESTIAL",
-    "CLOUDS",
-    "CROSSHAIR",
-    "CRUMBLING",
-    "CUTOUT_BLOCK",
-    "CUTOUT_TERRAIN",
-    "CUTOUT_TERRAIN_MULTIDRAW",
-    "DEBUG_FILLED_BOX",
-    "DEBUG_POINTS",
-    "DEBUG_QUADS",
-    "DEBUG_TRIANGLE_FAN",
-    "DRAGON_RAYS",
-    "END_CRYSTAL_BEAM",
-    "END_GATEWAY",
-    "END_PORTAL",
-    "END_SKY",
-    "ENERGY_SWIRL",
-    "ENTITY_CUTOUT",
-    "ENTITY_CUTOUT_CULL",
-    "ENTITY_CUTOUT_DISSOLVE",
-    "ENTITY_CUTOUT_Z_OFFSET",
+    "BLIT_SKY",
     "ENTITY_OUTLINE_BLIT",
-    "ENTITY_SHADOW",
-    "ENTITY_SOLID",
-    "ENTITY_SOLID_GLINT",
-    "ENTITY_SOLID_Z_OFFSET_FORWARD",
-    "ENTITY_TRANSLUCENT",
-    "ENTITY_TRANSLUCENT_CULL",
-    "ENTITY_TRANSLUCENT_EMISSIVE",
-    "EYES",
-    "FIRE_SCREEN_EFFECT",
-    "FLAT_CLOUDS",
     "GLINT",
-    "GUI",
-    "GUI_INVERT",
-    "GUI_NAUSEA_OVERLAY",
-    "GUI_OPAQUE_TEXTURED_BACKGROUND",
-    "GUI_TEXT",
-    "GUI_TEXTURED",
-    "GUI_TEXTURED_PREMULTIPLIED_ALPHA",
-    "GUI_TEXT_GRAYSCALE",
-    "GUI_TEXT_HIGHLIGHT",
     "INTEGRATE_DEPTH",
-    "ITEM_CUTOUT",
-    "ITEM_CUTOUT_GLINT",
-    "ITEM_CUTOUT_GLINT_SPECIAL",
-    "ITEM_TRANSLUCENT",
-    "ITEM_TRANSLUCENT_GLINT",
-    "ITEM_TRANSLUCENT_GLINT_SPECIAL",
     "LEASH",
     "LIGHTMAP",
-    "LIGHTNING",
-    "LINES",
-    "LINES_DEPTH_BIAS",
-    "LINES_TRANSLUCENT",
-    "LINES_TRANSLUCENT_NO_DEPTH_WRITE",
-    "MOJANG_LOGO",
-    "OIT_BEACON_BEAM",
-    "OIT_BREEZE_WIND",
-    "OIT_CLOUDS",
     "OIT_COMPOSITE",
-    "OIT_CRUMBLING",
-    "OIT_DEBUG_FILLED_BOX",
-    "OIT_DEBUG_POINTS",
-    "OIT_DEBUG_QUADS",
-    "OIT_DEBUG_TRIANGLE_FAN",
     "OIT_DEPTH_BOUNDS_CULL",
-    "OIT_DRAGON_RAYS",
-    "OIT_ENERGY_SWIRL",
-    "OIT_ENTITY",
-    "OIT_ENTITY_CULL",
-    "OIT_ENTITY_EMISSIVE",
-    "OIT_ENTITY_SHADOW",
-    "OIT_EYES",
-    "OIT_FLAT_CLOUDS",
-    "OIT_ITEM",
-    "OIT_ITEM_GLINT",
-    "OIT_ITEM_GLINT_SPECIAL",
-    "OIT_LIGHTNING",
-    "OIT_LINES_TRANSLUCENT",
-    "OIT_PARTICLE",
-    "OIT_TERRAIN",
-    "OIT_TERRAIN_MULTIDRAW",
-    "OIT_TEXT",
-    "OIT_TEXT_GRAYSCALE",
-    "OIT_TEXT_GRAYSCALE_POLYGON_OFFSET",
-    "OIT_TEXT_POLYGON_OFFSET",
-    "OIT_TRANSLUCENT_BLOCK",
-    "OIT_WATER_MASK",
-    "OIT_WEATHER",
-    "OIT_WORLD_BORDER",
-    "OPAQUE_PARTICLE",
     "OUTLINE_CULL",
     "OUTLINE_NO_CULL",
     "PANORAMA",
-    "SECONDARY_BLOCK_OUTLINE",
-    "SKY",
-    "SOLID_BLOCK",
-    "SOLID_TERRAIN",
-    "SOLID_TERRAIN_MULTIDRAW",
-    "STARS",
-    "SUNRISE_SUNSET",
-    "TEXT",
-    "TEXT_GRAYSCALE",
-    "TEXT_GRAYSCALE_POLYGON_OFFSET",
-    "TEXT_GRAYSCALE_SEE_THROUGH",
-    "TEXT_POLYGON_OFFSET",
-    "TEXT_SEE_THROUGH",
+    "SCREEN_EFFECT",
     "TRACY_BLIT",
-    "TRANSLUCENT_BLOCK",
-    "TRANSLUCENT_PARTICLE",
-    "TRANSLUCENT_TERRAIN",
-    "TRANSLUCENT_TERRAIN_MULTIDRAW",
-    "VIGNETTE",
-    "WATER_MASK",
-    "WEATHER",
-    "WIREFRAME",
-    "WIREFRAME_MULTIDRAW",
-    "WOLF_ARMOR_CRACKS",
-    "WORLD_BORDER"
+    "WATER_MASK"
   ],
   "files": {
     "minecraft:shaders/core/animate_sprite.vsh": "0475cc3b1906af35371bbbf6f4f808eda8f8eacc0df6c56d24f3354eed6fdb3b",
     "minecraft:shaders/core/animate_sprite_blit.fsh": "55d0d883bd6506054e0a037902ded6df7139382d4bfe69b7911772b5700b7ae3",
     "minecraft:shaders/core/animate_sprite_interpolate.fsh": "307561a222112dfb7046cb4f8191dc812f3982b6a5e61676dbb9032e2e2d0af8",
-    "minecraft:shaders/core/blit_depth.fsh": "9250fd8bb71bed7e031c79e6813dec675747f1af917077a3ce1149cf5c3e78d7",
+    "minecraft:shaders/core/blit_clouds.fsh": "f7aca971e0e8853356b6ded4c551d70ae9df35899a831ccc47b2403bd0caaec7",
+    "minecraft:shaders/core/blit_depth_bounds.fsh": "7bb7c02c55820d5813b9aec751f2e7d42d73a2d097a4a99aeebf602a3bb09eef",
     "minecraft:shaders/core/blit_screen.fsh": "8d01499c27529b99c95d1fc9f2e5e319ccc144c03992b37745e785e8a91e0e25",
-    "minecraft:shaders/core/block.fsh": "bb8c8bbbae9227219e68ea3f0dab4ef6586c1dd4f745cab16c635c1553ed2ca9",
+    "minecraft:shaders/core/block.fsh": "56f546f1f37ba25e8b8eed97e751c139e400b28db9d1800bb6ded8f17d2283ea",
     "minecraft:shaders/core/block.vsh": "3c2508a469916fa10c37d1e368b7de8e7505e289bb87c2134aaaf5fed992a9ea",
-    "minecraft:shaders/core/clouds.fsh": "98ed038991d16691b4fda45a82436025fa54d90f11840dd6ce42b8359bf76588",
+    "minecraft:shaders/core/clouds.fsh": "cea89b8492063b7170dbc3a325c8172e5228308718706f8350a02aaf2c9dc4d5",
     "minecraft:shaders/core/clouds.vsh": "8bdfe295d20d11c9c8136ecc4b0269ddf28e8ce2423b019b4f121feb9704f234",
     "minecraft:shaders/core/debug_point.vsh": "d542e1c7437181c6b27dd59cc40b7605b4aaf8e4db52edb2ee8e6a4707a92b29",
-    "minecraft:shaders/core/entity.fsh": "b349430785b693e8635765b7804034e28c3e6ec0e91f21fb9c224b4e226a90fa",
+    "minecraft:shaders/core/entity.fsh": "ae809208546a75eaf97a2ff3dcf329328b1f4a561cc5de4d156d33402a7cb390",
     "minecraft:shaders/core/entity.vsh": "17d9e367130a9e7350487fb476e2ccf90e0e43dda46361cb29d445c5e8aa2f93",
     "minecraft:shaders/core/glint.fsh": "c15e7d6f86435de757a759a9863b015cd538597f8f00ba6807d70c70a312f942",
     "minecraft:shaders/core/glint.vsh": "9e596caa95db73e4f03ba18c6c192ea3cadd061eabc1ab450ab7990e9fee5e82",
-    "minecraft:shaders/core/gui.fsh": "b018346d9e12b110a59e4d125fcbbf196fbfa65e54d3ddb6992e9b10689dd1ac",
-    "minecraft:shaders/core/gui.vsh": "d9f887f8f5019ac4dbfcc04693d28827eacf57dcd940451fd7e2e8d5032d693b",
+    "minecraft:shaders/core/gui.fsh": "badb094374500b4dd9fbd64907dd1dffe7546ff4737e8226217a4d7e76651eea",
+    "minecraft:shaders/core/gui.vsh": "5b293a25c66ec134caed9cacb6c2c6e9272078cb6f83d0aad0624cb36b20b143",
     "minecraft:shaders/core/integrate_depth.fsh": "f41fa0c5b0fbfec75ba19350ab13464ebcb569c61aa54d49100f04bc59bf3bb5",
-    "minecraft:shaders/core/item.fsh": "fe75ae09610add034d2578dff26ad4e95e75625253d7f7275d076da15ecc92c4",
+    "minecraft:shaders/core/item.fsh": "414d575e300854505ce79176f02c3274d946bd8979cc3d13409ec5e890d92dc0",
     "minecraft:shaders/core/item.vsh": "e93b1d107401135ba2c9f709f381a7d78a98321c64cc1bebddd6bfd7ef9306ef",
     "minecraft:shaders/core/lightmap.fsh": "360d9dd915b69682e56636b0e1b1d8da2bd5fea315bd081e12117de12600c928",
-    "minecraft:shaders/core/oit_composite.fsh": "c58f1d9953aeb26d79deaef9c21bb82d522a386a02d48f0953dfb938459f97ff",
-    "minecraft:shaders/core/oit_depth_bounds_cull.fsh": "c5866e8104be7d82e292a4366efeec0958272646143e505990cb27ba2f22511d",
+    "minecraft:shaders/core/oit_composite.fsh": "b23a45a2aa63b857479f6aa8d12a0e48c532542210c9b033a2b7c292fb123f60",
+    "minecraft:shaders/core/oit_depth_bounds_cull.fsh": "c8d1fe00820df51330bc22e817dc418e06f889668a3829b9a1ce70e828aeba6b",
     "minecraft:shaders/core/panorama.fsh": "98b484be8e7be0c987911baccf6b451dc9bc8a481a49c7d3071246151839f9f1",
     "minecraft:shaders/core/panorama.vsh": "07790aab24e9c98bb8f5d34aee979e0622a090561a18598f7efb16c3033ca3f8",
-    "minecraft:shaders/core/particle.fsh": "8a5bfb706fea404b739edb982bd3eeabbd7d64fd2c75987f0ef5021d16f1ee1c",
-    "minecraft:shaders/core/particle.vsh": "ac1752f8f4020d484c8529a59868949fb4f64fff522a61a5b88dc1f7bd8adb5d",
+    "minecraft:shaders/core/particle.fsh": "781df325b4421b3f8f6fbeabc11fa02a537b5410c172e3e88c9fb9ec31d1243f",
+    "minecraft:shaders/core/particle.vsh": "8d4ceb7c104f6f9c660c6ecade57e5651959640a0e9ed3617832f136fd5ebdc0",
     "minecraft:shaders/core/position_color.fsh": "9bb40dbfd5ea3f1d3a9f65f68c7f042dede1233481093c62506780a9e9d01ab8",
     "minecraft:shaders/core/position_color.vsh": "5b293a25c66ec134caed9cacb6c2c6e9272078cb6f83d0aad0624cb36b20b143",
     "minecraft:shaders/core/position_tex.fsh": "33d26139d3b29a9e5cda59733da4d427875081560cd8b27b5d896107a70dc2e1",
     "minecraft:shaders/core/position_tex.vsh": "38035f5c225f5d2a1feebbd16c4c2204379ebd555e44306c6481e19a81061761",
-    "minecraft:shaders/core/position_tex_color.fsh": "598daa2518ddc018438107cd7e2eb0375b4c083f5c00152662b03c5e0ac8b7ff",
-    "minecraft:shaders/core/position_tex_color.vsh": "98df7a3e71c56e710e3957015c22501524f9cf6a8ce92bbca5f46b901e25ff6d",
-    "minecraft:shaders/core/rendertype_beacon_beam.fsh": "91c0c0238bdd6a8fe1fc178e9d05a8730905087a6095e45ed5efd218de9c38a1",
+    "minecraft:shaders/core/position_tex_color.fsh": "8b45700fde8fccd1d93e094c71e229201114097ab71eada9e786efbe88da9fa4",
+    "minecraft:shaders/core/position_tex_color.vsh": "e41058a6f020e3dceebea807421d7085ca13e56b07c7d80d66e7f0e41a7ba486",
+    "minecraft:shaders/core/rendertype_beacon_beam.fsh": "a23e504bf0037704fbffe31e0ada31f7614bde3efe74679707d912ca920ff04d",
     "minecraft:shaders/core/rendertype_beacon_beam.vsh": "3d97af0e3c4c0844b11363f578558758281e208daca44d7171dbbbba7da11de8",
-    "minecraft:shaders/core/rendertype_crumbling.fsh": "348aaa9390841fed7f0778bcd1ac3c7389a6bc772abfff42496b862c5b7ab718",
+    "minecraft:shaders/core/rendertype_crumbling.fsh": "45ea90a9f316774166aa7a9da270353fb42e47cd6b4f943f72b775716e278e4b",
     "minecraft:shaders/core/rendertype_crumbling.vsh": "6a3b7ead5eea3db57b7ebfeaedfe185d0853bee577b28daca0b8cb60fe358963",
     "minecraft:shaders/core/rendertype_end_portal.fsh": "52ca2dfaf15143bb6b78b42b62094d8a851dcd65eb5c47e3eef5fd70be6c2e88",
     "minecraft:shaders/core/rendertype_end_portal.vsh": "14bfebae29e412e62008be4b6e7dfe72ddd44af8246fb80c7033766675704794",
-    "minecraft:shaders/core/rendertype_entity_shadow.fsh": "e541ad16ee697172e0fb05462da459445f9edc1e1b425a24b0607abfbafb7616",
+    "minecraft:shaders/core/rendertype_entity_shadow.fsh": "eaae1505eb4ee80cb36eb7a62b4dc9e14b2d8d1e15a75d7c8d1d1a994d321572",
     "minecraft:shaders/core/rendertype_entity_shadow.vsh": "c35eb8508499184e7e4f23cf25d70086e10afdbbaccb8032160ebfb8011145e7",
     "minecraft:shaders/core/rendertype_leash.fsh": "d8ac02b41f534622f68060fb2542dca76ab2dee8cce26348825081f1ee473645",
     "minecraft:shaders/core/rendertype_leash.vsh": "594119ea797fa9fbf6e3da96ff4b4ad6fed58bfa8f771b2a302df8c3ec227242",
     "minecraft:shaders/core/rendertype_lightning.fsh": "b29fbe7820230ccb4161fa714a4d740dc545faea85ed0b58e1606273a370cb36",
     "minecraft:shaders/core/rendertype_lightning.vsh": "909166a59fe269a2c2ef0128b9a439ae8922553f1c017b911ecdafb7cc9dc5c9",
-    "minecraft:shaders/core/rendertype_lines.fsh": "3d93a9bf025790d8417183caef8c40fadbf183c236a8186879a1bdb4b027d5d0",
+    "minecraft:shaders/core/rendertype_lines.fsh": "ed7677823e79d7b26896a8cacf8c0230d985bdc1fd5691436dbe68da665d7bd9",
     "minecraft:shaders/core/rendertype_lines.vsh": "58403e1bb1f1a17ac52f381240a70f6a932f37afcb1a09c8b950bcc84a8cefa4",
     "minecraft:shaders/core/rendertype_outline.fsh": "42663931d5de9becf2d4f5fce53b9890959c05fef70fb27c59fb2a7f318e61f3",
     "minecraft:shaders/core/rendertype_outline.vsh": "3d97af0e3c4c0844b11363f578558758281e208daca44d7171dbbbba7da11de8",
-    "minecraft:shaders/core/rendertype_water_mask.fsh": "ad7e6c01fde66d8fc8468e0cfb1881adf07b89991c346828637fb8f59f6a2539",
+    "minecraft:shaders/core/rendertype_water_mask.fsh": "e133acc24e7648e314f5abdb5ba569c5372ab1d09b49435496046eab9a5cf9cd",
     "minecraft:shaders/core/rendertype_water_mask.vsh": "b25cc87762c7173bd26f307d5c29a863cb9ba24ec37175ed79d8b798f17a233b",
-    "minecraft:shaders/core/screenquad.vsh": "b47ff78239a84617b6b90246f9d6164516d492b7e3abbe391b02221b41aee68c",
+    "minecraft:shaders/core/screentriangle.vsh": "23d366e24c43a574a27ec423a7ce4aa69652d8b05bb25089e3594a1c73e9e8d8",
     "minecraft:shaders/core/sky.fsh": "e677b2df88e9e697a6aa33800d865e456cf8ea05e16f513628d8e702092d8501",
     "minecraft:shaders/core/sky.vsh": "3c822e788e0040b19963a04e9d0b21ccdef5fb21de4bbae93d8701a3222c578f",
+    "minecraft:shaders/core/sky_occluder.fsh": "e1d70b4694a62cbee3acc5d49668397c21bb1334cf1b3a1974c30a411724ecf1",
+    "minecraft:shaders/core/sky_occluder.vsh": "0bd4cdfd32cc04117d6f979e7aaf903fa4e146699ad23cc636a465322ce736d5",
     "minecraft:shaders/core/stars.fsh": "ad7e6c01fde66d8fc8468e0cfb1881adf07b89991c346828637fb8f59f6a2539",
     "minecraft:shaders/core/stars.vsh": "b25cc87762c7173bd26f307d5c29a863cb9ba24ec37175ed79d8b798f17a233b",
-    "minecraft:shaders/core/terrain.fsh": "e440d13f0c3c3aa0ae584a7e006410e4318922c5bc3c94a7a1be28b89b221bf9",
-    "minecraft:shaders/core/terrain.vsh": "001120e03dd7b9d690d3c98a1563334497c465f79ce14dc557d3d4caa02299a0",
-    "minecraft:shaders/core/text.fsh": "08a3b585cf52e39b66e2689132b6a996d81446e9cc6ab1eab73bbcca38186d43",
-    "minecraft:shaders/core/text.vsh": "c5aab3569c07200a3d24c40f6ed2a5716b6694acd015b81e763398b7ff3ddc1f",
+    "minecraft:shaders/core/terrain.fsh": "30f40044910a77cbe364db9c46dd8660ecfbc1a7cbbceddb7308fbec014bf82e",
+    "minecraft:shaders/core/terrain.vsh": "ed7a8fc19bf72cb672eac4a1c0c8ab54a15261045e385e73758fc14ab69f6ed4",
+    "minecraft:shaders/core/text.fsh": "65b156bfcc46388e2ae0db2f7dd6919dc2ed8208d662ba2686c47abf8b8a3546",
+    "minecraft:shaders/core/text.vsh": "90d0ef367b2d6ba77a77e4943f754fac9fb20c5f857ddf0f64eef50e14d970aa",
     "minecraft:shaders/core/world_border.fsh": "6e82c987e5ab909e410971fe6c26941157f89dc54cbe6503e3f3f252615af626",
     "minecraft:shaders/core/world_border.vsh": "18cdeb21f0255ead694070e323b0bc4e18e399d200bfaf366a0514bc2dacfcfc",
     "minecraft:shaders/include/animation_sprite.glsl": "2b3d3099ed31c627c0c04ab2c8b741298c99e35afca0f7a69104add6d9e9af2b",
-    "minecraft:shaders/include/chunksection.glsl": "8bcd0bc9365f6d5cf44254a27247737ed88637b9a917ebf9a574ab8fdd9af4ae",
+    "minecraft:shaders/include/chunksection.glsl": "88374e98f1554e574697efb938acb3b841e4ea9a936f451c24b6cf102874d6ac",
     "minecraft:shaders/include/dynamictransforms.glsl": "13db01aebd7ceeabf7769b1d60d0d5691f88072f302350ca2499f5d962237c7a",
     "minecraft:shaders/include/fog.glsl": "c96edf62b3dca66b2dc314516b0cd74f2e12fbe7514342e28a5440ad8dfc49be",
+    "minecraft:shaders/include/fullscreen_triangle.glsl": "965c357d07e11aeae979fe1cc6395ca1d47cae40489f49ae23b02e2c6edde25f",
     "minecraft:shaders/include/globals.glsl": "85784f154ace14501ff33310a69b48e6d01f3af30b52444ce6192b9049be1060",
     "minecraft:shaders/include/light.glsl": "57364b31f9a361aba051e38a9a36e87890ab39798d88aadad0620d6768bc0401",
     "minecraft:shaders/include/matrix.glsl": "63d7aa5d4f5ca34d10550d597b3534b6e5719ac0da6acf6c6a93b2ee3b8f2d08",
-    "minecraft:shaders/include/oit.glsl": "d90c5f454fffff35e81673b9806531d468d9597557a2bf7d9e37ed5cd7c18989",
-    "minecraft:shaders/include/oit_add_transmittance.glsl": "79f5b662a4550428757bac08b9e725dae775d9efc73416b96940009c8ae2a8f4",
-    "minecraft:shaders/include/oit_common.glsl": "bd5f404aea0c8b75f32471e763332fdfa81a30106dfd1318a3fec0a82e1c7720",
+    "minecraft:shaders/include/oit.glsl": "605438be7e9c26256af745dd61e1a59f18c1c1bb66969b1a42cafea794af774e",
+    "minecraft:shaders/include/oit_add_transmittance.glsl": "a8e12643acee288d1c627bfd5a4e2ed17b29ca2d35e16e949c9f380573816979",
+    "minecraft:shaders/include/oit_common.glsl": "185013044cdafed496acb7ba64866ea062238e451b92e3f522978165452d1a10",
     "minecraft:shaders/include/oit_depth_bounds.glsl": "892f076e405e784f44da5f1a59c4aedeffe45b6a1b56ef733ff515c3218c4a04",
-    "minecraft:shaders/include/oit_depth_sample.glsl": "fcf65ad828e0a079652096ceea20da9367ef38c53d77e88da74a7f00718e8b90",
-    "minecraft:shaders/include/oit_sample.glsl": "92c2735235ac4c7122230baeac027b24784d0d2d4cc0b3740c2ca97855832b90",
+    "minecraft:shaders/include/oit_depth_sample.glsl": "e4ea8a95c944c429980a7ec5febe91afba79cb1ca93fc4507d8fc9e59f7d3778",
+    "minecraft:shaders/include/oit_sample.glsl": "b76ae2e9c00532720fe2d32a7dc0543ef6a1ebb75ac7d7c558576c7aa6677bfd",
     "minecraft:shaders/include/projection.glsl": "54ad58fcd6b3811992a9432628dba49900b2d9d33e075424224b0e7f0603818e",
-    "minecraft:shaders/include/sample_lightmap.glsl": "a9304edbf7f4cae659177dc47b813a5b8a715c9cb3e4a16214273a871eb508e9",
+    "minecraft:shaders/include/sample_lightmap.glsl": "f0e64544b55cbfb634bc3b38980c115529b4c2a38643c58888a45d81f9fb93dc",
     "minecraft:shaders/include/terrainglobals.glsl": "92fce71e096e2bab975c192b0b52c433a1fe2694c13259e2d4654bde3814aac9",
     "minecraft:shaders/include/texture_sampling.glsl": "ffd52a2ed71dc43f83295c71ba7648e20b5b81d3ae43b8d64b027b1881c55c7b",
-    "minecraft:shaders/post/bits.fsh": "747cbbe13c91b222b4514362fe134329d9441cd93302737e3e0f0070929c648d",
+    "minecraft:shaders/post/bits.fsh": "349033b40324bd84c2bceac19f8d0f2f4a775a4d841d392445b3c83a7e47297b",
     "minecraft:shaders/post/blit.fsh": "b04677a5788afe8cc6489f596f353488769830b2dde9e8e3c3cc079c09f27f5f",
     "minecraft:shaders/post/box_blur.fsh": "d718f5ae3865fcb3682a94f096c768880404c1814e6aed0f1ddebf7cca2f80cf",
     "minecraft:shaders/post/color_convolve.fsh": "8f2692ee48b4c53fc8d0160ed245ae255a3c965cee1e386be243211430120cfe",
@@ -230,6 +118,65 @@
     "minecraft:shaders/post/rotscale.vsh": "e60c09175dc773e798e487b9c7ff8e6672647c8e776005b06b145ba01b447de9",
     "minecraft:shaders/post/spiderclip.fsh": "2a4b152c3311e18b1abfb7a3da50ffb73e38d135895b7a6710843ab150c70bbf"
   },
+  "translatedPrograms": [
+    "p_0a0d9de1e908ae676d4402ba2a4e14c5bb6c07c41d632659e63236b47292eefc",
+    "p_0b3fec02b40da13da328e0b7f34924137429da365b68150427aef4d15fb67f85",
+    "p_0f7b1c08be82b34701f17d995d53be301f45295e09a1f1d0ce18394bff144522",
+    "p_119e142113cc310a295736e0afd7df77bb28535d36ab56eae10b55b8abcfc7fe",
+    "p_1453ef8c8a38a3102c9401eb113bb042100b820aca8c1e214e11815d1125c8d7",
+    "p_17e21e8ea779191424680c79967fe08d727bb55d9a19b38a779f030b6381e3c2",
+    "p_24e4493d9e7a4a01da2a140c59d1e085c4608a173958404b4ebdc7dd6ff79c56",
+    "p_261877aecc7151ebcefd08d916237b334d15f29e76d268cb4f669d9335baeeb9",
+    "p_28b1fe205af9fcb1dcf55eb868e62b8d7890e2b2c4bec0b1412c71e3fcbf6c7f",
+    "p_36036a6017745cbee292b5f92fa3c82a60882d5fad221728f1762c792ef564b2",
+    "p_45fcf4ea5b6272f8e9d67e81e33c2319ec8332129ad75e4dc08218696b984d19",
+    "p_4762d8dfeb09f1e27542eb5c3a65c94f3639b2018329283f9dcfc0a5ffb0a4a5",
+    "p_4e3daf17c776af8b7559998e8d5d33b4e0ce635a061209e0e1bca1a83268011f",
+    "p_50af6350c3568074bd19213ad01775ae0d90a0b7572d48c7358f6ed1ff72a041",
+    "p_54c388d05f2e1d394b9ec38e95d4e1cdf676237ce9ef8d65346798374f0c2770",
+    "p_567f282187eedc738813151ed630f5e7b36da0dfb91a59c57babd12cc6c9645b",
+    "p_56e508aad4566e03acebd1527b128cf6582962ac0fbcc6a252575702a4321de3",
+    "p_57fa87afb15ab350ec73444dcde859e1e0cbe93519c303b08190704b48a5cc8e",
+    "p_58a3b76fdc8857578abbd77ce464c04746df2392a350debb1ff3494cd06becf5",
+    "p_5e9f97b80428199d4ac5b600d3d24f5da5c1c0b09b55c17c0e963e07eceea313",
+    "p_5eb1b49aa70182622625d500014a61ef4664c1bcd3a7a1213f4f6c7b1ed3a654",
+    "p_6101017dc9170b9516db6997fb69a8b880c544e99a8f766b58ba0d9ba323b8f7",
+    "p_63db5c1754eca7ad0ea01b6f647c4bb50b8c92d0acf1b2a27443df5e3817eba9",
+    "p_6500fa4ff9e44b5106c6f02b1b8ba7163c63055ce1087bc6ba1c9a713684ffb8",
+    "p_69c0f2a66e5d874f0f2075c8726e42aa43fbaaf5f3436ddc609e6aaa25749359",
+    "p_7205874c7be3bd9ce44a5ed66466e0dff341ff60a9db56232232e1223e3dabc6",
+    "p_731535465d03508820581c0a2153be0bceeb84ca0b1a8eba561a416d5088b0c3",
+    "p_82425950260db1536301b87e50e36c3717b2e89a83770b0012495f0cb3e25d0b",
+    "p_8505d63c1a575d25f44ecb13c850a8d565ed68bddf1e91db4a48bd4d18089fc5",
+    "p_873022088e97e50ac3cf81d6ccc9f5c18c357ae3923d2647b2e89a5ac5b19525",
+    "p_8aa42c7e3e2c14183e5108efe4a136ba2dd8c7358ba76d528e83a73a91459620",
+    "p_8f4108ac618ba152d1824525a5b3b1a2711fee0ebecf7e4db851249a727fccb5",
+    "p_92e4ea7e9c1a07db143b6d278548692d45dedd9c98e64cd7371a43a15a603528",
+    "p_a1b192cc7fc75cecc191415c6788ec120b7b6f836c30b07416e8346028687b31",
+    "p_a5c0f81db2e5fd8c3e4c481bbccd450418255ed3668359c5e36766fc57b1889a",
+    "p_a8690c4fda40d87c48ef7bbd86a7d437dded01e6e25645ed40b1426d0d2fa47d",
+    "p_aa26da7d0686a5e5ebf00a2338b4109e75da0c9961980e1c58cf10060e5b9b65",
+    "p_aa8fb01f413a90ae01467f8936bf3ec1461c5309d8394549eb654f589777cd60",
+    "p_aac325e2c0f3e3fb0f194d8cdc250284c9a181c8f5c1fa14665217294643e958",
+    "p_af44cd07c5b547469034ae3987c18dd52829749b781b9f1e5c60d29188945a5f",
+    "p_b087af0ce061bcbb5414402b0cc102abe7dacf346d0491bdf6ec5210d6252cfc",
+    "p_b30f6dddee76af67ac46995440f7d29255fe897f5ed4c54cc3808f340ce07e7d",
+    "p_b6e849d6e757a52b9e8922d55815185524180533e7819421acb3afd3efa23f36",
+    "p_b7728202d792a398b690f257972e1bbe649ca60bb05aa0e08f50e1c1245c0f16",
+    "p_c9eb3f13df038f71ed5425aa1638eef3eb3d51f6c8a49fd39f59c4d423ae2162",
+    "p_d40524bb4cbc74f00029105c1030f3cb042c46394f12f7afdfbead3d49ce3ceb",
+    "p_d4a09474080d55da9e46e66942b0d01c8683cb91bb601729817de968e2076dc1",
+    "p_db3ba329edc9f6a564df8fc286111b9af22ae70911f4b3dfb975311f48b859da",
+    "p_e5e41d55e020d134fb4289f445db746c031aec9e486e3b3cedfdf865ef69acb4",
+    "p_e717cc78ad70c94b648506d16b7444df365c4c5aff49b961dc14c0e16f11e118",
+    "p_ed33f8d9f904f7f9e5c66cc5f842307b0bebc1573f5edd6f693b72efd6cf993c",
+    "p_eec768d2e09264ecbd80a68c21f43c819b9c1291e54aa4e862e3774a4df3bd6d",
+    "p_f1d9aec5f44fbbc3736d47294564ddca50b11ec3d1295c8cee39b977301f3f6f",
+    "p_f2493bb75229bb2cc6c6b6b83663d596ecc24c58d4cbb1ea3685bc5830541ade",
+    "p_f7394c2e66491fdd06102bab4daf55a62cb251f7f80d5f797c3478dbfb82f9fb",
+    "p_f8177bca0357478946a0fc3f3f189353cd2c358a1d80033c9c644f0ac2120a7f",
+    "p_fca40cacdd17f12d809f6223dea0c5ad0b218c4a16658bcf98b8fa60a595fa08"
+  ],
   "variants": {
     "p_0045b2f5fa9bf53b88175cea347a449de0585ea97f12a21aee3a3a961e1e462d": {
       "includes": [
@@ -241,17 +188,24 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_487935dfc3a1e5add3bb3fc104ea050fc53fcbe40578d4f681545b526ed51462"
+      "inputAttachments": {},
+      "program": "p_faedb4d5e6face6c128faac21ea904d3e53e4b669de118f56084727699552d4b"
     },
-    "p_02d4931a32e9dfab1b77679c1755032530695f1bb3e905ca1051f1e62e72d337": {
+    "p_01e6490a36968d6f1e8e0ccf0cbe1cc80bd6cd32d2ea5c4ecf079ff6417ed1dc": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
         "minecraft:oit.glsl",
-        "minecraft:projection.glsl"
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_46481bfbe3a0e2cead093737238001f5db174abff49c5146ca3f5a7df574512d"
+      "inputAttachments": {},
+      "program": "p_f1d9aec5f44fbbc3736d47294564ddca50b11ec3d1295c8cee39b977301f3f6f"
     },
-    "p_03c442c44baae4bd040d14ae6d6741951799b24b7d1d78ad4e8d4240a5d9fc9b": {
+    "p_05569fdd03107c3d39a6b2aac6dd39a0576dbc13c30cdd5cab4f84d47afe7298": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
@@ -262,7 +216,10 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_059219afc893b2ea1dac88ecf371fdba521ccd7e66d761029c5aa5dc3fea7fcc"
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_ab64b076ba180a71c8e26def091f5263a1fe3efecc8dd5e470ee9602aaac3da8"
     },
     "p_06bcd2b9bdf8a0997f0c706808a0850204143e8c333a9d8f348ffb3aeba5999e": {
       "includes": [
@@ -271,21 +228,21 @@
         "minecraft:oit.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_11b62e1db68d2b32f9784cbb068ecc27bc84d8bd5292652f9b08a40c63fb4d15"
+      "inputAttachments": {},
+      "program": "p_76d0bf4860b40f97920dcb218b3bf206ab071d4b72dae62b92a3a295d6a76dde"
     },
-    "p_083965fa00a33aa338a5a425077b5911963e20c8d3fa367d672eb7eb05196ae7": {
-      "includes": [],
-      "program": "p_dc5348794dcc060148e3a063446b790e312327525617147ff05693b534f58781"
-    },
-    "p_088e1ea1a3148fd28ef16d0d295615965a8f997dac2b6b163d7a6be2e6bb53fb": {
+    "p_08c2368d26ce4b325cb7184cbe8509308d9c2be75139bfaa10f070e75a1deff0": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
         "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_bounds.glsl",
-        "minecraft:projection.glsl"
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_c2409f265dc136160ad2a45b8b4bb94835692cd9a1628279495c36ca0413ee9f"
+      "inputAttachments": {},
+      "program": "p_7205874c7be3bd9ce44a5ed66466e0dff341ff60a9db56232232e1223e3dabc6"
     },
     "p_08e46cb92463cf46f61e3ee743711d27f98dba9685985499f89b5ef91b9b0b5c": {
       "includes": [
@@ -295,20 +252,8 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_0d4a3bd098b2928dff42bc2c07e176b9aafe1403132e2de782098085973a5e44"
-    },
-    "p_09207989db2e9afcbd34b977b6206542822c1dcf7cfd9fcae3c38e5495ce85d7": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:light.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_bounds.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_25eb479987d167fa659ea8cc38b6e7e6a4a1dfb0cbe53d66ef3ce55369553eec"
+      "inputAttachments": {},
+      "program": "p_a95d6a16ddeecfec535ec7728c7344c74d3d2d46c483cb5bf86a2ff466524cba"
     },
     "p_0920a56e96ec33eb42130574d88eed3f8afe22cf3a8530e2e1627887c1603b2c": {
       "includes": [
@@ -318,35 +263,186 @@
         "minecraft:matrix.glsl",
         "minecraft:projection.glsl"
       ],
+      "inputAttachments": {},
       "program": "p_ee458e9f262a5f785a4936575f0fc5e8cba23d0155c26771bc7fc037d9714903"
     },
-    "p_09cb5563b126809fbf2fbba4d51c106226a124d98f94c131e080f5f27019034a": {
+    "p_0a2c1f663fc6e616a3936cd960dc62cd447bf412feff733813d8609fa1f633dc": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_921657adebc1a6f4b0dab09387a4a2a053e7b6047457d4b2dfbed4af93971a8a"
+    },
+    "p_0b4e0803a873d0b4aa535d2f8733f94e308f04c1efaad9ecdd79559f1cee1d05": {
       "includes": [
         "minecraft:fog.glsl",
         "minecraft:globals.glsl",
         "minecraft:oit.glsl",
-        "minecraft:oit_add_transmittance.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl",
         "minecraft:terrainglobals.glsl",
         "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_1c31f477ab9dcb57bc54614ea0ca37f378c8e56d2d61ea7eef0ae45e0ea70d53"
+      "inputAttachments": {},
+      "program": "p_e5e41d55e020d134fb4289f445db746c031aec9e486e3b3cedfdf865ef69acb4"
     },
-    "p_11ca9efeb12562ac889b42854bed2c7aa7fde7b8e3d86273f3ddc5848e284e25": {
+    "p_0c0acef994f332c60698bd9342fa0be05f9bfb681f753902a995924fe7e90b07": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_54c388d05f2e1d394b9ec38e95d4e1cdf676237ce9ef8d65346798374f0c2770"
+    },
+    "p_0d7d786ad1e000abff31b87a81e919fed726e8941b5c8be464fee615752710fc": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_sample.glsl",
         "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_873022088e97e50ac3cf81d6ccc9f5c18c357ae3923d2647b2e89a5ac5b19525"
+    },
+    "p_103406b680d6f3824407e7620a8af71a5a5275ab0a0ea11a87059328ac85d773": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_c9eb3f13df038f71ed5425aa1638eef3eb3d51f6c8a49fd39f59c4d423ae2162"
+    },
+    "p_11d388c8f49d14a70d6dd7c90601b5d2d8d34e2811e8d4338aafc532c7745d21": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_4e3daf17c776af8b7559998e8d5d33b4e0ce635a061209e0e1bca1a83268011f"
+    },
+    "p_12174046045b6b5f7c3563b7ea94e6ef96f0e1d29d48823a02da50133ddfba79": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_6101017dc9170b9516db6997fb69a8b880c544e99a8f766b58ba0d9ba323b8f7"
+    },
+    "p_139e4ac33fab1dd2cfbf3a98a445e95f371aedad35e342c554070ae53643e406": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_f1f1e8702e9d3c4748d134a5f379fde9145e2d2f8e8548c53aae98e2805c7808"
+      "inputAttachments": {},
+      "program": "p_947cb1f0958c58cb593b206e32f583139c4d1f5aff3cff624db3d8ce4ee3e7f4"
     },
-    "p_15b0b3f8f083f345a77d803bc0a8cfd1b2b02b0afe473c675bb0c48bdd553d57": {
+    "p_1544553323a9ed215e5ab3ac98af5a0d87978b39a7b9a3665dec2459304f3346": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_eec768d2e09264ecbd80a68c21f43c819b9c1291e54aa4e862e3774a4df3bd6d"
+    },
+    "p_17bdc0a58c8b7b4fd00a6de192cad4eb13db131b9c3e0fb532613aa1f33b531c": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_d825ac32153aba015ee7fa40b3160ea0bf4e9aac97bbac1ad54ebefb64424f76"
+    },
+    "p_1935963226f03d0e5083ab8c6256e506ce3c3b040b81e860a71396a0cd96c46e": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_dc32a35c4bf392c6e65ec621a9a7252fdf32f98343343ba069737b8a675067be"
+    },
+    "p_1996e679df9364ce54fc2fe22adc59fc020e1b4f9068a77e64e3b095a59c716b": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_8505d63c1a575d25f44ecb13c850a8d565ed68bddf1e91db4a48bd4d18089fc5"
+    },
+    "p_1b9bed788882e536412246bfbb69b536b6ce8375f29217c6c5da2d0589586641": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
@@ -358,18 +454,31 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_e872faa6aef3c10cf726f60b78c457d1b7643cbd500e237e3364fdd489122f3e"
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_8ef72530a3d6e20406657df812d30dfc8a30c96a44b6422b6d2fa290ef24c9d6"
     },
     "p_1c033c0c68a39b58e981fc0a416588eaa7620a2a830cbb3dbf40b6d6b9c3e100": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:projection.glsl"
       ],
+      "inputAttachments": {},
       "program": "p_5e9f97b80428199d4ac5b600d3d24f5da5c1c0b09b55c17c0e963e07eceea313"
     },
-    "p_1ce6eb3f6fec51e3a29aa15f5f4ef64bd19cf450ae1aca6a941fb72bd2737935": {
-      "includes": [],
-      "program": "p_46593acfbe77959625c416afabe5ff63ba57181b62dae0fc7a65a908008e91e1"
+    "p_1c98336c3312fde84927dd3cfefdd1151782deb49e2d7be558ce461959ca349a": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_a99a53bf8d4ed1c5b687cea8ed19c038a74e47511f0622003376d21dd68209a1"
     },
     "p_1d950badc059981235287b55dcc2153cb847b9d588f1f92760aa1dc9367d3e21": {
       "includes": [
@@ -379,28 +488,68 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_71571b7aea940f6ac65496712e8c6ad5aac922be96f66a9c6581075a6aca2bed"
+      "inputAttachments": {},
+      "program": "p_b6e23944433a58c7db8bb916fe3e59d3b0d227904cd60d47b72c8587d0a46589"
     },
-    "p_1ece81fdbd68cea0f0b441587d18f8b37efc0c41e9b57c396ce50b939808d0fb": {
+    "p_1e894c2c640d7d3b1b67d06332fcb6a31aea57b91d7213794f593c382087c38e": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_28b1fe205af9fcb1dcf55eb868e62b8d7890e2b2c4bec0b1412c71e3fcbf6c7f"
+    },
+    "p_1eee51ad1ae70cd29b9b0a949cb2c1c952573193c6ef1160bc325398771ac4af": {
+      "includes": [
+        "minecraft:fullscreen_triangle.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_09864b73d31457e503b3bcdbb9d87fc9b334574ab7f7f76c6e55b1e8c0edc609"
+    },
+    "p_1f74f1c629b161735e80eb750e474f3e702cfe4dace86baa7d268e2eccdcf0b7": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_7972fa86b1340646cc873ac11df46f3057bd44d75067815a8af6bcd01965c566"
+    },
+    "p_20f77fea25ac6ce614b728cf5d53b17f4f1db42786e40152712981ffaf790a2c": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
-        "minecraft:globals.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_bounds.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_58488e7ed658b08f212817ad1564761fe783098b8bb10273d1e00a05d2dc66af"
+      "inputAttachments": {},
+      "program": "p_377ce6d077660bc0f4e2628db52ca9614b37b69c5acb702fe436c51184d927b4"
     },
-    "p_1f74f1c629b161735e80eb750e474f3e702cfe4dace86baa7d268e2eccdcf0b7": {
-      "includes": [],
-      "program": "p_dd54349755e84feee8b00170eb4d4699e98ccc39a3c80289ff6c4ad4db8e439c"
+    "p_22c887c5c7783112e4b876ab2b1bf781a9c21569441d337b0b3e5c0e79db5e65": {
+      "includes": [
+        "minecraft:fullscreen_triangle.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_517e63846b23ccb5677d70c62dd5ff783cc76f76cdc50ef1810207c4268ae152"
     },
-    "p_1fd5f5e50bb2222161d8db5d9ef3d204bdced8a20bed1775b6238af4357ef954": {
+    "p_22ca4387efa873d3165d44df803e98b71d5e7713837d3291f5cb3f2ee925fa91": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
+        "minecraft:light.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_sample.glsl",
@@ -408,7 +557,12 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_50d8a2119968a0cb1bddaf6d34a8f7d978786dd670d4b060f275b34bdc853bfc"
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_ee48672fc4d68ff31ac9479bf3870342417444caee05dc9596c1fec3d6b7ac09"
     },
     "p_2309ee0ad353882b2ea8c285dac8720a9ee89d2b350e8b972a9320e2302bfcfe": {
       "includes": [
@@ -419,7 +573,8 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_99aaac4da0b9e75014c0beeac37f6d05426bc261ef53d166df2845f99553e4ac"
+      "inputAttachments": {},
+      "program": "p_c53e48bf449f8dd51868bb893aae5412ab6113daaae9b6c19167d6bdbe485876"
     },
     "p_25c7dd46080c0dda0d1a2b466848c0aee8d15a0af567cb86d993ba3d36e3543b": {
       "includes": [
@@ -429,11 +584,23 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_55b419d72b7fc25e3eb8469415abdb2a7181ca021563113f84239834020e48dc"
+      "inputAttachments": {},
+      "program": "p_85f340c2d3658aa06727c119e9f848fc0bbaf168cba90f68b3acfa41c6b95a5a"
     },
-    "p_2745da65ffab5a8a93ace19f2a959b10d191aeab8b0c5de65e2c57b7bd352710": {
-      "includes": [],
-      "program": "p_68244998460c0ee826a4831a7162026c9fddeab2c8cea94ba3e1f882f4ecd27b"
+    "p_25feea5e29c264275d9890ef64ab5be5a290d3853c7e8a5e769f1f3d9bcbf13e": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_17d24be4564625fe423deedaedfa452045abcacc4a2936d73032efd15afacd47"
     },
     "p_274be99f1efa48c68523d48d8d6c1d15959e7b2393aae4878cb662ce30f51f8a": {
       "includes": [
@@ -442,9 +609,99 @@
         "minecraft:globals.glsl",
         "minecraft:projection.glsl"
       ],
+      "inputAttachments": {},
       "program": "p_95c5f62454b56d0ce7fcd8fd1be5961f7e766f99d5f8749599ad9f9900881ea5"
     },
-    "p_27e8cbb611f0eb180b8d531239a22f0a7df43e8ec29d1b3ec6c0b44da2e4f853": {
+    "p_2ad4cbc0a3d3d753c51487a69254e3949969fdd50d82d1fc8dc1a5c017a52321": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:fullscreen_triangle.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_50af6350c3568074bd19213ad01775ae0d90a0b7572d48c7358f6ed1ff72a041"
+    },
+    "p_2c612fd29f6e4f7ca219063f3d61fa255c64c12df909e0892d02671b323ec0bc": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_69c0f2a66e5d874f0f2075c8726e42aa43fbaaf5f3436ddc609e6aaa25749359"
+    },
+    "p_2eaebb692fff8bad4e381e82f9156f89d9697b3cf5a459489aade55a2ae95285": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_45fcf4ea5b6272f8e9d67e81e33c2319ec8332129ad75e4dc08218696b984d19"
+    },
+    "p_2f1b714bb1bf6a45c969950d6afd085505edba5b63e74b6297b6b87a94d8d851": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_0e3f971624acd0b04edfc9a6732a42eabdfec1b6d0776007b92d9bd767dfc834"
+    },
+    "p_2f8a1ab0685f04e3966c51d2f89faa5053c276bd87c6b7fabe66dbf6b80e402a": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_5be40ac73a50d1ce6db3ca32dbd564338b2648d566027afcab914504f818c10b"
+    },
+    "p_331b8062cb4d49a425135f9955a7806003093c2d293ce770dbfb2f6d6e50c0b7": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_e819228731f6170738036cd917bc44a1ae87bc186d2ad02acb15f0dda9f89448"
+    },
+    "p_33a792ca73ad0b8ae6cc93de1f8b676ae667143683d5bb9c79174b4eede60318": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_db028aca5ff32633a67ab68c89384761c80ead237b3fdbbad3d44b028b91d4e6"
+    },
+    "p_3500ff91d8f811ac0c4a560889ed011dff7f4e1b40db946380dd146a12a51a76": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
@@ -455,54 +712,10 @@
         "minecraft:oit_depth_sample.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_dcc0c6de8cae2fb51b6c038179e48c005afd6b0900c1df684fd743c2fd8bdb07"
-    },
-    "p_2a26dd27fb45060f230bba3c58a57a9d67ebc74fcc07287d7bc446c789c2ec9d": {
-      "includes": [],
-      "program": "p_99478e1fd1cb684e930fa21fa79ac4b871fbe315e1c41bb4c2fc97663be6acf0"
-    },
-    "p_2f8a1ab0685f04e3966c51d2f89faa5053c276bd87c6b7fabe66dbf6b80e402a": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_785c3c91c621769bdb9ce78fc11faa49a14af6b235838b39f6a88d2dad063605"
-    },
-    "p_320afefd51d6c6844e768154642c74ea153842f7cd4825229771e1d9e91797b7": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:globals.glsl",
-        "minecraft:light.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:oit_sample.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_a44fd7f3190164b961ffbd31654aa17f345bf337d77a4248a30cf39b8d6a7714"
-    },
-    "p_331b8062cb4d49a425135f9955a7806003093c2d293ce770dbfb2f6d6e50c0b7": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_e819228731f6170738036cd917bc44a1ae87bc186d2ad02acb15f0dda9f89448"
-    },
-    "p_33a792ca73ad0b8ae6cc93de1f8b676ae667143683d5bb9c79174b4eede60318": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_d9993d83a7ea1927647567c0cbe394f3d46e40ddf18a4a69b10c2365c0bce703"
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_2edcebfe48557e531632197bc1a8dc2845424dd9c369e9222e83623761b81a8b"
     },
     "p_35fe2e790178187e1eb276e7e8ad9e72729b6e6068d338b3175591bef5885c05": {
       "includes": [
@@ -514,67 +727,82 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_46ddeeeb05c5ecd6f5ad1ec74e529f11de77e9d18f54716ecbb387f2c187044d"
+      "inputAttachments": {},
+      "program": "p_d09499a18adb66a689d4081d83b5e02ff369924dd751591fcb42bb924f2978b8"
     },
-    "p_38c5bd5cea9eb314d91fcb6417a358567a7cb16c4ff017528174007122d9b561": {
+    "p_383c6ada4808ac9c9f6b7a98fc706e114283b80e00c1d56d3c599e7c709b87ae": {
       "includes": [
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_sample.glsl",
-        "minecraft:projection.glsl"
+        "minecraft:fullscreen_triangle.glsl"
       ],
-      "program": "p_86662259c2d0ac16d193dd3b36faf8d6e31d4ca93633d8bf6cb08f9a478aee29"
+      "inputAttachments": {},
+      "program": "p_25a576e504b463eca17c84335908412359ad34167de591651de151c2c20ae187"
     },
-    "p_3c511cf104f224a57f953363fd32cfeebc1162b340b3630722e2ad685c51edb7": {
+    "p_3c602180ecc84afff077bcee107d75388e22de7149da44753e784a7631398076": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_58a3b76fdc8857578abbd77ce464c04746df2392a350debb1ff3494cd06becf5"
+    },
+    "p_3cec4ceec125d95fd1059dce58012584613d98dfce9cb3189052bb9225c8449e": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:oit_sample.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl"
       ],
-      "program": "p_30d4d185f72617ea7be37a342f69008795d6f085d5e0e39f5d823e6021fe784e"
+      "inputAttachments": {},
+      "program": "p_a6c314fd25ce24f9e259f77d43d56f471d0f1735a04b76d374be340e597c30bf"
     },
-    "p_3f522236b118c0a10e1cc093d85c101cf407f7f9b1c5566715efefc43ed83d17": {
+    "p_3e33500985b0db1556c9673ffe8951b2eab906b2813b801d0565e70494a71bac": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:globals.glsl",
+        "minecraft:fullscreen_triangle.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_add_transmittance.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_sample.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_304f831e792e20cfb022f234d619ab79f03e8b616cf03b4ab15edbbb7d7e04ac"
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_cabf684467e149c25c37f37573112b20777ba73a59bb685641a343d66400eaea"
     },
-    "p_401b3f88f5bf62cf98a2e9c58b9ec489838c3bcb60009fa8541b76f896f726fb": {
+    "p_4213167ce4f09873f204819c4c44b7e7614e16cbe2d27cf69bb81e9d6c1d040e": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_b5ca965213d89b6b15fc22403fe8f051dadb52ad7f992486d25143c9e56a7e09"
-    },
-    "p_459d29d969170be62ebfaaa0dcceeb4bca2a167bea37fb57a9f46e2b3894d392": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
+        "minecraft:chunksection.glsl",
         "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:oit_sample.glsl",
-        "minecraft:projection.glsl"
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_976a584fddb1583844be792d5ed336357003ef08be9534bc4a8cb7d523a49370"
+      "inputAttachments": {},
+      "program": "p_8aa42c7e3e2c14183e5108efe4a136ba2dd8c7358ba76d528e83a73a91459620"
     },
-    "p_46b582443ba70148db3f26899f4326b377f51b26bf20fd6638320858a5f658d5": {
+    "p_421b9b197d148c86ac3c3c5057e3d0c7d25a7a39fb47332779aa838799ecb968": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
-        "minecraft:light.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_sample.glsl",
@@ -582,9 +810,71 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_8009bfd822211b76f6f705a650aef59846aca0cd761036ad690629f9a9099352"
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_546e997759d2d4ce504c5dd2c7e608a4d43e1d032271b8e8cce06c8f747551ea"
     },
-    "p_47be7bcbd38449400d8ee4427c8285ac3a88c068bfe50d50dd4f44084060b3d2": {
+    "p_44f68d783108c1edc52784e03e96ca71d51ca1425c2df35c5703762b49daf285": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:light.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_761383335863fe1fca44093587b84e78d1212d0eb48bc33d8abe61f889956a6d"
+    },
+    "p_4576e6cfd3d6a8b4322a9ea53383d8f4d565adec094c2fb492157d842d617242": {
+      "includes": [
+        "minecraft:fullscreen_triangle.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_6c88c18428db702f7fbe39caa2940955387c17a80d1776c39f7430c7e4d30654"
+    },
+    "p_47f21ea9e986988d4efa1d067c36e5b4501b942b6fc36495606b0f7a6769e857": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_261877aecc7151ebcefd08d916237b334d15f29e76d268cb4f669d9335baeeb9"
+    },
+    "p_4951aff683019fb5b4f00298017e6c201e28c74b2fd005e1a4d7ddf7e8a2cbc8": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_7b0fd7aec1d7b0e761c899a292e248b94b4f0f0fd1e5ca8f50645cf41180e019"
+    },
+    "p_498937f0d469b970d05d0dbc3662c3537661a559ca2b1cc2eb29a88f6eb45c92": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
@@ -594,11 +884,56 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_bc3c7d8cc8c0fc2d330dbd243ff88cd9b39b8f32c67bc59e819369266a8336fb"
+      "inputAttachments": {},
+      "program": "p_86e3a093e87cf5aaba514eba12ce74eb48bc8fd4f894be8b59e5280dc2eabc55"
     },
-    "p_47bfd7bae7d352a9dc920a3cde3cf450987e2b95af27af81571336ae67e2a421": {
+    "p_4b26589d778735234e12e6918e4bdbca30ce2cd85cd1f6574a367d8355d60ce4": {
       "includes": [
-        "minecraft:chunksection.glsl",
+        "minecraft:fullscreen_triangle.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_307ec25553ffef329d0acd043c2501002d3b972bf734f0e1e9d09388f087c04e"
+    },
+    "p_4c17d746042ad8364bf372d6c23e6c0c9b27de13a543413ef446718d54837e8c": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_850473cbd6787579a8e27a1a251d5ac4188251a0f2b0b4e581c241247116ea42"
+    },
+    "p_4c8ed69f124754e15589461b3fbc7e7711e28817a0ff3fd8062a654f1763114d": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_b582998424c2b631b8cf64f203b69884fe4b41d3c91290724e4707f78411ae79"
+    },
+    "p_4c9a78f3bc0b6de79bad2de6c17c1381e7eb00ffefb633ad357d23034137481c": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_450011857528d5e3c5a98a774934cb4b83931954fbe4d6fdbbe4c4e101d4ec08"
+    },
+    "p_4d99174c7964650288e6720c9fbd54bfd333fddab44cad41d49e49b6caae8730": {
+      "includes": [
         "minecraft:fog.glsl",
         "minecraft:globals.glsl",
         "minecraft:oit.glsl",
@@ -607,27 +942,8 @@
         "minecraft:terrainglobals.glsl",
         "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_6fae19a774356d760789b58a7421af833d799388905dd778bb8f386bb8b79984"
-    },
-    "p_4a23717f227698781bb3322eaacfc4b35d445fe17323f140693a5aa105bd5543": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_add_transmittance.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_ee2a5c26053262373d84524237d09b39eb6c574e5cf66fb0e76bc4760fe83e8e"
-    },
-    "p_4c17d746042ad8364bf372d6c23e6c0c9b27de13a543413ef446718d54837e8c": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_850473cbd6787579a8e27a1a251d5ac4188251a0f2b0b4e581c241247116ea42"
+      "inputAttachments": {},
+      "program": "p_b087af0ce061bcbb5414402b0cc102abe7dacf346d0491bdf6ec5210d6252cfc"
     },
     "p_4dac81c6e3aa37f093604a9584506827a77565d8cb53ec64cbd0f1e8c4ba69a1": {
       "includes": [
@@ -635,18 +951,8 @@
         "minecraft:oit.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_1f8f329e1598eda9fad03e4a9a0cebb95fbcbc9aae52ac03acaf27bc6b855073"
-    },
-    "p_4faf7aefe178e5f72787af26ab58feb5281df4d73f05cc4311980cd659f7bb54": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_bounds.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_a82cce7f3b9cc48d9f6d9b5a23d7b7b4543600b59c01017a5b07e41c8de0f102"
+      "inputAttachments": {},
+      "program": "p_558e5c3e161d1fc3ed5ddceebc0c0d31fdf8b4bcad42aab4bf417a0b494a265a"
     },
     "p_4fb738853c527aa2c5721f260422c86dcd530d7913f65415eebb0f6cdfe02729": {
       "includes": [
@@ -657,22 +963,10 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_1a2ded8b1c33fef98860525d056e319e6455eaa07dcb82f1bc6b98f44d568a33"
+      "inputAttachments": {},
+      "program": "p_bce904ccf91af5ca157f4642b8fec7d94c3439b4b9129c0e7473d56c78762c83"
     },
-    "p_51860f967d6da92a0bd796cb43ddf38f714627fafedf3468cb44a77be4d53727": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_add_transmittance.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_16846e75aa3a5c4b8eb1c042f561e06e1eec8ada15cdc4ebb63448f50a676687"
-    },
-    "p_51b6bc78ee2587a76b3577572cd11b9ad2432a598bd1a5deb704bf718ddb7622": {
+    "p_502ccb5bc4e75364c56aea6ebf888eaec4a2d7a53d4585ff67beceeaf79b3021": {
       "includes": [
         "minecraft:fog.glsl",
         "minecraft:globals.glsl",
@@ -682,31 +976,38 @@
         "minecraft:terrainglobals.glsl",
         "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_7b878d18ad34113abbe6442b4d0c96cabfd027003a062ebe2ffed5d8e89c547d"
+      "inputAttachments": {},
+      "program": "p_63db5c1754eca7ad0ea01b6f647c4bb50b8c92d0acf1b2a27443df5e3817eba9"
     },
-    "p_521a919a642e875f7f83ee5224792314b4113d4dde8834a477166436831f4e62": {
+    "p_50ca13c299ee89ff9d16ecf0486cc97f13787509c0fe2336b2e877eb2db04802": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
+        "minecraft:chunksection.glsl",
         "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_add_transmittance.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_1f89d4b17aff6c3857cfddf96f7db2b4fa4ea39ca328615ad86d61204d4669d6"
-    },
-    "p_527f74dc8facdab81137d7a5a0f83af24e0f1e00b7348c5a765112d222183982": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_bounds.glsl",
-        "minecraft:projection.glsl"
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_0fc0f77e29f970cfbea462194ee634fa28ebe6811a55c70abe38382f092710be"
+      "inputAttachments": {},
+      "program": "p_f2493bb75229bb2cc6c6b6b83663d596ecc24c58d4cbb1ea3685bc5830541ade"
+    },
+    "p_518bd790ba77d7119825db80538c6bfe9f5a1191d5506c8fe8cba06a197f5631": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:light.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_69e422068ee172b963c014d4fad7e8a192c546fa697936a705c639a284c91f70"
     },
     "p_53e1fc4592d6ac15ca8af34f1f5d3a6ca266ccc8605fbd409c4505349410c633": {
       "includes": [
@@ -716,50 +1017,41 @@
         "minecraft:matrix.glsl",
         "minecraft:projection.glsl"
       ],
+      "inputAttachments": {},
       "program": "p_b5e28c60a4631cc7d9cdb9017071fdf1496231e6b276c8dbcad822025eec5374"
     },
-    "p_54d1b4fb7918e2e84301480e030f052d5ecfab7a6e49b954f45eabbb01737f9c": {
-      "includes": [],
-      "program": "p_1cb67bb5b8edde010128569e1ee3230e4ee47381f6145b4ba02a0f75a8a07724"
+    "p_572eb3c11eac3622c1c295703a6a7223a5232dfafc03de68839809edf805c171": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_12f989bbdb3633cc5a0cf954eb4b843c75251e0c9e77a133f07eadaa4d2dd188"
     },
-    "p_55bc451ae3641dd346cf27e52895cfca13aa73a9bb4c2cc5df4d25179820d12d": {
+    "p_5801d35e2548dafb2431b26e36dc9c441aa92170a34cba96a94f9092a78d0d88": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:light.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_bounds.glsl",
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_0b134119362761c0973360aad237b3f0df5ce3a7e27ff290b0077b5b4a4444ee"
+      "inputAttachments": {},
+      "program": "p_4762d8dfeb09f1e27542eb5c3a65c94f3639b2018329283f9dcfc0a5ffb0a4a5"
     },
-    "p_580d070fe794d46c3a32837343d3c4e7e6182314294f96a4fbbdf19bdd08939e": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:oit_sample.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_08a569274775654011ef79cafd792df224b7c5b81173e1b06e45619777eea392"
-    },
-    "p_582d0cd80279a3f7c3b4e5535666221ee03cddc75796f34e03c987de31b99b84": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_add_transmittance.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_b79612866e8f474dea9a0f00f08c9cecb0db5e83bc95903e818bf094ea0131ac"
-    },
-    "p_6264fb98a4c56e5f21368d4d6c4a812db910088b3b36a7cf4586d5693a600768": {
+    "p_5e9f7ffb3369fa9b413ee5b60a2b9cd0b3489026d99614fcbd9b100574a0c2c6": {
       "includes": [
         "minecraft:fog.glsl",
         "minecraft:globals.glsl",
@@ -769,31 +1061,27 @@
         "minecraft:terrainglobals.glsl",
         "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_dd97d50b0af3847d1faa2fece2b1f8cb8b23c0539b7eef2902664d31ddcff4b5"
+      "inputAttachments": {},
+      "program": "p_24e4493d9e7a4a01da2a140c59d1e085c4608a173958404b4ebdc7dd6ff79c56"
     },
-    "p_638b8b870e06a670e80c2a7adb05e610dec1050c5634225b16bb68c03e94db88": {
+    "p_5f76325f018414ec1a00a662da252bac911ad2f144a7c70eb8dc2f27a591495a": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_add_transmittance.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:projection.glsl"
+        "minecraft:fullscreen_triangle.glsl",
+        "minecraft:oit.glsl"
       ],
-      "program": "p_76c395664dee1501dca0fefaff06824dbf45db8eb608759239c4dc9631bdf6b2"
+      "inputAttachments": {},
+      "program": "p_82425950260db1536301b87e50e36c3717b2e89a83770b0012495f0cb3e25d0b"
     },
-    "p_63eea8861a4b85efe7a5431ec89853faeace756941fd955d04dd9fb4ba9405d5": {
+    "p_6258cb0f9a59d5f5dbd00ad3d0606252a635b203afba25dad8406fd829ffa5ea": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_bounds.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
+        "minecraft:projection.glsl"
       ],
-      "program": "p_34ae1b67b9873f60e9c590a6d9e801fed8c8478090cb4f3a2a3d7ec4c4bb001f"
+      "inputAttachments": {},
+      "program": "p_d1512d877877c469b8135febe148ed4e1bd4d6db836c1678811e9fbad0f89140"
     },
     "p_661222d2a51f819fe07d1909d3666352cc5e358f9586f35cb20ccf5ad2130a70": {
       "includes": [
@@ -805,7 +1093,8 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_6c1788e486c8496a18b00d85eacd7c72588f62abadfb28e170d1d366369915e2"
+      "inputAttachments": {},
+      "program": "p_e7c5d2852d7e70f56867922d84a8dbb85c5fe1001c976d008450941d7224b547"
     },
     "p_664e0c20bc59eb80d2f4d95a58cfc429d9f17cfee99a018a35ca9ba5e767e754": {
       "includes": [
@@ -815,32 +1104,32 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_dc178f2a9696a873c667ce2eed15e4250b84b66c8870e3f32b340c052ea6ee2d"
+      "inputAttachments": {},
+      "program": "p_5f77c6618eadd9430ea0a91a4794d1784918f5016f830e95ebc10d1b027ff639"
+    },
+    "p_697e6718aba142fe7b21c7c402fb33c572a00a132799f24a5032804de5521444": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_56e508aad4566e03acebd1527b128cf6582962ac0fbcc6a252575702a4321de3"
     },
     "p_6db45b111a0f3dad7e23b9f8f3cdcc13cd0c125e693ecebcf56b622a7e433d21": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:projection.glsl"
       ],
+      "inputAttachments": {},
       "program": "p_e93332285200a867437d906e676c6185d5aba16c3f76ab12bc0662354bc7ade9"
     },
-    "p_6e795bf0ea5089ce21ac95e40c253e5b6c859e8d316812011a5cd256a930c785": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_add_transmittance.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_e4ab53edaff8fcd99932c9278dbe6501955a454ee2d2f2b27f442968b396831f"
-    },
-    "p_6eeedc98b9bb295d32104ce1d88095d45d0dc294ebd9a730fbdb2a39365a37dc": {
-      "includes": [],
-      "program": "p_b7c77d9c060e9cdb26e00d0fddf20f49e7f5f0fec3b2d775bd65d59640cf42c0"
-    },
-    "p_6ef904f22214789da0152e683ad4794405b16c0a368181327fc81c2700d01be8": {
+    "p_74f1b653d95039f97bb1804fb579e335f7cc5124a55dc8bde8e2c892d7fcd47a": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
@@ -850,60 +1139,75 @@
         "minecraft:oit_sample.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_3bfe7ac2294d727c9e947458ee21895e6db7986c79a4489fe5947aefb08775ff"
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_9d90c3441e66ef718594619d96ec93cf3967d1de288a4512bd318c66884b9292"
     },
-    "p_70c390ef6fff2dc63ef8ef051856bf7109aa1597d3a92081d36b4c71677f23b4": {
+    "p_7535668d91d0f4d376b3f54f3a6090f3f3b69f4e6342f82bcc93f293ce712c47": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
         "minecraft:light.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_275b4110683c14cf1082ebbcac43b7ffe02403eea521099b2fc63aabd786ff18"
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_cd9bc649e50972902ab66f8724b04f71c42853425da8d6b10f57eb2ae2a2f1b6"
     },
-    "p_712f2a4301effa7709997d70c582009a0b3fb12c320fca5c5e71f3ec670e9637": {
+    "p_765be293928fab72d189f6d8be6e9e7084813d4345b8afc52ec8da02e8ff08b8": {
       "includes": [
-        "minecraft:chunksection.glsl",
         "minecraft:fog.glsl",
         "minecraft:globals.glsl",
         "minecraft:oit.glsl",
-        "minecraft:oit_add_transmittance.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl",
         "minecraft:terrainglobals.glsl",
         "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_72462657fb74c9e8801d41382b6ed96c903d7c0e50629851bd94ab8e6e07a387"
+      "inputAttachments": {},
+      "program": "p_a5c0f81db2e5fd8c3e4c481bbccd450418255ed3668359c5e36766fc57b1889a"
     },
-    "p_72e8304164ff6b5842bd97491fc349f0e6fc511039bc3eeaada754041019dc65": {
+    "p_766fa9fc2153bc8a0b70313339753493653f70b162552a4807adbf85f6f276df": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_aa8fb01f413a90ae01467f8936bf3ec1461c5309d8394549eb654f589777cd60"
+    },
+    "p_77e175b5bad49c71e55821de8533deb790fcc96663f6ea8b0571103e831917c9": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_sample.glsl",
         "minecraft:oit_sample.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_429f00826c7c5e389ad0997ca01367db33b284c264ace2025aef7a19e262b755"
-    },
-    "p_7447c9d983088fc13b105c12afae2fe8afe1ea6c6f99f2e4267557535ad0a3c0": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_bounds.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_01a331b9a8b3cc6125a525190a3956471391ba6591b4a3f2acd631085c3860a5"
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_56b790d921dc7306369df267adeac33376a405a69409dd2627d6558f9edcd072"
     },
     "p_78396a756288681ae4669f42f37fa73f1d4803f6cd32b39593c69750740a8b91": {
       "includes": [
@@ -912,10 +1216,33 @@
         "minecraft:oit.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_e65351d9fe74394c7b964613ce8cafb94b26ab0c3bf7684534393ed7825766ad"
+      "inputAttachments": {},
+      "program": "p_6ae12291333201f30bf91ea848fa0aa003f308431fa606b6f790dbfea47b9405"
+    },
+    "p_78a8ec6e99cbb0577040068538fcb3a698be7941af81ce9b45f266f040153f4f": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_a1b192cc7fc75cecc191415c6788ec120b7b6f836c30b07416e8346028687b31"
+    },
+    "p_7ad46f550fef3269b54c2efc04354d307491b1346b51f966a4766ee885d60963": {
+      "includes": [
+        "minecraft:fullscreen_triangle.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_11978fb2992ab95645ba79b63afbf3a7a37a71818da4cce675e401273f99b948"
     },
     "p_7b902e225f991eb7ecb0a838366f82e74d4572341e16f4f508ecef40be88569d": {
       "includes": [],
+      "inputAttachments": {},
       "program": "p_e9f71e9f47edf604e59a9ff0830555541acae7f53d317e9050bca08d4fbe05b5"
     },
     "p_7c176aeab670c9cfb23f9463d999bb3d611322caf96fa0dd1f0c131d90d57091": {
@@ -927,20 +1254,10 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_fa6a9b1fe63fb4e4b931d835d8e78161d640e31e13608fe686768b23f137f727"
+      "inputAttachments": {},
+      "program": "p_bc60d721d20fcf7226ab3894b2b8c1373d7210290474164f3b1c50f18ccaa6d6"
     },
-    "p_7eabfcbf6a8b11d4c7e2ff9c1bc5230bae90dbed1faf206ecfb9debe47ba9864": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_bounds.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_451c0506f784357a3313935cc1cd7e30de2908174d8b32bab0b0cf19c608293e"
-    },
-    "p_7f04b0f78a26f0b018167ba48c9c3c7d5b1848905ad382957cd996619f0d8524": {
+    "p_7d4edae9eaccf78397d6c07f55d9dec30e5fb5ce0443fa24e6410ab1152e8533": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
@@ -948,22 +1265,66 @@
         "minecraft:oit_add_transmittance.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_sample.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
+        "minecraft:projection.glsl"
       ],
-      "program": "p_551340fae8ef3d1905adf75599a1bc805c3f206ee3cd3fd4f894454e789b609f"
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_e3e332cc0d9e2337118621a2c7eb76cca87b376c3b585724f220d78aef6356c1"
     },
-    "p_8198388a0087a3815c457c79586aa5049282d9b43f10b95631d6a0c0595097ac": {
+    "p_80833857154bb8cb611f0c5a7415cb312697da9def9e5a3adf81ed285d56e197": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
+        "minecraft:chunksection.glsl",
         "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_sample.glsl",
         "minecraft:oit_sample.glsl",
-        "minecraft:projection.glsl"
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_0edabce332a4bf34356173882a288e417e72585252f14242afa8e3b3c985abbc"
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_119e142113cc310a295736e0afd7df77bb28535d36ab56eae10b55b8abcfc7fe"
+    },
+    "p_80e331c0521f9edb0c1c0c3ad48415f46f1326db54696cc81e48ecb7d51158e4": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_731535465d03508820581c0a2153be0bceeb84ca0b1a8eba561a416d5088b0c3"
+    },
+    "p_825ba56764871891b377e4d2e47192ee488d47e31910e76d105e44a69d4dda65": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:light.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_bf2ce83949906be9c366cf87fad257a5296cc362c94bbaff8abcc9c787f42242"
     },
     "p_828f19eae2d28be77e76135da34b5fa5da5798687a877491c9439c762766bfb8": {
       "includes": [
@@ -974,47 +1335,57 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_dc4d4de1acddf86f871207253774132c1203f9066de7c3901c125a2167f3d3ad"
+      "inputAttachments": {},
+      "program": "p_6f647ab7fce1590ef971f1a5a481af8ca06653c5b17cdc9e2c92679cdd705f6c"
     },
-    "p_84a4ee1a0e1abb8eca267b7c038b4199f925aa618cf556a09dd8afa29f47ca53": {
+    "p_854779eaadde44f0058ea8ef7a20f295d2a00126d241f191edc17f2e51c68f6f": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
         "minecraft:globals.glsl",
         "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_bounds.glsl",
-        "minecraft:projection.glsl"
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_8d19242bc4c18941436f69d83ce56c48b77a0cff26a127ee9122c881967dd1e3"
+      "inputAttachments": {},
+      "program": "p_b30f6dddee76af67ac46995440f7d29255fe897f5ed4c54cc3808f340ce07e7d"
     },
-    "p_85c3ddf71f97b876db1bfa325d915e544d11790dcaf6394298adc57545bc20d7": {
+    "p_854efa0d66b3bbcdb4047ed0d3dba80856fc3425dfc7ef3d4111d353f074ee33": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
+        "minecraft:light.glsl",
         "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_57b9c18e4121ea9d0b986767149f3634a112012d1bda193d4c0732c1259f49fa"
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_416cefd4a76e95d65bb20f4ae3099380cbea264b8ac1f860cad2877daf2d9858"
     },
-    "p_864b3c2bfa1d74d226340f073dcee0bd284e536b606fc9fd7a982f158b17c974": {
+    "p_85b03a656b4704f4b5050e447eff7194acf1a62b0fbdacc85b3241f65a719df3": {
       "includes": [
+        "minecraft:fullscreen_triangle.glsl",
+        "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_6d26e34aa5946fbaec79e9132dbfdb24c1da626d99102c9eee0eea25c0eaddff"
-    },
-    "p_86ccbb5803f10d82b7f86c418f75e085a7e41a76c5fba96e670ca89b62acc081": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_bounds.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_3c94df7cfed6b1feea7fbb362212d03329896673d6cc80a886d1e17e7e4c9c03"
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_8f53f2ca5768b7e3cc49f8ca786be369e0072995f3d1587fe24ab034abb2f09d"
     },
     "p_87840403b4b681ee80b8a8eaf1dbdd44a6ad6c272b7f3bbb15ac908dac34bbe5": {
       "includes": [
@@ -1024,16 +1395,134 @@
         "minecraft:oit.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_e5de9ea97f665f55364a184817c104693495b8882091c0f8853a13074b06c335"
+      "inputAttachments": {},
+      "program": "p_004da6e1c5f2a33552bdb862a6a5e564824884db7bf5b90b21cc79076004eb4f"
+    },
+    "p_89592e7f72e2a8a5b4da05dca66a5d55e814154f1ba2a3d061ecf66a9801951d": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_1d6bce0d05beb27612ab95d1ce3ff6a2232522814801e03d4965756ab23ad992"
+    },
+    "p_8bc57d04e4ee6d64c2de93b18c08e807b1992029bc2f76468a2ce4a2a6cc476b": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_ff45223cd6b6a799453ade1163abc1f8d250d870acbdfdc3069c4b2c6d1a833c"
+    },
+    "p_8be3c6927419244c19b156b6607d32fc4298fc8ce842564d8e9bb7b207f911fe": {
+      "includes": [
+        "minecraft:fullscreen_triangle.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_ad56a48fce622cd360868a51883c2499dd13b71cfbc846eca02c45b86f02118f"
     },
     "p_8e2bbc028ecd18e64eb0db67760b93de7ccc093b96ee7c51ff42d333c75e289d": {
-      "includes": [],
-      "program": "p_5fb5cff49cd5747de5e47d00c6f527b43e93441c69fd35634e41b0a005b45351"
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_008aa291739a75902e333783fbc587426c9e996b9d2cb0b02d8a5f2aea3fe84d"
     },
-    "p_8fb4b4ddcfb80ce7d68d66a5c9a5395d4b9bfc1f6a3474eb6151e1dadd88ea81": {
+    "p_8e5ac3cba01c3d09113ebc44aede85a108fcc7cf143971c7734541e5d3605862": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_b6e849d6e757a52b9e8922d55815185524180533e7819421acb3afd3efa23f36"
+    },
+    "p_8ea0a73e8208afa0d1442dac1a97258404cc6d68414c7fe03414e4e22673aa41": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_a8690c4fda40d87c48ef7bbd86a7d437dded01e6e25645ed40b1426d0d2fa47d"
+    },
+    "p_902c24dacd028245ccc70249ca2640b90c458202ea146bd2eba2376e159180d8": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_9bcfc9b731385359b83296c768c6480c811ce3f3bd914a3c64952be6dbc38e75"
+    },
+    "p_91300cdc58d864b021d34542ffb7fa1aa0fd97375f4602f7bb28afd0b7ecd343": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_b9bd79d52839ae29fabe20f47b7e9206894de8cabfda2c8da822cd213c2307a8"
+    },
+    "p_91b13d1c934b6159eadf58fc8a9d83fa76e7e99d027c0705f65c742787b5b6d0": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_2fc08e22bf1c48ce5af18533d71aeb909b16851f58d0196b7e86528be747296b"
+    },
+    "p_9209f3f615d4f8a2245cd0244756434c08b1f8607efb38831a9d5130375e05fd": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
         "minecraft:light.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_add_transmittance.glsl",
@@ -1042,51 +1531,74 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_ba04ecb0141b300d85ab4b35eca8c61fbdf2188a6aa179fde8446d898a44b851"
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_92e4ea7e9c1a07db143b6d278548692d45dedd9c98e64cd7371a43a15a603528"
     },
-    "p_93018a8b0c5c8e9e2ab0c45c3badb3600559c426d690a4a7ce7839b4267fa734": {
+    "p_92d03b5f91fd55ad70bc472403514ffd039cc4792d68aeb11e6cbcbdda0d0640": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:oit_sample.glsl",
-        "minecraft:projection.glsl"
+        "minecraft:fullscreen_triangle.glsl"
       ],
-      "program": "p_be3abc70b48ba42d4d47b80df5cfafed09c7b1df4dbb629a57700e888ebcbc22"
+      "inputAttachments": {},
+      "program": "p_978fb357500a37510f54dd378e9672441ef5af7efff5991efe79936facb4fd0f"
     },
-    "p_937568434127bf6c0387e2a2eac42decafed21b443957919d6bcb5371ae5d8fa": {
+    "p_938ba1cc714b334786d94adbb7fb7fbf91302d9a607ac089fab5547f2e56badd": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_bounds.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_89a2463685e28c0176f36197254144240be4d36361f5c15cb37734ed3d27c2fb"
-    },
-    "p_940f797d74dc59fb88557a216aa7ac89d58e82daa6d2b3d6a597272c21d7b006": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
         "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_bounds.glsl",
         "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_051d75d62032cecf875da678c7523e62cab5b02d1ee0ce929e3b71660c179bff"
+      "inputAttachments": {},
+      "program": "p_8f4108ac618ba152d1824525a5b3b1a2711fee0ebecf7e4db851249a727fccb5"
     },
-    "p_95cd9da8a7763fbfc55b3b399572b8009ff80b97706c604a8d29efcba20b1f1a": {
+    "p_9513b5d7f0916fbf94f72767b672c168ee234788d5ee17d9722f119faa3e4b08": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:projection.glsl"
+        "minecraft:fullscreen_triangle.glsl"
       ],
-      "program": "p_5994685382ede841a78cb854452dc271d0671583c3d1ec4f2a3e3bd9cc2ad40e"
+      "inputAttachments": {},
+      "program": "p_6c0f430e19a7b1e14f2a800bf2eb98c701c1948736c00f9483a0cdfe6b95fd2e"
     },
-    "p_96445add76ddea8fa3eac25f56744366d0dd4fbc1c6575a762f6421c1fff5b86": {
+    "p_95e3f0acb1588c182027f420123c484958eff01df9f76a9a10f2dc8b1f33059b": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_0b3fec02b40da13da328e0b7f34924137429da365b68150427aef4d15fb67f85"
+    },
+    "p_96e94d1401d8b7fa1dfebe055e7b26eba3aa6f27983ccfb8ed06ff0665c7656d": {
+      "includes": [
+        "minecraft:fullscreen_triangle.glsl",
+        "minecraft:globals.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_10ba0c3e3fe19b05c31f6f4d32cbe73ab200edbe124ee69faeafe2cb241c32e3"
+    },
+    "p_98e818c362b835d4bb0363504db9a98d44f1743de3a95beece2e21cae41d36ec": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_d4a09474080d55da9e46e66942b0d01c8683cb91bb601729817de968e2076dc1"
+    },
+    "p_9bf695ddc337b28fa8156727a51b27f5349f739738dcc7098d7ea66bb44b8799": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
@@ -1097,43 +1609,49 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_d1d86d3db75e72a6a437b642b8fdf28d50191e83fd7c4834bac5fae6ad85f998"
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_44df669a4fc19c155a1a0440a56adfcdc344fdeea58d66faac935315c6daf54c"
     },
-    "p_99b29fa56a88f0124f344444f34ef163985a7299cce301cc7ee5d0c2be7ebb3e": {
+    "p_9c6e9924a92d0b9a16e138458dd0af368f53b6e6a670319331164901e51fda3e": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
+        "minecraft:chunksection.glsl",
         "minecraft:fog.glsl",
-        "minecraft:light.glsl",
+        "minecraft:globals.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_sample.glsl",
         "minecraft:oit_sample.glsl",
         "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_e69825e983f31fd45c1cbfa5945d6a5adfdf15e0443abd04d90f5cff77d10fdd"
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_f8177bca0357478946a0fc3f3f189353cd2c358a1d80033c9c644f0ac2120a7f"
     },
-    "p_9a1a464ceacdf5e1e2563640b5da5ed7611b6312d6fc177a0967fd6c7c97b005": {
+    "p_9c95ef08f8fdbc069d35f1d4c8c5303e33e634d8d1affbc03713c2b9f234387b": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
         "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_bounds.glsl",
-        "minecraft:projection.glsl"
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_85f20cd3d3218506e824e87b0ba39fca31c8a57ac9683f294a682fda026322be"
+      "inputAttachments": {},
+      "program": "p_79488ab9fc230e937dbd13c7e19504d4d5531e10e1f63e75ef2c842e5acc5023"
     },
-    "p_9ac7753f10521f69d7a6eee18dc33948f1f83495af519099603a75eb38a1fff1": {
+    "p_9cd8d2a3340ac160167765cfeb83c0a2dc6d6b449236cc87eeea4f5701fe227f": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:oit_sample.glsl",
-        "minecraft:projection.glsl"
+        "minecraft:fullscreen_triangle.glsl"
       ],
-      "program": "p_f820d1d2fb72472f3dcc5b2bba355f30989cab98edc1273f3238174f7b6ca3f3"
+      "inputAttachments": {},
+      "program": "p_e478ab974cab544777242170f4b2c37a5a51d13deb7541000a8f8dd542c6b900"
     },
     "p_9dc4d8be384b82f59e6a39fbdfa473250876a64cda79801de03255ca01a8e3c1": {
       "includes": [
@@ -1142,44 +1660,54 @@
         "minecraft:oit.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_bbd9be0b9b0c0d3220949dc2148421aa76a616dec3e7a5457e5f3addc853a994"
+      "inputAttachments": {},
+      "program": "p_18e942df2d2a370a3f7a5aafea99079dee4bb3a9f78f6522a3928d9080ebe27c"
     },
-    "p_a7664bc662fc3d18d32aa5e2ec541867bb30f5e7cfdfc7b5e0f6de0e91a68189": {
+    "p_a325066b5c38d4391a2aba726acc69240e37e5a3b7968358d5152eb29fd8686a": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_82d1eb01d528d32c0f478f92b3d19157e818583a8f1e63fabe9294157f069a29"
+    },
+    "p_a612b17c264ef28df0b7f128fd3d47266f9ffd71c3252e6b9834424f64e25a5d": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_a0c622decb9ee380be6c555a1df1be00cb13aae7601e34371de09cb8d98846a0"
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_265b44b0745b76cb507c2dfd933ab9b60ec3cf42bb789ac68fa28bca8a9e6fe8"
     },
-    "p_a840fcd252e9fb927afe8c605d2d69d36940b5435553ab02cec0c38882841b3e": {
+    "p_a7a5a9da8d6636218a29ccadf3a7bdc82d3e372004fa79d7fd2b1b5929e3ad14": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:globals.glsl",
         "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_sample.glsl",
-        "minecraft:oit_sample.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_ffe564dc871f8752b76496aebacebc15b58e55712396429e3995e4a050121e05"
-    },
-    "p_a90250b3b7b81d88f13cc4ccec3bfc9807f2fd85661ad63cfd3a7896c7ebc148": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:oit_sample.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_f1c865743be1a5fc2392c12117bc8f94c8722403dbbfb952b9270701cad4e1ed"
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_b111ebd7199e78143cf0b7ea8ba14e4ee6a38f0b1e71035479b43cbac83dcd05"
     },
     "p_a904d4a4394ea69ed60e364a29dbf408aafb11d3c904f6f3cbaff7ea53a1ad6b": {
       "includes": [
@@ -1190,143 +1718,10 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_01f3ef9a24760493a554f1a1727b94bd3ba448a2d09cb947f8b7a063124906b0"
+      "inputAttachments": {},
+      "program": "p_6e0337bd4fc6c11be406d10f4633b843b8ce31f5a8ff9864724a6e36ad95dfe9"
     },
-    "p_a9716e97c15c2e12f5d8f2be3b221f2dfe05f1fa1151d86a8027ec6822d77f32": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:globals.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:oit_sample.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_cb0f8978741889e7920f453b01fe0cf85afbab7d590fa4699bfca98c3eb43f4f"
-    },
-    "p_a9dff40fd9ae69769ae855e5bfe1be7de08c9259e9f401093a3b706c7cc8d134": {
-      "includes": [
-        "minecraft:fog.glsl",
-        "minecraft:globals.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:oit_sample.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl",
-        "minecraft:terrainglobals.glsl",
-        "minecraft:texture_sampling.glsl"
-      ],
-      "program": "p_64975fbb1549b0ca29fcc7503b65be52120ac87a51b9b76e1d7084ebfb5d12c6"
-    },
-    "p_aa3195be0ffd61d947129646f4e37359ae38c1cb058aca286b9d0c0daa8623dc": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_add_transmittance.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_8470583c1032a06e5e306d48f31146f582be7491284763760508498847e1ad14"
-    },
-    "p_aaec345306294ed0d94552340b3ee523b49cea8e807d922f7dec03f15fe21329": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_184d36644611e0b958dba45dc7eb7a3fdcc91b003afabe5431ad635904e570fd"
-    },
-    "p_ad12571bf45942fe376168cafce817a61d378cec5f5cb341c3b6a6aac2657a74": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_bounds.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_3a3fc297099fcd19a4e24bc6f9f71d13c198ce7961d93587cfff9f6c1315904b"
-    },
-    "p_aede88d342d998ae1f649569215e0cfbee3478b0838ae0a39c5a30b2ae51d74d": {
-      "includes": [],
-      "program": "p_8aa86e8ea7e6201763432080111ed7f303318e2bf358fc39f5876461ec727da9"
-    },
-    "p_af652662f42e2c17caae6ca7393a09cb18027e05c748b3a8db59fbe3d490f5a3": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_6b8b6207d0fbb61b5565943704f823f5482af1d6feca4b9919335dc7ec7825ff"
-    },
-    "p_b0883c18b68d408576bbbca276b21ae7f2f880f5cda17e2de9d32bca6aa20f8a": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_d1448d35252c19d1edbf809703dadfc1dc9e6ebe71f8038ae00dd999387505a0"
-    },
-    "p_b17aa7c389503a435140256fea15e3634875e5efab0c306dc968c69296c66663": {
-      "includes": [],
-      "program": "p_d27e6a74a847ccaa22c290eb9ec4fa4869e498f1e384680c6d3b820365ddf1a9"
-    },
-    "p_b2d0707c6dfee7135688b318d26ab82a237394e33c1ec854b2976fedc8da8db7": {
-      "includes": [
-        "minecraft:chunksection.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:globals.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:oit_sample.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl",
-        "minecraft:terrainglobals.glsl",
-        "minecraft:texture_sampling.glsl"
-      ],
-      "program": "p_edd691497a98f2e2f642f75191a77de819a71c1b543cb7070de1183f36e3277e"
-    },
-    "p_b5195110909e6c1bf7877dee602abc194097ed248e2f02f3c239be8cb828804a": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_add_transmittance.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_500c99fc488925517d262ffe7660ff37621532cde1b3634610b5c59ca76da617"
-    },
-    "p_ba106709d96c41b96a6dbcef15d4542f5700099ed3ff4e6390634551d14eeebb": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_5ead3715045d35c9f718cabb44955228c7dccb7a798b185f3077fcff14107a7b"
-    },
-    "p_bd03b9a9dd0f8ad0bc0808167de7e7ec64cc225070b973a66c702189d3ae31f0": {
-      "includes": [],
-      "program": "p_51b6291c3f824906745ffd2589837335b4d6a42559c24824eb7c3d79dcf2c03f"
-    },
-    "p_bf7fabe2ec2a3795430ce02e3bd98da95fa48283219a49e17246e7f047f8ccc2": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_52a682f1a749aa3fbec7e233f9ec682bb34373966a96e455a73ad0ffabf044cc"
-    },
-    "p_c07a000270e1de7d6d964adae2381023815f479c80319d34ab911ee24b87e1eb": {
+    "p_a96b27aa1331a6bb4d005d3875a55e466580980dc1f2414040b08f27658ebcee": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
@@ -1338,9 +1733,126 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_5ad0653f3a117c0c157aca8e9731c856c20c99d636ca75b993aec16622cb1d66"
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_b593b52fcf7c890dce7f921507f83e1f1639ee9e3f6d8e7b6e5cda1d64a9ec81"
     },
-    "p_c0e16263161098c3ea47632e541fbbf5bae16ba246e67b1e3c8a1e95afe86cde": {
+    "p_aaec345306294ed0d94552340b3ee523b49cea8e807d922f7dec03f15fe21329": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_e6c91271b4f7a50441bd2a1ffaa2c6b0a5e4c59dce1f9cdbf1acb00228ca4fea"
+    },
+    "p_af652662f42e2c17caae6ca7393a09cb18027e05c748b3a8db59fbe3d490f5a3": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_655d53a74ccc459ee44e4f2fae09b0e980553e7950c18d033655e2da693ac107"
+    },
+    "p_af8c0c8a9bcd547273656f69c0a462cc70aebc825dccf0b66a78e9632e6dbea7": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_1453ef8c8a38a3102c9401eb113bb042100b820aca8c1e214e11815d1125c8d7"
+    },
+    "p_b0883c18b68d408576bbbca276b21ae7f2f880f5cda17e2de9d32bca6aa20f8a": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_fe3f25c985b3e64ca1be8d27899b2de691528c30687d5b2d545ede4e2496f8ce"
+    },
+    "p_b43719b76545c7e7521fa97afe772d9662068dbd393f0e507f2296e2237d3503": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_aac325e2c0f3e3fb0f194d8cdc250284c9a181c8f5c1fa14665217294643e958"
+    },
+    "p_b82d892f9240b4a24a252a9f091a7ae34a32757498a751353f27afe6dd59dfb3": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_ecc7e011a843ae89b5e2e81ac08fe74628b3942287cd3c9b1c81fc4828e6a72d"
+    },
+    "p_ba106709d96c41b96a6dbcef15d4542f5700099ed3ff4e6390634551d14eeebb": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_0a440529628707b9c803674dc7366ffe4c4dd2b4366b424549739ea0c5524ebe"
+    },
+    "p_baa908b33c3605bdea55b3b3ab7139a8673ac49516bf8cb7beab056b95532419": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:light.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_b7728202d792a398b690f257972e1bbe649ca60bb05aa0e08f50e1c1245c0f16"
+    },
+    "p_be4edf8b3d6e70f449cbb139be313d86af815167702093a3307e29eb025001f6": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_12a7959fb6c1494786990532611247f1611fae1bbb01d3913ff12365ce6ead42"
+    },
+    "p_bf29f240c3240916cf16f46c42dac31d3405cba3433209b148f418b9f7bd6927": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
@@ -1351,28 +1863,69 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_4bf8eca846cc8cddbda6eefeb53216cb1674bf7a9bcff936adcade43e1b10b4c"
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_c51f9a6cc2e680fc12db7e4fbe5917345d04276fa9145da0228c2442c8668a6e"
+    },
+    "p_bf3578f2470475e863729780ad2503a42dd20bb1e6a819246634a0cbcddf8875": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_cc84df81e3e81173bca50674f4f9a0e9d98d0749379954a97796938b32473e46"
+    },
+    "p_bf7fabe2ec2a3795430ce02e3bd98da95fa48283219a49e17246e7f047f8ccc2": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_52a682f1a749aa3fbec7e233f9ec682bb34373966a96e455a73ad0ffabf044cc"
+    },
+    "p_c2e564a0d8baa89c6c9b2078577b8ed30bf8919beaa0f4c1b11ea28cc0ca5e48": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_48ac8c781de7dc1de24225c31d71b9e66c2794475fc7c332986894905c64c14c"
+    },
+    "p_c3c994de7fb3492f688efd34b603229f00b710b41da980cce268c651da70ebc8": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:light.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_567f282187eedc738813151ed630f5e7b36da0dfb91a59c57babd12cc6c9645b"
     },
     "p_c3eeab0aa330997ae42ac596e80dd77b856945469db73135303a059a1b69baf3": {
       "includes": [
         "minecraft:animation_sprite.glsl"
       ],
+      "inputAttachments": {},
       "program": "p_7d71a29d160e2e0bcadbe93604cbc61f06e5a2b8391819bf4bf63f8257ec5ac2"
-    },
-    "p_c45ef2d2cac19be2c7d52c89b1852d35c099038a8d4edb1ae9e842a03fc804b6": {
-      "includes": [
-        "minecraft:chunksection.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:globals.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_bounds.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl",
-        "minecraft:terrainglobals.glsl",
-        "minecraft:texture_sampling.glsl"
-      ],
-      "program": "p_67fb85333b4b9eb6d7e73a8b21520cd7e0e40c414487895851e2b941e439303b"
     },
     "p_c50ec13d99a4f1839f8ccbce54356de1c0992cf8f4f47b4ed06e1d341eb9b4bd": {
       "includes": [
@@ -1383,16 +1936,54 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_3b33337dd4bd408e23d8f5fc919eaa5f4a456d8dcf9a23b3748b0763b5e5f69b"
+      "inputAttachments": {},
+      "program": "p_9a1d041e59c94ba582b42d08dbf078fcc7b5a59f5f5c70710b74a847cba9eb0c"
+    },
+    "p_c784f3eb2b96e7e32c82076f965b224e3e94f8b2b535d7f3fd2aec9b27fb4201": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:light.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_9ae28514ea74ffd3256e83452fb99dd8524cec2e1c73e2a3351a4489b81eaa0b"
     },
     "p_c827f1da5e1970deddb09aa4aa6810d15d67dace997165f7bdfb0dabc51fee5d": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_5e9f97b80428199d4ac5b600d3d24f5da5c1c0b09b55c17c0e963e07eceea313"
+      "inputAttachments": {},
+      "program": "p_e1aab1f836da7bfc713139427b9db724341a6e3ff4c531f85c96f97ad0a3777e"
     },
-    "p_c85346c892f270e0c6e234afcafe054ca7aa9dd79e5203fbc2e5f533acfdd8bf": {
+    "p_cb127485f0e9462e36ff60591dcba32e35b7d3c462ddce7b53063f8bc146769d": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_f0eac2274b7552315e4225b043bdf5a74337d67327c6496facccd22a2344abca"
+    },
+    "p_cbc365fe410c0f66d6da1cdafc23b8ba3e79dbf90a27404074c559d026e47a34": {
       "includes": [
         "minecraft:chunksection.glsl",
         "minecraft:fog.glsl",
@@ -1403,20 +1994,21 @@
         "minecraft:terrainglobals.glsl",
         "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_85b69ccc837d6419a2b85f2c7890c30bcb65c4cc258d206747697742fccd9a78"
+      "inputAttachments": {},
+      "program": "p_36036a6017745cbee292b5f92fa3c82a60882d5fad221728f1762c792ef564b2"
     },
-    "p_ca4eea2acbdf638b8f1332aeb8326028cc7e0febf896e081c433964ef27715e8": {
+    "p_ccaff23bb785ce9dd9dc6ee8d060ae1a5145ab41529519c8047e2e53328b2a9b": {
       "includes": [
-        "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
         "minecraft:oit.glsl",
-        "minecraft:oit_add_transmittance.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
         "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_b441370a9fa50139d1d604888dd09398f1b3e54c8e66412f4f6fd3edc7c1080e"
+      "inputAttachments": {},
+      "program": "p_af44cd07c5b547469034ae3987c18dd52829749b781b9f1e5c60d29188945a5f"
     },
     "p_cd5be6210940dddb86f427292249b159d3f07b47d25ffbe875a9929523649d26": {
       "includes": [
@@ -1428,54 +2020,10 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_a022be0215864b97e2de1964fbcbb6674237d414df5ca0ca4d77773635ce2f73"
+      "inputAttachments": {},
+      "program": "p_a7012c3eba1359dfe93ef991b24c5e27db8dab86286399400b698245e12c7cbe"
     },
-    "p_cfe5530d1a4067e346496b9573fa5326c9e492cb664292c7bb36db01e68c06e2": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:light.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:oit_sample.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_68d58c111e151671dbe778a44de4404c2cdf5bd10b97471635132a6276846ac9"
-    },
-    "p_d13c18efdf4621658b7b1e39046106478813b0d5aab03664d7e33c0a5f1a5bd4": {
-      "includes": [
-        "minecraft:fog.glsl",
-        "minecraft:globals.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl",
-        "minecraft:terrainglobals.glsl",
-        "minecraft:texture_sampling.glsl"
-      ],
-      "program": "p_3dc1605077017e9ff47c9d095d11cd734cbf9e6518c4097b9f3ab1d447e5b874"
-    },
-    "p_d2a886e280a5e553b8b06cfde4794986746bc8af90861f674972ebac4d8a1175": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_9541b82920b95363c140ad1fce9a6761db7ae58fb3fba5301b922a1efa5fdf57"
-    },
-    "p_d31841a9a43852ec40680acbd507914cc6b43decb73c1a7496e4af42266d2ee7": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:light.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:projection.glsl",
-        "minecraft:sample_lightmap.glsl"
-      ],
-      "program": "p_00a9df303344ba7deb5f6fa7af48d9bc4a5e926da710c33487ae98e6fc88dc2f"
-    },
-    "p_d35cd3c97672fa4b96477b49ccd9551f456b49a618697ef95775e504d71e056e": {
+    "p_ce510b189240a44e94c0a1515a669506b9c7cd5e8ca2beed756955815455bd44": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
@@ -1485,21 +2033,12 @@
         "minecraft:oit_depth_sample.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_b044fb30461be853691153387b8857ed0138249d2a9da5471c485799ef6d6111"
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_18688ee53b6b6e1b177ac666efd5e139320b6d8d11e019c8d3f862b2690d3e86"
     },
-    "p_d6f402d7f0a0adafb3b6808dd8fa52c5eae8213d1b267c13ad3aae371bd43bb1": {
-      "includes": [
-        "minecraft:dynamictransforms.glsl",
-        "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
-        "minecraft:oit_add_transmittance.glsl",
-        "minecraft:oit_common.glsl",
-        "minecraft:oit_depth_sample.glsl",
-        "minecraft:projection.glsl"
-      ],
-      "program": "p_02b65ccff15ad733224e8dd4df91e99b611e980b04cb78592c4c17be73eb3403"
-    },
-    "p_dac620e38301730b72bb78dbcb5a0042f1c86b987ed7eaf383c510d7106f4c20": {
+    "p_cfcd6aebc3489cfd4f4b1f84ebc3d119c865afea3d86a85f6e730b564cd0cfcc": {
       "includes": [
         "minecraft:fog.glsl",
         "minecraft:globals.glsl",
@@ -1511,7 +2050,119 @@
         "minecraft:terrainglobals.glsl",
         "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_c6422ea729e4a9c1baf23985ca9777d3bebe0a07e2a68fa81594ebd002c99f7c"
+      "inputAttachments": {},
+      "program": "p_5eb1b49aa70182622625d500014a61ef4664c1bcd3a7a1213f4f6c7b1ed3a654"
+    },
+    "p_d31841a9a43852ec40680acbd507914cc6b43decb73c1a7496e4af42266d2ee7": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:light.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_6ddcb8343401510ea1ac73841151364707e205b0c263f39d5f54fc1a1e232aa7"
+    },
+    "p_d3b4a5eaea9b0fb3a07d5a015aed0b3bf8a148b09c07283ca9f40df41f8df593": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_da582314630d87e7f3c6f073750a0d8da0a572e0b974468e8f1ff3ae5aac6c0f"
+    },
+    "p_d43af857b3fcd76cdcdc4bb086b02f42875dff44165ed89cb37c5fcf16718d40": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_24f739e1b973a2b5958030b7a05a3eb059ed6e09f4948a4becc47498af4f60c2"
+    },
+    "p_da450bd35944f58a1250102a236cbd165482785a6c95b74070024543a7fd0398": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_6500fa4ff9e44b5106c6f02b1b8ba7163c63055ce1087bc6ba1c9a713684ffb8"
+    },
+    "p_da6a60cfaa6862dd3c7a6ac6917a2da5b29ad871fb5a5d5ea353a11363741c54": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_e717cc78ad70c94b648506d16b7444df365c4c5aff49b961dc14c0e16f11e118"
+    },
+    "p_da8b896e0e9552bcae397cc2a9e11d933e3bf0ae38afba1635ef9338d20483ce": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_6ef65de2bdb65ad644fcff9ee76103c5c7cbe43d60273df8127be0a97245a17a"
+    },
+    "p_dc08c7aeb4e958d18c43db00d801cf46ac6ed67802235adbe7f2c133b74c5fc4": {
+      "includes": [
+        "minecraft:fullscreen_triangle.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_d794063a96142a8a2a5e4a5eda894443db2579961333570dd2f391206780c449"
+    },
+    "p_dc4d9adec91a9ff57f94a9f53f4848d105e42ce5643043dca62e5e4b6f47278a": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_e20ca0f1da9ab7c3fd27553234ee2e38e80ece6e2bfb6938e00fa0a0dddf60bc"
     },
     "p_ddb62af204c3d336f507bff8998f9d1654b1f172403f84995e4e9be289b47601": {
       "includes": [
@@ -1522,22 +2173,26 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_36e53d49907462f9419e8e08b414d19285145503cfcd826c68645f6db942a9a6"
+      "inputAttachments": {},
+      "program": "p_e0f088c2f6bfa9fc66eaad60f0f7069e2b2c9e7354236ed5fb8b95396cc0eefb"
     },
-    "p_e0e0a0b37513f131cc1796961e49a2cd9090c29d2a83b01b4f2978ace6ffd79b": {
+    "p_e05d281a0732c25e6da0837ac1378752bc0a4efcac7f75fe8321a2f1a08ad14d": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
         "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_sample.glsl",
-        "minecraft:oit_sample.glsl",
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_f182cda771e9668a9463a11b001f3302e559ac99e26757090ae23a670f394802"
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_63aa78d4804a0b6673596de60c917df1e7398debd797d1d2a5863210542de899"
     },
-    "p_e6bdc3889e05672a1726d15937a3d0532262dc38baf9800f5ae9f575ba54544d": {
+    "p_e3360a00fcb52d77bb0e6df1bc0975856f23d59a1656e83cea6bf4f3acf0738c": {
       "includes": [
         "minecraft:chunksection.glsl",
         "minecraft:fog.glsl",
@@ -1548,22 +2203,114 @@
         "minecraft:terrainglobals.glsl",
         "minecraft:texture_sampling.glsl"
       ],
-      "program": "p_b1cb20c52abc2a375bd4da6a8bea5aa0da5f7087144b7ba4d5e0fd496ec2f237"
+      "inputAttachments": {},
+      "program": "p_0a0d9de1e908ae676d4402ba2a4e14c5bb6c07c41d632659e63236b47292eefc"
     },
-    "p_ef19b8160878ead0ac2e18512a1d890c850ea835755bf734b57eda5e23f8f467": {
+    "p_e3c080f07ae47b55b2f9b29bc16f460f05b743c1e92cf9279abdad7e884bb9fa": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_57fa87afb15ab350ec73444dcde859e1e0cbe93519c303b08190704b48a5cc8e"
+    },
+    "p_e4dbb73c34f4939f171aac03cac07024cdb2a1d16e8d656b483ae723f28cfd18": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
         "minecraft:globals.glsl",
-        "minecraft:light.glsl",
         "minecraft:oit.glsl",
         "minecraft:oit_common.glsl",
         "minecraft:oit_depth_sample.glsl",
         "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_fa0b5bb503d245985705c4e7ae94587903e90ab775debc7f3899d8ebb46be4e3"
+    },
+    "p_e53e0b04ba6ded1e272f88692e104482bb0e2abb00deed9ae8c85a75e0a9c951": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_aa26da7d0686a5e5ebf00a2338b4109e75da0c9961980e1c58cf10060e5b9b65"
+    },
+    "p_e917725093bc204cde6e73ceca24679250d2f24a131847478a57c7fae09392e5": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_17e21e8ea779191424680c79967fe08d727bb55d9a19b38a779f030b6381e3c2"
+    },
+    "p_eceb370b47f6d0ddcc47cc8cd993a11a3ee57cd70637532e3cc31f7d7eb2bfb4": {
+      "includes": [
+        "minecraft:fullscreen_triangle.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {
+        "AccumulateSampler": 1,
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_6bc128edc5f832a0df92f94ed9a7d43a074ea9e192a4021b90c3feb1bcf8d50d"
+    },
+    "p_ed2877ac8779a093f49ab6587b6ee77be7a80707c8fdd505eefd64a2f6eeebeb": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_3a05d02ec3420a3999da4e42c6a7286d438356f2ec8fd82fc5d7f083f28ebb19"
+      "inputAttachments": {},
+      "program": "p_6ba32c2e2925e456cc3c0a5ad5a4c6d76fc1f24ddefb5caa1fbff91c9ff190af"
+    },
+    "p_edf608e26616d78ff8fce3fd3da24f19e1b760d79c4fee46b545a023d9434dc2": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:light.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_191ea3879b549d2fa0d51f8cbda80755a09442c4333ba9aed76604b023ff8316"
     },
     "p_ef1f50fec7b5055e3693a1102fc9bacd4910b7ba387746fb97f695ea5fc40e23": {
       "includes": [
@@ -1571,7 +2318,8 @@
         "minecraft:oit.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_836347f164f4678aa3b073c480c1a1595ef5b0f3a633e35c6723a9e86375df8d"
+      "inputAttachments": {},
+      "program": "p_50158a86ff0088fe2218f5a5c80079615e3836ca745deb06ded2b4f50b042d9e"
     },
     "p_ef49f1032974aca8e62fb5de0ac2e1a96484a081f16241654ef2dfbcba95beb0": {
       "includes": [
@@ -1582,13 +2330,10 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_df8e4c40dc435cfd88ef4b1eadd9599fc106712211a2b896058b179559d5b3f5"
+      "inputAttachments": {},
+      "program": "p_7d1151744cb022ad9062478dbda7782134eceba8d6db640f2f5ee69fb6eb4e57"
     },
-    "p_f109029b9057eb471f4e5144e73661a4ff9730de0231ccec7eb2c3c962240d31": {
-      "includes": [],
-      "program": "p_8c955cb67684dfb670ff72845d88e6db50dc632eede5e94f66dbb07aa0d37849"
-    },
-    "p_f1930870503c35301caf4b5c1493b995c9d51cb25bebad7718c4fd6b119ad602": {
+    "p_f05bbd3933ca3ab08494e9b34eaa7e0bdcfa7b2e2420d15bbbb2ce795fffe8f6": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
@@ -1599,13 +2344,47 @@
         "minecraft:projection.glsl",
         "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_362721cf65fe155209eff9bfb91bee6ec0fb247fe5ca5ad6285e8b8da442fc7a"
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_fa89b396124f0d508fcb4952812a1ed39b966d39232ccfdc6ba17da9b79bfb9e"
     },
-    "p_f5a322815b700f1055a5d64fc6879c2a03f98cfdb16475b11d3349a4934c4754": {
+    "p_f3fe6c07f42bb61cc48cb9bc0a2a3766d54706eefbb7cab89505dd4061ed3251": {
       "includes": [
-        "minecraft:globals.glsl"
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
       ],
-      "program": "p_441e1648fb28ed453c570b0e5fb33dbe3cafb29f1ccafcd77706adb35d2e41dc"
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_f7fe9e37b46b658fd3d4421782c0bde695092415d8c260dd54d7454d0430837d"
+    },
+    "p_f469f9431ec652dec74ecaa63ba794375d17d905170e4f46b3b1130783a2d4a9": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_fe668a95d558f77d00b5c84ba210333e738e7a0de866cfa74dfa3aaaf1afc992"
     },
     "p_f700d3042a595eced6debfe6a3d9c84447bdd4795e8a36ec75f0cec3808372fa": {
       "includes": [
@@ -1614,21 +2393,131 @@
         "minecraft:oit.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_d4cb0ac685f9f29b5dcc801de14af27aba067c401a8fd02c2e09c114e2b7691b"
+      "inputAttachments": {},
+      "program": "p_202a66c7373b18879598c344b42f564d7e512fa2569f2b59278b73cc0e1c71e4"
+    },
+    "p_f72dcc2a57eea7d844e3383275e870b428b390f661a5f8bbcaa93b37848f8bd3": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_0f7b1c08be82b34701f17d995d53be301f45295e09a1f1d0ce18394bff144522"
     },
     "p_f7dfb86a54d8f2dc477fbdcb0dfaaa9c10bb8706d4f9eb8b4175593dddd7c46e": {
       "includes": [
         "minecraft:dynamictransforms.glsl",
         "minecraft:fog.glsl",
-        "minecraft:oit.glsl",
         "minecraft:projection.glsl"
       ],
-      "program": "p_c4c4cbeea5841ecb286046a3000d56fdaebd4ae1d41be362ff07be711d3d5520"
+      "inputAttachments": {},
+      "program": "p_fe16f5b9050f4d2b119c166f23e8754d1854d74d023386d60516b94056d82320"
+    },
+    "p_f8ea9a9a2722be1086da07d38770b3043fc465b0ac3bb23f43b6f02564d1c803": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:oit_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {
+        "Bins0": 2,
+        "Bins1": 3,
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_fca40cacdd17f12d809f6223dea0c5ad0b218c4a16658bcf98b8fa60a595fa08"
+    },
+    "p_fbd5dfe82203bf563f9e80c5d6bea4fa63fbdbbf8e3e8e1417088dac1adb4d25": {
+      "includes": [
+        "minecraft:chunksection.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_ed33f8d9f904f7f9e5c66cc5f842307b0bebc1573f5edd6f693b72efd6cf993c"
+    },
+    "p_fd34afd503890d1a10aa8cc1e80a1d1d6f6bc8bf81bc5ceac63adee93df2e65f": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:light.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_d40524bb4cbc74f00029105c1030f3cb042c46394f12f7afdfbead3d49ce3ceb"
+    },
+    "p_fe1b31ab6e0832f33611a0d747a72285f00c3af692f1b104785edfefc94260f0": {
+      "includes": [
+        "minecraft:dynamictransforms.glsl",
+        "minecraft:fog.glsl",
+        "minecraft:light.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_add_transmittance.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_sample.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl"
+      ],
+      "inputAttachments": {
+        "DepthBoundsSampler": 0
+      },
+      "program": "p_f7394c2e66491fdd06102bab4daf55a62cb251f7f80d5f797c3478dbfb82f9fb"
+    },
+    "p_fe9592d6c379fa94a3d89ff7cfe145a86a01ffda22417ea52b4104cc1e649bb3": {
+      "includes": [
+        "minecraft:fog.glsl",
+        "minecraft:globals.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:projection.glsl",
+        "minecraft:sample_lightmap.glsl",
+        "minecraft:terrainglobals.glsl",
+        "minecraft:texture_sampling.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_db3ba329edc9f6a564df8fc286111b9af22ae70911f4b3dfb975311f48b859da"
+    },
+    "p_ff30032c0451d5f824ccb6f66ad2356d0117f2cae02f0cd12707cfedf4bea210": {
+      "includes": [
+        "minecraft:fullscreen_triangle.glsl",
+        "minecraft:oit.glsl",
+        "minecraft:oit_common.glsl",
+        "minecraft:oit_depth_bounds.glsl",
+        "minecraft:projection.glsl"
+      ],
+      "inputAttachments": {},
+      "program": "p_fa165169fc7fd69a29d37e94303673daf84bd127f19163c31eedb78abdb08ea2"
     },
     "p_ffea7bc904d9359204f09aaed542283808566ea1eb69893f45fc8e0ec63b5fc0": {
       "includes": [
         "minecraft:animation_sprite.glsl"
       ],
+      "inputAttachments": {},
       "program": "p_638615ee86373eed1c7d170353db0f0364f1d27eb813df2476ea7f881303bf77"
     }
   }

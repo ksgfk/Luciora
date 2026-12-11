@@ -2,7 +2,7 @@
 #define LUCIORA_MC_LIGHTING_HLSLI
 
 float2 mcLightmapUV(int2 light) {
-    return clamp(float2(light) / 256.0 + 0.5 / 16.0, 0.5 / 16.0, 15.5 / 16.0);
+    return clamp(float2(light) / 255.0 + 0.5 / 16.0, 0.5 / 16.0, 15.5 / 16.0);
 }
 
 float linearFogValue(float distance, float start, float end) {

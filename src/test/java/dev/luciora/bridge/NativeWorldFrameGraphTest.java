@@ -9,8 +9,8 @@ import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.blaze3d.resource.ResourceDescriptor;
 import com.mojang.blaze3d.resource.ResourceHandle;
 import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
@@ -55,14 +55,14 @@ class NativeWorldFrameGraphTest {
     @ParameterizedTest
     @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
     void localColorAndDepthAreSampledWhileSharedOitSurvivesExternalFence(NativeEnvironment.Backend api) throws Exception {
-        var depthShader = Identifier.withDefaultNamespace("shaders/core/blit_depth.fsh");
+        var depthShader = Identifier.withDefaultNamespace("shaders/core/integrate_depth.fsh");
         try (var env = new NativeEnvironment(NativeTestSupport.locate(directory), api, NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()));
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory); var vanilla = new NativeRenderPearlTest.Sources();
              var override = new NativeRenderPearlTest.Sources(Map.of(depthShader, "#version 450\nvoid main(){gl_FragDepth=0.625;}"));
-             var writeDepth = device.compilePipeline(RenderPipelines.BLIT_DEPTH, override, Runnable::run).join().finishCompile();
-             var sampleDepth = device.compilePipeline(RenderPipelines.BLIT_DEPTH, vanilla, Runnable::run).join().finishCompile();
-             var sampleColor = device.compilePipeline(RenderPipelines.BLIT_DEPTH_BOUNDS, vanilla, Runnable::run).join().finishCompile();
+             var writeDepth = TestPipelines.compile(device, RenderPipelines.INTEGRATE_DEPTH, override, Runnable::run).join().finishCompile();
+             var sampleDepth = TestPipelines.compile(device, RenderPipelines.INTEGRATE_DEPTH, vanilla, Runnable::run).join().finishCompile();
+             var sampleColor = device.compilePipeline(RenderPipelines.TRACY_BLIT, RenderPassLayout.simple("bounds", GpuFormat.RGBA32_FLOAT).subpass(0), vanilla, Runnable::run).join().finishCompile();
              var color = device.createTexture("main", USAGE, GpuFormat.RGBA32_FLOAT, 2, 1, 1, 1);
              var depth = device.createTexture("MainDepth", USAGE, GpuFormat.D32_FLOAT, 2, 1, 1, 1);
              var mainView = device.createTextureView(color); var depthView = device.createTextureView(depth);
@@ -93,20 +93,20 @@ class NativeWorldFrameGraphTest {
                 assertEquals(0, ((NativeTexture)coeff.get()).flags() & NativeTexture.FRAME_LOCAL);
                 encoder.clearColorTexture(input.get(), new Vector4f(0.75f, 0.5f, 0.25f, 1));
                 try (var boundsView = device.createTextureView(input.get()); var patchView = device.createTextureView(patch.get())) {
-                    var descriptor = RenderPassDescriptor.builder(() -> "private bounds").withColorAttachment(mainView, Optional.empty()).build();
+                    var descriptor = new TestRenderTarget(() -> "private bounds").withColorAttachment(mainView, Optional.empty()).build();
                     try (var pass = encoder.createRenderPass(descriptor)) {
                         pass.setPipeline(sampleColor);
                         pass.setUniform("InSampler", boundsView, sampler);
                         pass.draw(3, 1, 0, 0);
                     }
                     encoder.copyTextureToTexture(drawn.get(), coeff.get(), 0, 0, 0, 0, 0, 1, 1);
-                    try (var pass = encoder.createRenderPass(RenderPassDescriptor.builder(() -> "resource pack water patch")
+                    try (var pass = encoder.createRenderPass(new TestRenderTarget(() -> "resource pack water patch")
                                                                  .withDepthAttachment(patchView, OptionalDouble.of(0))
                                                                  .build())) {
                         pass.setPipeline(writeDepth);
                         pass.draw(3, 1, 0, 0);
                     }
-                    try (var pass = encoder.createRenderPass(RenderPassDescriptor.builder(() -> "read water patch")
+                    try (var pass = encoder.createRenderPass(new TestRenderTarget(() -> "read water patch")
                                                                  .withDepthAttachment(depthView, OptionalDouble.of(0))
                                                                  .build())) {
                         pass.setPipeline(sampleDepth);
@@ -122,9 +122,9 @@ class NativeWorldFrameGraphTest {
             var destination = after.readsAndWrites(sink);
             after.executes(() -> {
                 for (int batch = 0; batch < 2; ++batch) {
-                    encoder.copyTextureToBuffer(drawn.get(), destination.get(), batch * 1536, () -> {}, 0);
-                    encoder.copyTextureToBuffer(coeff.get(), destination.get(), batch * 1536 + 512, () -> {}, 0);
-                    encoder.copyTextureToBuffer(depth, destination.get(), batch * 1536 + 1024, () -> {}, 0);
+                    encoder.copyTextureToBuffer(drawn.get(), destination.get(), batch * 1536, 0);
+                    encoder.copyTextureToBuffer(coeff.get(), destination.get(), batch * 1536 + 512, 0);
+                    encoder.copyTextureToBuffer(depth, destination.get(), batch * 1536 + 1024, 0);
                     try (var fence = encoder.createFence()) {
                         encoder.submit();
                         assertTrue(fence.awaitCompletion(-1));

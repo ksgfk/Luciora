@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.blaze3d.pipeline.ShaderSource;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
@@ -12,13 +14,11 @@ import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import net.minecraft.resources.Identifier;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
@@ -53,7 +54,7 @@ class NativeModShaderCompatTest {
     private static int[] read(LucioraGpuDevice device, CommandEncoder encoder, GpuTexture image) {
         int count = image.getWidth(0) * image.getHeight(0);
         try (var buffer = device.createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, count * 4)) {
-            encoder.copyTextureToBuffer(image, buffer, 0, () -> {}, 0);
+            encoder.copyTextureToBuffer(image, buffer, 0, 0);
             try (var fence = encoder.createFence()) {
                 encoder.submit();
                 assertTrue(fence.awaitCompletion(-1));
@@ -101,7 +102,7 @@ class NativeModShaderCompatTest {
              var runtime = env.createRuntime();
              var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory);
-             var compiled = device.compilePipeline(def, POINTS, Runnable::run).join().finishCompile();
+             var compiled = TestPipelines.compile(device, def, POINTS, Runnable::run).join().finishCompile();
              var xs = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, data.flip());
              var ys = device.createBuffer(null, GpuBuffer.USAGE_VERTEX, bytes(16).putInt(0).putFloat(0).putFloat(-0.5f).putFloat(0.5f).flip())) {
             assertNotNull(compiled);
@@ -119,7 +120,7 @@ class NativeModShaderCompatTest {
                                                           GpuFormat.RGBA8_UNORM, width, height, 1, 1);
                          var view = device.createTextureView(image); var ib = device.createBuffer(null, GpuBuffer.USAGE_INDEX, indices.flip())) {
                         var encoder = device.createCommandEncoder();
-                        try (var pass = encoder.createRenderPass(() -> "mod points", view, Optional.of(new Vector4f(0, 0, 0, 1)))) {
+                        try (var pass = encoder.createRenderPass(() -> "mod points", RenderPassLayouts.COLOR_ONLY, view, Optional.of(new Vector4f(0, 0, 0, 1)))) {
                             pass.setPipeline(compiled);
                             pass.setVertexBuffer(0, xs.slice(4, 32));
                             pass.setVertexBuffer(1, ys.slice(4, 12));
@@ -182,14 +183,14 @@ class NativeModShaderCompatTest {
              var runtime = env.createRuntime();
              var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory);
-             var pipeline = device.compilePipeline(def, source, Runnable::run).join().finishCompile();
+             var pipeline = TestPipelines.compile(device, def, source, Runnable::run).join().finishCompile();
              var scene = device.createBuffer(null, GpuBuffer.USAGE_UNIFORM, data);
              var image = device.createTexture("dynamic arrays", GpuTexture.USAGE_COPY_SRC | GpuTexture.USAGE_RENDER_ATTACHMENT,
                                               GpuFormat.RGBA8_UNORM, 2, 1, 1, 1);
              var target = device.createTextureView(image)) {
             assertNotNull(pipeline);
             var encoder = device.createCommandEncoder();
-            try (var pass = encoder.createRenderPass(() -> "bone transforms", target, Optional.empty())) {
+            try (var pass = encoder.createRenderPass(() -> "bone transforms", RenderPassLayouts.COLOR_ONLY, target, Optional.empty())) {
                 pass.setPipeline(pipeline);
                 pass.setUniform("Scene", scene);
                 pass.draw(3, 1, 0, 0);
@@ -226,7 +227,7 @@ class NativeModShaderCompatTest {
              var runtime = env.createRuntime();
              var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory);
-             var pipeline = device.compilePipeline(def, sources, Runnable::run).join().finishCompile();
+             var pipeline = TestPipelines.compile(device, def, sources, Runnable::run).join().finishCompile();
              var indices = device.createBuffer(null, GpuBuffer.USAGE_INDEX, bytes(12).putShort((short)0).putShort((short)1).putShort((short)2).putShort((short)2).putShort((short)1).putShort((short)3).flip());
              var depth = device.createTexture("scene depth", flags | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST, GpuFormat.D32_FLOAT, 4, 4, 1, 1);
              var image = device.createTexture("soft particles", flags | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, 4, 4, 1, 1);
@@ -235,7 +236,7 @@ class NativeModShaderCompatTest {
             assertNotNull(pipeline);
             var encoder = device.createCommandEncoder();
             encoder.clearDepthTexture(depth, 0.5);
-            try (var pass = encoder.createRenderPass(() -> "depth fade", target, Optional.of(new Vector4f(0, 0, 1, 1)))) {
+            try (var pass = encoder.createRenderPass(() -> "depth fade", RenderPassLayouts.COLOR_ONLY, target, Optional.of(new Vector4f(0, 0, 1, 1)))) {
                 pass.setPipeline(pipeline);
                 pass.setUniform("SceneDepth", depthView, sampler);
                 pass.setIndexBuffer(indices, IndexType.SHORT);
@@ -276,7 +277,7 @@ class NativeModShaderCompatTest {
              var runtime = env.createRuntime();
              var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory);
-             var pipeline = device.compilePipeline(def, sources, Runnable::run).join().finishCompile();
+             var pipeline = TestPipelines.compile(device, def, sources, Runnable::run).join().finishCompile();
              var signed = device.createTexture("signed", sample, GpuFormat.R8_SINT, 1, 1, 1, 1);
              var unsigned = device.createTexture("unsigned", sample, GpuFormat.R8_UINT, 1, 1, 1, 1);
              var depth = device.createTexture("scene depth", sample | GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, 1, 1, 1, 1);
@@ -301,7 +302,7 @@ class NativeModShaderCompatTest {
                     encoder.writeToTexture(signed, bytes(1).put(0, (byte)-9), 0, 0, 0, 0, 1, 1);
                     encoder.writeToTexture(unsigned, bytes(1).put(0, (byte)201), 0, 0, 0, 0, 1, 1);
                     encoder.clearDepthTexture(depth, 0.25);
-                    try (var pass = encoder.createRenderPass(() -> "sample scene", target, Optional.empty())) {
+                    try (var pass = encoder.createRenderPass(() -> "sample scene", RenderPassLayouts.COLOR_ONLY, target, Optional.empty())) {
                         pass.setPipeline(pipeline);
                         pass.setUniform("Layer", lv, sampler);
                         pass.setUniform("Face", cv, sampler);

@@ -54,7 +54,7 @@ public final class LucioraGpuBackend implements GpuBackend {
     }
 
     @Override
-    public GpuDevice createDevice(GpuDebugOptions options) {
+    public GpuDevice createDevice(String applicationName, int applicationVersion, GpuDebugOptions options) {
         NativeRuntime runtime;
         if (backend == NativeEnvironment.Backend.VULKAN) {
             long window = SDLVideo.SDL_CreateWindow("", 1, 1, SDLVideo.SDL_WINDOW_HIDDEN);

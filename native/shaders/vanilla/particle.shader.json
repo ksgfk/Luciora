@@ -12,7 +12,7 @@
         { "PHASE": "TRANSMITTANCE" },
         { "PHASE": "ACCUMULATE" }
       ],
-      "minecraftField": "OPAQUE_PARTICLE"
+      "minecraftField": "required:minecraft:pipeline/particles_opaque"
     },
     {
       "lightMode": "luciora:oit_bounds",
@@ -22,7 +22,7 @@
         { "PHASE": "TRANSMITTANCE" },
         { "PHASE": "ACCUMULATE" }
       ],
-      "minecraftField": "OIT_PARTICLE/DEPTH_BOUNDS"
+      "minecraftField": "required:minecraft:pipeline/oit_depth_bounds_particles_translucent"
     },
     {
       "lightMode": "luciora:oit_transmittance",
@@ -32,7 +32,7 @@
         { "PHASE": "BOUNDS" },
         { "PHASE": "ACCUMULATE" }
       ],
-      "minecraftField": "OIT_PARTICLE/TRANSMITTANCE"
+      "minecraftField": "required:minecraft:pipeline/oit_transmittance_particles_translucent"
     },
     {
       "lightMode": "luciora:oit_accumulate",
@@ -42,7 +42,7 @@
         { "PHASE": "BOUNDS" },
         { "PHASE": "TRANSMITTANCE" }
       ],
-      "minecraftField": "OIT_PARTICLE/ACCUMULATE"
+      "minecraftField": "required:minecraft:pipeline/oit_accumulate_particles_translucent"
     }
   ],
   "minecraft": {

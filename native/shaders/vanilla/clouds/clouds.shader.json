@@ -7,22 +7,22 @@
     {
       "lightMode": "luciora:vanilla_forward",
       "source": "vanilla/clouds/forward.hlsl",
-      "minecraftField": "CLOUDS"
+      "minecraftField": "required:minecraft:pipeline/clouds"
     },
     {
       "lightMode": "luciora:oit_bounds",
       "source": "vanilla/clouds/bounds.hlsl",
-      "minecraftField": "OIT_CLOUDS/DEPTH_BOUNDS"
+      "minecraftField": "required:minecraft:pipeline/oit_depth_bounds_blit_clouds"
     },
     {
       "lightMode": "luciora:oit_transmittance",
       "source": "vanilla/clouds/transmittance.hlsl",
-      "minecraftField": "OIT_CLOUDS/TRANSMITTANCE"
+      "minecraftField": "required:minecraft:pipeline/oit_transmittance_blit_clouds"
     },
     {
       "lightMode": "luciora:oit_accumulate",
       "source": "vanilla/clouds/accumulate.hlsl",
-      "minecraftField": "OIT_CLOUDS/ACCUMULATE"
+      "minecraftField": "required:minecraft:pipeline/oit_accumulate_blit_clouds"
     }
   ],
   "minecraft": {

@@ -51,8 +51,9 @@ Pixel VSMain(Vertex input) {
     float4 color = mcWorldColor(input.color);
 #endif
     pixel.position = mcClipPosition(position);
-    pixel.color = color * Sampler2.SampleLevel(Sampler2State, mcLightmapUV(input.light), 0);
+    pixel.color = color;
 #if PHASE == FORWARD || PHASE == ACCUMULATE
+    pixel.color *= Sampler2.SampleLevel(Sampler2State, mcLightmapUV(input.light), 0);
     pixel.fogDistance = float2(length(position), max(length(position.xz), abs(position.y)));
 #endif
     return pixel;

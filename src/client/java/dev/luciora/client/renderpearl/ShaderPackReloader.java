@@ -1,7 +1,7 @@
 package dev.luciora.client.renderpearl;
 
+import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.renderpearl.api.pipeline.ShaderSource;
 import dev.luciora.bridge.NativeShaderPack;
 import java.io.IOException;
 import java.io.UncheckedIOException;

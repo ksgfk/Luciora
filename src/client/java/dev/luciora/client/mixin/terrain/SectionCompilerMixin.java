@@ -1,5 +1,5 @@
 package dev.luciora.client.mixin.terrain;
-import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import dev.luciora.client.terrain.MeshPayload;
 import dev.luciora.client.terrain.PayloadOwner;
@@ -31,8 +31,10 @@ abstract class SectionCompilerMixin {
             var mesh = entry.getValue();
             int mode = entry.getKey().ordinal();
             var draw = mesh.drawState();
-            boolean canonical = draw.format() == DefaultVertexFormat.BLOCK && draw.primitiveTopology() == PrimitiveTopology.QUADS;
-            layers[mode] = new MeshPayload(luciora$epoch, mesh.vertexBuffer(), mode, canonical);
+            if (draw.primitiveTopology() != PrimitiveTopology.QUADS)
+                throw new IllegalArgumentException("Section mesh must contain quads");
+            var layer = entry.getKey();
+            layers[mode] = MeshPayload.fromSection(luciora$epoch, mesh.vertexBuffer(), draw.vertexCount(), layer.vertexBufferFaceSize(), layer.vertexBufferBakedFaceSize(), mode);
         }
         ((PayloadOwner)(Object)result).luciora$payload(SectionPayload.adopt(luciora$epoch, layers));
     }

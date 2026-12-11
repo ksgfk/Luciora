@@ -4,13 +4,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.blaze3d.framegraph.FrameGraphBuilder;
+import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
+import com.mojang.blaze3d.pipeline.ShaderSource;
+import com.mojang.blaze3d.pipeline.PipelineBuilder;
 import com.mojang.blaze3d.pipeline.PipelineCache;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import com.mojang.renderpearl.api.commands.RenderPass;
 import dev.luciora.client.pipeline.WorldFrameGraph;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import java.net.JarURLConnection;
@@ -22,6 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import net.minecraft.client.renderer.LevelTargetBundle;
@@ -62,7 +68,7 @@ class NativeOutlineChainTest {
 
     private static ShaderManager.Configs load(Path archive, boolean replace) throws Exception {
         String chain = """
-            {"passes":[{"vertex_shader":"minecraft:core/screenquad","fragment_shader":"fixture:marker",
+            {"passes":[{"vertex_shader":"minecraft:core/screentriangle","fragment_shader":"fixture:marker",
              "inputs":[{"sampler_name":"In","target":"minecraft:entity_outline"}],"output":"minecraft:main"}]}
             """;
         String shader = """
@@ -111,7 +117,14 @@ class NativeOutlineChainTest {
             RenderSystem.initRenderer(device);
             try {
                 var configs = load(pack, true);
-                RenderSystem.setCurrentPipelineCache(new PipelineCache(device, configs));
+                RenderSystem.setCurrentPipelineCache(new PipelineCache(new PipelineBuilder(device) {
+                    @Override
+                    public CompiledRenderPipeline.Pending compilePipeline(
+                        RenderPipeline pipeline, RenderPassLayout.Subpass subpass,
+                        ShaderSource source) {
+                        return device.compilePipeline(pipeline, subpass, source, Runnable::run).join();
+                    }
+                }, configs));
                 var projection = new Projection();
                 projection.setupOrtho(0.1f, 1000, 2, 1, false);
                 try (var buffer = new ProjectionMatrixBuffer("outline");
@@ -139,21 +152,25 @@ class NativeOutlineChainTest {
             var world = graph.addPass("world");
             targets.main = world.readsAndWrites(targets.main);
             targets.entityOutline = world.readsAndWrites(targets.entityOutline);
-            world.executes(() -> device.recordWorldNode(RenderPassDescriptor.builder(() -> "world").withColorAttachment(main.getColorTextureView()).withDepthAttachment(main.getDepthTextureView()).build(), Map.of(), null, WorldFrameGraph.MAIN, () -> {
-                encoder.copyTextureToBuffer(main.getColorTexture(), read, 0, () -> {}, 0);
+            world.executes(() -> device.recordWorldNode(new TestRenderTarget(() -> "world").withColorAttachment(main.getColorTextureView()).withDepthAttachment(main.getDepthTextureView()).build(), Map.of(), null, WorldFrameGraph.MAIN, () -> {
+                encoder.copyTextureToBuffer(main.getColorTexture(), read, 0, 0);
                 encoder.clearColorTexture(main.getColorTexture(), new Vector4f(0, 0, 1, 1));
                 encoder.clearColorTexture(mask.getColorTexture(), new Vector4f(0));
-                encoder.clearColorAndDepthTextures(mask.getColorTexture(), new Vector4f(1), mask.getDepthTexture(), 0, 1, 0, 1, 1, 0);
+                var patch = new TestRenderTarget(() -> "outline pixel")
+                    .withColorAttachment(mask.getColorTextureView(), Optional.of(new Vector4f(1)))
+                    .withDepthAttachment(mask.getDepthTextureView(), OptionalDouble.of(0))
+                    .build(new RenderPass.RenderArea(1, 0, 1, 1));
+                try (var ignored = encoder.createRenderPass(patch)) {}
             }));
             var beforeChain = graph.addPass("before outline");
             beforeChain.reads(targets.main);
             beforeChain.disableCulling();
-            beforeChain.executes(() -> encoder.copyTextureToBuffer(main.getColorTexture(), read, 512, () -> {}, 0));
+            beforeChain.executes(() -> encoder.copyTextureToBuffer(main.getColorTexture(), read, 512, 0));
             chain.addToFrame(graph, 2, 1, targets);
             var after = graph.addPass("after outline");
             after.reads(targets.main);
             after.disableCulling();
-            after.executes(() -> encoder.copyTextureToBuffer(main.getColorTexture(), read, 1024, () -> {}, 0));
+            after.executes(() -> encoder.copyTextureToBuffer(main.getColorTexture(), read, 1024, 0));
             var order = new ArrayList<String>();
             graph.execute(GraphicsResourceAllocator.UNPOOLED, new FrameGraphBuilder.Inspector() {
                 @Override

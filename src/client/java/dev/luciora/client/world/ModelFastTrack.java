@@ -1,10 +1,10 @@
 package dev.luciora.client.world;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.renderpearl.api.commands.RenderPass;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import dev.luciora.client.renderpearl.CommandTape;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import java.lang.foreign.MemorySegment;
@@ -16,9 +16,9 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.StagedVertexBuffer;
-import net.minecraft.client.renderer.oit.OitPipelineSet;
 import net.minecraft.client.renderer.oit.OitStage;
 import net.minecraft.client.renderer.rendertype.PreparedRenderType;
 import net.minecraft.client.renderer.rendertype.RenderType;
@@ -157,8 +157,8 @@ public final class ModelFastTrack {
         }
     }
 
-    public static boolean supportsOitInstanced(LucioraGpuDevice device, OitPipelineSet oitSet) {
-        return device.supportsInstanced(oitSet.getPipeline(OitStage.DEPTH_BOUNDS), "entity") && device.supportsInstanced(oitSet.getPipeline(OitStage.TRANSMITTANCE), "entity") && device.supportsInstanced(oitSet.getPipeline(OitStage.ACCUMULATE), "entity");
+    public static boolean supportsOitInstanced(LucioraGpuDevice device, Function<OitStage, RenderPipeline> provider) {
+        return device.supportsInstanced(provider.apply(OitStage.DEPTH_BOUNDS), "entity") && device.supportsInstanced(provider.apply(OitStage.TRANSMITTANCE), "entity") && device.supportsInstanced(provider.apply(OitStage.ACCUMULATE), "entity");
     }
 
     public static boolean tryCompilePart(ModelPart part, PoseStack.Pose pose, VertexConsumer builder,
@@ -289,14 +289,8 @@ public final class ModelFastTrack {
     }
 
     static RenderPipeline bind(PreparedRenderType renderType, @Nullable OitStage stage, RenderPass renderPass) {
-        RenderPipeline targetPipeline = stage != null
-                                            ? Objects.requireNonNull(renderType.oitPipelineSet(), "Render type " + renderType.name() + " missing OIT pipeline set").getPipeline(stage)
-                                            : renderType.pipeline();
-        renderPass.setPipeline(RenderSystem.getCompiledPipeline(targetPipeline));
-        if (renderType.scissorState().enabled()) {
-            var scissor = renderType.scissorState();
-            renderPass.enableScissor(scissor.x(), scissor.y(), scissor.width(), scissor.height());
-        }
+        RenderPipeline targetPipeline = Objects.requireNonNull(renderType.pipelineProvider().apply(stage), "Missing render pipeline for " + renderType.name());
+        renderPass.setPipeline(RenderSystem.getCompiledPipeline(targetPipeline, renderPass.activeSubpass()));
         RenderSystem.bindDefaultUniforms(renderPass);
         renderPass.setUniform("DynamicTransforms", renderType.dynamicTransforms());
         for (PreparedRenderType.Texture texture : renderType.textures()) {

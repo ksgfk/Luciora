@@ -47,12 +47,12 @@ final class ValidationGalleryScreen extends Screen {
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    public void extractBackground(GuiGraphicsExtractor graphics) {
         graphics.fill(0, 0, width, height, 0xff18212c);
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor graphics) {
         graphics.text(font, "Original GUI extractors / Unicode: 世界", 16, 12, 0xffffffff);
         graphics.text(font, "Skin / book / banner / triangle fan", 16, 32, 0xffc0d8ff);
         graphics.skin(skin, Identifier.withDefaultNamespace("textures/entity/player/wide/steve.png"), 56, -5, 30 + phase * 75, -1.0625f, 16, 55, 116, 185);

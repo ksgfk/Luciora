@@ -9,9 +9,10 @@ import static java.lang.foreign.ValueLayout.JAVA_SHORT;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.GpuQueryPool;
-import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
 import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
@@ -32,6 +33,8 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
     private CommandTape tape;
     private int areaX, areaY, areaW, areaH, scissorX, scissorY, scissorW, scissorH;
     private LucioraPipeline pipeline;
+    private RenderPassDescriptor descriptor;
+    private int subpass;
     private Object[] uniforms = new Object[INITIAL_UNIFORMS];
     private int uniformCount;
     private final GpuBufferSlice[] vertices = new GpuBufferSlice[16];
@@ -56,11 +59,15 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         indexBuffer = null;
         indexType = null;
         tape = null;
+        descriptor = null;
     }
-    LucioraRenderPassBackend open(CommandTape tape, RenderPass.RenderArea area) {
+    LucioraRenderPassBackend open(CommandTape tape, RenderPassDescriptor descriptor) {
         if (isOpen())
             throw new IllegalStateException("Render pass already open");
         this.tape = tape;
+        this.descriptor = descriptor;
+        subpass = 0;
+        var area = descriptor.renderArea();
         areaX = area.x();
         areaY = area.y();
         areaW = area.width();
@@ -68,6 +75,17 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         disableScissor();
         return this;
     }
+    @Override
+    public void nextSubpass() {
+        int next = subpass + 1;
+        if (next >= descriptor.layout().subpasses().size())
+            throw new IllegalStateException("No remaining render subpass");
+        if (!tape.collectingWorldDraws())
+            tape.nextRasterSubpass(descriptor, next);
+        subpass = next;
+        pipeline = null;
+    }
+
     @Override
     public void setPipeline(BackendRenderPipeline value) {
         if (!(value instanceof LucioraPipeline selected) || selected.isClosed())
@@ -101,6 +119,11 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
     public void pushDebugGroup(Supplier<String> label) {}
     @Override
     public void popDebugGroup() {}
+    @Override
+    public void setViewport(int x, int y, int width, int height) {
+        tape.viewport(x, y, width, height);
+    }
+
     @Override
     public void enableScissor(int x, int y, int width, int height) {
         if (width <= 0 || height <= 0 || x < areaX || y < areaY || (long)x + width > (long)areaX + areaW ||
@@ -189,6 +212,20 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
                 case UNIFORM_BUFFER -> writeSlice(entry, at, 3, route.binding(), (GpuBufferSlice)value, 0, GpuBuffer.USAGE_UNIFORM);
                 case TEXEL_BUFFER -> writeSlice(entry, at, 4, route.binding(), (GpuBufferSlice)value,
                                                 route.formatIndex(), GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER);
+                case INPUT_ATTACHMENT -> {
+                    var view = (GpuTextureView)value;
+                    int slot = descriptor.layout().subpass(subpass).inputAttachments().getByte(route.inputAttachment());
+                    if (view.isClosed() || slot < 0 || view.texture() != descriptor.attachments().get(slot).textureView().texture() ||
+                        !(view.texture() instanceof NativeTexture image))
+                        throw new IllegalArgumentException("Invalid input attachment");
+                    tape.validateTexture(image);
+                    tape.retain(image);
+                    binding(entry, at, image.handle(), 5, route.binding(), 0, 0, 0);
+                    entry.set(JAVA_INT, at + 32, view.baseMipLevel());
+                    entry.set(JAVA_INT, at + 36, view.mipLevels());
+                    entry.set(JAVA_FLOAT, at + 40, 0f);
+                    entry.set(JAVA_INT, at + 44, 1);
+                }
                 case COMBINED_IMAGE_SAMPLER -> {
                     var pair = (TextureViewAndSampler)value;
                     var view = pair.view();

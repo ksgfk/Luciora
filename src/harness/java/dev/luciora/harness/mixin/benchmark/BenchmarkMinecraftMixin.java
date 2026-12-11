@@ -6,7 +6,8 @@ import dev.luciora.harness.LucioraHarnessBridge;
 import dev.luciora.harness.benchmark.BenchmarkSession;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.debug.DebugScreenEntryList;
-import net.minecraft.resources.Identifier;
+import net.minecraft.client.gui.components.debug.DebugScreenEntry;
+import net.minecraft.resources.ResourceKey;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -23,9 +24,9 @@ abstract class BenchmarkMinecraftMixin {
         method = "renderFrame",
         at = @At(
             value = "INVOKE",
-            target = "Lnet/minecraft/client/gui/components/debug/DebugScreenEntryList;isCurrentlyEnabled(Lnet/minecraft/resources/Identifier;)Z"))
+            target = "Lnet/minecraft/client/gui/components/debug/DebugScreenEntryList;isCurrentlyEnabled(Lnet/minecraft/resources/ResourceKey;)Z"))
     private boolean
-    lucioraHarness$referenceTiming(DebugScreenEntryList entries, Identifier id, Operation<Boolean> original) {
+    lucioraHarness$referenceTiming(DebugScreenEntryList entries, ResourceKey<DebugScreenEntry> id, Operation<Boolean> original) {
         return (!LucioraHarnessBridge.isLucioraLoaded() && BenchmarkSession.isActive()) || original.call(entries, id);
     }
 

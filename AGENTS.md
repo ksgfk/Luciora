@@ -1,6 +1,6 @@
 # Luciora
 
-基于 Fabric 的 Minecraft 26.3 客户端模组（Java 25 FFM + C++20 Native，RadRay RHI：Windows D3D12/Vulkan，Linux Vulkan）。格式化、C++ 静态检查与 Java 静态检查分别以 `.clang-format`、`.clang-tidy`、`config/checkstyle/` 为准。
+基于 Fabric 的 Minecraft 26.4 客户端模组（Java 25 FFM + C++20 Native，RadRay RHI：Windows D3D12/Vulkan，Linux Vulkan）。格式化、C++ 静态检查与 Java 静态检查分别以 `.clang-format`、`.clang-tidy`、`config/checkstyle/` 为准。
 
 ## 硬规则
 

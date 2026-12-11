@@ -10,15 +10,14 @@ import java.util.EnumMap;
 import net.minecraft.client.renderer.LevelTargetBundle;
 
 /** Named inputs and outputs published by the Minecraft world node. */
-public enum WorldAttachment implements WorldFrameData
-.Attachment {
+public enum WorldAttachment implements WorldFrameData.Attachment {
     DEPTH_BOUNDS(false),
     CULLED_BOUNDS(false),
     TRANSMITTANCE_0(false),
     TRANSMITTANCE_1(false),
     ACCUMULATION(false),
     CLOUD_DEPTH(true),
-    WATER_DEPTH(true),
+    WATER_MASK(false),
     GIZMO_DEPTH(true),
     ENTITY_OUTLINE(false);
 
@@ -41,9 +40,8 @@ public enum WorldAttachment implements WorldFrameData
             result.put(TRANSMITTANCE_0, targets.transmittance.get(0));
             result.put(TRANSMITTANCE_1, targets.transmittance.get(1));
             result.put(ACCUMULATION, targets.accumulate);
-            result.put(CLOUD_DEPTH, targets.oitCloudDepth);
-            result.put(WATER_DEPTH, targets.oitTerrainWithWaterPatchDepth);
         }
+        result.put(WATER_MASK, targets.waterMask);
         result.put(GIZMO_DEPTH, targets.alwaysOnTopDepth);
         if (outline)
             result.put(ENTITY_OUTLINE, targets.entityOutline);

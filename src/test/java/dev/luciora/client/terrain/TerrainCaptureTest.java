@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
@@ -22,6 +23,43 @@ class TerrainCaptureTest {
     private static SectionPayload mesh() {
         return new SectionPayload(TerrainCapture.epoch(), new MeshPayload(TerrainCapture.epoch(), ByteBuffer.allocate(112)));
     }
+    @Test
+    void expandsTwoSectionFacesSharingOneBakedQuad() {
+        int faceBytes = 32, quadBytes = 128;
+        var packed = ByteBuffer.allocateDirect(2 * faceBytes + quadBytes).order(ByteOrder.nativeOrder());
+        for (int face = 0; face < 2; ++face) {
+            int at = face * faceBytes;
+            packed.putInt(at, (7 + face * 15) | (22 << 8) | (37 << 16));
+            packed.put(at + 5, (byte)255).put(at + 6, (byte)127).put(at + 7, (byte)0);
+            for (int corner = 0; corner < 4; ++corner) {
+                packed.put(at + 8 + corner, (byte)128);
+                packed.putShort(at + 12 + 2 * corner, (short)0xe010);
+            }
+        }
+        for (int corner = 0; corner < 4; ++corner) {
+            int at = 2 * faceBytes + corner * (quadBytes / 4);
+            packed.putFloat(at, corner & 1).putFloat(at + 4, corner >>> 1).putFloat(at + 8, 0.5f);
+            packed.putFloat(at + 12, 0.125f * corner).putFloat(at + 16, 1.0f);
+        }
+        var mesh = MeshPayload.fromSection(TerrainCapture.epoch(), packed, 8, faceBytes, quadBytes, 2);
+        try {
+            var vertices = mesh.directVertices();
+            for (int i = 0; i < 8; ++i) {
+                int at = i * 28, corner = i % 4;
+                assertEquals(i / 4 + (corner & 1), vertices.getFloat(at));
+                assertEquals(1 + (corner >>> 1), vertices.getFloat(at + 4));
+                assertEquals(2.5f, vertices.getFloat(at + 8));
+                assertEquals(0xff004080, vertices.getInt(at + 12));
+                assertEquals(0.125f * corner, vertices.getFloat(at + 16));
+                assertEquals(1f, vertices.getFloat(at + 20));
+                assertEquals(16, vertices.getShort(at + 24));
+                assertEquals(224, vertices.getShort(at + 26));
+            }
+        } finally {
+            mesh.releaseVertices();
+        }
+    }
+
     @Test
     void retiringWorldIgnoresLateWorkersAndReleasesLayoutAfterLastPin() {
         TerrainCapture.activate(true);

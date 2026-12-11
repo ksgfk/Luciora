@@ -2,7 +2,6 @@ package dev.luciora.client.mixin.terrain;
 
 import com.mojang.blaze3d.vertex.StagingBuffer;
 import com.mojang.blaze3d.vertex.UberGpuBuffer;
-import dev.luciora.client.terrain.PayloadOwner;
 import dev.luciora.client.terrain.TerrainDrain;
 import dev.luciora.client.terrain.TerrainVertexAddresses;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
@@ -42,13 +41,10 @@ abstract class UberBufferDrainMixin<T> implements TerrainDrain {
     private int luciora$quietDrains;
     @Unique
     private TerrainVertexAddresses<T> luciora$addresses;
-    @Unique
-    private int luciora$layer;
 
     @Override
-    public void luciora$trackVertices(int layer) {
+    public void luciora$trackVertices() {
         luciora$addresses = new TerrainVertexAddresses<>(heapSize, alignSize);
-        luciora$layer = layer;
     }
 
     @Inject(method = "removeAllocation", at = @At("HEAD"))
@@ -93,16 +89,8 @@ abstract class UberBufferDrainMixin<T> implements TerrainDrain {
                     var key = entry.getKey();
                     if (skippedStagedAllocations.contains(key))
                         continue;
-                    if (luciora$addresses != null) {
-                        int base = luciora$addresses.allocate(key, staged.buffer().size());
-                        if (base < 0)
-                            continue;
-                        if (key instanceof PayloadOwner owner && owner.luciora$payload() != null) {
-                            var mesh = owner.luciora$payload().layers[luciora$layer];
-                            if (mesh != null)
-                                mesh.logicalBaseVertex = base;
-                        }
-                    }
+                    if (luciora$addresses != null && luciora$addresses.allocate(key, staged.buffer().size()) < 0)
+                        continue;
                     runCallbackUnchecked(key, staged);
                 }
         } finally {

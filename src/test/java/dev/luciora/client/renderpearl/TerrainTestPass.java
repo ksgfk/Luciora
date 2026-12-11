@@ -1,10 +1,10 @@
 package dev.luciora.client.renderpearl;
 
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
 import dev.luciora.bridge.NativeTexture;
+import dev.luciora.bridge.TestRenderTarget;
 import dev.luciora.client.pipeline.WorldFrameGraph;
 import java.util.Map;
 import java.util.Optional;
@@ -24,7 +24,7 @@ public final class TerrainTestPass {
     }
     public static void loadAttachments(CommandTape tape, NativeTexture color, NativeTexture depth) {
         try (var target = new LucioraTextureView(color, 0, 1); var z = new LucioraTextureView(depth, 0, 1)) {
-            var pass = RenderPassDescriptor.builder(() -> "load cleared attachments").withColorAttachment(target, Optional.empty()).withDepthAttachment(z, OptionalDouble.empty()).build();
+            var pass = new TestRenderTarget(() -> "load cleared attachments").withColorAttachment(target, Optional.empty()).withDepthAttachment(z, OptionalDouble.empty()).build();
             tape.beginRaster(pass);
             tape.endRaster();
         }
@@ -34,7 +34,7 @@ public final class TerrainTestPass {
         try (var target = new LucioraTextureView(color, 0, 1); var z = new LucioraTextureView(depth, 0, 1);
              var block = new LucioraTextureView(atlas, 0, atlas.mipLevels()); var lighting = new LucioraTextureView(light, 0, light.mipLevels());
              var sampler = new LucioraSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.LINEAR, FilterMode.LINEAR, 1, OptionalDouble.empty())) {
-            var pass = RenderPassDescriptor.builder(() -> "retained view").withColorAttachment(target, Optional.of(new Vector4f(0, 0, 0, 1))).withDepthAttachment(z, OptionalDouble.of(0)).build();
+            var pass = new TestRenderTarget(() -> "retained view").withColorAttachment(target, Optional.of(new Vector4f(0, 0, 0, 1))).withDepthAttachment(z, OptionalDouble.of(0)).build();
             tape.clearColor(new CommandTape.Region(color, 0, 0, 0, 0, color.getWidth(0), color.getHeight(0)), 0, 0, 0, 1);
             tape.clearDepth(new CommandTape.Region(depth, 0, 0, 0, 0, depth.getWidth(0), depth.getHeight(0)), 0);
             tape.beginWorldNode(pass, Map.of(), null, WorldFrameGraph.MAIN);

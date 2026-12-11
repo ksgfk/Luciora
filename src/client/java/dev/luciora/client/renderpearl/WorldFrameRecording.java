@@ -39,7 +39,8 @@ final class WorldFrameRecording implements AutoCloseable {
     void begin(CommandTape tape, RenderPassDescriptor main, Map<? extends WorldFrameData.Attachment, GpuTexture> attachments, WorldFrameData view, int flags) {
         if (frame != null)
             throw new IllegalStateException("A world frame is already open");
-        if (main.colorAttachments().size() != 1 || main.depthAttachment() == null)
+        var subpass = main.layout().subpass(0);
+        if (subpass.colorAttachments().size() != 1 || subpass.depthStencilAttachment() < 0)
             throw new IllegalArgumentException("World frame requires a main color and depth attachment");
         frameStart = frames.position();
         drawStart = draws.position();
@@ -53,8 +54,8 @@ final class WorldFrameRecording implements AutoCloseable {
         descriptor.set(JAVA_INT, 4, flags);
         var area = main.renderArea();
         rectangle(descriptor, 8, area.x(), area.y(), area.width(), area.height());
-        writeTarget(tape, descriptor, 24, main.colorAttachments().getFirst().textureView());
-        writeTarget(tape, descriptor, 40, main.depthAttachment().textureView());
+        writeTarget(tape, descriptor, 24, main.attachments().get(subpass.colorAttachments().getByte(0)).textureView());
+        writeTarget(tape, descriptor, 40, main.attachments().get(subpass.depthStencilAttachment()).textureView());
         for (var entry : attachments.entrySet()) {
             if (!(entry.getValue() instanceof NativeTexture texture) || (texture.flags() & NativeTexture.ATTACHMENT) == 0 ||
                 texture.arrayLayers() != 1 || texture.getFormat().hasDepthAspect() != entry.getKey().depth())

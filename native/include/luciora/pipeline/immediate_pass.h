@@ -12,7 +12,7 @@
 #include <luciora/scene/world_features.h>
 
 namespace luciora {
-using RasterOp = FrameOp<uint32_t, ImmediateDraw, TerrainFeature, InstancedGeometryFeature>;
+using RasterOp = FrameOp<uint32_t, ImmediateDraw, TerrainFeature, InstancedGeometryFeature, radray::Rect>;
 
 class RasterPassPlan final {
 public:
