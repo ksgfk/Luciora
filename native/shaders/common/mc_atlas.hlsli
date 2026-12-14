@@ -1,6 +1,14 @@
-float4 mcSampleAtlas(Texture2D<float4> atlas, SamplerState sampling, float2 uv,
-                     float2 pixel, bool rgss) {
-    float2 du = ddx_fine(uv), dv = ddy_fine(uv);
+#ifdef LUCIORA_URP
+#include "common/per_view.hlsli"
+#endif
+float4 mcSampleAtlasGrad(Texture2D<float4> atlas, SamplerState sampling, float2 uv,
+                         float2 pixel, bool rgss, float2 du, float2 dv) {
+#ifdef LUCIORA_URP
+    // Equivalent to a log2(renderScale) mip bias, also for the explicit RGSS levels.
+    float scale = min(1, ViewportRect.x * OutputRect.z);
+    du *= scale;
+    dv *= scale;
+#endif
     float2 screen = sqrt(du * du + dv * dv);
     float2 texel = uv / pixel, center = round(texel) - 0.5;
     float2 offset = saturate((texel - center - 0.5) * pixel / screen + 0.5);
@@ -16,4 +24,9 @@ float4 mcSampleAtlas(Texture2D<float4> atlas, SamplerState sampling, float2 uv,
         high += atlas.SampleLevel(sampling, sampleUV, floor(lod) + 1);
     }
     return lerp(nearest, lerp(low, high, frac(lod)) * .25, smoothstep(minimumPixel, 2 * minimumPixel, max(screen.x, screen.y)));
+}
+
+float4 mcSampleAtlas(Texture2D<float4> atlas, SamplerState sampling, float2 uv,
+                     float2 pixel, bool rgss) {
+    return mcSampleAtlasGrad(atlas, sampling, uv, pixel, rgss, ddx_fine(uv), ddy_fine(uv));
 }

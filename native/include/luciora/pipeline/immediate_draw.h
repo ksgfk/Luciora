@@ -11,6 +11,7 @@
 #include <luciora/graph/buffer_pool.h>
 #include <luciora/graph/frame_plan.h>
 #include <luciora/graph/frame_upload.h>
+#include <luciora/graph/world_view_globals.h>
 #include <luciora/shader/immediate_pipeline.h>
 
 namespace luciora {
@@ -34,6 +35,7 @@ public:
     bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth);
     size_t BindingCount() const noexcept;
     bool Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache) const noexcept;
+    bool Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache, const radray::Rect& scissor, std::span<const radray::byte> push) const noexcept;
 
 private:
     using Binding = lc_world_binding;
@@ -76,7 +78,7 @@ private:
     radray::RDGBufferHandle _pointParams, _emptyPointIndices;
     uint64_t _storageAlignment{4};
     uint32_t _drawBaseOffset{};
-    radray::RDGBufferHandle _worldView;
+    WorldViewInputs _worldView;
     std::span<radray::gpu::ShaderParameterSet*> _drawBaseSets;
 };
 }  // namespace luciora

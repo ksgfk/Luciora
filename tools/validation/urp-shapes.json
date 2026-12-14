@@ -1,0 +1,256 @@
+{
+  "defaults": {
+    "camera": {"x": 0.5, "y": 178.88, "z": 3.5, "pitch": 0, "yaw": 180},
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 18000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2,
+    "settleFrames": 78,
+    "clouds": "off",
+    "urpSettings": {
+      "antiAliasing": false,
+      "autoExposure": false,
+      "exposureEv": 1,
+      "lightShafts": 0,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "localShadows": 0,
+      "shadowResolution": 1024,
+      "contactShadows": false,
+      "coloredShadows": true,
+      "surfaceReflections": false,
+      "terrainOcclusion": false,
+      "waterInteractions": false,
+      "waterRefraction": false,
+      "waterReflections": false
+    }
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "commands": [
+        "weather clear",
+        "time set 18000",
+        "gamemode creative",
+        "item replace entity @s weapon.mainhand with minecraft:air",
+        "tick freeze",
+        "fill -9 173 -1 9 187 10 minecraft:black_concrete",
+        "fill -8 174 1 8 186 9 minecraft:air",
+        "fill -8 174 0 8 186 0 minecraft:white_concrete",
+        "tick step 4t"
+      ],
+      "settleSeconds": 6,
+      "discardEntities": true,
+      "disableMobSpawning": true
+    },
+    {
+      "name": "open",
+      "commands": ["setblock 0 180 6 minecraft:end_rod[facing=up]", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"],
+      "settleSeconds": 3
+    },
+    {
+      "name": "bottom",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:stone_slab[type=bottom]", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "top",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:stone_slab[type=top]", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "closed",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:stone", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "steps",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:stone_stairs[facing=east,half=bottom]", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "flip",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:stone_stairs[facing=west,half=bottom]", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "clear",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:glass", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "red-pane",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:red_stained_glass_pane[east=true,west=true]", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "ice",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:ice", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "gel",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:slime_block", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "resin",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:honey_block", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "red",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:red_stained_glass", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "red-off",
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"],
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 1, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024, "contactShadows": false,
+        "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false
+      }
+    },
+    {
+      "name": "blue",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:blue_stained_glass", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "both",
+      "commands": ["fill -3 180 5 3 180 5 minecraft:red_stained_glass", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "reverse",
+      "commands": [
+        "fill -3 180 4 3 180 4 minecraft:red_stained_glass",
+        "fill -3 180 5 3 180 5 minecraft:blue_stained_glass",
+        "tick step 4t"
+      ],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "dark",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:tinted_glass", "fill -3 180 5 3 180 5 minecraft:air", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "reopened",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:air", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "torch-atlas",
+      "commands": [
+        "setblock 0 180 6 minecraft:air",
+        "setblock 0 179 6 minecraft:stone",
+        "setblock 0 180 6 minecraft:torch",
+        "tick step 4t"
+      ],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting", "Urp.PointShadows"],
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 1, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 1, "shadowResolution": 1024, "contactShadows": false,
+        "coloredShadows": true, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false
+      }
+    },
+    {
+      "name": "blue-atlas",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:blue_stained_glass", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting", "Urp.PointShadows"],
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 1, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 1, "shadowResolution": 1024, "contactShadows": false,
+        "coloredShadows": true, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false
+      }
+    },
+    {
+      "name": "blue-torch",
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "mixed-atlas",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:tinted_glass", "fill 1 180 4 3 180 4 minecraft:blue_stained_glass", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting", "Urp.PointShadows"],
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 1, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 1, "shadowResolution": 1024, "contactShadows": false,
+        "coloredShadows": true, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false
+      }
+    },
+    {
+      "name": "dark-atlas",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:tinted_glass", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting", "Urp.PointShadows"],
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 1, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 1, "shadowResolution": 1024, "contactShadows": false,
+        "coloredShadows": true, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false
+      }
+    },
+    {
+      "name": "dark-torch",
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting"],
+      "forbiddenPasses": ["Urp.PointShadows"]
+    },
+    {
+      "name": "opaque-atlas",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:stone", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting", "Urp.PointShadows"],
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 1, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 1, "shadowResolution": 1024, "contactShadows": false,
+        "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false
+      }
+    },
+    {
+      "name": "dark-plain",
+      "commands": ["fill -3 180 4 3 180 4 minecraft:tinted_glass", "tick step 4t"],
+      "requiredPasses": ["Urp.BuildClusters", "Urp.LocalLighting", "Urp.PointShadows"],
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 1, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 1, "shadowResolution": 1024, "contactShadows": false,
+        "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false
+      }
+    },
+    {"name": "cleanup", "commands": ["fill -9 173 -1 9 187 10 minecraft:air", "tick step 4t"]}
+  ]
+}

@@ -355,6 +355,8 @@ final class TerrainResidency {
             var p = payloads[i];
             int mask = elementMask[i];
             // Minecraft emits one instance per drawable section layer before native upload budgeting.
+            boolean shadow = i >= capture.shadowStart;
+            int groups = shadow ? 0 : -1;
             int solidInfo = nextSectionInfo;
             int cutoutInfo = solidInfo + ((mask & 127) == 0 ? 0 : 1);
             int translucentInfo = cutoutInfo + ((mask & 0x7f00) == 0 ? 0 : 1);
@@ -396,32 +398,32 @@ final class TerrainResidency {
             var l0 = layers[0];
             if (l0 != null && (mask & 127) != 0) {
                 int slotId = l0.slotId;
-                visibleChanged |= visArr[visOff] != slotId || visArr[visOff + 1] != 0 || visArr[visOff + 2] != -1 ||
+                visibleChanged |= visArr[visOff] != slotId || visArr[visOff + 1] != 0 || visArr[visOff + 2] != groups ||
                                   visArr[visOff + 3] != 0 || visArr[visOff + 4] != instance || visArr[visOff + 5] != 1;
                 visArr[visOff] = slotId;
                 visArr[visOff + 1] = 0;
-                visArr[visOff + 2] = -1;
+                visArr[visOff + 2] = groups;
                 visArr[visOff + 3] = 0;
                 visArr[visOff + 4] = instance;
                 visArr[visOff + 5] = 1;
                 if (needsDrawIds)
-                    visibleChanged |= setDrawIds(visCount, solidInfo);
+                    visibleChanged |= setDrawIds(visCount, shadow ? -1 : solidInfo);
                 visOff += 6;
                 visCount++;
             }
             var l1 = layers[1];
             if (l1 != null && ((mask >>> 8) & 127) != 0) {
                 int slotId = l1.slotId;
-                visibleChanged |= visArr[visOff] != slotId || visArr[visOff + 1] != 0 || visArr[visOff + 2] != -1 ||
+                visibleChanged |= visArr[visOff] != slotId || visArr[visOff + 1] != 0 || visArr[visOff + 2] != groups ||
                                   visArr[visOff + 3] != 0 || visArr[visOff + 4] != instance || visArr[visOff + 5] != 1;
                 visArr[visOff] = slotId;
                 visArr[visOff + 1] = 0;
-                visArr[visOff + 2] = -1;
+                visArr[visOff + 2] = groups;
                 visArr[visOff + 3] = 0;
                 visArr[visOff + 4] = instance;
                 visArr[visOff + 5] = 1;
                 if (needsDrawIds)
-                    visibleChanged |= setDrawIds(visCount, cutoutInfo);
+                    visibleChanged |= setDrawIds(visCount, shadow ? -1 : cutoutInfo);
                 visOff += 6;
                 visCount++;
             }
@@ -429,16 +431,16 @@ final class TerrainResidency {
             if (l2 != null && ((mask >>> 16) & 127) != 0) {
                 int slotId = l2.slotId;
                 int sortKey = count - i;
-                visibleChanged |= visArr[visOff] != slotId || visArr[visOff + 1] != 0 || visArr[visOff + 2] != -1 ||
+                visibleChanged |= visArr[visOff] != slotId || visArr[visOff + 1] != 0 || visArr[visOff + 2] != groups ||
                                   visArr[visOff + 3] != sortKey || visArr[visOff + 4] != instance || visArr[visOff + 5] != 1;
                 visArr[visOff] = slotId;
                 visArr[visOff + 1] = 0;
-                visArr[visOff + 2] = -1;
+                visArr[visOff + 2] = groups;
                 visArr[visOff + 3] = sortKey;
                 visArr[visOff + 4] = instance;
                 visArr[visOff + 5] = 1;
                 if (needsDrawIds)
-                    visibleChanged |= setDrawIds(visCount, translucentInfo);
+                    visibleChanged |= setDrawIds(visCount, shadow ? -1 : translucentInfo);
                 visOff += 6;
                 visCount++;
             }

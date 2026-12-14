@@ -52,6 +52,7 @@ public final class TerrainCapture {
     private static boolean hasProjection, hasSnapshot, hasWarmSnapshot, capturedSinceBeginFrame;
     private static long capturedVisibleVersion = -1;
     private static LevelRenderer capturedRenderer;
+    private static ShadowSections capturedCasters;
     private static volatile boolean active;
 
     /** Borrowed on the render thread until invalidation, deactivation, or the next capture. */
@@ -70,7 +71,9 @@ public final class TerrainCapture {
         boolean hasExplicitDistKeys;
         boolean fastReused, partialRefresh;
         int lowUseFrames;
+        int casterCapacity;
         int count;
+        int shadowStart = Integer.MAX_VALUE;
         long epoch;
         final NativeRenderer.Frame frame = new NativeRenderer.Frame();
         final float[] projection = frame.projection, view = frame.view, fraction = frame.cameraFraction, fog = frame.fogColor, distances = frame.fogDistances;
@@ -141,9 +144,12 @@ public final class TerrainCapture {
             count = size;
         }
         void trimIdle() {
-            if (payloads.length > 1024 && count <= payloads.length / 4) {
+            // The populated caster snapshot includes meshes that may
+            // be deduplicated with the main view after reserving space.
+            int used = Math.max(count, casterCapacity);
+            if (payloads.length > 1024 && used <= payloads.length / 4) {
                 if (++lowUseFrames == 120) {
-                    resize(Math.max(1024, Integer.highestOneBit(Math.max(1, count * 2 - 1)) * 2));
+                    resize(Math.max(1024, Integer.highestOneBit(Math.max(1, used * 2 - 1)) * 2));
                     uploadCandidates.trim();
                     lowUseFrames = 0;
                 }
@@ -151,6 +157,7 @@ public final class TerrainCapture {
                 lowUseFrames = 0;
         }
         void clear() {
+            casterCapacity = 0;
             finish(0);
             checkedResidencyEpoch = 0;
             resetCandidates();
@@ -177,11 +184,15 @@ public final class TerrainCapture {
     public static long epoch() {
         return events.epoch;
     }
+    static long visibleVersion() {
+        return VISIBLE_LIST_VERSION.get();
+    }
     public static void bumpVisibleListVersion() {
         VISIBLE_LIST_VERSION.incrementAndGet();
     }
     public static void sectionChanged(SectionRenderDispatcher.RenderSection section) {
         var current = events;
+        if (active) ShadowSections.meshChanged(section);
         if (active && current.trackingSections)
             current.sections.add(section);
     }
@@ -207,6 +218,7 @@ public final class TerrainCapture {
         capturedVisibleVersion = -1;
         events.sections.clear();
         capturedRenderer = null;
+        capturedCasters = null;
     }
     public static void invalidate() {
         long nextEpoch = events.epoch + 1;
@@ -237,6 +249,7 @@ public final class TerrainCapture {
             buffer.clear();
             hasWarmSnapshot = false;
             capturedRenderer = null;
+            capturedCasters = null;
         }
         capturedSinceBeginFrame = false;
         return idle;
@@ -306,9 +319,10 @@ public final class TerrainCapture {
         buffer.fadeNowMs = encodeRelativeMillis(Util.getMillis() - TIME_ORIGIN_MS);
         buffer.fadeDurationMs = (int)Math.clamp(Util.toMillis(options.chunkSectionFadeInTime), 0L, 0xffff_ffffL);
         long visVer = VISIBLE_LIST_VERSION.get();
+        var casters = ShadowSections.current();
         boolean dirty = !events.sections.isEmpty();
         if (hasWarmSnapshot && capturedRenderer == renderer && buffer.epoch == epoch &&
-            visVer == capturedVisibleVersion &&
+            visVer == capturedVisibleVersion && casters == capturedCasters && (casters == null || !casters.terrainChanged()) &&
             (dirty ? refreshDirty(epoch) : events.removed.isEmpty())) {
             buffer.fastReused = !dirty;
             buffer.checkedResidencyEpoch = dirty ? residencyEpoch : 0;
@@ -335,7 +349,10 @@ public final class TerrainCapture {
         try {
             var sections = renderer.visibleSections();
             int sectionCount = sections.size();
-            buffer.ensureCapacity(sectionCount);
+            int total = sectionCount + (casters == null ? 0 : casters.snapshotTerrain());
+            buffer.casterCapacity = casters == null ? 0 : total;
+            buffer.ensureCapacity(total);
+            buffer.shadowStart = Integer.MAX_VALUE;
             if (event != null)
                 event.scannedSections += sectionCount;
             var payloads = buffer.payloads;
@@ -344,9 +361,15 @@ public final class TerrainCapture {
             var originY = buffer.originY;
             var originZ = buffer.originZ;
             var elementMask = buffer.elementMask;
-            for (int i = 0; i < sectionCount; i++) {
-                var section = sections.get(i);
+            int rank = -1;
+            for (int i = 0; i < total; i++) {
+                boolean shadow = i >= sectionCount;
+                if (i == sectionCount) buffer.shadowStart = count;
+                if (shadow) rank = casters.nextResident(rank + 1);
+                var section = shadow ? casters.candidates[rank] : sections.get(i);
                 var access = (SectionStateAccess)(Object)section;
+                if (shadow && access.luciora$captureGen() == captureGeneration)
+                    continue;
                 var state = access.luciora$state();
                 var payload = state == null ? null : state.payload();
                 if (payload == null || payload.epoch != epoch) {
@@ -381,6 +404,7 @@ public final class TerrainCapture {
         updateCameraState(camera, options, improvedTransparency);
         capturedVisibleVersion = visVer;
         capturedRenderer = renderer;
+        capturedCasters = casters;
         hasWarmSnapshot = true;
         hasSnapshot = true;
         capturedSinceBeginFrame = true;

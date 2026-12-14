@@ -11,7 +11,7 @@
 #else
 #define LUCIORA_API __declspec(dllimport)
 #endif
-#define LC_ABI_VERSION 47u
+#define LC_ABI_VERSION 71u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -127,7 +127,13 @@ LC_ENUM(lc_terrain_mesh_layout_flags){
     LC_TERRAIN_LAYOUT_COMPACT_POSITION = 8u,
     // Three bits per source-order quad. Used only for unchanged, back-face-culled CUTOUT draws.
     LC_TERRAIN_LAYOUT_CUTOUT_FACES = 16u,
-    LC_TERRAIN_LAYOUT_PACKED = 32u};
+    LC_TERRAIN_LAYOUT_PACKED = 32u,
+    // Packed cutout and translucent coverage. Unspecified cutouts can
+    // contain both classes. Unspecified translucent meshes filter only.
+    LC_TERRAIN_LAYOUT_HAS_FILTERS = 64u,
+    LC_TERRAIN_LAYOUT_HAS_BLOCKERS = 128u,
+    // No face in this packed mesh references a material companion sprite.
+    LC_TERRAIN_LAYOUT_INTRINSIC = 1u << 29};
 
 LC_ENUM(lc_frame_flags){
     LC_FRAME_RGSS = 1,
@@ -143,7 +149,8 @@ LC_ENUM(lc_frame_flags){
     LC_FRAME_TERRAIN_VISIBLE_IDS = 16384,
     LC_FRAME_TERRAIN_LOGICAL_SOLID = 32768,
     LC_FRAME_TERRAIN_LOGICAL_CUTOUT = 65536,
-    LC_FRAME_TERRAIN_LOGICAL_TRANSLUCENT = 131072};
+    LC_FRAME_TERRAIN_LOGICAL_TRANSLUCENT = 131072,
+    LC_FRAME_TERRAIN_CASTERS = 262144};
 
 // Column-major shader constants in common/per_view.hlsli.
 LC_ENUM(lc_world_view_flags){
@@ -153,7 +160,21 @@ LC_ENUM(lc_world_view_flags){
     LC_WORLD_VIEW_OUTLINE = 8,
     LC_WORLD_VIEW_GIZMO_DEPTH = 16,
     LC_WORLD_VIEW_CLOUDS = 32,
-    LC_WORLD_VIEW_WIREFRAME = 64};
+    LC_WORLD_VIEW_WIREFRAME = 64,
+    LC_WORLD_VIEW_HAND = 128,
+    LC_WORLD_VIEW_MOTES = 256,
+    LC_WORLD_VIEW_FEWER_MOTES = 512};
+
+LC_ENUM(lc_world_environment){
+    LC_WORLD_ENV_NONE = 0,
+    LC_WORLD_ENV_SURFACE = 1,
+    LC_WORLD_ENV_END = 2,
+    LC_WORLD_ENV_NETHER = 3};
+
+LC_ENUM(lc_world_medium){
+    LC_WORLD_AIR = 0,
+    LC_WORLD_WATER = 1,
+    LC_WORLD_DENSE_FOG = 2};
 
 LC_ENUM(lc_world_frame_flags){
     LC_WORLD_CLEAR = 1,
@@ -186,7 +207,8 @@ LC_ENUM(lc_submit_flags){
 
 LC_ENUM(lc_telemetry_flags){
     LC_TELEMETRY_HAS_GPU_NS = 1,
-    LC_TELEMETRY_HAS_DRIVER_LATENCY = 2};
+    LC_TELEMETRY_HAS_DRIVER_LATENCY = 2,
+    LC_TELEMETRY_PASS_OVERFLOW = 4};
 
 typedef struct lc_runtime lc_runtime;
 typedef struct lc_renderer lc_renderer;
@@ -439,7 +461,8 @@ typedef struct lc_instance {
     uint32_t fade_start_ms;
 } lc_instance;
 
-// UINT32_MAX requests all groups; explicit masks intersect native conservative face culling.
+// UINT32_MAX requests all groups. Explicit masks intersect native conservative face culling.
+// LC_FRAME_TERRAIN_CASTERS allows a zero mask for a shadow-only placement.
 typedef struct lc_visible_item {
     uint64_t mesh;
     uint32_t element_mask, sort_key, first_instance, instance_count;
@@ -470,6 +493,11 @@ typedef struct lc_terrain_view_desc {
     uint32_t fade_now_ms, fade_duration_ms;
 } lc_terrain_view_desc;
 
+typedef struct lc_water_wake {
+    float position[3];  // relative to the eye
+    uint32_t motion;    // horizontal m/s (snorm8 x 2, range +/-12), beam (unorm8, range 0..4), vertical impulse (unorm8)
+} lc_water_wake;
+
 typedef struct lc_world_state {
     float projection[16], view_rotation[16], inverse_view_rotation[16];
     int32_t camera_block[3];
@@ -478,8 +506,118 @@ typedef struct lc_world_state {
     float fog_color[4], fog_distances[4], clear_color[4], sky_angles[4], weather[4], relative_border[4];
     uint32_t cloud_color, border_tint, cloud_range, weather_radius;
     float sky_color_flash[4];
-    float sky_fog_end, cloud_fog_end, reserved[2];
+    float sky_fog_end, cloud_fog_end;
+    uint32_t environment, medium;
+    // Normalized biome weights. The remainder is temperate daylight.
+    float climate[4];    // jungle, desert, snow, blossom; in the Nether: warped, soul valley, basalt, crimson
+    float landscape[4];  // coast, marsh, savanna, highland
+    float seconds, rainfall, thunder, night_vision;
+    float sky_light, block_light, moon_phase, sea_level;
+    float water_tint[3], turbidity;
+    float surface_y, lens_water, wetness, precipitation;  // surface relative to eye, precipitation -1 snow / 0 dry / 1 rain
+    float darkness, blindness;
+    uint32_t immersion, wake_count;  // 1 lava, 2 powder snow
+    lc_water_wake wakes[8];
+    float flash[4];  // Unit direction towards the transient sky source and linear strength, zero when inactive.
 } lc_world_state;
+
+enum lc_light_flag {
+    LC_LIGHT_DYNAMIC = 1,
+    LC_LIGHT_HELD = 2,
+    LC_LIGHT_FLAME = 4,
+    LC_LIGHT_LAVA = 8,
+    LC_LIGHT_LIGHTNING = 16,
+    LC_LIGHT_BEAM = 32,
+    LC_LIGHT_UNPROPAGATED = 64,
+    // Lambertian disk normals, in the same order as the cube shadow faces.
+    LC_LIGHT_DISK_POS_X = 1 << 7,
+    LC_LIGHT_DISK_NEG_X = 2 << 7,
+    LC_LIGHT_DISK_POS_Y = 3 << 7,
+    LC_LIGHT_DISK_NEG_Y = 4 << 7,
+    LC_LIGHT_DISK_POS_Z = 5 << 7,
+    LC_LIGHT_DISK_NEG_Z = 6 << 7,
+    LC_LIGHT_DISK_MASK = 7 << 7,
+    LC_LIGHT_BLACKBODY = 1 << 10,
+    LC_LIGHT_ORIENTED = 1 << 11
+};
+
+// An oriented beam packs an octahedral unit axis into bits [12,21] (X)
+// and [22,31] (Y), signed normalized in [-511,511]. Other beams point up.
+#define LC_LIGHT_AXIS_MASK 0xfffff000u
+
+// A flame on a one-sided disk stores its phase as a 16-bit fraction
+// of a turn in flags [12,27]. Its phase field always holds the radius.
+#define LC_LIGHT_DISK_SEED_MASK 0x0ffff000u
+
+// Relative to the same integral camera block and fractional eye as lc_world_state.
+// Radiant intensity is linear Rec.709, multiplied by the normalized RGB tint.
+// LC_LIGHT_BLACKBODY interprets tint as a nominal temperature in kelvins
+// (1000 through 4000). Flame modulation is evaluated during the light upload.
+typedef struct lc_world_light {
+    float position[3], radius;
+    uint32_t tint;
+    float intensity;
+    uint32_t flags;
+    // Point flame phase in radians, beam half-length or disk radius. The sphere
+    // radius includes the beam or disk extent for conservative clustering.
+    float phase;
+} lc_world_light;
+
+// 7^3 sections centred on the camera block section. X varies fastest,
+// followed by Z and Y, for both section and cell indices within a section.
+typedef struct lc_volume_section {
+    uint32_t opaque[128];  // One bit per full, light-blocking cube
+    uint32_t media[64];    // 4 m cells: sums of 8 sky, block, water samples, then biome | 0x80 (valid)
+} lc_volume_section;
+
+typedef struct lc_wake_boundary {
+    int32_t entity;
+    uint32_t water[24];  // 24 x 24 exposed water cells, origin floor(wake.xz) - 12
+} lc_wake_boundary;
+
+typedef struct lc_water_section {
+    // Two words per X + 16*Z column. Each nibble is a dry cell (0) or
+    // the exposed fluid height in ninths, ordered from bottom to top.
+    uint32_t levels[512];
+    // One record per 4x4x4 tile in X,Z,Y order. Uniform tiles store
+    // 0xTTRRGGBB directly (TT = UNORM8 turbidity). Mixed tiles store
+    // absolute offsets in words into the packed volume detail stream.
+    uint32_t optics[64];
+    // Byte X + 16*Z: exposed top cell Y + 1 (1..16), or 0 for no
+    // exposed water. Bit 5 allows liquid rainfall at the exposed cell.
+    uint32_t exposure[64];
+    // Two bits per tile. 0 uniform, 1 two colours then 64 1-bit indices,
+    // 2 four colours then 64 2-bit indices, 3 direct 64-word X,Z,Y array.
+    uint32_t optics_mode[4];
+} lc_water_section;
+
+typedef struct lc_world_volume {
+    lc_volume_section sections[7 * 7 * 7];
+    lc_wake_boundary boundaries[8];   // matches lc_world_state::wakes
+    // Nonzero offsets are in words from the beginning of the packed GPU volume.
+    // Each detailed section starts with 256 rows (16-bit X mask | 16-bit record
+    // offset), followed by one section-relative profile offset per occupied cell.
+    // A profile is 0xNNRRGGBB (linear survival per unit of material
+    // before Fresnel, zero is opaque), then NN boxes. Bits 30..31 of
+    // the first box select glass, ice, slime or honey in that order.
+    uint32_t detail_offset[7 * 7 * 7];
+    uint32_t detail_words;  // includes mixed water tiles, bubble cells and optional reflection sections
+    // Dense 16^3 return samples for the occupied slots of the central 3^3
+    // sections in X,Z,Y order. The base is absolute, in 32-bit words.
+    // Fluid samples contain sky4, block4 and wet1 (low to high). A solid
+    // begins with 10, reserved2, emission4 and sqrt-RGB8, or with 11,
+    // emission4, sRGB444 biome tint and a 14-bit material index.
+    // After all samples come material records with six faces in the order
+    // -Y,+Y,-Z,+Z,-X,+X. Each face stores atlas origin XY16, extent WH16
+    // and (swapUV, flipU, flipV, tinted) from the low bit. Zero extent
+    // selects sqrt-RGB8 in the third word instead of an atlas lookup.
+    uint32_t reflection_mask, reflection_base;
+    // Immediately before reflection_base or end of detail. Each cell
+    // packs section-grid X, Z, Y in seven bits each and drag_down in bit 21.
+    uint32_t bubble_count;
+    uint32_t water_index[7 * 7 * 7];  // one-based index into water_sections, zero for dry sections
+    uint32_t water_count;
+} lc_world_volume;
 
 typedef struct lc_world_rect {
     int32_t x, y;
@@ -556,6 +694,12 @@ typedef struct lc_world_terrain {
     lc_world_rect scissors[6], viewports[6];
 } lc_world_terrain;
 
+// Model instances reference this table with a one-based index at byte 72.
+// Row-major previous local-to-camera-relative affine transform and atlas UV offset/scale.
+typedef struct lc_world_part {
+    float previous[12], atlas[4];
+} lc_world_part;
+
 typedef struct lc_world_frame_desc {
     uint32_t struct_size, flags;
     lc_world_rect area;
@@ -567,6 +711,14 @@ typedef struct lc_world_frame_desc {
     const lc_world_instance_batch* instances;
     const lc_ordered_world_item* items;
     uint32_t draw_count, instance_count, item_count, reserved;
+    const lc_world_light* lights;
+    uint32_t light_count, part_count;
+    const lc_world_part* parts;
+    const lc_world_volume* volume;
+    const lc_water_section* water_sections;  // volume->water_count records when present
+    // Packed after water on upload. Each box stores six 5-bit coordinates in
+    // 1/32 block units, XYZ lower bound then XYZ inclusive upper bound.
+    const uint32_t* volume_detail;  // volume->detail_words words when present
 } lc_world_frame_desc;
 
 typedef struct lc_timestamp_write {
@@ -618,13 +770,22 @@ typedef struct lc_frame_metrics {
     uint64_t staging_used, staging_capacity, dynamic_used, dynamic_capacity;
 } lc_frame_metrics;
 
+// Repeated RDG passes with the same name are summed within each batch.
+// An unrepresentable name or exhausted table sets LC_TELEMETRY_PASS_OVERFLOW.
+#define LC_GPU_PASS_CAPACITY 96u
+typedef struct lc_gpu_pass_timing {
+    uint64_t gpu_ns;
+    char name[40];
+} lc_gpu_pass_timing;
+
 typedef struct lc_batch_telemetry {
     uint64_t sequence;
-    uint32_t flags, reserved;
+    uint32_t flags, pass_count;
     uint64_t gpu_ns, wait_ns, prepare_ns, rdg_ns, present_ns;
     lc_frame_metrics metrics;
     uint64_t host_present_start_ns;  // Successful Present call entry on the host clock, or zero.
     uint64_t driver_render_queue_ns, driver_pc_latency_ns;
+    lc_gpu_pass_timing passes[LC_GPU_PASS_CAPACITY];
 } lc_batch_telemetry;
 
 #ifdef __cplusplus

@@ -23,6 +23,7 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /** Immutable client configuration loaded from <gameDir>/config/luciora.json with in-memory -Dluciora.* overrides. */
@@ -315,6 +316,7 @@ public record LucioraConfig(
                                 settings.add(key, JsonParser.parseReader(reader));
                             }
                             reader.endObject();
+                            if ("luciora:urp".equals(id)) settings = UrpQuality.expand(settings);
                             if (worldRenderers.putIfAbsent(id, settings.toString()) != null)
                                 throw new IllegalArgumentException("Duplicate renderer settings " + id);
                         }
@@ -368,14 +370,26 @@ public record LucioraConfig(
     private static void saveStringSetting(Path gameDirectory, String name, String value) throws IOException {
         saveSetting(gameDirectory, name, new JsonPrimitive(value));
     }
-    private static synchronized void saveSetting(Path gameDirectory, String name, JsonPrimitive value) throws IOException {
+    public static void saveUrpSettings(Path gameDirectory, JsonObject settings) throws IOException {
+        updateFile(gameDirectory, root -> {
+            if (!root.has("worldRenderers"))
+                root.add("worldRenderers", new JsonObject());
+            var renderers = root.getAsJsonObject("worldRenderers");
+            renderers.remove("luciora:modern");
+            renderers.add("luciora:urp", UrpQuality.compact(settings));
+        });
+    }
+    private static void saveSetting(Path gameDirectory, String name, JsonPrimitive value) throws IOException {
+        updateFile(gameDirectory, root -> root.add(name, value));
+    }
+    private static synchronized void updateFile(Path gameDirectory, Consumer<JsonObject> edit) throws IOException {
         Path path = configPath(gameDirectory);
         if (Files.notExists(path))
             writeDefault(path);
         String content = Files.readString(path, StandardCharsets.UTF_8);
         parseFile(content, path);
         var root = JsonParser.parseString(content).getAsJsonObject();
-        root.add(name, value);
+        edit.accept(root);
         Path tmp = Files.createTempFile(path.getParent(), "luciora", ".tmp");
         try {
             Files.writeString(tmp, PRETTY_GSON.toJson(root) + "\n", StandardCharsets.UTF_8);

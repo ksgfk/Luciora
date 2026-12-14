@@ -1,0 +1,183 @@
+{
+  "defaults": {
+    "camera": {"x": 0.5, "y": 176.75, "z": 0.5, "pitch": -72, "yaw": 0},
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2,
+    "settleFrames": 84,
+    "clouds": "off",
+    "urpSettings": {
+      "antiAliasing": false,
+      "autoExposure": false,
+      "exposureEv": 0,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "lightShafts": 0,
+      "shadowResolution": 0,
+      "localShadows": 0,
+      "coloredShadows": false,
+      "contactShadows": false,
+      "terrainOcclusion": false,
+      "surfaceReflections": false,
+      "waterInteractions": false,
+      "waterReflections": true,
+      "waterRefraction": true,
+      "softParticles": false
+    }
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "commands": [
+        "gamemode creative",
+        "weather clear",
+        "time set 6000",
+        "tick freeze",
+        "item replace entity @s weapon.mainhand with minecraft:air",
+        "setblock 0 176 0 minecraft:stone",
+        "fill -14 176 -14 14 179 14 minecraft:white_concrete",
+        "setblock 0 180 0 minecraft:stone",
+        "fill -14 180 -14 14 195 14 minecraft:air",
+        "fillbiome -16 172 -16 15 183 15 minecraft:warm_ocean",
+        "fill -13 177 -13 13 179 13 minecraft:water",
+        "tick step 4t"
+      ],
+      "settleSeconds": 7,
+      "discardEntities": true,
+      "disableMobSpawning": true
+    },
+    {
+      "name": "white",
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"]
+    },
+    {
+      "name": "rings",
+      "commands": ["fill -13 176 -13 13 176 13 minecraft:oak_log[axis=y]", "tick step 4t"],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"]
+    },
+    {
+      "name": "bark-x",
+      "commands": ["fill -13 176 -13 13 176 13 minecraft:oak_log[axis=x]", "tick step 4t"],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"]
+    },
+    {
+      "name": "bark-z",
+      "commands": ["fill -13 176 -13 13 176 13 minecraft:oak_log[axis=z]", "tick step 4t"],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"]
+    },
+    {
+      "name": "reed",
+      "commands": ["fill -13 176 -13 13 176 13 minecraft:bamboo_block[axis=x]", "tick step 4t"],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"]
+    },
+    {
+      "name": "chess",
+      "commands": ["fill -13 176 -13 13 176 13 minecraft:target", "tick step 4t"],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"]
+    },
+    {
+      "name": "rings-again",
+      "commands": ["fill -13 176 -13 13 176 13 minecraft:oak_log[axis=y]", "tick step 4t"],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"]
+    },
+    {
+      "name": "black",
+      "commands": ["fill -13 176 -13 13 176 13 minecraft:black_concrete", "tick step 4t"],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"]
+    },
+    {
+      "name": "green",
+      "commands": ["fill -13 176 -13 13 176 13 minecraft:lime_concrete", "tick step 4t"],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"]
+    },
+    {
+      "name": "red",
+      "commands": ["fill -13 176 -13 13 176 13 minecraft:red_concrete", "tick step 4t"],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"]
+    },
+    {
+      "name": "halves",
+      "commands": [
+        "fill -13 176 -13 13 176 13 minecraft:lime_concrete",
+        "fill -13 176 -13 -1 176 13 minecraft:red_concrete",
+        "tick step 4t"
+      ],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"]
+    },
+    {
+      "name": "swapped",
+      "commands": [
+        "fill -13 176 -13 13 176 13 minecraft:red_concrete",
+        "fill -13 176 -13 -1 176 13 minecraft:lime_concrete",
+        "tick step 4t"
+      ],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"]
+    },
+    {
+      "name": "sorted",
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"],
+      "oit": false
+    },
+    {
+      "name": "disabled-red",
+      "commands": ["fill -13 176 -13 13 176 13 minecraft:red_concrete", "tick step 4t"],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"],
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 0, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": true, "softParticles": false
+      },
+      "requiredPasses": ["Urp.SkyProbe"]
+    },
+    {
+      "name": "disabled-green",
+      "commands": ["fill -13 176 -13 13 176 13 minecraft:lime_concrete", "tick step 4t"],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"],
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 0, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": true, "softParticles": false
+      },
+      "requiredPasses": ["Urp.SkyProbe"]
+    },
+    {
+      "name": "no-optics",
+      "forbiddenPasses": ["Urp.SkyProbe", "Urp.OpaqueSnapshot"],
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 0, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false
+      }
+    },
+    {
+      "name": "restored",
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"]
+    },
+    {
+      "name": "luminous",
+      "commands": ["fill -13 176 -13 13 176 13 minecraft:sea_lantern", "tick step 4t"],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"],
+      "settleSeconds": 3
+    },
+    {
+      "name": "darkened",
+      "commands": ["fill -13 176 -13 13 176 13 minecraft:black_concrete", "tick step 4t"],
+      "forbiddenPasses": ["Urp.ShadowAtlas", "Urp.TemporalResolve", "Urp.FroxelLighting"],
+      "settleSeconds": 3
+    },
+    {"name": "cleanup", "commands": ["fill -14 176 -14 14 179 14 minecraft:air", "tick step 4t"]}
+  ]
+}

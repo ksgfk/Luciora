@@ -1,0 +1,149 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 300.5,
+      "z": 0.5,
+      "pitch": -30,
+      "yaw": 0
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2,
+    "settleFrames": 84,
+    "waitForTerrainFade": true,
+    "clouds": "off",
+    "urpSettings": {
+      "antiAliasing": false,
+      "autoExposure": false,
+      "exposureEv": 0,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "lightShafts": 0,
+      "shadowResolution": 0,
+      "localShadows": 0,
+      "coloredShadows": false,
+      "contactShadows": false,
+      "terrainOcclusion": false,
+      "surfaceReflections": false,
+      "waterInteractions": false,
+      "waterReflections": false,
+      "waterRefraction": false,
+      "softParticles": false
+    },
+    "sampleFrames": 48
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "settleSeconds": 7,
+      "disableMobSpawning": true,
+      "discardEntities": true,
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "tick freeze",
+        "item replace entity @s weapon.mainhand with minecraft:air",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "early",
+      "gameTime": 16600
+    },
+    {
+      "name": "pole",
+      "gameTime": 18000
+    },
+    {
+      "name": "late",
+      "gameTime": 19400
+    },
+    {
+      "name": "turn",
+      "gameTime": 18010
+    },
+    {
+      "name": "parallel",
+      "gameTime": 18000,
+      "camera": {
+        "x": 8.5,
+        "y": 300.5,
+        "z": 0.5,
+        "pitch": -30,
+        "yaw": 0
+      }
+    },
+    {
+      "name": "return",
+      "gameTime": 18000
+    },
+    {
+      "name": "forward",
+      "gameTime": 18000,
+      "oit": false
+    },
+    {
+      "name": "temporal",
+      "gameTime": 18000,
+      "urpSettings": {
+        "antiAliasing": true,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false
+      }
+    },
+    {
+      "name": "upscaled",
+      "gameTime": 18000,
+      "urpSettings": {
+        "antiAliasing": true,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "renderScale": 0.67
+      }
+    },
+    {
+      "name": "sun",
+      "gameTime": 6000
+    }
+  ]
+}

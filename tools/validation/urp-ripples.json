@@ -1,0 +1,168 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 188.6,
+      "z": 1,
+      "yaw": 180,
+      "pitch": 89
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 1,
+    "rain": 0,
+    "thunder": 0,
+    "clearNotifications": true,
+    "particles": [],
+    "settleSeconds": 0,
+    "settleFrames": 144,
+    "clouds": "off",
+    "urpSettings": {
+      "antiAliasing": false,
+      "autoExposure": false,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "lightShafts": 0
+    }
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "tick freeze",
+        "setblock 0 171 0 minecraft:stone",
+        "fill -15 171 -10 15 189 11 minecraft:air",
+        "fill -15 175 -10 15 179 11 minecraft:smooth_quartz",
+        "fill -14 176 -9 14 179 10 minecraft:water",
+        "fill -13 175 -9 -13 175 10 minecraft:black_concrete",
+        "fill -11 175 -9 -11 175 10 minecraft:black_concrete",
+        "fill -9 175 -9 -9 175 10 minecraft:black_concrete",
+        "fill -7 175 -9 -7 175 10 minecraft:black_concrete",
+        "fill -5 175 -9 -5 175 10 minecraft:black_concrete",
+        "fill -3 175 -9 -3 175 10 minecraft:black_concrete",
+        "fill -1 175 -9 -1 175 10 minecraft:black_concrete",
+        "fill 1 175 -9 1 175 10 minecraft:black_concrete",
+        "fill 3 175 -9 3 175 10 minecraft:black_concrete",
+        "fill 5 175 -9 5 175 10 minecraft:black_concrete",
+        "fill 7 175 -9 7 175 10 minecraft:black_concrete",
+        "fill 9 175 -9 9 175 10 minecraft:black_concrete",
+        "fill 11 175 -9 11 175 10 minecraft:black_concrete",
+        "fill 13 175 -9 13 175 10 minecraft:black_concrete",
+        "fill -14 176 -1 14 179 -1 minecraft:stone_bricks",
+        "summon minecraft:oak_boat -5 179.66 1.2 {NoGravity:1b,Invulnerable:1b}",
+        "tick step 4t"
+      ],
+      "discardEntities": true,
+      "disableMobSpawning": true,
+      "settleSeconds": 6
+    },
+    {
+      "name": "still",
+      "boatTrack": {
+        "x": 5,
+        "y": 179.66,
+        "z": 1.2,
+        "distance": 10,
+        "ticks": 28,
+        "rest": 0
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "waterInteractions": false
+      },
+      "forbiddenPasses": [
+        "Urp.Ripples"
+      ]
+    },
+    {
+      "name": "moving",
+      "boatTrack": {
+        "x": 5,
+        "y": 179.66,
+        "z": 1.2,
+        "distance": 10,
+        "ticks": 28,
+        "rest": 0
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "waterInteractions": true
+      },
+      "requiredPasses": [
+        "Urp.Ripples"
+      ]
+    },
+    {
+      "name": "coasting",
+      "boatTrack": {
+        "x": 5,
+        "y": 179.66,
+        "z": 1.2,
+        "distance": 10,
+        "ticks": 28,
+        "rest": 10
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "waterInteractions": true
+      },
+      "requiredPasses": [
+        "Urp.Ripples"
+      ]
+    },
+    {
+      "name": "settled",
+      "boatTrack": {
+        "x": 5,
+        "y": 179.66,
+        "z": 1.2,
+        "distance": 10,
+        "ticks": 28,
+        "rest": 80
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "waterInteractions": true
+      },
+      "forbiddenPasses": [
+        "Urp.Ripples"
+      ]
+    },
+    {
+      "name": "cleanup",
+      "discardEntities": true,
+      "commands": [
+        "fill -15 171 -10 15 189 11 minecraft:air",
+        "tick step 4t"
+      ]
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <luciora/pipeline/urp_effects.h>
 #include <luciora/pipeline/world_renderer.h>
 
 namespace luciora {
@@ -7,7 +8,7 @@ class UrpTonemap final {
 public:
     static std::optional<UrpTonemap> Create(radray::gpu::Device& device, SrpShaderLibrary& library);
     bool Color(radray::RDGBuilder& graph, radray::Rect area, const KernelPass::Target& source, const KernelPass::Target& destination,
-               const RendererConfig& config, bool load, radray::RDGTextureHandle display = {}, float headroom = 1.f) const;
+               const RendererConfig& config, bool load, radray::RDGTextureHandle display = {}, float headroom = 1.f, bool graded = false, radray::RDGTextureHandle exposure = {}) const;
     bool Depth(radray::RDGBuilder& graph, radray::Rect area, const KernelPass::Target& source, const KernelPass::Target& destination, bool load) const;
 
 private:
@@ -29,7 +30,8 @@ public:
                      WorldGraphResources& resources) override;
 
 private:
-    UrpWorldRenderer(Resources resources, const RendererConfig& config, UrpTonemap transfer);
+    UrpWorldRenderer(Resources resources, const RendererConfig& config, UrpTonemap transfer, UrpEffects effects);
+    UrpEffects _effects;
     UrpTonemap _transfer;
 };
 }  // namespace luciora

@@ -92,6 +92,7 @@ public final class RetainedTerrain {
             f.fadeNowMs = snapshot.fadeNowMs;
             f.fadeDurationMs = snapshot.fadeDurationMs;
             f.flags = (snapshot.rgss ? NativeRenderer.RGSS : 0) | (snapshot.improvedTransparency ? NativeRenderer.IMPROVED_TRANSPARENCY : 0) |
+                      (snapshot.shadowStart < snapshot.count ? NativeRenderer.TERRAIN_CASTERS : 0) |
                       (state.levelRenderState.renderWireframeTerrain ? NativeRenderer.WIREFRAME : 0) | residency.reuseFlags();
             view = batch.addPooledView(storage, f);
         } catch (RuntimeException | Error failure) {

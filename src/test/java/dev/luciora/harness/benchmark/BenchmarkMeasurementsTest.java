@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.luciora.bridge.NativeRenderer;
 import java.lang.foreign.Arena;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
@@ -48,7 +49,7 @@ class BenchmarkMeasurementsTest {
         long[] times = new long[17];
         Arrays.fill(times, -1);
         try (var arena = Arena.ofConfined()) {
-            int stride = 240;
+            int stride = NativeRenderer.TELEMETRY_BYTES;
             var records = arena.allocate(3L * stride, 8);
             for (int i = 0; i < 3; ++i) {
                 var entry = records.asSlice((long)stride * i, stride);
@@ -97,6 +98,35 @@ class BenchmarkMeasurementsTest {
         assertEquals(3, stats.getAsJsonObject("linearOverflowCallsPerBatch").get("sum").getAsLong());
     }
 
+    @Test
+    void passTimingsMergeBatchesAndOmitIncompleteFrames(@TempDir Path directory) throws Exception {
+        var measurements = new BenchmarkMeasurements(4);
+        for (int i = 0; i < 4; ++i) {
+            measurements.expect(2L * i);
+            measurements.expect(2L * i + 1);
+            measurements.frame(i, 0, 0, 0, new long[17], 0);
+        }
+        try (var arena = Arena.ofConfined()) {
+            var record = arena.allocate(NativeRenderer.TELEMETRY_BYTES, 8);
+            record.set(ValueLayout.JAVA_INT, 12, 1);
+            int start = NativeRenderer.TELEMETRY_HEADER_BYTES;
+            record.setString(start + 8, "Urp.Fog");
+            for (int i = 6; i >= 0; --i) {
+                record.set(ValueLayout.JAVA_LONG, 0, i);
+                record.set(ValueLayout.JAVA_INT, 8, i == 2 ? 0 : 1);
+                record.set(ValueLayout.JAVA_LONG, start, i < 4 ? (i + 1L) * 100_000 : 0);
+                measurements.receive(record);
+            }
+            record.set(ValueLayout.JAVA_INT, 8, 5);
+            assertThrows(IllegalStateException.class, () -> measurements.batch(0, record));
+        }
+        var pass = measurements.finish(directory).getAsJsonObject("gpuPassNs").getAsJsonObject("Urp.Fog");
+        assertEquals(2, pass.get("samples").getAsInt());
+        assertEquals(0, pass.get("p50Ms").getAsDouble());
+        assertEquals(.3, pass.get("maxMs").getAsDouble());
+        assertEquals(Arrays.asList("frame,\"Urp.Fog\"", "0,300000", "1,-1", "2,0", "3,-1"),
+                     Files.readAllLines(directory.resolve("gpu-passes.csv")));
+    }
     @Test
     void byteAndCallCountsRemainUnscaledAndExcludeUnavailableReferenceValues() {
         var stats = BenchmarkMeasurements.distribution(new long[] {-1, 256, 512, 1024}, 4, false);

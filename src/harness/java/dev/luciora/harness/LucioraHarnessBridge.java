@@ -1,7 +1,10 @@
 package dev.luciora.harness;
 
+import com.google.gson.JsonObject;
 import java.lang.foreign.MemorySegment;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.ObjLongConsumer;
 import net.fabricmc.loader.api.FabricLoader;
 
 /**
@@ -38,6 +41,15 @@ public final class LucioraHarnessBridge {
         return isLucioraLoaded() ? LucioraCoreBridge.displayStatus() : null;
     }
 
+    public static JsonObject previewUrp(JsonObject defaults, JsonObject changes) {
+        if (!isLucioraLoaded()) throw new IllegalStateException("URP settings require Luciora");
+        return LucioraCoreBridge.previewUrp(defaults, changes);
+    }
+
+    public static void openUrpSettings() {
+        LucioraCoreBridge.openUrpSettings();
+    }
+
     public static void openHdrSettings() {
         LucioraCoreBridge.openHdrSettings();
     }
@@ -56,10 +68,14 @@ public final class LucioraHarnessBridge {
         }
     }
 
-    public static void installValidationTelemetry(Consumer<Object> onPipelineSelected) {
+    public static void installValidationTelemetry(Consumer<Object> onPipelineSelected, BooleanSupplier sampleGpu) {
         if (isLucioraLoaded()) {
-            LucioraCoreBridge.installValidationTelemetry(onPipelineSelected);
+            LucioraCoreBridge.installValidationTelemetry(onPipelineSelected, sampleGpu);
         }
+    }
+
+    public static void readGpuPasses(MemorySegment record, ObjLongConsumer<String> consumer) {
+        LucioraCoreBridge.readGpuPasses(record, consumer);
     }
 
     public static void drainTelemetry(Object renderer, Consumer<MemorySegment> consumer) {

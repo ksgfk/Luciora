@@ -1,0 +1,513 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 180.88,
+      "z": 5,
+      "pitch": 0,
+      "yaw": 180
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2,
+    "settleFrames": 84,
+    "waitForTerrainFade": true,
+    "clouds": "off",
+    "urpSettings": {
+      "antiAliasing": false,
+      "autoExposure": false,
+      "exposureEv": 0,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "lightShafts": 0,
+      "shadowResolution": 0,
+      "localShadows": 0,
+      "coloredShadows": false,
+      "contactShadows": false,
+      "terrainOcclusion": false,
+      "surfaceReflections": false,
+      "waterInteractions": false,
+      "waterReflections": false,
+      "waterRefraction": false,
+      "softParticles": false
+    }
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "settleSeconds": 7,
+      "disableMobSpawning": true,
+      "discardEntities": true,
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "tick freeze",
+        "item replace entity @s weapon.mainhand with minecraft:air",
+        "setblock 0 181 2 minecraft:stone",
+        "fill -16 164 -3 16 193 10 minecraft:air",
+        "fill -16 176 -2 16 188 -1 minecraft:purpur_block",
+        "fill -4 176 -1 0 188 -1 minecraft:amethyst_block",
+        "fill 1 176 -1 4 188 -1 minecraft:budding_amethyst",
+        "tick step 1t"
+      ]
+    },
+    {
+      "name": "sunlit",
+      "sampleFrames": 40,
+      "camera": {
+        "x": 0.5,
+        "y": 180.88,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 180
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "debugView": "off"
+      }
+    },
+    {
+      "name": "dawn",
+      "sampleFrames": 40,
+      "camera": {
+        "x": 0.5,
+        "y": 180.88,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 180
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "debugView": "off"
+      },
+      "gameTime": 500
+    },
+    {
+      "name": "facets",
+      "sampleFrames": 40,
+      "camera": {
+        "x": 0.5,
+        "y": 180.88,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 180
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "debugView": "normal"
+      }
+    },
+    {
+      "name": "body",
+      "sampleFrames": 40,
+      "camera": {
+        "x": 0.5,
+        "y": 180.88,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 180
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "debugView": "albedo"
+      }
+    },
+    {
+      "name": "tilted",
+      "sampleFrames": 40,
+      "camera": {
+        "x": 1.9004150764194194,
+        "y": 180.88,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 180
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "debugView": "albedo"
+      }
+    },
+    {
+      "name": "tilted-facets",
+      "sampleFrames": 40,
+      "camera": {
+        "x": 1.9004150764194194,
+        "y": 180.88,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 180
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "debugView": "normal"
+      }
+    },
+    {
+      "name": "restore",
+      "sampleFrames": 40,
+      "camera": {
+        "x": 0.5,
+        "y": 180.88,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 180
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "debugView": "albedo"
+      }
+    },
+    {
+      "name": "roughness",
+      "sampleFrames": 40,
+      "camera": {
+        "x": 0.5,
+        "y": 180.88,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 180
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "debugView": "roughnessF0"
+      }
+    },
+    {
+      "name": "far",
+      "sampleFrames": 40,
+      "camera": {
+        "x": 0.5,
+        "y": 180.88,
+        "z": 76,
+        "pitch": 0,
+        "yaw": 180
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "debugView": "normal"
+      }
+    },
+    {
+      "name": "buds",
+      "sampleFrames": 40,
+      "camera": {
+        "x": 0.5,
+        "y": 180.88,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 180
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "debugView": "normal"
+      },
+      "commands": [
+        "fill -5 176 0 5 188 0 minecraft:amethyst_cluster[facing=south,waterlogged=false]",
+        "tick step 1t"
+      ]
+    },
+    {
+      "name": "dry",
+      "sampleFrames": 40,
+      "camera": {
+        "x": 0.5,
+        "y": 180.88,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 180
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "debugView": "roughnessF0"
+      }
+    },
+    {
+      "name": "wet",
+      "sampleFrames": 40,
+      "camera": {
+        "x": 0.5,
+        "y": 180.88,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 180
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "debugView": "roughnessF0"
+      },
+      "commands": [
+        "fill -5 176 0 5 188 0 minecraft:amethyst_cluster[facing=south,waterlogged=true]",
+        "tick step 1t"
+      ]
+    },
+    {
+      "name": "soaked",
+      "sampleFrames": 40,
+      "camera": {
+        "x": 0.5,
+        "y": 180.88,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 180
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "debugView": "off"
+      }
+    },
+    {
+      "name": "cleanup",
+      "sampleFrames": 40,
+      "camera": {
+        "x": 0.5,
+        "y": 180.88,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 180
+      },
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false,
+        "debugView": "off"
+      },
+      "commands": [
+        "fill -17 176 -2 17 188 1 minecraft:air",
+        "tick step 1t"
+      ]
+    }
+  ]
+}

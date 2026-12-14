@@ -57,11 +57,16 @@ class NativeWorldPipelineTest {
              var runtime = env.createRuntime(); var renderer = runtime.createRenderer(NativeShaderPack.builtinSrp(), NativeTestSupport.submissionMode());
              var device = new LucioraGpuDevice(runtime, renderer, true, directory)) {
             renderer.configureWorldRenderer("luciora:urp", """
-                {"renderScale":0.67,"translucencyMode":"tiled_oit","exposureEv":-1.5,"tonemapOperator":"aces"}
+                {"renderScale":0.67,"translucencyMode":"tiled_oit","exposureEv":-1.5,"tonemapOperator":"aces",
+                 "ambientOcclusion":0,"indirectLight":1.4,"lightShafts":2,"bloom":0.37,"shadowResolution":2048,"antiAliasing":false,"temporalAntiAliasing":true,"waterReflections":false,"waterRefraction":false,"waterInteractions":false,
+                 "debugView":"roughnessF0","autoExposure":true,"sharpness":0.48,"localShadows":4,"contactShadows":true,"terrainOcclusion":false,"softParticles":false,
+                 "surfaceReflections":false,"heatHaze":false,"lensEffects":false}
                 """);
             for (var json : List.of("[]", "{", "{\"renderScale\":1.1}", "{\"renderScale\":0.249}", "{\"renderScale\":true}",
                                     "{\"renderScale\":1,\"renderScale\":0.5}", "{\"translucencyMode\":\"other\"}", "{\"tonemapOperator\":\"x\"}",
-                                    "{\"exposureEv\":null}", "{\"other\":1}"))
+                                    "{\"exposureEv\":null}", "{\"ambientOcclusion\":-1}", "{\"shadowResolution\":1537}", "{\"shadowResolution\":false}", "{\"lightShafts\":2.1}", "{\"bloom\":false}",
+                                    "{\"indirectLight\":-0.01}", "{\"antiAliasing\":1}", "{\"temporalAntiAliasing\":null}", "{\"waterReflections\":null}", "{\"waterRefraction\":1}", "{\"waterInteractions\":0}", "{\"debugView\":\"missing\"}", "{\"debugView\":false}", "{\"autoExposure\":0}",
+                                    "{\"localShadows\":5}", "{\"sharpness\":1.1}", "{\"other\":1}"))
                 assertThrows(IllegalStateException.class, () -> renderer.configureWorldRenderer("luciora:urp", json));
             assertThrows(IllegalArgumentException.class, () -> renderer.configureWorldRenderer("luciora:urp", "{}\0x"));
             for (int i = 0; i < 3; ++i) {

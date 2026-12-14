@@ -279,7 +279,7 @@ bool Renderer::SubmitFrame(
         result.PrepareNs = prepared - waited;
         result.RdgNs = queueEnd - graphStart;
         result.PresentNs = visible ? finished - queueEnd : 0;
-        _pipeline->RecordTelemetry({envelope.Sequence, 0, 0, 0, result.WaitNs, result.PrepareNs, result.RdgNs, result.PresentNs, result.Metrics, hostPresentStart, 0, 0}, result.Presented ? latencyId : 0, _pacer);
+        _pipeline->RecordTelemetry({envelope.Sequence, 0, 0, 0, result.WaitNs, result.PrepareNs, result.RdgNs, result.PresentNs, result.Metrics, hostPresentStart, 0, 0, {}}, result.Presented ? latencyId : 0, _pacer);
     }
     return true;
 }

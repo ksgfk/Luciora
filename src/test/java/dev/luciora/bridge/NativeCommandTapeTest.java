@@ -136,10 +136,16 @@ class NativeCommandTapeTest {
                 var record = records.asSlice((long)i * NativeBindings.TELEMETRY_BYTES, NativeBindings.TELEMETRY_BYTES);
                 assertEquals(2 + i, record.get(ValueLayout.JAVA_LONG, 0));
                 assertEquals(0, record.get(ValueLayout.JAVA_INT, 8) & ~1);
-                assertEquals(0, record.get(ValueLayout.JAVA_INT, 12));
+                int passes = record.get(ValueLayout.JAVA_INT, 12);
+                assertTrue(passes >= 0 && passes <= NativeRenderer.GPU_PASS_CAPACITY);
+                NativeRenderer.readGpuPasses(record, (name, nanos) -> {
+                    assertFalse(name.isBlank());
+                    assertTrue(nanos >= 0);
+                });
                 assertTrue(record.get(ValueLayout.JAVA_LONG, 40) > 0);
                 if (runtime.deviceInfo().timestamps().validBits() > 0) {
                     assertEquals(1, record.get(ValueLayout.JAVA_INT, 8));
+                    assertTrue(passes > 0);
                     // A valid GPU sample may span zero hardware ticks for a fast clear.
                     assertTrue(record.get(ValueLayout.JAVA_LONG, 16) >= 0);
                 } else if (record.get(ValueLayout.JAVA_INT, 8) == 0)

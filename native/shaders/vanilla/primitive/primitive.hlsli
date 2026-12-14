@@ -26,6 +26,9 @@
 #define MC_FLAT_COLOR
 #endif
 #include "common/mc_fog_oit.hlsli"
+#if defined(LUCIORA_URP) && EFFECT == GLINT
+#include "urp/glint.hlsli"
+#endif
 
 #if EFFECT == LEASH
 VK_BINDING(5, 2) Texture2D<float4> Sampler2 : register(t5, space2);
@@ -83,6 +86,9 @@ MC_PHASE_TARGET PSMain(Pixel input) MC_PHASE_SEMANTIC {
     return (OitBins)0;
 #else
     float4 color = input.color * ColorModulator * (1 - mcFogValue(input.fogDistance));
+#if defined(LUCIORA_URP) && PHASE != BOUNDS
+    if (WorldEnvironment) color.rgb *= 16;
+#endif
     return mcFoggedFragment(input, color);
 #endif
 #else
@@ -96,6 +102,14 @@ MC_PHASE_TARGET PSMain(Pixel input) MC_PHASE_SEMANTIC {
 #elif EFFECT == GLINT
     float4 color = sampled * ColorModulator;
     if (color.a < 0.1) discard;
+#ifdef LUCIORA_URP
+    if (WorldEnvironment) {
+        float3 p = urpPosition(input.position.xyz);
+        float3 normal = urpSafeUnit(cross(ddx_fine(p), ddy_fine(p)));
+        // GLINT uses SrcColor + One. Invert that factor for the desired linear radiant exitance.
+        return float4(sqrt(max(0, urpGlint(color.rgb, input.uv, p, normal, GlintAlpha))), color.a);
+    }
+#endif
     return float4(color.rgb * ((1 - mcFogValue(input.fogDistance)) * GlintAlpha), color.a);
 #elif EFFECT == CRUMBLING
     float4 color = sampled * input.color;
@@ -107,6 +121,9 @@ MC_PHASE_TARGET PSMain(Pixel input) MC_PHASE_SEMANTIC {
 #elif EFFECT == BEACON
 #if PHASE == FORWARD || PHASE == ACCUMULATE
     input.fogDistance = lcClipW(input.position).xx;
+#ifdef LUCIORA_URP
+    if (WorldEnvironment) sampled.rgb *= 4;
+#endif
 #endif
     return mcFoggedFragment(input, sampled * input.color * ColorModulator);
 #endif

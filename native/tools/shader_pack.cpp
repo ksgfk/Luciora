@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #include <yyjson.h>
@@ -151,7 +152,14 @@ int main(int argc, char** argv) {
         Require(compiler.IsAvailable(), "Pinned RadRay DXC compiler is unavailable");
         radray::vector<std::string_view> views(descriptors.begin(), descriptors.end());
         radray::vector<radray::byte> bytes;
-        if (!luciora::CompileShaderPack(compiler, {views, {}, includes, root}, bytes) || !Verify(bytes, standalone)) return 1;
+        radray::vector<radray::unique_ptr<radray::shader::Client>> workers;
+        const auto concurrency = standalone.empty() ? std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u) : 1u;
+        for (uint32_t i = 1; i < concurrency; ++i) {
+            auto worker = radray::make_unique<radray::shader::Client>();
+            if (!worker->IsAvailable() || worker->GetToolchainIdentity() != compiler.GetToolchainIdentity()) break;
+            workers.push_back(std::move(worker));
+        }
+        if (!luciora::CompileShaderPack(compiler, {views, {}, includes, root, workers}, bytes) || !Verify(bytes, standalone)) return 1;
         Require(radray::WriteBinaryFile(output, bytes), "Cannot write shader pack");
         return 0;
     } catch (const ToolFailure&) {

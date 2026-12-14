@@ -12,15 +12,6 @@
 namespace luciora {
 namespace {
 constexpr uint32_t kShaderPackMagic = 0x5053434c;
-uint32_t ShaderPackCrc32(std::span<const radray::byte> data) noexcept {
-    uint32_t crc = ~0u;
-    for (auto byte : data) {
-        crc ^= std::to_integer<uint8_t>(byte);
-        for (int i = 0; i < 8; i++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
-    }
-    return ~crc;
-}
-
 enum Segment : size_t { Strings,
                         Shaders,
                         Passes,
@@ -56,6 +47,45 @@ struct StageRow {
 static_assert(std::endian::native == std::endian::little);
 static_assert(sizeof(Header) == 80 && offsetof(Header, Directory) == 32 && offsetof(Header, Crc) == 12);
 static_assert(sizeof(ShaderRow) == 16 && sizeof(PassRow) == 32 && sizeof(CodeRow) == 24 && sizeof(StageRow) == 20);
+
+// Slicing-by-eight for the IEEE polynomial used by the LCSP writer and zlib.
+consteval auto MakeCrcTable() {
+    radray::array<radray::array<uint32_t, 256>, 8> table{};
+    for (uint32_t i = 0; i < 256; ++i) {
+        uint32_t crc = i;
+        for (auto& slice : table) {
+            for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+            slice[i] = crc;
+        }
+    }
+    return table;
+}
+
+uint32_t UpdateCrc32(uint32_t crc, std::span<const radray::byte> bytes) noexcept {
+    static constexpr auto kCrcTable = MakeCrcTable();
+    const auto* current = bytes.data();
+    size_t count = bytes.size();
+    while (count >= 8) {
+        uint64_t word;
+        std::memcpy(&word, current, sizeof(word));
+        word ^= crc;
+        crc = kCrcTable[7][uint8_t(word)] ^ kCrcTable[6][uint8_t(word >> 8)] ^
+              kCrcTable[5][uint8_t(word >> 16)] ^ kCrcTable[4][uint8_t(word >> 24)] ^
+              kCrcTable[3][uint8_t(word >> 32)] ^ kCrcTable[2][uint8_t(word >> 40)] ^
+              kCrcTable[1][uint8_t(word >> 48)] ^ kCrcTable[0][uint8_t(word >> 56)];
+        current += 8;
+        count -= 8;
+    }
+    for (size_t i = 0; i < count; ++i) crc = (crc >> 8) ^ kCrcTable[0][uint8_t(crc ^ std::to_integer<uint8_t>(current[i]))];
+    return crc;
+}
+
+uint32_t ShaderPackCrc32(Header header, std::span<const radray::byte> bytes) noexcept {
+    // The checksum field is logically zero during verification. Only copy the header.
+    header.Crc = 0;
+    const auto crc = UpdateCrc32(~0u, std::as_bytes(std::span{&header, 1}));
+    return ~UpdateCrc32(crc, bytes.subspan(sizeof(Header)));
+}
 
 void AppendBytes(radray::vector<radray::byte>& dst, std::span<const radray::byte> bytes) {
     dst.insert(dst.end(), bytes.begin(), bytes.end());
@@ -179,11 +209,7 @@ bool Decode(std::span<const radray::byte> bytes, SrpShaderPack& pack, radray::ve
     if (bytes.size() > kShaderPackMaxSize || !Cursor(bytes).Read(h) ||
         h.Magic != kShaderPackMagic || h.Version != 3 || h.Total != bytes.size() ||
         h.Toolchain != radray::shader::kShaderToolchainIdentity || h.Flags || h.Reserved) return Fail("header");
-    {
-        radray::vector<radray::byte> checksum(bytes.begin(), bytes.end());
-        std::fill_n(checksum.begin() + offsetof(Header, Crc), 4, radray::byte{});
-        if (ShaderPackCrc32(checksum) != h.Crc) return Fail("whole-pack CRC32");
-    }
+    if (ShaderPackCrc32(h, bytes) != h.Crc) return Fail("whole-pack CRC32");
     auto sorted = h.Directory;
     std::sort(sorted.begin(), sorted.end(), [](Range a, Range b) { return a.Offset < b.Offset; });
     size_t end = sizeof(Header);
@@ -333,8 +359,7 @@ bool WriteSrpShaderPack(const SrpShaderPack& pack, radray::vector<radray::byte>&
         AppendBytes(result, segments[i]);
     }
     h.Total = uint32_t(result.size());
-    std::memcpy(result.data(), &h, sizeof(h));
-    h.Crc = ShaderPackCrc32(result);
+    h.Crc = ShaderPackCrc32(h, result);
     std::memcpy(result.data(), &h, sizeof(h));
     output = std::move(result);
     return true;

@@ -96,9 +96,9 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
             require(((LucioraPipeline)frontend.backendRenderPipeline()).origin == ShaderOrigins.Kind.CUSTOM, "custom pipeline provenance");
             require(!device.supportsInstanced(clone, "entity"), "custom pipeline stays on immediate draws");
         }
-        require(device.supportsInstanced(RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.SOLID, null)), "entity"), "default solid entity");
-        require(device.supportsInstanced(RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.TRANSLUCENT, OitStage.DEPTH_BOUNDS)), "entity") == !overridden, "nested bounds include owner");
-        require(device.supportsInstanced(RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.TRANSLUCENT, OitStage.ACCUMULATE)), "entity"), "accumulation ignores inactive include");
+        require(hasCompanion(device, RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.SOLID, null)), "entity"), "default solid entity");
+        require(hasCompanion(device, RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.TRANSLUCENT, OitStage.DEPTH_BOUNDS)), "entity") == !overridden, "nested bounds include owner");
+        require(hasCompanion(device, RenderPipelines.entity(new RenderPipelines.EntityParameters(EntityRenderPipelineVariant.TRANSLUCENT, OitStage.ACCUMULATE)), "entity"), "accumulation ignores inactive include");
         verifyShadowGroup(client, overridden);
         for (String name : List.of("blur", "creeper", "entity_outline", "invert", "spider")) {
             var id = Identifier.withDefaultNamespace(name);
@@ -107,12 +107,20 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
         }
     }
 
+    private static boolean hasCompanion(LucioraGpuDevice device, RenderPipeline pipeline, String mode) {
+        // The menu does not eagerly compile all of the world's OIT subpasses.
+        var frontend = (FrontendRenderPipeline)RenderSystem.getCompiledPipeline(pipeline, TestPipelines.subpass(pipeline));
+        var compiled = (LucioraPipeline)frontend.backendRenderPipeline();
+        require(compiled.supportsInstanced(mode) == device.supportsInstanced(pipeline, mode), "pipeline registry " + pipeline.getLocation());
+        return compiled.supportsInstanced(mode);
+    }
+
     private static void verifyShadowGroup(Minecraft client, boolean overridden) {
         var device = (LucioraGpuDevice)RenderSystem.getDevice();
-        require(device.supportsInstanced(RenderPipelines.entityShadow(null), "shadow"), "ordinary shadow companion");
-        require(device.supportsInstanced(RenderPipelines.entityShadow(OitStage.DEPTH_BOUNDS), "shadow") == !overridden, "shadow bounds source");
-        require(device.supportsInstanced(RenderPipelines.entityShadow(OitStage.TRANSMITTANCE), "shadow"), "shadow transmittance source");
-        require(device.supportsInstanced(RenderPipelines.entityShadow(OitStage.ACCUMULATE), "shadow"), "shadow accumulation source");
+        require(hasCompanion(device, RenderPipelines.entityShadow(null), "shadow"), "ordinary shadow companion");
+        require(hasCompanion(device, RenderPipelines.entityShadow(OitStage.DEPTH_BOUNDS), "shadow") == !overridden, "shadow bounds source");
+        require(hasCompanion(device, RenderPipelines.entityShadow(OitStage.TRANSMITTANCE), "shadow"), "shadow transmittance source");
+        require(hasCompanion(device, RenderPipelines.entityShadow(OitStage.ACCUMULATE), "shadow"), "shadow accumulation source");
 
         var state = client.gameRenderer.gameRenderState();
         boolean improved = state.optionsRenderState.improvedTransparency;
@@ -193,11 +201,16 @@ public final class ShaderOriginsGameProbe implements ClientModInitializer {
                        .build();
         var required = RenderSystem.getCompiledPipeline(RenderPipelines.entityShadow(null), TestPipelines.subpass(RenderPipelines.entityShadow(null)));
         ShadowReloadProbe.record(device, required, base, base + 1);
-        ShadowReloadProbe.record(device, RenderSystem.getCompiledPipeline(lazy, TestPipelines.subpass(lazy)), base + 2, base + 3);
+        var custom = (FrontendRenderPipeline)RenderSystem.getCompiledPipeline(lazy, TestPipelines.subpass(lazy));
+        require(((LucioraPipeline)custom.backendRenderPipeline()).origin == ShaderOrigins.Kind.CUSTOM, "lazy shadow uses Mod GLSL");
+        ShadowReloadProbe.record(device, custom, base + 2, base + 3);
         device.createCommandEncoder().submit();
         device.nativeRenderer().flush();
-        for (int i = 0; i < 4; ++i)
-            ShadowReloadProbe.check(device, base + i, rgb);
+        ShadowReloadProbe.check(device, base, rgb);
+        ShadowReloadProbe.check(device, base + 1, rgb);
+        // The cloned pipeline uses its own GLSL. Only the named output pass follows the mounted native pack.
+        ShadowReloadProbe.check(device, base + 2, 0xff0000);
+        ShadowReloadProbe.check(device, base + 3, rgb);
         if (round > 0) {
             int previous = switch (round) { case 1 -> 0xff0000; case 2 -> 0x0000ff; default -> 0x00ff00; };
             ShadowReloadProbe.check(device, base - 6, previous);

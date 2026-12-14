@@ -1,0 +1,376 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 181.1,
+      "z": 13.5,
+      "pitch": 34,
+      "yaw": 180
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 3,
+    "settleFrames": 96,
+    "clouds": "off",
+    "urpSettings": {
+      "autoExposure": false,
+      "exposureEv": -2.0,
+      "tonemapOperator": "neutral",
+      "indirectLight": 0,
+      "ambientOcclusion": 0,
+      "bloom": 0,
+      "antiAliasing": false,
+      "shadowResolution": 0,
+      "localShadows": 0,
+      "coloredShadows": false,
+      "lightShafts": 0,
+      "contactShadows": false,
+      "surfaceReflections": true,
+      "waterReflections": false,
+      "waterRefraction": false,
+      "waterInteractions": false,
+      "lensEffects": false,
+      "terrainOcclusion": false
+    },
+    "sampleFrames": 72
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "settleSeconds": 7,
+      "discardEntities": true,
+      "disableMobSpawning": true,
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "fill -10 177 -7 10 188 14 minecraft:quartz_block",
+        "fill -10 178 -7 10 188 14 minecraft:air",
+        "fill -10 177 -7 10 177 14 minecraft:polished_andesite",
+        "fill -8 178 1 8 178 1 minecraft:quartz_block",
+        "fill -8 178 4 8 178 4 minecraft:quartz_block",
+        "fill -8 178 7 8 178 7 minecraft:quartz_block",
+        "fill -8 178 10 8 178 10 minecraft:quartz_block",
+        "tick freeze",
+        "tick step 5t"
+      ]
+    },
+    {
+      "name": "dry",
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -2.0,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false
+      }
+    },
+    {
+      "name": "dry-shadow",
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -2.0,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": true,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false
+      }
+    },
+    {
+      "name": "dry-lit",
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -2.0,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": true,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false
+      },
+      "commands": [
+        "fill -10 177 -7 10 177 14 minecraft:smooth_stone",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "dry-open",
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -2.0,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false
+      }
+    },
+    {
+      "name": "submerge",
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -2.0,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false
+      },
+      "commands": [
+        "fill -10 178 -7 10 183 14 minecraft:water replace minecraft:air",
+        "tick step 3t"
+      ],
+      "settleSeconds": 8,
+      "waterVisionTicks": 600
+    },
+    {
+      "name": "wet-open",
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -2.0,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false
+      },
+      "waterVisionTicks": 600
+    },
+    {
+      "name": "wet-lit",
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -2.0,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": true,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false
+      },
+      "waterVisionTicks": 600
+    },
+    {
+      "name": "wet-shadow",
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -2.0,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": true,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false
+      },
+      "commands": [
+        "fill -10 177 -7 10 177 14 minecraft:polished_andesite",
+        "tick step 3t"
+      ],
+      "waterVisionTicks": 600
+    },
+    {
+      "name": "wet",
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -2.0,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false
+      },
+      "waterVisionTicks": 600
+    },
+    {
+      "name": "wet-repeat",
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -2.0,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": true,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false
+      },
+      "waterVisionTicks": 600
+    },
+    {
+      "name": "wet-bright",
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -2.0,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": true,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false
+      },
+      "commands": [
+        "fill -10 177 -7 10 177 14 minecraft:smooth_stone",
+        "tick step 3t"
+      ],
+      "waterVisionTicks": 600
+    },
+    {
+      "name": "wet-restored",
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -2.0,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false
+      },
+      "waterVisionTicks": 600
+    },
+    {
+      "name": "cleanup",
+      "commands": [
+        "fill -10 177 -7 10 188 14 minecraft:air",
+        "tick step 3t"
+      ]
+    }
+  ]
+}

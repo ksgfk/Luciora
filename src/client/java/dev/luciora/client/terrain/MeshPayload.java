@@ -126,10 +126,10 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
     }
 
     /** Keeps both MC texel ranges in their original order, including shared baked corners. */
-    public static MeshPayload fromSection(long epoch, ByteBuffer source, int vertexCount, int faceStride, int bakedStride, int mode) {
+    public static MeshPayload fromSection(long epoch, ByteBuffer source, int vertexCount, int faceStride, int bakedStride, int mode, int optics) {
         if (vertexCount < 0 || faceStride != 32 || bakedStride != 128)
             throw new IllegalArgumentException("Unsupported packed terrain strides");
-        return new MeshPayload(epoch, source, mode, true, vertexCount);
+        return new MeshPayload(epoch, source, mode, true, vertexCount, optics);
     }
 
     public MeshPayload(long epoch, ByteBuffer source) {
@@ -141,12 +141,12 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
     }
 
     public MeshPayload(long epoch, ByteBuffer source, int mode, boolean canonicalBlock) {
-        this(epoch, source, mode, canonicalBlock, -1);
+        this(epoch, source, mode, canonicalBlock, -1, 0);
     }
 
     private final int packedBytes;
 
-    private MeshPayload(long epoch, ByteBuffer source, int mode, boolean canonicalBlock, int packedCount) {
+    private MeshPayload(long epoch, ByteBuffer source, int mode, boolean canonicalBlock, int packedCount, int optics) {
         if (mode < 0 || mode > 2)
             throw new IllegalArgumentException("Invalid terrain material mode: " + mode);
         this.epoch = epoch;
@@ -293,7 +293,7 @@ public final class MeshPayload implements NativeFrameBuffer.PinnedPayload {
             }
         }
         this.vertices = new PinnedBytes(direct, uploadBytes, epoch);
-        int flags = packed ? NativeFrameBuffer.LAYOUT_FLAG_PACKED : 0;
+        int flags = packed ? NativeFrameBuffer.LAYOUT_FLAG_PACKED | optics : 0;
         if (ordered) {
             if (nonEmptyGroups == 1 && rangeFaces == 6) {
                 groupQuadCounts[0] = 0;

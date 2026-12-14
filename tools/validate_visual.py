@@ -68,12 +68,12 @@ def build_validation_command(spec, game, scenes_path, mode, configuration, *, tr
     )
 
 
-def build_artifacts(output, modes, configuration):
+def build_artifacts(output, modes, configuration, *, offline=False):
     print(f'Building visual validation artifacts ({", ".join(modes)}, {configuration})...', flush=True)
     build = None
     try:
         with (output / 'build.log').open('wb') as log:
-            build = subprocess.Popen(gradle_command(*build_gradle_args(modes, configuration)),
+            build = subprocess.Popen(gradle_command(*build_gradle_args(modes, configuration), offline=offline),
                                      cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, **process_options())
             if build.wait(timeout=1800) != 0:
                 raise RuntimeError(f'Build failed; see {output / "build.log"}')
@@ -303,6 +303,7 @@ def main():
     parser.add_argument('--mod', type=Path, action='append', default=[], help='Install this Fabric mod JAR in each isolated game directory')
     parser.add_argument('--render-pipeline', choices=['luciora:vanilla', 'luciora:urp'])
     parser.add_argument('--render-scale', type=float, help='Internal URP render scale, from 0.25 to 1.0')
+    parser.add_argument('--offline', action='store_true', help='Use only the local Gradle dependency cache')
     parser.add_argument('--no-validation', action='store_true')
     parser.add_argument('--tracy-images', action='store_true', help='Exercise explicit Minecraft Tracy image capture')
     parser.add_argument('--compare-only', action='store_true')
@@ -323,7 +324,7 @@ def main():
         if output.is_relative_to(args.world.resolve()):
             parser.error('--output must be outside the source world')
         output.mkdir(parents=True, exist_ok=True)
-        spec = build_artifacts(output, args.modes, args.configuration)
+        spec = build_artifacts(output, args.modes, args.configuration, offline=args.offline)
         for mode in args.modes:
             capture(args.world.resolve(), args.options.resolve(), args.scenes.resolve(), output, mode,
                     args.configuration, not args.no_validation, args.tracy_images, args.in_place_world, spec, args.mod, args.render_pipeline, args.render_scale)

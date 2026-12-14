@@ -53,25 +53,33 @@ public:
         const lc_world_dynamic_draw& draw, lc_renderer* owner, ImmediatePipeline* selected = nullptr);
     bool AddTerrain(
         std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, const lc_world_terrain& terrain,
-        uint32_t stage, std::span<TerrainView> views, lc_renderer* owner, ImmediatePipeline* selected);
+        uint32_t stage, std::span<TerrainView> views, lc_renderer* owner, ImmediatePipeline* selected, radray::RDGBufferHandle indirect = {});
     bool AddInstancedGeometry(
         std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, const lc_world_instance_batch& batch, const InstancedGeometryFeature& geometry, lc_renderer* owner, ImmediatePipeline* selected = nullptr);
     void Measure(lc_frame_metrics& metrics) const;
     void WriteTimestamp(std::pmr::vector<RasterOp>& ops, uint32_t physicalIndex);
     void Finish(std::pmr::memory_resource& memory, const std::pmr::vector<RasterOp>& ops);
+    // All tiles share a prepared draw list. Only the viewport, scissor and projection constants differ.
+    struct AtlasTile {
+        radray::Rect Area;
+        radray::array<uint32_t, 4> Constants;
+    };
     void Replay(
         radray::RDGBuilder& graph,
         FrameTextureImports& imports,
         const FrameTimestamps& timestamps,
         radray::RDGBufferHandle instanceBuffer,
-        radray::RDGBufferHandle geometryIndirectBuffer);
+        radray::RDGBufferHandle geometryIndirectBuffer,
+        std::span<const AtlasTile> tiles = {});
 
 private:
     friend class TiledRasterPlan;
     struct StageData {
         RasterPassPlan* Pass;
         const FrameTimestamps* Queries;
+        std::span<const AtlasTile> Tiles{};
     };
+    static bool RecordAtlas(const StageData& data, radray::RDGRasterPassContext& context) noexcept;
     static bool Record(const StageData& data, radray::RDGRasterPassContext& context) noexcept;
     static bool Prepare(StageData& data, radray::RDGPrepareContext& ctx) noexcept;
     void ImportResources(radray::RDGBuilder& graph, FrameTextureImports& imports, radray::RDGBufferHandle instanceBuffer,

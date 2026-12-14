@@ -33,7 +33,7 @@ public record SrpShaderInterface(int stages, List<Vertex> vertices, List<Binding
             var query = arena.allocate(136, 8);
             query.set(ValueLayout.JAVA_INT, 0, 136);
             query.set(ValueLayout.JAVA_INT, 4, key.backend().nativeValue());
-            query.set(ValueLayout.ADDRESS, 8, pack.copyTo(arena));
+            query.set(ValueLayout.ADDRESS, 8, pack.borrow(arena));
             query.set(ValueLayout.JAVA_LONG, 16, pack.size());
             query.set(ValueLayout.ADDRESS, 24, arena.allocateFrom(key.shader()));
             query.set(ValueLayout.ADDRESS, 32, arena.allocateFrom(key.mode()));

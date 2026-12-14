@@ -165,7 +165,7 @@ bool KernelPass::Draw(const KernelPass& pass, radray::RDGRasterPassContext& ctx)
     encoder.SetScissor(pass._area);
     encoder.BindGraphicsPipelineState(pass._graphics);
     if (!pass.Bind(encoder)) return false;
-    encoder.Draw(3, 1, 0, 0);
+    encoder.Draw(pass._vertices, pass._instances, 0, 0);
     return encoder.IsValid();
 }
 
@@ -179,6 +179,14 @@ bool KernelPass::Dispatch(const KernelPass& pass, radray::RDGComputePassContext&
 
 bool KernelPass::AddFullscreenRaster(radray::RDGBuilder& graph, std::string_view name, radray::Rect area,
                                      std::span<const Target> colors, const Target* depth) && {
+    return std::move(*this).AddProceduralRaster(graph, name, area, colors, depth, 3, 1);
+}
+
+bool KernelPass::AddProceduralRaster(radray::RDGBuilder& graph, std::string_view name, radray::Rect area,
+                                     std::span<const Target> colors, const Target* depth, uint32_t vertices, uint32_t instances) && {
+    if (!vertices || !instances) return false;
+    _vertices = vertices;
+    _instances = instances;
     radray::gpu::AttachmentSignature signature;
     for (const auto& target : colors) {
         auto texture = graph.GetTextureDescriptor(target.Texture);

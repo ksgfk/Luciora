@@ -26,18 +26,35 @@ FrontendResourceRegistry::FrontendResourceRegistry(lc_renderer* owner, Renderer&
 
 PendingResourceOps& FrontendResourceRegistry::Pending() noexcept { return _pending; }
 
-radray::shared_ptr<SrpPackSource> FrontendResourceRegistry::DecodePack(const lc_shader_pack_bytes& blob) {
+radray::shared_ptr<SrpPackSource> FrontendResourceRegistry::DecodePack(const lc_shader_pack_bytes& blob, bool registration) {
     if (!blob.data || !blob.size || blob.size > kShaderPackMaxSize) return {};
     const std::span bytes{static_cast<const radray::byte*>(blob.data), size_t(blob.size)};
+    // One resource pack can register hundreds of variants before publication.
+    // Compare owned bytes, never borrowed addresses or a caller-provided CRC.
+    auto& recent = _registrationPack;
+    if (auto source = recent.Source.lock(); source && recent.Bytes.size() == bytes.size() &&
+                                            std::memcmp(recent.Bytes.data(), bytes.data(), bytes.size()) == 0)
+        return source;
+
     std::erase_if(_packSources, [](const auto& source) { return source.expired(); });
     const auto digest = PackDigest(bytes);
+    radray::shared_ptr<SrpPackSource> source;
     for (const auto& weak : _packSources) {
-        if (auto source = weak.lock(); source && source->Digest == digest) return source;
+        if (auto candidate = weak.lock(); candidate && candidate->Digest == digest) {
+            source = std::move(candidate);
+            break;
+        }
     }
-    auto source = radray::make_shared<SrpPackSource>();
-    if (!ReadSrpShaderPack(bytes, source->Pack)) return {};
-    source->Digest = digest;
-    _packSources.push_back(source);
+    if (!source) {
+        source = radray::make_shared<SrpPackSource>();
+        if (!ReadSrpShaderPack(bytes, source->Pack)) return {};
+        source->Digest = digest;
+        _packSources.push_back(source);
+    }
+    if (registration && source != _defaults) {
+        recent.Bytes.assign(bytes.begin(), bytes.end());
+        recent.Source = source;
+    }
     return source;
 }
 
@@ -46,7 +63,7 @@ bool FrontendResourceRegistry::ReplaceShaderPacks(std::span<const lc_shader_pack
     radray::vector<radray::shared_ptr<SrpPackSource>> packs;
     decltype(_shaderIds) ids;
     for (auto blob : blobs) {
-        auto source = DecodePack(blob);
+        auto source = DecodePack(blob, false);
         if (!source) return false;
         packs.push_back(source);
         for (const auto& shader : source->Pack.Shaders) {
@@ -65,6 +82,7 @@ bool FrontendResourceRegistry::ReplaceShaderPacks(std::span<const lc_shader_pack
             }
         }
     }
+    _registrationPack = {};
     auto& changes = _pending.MaterialChanges;
     // This barrier orders pending registrations before the mount, even without a frame between them.
     auto& pipeline = _renderer.Pipeline();
@@ -192,7 +210,7 @@ bool FrontendResourceRegistry::RegisterPipeline(const lc_pipeline_desc& desc, lc
         if (originalHandle) {
             if (desc.shader_pack || desc.shader_pack_size || !_materialHandles.contains(originalHandle)) return false;
         } else {
-            pack = !desc.shader_pack && !desc.shader_pack_size ? _defaults : DecodePack({desc.shader_pack, desc.shader_pack_size});
+            pack = !desc.shader_pack && !desc.shader_pack_size ? _defaults : DecodePack({desc.shader_pack, desc.shader_pack_size}, true);
             if (!pack || !desc.program || !material.light_mode || !material.variant) return false;
             const auto shader = std::ranges::find(pack->Pack.Shaders, std::string_view(desc.program), &SrpShaderRecord::Id);
             if (shader == pack->Pack.Shaders.end()) return false;

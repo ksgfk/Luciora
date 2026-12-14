@@ -1,0 +1,394 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 178.5,
+      "z": 8,
+      "pitch": 0,
+      "yaw": 0
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2.25,
+    "settleFrames": 96,
+    "clouds": "off",
+    "urpSettings": {
+      "autoExposure": false,
+      "exposureEv": -1,
+      "tonemapOperator": "neutral",
+      "indirectLight": 0,
+      "ambientOcclusion": 0,
+      "bloom": 0,
+      "antiAliasing": false,
+      "shadowResolution": 0,
+      "localShadows": 0,
+      "coloredShadows": false,
+      "lightShafts": 0,
+      "contactShadows": false,
+      "surfaceReflections": true,
+      "waterReflections": false,
+      "waterRefraction": false,
+      "waterInteractions": false,
+      "lensEffects": false,
+      "terrainOcclusion": false,
+      "softParticles": false
+    },
+    "sampleFrames": 80,
+    "waterVisionTicks": 600
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "settleSeconds": 7,
+      "discardEntities": true,
+      "disableMobSpawning": true,
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "fill -14 170 -14 14 192 12 minecraft:black_concrete",
+        "fill -13 171 -13 13 192 11 minecraft:air",
+        "fill -13 171 10 13 183 10 minecraft:iron_block",
+        "fill -13 171 -13 13 182 9 minecraft:water",
+        "fillbiome -16 168 -16 15 191 15 minecraft:swamp",
+        "tick freeze",
+        "tick step 6t"
+      ]
+    },
+    {
+      "name": "near",
+      "camera": {
+        "x": 0.5,
+        "y": 178.5,
+        "z": 9,
+        "pitch": 0,
+        "yaw": 0
+      },
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -1,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false,
+        "softParticles": false
+      },
+      "forbiddenPasses": [
+        "Urp.GlossyReflections",
+        "Urp.IndirectResolve"
+      ]
+    },
+    {
+      "name": "near-gloss",
+      "camera": {
+        "x": 0.5,
+        "y": 178.5,
+        "z": 9,
+        "pitch": 0,
+        "yaw": 0
+      },
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -1,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false,
+        "softParticles": false
+      },
+      "requiredPasses": [
+        "Urp.GlossyReflections",
+        "Urp.IndirectResolve"
+      ]
+    },
+    {
+      "name": "near-probe",
+      "camera": {
+        "x": 0.5,
+        "y": 178.5,
+        "z": 9,
+        "pitch": 0,
+        "yaw": 0
+      },
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -1,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false,
+        "softParticles": false,
+        "debugView": "ssr"
+      },
+      "requiredPasses": [
+        "Urp.GlossyReflections",
+        "Urp.IndirectResolve"
+      ]
+    },
+    {
+      "name": "middle",
+      "camera": {
+        "x": 0.5,
+        "y": 178.5,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 0
+      },
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -1,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false,
+        "softParticles": false
+      },
+      "forbiddenPasses": [
+        "Urp.GlossyReflections",
+        "Urp.IndirectResolve"
+      ]
+    },
+    {
+      "name": "middle-gloss",
+      "camera": {
+        "x": 0.5,
+        "y": 178.5,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 0
+      },
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -1,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false,
+        "softParticles": false
+      },
+      "requiredPasses": [
+        "Urp.GlossyReflections",
+        "Urp.IndirectResolve"
+      ]
+    },
+    {
+      "name": "middle-probe",
+      "camera": {
+        "x": 0.5,
+        "y": 178.5,
+        "z": 5,
+        "pitch": 0,
+        "yaw": 0
+      },
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -1,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false,
+        "softParticles": false,
+        "debugView": "ssr"
+      },
+      "requiredPasses": [
+        "Urp.GlossyReflections",
+        "Urp.IndirectResolve"
+      ]
+    },
+    {
+      "name": "far",
+      "camera": {
+        "x": 0.5,
+        "y": 178.5,
+        "z": -5,
+        "pitch": 0,
+        "yaw": 0
+      },
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -1,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false,
+        "softParticles": false
+      },
+      "forbiddenPasses": [
+        "Urp.GlossyReflections",
+        "Urp.IndirectResolve"
+      ]
+    },
+    {
+      "name": "far-gloss",
+      "camera": {
+        "x": 0.5,
+        "y": 178.5,
+        "z": -5,
+        "pitch": 0,
+        "yaw": 0
+      },
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -1,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false,
+        "softParticles": false
+      },
+      "requiredPasses": [
+        "Urp.GlossyReflections",
+        "Urp.IndirectResolve"
+      ]
+    },
+    {
+      "name": "far-probe",
+      "camera": {
+        "x": 0.5,
+        "y": 178.5,
+        "z": -5,
+        "pitch": 0,
+        "yaw": 0
+      },
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": -1,
+        "tonemapOperator": "neutral",
+        "indirectLight": 0,
+        "ambientOcclusion": 0,
+        "bloom": 0,
+        "antiAliasing": false,
+        "shadowResolution": 0,
+        "localShadows": 0,
+        "coloredShadows": false,
+        "lightShafts": 0,
+        "contactShadows": false,
+        "surfaceReflections": true,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "waterInteractions": false,
+        "lensEffects": false,
+        "terrainOcclusion": false,
+        "softParticles": false,
+        "debugView": "ssr"
+      },
+      "requiredPasses": [
+        "Urp.GlossyReflections",
+        "Urp.IndirectResolve"
+      ]
+    },
+    {
+      "name": "cleanup",
+      "commands": [
+        "fill -14 170 -14 14 192 12 minecraft:air",
+        "fillbiome -16 168 -16 15 191 15 minecraft:plains",
+        "tick step 3t"
+      ]
+    }
+  ]
+}

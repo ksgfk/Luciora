@@ -43,7 +43,6 @@ public:
     bool MapWorldBindings(const radray::ShaderAsset& source, const radray::ShaderAsset& target,
                           const radray::shader::ShaderVariantTargetInterfaceDesc& iface);
     std::span<const radray::byte> RouteWorldBindings(std::pmr::memory_resource& memory, std::span<const radray::byte> bindings) const;
-    bool BindWorldView(FrameParameterBindings& bindings, radray::RDGPrepareContext& ctx, radray::RDGBufferHandle handle) const;
 
     bool BindPixelLocal(FrameParameterBindings& groups, radray::RDGPrepareContext& ctx, uint16_t slot, uint32_t routing, uint32_t input) const;
     bool BindWaterMask(FrameParameterBindings& groups, radray::RDGPrepareContext& ctx, radray::RDGTextureHandle handle,

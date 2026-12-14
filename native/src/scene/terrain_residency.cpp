@@ -16,6 +16,7 @@
 #include <radray/types.h>
 #include <luciora/abi/exception.h>
 #include <luciora/graph/frame_plan.h>
+#include <luciora/graph/urp_lighting.h>
 
 namespace luciora {
 namespace {
@@ -409,6 +410,8 @@ void TerrainLayerDrawData::Clear() noexcept {
     IndirectSize = 0;
     RecordCount = 0;
     SelectedGroups = 0;
+    OcclusionExtent = 8.f;
+    Intrinsic = true;
 }
 
 void TerrainViewDrawData::Clear() noexcept {
@@ -914,7 +917,7 @@ bool TerrainResidency::ResyncQuadMeshes() {
     ++_layerGeometryVersion[1];
     for (uint32_t slotId = 1; slotId < _state.MeshesBySlot.size(); ++slotId) {
         auto& mesh = _state.MeshesBySlot[slotId];
-        if (!mesh.Active || mesh.Layout.Layer == LC_MATERIAL_TRANSLUCENT) continue;
+        if (!mesh.Active || (mesh.Layout.Layer == LC_MATERIAL_TRANSLUCENT && mesh.Geometry.GetStride() != 16)) continue;
         if (!ValidateAndSyncHotSlot(slotId)) return false;
     }
     return true;
@@ -1220,8 +1223,7 @@ bool TerrainResidency::BuildLogicalInputs(uint32_t layer, SlotUploads slot, Terr
         for (uint32_t j = 0; j < item.instance_count; ++j) {
             const auto physical = item.first_instance + j;
             auto [it, added] = assigned.try_emplace(physical, records.size());
-            if (added) records.push_back({physical, {frame.Instances[physical], ids.first_instance + j, ids.base_vertex, hot.FirstVertex, offset,
-                                                     mesh.Geometry.GetFirstElement(), mesh.Geometry.GetFirstElement() + mesh.Layout.VertexCount / 2}});
+            if (added) records.push_back({physical, {frame.Instances[physical], ids.first_instance + j, ids.base_vertex, hot.FirstVertex, offset, mesh.Geometry.GetFirstElement(), mesh.Geometry.GetFirstElement() + mesh.Layout.VertexCount / 2}});
             const auto& record = records[it->second].Value;
             if (!added && (record.OriginalInstance != ids.first_instance + j || record.OriginalVertex != ids.base_vertex ||
                            record.PhysicalVertex != hot.FirstVertex || record.QuadOffset != offset)) {
@@ -1239,6 +1241,51 @@ bool TerrainResidency::BuildLogicalInputs(uint32_t layer, SlotUploads slot, Terr
     return true;
 }
 
+void TerrainResidency::GatherShadowCasters(SlotUploads slot, TerrainFrame& frame) {
+    auto& casters = *slot.Frame.Emplace<std::pmr::vector<TerrainFrame::ShadowCaster>>(&slot.Frame.GetMemoryResource());
+    casters.reserve(slot.Cache.Visible.size());
+    const auto& camera = frame.Parameters.camera_block;
+    auto append = [&](const TerrainMesh& mesh, const lc_instance& instance) {
+        const auto& origin = instance.origin;
+        TerrainFrame::ShadowCaster caster{instance, mesh.Geometry.GetGpuBuffer(), mesh.Geometry.GetFirstElement(), mesh.Layout.VertexCount, mesh.Geometry.GetStride(), mesh.VertexPageId, mesh.Layout.Layer == LC_MATERIAL_CUTOUT, mesh.Layout.Layer == LC_MATERIAL_TRANSLUCENT, mesh.Layout.Filters, mesh.Layout.Blockers, {}, {}};
+        float distanceSquared = 0;
+        // Bounds are local to this placement. Allow for the vertex displacement
+        // of cutout foliage and free water corners, including wakes and storms.
+        const float padding = caster.Cutout || caster.Translucent ? .5f : .001f;
+        for (uint32_t axis = 0; axis < 3; ++axis) {
+            const double lo = mesh.Layout.FiniteBounds ? mesh.Layout.Minimum[axis] : -1.;
+            const double hi = mesh.Layout.FiniteBounds ? mesh.Layout.Maximum[axis] : 17.;
+            caster.Center[axis] = float((lo + hi) * .5);
+            caster.Extent[axis] = float((hi - lo) * .5) + padding;
+            const auto offset = float(int64_t(origin[axis]) - camera[axis]) - frame.Parameters.camera_fraction[axis];
+            const float separation = std::max(0.f, std::abs(offset + caster.Center[axis]) - caster.Extent[axis]);
+            distanceSquared += separation * separation;
+        }
+        // The sun can sweep the full cylinder. Defer the tighter directional
+        // and receiver tests until the lighting basis for this view is known.
+        if (distanceSquared <= UrpLighting::kCasterRangeSquared) casters.push_back(caster);
+    };
+    // Pooled sections keep one stable origin until their mesh is retired. Ordinary instance lists have
+    // no such lifetime guarantee, so only their current placements can cast a shadow.
+    for (const auto& item : slot.Cache.Visible) {
+        if (item.mesh >= _state.MeshesBySlot.size() || uint64_t(item.first_instance) + item.instance_count > frame.Instances.size()) continue;
+        auto& mesh = _state.MeshesBySlot[item.mesh];
+        if (!mesh.Active || (mesh.Layout.Layer == LC_MATERIAL_TRANSLUCENT && mesh.Geometry.GetStride() != 16)) continue;
+        if (slot.Cache.PooledInstances && item.instance_count == 1) {
+            mesh.ShadowOrigin = frame.Instances[item.first_instance];
+        } else {
+            mesh.ShadowOrigin.reset();
+            for (const auto& instance : frame.Instances.subspan(item.first_instance, item.instance_count))
+                append(mesh, instance);
+        }
+    }
+    if (slot.Cache.PooledInstances)
+        for (const auto& mesh : _state.MeshesBySlot)
+            if (mesh.Active && mesh.ShadowOrigin) append(mesh, *mesh.ShadowOrigin);
+    frame.Casters = casters;
+    frame.ShadowIndices = QuadIndices();
+}
+
 bool TerrainResidency::PrepareFrame(
     const lc_terrain_view_desc& f,
     const MeshPassResources& resources,
@@ -1249,7 +1296,7 @@ bool TerrainResidency::PrepareFrame(
     constexpr uint32_t kAllowedFlags = LC_FRAME_RGSS | LC_FRAME_IMPROVED_TRANSPARENCY | LC_FRAME_WIREFRAME |
                                        LC_FRAME_REUSE_VISIBLE | LC_FRAME_REUSE_INSTANCES | LC_FRAME_INSTANCE_POOL |
                                        LC_FRAME_TERRAIN_COMPAT_SOLID | LC_FRAME_TERRAIN_COMPAT_CUTOUT | LC_FRAME_TERRAIN_COMPAT_TRANSLUCENT |
-                                       LC_FRAME_TERRAIN_VISIBLE_IDS | LC_FRAME_TERRAIN_LOGICAL_SOLID | LC_FRAME_TERRAIN_LOGICAL_CUTOUT | LC_FRAME_TERRAIN_LOGICAL_TRANSLUCENT;
+                                       LC_FRAME_TERRAIN_VISIBLE_IDS | LC_FRAME_TERRAIN_LOGICAL_SOLID | LC_FRAME_TERRAIN_LOGICAL_CUTOUT | LC_FRAME_TERRAIN_LOGICAL_TRANSLUCENT | LC_FRAME_TERRAIN_CASTERS;
     if (f.struct_size != sizeof(f) || (f.flags & ~kAllowedFlags) || !f.epoch || f.epoch < _state.Epoch ||
         !Array(f.indices, f.index_count, 65536) || !Array(f.meshes, f.mesh_count, 65536) ||
         !Array(f.removed_meshes, f.removed_mesh_count) || !Array(f.visible, f.visible_count) || !Array(f.instances, f.instance_count)) {
@@ -1377,7 +1424,7 @@ bool TerrainResidency::PrepareFrame(
             return false;
         }
         maxMeshSlot = std::max(maxMeshSlot, uint32_t(x.id));
-        if (x.layer != LC_MATERIAL_TRANSLUCENT) needed = std::max(needed, x.vertex_count);
+        if (x.layer != LC_MATERIAL_TRANSLUCENT || resources.UsesShadowMap()) needed = std::max(needed, x.vertex_count);
     }
     if (maxMeshSlot >= state.MeshesBySlot.size()) {
         state.MeshesBySlot.resize(size_t(maxMeshSlot) + 1);
@@ -1385,6 +1432,11 @@ bool TerrainResidency::PrepareFrame(
     if (maxMeshSlot >= _hotSlots.size()) {
         _hotSlots.resize(size_t(maxMeshSlot) + 1);
     }
+    if (resources.UsesShadowMap() && !_shadowsActive) {
+        for (const auto& mesh : state.MeshesBySlot)
+            if (mesh.Active) needed = std::max(needed, mesh.Layout.VertexCount);
+    }
+    _shadowsActive = resources.UsesShadowMap();
     bool quadGrew = false;
     if (!EnsureQuadIndices(needed, slot.Geometry, &slot.Frame, &uploadBytes, &quadGrew)) return false;
 
@@ -1459,12 +1511,13 @@ bool TerrainResidency::PrepareFrame(
             if (packed && !_packedVertices) {
                 auto& gpu = _device.GetDevice();
                 if (!PagedGeometryPool::Create(gpu, {
-                        .Stride = 16,
-                        .InitialPageCapacity = DefaultElementsForMiB(gpu, 16, 16),
-                        .MaxPageCapacity = DefaultElementsForMiB(gpu, 64, 16),
-                        .Usage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopySource,
-                        .DebugNamePrefix = "TerrainFaceTexels",
-                    }, _packedVertices)) return false;
+                                                        .Stride = 16,
+                                                        .InitialPageCapacity = DefaultElementsForMiB(gpu, 16, 16),
+                                                        .MaxPageCapacity = DefaultElementsForMiB(gpu, 64, 16),
+                                                        .Usage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopySource,
+                                                        .DebugNamePrefix = "TerrainFaceTexels",
+                                                    },
+                                               _packedVertices)) return false;
             }
             if (!BuildPreanalyzedTerrainMeshLayout(*x.layout, x.vertex_count, x.layer, mesh.Layout)) return false;
             if (compact && !_compactVertices) {
@@ -1487,9 +1540,8 @@ bool TerrainResidency::PrepareFrame(
                     return false;
                 }
             }
-            auto allocation = packed ? _packedVertices->AllocateMostFilled(x.layout->packed_bytes / 16) : x.layer == LC_MATERIAL_TRANSLUCENT
-                                  ? _translucentVertices->Allocate(x.vertex_count, translucentVertexReloc)
-                                  : (compact ? _compactVertices : _vertices)->AllocateMostFilled(x.vertex_count);
+            auto allocation = packed ? _packedVertices->AllocateMostFilled(x.layout->packed_bytes / 16) : x.layer == LC_MATERIAL_TRANSLUCENT ? _translucentVertices->Allocate(x.vertex_count, translucentVertexReloc)
+                                                                                                                                             : (compact ? _compactVertices : _vertices)->AllocateMostFilled(x.vertex_count);
             if (!allocation) {
                 RADRAY_ERR_LOG("Cannot allocate terrain vertices");
                 return false;
@@ -1503,7 +1555,8 @@ bool TerrainResidency::PrepareFrame(
             uploadBytes += vertexBytes.size();
             const uint32_t slotId = uint32_t(x.id);
             meshWrites.push_back({
-                uint8_t(packed ? 4u : x.layer == LC_MATERIAL_TRANSLUCENT ? 1u : 0u),
+                uint8_t(packed ? 4u : x.layer == LC_MATERIAL_TRANSLUCENT ? 1u
+                                                                         : 0u),
                 mesh.VertexPageId,
                 mesh.Geometry.GetGpuBuffer(),
                 mesh.Geometry.GetByteOffset(),
@@ -1772,9 +1825,21 @@ bool TerrainResidency::PrepareFrame(
             radray::array<radray::InlineVector<uint32_t, 16>, 2> activePages;
             radray::array<uint64_t, 2> lastPageKeys{};
             bool preparedItems = true;
+            const bool urp = resources.IsUrp();
             const auto processItem = [&](const lc_visible_item& item, const TerrainHotSlot& hot, uint32_t layer) {
                 if (hasDrawIds && ((logicalLayers | compatLayers) & (1u << layer)) &&
                     cache.DrawIds[size_t(&item - cache.Visible.data())].first_instance == UINT32_MAX) return;
+                if (urp) {
+                    auto& data = draws.Layers[layer];
+                    data.Intrinsic &= meshesData[item.mesh].Layout.Intrinsic;
+                    auto& extent = data.OcclusionExtent;
+                    if (!(hot.Flags & kTerrainHotFlagFiniteBounds))
+                        extent = 0;
+                    else if (extent && hot.SectionBoundsAxes != 7) {
+                        for (uint32_t axis = 0; axis < 3; ++axis)
+                            extent = std::max({extent, 8.f - hot.MinBound[axis], hot.MaxBound[axis] - 8.f});
+                    }
+                }
                 const uint32_t requested = item.element_mask == UINT32_MAX ? uint32_t(hot.FullMask) : item.element_mask;
                 if (layer < 2u) {
                     const uint32_t mask = ((compatLayers & (1u << layer)) || (wireframe && layer == Cutout)) ? requested & hot.ValidMask : cache.Layers[layer].Crossing.Capture(item, hot, {instancesData + item.first_instance, item.instance_count});
@@ -1882,11 +1947,12 @@ bool TerrainResidency::PrepareFrame(
                     }
                     const auto& hot = hotData[size_t(item.mesh)];
                     if (!(hot.Flags & kTerrainHotFlagActive) || !(hot.Flags & kTerrainHotFlagHasIndices) ||
-                        !item.element_mask || (item.element_mask != UINT32_MAX && (item.element_mask & ~uint32_t(hot.FullMask)))) {
+                        (!item.element_mask && !(f.flags & LC_FRAME_TERRAIN_CASTERS)) || (item.element_mask != UINT32_MAX && (item.element_mask & ~uint32_t(hot.FullMask)))) {
                         RADRAY_ERR_LOG("Invalid visible terrain submesh: mesh={} mask={}", item.mesh, item.element_mask);
                         return false;
                     }
                     cache.MaxInstanceEnd = std::max(cache.MaxInstanceEnd, uint64_t(item.first_instance) + item.instance_count);
+                    if (!item.element_mask) continue;
                     cache.LayerItems[hot.Layer].push_back(uint32_t(i));
                     if (layerHit[hot.Layer]) continue;
                     processItem(item, hot, hot.Layer);
@@ -2102,6 +2168,7 @@ bool TerrainResidency::PrepareFrame(
         }
     }
 
+    if (resources.UsesShadowMap() && !wireframe && !activeVisible.empty()) GatherShadowCasters(slot, frame);
     frame.HasTranslucent = draws.Layers[LC_MATERIAL_TRANSLUCENT].RecordCount != 0;
     for (uint32_t layer = 0; layer < 3; ++layer) {
         if ((logicalLayers & (1u << layer)) && draws.Layers[layer].RecordCount && !BuildLogicalInputs(layer, slot, frame)) return false;

@@ -1,0 +1,160 @@
+{
+  "defaults": {
+    "camera": {"x": 0.5, "y": 187.37, "z": 0.5, "pitch": 90, "yaw": 0},
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6120,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2,
+    "settleFrames": 84,
+    "waitForTerrainFade": true,
+    "clouds": "off",
+    "urpSettings": {
+      "antiAliasing": false,
+      "autoExposure": false,
+      "exposureEv": -0.4,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "lightShafts": 0,
+      "shadowResolution": 0,
+      "localShadows": 0,
+      "coloredShadows": false,
+      "contactShadows": false,
+      "terrainOcclusion": false,
+      "surfaceReflections": false,
+      "waterInteractions": false,
+      "waterReflections": false,
+      "waterRefraction": true,
+      "softParticles": false
+    }
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "settleSeconds": 7,
+      "disableMobSpawning": true,
+      "discardEntities": true,
+      "commands": [
+        "weather clear",
+        "time set 6120",
+        "gamemode creative",
+        "tick freeze",
+        "item replace entity @s weapon.mainhand with minecraft:air",
+        "fillbiome -16 168 -12 19 191 15 minecraft:plains",
+        "setblock 0 171 0 minecraft:stone",
+        "fill -15 171 -10 15 208 10 minecraft:air",
+        "fill -15 173 -10 15 179 10 minecraft:black_concrete",
+        "fill -14 174 -9 14 179 9 minecraft:water",
+        "fill -14 173 -9 -14 173 9 minecraft:sea_lantern",
+        "fill -12 173 -9 -12 173 9 minecraft:sea_lantern",
+        "fill -10 173 -9 -10 173 9 minecraft:sea_lantern",
+        "fill -8 173 -9 -8 173 9 minecraft:sea_lantern",
+        "fill -6 173 -9 -6 173 9 minecraft:sea_lantern",
+        "fill -4 173 -9 -4 173 9 minecraft:sea_lantern",
+        "fill -2 173 -9 -2 173 9 minecraft:sea_lantern",
+        "fill 0 173 -9 0 173 9 minecraft:sea_lantern",
+        "fill 2 173 -9 2 173 9 minecraft:sea_lantern",
+        "fill 4 173 -9 4 173 9 minecraft:sea_lantern",
+        "fill 6 173 -9 6 173 9 minecraft:sea_lantern",
+        "fill 8 173 -9 8 173 9 minecraft:sea_lantern",
+        "fill 10 173 -9 10 173 9 minecraft:sea_lantern",
+        "fill 12 173 -9 12 173 9 minecraft:sea_lantern",
+        "fill 14 173 -9 14 173 9 minecraft:sea_lantern",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "calm",
+      "rain": 0,
+      "thunder": 0,
+      "requiredPasses": ["Urp.OpaqueSnapshot"],
+      "forbiddenPasses": ["Urp.Ripples", "Urp.TemporalResolve"]
+    },
+    {
+      "name": "roof-calm",
+      "rain": 0,
+      "thunder": 0,
+      "requiredPasses": ["Urp.OpaqueSnapshot"],
+      "forbiddenPasses": ["Urp.Ripples", "Urp.TemporalResolve"],
+      "commands": ["fill -15 208 -10 15 208 10 minecraft:glass", "tick step 4t"]
+    },
+    {
+      "name": "sheltered",
+      "rain": 1,
+      "thunder": 1,
+      "requiredPasses": ["Urp.OpaqueSnapshot"],
+      "forbiddenPasses": ["Urp.Ripples", "Urp.TemporalResolve"]
+    },
+    {
+      "name": "sheltered-rain",
+      "rain": 1,
+      "thunder": 0,
+      "requiredPasses": ["Urp.OpaqueSnapshot"],
+      "forbiddenPasses": ["Urp.Ripples", "Urp.TemporalResolve"]
+    },
+    {
+      "name": "open",
+      "rain": 1,
+      "thunder": 1,
+      "requiredPasses": ["Urp.OpaqueSnapshot"],
+      "forbiddenPasses": ["Urp.Ripples", "Urp.TemporalResolve"],
+      "commands": ["fill -15 208 -10 15 208 10 minecraft:air", "tick step 4t"]
+    },
+    {
+      "name": "open-rain",
+      "rain": 1,
+      "thunder": 0,
+      "requiredPasses": ["Urp.OpaqueSnapshot"],
+      "forbiddenPasses": ["Urp.Ripples", "Urp.TemporalResolve"]
+    },
+    {
+      "name": "east",
+      "rain": 1,
+      "thunder": 1,
+      "requiredPasses": ["Urp.OpaqueSnapshot"],
+      "forbiddenPasses": ["Urp.Ripples", "Urp.TemporalResolve"],
+      "commands": ["fill 1 208 -10 15 208 10 minecraft:glass", "tick step 4t"]
+    },
+    {
+      "name": "west",
+      "rain": 1,
+      "thunder": 1,
+      "requiredPasses": ["Urp.OpaqueSnapshot"],
+      "forbiddenPasses": ["Urp.Ripples", "Urp.TemporalResolve"],
+      "commands": ["fill 1 208 -10 15 208 10 minecraft:air", "fill -15 208 -10 0 208 10 minecraft:glass", "tick step 4t"]
+    },
+    {
+      "name": "closed",
+      "rain": 1,
+      "thunder": 1,
+      "requiredPasses": ["Urp.OpaqueSnapshot"],
+      "forbiddenPasses": ["Urp.Ripples", "Urp.TemporalResolve"],
+      "commands": ["fill 1 208 -10 15 208 10 minecraft:glass", "tick step 4t"]
+    },
+    {
+      "name": "forward",
+      "rain": 1,
+      "thunder": 1,
+      "requiredPasses": ["Urp.OpaqueSnapshot"],
+      "forbiddenPasses": ["Urp.Ripples", "Urp.TemporalResolve"],
+      "oit": false
+    },
+    {
+      "name": "again",
+      "rain": 1,
+      "thunder": 1,
+      "requiredPasses": ["Urp.OpaqueSnapshot"],
+      "forbiddenPasses": ["Urp.Ripples", "Urp.TemporalResolve"],
+      "commands": ["fill -15 208 -10 15 208 10 minecraft:air", "tick step 4t"]
+    },
+    {"name": "cleanup", "commands": ["fill -15 171 -10 15 179 10 minecraft:air", "tick step 4t"]}
+  ]
+}

@@ -1,5 +1,7 @@
 package dev.luciora.client.renderpearl;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.GpuFormat;
@@ -106,6 +108,8 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     private final Path gameDirectory;
     private final LucioraConfig config;
     private String activeRenderPipeline;
+    private String urpConfig;
+    private boolean urpShadows;
     private boolean hdrPipeline;
     private LucioraConfig.HdrSettings hdr;
 
@@ -157,6 +161,23 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
 
     public boolean supportsHdrPipeline() {
         return hdrPipeline;
+    }
+    public boolean rendersShadows() {
+        return hdrPipeline && urpShadows;
+    }
+    public JsonObject urpSettings() {
+        return JsonParser.parseString(urpConfig).getAsJsonObject();
+    }
+    public void previewUrpSettings(JsonObject settings) {
+        String next = settings.toString();
+        if (next.equals(urpConfig))
+            return;
+        nativeRenderer().configureWorldRenderer("luciora:urp", next);
+        urpConfig = next;
+        urpShadows = !settings.has("shadowResolution") || settings.get("shadowResolution").getAsInt() != 0;
+    }
+    public void saveUrpSettings() throws IOException {
+        LucioraConfig.saveUrpSettings(gameDirectory, urpSettings());
     }
     public LucioraConfig.HdrSettings hdrSettings() {
         return hdr;
@@ -250,7 +271,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     private void applyWorldRenderer(String id) {
         backend.renderer.setActiveWorldRenderer(id);
         try {
-            backend.renderer.configureWorldRenderer(id, config.rendererConfig(id));
+            backend.renderer.configureWorldRenderer(id, "luciora:urp".equals(id) ? urpConfig : config.rendererConfig(id));
         } catch (RuntimeException failure) {
             backend.renderer.setActiveWorldRenderer(activeRenderPipeline);
             throw failure;
@@ -321,12 +342,15 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
                      Supplier<WorldResources> worldResources, LucioraConfig config) {
         this.gameDirectory = gameDirectory;
         this.config = config;
+        urpConfig = config.rendererConfig("luciora:urp");
+        var settings = urpSettings();
+        urpShadows = !settings.has("shadowResolution") || settings.get("shadowResolution").getAsInt() != 0;
         activeRenderPipeline = config.renderPipeline();
         hdrPipeline = "luciora:urp".equals(activeRenderPipeline);
         preferredRenderPipeline = activeRenderPipeline;
         activePacks = ShaderPackReloader.Snapshot.of(List.of(renderer.initialSrpPack()));
         programs = new LucioraPrograms(gameDirectory, runtime.environment(), activePacks);
-        shaderPacks = new ShaderPackResources(runtime.environment(), gameDirectory);
+        shaderPacks = new ShaderPackResources(runtime.environment(), gameDirectory, renderer.initialSrpPack());
         backend = new LucioraGpuDeviceBackend(runtime, renderer, debug, config);
         applyHdr(config.hdr());
         terrain = worldResources == null ? null : worldResources.get();

@@ -26,6 +26,12 @@ class SrpShaderLibrary;
 class MaterialArchetype;
 
 enum class TerrainInput { PerView,
+                          ShadowMap,
+                          Transmission,
+                          TransmissionMoment,
+                          CloudExtinction,
+                          LinearSampler,
+                          GgxEnergy,
                           Parameters,
                           Atlas,
                           Lightmap,
@@ -51,6 +57,9 @@ public:
                        radray::unique_ptr<MeshPassResources>& output, bool urp = false);
     std::span<const TerrainBindingGroup> Groups(uint32_t stage, const radray::gpu::TiledStageTarget* target = nullptr) const noexcept;
     bool SupportsWireframe() const noexcept;
+    bool IsUrp() const noexcept;
+    bool UsesShadowMap() const noexcept;
+    void EnableShadows(bool enabled) noexcept;
     radray::gpu::GraphicsPipelineState* Pipeline(uint32_t stage, bool wireframe, bool compact,
                                                  std::span<const radray::gpu::TextureFormat> colors,
                                                  radray::gpu::TextureFormat depth, const radray::gpu::TiledStageTarget* target = nullptr) const;
@@ -82,5 +91,7 @@ private:
     SrpShaderLibrary& _library;
 
     radray::unique_ptr<Objects> _objects;
+    bool _urp{};
+    bool _shadows{};
 };
 }  // namespace luciora

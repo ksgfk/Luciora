@@ -35,8 +35,14 @@ public final class ShaderPackResources {
 
     private final NativeEnvironment environment;
     private final Path cache;
+    private final NativeShaderPack bundled;
 
     public ShaderPackResources(NativeEnvironment environment, Path gameDirectory) {
+        this(environment, gameDirectory, null);
+    }
+
+    ShaderPackResources(NativeEnvironment environment, Path gameDirectory, NativeShaderPack bundled) {
+        this.bundled = bundled;
         this.environment = environment;
         this.cache = gameDirectory.resolve(".luciora/shader-cache/v3");
     }
@@ -52,7 +58,7 @@ public final class ShaderPackResources {
         for (var id : files.keySet().stream().sorted().toList()) {
             if (id.getPath().endsWith(".lcsp")) {
                 try (var input = files.get(id).get()) {
-                    packs.add(NativeShaderPack.readSrp(input));
+                    packs.add(NativeShaderPack.readSrp(input, bundled));
                 }
             } else if (id.getPath().endsWith(".shader.json")) {
                 packs.add(compile(id, files));

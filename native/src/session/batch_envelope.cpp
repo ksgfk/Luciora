@@ -5,6 +5,7 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <span>
 
 namespace luciora {
@@ -20,6 +21,76 @@ T* Copy(std::pmr::memory_resource& arena, const T* data, size_t count, size_t al
     auto* copy = static_cast<T*>(arena.allocate(count * sizeof(T), alignment));
     std::memcpy(copy, data, count * sizeof(T));
     return copy;
+}
+
+bool ValidVolumeDetail(const lc_world_volume& volume, const uint32_t* data, const lc_water_section* water) {
+    // 256 rows, at most 4096 profile references, at most 255 boxes per profile.
+    constexpr auto kMaterialWords = 6u * 3;
+    constexpr auto kMaxTable = (1u << 14) * kMaterialWords;
+    constexpr auto kMaxBubbles = 37u * 37u * 37u;
+    constexpr auto kLimit = kMaxBubbles + 343u * (256u + 4096u * 257u + 4096u) + 27u * 4096 + kMaxTable;
+    if (!ValidArray(data, volume.detail_words, kLimit) || volume.reflection_mask >> 27) return false;
+    const auto begin = (sizeof(volume) + volume.water_count * sizeof(lc_water_section)) / sizeof(uint32_t);
+    const auto samples = uint32_t(std::popcount(volume.reflection_mask)) * 4096;
+    if (samples > volume.detail_words) return false;
+    auto size = volume.detail_words;
+    if (samples) {
+        if (volume.reflection_base < begin || volume.reflection_base - begin > size - samples) return false;
+        size = uint32_t(volume.reflection_base - begin);
+        const auto table = volume.detail_words - size - samples;
+        if (table > kMaxTable || table % kMaterialWords) return false;
+    } else if (volume.reflection_base) {
+        return false;
+    }
+    if (volume.bubble_count > size || volume.bubble_count > kMaxBubbles) return false;
+    size -= volume.bubble_count;
+    for (uint32_t i = 0; i < volume.bubble_count; ++i) {
+        const auto cell = data[size + i];
+        const auto x = cell & 127;
+        const auto z = (cell >> 7) & 127;
+        const auto y = (cell >> 14) & 127;
+        if (cell >> 22 || x >= 112 || z >= 112 || y >= 112) return false;
+        const auto slot = volume.water_index[x / 16 + 7 * (z / 16 + 7 * (y / 16))];
+        if (!slot) return false;
+        const auto stripe = 2 * ((x & 15) + (z & 15) * 16) + ((y >> 3) & 1);
+        if (!((water[slot - 1].levels[stripe] >> (4 * (y & 7))) & 15)) return false;
+    }
+    // A mixed water tile must fit before the bubble and reflection tables, even
+    // when no opaque shape records are present in the section.
+    for (uint32_t index = 0; index < volume.water_count; ++index) {
+        const auto& section = water[index];
+        for (uint32_t word = 0; word < 4; ++word) {
+            auto bits = section.optics_mode[word];
+            while (bits) {
+                const auto shift = uint32_t(std::countr_zero(bits)) & ~1u;
+                const auto mode = (bits >> shift) & 3u;
+                const auto count = mode == 3 ? 64u : 4u * mode;
+                const auto offset = section.optics[16 * word + shift / 2];
+                if (offset < begin || offset - begin + count > size) return false;
+                bits &= ~(3u << shift);
+            }
+        }
+    }
+    for (const auto offset : volume.detail_offset) {
+        if (!offset) continue;
+        if (offset < begin || offset - begin + 256 > size) return false;
+        const auto available = size - (offset - begin);
+        const auto* section = data + (offset - begin);
+        uint32_t cursor = 256;
+        for (uint32_t row : std::span(section, 256)) {
+            if (!row) continue;
+            if ((row >> 16) != cursor) return false;
+            cursor += uint32_t(std::popcount(row & 0xffffu));
+        }
+        if (cursor == 256 || cursor > available) return false;
+        for (uint32_t i = 256; i < cursor; ++i) {
+            const auto profile = section[i];
+            if (profile < cursor || profile >= available) return false;
+            const auto boxes = section[profile] >> 24;
+            if (!boxes || boxes >= available - profile) return false;
+        }
+    }
+    return true;
 }
 
 bool ValidView(const lc_terrain_view_desc& view) {
@@ -93,8 +164,35 @@ bool ValidWorld(const lc_world_frame_desc& world, const lc_batch_desc& batch) {
         !world.color.texture || !world.depth.texture ||
         world.area.x < 0 || world.area.y < 0 || !world.area.width || !world.area.height ||
         !ValidArray(world.draws, world.draw_count, 1048576) || !ValidArray(world.instances, world.instance_count, 1048576) ||
-        !ValidArray(world.items, world.item_count, 1048576) ||
+        !ValidArray(world.items, world.item_count, 1048576) || !ValidArray(world.parts, world.part_count, 1048576) ||
+        !ValidArray(world.lights, world.light_count, 1048576) ||
         (world.terrain && (world.terrain->view_index >= batch.view_count || !world.terrain->stage_mask || (world.terrain->stage_mask & ~63u)))) return false;
+    if (world.volume) {
+        const auto count = world.volume->water_count;
+        if (!ValidArray(world.water_sections, count, std::size(world.volume->water_index))) return false;
+        for (const auto index : world.volume->water_index)
+            if (index > count) return false;
+        if (!ValidVolumeDetail(*world.volume, world.volume_detail, world.water_sections)) return false;
+    } else if (world.water_sections || world.volume_detail) {
+        return false;
+    }
+    for (const auto& light : std::span(world.lights, world.light_count)) {
+        const auto disk = light.flags & LC_LIGHT_DISK_MASK;
+        if (light.flags & LC_LIGHT_ORIENTED) {
+            if (!(light.flags & LC_LIGHT_BEAM) || ((light.flags >> 12) & 1023u) == 512u || (light.flags >> 22) == 512u) return false;
+        } else if (disk && (light.flags & LC_LIGHT_FLAME)) {
+            if (light.flags & (LC_LIGHT_AXIS_MASK & ~LC_LIGHT_DISK_SEED_MASK)) return false;
+        } else if (light.flags & LC_LIGHT_AXIS_MASK) {
+            return false;
+        }
+        if (!(light.radius > 0 && light.radius <= 1024) || !(light.intensity >= 0) || !std::isfinite(light.intensity) ||
+            !std::isfinite(light.phase) || ((light.flags & LC_LIGHT_BEAM) && (light.flags & LC_LIGHT_FLAME)) ||
+            ((light.flags & LC_LIGHT_BLACKBODY) && (light.tint < 1000 || light.tint > 4000)) ||
+            disk == LC_LIGHT_DISK_MASK || (disk && (light.flags & LC_LIGHT_BEAM)) ||
+            ((disk || (light.flags & LC_LIGHT_BEAM)) && (!(light.phase > 0) || light.phase >= light.radius))) return false;
+        for (const float coordinate : light.position)
+            if (!std::isfinite(coordinate)) return false;
+    }
     if (world.flags & LC_WORLD_HAS_VIEW_MODEL) {
         for (float value : world.view_model_projection)
             if (!std::isfinite(value)) return false;
@@ -130,6 +228,13 @@ void CopyWorld(std::pmr::memory_resource& arena, lc_world_frame_desc& world) {
     world.instances = instances;
     world.items = Copy(arena, world.items, world.item_count);
     if (world.view) world.view = Copy(arena, world.view, 1);
+    world.lights = Copy(arena, world.lights, world.light_count);
+    world.parts = Copy(arena, world.parts, world.part_count);
+    if (world.volume) {
+        world.volume = Copy(arena, world.volume, 1);
+        world.water_sections = Copy(arena, world.water_sections, world.volume->water_count);
+        world.volume_detail = Copy(arena, world.volume_detail, world.volume->detail_words);
+    }
     if (world.terrain) {
         auto* terrain = Copy(arena, world.terrain, 1);
         world.terrain = terrain;

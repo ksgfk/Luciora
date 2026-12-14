@@ -179,7 +179,9 @@ bool TerrainFeature::Decode(std::pmr::memory_resource& memory, const lc_world_te
         Materials[i] = {image, material.sampling, material.sampler_flags, {}};
     }
     Tiled = targets.Stage;
-    if (Stage >= OitBounds && !Tiled) return false;
+    // The diagnostic replays the OIT layer's resident geometry and material bindings.
+    // Its coverage shader has no pixel-local inputs and writes a single ordinary target.
+    if (Stage >= OitBounds && !Tiled && !(Stage == OitBounds && targets.World && selected && selected->IsWaterCoverage())) return false;
     _planMemory = &memory;
     const auto& override = terrain.stages[Stage];
     if (override.pipeline) {
@@ -198,6 +200,7 @@ bool TerrainFeature::Decode(std::pmr::memory_resource& memory, const lc_world_te
 
 void TerrainFeature::Import(radray::RDGBuilder& graph, FrameTextureImports& imports) {
     const uint32_t layer = std::min(Stage, uint32_t(Translucent));
+    if (!IndirectInput.IsValid()) IndirectInput = View->IndirectByLayer[layer];
     InstanceInput = Compat && Compat->Pipeline->UsesTerrainDrawIds() ? View->LogicalInstances[layer] : View->Instances;
     if (Compat && Compat->Pipeline->Program->OriginalQuads) QuadInput = View->OriginalQuads[layer];
     const auto& layerData = View->Draws->Layers[layer];
@@ -230,7 +233,16 @@ void TerrainFeature::Import(radray::RDGBuilder& graph, FrameTextureImports& impo
             graph,
             std::max(1u, atlas.Image->Desc.Width >> atlas.Sampling.base_mip),
             std::max(1u, atlas.Image->Desc.Height >> atlas.Sampling.base_mip));
-        if (!Compat) PerView = imports.WorldViewBuffer(RenderWidth, RenderHeight);
+        if (!Compat) {
+            WorldView.PerView = imports.WorldViewBuffer(RenderWidth, RenderHeight);
+            if (Stage <= Translucent || Stage == OitAccumulate) {
+                WorldView.ShadowMap = imports.Scene.ShadowMap;
+                WorldView.Transmission = imports.Scene.Transmission;
+                WorldView.TransmissionMoment = imports.Scene.TransmissionMoment;
+                WorldView.CloudExtinction = imports.Scene.CloudExtinction;
+                WorldView.GgxEnergy = imports.GgxEnergy;
+            }
+        }
     }
     if (Compat) {
         Compat->Import(graph, imports);
@@ -243,10 +255,10 @@ template <class Builder>
 void TerrainFeature::Declare(Builder& pass) const {
     const uint32_t layer = std::min(Stage, uint32_t(Translucent));
     if (!View->Draws->Layers[layer].RecordCount) return;
-    if (PerView.IsValid()) pass.ReadBuffer(PerView, radray::gpu::BufferSyncState::CBuffer());
+    WorldView.Declare(pass);
     pass.ReadBuffer(TerrainConstants, radray::gpu::BufferSyncState::CBuffer()).ReadBuffer(InstanceInput, radray::gpu::BufferSyncState::Vertex());
     if (QuadInput.IsValid()) pass.ReadBuffer(QuadInput, radray::gpu::BufferSyncState::ShaderRead());
-    if (View->UseIndirect) pass.ReadBuffer(View->IndirectByLayer[layer], radray::gpu::BufferSyncState::Indirect());
+    if (View->UseIndirect) pass.ReadBuffer(IndirectInput, radray::gpu::BufferSyncState::Indirect());
     for (auto handle : VertexReads) pass.ReadBuffer(handle, radray::gpu::BufferSyncState::Vertex());
     for (auto handle : PackedReads)
         if (handle.IsValid()) pass.ReadBuffer(handle, radray::gpu::BufferSyncState::ShaderRead());
@@ -273,7 +285,7 @@ bool TerrainFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
     InstanceSlice = ctx.ResolveBuffer(InstanceInput);
     InstanceSlice.Size = logical ? View->Frame.LogicalBytes[layer] : View->Frame.Instances.size_bytes();
     if (View->UseIndirect) {
-        const auto base = ctx.ResolveBuffer(View->IndirectByLayer[layer]);
+        const auto base = ctx.ResolveBuffer(IndirectInput);
         IndirectSlice = {base.Buffer, base.Offset, layerData.IndirectSize};
     }
     bool hasRegular = false;
@@ -315,9 +327,13 @@ bool TerrainFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
             using I = TerrainInput;
             const auto input = binding.Input;
             if (input == I::PerView) {
-                bindings.push_back(FrameConstantBinding(binding.Id, ctx.ResolveBuffer(PerView)));
+                bindings.push_back(FrameConstantBinding(binding.Id, ctx.ResolveBuffer(WorldView.PerView)));
             } else if (input == I::Parameters) {
                 bindings.push_back(FrameConstantBinding(binding.Id, ctx.ResolveBuffer(TerrainConstants)));
+            } else if (input == I::LinearSampler) {
+                auto* sampler = GetTextureSampler(device, 28u, {0, 1, 1000.f, 1});
+                if (!sampler) return false;
+                bindings.push_back({binding.Id, 0, sampler});
             } else if (input == I::AtlasSampler || input == I::LightSampler) {
                 const auto& m = Materials[input == I::LightSampler ? 1 : 0];
                 auto* sampler = GetTextureSampler(device, m.Flags, m.Sampling);
@@ -325,7 +341,17 @@ bool TerrainFeature::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
                 bindings.push_back({binding.Id, 0, sampler});
             } else {
                 radray::gpu::TextureView* view{};
-                if (input == I::Atlas || input == I::Lightmap) {
+                if (input == I::ShadowMap) {
+                    view = WorldViewGlobals::TextureView2D(ctx, WorldView.ShadowMap);
+                } else if (input == I::GgxEnergy) {
+                    view = WorldViewGlobals::OpaqueView(ctx, WorldView.GgxEnergy);
+                } else if (input == I::Transmission) {
+                    view = WorldViewGlobals::OpaqueView(ctx, WorldView.Transmission);
+                } else if (input == I::TransmissionMoment) {
+                    view = WorldViewGlobals::OpaqueView(ctx, WorldView.TransmissionMoment);
+                } else if (input == I::CloudExtinction) {
+                    view = WorldViewGlobals::OpaqueView(ctx, WorldView.CloudExtinction);
+                } else if (input == I::Atlas || input == I::Lightmap) {
                     const auto& m = Materials[input == I::Lightmap ? 1 : 0];
                     view = GetSamplingView(ctx, *m.Image, m.Handle, m.Sampling, false, binding.Srgb);
                 } else {

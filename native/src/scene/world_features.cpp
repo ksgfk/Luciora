@@ -76,7 +76,7 @@ bool ShaderResourceBindings::Decode(
 }
 
 void ShaderResourceBindings::Import(radray::RDGBuilder& graph, FrameTextureImports& imports) {
-    if (Targets->World && Pipeline->Program->Globals.PerView) WorldView = imports.WorldViewBuffer(Targets->Width, Targets->Height);
+    if (Targets->World) WorldView = Pipeline->Program->Globals.Import(imports, Targets->Width, Targets->Height);
     for (auto& r : Resources) {
         if (r.Kind == 6) continue;
         if (r.Kind == 7)
@@ -90,7 +90,7 @@ void ShaderResourceBindings::Import(radray::RDGBuilder& graph, FrameTextureImpor
 
 template <class Builder>
 void ShaderResourceBindings::Declare(Builder& pass) const {
-    if (WorldView.IsValid()) pass.ReadBuffer(WorldView, radray::gpu::BufferSyncState::CBuffer());
+    WorldView.Declare(pass);
     for (const auto& r : Resources) {
         if (r.Kind == 6) continue;
         if (r.Kind == 5 || r.Kind == 7) {
@@ -162,7 +162,7 @@ bool ShaderResourceBindings::Prepare(radray::RDGPrepareContext& ctx, radray::gpu
             });
         }
     }
-    if (!program.BindWorldView(bindings, ctx, WorldView)) return false;
+    if (!program.Globals.Bind(bindings, ctx, WorldView)) return false;
     for (uint32_t i = 0; i < program.Groups.size(); ++i) {
         if (!program.Groups[i]) continue;
         auto& group = bindings.Group(i);
@@ -174,13 +174,17 @@ bool ShaderResourceBindings::Prepare(radray::RDGPrepareContext& ctx, radray::gpu
 }
 
 bool ShaderResourceBindings::Bind(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache) const noexcept {
+    return Bind(enc, cache, Scissor, Push);
+}
+
+bool ShaderResourceBindings::Bind(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache, const radray::Rect& scissor, std::span<const radray::byte> push) const noexcept {
     cache.BindPipeline(enc, Pso);
-    cache.SetScissor(enc, Scissor);
+    cache.SetScissor(enc, scissor);
     cache.SetStencil(enc, 0);
     for (uint32_t i = 0; i < Sets.size(); ++i) {
         if (Sets[i]) cache.BindParameterSet(enc, i, Sets[i]);
     }
-    if (!Push.empty() && !enc.SetPushConstants(Pipeline->Program->PushId, 0, {Push.data(), Push.size()})) return false;
+    if (!push.empty() && !enc.SetPushConstants(Pipeline->Program->PushId, 0, push)) return false;
     return true;
 }
 
@@ -335,7 +339,11 @@ bool InstancedGeometryFeature::Prepare(radray::RDGPrepareContext& ctx, radray::g
 }
 
 bool InstancedGeometryFeature::Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache) const noexcept {
-    if (!_shader.Bind(enc, cache)) return false;
+    return Record(enc, cache, _shader.Scissor, _shader.Push);
+}
+
+bool InstancedGeometryFeature::Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache, const radray::Rect& scissor, std::span<const radray::byte> push) const noexcept {
+    if (!_shader.Bind(enc, cache, scissor, push)) return false;
     cache.BindIndexBuffer(enc, _indexView);
     const radray::gpu::VertexBufferBinding instBinding{1, FrameVertexView(_instanceSlice)};
     enc.BindVertexBuffers({&instBinding, 1});

@@ -9,6 +9,7 @@
 #include <radray/runtime/rdg.h>
 #include <radray/types.h>
 #include <luciora/graph/frame_upload.h>
+#include <luciora/graph/world_view_globals.h>
 #include <luciora/scene/terrain_residency.h>
 
 namespace luciora {
@@ -88,9 +89,10 @@ public:
     uint32_t Stage{};
     radray::Rect Scissor{};
     const radray::gpu::TiledStageTarget* Tiled{};
-    radray::RDGBufferHandle TerrainConstants, PerView;
+    radray::RDGBufferHandle TerrainConstants;
+    WorldViewInputs WorldView;
     uint32_t RenderWidth{}, RenderHeight{};
-    radray::RDGBufferHandle InstanceInput, QuadInput;
+    radray::RDGBufferHandle InstanceInput, QuadInput, IndirectInput;
     radray::array<MaterialBinding, 2> Materials;
     radray::RDGBufferSlice InstanceSlice{};
     radray::RDGBufferSlice IndirectSlice{};

@@ -31,7 +31,7 @@ final class NativeBindings {
     private final MethodHandle create;
     private final MethodHandle destroy;
     static final int BATCH_MEASURE = 1, BATCH_BORROW_POOLED = 2;
-    static final int BATCH_BYTES = 160, WAIT_BYTES = 40, SUBMIT_BYTES = 48, TELEMETRY_BYTES = 240;
+    static final int BATCH_BYTES = 160, WAIT_BYTES = 40, SUBMIT_BYTES = 48, TELEMETRY_BYTES = NativeRenderer.TELEMETRY_BYTES;
     final MethodHandle createRenderer, destroyRenderer, flushRenderer, drainTelemetry;
     final MethodHandle queryDeviceInfo, attachSurface, detachSurface;
     final MethodHandle createPassLayout, destroyPassLayout;

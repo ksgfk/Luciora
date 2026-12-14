@@ -76,8 +76,22 @@ std::span<const TerrainBindingGroup> MeshPassResources::Groups(uint32_t stage, c
     return _objects->Groups[stage];
 }
 
+bool MeshPassResources::IsUrp() const noexcept {
+    return _urp;
+}
+
+bool MeshPassResources::UsesShadowMap() const noexcept {
+    return _urp && _shadows;
+}
+
+void MeshPassResources::EnableShadows(bool enabled) noexcept {
+    _shadows = enabled;
+}
+
 bool MeshPassResources::SupportsWireframe() const noexcept {
-    return !_objects->Regular[Wireframe].States.empty();
+    if (!_urp) return !_objects->Regular[Wireframe].States.empty();
+    const auto hdr = radray::gpu::TextureFormat::RGBA16_FLOAT;
+    return Resolve(_objects->Regular[Wireframe], {&hdr, 1}, radray::gpu::TextureFormat::D32_FLOAT) != nullptr;
 }
 
 radray::gpu::GraphicsPipelineState* MeshPassResources::Resolve(Program& program, std::span<const radray::gpu::TextureFormat> colors,
@@ -114,12 +128,16 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
                                radray::unique_ptr<MeshPassResources>& output, bool urp) {
     if (output || !SupportsTerrainTargets(device)) return false;
     auto result = radray::unique_ptr<MeshPassResources>(new MeshPassResources(library));
+    result->_urp = urp;
     auto& objects = *result->_objects;
-    const auto prebuild = [&](Program& program, const radray::GraphicsPsoKey& key) {
+    const auto define = [&](Program& program, const radray::GraphicsPsoKey& key) {
         program.Key = key;
+        // URP normally submits packed section meshes. Resolve compatibility
+        // vertex formats and OIT variants only when a draw actually uses them.
+        if (urp) return true;
         radray::InlineVector<radray::gpu::TextureFormat, 2> colors;
         for (const auto& target : key.ColorTargets) colors.push_back(target.Format);
-        return result->Resolve(program, colors, key.DepthStencil->Format);
+        return result->Resolve(program, colors, key.DepthStencil->Format) != nullptr;
     };
     constexpr std::string_view kModes[]{"luciora:vanilla_forward", "luciora:oit_bounds", "luciora:oit_transmittance", "luciora:oit_accumulate"};
     constexpr std::string_view kUrpModes[]{"luciora:urp_forward", "luciora:urp_oit_bounds", "luciora:urp_oit_transmittance", "luciora:urp_oit_accumulate"};
@@ -134,8 +152,14 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
     constexpr uint32_t kForward = (1u << Solid) | (1u << Cutout) | (1u << Translucent);
     constexpr uint32_t kShaded = kForward | (1u << OitAccumulate);
     constexpr uint32_t kAll = kShaded | (1u << OitBounds) | (1u << OitTransmittance);
-    constexpr Input kInputs[]{
+    const Input kInputs[]{
         {"PerView", TerrainInput::PerView, K::CBuffer, 0, kAll},
+        {"UrpGgxEnergy", TerrainInput::GgxEnergy, K::Texture, 0, urp ? kShaded : 0u},
+        {"UrpTransmission", TerrainInput::Transmission, K::Texture, 0, urp ? kShaded : 0u},
+        {"UrpTransmissionMoment", TerrainInput::TransmissionMoment, K::Texture, 0, urp ? kShaded : 0u},
+        {"UrpCloudExtinction", TerrainInput::CloudExtinction, K::Texture, 0, urp ? kShaded : 0u},
+        {"LinearClampSampler", TerrainInput::LinearSampler, K::Sampler, 0, urp ? kShaded : 0u},
+        {"UrpShadowMap", TerrainInput::ShadowMap, K::Texture, 0, urp ? kShaded : 0u},
         {"LcTerrainParams", TerrainInput::Parameters, K::CBuffer, 2, kAll},
         {"Atlas", TerrainInput::Atlas, K::Texture, 2, kAll},
         {"Lightmap", TerrainInput::Lightmap, K::Texture, 2, kShaded},
@@ -192,18 +216,18 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
             }
             objects.Regular[stage].PixelLocal = radray::PixelLocalShaderVariant{pass->PixelLocalShader.GetHandle(), *variant, std::move(local)};
         }
-        if (!prebuild(objects.Regular[stage], key)) return false;
+        if (!define(objects.Regular[stage], key)) return false;
         if (stage == Solid || stage == Cutout) {
             auto compact = key;
             compact.VertexLayouts[0].ArrayStride = 24;
             compact.VertexAttributes[0].Format = F::FLOAT16X4;
             for (size_t i = 1; i < 4; ++i) compact.VertexAttributes[i].Offset -= 4;
-            if (!prebuild(objects.Compact[stage], compact)) return false;
+            if (!define(objects.Compact[stage], compact)) return false;
             if (stage == Cutout) continue;
             SetPolygonMode(compact.Primitive, device, true);
-            prebuild(objects.CompactWire, compact);
+            define(objects.CompactWire, compact);
             SetPolygonMode(key.Primitive, device, true);
-            prebuild(objects.Regular[Wireframe], key);
+            define(objects.Regular[Wireframe], key);
         }
     }
     output = std::move(result);

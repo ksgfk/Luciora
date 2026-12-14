@@ -117,9 +117,10 @@ bool RasterPassPlan::TryFoldClear(
 
 bool RasterPassPlan::AddTerrain(
     std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, const lc_world_terrain& terrain,
-    uint32_t stage, std::span<TerrainView> views, lc_renderer* owner, ImmediatePipeline* selected) {
+    uint32_t stage, std::span<TerrainView> views, lc_renderer* owner, ImmediatePipeline* selected, radray::RDGBufferHandle indirect) {
     auto* feature = FrameArray<TerrainFeature>(memory, 1).data();
     if (!feature->Decode(memory, terrain, stage, views, owner, _targets, _area, selected)) return false;
+    feature->IndirectInput = indirect;
     AddTerrainFeature(*feature, ops);
     return true;
 }
@@ -209,6 +210,25 @@ void RasterPassPlan::ImportResources(radray::RDGBuilder& graph, FrameTextureImpo
     }
 }
 
+bool RasterPassPlan::RecordAtlas(const StageData& data, radray::RDGRasterPassContext& context) noexcept {
+    auto& encoder = context.GetEncoder();
+    ImmediatePassStateCache state{};
+    for (const auto& tile : data.Tiles) {
+        const auto& area = tile.Area;
+        encoder.SetViewport({float(area.X), float(area.Y), float(area.Width), float(area.Height), 0, 1});
+        const auto push = std::as_bytes(std::span{tile.Constants});
+        for (const auto& command : data.Pass->_commands) {
+            if (const auto* draw = command.Get<ImmediateDraw>()) {
+                if (!draw->Record(encoder, state, area, push)) return false;
+            } else if (const auto* geometry = command.Get<InstancedGeometryFeature>()) {
+                if (!geometry->Record(encoder, state, area, push)) return false;
+            } else
+                return false;
+        }
+    }
+    return encoder.IsValid();
+}
+
 bool RasterPassPlan::Record(const StageData& data, radray::RDGRasterPassContext& context) noexcept {
     auto& encoder = context.GetEncoder();
     encoder.SetViewport({0, 0, float(data.Pass->_width), float(data.Pass->_height), 0, 1});
@@ -276,7 +296,8 @@ void RasterPassPlan::Replay(
     FrameTextureImports& imports,
     const FrameTimestamps& timestamps,
     radray::RDGBufferHandle instanceBuffer,
-    radray::RDGBufferHandle geometryIndirectBuffer) {
+    radray::RDGBufferHandle geometryIndirectBuffer,
+    std::span<const AtlasTile> tiles) {
     if (_commands.empty() && !_depth.Clear && std::ranges::none_of(_colors, &Attachment::Clear)) return;
     const bool full = _area.Width == _width && _area.Height == _height;
     // Initialization passes have to precede the raster node in the graph.
@@ -297,7 +318,7 @@ void RasterPassPlan::Replay(
                 !(radray::gpu::GetTextureFormatAspects(_depth.Texture->Desc.Format) & radray::gpu::TextureAspect::Stencil));
     }
     ImportResources(graph, imports, instanceBuffer, geometryIndirectBuffer);
-    auto pass = graph.AddRasterPass(_name, StageData{this, &timestamps}, Record, Prepare);
+    auto pass = graph.AddRasterPass(_name, StageData{this, &timestamps, tiles}, tiles.empty() ? Record : RecordAtlas, Prepare);
     Declare(pass, instanceBuffer, geometryIndirectBuffer);
     pass.SetRenderArea(_area);
     for (uint32_t i = 0; i < _colors.size(); ++i) {

@@ -22,6 +22,7 @@ import net.minecraft.client.renderer.StagedVertexBuffer;
 import net.minecraft.client.renderer.oit.OitStage;
 import net.minecraft.client.renderer.rendertype.PreparedRenderType;
 import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.texture.UvMapping;
 import org.joml.Vector3f;
 import org.jspecify.annotations.Nullable;
 /** Coordinates world rigid ModelPart capture, meshId run grouping, OIT upload reuse, and fallback draws. */
@@ -376,6 +377,7 @@ public final class ModelFastTrack {
             meshIds[instanceCount] = meshId;
             RetainedModelManager.packInstance(pose, colorArgb, overlayCoords, lightCoords,
                                               instanceInts, instanceCount * RetainedModelManager.INSTANCE_INTS, scratch);
+            PartMotion.capture(instanceInts, instanceCount * RetainedModelManager.INSTANCE_INTS, owner);
             ++instanceCount;
         }
 
@@ -393,6 +395,7 @@ public final class ModelFastTrack {
             meshIds[instanceCount] = meshId;
             RetainedModelManager.packInstanceTranslated(pose, tx, ty, tz, colorArgb, overlayCoords, lightCoords,
                                                         instanceInts, instanceCount * RetainedModelManager.INSTANCE_INTS, scratch);
+            PartMotion.capture(instanceInts, instanceCount * RetainedModelManager.INSTANCE_INTS, owner);
             ++instanceCount;
         }
 
@@ -563,8 +566,10 @@ public final class ModelFastTrack {
         private PreparedRenderType prepared;
         private @Nullable FastBucket fastBucket;
         private @Nullable VertexConsumer fallback;
+        private @Nullable UvMapping mapping;
 
-        public void begin(LucioraGpuDevice device, GroupAccess group, RenderType renderType, PreparedRenderType prepared) {
+        public void begin(LucioraGpuDevice device, GroupAccess group, RenderType renderType, PreparedRenderType prepared, UvMapping mapping) {
+            this.mapping = mapping;
             this.device = device;
             this.group = group;
             this.renderType = renderType;
@@ -574,6 +579,7 @@ public final class ModelFastTrack {
         }
 
         public void end() {
+            this.mapping = null;
             this.device = null;
             this.group = null;
             this.renderType = null;
@@ -602,6 +608,7 @@ public final class ModelFastTrack {
         private VertexConsumer fallback() {
             if (fallback == null) {
                 fallback = group.luciora$fallbackConsumer(renderType);
+                if (mapping != null) fallback = mapping.wrap(fallback);
                 fastBucket = null; // In strictlyOrdered mode, subsequent fast parts after fallback start a new bucket.
             }
             return fallback;

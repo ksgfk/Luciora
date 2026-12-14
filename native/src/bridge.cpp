@@ -47,7 +47,10 @@ static_assert(std::is_same_v<std::underlying_type_t<lc_status>, uint32_t>);
 static_assert(std::is_same_v<std::underlying_type_t<lc_backend>, uint32_t>);
 static_assert(std::is_same_v<std::underlying_type_t<lc_env_flags>, uint32_t>);
 
-static_assert(sizeof(lc_world_state) == 368 && offsetof(lc_world_state, flags) == 204);
+static_assert(sizeof(lc_world_state) == 624 && offsetof(lc_world_state, flags) == 204 && offsetof(lc_world_state, flash) == 608);
+static_assert(sizeof(lc_water_wake) == 16 && offsetof(lc_world_state, wakes) == 480);
+static_assert(offsetof(lc_world_state, climate) == 368 && offsetof(lc_world_state, seconds) == 400);
+static_assert(sizeof(lc_world_light) == 32 && offsetof(lc_world_light, tint) == 16 && offsetof(lc_world_light, flags) == 24);
 static_assert(sizeof(lc_abi_info) == 248 && offsetof(lc_abi_info, shader_toolchain) == 16);
 static_assert(sizeof(lc_shader_interface_query) == 136 && sizeof(lc_shader_vertex_attr) == 24 && sizeof(lc_shader_binding_info) == 32);
 static_assert(offsetof(lc_abi_info, build_id) == 24);
@@ -69,8 +72,9 @@ static_assert(!std::is_default_constructible_v<radray::Environment>);
 static_assert(sizeof(lc_surface_handle) == 24 && offsetof(lc_surface_handle, display) == 8 && offsetof(lc_surface_handle, window) == 16);
 static_assert(sizeof(lc_hdr_config) == 16 && sizeof(lc_display_status) == 28 && sizeof(lc_surface_state) == 20 && sizeof(lc_pacing_result) == 16 && offsetof(lc_runtime_desc, compatible_surface) == 8);
 static_assert(sizeof(lc_wait_result) == 40 && offsetof(lc_wait_result, completed_sequence) == 16 && offsetof(lc_wait_result, flags) == 32);
-static_assert(sizeof(lc_batch_telemetry) == 240 && offsetof(lc_batch_telemetry, driver_render_queue_ns) == 224 && offsetof(lc_batch_telemetry, host_present_start_ns) == 216 && offsetof(lc_frame_metrics, slot_index) == 80 && offsetof(lc_frame_metrics, dynamic_capacity) == 152);
-static_assert(offsetof(lc_batch_telemetry, flags) == 8 && offsetof(lc_batch_telemetry, reserved) == 12 &&
+static_assert(sizeof(lc_gpu_pass_timing) == 48 && offsetof(lc_gpu_pass_timing, name) == 8 && offsetof(lc_batch_telemetry, passes) == 240);
+static_assert(sizeof(lc_batch_telemetry) == 4848 && offsetof(lc_batch_telemetry, driver_render_queue_ns) == 224 && offsetof(lc_batch_telemetry, host_present_start_ns) == 216 && offsetof(lc_frame_metrics, slot_index) == 80 && offsetof(lc_frame_metrics, dynamic_capacity) == 152);
+static_assert(offsetof(lc_batch_telemetry, flags) == 8 && offsetof(lc_batch_telemetry, pass_count) == 12 &&
               offsetof(lc_batch_telemetry, gpu_ns) == 16 && offsetof(lc_batch_telemetry, wait_ns) == 24 && offsetof(lc_batch_telemetry, prepare_ns) == 32 &&
               offsetof(lc_batch_telemetry, rdg_ns) == 40 && offsetof(lc_batch_telemetry, present_ns) == 48 && offsetof(lc_batch_telemetry, metrics) == 56);
 static_assert(sizeof(lc_device_info) == 600 && offsetof(lc_device_info, host_coherent_atom_size) == 592 && offsetof(lc_device_info, max_buffer_size) == 488 &&
@@ -151,6 +155,9 @@ bool ReflectPack(const void* data, uint64_t size) {
     const std::span bytes(static_cast<const radray::byte*>(data), size);
     if (size == reflectionBytes.size() && std::memcmp(data, reflectionBytes.data(), size) == 0) return true;
     if (!luciora::ReadSrpShaderPack(bytes, reflectionPack, &reflectionOffsets)) return false;
+    // Queries use offsets into the caller's pack. The decoded bytecode
+    // would duplicate the immutable comparison buffer for every stage.
+    decltype(reflectionPack.Bytecode){}.swap(reflectionPack.Bytecode);
     reflectionBytes.assign(bytes.begin(), bytes.end());
     return true;
 }
@@ -757,7 +764,14 @@ static_assert(sizeof(lc_buffer_desc) == 24 && sizeof(lc_buffer_result) == 16 && 
 static_assert(sizeof(lc_world_binding) == 48 && sizeof(lc_world_bindings) == 24 &&
               sizeof(lc_world_dynamic_draw) == 72 && sizeof(lc_world_instance_batch) == 88 &&
               sizeof(lc_ordered_world_item) == 32 && sizeof(lc_world_terrain) == 456 &&
-              sizeof(lc_world_frame_desc) == 192 && offsetof(lc_world_frame_desc, view_model_projection) == 80 && offsetof(lc_world_frame_desc, terrain) == 144 &&
+              sizeof(lc_water_section) == 2576 && offsetof(lc_water_section, optics) == 2048 &&
+              offsetof(lc_water_section, exposure) == 2304 && offsetof(lc_water_section, optics_mode) == 2560 && sizeof(lc_world_volume) == 266988 &&
+              offsetof(lc_world_volume, detail_offset) == 264224 && offsetof(lc_world_volume, detail_words) == 265596 &&
+              offsetof(lc_world_volume, reflection_mask) == 265600 && offsetof(lc_world_volume, reflection_base) == 265604 &&
+              offsetof(lc_world_volume, bubble_count) == 265608 && offsetof(lc_world_volume, water_index) == 265612 && offsetof(lc_world_volume, water_count) == 266984 && offsetof(lc_world_volume, boundaries) == 263424 && sizeof(lc_wake_boundary) == 100 && sizeof(lc_volume_section) == 768 && offsetof(lc_world_frame_desc, volume) == 216 &&
+              sizeof(lc_world_frame_desc) == 240 && offsetof(lc_world_frame_desc, volume_detail) == 232 && offsetof(lc_world_frame_desc, water_sections) == 224 && offsetof(lc_world_frame_desc, lights) == 192 && offsetof(lc_world_frame_desc, light_count) == 200 &&
+              sizeof(lc_world_part) == 64 && offsetof(lc_world_frame_desc, parts) == 208 && offsetof(lc_world_frame_desc, part_count) == 204 &&
+              offsetof(lc_world_frame_desc, view_model_projection) == 80 && offsetof(lc_world_frame_desc, terrain) == 144 &&
               offsetof(lc_world_frame_desc, entity_outline) == 56 && offsetof(lc_world_frame_desc, view) == 72);
 static_assert(sizeof(lc_batch_desc) == 160 && offsetof(lc_batch_desc, latency_frame_id) == 152 && offsetof(lc_batch_desc, host_submit_ns) == 144 && sizeof(lc_submit_result) == 48 && offsetof(lc_submit_result, progress) == 8);
 static_assert(offsetof(lc_batch_desc, instance_uploads) == 64 && offsetof(lc_batch_desc, dirty_ranges) == 80 && offsetof(lc_batch_desc, views) == 96);

@@ -145,6 +145,47 @@
       }
     },
     {
+      "lightMode": "luciora:urp_water_forward",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/water_coverage_forward.hlsl",
+      "state": {"cull": "none", "depthTest": "gequal", "depthWrite": false, "blend": "off"},
+      "defines": {"LUCIORA_URP": "1"}
+    },
+    {
+      "lightMode": "luciora:urp_water_bounds",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/water_coverage_bounds.hlsl",
+      "state": {"cull": "none", "depthTest": "gequal", "depthWrite": false, "blend": "off"},
+      "defines": {"LUCIORA_URP": "1"}
+    },
+    {
+      "lightMode": "luciora:urp_geometry",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_geometry.hlsl",
+      "srgbTextures": [
+        "Sampler0",
+        "Sampler2"
+      ],
+      "state": {"attachments": [{}, {}, {}, {}]},
+      "defines": {
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_intrinsic",
+      "keywordMask": 1,
+      "source": "vanilla/terrain/resident_geometry.hlsl",
+      "srgbTextures": [
+        "Sampler0",
+        "Sampler2"
+      ],
+      "state": {"attachments": [{}, {}, {}, {}]},
+      "defines": {
+        "LC_INTRINSIC": "1",
+        "LUCIORA_URP": "1"
+      }
+    },
+    {
       "lightMode": "luciora:urp_forward",
       "keywordMask": 1,
       "source": "vanilla/terrain/resident_packed_forward.hlsl",
@@ -308,6 +349,49 @@
       ],
       "keywordMask": 2,
       "defines": {
+        "LUCIORA_URP": "1",
+        "C_EXTENDED_TERRAIN_VERTEX_COLORS": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_water_forward",
+      "keywordMask": 3,
+      "source": "vanilla/terrain/water_coverage_forward.hlsl",
+      "state": {"cull": "none", "depthTest": "gequal", "depthWrite": false, "blend": "off"},
+      "defines": {"LUCIORA_URP": "1", "C_EXTENDED_TERRAIN_VERTEX_COLORS": "1"}
+    },
+    {
+      "lightMode": "luciora:urp_water_bounds",
+      "keywordMask": 3,
+      "source": "vanilla/terrain/water_coverage_bounds.hlsl",
+      "state": {"cull": "none", "depthTest": "gequal", "depthWrite": false, "blend": "off"},
+      "defines": {"LUCIORA_URP": "1", "C_EXTENDED_TERRAIN_VERTEX_COLORS": "1"}
+    },
+    {
+      "lightMode": "luciora:urp_geometry",
+      "keywordMask": 3,
+      "source": "vanilla/terrain/resident_geometry.hlsl",
+      "srgbTextures": [
+        "Sampler0",
+        "Sampler2"
+      ],
+      "state": {"attachments": [{}, {}, {}, {}]},
+      "defines": {
+        "LUCIORA_URP": "1",
+        "C_EXTENDED_TERRAIN_VERTEX_COLORS": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:urp_intrinsic",
+      "keywordMask": 3,
+      "source": "vanilla/terrain/resident_geometry.hlsl",
+      "srgbTextures": [
+        "Sampler0",
+        "Sampler2"
+      ],
+      "state": {"attachments": [{}, {}, {}, {}]},
+      "defines": {
+        "LC_INTRINSIC": "1",
         "LUCIORA_URP": "1",
         "C_EXTENDED_TERRAIN_VERTEX_COLORS": "1"
       }

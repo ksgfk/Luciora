@@ -6,6 +6,7 @@ import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.ref.Reference;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
@@ -20,7 +21,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-/** Immutable CPU asset; native creation borrows a temporary copy for one call. */
+/** Immutable, shared CPU asset. Native entry points borrow its storage for the duration of each call. */
 public final class NativeShaderPack {
     public static final String DEFAULT_SRP = "assets/luciora/luciora/shaders/default.lcsp";
 
@@ -60,7 +61,7 @@ public final class NativeShaderPack {
 
     public static final int MAX_SIZE = 64 << 20;
     private volatile Set<String> ids;
-    private final byte[] bytes;
+    private final MemorySegment bytes;
     private final ConcurrentMap<SrpShaderInterface.Key, SrpShaderInterface.Reflection> interfaces = new ConcurrentHashMap<>();
 
     public SrpShaderInterface shaderInterface(String shader, String mode, long mask, String variant, NativeEnvironment.Backend backend) {
@@ -73,19 +74,27 @@ public final class NativeShaderPack {
     }
 
     private NativeShaderPack(byte[] bytes) {
-        this.bytes = bytes;
+        var storage = Arena.ofAuto().allocate(bytes.length, 8);
+        MemorySegment.copy(bytes, 0, storage, ValueLayout.JAVA_BYTE, 0, bytes.length);
+        this.bytes = storage.asReadOnly();
     }
 
     public static NativeShaderPack fromBytes(byte[] bytes) {
         if (bytes.length == 0 || bytes.length > MAX_SIZE)
             throw new IllegalArgumentException("Invalid shader pack size");
-        return new NativeShaderPack(bytes.clone());
+        return new NativeShaderPack(bytes);
     }
 
     public static NativeShaderPack read(InputStream input) throws IOException {
+        return read(input, null);
+    }
+
+    private static NativeShaderPack read(InputStream input, NativeShaderPack bundled) throws IOException {
         byte[] bytes = input.readNBytes(MAX_SIZE + 1);
         if (bytes.length == 0 || bytes.length > MAX_SIZE)
             throw new IOException("Invalid shader pack size");
+        if (bundled != null && bytes.length == bundled.size() && bundled.bytes.mismatch(MemorySegment.ofArray(bytes)) == -1)
+            return bundled;
         return new NativeShaderPack(bytes);
     }
 
@@ -151,7 +160,12 @@ public final class NativeShaderPack {
     }
 
     public static NativeShaderPack readSrp(InputStream input) throws IOException {
-        var pack = read(input);
+        return readSrp(input, null);
+    }
+
+    /** Only byte-identical resources may use the renderer's immutable built-in pack. */
+    public static NativeShaderPack readSrp(InputStream input, NativeShaderPack bundled) throws IOException {
+        var pack = read(input, bundled);
         try {
             pack.shaderIds();
         } catch (IllegalArgumentException failure) {
@@ -168,7 +182,7 @@ public final class NativeShaderPack {
 
     private Set<String> inspect(NativeBindings api) {
         try (Arena arena = Arena.ofConfined()) {
-            var data = copyTo(arena);
+            var data = borrow(arena);
             var size = arena.allocate(ValueLayout.JAVA_INT);
             var count = arena.allocate(ValueLayout.JAVA_INT);
             if ((int)api.inspectShaderPack.invokeExact(data, data.byteSize(), MemorySegment.NULL, 0, size, count) != 0)
@@ -191,11 +205,12 @@ public final class NativeShaderPack {
     }
 
     public int size() {
-        return bytes.length;
+        return Math.toIntExact(bytes.byteSize());
     }
-    MemorySegment copyTo(Arena arena) {
-        var copy = arena.allocate(bytes.length, 8);
-        MemorySegment.copy(bytes, 0, copy, ValueLayout.JAVA_BYTE, 0, bytes.length);
-        return copy;
+
+    MemorySegment borrow(Arena arena) {
+        // FFM stores only the address in a descriptor. Pin the shared allocation
+        // until that descriptor's confined arena closes, including exception paths.
+        return bytes.reinterpret(arena, ignored -> Reference.reachabilityFence(bytes)).asReadOnly();
     }
 }

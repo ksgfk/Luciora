@@ -1,6 +1,7 @@
 package dev.luciora.client.pipeline;
 
 import dev.luciora.client.renderpearl.WorldFrameData;
+import dev.luciora.client.world.PartMotion;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -15,6 +16,7 @@ import org.joml.Vector4fc;
 /** A snapshot for one LevelRenderer invocation, in the constant layout of common/per_view.hlsli. */
 public final class WorldViewState implements WorldFrameData {
     private final byte[] bytes = new byte[BYTES];
+    private final MemorySegment lights, parts, volume;
 
     public WorldViewState(Matrix4fc projection, CameraRenderState camera, LevelRenderState level, OptionsRenderState options,
                           Vector4fc clear, boolean sky, boolean oit, boolean waterMask, boolean outline, boolean independentGizmoDepth) {
@@ -28,7 +30,8 @@ public final class WorldViewState implements WorldFrameData {
                 data.putFloat(64 + offset, rotation.get(column, row));
                 data.putFloat(128 + offset, rotation.get(row, column));
             }
-        int flags = (sky ? 1 : 0) | (oit ? 2 : 0) | (waterMask ? 4 : 0) | (outline ? 8 : 0) | (independentGizmoDepth ? 16 : 0) | (options.cloudStatus != CloudStatus.OFF && ARGB.alpha(level.cloudColor) > 0 ? 32 : 0) | (level.renderWireframeTerrain ? 64 : 0);
+        var environment = ((WorldEnvironment.Owner)level).luciora$environment();
+        int flags = environment.particleFlags() | (sky ? 1 : 0) | (oit ? 2 : 0) | (waterMask ? 4 : 0) | (outline ? 8 : 0) | (independentGizmoDepth ? 16 : 0) | (options.cloudStatus != CloudStatus.OFF && ARGB.alpha(level.cloudColor) > 0 ? 32 : 0) | (level.renderWireframeTerrain ? 64 : 0);
         var block = camera.blockPos;
         var pos = camera.pos;
         var fog = camera.fogData;
@@ -48,8 +51,28 @@ public final class WorldViewState implements WorldFrameData {
         var color = skyState.skyColor;
         data.putFloat(color == null ? 0 : color.x()).putFloat(color == null ? 0 : color.y()).putFloat(color == null ? 0 : color.z()).putFloat(skyState.endFlashIntensity);
         data.putFloat(fog.skyEnd).putFloat(fog.cloudEnd);
+        environment.write(data, level, camera);
+        lights = environment.lights();
+        volume = environment.volume();
+        parts = PartMotion.snapshot();
     }
 
+    @Override
+    public MemorySegment parts() {
+        return parts;
+    }
+
+    @Override
+    public MemorySegment volume() {
+        return volume;
+    }
+
+    @Override
+    public MemorySegment lights() {
+        return lights;
+    }
+
+    @Override
     public void writeTo(MemorySegment destination) {
         destination.copyFrom(MemorySegment.ofArray(bytes));
     }

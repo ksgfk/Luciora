@@ -16,7 +16,7 @@ import zipfile
 from build_dependencies import enabled_packages
 from host_platform import HOST, PLATFORMS, add_toolchain_option, native_environment, run
 
-ABI_VERSION = 47
+ABI_VERSION = 71
 RADRAY_SHADER_HEADERS = ('core/platform', 'core/pixel_local', 'core/math', 'core/frame', 'core/color', 'lighting/lights',
                          'bsdf/fresnel', 'bsdf/principled', 'bsdf/microfacet')
 

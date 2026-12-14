@@ -1,0 +1,158 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 180.5,
+      "z": -4,
+      "yaw": 0,
+      "pitch": 14
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2.25,
+    "settleFrames": 64,
+    "clouds": "off",
+    "urpSettings": {
+      "autoExposure": false,
+      "surfaceReflections": true,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "lightShafts": 0,
+      "bloom": 0,
+      "contactShadows": false
+    },
+    "sampleFrames": 96
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "settleSeconds": 7,
+      "discardEntities": true,
+      "disableMobSpawning": true,
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "fill -12 175 -7 12 187 16 minecraft:stone",
+        "fill -12 178 -7 12 187 16 minecraft:air",
+        "fill -11 177 -6 11 177 14 minecraft:oxidized_copper",
+        "fill -10 178 12 10 183 12 minecraft:gray_concrete",
+        "fill -5 178 8 -2 181 9 minecraft:red_concrete",
+        "fill 2 178 8 5 181 9 minecraft:lime_concrete",
+        "fill 0 178 9 0 181 9 minecraft:sea_lantern",
+        "tick freeze",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "bare"
+    },
+    {
+      "name": "bare-raw",
+      "urpSettings": {
+        "autoExposure": false,
+        "surfaceReflections": true,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "bloom": 0,
+        "contactShadows": false,
+        "debugView": "ssr"
+      }
+    },
+    {
+      "name": "wax",
+      "commands": [
+        "fill -11 177 -6 11 177 14 minecraft:waxed_oxidized_copper",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "wax-raw",
+      "urpSettings": {
+        "autoExposure": false,
+        "surfaceReflections": true,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "bloom": 0,
+        "contactShadows": false,
+        "debugView": "ssr"
+      }
+    },
+    {
+      "name": "wax-sky",
+      "urpSettings": {
+        "autoExposure": false,
+        "surfaceReflections": false,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "bloom": 0,
+        "contactShadows": false
+      }
+    },
+    {
+      "name": "polish",
+      "commands": [
+        "fill -11 177 -6 11 177 14 minecraft:polished_deepslate",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "glaze",
+      "commands": [
+        "fill -11 177 -6 11 177 14 minecraft:white_glazed_terracotta",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "glaze-raw",
+      "urpSettings": {
+        "autoExposure": false,
+        "surfaceReflections": true,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "bloom": 0,
+        "contactShadows": false,
+        "debugView": "ssr"
+      }
+    },
+    {
+      "name": "glaze-sky",
+      "urpSettings": {
+        "autoExposure": false,
+        "surfaceReflections": false,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "bloom": 0,
+        "contactShadows": false
+      }
+    },
+    {
+      "name": "restored",
+      "commands": [
+        "fill -11 177 -6 11 177 14 minecraft:oxidized_copper",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "cleanup",
+      "commands": [
+        "fill -12 174 -7 12 187 16 minecraft:air",
+        "tick step 3t"
+      ]
+    }
+  ]
+}

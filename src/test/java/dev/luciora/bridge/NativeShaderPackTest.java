@@ -6,9 +6,11 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -20,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.zip.CRC32;
 import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -33,6 +36,39 @@ class NativeShaderPackTest {
             return input.readAllBytes();
         }
     }
+    @Test
+    void borrowedViewsShareImmutableBytesButHaveIndependentLifetimes() {
+        var source = new byte[]{1, 2, 3, 4};
+        var pack = NativeShaderPack.fromBytes(source);
+        Arrays.fill(source, (byte)0);
+        try (var outer = Arena.ofConfined()) {
+            var first = pack.borrow(outer);
+            MemorySegment second;
+            try (var inner = Arena.ofConfined()) {
+                second = pack.borrow(inner);
+                assertEquals(first.address(), second.address());
+                assertTrue(second.isReadOnly());
+            }
+            assertFalse(second.scope().isAlive());
+            assertEquals(0x04030201, first.get(JAVA_INT, 0));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("dev.luciora.bridge.NativeTestSupport#supportedBackends")
+    void reloadSharesOnlyByteIdenticalRendererDefaults(NativeEnvironment.Backend backend) throws Exception {
+        try (var environment = new NativeEnvironment(NativeTestSupport.locate(gameDirectory), backend,
+                NativeTestSupport.validation(), NativeTestSupport.recordingLogger(new ArrayList<>()))) {
+            var original = bytes();
+            var bundled = NativeShaderPack.fromBytes(original);
+            assertSame(bundled, NativeShaderPack.readSrp(new ByteArrayInputStream(original), bundled));
+            original[original.length - 1] ^= 1;
+            assertThrows(IOException.class, () -> NativeShaderPack.readSrp(new ByteArrayInputStream(original), bundled));
+            original[original.length - 1] ^= 1;
+            assertSame(bundled, NativeShaderPack.readSrp(new ByteArrayInputStream(original), bundled));
+        }
+    }
+
     private static void checksum(byte[] data) {
         var buffer = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
         buffer.putInt(12, 0);
@@ -129,7 +165,7 @@ class NativeShaderPackTest {
             var desc = arena.allocate(24, 8);
             var shaders = NativeTestSupport.shaders();
             desc.set(JAVA_INT, 0, 24);
-            desc.set(ADDRESS, 8, shaders.copyTo(arena));
+            desc.set(ADDRESS, 8, shaders.borrow(arena));
             desc.set(JAVA_LONG, 16, shaders.size());
             for (int flags : new int[] {3, 4, -1}) {
                 desc.set(JAVA_INT, 4, flags);

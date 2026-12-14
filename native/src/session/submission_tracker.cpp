@@ -262,7 +262,7 @@ bool SubmissionTracker::Collect(bool terminal) {
 }
 
 void SubmissionTracker::OnSlotAvailableTelemetry() {
-    lc_batch_telemetry report{};
+    lc_batch_telemetry report;
     if (!_renderer.Pipeline().PopTelemetry(report)) return;
     std::lock_guard lock(_telemetryMutex);
     do {

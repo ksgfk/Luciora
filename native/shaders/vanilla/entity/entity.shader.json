@@ -60,6 +60,17 @@
       }
     },
     {
+      "lightMode": "luciora:urp_velocity",
+      "source": "urp/entity_velocity.hlsl",
+      "state": {"cull": "none", "depthTest": "equal", "depthWrite": false, "blend": "off"}
+    },
+    {
+      "lightMode": "luciora:urp_shadow",
+      "pushConstants": ["Project"],
+      "source": "urp/entity_shadow.hlsl",
+      "state": {"cull": "none", "depthTest": "greater", "depthWrite": true, "attachments": []}
+    },
+    {
       "lightMode": "luciora:urp_forward",
       "source": "vanilla/entity/forward.hlsl",
       "srgbTextures": [

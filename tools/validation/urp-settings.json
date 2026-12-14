@@ -1,0 +1,52 @@
+{
+  "defaults": {
+    "camera": {"x": 0.5, "y": 181, "z": 6.5, "yaw": 167, "pitch": 10},
+    "oit": true,
+    "hideHud": true,
+    "gameTime": 3500,
+    "animationMillis": 10000,
+    "rain": 0,
+    "thunder": 0,
+    "wireframe": false,
+    "settleSeconds": 2.25,
+    "settleFrames": 56
+  },
+  "scenes": [
+    {
+      "name": "original",
+      "discardEntities": true,
+      "disableMobSpawning": true,
+      "settleSeconds": 6,
+      "commands": [
+        "weather clear", "time set 3500", "gamemode creative",
+        "fill -15 175 -15 18 191 16 minecraft:stone", "fill -15 175 -15 18 191 16 minecraft:air",
+        "fill -14 175 -12 12 179 11 minecraft:grass_block",
+        "fill -4 176 -8 2 179 4 minecraft:water",
+        "fill -5 180 -4 -5 186 -4 minecraft:oak_log",
+        "fill -7 184 -6 -3 186 -2 minecraft:oak_leaves[persistent=true]",
+        "fill -6 187 -5 -4 187 -3 minecraft:oak_leaves[persistent=true]",
+        "fill -4 180 -4 3 180 -3 minecraft:spruce_slab",
+        "fill 3 180 -4 3 181 -4 minecraft:spruce_log", "setblock 3 182 -4 minecraft:lantern",
+        "tick freeze"
+      ]
+    },
+    {"name": "controls", "screen": "urp"},
+    {"name": "advanced", "screen": "urp", "urpControls": [-1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]},
+    {"name": "diagnostics", "screen": "urp", "urpControls": [-1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]},
+    {"name": "cinematic", "screen": "urp", "urpControls": [-1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]},
+    {"name": "high", "screen": "urp", "urpControls": [-1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]},
+    {"name": "cancel", "screen": "urp", "urpControls": [0.75, 1, 0, 0, 1, 1, 2, 1, 1, 1, 0, 1]},
+    {"name": "restored"},
+    {"name": "clean", "screen": "urp", "hideControls": true},
+    {"name": "preview", "screen": "urp", "urpControls": [0.37, 0.3, 0.75, 0.25, 0.7, 0, 1, 1, 1, 1]},
+    {"name": "revert"},
+    {"name": "commit", "screen": "urp", "urpControls": [0.37, 0.3, 0.75, 0.25, 0.7, 0, 1, 1, 1, 1, 0, 0, 1]},
+    {"name": "reload", "reload": true, "settleSeconds": 10},
+    {"name": "saved", "screen": "urp"},
+    {"name": "reset", "screen": "urp", "urpControls": [-1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 1, 0, 1]},
+    {"name": "defaults"},
+    {"name": "lean", "screen": "urp", "urpControls": [0.5, 0, 0, 0, 0, 0, 2, 1, 2, 3]},
+    {"name": "full"},
+    {"name": "cleanup", "commands": ["fill -15 175 -15 18 191 16 minecraft:air", "tick step 3t"]}
+  ]
+}

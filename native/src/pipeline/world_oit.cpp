@@ -38,7 +38,9 @@ radray::shared_ptr<const radray::gpu::TiledPassLayout> WorldOit::CreateLayout(ra
         {.Colors = {output(Accumulation)}, .Inputs = {input(CulledBounds), {}, input(Trans0), input(Trans1)}, .DepthStencil = test},
         {.Colors = {output(Color)}, .Inputs = {input(CulledBounds), input(Accumulation), input(Trans0), input(Trans1)}, .DepthStencil = write}};
     auto layout = extension->CreateTiledPassLayout(topology, "World.Oit").Release();
-    if (layout) RADRAY_DEBUG_LOG("World.Oit: {} stages, native tiled={}, transient attachments=5", topology.Stages.size(), layout->IsNativeTiled());
+    if (layout) {
+        RADRAY_DEBUG_LOG("World.Oit: {} stages, native tiled={}, transient attachments=5", topology.Stages.size(), layout->IsNativeTiled());
+    }
     return layout;
 }
 
@@ -61,7 +63,7 @@ bool WorldOit::Record(WorldDraws& draws, SrpShaderLibrary& library, const radray
         const auto offset = 100u * (phase - OitBounds);
         if (!draws.Terrain(pass, phase)) return false;
         for (auto queue : {OitFeatures, OitBorder, OitWeather, OitClouds})
-            if (!draws.Queue(pass, queue + offset)) return false;
+            if (!draws.Queue(pass, queue, offset)) return false;
         draws.FinishStage(pass);
         return true;
     };

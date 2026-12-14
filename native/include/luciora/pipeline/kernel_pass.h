@@ -29,6 +29,8 @@ public:
                                             std::span<const Binding> inputs, std::span<const radray::byte> push = {});
     bool AddFullscreenRaster(radray::RDGBuilder& graph, std::string_view name, radray::Rect area,
                              std::span<const Target> colors, const Target* depth = nullptr) &&;
+    bool AddProceduralRaster(radray::RDGBuilder& graph, std::string_view name, radray::Rect area,
+                             std::span<const Target> colors, const Target* depth, uint32_t vertices, uint32_t instances) &&;
     // Only for a kernel that writes every sample in the tiled render area without a test, discard or blend.
     void DeclareFullColorOverwrite(uint32_t attachment);
     static bool RecordTiledFullscreenStage(radray::RDGTiledPassBuilder& group, std::string_view name, radray::Rect area,
@@ -60,6 +62,7 @@ private:
     radray::array<radray::gpu::ShaderParameterSet*, kRasterBindingGroups> _sets{};
     radray::vector<radray::byte> _push;
     uint32_t _pushId{}, _fullColor{UINT32_MAX};
+    uint32_t _vertices{3}, _instances{1};
     radray::array<uint32_t, 3> _groups{};
     radray::Rect _area{};
 };

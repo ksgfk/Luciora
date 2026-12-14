@@ -1,7 +1,10 @@
 #include <luciora/shader/shader_pack_compiler.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
+#include <functional>
+#include <future>
 
 #include <yyjson.h>
 #include <radray/file.h>
@@ -124,6 +127,27 @@ bool CompileFamily(const radray::shader::Client& compiler, const ShaderPackCompi
     radray::vector<radray::shader::DxilShaderArtifactView> dx;
     radray::vector<radray::shader::SpirvShaderArtifactView> vk;
     radray::vector<radray::shader::ShaderVariantArtifacts> reflected;
+    // Each job owns its request. Consume results in the original public keyword order so
+    // neither family indices nor the bytecode deduplication order depend on scheduling.
+    radray::vector<radray::shader::CompileVariantResult> compiledVariants;
+    if (!spirv && !input.Workers.empty() && variants.Kept.size() > 1) {
+        compiledVariants.resize(variants.Kept.size());
+        std::atomic<size_t> next{};
+        const auto compile = [&](const radray::shader::Client& client) {
+            auto job = request;
+            for (;;) {
+                const auto i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= compiledVariants.size()) return;
+                job.Assignments = variants.Kept[i];
+                compiledVariants[i] = client.CompileVariant(job, input.IncludePaths);
+            }
+        };
+        radray::vector<std::future<void>> workers;
+        for (const auto& extra : input.Workers.first(std::min(input.Workers.size(), variants.Kept.size() - 1)))
+            workers.push_back(std::async(std::launch::async, compile, std::cref(*extra)));
+        compile(compiler);
+        for (auto& worker : workers) worker.get();
+    }
     dx.reserve(variants.Kept.size());
     vk.reserve(variants.Kept.size());
     for (auto& keywords : variants.Kept) {
@@ -138,7 +162,7 @@ bool CompileFamily(const radray::shader::Client& compiler, const ShaderPackCompi
         variant.Name = variantName.empty() ? "Default" : std::move(variantName);
         radray::vector<radray::shader::CompileTargetLane> lanes;
         if (!spirv || !ordinary) {
-            auto compiled = compiler.CompileVariant(request, input.IncludePaths);
+            auto compiled = compiledVariants.empty() ? compiler.CompileVariant(request, input.IncludePaths) : std::move(compiledVariants[index]);
             if (!compiled.Succeeded()) return Error(sourceName, compiled.Diagnostics);
             lanes = std::move(*compiled.Value);
         }

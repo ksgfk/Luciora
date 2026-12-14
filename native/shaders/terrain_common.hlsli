@@ -4,6 +4,13 @@
 #include "common/terrain_parameters.hlsli"
 #include "common/mc_lighting.hlsli"
 #include "common/lc_target.hlsli"
+#ifdef LUCIORA_URP
+#include "urp/material.hlsli"
+#ifndef ALPHA_ONLY
+#define URP_LEGACY
+#include "urp/surface.hlsli"
+#endif
+#endif
 VK_BINDING(0, 2) Texture2D<float4> Atlas : register(t0, space2);
 VK_BINDING(1, 2) SamplerState AtlasSampler : register(s1, space2);
 #ifndef ALPHA_ONLY
@@ -31,6 +38,11 @@ struct Pixel {
     VK_LOCATION(3) float2 uv : TEXCOORD2;
 #ifndef ALPHA_ONLY
     VK_LOCATION(4) float visibility : TEXCOORD3;
+#ifdef LUCIORA_URP
+    VK_LOCATION(5) float3 relative : TEXCOORD4;
+    VK_LOCATION(6) float2 light : TEXCOORD5;
+    VK_LOCATION(7) float3 lightmap : TEXCOORD6;
+#endif
 #endif
 };
 #ifndef ALPHA_ONLY
@@ -51,7 +63,14 @@ Pixel terrainVertex(Vertex input) {
 #ifdef LUCIORA_URP
     input.color.rgb = srgb_to_linear(input.color.rgb);
 #endif
-    output.color = input.color * Lightmap.SampleLevel(LightmapSampler, lightUV, 0);
+    float4 lighting = Lightmap.SampleLevel(LightmapSampler, lightUV, 0);
+    output.color = input.color * lighting;
+#ifdef LUCIORA_URP
+    output.relative = position;
+    output.light = float2(input.light) / 240.0;
+    output.lightmap = lighting.rgb;
+    if (WorldEnvironment != 0) output.color = input.color;
+#endif
     output.sphericalDistance = length(position);
     output.cylindricalDistance = max(length(position.xz), abs(position.y));
     output.visibility = lerp(1, terrainVisibility(input.fadeStart), saturate((output.sphericalDistance - 16) / 16));
@@ -63,7 +82,17 @@ Pixel terrainVertex(Vertex input) {
 float4 terrainColor(Pixel input) {
     float4 color=mcSampleAtlas(Atlas, AtlasSampler, input.uv, AtlasSizeAndInverse.zw, TerrainFade.w != 0)*input.color;
 #ifndef ALPHA_ONLY
-    color=lerp(WorldFogColor*float4(1,1,1,color.a),color,input.visibility);
+#ifdef LUCIORA_URP
+    if (WorldEnvironment != 0) {
+#if defined(OIT_BOUNDS_INPUT) || SURFACE == TRANSLUCENT
+        const bool translucent = true;
+#else
+        const bool translucent = false;
+#endif
+        color.rgb = urpTerrain(color.rgb, 0, urpNormal(input.relative), input.relative, input.light, input.lightmap, 1, input.visibility, translucent);
+    } else
+#endif
+        color=lerp(WorldFogColor*float4(1,1,1,color.a),color,input.visibility);
 #endif
 #ifdef ALPHA_CUTOFF
     if(color.a<ALPHA_CUTOFF) discard;
@@ -72,6 +101,9 @@ float4 terrainColor(Pixel input) {
 }
 #ifndef ALPHA_ONLY
 float4 applyFog(Pixel input,float4 color,bool premultiplied) {
+#ifdef LUCIORA_URP
+    if (WorldEnvironment != 0) return color;
+#endif
     float fog=max(linearFogValue(input.sphericalDistance,WorldFogDistances.x,WorldFogDistances.y),
                   linearFogValue(input.cylindricalDistance,WorldFogDistances.z,WorldFogDistances.w));
     color.rgb=lerp(color.rgb,WorldFogColor.rgb*(premultiplied?color.a:1),fog*WorldFogColor.a);

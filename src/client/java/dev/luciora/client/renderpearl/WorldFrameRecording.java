@@ -8,6 +8,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
+import dev.luciora.bridge.NativeFrameBuffer;
 import dev.luciora.bridge.NativeRenderer;
 import dev.luciora.bridge.NativeTexture;
 import org.joml.Matrix4fc;
@@ -17,7 +18,7 @@ import java.lang.foreign.MemorySegment;
 final class WorldFrameRecording implements AutoCloseable {
     private static final int DRAW_BYTES = 72, INSTANCE_BYTES = 88, ITEM_BYTES = 32, TERRAIN_BYTES = 456;
     private static final int VIEW = 72, HAND_PROJECTION = 80, TERRAIN = 144, DRAWS = 152, INSTANCES = 160, ITEMS = 168;
-    private static final int COUNTS = 176;
+    private static final int COUNTS = 176, LIGHTS = 192, LIGHT_COUNT = 200, PART_COUNT = 204, PARTS = 208, VOLUME = 216, WATER = 224, DETAIL = 232;
     private static final int BINDING_BYTES = 48;
     private static final int FRAME_BYTES = NativeRenderer.WORLD_FRAME_BYTES;
 
@@ -60,6 +61,38 @@ final class WorldFrameRecording implements AutoCloseable {
         if (view != null) {
             encodeOffset(descriptor, VIEW, payload.position());
             view.writeTo(payload.append(WorldFrameData.BYTES));
+            var parts = view.parts();
+            if ((flags & WorldFrameData.MAIN) != 0 && parts.byteSize() != 0) {
+                if (parts.byteSize() % NativeRenderer.WORLD_PART_BYTES != 0)
+                    throw new IllegalArgumentException("Incomplete model part record");
+                encodeOffset(descriptor, PARTS, payload.position());
+                descriptor.set(JAVA_INT, PART_COUNT, Math.toIntExact(parts.byteSize() / NativeRenderer.WORLD_PART_BYTES));
+                payload.append(parts.byteSize()).copyFrom(parts);
+            }
+            var volume = view.volume();
+            if ((flags & WorldFrameData.MAIN) != 0 && volume.byteSize() != 0) {
+                int header = NativeRenderer.WORLD_VOLUME_BYTES;
+                if (volume.byteSize() < header) throw new IllegalArgumentException("Incomplete light volume");
+                int count = volume.get(JAVA_INT, header - Integer.BYTES);
+                int detail = volume.get(JAVA_INT, NativeRenderer.WORLD_DETAIL_COUNT_OFFSET);
+                long tail = header + (long)count * NativeRenderer.WATER_SECTION_BYTES;
+                if (count < 0 || count > 7 * 7 * 7 || detail < 0 || volume.byteSize() != tail + (long)detail * Integer.BYTES)
+                    throw new IllegalArgumentException("Incomplete light volume payload");
+                encodeOffset(descriptor, VOLUME, payload.position());
+                if (count != 0) encodeOffset(descriptor, WATER, payload.position() + header);
+                if (detail != 0) encodeOffset(descriptor, DETAIL, payload.position() + tail);
+                // Bindings contain 64-bit addresses. Both the fixed header
+                // and the variable-length streams may end on a 32-bit word.
+                payload.append(NativeFrameBuffer.alignedBytes(volume.byteSize())).copyFrom(volume);
+            }
+            var lights = view.lights();
+            if (lights.byteSize() != 0) {
+                if (lights.byteSize() % NativeRenderer.WORLD_LIGHT_BYTES != 0)
+                    throw new IllegalArgumentException("Incomplete world light record");
+                encodeOffset(descriptor, LIGHTS, payload.position());
+                descriptor.set(JAVA_INT, LIGHT_COUNT, Math.toIntExact(lights.byteSize() / NativeRenderer.WORLD_LIGHT_BYTES));
+                payload.append(lights.byteSize()).copyFrom(lights);
+            }
         }
         viewIndex = -1;
     }
@@ -267,6 +300,11 @@ final class WorldFrameRecording implements AutoCloseable {
         }
         for (long at = 0; at < worlds.byteSize(); at += FRAME_BYTES) {
             address(worlds, at + VIEW, data);
+            address(worlds, at + LIGHTS, data);
+            address(worlds, at + PARTS, data);
+            address(worlds, at + VOLUME, data);
+            address(worlds, at + WATER, data);
+            address(worlds, at + DETAIL, data);
             address(worlds, at + TERRAIN, terrainTable);
             address(worlds, at + DRAWS, drawTable);
             address(worlds, at + INSTANCES, instanceTable);

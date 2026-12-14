@@ -80,6 +80,30 @@ class BenchmarkCompletionTest(unittest.TestCase):
             self.assertIn('maxFps:120', (session / 'options.txt').read_text().splitlines())
             self.assertEqual({'rhiValidation': False, 'terrainSubmission': 'indirect', 'presentationLatency': 'low', 'renderPipeline': 'luciora:urp'}, luciora_cfg)
 
+    def test_urp_cost_controls_reach_the_isolated_client(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            world = root / 'maps/source'
+            world.mkdir(parents=True)
+            (world / 'level.dat').write_bytes(b'world')
+            config = root / 'route.json'
+            site = dict(x=0, y=64, z=0, yaw=0, pitch=0)
+            options = dict(world='maps/source', outputDir='results', renderPipeline='luciora:urp',
+                           urpPreset='cinematic', renderScale=.67, route=[dict(site, seconds=t) for t in (0, 1)])
+            benchmark.write_json(config, options)
+            run = benchmark.prepare_run(benchmark.load_config(config), root / 'session')
+            try:
+                applied = benchmark.read_json(run / 'config/luciora.json')
+                self.assertEqual({'luciora:urp': {'preset': 'cinematic', 'renderScale': .67}}, applied['worldRenderers'])
+                self.assertTrue((run / 'saves/source').samefile(world))
+            finally:
+                benchmark.unlink_directory(run / 'saves')
+            for key, value in [('renderScale', 0), ('renderScale', True), ('renderScale', 1.01),
+                               ('urpPreset', 'ulrta'), ('renderPipeline', 'luciora:vanilla')]:
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    benchmark.write_json(config, {**options, key: value})
+                    benchmark.load_config(config)
+
     def test_completion_requires_frames_and_resource_shutdown_without_checkpoints(self):
         with tempfile.TemporaryDirectory() as directory:
             session = Path(directory)
@@ -114,6 +138,12 @@ class BenchmarkCompletionTest(unittest.TestCase):
             (session / 'client-result.json').write_text(json.dumps({'status': 'completed', 'routeNativeFrames': 10}))
             with self.assertRaisesRegex(RuntimeError, 'invalid Minecraft input'):
                 benchmark.check_result(session, 0, 0, False, False, 'vanilla')
+
+    def test_gradle_offline_does_not_change_task_order(self):
+        tasks = ['clientClasses', 'generateShaderPack', 'nativeStageDebug']
+        original = benchmark.gradle_command(*tasks)
+        self.assertNotIn('--offline', original)
+        self.assertEqual(original[:-len(tasks)] + ['--offline', *tasks], benchmark.gradle_command(*tasks, offline=True))
 
     def test_build_gradle_args_and_direct_launch_isolate_vanilla_and_luciora(self):
         self.assertEqual(['harnessClasses', 'classes', 'clientClasses', 'generateShaderPack', 'nativeStageRelease', 'writeLaunchSpec'],

@@ -156,7 +156,27 @@ ImmediatePipeline* ImmediatePipeline::SelectVanillaPass(lc_world_draw_origin ori
     return compat ? compat : this;
 }
 
-ImmediatePipeline* ImmediatePipeline::SelectUrpPass() {
+ImmediatePipeline* ImmediatePipeline::SelectGeometryPass(bool intrinsic) {
+    return SelectWorldPass(intrinsic ? "luciora:urp_intrinsic" : "luciora:urp_geometry", true);
+}
+
+bool ImmediatePipeline::IsWaterCoverage() const noexcept {
+    return _mode == "luciora:urp_water_bounds" || _mode == "luciora:urp_water_forward";
+}
+
+ImmediatePipeline* ImmediatePipeline::SelectWaterCoverage() {
+    return SelectWorldPass(_mode == "luciora:oit_bounds" ? "luciora:urp_water_bounds" : "luciora:urp_water_forward", true);
+}
+
+ImmediatePipeline* ImmediatePipeline::SelectVelocity() {
+    return SelectWorldPass("luciora:urp_velocity", true);
+}
+
+ImmediatePipeline* ImmediatePipeline::SelectShadowCaster() {
+    return SelectWorldPass("luciora:urp_shadow", true);
+}
+
+ImmediatePipeline* ImmediatePipeline::SelectUrpPass(bool weather) {
     if (_mode.starts_with("luciora:urp_")) return this;
     std::string_view mode = "luciora:urp_forward";
     if (_mode == "luciora:immediate" && _library->Find(_material, "luciora:urp_unlit", _mask))
@@ -167,6 +187,13 @@ ImmediatePipeline* ImmediatePipeline::SelectUrpPass() {
         mode = "luciora:urp_oit_transmittance";
     else if (_mode == "luciora:oit_accumulate")
         mode = "luciora:urp_oit_accumulate";
+    if (weather) {
+        const auto precipitation = mode == "luciora:urp_oit_bounds"          ? "luciora:urp_weather_oit_bounds"
+                                   : mode == "luciora:urp_oit_transmittance" ? "luciora:urp_weather_oit_transmittance"
+                                   : mode == "luciora:urp_oit_accumulate"    ? "luciora:urp_weather_oit_accumulate"
+                                                                             : "luciora:urp_weather_forward";
+        if (auto* effect = SelectWorldPass(precipitation, true)) return effect;
+    }
     return SelectWorldPass(mode, true);
 }
 
@@ -189,6 +216,9 @@ ImmediatePipeline* ImmediatePipeline::SelectWorldPass(std::string_view mode, boo
     child->_mode.assign(mode);
     if (remap) child->_sourceMode = _mode;
     child->_variant.assign(variant);
+    if (mode.starts_with("luciora:urp_") && variant.find("GEOMETRY=INSTANCED") != std::string_view::npos && !_mode.starts_with("luciora:urp_") && _library->Find(_material, "luciora:urp_velocity", _mask)) {
+        child->_materialKey.VertexAttributes.push_back({1, 72, "TEXCOORD", 12, radray::gpu::VertexFormat::UINT32X2});
+    }
     auto* result = child.get();
     _worldPrograms.emplace(radray::string(mode), std::move(child));
     return result;

@@ -119,7 +119,7 @@ bool ImmediateDraw::Decode(
 }
 
 void ImmediateDraw::Import(radray::RDGBuilder& graph, FrameTextureImports& imports) {
-    if (_targets->World && _pipeline->Program->Globals.PerView) _worldView = imports.WorldViewBuffer(_targets->Width, _targets->Height);
+    if (_targets->World) _worldView = _pipeline->Program->Globals.Import(imports, _targets->Width, _targets->Height);
     for (auto& r : _resources) {
         if (r.Kind == 6) continue;
         if (r.Kind == 7)
@@ -232,7 +232,7 @@ void ImmediateDraw::Declare(Builder& pass) const {
     if (_pointParams.IsValid()) pass.ReadBuffer(_pointParams, radray::gpu::BufferSyncState::CBuffer());
     if (_emptyPointIndices.IsValid()) pass.ReadBuffer(_emptyPointIndices, radray::gpu::BufferSyncState::ShaderRead());
     if (_drawBases.IsValid()) pass.ReadBuffer(_drawBases, radray::gpu::BufferSyncState::CBuffer());
-    if (_worldView.IsValid()) pass.ReadBuffer(_worldView, radray::gpu::BufferSyncState::CBuffer());
+    _worldView.Declare(pass);
     if (_fan.IsValid()) pass.ReadBuffer(_fan, radray::gpu::BufferSyncState::Index());
 }
 template void ImmediateDraw::Declare(radray::RDGRasterPassBuilder&) const;
@@ -328,7 +328,7 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
             _drawBaseSets[i] = set.Get();
         }
     }
-    if (!program.BindWorldView(bindings, ctx, _worldView)) return false;
+    if (!program.Globals.Bind(bindings, ctx, _worldView)) return false;
     if (_fan.IsValid()) _indices = FrameIndexView(ctx.ResolveBuffer(_fan));
     if ((!_pipeline->State.Points && (_kind == 1 || _kind == 3 || _kind == 4) && !_indices.Target) ||
         ((_kind == 2 || _kind == 3) && !_indirect.Buffer)) {
@@ -346,13 +346,17 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
 }
 
 bool ImmediateDraw::Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache) const noexcept {
+    return Record(enc, cache, _scissor, _push);
+}
+
+bool ImmediateDraw::Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache, const radray::Rect& scissor, std::span<const radray::byte> push) const noexcept {
     cache.BindPipeline(enc, _pso);
-    cache.SetScissor(enc, _scissor);
+    cache.SetScissor(enc, scissor);
     cache.SetStencil(enc, 0);
     for (uint32_t i = 0; i < _sets.size(); ++i) {
         if (_sets[i]) cache.BindParameterSet(enc, i, _sets[i]);
     }
-    if (!_push.empty() && !enc.SetPushConstants(_pipeline->Program->PushId, 0, {_push.data(), _push.size()})) return false;
+    if (!push.empty() && !enc.SetPushConstants(_pipeline->Program->PushId, 0, push)) return false;
     if (!_vertices.empty()) enc.BindVertexBuffers({_vertices.data(), _vertices.size()});
     if (_indices.Target) cache.BindIndexBuffer(enc, _indices);
     if (!_drawBaseSets.empty()) {

@@ -1,0 +1,240 @@
+{
+  "defaults": {
+    "camera": {"x": 0.4375, "y": 181.38, "z": 0, "pitch": 0, "yaw": 0},
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 0,
+    "settleFrames": 16,
+    "sampleFrames": 96,
+    "waitForTerrainFade": true,
+    "clouds": "off",
+    "urpSettings": {
+      "antiAliasing": true,
+      "autoExposure": false,
+      "exposureEv": 0.35,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "lightShafts": 0,
+      "shadowResolution": 0,
+      "localShadows": 0,
+      "coloredShadows": false,
+      "contactShadows": false,
+      "terrainOcclusion": false,
+      "surfaceReflections": false,
+      "waterInteractions": false,
+      "waterReflections": false,
+      "waterRefraction": false,
+      "softParticles": false
+    }
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 1
+      },
+      "settleSeconds": 6,
+      "disableMobSpawning": true,
+      "discardEntities": true,
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "tick freeze",
+        "fill -30 171 20 30 194 21 minecraft:stone",
+        "fill -30 171 21 30 194 21 minecraft:white_concrete",
+        "fill -30 171 20 30 194 20 minecraft:air",
+        "fill 0 177 5 0 189 5 minecraft:red_concrete",
+        "fill -3 177 6 -3 189 6 minecraft:cyan_concrete",
+        "fill 3 177 6 3 189 6 minecraft:cyan_concrete",
+        "fill -12 185 18 12 185 18 minecraft:gold_block",
+        "fill -12 180 18 12 180 18 minecraft:lapis_block",
+        "tick step 6t"
+      ]
+    },
+    {
+      "name": "reference",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 1
+      }
+    },
+    {
+      "name": "half",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 0.5
+      },
+      "requiredPasses": ["Urp.TAAU"]
+    },
+    {
+      "name": "half-fast",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 0.5
+      },
+      "strafe": {"step": 0.09375, "frames": 24}
+    },
+    {
+      "name": "half-return",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 0.5
+      },
+      "strafe": {"step": -0.09375, "frames": 24}
+    },
+    {
+      "name": "half-slow",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 0.5
+      },
+      "strafe": {"step": 0.0125, "frames": 24}
+    },
+    {
+      "name": "odd",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 0.671
+      },
+      "requiredPasses": ["Urp.TAAU"]
+    },
+    {
+      "name": "odd-fast",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 0.671
+      },
+      "strafe": {"step": 0.09375, "frames": 24}
+    },
+    {
+      "name": "odd-return",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 0.671
+      },
+      "strafe": {"step": -0.09375, "frames": 24}
+    },
+    {
+      "name": "odd-slow",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 0.671
+      },
+      "strafe": {"step": 0.0125, "frames": 24}
+    },
+    {
+      "name": "native",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 1
+      },
+      "requiredPasses": ["Urp.TemporalResolve"]
+    },
+    {
+      "name": "native-fast",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 1
+      },
+      "strafe": {"step": 0.09375, "frames": 24}
+    },
+    {
+      "name": "native-return",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 1
+      },
+      "strafe": {"step": -0.09375, "frames": 24}
+    },
+    {
+      "name": "native-slow",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 1
+      },
+      "strafe": {"step": 0.0125, "frames": 24}
+    },
+    {
+      "name": "stationary",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 1,
+        "debugView": "motionVectors"
+      }
+    },
+    {
+      "name": "motion",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 1,
+        "debugView": "motionVectors"
+      },
+      "strafe": {"step": 0.09375, "frames": 24}
+    },
+    {
+      "name": "reverse",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 1,
+        "debugView": "motionVectors"
+      },
+      "strafe": {"step": -0.09375, "frames": 24}
+    },
+    {
+      "name": "cleanup",
+      "urpSettings": {
+        "antiAliasing": true, "autoExposure": false, "exposureEv": 0.35, "ambientOcclusion": 0, "indirectLight": 0,
+        "bloom": 0, "lightShafts": 0, "shadowResolution": 0, "localShadows": 0, "coloredShadows": false,
+        "contactShadows": false, "terrainOcclusion": false, "surfaceReflections": false, "waterInteractions": false,
+        "waterReflections": false, "waterRefraction": false, "softParticles": false, "renderScale": 1
+      },
+      "commands": ["fill -30 171 4 30 194 21 minecraft:air", "tick step 4t"]
+    }
+  ]
+}

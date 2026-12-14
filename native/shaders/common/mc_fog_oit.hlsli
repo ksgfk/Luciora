@@ -2,6 +2,7 @@
 #define LC_INPUT_REGISTER(reg) reg, space1
 #include "common/mc_transforms.hlsli"
 #ifdef LUCIORA_URP
+#include "urp/atmosphere.hlsli"
 #define FogColor WorldFogColor
 #define FogDistances WorldFogDistances
 #define FogSkyEnd WorldSkyFogEnd
@@ -26,6 +27,9 @@ VK_BINDING(2, 1) RR_PIXEL_LOCAL(float4, Bins1, 3, LC_INPUT_REGISTER(t2));
 #endif
 
 struct Pixel {
+#ifdef LC_RELIEF_DEPTH
+    noperspective centroid
+#endif
     float4 position : SV_Position;
     VK_LOCATION(0)
 #ifdef MC_FLAT_COLOR
@@ -33,6 +37,11 @@ struct Pixel {
 #endif
     float4 color : COLOR;
     VK_LOCATION(1) float2 uv : TEXCOORD0;
+#ifdef LC_PARTICLE
+    VK_LOCATION(3) nointerpolation float3 particle : TEXCOORD2;
+#elif defined(URP_WEATHER)
+    VK_LOCATION(3) nointerpolation float2 weather : TEXCOORD2;
+#endif
 #if PHASE == FORWARD || PHASE == ACCUMULATE || defined(MC_PIXEL_FOG_DISTANCE)
     VK_LOCATION(2) float2 fogDistance : TEXCOORD1;
 #endif
@@ -58,7 +67,13 @@ float mcFogValue(float2 distances) {
 #endif
 MC_PHASE_TARGET mcFoggedFragment(Pixel input, float4 color) {
 #if (PHASE == FORWARD || PHASE == ACCUMULATE) && !defined(MC_UNFOGGED)
-    color.rgb = lerp(color.rgb, FogColor.rgb, mcFogValue(input.fogDistance) * FogColor.a);
+#ifdef LUCIORA_URP
+    if (WorldEnvironment != 0) {
+        if (!(WorldFlags & LC_WORLD_HAND) || WorldMedium == 1)
+            color.rgb = urpAerial(color.rgb, urpPosition(input.position.xyz), 1);
+    } else
+#endif
+        color.rgb = lerp(color.rgb, FogColor.rgb, mcFogValue(input.fogDistance) * FogColor.a);
 #endif
 #if PHASE != FORWARD
     float linearDepth = ProjMat[2][3] / (input.position.z + ProjMat[2][2]);

@@ -6,6 +6,7 @@ import com.mojang.serialization.Codec;
 import dev.luciora.client.config.LucioraConfig;
 import dev.luciora.client.config.LucioraConfig.PresentationLatency;
 import dev.luciora.client.gui.HdrSettingsScreen;
+import dev.luciora.client.gui.UrpSettingsScreen;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import java.io.IOException;
 import java.util.Arrays;
@@ -34,10 +35,13 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
     }
 
     @Unique private Button luciora$hdrButton;
+    @Unique private Button luciora$lightingButton;
 
     @Inject(method = "addOptions", at = @At("TAIL"))
-    private void luciora$addHdrPage(CallbackInfo ci) {
+    private void luciora$addPipelinePages(CallbackInfo ci) {
         if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device && list != null) {
+            luciora$lightingButton = Button.builder(Component.translatable("luciora.urp.settings"), ignored -> minecraft.gui.setScreen(new UrpSettingsScreen(this, device))).build();
+            list.addBig(luciora$lightingButton);
             luciora$hdrButton = Button.builder(Component.translatable("luciora.hdr.settings"), ignored -> minecraft.gui.setScreen(new HdrSettingsScreen(this, device))).build();
             list.addBig(luciora$hdrButton);
             luciora$refreshHdrButton(device);
@@ -53,6 +57,8 @@ abstract class VideoSettingsMixin extends OptionsSubScreen {
 
     @Unique
     private void luciora$refreshHdrButton(LucioraGpuDevice device) {
+        luciora$lightingButton.active = device.supportsHdrPipeline();
+        luciora$lightingButton.setTooltip(luciora$lightingButton.active ? null : Tooltip.create(Component.translatable("luciora.hdr.requiresUrp")));
         luciora$hdrButton.active = device.supportsHdrPipeline();
         luciora$hdrButton.setTooltip(luciora$hdrButton.active ? null : Tooltip.create(Component.translatable("luciora.hdr.requiresUrp")));
     }

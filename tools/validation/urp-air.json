@@ -1,0 +1,198 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 224,
+      "z": 0.5,
+      "yaw": 90,
+      "pitch": -23
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 8600,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2,
+    "settleFrames": 72,
+    "waitForTerrainFade": true,
+    "clouds": "off",
+    "urpSettings": {
+      "antiAliasing": false,
+      "autoExposure": false,
+      "exposureEv": -1,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "lightShafts": 0,
+      "shadowResolution": 0,
+      "localShadows": 0,
+      "coloredShadows": false,
+      "contactShadows": false,
+      "terrainOcclusion": false,
+      "surfaceReflections": false,
+      "waterInteractions": false,
+      "waterReflections": false,
+      "waterRefraction": false,
+      "softParticles": false
+    }
+  },
+  "scenes": [
+    {
+      "name": "zenith",
+      "camera": {
+        "x": 0,
+        "y": 224,
+        "z": 0,
+        "yaw": 90,
+        "pitch": -16
+      },
+      "gameTime": 6000,
+      "settleSeconds": 6,
+      "discardEntities": true,
+      "disableMobSpawning": true,
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "tick freeze",
+        "fillbiome -16 212 -16 15 235 15 minecraft:plains",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "clear",
+      "rain": 0,
+      "gameTime": 8600,
+      "requiredPasses": [
+        "Urp.MultiScatteringLUT",
+        "Urp.SkyViewLUT",
+        "Urp.AerialPerspectiveLUT"
+      ],
+      "forbiddenPasses": [
+        "Urp.TransmittanceLUT"
+      ]
+    },
+    {
+      "name": "damp",
+      "rain": 0.5,
+      "gameTime": 8600,
+      "requiredPasses": [
+        "Urp.MultiScatteringLUT",
+        "Urp.SkyViewLUT",
+        "Urp.AerialPerspectiveLUT"
+      ],
+      "forbiddenPasses": [
+        "Urp.TransmittanceLUT"
+      ]
+    },
+    {
+      "name": "storm",
+      "rain": 1,
+      "gameTime": 8600,
+      "requiredPasses": [
+        "Urp.MultiScatteringLUT",
+        "Urp.SkyViewLUT",
+        "Urp.AerialPerspectiveLUT"
+      ],
+      "forbiddenPasses": [
+        "Urp.TransmittanceLUT"
+      ]
+    },
+    {
+      "name": "restore",
+      "rain": 0,
+      "gameTime": 8600,
+      "requiredPasses": [
+        "Urp.MultiScatteringLUT",
+        "Urp.SkyViewLUT",
+        "Urp.AerialPerspectiveLUT"
+      ],
+      "forbiddenPasses": [
+        "Urp.TransmittanceLUT"
+      ]
+    },
+    {
+      "name": "dusk",
+      "rain": 0,
+      "gameTime": 12100,
+      "requiredPasses": [
+        "Urp.MultiScatteringLUT",
+        "Urp.SkyViewLUT",
+        "Urp.AerialPerspectiveLUT"
+      ],
+      "forbiddenPasses": [
+        "Urp.TransmittanceLUT"
+      ]
+    },
+    {
+      "name": "return",
+      "rain": 0,
+      "gameTime": 8600,
+      "requiredPasses": [
+        "Urp.MultiScatteringLUT",
+        "Urp.SkyViewLUT",
+        "Urp.AerialPerspectiveLUT"
+      ],
+      "forbiddenPasses": [
+        "Urp.TransmittanceLUT"
+      ]
+    },
+    {
+      "name": "dust",
+      "rain": 0,
+      "gameTime": 8600,
+      "requiredPasses": [
+        "Urp.MultiScatteringLUT",
+        "Urp.SkyViewLUT",
+        "Urp.AerialPerspectiveLUT"
+      ],
+      "forbiddenPasses": [
+        "Urp.TransmittanceLUT"
+      ],
+      "commands": [
+        "fillbiome -16 212 -16 15 235 15 minecraft:desert",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "jungle",
+      "rain": 0,
+      "gameTime": 8600,
+      "requiredPasses": [
+        "Urp.MultiScatteringLUT",
+        "Urp.SkyViewLUT",
+        "Urp.AerialPerspectiveLUT"
+      ],
+      "forbiddenPasses": [
+        "Urp.TransmittanceLUT"
+      ],
+      "commands": [
+        "fillbiome -16 212 -16 15 235 15 minecraft:jungle",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "clean",
+      "rain": 0,
+      "gameTime": 8600,
+      "requiredPasses": [
+        "Urp.MultiScatteringLUT",
+        "Urp.SkyViewLUT",
+        "Urp.AerialPerspectiveLUT"
+      ],
+      "forbiddenPasses": [
+        "Urp.TransmittanceLUT"
+      ],
+      "commands": [
+        "fillbiome -16 212 -16 15 235 15 minecraft:plains",
+        "tick step 3t"
+      ]
+    }
+  ]
+}
