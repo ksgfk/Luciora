@@ -1,0 +1,127 @@
+{
+  "defaults": {
+    "camera": {"x": 0.5, "y": 272, "z": 0.5, "pitch": 90, "yaw": 180},
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 30000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2.5,
+    "settleFrames": 72,
+    "clouds": "fancy",
+    "urpSettings": {
+      "antiAliasing": false,
+      "autoExposure": false,
+      "exposureEv": -0.25,
+      "lightShafts": 0,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "localShadows": 0,
+      "shadowResolution": 0,
+      "contactShadows": false,
+      "coloredShadows": false,
+      "surfaceReflections": false,
+      "terrainOcclusion": false,
+      "waterInteractions": false,
+      "waterRefraction": false,
+      "waterReflections": false
+    }
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "requiredPasses": ["Urp.CloudVolume", "Urp.CloudExtinction"],
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "item replace entity @s weapon.mainhand with minecraft:air",
+        "fill -47 254 -47 47 255 47 minecraft:white_concrete",
+        "fill -44 255 -47 -41 255 47 minecraft:black_concrete",
+        "fill -36 255 -47 -33 255 47 minecraft:black_concrete",
+        "fill -28 255 -47 -25 255 47 minecraft:black_concrete",
+        "fill -20 255 -47 -17 255 47 minecraft:black_concrete",
+        "fill -12 255 -47 -9 255 47 minecraft:black_concrete",
+        "fill -4 255 -47 -1 255 47 minecraft:black_concrete",
+        "fill 4 255 -47 7 255 47 minecraft:black_concrete",
+        "fill 12 255 -47 15 255 47 minecraft:black_concrete",
+        "fill 20 255 -47 23 255 47 minecraft:black_concrete",
+        "fill 28 255 -47 31 255 47 minecraft:black_concrete",
+        "fill 36 255 -47 39 255 47 minecraft:black_concrete",
+        "fill 44 255 -47 47 255 47 minecraft:black_concrete",
+        "tick freeze",
+        "tick step 4t"
+      ],
+      "settleSeconds": 7,
+      "discardEntities": true,
+      "disableMobSpawning": true
+    },
+    {"name": "ground", "requiredPasses": ["Urp.CloudVolume", "Urp.CloudExtinction"]},
+    {
+      "name": "ground-open",
+      "clouds": "off",
+      "forbiddenPasses": ["Urp.CloudVolume", "Urp.CloudExtinction"]
+    },
+    {
+      "name": "ground-shift",
+      "requiredPasses": ["Urp.CloudVolume", "Urp.CloudExtinction"],
+      "gameTime": 6000
+    },
+    {
+      "name": "middle",
+      "camera": {"x": 0.5, "y": 310, "z": 0.5, "pitch": 90, "yaw": 180},
+      "requiredPasses": ["Urp.CloudVolume", "Urp.CloudExtinction"]
+    },
+    {
+      "name": "middle-open",
+      "camera": {"x": 0.5, "y": 310, "z": 0.5, "pitch": 90, "yaw": 180},
+      "clouds": "off",
+      "forbiddenPasses": ["Urp.CloudVolume", "Urp.CloudExtinction"]
+    },
+    {
+      "name": "overhead",
+      "camera": {"x": 0.5, "y": 386, "z": 0.5, "pitch": 90, "yaw": 180},
+      "requiredPasses": ["Urp.CloudVolume", "Urp.CloudExtinction"]
+    },
+    {
+      "name": "overhead-open",
+      "camera": {"x": 0.5, "y": 386, "z": 0.5, "pitch": 90, "yaw": 180},
+      "clouds": "off",
+      "forbiddenPasses": ["Urp.CloudVolume", "Urp.CloudExtinction"]
+    },
+    {
+      "name": "overhead-shift",
+      "camera": {"x": 0.5, "y": 386, "z": 0.5, "pitch": 90, "yaw": 180},
+      "requiredPasses": ["Urp.CloudVolume", "Urp.CloudExtinction"],
+      "gameTime": 6000
+    },
+    {
+      "name": "boundary",
+      "camera": {"x": 0.5, "y": 310, "z": 0.5, "pitch": 90, "yaw": 180},
+      "requiredPasses": ["Urp.CloudVolume", "Urp.CloudExtinction"],
+      "commands": [
+        "fill -16 301 -16 0 301 16 minecraft:quartz_block",
+        "fill -16 301 -16 0 301 -1 minecraft:black_concrete",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "boundary-open",
+      "camera": {"x": 0.5, "y": 310, "z": 0.5, "pitch": 90, "yaw": 180},
+      "clouds": "off",
+      "forbiddenPasses": ["Urp.CloudVolume", "Urp.CloudExtinction"]
+    },
+    {
+      "name": "clean",
+      "requiredPasses": ["Urp.CloudVolume", "Urp.CloudExtinction"],
+      "commands": ["fill -16 301 -16 0 301 16 minecraft:air", "fill -47 254 -47 47 255 47 minecraft:air", "tick step 4t"]
+    }
+  ]
+}

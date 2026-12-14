@@ -24,9 +24,19 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.ObjLongConsumer;
 /** Owner-thread frontend for the renderer and its asynchronous submission stream. */
 public final class NativeRenderer implements AutoCloseable {
-    public static final int WORLD_FRAME_BYTES = 192;
+    public static final int WORLD_FRAME_BYTES = 240;
+    public static final int WORLD_VOLUME_BYTES = (7 * 7 * 7 * (128 + 64 + 2) + 8 * 25 + 5) * Integer.BYTES;
+    public static final int WORLD_DETAIL_COUNT_OFFSET = WORLD_VOLUME_BYTES - (7 * 7 * 7 + 5) * Integer.BYTES;
+    public static final int WORLD_REFLECTION_FACE_WORDS = 3;
+    public static final int WATER_SECTION_BYTES = (512 + 64 + 64 + 4) * Integer.BYTES;
+    public static final int WORLD_PART_BYTES = 64;
+    public static final int WORLD_LIGHT_BYTES = 32;
+    public static final int WORLD_LIGHT_BLACKBODY = 1 << 10;
+    public static final int WORLD_LIGHT_ORIENTED = 1 << 11;
+    public static final int WORLD_LIGHT_DISK_SEED_MASK = 0x0ffff000;
     /** Renderer creation policy; auto requires native multi-record indirect and nonzero firstInstance. */
     public enum SubmissionMode {
         AUTO(0, "auto"),
@@ -60,7 +70,7 @@ public final class NativeRenderer implements AutoCloseable {
         }
     }
 
-    public static final int RGSS = 1, IMPROVED_TRANSPARENCY = 4, WIREFRAME = 128, REUSE_VISIBLE = 256, REUSE_INSTANCES = 512, INSTANCE_POOL = 1024;
+    public static final int RGSS = 1, IMPROVED_TRANSPARENCY = 4, WIREFRAME = 128, REUSE_VISIBLE = 256, REUSE_INSTANCES = 512, INSTANCE_POOL = 1024, TERRAIN_CASTERS = 262144;
     public record SurfaceState(int width, int height, int flags, int backBufferCount, int minimumIntervalUs) {
         public SurfaceState(int width, int height, int flags, int backBufferCount) {
             this(width, height, flags, backBufferCount, 0);
@@ -180,8 +190,11 @@ public final class NativeRenderer implements AutoCloseable {
     private final List<NativeBuffer> writableBuffers = new ArrayList<>();
     private final Arena scratch = Arena.ofConfined();
     private final MemorySegment waitResult = scratch.allocate(NativeBindings.WAIT_BYTES, 8), batchDesc = scratch.allocate(NativeBindings.BATCH_BYTES, 8), submitResult = scratch.allocate(NativeBindings.SUBMIT_BYTES, 8);
+    public static final int TELEMETRY_HEADER_BYTES = 240, GPU_PASS_BYTES = 48, GPU_PASS_CAPACITY = 96;
+    public static final int TELEMETRY_BYTES = TELEMETRY_HEADER_BYTES + GPU_PASS_BYTES * GPU_PASS_CAPACITY;
     private static final int TELEMETRY_CAPACITY = 32;
-    private final MemorySegment telemetry = scratch.allocate(NativeBindings.TELEMETRY_BYTES * TELEMETRY_CAPACITY, 8), telemetryCount = scratch.allocate(JAVA_INT);
+    private final MemorySegment telemetryCount = scratch.allocate(JAVA_INT);
+    private MemorySegment telemetry;
     final MemorySegment bufferDesc = scratch.allocate(24, 8), bufferResult = scratch.allocate(16, 8);
     private final MemorySegment pacingState = scratch.allocate(20, 4), pacingResult = scratch.allocate(16, 8);
     private long latencyFrameId;
@@ -231,6 +244,10 @@ public final class NativeRenderer implements AutoCloseable {
     private NativeSurface attachedSurface;
     private final NativeShaderPack initialSrpPack;
     private volatile Boolean urpOit;
+    private volatile boolean urpMotion = true;
+    private volatile boolean urpWaterInteractions = true;
+    private volatile boolean urpWaterReflections = true;
+    private volatile boolean urpColoredShadows = true;
     private NativeRenderer(NativeRuntime owner, NativeBindings bindings, NativeShaderPack initialSrpPack) {
         this.owner = owner;
         this.bindings = bindings;
@@ -248,7 +265,7 @@ public final class NativeRenderer implements AutoCloseable {
             var desc = arena.allocate(24, 8);
             desc.set(JAVA_INT, 0, 24);
             desc.set(JAVA_INT, 4, submission.flags());
-            desc.set(ADDRESS, 8, defaultSrp.copyTo(arena));
+            desc.set(ADDRESS, 8, defaultSrp.borrow(arena));
             desc.set(JAVA_LONG, 16, defaultSrp.size());
             var output = arena.allocate(ADDRESS);
             NativeBindings.call(bindings.createRenderer, "create renderer", runtime, desc, output);
@@ -265,7 +282,7 @@ public final class NativeRenderer implements AutoCloseable {
             var table = arena.allocate(16L * packs.size(), 8);
             for (int i = 0; i < packs.size(); ++i) {
                 var pack = packs.get(i);
-                table.set(ADDRESS, 16L * i, pack.copyTo(arena));
+                table.set(ADDRESS, 16L * i, pack.borrow(arena));
                 table.set(JAVA_LONG, 16L * i + 8, pack.size());
             }
             NativeBindings.call(bindings.replaceShaderPacks, "replace shader packs", handle, table, packs.size());
@@ -306,9 +323,36 @@ public final class NativeRenderer implements AutoCloseable {
         }
         // The collector must select the matching Minecraft queues before any pipeline is bound.
         if ("luciora:urp".equals(id)) {
-            var mode = JsonParser.parseString(json).getAsJsonObject().get("translucencyMode");
+            var settings = JsonParser.parseString(json).getAsJsonObject();
+            urpColoredShadows = !settings.has("coloredShadows") || settings.get("coloredShadows").getAsBoolean();
+            urpWaterReflections = !settings.has("waterReflections") || settings.get("waterReflections").getAsBoolean();
+            urpWaterInteractions = !settings.has("waterInteractions") || settings.get("waterInteractions").getAsBoolean();
+            String debug = settings.has("debugView") ? settings.get("debugView").getAsString() : "off";
+            urpMotion = switch (debug) {
+                case "motionVectors", "reactiveMask" -> true;
+                case "off" -> (!settings.has("antiAliasing") || settings.get("antiAliasing").getAsBoolean()) &&
+                    (!settings.has("temporalAntiAliasing") || settings.get("temporalAntiAliasing").getAsBoolean());
+                default -> false;
+            };
+            var mode = settings.get("translucencyMode");
             urpOit = mode == null || "auto".equals(mode.getAsString()) ? null : Boolean.valueOf("tiled_oit".equals(mode.getAsString()));
         }
+    }
+
+    public boolean urpColoredShadows() {
+        return urpColoredShadows;
+    }
+
+    public boolean urpWaterReflections() {
+        return urpWaterReflections;
+    }
+
+    public boolean urpWaterInteractions() {
+        return urpWaterInteractions;
+    }
+
+    public boolean urpMotion() {
+        return urpMotion;
     }
 
     public boolean urpUsesOit(boolean gameSetting) {
@@ -538,7 +582,7 @@ public final class NativeRenderer implements AutoCloseable {
             desc.set(JAVA_LONG, 80, mask);
             desc.set(JAVA_INT, 4, words.length);
             if (source != null && source != initialSrpPack) {
-                var pack = source.copyTo(arena);
+                var pack = source.borrow(arena);
                 desc.set(ADDRESS, 40, pack);
                 desc.set(JAVA_LONG, 48, source.size());
                 if (subpass != null && !subpass.inputAttachments().isEmpty()) {
@@ -851,8 +895,23 @@ public final class NativeRenderer implements AutoCloseable {
             throw new IllegalStateException("Cannot flush renderer", e);
         }
     }
+    /** Decodes a borrowed, retired batch. The GPU timestamps are valid only as a complete set. */
+    public static void readGpuPasses(MemorySegment record, ObjLongConsumer<String> consumer) {
+        int flags = record.get(JAVA_INT, 8);
+        int count = record.get(JAVA_INT, 12);
+        if ((flags & 4) != 0 || count < 0 || count > GPU_PASS_CAPACITY)
+            throw new IllegalStateException("Incomplete RDG pass timings");
+        if ((flags & 1) == 0) return;
+        for (int i = 0; i < count; ++i) {
+            long offset = TELEMETRY_HEADER_BYTES + (long)i * GPU_PASS_BYTES;
+            String name = record.asSlice(offset + Long.BYTES, GPU_PASS_BYTES - Long.BYTES).getString(0);
+            consumer.accept(name, record.get(JAVA_LONG, offset));
+        }
+    }
+
     public void drainTelemetry(Consumer<MemorySegment> consumer) {
         checkAlive();
+        if (telemetry == null) telemetry = scratch.allocate(TELEMETRY_BYTES * TELEMETRY_CAPACITY, 8);
         int count;
         do {
             NativeBindings.call(bindings.drainTelemetry, "drain telemetry", handle, telemetry, TELEMETRY_CAPACITY, telemetryCount);

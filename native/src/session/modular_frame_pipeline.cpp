@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <string_view>
 #include <span>
 #include <utility>
 
@@ -211,6 +213,24 @@ void ModularFramePipeline::OnFrameSlotRetired(radray::FrameSlot& slot, const rad
         if (item.Report.sequence != snapshot.UserSequence) continue;
         if (snapshot.Status == radray::RDGGpuTimingStatus::Valid) {
             item.Report.gpu_ns = snapshot.TotalNanoseconds;
+            for (const auto& pass : snapshot.Passes) {
+                auto& report = item.Report;
+                const std::string_view name{pass.Name.data(), pass.Name.size()};
+                auto timings = std::span{report.passes}.first(report.pass_count);
+                const auto match = std::ranges::find_if(timings, [&](const auto& entry) { return name == entry.name; });
+                if (match != timings.end()) {
+                    match->gpu_ns += pass.Nanoseconds;
+                } else {
+                    if (report.pass_count == LC_GPU_PASS_CAPACITY || name.empty() || name.size() >= sizeof(lc_gpu_pass_timing::name)) {
+                        report.flags |= LC_TELEMETRY_PASS_OVERFLOW;
+                        continue;
+                    }
+                    auto& timing = report.passes[report.pass_count++];
+                    timing.gpu_ns = pass.Nanoseconds;
+                    std::memcpy(timing.name, name.data(), name.size());
+                    timing.name[name.size()] = 0;
+                }
+            }
 #ifdef RADRAY_ENABLE_PROFILER
             // Tracy retains plot names past retirement of the timing snapshot.
             static thread_local radray::set<radray::string> names;

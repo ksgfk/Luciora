@@ -1,0 +1,160 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0,
+      "y": 181,
+      "z": 11,
+      "yaw": 180,
+      "pitch": 0
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 18000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2.5,
+    "settleFrames": 64,
+    "clouds": "off",
+    "urpSettings": {
+      "autoExposure": false,
+      "exposureEv": 0.75,
+      "lightShafts": 0,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0
+    },
+    "guardianPose": {
+      "tail": 18.5,
+      "spikes": 0.95
+    }
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "commands": [
+        "weather clear",
+        "time set 18000",
+        "gamemode creative",
+        "item replace entity @s weapon.mainhand with minecraft:air",
+        "item replace entity @s weapon.offhand with minecraft:air",
+        "fill -15 169 -6 15 193 16 minecraft:light_gray_concrete",
+        "fill -14 170 0 14 192 15 minecraft:air",
+        "summon minecraft:guardian -6 180.575 1.25 {UUID:[I;72513292,341230993,-1162334989,1],NoAI:1b,NoGravity:1b,Silent:1b,PersistenceRequired:1b,Rotation:[-90f,0f]}",
+        "summon minecraft:armor_stand 6 180.0125 1.25 {UUID:[I;72513292,341230993,-1162334989,2],NoGravity:1b,ShowArms:1b,Rotation:[0f,0f]}",
+        "tick freeze",
+        "tick step 6t"
+      ],
+      "discardEntities": true,
+      "disableMobSpawning": true,
+      "settleSeconds": 7,
+      "guardianCharge": 0
+    },
+    {
+      "name": "idle",
+      "guardianCharge": 0,
+      "requiredEntities": [
+        "minecraft:guardian",
+        "minecraft:armor_stand"
+      ]
+    },
+    {
+      "requiredEntities": [
+        "minecraft:guardian",
+        "minecraft:armor_stand"
+      ],
+      "requiredPasses": [
+        "Urp.BuildClusters",
+        "Urp.LocalLighting"
+      ],
+      "name": "charging",
+      "guardianCharge": 0.25
+    },
+    {
+      "requiredEntities": [
+        "minecraft:guardian",
+        "minecraft:armor_stand"
+      ],
+      "requiredPasses": [
+        "Urp.BuildClusters",
+        "Urp.LocalLighting"
+      ],
+      "name": "attack",
+      "guardianCharge": 1
+    },
+    {
+      "requiredEntities": [
+        "minecraft:guardian",
+        "minecraft:armor_stand"
+      ],
+      "requiredPasses": [
+        "Urp.BuildClusters",
+        "Urp.LocalLighting"
+      ],
+      "name": "slope",
+      "guardianCharge": 1,
+      "guardianTarget": [
+        6.0,
+        184.0125,
+        1.25
+      ]
+    },
+    {
+      "requiredEntities": [
+        "minecraft:guardian",
+        "minecraft:armor_stand"
+      ],
+      "requiredPasses": [
+        "Urp.BuildClusters",
+        "Urp.LocalLighting"
+      ],
+      "name": "diagonal",
+      "guardianCharge": 1,
+      "guardianTarget": [
+        6.0,
+        180.0125,
+        5.25
+      ]
+    },
+    {
+      "requiredEntities": [
+        "minecraft:guardian",
+        "minecraft:armor_stand"
+      ],
+      "requiredPasses": [
+        "Urp.BuildClusters",
+        "Urp.LocalLighting"
+      ],
+      "name": "unoccluded",
+      "guardianCharge": 1,
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": 0.75,
+        "lightShafts": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "contactShadows": false,
+        "localShadows": 0
+      },
+      "guardianTarget": [
+        6.0,
+        180.0125,
+        5.25
+      ]
+    },
+    {
+      "name": "clear",
+      "discardEntities": true,
+      "commands": [
+        "fill -15 169 -6 15 193 16 minecraft:air",
+        "tick step 6t"
+      ]
+    }
+  ]
+}

@@ -6,6 +6,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.TextureUtil;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -14,6 +15,7 @@ import dev.luciora.harness.LucioraHarnessBridge;
 import dev.luciora.harness.catalog.VanillaPipelineCatalog;
 import dev.luciora.harness.mixin.validation.VisualValidationFontAccessor;
 import dev.luciora.harness.mixin.validation.VisualValidationGatewayAccessor;
+import dev.luciora.harness.mixin.validation.VisualValidationGuardianAccessor;
 import dev.luciora.harness.mixin.validation.VisualValidationPanoramaAccessor;
 import dev.luciora.harness.mixin.validation.VisualValidationSpellAccessor;
 import dev.luciora.harness.mixin.validation.VisualValidationTitleAccessor;
@@ -43,6 +45,7 @@ import net.minecraft.client.gui.components.debug.DebugScreenEntryStatus;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.client.player.ClientInput;
@@ -50,6 +53,7 @@ import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
 import net.minecraft.client.renderer.entity.state.GuardianRenderState;
 import net.minecraft.client.renderer.state.gui.pip.PictureInPictureRenderState;
+import net.minecraft.client.renderer.state.level.PlayerRenderState;
 import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
@@ -63,16 +67,20 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.util.Util;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LightningBolt;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
+import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.monster.Guardian;
 import net.minecraft.world.entity.monster.breeze.Breeze;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.MapItem;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.block.entity.EnchantingTableBlockEntity;
 import net.minecraft.world.level.block.entity.TheEndGatewayBlockEntity;
 import net.minecraft.world.level.gamerules.GameRules;
@@ -91,9 +99,14 @@ public final class VisualValidation {
     private long stepStarted = started;
     private int index;
     private int frames;
+    private int travelFrame;
+    private int remainingSamples;
+    private int framesSinceCapture;
+    private boolean sampleGpu;
     private String phase = "loading";
     private CompletableFuture<Void> work;
     private JsonObject scene;
+    private JsonObject urpDefaults;
     private int customVertices;
     private String pendingTerrain;
     private WireframeTerrainWarmup wireframeTerrain;
@@ -148,7 +161,7 @@ public final class VisualValidation {
             throw new IllegalStateException("Cannot load visual validation config", failure);
         }
         if (lucioraLoaded) {
-            LucioraHarnessBridge.installValidationTelemetry(pipeline -> pipeline((RenderPipeline)pipeline));
+            LucioraHarnessBridge.installValidationTelemetry(pipeline -> pipeline((RenderPipeline)pipeline), () -> active.sampleGpu);
         }
     }
 
@@ -210,6 +223,15 @@ public final class VisualValidation {
         return ((long)frame << 32) | tick;
     }
 
+    /** Alternating poses keep a stopped world deterministic at any rendering speed. */
+    public static boolean articulateModels() {
+        return controlsScene() && active.scene.has("articulateModels") && active.scene.get("articulateModels").getAsBoolean();
+    }
+
+    public static boolean alternatePose() {
+        return articulateModels() && (active.frames & 1) != 0;
+    }
+
     public static float partialTick(float original) {
         return controlsScene() && active.scene.has("partialTick") ? active.scene.get("partialTick").getAsFloat() : original;
     }
@@ -234,6 +256,23 @@ public final class VisualValidation {
 
     public static long nextParticleSeed() {
         return active.particleSeed++;
+    }
+
+    public static void applyHandPose(PlayerRenderState state) {
+        if (!controlsScene() || !active.scene.has("handPose") || state.avatarRenderState == null) return;
+        var pose = active.scene.getAsJsonObject("handPose");
+        var hand = InteractionHand.valueOf(pose.get("hand").getAsString());
+        float swing = (float)number(pose, "swing");
+        float height = (float)number(pose, "height");
+        if (!(height >= 0 && height <= 1 && swing >= 0 && swing <= 1)) throw new IllegalArgumentException("Invalid hand pose");
+        var view = state.firstPersonHandsAndItems;
+        view.xBob = view.viewXRot;
+        view.yBob = view.viewYRot;
+        view.attackHand = hand;
+        view.mainHandHeight = view.oldMainHandHeight = hand == InteractionHand.MAIN_HAND ? height : 1;
+        view.offHandHeight = view.oldOffHandHeight = hand == InteractionHand.OFF_HAND ? height : 1;
+        state.avatarRenderState.swingAnimation = swing;
+        state.avatarRenderState.currentSwing = new LivingEntity.SwingDescription(hand, SwingAnimation.DEFAULT, SwingAnimation.DEFAULT.duration());
     }
 
     public static void applyGuardianPose(GuardianRenderState state) {
@@ -341,6 +380,8 @@ public final class VisualValidation {
                 if (!requiredSolidTerrainChunksReady(client, nextScene))
                     return;
                 scene = nextScene;
+                travelFrame = 0;
+                remainingSamples = -1;
                 customVertices = 0;
                 stepStarted = System.nanoTime();
                 frames = 0;
@@ -350,6 +391,8 @@ public final class VisualValidation {
                 selectedPipelines.clear();
                 pictureInPictureTypes.clear();
                 LoggerFactory.getLogger("luciora.validation").info("Preparing visual scene {}", scene.get("name").getAsString());
+                if (scene.has("urpSettings") || urpDefaults != null)
+                    urpDefaults = LucioraHarnessBridge.previewUrp(urpDefaults, scene.getAsJsonObject("urpSettings"));
                 if (scene.has("oit")) {
                     client.options.improvedTransparency().set(scene.get("oit").getAsBoolean());
                 }
@@ -478,24 +521,32 @@ public final class VisualValidation {
                 switch (screen) {
                     case "none" -> client.gui.setScreen(null);
                     case "inventory" -> client.gui.setScreen(new InventoryScreen(client.player));
-                    case "hdr" -> {
-                        LucioraHarnessBridge.openHdrSettings();
-                        if (scene.has("hdrControls")) {
-                            var controls = scene.getAsJsonArray("hdrControls");
+                    case "hdr", "urp" -> {
+                        boolean hdr = screen.equals("hdr");
+                        if (hdr)
+                            LucioraHarnessBridge.openHdrSettings();
+                        else
+                            LucioraHarnessBridge.openUrpSettings();
+                        String key = screen + "Controls";
+                        if (scene.has(key)) {
+                            var controls = scene.getAsJsonArray(key);
                             var widgets = client.gui.screen().children().stream().filter(AbstractWidget.class ::isInstance).map(AbstractWidget.class ::cast).toList();
                             for (int i = 0; i < controls.size(); ++i) {
                                 var widget = widgets.get(i);
                                 double position = controls.get(i).getAsDouble();
                                 double x = widget.getX() + 4 + Math.clamp(position, 0, 1) * (widget.getWidth() - 8);
                                 var click = new MouseButtonEvent(x, widget.getY() + 10, new MouseButtonInfo(1, 0));
-                                int clicks = i == 0 ? (int)position : 1;
+                                int clicks = (hdr ? i == 0 : i >= 5) ? (int)position : position < 0 ? 0 : 1;
                                 for (int n = 0; n < clicks; ++n) {
                                     if (!widget.mouseClicked(click, false))
-                                        throw new IllegalStateException("HDR widget rejected the test click at index " + i);
+                                        throw new IllegalStateException(screen + " widget rejected the test click at index " + i);
                                     widget.mouseReleased(click);
                                 }
                             }
                         }
+                        if (!hdr && scene.has("hideControls") && scene.get("hideControls").getAsBoolean() &&
+                            !client.gui.screen().keyPressed(new KeyEvent(InputConstants.KEY_P, 'p', 0, false)))
+                            throw new IllegalStateException("URP preview shortcut rejected");
                     }
                     case "pause" -> client.gui.setScreen(new PauseScreen(true));
                     case "gallery" -> client.gui.setScreen(new ValidationGalleryScreen(scene.has("galleryPhase") ? scene.get("galleryPhase").getAsFloat() : 0));
@@ -517,7 +568,17 @@ public final class VisualValidation {
             if (scene.has("camera") && !phase.equals("commands")) {
                 var camera = scene.getAsJsonObject("camera");
                 client.player.setDeltaMovement(Vec3.ZERO);
-                client.player.absSnapTo(number(camera, "x"), number(camera, "y"), number(camera, "z"),
+                double x = number(camera, "x");
+                if (scene.has("strafe")) {
+                    var track = scene.getAsJsonObject("strafe");
+                    int steps = track.get("frames").getAsInt();
+                    double delta = number(track, "step");
+                    if (steps < 1 || steps > 120 || !Double.isFinite(delta) || Math.abs(steps * delta) > 8) {
+                        throw new IllegalArgumentException("Camera track must stay within eight blocks of the endpoint");
+                    }
+                    x -= (steps - travelFrame) * delta;
+                }
+                client.player.absSnapTo(x, number(camera, "y"), number(camera, "z"),
                                         (float)number(camera, "yaw"), (float)number(camera, "pitch"));
             }
             if (!phase.equals("commands")) {
@@ -570,9 +631,31 @@ public final class VisualValidation {
                 }
                 if (scene.has("gameTime")) {
                     long time = scene.get("gameTime").getAsLong();
+                    if (scene.has("boatTrack")) time = placeBoat(client, scene.getAsJsonObject("boatTrack"), time);
+                    // Alternate the local animation clock while keeping the server's solar clock fixed.
+                    if (scene.has("alternateGameTicks") && (frames & 1) != 0) time += scene.get("alternateGameTicks").getAsInt();
                     client.level.setTimeFromServer(time);
                     if (client.level.endFlashState() != null) {
                         client.level.endFlashState().tick(time);
+                    }
+                }
+                if (scene.has("guardianCharge")) {
+                    double charge = number(scene, "guardianCharge");
+                    if (!(charge >= 0 && charge <= 1)) throw new IllegalArgumentException("Guardian charge outside 0..1");
+                    Guardian guardian = null;
+                    ArmorStand target = null;
+                    for (var entity : client.level.entitiesForRendering()) {
+                        if (entity instanceof Guardian source) guardian = source;
+                        if (entity instanceof ArmorStand receiver) target = receiver;
+                    }
+                    if (guardian != null && target != null) {
+                        if (scene.has("guardianTarget")) {
+                            var pos = scene.getAsJsonArray("guardianTarget");
+                            target.absSnapTo(pos.get(0).getAsDouble(), pos.get(1).getAsDouble(), pos.get(2).getAsDouble(), 0, 0);
+                        }
+                        var attack = (VisualValidationGuardianAccessor)guardian;
+                        attack.lucioraHarness$setTarget(charge > 0 ? target.getId() : 0);
+                        attack.lucioraHarness$setAttackTime((int)Math.round(charge * guardian.getAttackDuration()));
                     }
                 }
                 if (scene.has("animationMillis")) {
@@ -626,6 +709,12 @@ public final class VisualValidation {
                 }
                 if (!texturesPrepared && phase.equals("settling") && work.isDone()) {
                     work.join();
+                    // Resource compilation can outlast the whole settling period. Count only frames
+                    // rendered with the reloaded pack, including temporal adaptation in the scene.
+                    if (scene.has("reload") && scene.get("reload").getAsBoolean()) {
+                        stepStarted = System.nanoTime();
+                        frames = 0;
+                    }
                     if (scene.has("guiGlyphs")) {
                         ((VisualValidationFontAccessor)client).lucioraHarness$resetFontAtlases();
                         var glyphs = new TreeSet<Integer>();
@@ -729,9 +818,10 @@ public final class VisualValidation {
         return true;
     }
 
-    private boolean requiredSolidTerrainReady(Minecraft client) {
+    private boolean terrainReady(Minecraft client) {
         pendingTerrain = null;
-        if (!scene.has("requiredSolidTerrain"))
+        boolean awaitFade = scene.has("waitForTerrainFade") && scene.get("waitForTerrainFade").getAsBoolean();
+        if (!awaitFade && !scene.has("requiredSolidTerrain"))
             return true;
         var renderer = client.levelRenderer;
         var dispatcher = renderer.sectionRenderDispatcher();
@@ -739,6 +829,18 @@ public final class VisualValidation {
             return false;
         dispatcher.lock();
         try {
+            if (awaitFade) {
+                long now = Util.getMillis();
+                long fade = Util.toMillis(client.options.chunkSectionFadeInTime().get());
+                for (var section : renderer.visibleSections()) {
+                    if (section.getSectionMesh() instanceof CompiledSectionMesh && section.getVisibility(now, fade) < 1.0f) {
+                        pendingTerrain = "section fade at " + section.getRenderOrigin();
+                        return false;
+                    }
+                }
+            }
+            if (!scene.has("requiredSolidTerrain"))
+                return true;
             for (var requirement : scene.getAsJsonArray("requiredSolidTerrain")) {
                 var values = requirement.getAsJsonArray();
                 var position = new BlockPos(values.get(0).getAsInt(), values.get(1).getAsInt(), values.get(2).getAsInt());
@@ -768,19 +870,94 @@ public final class VisualValidation {
         }
     }
 
+    private void verifyGpuPasses(JsonObject result) {
+        sampleGpu = false;
+        var passes = new TreeMap<String, Long>();
+        LucioraHarnessBridge.flushAndDrain(LucioraHarnessBridge.activeNativeRenderer(), record ->
+            LucioraHarnessBridge.readGpuPasses(record, (name, time) -> passes.merge(name, time, Long::sum)));
+        if (passes.isEmpty())
+            throw new IllegalStateException("No retired GPU passes for " + scene.get("name"));
+        for (String key : List.of("requiredPasses", "forbiddenPasses")) {
+            if (!scene.has(key)) continue;
+            for (var pass : scene.getAsJsonArray(key)) {
+                if (passes.containsKey(pass.getAsString()) != key.equals("requiredPasses"))
+                    throw new IllegalStateException("Scene " + scene.get("name") + " failed " + key + " for " + pass + ", observed " + passes.keySet());
+            }
+        }
+        result.add("gpuPassNs", new Gson().toJsonTree(passes));
+    }
+
+    // Replay one client tick per prepared frame, then hold identical geometry,
+    // wave phase and camera for the moving, stopped and disabled controls.
+    private long placeBoat(Minecraft client, JsonObject track, long endTime) {
+        int travel = track.get("ticks").getAsInt(), rest = track.get("rest").getAsInt();
+        if (travel <= 0 || rest < 0 || travel + rest > 200)
+            throw new IllegalArgumentException("Invalid boat trajectory duration");
+        int tick = Math.clamp(frames - 12, 0, travel + rest);
+        double dx = number(track, "distance") / travel;
+        double x = number(track, "x") - dx * Math.max(0, travel - tick);
+        double y = number(track, "y"), z = number(track, "z");
+        double prior = tick > 0 && tick <= travel ? x - dx : x;
+        for (var entity : client.level.entitiesForRendering()) {
+            if (entity instanceof AbstractBoat boat) {
+                boat.absSnapTo(x, y, z, -90, 0);
+                boat.setOldPosAndRot(new Vec3(prior, y, z), -90, 0);
+                boat.setDeltaMovement(x - prior, 0, 0);
+                return endTime + tick - travel - rest;
+            }
+        }
+        if (tick != 0) throw new IllegalStateException("Boat trajectory needs a loaded boat");
+        return endTime - travel - rest;
+    }
+
     private void capture(Minecraft client) {
+        // Include frames rendered while the previous screenshot is being
+        // copied. Continuous sequences must retain their temporal history.
+        ++framesSinceCapture;
         if (!phase.equals("settling") || client.gui.overlay() != null || !work.isDone() || !texturesPrepared) {
             return;
         }
         try {
             work.join();
             ++frames;
+            if (alternatePose() || (scene.has("alternateGameTicks") && (frames & 1) != 0)) return;
             int required = scene.has("settleFrames") ? scene.get("settleFrames").getAsInt() : 120;
             double seconds = scene.has("settleSeconds") ? scene.get("settleSeconds").getAsDouble() : 3;
-            if (frames < required || (System.nanoTime() - stepStarted) / 1e9 < seconds || !client.levelRenderer.hasRenderedAllSections()) {
-                return;
+            if (remainingSamples < 0 && travelFrame == 0) {
+                if (frames < required || (System.nanoTime() - stepStarted) / 1e9 < seconds || !client.levelRenderer.hasRenderedAllSections()) {
+                    return;
+                }
+                if ((controlsParticles() && !particlesPrepared) || !terrainReady(client)) {
+                    return;
+                }
+                if (scene.has("sampleFrames")) {
+                    remainingSamples = scene.get("sampleFrames").getAsInt();
+                    if (remainingSamples < 1 || remainingSamples > 512 || !scene.has("urpSettings")) {
+                        throw new IllegalArgumentException("Fixed sample sequences require URP settings and 1 to 512 frames");
+                    }
+                    // Recreate the requested generation after asynchronous terrain
+                    // warm-up. No diagnostic frame is drawn. Continuous-history
+                    // suites omit sampleFrames and never take this branch.
+                    var target = scene.getAsJsonObject("urpSettings");
+                    var diagnostic = target.deepCopy();
+                    diagnostic.addProperty("debugView", "normal");
+                    LucioraHarnessBridge.previewUrp(urpDefaults, diagnostic);
+                    LucioraHarnessBridge.previewUrp(urpDefaults, target);
+                    return;
+                }
             }
-            if ((controlsParticles() && !particlesPrepared) || !requiredSolidTerrainReady(client)) {
+            if (remainingSamples > 0 && --remainingSamples > 0) return;
+            if (scene.has("capturePeriod")) {
+                int period = scene.get("capturePeriod").getAsInt();
+                if (period <= 0 || period > 512 || scene.has("sampleFrames") || scene.has("strafe")) {
+                    throw new IllegalArgumentException("Continuous capture period requires 1 to 512 frames without a restart or strafe");
+                }
+                if (framesSinceCapture % period != 0) return;
+            }
+            // Start only after the usual warm-up. The last step lands on the
+            // reference camera while the previous frame still sees the foreground.
+            if (scene.has("strafe") && travelFrame < scene.getAsJsonObject("strafe").get("frames").getAsInt()) {
+                ++travelFrame;
                 return;
             }
             if (client.wireframe) {
@@ -811,6 +988,15 @@ public final class VisualValidation {
                 }
             }
             var result = new JsonObject();
+            if (scene.has("requiredPasses") || scene.has("forbiddenPasses")) {
+                if (!lucioraLoaded) throw new IllegalStateException("GPU pass assertions require Luciora");
+                // Enable timestamps for the next rendered frame only, after all setup is complete.
+                if (!sampleGpu) {
+                    sampleGpu = true;
+                    return;
+                }
+                verifyGpuPasses(result);
+            }
             String name = scene.get("name").getAsString();
             result.addProperty("name", name);
             if (scene.has("waterVisionTicks")) {
@@ -855,6 +1041,7 @@ public final class VisualValidation {
                                        light.blockLightTint.x(), light.blockLightTint.y(), light.blockLightTint.z()}));
             var completed = new CompletableFuture<Void>();
             work = completed;
+            framesSinceCapture = 0;
             phase = "capturing";
             Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> Util.ioPool().execute(() -> {
                 try (image) {

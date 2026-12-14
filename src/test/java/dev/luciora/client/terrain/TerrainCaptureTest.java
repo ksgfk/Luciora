@@ -8,10 +8,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.luciora.bridge.NativeFrameBuffer;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -23,6 +25,25 @@ class TerrainCaptureTest {
     private static SectionPayload mesh() {
         return new SectionPayload(TerrainCapture.epoch(), new MeshPayload(TerrainCapture.epoch(), ByteBuffer.allocate(112)));
     }
+    @Test
+    void cutoutCoverageAndCompanionsAccumulateAcrossTheWholeMesh() {
+        int base = NativeFrameBuffer.LAYOUT_FLAG_INTRINSIC;
+        int filters = NativeFrameBuffer.LAYOUT_FLAG_HAS_FILTERS;
+        int blockers = NativeFrameBuffer.LAYOUT_FLAG_HAS_BLOCKERS;
+        for (int id : new int[] {16, 17, 24, 25})
+            assertEquals(base | filters, TerrainMaterials.includeMaterial(base, id | 2048, false));
+        assertEquals(base | blockers, TerrainMaterials.includeMaterial(base, 8, false));
+        int mixed = TerrainMaterials.includeMaterial(base | filters, 5 | 1 << 16, false);
+        assertEquals(filters | blockers, mixed);
+        assertEquals(mixed, TerrainMaterials.includeMaterial(mixed, 17, false));
+        assertEquals(filters, TerrainMaterials.includeMaterial(base, 16 | 1 << 17, false));
+        for (int id : new int[]{1, 10, 12, 12 | 256, 13, 23})
+            assertEquals(base | filters, TerrainMaterials.includeMaterial(base, id, true));
+        int dark = TerrainMaterials.includeMaterial(base, 12 | 512 | 2048, true);
+        assertEquals(base | blockers, dark);
+        assertEquals(filters | blockers, TerrainMaterials.includeMaterial(dark, 1 | 1 << 16, true));
+    }
+
     @Test
     void preservesTwoSectionFacesSharingOneBakedQuad() {
         int faceBytes = 32, quadBytes = 128;
@@ -41,8 +62,9 @@ class TerrainCaptureTest {
             packed.putFloat(at, corner & 1).putFloat(at + 4, corner >>> 1).putFloat(at + 8, 0.5f);
             packed.putFloat(at + 12, 0.125f * corner).putFloat(at + 16, 1.0f);
         }
-        var mesh = MeshPayload.fromSection(TerrainCapture.epoch(), packed, 8, faceBytes, quadBytes, 2);
+        var mesh = MeshPayload.fromSection(TerrainCapture.epoch(), packed, 8, faceBytes, quadBytes, 2, NativeFrameBuffer.LAYOUT_FLAG_INTRINSIC);
         try {
+            assertTrue((mesh.layoutFlags & NativeFrameBuffer.LAYOUT_FLAG_INTRINSIC) != 0);
             assertEquals(packed, mesh.directVertices());
             assertEquals(192, mesh.vertexBytes());
             assertEquals(0, mesh.uploadLayout().minBounds[0]);
@@ -121,6 +143,102 @@ class TerrainCaptureTest {
         assertTrue(TerrainCapture.refreshDirty(TerrainCapture.epoch()));
         assertEquals(128, buffer.uploadCandidates.size());
     }
+    @Test
+    void casterShellsCoverTheCubeOnceAndRespectEveryIntegerRadius() {
+        int radius = 14;
+        int[] order = ShadowSections.orderedOffsets(radius);
+        assertEquals(29 * 29 * 29, order.length);
+        var seen = new BitSet();
+        int prior = -1;
+        for (int offset : order) {
+            int xyz = offset;
+            assertFalse(seen.get(xyz));
+            seen.set(xyz);
+            int x = (xyz & 63) - radius, y = ((xyz >> 6) & 63) - radius, z = (xyz >> 12) - radius;
+            assertTrue(Math.max(Math.abs(x), Math.max(Math.abs(y), Math.abs(z))) <= radius);
+            int shell = (int)Math.ceil(Math.sqrt(x * x + y * y + z * z));
+            assertTrue(shell >= prior);
+            prior = shell;
+        }
+    }
+
+    @Test
+    void casterUnionCoversTheLightFacingDepthAtEveryAxis() {
+        int[] offsets = ShadowSections.reachableOffsets();
+        var seen = new BitSet();
+        int last = -1;
+        for (int value : offsets) {
+            assertFalse(seen.get(value));
+            seen.set(value);
+            int x = (value & 63) - 21;
+            int y = ((value >> 6) & 63) - 21;
+            int z = (value >> 12) - 21;
+            int shell = (int)Math.ceil(Math.sqrt(x * x + y * y + z * z));
+            assertTrue(shell >= last);
+            last = shell;
+        }
+        for (int z = -21; z <= 21; z++) {
+            for (int y = -21; y <= 21; y++) {
+                for (int x = -21; x <= 21; x++) {
+                    int value = (x + 21) | (y + 21) << 6 | (z + 21) << 12;
+                    assertEquals(ShadowSections.inShadowRange(x, y, z), seen.get(value));
+                    if (x * x + y * y + z * z <= 400) assertTrue(seen.get(value));
+                }
+            }
+        }
+        assertTrue(ShadowSections.inShadowRange(0, 15, -6));
+        assertTrue(ShadowSections.inShadowRange(-21, 0, 0));
+        assertFalse(ShadowSections.inShadowRange(21, 21, 0));
+        assertFalse(ShadowSections.inShadowRange(0, 0, 22));
+    }
+
+    @Test
+    void offscreenPublicationsInvalidateOnlyTheAffectedCandidateSet() {
+        var index = new ShadowSections.CasterIndex(120000);
+        var current = new BitSet();
+        index.reset();
+        index.bind(99999, 0, true);
+        index.bind(0, 25875, false);
+        index.bind(256, 31012, true);
+        assertEquals(2, index.snapshot(current));
+        assertFalse(index.changed());
+        index.publish(99999, true);
+        index.publish(119999, true);
+        assertFalse(index.changed());
+        index.publish(99999, false);
+        index.publish(0, true);
+        assertTrue(index.changed());
+        assertEquals(0, current.nextSetBit(0));
+        assertEquals(31012, current.nextSetBit(1));
+        assertEquals(2, index.snapshot(current));
+        assertEquals(25875, current.nextSetBit(0));
+        assertEquals(31012, current.nextSetBit(25876));
+        index.reset();
+        index.bind(256, 3, true);
+        index.bind(99999, 1, false);
+        assertEquals(1, index.snapshot(current));
+        index.publish(0, false);
+        assertFalse(index.changed());
+        index.publish(99999, true);
+        assertTrue(index.changed());
+        assertEquals(2, index.snapshot(current));
+        assertEquals(1, current.nextSetBit(0));
+        assertEquals(3, current.nextSetBit(2));
+        assertEquals(-1, current.nextSetBit(4));
+    }
+
+    @Test
+    void sparseCasterCapturesKeepTheirReservationUntilShadowsAreReleased() {
+        var buffer = new TerrainCapture.Buffer();
+        buffer.ensureCapacity(23000);
+        buffer.casterCapacity = 23000;
+        for (int i = 0; i < 240; i++) buffer.trimIdle();
+        assertEquals(32768, buffer.payloads.length);
+        buffer.clear();
+        for (int i = 0; i < 120; i++) buffer.trimIdle();
+        assertEquals(1024, buffer.payloads.length);
+    }
+
     @Test
     void largeCandidateSetDeduplicatesAfterGrowthAndGenerationWrap() {
         var buffer = new TerrainCapture.Buffer();

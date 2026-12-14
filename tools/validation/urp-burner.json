@@ -1,0 +1,161 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 180.5,
+      "z": 0.5,
+      "pitch": 90,
+      "yaw": 0
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2,
+    "settleFrames": 84,
+    "waitForTerrainFade": true,
+    "clouds": "off",
+    "urpSettings": {
+      "antiAliasing": false,
+      "autoExposure": false,
+      "exposureEv": -1,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "lightShafts": 0,
+      "shadowResolution": 0,
+      "localShadows": 0,
+      "coloredShadows": false,
+      "contactShadows": false,
+      "terrainOcclusion": false,
+      "surfaceReflections": false,
+      "waterInteractions": false,
+      "waterReflections": false,
+      "waterRefraction": false,
+      "softParticles": false
+    },
+    "sampleFrames": 48
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "settleSeconds": 7,
+      "disableMobSpawning": true,
+      "discardEntities": true,
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "tick freeze",
+        "item replace entity @s weapon.mainhand with minecraft:air",
+        "fill -11 175 -9 11 184 9 minecraft:light_gray_concrete",
+        "fill -10 176 -8 10 183 8 minecraft:air",
+        "setblock 0 176 0 minecraft:furnace",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "cold"
+    },
+    {
+      "name": "north",
+      "commands": [
+        "setblock 0 176 0 minecraft:furnace[facing=north,lit=true]{lit_time_remaining:500,lit_total_time:500}",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "east",
+      "commands": [
+        "setblock 0 176 0 minecraft:furnace[facing=east,lit=true]{lit_time_remaining:500,lit_total_time:500}",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "south",
+      "commands": [
+        "setblock 0 176 0 minecraft:furnace[facing=south,lit=true]{lit_time_remaining:500,lit_total_time:500}",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "west",
+      "commands": [
+        "setblock 0 176 0 minecraft:furnace[facing=west,lit=true]{lit_time_remaining:500,lit_total_time:500}",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "blast",
+      "commands": [
+        "setblock 0 176 0 minecraft:blast_furnace[facing=north,lit=true]{lit_time_remaining:500,lit_total_time:500}",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "smoker",
+      "commands": [
+        "setblock 0 176 0 minecraft:smoker[facing=north,lit=true]{lit_time_remaining:500,lit_total_time:500}",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "again",
+      "commands": [
+        "setblock 0 176 0 minecraft:furnace[facing=north,lit=true]{lit_time_remaining:500,lit_total_time:500}",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "atlas",
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": -1,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "localShadows": 2,
+        "coloredShadows": false,
+        "contactShadows": false,
+        "terrainOcclusion": false,
+        "surfaceReflections": false,
+        "waterInteractions": false,
+        "waterReflections": false,
+        "waterRefraction": false,
+        "softParticles": false
+      }
+    },
+    {
+      "name": "sorted",
+      "oit": false
+    },
+    {
+      "name": "later",
+      "gameTime": 6019
+    },
+    {
+      "name": "off",
+      "commands": [
+        "setblock 0 176 0 minecraft:furnace",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "cleanup",
+      "commands": [
+        "fill -11 175 -9 11 184 9 minecraft:air",
+        "tick step 2t"
+      ]
+    }
+  ]
+}

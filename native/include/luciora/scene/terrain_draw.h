@@ -26,6 +26,9 @@ struct TerrainMeshLayout {
     bool FiniteBounds{};
     bool SourceOrdered{};
     bool CutoutFaces{};
+    bool Intrinsic{};
+    bool Filters{};
+    bool Blockers{};
     radray::array<uint16_t, 7> FaceQuads{};
 };
 

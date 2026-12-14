@@ -51,7 +51,21 @@ python tools/native.py package --input-jar "build/libs/luciora-<版本>.jar" `
 
 在视频设置的「HDR 设置…」中可以直接观察当前输出格式、系统白点和面板峰值。世界内打开该页会保留清晰的游戏背景。四项设置在后续呈现时生效，启动参数 `-Dluciora.presentation.<字段>=<值>` 可分别锁定对应控件。
 
+### URP 画质与实时预览
+
 URP 使用线性 Rec.709 渲染世界和第一人称手部。需要第三方模组自定义 GLSL 世界绘制时，请选择 Vanilla。URP 会跳过缺少对应原生材质 Pass 的绘制。
+
+[URP 数据契约与验证方法](doc/urp.md) 介绍地形材质、光照、流体、运动矢量和时域资源的布局，以及如何在同一存档上复测画质与帧耗时。
+
+在世界内打开视频设置中的 URP 选项，切换预设或拖动滑块即可预览。按住 **P** 临时隐藏面板，松开恢复。「完成」写入配置，「取消」还原打开面板时的参数。预设保留曝光、色调映射和光照强度。配置文件中的同名字段优先于预设，字段顺序不影响结果。
+
+| `preset` | 世界渲染比例 | 每级日月阴影边长 | 局部光源阴影上限 | 彩色透射阴影 |
+| --- | ---: | ---: | ---: | --- |
+| `high` | 75% | 1024 | 1 | 关 |
+| `ultra`（默认参数） | 100% | 1536 | 2 | 开 |
+| `cinematic` | 100% | 2048 | 4 | 开 |
+
+局部阴影数量限制的是立方体阴影图的分配。其余光源仍进入集群光照，近场遮挡还使用方块占据数据。日月阴影的四级半径分别为 18、44、96、192 格。主相机之外的区段在可见区段之后逐步准备，投影覆盖受客户端已加载区块和视距限制。
 
 在 `config/luciora.json` 中可以按以下方式降低世界分辨率，同时保留界面原生分辨率。
 
@@ -60,18 +74,30 @@ URP 使用线性 Rec.709 渲染世界和第一人称手部。需要第三方模�
   "renderPipeline": "luciora:urp",
   "worldRenderers": {
     "luciora:urp": {
+      "preset": "ultra",
       "renderScale": 0.67,
+      "sharpness": 0.48,
       "translucencyMode": "auto",
       "tonemapOperator": "agx",
+      "autoExposure": true,
       "exposureEv": 0
     }
   }
 }
 ```
 
-- `renderScale` 默认 `1.0`，取值范围为 `0.25` 至 `1.0`，同时缩放世界颜色和深度缓冲的宽高。
+- `renderScale` 同时缩放世界颜色和深度缓冲的宽高。界面提供 50%、67%、75%、85%、100%，配置文件兼容 `0.25` 至 `1.0`。默认开启 `antiAliasing` 与 `temporalAntiAliasing`。缩放时通过 TAAU 重建原生分辨率，`sharpness` 控制重建后的锐化强度，范围 0–1。关闭时域抗锯齿可改用空间抗锯齿。
+- `shadowResolution` 可取 `0`、`1024`、`1536`、`2048`。设为 0 会关闭阴影图。`localShadows` 可取 0–4。`coloredShadows`、`contactShadows` 和 `terrainOcclusion` 分别控制彩色透射、接触阴影和基于深度金字塔的地形遮挡剔除。
+- `ambientOcclusion`、`indirectLight`、`lightShafts`、`bloom` 分别调整环境光遮蔽、间接光、体积雾和泛光，默认 1，范围 0–2。设为 0 可关闭相应效果。曝光补偿及同一资源布局下的非零强度调整保留时域历史。
+- `surfaceReflections` 控制不透明表面的屏幕空间反射。`waterReflections` 控制水面场景反射，`waterRefraction` 独立控制水下景物折射，`waterInteractions` 控制运动引起的涟漪和尾迹。还可以分别开关 `softParticles`、`heatHaze`、`lensEffects`。这些开关默认开启。旧配置若只关闭了 `waterReflections`，升级后仍会折射。将这两项都设成 `false` 可同时关闭。
 - `translucencyMode` 默认 `"auto"`，跟随游戏的透明度设置。`"tiled_oit"` 使用分块顺序无关透明，`"sorted_forward"` 使用排序前向透明。
-- `tonemapOperator` 控制 SDR 色调映射，默认 `"agx"`，也支持 `"aces"` 和 `"neutral"`。`exposureEv` 默认 `0`，每增加 1 EV，世界亮度在映射前翻倍。HDR 亮度上限由面板峰值和场景纸白决定。
+- `tonemapOperator` 控制世界色调映射，默认 `"agx"`，也支持 `"aces"` 和 `"neutral"`。`autoExposure` 默认为 `true`，根据场景亮度直方图逐帧适应。`exposureEv` 默认 `0`，每增加 1 EV，世界亮度在映射前翻倍。AgX 和 ACES 在 HDR 下沿用 SDR 的中间调，并按峰值与纸白之比扩展高光。Neutral 保留线性中间调，按输出范围压缩高光。
+
+资源包可以在方块图集里为同名基础贴图提供 [LabPBR 1.3](https://shaderlabs.org/wiki/LabPBR_Material_Standard) 的 `_n` 和 `_s` 伴随贴图。两者可以单独存在，尺寸分别记录。材质诊断页可以检查法线方向、粗糙度和 F0。没有伴随贴图的网格使用内禀材质路径，保留方块状态、顶点遮蔽、天空光和方块光。
+
+`debugView` 默认 `"off"`。材质与几何视图有 `albedo`、`normal`、`roughnessF0`、`hiZ`、`waterMask`、`waterDepth`。光照视图有 `skyLight`、`blockLight`、`clusteredLights`、`shadows`、`gtao`、`bentNormal`、`ssgi`、`ssr`、`froxels`。时域视图有 `motionVectors`、`reactiveMask`。
+
+### 显示与截图
 
 HDR 输出保留 RGBA8 SDR 镜像，F2、全景图和 Tracy 都可读取。界面独立绘制并按界面亮度合成。打开暂停菜单时，先把 HUD 合入镜像供背景模糊读取，再绘制菜单。自定义 `luciora:output` 的 `OutputSizes` 以实际输出尺寸执行缩放，后续由内置呈现步骤处理显示编码。
 

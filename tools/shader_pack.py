@@ -213,6 +213,47 @@ URP_PHASES = {'luciora:urp_unlit': 'luciora:immediate',
               'luciora:urp_oit_bounds': 'luciora:oit_bounds',
               'luciora:urp_oit_transmittance': 'luciora:oit_transmittance',
               'luciora:urp_oit_accumulate': 'luciora:oit_accumulate'}
+WEATHER_PHASES = {key.replace('urp_', 'urp_weather_'): base for key, base in URP_PHASES.items() if base != 'luciora:immediate'}
+
+
+def verify_urp_lighting(lighting, interfaces):
+    lighting_modes = {
+        'sky', 'ripples', 'ggx_energy', 'transmittance', 'multi_scattering', 'sky_view', 'end_nebula', 'aerial',
+        'cloud_volume', 'cloud_extinction', 'sky_probe', 'prefilter_sky', 'shadow_caster', 'shadow_transmission',
+        'hi_z', 'occluders', 'occlusion', 'cluster_clear', 'cluster_build', 'local_lighting', 'froxel_light',
+        'froxel_integrate', 'reflections', 'scattering', 'integrate_light', 'heat', 'lens', 'motes', 'motion_motes',
+        'bubbles', 'motion_bubbles', 'temporal', 'taau', 'rcas', 'motion_snapshot', 'opaque_snapshot', 'diagnostic',
+        'histogram', 'exposure', 'bloom_down', 'bloom_up',
+    }
+    expected = {(f'luciora:{mode}', 0) for mode in lighting_modes}
+    if lighting.keys() != expected:
+        missing = sorted(expected - lighting.keys())
+        unexpected = sorted(lighting.keys() - expected)
+        raise ValueError(f'URP lighting pass mismatch, missing {missing}, unexpected {unexpected}')
+    specialized = {
+        'shadow_caster': {'STORAGE=PACKED', 'STORAGE=VERTICES'},
+        'sky': {'RETURN_PATH=BACKGROUND', 'RETURN_PATH=SUBMERGED'},
+        'local_lighting': {'RESOLVE=DIRECT', 'RESOLVE=DIRECT_CONTACT', 'RESOLVE=INDIRECT', 'RESOLVE=INDIRECT_CONTACT'},
+        'froxel_light': {'HISTORY=BLEND', 'HISTORY=BLEND_DEPTH', 'HISTORY=RESET', 'HISTORY=RESET_DEPTH'},
+        'lens': {'HEAT=OFF', 'HEAT=ON'},
+    }
+    for (mode, _), family in lighting.items():
+        variants, _ = interfaces[family]
+        expected = specialized.get(mode.removeprefix('luciora:'), {'Default'})
+        if variants.keys() != expected:
+            raise ValueError(f'URP variants for {mode} differ by {sorted(variants.keys() ^ expected)}')
+        for name, (_, lanes) in variants.items():
+            signatures = {(stages, frozenset(bindings), frozenset(pushes)) for stages, _, bindings, pushes in lanes}
+            if len(lanes) != 2 or len(signatures) != 1:
+                raise ValueError(f'URP DXIL and SPIR-V interfaces disagree for {mode} / {name}')
+            if mode in ('luciora:local_lighting', 'luciora:integrate_light'):
+                # Resolve the atmospheric path exactly once. A later
+                # indirect resolve consumes unattenuated surface radiance.
+                names = {b[0] for b in lanes[0][2]}
+                path = {'UrpAerialLut', 'UrpFogVolume'}
+                deferred = name.startswith('RESOLVE=INDIRECT')
+                if (names & path) != (set() if deferred else path):
+                    raise ValueError(f'Invalid URP eye path bindings for {mode} / {name}')
 
 
 def verify_srp_default(pack, catalog):
@@ -242,6 +283,8 @@ def verify_srp_default(pack, catalog):
     copy = shaders.get('luciora:urp_scene_color', {})
     if set(copy) != {('luciora:tonemap', 0), ('luciora:resolve_depth', 0)}:
         raise ValueError('Missing URP SceneColor transfer pass')
+    lighting = shaders.get('luciora:urp_lighting', {})
+    verify_urp_lighting(lighting, interfaces)
     world_shaders = {'luciora:entity_shadow': 'shadow', 'luciora:particle': 'particle', 'luciora:entity': 'entity'}
     world_modes = {name: set() for name in world_shaders}
     mapped_variants = set()
@@ -296,10 +339,12 @@ def verify_srp_default(pack, catalog):
     phases = {(mode, 0) for mode in ('luciora:vanilla_forward', 'luciora:oit_bounds', 'luciora:oit_transmittance', 'luciora:oit_accumulate')}
     for shader in ('luciora:text', 'luciora:item', 'luciora:block', 'luciora:primitive', 'luciora:sky_environment',
                    'luciora:clouds', 'luciora:strokes', 'luciora:terrain'):
-        expected = phases | {('luciora:immediate', 0)} if shader == 'luciora:text' else phases
+        expected = phases | {('luciora:immediate', 0)} if shader == 'luciora:text' else phases.copy()
         if shader == 'luciora:terrain':
             expected = {(mode, 1) for mode, _ in phases}
         expected |= {(urp, mask) for mode, mask in expected for urp, base in URP_PHASES.items() if mode == base}
+        if shader == 'luciora:block':
+            expected.add(('luciora:urp_shadow', 0))
         if set(shaders.get(shader, {})) != expected:
             raise ValueError(f'Incomplete vanilla pass coverage for {shader}')
     kernels = shaders.get('luciora:world_kernels', {})
@@ -310,8 +355,13 @@ def verify_srp_default(pack, catalog):
         if (family in pack.pairs) != (mode != 'luciora:integrate_depth'):
             raise ValueError(f'Incorrect pixel-local world kernel {mode}')
     for shader, passes in shaders.items():
-        if shader in ('luciora:output', 'luciora:urp_scene_color', 'luciora:world_kernels'):
+        if shader in ('luciora:output', 'luciora:urp_scene_color', 'luciora:urp_lighting', 'luciora:world_kernels'):
             continue
+        linear_phases = URP_PHASES
+        if shader == 'luciora:particle':
+            linear_phases = URP_PHASES | WEATHER_PHASES
+            if any((mode, 0) not in passes for mode in WEATHER_PHASES):
+                raise ValueError('Missing URP weather pass')
         for (mode, mask), family in passes.items():
             if shader == 'luciora:gui' and mode in ('luciora:hdr_crosshair_ui', 'luciora:hdr_vignette_ui'):
                 variants = dict(reflected_variants(pack.families[family]))
@@ -322,13 +372,49 @@ def verify_srp_default(pack, catalog):
                     if ('SceneColor' in names) != (mode == 'luciora:hdr_crosshair_ui'):
                         raise ValueError(f'Invalid GUI overlay reference in {mode}')
                 continue
-            if mode in URP_PHASES:
+            if mode in ('luciora:urp_water_forward', 'luciora:urp_water_bounds') and shader == 'luciora:packed_terrain' and mask in (1, 3):
+                source = 'luciora:urp_forward' if mode.endswith('_forward') else 'luciora:urp_oit_bounds'
+                variants = reflected_variants(pack.families[passes[source, mask]])
+                expected = {v for v, _ in variants if 'SURFACE=WATER' in v or 'SURFACE=TRANSLUCENT' in v}
+                if not expected or dict(reflected_variants(pack.families[family])).keys() != expected:
+                    raise ValueError(f'Invalid water coverage in {mode}')
+                continue
+            if mode in ('luciora:urp_geometry', 'luciora:urp_intrinsic') and shader == 'luciora:packed_terrain' and mask in (1, 3):
+                base = passes['luciora:urp_forward', mask]
+                expected = {v for v, _ in reflected_variants(pack.families[base])
+                            if 'SURFACE=SOLID' in v or 'SURFACE=CUTOUT' in v}
+                geometry = dict(reflected_variants(pack.families[family]))
+                if not expected or geometry.keys() != expected:
+                    raise ValueError(f'Incomplete URP geometry variants in {shader} / {mask}')
+                for lanes in geometry.values():
+                    for _, _, bindings, _ in lanes:
+                        if not {'LcPackedTerrain', 'PerView', 'Sampler0'} <= {name for name, _, _, _ in bindings}:
+                            raise ValueError('Missing packed URP geometry bindings')
+                continue
+            if mode == 'luciora:urp_velocity' and shader == 'luciora:entity':
+                base = passes['luciora:urp_shadow', mask]
+                variants = dict(reflected_variants(pack.families[family]))
+                if not variants or variants.keys() != dict(reflected_variants(pack.families[base])).keys():
+                    raise ValueError('Incomplete actor motion variants')
+                for variant, lanes in variants.items():
+                    for _, _, bindings, _ in lanes:
+                        parts = 'UrpParts' in {name for name, _, _, _ in bindings}
+                        if parts != ('GEOMETRY=INSTANCED' in variant):
+                            raise ValueError(f'Invalid pose history binding in {variant}')
+                continue
+            if mode == 'luciora:urp_shadow' and shader in ('luciora:entity', 'luciora:block'):
+                base = passes['luciora:vanilla_forward', mask]
+                casters = dict(reflected_variants(pack.families[family]))
+                if not casters or not casters.keys() <= dict(reflected_variants(pack.families[base])).keys():
+                    raise ValueError(f'Invalid URP shadow caster in {shader}')
+                continue
+            if mode in linear_phases:
                 for variant, lanes in reflected_variants(pack.families[family]):
                     for _, _, bindings, _ in lanes:
                         names = {name for name, _, _, _ in bindings}
                         if {'Projection', 'Fog'} & names or 'PerView' not in names:
                             raise ValueError(f'Expected space0 PerView in {shader} / {mode} / {variant}')
-                base = passes[URP_PHASES[mode], mask]
+                base = passes[linear_phases[mode], mask]
                 if dict(reflected_variants(pack.families[family])).keys() != dict(reflected_variants(pack.families[base])).keys():
                     raise ValueError(f'Incomplete linear world variants in {shader} / {mode}')
                 continue
@@ -411,7 +497,7 @@ def verify_default_catalogs(pack, origins, catalog):
         verify_srp_default(pack, catalog)
     except (KeyError, ValueError) as failure:
         raise ValueError(f'Shader pack and program catalog validation failed: {failure}. '
-                         'Run exportVanillaPipelines and tools/update_shader_catalog.py to refresh catalogs.') from failure
+                         'For stale vanilla mappings run exportVanillaPipelines and tools/update_shader_catalog.py.') from failure
 
 
 def build_shader_tool(root, radray, toolchain, parallel, clean):

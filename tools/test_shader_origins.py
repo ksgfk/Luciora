@@ -24,15 +24,25 @@ def write_marker_packs(directory, jar, toolchain):
             ('vanilla/shadow.hlsl', 'mcFoggedFragment(input, color)', f'mcFoggedFragment(input, color.{swizzle})'),
         ]:
             original = (ROOT / 'native/shaders' / name).read_text(encoding='utf-8')
-            line = 'return ' + expression + ';'
-            if original.count(line) != 1:
+            if original.count(expression) != 1:
                 raise ValueError(f'Could not select the marker output in {name}')
-            (sources / name).write_text(original.replace(line, f'return {marker};'), encoding='utf-8')
+            (sources / name).write_text(original.replace(expression, marker), encoding='utf-8')
         pack = directory / (swizzle + '.lcsp')
         subprocess.run([sys.executable, 'tools/shader_pack.py', 'build', '--toolchain', toolchain,
                         '--shader-root', sources, '--output', pack, *descriptors],
                        cwd=ROOT, check=True)
         jar.write(pack, 'fixtures/' + pack.name)
+
+
+def write_probe_classes(jar, name):
+    classes = ROOT / 'build/classes/java/test'
+    for path in (name.replace('.', '/'), 'dev/luciora/client/renderpearl/ShadowReloadProbe',
+                 'dev/luciora/client/pipeline/WorldOitCollector', 'dev/luciora/bridge/TestPipelines',
+                 'dev/luciora/bridge/TestRenderTarget', 'dev/luciora/bridge/TextureReadbacks'):
+        top = classes / (path + '.class')
+        jar.write(top, top.relative_to(classes).as_posix())
+        for nested in sorted(top.parent.glob(top.stem + '$*.class')):
+            jar.write(nested, nested.relative_to(classes).as_posix())
 
 
 def run(spec, fixture, directory, backend, configuration):
@@ -56,7 +66,7 @@ def run(spec, fixture, directory, backend, configuration):
     print(f'{backend}: shadow routes and pixels passed for default, blue ZIP, green ZIP and restored resources', flush=True)
 
 
-if __name__ == '__main__':
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--configuration', choices=['Debug', 'Release'], default='Release')
     parser.add_argument('--backends', choices=supported_backends(), nargs='+', default=supported_backends())
@@ -69,14 +79,15 @@ if __name__ == '__main__':
     directory = Path(tempfile.mkdtemp(prefix='shader-origins-', dir=root))
     print(f'Game reports: {directory}', flush=True)
     name = 'dev.luciora.client.renderpearl.ShaderOriginsGameProbe'
-    path = name.replace('.', '/') + '.class'
     fixture = directory / 'origin-probe.jar'
     with zipfile.ZipFile(fixture, 'w') as jar:
-        jar.write(ROOT / 'build/classes/java/test' / path, path)
-        probe = 'dev/luciora/client/renderpearl/ShadowReloadProbe.class'
-        jar.write(ROOT / 'build/classes/java/test' / probe, probe)
+        write_probe_classes(jar, name)
         write_marker_packs(directory, jar, spec['nativeToolchain'])
         jar.writestr('fabric.mod.json', json.dumps({'schemaVersion': 1, 'id': 'luciora-origin-test',
             'version': '1', 'environment': 'client', 'entrypoints': {'client': [name]}}))
     for backend in args.backends:
         run(spec, fixture, directory, backend, args.configuration)
+
+
+if __name__ == '__main__':
+    main()

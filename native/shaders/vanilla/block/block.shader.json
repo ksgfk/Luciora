@@ -28,6 +28,12 @@
       "minecraftField": "required:minecraft:pipeline/oit_accumulate_block_translucent"
     },
     {
+      "lightMode": "luciora:urp_shadow",
+      "pushConstants": ["Project"],
+      "source": "urp/block_shadow.hlsl",
+      "state": {"cull": "none", "depthTest": "greater", "depthWrite": true, "attachments": []}
+    },
+    {
       "lightMode": "luciora:urp_forward",
       "source": "vanilla/block/forward.hlsl",
       "srgbTextures": [

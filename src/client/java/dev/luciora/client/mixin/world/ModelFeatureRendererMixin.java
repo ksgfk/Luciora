@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.world.ModelFastTrack;
+import dev.luciora.client.world.PartMotion;
 import dev.luciora.client.world.WorldModelCaptureScope;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.Model;
@@ -13,6 +14,8 @@ import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
 import net.minecraft.client.renderer.oit.OitStage;
 import net.minecraft.client.renderer.rendertype.PreparedRenderType;
 import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.palette.PalettedTextureManager;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -35,7 +38,8 @@ abstract class ModelFeatureRendererMixin {
             return;
         if (!(RenderSystem.getDevice() instanceof LucioraGpuDevice device))
             return;
-        if (submit.sheetedDecalPose() != null || submit.uvMapping() != null)
+        if (submit.sheetedDecalPose() != null || submit.uvMapping() != null &&
+                (!PartMotion.active() || !(submit.uvMapping() instanceof TextureAtlasSprite) && !(submit.uvMapping() instanceof PalettedTextureManager.Handle)))
             return;
         RenderType renderType = submit.renderType();
         if (renderType.format() != DefaultVertexFormat.ENTITY || renderType.primitiveTopology() != PrimitiveTopology.QUADS)
@@ -53,7 +57,8 @@ abstract class ModelFeatureRendererMixin {
         }
 
         this.poseStack.last().set(submit.pose());
-        luciora$sink.begin(device, group, renderType, prepared);
+        PartMotion.prepare(submit, submit.uvMapping());
+        luciora$sink.begin(device, group, renderType, prepared, submit.uvMapping());
         ModelFastTrack.beginCapture(luciora$sink);
         try {
             Model<? super S> model = submit.model();

@@ -1,0 +1,133 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 176,
+      "z": -12,
+      "pitch": 0,
+      "yaw": 0
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2,
+    "settleFrames": 84,
+    "waitForTerrainFade": true,
+    "clouds": "off",
+    "urpSettings": {
+      "antiAliasing": false,
+      "autoExposure": false,
+      "exposureEv": 0,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "lightShafts": 0,
+      "shadowResolution": 0,
+      "localShadows": 0,
+      "coloredShadows": false,
+      "contactShadows": false,
+      "terrainOcclusion": false,
+      "surfaceReflections": false,
+      "waterInteractions": false,
+      "waterReflections": false,
+      "waterRefraction": false,
+      "softParticles": false
+    }
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "settleSeconds": 7,
+      "disableMobSpawning": true,
+      "discardEntities": true,
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "tick freeze",
+        "item replace entity @s weapon.mainhand with minecraft:air",
+        "fillbiome -16 162 -12 15 193 12 minecraft:warm_ocean",
+        "fill -14 165 -13 14 194 6 minecraft:black_concrete",
+        "fill -14 165 -13 14 194 1 minecraft:air",
+        "fill -14 165 0 14 183 0 minecraft:water[level=8]",
+        "tick step 1t"
+      ]
+    },
+    {
+      "name": "low",
+      "sampleFrames": 48,
+      "gameTime": 6000
+    },
+    {
+      "name": "one",
+      "sampleFrames": 48,
+      "gameTime": 6001
+    },
+    {
+      "name": "two",
+      "sampleFrames": 48,
+      "gameTime": 6002
+    },
+    {
+      "name": "half",
+      "sampleFrames": 48,
+      "gameTime": 6000,
+      "partialTick": 0.5
+    },
+    {
+      "name": "sorted",
+      "sampleFrames": 48,
+      "gameTime": 6000,
+      "oit": false
+    },
+    {
+      "name": "high",
+      "sampleFrames": 48,
+      "gameTime": 6000,
+      "commands": [
+        "fill -14 184 0 14 190 0 minecraft:water[level=8]",
+        "tick step 1t"
+      ]
+    },
+    {
+      "name": "high-one",
+      "sampleFrames": 48,
+      "gameTime": 6001
+    },
+    {
+      "name": "split",
+      "sampleFrames": 48,
+      "gameTime": 6000,
+      "commands": [
+        "fill -14 184 0 -1 190 0 minecraft:air",
+        "tick step 1t"
+      ]
+    },
+    {
+      "name": "short",
+      "sampleFrames": 48,
+      "gameTime": 6000,
+      "commands": [
+        "fill 0 184 0 14 190 0 minecraft:air",
+        "tick step 1t"
+      ]
+    },
+    {
+      "name": "cleanup",
+      "sampleFrames": 48,
+      "gameTime": 6000,
+      "commands": [
+        "fill -14 165 -13 14 194 6 minecraft:air",
+        "tick step 1t"
+      ]
+    }
+  ]
+}

@@ -25,7 +25,12 @@ public:
 
     bool Accepts(const RasterPassTargets& targets) const noexcept;
     ImmediatePipeline* SelectVanillaPass(lc_world_draw_origin origin);
-    ImmediatePipeline* SelectUrpPass();
+    ImmediatePipeline* SelectUrpPass(bool weather = false);
+    ImmediatePipeline* SelectShadowCaster();
+    ImmediatePipeline* SelectVelocity();
+    ImmediatePipeline* SelectWaterCoverage();
+    bool IsWaterCoverage() const noexcept;
+    ImmediatePipeline* SelectGeometryPass(bool intrinsic = false);
     radray::gpu::GraphicsPipelineState* Resolve(radray::gpu::TextureFormat depthFormat, const RasterPassTargets& targets, bool compactTerrain = false);
 
     ImmediatePipeline* SelectStage(const RasterPassTargets& targets);

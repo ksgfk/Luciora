@@ -76,13 +76,15 @@ bool BuildPreanalyzedTerrainMeshLayout(
     lc_material_mode layer,
     TerrainMeshLayout& layout) {
     const bool ordered = (source.flags & LC_TERRAIN_LAYOUT_ORDERED_RANGES) != 0;
-    const uint32_t faces = source.flags >> 8;
+    const uint32_t faces = (source.flags & ~LC_TERRAIN_LAYOUT_INTRINSIC) >> 8;
+    const uint32_t coverage = source.flags & (LC_TERRAIN_LAYOUT_HAS_FILTERS | LC_TERRAIN_LAYOUT_HAS_BLOCKERS);
     const bool packed = (source.flags & LC_TERRAIN_LAYOUT_PACKED) != 0;
     if ((ordered && ((layer != LC_MATERIAL_CUTOUT && !(packed && layer == LC_MATERIAL_OPAQUE)) || (faces >> 21))) || (!ordered && faces) ||
         ((source.flags & LC_TERRAIN_LAYOUT_COMPACT_POSITION) && layer == LC_MATERIAL_TRANSLUCENT) || layer > LC_MATERIAL_TRANSLUCENT || vertexCount % 4 || vertexCount > 1048576 ||
         (packed ? (source.packed_bytes < uint64_t(vertexCount) * 8 || (source.packed_bytes - vertexCount * 8) % 128 ||
-                   source.flags & LC_TERRAIN_LAYOUT_COMPACT_POSITION) : source.packed_bytes != 0) ||
-        ((source.flags & 255u) & ~(LC_TERRAIN_LAYOUT_PACKED | LC_TERRAIN_LAYOUT_FINITE_BOUNDS | LC_TERRAIN_LAYOUT_WIREFRAME_GROUPS | LC_TERRAIN_LAYOUT_ORDERED_RANGES | LC_TERRAIN_LAYOUT_COMPACT_POSITION | LC_TERRAIN_LAYOUT_CUTOUT_FACES))) {
+                   source.flags & LC_TERRAIN_LAYOUT_COMPACT_POSITION)
+                : source.packed_bytes != 0) ||
+        (coverage && (layer == LC_MATERIAL_OPAQUE || !packed)) || (!packed && (source.flags & LC_TERRAIN_LAYOUT_INTRINSIC))) {
         RADRAY_ERR_LOG("Invalid preanalyzed terrain mesh layout header");
         return false;
     }
@@ -103,6 +105,9 @@ bool BuildPreanalyzedTerrainMeshLayout(
     layout.VertexCount = vertexCount;
     layout.Layer = layer;
     layout.SourceOrdered = ordered;
+    layout.Intrinsic = (source.flags & LC_TERRAIN_LAYOUT_INTRINSIC) != 0;
+    layout.Filters = packed && layer != LC_MATERIAL_OPAQUE && (!coverage || (coverage & LC_TERRAIN_LAYOUT_HAS_FILTERS));
+    layout.Blockers = coverage ? (coverage & LC_TERRAIN_LAYOUT_HAS_BLOCKERS) != 0 : layer != LC_MATERIAL_TRANSLUCENT;
     layout.Minimum.fill(std::numeric_limits<double>::infinity());
     layout.Maximum.fill(-std::numeric_limits<double>::infinity());
     const bool finiteFlag = (source.flags & LC_TERRAIN_LAYOUT_FINITE_BOUNDS) != 0;

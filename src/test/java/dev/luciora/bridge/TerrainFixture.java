@@ -29,7 +29,7 @@ final class TerrainFixture extends NativeRenderer.Frame {
         try {
             long bytes = 0;
             for (var mesh : meshes) {
-                var payload = mesh.packed ? MeshPayload.fromSection(epoch, ByteBuffer.wrap(mesh.vertices), mesh.vertexCount, 32, 128, mesh.layer)
+                var payload = mesh.packed ? MeshPayload.fromSection(epoch, ByteBuffer.wrap(mesh.vertices), mesh.vertexCount, 32, 128, mesh.layer, 0)
                                           : new MeshPayload(epoch, ByteBuffer.wrap(mesh.vertices), mesh.layer, compactPositions);
                 payloads.add(payload);
                 if (payload.vertexCount != mesh.vertexCount)

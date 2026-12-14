@@ -1,6 +1,7 @@
 package dev.luciora.harness.benchmark;
 
 import com.google.gson.JsonObject;
+import dev.luciora.harness.LucioraHarnessBridge;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
@@ -9,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.TreeMap;
 import java.util.function.IntToLongFunction;
 /** Chunked storage for opt-in sampling; sorting and file output happen after the measured route. */
 final class BenchmarkMeasurements {
@@ -50,6 +52,8 @@ final class BenchmarkMeasurements {
 
     private final Column[] frames = new Column[COLUMNS.length];
     private final Column gpu;
+    private final Column completeGpu;
+    private final TreeMap<String, Column> passes = new TreeMap<>();
     private static final String[] SLOT_COLUMNS = {"frame", "sequence", "slot", "linearInitialBytes", "linearOverflowCalls",
                                                   "linearOverflowBytes", "scratchGrowthCalls", "scratchGrowthBytes", "stagingUsedBytes", "stagingCapacityBytes", "dynamicUsedBytes", "dynamicCapacityBytes"};
     private static final int SLOT_ROWS = 1024;
@@ -71,6 +75,7 @@ final class BenchmarkMeasurements {
     BenchmarkMeasurements(int capacity) {
         Arrays.setAll(frames, i -> new Column(capacity, i == DRIVER_PC || i == DRIVER_QUEUE ? -1 : 0));
         gpu = new Column(capacity);
+        completeGpu = new Column(capacity);
     }
     void frame(long elapsed, long interval, long wall, long cpu, long[] nativeTimes, long inputSample) {
         if (frameCount == gpu.capacity)
@@ -108,10 +113,16 @@ final class BenchmarkMeasurements {
         complete(row);
     }
     private void complete(FrameSamples row) {
-        if (row.row < frameCount && row.received == row.expected && !row.missingGpu)
+        if (row.row < frameCount && row.received == row.expected && !row.missingGpu) {
             gpu(row.gpu);
+            completeGpu.set(row.row, 1);
+        }
     }
     void batch(int row, MemorySegment record) {
+        LucioraHarnessBridge.readGpuPasses(record, (name, nanos) -> {
+            var column = passes.computeIfAbsent(name, key -> new Column(gpu.capacity, -1));
+            column.set(row, Math.addExact(Math.max(0, column.get(row)), nanos));
+        });
         for (int column = 6; column <= 19; ++column) {
             long value = record.get(ValueLayout.JAVA_LONG, 24L + (column - 6) * 8L);
             frames[column].set(row, column <= 16 ? Math.max(0, frames[column].get(row)) + value : value);
@@ -190,6 +201,27 @@ final class BenchmarkMeasurements {
             cpu += Math.max(0, frames[3].get(i));
         result.addProperty("coarseRenderThreadCpuTotalNs", cpu);
         result.add("gpuFrameNs", distribution(gpu::get, gpuCount, true));
+        if (!passes.isEmpty()) {
+            var timings = new JsonObject();
+            try (var writer = Files.newBufferedWriter(directory.resolve("gpu-passes.csv"))) {
+                writer.write("frame");
+                for (var entry : passes.entrySet()) {
+                    writer.write(",\"" + entry.getKey().replace("\"", "\"\"") + "\"");
+                    var column = entry.getValue();
+                    timings.add(entry.getKey(), distribution(i -> completeGpu.get(i) == 1 ? column.get(i) : -1, frameCount, true));
+                }
+                writer.newLine();
+                for (int row = 0; row < frameCount; ++row) {
+                    writer.write(Integer.toString(row));
+                    for (var column : passes.values()) {
+                        writer.write(',');
+                        writer.write(Long.toString(completeGpu.get(row) == 1 ? column.get(row) : -1));
+                    }
+                    writer.newLine();
+                }
+            }
+            result.add("gpuPassNs", timings);
+        }
         if (slotSamples > 0) {
             result.add("linearOverflowCallsPerBatch", distribution(i -> slotValue(i, 4), slotSamples, false));
             try (var writer = Files.newBufferedWriter(directory.resolve("frame-slot-memory.csv"))) {

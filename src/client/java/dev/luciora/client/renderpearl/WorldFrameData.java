@@ -6,10 +6,19 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import java.lang.foreign.MemorySegment;
 
 public interface WorldFrameData {
-    int BYTES = 368;
+    int BYTES = 624;
     int CLEAR = 1, SKY = 2, MAIN = 4, HAS_VIEW_MODEL = 8;
     int VIEW_MODEL_QUEUE = 730;
     void writeTo(MemorySegment destination);
+    default MemorySegment parts() {
+        return MemorySegment.NULL;
+    }
+    default MemorySegment volume() {
+        return MemorySegment.NULL;
+    }
+    default MemorySegment lights() {
+        return MemorySegment.NULL;
+    }
 
     /** RenderPearl validates the layout and input identity during collection. These views own no storage or native handles. */
     record StageView(String getLabel, GpuFormat getFormat, int width, int height) implements GpuTextureView, GpuTexture {

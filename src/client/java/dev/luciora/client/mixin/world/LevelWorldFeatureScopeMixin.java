@@ -14,10 +14,13 @@ import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import dev.luciora.client.pipeline.WorldFrameGraph;
 import dev.luciora.client.pipeline.WorldRenderQueue;
+import dev.luciora.client.pipeline.WorldEnvironment;
 import dev.luciora.client.pipeline.WorldViewState;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.terrain.TerrainCapture;
+import dev.luciora.client.world.PartMotion;
 import dev.luciora.client.world.WorldModelCaptureScope;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LevelTargetBundle;
@@ -32,7 +35,9 @@ import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(LevelRenderer.class)
 abstract class LevelWorldFeatureScopeMixin {
@@ -55,6 +60,15 @@ abstract class LevelWorldFeatureScopeMixin {
 
     @Shadow
     protected abstract boolean shouldRenderSky();
+
+    @Inject(method = "render", at = @At("HEAD"))
+    private void luciora$frame(CallbackInfo ci) {
+        if (RenderSystem.getDevice() instanceof LucioraGpuDevice device && device.supportsHdrPipeline())
+            PartMotion.frame(Minecraft.getInstance().level, device.nativeRenderer().urpMotion(),
+                             ((WorldEnvironment.Owner)levelRenderState).luciora$environment().handLights(), levelRenderState.cameraRenderState.pos);
+        else
+            PartMotion.frame(null, false, null, null);
+    }
 
     @WrapOperation(method = "render", at = @At(value = "NEW", target = "com/mojang/blaze3d/framegraph/FrameGraphBuilder"))
     private FrameGraphBuilder luciora$worldGraph(Operation<FrameGraphBuilder> original, @Local(argsOnly = true) CameraRenderState camera,
@@ -159,6 +173,7 @@ abstract class LevelWorldFeatureScopeMixin {
         try {
             return original.call(dispatcher, storage);
         } finally {
+            PartMotion.finish();
             WorldModelCaptureScope.exit();
         }
     }

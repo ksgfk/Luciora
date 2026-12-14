@@ -41,6 +41,26 @@ class SrpShaderPackTest(unittest.TestCase):
         self.assertEqual(self.data, rebuilt)
         self.check_native_reader(rebuilt, True)
 
+    def test_lighting_uses_matching_interfaces_and_one_eye_path(self):
+        resource = Path(__file__).resolve().parents[2] / 'src/client/resources' / SRP_PROGRAMS_PATH
+        catalog = resource.read_bytes()
+        pack = read_pack(self.data)
+        passes = next(entries for shader, _, entries in pack.shaders if shader == 'luciora:urp_lighting')
+        family = next(index for mode, _, index, _ in passes if mode == 'luciora:local_lighting')
+        variants = {v['Name']: v for v in pack.families[family]['Variants']}
+        direct = variants['RESOLVE=DIRECT']
+        indirect = variants['RESOLVE=INDIRECT']
+        direct['Name'] = 'STALE'
+        with self.assertRaisesRegex(ValueError, 'URP variants.*local_lighting'):
+            verify_srp_default(pack, catalog)
+        direct['Name'] = 'RESOLVE=DIRECT'
+        indirect['SPIRV'] = direct['SPIRV']
+        with self.assertRaisesRegex(ValueError, 'interfaces disagree.*local_lighting'):
+            verify_srp_default(pack, catalog)
+        indirect['DXIL'] = direct['DXIL']
+        with self.assertRaisesRegex(ValueError, 'eye path bindings.*local_lighting'):
+            verify_srp_default(pack, catalog)
+
     def test_pixel_local_pairs_preserve_variant_interfaces(self):
         self.assertEqual(3, U32.unpack_from(self.data, 4)[0])
         pack = read_pack(self.data)

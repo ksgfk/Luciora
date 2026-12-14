@@ -223,7 +223,16 @@ radray::RDGTextureHandle FrameTextureImports::Import(const lc_texture* texture, 
 radray::RDGBufferHandle FrameTextureImports::WorldViewBuffer(uint32_t width, uint32_t height, const lc_world_state* fallback) {
     const auto* camera = _view ? _view : fallback;
     if (!_viewBuffer.IsValid() && camera) {
-        auto* globals = _slot.Emplace<PerViewUniforms>(WorldViewGlobals::Build(*camera, width, height, _outputWidth, _outputHeight, _frameIndex, _previous));
+        auto* globals = _slot.Emplace<PerViewUniforms>(WorldViewGlobals::Build(*camera, width, height, _outputWidth, _outputHeight, _frameIndex, _previous, _temporal, &Lighting));
+        globals->FogStrength = Scene.FogStrength;
+        globals->ViewEffects = Scene.ViewEffects;
+        globals->LightCount = Scene.LightCount;
+        globals->ClusterWidth = Scene.ClusterWidth;
+        globals->ClusterHeight = Scene.ClusterHeight;
+        globals->PointEmitters = Scene.PointEmitters;
+        globals->PreviousSeconds = Scene.PreviousSeconds;
+        globals->PreviousStorm = Scene.PreviousStorm;
+        globals->PreviousOffset = Scene.PreviousOffset;
         _viewBuffer = FrameConstantBuffer(_graph, std::as_bytes(std::span{globals, 1}));
     }
     return _viewBuffer;
@@ -384,11 +393,16 @@ bool PrepareTextureUpload(const lc_texture& handle, const lc_texture_upload_desc
     return true;
 }
 
-void FrameTextureImports::SetWorldView(const lc_world_state* view, uint32_t outputWidth, uint32_t outputHeight, uint32_t frameIndex, const float* previous) {
+uint32_t FrameTextureImports::ViewFrame() const noexcept { return _frameIndex; }
+
+void FrameTextureImports::SetWorldView(const lc_world_state* view, uint32_t outputWidth, uint32_t outputHeight, uint32_t frameIndex, const float* previous, bool temporal, uint32_t shadowResolution) {
     _outputWidth = outputWidth;
     _outputHeight = outputHeight;
     _frameIndex = frameIndex;
     _previous = previous;
+    _temporal = temporal;
+    ShadowResolution = shadowResolution;
+    Lighting = view ? UrpLighting::Evaluate(*view, shadowResolution) : UrpLighting{};
     _view = view;
     _viewBuffer = {};
 }

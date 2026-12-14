@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <radray/logger.h>
 #include <luciora/scene/world_color.h>
 
@@ -44,21 +45,29 @@ std::optional<UrpTonemap> UrpTonemap::Create(radray::gpu::Device& device, SrpSha
 }
 
 bool UrpTonemap::Color(radray::RDGBuilder& graph, radray::Rect area, const KernelPass::Target& source, const KernelPass::Target& destination,
-                       const RendererConfig& config, bool load, radray::RDGTextureHandle display, float headroom) const {
+                       const RendererConfig& config, bool load, radray::RDGTextureHandle display, float headroom, bool graded, radray::RDGTextureHandle exposure) const {
     const auto target = Extent(graph, destination);
     const bool mirror = MirrorFormat(graph.GetTextureDescriptor(load ? source.Texture : destination.Texture)->Format);
-    const auto variant = display.IsValid() ? _dual : !mirror ? _copy
-                                                 : load      ? _decode
-                                                             : _encode;
+    auto variant = display.IsValid() ? _dual : !mirror ? _copy
+                                           : load      ? _decode
+                                                       : _encode;
+    const bool adaptive = exposure.IsValid() && (variant == _encode || variant == _dual);
+    if (adaptive) {
+        const auto shader = _color.FindVariant(display.IsValid() ? "TRANSFER=ADAPTIVE_DUAL" : "TRANSFER=ADAPTIVE");
+        if (!shader) return false;
+        variant = *shader;
+    }
     struct Constants {
         float InvWidth, InvHeight, Exposure, Headroom;
-        uint32_t Operator, Padding[3];
+        uint32_t Operator, Graded, AntiAliasing, Diagnostic;
     };
-    const Constants values{1.f / float(target.Width), 1.f / float(target.Height), std::exp2(config.ExposureEv), headroom, uint32_t(config.Tonemap), {}};
+    const Constants values{1.f / float(target.Width), 1.f / float(target.Height), std::exp2(config.ExposureEv), headroom, uint32_t(config.Tonemap),
+                           uint32_t(graded), uint32_t(graded && config.AntiAliasing && area.Width == target.Width && area.Height == target.Height), uint32_t(config.DebugView != UrpDebugView::Off)};
     const radray::array bindings{
         KernelPass::Binding{.Name = "SceneColor", .Texture = source.Texture, .View = {.Dim = radray::gpu::TextureDimension::Dim2DArray, .Range = source.Slice.ToSubresourceRange(radray::gpu::TextureAspect::Color)}},
-        KernelPass::Binding{.Name = "LinearClampSampler", .Sampler = _linear}};
-    auto pass = KernelPass::Create(_library, _color, variant, bindings, std::as_bytes(std::span{&values, 1}));
+        KernelPass::Binding{.Name = "LinearClampSampler", .Sampler = _linear},
+        KernelPass::Binding{.Name = "Exposure", .Texture = exposure}};
+    auto pass = KernelPass::Create(_library, _color, variant, {bindings.data(), adaptive ? 3u : 2u}, std::as_bytes(std::span{&values, 1}));
     const radray::array outputs{destination, KernelPass::Target{.Texture = display, .Load = LoadAction::DontCare}};
     return pass && std::move(*pass).AddFullscreenRaster(graph, load ? "Urp.LoadColor" : "Urp.Tonemap", area, {outputs.data(), display.IsValid() ? 2u : 1u});
 }
@@ -72,8 +81,8 @@ bool UrpTonemap::Depth(radray::RDGBuilder& graph, radray::Rect area, const Kerne
     return pass && std::move(*pass).AddFullscreenRaster(graph, load ? "Urp.LoadDepth" : "Urp.ResolveDepth", area, {}, &destination);
 }
 
-UrpWorldRenderer::UrpWorldRenderer(Resources resources, const RendererConfig& config, UrpTonemap transfer)
-    : WorldRenderer(std::move(resources), config), _transfer(transfer) {}
+UrpWorldRenderer::UrpWorldRenderer(Resources resources, const RendererConfig& config, UrpTonemap transfer, UrpEffects effects)
+    : WorldRenderer(std::move(resources), config), _effects(std::move(effects)), _transfer(transfer) {}
 
 radray::unique_ptr<UrpWorldRenderer> UrpWorldRenderer::Create(radray::DeviceContext& device, SrpShaderLibrary& session, const RendererConfig& config) {
     auto resources = Resources::Create(device, session, true);
@@ -83,17 +92,12 @@ radray::unique_ptr<UrpWorldRenderer> UrpWorldRenderer::Create(radray::DeviceCont
         RADRAY_ERR_LOG("Missing URP color or depth transfer kernel");
         return {};
     }
-    const auto* linearMesh = resources->Mesh.get();
-    if (!linearMesh) return {};
-    const auto depth = radray::gpu::TextureFormat::D32_FLOAT;
-    const std::span colors{&kSceneFormat, 1};
-    for (uint32_t stage = Solid; stage <= Translucent; ++stage) {
-        if (!linearMesh->Pipeline(stage, false, false, colors, depth) ||
-            (stage <= Cutout && !linearMesh->Pipeline(stage, false, true, colors, depth))) return {};
+    auto effects = UrpEffects::Create(device.GetDevice(), *resources->Library);
+    if (!effects) {
+        RADRAY_ERR_LOG("Missing URP lighting kernels");
+        return {};
     }
-    if (linearMesh->SupportsWireframe() && (!linearMesh->Pipeline(Solid, true, false, colors, depth) ||
-                                            !linearMesh->Pipeline(Solid, true, true, colors, depth))) return {};
-    return radray::unique_ptr<UrpWorldRenderer>(new UrpWorldRenderer(std::move(*resources), config, *transfer));
+    return radray::unique_ptr<UrpWorldRenderer>(new UrpWorldRenderer(std::move(*resources), config, *transfer, std::move(*effects)));
 }
 
 std::string_view UrpWorldRenderer::Id() const noexcept { return "luciora:urp"; }
@@ -110,15 +114,21 @@ bool UrpWorldRenderer::RecordWorld(radray::RDGBuilder& graph, FrameTextureImport
     const auto outHeight = std::max(1u, output->Desc.Height >> frame.color.mip);
     if (outWidth != std::max(1u, depth->Desc.Width >> frame.depth.mip) || outHeight != std::max(1u, depth->Desc.Height >> frame.depth.mip)) return false;
     const auto scaled = [&](uint32_t size) { return std::max(1u, uint32_t(std::lround(double(size) * config.RenderScale))); };
-    const auto width = scaled(outWidth), height = scaled(outHeight);
+    const bool clear = frame.flags & LC_WORLD_CLEAR;
+    const bool full = frame.area.width == outWidth && frame.area.height == outHeight;
+    const bool primary = full && !frame.color.mip && !frame.color.layer;
+    const bool continued = primary && !clear && resources.Output.Mirror == output && resources.Output.Scene.IsValid();
+    const bool wireframe = frame.view && (frame.view->flags & LC_WORLD_VIEW_WIREFRAME);
+    const auto prior = continued ? graph.GetTextureDescriptor(resources.Output.Scene) : std::nullopt;
+    if (continued && !prior) return false;
+    const auto width = prior ? prior->Width : wireframe ? outWidth
+                                                        : scaled(outWidth);
+    const auto height = prior ? prior->Height : wireframe ? outHeight
+                                                          : scaled(outHeight);
     const auto rect = WorldDraws::ScaleRect(frame.area, outWidth, outHeight, width, height);
     if (!rect.width || !rect.height) return true;
     const radray::Rect renderArea{rect.x, rect.y, rect.width, rect.height};
     const radray::Rect outputArea{frame.area.x, frame.area.y, frame.area.width, frame.area.height};
-    const bool full = outputArea.Width == outWidth && outputArea.Height == outHeight;
-    const bool clear = frame.flags & LC_WORLD_CLEAR;
-    const bool primary = full && !frame.color.mip && !frame.color.layer;
-    const bool continued = primary && !clear && resources.Output.Mirror == output && resources.Output.Scene.IsValid();
     auto external = [&](const lc_world_target& view, bool discard) {
         const bool single = view.texture->Desc.MipLevels == 1 && view.texture->Desc.ArrayLayers == 1;
         return KernelPass::Target{.Texture = imports.Import(view.texture, discard && single && full),
@@ -136,8 +146,8 @@ bool UrpWorldRenderer::RecordWorld(radray::RDGBuilder& graph, FrameTextureImport
     sceneDepth.Descriptor.Format = TextureFormat::D32_FLOAT;
     sceneDepth.Descriptor.Usage = TextureUse::DepthStencilWrite | TextureUse::DepthStencilRead | TextureUse::Resource;
     sceneDepth.Handle = graph.CreateTexture(sceneDepth.Descriptor);
-    const KernelPass::Target scene{.Texture = color.Handle, .Load = LoadAction::DontCare};
-    const KernelPass::Target z{.Texture = sceneDepth.Handle, .Load = LoadAction::DontCare};
+    KernelPass::Target scene{.Texture = color.Handle, .Load = LoadAction::DontCare};
+    KernelPass::Target z{.Texture = sceneDepth.Handle, .Load = LoadAction::DontCare};
     const radray::Rect extent{0, 0, width, height};
     // Partial passes need valid neighbors for the reconstruction filter.
     if ((!clear || !full) && !continued && !_transfer.Color(graph, extent, mirror, scene, config, true)) return false;
@@ -153,7 +163,13 @@ bool UrpWorldRenderer::RecordWorld(radray::RDGBuilder& graph, FrameTextureImport
         view.border_tint = DecodeWorldArgb(view.border_tint);
         resources.View = &view;
     }
-    if (!RecordGeometry(graph, imports, input, resources, {.Local = &color}, {.Local = &sceneDepth}, renderArea)) return false;
+    RasterPassPlan::Target result{.Local = &color};
+    RasterPassPlan::Target resultDepth{.Local = &sceneDepth};
+    if (!RecordGeometry(graph, imports, input, resources, result, resultDepth, renderArea, &_effects)) return false;
+    z.Texture = resultDepth.Local->Handle;
+    scene.Texture = result.Local->Handle;
+    auto presentation = config;
+    if (wireframe || continued || config.DebugView != UrpDebugView::Off || ((frame.flags & LC_WORLD_MAIN) && _effects.Resolved())) presentation.AntiAliasing = false;
     radray::RDGTextureHandle display;
     if (primary && output == resources.Presented) {
         auto hdr = color.Descriptor;
@@ -161,12 +177,13 @@ bool UrpWorldRenderer::RecordWorld(radray::RDGBuilder& graph, FrameTextureImport
         hdr.Height = outHeight;
         display = graph.CreateTexture(hdr);
     }
-    if (!_transfer.Color(graph, outputArea, scene, mirror, config, false, display, resources.Headroom) ||
+    const auto exposure = (frame.flags & LC_WORLD_MAIN) || continued ? resources.Output.Exposure : radray::RDGTextureHandle{};
+    if (!_transfer.Color(graph, outputArea, scene, mirror, presentation, false, display, resources.Headroom, frame.view && frame.view->environment, exposure) ||
         !_transfer.Depth(graph, outputArea, z, mainDepth, false)) return false;
     graph.MarkOutput(mirror.Texture);
     graph.MarkOutput(mainDepth.Texture);
     if (primary)
-        resources.Output = {output, color.Handle, display, {}};
+        resources.Output = {output, scene.Texture, display, {}, exposure};
     else
         resources.Output.Invalidate(output);
     return true;

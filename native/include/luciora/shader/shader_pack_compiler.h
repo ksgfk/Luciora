@@ -18,6 +18,8 @@ struct ShaderPackCompileInput {
     std::span<const ShaderSourceInput> Sources;
     std::span<const std::filesystem::path> IncludePaths;
     std::filesystem::path SourceRoot;
+    // Only the offline packer supplies extra compiler clients. Each client serializes its own exchanges.
+    std::span<const radray::unique_ptr<radray::shader::Client>> Workers{};
 };
 
 bool CompileShaderPack(const radray::shader::Client& compiler, const ShaderPackCompileInput& input, radray::vector<radray::byte>& output);

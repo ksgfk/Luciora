@@ -34,6 +34,13 @@
 #endif
 
 #include "common/mc_fog_oit.hlsli"
+#if defined(LUCIORA_URP) && LIGHTMAP && LIT
+#define URP_ACTOR
+#include "urp/surface.hlsli"
+#if GLINT
+#include "urp/glint.hlsli"
+#endif
+#endif
 #if LIT
 VK_BINDING(5, 2) cbuffer Lighting : register(b5, space2) { float4 Light0; float4 Light1; };
 #endif
@@ -54,7 +61,14 @@ VK_BINDING(12, 2) Texture2D<float4> GlintSampler : register(t12, space2);
 VK_BINDING(13, 2) SamplerState GlintSamplerState : register(s13, space2);
 #endif
 
+#if defined(LUCIORA_URP) && GEOMETRY == INSTANCED
+#include "urp/parts.hlsli"
+#endif
+
 struct EntityVertex {
+#if defined(LUCIORA_URP) && GEOMETRY == INSTANCED
+    VK_LOCATION(12) uint2 part : TEXCOORD12;
+#endif
 #if GEOMETRY == INSTANCED
     VK_LOCATION(0) float3 local : TEXCOORD0;
     VK_LOCATION(1) float2 uv : TEXCOORD1;
@@ -100,6 +114,13 @@ struct EntityPixel {
 #endif
 #if LIGHTMAP
     VK_LOCATION(4) float4 light : TEXCOORD3;
+#if defined(LUCIORA_URP) && LIT
+    VK_LOCATION(7) float2 rawLight : TEXCOORD6;
+    VK_LOCATION(8) float3 normal : TEXCOORD7;
+#if GEOMETRY == INSTANCED
+    VK_LOCATION(9) nointerpolation uint material : TEXCOORD8;
+#endif
+#endif
 #endif
 #if OVERLAY
     VK_LOCATION(5) float4 overlay : TEXCOORD4;
@@ -144,6 +165,19 @@ EntityPixel VSMain(EntityVertex input) {
 #endif
 #if LIGHTMAP
     output.light = Sampler2.SampleLevel(Sampler2State, mcLightmapUV(input.light), 0);
+#if defined(LUCIORA_URP) && LIT
+    output.rawLight = float2(input.light) / 240.0;
+#if GEOMETRY == INSTANCED
+    output.material = input.part.y >> 2;
+#endif
+    output.normal = mul((float3x3)InvViewRotation, mul((float3x3)ModelViewMat, normal));
+    if (WorldEnvironment != 0) {
+        output.base.color = mcWorldColor(input.color);
+#if PER_FACE
+        output.backColor = output.base.color;
+#endif
+    }
+#endif
 #endif
 #if OVERLAY
     output.overlay = Sampler1.Load(int3(input.overlay, 0));
@@ -151,7 +185,11 @@ EntityPixel VSMain(EntityVertex input) {
 #if STYLE == WIND || STYLE == SWIRL
     output.base.uv = mul(TextureMat, float4(input.uv, 0, 1)).xy;
 #else
+#if defined(LUCIORA_URP) && GEOMETRY == INSTANCED
+    output.base.uv = urpPartUV(input.part, input.uv);
+#else
     output.base.uv = input.uv;
+#endif
 #endif
 #if FULL_COLOR && GLINT
 #if FULL_COLOR && STYLE == CUTOUT_GLINT_SPECIAL
@@ -194,14 +232,60 @@ MC_PHASE_TARGET PSMain(EntityPixel input
     color.a = max(color.a, GlintAlpha);
 #endif
 #if OVERLAY
-    color.rgb = lerp(input.overlay.rgb, color.rgb, input.overlay.a);
+#if defined(URP_ACTOR)
+    if (!WorldEnvironment)
+#endif
+        color.rgb = lerp(input.overlay.rgb, color.rgb, input.overlay.a);
 #endif
 #if LIGHTMAP
-    color *= input.light;
+#if defined(LUCIORA_URP) && LIT
+    if (WorldEnvironment != 0) {
+        float3 p = urpPosition(input.base.position.xyz);
+        float3 n = urpSafeUnit(input.normal);
+#if PER_FACE
+        if (!front) n = -n;
+#endif
+        uint material = 0;
+#if GEOMETRY == INSTANCED
+        material = input.material;
+#endif
+#if STYLE == BANNER
+        material = URP_CLOTH;
+#endif
+        float exposed = (WorldFlags & LC_WORLD_HAND) ? saturate(Precipitation) : smoothstep(.94, 1, input.rawLight.y);
+        float wet = lerp(Wetness, Rainfall, .2) * exposed * saturate(.5 + .5 * n.y);
+        UrpSurface surface = urpIntrinsic(material, color.rgb, 1, wet);
+        float3 radiance = urpShade(surface, p, n, input.rawLight, input.light.rgb, 1);
+        if (material == URP_REDSTONE) radiance += color.rgb * color.r;
+#if OVERLAY
+        // Damage and white flashes tint a bounded fraction of the lit surface.
+        float luminance = dot(radiance, float3(.2126, .7152, .0722));
+        float3 flash = input.overlay.rgb * (1 + luminance / (1 + luminance));
+        radiance = lerp(flash, radiance, input.overlay.a);
+#endif
+        color.rgb = radiance;
+    } else
+#endif
+        color *= input.light;
 #endif
 #if FULL_COLOR && GLINT
-    float3 glint = GlintAlpha * GlintSampler.Sample(GlintSamplerState, input.glintUv).rgb;
-    color.rgb += glint * glint;
+    float3 mask = GlintSampler.Sample(GlintSamplerState, input.glintUv).rgb;
+#ifdef URP_ACTOR
+    if (WorldEnvironment)
+        color.rgb += urpGlint(mask, input.glintUv, urpPosition(input.base.position.xyz), urpSafeUnit(input.normal), GlintAlpha);
+    else
+#endif
+    {
+        float3 glint = GlintAlpha * mask;
+        color.rgb += glint * glint;
+    }
+#endif
+#if defined(LUCIORA_URP) && FULL_COLOR
+#if STYLE == EYES || STYLE == EYES_CUTOUT
+    if (WorldEnvironment) color.rgb *= 4;
+#elif STYLE == EMISSIVE_TWO_SIDED || STYLE == SWIRL || STYLE == BEAM
+    if (WorldEnvironment) color.rgb *= 2.5;
+#endif
 #endif
     return mcFoggedFragment(input.base, color);
 #endif

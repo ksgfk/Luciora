@@ -74,7 +74,7 @@ final class ShadowReloadProbe {
             var tape = device.currentBatch();
             readbacks.copy(device.nativeRenderer(), tape, new CommandTape.Region(image, 0, 0, 0, 0, 1, 1), shadowId);
             tape.blitMaterial(output, "luciora:output", "luciora:immediate", 0, "Default", List.of(new CommandTape.BlitTexture("SceneColor", red)),
-                              List.of(new CommandTape.BlitConstants("OutputParameters", new byte[16])));
+                              List.of(new CommandTape.BlitConstants("OutputParameters", new byte[3 * 4 * Integer.BYTES])));
             readbacks.copy(device.nativeRenderer(), tape, new CommandTape.Region(output, 0, 0, 0, 0, 1, 1), outputId);
         }
     }

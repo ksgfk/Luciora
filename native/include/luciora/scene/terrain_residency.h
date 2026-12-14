@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory_resource>
+#include <optional>
 #include <span>
 #include <type_traits>
 
@@ -120,6 +121,7 @@ struct TerrainMesh {
     uint8_t FilterDirections{};
     bool Active{};
     radray::vector<TerrainWireframe> Wireframes;
+    std::optional<lc_instance> ShadowOrigin;
 };
 static_assert(std::is_nothrow_destructible_v<TerrainMesh>);
 
@@ -171,6 +173,9 @@ public:
     uint64_t IndirectSize{};
     uint32_t RecordCount{};
     uint64_t SelectedGroups{};
+    // A layer may contain modded models outside [0,16]. Zero disables its occlusion tests.
+    float OcclusionExtent{8.f};
+    bool Intrinsic{true};
 
     void Clear() noexcept;
 };
@@ -266,6 +271,15 @@ struct TerrainFrame {
     radray::array<std::span<const uint32_t>, 3> OriginalQuads;
     const TerrainViewDrawData* Draws{};
     std::pmr::vector<GeometryUpload>* Geometry{};
+    struct ShadowCaster {
+        lc_instance Instance;
+        radray::IntrusivePtr<radray::GpuBuffer> Vertices;
+        uint32_t FirstVertex, VertexCount, Stride, Page;
+        bool Cutout, Translucent, Filters, Blockers;
+        radray::array<float, 3> Center, Extent;
+    };
+    std::span<const ShadowCaster> Casters;
+    QuadIndexBinding ShadowIndices;
     std::span<const lc_instance> Instances;
     radray::IntrusivePtr<radray::GpuBuffer> PersistentInstances;
     radray::array<radray::IntrusivePtr<radray::GpuBuffer>, 3> PersistentIndirect;
@@ -334,6 +348,8 @@ private:
                               const radray::array<int32_t, 3>& cameraBlock, const radray::array<double, 3>& eye, SlotUploads slot,
                               radray::vector<radray::gpu::DrawIndexedIndirectArguments>& args, uint64_t& uploadBytes);
     bool BuildLogicalInputs(uint32_t layer, SlotUploads slot, TerrainFrame& frame) const;
+    bool _shadowsActive{};
+    void GatherShadowCasters(SlotUploads slot, TerrainFrame& frame);
     struct RetiredTerrainAllocations {
         radray::vector<GeometryAllocation> Vertices;
         radray::vector<GeometryAllocation> Indices;

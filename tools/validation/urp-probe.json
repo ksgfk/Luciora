@@ -1,0 +1,97 @@
+{
+  "defaults": {
+    "camera": {"x": 0.5, "y": 181, "z": 1, "pitch": 60, "yaw": 180},
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 0,
+    "settleFrames": 90,
+    "clouds": "off",
+    "urpSettings": {
+      "antiAliasing": false,
+      "autoExposure": false,
+      "exposureEv": -0.25,
+      "lightShafts": 0,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "localShadows": 0,
+      "shadowResolution": 0,
+      "contactShadows": false,
+      "coloredShadows": false,
+      "surfaceReflections": true,
+      "terrainOcclusion": false,
+      "waterInteractions": false,
+      "waterRefraction": false,
+      "waterReflections": false,
+      "debugView": "ssr"
+    },
+    "waitForTerrainFade": true
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "disableMobSpawning": true,
+      "discardEntities": true,
+      "settleSeconds": 7,
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "tick freeze",
+        "fill -30 175 -32 30 177 26 minecraft:stone",
+        "fill -30 177 -32 30 177 26 minecraft:air",
+        "fill -30 176 -32 30 176 26 minecraft:blue_ice",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "disabled",
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": -0.25, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 0, "contactShadows": false,
+        "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false, "debugView": "off"
+      },
+      "forbiddenPasses": ["Urp.SkyProbe", "Urp.PrefilterSky", "Urp.GlossyReflections"]
+    },
+    {
+      "name": "ice",
+      "requiredPasses": ["Urp.SkyProbe", "Urp.PrefilterSky", "Urp.GlossyReflections"]
+    },
+    {
+      "name": "ice-cloud",
+      "clouds": "fancy",
+      "requiredPasses": ["Urp.SkyProbe", "Urp.PrefilterSky", "Urp.GlossyReflections"]
+    },
+    {
+      "name": "slate-cloud",
+      "clouds": "fancy",
+      "commands": ["fill -30 176 -32 30 176 26 minecraft:polished_deepslate", "tick step 4t"],
+      "requiredPasses": ["Urp.SkyProbe", "Urp.PrefilterSky", "Urp.GlossyReflections"]
+    },
+    {
+      "name": "slate",
+      "requiredPasses": ["Urp.SkyProbe", "Urp.PrefilterSky", "Urp.GlossyReflections"]
+    },
+    {
+      "name": "evening",
+      "gameTime": 10800,
+      "requiredPasses": ["Urp.SkyProbe", "Urp.PrefilterSky", "Urp.GlossyReflections"]
+    },
+    {
+      "name": "ice-return",
+      "commands": ["fill -30 176 -32 30 176 26 minecraft:blue_ice", "tick step 4t"],
+      "requiredPasses": ["Urp.SkyProbe", "Urp.PrefilterSky", "Urp.GlossyReflections"]
+    },
+    {"name": "cleanup", "commands": ["fill -30 175 -32 30 177 26 minecraft:air", "tick step 4t"]}
+  ]
+}

@@ -1,0 +1,217 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0,
+      "y": 181,
+      "z": 0,
+      "yaw": 0,
+      "pitch": 27
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 3,
+    "settleFrames": 64,
+    "clouds": "off",
+    "urpSettings": {
+      "autoExposure": false,
+      "exposureEv": 1,
+      "waterReflections": false,
+      "softParticles": false,
+      "temporalAntiAliasing": false,
+      "antiAliasing": false
+    }
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "settleSeconds": 7,
+      "discardEntities": true,
+      "disableMobSpawning": true,
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "fill -18 177 -15 18 194 22 minecraft:stone",
+        "fill -18 179 -15 18 194 22 minecraft:air",
+        "fill -18 177 -15 18 178 22 minecraft:white_concrete",
+        "fill -5 190 -3 4 190 -1 minecraft:oak_leaves[persistent=true]",
+        "tick freeze"
+      ]
+    },
+    {
+      "name": "canopy",
+      "commands": [
+        "tick step 2t",
+        "tick step 3t"
+      ],
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": 1,
+        "waterReflections": false,
+        "softParticles": false,
+        "temporalAntiAliasing": false,
+        "antiAliasing": false,
+        "coloredShadows": true
+      },
+      "requiredPasses": [
+        "Urp.ShadowAtlas",
+        "Urp.Transmission"
+      ]
+    },
+    {
+      "name": "cutout",
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": 1,
+        "waterReflections": false,
+        "softParticles": false,
+        "temporalAntiAliasing": false,
+        "antiAliasing": false,
+        "coloredShadows": false
+      },
+      "requiredPasses": [
+        "Urp.ShadowAtlas"
+      ],
+      "forbiddenPasses": [
+        "Urp.Transmission"
+      ]
+    },
+    {
+      "name": "sunlit",
+      "commands": [
+        "fill -5 190 -3 4 190 -1 minecraft:air",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "grating",
+      "camera": {
+        "x": 0,
+        "y": 180,
+        "z": -4,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "commands": [
+        "fill -13 179 5 13 187 5 minecraft:white_concrete",
+        "fill -12 179 5 -12 187 5 minecraft:black_concrete",
+        "fill -9 179 5 -9 187 5 minecraft:black_concrete",
+        "fill -6 179 5 -6 187 5 minecraft:black_concrete",
+        "fill -3 179 5 -3 187 5 minecraft:black_concrete",
+        "fill 0 179 5 0 187 5 minecraft:black_concrete",
+        "fill 3 179 5 3 187 5 minecraft:black_concrete",
+        "fill 6 179 5 6 187 5 minecraft:black_concrete",
+        "fill 9 179 5 9 187 5 minecraft:black_concrete",
+        "fill 12 179 5 12 187 5 minecraft:black_concrete",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "filters",
+      "camera": {
+        "x": 0,
+        "y": 180,
+        "z": -4,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "commands": [
+        "fill -6 179 0 -4 185 0 minecraft:red_stained_glass",
+        "fill -3 179 0 -1 185 0 minecraft:honey_block",
+        "fill 0 179 0 2 185 0 minecraft:slime_block",
+        "fill 3 179 0 5 185 0 minecraft:cyan_stained_glass",
+        "tick step 3t"
+      ],
+      "requiredPasses": [
+        "Urp.Transmission"
+      ]
+    },
+    {
+      "name": "forward-filters",
+      "oit": false,
+      "camera": {
+        "x": 0,
+        "y": 180,
+        "z": -4,
+        "yaw": 0,
+        "pitch": 0
+      }
+    },
+    {
+      "name": "flat-filters",
+      "camera": {
+        "x": 0,
+        "y": 180,
+        "z": -4,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "urpSettings": {
+        "autoExposure": false,
+        "exposureEv": 1,
+        "waterReflections": false,
+        "softParticles": false,
+        "temporalAntiAliasing": false,
+        "antiAliasing": false,
+        "surfaceReflections": false
+      },
+      "forbiddenPasses": [
+        "Urp.SkyProbe"
+      ]
+    },
+    {
+      "name": "ice-slab",
+      "camera": {
+        "x": 0,
+        "y": 180,
+        "z": -4,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "commands": [
+        "fill -6 179 0 -4 185 0 minecraft:blue_ice",
+        "fill -3 179 0 -1 185 0 minecraft:ice",
+        "fill 0 179 0 2 185 0 minecraft:packed_ice",
+        "fill 3 179 0 5 185 0 minecraft:tinted_glass",
+        "tick step 3t"
+      ]
+    },
+    {
+      "name": "ice-shift",
+      "camera": {
+        "x": 0.35,
+        "y": 180,
+        "z": -4,
+        "yaw": 0,
+        "pitch": 0
+      }
+    },
+    {
+      "name": "ice-forward",
+      "camera": {
+        "x": 0,
+        "y": 180,
+        "z": -4,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": false
+    },
+    {
+      "name": "clean",
+      "commands": [
+        "fill -18 177 -15 18 194 22 minecraft:air",
+        "tick step 3t"
+      ]
+    }
+  ]
+}

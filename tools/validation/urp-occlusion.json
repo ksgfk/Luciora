@@ -1,0 +1,661 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 182.5,
+      "z": 0,
+      "yaw": 0,
+      "pitch": 0
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 0,
+    "settleFrames": 96,
+    "clouds": "off",
+    "waitForTerrainFade": true,
+    "forbiddenPasses": [
+      "Urp.ShadowAtlas",
+      "Urp.ActorShadows",
+      "Urp.PointShadows",
+      "Urp.Transmission",
+      "Urp.FroxelLighting",
+      "Urp.FroxelIntegration",
+      "Urp.BloomDown",
+      "Urp.EyeAdaptation",
+      "Urp.TemporalResolve",
+      "Urp.TAAU"
+    ]
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": false
+      },
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "tick freeze",
+        "fill -48 160 86 48 208 86 minecraft:lime_concrete",
+        "fill -48 160 76 48 208 76 minecraft:yellow_stained_glass",
+        "fill -48 160 66 48 208 66 minecraft:orange_concrete",
+        "fill -48 160 58 48 208 58 minecraft:oak_leaves[persistent=true]",
+        "fill -48 160 47 48 208 47 minecraft:cyan_concrete",
+        "fill -48 160 38 48 208 38 minecraft:white_stained_glass",
+        "fill -48 160 30 48 208 30 minecraft:red_concrete",
+        "fill -28 171 12 28 197 12 minecraft:quartz_block",
+        "fill -1 180 12 1 184 12 minecraft:air",
+        "fill 3 177 12 9 187 12 minecraft:air",
+        "fill 6 177 30 22 188 30 minecraft:air",
+        "fill 9 177 47 34 190 47 minecraft:air",
+        "fill 13 174 66 41 195 66 minecraft:air",
+        "tick step 3t"
+      ],
+      "settleSeconds": 14,
+      "discardEntities": true,
+      "disableMobSpawning": true
+    },
+    {
+      "name": "slit-reference",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": false
+      },
+      "camera": {
+        "x": 0.5,
+        "y": 182.5,
+        "z": 0,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": true,
+      "requiredPasses": [
+        "Urp.Geometry"
+      ],
+      "forbiddenPasses": [
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry",
+        "Urp.ShadowAtlas",
+        "Urp.ActorShadows",
+        "Urp.PointShadows",
+        "Urp.Transmission",
+        "Urp.FroxelLighting",
+        "Urp.FroxelIntegration",
+        "Urp.BloomDown",
+        "Urp.EyeAdaptation",
+        "Urp.TemporalResolve",
+        "Urp.TAAU"
+      ]
+    },
+    {
+      "name": "slit",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": true
+      },
+      "camera": {
+        "x": 0.5,
+        "y": 182.5,
+        "z": 0,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": true,
+      "requiredPasses": [
+        "Urp.Geometry",
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry"
+      ]
+    },
+    {
+      "name": "close-reference",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": false,
+        "renderScale": 0.673
+      },
+      "camera": {
+        "x": 0.375,
+        "y": 181.25,
+        "z": 11.9375,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": true,
+      "requiredPasses": [
+        "Urp.Geometry"
+      ],
+      "forbiddenPasses": [
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry",
+        "Urp.ShadowAtlas",
+        "Urp.ActorShadows",
+        "Urp.PointShadows",
+        "Urp.Transmission",
+        "Urp.FroxelLighting",
+        "Urp.FroxelIntegration",
+        "Urp.BloomDown",
+        "Urp.EyeAdaptation",
+        "Urp.TemporalResolve",
+        "Urp.TAAU"
+      ]
+    },
+    {
+      "name": "close",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": true,
+        "renderScale": 0.673
+      },
+      "camera": {
+        "x": 0.375,
+        "y": 181.25,
+        "z": 11.9375,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": true,
+      "requiredPasses": [
+        "Urp.Geometry",
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry"
+      ]
+    },
+    {
+      "name": "close-repeat",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": false,
+        "renderScale": 0.673
+      },
+      "camera": {
+        "x": 0.375,
+        "y": 181.25,
+        "z": 11.9375,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": true,
+      "requiredPasses": [
+        "Urp.Geometry"
+      ],
+      "forbiddenPasses": [
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry",
+        "Urp.ShadowAtlas",
+        "Urp.ActorShadows",
+        "Urp.PointShadows",
+        "Urp.Transmission",
+        "Urp.FroxelLighting",
+        "Urp.FroxelIntegration",
+        "Urp.BloomDown",
+        "Urp.EyeAdaptation",
+        "Urp.TemporalResolve",
+        "Urp.TAAU"
+      ]
+    },
+    {
+      "name": "albedo-reference",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": false,
+        "renderScale": 0.673,
+        "debugView": "albedo"
+      },
+      "camera": {
+        "x": 0.375,
+        "y": 181.25,
+        "z": 11.9375,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": true,
+      "requiredPasses": [
+        "Urp.Geometry"
+      ],
+      "forbiddenPasses": [
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry",
+        "Urp.ShadowAtlas",
+        "Urp.ActorShadows",
+        "Urp.PointShadows",
+        "Urp.Transmission",
+        "Urp.FroxelLighting",
+        "Urp.FroxelIntegration",
+        "Urp.BloomDown",
+        "Urp.EyeAdaptation",
+        "Urp.TemporalResolve",
+        "Urp.TAAU"
+      ]
+    },
+    {
+      "name": "albedo",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": true,
+        "renderScale": 0.673,
+        "debugView": "albedo"
+      },
+      "camera": {
+        "x": 0.375,
+        "y": 181.25,
+        "z": 11.9375,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": true,
+      "requiredPasses": [
+        "Urp.Geometry",
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry"
+      ]
+    },
+    {
+      "name": "hiZ-reference",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": false,
+        "renderScale": 0.673,
+        "debugView": "hiZ"
+      },
+      "camera": {
+        "x": 0.375,
+        "y": 181.25,
+        "z": 11.9375,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": true,
+      "requiredPasses": [
+        "Urp.Geometry"
+      ],
+      "forbiddenPasses": [
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry",
+        "Urp.ShadowAtlas",
+        "Urp.ActorShadows",
+        "Urp.PointShadows",
+        "Urp.Transmission",
+        "Urp.FroxelLighting",
+        "Urp.FroxelIntegration",
+        "Urp.BloomDown",
+        "Urp.EyeAdaptation",
+        "Urp.TemporalResolve",
+        "Urp.TAAU"
+      ]
+    },
+    {
+      "name": "hiZ",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": true,
+        "renderScale": 0.673,
+        "debugView": "hiZ"
+      },
+      "camera": {
+        "x": 0.375,
+        "y": 181.25,
+        "z": 11.9375,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": true,
+      "requiredPasses": [
+        "Urp.Geometry",
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry"
+      ]
+    },
+    {
+      "name": "foliage-reference",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": false,
+        "debugView": "albedo"
+      },
+      "camera": {
+        "x": 20.5,
+        "y": 182.5,
+        "z": 50,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": true,
+      "requiredPasses": [
+        "Urp.Geometry"
+      ],
+      "forbiddenPasses": [
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry",
+        "Urp.ShadowAtlas",
+        "Urp.ActorShadows",
+        "Urp.PointShadows",
+        "Urp.Transmission",
+        "Urp.FroxelLighting",
+        "Urp.FroxelIntegration",
+        "Urp.BloomDown",
+        "Urp.EyeAdaptation",
+        "Urp.TemporalResolve",
+        "Urp.TAAU"
+      ]
+    },
+    {
+      "name": "foliage",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": true,
+        "debugView": "albedo"
+      },
+      "camera": {
+        "x": 20.5,
+        "y": 182.5,
+        "z": 50,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": true,
+      "requiredPasses": [
+        "Urp.Geometry",
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry"
+      ]
+    },
+    {
+      "name": "sorted-reference",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": false
+      },
+      "camera": {
+        "x": 6.5,
+        "y": 182.5,
+        "z": 4,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": false,
+      "requiredPasses": [
+        "Urp.Geometry"
+      ],
+      "forbiddenPasses": [
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry",
+        "Urp.ShadowAtlas",
+        "Urp.ActorShadows",
+        "Urp.PointShadows",
+        "Urp.Transmission",
+        "Urp.FroxelLighting",
+        "Urp.FroxelIntegration",
+        "Urp.BloomDown",
+        "Urp.EyeAdaptation",
+        "Urp.TemporalResolve",
+        "Urp.TAAU"
+      ]
+    },
+    {
+      "name": "sorted",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": true
+      },
+      "camera": {
+        "x": 6.5,
+        "y": 182.5,
+        "z": 4,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": false,
+      "requiredPasses": [
+        "Urp.Geometry",
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry"
+      ]
+    },
+    {
+      "name": "sorted-repeat",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": false
+      },
+      "camera": {
+        "x": 6.5,
+        "y": 182.5,
+        "z": 4,
+        "yaw": 0,
+        "pitch": 0
+      },
+      "oit": false,
+      "requiredPasses": [
+        "Urp.Geometry"
+      ],
+      "forbiddenPasses": [
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry",
+        "Urp.ShadowAtlas",
+        "Urp.ActorShadows",
+        "Urp.PointShadows",
+        "Urp.Transmission",
+        "Urp.FroxelLighting",
+        "Urp.FroxelIntegration",
+        "Urp.BloomDown",
+        "Urp.EyeAdaptation",
+        "Urp.TemporalResolve",
+        "Urp.TAAU"
+      ]
+    },
+    {
+      "name": "opened",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": true
+      },
+      "commands": [
+        "fill -9 175 12 9 192 12 minecraft:air",
+        "tick step 3t"
+      ],
+      "settleSeconds": 3.5,
+      "requiredPasses": [
+        "Urp.Geometry",
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry"
+      ]
+    },
+    {
+      "name": "opened-reference",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": false
+      },
+      "requiredPasses": [
+        "Urp.Geometry"
+      ],
+      "forbiddenPasses": [
+        "Urp.Occluders",
+        "Urp.Occlusion",
+        "Urp.NearGeometry",
+        "Urp.ShadowAtlas",
+        "Urp.ActorShadows",
+        "Urp.PointShadows",
+        "Urp.Transmission",
+        "Urp.FroxelLighting",
+        "Urp.FroxelIntegration",
+        "Urp.BloomDown",
+        "Urp.EyeAdaptation",
+        "Urp.TemporalResolve",
+        "Urp.TAAU"
+      ]
+    },
+    {
+      "name": "cleanup",
+      "urpSettings": {
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "lightShafts": 0,
+        "shadowResolution": 0,
+        "bloom": 0,
+        "autoExposure": false,
+        "antiAliasing": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": true
+      },
+      "commands": [
+        "fill -48 160 86 48 208 86 minecraft:air",
+        "fill -48 160 76 48 208 76 minecraft:air",
+        "fill -48 160 66 48 208 66 minecraft:air",
+        "fill -48 160 58 48 208 58 minecraft:air",
+        "fill -48 160 47 48 208 47 minecraft:air",
+        "fill -48 160 38 48 208 38 minecraft:air",
+        "fill -48 160 30 48 208 30 minecraft:air",
+        "fill -28 171 12 28 197 12 minecraft:air",
+        "tick step 3t"
+      ],
+      "settleSeconds": 3
+    }
+  ]
+}

@@ -1,14 +1,33 @@
 #include <luciora/pipeline/world_renderer.h>
 
 #include <algorithm>
+#include <span>
 #include <utility>
 #include <Eigen/Core>
 #include <radray/logger.h>
+#include <luciora/pipeline/urp_motion.h>
+#include <luciora/pipeline/urp_diagnostic.h>
+#include <luciora/pipeline/urp_effects.h>
 #include <luciora/pipeline/world_oit.h>
 #include <luciora/scene/world_color.h>
 
 namespace luciora {
 namespace {
+// A non-adjacent view model has a separate projection, but indexes the main
+// view's light grid and world-relative shadow maps. Match their coordinate
+// systems and simulation sample, independently of HUD flags and unused wakes.
+bool SameLightingView(const lc_world_state& a, const lc_world_state& b) {
+    if (a.wake_count != b.wake_count || a.wake_count > std::size(a.wakes)) return false;
+    for (uint32_t i = 0; i < a.wake_count; ++i)
+        if (!std::ranges::equal(a.wakes[i].position, b.wakes[i].position) || a.wakes[i].motion != b.wakes[i].motion) return false;
+    return a.environment == b.environment && a.medium == b.medium && a.seconds == b.seconds && a.partial_tick == b.partial_tick &&
+           a.rainfall == b.rainfall && a.thunder == b.thunder && a.sky_light == b.sky_light && a.block_light == b.block_light &&
+           std::ranges::equal(a.camera_block, b.camera_block) && std::ranges::equal(a.camera_fraction, b.camera_fraction) &&
+           std::ranges::equal(a.projection, b.projection) && std::ranges::equal(a.view_rotation, b.view_rotation) &&
+           std::ranges::equal(a.sky_angles, b.sky_angles) && std::ranges::equal(a.flash, b.flash) &&
+           std::ranges::equal(a.climate, b.climate) && std::ranges::equal(a.landscape, b.landscape);
+}
+
 bool ValidTarget(lc_renderer* owner, const lc_world_target& target, const lc_world_rect& area, bool depth) {
     const auto* texture = ResolveHandle(owner, target.texture);
     if (!texture || !(texture->Flags & LC_TEXTURE_ATTACHMENT) || target.mip >= texture->Desc.MipLevels ||
@@ -103,12 +122,17 @@ void WorldOutput::Invalidate(const lc_texture* destination) noexcept {
 }
 
 WorldRenderer::WorldRenderer(Resources resources, const RendererConfig& config)
-    : _resources(std::move(resources)), _config(config), _library(*_resources.Library) {}
+    : _resources(std::move(resources)), _config(config), _library(*_resources.Library) {
+    Mesh().EnableShadows(_config.ShadowResolution != 0);
+}
 
 MeshPassResources& WorldRenderer::Mesh() const noexcept { return *_resources.Mesh; }
 SrpShaderLibrary& WorldRenderer::Shaders() const noexcept { return _library; }
 const RendererConfig& WorldRenderer::Config() const noexcept { return _config; }
-void WorldRenderer::Configure(const RendererConfig& config) noexcept { _config = config; }
+void WorldRenderer::Configure(const RendererConfig& config) noexcept {
+    _config = config;
+    Mesh().EnableShadows(config.ShadowResolution != 0);
+}
 
 WorldDraws::WorldDraws(radray::RDGBuilder& graph, FrameTextureImports& imports, const CompiledWorldInput& input,
                        WorldGraphResources& resources, radray::Rect area, bool urp)
@@ -175,13 +199,14 @@ bool WorldDraws::SetViewport(const lc_world_rect& next) {
     return true;
 }
 
-bool WorldDraws::Queue(RasterPassPlan& pass, uint32_t queue) {
-    for (const auto& item : Input.Draws.Queue(queue)) {
+bool WorldDraws::Queue(RasterPassPlan& pass, uint32_t queue, uint32_t phaseOffset) {
+    if (Urp && Shared.View && Shared.View->environment && (queue == Clouds || queue == OitClouds)) return true;
+    for (const auto& item : Input.Draws.Queue(queue + phaseOffset)) {
         const bool instanced = item.kind == LC_WORLD_INSTANCE_BATCH;
         const auto& frame = Input.Frame;
         auto* handle = ResolveHandle(Input.Owner, instanced ? frame.instances[item.index].pipeline : frame.draws[item.index].pipeline);
         if (!handle) return false;
-        auto* program = Urp ? handle->Impl->SelectUrpPass() : handle->Impl->SelectVanillaPass(item.origin);
+        auto* program = Urp ? handle->Impl->SelectUrpPass(queue == Weather || queue == OitWeather) : handle->Impl->SelectVanillaPass(item.origin);
         if (!program) continue;
         if (instanced) {
             auto batch = frame.instances[item.index];
@@ -196,21 +221,30 @@ bool WorldDraws::Queue(RasterPassPlan& pass, uint32_t queue) {
     return true;
 }
 
-bool WorldDraws::Terrain(RasterPassPlan& pass, TerrainPass stage) {
+bool WorldDraws::Terrain(RasterPassPlan& pass, TerrainPass stage, TerrainOutput output) {
     if (!Input.Frame.terrain || !(Input.Frame.terrain->stage_mask & (1u << stage))) return true;
     auto terrain = *Input.Frame.terrain;
     if (!MapScissor(terrain.scissors[stage])) return true;
     ImmediatePipeline* selected{};
     if (Urp && terrain.stages[stage].pipeline) {
-        selected = terrain.stages[stage].pipeline->Impl->SelectUrpPass();
+        auto& pipeline = *terrain.stages[stage].pipeline->Impl;
+        switch (output) {
+            case TerrainOutput::Color: selected = pipeline.SelectUrpPass(); break;
+            case TerrainOutput::Attributes:
+                if (terrain.view_index >= Input.Views.size() || stage > Cutout) return false;
+                selected = pipeline.SelectGeometryPass(Input.Views[terrain.view_index].Draws && Input.Views[terrain.view_index].Draws->Layers[stage].Intrinsic);
+                if (!selected) return false;
+                break;
+            case TerrainOutput::Water: selected = pipeline.SelectWaterCoverage(); break;
+        }
         if (!selected) return true;
     }
     if (!SetViewport(terrain.viewports[stage])) return false;
-    return pass.AddTerrain(*Input.Memory, _draws, terrain, stage, Input.Views, Input.Owner, selected);
+    return pass.AddTerrain(*Input.Memory, _draws, terrain, stage, Input.Views, Input.Owner, selected, TerrainArguments[std::min(uint32_t(stage), uint32_t(Translucent))]);
 }
 
 bool WorldRenderer::RecordGeometry(radray::RDGBuilder& graph, FrameTextureImports& imports, const CompiledWorldInput& input,
-                                   WorldGraphResources& resources, RasterPassPlan::Target color, RasterPassPlan::Target depth, radray::Rect area) {
+                                   WorldGraphResources& resources, RasterPassPlan::Target& color, RasterPassPlan::Target& depth, radray::Rect area, UrpEffects* effects) {
     using radray::gpu::TextureFormat;
     using radray::gpu::TextureUse;
     using Target = RasterPassPlan::Target;
@@ -238,10 +272,50 @@ bool WorldRenderer::RecordGeometry(radray::RDGBuilder& graph, FrameTextureImport
         identity.fog_distances[1] = identity.fog_distances[3] = 2000;
         view = &identity;
     }
-    imports.SetWorldView(view, outputWidth, outputHeight, _frameIndex, _frameIndex ? _previous.data() : nullptr);
+    const bool diagnostic = effects && _config.DebugView != UrpDebugView::Off;
+    const bool temporal = effects && (frame.flags & LC_WORLD_MAIN) && effects->UseTemporal(draws, _config, outputWidth, outputHeight);
+    // Raw buffer views bypass the temporal reconstruction. Sample their centres
+    // consistently while retaining transforms and history for motion diagnostics.
+    imports.SetWorldView(view, outputWidth, outputHeight, _frameIndex, _frameIndex ? _previous.data() : nullptr, temporal, effects ? _config.ShadowResolution : 0);
     imports.WaterMask = {};
+    const bool handOnly = (frame.flags & (LC_WORLD_HAS_VIEW_MODEL | LC_WORLD_MAIN | LC_WORLD_SKY | LC_WORLD_CLEAR)) == LC_WORLD_HAS_VIEW_MODEL;
+    const auto* lighting = resources.Lighting;
+    const bool reuse = effects && handOnly && imports.GgxEnergy.IsValid() && lighting && lighting->Target == frame.color.texture && frame.view &&
+                       SameLightingView(*lighting->Camera, *frame.view);
+    if (effects) UrpMotion::Upload(draws);
+    if (reuse) {
+        imports.Scene = lighting->Bindings;
+    } else if (effects) {
+        if ((frame.flags & LC_WORLD_MAIN) && resources.View && view->environment && !(view->flags & LC_WORLD_VIEW_WIREFRAME)) imports.Scene.FogStrength = _config.LightShafts;
+        if (!effects->PrepareWorld(draws, _config)) return false;
+    }
+    const auto drawHand = [&]() {
+        if (diagnostic) return true;
+        if (!(frame.flags & LC_WORLD_HAS_VIEW_MODEL)) return !draws.Has(ViewModel);
+        auto& hand = FrameArray<lc_world_state>(*input.Memory, 1).front();
+        hand = view ? *view : lc_world_state{};
+        hand.flags |= LC_WORLD_VIEW_HAND;
+        std::ranges::copy(frame.view_model_projection, hand.projection);
+        // Positions are already in eye space for rasterization. Recover world-space
+        // light vectors from the original view rotation under the HUD projection.
+        if (!effects) {
+            Eigen::Map<Eigen::Matrix4f>(hand.view_rotation).setIdentity();
+            Eigen::Map<Eigen::Matrix4f>(hand.inverse_view_rotation).setIdentity();
+        }
+        imports.SetWorldView(&hand, outputWidth, outputHeight, reuse ? lighting->FrameIndex : _frameIndex, nullptr, false, effects ? _config.ShadowResolution : 0);
+        auto handDepth = depth;
+        handDepth.Clear = 1;
+        handDepth.Value = {};
+        auto* pass = draws.Begin(draws.Urp ? "Urp.ViewModel" : "Vanilla.ViewModel", color, &handDepth);
+        if (!pass || !draws.Queue(*pass, ViewModel)) return false;
+        draws.Record(*pass);
+        if (effects && (frame.flags & LC_WORLD_MAIN))
+            imports.SetWorldView(view, outputWidth, outputHeight, _frameIndex, nullptr, false, _config.ShadowResolution);
+        return true;
+    };
     const bool clear = frame.flags & LC_WORLD_CLEAR;
     const bool sky = frame.flags & LC_WORLD_SKY;
+    const bool atmosphere = effects && view && view->environment && (clear || sky);
     if (clear || sky) {
         auto skyColor = color;
         auto skyDepth = depth;
@@ -253,8 +327,9 @@ bool WorldRenderer::RecordGeometry(radray::RDGBuilder& graph, FrameTextureImport
             skyColor.Clear = skyDepth.Clear = 1;
         }
         auto* pass = draws.Begin(draws.Urp ? "Urp.Sky" : "Vanilla.Sky", skyColor, &skyDepth);
-        if (!pass || (sky && !draws.Queue(*pass, Sky))) return false;
+        if (!pass || (sky && !atmosphere && !draws.Queue(*pass, Sky))) return false;
         draws.Record(*pass);
+        if (atmosphere && !(frame.flags & LC_WORLD_MAIN) && !effects->Sky(draws, color, depth)) return false;
     }
     if (frame.flags & LC_WORLD_MAIN) {
         if (draws.Has(WaterMask) || (view && (view->flags & LC_WORLD_VIEW_WATER))) {
@@ -264,12 +339,38 @@ bool WorldRenderer::RecordGeometry(radray::RDGBuilder& graph, FrameTextureImport
             draws.Record(*mask);
             imports.WaterMask = local->Handle;
         }
-        auto* opaque = draws.Begin(draws.Urp ? "Urp.Opaque" : "Vanilla.Opaque", color, &depth);
-        if (!opaque || !draws.Terrain(*opaque, Solid) || !draws.Terrain(*opaque, Cutout) || !draws.Queue(*opaque, Opaque)) return false;
-        draws.Record(*opaque);
         const bool wireframe = view && (view->flags & LC_WORLD_VIEW_WIREFRAME);
+        const bool post = effects && view && view->environment && !wireframe && area.Width == draws.Width && area.Height == draws.Height;
+        const bool motion = temporal || (post && resources.View && UrpDiagnostic::Motion(_config.DebugView));
+        const bool wind = motion && (imports.Scene.ViewEffects & WorldLightingBindings::WindMotion);
+        const bool geometry = post && (diagnostic || wind || _config.AmbientOcclusion > 0 || _config.IndirectLight > 0 || _config.ContactShadows || _config.SurfaceReflections || frame.light_count) && UrpVisibility::Supports(frame.terrain);
+        UrpVisibility visibility{};
+        if (geometry) {
+            const auto surface = UrpVisibility::RecordTerrain(_library, draws, color, depth, _config.TerrainOcclusion);
+            if (!surface) return false;
+            visibility = *surface;
+        }
+        if (effects && !effects->Media(draws, depth, visibility)) return false;
+        if (!geometry || draws.Has(Opaque)) {
+            auto* opaque = draws.Begin(draws.Urp ? "Urp.Opaque" : "Vanilla.Opaque", color, &depth);
+            if (!opaque || (!geometry && (!draws.Terrain(*opaque, Solid) || !draws.Terrain(*opaque, Cutout))) || !draws.Queue(*opaque, Opaque)) return false;
+            draws.Record(*opaque);
+        }
+        // Resolve the visible sky and the final band of the view-distance fade against the same cloud field.
+        if (!post && atmosphere && !effects->Sky(draws, color, depth)) return false;
+        if (post && !effects->Light(draws, color, depth, _config, visibility, atmosphere)) return false;
+        auto& velocity = visibility.Motion;
+        if (motion) {
+            velocity = UrpMotion::Record(_library, draws, color, depth, visibility.Distance, effects->MotionFrame());
+            if (!velocity.IsValid()) return false;
+        }
+        if (post && !effects->Motes(draws, color, depth, velocity)) return false;
+        if (!motion && effects && !effects->Snapshot(draws, color, depth, post && ((imports.Scene.ViewEffects & WorldLightingBindings::ScreenOptics) || draws.Has(WorldBorder)))) {
+            return false;
+        }
         const bool oit = !wireframe && (_config.Translucency == TranslucencyMode::TiledOit ||
                                         (_config.Translucency == TranslucencyMode::Auto && view && (view->flags & LC_WORLD_VIEW_OIT)));
+        if (post && _config.DebugView == UrpDebugView::WaterMask && !UrpDiagnostic::Water(draws, depth, visibility)) return false;
         if (oit) {
             auto format = [](const Target& target) { return target.Local ? target.Local->Descriptor.Format : target.View.texture->Desc.Format; };
             auto& layout = _oit[{format(color), format(depth)}];
@@ -280,6 +381,24 @@ bool WorldRenderer::RecordGeometry(radray::RDGBuilder& graph, FrameTextureImport
             if (!pass || !draws.Queue(*pass, TranslucentBeforeTerrain) || !draws.Terrain(*pass, Translucent) ||
                 !draws.Queue(*pass, TranslucentAfterTerrain) || !draws.Queue(*pass, Clouds) || !draws.Queue(*pass, Weather) || !draws.Queue(*pass, WorldBorder)) return false;
             draws.Record(*pass);
+        }
+        if (post && !effects->Lens(draws, color, depth, _config)) return false;
+        const auto composite = color.Local ? color.Local->Handle : radray::RDGTextureHandle{};
+        const auto rasterDepth = depth.Local ? depth.Local->Handle : radray::RDGTextureHandle{};
+        if (temporal && !effects->ResolveTemporal(draws, color, depth, velocity, _config.Sharpness)) return false;
+        if (effects && !effects->Meter(draws, color, post && _config.AutoExposure)) return false;
+        if (effects && frame.view) {
+            auto& saved = FrameArray<WorldGraphResources::LightingSnapshot>(*input.Memory, 1).front();
+            saved = {frame.color.texture, frame.view, imports.Scene, _frameIndex};
+            resources.Lighting = &saved;
+        }
+        // Exclude the independently projected hand from history and exposure, but
+        // let its radiance participate in the same lens scatter as the scene.
+        if (effects && !drawHand()) return false;
+        if (post && diagnostic) {
+            if (!UrpDiagnostic::Record(_library, draws, color, composite, rasterDepth, visibility, _config.DebugView)) return false;
+        } else if (post && !effects->Bloom(draws, color, _config.Bloom)) {
+            return false;
         }
         if (frame.entity_outline.texture) {
             WorldDraws outline(graph, imports, input, resources, {frame.area.x, frame.area.y, frame.area.width, frame.area.height}, draws.Urp);
@@ -306,7 +425,7 @@ bool WorldRenderer::RecordGeometry(radray::RDGBuilder& graph, FrameTextureImport
                 auto integrate = KernelPass::Create(_library, *kernel, 0, {&source, 1});
                 KernelPass::Target destination{.Texture = depth.Local ? depth.Local->Handle : imports.Import(depth.View.texture),
                                                .Slice = {depth.View.mip, depth.View.layer, 1}};
-                if (!integrate || !std::move(*integrate).AddFullscreenRaster(graph, "World.IntegrateDepth", area, {}, &destination)) return false;
+                if (!integrate || !std::move(*integrate).AddFullscreenRaster(graph, "World.IntegrateDepth", draws.Area, {}, &destination)) return false;
                 if (!depth.Local) graph.MarkOutput(destination.Texture);
             }
         }
@@ -316,23 +435,10 @@ bool WorldRenderer::RecordGeometry(radray::RDGBuilder& graph, FrameTextureImport
             ++_frameIndex;
         }
     }
-    if (frame.flags & LC_WORLD_HAS_VIEW_MODEL) {
-        auto& hand = FrameArray<lc_world_state>(*input.Memory, 1).front();
-        hand = view ? *view : lc_world_state{};
-        std::ranges::copy(frame.view_model_projection, hand.projection);
-        Eigen::Map<Eigen::Matrix4f>(hand.view_rotation).setIdentity();
-        Eigen::Map<Eigen::Matrix4f>(hand.inverse_view_rotation).setIdentity();
-        imports.SetWorldView(&hand, outputWidth, outputHeight, _frameIndex);
-        auto handDepth = depth;
-        handDepth.Clear = 1;
-        handDepth.Value = {};
-        auto* pass = draws.Begin(draws.Urp ? "Urp.ViewModel" : "Vanilla.ViewModel", color, &handDepth);
-        if (!pass || !draws.Queue(*pass, ViewModel)) return false;
-        draws.Record(*pass);
-    } else if (draws.Has(ViewModel)) {
-        return false;
-    }
+    if ((!effects || !(frame.flags & LC_WORLD_MAIN)) && !drawHand()) return false;
     imports.WaterMask = {};
+    imports.Parts = {};
+    imports.Scene = {};
     imports.SetWorldView(nullptr);
     return true;
 }

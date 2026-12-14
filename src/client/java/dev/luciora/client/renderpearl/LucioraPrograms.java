@@ -219,8 +219,18 @@ final class LucioraPrograms {
             bindings.add(format.getStepRate());
             for (var element : format.getElements()) {
                 var input = program.inputs().get(element.name());
-                if (input == null)
+                if (input == null) {
+                    // OIT bounds and transmittance discard light in vanilla. Preserve the
+                    // declared UV2 lane for the URP weather remap of this same mesh.
+                    if (origin == ShaderOrigins.Kind.VANILLA && element.name().equals("UV2")
+                            && program.material().shader().equals("luciora:particle")) {
+                        attributes.add(slot);
+                        attributes.add(3);
+                        attributes.add(element.offset());
+                        attributes.add(vertexFormat(element.format(), "ivec2"));
+                    }
                     continue;
+                }
                 if (!used.add(element.name()))
                     throw new IllegalArgumentException("Duplicate active vertex element " + element.name());
                 int value = vertexFormat(element.format(), input.type());

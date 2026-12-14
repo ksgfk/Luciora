@@ -11,6 +11,7 @@
 #include <luciora/graph/buffer_pool.h>
 #include <luciora/graph/frame_plan.h>
 #include <luciora/graph/frame_upload.h>
+#include <luciora/graph/world_view_globals.h>
 #include <luciora/shader/immediate_pipeline.h>
 #include <luciora/scene/static_geometry_registry.h>
 #include <luciora/scene/terrain_residency.h>
@@ -53,6 +54,7 @@ public:
     bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth,
                  radray::RDGBufferHandle terrainFrame = {}, radray::RDGBufferHandle originalQuads = {}, radray::RDGBufferHandle packedTerrain = {});
     bool Bind(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache) const noexcept;
+    bool Bind(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache, const radray::Rect& scissor, std::span<const radray::byte> push) const noexcept;
     size_t BindingCount() const noexcept;
 
     const RasterPassTargets* Targets{};
@@ -61,7 +63,7 @@ public:
     std::span<Resource> Resources;
     std::span<const radray::byte> Push;
     radray::Rect Scissor{};
-    radray::RDGBufferHandle WorldView;
+    WorldViewInputs WorldView;
     radray::gpu::GraphicsPipelineState* Pso{};
     radray::array<radray::gpu::ShaderParameterSet*, kRasterBindingGroups> Sets{};
 };
@@ -101,6 +103,7 @@ public:
     void Declare(Builder& pass) const;
     bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth);
     bool Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache) const noexcept;
+    bool Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache, const radray::Rect& scissor, std::span<const radray::byte> push) const noexcept;
     bool UsesIndirect() const noexcept;
     size_t DrawCount() const noexcept;
     size_t BindingCount() const noexcept;

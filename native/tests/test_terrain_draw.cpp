@@ -17,6 +17,7 @@
 #include <luciora/graph/buffer_pool.h>
 #include <luciora/graph/frame_plan.h>
 #include <luciora/graph/frame_upload.h>
+#include <luciora/pipeline/urp_shadows.h>
 #include <luciora/pipeline/urp_world_renderer.h>
 #include <luciora/scene/terrain_draw.h>
 #include <luciora/scene/terrain_feature.h>
@@ -26,6 +27,60 @@
 
 namespace luciora {
 namespace {
+TEST(UrpShadowBins, MatchesStablePageOrderForAllCascadeAndCubeFaces) {
+    std::pmr::monotonic_buffer_resource scratch;
+    radray::vector<UrpShadowBins::Key> keys;
+    constexpr radray::array masks{0u, 0x80000000u, 0x000000ffu, 0xf0410210u, 0xffffffffu};
+    for (const uint32_t mask : masks) {
+        scratch.release();
+        keys.clear();
+        for (uint32_t i = 0; i < 2049; ++i) {
+            const uint32_t hash = (i + 1) * 0x9e3779b9u;
+            keys.push_back({(hash ^ (hash >> 11)) & mask, uint16_t((hash >> 10) % 43)});
+        }
+        keys.push_back({0, UINT16_MAX});
+        const auto bins = UrpShadowBins::Partition(keys, scratch);
+        for (size_t tile = 0; tile < bins.Tiles.size(); ++tile) {
+            radray::vector<size_t> selected;
+            for (size_t i = 0; i < keys.size(); ++i)
+                if (keys[i].Mask & (1u << tile)) selected.push_back(i);
+            std::stable_sort(selected.begin(), selected.end(), [&](size_t a, size_t b) { return keys[a].Page < keys[b].Page; });
+            EXPECT_TRUE(std::ranges::equal(selected, bins.Tiles[tile].Indices)) << mask << " tile " << tile;
+        }
+    }
+}
+
+TEST(PreanalyzedTerrain, IntrinsicAndShadowCoverageRemainIndependentOfFaceRanges) {
+    lc_terrain_mesh_layout input{};
+    input.group_quad_counts[6] = 1;
+    input.packed_bytes = 160;
+    input.flags = LC_TERRAIN_LAYOUT_PACKED;
+    TerrainMeshLayout layout;
+    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(input, 4, LC_MATERIAL_CUTOUT, layout));
+    EXPECT_TRUE(layout.Filters && layout.Blockers && !layout.Intrinsic);
+    input.flags |= LC_TERRAIN_LAYOUT_HAS_FILTERS | LC_TERRAIN_LAYOUT_INTRINSIC;
+    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(input, 4, LC_MATERIAL_CUTOUT, layout));
+    EXPECT_TRUE(layout.Filters && !layout.Blockers && layout.Intrinsic);
+    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(input, 4, LC_MATERIAL_OPAQUE, layout));
+    input.flags = LC_TERRAIN_LAYOUT_PACKED | LC_TERRAIN_LAYOUT_HAS_BLOCKERS;
+    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(input, 4, LC_MATERIAL_CUTOUT, layout));
+    EXPECT_TRUE(!layout.Filters && layout.Blockers && !layout.Intrinsic);
+    input.flags |= LC_TERRAIN_LAYOUT_HAS_FILTERS;
+    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(input, 4, LC_MATERIAL_CUTOUT, layout));
+    EXPECT_TRUE(layout.Filters && layout.Blockers);
+    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(input, 4, LC_MATERIAL_TRANSLUCENT, layout));
+    EXPECT_TRUE(layout.Filters && layout.Blockers);
+    input.flags = LC_TERRAIN_LAYOUT_PACKED | LC_TERRAIN_LAYOUT_HAS_BLOCKERS;
+    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(input, 4, LC_MATERIAL_TRANSLUCENT, layout));
+    EXPECT_TRUE(!layout.Filters && layout.Blockers);
+    input.flags = LC_TERRAIN_LAYOUT_PACKED;
+    ASSERT_TRUE(BuildPreanalyzedTerrainMeshLayout(input, 4, LC_MATERIAL_TRANSLUCENT, layout));
+    EXPECT_TRUE(layout.Filters && !layout.Blockers);
+    input.flags = LC_TERRAIN_LAYOUT_INTRINSIC;
+    input.packed_bytes = 0;
+    EXPECT_FALSE(BuildPreanalyzedTerrainMeshLayout(input, 4, LC_MATERIAL_CUTOUT, layout));
+}
+
 TEST(PreanalyzedTerrain, MixedCutoutFilterKeepsOriginalVertexIdsAndWinding) {
     // Source quads face +X, -X, general, +X, in that order.
     const radray::array<uint8_t, 2> faces{uint8_t((1u << 3) | (6u << 6)), 1};
@@ -411,7 +466,7 @@ radray::shared_ptr<SrpPackSource> ReadDefaultShaderPack() {
     return source;
 }
 
-TEST(UrpWorldRenderer, PrewarmsTerrainFormatsAndRetainsSceneColorBoundaries) {
+TEST(UrpWorldRenderer, DefersUrpTerrainStatesAndRetainsSceneColorBoundaries) {
     using Format = radray::gpu::TextureFormat;
     auto device = radray::make_shared<TerrainFakeDevice>();
     radray::DeviceContext context{device, &device->Queue};
@@ -437,10 +492,12 @@ TEST(UrpWorldRenderer, PrewarmsTerrainFormatsAndRetainsSceneColorBoundaries) {
     EXPECT_EQ(device->GraphicsCreations, 10u);
     auto renderer = UrpWorldRenderer::Create(context, library, {});
     ASSERT_TRUE(renderer);
-    const auto prewarmed = device->GraphicsCreations;
-    ASSERT_GT(prewarmed, 10u);
+    EXPECT_EQ(device->GraphicsCreations, 10u);
     checkForward(renderer->Mesh(), Format::RGBA16_FLOAT);
-    EXPECT_EQ(device->GraphicsCreations, prewarmed);
+    EXPECT_EQ(device->GraphicsCreations, 17u);
+    EXPECT_TRUE(renderer->Mesh().SupportsWireframe());
+    checkForward(renderer->Mesh(), Format::RGBA16_FLOAT);
+    EXPECT_EQ(device->GraphicsCreations, 17u);
 
     radray::unique_ptr<StaticGeometryRegistry> geometry;
     radray::unique_ptr<TerrainResidency> residency;
@@ -484,11 +541,15 @@ TEST(UrpWorldRenderer, PrewarmsTerrainFormatsAndRetainsSceneColorBoundaries) {
         EXPECT_EQ(std::ranges::count(passes, "Urp.LoadColor"), 1);
         EXPECT_EQ(std::ranges::count(passes, "Urp.LoadDepth"), 1);
         EXPECT_EQ(std::ranges::count(passes, "Urp.Sky"), clear ? 1 : 0);
+        EXPECT_EQ(std::ranges::count(passes, "Urp.GgxEnergy"), 0);
+        for (const auto* name : {"Urp.ShadowAtlas", "Urp.PointShadows", "Urp.Transmission", "Urp.SkyProbe", "Urp.BuildClusters"}) {
+            EXPECT_EQ(std::ranges::count(passes, name), 0) << name;
+        }
     }
 }
 
 template <class Test>
-void WithTerrainViews(Test test, uint32_t pageVertexCapacity = 4) {
+void WithTerrainViews(Test test, uint32_t pageVertexCapacity = 4, bool urp = false) {
     auto fakeDevice = radray::make_shared<TerrainFakeDevice>();
     radray::DeviceContext context{fakeDevice, &fakeDevice->Queue};
     radray::unique_ptr<MeshPassResources> resources;
@@ -496,7 +557,8 @@ void WithTerrainViews(Test test, uint32_t pageVertexCapacity = 4) {
     ASSERT_TRUE(library.LoadDefaults(ReadDefaultShaderPack()));
     const auto* terrain = library.Builtin("luciora:terrain");
     ASSERT_NE(terrain, nullptr);
-    ASSERT_TRUE(MeshPassResources::Create(context.GetDevice(), library, *terrain, resources));
+    ASSERT_TRUE(MeshPassResources::Create(context.GetDevice(), library, *terrain, resources, urp));
+    if (urp) resources->EnableShadows(false);
 
     TerrainPoolConfig config{};
     config.SolidVertexPageCapacity = pageVertexCapacity;
@@ -546,6 +608,31 @@ void WithTerrainViews(Test test, uint32_t pageVertexCapacity = 4) {
     };
 
     test(residency, makeView, runFrame, initialInstance);
+}
+
+TEST(TerrainResidency, UrpLayerBoundsAndCompanionPolicyAreIndependentOfShadowCasters) {
+    WithTerrainViews([](TerrainResidency&, auto makeView, auto runFrame, lc_instance instance) {
+        TerrainFrame frame{};
+        lc_terrain_mesh_layout layout{};
+        layout.group_quad_counts[6] = 1;
+        layout.flags = LC_TERRAIN_LAYOUT_PACKED | LC_TERRAIN_LAYOUT_FINITE_BOUNDS | LC_TERRAIN_LAYOUT_INTRINSIC;
+        layout.maximum[2] = 19;
+        layout.packed_bytes = 160;
+        radray::array<radray::byte, 160> vertices{};
+        lc_mesh_update mesh{1, vertices.data(), 4, LC_MATERIAL_OPAQUE, &layout};
+        for (uint64_t sequence = 1; sequence <= 4; ++sequence) {
+            const bool update = sequence == 1 || sequence == 3;
+            auto view = makeView(sequence, 1, 1, 1, &instance, update);
+            if (update) view.meshes = &mesh;
+            if (sequence == 3) layout.flags = LC_TERRAIN_LAYOUT_PACKED;
+            ASSERT_TRUE(runFrame(view, frame));
+            ASSERT_TRUE(frame.Draws);
+            EXPECT_TRUE(frame.Casters.empty());
+            EXPECT_EQ(frame.Draws->Layers[Solid].Intrinsic, sequence <= 2);
+            EXPECT_EQ(frame.Draws->Layers[Solid].OcclusionExtent, sequence <= 2 ? 11.f : 0.f);
+        }
+    },
+                     4, true);
 }
 
 TEST(TerrainResidency, EmptyWorldEpochReturnsVertexPagesAfterTheRetirementSlotCompletes) {

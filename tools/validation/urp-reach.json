@@ -1,0 +1,239 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 79.5,
+      "z": 0.5,
+      "pitch": -77.3,
+      "yaw": 0
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 3,
+    "settleFrames": 72,
+    "clouds": "off",
+    "urpSettings": {
+      "antiAliasing": false,
+      "autoExposure": false,
+      "exposureEv": -0.75,
+      "lightShafts": 0,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "localShadows": 0,
+      "shadowResolution": 2048,
+      "contactShadows": false,
+      "coloredShadows": true,
+      "surfaceReflections": false,
+      "terrainOcclusion": false,
+      "waterInteractions": false,
+      "debugView": "shadows"
+    },
+    "sampleFrames": 120
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "item replace entity @s weapon.mainhand with minecraft:air",
+        "tick freeze",
+        "fill -12 76 -6 12 131 15 minecraft:smooth_stone",
+        "fill -12 132 -6 12 181 15 minecraft:smooth_stone",
+        "tick step 6t"
+      ],
+      "settleSeconds": 7,
+      "discardEntities": true,
+      "disableMobSpawning": true
+    },
+    {
+      "name": "aperture",
+      "commands": [
+        "fill -12 76 -6 12 131 15 minecraft:air",
+        "fill -12 132 -6 12 181 15 minecraft:air",
+        "fill -26 115 15 26 177 15 minecraft:white_concrete",
+        "fill -10 311 -90 10 311 -74 minecraft:stone",
+        "tick step 6t"
+      ],
+      "discardEntities": true,
+      "settleSeconds": 5
+    },
+    {
+      "name": "behind",
+      "gameTime": 6000,
+      "requiredPasses": [
+        "Urp.ShadowAtlas"
+      ],
+      "discardEntities": true
+    },
+    {
+      "name": "high",
+      "gameTime": 6000,
+      "requiredPasses": [
+        "Urp.ShadowAtlas"
+      ],
+      "camera": {
+        "x": 0.5,
+        "y": 108,
+        "z": 0.5,
+        "pitch": -67.1,
+        "yaw": 0
+      }
+    },
+    {
+      "name": "above",
+      "gameTime": 6000,
+      "requiredPasses": [
+        "Urp.ShadowAtlas"
+      ],
+      "camera": {
+        "x": 0.5,
+        "y": 79.5,
+        "z": 0.5,
+        "pitch": -69,
+        "yaw": 180
+      }
+    },
+    {
+      "name": "returned",
+      "gameTime": 6000,
+      "requiredPasses": [
+        "Urp.ShadowAtlas"
+      ]
+    },
+    {
+      "name": "clear",
+      "gameTime": 6000,
+      "requiredPasses": [
+        "Urp.ShadowAtlas"
+      ],
+      "commands": [
+        "fill -10 311 -90 10 311 -74 minecraft:air",
+        "tick step 5t"
+      ]
+    },
+    {
+      "name": "amber",
+      "gameTime": 6000,
+      "requiredPasses": [
+        "Urp.ShadowAtlas"
+      ],
+      "commands": [
+        "fill -10 311 -90 10 311 -74 minecraft:orange_stained_glass",
+        "tick step 5t"
+      ]
+    },
+    {
+      "name": "restored",
+      "gameTime": 6000,
+      "requiredPasses": [
+        "Urp.ShadowAtlas"
+      ],
+      "commands": [
+        "fill -10 311 -90 10 311 -74 minecraft:stone",
+        "tick step 5t"
+      ]
+    },
+    {
+      "name": "white",
+      "gameTime": 6000,
+      "requiredPasses": [
+        "Urp.ShadowAtlas"
+      ],
+      "commands": [
+        "fill -10 311 -90 10 311 -74 minecraft:white_stained_glass",
+        "tick step 5t"
+      ]
+    },
+    {
+      "name": "tinted",
+      "gameTime": 6000,
+      "requiredPasses": [
+        "Urp.ShadowAtlas"
+      ],
+      "commands": [
+        "fill -10 311 -90 10 311 -74 minecraft:tinted_glass",
+        "tick step 5t"
+      ]
+    },
+    {
+      "name": "tinted-plain",
+      "requiredPasses": [
+        "Urp.ShadowAtlas"
+      ],
+      "forbiddenPasses": [
+        "Urp.Transmission"
+      ],
+      "urpSettings": {
+        "antiAliasing": false,
+        "autoExposure": false,
+        "exposureEv": -0.75,
+        "lightShafts": 0,
+        "ambientOcclusion": 0,
+        "indirectLight": 0,
+        "bloom": 0,
+        "localShadows": 0,
+        "shadowResolution": 2048,
+        "contactShadows": false,
+        "coloredShadows": false,
+        "surfaceReflections": false,
+        "terrainOcclusion": false,
+        "waterInteractions": false,
+        "debugView": "shadows"
+      }
+    },
+    {
+      "name": "ice",
+      "gameTime": 6000,
+      "requiredPasses": [
+        "Urp.ShadowAtlas"
+      ],
+      "commands": [
+        "fill -10 311 -90 10 311 -74 minecraft:ice",
+        "tick step 5t"
+      ]
+    },
+    {
+      "name": "gel",
+      "gameTime": 6000,
+      "requiredPasses": [
+        "Urp.ShadowAtlas"
+      ],
+      "commands": [
+        "fill -10 311 -90 10 311 -74 minecraft:slime_block",
+        "tick step 5t"
+      ]
+    },
+    {
+      "name": "resin",
+      "gameTime": 6000,
+      "requiredPasses": [
+        "Urp.ShadowAtlas"
+      ],
+      "commands": [
+        "fill -10 311 -90 10 311 -74 minecraft:honey_block",
+        "tick step 5t"
+      ]
+    },
+    {
+      "name": "cleanup",
+      "gameTime": 6000,
+      "commands": [
+        "fill -10 311 -90 10 311 -74 minecraft:air",
+        "fill -26 115 15 26 177 15 minecraft:air",
+        "tick step 4t"
+      ]
+    }
+  ]
+}

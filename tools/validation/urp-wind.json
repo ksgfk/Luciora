@@ -1,0 +1,214 @@
+{
+  "defaults": {
+    "camera": {"x": 0, "y": 178, "z": 4, "yaw": 180, "pitch": 9},
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "clearNotifications": true,
+    "settleSeconds": 1.8,
+    "settleFrames": 96,
+    "clouds": "off",
+    "particles": [],
+    "urpSettings": {
+      "antiAliasing": false,
+      "temporalAntiAliasing": false,
+      "autoExposure": false,
+      "lightShafts": 0,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "localShadows": 0,
+      "shadowResolution": 1024,
+      "contactShadows": false,
+      "coloredShadows": false,
+      "surfaceReflections": false,
+      "terrainOcclusion": false,
+      "waterInteractions": false,
+      "waterRefraction": false,
+      "waterReflections": false
+    }
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "settleSeconds": 6,
+      "discardEntities": true,
+      "disableMobSpawning": true,
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "fill -12 176 -8 12 188 8 minecraft:stone",
+        "fill -12 178 -8 12 188 8 minecraft:air",
+        "tick freeze",
+        "fillbiome -12 176 -8 12 188 12 minecraft:plains",
+        "item replace entity @s weapon.mainhand with minecraft:air",
+        "tick step 3t"
+      ],
+      "urpSettings": {
+        "antiAliasing": false, "temporalAntiAliasing": false, "autoExposure": false, "lightShafts": 0,
+        "ambientOcclusion": 0, "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024,
+        "contactShadows": false, "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false,
+        "waterInteractions": false, "waterRefraction": false, "waterReflections": false
+      }
+    },
+    {
+      "name": "still",
+      "urpSettings": {
+        "antiAliasing": false, "temporalAntiAliasing": false, "autoExposure": false, "lightShafts": 0,
+        "ambientOcclusion": 0, "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024,
+        "contactShadows": false, "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false,
+        "waterInteractions": false, "waterRefraction": false, "waterReflections": false, "debugView": "motionVectors"
+      },
+      "alternateGameTicks": 0,
+      "requiredPasses": ["Urp.Diagnostic", "Urp.MotionSnapshot"],
+      "forbiddenPasses": ["Urp.TemporalResolve", "Urp.TAAU"],
+      "commands": [
+        "fill -10 178 -1 10 185 -1 minecraft:black_concrete",
+        "fill -8 177 0 8 177 0 minecraft:grass_block",
+        "fill -8 178 0 8 178 0 minecraft:tall_grass[half=lower]",
+        "fill -8 179 0 8 179 0 minecraft:tall_grass[half=upper]",
+        "tick step 3t"
+      ],
+      "settleSeconds": 3.5
+    },
+    {
+      "name": "breeze",
+      "urpSettings": {
+        "antiAliasing": false, "temporalAntiAliasing": false, "autoExposure": false, "lightShafts": 0,
+        "ambientOcclusion": 0, "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024,
+        "contactShadows": false, "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false,
+        "waterInteractions": false, "waterRefraction": false, "waterReflections": false, "debugView": "motionVectors"
+      },
+      "alternateGameTicks": 2,
+      "requiredPasses": ["Urp.Diagnostic", "Urp.MotionSnapshot"],
+      "forbiddenPasses": ["Urp.TemporalResolve", "Urp.TAAU"]
+    },
+    {
+      "name": "storm",
+      "urpSettings": {
+        "antiAliasing": false, "temporalAntiAliasing": false, "autoExposure": false, "lightShafts": 0,
+        "ambientOcclusion": 0, "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024,
+        "contactShadows": false, "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false,
+        "waterInteractions": false, "waterRefraction": false, "waterReflections": false, "debugView": "motionVectors"
+      },
+      "alternateGameTicks": 2,
+      "requiredPasses": ["Urp.Diagnostic", "Urp.MotionSnapshot"],
+      "forbiddenPasses": ["Urp.TemporalResolve", "Urp.TAAU"],
+      "rain": 1,
+      "thunder": 1
+    },
+    {
+      "name": "storm-aa",
+      "urpSettings": {
+        "antiAliasing": true, "temporalAntiAliasing": true, "autoExposure": false, "lightShafts": 0,
+        "ambientOcclusion": 0, "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024,
+        "contactShadows": false, "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false,
+        "waterInteractions": false, "waterRefraction": false, "waterReflections": false, "debugView": "motionVectors"
+      },
+      "alternateGameTicks": 2,
+      "requiredPasses": ["Urp.Diagnostic", "Urp.MotionSnapshot"],
+      "forbiddenPasses": ["Urp.TemporalResolve", "Urp.TAAU"],
+      "rain": 1,
+      "thunder": 1
+    },
+    {
+      "name": "gust",
+      "urpSettings": {
+        "antiAliasing": false, "temporalAntiAliasing": false, "autoExposure": false, "lightShafts": 0,
+        "ambientOcclusion": 0, "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024,
+        "contactShadows": false, "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false,
+        "waterInteractions": false, "waterRefraction": false, "waterReflections": false, "debugView": "motionVectors"
+      },
+      "alternateGameTicks": 1,
+      "requiredPasses": ["Urp.Diagnostic", "Urp.MotionSnapshot"],
+      "forbiddenPasses": ["Urp.TemporalResolve", "Urp.TAAU"],
+      "rain": 1,
+      "thunder": 1
+    },
+    {
+      "name": "freeze",
+      "urpSettings": {
+        "antiAliasing": false, "temporalAntiAliasing": false, "autoExposure": false, "lightShafts": 0,
+        "ambientOcclusion": 0, "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024,
+        "contactShadows": false, "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false,
+        "waterInteractions": false, "waterRefraction": false, "waterReflections": false, "debugView": "motionVectors"
+      },
+      "alternateGameTicks": 0,
+      "requiredPasses": ["Urp.Diagnostic", "Urp.MotionSnapshot"],
+      "forbiddenPasses": ["Urp.TemporalResolve", "Urp.TAAU"],
+      "rain": 1,
+      "thunder": 1
+    },
+    {
+      "name": "shelter",
+      "urpSettings": {
+        "antiAliasing": false, "temporalAntiAliasing": false, "autoExposure": false, "lightShafts": 0,
+        "ambientOcclusion": 0, "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024,
+        "contactShadows": false, "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false,
+        "waterInteractions": false, "waterRefraction": false, "waterReflections": false, "debugView": "motionVectors"
+      },
+      "alternateGameTicks": 2,
+      "requiredPasses": ["Urp.Diagnostic", "Urp.MotionSnapshot"],
+      "forbiddenPasses": ["Urp.TemporalResolve", "Urp.TAAU"],
+      "rain": 1,
+      "thunder": 1,
+      "commands": [
+        "fill -12 181 -2 12 181 12 minecraft:stone",
+        "fill -12 177 -2 -11 181 12 minecraft:stone",
+        "fill 11 177 -2 12 181 12 minecraft:stone",
+        "fill -12 177 12 12 181 12 minecraft:stone",
+        "fill -12 177 -2 12 181 -2 minecraft:stone",
+        "tick step 3t"
+      ],
+      "settleSeconds": 4
+    },
+    {
+      "name": "leaves",
+      "urpSettings": {
+        "antiAliasing": false, "temporalAntiAliasing": false, "autoExposure": false, "lightShafts": 0,
+        "ambientOcclusion": 0, "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024,
+        "contactShadows": false, "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false,
+        "waterInteractions": false, "waterRefraction": false, "waterReflections": false, "debugView": "motionVectors"
+      },
+      "alternateGameTicks": 2,
+      "requiredPasses": ["Urp.Diagnostic", "Urp.MotionSnapshot"],
+      "forbiddenPasses": ["Urp.TemporalResolve", "Urp.TAAU"],
+      "rain": 1,
+      "thunder": 1,
+      "commands": [
+        "fill -12 181 -2 12 181 12 minecraft:air",
+        "fill -8 178 0 8 179 0 minecraft:oak_leaves[persistent=true]",
+        "tick step 4t"
+      ],
+      "settleSeconds": 3.5
+    },
+    {
+      "name": "stone",
+      "urpSettings": {
+        "antiAliasing": false, "temporalAntiAliasing": false, "autoExposure": false, "lightShafts": 0,
+        "ambientOcclusion": 0, "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024,
+        "contactShadows": false, "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false,
+        "waterInteractions": false, "waterRefraction": false, "waterReflections": false, "debugView": "motionVectors"
+      },
+      "alternateGameTicks": 2,
+      "requiredPasses": ["Urp.Diagnostic", "Urp.MotionSnapshot"],
+      "forbiddenPasses": ["Urp.TemporalResolve", "Urp.TAAU"],
+      "rain": 1,
+      "thunder": 1,
+      "commands": ["fill -8 178 0 8 179 0 minecraft:stone", "tick step 4t"],
+      "settleSeconds": 3
+    },
+    {
+      "name": "cleared",
+      "commands": ["fill -12 176 -8 12 188 12 minecraft:air", "tick step 3t"],
+      "settleSeconds": 3
+    }
+  ]
+}

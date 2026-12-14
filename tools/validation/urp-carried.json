@@ -1,0 +1,155 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 181.65,
+      "z": 4.25,
+      "yaw": 180,
+      "pitch": 10
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 18000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2.25,
+    "settleFrames": 64,
+    "clouds": "off",
+    "urpSettings": {
+      "autoExposure": false,
+      "exposureEv": 1.5,
+      "lightShafts": 0,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0
+    }
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "commands": [
+        "weather clear",
+        "time set 18000",
+        "gamemode creative",
+        "item replace entity @s weapon.mainhand with minecraft:air",
+        "item replace entity @s weapon.offhand with minecraft:air",
+        "fill -13 174 -6 14 193 12 minecraft:quartz_block",
+        "fill -10 180 -1 11 189 8 minecraft:air",
+        "summon minecraft:armor_stand 0.5 180 0 {UUID:[I;72513292,341230993,-1162334989,1],NoGravity:1b,ShowArms:1b,Tags:[\"lc_lamp\"],Rotation:[0f,0f],Pose:{RightArm:[0f,0f,0f],LeftArm:[0f,0f,0f]}}",
+        "tick freeze",
+        "tick step 6t"
+      ],
+      "discardEntities": true,
+      "disableMobSpawning": true,
+      "settleSeconds": 7
+    },
+    {
+      "name": "unlit",
+      "commands": [
+        "item replace entity @e[type=minecraft:armor_stand,tag=lc_lamp,limit=1] weapon.mainhand with minecraft:copper_bulb",
+        "tick step 6t"
+      ],
+      "requiredEntities": [
+        "minecraft:armor_stand"
+      ]
+    },
+    {
+      "name": "lit",
+      "commands": [
+        "item replace entity @e[type=minecraft:armor_stand,tag=lc_lamp,limit=1] weapon.mainhand with minecraft:copper_bulb[minecraft:block_state={lit:\"true\"}]",
+        "tick step 6t"
+      ]
+    },
+    {
+      "name": "warm-right",
+      "commands": [
+        "item replace entity @e[type=minecraft:armor_stand,tag=lc_lamp,limit=1] weapon.mainhand with minecraft:torch",
+        "tick step 6t"
+      ]
+    },
+    {
+      "name": "raised",
+      "commands": [
+        "data merge entity @e[type=minecraft:armor_stand,tag=lc_lamp,limit=1] {Pose:{RightArm:[-150f,0f,0f]}}",
+        "tick step 6t"
+      ]
+    },
+    {
+      "name": "warm-left",
+      "commands": [
+        "item replace entity @e[type=minecraft:armor_stand,tag=lc_lamp,limit=1] weapon.mainhand with minecraft:air",
+        "item replace entity @e[type=minecraft:armor_stand,tag=lc_lamp,limit=1] weapon.offhand with minecraft:torch",
+        "tick step 6t"
+      ]
+    },
+    {
+      "name": "cold-left",
+      "commands": [
+        "item replace entity @e[type=minecraft:armor_stand,tag=lc_lamp,limit=1] weapon.offhand with minecraft:soul_torch",
+        "tick step 6t"
+      ]
+    },
+    {
+      "name": "both",
+      "commands": [
+        "item replace entity @e[type=minecraft:armor_stand,tag=lc_lamp,limit=1] weapon.mainhand with minecraft:torch",
+        "tick step 6t"
+      ]
+    },
+    {
+      "name": "released",
+      "commands": [
+        "item replace entity @e[type=minecraft:armor_stand,tag=lc_lamp,limit=1] weapon.mainhand with minecraft:air",
+        "item replace entity @e[type=minecraft:armor_stand,tag=lc_lamp,limit=1] weapon.offhand with minecraft:air",
+        "tick step 6t"
+      ]
+    },
+    {
+      "name": "dropped-false",
+      "commands": [
+        "summon minecraft:item 0.5 181 0 {NoGravity:1b,PickupDelay:32767s,Item:{id:\"minecraft:copper_bulb\",count:1,components:{\"minecraft:block_state\":{lit:\"false\"}}}}",
+        "tick step 6t"
+      ],
+      "discardEntities": true,
+      "requiredEntities": [
+        "minecraft:item"
+      ]
+    },
+    {
+      "name": "dropped-true",
+      "commands": [
+        "summon minecraft:item 0.5 181 0 {NoGravity:1b,PickupDelay:32767s,Item:{id:\"minecraft:copper_bulb\",count:1,components:{\"minecraft:block_state\":{lit:\"true\"}}}}",
+        "tick step 6t"
+      ],
+      "discardEntities": true,
+      "requiredEntities": [
+        "minecraft:item"
+      ]
+    },
+    {
+      "name": "lava-bucket",
+      "commands": [
+        "summon minecraft:item 0.5 181 0 {NoGravity:1b,PickupDelay:32767s,Item:{id:\"minecraft:lava_bucket\",count:1}}",
+        "tick step 6t"
+      ],
+      "discardEntities": true,
+      "requiredEntities": [
+        "minecraft:item"
+      ]
+    },
+    {
+      "name": "clear",
+      "commands": [
+        "fill -13 174 -6 14 193 12 minecraft:air",
+        "tick step 6t"
+      ],
+      "discardEntities": true
+    }
+  ]
+}

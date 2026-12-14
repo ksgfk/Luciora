@@ -1,0 +1,125 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 180.5,
+      "z": -3,
+      "pitch": 20,
+      "yaw": 0
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2.25,
+    "settleFrames": 96,
+    "clouds": "off",
+    "urpSettings": {
+      "autoExposure": false,
+      "exposureEv": -1.5,
+      "tonemapOperator": "neutral",
+      "indirectLight": 0,
+      "ambientOcclusion": 0,
+      "bloom": 0,
+      "antiAliasing": false,
+      "shadowResolution": 0,
+      "localShadows": 0,
+      "coloredShadows": false,
+      "lightShafts": 0,
+      "contactShadows": true,
+      "surfaceReflections": false,
+      "waterReflections": false,
+      "waterRefraction": false,
+      "waterInteractions": false,
+      "lensEffects": false,
+      "terrainOcclusion": false,
+      "softParticles": false
+    },
+    "sampleFrames": 80
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "settleSeconds": 7,
+      "discardEntities": true,
+      "disableMobSpawning": true,
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "fill -12 175 -7 12 187 16 minecraft:stone",
+        "fill -12 175 -7 12 187 16 minecraft:air",
+        "fill -12 177 -7 12 177 16 minecraft:gray_concrete",
+        "fill -12 177 -7 -5 177 16 minecraft:gray_wool",
+        "fillbiome -12 172 -8 15 191 19 minecraft:snowy_plains",
+        "setblock 0 176 5 minecraft:sea_lantern",
+        "fill -2 176 3 2 176 7 minecraft:stone replace minecraft:air",
+        "tick freeze",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "clear",
+      "gameTime": 6000,
+      "rain": 0,
+      "requiredPasses": [
+        "Urp.LocalLighting"
+      ]
+    },
+    {
+      "name": "first",
+      "gameTime": 5996,
+      "rain": 0.0005,
+      "requiredPasses": [
+        "Urp.LocalLighting"
+      ]
+    },
+    {
+      "name": "dust",
+      "gameTime": 5992,
+      "rain": 0.025,
+      "requiredPasses": [
+        "Urp.LocalLighting"
+      ]
+    },
+    {
+      "name": "settled",
+      "gameTime": 5988,
+      "rain": 0.4,
+      "requiredPasses": [
+        "Urp.LocalLighting"
+      ]
+    },
+    {
+      "name": "deep",
+      "gameTime": 5984,
+      "rain": 1,
+      "requiredPasses": [
+        "Urp.LocalLighting"
+      ]
+    },
+    {
+      "name": "return",
+      "gameTime": 5980,
+      "rain": 0,
+      "requiredPasses": [
+        "Urp.LocalLighting"
+      ]
+    },
+    {
+      "name": "cleanup",
+      "commands": [
+        "fill -12 175 -7 12 187 16 minecraft:air",
+        "fillbiome -12 172 -8 15 191 19 minecraft:plains",
+        "tick step 3t"
+      ]
+    }
+  ]
+}

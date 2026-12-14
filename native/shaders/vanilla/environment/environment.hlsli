@@ -13,6 +13,30 @@
 #endif
 #include "common/mc_fog_oit.hlsli"
 
+#if defined(LUCIORA_URP) && EFFECT == BORDER && (PHASE == FORWARD || PHASE == ACCUMULATE)
+VK_BINDING(5, 0) Texture2D<float4> UrpOpaqueScene : register(t5, space0);
+
+float3 urpBarrier(float3 p, float2 uv, float3 color, float2 slope) {
+    uint w, h;
+    UrpOpaqueScene.GetDimensions(w, h);
+    if (w != uint(ViewportRect.x) || h != uint(ViewportRect.y)) return color;
+    float4 behind = UrpOpaqueScene.Load(int3(uv * ViewportRect.xy, 0));
+    float distance = length(p);
+    float gap = max(0, behind.a - distance);
+    float contact = exp2(-gap / max(.042, 1.5 * distance * ViewportRect.w));
+    float2 nearest = min(abs(p.xz - RelativeWorldBorder.xz), abs(p.xz - RelativeWorldBorder.yw));
+    float facing = dot(abs(urpSafeUnit(p).xz), nearest.x < nearest.y ? float2(1, 0) : float2(0, 1));
+    // Refraction is a signed radiance difference because this pass uses
+    // additive blending. An occluder in front of the field cannot contribute.
+    float2 offset = slope * (.012 * min(1, gap)) * float2(ViewportRect.y * ViewportRect.z, 1);
+    float2 dest = saturate(uv + offset);
+    float4 bent = UrpOpaqueScene.SampleLevel(LinearClampSampler, dest, 0);
+    float3 shift = bent.a > distance ? bent.rgb - behind.rgb : 0;
+    float edge = (1 - facing) * (1 - facing);
+    return color * (1.4 + 2 * edge + 6 * contact) + shift * (1 - contact);
+}
+#endif
+
 #if EFFECT == PORTAL || EFFECT == GATEWAY
 VK_BINDING(5, 2) Texture2D<float4> Sampler1 : register(t5, space2);
 VK_BINDING(6, 2) SamplerState Sampler1State : register(s6, space2);
@@ -81,9 +105,16 @@ MC_PHASE_TARGET PSMain(EnvironmentPixel input) MC_PHASE_SEMANTIC {
     return (OitBins)0;
 #else
     float4 color = Sampler0.Sample(Sampler0State, input.base.uv);
+#if defined(LUCIORA_URP) && PHASE != BOUNDS
+    float2 slope = float2(ddx_fine(color.a), ddy_fine(color.a));
+#endif
     if (color.a == 0) discard;
 #if PHASE != BOUNDS
     color *= ColorModulator;
+#ifdef LUCIORA_URP
+    if (WorldEnvironment != 0)
+        color.rgb = urpBarrier(urpPosition(input.base.position.xyz), input.base.position.xy * ViewportRect.zw, color.rgb, slope);
+#endif
 #endif
     return mcFoggedFragment(input.base, color);
 #endif
@@ -104,6 +135,13 @@ MC_PHASE_TARGET PSMain(EnvironmentPixel input) MC_PHASE_SEMANTIC {
         float2 layerUV = xy / projected.z;
         color += Sampler1.Sample(Sampler1State, layerUV).rgb * layerColors[i];
     }
+#ifdef LUCIORA_URP
+    if (WorldEnvironment != 0) {
+        float stars = dot(color, float3(.2126, .7152, .0722));
+        color *= (EFFECT == GATEWAY ? 6 : 4) * (1 + 3 * stars);
+        color += SkyColorEndFlash.w * sqrt(color) * float3(2.4, 1.3, 3.2);
+    }
+#endif
     return mcFoggedFragment(input.base, float4(color, 1));
 #endif
 }

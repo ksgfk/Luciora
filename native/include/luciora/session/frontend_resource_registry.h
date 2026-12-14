@@ -28,10 +28,14 @@ private:
     Renderer& _renderer;
     SubmissionTracker& _progress;
     radray::shared_ptr<SrpPackSource> _defaults;
-    radray::shared_ptr<SrpPackSource> DecodePack(const lc_shader_pack_bytes& blob);
+    radray::shared_ptr<SrpPackSource> DecodePack(const lc_shader_pack_bytes& blob, bool registration);
     PendingResourceOps _pending;
     uint64_t _shaderGeneration{};
     radray::vector<radray::weak_ptr<SrpPackSource>> _packSources;
+    struct RegistrationPack {
+        radray::weak_ptr<SrpPackSource> Source;
+        radray::vector<radray::byte> Bytes;
+    } _registrationPack;
     radray::set<radray::string, std::less<>> _shaderIds;
     radray::unordered_set<uint64_t> _materialHandles;
     HandleList<lc_texture> _textures;

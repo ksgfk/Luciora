@@ -87,6 +87,9 @@ public final class NativeFrameBuffer implements AutoCloseable {
     public static final int LAYOUT_FLAG_COMPACT_POSITION = 8;
     public static final int LAYOUT_FLAG_CUTOUT_FACES = 16;
     public static final int LAYOUT_FLAG_PACKED = 32;
+    public static final int LAYOUT_FLAG_HAS_FILTERS = 64;
+    public static final int LAYOUT_FLAG_HAS_BLOCKERS = 128;
+    public static final int LAYOUT_FLAG_INTRINSIC = 1 << 29;
 
     private final boolean pooledTerrain;
     public NativeFrameBuffer() {

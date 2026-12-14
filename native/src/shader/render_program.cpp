@@ -57,10 +57,6 @@ bool RasterProgram::RequiresBinding(uint32_t group, uint32_t slot) const noexcep
     return std::find(used.begin(), used.end(), slot) != used.end();
 }
 
-bool RasterProgram::BindWorldView(FrameParameterBindings& bindings, radray::RDGPrepareContext& ctx, radray::RDGBufferHandle handle) const {
-    return Globals.Bind(bindings, ctx, handle);
-}
-
 bool RasterProgram::BindPixelLocal(FrameParameterBindings& groups, radray::RDGPrepareContext& ctx, uint16_t slot, uint32_t routing, uint32_t input) const {
     const uint32_t group = routing & 0xffffu;
     if (group >= Groups.size()) return false;

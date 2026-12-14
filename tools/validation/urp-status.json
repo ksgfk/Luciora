@@ -1,0 +1,170 @@
+{
+  "defaults": {
+    "camera": {
+      "x": 0.5,
+      "y": 180,
+      "z": 0,
+      "yaw": 0,
+      "pitch": 0
+    },
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 6000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 3,
+    "settleFrames": 64,
+    "clouds": "off",
+    "urpSettings": {
+      "autoExposure": false,
+      "exposureEv": 1,
+      "temporalAntiAliasing": false,
+      "antiAliasing": false,
+      "waterReflections": false,
+      "surfaceReflections": false,
+      "softParticles": false
+    }
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "settleSeconds": 7,
+      "discardEntities": true,
+      "disableMobSpawning": true,
+      "commands": [
+        "weather clear",
+        "time set 6000",
+        "gamemode creative",
+        "worldborder center 0.0 0.0",
+        "worldborder set 512",
+        "fill -14 175 -6 14 190 21 minecraft:gray_concrete",
+        "fill -12 178 -5 12 187 18 minecraft:air",
+        "fill -7 179 12 -3 184 12 minecraft:red_wool",
+        "fill 3 179 12 7 184 12 minecraft:lime_wool",
+        "fill -8 178 9 -8 185 9 minecraft:iron_block",
+        "fill 8 178 9 8 185 9 minecraft:iron_block",
+        "fill -5 178 17 5 186 17 minecraft:light_gray_concrete",
+        "tick freeze"
+      ]
+    },
+    {
+      "name": "cavern",
+      "commands": [
+        "tick step 3t",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "vision",
+      "commands": [
+        "effect give @s minecraft:night_vision 300 0 true",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "gallery",
+      "commands": [
+        "effect clear @s minecraft:night_vision",
+        "fill -7 184 6 7 184 6 minecraft:sea_lantern",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "darkness",
+      "settleSeconds": 5,
+      "commands": [
+        "effect give @s minecraft:darkness 300 0 true",
+        "tick step 38t"
+      ]
+    },
+    {
+      "name": "blindness",
+      "commands": [
+        "effect clear @s minecraft:darkness",
+        "effect give @s minecraft:blindness 300 0 true",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "clear-sight",
+      "commands": [
+        "effect clear @s minecraft:blindness",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "powder",
+      "commands": [
+        "fill -1 180 -1 1 182 1 minecraft:powder_snow",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "immersed",
+      "commands": [
+        "fill -1 180 -1 1 182 1 minecraft:lava",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "exterior",
+      "commands": [
+        "fill -14 178 -6 14 190 21 minecraft:air",
+        "fill -12 178 17 12 186 17 minecraft:light_gray_concrete",
+        "fill -5 178 12 -2 184 12 minecraft:gray_concrete",
+        "fill 1 178 12 4 184 12 minecraft:gray_concrete",
+        "fill -1 178 10 0 182 10 minecraft:orange_concrete",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "no-field",
+      "camera": {
+        "x": 0,
+        "y": 180,
+        "z": 6,
+        "yaw": 0,
+        "pitch": 8
+      }
+    },
+    {
+      "name": "field",
+      "camera": {
+        "x": 0,
+        "y": 180,
+        "z": 6,
+        "yaw": 0,
+        "pitch": 8
+      },
+      "commands": [
+        "worldborder set 23.94",
+        "tick step 4t"
+      ]
+    },
+    {
+      "name": "field-forward",
+      "camera": {
+        "x": 0,
+        "y": 180,
+        "z": 6,
+        "yaw": 0,
+        "pitch": 8
+      },
+      "oit": false
+    },
+    {
+      "name": "reset",
+      "commands": [
+        "worldborder set 512",
+        "fill -14 175 -6 14 190 21 minecraft:air",
+        "tick step 4t"
+      ]
+    }
+  ]
+}

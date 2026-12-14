@@ -1,11 +1,18 @@
-#pragma radray_keyword_group TRANSFER "COPY" "DECODE" "ENCODE" "DUAL"
+#pragma radray_keyword_group TRANSFER "COPY" "DECODE" "ENCODE" "DUAL" "ADAPTIVE" "ADAPTIVE_DUAL"
 #define COPY 0
 #define DECODE 1
 #define ENCODE 2
 #define DUAL 3
+#define ADAPTIVE 4
+#define ADAPTIVE_DUAL 5
 #include <core/color.hlsli>
 #include <core/platform.hlsli>
 #include "screen.hlsli"
+#include "urp/noise.hlsli"
+
+#if TRANSFER == ADAPTIVE || TRANSFER == ADAPTIVE_DUAL
+VK_BINDING(2, 2) Texture2D<float> Exposure : register(t2, space2);
+#endif
 
 VK_BINDING(0, 2) Texture2DArray<float4> SceneColor : register(t0, space2);
 VK_BINDING(1, 2) SamplerState LinearClampSampler : register(s1, space2);
@@ -14,7 +21,9 @@ struct TransferParameters {
     float exposure;
     float headroom;
     uint tonemap;
-    uint3 padding;
+    uint graded;
+    uint antiAliasing;
+    uint diagnostic;
 };
 VK_PUSH_CONSTANT ConstantBuffer<TransferParameters> Transfer : register(b0);
 
@@ -53,7 +62,19 @@ float3 agx(float3 color) {
 }
 
 float3 mapToSdr(float3 scene) {
-    if (Transfer.tonemap == 0) return agx(scene);
+    if (Transfer.tonemap == 0) {
+        float3 film = agx(scene);
+        if (Transfer.graded == 0) return film;
+        // Retain the authored chroma in midtones without tinting specular whites.
+        const float3 luma = float3(.2126, .7152, .0722);
+        float3 positive = max(0, scene);
+        float value = dot(film, luma);
+        float3 hue = positive / max(.0001, dot(positive, luma));
+        float3 chroma = value * (hue - 1);
+        float headroom = (1 - value) / max(.0001, max(chroma.r, max(chroma.g, chroma.b)));
+        float3 colored = value + min(1, headroom) * chroma;
+        return pow(saturate(lerp(film, colored, .72)), 1.12);
+    }
     if (Transfer.tonemap == 1) {
         float3 x = max(0.0, scene);
         return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
@@ -61,16 +82,55 @@ float3 mapToSdr(float3 scene) {
     return displayMap(scene, 1.0);
 }
 
-float4 sdrMirror(float4 scene, uint2 pixel) {
-    uint seed = pixel.x * 1664525u + pixel.y * 1013904223u;
-    seed = (seed ^ (seed >> 16)) * 2246822519u;
-    float dither = (int(seed & 255u) - int((seed >> 16) & 255u)) / (255.0 * 255.0);
-    return float4(saturate(linear_to_srgb(mapToSdr(scene.rgb)) + dither), scene.a);
+// Extend the graded reference image with scene-linear highlight energy.
+// The excess starts with zero slope at paper white. Its rational shoulder
+// is bounded by display headroom, so neither dim colours nor UI white move.
+float3 mapToHdr(float3 scene, float3 reference) {
+    float limit = max(1.0, Transfer.headroom);
+    if (Transfer.graded == 0 || Transfer.tonemap == 2) return displayMap(scene, limit);
+    float3 positive = max(0, scene);
+    float peak = max(positive.r, max(positive.g, positive.b));
+    if (peak <= 1 || limit <= 1) return reference;
+    float extra = (peak - 1) * (1 - rcp(peak));
+    float shoulder = limit - 1;
+    return reference + (positive / peak) * (shoulder * extra / (shoulder + extra));
+}
+
+float3 sampleScene(float2 uv) {
+    return SceneColor.SampleLevel(LinearClampSampler, float3(uv, 0), 0).rgb;
+}
+
+float perceptualLuma(float3 color) {
+    float y = max(0, dot(color, float3(.2126, .7152, .0722)));
+    return sqrt(y / (.6 + y));
+}
+
+// Follow the local edge tangent in HDR. Reject taps outside its luminance envelope to protect thin foliage.
+float3 smoothEdges(float2 uv, float3 center) {
+    uint w, h, layers;
+    SceneColor.GetDimensions(w, h, layers);
+    float2 texel = 1.0 / float2(w, h);
+    float y = perceptualLuma(center);
+    float nw = perceptualLuma(sampleScene(uv - texel));
+    float ne = perceptualLuma(sampleScene(uv + float2(texel.x, -texel.y)));
+    float sw = perceptualLuma(sampleScene(uv + float2(-texel.x, texel.y)));
+    float se = perceptualLuma(sampleScene(uv + texel));
+    float lo = min(y, min(min(nw, ne), min(sw, se)));
+    float hi = max(y, max(max(nw, ne), max(sw, se)));
+    float contrast = hi - lo;
+    if (contrast < max(.045, hi * .108)) return center;
+    float2 dir = float2((sw + se) - (nw + ne), (nw + sw) - (ne + se));
+    float bias = max(.012, (nw + ne + sw + se) * .025);
+    float2 stepUV = clamp(dir / (min(abs(dir.x), abs(dir.y)) + bias), -6, 6) * texel;
+    float3 inner = .5 * (sampleScene(uv - stepUV / 6) + sampleScene(uv + stepUV / 6));
+    float3 outer = .5 * inner + .25 * (sampleScene(uv - stepUV / 2) + sampleScene(uv + stepUV / 2));
+    float luma = perceptualLuma(outer);
+    return lerp(center, luma < lo || luma > hi ? inner : outer, smoothstep(.045, .18, contrast) * .84);
 }
 
 struct ResolvedColor {
     float4 mirror : SV_Target0;
-#if TRANSFER == DUAL
+#if TRANSFER == DUAL || TRANSFER == ADAPTIVE_DUAL
     float4 world : SV_Target1;
 #endif
 };
@@ -83,10 +143,26 @@ ResolvedColor PSMain(ScreenPixel input) {
 #elif TRANSFER == COPY
     output.mirror = scene;
 #else
-    scene.rgb = clamp(scene.rgb * Transfer.exposure, -65504.0, 65504.0);
-    output.mirror = sdrMirror(scene, uint2(input.position.xy));
-#if TRANSFER == DUAL
-    output.world = float4(displayMap(scene.rgb, max(1.0, Transfer.headroom)), scene.a);
+    if (Transfer.diagnostic != 0) {
+        output.mirror = float4(linear_to_srgb(saturate(scene.rgb)), 1);
+#if TRANSFER == DUAL || TRANSFER == ADAPTIVE_DUAL
+        output.world = float4(scene.rgb, 1);
+#endif
+        return output;
+    }
+    if (Transfer.antiAliasing != 0)
+        scene.rgb = smoothEdges(input.position.xy * Transfer.invTargetSize, scene.rgb);
+    float scale = Transfer.exposure;
+#if TRANSFER == ADAPTIVE || TRANSFER == ADAPTIVE_DUAL
+    scale *= exp2(Exposure.Load(0));
+#endif
+    scene.rgb = clamp(scene.rgb * scale, -65504.0, 65504.0);
+    float3 reference = mapToSdr(scene.rgb);
+    uint2 pixel = uint2(input.position.xy);
+    float dither = (urpBlueNoise(pixel, 0) - urpBlueNoise(pixel.yx + 7, 0)) / 255;
+    output.mirror = float4(saturate(linear_to_srgb(reference) + dither), scene.a);
+#if TRANSFER == DUAL || TRANSFER == ADAPTIVE_DUAL
+    output.world = float4(mapToHdr(scene.rgb, reference), scene.a);
 #endif
 #endif
     return output;

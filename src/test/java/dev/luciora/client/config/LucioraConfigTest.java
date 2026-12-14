@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.gson.JsonParser;
 import dev.luciora.bridge.NativeRenderer;
 import dev.luciora.client.config.LucioraConfig.PresentationLatency;
 import java.io.IOException;
@@ -18,6 +19,54 @@ import org.junit.jupiter.api.io.TempDir;
 class LucioraConfigTest {
     @TempDir
     Path gameDir;
+
+    @Test
+    void urpPreviewCommitUpdatesOnlyTheSelectedRendererAndPreservesLaunchOverrides() throws IOException {
+        Path file = LucioraConfig.configPath(gameDir);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, """
+            {"renderPipeline":"luciora:vanilla","hdrPeakNits":1200,
+             "worldRenderers":{"luciora:modern":{"translucencyMode":"sorted_forward"},"other:id":{"kept":1}}}
+            """);
+        var settings = JsonParser.parseString(LucioraConfig.load(gameDir, key -> null).rendererConfig("luciora:urp")).getAsJsonObject();
+        settings.addProperty("bloom", 0.5);
+        LucioraConfig.saveUrpSettings(gameDir, settings);
+        var saved = LucioraConfig.load(gameDir, key -> null);
+        assertEquals("luciora:vanilla", saved.renderPipeline());
+        assertEquals(1200, saved.hdr().peak());
+        assertEquals("{\"kept\":1}", saved.rendererConfig("other:id"));
+        assertEquals(settings.toString(), saved.rendererConfig("luciora:urp"));
+        assertFalse(Files.readString(file).contains("luciora:modern"));
+    }
+
+    @Test
+    void presetsHonorExplicitSettingsAndPreserveColorControls() throws IOException {
+        var file = LucioraConfig.configPath(gameDir);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, """
+            {"worldRenderers":{"luciora:urp":{"renderScale":0.67,"preset":"high","waterRefraction":false,"exposureEv":-1.25}}}
+            """);
+        var settings = JsonParser.parseString(LucioraConfig.load(gameDir, key -> null).rendererConfig("luciora:urp")).getAsJsonObject();
+        assertEquals(.67, settings.get("renderScale").getAsDouble());
+        assertEquals(1024, settings.get("shadowResolution").getAsInt());
+        assertFalse(settings.get("coloredShadows").getAsBoolean());
+        assertTrue(settings.get("waterReflections").getAsBoolean());
+        assertFalse(settings.get("waterRefraction").getAsBoolean());
+        for (var preset : UrpQuality.values()) {
+            preset.apply(settings);
+            assertEquals(preset, UrpQuality.match(settings));
+            LucioraConfig.saveUrpSettings(gameDir, settings);
+            var stored = JsonParser.parseString(Files.readString(file)).getAsJsonObject().getAsJsonObject("worldRenderers").getAsJsonObject("luciora:urp");
+            assertEquals(preset.id(), stored.get("preset").getAsString());
+            assertEquals(-1.25, stored.get("exposureEv").getAsDouble());
+            var decoded = LucioraConfig.load(gameDir, key -> null).rendererConfig("luciora:urp");
+            assertEquals(settings, JsonParser.parseString(decoded));
+        }
+        Files.writeString(file, """
+            {"worldRenderers":{"luciora:urp":{"preset":"bogus"}}}
+            """);
+        assertThrows(IllegalArgumentException.class, () -> LucioraConfig.load(gameDir, key -> null));
+    }
 
     @Test
     void createsDefaultConfigFileWhenMissing() throws IOException {

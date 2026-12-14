@@ -74,7 +74,7 @@ class NativeShaderCompilerTest {
                 assertEquals(0, pack.reflection("test:shader", "test:first", 0, "QUALITY=high", backend).pixelLocalWordCount());
                 var paired = builtin.reflection("luciora:world_kernels", "luciora:oit_composite", 0, "Default", backend);
                 try (var arena = Arena.ofConfined()) {
-                    var spirv = paired.pixelLocalWords(builtin.copyTo(arena));
+                    var spirv = paired.pixelLocalWords(builtin.borrow(arena));
                     assertEquals(0x07230203, spirv.get(ValueLayout.JAVA_INT, 0));
                     assertEquals((long)paired.pixelLocalWordCount() * Integer.BYTES, spirv.byteSize());
                 }

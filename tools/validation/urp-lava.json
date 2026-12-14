@@ -1,0 +1,153 @@
+{
+  "defaults": {
+    "camera": {"x": 15, "y": 179, "z": 6, "pitch": -89, "yaw": 0},
+    "screen": "none",
+    "hideHud": true,
+    "oit": true,
+    "wireframe": false,
+    "gameTime": 18000,
+    "animationMillis": 10000,
+    "partialTick": 0,
+    "rain": 0,
+    "thunder": 0,
+    "particles": [],
+    "clearNotifications": true,
+    "settleSeconds": 2.5,
+    "settleFrames": 72,
+    "clouds": "off",
+    "urpSettings": {
+      "antiAliasing": false,
+      "autoExposure": false,
+      "exposureEv": 1,
+      "lightShafts": 0,
+      "ambientOcclusion": 0,
+      "indirectLight": 0,
+      "bloom": 0,
+      "localShadows": 0,
+      "shadowResolution": 1024,
+      "contactShadows": false,
+      "coloredShadows": false,
+      "surfaceReflections": false,
+      "terrainOcclusion": false,
+      "waterInteractions": false,
+      "waterRefraction": false,
+      "waterReflections": false
+    }
+  },
+  "scenes": [
+    {
+      "name": "prepare",
+      "commands": [
+        "weather clear",
+        "time set 18000",
+        "gamemode creative",
+        "item replace entity @s weapon.mainhand with minecraft:air",
+        "tick freeze",
+        "fill 6 167 -10 28 186 18 minecraft:white_concrete",
+        "fill 8 177 -8 26 184 16 minecraft:air",
+        "fill 17 170 -8 26 176 16 minecraft:air",
+        "tick step 2t"
+      ],
+      "settleSeconds": 7,
+      "discardEntities": true,
+      "disableMobSpawning": true
+    },
+    {
+      "name": "empty",
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 1, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024, "contactShadows": false,
+        "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false, "debugView": "clusteredLights"
+      },
+      "requiredPasses": ["Urp.Diagnostic"]
+    },
+    {
+      "name": "sealed",
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 1, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024, "contactShadows": false,
+        "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false, "debugView": "clusteredLights"
+      },
+      "requiredPasses": ["Urp.Diagnostic"],
+      "commands": ["fill 14 175 4 15 175 7 minecraft:lava", "tick step 2t"]
+    },
+    {"name": "dark-ceiling"},
+    {"name": "dark-wall", "camera": {"x": 19, "y": 175.5, "z": 6, "pitch": 0, "yaw": -90}},
+    {
+      "name": "open-top",
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 1, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024, "contactShadows": false,
+        "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false, "debugView": "clusteredLights"
+      },
+      "requiredPasses": ["Urp.Diagnostic"],
+      "commands": ["fill 14 176 4 15 176 7 minecraft:air", "tick step 2t"]
+    },
+    {"name": "ceiling", "requiredPasses": ["Urp.LocalLighting", "Urp.BuildClusters"]},
+    {"name": "side-shadow", "camera": {"x": 19, "y": 175.5, "z": 6, "pitch": 0, "yaw": -90}},
+    {"name": "melt", "camera": {"x": 15, "y": 180, "z": -0.5, "pitch": 32, "yaw": 0}},
+    {
+      "name": "cooling",
+      "camera": {"x": 15, "y": 180, "z": -0.5, "pitch": 32, "yaw": 0},
+      "gameTime": 18027
+    },
+    {
+      "name": "split",
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 1, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024, "contactShadows": false,
+        "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false, "debugView": "clusteredLights"
+      },
+      "requiredPasses": ["Urp.Diagnostic"],
+      "commands": ["fill 14 176 5 15 176 5 minecraft:white_concrete", "tick step 2t"]
+    },
+    {
+      "name": "closed",
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 1, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024, "contactShadows": false,
+        "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false, "debugView": "clusteredLights"
+      },
+      "requiredPasses": ["Urp.Diagnostic"],
+      "commands": ["fill 14 176 4 15 176 7 minecraft:white_concrete", "tick step 2t"]
+    },
+    {
+      "name": "open-side",
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 1, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024, "contactShadows": false,
+        "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false, "debugView": "clusteredLights"
+      },
+      "requiredPasses": ["Urp.Diagnostic"],
+      "commands": ["fill 16 175 4 16 175 7 minecraft:air", "tick step 2t"],
+      "camera": {"x": 19, "y": 175.5, "z": 6, "pitch": 0, "yaw": -90}
+    },
+    {
+      "name": "wall",
+      "camera": {"x": 19, "y": 175.5, "z": 6, "pitch": 0, "yaw": -90},
+      "requiredPasses": ["Urp.LocalLighting", "Urp.BuildClusters"]
+    },
+    {"name": "sheet", "camera": {"x": 21, "y": 175.5, "z": 6, "pitch": 0, "yaw": 90}},
+    {"name": "cap", "camera": {"x": 15, "y": 179, "z": 6, "pitch": -89, "yaw": 0}},
+    {
+      "name": "resealed",
+      "urpSettings": {
+        "antiAliasing": false, "autoExposure": false, "exposureEv": 1, "lightShafts": 0, "ambientOcclusion": 0,
+        "indirectLight": 0, "bloom": 0, "localShadows": 0, "shadowResolution": 1024, "contactShadows": false,
+        "coloredShadows": false, "surfaceReflections": false, "terrainOcclusion": false, "waterInteractions": false,
+        "waterRefraction": false, "waterReflections": false, "debugView": "clusteredLights"
+      },
+      "requiredPasses": ["Urp.Diagnostic"],
+      "commands": ["fill 16 175 4 16 175 7 minecraft:white_concrete", "tick step 2t"],
+      "camera": {"x": 19, "y": 175.5, "z": 6, "pitch": 0, "yaw": -90}
+    },
+    {"name": "dark-again", "camera": {"x": 19, "y": 175.5, "z": 6, "pitch": 0, "yaw": -90}},
+    {"name": "cleanup", "commands": ["fill 6 167 -10 28 186 18 minecraft:air", "tick step 2t"]}
+  ]
+}

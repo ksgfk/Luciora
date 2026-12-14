@@ -25,7 +25,7 @@ DEFAULTS = {
     'captureTimeoutSeconds': 120, 'width': 1280, 'height': 720,
     'renderDistance': 32, 'simulationDistance': 8, 'jfrEnabled': False, 'terrainSubmission': 'auto',
     'vsync': False, 'maxFps': 260, 'presentationLatency': 'auto',
-    'vanillaTerrainTiming': False,
+    'vanillaTerrainTiming': False, 'urpPreset': None, 'renderScale': None,
     'profilerEnabled': False, 'renderer': 'luciora', 'renderPipeline': None, 'hdrMode': 'auto', 'commands': [], 'clearBenchmarkEntities': False, 'screen': 'none', 'oit': False, 'playerMode': 'spectator',
 }
 PATH_KEYS = ('tracyCapture', 'world', 'optionsFile', 'outputDir')
@@ -141,6 +141,13 @@ def load_config(path, capture_override=None, *, profiler_override=None, renderer
         config['renderPipeline'] = 'luciora:urp'
     if config['renderPipeline'] not in (None, 'luciora:vanilla', 'luciora:urp'):
         raise ValueError('renderPipeline must be luciora:vanilla or luciora:urp')
+    if config['urpPreset'] is not None or config['renderScale'] is not None:
+        if config['renderPipeline'] != 'luciora:urp':
+            raise ValueError('urpPreset and renderScale require renderPipeline luciora:urp')
+        if config['urpPreset'] not in (None, 'high', 'ultra', 'cinematic'):
+            raise ValueError('urpPreset must be high, ultra or cinematic')
+        if config['renderScale'] is not None:
+            number(config['renderScale'], 'renderScale', 0.25, 1.0)
     if config['renderer'] not in ('luciora', 'vanilla'):
         raise ValueError('renderer must be luciora or vanilla')
     if config['renderer'] == 'vanilla' and config['backend'] != 'vulkan':
@@ -180,15 +187,18 @@ def load_config(path, capture_override=None, *, profiler_override=None, renderer
     return config
 
 
-def gradle_command(*arguments):
+def gradle_command(*arguments, offline=False):
     java_home = os.environ.get('JAVA_HOME')
     java = str(Path(java_home) / 'bin' / HOST.executable_name('java')) if java_home else shutil.which('java')
     if not java:
         raise RuntimeError('Java is missing; configure JAVA_HOME or PATH')
     # Invoke the wrapper main directly so paths never pass through cmd.exe expansion.
-    return [java, '-Xmx64m', '-classpath', str(ROOT / 'gradle/wrapper/gradle-wrapper.jar'),
-            'org.gradle.wrapper.GradleWrapperMain', '--console=plain', '--no-parallel',
-            '--no-configuration-cache', '--no-daemon', *arguments]
+    command = [java, '-Xmx64m', '-classpath', str(ROOT / 'gradle/wrapper/gradle-wrapper.jar'),
+               'org.gradle.wrapper.GradleWrapperMain', '--console=plain', '--no-parallel',
+               '--no-configuration-cache', '--no-daemon']
+    if offline:
+        command.append('--offline')
+    return [*command, *arguments]
 
 
 def build_gradle_args(config):
@@ -271,8 +281,10 @@ def prepare_run(config, session):
     (run / 'options.txt').write_text(''.join(f'{key}:{value}\n' for key, value in options.items()), encoding='utf-8')
     shutil.copyfile(run / 'options.txt', session / 'options.txt')
     if config.get('renderer', 'luciora') == 'luciora':
+        urp = {field: config[key] for field, key in (('preset', 'urpPreset'), ('renderScale', 'renderScale'))
+               if config.get(key) is not None}
         write_luciora_config(run, rhi_validation=False, terrain_submission=config['terrainSubmission'], render_pipeline=config.get('renderPipeline'),
-                             presentation_latency=config.get('presentationLatency', 'auto'))
+                             presentation_latency=config.get('presentationLatency', 'auto'), world_renderers={'luciora:urp': urp} if urp else None)
     write_json(session / 'benchmark.json', config)
     return run
 
@@ -378,7 +390,7 @@ def check_result(session, game_code, capture_code, jfr_enabled, profiler=True, r
     return client
 
 
-def run_benchmark(config):
+def run_benchmark(config, *, offline=False):
     profiler = config['profilerEnabled']
     version = check_capture_tool(Path(config['tracyCapture'])) if profiler else None
     session = Path(config['outputDir']) / datetime.now().strftime('%Y%m%d-%H%M%S-%f')
@@ -394,7 +406,7 @@ def run_benchmark(config):
         run = prepare_run(config, session)
         print('Building Release native payload, Java classes and launch spec (build.log)...', flush=True)
         with (session / 'build.log').open('wb') as log:
-            build = subprocess.Popen(gradle_command(*build_gradle_args(config)),
+            build = subprocess.Popen(gradle_command(*build_gradle_args(config), offline=offline),
                                      cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, **process_options())
             if build.wait(timeout=1800) != 0:
                 raise RuntimeError('Build failed; see build.log (dependencies must be prepared explicitly)')
@@ -527,6 +539,7 @@ def main():
     parser.add_argument('--profiler', action=argparse.BooleanOptionalAction, default=None, help='Override Tracy instrumentation; enable only for a diagnostic run')
     parser.add_argument('--renderer', choices=['luciora', 'vanilla'], help='Override renderer; vanilla requires Vulkan')
     parser.add_argument('--jfr', action=argparse.BooleanOptionalAction, default=None, help='Override JVM profile recording in session.jfr')
+    parser.add_argument('--offline', action='store_true', help='Use only the local Gradle dependency cache')
     parser.add_argument('--check', action='store_true', help='Validate configuration and print resolved settings without building or launching')
     args = parser.parse_args()
     try:
@@ -536,7 +549,7 @@ def main():
         if args.check:
             print(json.dumps(config, ensure_ascii=False, indent=2))
             return 0
-        return run_benchmark(config)
+        return run_benchmark(config, offline=args.offline)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f'Benchmark error: {error}', file=sys.stderr)
         return 1

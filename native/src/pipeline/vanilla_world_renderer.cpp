@@ -15,7 +15,8 @@ bool VanillaWorldRenderer::RecordWorld(radray::RDGBuilder& graph, FrameTextureIm
                                        WorldGraphResources& resources) {
     const auto& frame = input.Frame;
     resources.View = frame.view;
-    return RecordGeometry(graph, imports, input, resources, {frame.color}, {frame.depth},
+    RasterPassPlan::Target color{frame.color}, depth{frame.depth};
+    return RecordGeometry(graph, imports, input, resources, color, depth,
                           {frame.area.x, frame.area.y, frame.area.width, frame.area.height});
 }
 }  // namespace luciora

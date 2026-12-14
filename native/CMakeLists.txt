@@ -157,6 +157,8 @@ set(RADRAY_ENABLE_AUTO_OPTIMIZATION OFF)
 set(RADRAY_INSTALL OFF)
 
 add_subdirectory("${RADRAY_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/radray" SYSTEM)
+include(cmake/radray_gpu_upload.cmake)
+luciora_patch_upload_barriers()
 find_package(yyjson CONFIG REQUIRED)
 if(TARGET radray_shader_worker)
     set(shader_worker_target radray_shader_worker)
@@ -179,6 +181,7 @@ add_library(luciora_graph STATIC
     src/graph/buffer_pool.cpp
     src/graph/frame_readbacks.cpp
     src/graph/frame_upload.cpp
+    src/graph/urp_lighting.cpp
     src/graph/world_view_globals.cpp
     src/graph/resource_uploads.cpp
     src/pipeline/pass_layout.cpp
@@ -210,6 +213,18 @@ add_library(luciora_world STATIC
     src/tape/output_pass.cpp
     src/pipeline/immediate_pass.cpp
     src/pipeline/world_renderer.cpp
+    src/pipeline/urp_diagnostic.cpp
+    src/pipeline/urp_effects.cpp
+    src/pipeline/urp_exposure.cpp
+    src/pipeline/urp_atmosphere.cpp
+    src/pipeline/urp_clusters.cpp
+    src/pipeline/urp_history.cpp
+    src/pipeline/urp_ripples.cpp
+    src/pipeline/urp_indirect.cpp
+    src/pipeline/urp_media.cpp
+    src/pipeline/urp_motion.cpp
+    src/pipeline/urp_visibility.cpp
+    src/pipeline/urp_shadows.cpp
     src/pipeline/urp_world_renderer.cpp
     src/pipeline/world_renderer_registry.cpp
     src/pipeline/world_oit.cpp
@@ -316,7 +331,15 @@ target_compile_features(luciora_shader_pack PRIVATE cxx_std_20)
 target_compile_options(luciora_shader_pack PRIVATE ${luciora_warnings})
 set_target_properties(luciora_shader_pack PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(LUCIORA_BUILD_TESTS)
+    # Kernel fixtures include production shaders transitively. The standalone
+    # packer has no depfile, so invalidate on any shared URP include change.
+    file(GLOB_RECURSE kernel_shaders CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ui/*.hlsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/urp/*.hlsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/urp/*.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/common/*.hlsli")
     foreach(fixture IN ITEMS legacy scaled kernel)
+        set(fixture_shaders)
         set(shader_id luciora:output)
         if(fixture STREQUAL "legacy")
             set(source output)
@@ -324,6 +347,7 @@ if(LUCIORA_BUILD_TESTS)
             set(source ${fixture})
             if(fixture STREQUAL "kernel")
                 set(shader_id test:kernel)
+                set(fixture_shaders ${kernel_shaders})
             endif()
         endif()
         set(pack "${CMAKE_CURRENT_BINARY_DIR}/generated/${fixture}_output.lcsp")
@@ -334,7 +358,7 @@ if(LUCIORA_BUILD_TESTS)
                 --output "${pack}" --standalone ${shader_id}
             DEPENDS luciora_shader_pack ${shader_worker_target} "${CMAKE_CURRENT_BINARY_DIR}/bin/${dxc_name}"
                 tests/shaders/ui/${source}.hlsl tests/shaders/ui/${source}.shader.json tests/shaders/ui/overlay.hlsl shaders/screen.hlsli
-                tests/shaders/ui/depth.hlsl tests/shaders/ui/compute.hlsl
+                ${fixture_shaders}
                 "${RADRAY_SOURCE_DIR}/shaderlib/core/platform.hlsli"
                 "${RADRAY_SOURCE_DIR}/shaderlib/core/pixel_local.hlsli"
             VERBATIM)
