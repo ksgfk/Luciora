@@ -5,5 +5,4 @@
 
 <suppressions>
     <suppress checks="ImportControl" files="[/\\]src[/\\]test[/\\]"/>
-    <suppress checks="OuterTypeFilename" files="CompilerProbeMixins\.java$"/>
 </suppressions>

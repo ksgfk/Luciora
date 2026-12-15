@@ -12,13 +12,12 @@ import sys
 import tempfile
 import zipfile
 
-
 from build_dependencies import enabled_packages
 from host_platform import HOST, PLATFORMS, add_toolchain_option, native_environment, run
 
-ABI_VERSION = 71
-RADRAY_SHADER_HEADERS = ('core/platform', 'core/pixel_local', 'core/math', 'core/frame', 'core/color', 'lighting/lights',
-                         'bsdf/fresnel', 'bsdf/principled', 'bsdf/microfacet')
+ABI_VERSION = 1
+ABI_INFO_SIZE = 16
+PACKAGE_HASHES = 'META-INF/luciora-native-hashes.json'
 
 
 def digest(path):
@@ -44,7 +43,7 @@ def native_stage_dir(root, toolchain, config):
 def checked_dependencies(dll, environment, config):
     if HOST.windows:
         exports = run(['dumpbin', '/nologo', '/exports', str(dll)], dll.parent, environment, True).stdout
-        actual = set(re.findall(r'\b(lc_\w+)\b', exports))
+        actual = set(re.findall(r'^\s*\d+\s+[0-9A-F]+\s+[0-9A-F]+\s+(\S+)', exports, re.MULTILINE | re.IGNORECASE))
     else:
         exports = run(['nm', '-D', '--defined-only', '--format=posix', str(dll)], dll.parent, environment, True).stdout
         actual = set()
@@ -56,14 +55,7 @@ def checked_dependencies(dll, environment, config):
         symbols = run(['readelf', '-Ws', str(dll)], dll.parent, environment, True).stdout
         if re.search(r'\sUNIQUE\s', symbols):
             raise RuntimeError(f'GNU unique symbol in unloadable library: {dll}')
-    expected = {'lc_get_abi_version', 'lc_query_abi', 'lc_init_env', 'lc_destroy_env', 'lc_compile_shader_pack', 'lc_inspect_shader_pack', 'lc_query_shader_interface',
-                'lc_create_runtime', 'lc_destroy_runtime', 'lc_create_renderer', 'lc_destroy_renderer',
-                'lc_replace_shader_packs', 'lc_set_active_world_renderer', 'lc_configure_world_renderer', 'lc_set_hdr_config', 'lc_get_display_status',
-                'lc_register_material', 'lc_destroy_material', 'lc_create_pass_layout', 'lc_destroy_pass_layout', 'lc_register_pipeline', 'lc_destroy_pipeline', 'lc_create_buffer', 'lc_destroy_buffer', 'lc_create_query_pool', 'lc_destroy_query_pool', 'lc_sync_query_pool',
-                'lc_query_device_info', 'lc_wait_submit', 'lc_submit_frame', 'lc_flush_renderer', 'lc_drain_telemetry',
-                'lc_attach_surface', 'lc_detach_surface',
-                'lc_create_texture', 'lc_upload_texture', 'lc_destroy_texture', 'lc_wait_pacing', 'lc_mark_latency',
-                'lc_upsert_model_mesh', 'lc_remove_model_mesh'}
+    expected = {'lc_get_abi_version', 'lc_query_abi', 'lc_create_runtime', 'lc_destroy_runtime', 'lc_query_device_info'}
     if actual != expected:
         raise RuntimeError(f'ABI {ABI_VERSION} export mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}')
     return classify_dependencies(dll, environment, config)
@@ -140,37 +132,44 @@ def collect_licenses(radray, destination, profiler=False):
 
 
 def check_manifest(manifest):
-    platform = PLATFORMS.get(manifest.get('platform'))
-    if (manifest.get('schemaVersion') != 3 or platform is None
-            or manifest.get('abiVersion') != ABI_VERSION or manifest.get('abiInfoSize') != 248
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('platform'), str):
+        raise RuntimeError('Invalid native manifest.')
+    platform = PLATFORMS.get(manifest['platform'])
+    versions = {'schemaVersion': 3, 'abiVersion': ABI_VERSION, 'abiInfoSize': ABI_INFO_SIZE}
+    if (platform is None or any(type(manifest.get(k)) is not int or manifest[k] != v for k, v in versions.items())
             or manifest.get('configuration') not in ('Debug', 'Release')
             or manifest.get('crt') != platform.crt(manifest['configuration'])
             or not isinstance(manifest.get('radrayDirty'), bool)
+            or not isinstance(manifest.get('profilerEnabled'), bool)
             or not isinstance(manifest.get('toolchain'), str) or not manifest['toolchain'].strip()):
         raise RuntimeError('Unsupported native manifest.')
     for key, length in (('buildId', 64), ('radrayCommit', 40)):
-        if not re.fullmatch('[0-9a-f]{' + str(length) + '}', manifest.get(key, '')):
+        if not isinstance(manifest.get(key), str) or not re.fullmatch('[0-9a-f]{' + str(length) + '}', manifest[key]):
             raise RuntimeError(f'Invalid native manifest {key}.')
-    if [entry['path'] for entry in manifest.get('files', [])] != [platform.runtime_library_name]:
-        raise RuntimeError(f'Expected {platform.runtime_library_name} as the main library.')
-    if tuple(entry['path'] for entry in manifest.get('companions', [])) != platform.compiler_companions:
-        raise RuntimeError(f'Expected {", ".join(platform.compiler_companions)} for {platform.id}.')
-    if not manifest.get('licenses'):
-        raise RuntimeError('Native license files are missing.')
     seen = set()
-    for entry in manifest['files'] + manifest['companions'] + manifest['licenses']:
-        path = entry['path']
-        if (not isinstance(path, str) or '\\' in path or ':' in path or path.startswith('/')
-                or any(part in ('', '.', '..') for part in path.split('/')) or path.casefold() in seen
-                or not isinstance(entry['size'], int) or not 0 < entry['size'] <= 1024**3
-                or not re.fullmatch('[0-9a-f]{64}', entry['sha256'])):
-            raise RuntimeError(f'Invalid or repeated native payload file: {path!r}')
-        seen.add(path.casefold())
+    for group in ('files', 'companions', 'licenses'):
+        entries = manifest.get(group)
+        if not isinstance(entries, list) or not entries:
+            raise RuntimeError(f'Missing native {group}.')
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise RuntimeError(f'Invalid native {group} entry.')
+            path = entry.get('path')
+            if (not isinstance(path, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*', path)
+                    or path.startswith('.') or '/.' in path or path.casefold() in seen
+                    or type(entry.get('size')) is not int or not 0 < entry['size'] <= 1024**3
+                    or not isinstance(entry.get('sha256'), str) or not re.fullmatch('[0-9a-f]{64}', entry['sha256'])):
+                raise RuntimeError(f'Invalid or repeated native payload file: {path!r}')
+            seen.add(path.casefold())
+    if [entry['path'] for entry in manifest['files']] != [platform.runtime_library_name]:
+        raise RuntimeError(f'Expected {platform.runtime_library_name} as the main library.')
+    if [entry['path'] for entry in manifest['companions']] != [platform.compiler_library_name]:
+        raise RuntimeError(f'Expected {platform.compiler_library_name} as the DXC companion.')
     if any(not entry['path'].startswith('licenses/') for entry in manifest['licenses']):
         raise RuntimeError('License entries must be inside licenses/.')
-    required = {'licenses/radray_dxc/license.txt', 'licenses/radray_dxc/thirdpartynotices.txt'}
-    if not required <= seen:
-        raise RuntimeError('Missing DXC license or third-party notices.')
+    required = {'licenses/RadRay/LICENSE', 'licenses/radray_dxc/LICENSE.TXT', 'licenses/radray_dxc/ThirdPartyNotices.txt'}
+    if not required <= {entry['path'] for entry in manifest['licenses']}:
+        raise RuntimeError('Missing RadRay or DXC license or third-party notices.')
 
 
 def verify_snapshot(snapshot):
@@ -204,7 +203,7 @@ def stage_native(root, binary, radray, toolchain, config, environment):
             or metadata.get('configuration') != config or not metadata['toolchain'].startswith(compiler_id + '-')):
         raise RuntimeError('Native source identity changed; configure and build before staging.')
     dependencies = checked_dependencies(dll, environment, config)
-    companions = [binary / 'bin' / name for name in HOST.compiler_companions]
+    companions = [binary / 'bin' / HOST.compiler_library_name]
     imports = {path.name: classify_dependencies(path, environment, config) for path in companions}
     stage = native_stage_dir(root, toolchain, config)
     stage.mkdir(parents=True, exist_ok=True)
@@ -268,18 +267,23 @@ def package_mod(root, toolchain, input_jar, output_jar=None, stages=None):
         temporary = Path(directory) / output_jar.name
         with zipfile.ZipFile(input_jar) as source, zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as target:
             names = set()
+            hashes = {}
             for item in source.infolist():
-                if item.filename in names or item.filename.startswith(('natives/', 'META-INF/licenses/luciora-native/')):
+                if item.filename in names or item.filename == PACKAGE_HASHES or item.filename.startswith(('natives/', 'META-INF/licenses/luciora-native/')):
                     raise RuntimeError(f'Duplicate/reserved JAR path: {item.filename}')
                 if re.search(r'(?i)^META-INF/[^/]+\.(SF|RSA|DSA|EC)$', item.filename):
                     raise RuntimeError('Cannot merge native files into a signed JAR.')
                 names.add(item.filename)
-                target.writestr(item, source.read(item))
+                data = source.read(item)
+                if item.filename == 'fabric.mod.json':
+                    hashes[item.filename] = hashlib.sha256(data).hexdigest()
+                target.writestr(item, data)
             if 'fabric.mod.json' not in names:
                 raise RuntimeError('Input is not a Fabric mod JAR.')
             licenses = {}
             for platform, (snapshot, manifest) in sorted(snapshots.items()):
                 prefix = f'natives/{platform}/'
+                hashes[prefix + 'native-manifest.json'] = snapshot.name
                 target.write(snapshot / 'native-manifest.json', prefix + 'native-manifest.json')
                 for entry in manifest['files'] + manifest['companions']:
                     target.write(snapshot / entry['path'], prefix + entry['path'])
@@ -290,34 +294,27 @@ def package_mod(root, toolchain, input_jar, output_jar=None, stages=None):
                         licenses[name] = entry
                     elif licenses[name] != entry:
                         raise RuntimeError(f'Conflicting platform licenses at {name}')
+            target.writestr(PACKAGE_HASHES, json.dumps(hashes, sort_keys=True) + '\n')
         verify_package(temporary)
         os.replace(temporary, output_jar)
     print(f'Native mod: {output_jar}')
 
 
 def verify_package(path):
-    from shader_pack import (COMMON_SHADER_HEADERS, INPUT_INDEX_PATH, SRP_DEFAULT_PATH, SRP_PROGRAMS_PATH,
-                             read_pack, verify_srp_default, verify_vanilla_inputs)
-
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
-        for header in RADRAY_SHADER_HEADERS:
-            include = f'assets/radray/luciora/shaders/{header}.hlsli'
-            if include not in names or not archive.read(include).strip():
-                raise RuntimeError(f'Missing or empty packaged RadRay shader include: {header}')
-        for header in COMMON_SHADER_HEADERS:
-            include = f'assets/luciora/luciora/shaders/common/{header}.hlsli'
-            if include not in names or not archive.read(include).strip():
-                raise RuntimeError(f'Missing or empty packaged Luciora shader include: {header}')
-        verify_vanilla_inputs(archive.read(INPUT_INDEX_PATH), archive.read(SRP_PROGRAMS_PATH))
-        verify_srp_default(read_pack(archive.read(SRP_DEFAULT_PATH)), archive.read(SRP_PROGRAMS_PATH))
-        for name in names:
-            if name.endswith('.lcsp') and name != SRP_DEFAULT_PATH:
-                read_pack(archive.read(name))
-        if len(names) != len(set(names)) or 'fabric.mod.json' not in names:
-            raise RuntimeError('Invalid or duplicate mod JAR entries.')
-        if json.loads(archive.read('fabric.mod.json'))['id'] != 'luciora':
-            raise RuntimeError('Input is not the Luciora mod.')
+        if len(names) != len(set(names)) or 'fabric.mod.json' not in names or PACKAGE_HASHES not in names:
+            raise RuntimeError('Missing or duplicate mod JAR entries.')
+        fabric = archive.read('fabric.mod.json')
+        mod = json.loads(fabric)
+        client = 'dev.luciora.client.LucioraClientMod'
+        if (not isinstance(mod, dict) or mod.get('schemaVersion') != 1 or mod.get('id') != 'luciora'
+                or mod.get('environment') != 'client' or not isinstance(mod.get('version'), str) or not mod['version'].strip()
+                or not isinstance(mod.get('entrypoints'), dict) or mod['entrypoints'].get('client') != [client]
+                or client.replace('.', '/') + '.class' not in names
+                or any(name.startswith(('dev/luciora/harness/', 'luciora-harness.')) for name in names)):
+            raise RuntimeError('Expected the Luciora client mod without its development harness.')
+        hashes = {'fabric.mod.json': hashlib.sha256(fabric).hexdigest()}
         platforms = {name.split('/')[1] for name in names if name.startswith('natives/') and name != 'natives/'}
         if not platforms or platforms - PLATFORMS.keys():
             raise RuntimeError(f'Unsupported or missing native platforms: {platforms}')
@@ -326,7 +323,11 @@ def verify_package(path):
         for platform in platforms:
             prefix = f'natives/{platform}/'
             manifest_name = prefix + 'native-manifest.json'
-            manifest = json.loads(archive.read(manifest_name))
+            if manifest_name not in names:
+                raise RuntimeError(f'Missing {manifest_name}')
+            data = archive.read(manifest_name)
+            hashes[manifest_name] = hashlib.sha256(data).hexdigest()
+            manifest = json.loads(data)
             check_manifest(manifest)
             if manifest['platform'] != platform:
                 raise RuntimeError(f'Native platform mismatch in {manifest_name}')
@@ -335,44 +336,23 @@ def verify_package(path):
             for entry in manifest['files'] + manifest['companions'] + manifest['licenses']:
                 name = ('META-INF/licenses/luciora-native/' + entry['path'].removeprefix('licenses/')
                         if entry['path'].startswith('licenses/') else prefix + entry['path'])
+                if name not in names:
+                    raise RuntimeError(f'Missing packaged payload: {name}')
                 data = archive.read(name)
                 if len(data) != entry['size'] or hashlib.sha256(data).hexdigest() != entry['sha256']:
                     raise RuntimeError(f'Packaged payload mismatch: {name}')
                 payload_paths.add(name)
+        if json.loads(archive.read(PACKAGE_HASHES)) != hashes:
+            raise RuntimeError('Packaged metadata hash mismatch.')
         unexpected = {name for name in names if not name.endswith('/') and name.startswith(('natives/', 'META-INF/licenses/luciora-native/'))} - payload_paths
         if unexpected:
             raise RuntimeError(f'Unlisted native payload: {sorted(unexpected)}')
     print(f'Package structure and hashes OK: {path.name}')
 
 
-def build_vulkan_test_layer(root, radray, toolchain, environment):
-    output = root / 'build/native/vulkan-surface-test' / toolchain
-    output.mkdir(parents=True, exist_ok=True)
-    headers = radray / 'third_party/Vulkan-Headers/include'
-    library = output / HOST.shared_library_name('surface_test')
-    platform_headers = radray / 'modules/core/include'
-    source = root / 'native/tests/vulkan_surface_layer.cpp'
-    if HOST.windows:
-        compiler = 'clang-cl' if toolchain == 'clang-cl' else 'cl'
-        command = [compiler, '/nologo', '/std:c++20', '/EHsc', '/MD', '/LD', '/I' + str(headers),
-                   '/I' + str(platform_headers), str(source), '/link', '/OUT:' + str(library)]
-    else:
-        compiler = 'g++' if toolchain == 'gcc' else 'clang++'
-        command = [compiler, '-std=c++20', '-fPIC', '-fvisibility=hidden', '-shared',
-                   *(['-fno-gnu-unique'] if toolchain == 'gcc' else []),
-                   '-I', str(headers), '-I', str(platform_headers), str(source), '-o', str(library)]
-    run(command, output, environment)
-    write_json(output / 'surface_test.json', {
-        'file_format_version': '1.2.0',
-        'layer': {'name': 'VK_LAYER_LUCIORA_surface_test', 'type': 'GLOBAL',
-                  'library_path': str(library), 'api_version': '1.3.0',
-                  'implementation_version': '1', 'description': 'Luciora surface test fixture'},
-    })
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('configure', 'build', 'stage', 'package', 'verify', 'vulkan-test-layer', 'queue-gate'))
+    parser.add_argument('command', choices=('configure', 'build', 'stage', 'package', 'verify'))
     parser.add_argument('--config', choices=('Debug', 'Release'), default='Debug')
     add_toolchain_option(parser)
     parser.add_argument('--parallel', type=int, default=8)
@@ -387,9 +367,7 @@ def main():
     binary = root / 'build/native' / HOST.triplet(args.toolchain, args.config) / args.config
     if args.parallel < 1:
         parser.error('--parallel must be positive')
-    if args.command == 'vulkan-test-layer':
-        build_vulkan_test_layer(root, radray, args.toolchain, native_environment(args.toolchain))
-    elif args.command == 'package':
+    if args.command == 'package':
         if args.input_jar is None:
             parser.error('package requires --input-jar')
         package_mod(root, args.toolchain, args.input_jar, args.output_jar, args.stage)
@@ -402,9 +380,8 @@ def main():
         if args.command == 'configure':
             run(['cmake', '--preset', HOST.preset(args.toolchain, args.config), '-DRADRAY_SOURCE_DIR=' + str(radray),
                  '-DLUCIORA_ENABLE_PROFILER=' + ('ON' if args.profiler else 'OFF')], root / 'native', environment)
-        elif args.command in ('build', 'queue-gate'):
-            target = 'lucioraruntime' if args.command == 'build' else 'luciora_queue_gate'
-            run(['cmake', '--build', str(binary), '--target', target, '--parallel', str(args.parallel)], root, environment)
+        elif args.command == 'build':
+            run(['cmake', '--build', str(binary), '--target', 'lucioraruntime', '--parallel', str(args.parallel)], root, environment)
         else:
             stage_native(root, binary, radray, args.toolchain, args.config, environment)
 

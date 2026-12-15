@@ -1,55 +1,134 @@
 package dev.luciora.bridge;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
-import java.util.Optional;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Pattern;
 
-public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, String radrayCommit,
-                             boolean radrayDirty, String configuration, String platform,
-                             String toolchain, String crt, FileEntry library, Optional<FileEntry> worker, FileEntry compiler) {
-    public static final int ABI_VERSION = 71;
-    public record FileEntry(String path, long size, String sha256) {}
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.Strictness;
 
-    List<FileEntry> payloadFiles() {
-        return worker.map(entry -> List.of(library, entry, compiler)).orElseGet(() -> List.of(library, compiler));
+record NativeManifest(Entry library, Entry compiler, List<Entry> licenses) {
+    private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
+    private static final Pattern HASH = Pattern.compile("[0-9a-f]{64}");
+    private static final Pattern FILE = Pattern.compile("[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*");
+    private static final Set<String> REQUIRED_LICENSES = Set.of("licenses/RadRay/LICENSE",
+            "licenses/radray_dxc/LICENSE.TXT", "licenses/radray_dxc/ThirdPartyNotices.txt");
+
+    record Entry(String path, long size, String sha256) {
+        void verify(InputStream input) throws IOException {
+            MessageDigest digest = newDigest();
+            long bytes = new DigestInputStream(input, digest).transferTo(OutputStream.nullOutputStream());
+            if (bytes != size || !HexFormat.of().formatHex(digest.digest()).equals(sha256)) {
+                throw new IOException("Native payload mismatch for " + path);
+            }
+        }
     }
 
-    public static NativeManifest parse(byte[] bytes) {
-        JsonObject object = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
-        if (object.get("schemaVersion").getAsInt() != 3 || object.get("abiVersion").getAsInt() != ABI_VERSION || object.get("abiInfoSize").getAsInt() != 248) {
-            throw new IllegalArgumentException("Unsupported Luciora native manifest schema, ABI or CRT");
-        }
-        String platform = object.get("platform").getAsString();
-        NativePlatform target = NativePlatform.fromId(platform);
-        String configuration = object.get("configuration").getAsString();
-        String crt = object.get("crt").getAsString();
-        String buildId = object.get("buildId").getAsString();
-        String commit = object.get("radrayCommit").getAsString();
-        String toolchain = object.get("toolchain").getAsString();
-        if (!target.validCrt(configuration, crt) || !buildId.matches("[0-9a-f]{64}") || !commit.matches("[0-9a-f]{40}") || toolchain.isBlank() || !object.get("radrayDirty").getAsJsonPrimitive().isBoolean()) {
-            throw new IllegalArgumentException("Invalid Luciora native build identity");
-        }
-        var worker = target.compilerWorker().map(name -> readFile(object, "companions", 0, 2, name));
-        int compilerIndex = worker.isPresent() ? 1 : 0;
-        return new NativeManifest(ABI_VERSION, 248, buildId, commit, object.get("radrayDirty").getAsBoolean(),
-                                  configuration, platform, toolchain, crt,
-                                  readFile(object, "files", 0, 1, target.runtimeLibrary()),
-                                  worker, readFile(object, "companions", compilerIndex, compilerIndex + 1, target.compilerLibrary()));
+    static String contentId(byte[] pointer) {
+        JsonObject json = object(pointer);
+        String id = string(json, "contentId");
+        require(number(json, "schemaVersion") == 1 && HASH.matcher(id).matches(), "current.json");
+        return id;
     }
 
-    private static FileEntry readFile(JsonObject object, String listName, int index, int count, String expectedName) {
-        JsonArray files = object.getAsJsonArray(listName);
-        if (files == null || files.size() != count)
-            throw new IllegalArgumentException("Unsupported native payload list: " + listName);
-        JsonObject file = files.get(index).getAsJsonObject();
-        FileEntry library = new FileEntry(file.get("path").getAsString(), file.get("size").getAsLong(),
-                                          file.get("sha256").getAsString());
-        if (!library.path().equals(expectedName) || library.size() <= 0 || library.size() > 1024L * 1024 * 1024 || !library.sha256().matches("[0-9a-f]{64}")) {
-            throw new IllegalArgumentException("Invalid Luciora native library entry");
+    static String packagedHash(byte[] index, String path) {
+        String hash = string(object(index), path);
+        require(HASH.matcher(hash).matches(), path);
+        return hash;
+    }
+
+    static NativeManifest parse(byte[] bytes, String expectedHash, NativePlatform platform, boolean packaged) {
+        require(sha256(bytes).equals(expectedHash), "manifest SHA-256");
+        JsonObject json = object(bytes);
+        require(number(json, "schemaVersion") == 3 && string(json, "platform").equals(platform.id), "platform or schema");
+        require(number(json, "abiVersion") == NativeBindings.ABI_VERSION
+                && number(json, "abiInfoSize") == NativeBindings.ABI_INFO.byteSize(), "ABI");
+        String configuration = string(json, "configuration");
+        require((configuration.equals("Debug") || configuration.equals("Release"))
+                && string(json, "crt").equals(platform.crt(configuration)), "configuration or CRT");
+        require(HASH.matcher(string(json, "buildId")).matches()
+                && string(json, "radrayCommit").matches("[0-9a-f]{40}") && !string(json, "toolchain").isBlank(), "build identity");
+        boolean dirty = bool(json, "radrayDirty");
+        boolean profiler = bool(json, "profilerEnabled");
+        require(!packaged || (configuration.equals("Release") && !dirty && !profiler), "distribution build");
+
+        Set<String> seen = new HashSet<>();
+        List<Entry> files = entries(json, "files", seen);
+        List<Entry> companions = entries(json, "companions", seen);
+        List<Entry> licenses = entries(json, "licenses", seen);
+        require(files.size() == 1 && files.getFirst().path.equals(platform.library), "runtime library");
+        require(companions.size() == 1 && companions.getFirst().path.equals(platform.compiler), "DXC library");
+        require(licenses.stream().allMatch(entry -> entry.path.startsWith("licenses/"))
+                && licenses.stream().map(Entry::path).toList().containsAll(REQUIRED_LICENSES), "licenses");
+        return new NativeManifest(files.getFirst(), companions.getFirst(), licenses);
+    }
+
+    private static List<Entry> entries(JsonObject json, String group, Set<String> seen) {
+        require(json.has(group) && json.get(group).isJsonArray(), group);
+        List<Entry> result = new ArrayList<>();
+        for (JsonElement element : json.getAsJsonArray(group)) {
+            JsonObject file = element.getAsJsonObject();
+            String path = string(file, "path");
+            long size = number(file, "size");
+            String hash = string(file, "sha256");
+            require(FILE.matcher(path).matches() && !path.startsWith(".") && !path.contains("/.")
+                    && seen.add(path.toLowerCase(Locale.ROOT)), "file path " + path);
+            require(size > 0 && size <= (1L << 30) && HASH.matcher(hash).matches(), "file metadata " + path);
+            result.add(new Entry(path, size, hash));
         }
-        return library;
+        return List.copyOf(result);
+    }
+
+    private static JsonObject object(byte[] bytes) {
+        JsonObject json = JSON.fromJson(new String(bytes, StandardCharsets.UTF_8), JsonObject.class);
+        require(json != null, "JSON object");
+        return json;
+    }
+
+    private static String string(JsonObject json, String key) {
+        require(json.has(key) && json.getAsJsonPrimitive(key).isString(), key);
+        return json.get(key).getAsString();
+    }
+
+    private static long number(JsonObject json, String key) {
+        require(json.has(key) && json.getAsJsonPrimitive(key).isNumber(), key);
+        return Long.parseLong(json.get(key).getAsString());
+    }
+
+    private static boolean bool(JsonObject json, String key) {
+        require(json.has(key) && json.getAsJsonPrimitive(key).isBoolean(), key);
+        return json.get(key).getAsBoolean();
+    }
+
+    private static void require(boolean condition, String field) {
+        if (!condition) {
+            throw new IllegalArgumentException("Invalid native manifest " + field);
+        }
+    }
+
+    static String sha256(byte[] bytes) {
+        return HexFormat.of().formatHex(newDigest().digest(bytes));
+    }
+
+    private static MessageDigest newDigest() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
     }
 }

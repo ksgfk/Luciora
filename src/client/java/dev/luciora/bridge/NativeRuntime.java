@@ -1,82 +1,66 @@
 package dev.luciora.bridge;
 
+import static java.lang.foreign.MemoryLayout.PathElement.groupElement;
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+
+import static dev.luciora.bridge.NativeBindings.DEVICE_INFO;
+import static dev.luciora.bridge.NativeBindings.OK;
+import static dev.luciora.bridge.NativeBindings.RUNTIME_DESC;
+import static dev.luciora.bridge.NativeBindings.field;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
-import java.util.Objects;
-import org.slf4j.Logger;
-/** Owns a device session; the parent environment must outlive it. */
+import java.nio.charset.StandardCharsets;
+
 public final class NativeRuntime implements AutoCloseable {
-    private final NativeEnvironment environment;
-    private final Logger logger;
     private final NativeBindings bindings;
-    private MemorySegment handle = MemorySegment.NULL;
-    private boolean closed;
-    private NativeRenderer renderer;
+    private final NativeBackend backend;
+    private MemorySegment handle;
 
-    NativeRuntime(NativeEnvironment environment, NativeBindings bindings, NativeSurface surface, Logger logger) {
-        this.environment = environment;
+    NativeRuntime(NativeBindings bindings, NativeBackend backend, boolean validation) {
         this.bindings = bindings;
-        this.logger = logger;
-        try {
-            handle = bindings.createRuntime(surface);
-            logger.info("Luciora runtime created: owner={}", Thread.currentThread().getName());
-        } catch (RuntimeException | Error failure) {
-            if (!handle.equals(MemorySegment.NULL))
-                bindings.destroyRuntime(handle);
-            throw failure;
+        this.backend = backend;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment desc = NativeBindings.sized(arena, RUNTIME_DESC);
+            desc.set(JAVA_INT, RUNTIME_DESC.byteOffset(groupElement("backend")), backend.id);
+            desc.set(JAVA_INT, RUNTIME_DESC.byteOffset(groupElement("flags")), validation ? NativeBindings.VALIDATION : 0);
+            MemorySegment out = arena.allocate(ADDRESS);
+            if ((int) bindings.create.invokeExact(desc, out) != OK || out.get(ADDRESS, 0).address() == 0) {
+                throw new IllegalStateException("lc_create_runtime failed for " + backend);
+            }
+            handle = out.get(ADDRESS, 0);
+        } catch (Throwable failure) {
+            throw NativeBindings.propagate(failure);
         }
     }
 
-    public NativeEnvironment.Backend backend() {
-        return environment.backend();
-    }
-
-    public NativeEnvironment environment() {
-        return environment;
-    }
-    public NativeDeviceInfo deviceInfo() {
-        checkOpen();
-        try (var arena = Arena.ofConfined()) {
-            var info = arena.allocate(NativeDeviceInfo.BYTE_SIZE, 8);
-            NativeBindings.call(bindings.queryDeviceInfo, "query device info", handle, info, NativeDeviceInfo.BYTE_SIZE);
-            return NativeDeviceInfo.read(info);
-        }
-    }
-    public NativeRenderer createRenderer(NativeShaderPack defaultSrp, NativeRenderer.SubmissionMode submission) {
-        checkOpen();
-        if (renderer != null)
-            throw new IllegalStateException("Runtime already has a renderer");
-        renderer = NativeRenderer.create(this, bindings, handle, Objects.requireNonNull(defaultSrp), Objects.requireNonNull(submission));
-        return renderer;
-    }
-    void releasedRenderer(NativeRenderer value) {
-        if (renderer != value)
-            throw new IllegalStateException("Renderer owner mismatch");
-        renderer = null;
-    }
-    void checkOpen() {
-        environment.checkOpen();
-        if (closed)
+    public synchronized NativeDeviceInfo deviceInfo() {
+        if (handle == null) {
             throw new IllegalStateException("Runtime is closed");
-    }
-
-    void checkThread() {
-        environment.checkThread();
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment info = NativeBindings.sized(arena, DEVICE_INFO);
+            if ((int) bindings.queryDevice.invokeExact(handle, info) != OK
+                    || field(info, DEVICE_INFO, "struct_size") != DEVICE_INFO.byteSize()
+                    || field(info, DEVICE_INFO, "backend") != backend.id) {
+                throw new IllegalStateException("Invalid device information for " + backend);
+            }
+            String name = info.asSlice(DEVICE_INFO.byteOffset(groupElement("device_name")), 256)
+                    .getString(0, StandardCharsets.UTF_8);
+            return new NativeDeviceInfo(backend, name, field(info, DEVICE_INFO, "vendor_id"),
+                    field(info, DEVICE_INFO, "direct_queue_count"), field(info, DEVICE_INFO, "max_texture_2d_dimension"),
+                    field(info, DEVICE_INFO, "timestamp_queries") != 0);
+        } catch (Throwable failure) {
+            throw NativeBindings.propagate(failure);
+        }
     }
 
     @Override
-    public void close() {
-        checkThread();
-        if (closed)
-            return;
-        if (renderer != null)
-            throw new IllegalStateException("Close the renderer before closing runtime");
-        if (!handle.equals(MemorySegment.NULL)) {
-            bindings.destroyRuntime(handle);
-            handle = MemorySegment.NULL;
-            logger.info("Luciora runtime destroyed");
+    public synchronized void close() {
+        if (handle != null) {
+            bindings.release(handle);
+            handle = null;
         }
-        environment.releasedRuntime(this);
-        closed = true;
     }
 }

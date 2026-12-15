@@ -1,205 +1,96 @@
 package dev.luciora.bridge;
 
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.nio.channels.FileChannel;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.PosixFilePermissions;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 import java.util.Optional;
-import net.fabricmc.loader.api.ModContainer;
 
-public final class NativeLibraryLocator {
-    public record Payload(Path libraryPath, NativeManifest manifest, String source) {
-        public Optional<Path> workerPath() {
-            return manifest.worker().map(entry -> libraryPath.resolveSibling(entry.path()));
-        }
-        public Path compilerPath() {
-            return libraryPath.resolveSibling(manifest.compiler().path());
-        }
-        String compilerLookupPath() {
-            return NativePlatform.current().libraryLookupPath(workerPath().orElseGet(this::compilerPath));
-        }
-    }
+import dev.luciora.bridge.NativeManifest.Entry;
 
-    public record Availability(boolean available, String description) {}
+record NativeLibraryLocator(Path library, Path compiler, boolean temporary) implements AutoCloseable {
+    private static final String MANIFEST = "native-manifest.json";
+    private static final String HASHES = "META-INF/luciora-native-hashes.json";
 
-    private record Source(Path directory, String description, NativeManifest manifest, byte[] metadata) {}
-
-    private final Path gameDirectory;
-    private final ModContainer mod;
-
-    public NativeLibraryLocator(Path gameDirectory, ModContainer mod) {
-        this.gameDirectory = gameDirectory;
-        this.mod = mod;
-    }
-
-    /** Inspect the manifest and file sizes without extracting libraries or touching the GPU. */
-    public Availability availability() {
-        String host = NativePlatform.hostDescription();
-        try {
-            if (findSource().isPresent())
-                return new Availability(true, host);
-            return new Availability(false, host + ": no bundled " + NativePlatform.current().id() + " native payload");
-        } catch (IOException | RuntimeException failure) {
-            return new Availability(false, host + ": " + failure.getMessage());
-        }
-    }
-
-    private Optional<Source> findSource() throws IOException {
-        var platform = NativePlatform.current();
-        String development = System.getProperty("luciora.native.dir");
-        Path sourceDirectory;
-        String source;
-        if (development != null) {
-            if (development.isBlank())
-                throw new IOException("luciora.native.dir is empty");
-            sourceDirectory = Path.of(development).toAbsolutePath().normalize();
-            source = "development directory " + sourceDirectory;
-            if (!Files.isRegularFile(sourceDirectory.resolve("native-manifest.json"))) {
-                Path pointer = sourceDirectory.resolve("current.json");
-                JsonObject current = JsonParser.parseString(new String(readSmallFile(pointer), StandardCharsets.UTF_8)).getAsJsonObject();
-                String content = current.get("contentId").getAsString();
-                if (current.get("schemaVersion").getAsInt() != 1 || !content.matches("[0-9a-f]{64}")) {
-                    throw new IOException("Invalid native stage pointer: " + pointer);
-                }
-                sourceDirectory = sourceDirectory.resolve(content);
-                if (!sha256(sourceDirectory.resolve("native-manifest.json")).equals(content)) {
-                    throw new IOException("Native stage manifest does not match current.json");
-                }
+    static Optional<NativeLibraryLocator> locate(NativePlatform platform, String directory, ClassLoader loader) throws IOException {
+        if (directory != null && !directory.isBlank()) {
+            Path root = Path.of(directory).toRealPath();
+            String id = NativeManifest.contentId(Files.readAllBytes(root.resolve("current.json")));
+            Path snapshot = root.resolve(id).toRealPath();
+            if (!snapshot.startsWith(root)) {
+                throw new IOException("Native snapshot outside stage directory");
             }
-        } else {
-            Optional<Path> embedded = mod.findPath("natives/" + platform.id() + "/native-manifest.json");
-            if (embedded.isEmpty())
-                return Optional.empty();
-            sourceDirectory = embedded.get().getParent();
-            source = "Luciora mod JAR";
+            NativeManifest manifest = NativeManifest.parse(Files.readAllBytes(snapshot.resolve(MANIFEST)), id, platform, false);
+            for (Entry license : manifest.licenses()) {
+                verify(snapshot, license);
+            }
+            return Optional.of(new NativeLibraryLocator(verify(snapshot, manifest.library()),
+                    verify(snapshot, manifest.compiler()), false));
         }
-        byte[] metadata = readSmallFile(sourceDirectory.resolve("native-manifest.json"));
-        NativeManifest manifest = NativeManifest.parse(metadata);
-        if (!manifest.platform().equals(platform.id()))
-            throw new IOException("Native payload " + manifest.platform() + " does not match host " + platform.id());
-        for (var entry : manifest.payloadFiles()) {
-            Path file = sourceDirectory.resolve(entry.path());
-            if (!Files.isRegularFile(file) || Files.size(file) != entry.size())
-                throw new IOException("Missing or incomplete native payload: " + file);
-        }
-        return Optional.of(new Source(sourceDirectory, source, manifest, metadata));
-    }
 
-    public Optional<Payload> locate() throws IOException {
-        var found = findSource();
-        if (found.isEmpty())
+        String prefix = "natives/" + platform.id + "/";
+        String name = prefix + MANIFEST;
+        if (loader.getResource(name) == null) {
             return Optional.empty();
-        var source = found.get();
-        byte[] manifestBytes = source.metadata();
-        var manifest = source.manifest();
-        String content = HexFormat.of().formatHex(newDigest().digest(manifestBytes));
-        Path cacheRoot = gameDirectory.resolve(".luciora/natives").resolve(manifest.platform()).toAbsolutePath().normalize();
-        Files.createDirectories(cacheRoot);
-        Path destination = cacheRoot.resolve(content);
-        Path lockPath = cacheRoot.resolve(content + ".lock");
-        try (FileChannel channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             var lock = channel.lock()) {
-            if (Files.exists(destination)) {
-                verifyCache(destination, manifest, content);
-            } else {
-                Path temporary = Files.createTempDirectory(cacheRoot, ".extract-");
-                try {
-                    for (var entry : manifest.payloadFiles())
-                        copyLibrary(source.directory().resolve(entry.path()), temporary.resolve(entry.path()), entry);
-                    Files.write(temporary.resolve("native-manifest.json"), manifestBytes, StandardOpenOption.CREATE_NEW);
-                    verifyCache(temporary, manifest, content);
-                    try {
-                        Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE);
-                    } catch (AtomicMoveNotSupportedException unsupported) {
-                        Files.move(temporary, destination);
-                    }
-                } finally {
-                    if (Files.exists(temporary, LinkOption.NOFOLLOW_LINKS)) {
-                        for (var entry : manifest.payloadFiles())
-                            Files.deleteIfExists(temporary.resolve(entry.path()));
-                        Files.deleteIfExists(temporary.resolve("native-manifest.json"));
-                        Files.delete(temporary);
-                    }
-                }
+        }
+        String hash = NativeManifest.packagedHash(read(loader, HASHES), name);
+        NativeManifest manifest = NativeManifest.parse(read(loader, name), hash, platform, true);
+        for (Entry license : manifest.licenses()) {
+            String resource = "META-INF/licenses/luciora-native/" + license.path().substring("licenses/".length());
+            try (InputStream input = open(loader, resource)) {
+                license.verify(input);
             }
         }
-        return Optional.of(new Payload(destination.resolve(manifest.library().path()), manifest, source.description()));
-    }
-
-    private void verifyCache(Path directory, NativeManifest manifest, String content) throws IOException {
-        if (Files.isSymbolicLink(directory) || !sha256(directory.resolve("native-manifest.json")).equals(content)) {
-            throw new IOException("Native cache is incomplete or changed: " + directory + "; remove it only after all clients have stopped");
-        }
-        for (var entry : manifest.payloadFiles()) {
-            Path file = directory.resolve(entry.path());
-            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != entry.size() || !sha256(file).equals(entry.sha256()))
-                throw new IOException("Native cache is incomplete or changed: " + file);
-        }
-        var worker = manifest.worker();
-        if (worker.isPresent())
-            Files.setPosixFilePermissions(directory.resolve(worker.orElseThrow().path()), PosixFilePermissions.fromString("rwxr-xr-x"));
-    }
-
-    private void copyLibrary(Path source, Path destination, NativeManifest.FileEntry entry) throws IOException {
-        try (InputStream input = Files.newInputStream(source);
-             OutputStream output = Files.newOutputStream(destination, StandardOpenOption.CREATE_NEW)) {
-            byte[] buffer = new byte[64 * 1024];
-            long count = 0;
-            int read;
-            while ((read = input.read(buffer)) != -1) {
-                count += read;
-                if (count > entry.size())
-                    throw new IOException("Native library is larger than its manifest: " + source);
-                output.write(buffer, 0, read);
-            }
-            if (count != entry.size())
-                throw new IOException("Native library size mismatch: " + source);
-        }
-    }
-
-    private byte[] readSmallFile(Path path) throws IOException {
-        long size = Files.size(path);
-        if (size > 1024 * 1024)
-            throw new IOException("Native metadata exceeds 1 MiB: " + path);
-        byte[] bytes = new byte[(int)size];
-        try (var input = new DataInputStream(Files.newInputStream(path))) {
-            input.readFully(bytes);
-            if (input.read() != -1)
-                throw new IOException("Native metadata changed while reading: " + path);
-        }
-        return bytes;
-    }
-
-    private String sha256(Path path) throws IOException {
-        MessageDigest checksum = newDigest();
-        try (InputStream input = Files.newInputStream(path)) {
-            byte[] buffer = new byte[64 * 1024];
-            int read;
-            while ((read = input.read(buffer)) != -1)
-                checksum.update(buffer, 0, read);
-        }
-        return HexFormat.of().formatHex(checksum.digest());
-    }
-
-    private MessageDigest newDigest() {
+        Path temp = Files.createTempDirectory("luciora-").toRealPath();
+        NativeLibraryLocator payload = new NativeLibraryLocator(temp.resolve(platform.library), temp.resolve(platform.compiler), true);
         try {
-            return MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException unavailable) {
-            throw new IllegalStateException("JVM does not provide SHA-256", unavailable);
+            extract(loader, prefix, temp, manifest.compiler());
+            extract(loader, prefix, temp, manifest.library());
+            return Optional.of(payload);
+        } catch (IOException | RuntimeException | Error failure) {
+            payload.close();
+            throw failure;
+        }
+    }
+
+    private static Path verify(Path directory, Entry entry) throws IOException {
+        Path file = directory.resolve(entry.path()).toRealPath();
+        if (!file.startsWith(directory) || Files.size(file) != entry.size()) {
+            throw new IOException("Invalid native file " + entry.path());
+        }
+        try (InputStream input = Files.newInputStream(file)) {
+            entry.verify(input);
+        }
+        return file;
+    }
+
+    private static void extract(ClassLoader loader, String prefix, Path directory, Entry entry) throws IOException {
+        try (InputStream input = open(loader, prefix + entry.path())) {
+            Files.copy(input, directory.resolve(entry.path()));
+        }
+        verify(directory, entry);
+    }
+
+    private static byte[] read(ClassLoader loader, String name) throws IOException {
+        try (InputStream input = open(loader, name)) {
+            return input.readAllBytes();
+        }
+    }
+
+    private static InputStream open(ClassLoader loader, String name) throws IOException {
+        InputStream input = loader.getResourceAsStream(name);
+        if (input == null) {
+            throw new IOException("Missing native resource " + name);
+        }
+        return input;
+    }
+
+    @Override
+    public void close() throws IOException {
+        if (temporary) {
+            Files.deleteIfExists(library);
+            Files.deleteIfExists(compiler);
+            Files.deleteIfExists(library.getParent());
         }
     }
 }

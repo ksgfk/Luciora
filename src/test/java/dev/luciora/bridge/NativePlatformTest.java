@@ -1,22 +1,38 @@
 package dev.luciora.bridge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import java.util.List;
 
-class NativePlatformTest {
-    @ParameterizedTest
-    @CsvSource({"Windows 10, amd64, true",
-                "Windows 11, x86_64, true",
-                "Windows 11, aarch64, false",
-                "Windows 11, arm64, false",
-                "Windows 10, x86, false",
-                "Linux, amd64, true",
-                "Linux, aarch64, false",
-                "Mac OS X, aarch64, false",
-                "Android, x86_64, false"})
-    void usesTheJvmPlatform(String os, String arch, boolean expected) {
-        assertEquals(expected, NativePlatform.detect(os, arch).isPresent());
+import org.junit.jupiter.api.Test;
+
+final class NativePlatformTest {
+    @Test
+    void mapsWindowsX64() {
+        NativePlatform platform = NativePlatform.detect("Windows 11", "AMD64");
+        assertEquals("windows-x86_64", platform.id);
+        assertEquals("lucioraruntime.dll", platform.library);
+        assertEquals("dxcompiler.dll", platform.compiler);
+        assertEquals(List.of(NativeBackend.D3D12, NativeBackend.VULKAN), platform.backends());
+        assertEquals("MDd", platform.crt("Debug"));
+        assertEquals("MD", platform.crt("Release"));
+    }
+
+    @Test
+    void mapsLinuxX64() {
+        NativePlatform platform = NativePlatform.detect("Linux", "x86_64");
+        assertEquals("linux-x86_64", platform.id);
+        assertEquals("liblucioraruntime.so", platform.library);
+        assertEquals("libdxcompiler.so", platform.compiler);
+        assertEquals(List.of(NativeBackend.VULKAN), platform.backends());
+        assertEquals("gnu", platform.crt("Debug"));
+    }
+
+    @Test
+    void rejectsUnsupportedHosts() {
+        assertThrows(UnsupportedOperationException.class, () -> NativePlatform.detect("Linux", "arm64"));
+        assertThrows(UnsupportedOperationException.class, () -> NativePlatform.detect("Darwin", "amd64"));
+        assertThrows(UnsupportedOperationException.class, () -> NativePlatform.detect("Windows 11", "x86"));
     }
 }

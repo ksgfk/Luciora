@@ -4,7 +4,7 @@
   "version": "${version}",
   "name": "Luciora",
   "icon": "assets/luciora/icon.png",
-  "description": "A personal Unity SRP-inspired rendering research mod built on the standalone RadRay GPU library (D3D12/Vulkan) with HLSL shaders. Currently covers the vanilla pipeline as a high-performance foundation for future rendering features.",
+  "description": "Probes GPU devices through RadRay and the Java native bridge.",
   "environment": "client",
   "accessWidener": "luciora.accesswidener",
   "mixins": [
@@ -18,5 +18,8 @@
     "minecraft": "${minecraft_version}",
     "java": ">=25",
     "fabric-api": ">=${fabric_api_min_version}"
+  },
+  "entrypoints": {
+    "client": ["dev.luciora.client.LucioraClientMod"]
   }
 }

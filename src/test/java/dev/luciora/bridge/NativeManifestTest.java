@@ -1,101 +1,165 @@
 package dev.luciora.bridge;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import java.nio.charset.StandardCharsets;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
-class NativeManifestTest {
-    private JsonObject manifest(String configuration) {
-        JsonObject object = new JsonObject();
-        object.addProperty("schemaVersion", 3);
-        object.addProperty("abiVersion", NativeManifest.ABI_VERSION);
-        object.addProperty("abiInfoSize", 248);
-        object.addProperty("platform", "windows-x86_64");
-        object.addProperty("configuration", configuration);
-        object.addProperty("crt", configuration.equals("Debug") ? "MDd" : "MD");
-        object.addProperty("buildId", "a".repeat(64));
-        object.addProperty("radrayCommit", "b".repeat(40));
-        object.addProperty("radrayDirty", false);
-        object.addProperty("toolchain", "MSVC-test");
-        object.add("files", new JsonArray(1));
-        object.add("companions", new JsonArray(1));
-        object.getAsJsonArray("files").add(file("lucioraruntime.dll"));
-        object.getAsJsonArray("companions").add(file("dxcompiler.dll"));
-        return object;
-    }
+final class NativeManifestTest {
+    private static final NativePlatform PLATFORM = NativePlatform.current();
+    private static final List<String> LICENSES = List.of("licenses/RadRay/LICENSE",
+            "licenses/radray_dxc/LICENSE.TXT", "licenses/radray_dxc/ThirdPartyNotices.txt");
 
-    private static JsonObject file(String name) {
-        JsonObject entry = new JsonObject();
-        entry.addProperty("path", name);
-        entry.addProperty("size", 1);
-        entry.addProperty("sha256", "c".repeat(64));
-        return entry;
-    }
+    @TempDir
+    Path root;
+    private JsonObject manifest;
+    private Path snapshot;
 
-    private NativeManifest parse(JsonObject object) {
-        return NativeManifest.parse(object.toString().getBytes(StandardCharsets.UTF_8));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"Debug", "Release"})
-    void parsesLinuxMetadataIndependentlyOfHost(String config) {
-        var object = manifest(config);
-        object.addProperty("platform", "linux-x86_64");
-        object.addProperty("crt", "gnu");
-        object.getAsJsonArray("files").get(0).getAsJsonObject().addProperty("path", "liblucioraruntime.so");
-        var companions = object.getAsJsonArray("companions");
-        companions.set(0, file("radray_shader_worker"));
-        companions.add(file("libdxcompiler.so"));
-        var parsed = parse(object);
-        assertEquals("linux-x86_64", parsed.platform());
-        assertEquals("radray_shader_worker", parsed.worker().orElseThrow().path());
-        assertEquals("libdxcompiler.so", parsed.compiler().path());
-        var missingWorker = object.deepCopy();
-        missingWorker.getAsJsonArray("companions").remove(0);
-        assertThrows(IllegalArgumentException.class, () -> parse(missingWorker));
-        object.addProperty("crt", "MT");
-        assertThrows(IllegalArgumentException.class, () -> parse(object));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"Debug", "Release"})
-    void acceptsMatchingCrtAndCompletePayload(String configuration) {
-        var parsed = parse(manifest(configuration));
-        assertEquals("lucioraruntime.dll", parsed.library().path());
-        assertEquals("dxcompiler.dll", parsed.compiler().path());
-        assertTrue(parsed.worker().isEmpty());
-        assertEquals(configuration.equals("Debug") ? "MDd" : "MD", parsed.crt());
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"schema", "old-abi", "MT", "MDd", "MTd", "debug-mt", "missing", "extra", "path", "hash", "missing-compiler", "compiler-path", "extra-worker"})
-    void rejectsIncompatibleOrUnsafePayload(String mutation) {
-        var object = manifest("Release");
-        var files = object.getAsJsonArray("files");
-        switch (mutation) {
-            case "old-abi" -> object.addProperty("abiVersion", 18);
-            case "schema" -> object.addProperty("schemaVersion", 1);
-            case "missing-compiler" -> object.remove("companions");
-            case "compiler-path" -> object.getAsJsonArray("companions").set(0, file("../dxcompiler.dll"));
-            case "extra-worker" -> {
-                var companions = object.getAsJsonArray("companions");
-                companions.set(0, file("radray_shader_worker.exe"));
-                companions.add(file("dxcompiler.dll"));
+    @BeforeEach
+    void stageFixture() throws IOException {
+        manifest = new JsonObject();
+        manifest.addProperty("schemaVersion", 3);
+        manifest.addProperty("abiVersion", 1);
+        manifest.addProperty("abiInfoSize", 16);
+        manifest.addProperty("platform", PLATFORM.id);
+        manifest.addProperty("configuration", "Release");
+        manifest.addProperty("crt", PLATFORM.crt("Release"));
+        manifest.addProperty("radrayDirty", false);
+        manifest.addProperty("profilerEnabled", false);
+        manifest.addProperty("buildId", "a".repeat(64));
+        manifest.addProperty("radrayCommit", "b".repeat(40));
+        manifest.addProperty("toolchain", "Clang");
+        manifest.add("files", entries(List.of(PLATFORM.library)));
+        manifest.add("companions", entries(List.of(PLATFORM.compiler)));
+        manifest.add("licenses", entries(LICENSES));
+        byte[] data = bytes(manifest);
+        String id = NativeManifest.sha256(data);
+        snapshot = Files.createDirectory(root.resolve(id));
+        Files.write(snapshot.resolve("native-manifest.json"), data);
+        Files.writeString(root.resolve("current.json"), "{\"schemaVersion\":1,\"contentId\":\"" + id + "\"}");
+        for (String group : List.of("files", "companions", "licenses")) {
+            for (var file : manifest.getAsJsonArray(group)) {
+                String path = file.getAsJsonObject().get("path").getAsString();
+                Path target = snapshot.resolve(path);
+                Files.createDirectories(target.getParent());
+                Files.writeString(target, path);
             }
-            case "MT", "MDd", "MTd" -> object.addProperty("crt", mutation);
-            case "debug-mt" -> object.addProperty("configuration", "Debug");
-            case "missing" -> files.remove(0);
-            case "path" -> files.get(0).getAsJsonObject().addProperty("path", "../lucioraruntime.dll");
-            case "extra" -> files.add(files.get(0).deepCopy());
-            case "hash" -> files.get(0).getAsJsonObject().addProperty("sha256", "invalid");
-            default -> throw new AssertionError(mutation);
         }
-        assertThrows(IllegalArgumentException.class, () -> parse(object));
+    }
+
+    private static JsonArray entries(List<String> paths) {
+        JsonArray entries = new JsonArray();
+        for (String path : paths) {
+            byte[] data = path.getBytes(StandardCharsets.UTF_8);
+            JsonObject entry = new JsonObject();
+            entry.addProperty("path", path);
+            entry.addProperty("size", data.length);
+            entry.addProperty("sha256", NativeManifest.sha256(data));
+            entries.add(entry);
+        }
+        return entries;
+    }
+
+    private static byte[] bytes(JsonObject object) {
+        return object.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static void parse(JsonObject object) {
+        byte[] data = bytes(object);
+        NativeManifest.parse(data, NativeManifest.sha256(data), PLATFORM, true);
+    }
+
+    private NativeLibraryLocator locate() throws IOException {
+        return NativeLibraryLocator.locate(PLATFORM, root.toString(), getClass().getClassLoader()).orElseThrow();
+    }
+
+    @Test
+    void acceptsVerifiedStageAndLeavesItIntact() throws IOException {
+        try (NativeLibraryLocator payload = locate()) {
+            assertEquals(snapshot.resolve(PLATFORM.library).toRealPath(), payload.library());
+        }
+        assertTrue(Files.exists(snapshot.resolve(PLATFORM.compiler)));
+    }
+
+    @Test
+    void rejectsEqualLengthTamperingBeforeLoading() throws IOException {
+        for (String path : List.of(PLATFORM.library, PLATFORM.compiler, LICENSES.getLast())) {
+            Path target = snapshot.resolve(path);
+            Files.writeString(target, "x".repeat(path.length()));
+            assertThrows(IOException.class, this::locate);
+            Files.writeString(target, path);
+        }
+    }
+
+    @Test
+    void checksPointerIdentityAndPaths() throws IOException {
+        Files.writeString(snapshot.resolve("native-manifest.json"), manifest + " ");
+        assertThrows(IllegalArgumentException.class, this::locate);
+        Files.writeString(root.resolve("current.json"), "{\"schemaVersion\":1,\"contentId\":\"../bad\"}");
+        assertThrows(IllegalArgumentException.class, this::locate);
+        for (String path : List.of("../bad", "licenses/../bad", "licenses/./bad", "licenses/absolute:bad",
+                "licenses/other\\bad", "licenses/RADRAY/LICENSE")) {
+            JsonObject invalid = manifest.deepCopy();
+            invalid.getAsJsonArray("licenses").add(entries(List.of(path)).get(0));
+            assertThrows(IllegalArgumentException.class, () -> parse(invalid));
+        }
+    }
+
+    @Test
+    void rejectsAbiDriftAndUnsafeDistribution() {
+        for (String key : List.of("abiVersion", "abiInfoSize", "schemaVersion")) {
+            JsonObject invalid = manifest.deepCopy();
+            invalid.addProperty(key, 2);
+            assertThrows(IllegalArgumentException.class, () -> parse(invalid));
+        }
+        for (String key : List.of("profilerEnabled", "radrayDirty")) {
+            JsonObject invalid = manifest.deepCopy();
+            invalid.addProperty(key, true);
+            assertThrows(IllegalArgumentException.class, () -> parse(invalid));
+        }
+        manifest.getAsJsonArray("licenses").remove(0);
+        assertThrows(IllegalArgumentException.class, () -> parse(manifest));
+    }
+
+    @Test
+    void extractsOnlyVerifiedPackagedLibrariesAndRemovesTemporaryFiles() throws IOException {
+        try (URLClassLoader loader = new URLClassLoader(new URL[]{root.toUri().toURL()}, null)) {
+            assertTrue(NativeLibraryLocator.locate(PLATFORM, null, loader).isEmpty());
+            String prefix = "natives/" + PLATFORM.id + "/";
+            String name = prefix + "native-manifest.json";
+            Files.createDirectories(root.resolve(prefix));
+            for (String path : List.of(PLATFORM.library, PLATFORM.compiler, "native-manifest.json")) {
+                Files.copy(snapshot.resolve(path), root.resolve(prefix + path));
+            }
+            Files.createDirectories(root.resolve("META-INF/licenses"));
+            Files.move(snapshot.resolve("licenses"), root.resolve("META-INF/licenses/luciora-native"));
+            JsonObject hashes = new JsonObject();
+            hashes.addProperty(name, NativeManifest.sha256(bytes(manifest)));
+            Files.write(root.resolve("META-INF/luciora-native-hashes.json"), bytes(hashes));
+            Path extracted;
+            try (var payload = NativeLibraryLocator.locate(PLATFORM, "", loader).orElseThrow()) {
+                extracted = payload.library();
+                assertArrayEquals(Files.readAllBytes(snapshot.resolve(PLATFORM.library)), Files.readAllBytes(extracted));
+                assertTrue(Files.isRegularFile(payload.compiler()));
+            }
+            assertFalse(Files.exists(extracted.getParent()));
+            Files.writeString(root.resolve(prefix + PLATFORM.compiler), "x".repeat(PLATFORM.compiler.length()));
+            assertThrows(IOException.class, () -> NativeLibraryLocator.locate(PLATFORM, null, loader));
+        }
     }
 }

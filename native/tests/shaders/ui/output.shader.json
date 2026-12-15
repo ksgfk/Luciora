@@ -1,9 +1,0 @@
-{
-  "id": "luciora:output",
-  "passes": [
-    {
-      "lightMode": "luciora:immediate",
-      "source": "ui/output.hlsl"
-    }
-  ]
-}

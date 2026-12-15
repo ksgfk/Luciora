@@ -1,0 +1,51 @@
+package dev.luciora.architecture;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+
+import java.io.IOException;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.constantpool.Utf8Entry;
+import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import dev.luciora.bridge.NativeBindings;
+import dev.luciora.harness.HarnessClient;
+import org.junit.jupiter.api.Test;
+
+final class LayeringTest {
+    @Test
+    void enforcesCompiledLayerBoundaries() throws Exception {
+        Path production = classes(NativeBindings.class);
+        check(production.resolve("diagnostics"), List.of("dev/luciora/bridge/", "dev/luciora/client/",
+                "net/minecraft/", "com/mojang/", "net/fabricmc/", "renderpearl/"));
+        check(production.resolve("bridge"), List.of("dev/luciora/client/", "net/minecraft/", "renderpearl/"));
+        check(production, List.of("dev/luciora/harness/", "org/spongepowered/asm/mixin/"));
+        assertFalse(Files.exists(production.resolve("harness")));
+        Path harness = classes(HarnessClient.class);
+        assertFalse(Files.exists(harness.resolve("client")));
+        check(harness.resolve("harness"), List.of("dev/luciora/client/", "dev/luciora/bridge/"));
+    }
+
+    private static Path classes(Class<?> type) throws URISyntaxException {
+        return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).resolve("dev/luciora");
+    }
+
+    private static void check(Path directory, List<String> forbidden) throws IOException {
+        try (var stream = Files.walk(directory)) {
+            List<Path> files = stream.filter(path -> path.toString().endsWith(".class")).toList();
+            assertFalse(files.isEmpty(), directory.toString());
+            for (Path file : files) {
+                for (var entry : ClassFile.of().parse(file).constantPool()) {
+                    if (entry instanceof Utf8Entry text) {
+                        String value = text.stringValue().replace('.', '/');
+                        for (String prefix : forbidden) {
+                            assertFalse(value.contains(prefix), () -> file + " references " + value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
