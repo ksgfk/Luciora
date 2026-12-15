@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(LucioraRuntime VERSION 0.1.0 LANGUAGES C CXX)
+project(LucioraRuntime VERSION 0.1.1 LANGUAGES C CXX)
 option(LUCIORA_ENABLE_PROFILER "Enable on-demand Tracy instrumentation" OFF)
 option(LUCIORA_BUILD_SHADER_TOOLS "Build the explicit offline shader pack compiler" OFF)
 option(LUCIORA_BUILD_TESTS "Build native terrain parameter tests with prepared GTest" OFF)
