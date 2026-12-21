@@ -1,9 +1,15 @@
 package dev.luciora.harness.benchmark;
 
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
+
+import java.lang.foreign.MemorySegment;
+
+import dev.luciora.diagnostics.LucioraTelemetry;
 import dev.luciora.diagnostics.SceneTelemetry;
 
 /** Loaded only when the production mod is present. */
-final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver {
+final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraTelemetry.TelemetryListener {
     private final boolean nativeMode;
     private long start;
     private long previous;
@@ -11,6 +17,9 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver {
     BenchmarkTelemetry(boolean nativeMode) {
         this.nativeMode = nativeMode;
         SceneTelemetry.observeFrames(this);
+        if (Boolean.getBoolean("luciora.harness.timings")) {
+            LucioraTelemetry.setListener(this);
+        }
     }
 
     @Override
@@ -45,8 +54,58 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver {
                 throw new IllegalStateException("Native telemetry mismatch " + stats);
             }
             previous = stats.frame();
+            Benchmark.rigid = stats.rigidQuads();
+            Benchmark.particles = stats.particleQuads();
+            Benchmark.fallback = stats.fallbackQuads();
+            Benchmark.opaque = stats.opaque();
         } else if (stats != null) {
             throw new IllegalStateException("Unexpected native receiver");
+        }
+    }
+
+    @Override
+    public boolean isMeasuring() {
+        return true;
+    }
+
+    @Override
+    public long syncWaitStart() {
+        return System.nanoTime();
+    }
+
+    @Override
+    public void syncWaitEnd(long startNs) {
+        Benchmark.syncNs += System.nanoTime() - startNs;
+    }
+
+    @Override
+    public void onBatchSubmitted(Object renderer, long sequence, long javaPrepareNs, long nativeCallNs) {
+        Benchmark.enqueueNs += javaPrepareNs + nativeCallNs;
+    }
+
+    // Completion belongs to a retired sequence. Only compare totals over a window.
+    @Override
+    public void retired(MemorySegment record) {
+        if ((record.get(JAVA_INT, 8) & 1) != 0) {
+            Benchmark.gpuBatches++;
+            Benchmark.gpuNs += record.get(JAVA_LONG, 16);
+        }
+        Benchmark.waitNs += record.get(JAVA_LONG, 24);
+        Benchmark.prepareNs += record.get(JAVA_LONG, 32);
+        Benchmark.rdgNs += record.get(JAVA_LONG, 40);
+        Benchmark.presentNs += record.get(JAVA_LONG, 48);
+        Benchmark.drawCalls += record.get(JAVA_LONG, 88) + record.get(JAVA_LONG, 96);
+        Benchmark.bindCalls += record.get(JAVA_LONG, 104);
+        Benchmark.stagingCapacity = Math.max(Benchmark.stagingCapacity, record.get(JAVA_LONG, 192));
+        Benchmark.dynamicCapacity = Math.max(Benchmark.dynamicCapacity, record.get(JAVA_LONG, 208));
+    }
+
+    @Override
+    public void pass(String name, long ns) {
+        if (name.startsWith("World.")) {
+            Benchmark.worldGpuNs += ns;
+        } else if (name.startsWith("Depth.")) {
+            Benchmark.depthGpuNs += ns;
         }
     }
 }

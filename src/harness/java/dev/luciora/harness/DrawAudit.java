@@ -15,6 +15,7 @@ import net.minecraft.client.renderer.RenderPassLayouts;
 /** Independent count of vanilla frontend calls, including repeats that extraction must discard. */
 public final class DrawAudit {
     private static final Set<CompiledRenderPipeline> MANAGED = Collections.newSetFromMap(new IdentityHashMap<>());
+    private static final Set<CompiledRenderPipeline> TERRAIN = Collections.newSetFromMap(new IdentityHashMap<>());
     private static GpuBufferSlice projection;
     private static boolean hand;
     static long semanticQuads;
@@ -50,6 +51,11 @@ public final class DrawAudit {
 
     /** Identify the vanilla fixture by its actual shader family, independently of the extractor's factory tags. */
     public static void compiled(RenderPipeline pipeline, CompiledRenderPipeline compiled) {
+        // DXC can drop a declared sampler buffer when the selected variant never reads it.
+        if (pipeline.getShaders().values().stream().anyMatch(id -> "sodium".equals(id.getNamespace())
+                && "blocks/block_layer_opaque".equals(id.getPath()))) {
+            TERRAIN.add(compiled);
+        }
         String path = pipeline.getLocation().getPath();
         if (!path.endsWith("breeze_wind") && !path.endsWith("energy_swirl") && !path.endsWith("particles_weather")
                 && pipeline.getShaders().values().stream().anyMatch(id -> switch (id.getPath()) {
@@ -62,10 +68,12 @@ public final class DrawAudit {
 
     public static void closed() {
         MANAGED.clear();
+        TERRAIN.clear();
     }
 
     private static boolean terrain(FrontendRenderPipeline pipeline) {
-        return pipeline.uniformIndices().containsKey("TerrainVertexBuffer") || pipeline.uniformIndices().containsKey("u_SectionTimeInfo");
+        return TERRAIN.contains(pipeline) || pipeline.uniformIndices().containsKey("TerrainVertexBuffer")
+                || pipeline.uniformIndices().containsKey("u_SectionTimeInfo");
     }
 
     public static void indexed(FrontendRenderPipeline pipeline, Map<String, Object> uniforms, int count, int instances) {

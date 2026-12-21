@@ -39,7 +39,7 @@ public final class SceneVisualCheck {
                 double difference = difference(reference, observed, phase == 9);
                 System.out.printf(Locale.ROOT, "%s oit=%b phase=%d tick=%d mean absolute RGB error=%.3f%n", mode, !setting.isEmpty(), phase, tick, difference);
                 // Particles, dropped items and mobs vary between runs. Large changes require visual review.
-                if (difference > 3.0) {
+                if (!(difference < 3.0)) {
                     failures++;
                 }
             }

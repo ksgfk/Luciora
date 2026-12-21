@@ -208,6 +208,14 @@ final class SceneProbe {
         var server = client.getSingleplayerServer();
         pending = true;
         server.execute(() -> {
+            if (commands == COMMANDS) {
+                // The platform crosses four chunks and the world spawn may be outside simulation distance.
+                for (int x = -1; x <= 0; x++) {
+                    for (int z = -1; z <= 0; z++) {
+                        server.overworld().getChunk(x, z);
+                    }
+                }
+            }
             var source = server.createCommandSourceStack().withSuppressedOutput();
             for (String command : commands) {
                 server.getCommands().performPrefixedCommand(source, command);

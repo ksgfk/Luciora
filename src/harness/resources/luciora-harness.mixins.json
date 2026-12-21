@@ -6,6 +6,8 @@
   "mixins": [],
   "client": [
     "BenchmarkFrameMixin",
+    "ModelBenchmarkMixin",
+    "EntityBenchmarkMixin",
     "SodiumBenchmarkMeshMixin",
     "SodiumBenchmarkUploadMixin",
     "VanillaBenchmarkMeshMixin",

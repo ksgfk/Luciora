@@ -1,5 +1,7 @@
 package dev.luciora.bridge;
 
+import java.nio.file.Path;
+import java.util.Optional;
 import java.util.Locale;
 
 public enum NativePlatform {
@@ -37,5 +39,44 @@ public enum NativePlatform {
             return "gnu";
         }
         return configuration.equals("Debug") ? "MDd" : "MD";
+    }
+
+    public String id() { return id; }
+    public String runtimeLibrary() { return library; }
+    public String compilerLibrary() { return this == WINDOWS ? "dxcompiler.dll" : "libdxcompiler.so"; }
+    public Optional<String> compilerWorker() {
+        return this == WINDOWS ? Optional.empty() : Optional.of("radray_shader_worker");
+    }
+
+    public static String hostDescription() {
+        return System.getProperty("os.name") + "/" + System.getProperty("os.arch");
+    }
+    public static NativePlatform fromId(String id) {
+        for (var platform : values())
+            if (platform.id.equals(id))
+                return platform;
+        throw new IllegalArgumentException("Unsupported native platform " + id);
+    }
+    public boolean validCrt(String configuration, String crt) {
+        return switch (configuration) {
+            case "Debug" -> crt.equals(this == WINDOWS ? "MDd" : "gnu");
+            case "Release" -> crt.equals(this == WINDOWS ? "MD" : "gnu");
+            default -> false;
+        };
+    }
+    public int expectedAbiFlags(boolean dirty) {
+        return 4 | (dirty ? 1 : 0);
+    }
+
+    public String libraryLookupPath(Path path) {
+        String absolute = path.toAbsolutePath().normalize().toString();
+        if (this == LINUX)
+            return absolute;
+        // The Path overload resolves toRealPath and strips the prefix before LoadLibrary.
+        if (absolute.startsWith("\\\\?\\"))
+            return absolute;
+        return absolute.startsWith("\\\\")
+            ? "\\\\?\\UNC\\" + absolute.substring(2)
+            : "\\\\?\\" + absolute;
     }
 }

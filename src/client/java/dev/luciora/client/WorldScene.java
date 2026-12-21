@@ -1,6 +1,8 @@
 package dev.luciora.client;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
 import dev.luciora.client.material.PbrAtlases;
@@ -28,6 +30,12 @@ public final class WorldScene {
     private static long frame;
 
     private WorldScene() {
+    }
+
+    public static void postWorld() {
+        if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
+            device.phase(LucioraGpuDevice.Phase.POST_WORLD);
+        }
     }
 
     public static void reset() {
@@ -136,6 +144,9 @@ public final class WorldScene {
         view(camera, game.useImprovedTransparency());
         TERRAIN.extract(renderer, WRITER);
         SceneResources.GUARD.extracted();
+        if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
+            device.phase(LucioraGpuDevice.Phase.WORLD);
+        }
         active = true;
         DrawCapture.begin(WRITER, camera.viewRotationMatrix, INVERSE, worldProjection);
         if (observer != null) {

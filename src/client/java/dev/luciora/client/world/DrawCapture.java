@@ -23,10 +23,6 @@ import org.joml.Matrix4fc;
 /** Only the render thread observes draws. The frontend owns all bound objects. */
 public final class DrawCapture {
     private static final DrawPolicy POLICY = new DrawPolicy();
-    public interface Sampler {
-        long luciora$samplerId();
-    }
-
     private static final int[] DEFAULT_RECTANGLES = new int[8];
     private static final float[] TRANSFORM = new float[36];
     // The writer consumes every field synchronously. Vertex and index slices may be live together.
@@ -38,7 +34,6 @@ public final class DrawCapture {
     private static RenderSystem.AutoStorageIndexBuffer[] patterns = new RenderSystem.AutoStorageIndexBuffer[32];
     private static long[] sequential = new long[32];
     private static int pending;
-    private static long nextSampler;
     private static Matrix4fc rotation;
     private static Matrix4fc inverse;
     private static GpuBufferSlice projection;
@@ -123,10 +118,6 @@ public final class DrawCapture {
 
     public static int stageOne() {
         return stageOne;
-    }
-
-    public static long nextSamplerId() {
-        return ++nextSampler;
     }
 
     private static int stage(RenderPassLayout.Subpass pass) {
@@ -235,7 +226,7 @@ public final class DrawCapture {
                     mask |= 1 << slot;
                 }
             } else if (value instanceof TextureViewAndSampler pair) {
-                long sampler = ((Sampler) pair.sampler()).luciora$samplerId();
+                long sampler = ((SceneResources.Sampler) pair.sampler()).luciora$samplerId();
                 writer.binding(2, slot, uniform.binding(), RESOURCE.set(texture(pair), 0, 0), sampler);
             } else if (value instanceof GpuTextureView attachment) {
                 writer.binding(3, slot, uniform.binding(), RESOURCE.set(SceneResources.id(attachment.texture()), 0, 0), 0);

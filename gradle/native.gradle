@@ -250,3 +250,16 @@ tasks.register('writeLaunchSpec', WriteLaunchSpecTask) {
     getNativeToolchain().set(nativeToolchain)
     outputFile = layout.buildDirectory.file('native/launch-spec.json')
 }
+
+// The RadRay install and SDK restoration are explicit, independent operations.
+['Debug', 'Release'].each { configuration ->
+    tasks.register("rhiBuild${configuration}", Exec) {
+        group = 'native'
+        description = "Build the optional RenderPearl backend against the installed ${configuration} RadRay package"
+        commandLine nativePython, '-B', 'tools/radray.py', 'build', '--toolchain', nativeToolchain,
+                '--config', configuration, '--parallel', nativeParallel
+        if (buildProfiler) {
+            args '--profiler'
+        }
+    }
+}

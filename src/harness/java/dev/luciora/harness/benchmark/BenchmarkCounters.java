@@ -65,6 +65,10 @@ public final class BenchmarkCounters {
         uploads++;
     }
 
+    static long cpu() {
+        return THREADS.getCurrentThreadCpuTime();
+    }
+
     static long allocated() {
         return THREADS.getThreadAllocatedBytes(Thread.currentThread().threadId());
     }

@@ -41,6 +41,7 @@ abstract class LevelRendererMixin {
         if (luciora$active) {
             DrawCapture.pop();
             SceneResources.GUARD.worldEnded();
+            WorldScene.postWorld();
             luciora$active = false;
         }
     }

@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 
+import com.mojang.renderpearl.api.pipeline.DepthStencilState;
+import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import dev.luciora.bridge.NativeBindings;
 import dev.luciora.bridge.NativePlatform;
@@ -13,6 +15,7 @@ import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
 import dev.luciora.client.terrain.TerrainResidency;
 import dev.luciora.client.terrain.WorldGuard;
 import dev.luciora.client.world.DrawCapture;
+import dev.luciora.client.world.Pipelines;
 import dev.luciora.client.world.ModelCapture;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 import dev.luciora.diagnostics.SceneTelemetry;
@@ -25,6 +28,20 @@ public final class SceneResources {
             LucioraDiagnostics.warn(message, new IllegalStateException(message)));
     private static final IdentityHashMap<Object, Long> IDS = new IdentityHashMap<>();
     private static final ArrayList<GpuBuffer> TRANSIENT = new ArrayList<>();
+    public interface Sampler {
+        long luciora$samplerId();
+    }
+
+    private static long nextSampler;
+
+    public static synchronized long nextSamplerId() {
+        return ++nextSampler;
+    }
+
+    public static void compiled(FrontendRenderPipeline pipeline, DepthStencilState depth) {
+        Pipelines.compiled(pipeline, depth);
+    }
+
     public interface Tracked {
         long luciora$id();
         void luciora$id(long id);

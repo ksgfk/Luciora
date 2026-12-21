@@ -11,7 +11,7 @@ from statistics import fmean, median
 import subprocess
 import time
 
-from host_platform import file_lock, link_directory, process_memory, process_options, terminate_process_tree, unlink_directory
+from host_platform import GpuMemory, file_lock, link_directory, process_memory, process_options, terminate_process_tree, unlink_directory
 from native import check_distribution, current_snapshot, read_json, verify_snapshot, write_json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,23 +78,38 @@ def options(config):
     return ''.join(f'{key}:{value}\n' for key, value in settings.items())
 
 
-def sample(command, game, log, timeout):
+def sample(command, game, log, timeout, trace=None):
     peak = {}
     env = os.environ.copy()
     for key in ('JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS', 'CLASSPATH'):
         env.pop(key, None)
     with log.open('wb') as output:
         process = subprocess.Popen(command, cwd=game, stdout=output, stderr=subprocess.STDOUT, env=env, **process_options())
-        deadline = time.monotonic() + timeout
+        start = time.monotonic()
+        deadline = start + timeout
+        memory = []
+        gpu = None
         try:
+            if trace:
+                gpu = GpuMemory(process.pid)
             while process.poll() is None:
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f'Client timeout, see {log}')
-                for key, value in (process_memory(process.pid) or {}).items():
+                values = process_memory(process.pid) or {}
+                if gpu:
+                    values.update(gpu.sample())
+                    memory.append(dict(seconds=time.monotonic() - start, utcMs=time.time_ns() // 1_000_000, **values))
+                for key, value in values.items():
                     peak[key] = max(peak.get(key, 0), value)
                 time.sleep(0.2)
         finally:
             terminate_process_tree(process)
+            if gpu:
+                gpu.close()
+                with trace.open('w', encoding='utf-8', newline='') as stream:
+                    writer = csv.DictWriter(stream, list(dict.fromkeys(key for row in memory for key in row)))
+                    writer.writeheader()
+                    writer.writerows(memory)
     if process.returncode or not peak:
         raise RuntimeError(f'Client exit {process.returncode} or missing memory data, see {log}')
     return peak
@@ -117,6 +132,11 @@ def window(path, counters, mode):
     result = dict(counters, frames=len(rows), seconds=sum(times) / 1000, fps=1000 / fmean(times), meanMs=fmean(times),
                   p50Ms=p50, p95Ms=p95, p99Ms=p99, low1Fps=1000 / fmean(slow), bytesFrame=allocated / len(rows),
                   mbSecond=allocated / sum(times) / 1000)
+    if 'gpuBatches' in rows[0]:
+        for field in list(rows[0])[9:]:
+            result[field + 'Mean'] = fmean(row[field] for row in rows)
+        for field in ('waitNs', 'rdgNs', 'enqueueNs', 'syncNs', 'presentNs', 'prepareNs'):
+            result[field + 'P99'] = percentiles(row[field] for row in rows)[-1]
     if mode != 'reference':
         for key in ('heaps', 'tagPages', 'sections', 'faces'):
             result['visible' + key[0].upper() + key[1:]] = fmean(row[key] for row in rows)
@@ -143,16 +163,30 @@ def summarize(directory, mode, peak):
             **{name: window(directory / (name + '.csv'), raw[name], mode) for name in ('steady', 'flight')}}
 
 
-def run_one(spec, preset, directory, timeout):
+def run_one(spec, preset, directory, timeout, trace=False):
     game = directory / 'game'
     game.mkdir(parents=True)
     path = directory / 'config.json'
     write_json(path, preset)
     (game / 'options.txt').write_text(options(preset), encoding='utf-8')
     with mounted(Path(preset['save']), game):
-        peak = sample(launch(spec, preset, game, path), game, directory / 'client.log', timeout)
+        peak = sample(launch(spec, preset, game, path), game, directory / 'client.log', timeout,
+                      directory / 'memory.csv' if trace else None)
     write_json(directory / 'memory.json', peak)
     result = summarize(directory, preset['mode'], peak)
+    if trace and (directory / 'windows.csv').is_file():
+        with (directory / 'memory.csv').open(encoding='utf-8', newline='') as stream:
+            samples = list(csv.DictReader(stream))
+        with (directory / 'windows.csv').open(encoding='utf-8', newline='') as stream:
+            for interval in csv.DictReader(stream):
+                rows = [r for r in samples if int(interval['startMs']) <= int(r['utcMs']) < int(interval['endMs'])]
+                for key in ('workingSetBytes', 'sampledGpuDedicatedBytes', 'sampledGpuCommittedBytes'):
+                    values = [int(row[key]) for row in rows if row.get(key)]
+                    if values:
+                        stats = result[interval['phase']]
+                        stats[key + 'Start'] = median(values[:5])
+                        stats[key + 'Peak'] = max(values)
+                        stats[key + 'End'] = median(values[-5:])
     write_json(directory / 'result.json', result)
     return result
 
@@ -226,6 +260,7 @@ def report(directory, runs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--spec', type=Path, default=ROOT / 'build/native/launch-spec.json')
     parser.add_argument('--preset', type=Path, default=ROOT / 'tools/benchmarks/tideworn.json')
     parser.add_argument('--rounds', type=int, default=2)
     parser.add_argument('--source', choices=SOURCES)
@@ -236,7 +271,7 @@ def main():
     directory = (OUTPUT / args.name).resolve()
     if args.rounds < 1 or directory.parent != OUTPUT.resolve() or directory.name != args.name:
         parser.error('Expected a positive round count and a run name under build/benchmarks')
-    spec = read_json(ROOT / 'build/native/launch-spec.json')
+    spec = read_json(args.spec)
     stage = current_snapshot(Path(spec['nativeStageDirs']['Release']))
     manifest = verify_snapshot(stage)
     check_distribution(manifest)

@@ -8,6 +8,9 @@ import java.util.List;
 
 import com.google.gson.Gson;
 import dev.luciora.harness.benchmark.BenchmarkCounters.Snapshot;
+import jdk.jfr.Event;
+import jdk.jfr.Name;
+import jdk.jfr.StackTrace;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.InactivityFpsLimit;
 import net.minecraft.client.Minecraft;
@@ -25,9 +28,41 @@ public final class Benchmark {
     static long extract;
     static long submit;
     static long faces;
+    static long rigid;
+    static long particles;
+    static long fallback;
+    static long opaque;
+    static long compileNs;
+    static long entitiesNs;
+    static int compileCalls;
+    static int entityCalls;
+    static long syncNs;
+    static long enqueueNs;
+    static long gpuNs;
+    static long gpuBatches;
+    static long waitNs;
+    static long prepareNs;
+    static long rdgNs;
+    static long presentNs;
+    static long stagingCapacity;
+    static long dynamicCapacity;
+    static long drawCalls;
+    static long bindCalls;
+    static long worldGpuNs;
+    static long depthGpuNs;
     static int sections;
     static int heaps;
     static int pages;
+
+    public static void model(long elapsed) {
+        compileNs += elapsed;
+        compileCalls++;
+    }
+
+    public static void entity(long elapsed) {
+        entitiesNs += elapsed;
+        entityCalls++;
+    }
 
     private enum Phase { OPEN, JOIN, COMMANDS, LOAD, REBUILD, STEADY, FLIGHT, DONE }
 
@@ -211,6 +246,7 @@ public final class Benchmark {
                 retries++;
                 startWindow(steady);
             } else if (now - started >= config.steadySeconds * SECOND) {
+                interval.commit();
                 stationary = BenchmarkCounters.snapshot().delta(start);
                 LOGGER.info("Steady window complete after {} retries {}", retries, stationary);
                 phase = Phase.FLIGHT;
@@ -227,9 +263,13 @@ public final class Benchmark {
         }
         pose(client, points[i - 1].lerp(points[i], (target - distances[i - 1]) / (distances[i] - distances[i - 1])));
         if (fraction >= 1) {
+            interval.commit();
             var streaming = BenchmarkCounters.snapshot().delta(start);
             var result = new Results(chunks, rebuilt / 1e6, confirmation, burst, stationary, streaming);
             phase = Phase.DONE;
+            Files.writeString(directory.resolve("windows.csv"), "phase,startMs,endMs\n"
+                    + "steady," + steady.startMs + "," + flight.startMs + "\n"
+                    + "flight," + flight.startMs + "," + System.currentTimeMillis() + "\n");
             steady.write(directory.resolve("steady.csv"));
             flight.write(directory.resolve("flight.csv"));
             Files.writeString(directory.resolve("measurements.json"), new Gson().toJson(result));
@@ -259,7 +299,19 @@ public final class Benchmark {
         player.setOldPosAndRot();
     }
 
+    @Name("dev.luciora.harness.Window")
+    @StackTrace(false)
+    static final class Window extends Event {
+        String phase;
+    }
+
+    private Window interval;
+
     private void startWindow(Frames frames) {
+        // A retry discards its partial recording along with its incomplete CSV samples.
+        interval = new Window();
+        interval.phase = frames == steady ? "steady" : "flight";
+        interval.begin();
         start = BenchmarkCounters.snapshot();
         started = System.nanoTime();
         frames.reset(started);
@@ -267,16 +319,28 @@ public final class Benchmark {
 
     /** Store primitive samples only. Defer CSV formatting and disk I/O until after both windows. */
     private static final class Frames {
-        private static final int STRIDE = 9;
+        private static final int STRIDE = 32;
         private final long[] samples = new long[STRIDE * 100_000];
         private int cursor;
         private long previous;
+        private long startMs;
         private long allocated;
+        private long cpu;
 
         void reset(long now) {
+            startMs = System.currentTimeMillis();
             cursor = 0;
             previous = now;
             allocated = BenchmarkCounters.allocated();
+            cpu = BenchmarkCounters.cpu();
+            clearTimers();
+        }
+
+        private static void clearTimers() {
+            compileNs = entitiesNs = syncNs = enqueueNs = 0;
+            compileCalls = entityCalls = 0;
+            gpuBatches = gpuNs = waitNs = prepareNs = rdgNs = presentNs = 0;
+            stagingCapacity = dynamicCapacity = drawCalls = bindCalls = worldGpuNs = depthGpuNs = 0;
         }
 
         void add(long now) {
@@ -290,13 +354,42 @@ public final class Benchmark {
             samples[cursor++] = sections;
             samples[cursor++] = faces;
             samples[cursor++] = BenchmarkCounters.builds();
+            long currentCpu = BenchmarkCounters.cpu();
+            samples[cursor++] = currentCpu - cpu;
+            cpu = currentCpu;
+            samples[cursor++] = rigid;
+            samples[cursor++] = particles;
+            samples[cursor++] = fallback;
+            samples[cursor++] = opaque;
+            samples[cursor++] = compileNs;
+            samples[cursor++] = compileCalls;
+            samples[cursor++] = entitiesNs;
+            samples[cursor++] = entityCalls;
+            samples[cursor++] = syncNs;
+            samples[cursor++] = enqueueNs;
+            samples[cursor++] = gpuBatches;
+            samples[cursor++] = gpuNs;
+            samples[cursor++] = waitNs;
+            samples[cursor++] = prepareNs;
+            samples[cursor++] = rdgNs;
+            samples[cursor++] = presentNs;
+            samples[cursor++] = stagingCapacity;
+            samples[cursor++] = dynamicCapacity;
+            samples[cursor++] = drawCalls;
+            samples[cursor++] = bindCalls;
+            samples[cursor++] = worldGpuNs;
+            samples[cursor++] = depthGpuNs;
+            clearTimers();
             previous = now;
             allocated = bytes;
         }
 
         void write(Path path) throws IOException {
             try (var out = Files.newBufferedWriter(path)) {
-                out.write("frameNs,allocatedBytes,extractNs,submitNs,heaps,tagPages,sections,faces,builds\n");
+                out.write("frameNs,allocatedBytes,extractNs,submitNs,heaps,tagPages,sections,faces,builds,"
+                        + "mainCpuNs,rigidQuads,particleQuads,fallbackQuads,opaqueDraws,compileNs,compileCalls,entitiesNs,entityCalls,"
+                        + "syncNs,enqueueNs,gpuBatches,gpuNs,waitNs,prepareNs,rdgNs,presentNs,stagingCapacity,dynamicCapacity,"
+                        + "drawCalls,bindCalls,worldGpuNs,depthGpuNs\n");
                 for (int i = 0; i < cursor; i++) {
                     out.write(Long.toString(samples[i]));
                     out.write(i % STRIDE == STRIDE - 1 ? '\n' : ',');

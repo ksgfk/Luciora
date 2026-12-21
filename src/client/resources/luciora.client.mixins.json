@@ -5,6 +5,13 @@
   "compatibilityLevel": "JAVA_25",
   "mixins": [],
   "client": [
+    "backend.LucioraBackendMixin",
+    "backend.MappableRingBufferMixin",
+    "backend.PipelineBuilderMixin",
+    "backend.StagedBufferPoolMixin",
+    "backend.WindowMixin",
+    "backend.MinecraftFrameMixin",
+    "backend.SodiumDrawBackendMixin",
     "backend.CommandEncoderMixin",
     "backend.PipelineCompileMixin",
     "backend.PipelineMixin",

@@ -31,6 +31,24 @@ class BenchmarkTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             launch(spec, {}, 'game', 'config')
 
+    def test_retired_timings_belong_to_window(self):
+        names = ('frameNs,allocatedBytes,extractNs,submitNs,heaps,tagPages,sections,faces,builds,'
+                 'mainCpuNs,syncNs,enqueueNs,gpuBatches,gpuNs,waitNs,prepareNs,rdgNs,presentNs')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'flight.csv'
+            with path.open('w', encoding='utf-8', newline='') as stream:
+                out = csv.writer(stream)
+                out.writerow(names.split(','))
+                for batches in (0, 2):
+                    out.writerow([2_000_000, 128, 800, 200, 4, 0, 3, 120, 0, 5000, 0, 10,
+                                  batches, batches * 1234, batches * 35, 0, 250, 0])
+            sample = window(path, {}, 'luciora-native')
+            self.assertEqual(sample['fps'], 500)
+            self.assertEqual(sample['gpuBatchesMean'], 1)
+            self.assertEqual(sample['gpuNsMean'], 1234)
+            self.assertEqual(sample['waitNsP99'], 70)
+            self.assertEqual(sample['sideP50Us'], 1)
+
     def test_preset(self):
         config = read_json(Path(__file__).resolve().parents[1] / 'benchmarks/tideworn.json')
         self.assertEqual(config['save'], 'run/saves/§bTideworn_v4.1 1.20+')

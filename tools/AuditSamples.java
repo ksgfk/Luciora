@@ -1,0 +1,87 @@
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.Consumer;
+import jdk.jfr.consumer.RecordedEvent;
+import jdk.jfr.consumer.RecordingFile;
+
+/** Stream the recording twice. Execution samples are inclusive and allocation weights are estimates. */
+final class AuditSamples {
+    private record Window(String name, Instant start, Instant end, Totals counts) {}
+
+    private static final class Totals {
+        long samples;
+        long compile;
+        long entity;
+        long allocated;
+        long compileBytes;
+        long entityBytes;
+        final Map<String, Long> sites = new HashMap<>();
+
+        void count(RecordedEvent event, boolean allocation) {
+            boolean model = false;
+            boolean submit = false;
+            String site = "unresolved";
+            if (event.getStackTrace() != null) {
+                for (var frame : event.getStackTrace().getFrames()) {
+                    if (!frame.isJavaFrame()) continue;
+                    var method = frame.getMethod();
+                    String owner = method.getType().getName();
+                    if (site.equals("unresolved") && (owner.startsWith("net.") || owner.startsWith("com.mojang.")
+                            || owner.startsWith("dev.luciora."))) site = owner + "." + method.getName();
+                    model |= owner.endsWith(".ModelPart") && method.getName().equals("compile");
+                    submit |= owner.endsWith(".EntityRenderDispatcher") && method.getName().equals("submit");
+                }
+            }
+            if (allocation) {
+                long weight = event.getLong("weight");
+                allocated += weight;
+                sites.merge(site, weight, Long::sum);
+                if (model) compileBytes += weight;
+                if (submit) entityBytes += weight;
+            } else {
+                samples++;
+                if (model) compile++;
+                if (submit) entity++;
+            }
+        }
+    }
+
+    private static void read(Path path, Consumer<RecordedEvent> consumer) throws IOException {
+        try (var stream = new RecordingFile(path)) {
+            while (stream.hasMoreEvents()) consumer.accept(stream.readEvent());
+        }
+    }
+
+    public static void main(String[] args) throws IOException {
+        var path = Path.of(args[0]);
+        var windows = new ArrayList<Window>();
+        read(path, event -> {
+            if (event.getEventType().getName().equals("dev.luciora.harness.Window"))
+                windows.add(new Window(event.getString("phase"), event.getStartTime(), event.getEndTime(), new Totals()));
+        });
+        if (windows.size() != 2) throw new IllegalArgumentException("Expected the two completed benchmark intervals");
+        read(path, event -> {
+            String type = event.getEventType().getName();
+            boolean alloc = type.equals("jdk.ObjectAllocationSample");
+            if (!alloc && !type.equals("jdk.ExecutionSample")) return;
+            var thread = alloc ? event.getThread() : event.getThread("sampledThread");
+            if (thread == null || !"Render thread".equals(thread.getJavaName())) return;
+            for (var window : windows) {
+                if (!event.getStartTime().isBefore(window.start) && event.getStartTime().isBefore(window.end))
+                    window.counts.count(event, alloc);
+            }
+        });
+        for (var window : windows) {
+            var t = window.counts;
+            System.out.printf("%s %s %s samples=%d compile=%d entity=%d estimatedBytes=%d compileBytes=%d entityBytes=%d%n",
+                window.name, window.start, window.end, t.samples, t.compile, t.entity, t.allocated, t.compileBytes, t.entityBytes);
+            t.sites.entrySet().stream().sorted(Map.Entry.comparingByValue(Comparator.reverseOrder())).limit(12)
+                .forEach(site -> System.out.printf("  %s %d%n", site.getKey(), site.getValue()));
+        }
+    }
+}
