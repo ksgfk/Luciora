@@ -114,6 +114,7 @@ public final class TerrainAudit {
         var table = SceneTelemetry.materials();
         int header = (int) tag;
         int id = header & 0xFFFF;
+        // Vanilla never sets the compact tint bit. Sodium validates and consumes it before this shared check.
         int flags = header >>> 16;
         int ao = (int) (tag >>> 32);
         if (id >= table.entries().size() || flags > 3) {

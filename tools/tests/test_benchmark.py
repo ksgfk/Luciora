@@ -1,0 +1,100 @@
+import csv
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from benchmark import MODES, SOURCES, aggregate, launch, matrix, mounted, options, report, window
+from native import read_json
+
+
+class BenchmarkTest(unittest.TestCase):
+    def test_paired_order_and_classpath(self):
+        order = list(matrix(2))
+        self.assertEqual(len(order), 12)
+        self.assertEqual([pair[1:] for pair in order[:6]], [pair[1:] for pair in reversed(order[6:])])
+        spec = dict(javaExecutable='java', mainClass='Knot', baseClasspath=['mc'], commonJvmArgs=[],
+                    commonSystemProperties={}, commonProgramArgs=[], nativeStageDirs={'Release': 'release'},
+                    mods={'luciora': ['production', 'resources'], 'lucioraHarness': ['harness'], 'sodium': ['sodium.jar']})
+        for source in SOURCES:
+            for mode in MODES:
+                args = launch(spec, dict(source=source, mode=mode, width=1920, height=1080), 'game', 'config')
+                paths = args[args.index('-cp') + 1].split(os.pathsep)
+                self.assertEqual('sodium.jar' in paths, source == 'sodium')
+                self.assertEqual('production' in paths, mode != 'reference')
+                self.assertIn('harness', paths)
+                self.assertEqual('-Dluciora.native.dir=release' in args, mode == 'luciora-native')
+                self.assertIn('-Dluciora.harness.benchmark=config', args)
+        spec['baseClasspath'].append('production')
+        with self.assertRaises(ValueError):
+            launch(spec, {}, 'game', 'config')
+
+    def test_preset(self):
+        config = read_json(Path(__file__).resolve().parents[1] / 'benchmarks/tideworn.json')
+        self.assertEqual(config['save'], 'run/saves/§bTideworn_v4.1 1.20+')
+        self.assertIn('renderDistance:32\n', options(config))
+        self.assertIn('inactivityFpsLimit:"minimized"', options(config))
+        self.assertEqual(config['route'][0], [-920, 170, -350])
+        self.assertIn('time of minecraft:overworld set 6000', config['commands'])
+        self.assertIn('weather clear', config['commands'])
+        self.assertIn('tp @a -920.0 170.0 -350.0 90 20', config['commands'])
+
+    def test_mount_uses_original_and_unlinks_on_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            world = root / 'saves/§bWorld'
+            world.mkdir(parents=True)
+            data = world / 'level.dat'
+            data.write_bytes(b'fixture')
+            game = root / 'game'
+            link = game / 'saves'
+            with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+                with mounted(world, game):
+                    self.assertTrue((link / world.name / 'level.dat').samefile(data))
+                    with self.assertRaises(OSError):
+                        with mounted(world, root / 'other'):
+                            self.fail('Concurrent benchmark acquired save lock')
+                    raise RuntimeError('interrupted')
+            self.assertFalse(link.exists())
+            self.assertEqual(data.read_bytes(), b'fixture')
+
+    def test_report_uses_same_source_baseline_and_keeps_missing_measurements_empty(self):
+        def sample(source, mode, ms):
+            return source, mode, {'burst': {'rebuildWallMs': ms}, 'memory': {},
+                                  'steady': {'meanMs': ms, 'bytesFrame': 100 * ms}, 'flight': {}}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report(root, [sample('vanilla', 'reference', 1), sample('sodium', 'reference', 2),
+                          sample('sodium', 'luciora-java', 3), sample('sodium', 'luciora-java', 5)])
+            rows = read_json(root / 'summary.json')
+            row = next(r for r in rows if r['phase'] == 'steady' and r['mode'] == 'luciora-java')
+            self.assertEqual(row['meanMsDelta'], 2)
+            self.assertEqual(row['meanMsDeltaPct'], 100)
+            self.assertEqual(row['bytesFrameDelta'], 200)
+            self.assertNotIn('visibleHeaps', row)
+            self.assertIn('—', (root / 'report.md').read_text(encoding='utf-8'))
+            with (root / 'summary.csv').open(encoding='utf-8') as stream:
+                self.assertEqual(len(list(csv.DictReader(stream))), 12)
+
+    def test_per_frame_tails_and_run_median(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'steady.csv'
+            with path.open('w', newline='', encoding='utf-8') as stream:
+                writer = csv.writer(stream)
+                writer.writerow('frameNs,allocatedBytes,extractNs,submitNs,heaps,tagPages,sections,faces,builds'.split(','))
+                for i in range(100):
+                    writer.writerow([10_000_000 if i < 99 else 20_000_000, 101, 500, 250, 9, 2, 42, 1001, 20])
+            metrics = window(path, {'sections': 0}, 'luciora-java')
+            self.assertEqual(metrics['frames'], 100)
+            self.assertAlmostEqual(metrics['meanMs'], 10.1)
+            self.assertEqual(metrics['p99Ms'], 10)
+            self.assertEqual(metrics['low1Fps'], 50)
+            self.assertEqual(metrics['sideP50Us'], .75)
+            self.assertEqual(metrics['visibleTagPages'], 2)
+            self.assertEqual(metrics['bytesFrame'], 101)
+            self.assertAlmostEqual(metrics['mbSecond'], .01)
+            results = aggregate([('vanilla', 'reference', {'steady': {'fps': fps}}) for fps in (10, 20, 200)])
+            self.assertEqual(results['vanilla', 'reference']['steady']['fps'], 20)

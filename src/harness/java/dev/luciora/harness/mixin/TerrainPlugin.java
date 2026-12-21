@@ -14,6 +14,14 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         String name = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
+        boolean scene = Boolean.getBoolean("luciora.harness.scene");
+        if (name.contains("Benchmark")) {
+            return !scene && System.getProperty("luciora.harness.benchmark") != null
+                    && (!name.startsWith("Sodium") || sodium) && (!name.startsWith("Vanilla") || !sodium);
+        }
+        if (!scene) {
+            return false;
+        }
         if (name.startsWith("Sodium")) {
             return sodium;
         }

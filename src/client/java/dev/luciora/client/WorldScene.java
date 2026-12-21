@@ -8,6 +8,7 @@ import dev.luciora.client.terrain.TerrainSource;
 import dev.luciora.client.world.DrawCapture;
 import dev.luciora.client.world.ModelCapture;
 import dev.luciora.diagnostics.LucioraDiagnostics;
+import dev.luciora.diagnostics.SceneTelemetry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import org.joml.Matrix4f;
@@ -73,9 +74,16 @@ public final class WorldScene {
         if (active) {
             DrawCapture.end();
             ModelCapture.end();
+            var observer = SceneTelemetry.frameObserver();
+            if (observer != null) {
+                observer.submitting();
+            }
             WRITER.worldExtracted();
             if (SceneResources.GUARD.end()) {
                 SceneResources.submit();
+            }
+            if (observer != null) {
+                observer.submitted(SceneResources.GUARD.errors());
             }
             active = false;
         }
@@ -109,6 +117,10 @@ public final class WorldScene {
         if (pending == null) {
             return;
         }
+        var observer = SceneTelemetry.frameObserver();
+        if (observer != null) {
+            observer.extracting();
+        }
         var camera = pending;
         pending = null;
         var client = Minecraft.getInstance();
@@ -123,5 +135,8 @@ public final class WorldScene {
         SceneResources.GUARD.extracted();
         active = true;
         DrawCapture.begin(WRITER, camera.viewRotationMatrix, INVERSE, worldProjection);
+        if (observer != null) {
+            observer.extracted(WRITER.sections(), WRITER.faces(), SceneResources.GUARD.heaps(), SceneResources.GUARD.tagPages());
+        }
     }
 }

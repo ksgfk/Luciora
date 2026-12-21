@@ -115,7 +115,7 @@ public final class SodiumBuild {
             bounds[4] = Math.max(bounds[4], v.y);
             bounds[5] = Math.max(bounds[5], v.z);
         }
-        tags.push(tag);
+        tags.push(tag, vertices[0].color, vertices[1].color, vertices[2].color, vertices[3].color);
     }
 
     public void attach(ChunkModelBuilder builder, BuiltSectionMeshParts mesh, boolean mixed, UpdatedQuadsList updates) {
@@ -127,6 +127,6 @@ public final class SodiumBuild {
             streams[facing.ordinal()] = buffer.luciora$tags();
         }
         var tags = CompactTags.merge(streams, mesh.getVertexSegments(), mixed, mesh.getVertexData().getLength() / 80, updates);
-        ((TagArena.Mesh) mesh).luciora$attach(tags, bounds);
+        ((TagHeap.Mesh) mesh).luciora$attach(tags, bounds);
     }
 }

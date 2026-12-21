@@ -16,6 +16,11 @@ public record SceneTelemetry(long frame, long epoch, long accepted, long errors,
         long[] luciora$faceTags();
     }
 
+    /** Physical page identity is borrowed for the current render frame. */
+    public interface TaggedStorage {
+        Object luciora$tagBuffer(int section);
+    }
+
     public interface Materials {
         List<SurfaceMaterial> entries();
         int block(int stateId);
@@ -36,6 +41,23 @@ public record SceneTelemetry(long frame, long epoch, long accepted, long errors,
 
     private static volatile SceneTelemetry current;
     private static Consumer<Geometry> observer;
+    private static FrameObserver frames;
+
+    /** Synchronous render-thread boundaries, available with or without a native receiver. */
+    public interface FrameObserver {
+        void extracting();
+        void extracted(int sections, long faces, int heaps, int tagPages);
+        void submitting();
+        void submitted(long errors);
+    }
+
+    public static void observeFrames(FrameObserver listener) {
+        frames = listener;
+    }
+
+    public static FrameObserver frameObserver() {
+        return frames;
+    }
 
     /** Read-only ABI streams. The render thread lends these segments only for the synchronous callback. */
     public record Geometry(MemorySegment draws, int drawStride, MemorySegment rigid, int rigidStride,

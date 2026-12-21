@@ -1,6 +1,6 @@
 package dev.luciora.client.mixin.terrain;
 
-import dev.luciora.client.terrain.sodium.TagArena;
+import dev.luciora.client.terrain.sodium.TagHeap;
 import net.caffeinemc.mods.sodium.client.render.chunk.RenderSection;
 import net.caffeinemc.mods.sodium.client.render.chunk.region.RenderRegion;
 import org.spongepowered.asm.mixin.Mixin;
@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(RenderRegion.class)
-abstract class SodiumRegionMixin implements TagArena.Region {
+abstract class SodiumRegionMixin implements TagHeap.Region {
     @Unique private final long[] luciora$times = new long[RenderRegion.REGION_SIZE];
 
     @Override

@@ -13,7 +13,6 @@
 - Native C++ 禁止默认构造后再调 `Init` / `Initialize` 的二段式构造；可失败创建使用 `static Create(...)`，准备完全部资源后交付有效对象，失败由局部 RAII 清理。
 - Native（含工具与测试）禁止 `using namespace`，直接使用标准库 `std::` 类型。
 - `native/include/luciora/bridge.h` 保持 C 兼容与 `luciora_*` / `LUCIORA_*` 命名；不透明句柄实现保持纯数据薄 `struct`；C ABI 状态码只用 `LUCIORA_STATUS_OK` / `LUCIORA_STATUS_FAILED`，错误详情在 native 发现处记录而不跨层传错误字符串，不可恢复错误记录后 abort。
-- `.lcsp` 是生成产物，Git 只追踪着色器源码、描述符、目录和工具；按需生成到 `build/`，测试夹具使用构建目录或临时目录。
-- 本机配置存放在 Git 忽略的 `local.properties`（模板 `local.properties.example`）；依赖恢复、构建与主工程分离，不自动联网下载；Native 构建变体只保留 `-Pluciora.build.profiler=true`，发布包禁止开启 profiler。
+- 本机配置存放在 Git 忽略的 `local.properties`（模板 `local.properties.example`）；依赖恢复、构建与主工程分离；Native 构建变体只保留 `-Pluciora.build.profiler=true`，发布包禁止开启 profiler。
 - 真实 Minecraft 跑图 benchmark 必须原地使用同一存档，禁止复制地图；每场预热前通过配置的 `commands` 固定天气与昼夜，跨后端、跨版本与重复采样沿用同一预设。
 - 注释写 API 契约与局部不变量；实现事实以源码、配置和锁文件为准，不把未执行的检查写成通过。

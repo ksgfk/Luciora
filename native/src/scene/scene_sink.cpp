@@ -183,7 +183,7 @@ bool SceneSink::ValidateLayer(const luciora_terrain_layer_desc& layer, uint32_t 
     const auto& tags = layer.tag_slice;
     if (compact) {
         if (layer.byte_offset % 20 || layer.byte_size != faces * 80 || layer.face_texel_offset || layer.baked_texel_offset ||
-            tags.byte_offset % 8 || tags.byte_size != faces * 8 || !VisitSlice(tags.resource_id, tags.byte_offset, tags.byte_size, next)) return false;
+            tags.byte_offset % 16 || tags.byte_size != faces * 16 || !VisitSlice(tags.resource_id, tags.byte_offset, tags.byte_size, next)) return false;
     } else {
         const uint64_t headers = faces * 32;
         if (layer.format != LUCIORA_TERRAIN_VANILLA_PACKED || !Empty(tags) || layer.byte_offset % 16 ||

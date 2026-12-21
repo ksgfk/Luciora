@@ -57,22 +57,22 @@ public final class SodiumTerrainAdapter implements TerrainSource {
             if (SectionRenderDataUnsafe.getSliceMask(pointer) == 0) {
                 continue;
             }
-            var resident = (TagArena.Storage) storage;
-            var arena = resident.luciora$arena();
+            var resident = (TagHeap.Storage) storage;
+            var slots = resident.luciora$slots();
             if (!started) {
                 writer.section(region.getOriginX() + LocalSectionIndex.unpackX(section) * 16,
                         region.getOriginY() + LocalSectionIndex.unpackY(section) * 16,
                         region.getOriginZ() + LocalSectionIndex.unpackZ(section) * 16,
-                        ((TagArena.Region) region).luciora$fadeStarts()[section], arena.bounds(section));
+                        ((TagHeap.Region) region).luciora$fadeStarts()[section], slots.bounds(section));
                 started = true;
             }
             int faces = buckets(pointer);
             var resources = region.getResources();
-            var vertices = reference(resources.getGeometryBuffer(), SectionRenderDataUnsafe.getBaseVertex(pointer) * 20, faces * 80L);
-            var tags = reference(arena.buffer(), arena.offset(section, faces), faces * 8L);
-            int indices = pass.isTranslucent() ? resident.luciora$indices(section, SectionRenderDataUnsafe.isLocalIndex(pointer)) : 0;
+            var vertices = reference(resources.getGeometryBuffer(), SectionRenderDataUnsafe.getBaseVertex(pointer) * 20, faces * 80L, false);
+            var tags = reference(slots.buffer(section), slots.offset(section, faces), faces * (long) CompactTags.STRIDE, true);
+            int indices = pass.isTranslucent() && SectionRenderDataUnsafe.isLocalIndex(pointer) ? resident.luciora$indices(section) : 0;
             var index = indices == 0 ? Slice.EMPTY
-                    : reference(resources.getIndexBuffer(), SectionRenderDataUnsafe.getBaseElement(pointer) * 4, indices * 4L);
+                    : reference(resources.getIndexBuffer(), SectionRenderDataUnsafe.getBaseElement(pointer) * 4, indices * 4L, false);
             writer.compactLayer(DefaultTerrainRenderPasses.getPassIndex(pass), vertices, index, tags,
                     faces, indices == 0 ? faces * 6 : indices, ranges);
         }
@@ -94,8 +94,8 @@ public final class SodiumTerrainAdapter implements TerrainSource {
         return faces;
     }
 
-    private static Slice reference(GpuBuffer buffer, long offset, long size) {
-        SceneResources.GUARD.reference(buffer, offset, size);
+    private static Slice reference(GpuBuffer buffer, long offset, long size, boolean tags) {
+        SceneResources.GUARD.reference(buffer, offset, size, tags);
         return new Slice(SceneResources.id(buffer), offset, size);
     }
 }

@@ -3,6 +3,7 @@ package dev.luciora.client.mixin.terrain;
 import dev.luciora.client.terrain.sodium.CompactTags;
 import dev.luciora.client.terrain.sodium.SodiumBuild;
 import net.caffeinemc.mods.sodium.client.render.chunk.translucent_sorting.quad.FullTQuad;
+import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.ChunkVertexEncoder;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -13,6 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(FullTQuad.class)
 abstract class SodiumSplitMixin implements CompactTags.Split {
     @Shadow private int writeToIndex;
+    @Shadow public abstract ChunkVertexEncoder.Vertex[] getVertices();
     @Unique private long luciora$tag;
 
     @Override
@@ -28,6 +30,11 @@ abstract class SodiumSplitMixin implements CompactTags.Split {
     @Override
     public int luciora$writeToIndex() {
         return writeToIndex;
+    }
+
+    @Override
+    public int luciora$color(int vertex) {
+        return getVertices()[vertex].color;
     }
 
     @Inject(method = "fromVertices", at = @At("RETURN"))

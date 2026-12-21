@@ -1,5 +1,8 @@
 package dev.luciora.harness;
 
+import java.nio.file.Path;
+
+import dev.luciora.harness.benchmark.Benchmark;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
@@ -16,6 +19,8 @@ public final class HarnessClient implements ClientModInitializer {
                 throw new IllegalStateException("Missing PBR fixture pack");
             }
             ClientTickEvents.END_CLIENT_TICK.register(new SceneProbe()::tick);
+        } else if (System.getProperty("luciora.harness.benchmark") != null) {
+            Benchmark.initialize(Path.of(System.getProperty("luciora.harness.benchmark")));
         }
     }
 }

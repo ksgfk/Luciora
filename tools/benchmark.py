@@ -1,0 +1,273 @@
+"""Run the same mounted world in isolated clients, then summarize per-run frame traces."""
+
+import argparse
+from contextlib import contextmanager
+import csv
+from datetime import datetime
+import math
+import os
+from pathlib import Path
+from statistics import fmean, median
+import subprocess
+import time
+
+from host_platform import file_lock, link_directory, process_memory, process_options, terminate_process_tree, unlink_directory
+from native import check_distribution, current_snapshot, read_json, verify_snapshot, write_json
+
+ROOT = Path(__file__).resolve().parents[1]
+OUTPUT = ROOT / 'build/benchmarks'
+SOURCES = ('vanilla', 'sodium')
+MODES = ('reference', 'luciora-java', 'luciora-native')
+
+
+def matrix(rounds, sources=SOURCES, modes=MODES):
+    for number in range(1, rounds + 1):
+        order = modes if number % 2 else modes[::-1]
+        for mode in order:
+            for source in sources if number % 2 else sources[::-1]:
+                yield number, source, mode
+
+
+@contextmanager
+def mounted(save, game):
+    if not (save / 'level.dat').is_file():
+        raise ValueError(f'Missing original save: {save}')
+    # Minecraft validates each world root and rejects a junction there. Mount the parent instead.
+    link = game / 'saves'
+    link.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(save.parent / (save.name + '.luciora.lock')):
+        # The game itself must take the session lock while running.
+        with file_lock(save / 'session.lock', java_lock=True):
+            link_directory(save.parent, link)
+        try:
+            if not (link / save.name).samefile(save):
+                raise RuntimeError('Wrong benchmark mount')
+            yield
+        finally:
+            unlink_directory(link)
+
+
+def launch(spec, config, game, config_path):
+    mods = spec['mods']
+    base = spec['baseClasspath']
+    if any(set(base).intersection(paths) for paths in mods.values()):
+        raise ValueError('Mod leaked onto base classpath')
+    groups = [mods['lucioraHarness']]
+    if config['mode'] != 'reference':
+        groups.append(mods['luciora'])
+    optional = mods['sodium'] if config['source'] == 'sodium' else []
+    classpath = base + [path for group in groups for path in group] + optional
+    properties = dict(spec['commonSystemProperties'])
+    if any(key.startswith('luciora.') for key in properties):
+        raise ValueError('Unexpected launch properties')
+    properties['fabric.classPathGroups'] = (os.pathsep * 2).join(os.pathsep.join(paths) for paths in groups)
+    properties['luciora.harness.benchmark'] = str(config_path)
+    if config['mode'] == 'luciora-native':
+        properties['luciora.native.dir'] = spec['nativeStageDirs']['Release']
+    return [spec['javaExecutable'], *spec['commonJvmArgs'], '-Xms4G', '-Xmx10G', '-XX:+UseG1GC',
+            *[f'-D{k}={v}' for k, v in properties.items()], '-cp', os.pathsep.join(classpath),
+            spec['mainClass'], *spec['commonProgramArgs'], '--gameDir', str(game), '--graphicsBackend', 'VULKAN',
+            '--username', 'LucioraBench', '--width', str(config['width']), '--height', str(config['height'])]
+
+
+def options(config):
+    settings = {'renderDistance': config['distance'], 'simulationDistance': config['simulation'],
+                'enableVsync': 'false', 'maxFps': 260, 'pauseOnLostFocus': 'false',
+                'inactivityFpsLimit': '"minimized"', 'improvedTransparency': str(config['improvedTransparency']).lower(),
+                'onboardAccessibility': 'false', 'fullscreen': 'false', 'ao': 'true'}
+    return ''.join(f'{key}:{value}\n' for key, value in settings.items())
+
+
+def sample(command, game, log, timeout):
+    peak = {}
+    env = os.environ.copy()
+    for key in ('JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS', 'CLASSPATH'):
+        env.pop(key, None)
+    with log.open('wb') as output:
+        process = subprocess.Popen(command, cwd=game, stdout=output, stderr=subprocess.STDOUT, env=env, **process_options())
+        deadline = time.monotonic() + timeout
+        try:
+            while process.poll() is None:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f'Client timeout, see {log}')
+                for key, value in (process_memory(process.pid) or {}).items():
+                    peak[key] = max(peak.get(key, 0), value)
+                time.sleep(0.2)
+        finally:
+            terminate_process_tree(process)
+    if process.returncode or not peak:
+        raise RuntimeError(f'Client exit {process.returncode} or missing memory data, see {log}')
+    return peak
+
+
+def percentiles(values):
+    ordered = sorted(values)
+    return [ordered[math.ceil(len(ordered) * p / 100) - 1] for p in (50, 95, 99)]
+
+
+def window(path, counters, mode):
+    with path.open(encoding='utf-8', newline='') as stream:
+        rows = [{key: int(value) for key, value in row.items()} for row in csv.DictReader(stream)]
+    times = [row['frameNs'] / 1e6 for row in rows]
+    if not times or min(times) <= 0:
+        raise ValueError(f'Invalid frame timings: {path}')
+    allocated = sum(row['allocatedBytes'] for row in rows)
+    slow = sorted(times, reverse=True)[:math.ceil(len(times) / 100)]
+    p50, p95, p99 = percentiles(times)
+    result = dict(counters, frames=len(rows), seconds=sum(times) / 1000, fps=1000 / fmean(times), meanMs=fmean(times),
+                  p50Ms=p50, p95Ms=p95, p99Ms=p99, low1Fps=1000 / fmean(slow), bytesFrame=allocated / len(rows),
+                  mbSecond=allocated / sum(times) / 1000)
+    if mode != 'reference':
+        for key in ('heaps', 'tagPages', 'sections', 'faces'):
+            result['visible' + key[0].upper() + key[1:]] = fmean(row[key] for row in rows)
+        result['maxTagPages'] = max(row['tagPages'] for row in rows)
+        for name, fields in [('extract', ['extractNs']), ('submit', ['submitNs']), ('side', ['extractNs', 'submitNs'])]:
+            values = [sum(row[key] for key in fields) / 1000 for row in rows]
+            if min(values) <= 0:
+                raise ValueError(f'Incomplete {name} telemetry in {path}')
+            for p, value in zip((50, 95, 99), percentiles(values)):
+                result[f'{name}P{p}Us'] = value
+    return result
+
+
+def summarize(directory, mode, peak):
+    raw = read_json(directory / 'measurements.json')
+    mesh = raw['rebuild']
+    if not mesh['workerSections'] or not mesh['workerFaces'] or not mesh['uploadCalls'] or not mesh['workerCpuNs']:
+        raise ValueError(f'Incomplete burst counters: {directory}')
+    if raw['steady']['sections'] or not raw['flight']['sections']:
+        raise ValueError(f'Invalid steady/streaming windows: {directory}')
+    return {'memory': peak, 'burst': dict(mesh, chunks=raw['chunks'], rebuildWallMs=raw['rebuildWallMs'],
+            confirmationMs=raw['confirmationMs'], workerMs=mesh['workerCpuNs'] / 1e6, uploadMs=mesh['uploadNs'] / 1e6,
+            usSection=mesh['workerCpuNs'] / 1000 / mesh['workerSections'], usKFaces=mesh['workerCpuNs'] / mesh['workerFaces']),
+            **{name: window(directory / (name + '.csv'), raw[name], mode) for name in ('steady', 'flight')}}
+
+
+def run_one(spec, preset, directory, timeout):
+    game = directory / 'game'
+    game.mkdir(parents=True)
+    path = directory / 'config.json'
+    write_json(path, preset)
+    (game / 'options.txt').write_text(options(preset), encoding='utf-8')
+    with mounted(Path(preset['save']), game):
+        peak = sample(launch(spec, preset, game, path), game, directory / 'client.log', timeout)
+    write_json(directory / 'memory.json', peak)
+    result = summarize(directory, preset['mode'], peak)
+    write_json(directory / 'result.json', result)
+    return result
+
+
+def aggregate(runs):
+    groups = {}
+    for source, mode, result in runs:
+        groups.setdefault((source, mode), []).append(result)
+    return {key: {phase: {field: median(item[phase][field] for item in items) for field in values}
+                  for phase, values in items[0].items()} for key, items in groups.items()}
+
+
+def table(lines, rows, title, headings, fields):
+    keys = ['source', 'mode', *fields.split()]
+    lines.extend(['', '### ' + title, '', '| 来源 | 组合 | ' + headings + ' |', '|' + '---|' * len(keys)])
+    for row in rows:
+        values = [row.get(key, '—') for key in keys]
+        lines.append('| ' + ' | '.join(f'{v:,.3f}' if isinstance(v, float) else str(v) for v in values) + ' |')
+
+
+def report(directory, runs):
+    summary = aggregate(runs)
+    lines = ['# Tideworn 旁路开销', '', f'共 {len(runs)} 个独立进程。各列取同组运行的中位数，Δ 以同源 reference 为基准。'
+             '两轮时中位数是两值的平均，帧数、GC 次数等可能出现小数。1% Low 为最慢 1% 帧平均耗时的倒数。', '',
+             '详见 [CSV 汇总](summary.csv) 和 [JSON 汇总](summary.json)。每次运行的配置和逐帧数据位于对应子目录。']
+    headings = {'burst': 'A 全视距重编', 'steady': 'B-1 零构网静止', 'flight': 'B-2 匀速飞行', 'memory': '进程内存'}
+    rows = []
+    for phase, heading in headings.items():
+        lines.extend(['', '## ' + heading])
+        current = []
+        for (source, mode), values in summary.items():
+            row = {'phase': phase, 'source': source, 'mode': mode, **values[phase]}
+            baseline = summary.get((source, 'reference'))
+            if baseline:
+                for field in ('rebuildWallMs', 'workerMs', 'uploadMs', 'usKFaces', 'meanMs', 'fps', 'bytesFrame'):
+                    if field in row:
+                        ref = baseline[phase][field]
+                        row[field + 'Delta'] = row[field] - ref
+                        if ref:
+                            row[field + 'DeltaPct'] = 100 * (row[field] / ref - 1)
+            current.append(row)
+        rows.extend(current)
+        if phase == 'burst':
+            lines.extend(['', '墙钟截至首次排空帧，另用 2 秒确认。构网 CPU 按后台工作线程累计，分母只含相应任务。'])
+            table(lines, current, '重编和上传', '墙钟 ms | Δ ms | Δ % | 区段 | 面 | 上传 ms | Δ ms | Δ %',
+                  'rebuildWallMs rebuildWallMsDelta rebuildWallMsDeltaPct sections faces uploadMs uploadMsDelta uploadMsDeltaPct')
+            table(lines, current, '后台构网', 'CPU ms | Δ ms | Δ % | µs/段 | µs/千面 | 千面 Δ %',
+                  'workerMs workerMsDelta workerMsDeltaPct usSection usKFaces usKFacesDeltaPct')
+        elif phase == 'memory':
+            table(lines, current, '完整进程生命周期', '峰值工作集 B | 私有内存采样峰值 B',
+                  'peakWorkingSetBytes sampledPrivateBytes')
+        else:
+            table(lines, current, '帧循环', '帧数 | FPS | FPS Δ % | Mean ms | Δ ms | Δ % | P50 ms | P95 ms | P99 ms | 1% Low FPS',
+                  'frames fps fpsDeltaPct meanMs meanMsDelta meanMsDeltaPct p50Ms p95Ms p99Ms low1Fps')
+            table(lines, current, '工作量和主线程分配', '重编区段 | 重编面数 | B/帧 | Δ B/帧 | MB/s | GC 次 | GC ms',
+                  'sections faces bytesFrame bytesFrameDelta mbSecond gcCount gcMs')
+            side = [row for row in current if row['mode'] != 'reference']
+            if side:
+                table(lines, side, '可见资源（逐帧平均）', '物理缓冲 | 标签页 | 标签页峰值 | 区段 | 面',
+                      'visibleHeaps visibleTagPages maxTagPages visibleSections visibleFaces')
+                table(lines, side, '旁路主线程耗时（µs）', '提取 P50 | 提交 P50 | 同帧合计 P50 | P95 | P99',
+                      'extractP50Us submitP50Us sideP50Us sideP95Us sideP99Us')
+                lines.extend(['', '提交含帧封包和可选的同步 FFM 校验。同帧合计不含分散在绘制和模型处理中的钩子。'])
+    write_json(directory / 'summary.json', rows)
+    with (directory / 'summary.csv').open('w', newline='', encoding='utf-8') as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(dict.fromkeys(key for row in rows for key in row)))
+        writer.writeheader()
+        writer.writerows(rows)
+    (directory / 'report.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--preset', type=Path, default=ROOT / 'tools/benchmarks/tideworn.json')
+    parser.add_argument('--rounds', type=int, default=2)
+    parser.add_argument('--source', choices=SOURCES)
+    parser.add_argument('--mode', choices=MODES)
+    parser.add_argument('--timeout', type=int, default=360)
+    parser.add_argument('--name', default=datetime.now().strftime('%Y%m%d-%H%M%S'))
+    args = parser.parse_args()
+    directory = (OUTPUT / args.name).resolve()
+    if args.rounds < 1 or directory.parent != OUTPUT.resolve() or directory.name != args.name:
+        parser.error('Expected a positive round count and a run name under build/benchmarks')
+    spec = read_json(ROOT / 'build/native/launch-spec.json')
+    stage = current_snapshot(Path(spec['nativeStageDirs']['Release']))
+    manifest = verify_snapshot(stage)
+    check_distribution(manifest)
+    preset = read_json(args.preset)
+    if (not preset.get('commands') or len(preset.get('route', [])) < 2
+            or any(a == b for a, b in zip(preset['route'], preset['route'][1:]))
+            or min(preset['steadySeconds'], preset['flightSeconds']) <= 0):
+        raise ValueError('Expected world commands, a non-degenerate route and positive sampling durations')
+    preset['save'] = str((ROOT / preset['save']).resolve(strict=True))
+    preset['nativeBuildId'] = manifest['buildId']
+    directory.mkdir(parents=True, exist_ok=True)
+    runs = []
+    for number, source, mode in matrix(args.rounds, [args.source] if args.source else SOURCES, [args.mode] if args.mode else MODES):
+        config = dict(preset, source=source, mode=mode)
+        folder = directory / f'{number}-{source}-{mode}'
+        print(folder, flush=True)
+        if folder.exists():
+            if read_json(folder / 'config.json') != config:
+                raise ValueError(f'Configuration mismatch: {folder}')
+            if not (folder / 'result.json').exists():
+                if folder.resolve().parent != directory or os.path.lexists(folder / 'game/saves'):
+                    raise RuntimeError(f'Run directory is linked or still mounted: {folder}')
+                folder.rename(directory / (folder.name + '.failed-' + str(time.time_ns())))
+        if mode == 'luciora-native' and current_snapshot(Path(spec['nativeStageDirs']['Release'])) != stage:
+            raise RuntimeError('Release stage changed during benchmark')
+        result = read_json(folder / 'result.json') if folder.exists() else run_one(spec, config, folder, args.timeout)
+        runs.append((source, mode, result))
+        report(directory, runs)
+        print(f"Rebuild {result['burst']['rebuildWallMs']:.2f} ms, steady {result['steady']['fps']:.1f} FPS, "
+              f"streaming {result['flight']['fps']:.1f} FPS", flush=True)
+
+
+if __name__ == '__main__':
+    main()

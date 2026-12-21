@@ -1,6 +1,6 @@
 package dev.luciora.client.mixin.terrain;
 
-import dev.luciora.client.terrain.sodium.TagArena;
+import dev.luciora.client.terrain.sodium.TagHeap;
 import net.caffeinemc.mods.sodium.client.gpu.arena.BufferSegment;
 import net.caffeinemc.mods.sodium.client.render.chunk.data.SectionRenderDataStorage;
 import org.spongepowered.asm.mixin.Final;
@@ -12,30 +12,34 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(SectionRenderDataStorage.class)
-abstract class SodiumStorageMixin implements TagArena.Storage {
+abstract class SodiumStorageMixin implements TagHeap.Storage {
     @Shadow @Final private BufferSegment[] elementAllocations;
-    @Shadow @Final private int[] sharedIndexUsage;
-    @Unique private final TagArena luciora$arena = new TagArena();
+    @Unique private final TagHeap.Slots luciora$slots = new TagHeap.Slots();
 
     @Override
-    public TagArena luciora$arena() {
-        return luciora$arena;
+    public TagHeap.Slots luciora$slots() {
+        return luciora$slots;
     }
 
     @Override
-    public int luciora$indices(int section, boolean local) {
-        return local ? Math.toIntExact(elementAllocations[section].getLength()) : sharedIndexUsage[section] * 6;
+    public Object luciora$tagBuffer(int section) {
+        return luciora$slots.buffer(section);
+    }
+
+    @Override
+    public int luciora$indices(int section) {
+        return Math.toIntExact(elementAllocations[section].getLength());
     }
 
     @Inject(method = "removeData(IZZ)V", at = @At("HEAD"))
     private void luciora$remove(int section, boolean vertices, boolean indices, CallbackInfo ci) {
         if (vertices) {
-            luciora$arena.remove(section);
+            luciora$slots.remove(section);
         }
     }
 
     @Inject(method = "delete", at = @At("HEAD"))
     private void luciora$close(CallbackInfo ci) {
-        luciora$arena.close();
+        luciora$slots.close();
     }
 }

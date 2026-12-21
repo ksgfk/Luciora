@@ -81,19 +81,19 @@ final class NativeIntegrationTest {
             int indices = layer == 2 ? indexCount : 42;
             Slice index = layer == 2 && stride != 0 ? new Slice(8, 4, indices * (long) stride) : Slice.EMPTY;
             writer.compactLayer(layer, new Slice(6, 20 + 560L * layer, 560), index,
-                    new Slice(7, 8 + layer * 56L, 56), 7, indices, reordered);
+                    new Slice(7, 16 + layer * 112L, 112), 7, indices, reordered);
         }
         writer.worldExtracted();
     }
 
     private void compactResources() {
         sink.registerBuffer(6, 1700);
-        sink.registerBuffer(7, 176);
+        sink.registerBuffer(7, 352);
         sink.registerBuffer(8, 256);
     }
 
     @Test
-    void acceptsReorderedCompactLayersWithSequentialSharedAndSplitIndices() {
+    void acceptsReorderedCompactLayersWithSequentialLocalAndSplitIndices() {
         compactResources();
         int frame = 0;
         for (int[] test : new int[][]{{42, 0}, {42, 4}, {36, 4}, {48, 2}}) {
@@ -119,7 +119,7 @@ final class NativeIntegrationTest {
         for (int[] change : new int[][]{
                 {28, 0}, {28, 3}, {SOLID + 128, 2}, {SOLID + 132, 1}, {SOLID + 56, 0},
                 {SOLID + 16, 16}, {last + 16, 1160}, {SOLID + 24, 540}, {SOLID + 64, 1}, {SOLID + 68, 14},
-                {SOLID + 136, 0}, {SOLID + 136, 1}, {SOLID + 144, 4}, {last + 144, 128}, {SOLID + 152, 48},
+                {SOLID + 136, 0}, {SOLID + 136, 1}, {SOLID + 144, 8}, {last + 144, 256}, {SOLID + 152, 56},
                 {SOLID + 72, 4}, {SOLID + 76, 0}, {SOLID + 84, 0}, {SOLID + 88, 7},
                 {SOLID + 60, 36}, {last + 60, 0}, {last + 60, 35}, {last + 40, 2}, {last + 40, 116},
                 {last + 48, 140}, {last + 32, 0}, {last + 32, 1}}) {
@@ -538,7 +538,7 @@ final class NativeIntegrationTest {
 
     @Test
     void verifiesV7LayoutsGrowthAndMeshLifetime() {
-        assertEquals(8, NativeBindings.ABI_VERSION);
+        assertEquals(9, NativeBindings.ABI_VERSION);
         assertEquals(72, SceneFrameWriter.TERRAIN_SIZE);
         assertEquals(56, NativeSceneSink.MESH_SIZE);
         assertEquals(32, NativeSceneSink.RIGID_VERTEX_SIZE);

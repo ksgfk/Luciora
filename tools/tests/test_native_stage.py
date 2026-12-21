@@ -40,7 +40,7 @@ class NativeStageTest(unittest.TestCase):
             return {'path': name, 'size': 64, 'sha256': 'a' * 64}
 
         return {
-            'schemaVersion': 4, 'abiVersion': 8, 'abiInfoSize': 68, 'platform': platform.id,
+            'schemaVersion': 4, 'abiVersion': 9, 'abiInfoSize': 68, 'platform': platform.id,
             'configuration': 'Debug', 'crt': platform.crt('Debug'), 'toolchain': 'Clang-22',
             'profilerEnabled': False, 'buildId': 'a' * 64,
             'files': [entry(platform.runtime_library_name)],
@@ -54,7 +54,7 @@ class NativeStageTest(unittest.TestCase):
 
     def test_rejects_wrong_abi_and_missing_components(self):
         for platform in PLATFORMS.values():
-            for key, value in (('abiVersion', 7), ('abiVersion', True), ('abiInfoSize', 248),
+            for key, value in (('abiVersion', 8), ('abiVersion', True), ('abiInfoSize', 248),
                                ('crt', 'static'), ('buildId', 'x'), ('files', []),
                                ('extra', []), ('licenses', []), ('profilerEnabled', 'false')):
                 with self.subTest(platform=platform.id, key=key, value=value), self.assertRaises(RuntimeError):

@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <luciora/platform.h>
 
-#define LUCIORA_ABI_VERSION 8u
+#define LUCIORA_ABI_VERSION 9u
 #define LUCIORA_BUCKET_COUNT 7u
 #define LUCIORA_LAYER_COUNT 3u
 
@@ -31,7 +31,7 @@ LUCIORA_ENUM(luciora_surface_archetype){
 LUCIORA_ENUM(luciora_translucency_family){LUCIORA_TRANSLUCENCY_NONE, LUCIORA_REFRACTIVE_FLUID, LUCIORA_TRANSLUCENT_SURFACE};
 LUCIORA_ENUM(luciora_wind_mode){LUCIORA_WIND_NONE, LUCIORA_WIND_LEAVES, LUCIORA_WIND_CROSS_PLANT, LUCIORA_WIND_HANGING};
 // Terrain b.z holds material_id in the low half and these flags in the high half. b.w is four UNORM8 AO values.
-LUCIORA_ENUM(luciora_face_flags){LUCIORA_FACE_HAS_PBR_NORMAL = 1, LUCIORA_FACE_HAS_PBR_SPECULAR = 2};
+LUCIORA_ENUM(luciora_face_flags){LUCIORA_FACE_HAS_PBR_NORMAL = 1, LUCIORA_FACE_HAS_PBR_SPECULAR = 2, LUCIORA_FACE_UNIFORM_TINT = 4};
 
 typedef struct luciora_material_desc {
     uint32_t struct_size;
@@ -116,7 +116,12 @@ typedef struct luciora_terrain_layer_desc {
     luciora_quad_range buckets[LUCIORA_BUCKET_COUNT];  // +X -X +Y -Y +Z -Z Other. Unsorted layers use Other.
     luciora_terrain_format format;
     uint32_t reserved;
-    luciora_buffer_slice tag_slice;  // Compact only. One b.z/b.w pair per quad in physical vertex order.
+    // VANILLA_PACKED: empty. a.y carries tint, b.zw material/PBR and pure AO. UNIFORM_TINT is always clear.
+    // SODIUM_COMPACT: one 16-byte aligned little-endian uint4 per quad in physical vertex order.
+    // w0 = material_id | (flags << 16), w1 = four pure UNORM8 AO values (vertex 0 in the low byte).
+    // Before shading: UNIFORM_TINT stores w2 = 0x00BBGGRR, w3 = 0. Otherwise w2,w3 hold four RGB565
+    // values in vertex order, low half first, red in bits 0..4, green in 5..10 and blue in 11..15.
+    luciora_buffer_slice tag_slice;
 } luciora_terrain_layer_desc;
 
 typedef struct luciora_terrain_section_desc {

@@ -15,7 +15,7 @@ import net.minecraft.world.phys.Vec3;
 
 /** Inspect the actual ABI records while the frame is still borrowed. Identify fixtures independently by location. */
 final class GeometryAudit {
-    // Independently decode the v8 wire tags.
+    // Independently decode the v9 wire tags.
     private static final int WORLD_LIT = 0;
     private static final int RIGID_INSTANCES = 1;
     private static final int INLINE_GLINT = 2;

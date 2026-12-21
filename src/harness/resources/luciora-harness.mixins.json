@@ -5,7 +5,12 @@
   "compatibilityLevel": "JAVA_25",
   "mixins": [],
   "client": [
-    "SodiumStorageAccessor",
+    "BenchmarkFrameMixin",
+    "SodiumBenchmarkMeshMixin",
+    "SodiumBenchmarkUploadMixin",
+    "VanillaBenchmarkMeshMixin",
+    "VanillaBenchmarkUploadMixin",
+    "VanillaBenchmarkResidentMixin",
     "SodiumSectionAuditMixin",
     "SodiumTerrainAuditMixin",
     "SodiumRendererAccessor",

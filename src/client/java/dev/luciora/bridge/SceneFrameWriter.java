@@ -23,6 +23,7 @@ public final class SceneFrameWriter implements AutoCloseable {
     private MemorySegment data;
     private int capacity;
     private int count;
+    private long faceCount;
     private long section;
     private int layers;
     private Atlases atlases;
@@ -44,6 +45,7 @@ public final class SceneFrameWriter implements AutoCloseable {
         draws.reset();
         capacity = maxSections;
         count = 0;
+        faceCount = 0;
         section = 0;
         data.asSlice(0, SECTIONS).fill((byte) 0);
         data.set(JAVA_INT, 0, FRAME_SIZE);
@@ -110,6 +112,7 @@ public final class SceneFrameWriter implements AutoCloseable {
         if (section == 0 || layers >= 3) {
             throw new IllegalStateException("Missing section or too many layers");
         }
+        faceCount += faces;
         long base = section + 56 + (long) layers * LAYER_SIZE;
         data.set(JAVA_INT, base, LAYER_SIZE);
         data.set(JAVA_INT, base + 4, kind);
@@ -128,6 +131,14 @@ public final class SceneFrameWriter implements AutoCloseable {
         data.set(JAVA_INT, base + 132, 0);
         tags.put(data, base + 136);
         data.set(JAVA_INT, section + 48, ++layers);
+    }
+
+    public long faces() {
+        return faceCount;
+    }
+
+    public int sections() {
+        return count;
     }
 
     public Atlases atlases() {

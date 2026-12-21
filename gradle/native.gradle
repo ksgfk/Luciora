@@ -137,6 +137,9 @@ abstract class WriteLaunchSpecTask extends DefaultTask {
     abstract ListProperty<String> getHarnessModPaths()
 
     @Input
+    abstract ListProperty<String> getSodiumModPaths()
+
+    @Input
     abstract Property<String> getDebugStageDir()
 
     @Input
@@ -188,6 +191,7 @@ abstract class WriteLaunchSpecTask extends DefaultTask {
         def harnessPaths = harnessModPaths.get().collect { new File(it).toPath().toAbsolutePath().normalize().toString() }
         def excluded = new HashSet<String>(lucioraPaths)
         excluded.addAll(harnessPaths)
+        excluded.addAll(sodiumModPaths.get())
 
         def baseClasspath = new ArrayList<String>()
         def seen = new HashSet<String>()
@@ -212,7 +216,8 @@ abstract class WriteLaunchSpecTask extends DefaultTask {
         spec.put('baseClasspath', baseClasspath)
         spec.put('mods', [
             luciora: lucioraPaths,
-            lucioraHarness: harnessPaths
+            lucioraHarness: harnessPaths,
+            sodium: sodiumModPaths.get()
         ])
         spec.put('nativeStageDirs', [
             Debug: debugStageDir.get(),
@@ -229,7 +234,7 @@ abstract class WriteLaunchSpecTask extends DefaultTask {
 tasks.register('writeLaunchSpec', WriteLaunchSpecTask) {
     group = 'native'
     description = 'Export launch-spec.json for direct JVM launches'
-    dependsOn tasks.named('configureClientLaunch')
+    dependsOn tasks.named('configureClientLaunch'), tasks.named('harnessClasses')
     javaExecutable = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }.map { it.executablePath.asFile.absolutePath }
     minecraftVersion = project.minecraft_version.toString()
     launchConfigFile = layout.projectDirectory.file('.gradle/loom-cache/launch.cfg')
@@ -237,6 +242,7 @@ tasks.register('writeLaunchSpec', WriteLaunchSpecTask) {
     lucioraModPaths = (sourceSets.main.output.files + sourceSets.client.output.files)
         .collect { it.absolutePath }
     harnessModPaths = sourceSets.harness.output.files.collect { it.absolutePath }
+    sodiumModPaths = configurations.sodiumRuntime.elements.map { files -> files.collect { it.asFile.absolutePath } }
     debugStageDir = lucioraNativeStageDir('Debug')
     releaseStageDir = lucioraNativeStageDir('Release')
     getNativeToolchain().set(nativeToolchain)

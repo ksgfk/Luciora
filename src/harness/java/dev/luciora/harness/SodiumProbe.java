@@ -1,7 +1,7 @@
 package dev.luciora.harness;
 
+import dev.luciora.diagnostics.SceneTelemetry;
 import dev.luciora.harness.mixin.SodiumRendererAccessor;
-import dev.luciora.harness.mixin.SodiumStorageAccessor;
 import net.caffeinemc.mods.sodium.client.render.SodiumWorldRenderer;
 import net.caffeinemc.mods.sodium.client.render.chunk.LocalSectionIndex;
 import net.caffeinemc.mods.sodium.client.render.chunk.data.SectionRenderDataUnsafe;
@@ -42,10 +42,9 @@ public final class SodiumProbe {
                     int faces = quads(pointer);
                     if (faces > 0) {
                         visible = true;
-                        boolean indexed = SectionRenderDataUnsafe.isLocalIndex(pointer)
-                                || ((SodiumStorageAccessor) storage).lucioraHarness$shared()[section] > 0;
-                        // Each live region/pass storage owns exactly one independent tag heap.
-                        ProbeStats.layer(resources.getGeometryBuffer(), storage, indexed ? resources.getIndexBuffer() : null,
+                        boolean indexed = pass.isTranslucent() && SectionRenderDataUnsafe.isLocalIndex(pointer);
+                        Object page = ((SceneTelemetry.TaggedStorage) storage).luciora$tagBuffer(section);
+                        ProbeStats.layer(resources.getGeometryBuffer(), page, indexed ? resources.getIndexBuffer() : null,
                                 faces, pass == DefaultTerrainRenderPasses.SOLID, pass == DefaultTerrainRenderPasses.TRANSLUCENT);
                     }
                 }

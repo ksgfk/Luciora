@@ -24,7 +24,7 @@ abstract class SodiumBuilderMixin implements CompactTags.Builder {
         luciora$tags.reset();
     }
 
-    @Inject(method = "push([Lnet/caffeinemc/mods/sodium/client/render/chunk/vertex/format/ChunkVertexEncoder$Vertex;I)V", at = @At("RETURN"))
+    @Inject(method = "push([Lnet/caffeinemc/mods/sodium/client/render/chunk/vertex/format/ChunkVertexEncoder$Vertex;I)V", at = @At("HEAD"))
     private void luciora$push(ChunkVertexEncoder.Vertex[] vertices, int materialBits, CallbackInfo ci) {
         SodiumBuild.CURRENT.get().push(luciora$tags, vertices);
     }

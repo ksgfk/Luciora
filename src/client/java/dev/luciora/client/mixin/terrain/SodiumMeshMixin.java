@@ -1,12 +1,12 @@
 package dev.luciora.client.mixin.terrain;
 
-import dev.luciora.client.terrain.sodium.TagArena;
+import dev.luciora.client.terrain.sodium.TagHeap;
 import net.caffeinemc.mods.sodium.client.render.chunk.data.BuiltSectionMeshParts;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 
 @Mixin(BuiltSectionMeshParts.class)
-abstract class SodiumMeshMixin implements TagArena.Mesh {
+abstract class SodiumMeshMixin implements TagHeap.Mesh {
     @Unique private long[] luciora$tags;
     @Unique private float[] luciora$bounds;
 
