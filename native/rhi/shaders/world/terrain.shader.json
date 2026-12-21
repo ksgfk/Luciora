@@ -1,0 +1,59 @@
+{
+  "id": "luciora:terrain",
+  "passes": [
+    {
+      "lightMode": "luciora:packed",
+      "source": "world/terrain.hlsl",
+      "defines": {
+        "COMPACT": "0",
+        "INDEXED_PAGES": "0",
+        "DEPTH_PASS": "0"
+      }
+    },
+    {
+      "lightMode": "luciora:packed_depth",
+      "source": "world/depth.hlsl",
+      "defines": {
+        "COMPACT": "0",
+        "INDEXED_PAGES": "0",
+        "DEPTH_PASS": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:compact",
+      "source": "world/terrain.hlsl",
+      "defines": {
+        "COMPACT": "1",
+        "INDEXED_PAGES": "0",
+        "DEPTH_PASS": "0"
+      }
+    },
+    {
+      "lightMode": "luciora:compact_depth",
+      "source": "world/depth.hlsl",
+      "defines": {
+        "COMPACT": "1",
+        "INDEXED_PAGES": "0",
+        "DEPTH_PASS": "1"
+      }
+    },
+    {
+      "lightMode": "luciora:compact_pages",
+      "source": "world/terrain.hlsl",
+      "defines": {
+        "COMPACT": "1",
+        "INDEXED_PAGES": "1",
+        "DEPTH_PASS": "0"
+      }
+    },
+    {
+      "lightMode": "luciora:compact_pages_depth",
+      "source": "world/depth.hlsl",
+      "defines": {
+        "COMPACT": "1",
+        "INDEXED_PAGES": "1",
+        "DEPTH_PASS": "1"
+      }
+    }
+  ]
+}

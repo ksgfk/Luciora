@@ -90,7 +90,16 @@ final class LucioraPrograms {
         var vertex = source.getShader(stages.get(ShaderType.VERTEX), ShaderType.VERTEX);
         var fragment = source.getShader(stages.get(ShaderType.FRAGMENT), ShaderType.FRAGMENT);
         var external = cache.resolve(pipeline, source, vertex, fragment, false);
-        return prepare(pipeline, subpass, external.program(), external.pack(), ShaderOrigins.Kind.CUSTOM);
+        var prepared = prepare(pipeline, subpass, external.program(), external.pack(), ShaderOrigins.Kind.CUSTOM);
+        var companion = external.resident();
+        String mode = InstanceShader.mode(pipeline);
+        if (companion == null || mode == null) {
+            return prepared;
+        }
+        var instance = new InstancedProgram(mode, companion.program(), companion.inputs(), companion.resources(), companion.pushBytes());
+        var instanced = prepareInstanced(pipeline, subpass, BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()), instance, companion.material());
+        return new Preparation(prepared.name(), prepared.words(), prepared.routes(), prepared.uniforms(), prepared.pack(), instanced,
+                prepared.origin(), prepared.material());
     }
 
     private static Preparation prepare(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, Program program, NativeShaderPack pack, ShaderOrigins.Kind origin) {
@@ -209,17 +218,16 @@ final class LucioraPrograms {
         new InstancedAttr(0, "BufferStartOffsets", 32, GpuFormat.RG32_SINT));
     private static final List<InstancedAttr> ENTITY_INSTANCED_ATTRS = List.of(
         new InstancedAttr(0, "LocalPos", 0, GpuFormat.RGB32_FLOAT),
-        new InstancedAttr(0, "UV0", 12, GpuFormat.RG32_FLOAT),
+        new InstancedAttr(0, "LocalUV", 12, GpuFormat.RG32_FLOAT),
         new InstancedAttr(0, "LocalNormal", 20, GpuFormat.RGBA8_SNORM),
-        new InstancedAttr(1, "InstRow0", 0, GpuFormat.RGBA32_FLOAT),
-        new InstancedAttr(1, "InstRow1", 16, GpuFormat.RGBA32_FLOAT),
-        new InstancedAttr(1, "InstRow2", 32, GpuFormat.RGBA32_FLOAT),
-        new InstancedAttr(1, "InstColor", 48, GpuFormat.RGBA8_UNORM),
-        new InstancedAttr(1, "InstUV1", 52, GpuFormat.RG16_SINT),
-        new InstancedAttr(1, "InstUV2", 56, GpuFormat.RG16_SINT),
-        new InstancedAttr(1, "InstNormalX", 60, GpuFormat.RGBA8_SNORM),
-        new InstancedAttr(1, "InstNormalY", 64, GpuFormat.RGBA8_SNORM),
-        new InstancedAttr(1, "InstNormalZ", 68, GpuFormat.RGBA8_SNORM));
+        new InstancedAttr(1, "InstColor", 8, GpuFormat.RGBA8_UNORM),
+        new InstancedAttr(1, "InstUV1", 12, GpuFormat.RG16_SINT),
+        new InstancedAttr(1, "InstUV2", 16, GpuFormat.RG16_SINT),
+        new InstancedAttr(1, "Col0", 24, GpuFormat.RGBA32_FLOAT),
+        new InstancedAttr(1, "Col1", 40, GpuFormat.RGBA32_FLOAT),
+        new InstancedAttr(1, "Col2", 56, GpuFormat.RGBA32_FLOAT),
+        new InstancedAttr(1, "Col3", 72, GpuFormat.RGBA32_FLOAT),
+        new InstancedAttr(1, "InstUvRect", 176, GpuFormat.RGBA32_FLOAT));
     private static final List<InstancedAttr> PARTICLE_INSTANCED_ATTRS = List.of(
         new InstancedAttr(0, "CornerPos", 0, GpuFormat.RG32_FLOAT),
         new InstancedAttr(0, "CornerUvMask", 12, GpuFormat.RG32_FLOAT),
@@ -244,7 +252,7 @@ final class LucioraPrograms {
         List<InstancedAttr> spec;
         if ("entity".equals(inst.mode())) {
             stride0 = 24;
-            stride1 = 80;
+            stride1 = 192;
             spec = ENTITY_INSTANCED_ATTRS;
         } else if ("particle".equals(inst.mode())) {
             stride0 = 24;

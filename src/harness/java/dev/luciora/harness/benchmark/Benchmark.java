@@ -50,6 +50,17 @@ public final class Benchmark {
     static long bindCalls;
     static long worldGpuNs;
     static long depthGpuNs;
+    static long terrainMdi;
+    static long terrainRecords;
+    static long terrainUpload;
+    static long terrainPlanNs;
+    static long terrainRecordNs;
+    static long depthPlanNs;
+    static long depthRecordNs;
+    static long depthCalls;
+    static long depthRecords;
+    static long gpuRigidQuads;
+    static long gpuParticleQuads;
     static int sections;
     static int heaps;
     static int pages;
@@ -319,7 +330,7 @@ public final class Benchmark {
 
     /** Store primitive samples only. Defer CSV formatting and disk I/O until after both windows. */
     private static final class Frames {
-        private static final int STRIDE = 32;
+        private static final int STRIDE = 43;
         private final long[] samples = new long[STRIDE * 100_000];
         private int cursor;
         private long previous;
@@ -339,6 +350,8 @@ public final class Benchmark {
         private static void clearTimers() {
             compileNs = entitiesNs = syncNs = enqueueNs = 0;
             compileCalls = entityCalls = 0;
+            gpuRigidQuads = gpuParticleQuads = 0;
+            terrainMdi = terrainRecords = terrainUpload = terrainPlanNs = terrainRecordNs = depthPlanNs = depthRecordNs = depthCalls = depthRecords = 0;
             gpuBatches = gpuNs = waitNs = prepareNs = rdgNs = presentNs = 0;
             stagingCapacity = dynamicCapacity = drawCalls = bindCalls = worldGpuNs = depthGpuNs = 0;
         }
@@ -379,6 +392,17 @@ public final class Benchmark {
             samples[cursor++] = bindCalls;
             samples[cursor++] = worldGpuNs;
             samples[cursor++] = depthGpuNs;
+            samples[cursor++] = terrainMdi;
+            samples[cursor++] = terrainRecords;
+            samples[cursor++] = terrainUpload;
+            samples[cursor++] = terrainPlanNs;
+            samples[cursor++] = terrainRecordNs;
+            samples[cursor++] = depthPlanNs;
+            samples[cursor++] = depthRecordNs;
+            samples[cursor++] = depthCalls;
+            samples[cursor++] = depthRecords;
+            samples[cursor++] = gpuRigidQuads;
+            samples[cursor++] = gpuParticleQuads;
             clearTimers();
             previous = now;
             allocated = bytes;
@@ -389,7 +413,8 @@ public final class Benchmark {
                 out.write("frameNs,allocatedBytes,extractNs,submitNs,heaps,tagPages,sections,faces,builds,"
                         + "mainCpuNs,rigidQuads,particleQuads,fallbackQuads,opaqueDraws,compileNs,compileCalls,entitiesNs,entityCalls,"
                         + "syncNs,enqueueNs,gpuBatches,gpuNs,waitNs,prepareNs,rdgNs,presentNs,stagingCapacity,dynamicCapacity,"
-                        + "drawCalls,bindCalls,worldGpuNs,depthGpuNs\n");
+                        + "drawCalls,bindCalls,worldGpuNs,depthGpuNs,"
+                        + "terrainMdi,terrainRecords,terrainUpload,terrainPlanNs,terrainRecordNs,depthPlanNs,depthRecordNs,depthCalls,depthRecords,gpuRigidQuads,gpuParticleQuads\n");
                 for (int i = 0; i < cursor; i++) {
                     out.write(Long.toString(samples[i]));
                     out.write(i % STRIDE == STRIDE - 1 ? '\n' : ',');

@@ -16,6 +16,8 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
 import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
+import dev.luciora.bridge.DrawWriter;
+import dev.luciora.client.WorldScene;
 import dev.luciora.client.rhi.NativeBuffer;
 import dev.luciora.client.rhi.NativeTexture;
 import java.lang.foreign.MemorySegment;
@@ -259,6 +261,10 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
             throw new IllegalStateException("Index buffer required");
         long checkpoint = tape.drawCheckpoint();
         try {
+            if (WorldScene.MANAGED && kind == 1 && instances == 1 && first == 0 && firstInstance == 0
+                    && pipeline.instancedHandle != 0 && recordInstances(count, baseVertex)) {
+                return;
+            }
             recordDraw(pipeline, kind, count, instances, first, baseVertex, firstInstance, indirect, indexed);
         } catch (RuntimeException | Error failure) {
             tape.discardDrawGroup(checkpoint);
@@ -266,12 +272,50 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         }
     }
 
+    private boolean recordInstances(int count, int base) {
+        boolean rigid = "entity".equals(pipeline.instancedMode);
+        int stride = rigid ? DrawWriter.RIGID_SIZE : DrawWriter.PARTICLE_SIZE;
+        var data = WorldScene.instances(rigid ? DrawWriter.RIGID_INSTANCES : DrawWriter.PARTICLE_INSTANCES, count, base);
+        if (data.byteSize() == 0) {
+            return false;
+        }
+        long indices = 0;
+        for (long at = 0; at < data.byteSize(); at += stride) {
+            int size = rigid ? WorldScene.meshIndices(data.get(JAVA_INT, at)) : 6;
+            if (size == 0) {
+                return false;
+            }
+            indices += size;
+        }
+        if (indices != count) {
+            return false;
+        }
+        long upload = tape.appendInstances(data);
+        for (long at = 0; at < data.byteSize();) {
+            int id = rigid ? data.get(JAVA_INT, at) : 0;
+            long end = at + stride;
+            while (end < data.byteSize() && (!rigid || data.get(JAVA_INT, end) == id)) {
+                end += stride;
+            }
+            var routes = pipeline.instancedRoutes;
+            int meshIndices = rigid ? WorldScene.meshIndices(id) : 6;
+            var entry = tape.beginDraw(pipeline, true, 1, meshIndices, Math.toIntExact((end - at) / stride), 0, 0, 0,
+                    scissorX, scissorY, scissorW, scissorH, 3 + routes.size(), push, pushLength);
+            binding(entry, 0, rigid ? id + 16 : 1, 8, 0, 0, 0, 0);
+            binding(entry, 48, 0, 9, 1, 0, upload + at, end - at);
+            writeBuffer(entry, 96, 1, 0, indexBuffer, 0, indexBuffer.size(), indexType.bytes, GpuBuffer.USAGE_INDEX);
+            writeUniforms(entry, 144, routes, pipeline.instancedUniformMap);
+            at = end;
+        }
+        return true;
+    }
+
     private void recordDraw(LucioraPipeline selected, int kind, int count, int instances, int first, int baseVertex,
                             int firstInstance, GpuBufferSlice indirect, boolean indexed) {
         // A new subpass can reuse a vertex binding but fullscreen pipelines must not see it.
         int active = vertexMask & selected.vertexMask;
         int bindings = Integer.bitCount(active) + (indexed ? 1 : 0) + (indirect != null ? 1 : 0) + selected.routes.size();
-        var entry = tape.beginDraw(selected, kind, count, instances, first, firstInstance, baseVertex, scissorX, scissorY, scissorW, scissorH, bindings, push, pushLength);
+        var entry = tape.beginDraw(selected, false, kind, count, instances, first, firstInstance, baseVertex, scissorX, scissorY, scissorW, scissorH, bindings, push, pushLength);
         long at = 0;
         for (int mask = active; mask != 0; mask &= mask - 1) {
             int slot = Integer.numberOfTrailingZeros(mask);

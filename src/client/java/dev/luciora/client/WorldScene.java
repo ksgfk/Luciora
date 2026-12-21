@@ -1,5 +1,10 @@
 package dev.luciora.client;
 
+import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Arrays;
+
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
@@ -17,6 +22,48 @@ import net.minecraft.client.renderer.state.level.CameraRenderState;
 import org.joml.Matrix4f;
 
 public final class WorldScene {
+    public static final boolean MANAGED = Boolean.getBoolean("luciora.world.managed");
+    private static int[] meshIndices = new int[256];
+
+    public static int meshIndices(int mesh) {
+        return mesh > 0 && mesh < meshIndices.length ? meshIndices[mesh] : 0;
+    }
+
+    public static MemorySegment instances(int kind, int count, int base) {
+        return DrawCapture.instances(kind, count, base);
+    }
+
+    static void mesh(int id, int quads, float[] vertices) {
+        if (!MANAGED || !(RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device)) {
+            return;
+        }
+        if (id >= meshIndices.length) {
+            meshIndices = Arrays.copyOf(meshIndices, Math.max(id + 1, 2 * meshIndices.length));
+        }
+        if (vertices == null) {
+            if (meshIndices[id] != 0) {
+                device.nativeRenderer().removeModelMesh(id + 16);
+                meshIndices[id] = 0;
+            }
+            return;
+        }
+        var packed = ByteBuffer.allocate(quads * 96).order(ByteOrder.nativeOrder());
+        for (int i = 0; i < vertices.length; i += 8) {
+            packed.putFloat(vertices[i]).putFloat(vertices[i + 1]).putFloat(vertices[i + 2]);
+            packed.putFloat(vertices[i + 6]).putFloat(vertices[i + 7]);
+            for (int axis = 3; axis < 6; ++axis) {
+                packed.put((byte) (Math.clamp(vertices[i + axis], -1.0F, 1.0F) * 127.0F));
+            }
+            packed.put((byte) 0);
+        }
+        device.nativeRenderer().upsertModelMesh(id + 16, packed.array(), 4 * quads, 6 * quads);
+        meshIndices[id] = 6 * quads;
+    }
+
+    public static int drawDomain() {
+        return DrawCapture.domain();
+    }
+
     static final SceneFrameWriter WRITER = new SceneFrameWriter();
     private static final TerrainSource TERRAIN = TerrainSource.current();
     private static final Matrix4f INVERSE = new Matrix4f();
@@ -146,6 +193,9 @@ public final class WorldScene {
         SceneResources.GUARD.extracted();
         if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
             device.phase(LucioraGpuDevice.Phase.WORLD);
+            if (MANAGED) {
+                device.currentBatch().world(WRITER, SceneResources.TERRAIN_BUFFERS, SceneTelemetry.depthViews());
+            }
         }
         active = true;
         DrawCapture.begin(WRITER, camera.viewRotationMatrix, INVERSE, worldProjection);

@@ -82,8 +82,8 @@ static_assert(!std::is_default_constructible_v<radray::Environment>);
 static_assert(sizeof(luciora_gpu_surface_handle) == 24 && offsetof(luciora_gpu_surface_handle, display) == 8 && offsetof(luciora_gpu_surface_handle, window) == 16);
 static_assert(sizeof(luciora_gpu_hdr_config) == 16 && sizeof(luciora_gpu_display_status) == 28 && sizeof(luciora_gpu_surface_state) == 20 && sizeof(luciora_gpu_pacing_result) == 16 && offsetof(luciora_gpu_runtime_desc, compatible_surface) == 8);
 static_assert(sizeof(luciora_gpu_wait_result) == 40 && offsetof(luciora_gpu_wait_result, completed_sequence) == 16 && offsetof(luciora_gpu_wait_result, flags) == 32);
-static_assert(sizeof(luciora_gpu_pass_timing) == 48 && offsetof(luciora_gpu_pass_timing, name) == 8 && offsetof(luciora_gpu_batch_telemetry, passes) == 240);
-static_assert(sizeof(luciora_gpu_batch_telemetry) == 4848 && offsetof(luciora_gpu_batch_telemetry, driver_render_queue_ns) == 224 && offsetof(luciora_gpu_batch_telemetry, host_present_start_ns) == 216 && offsetof(luciora_gpu_frame_metrics, slot_index) == 80 && offsetof(luciora_gpu_frame_metrics, dynamic_capacity) == 152);
+static_assert(sizeof(luciora_gpu_pass_timing) == 48 && offsetof(luciora_gpu_pass_timing, name) == 8 && offsetof(luciora_gpu_batch_telemetry, passes) == 304);
+static_assert(sizeof(luciora_gpu_batch_telemetry) == 4912 && offsetof(luciora_gpu_batch_telemetry, driver_render_queue_ns) == 288 && offsetof(luciora_gpu_batch_telemetry, host_present_start_ns) == 280 && offsetof(luciora_gpu_frame_metrics, slot_index) == 80 && offsetof(luciora_gpu_frame_metrics, dynamic_capacity) == 152);
 static_assert(offsetof(luciora_gpu_batch_telemetry, flags) == 8 && offsetof(luciora_gpu_batch_telemetry, pass_count) == 12 &&
               offsetof(luciora_gpu_batch_telemetry, gpu_ns) == 16 && offsetof(luciora_gpu_batch_telemetry, wait_ns) == 24 && offsetof(luciora_gpu_batch_telemetry, prepare_ns) == 32 &&
               offsetof(luciora_gpu_batch_telemetry, rdg_ns) == 40 && offsetof(luciora_gpu_batch_telemetry, present_ns) == 48 && offsetof(luciora_gpu_batch_telemetry, metrics) == 56);

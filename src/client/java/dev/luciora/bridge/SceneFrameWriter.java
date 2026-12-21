@@ -191,6 +191,27 @@ public final class SceneFrameWriter implements AutoCloseable {
         return faceCount;
     }
 
+    public long epoch() {
+        return data.get(JAVA_LONG, 16);
+    }
+
+    /** Borrowed until the next begin. The receiving tape copies only live rows. */
+    public MemorySegment worldView() {
+        return data.asSlice(32, VIEW_SIZE);
+    }
+
+    public MemorySegment updates() {
+        return data.asSlice(SECTIONS, upserts * (long) SECTION_SIZE);
+    }
+
+    public MemorySegment visibleIds() {
+        return data.asSlice(visible, count * 4L);
+    }
+
+    public MemorySegment removedIds() {
+        return data.asSlice(visible + capacity * 4L, data.get(JAVA_LONG, TERRAIN + 96));
+    }
+
     public int sections() {
         return count;
     }

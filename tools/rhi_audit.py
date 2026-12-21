@@ -40,15 +40,20 @@ def measure(args, spec, preset, run, source, mode):
     config = dict(preset, source=source, mode='luciora-native' if backend else 'reference')
     flags = ['-Dluciora.harness.timings=true']
     identity = dict(config=config, mode=mode, jfr=args.jfr, profiler=bool(args.capture and backend),
-                    depth=args.depth, classes=spec['classDigest'])
+                    depth=args.depth, tagPageMiB=args.page_mib, indexedPages=args.index_pages, classes=spec['classDigest'])
     if backend:
         stage = args.stage.resolve()
         manifest = read_json(stage / 'native-manifest.json')
         if manifest['configuration'] != 'Release' or manifest['profilerEnabled'] != bool(args.capture):
             raise ValueError('Expected a Release stage with profiling matched to --capture')
-        identity.update(rhiBuildId=manifest['buildId'], revision=manifest['radrayCommit'])
+        identity.update(rhiBuildId=manifest['buildId'], revision=manifest['radrayCommit'],
+                        shaderPack=manifest['shaderPack'][0]['sha256'], control=manifest.get('auditControl', 'normal'))
+        if identity['control'] != 'normal' and (not managed or source != 'sodium'):
+            raise ValueError('Use the control stage only with --source sodium and M2')
         flags.extend(['-Dluciora.rhi=' + backend, '-Dluciora.rhi.dir=' + str(stage),
                       '-Dluciora.world.managed=' + str(managed).lower()])
+    if managed:
+        flags.extend([f'-Dluciora.world.pageMiB={args.page_mib}', '-Dluciora.world.indexTagPages=' + str(args.index_pages).lower()])
     if args.jfr:
         flags.append('-XX:StartFlightRecording=filename=../frame.jfr,settings=profile,dumponexit=true')
     if args.depth:
@@ -112,6 +117,8 @@ def main():
     parser.add_argument('--timeout', type=int, default=420)
     parser.add_argument('--capture', type=Path)
     parser.add_argument('--jfr', action='store_true')
+    parser.add_argument('--page-mib', type=int, choices=[32, 64, 128], default=32)
+    parser.add_argument('--index-pages', action='store_true')
     parser.add_argument('--depth', type=int, choices=[0, 1, 2, 4], default=0)
     args = parser.parse_args()
     if args.capture:
@@ -119,6 +126,8 @@ def main():
     root = (OUTPUT / args.name).resolve()
     if args.rounds <= 0 or root.parent != OUTPUT.resolve() or root.name != args.name:
         parser.error('Specify a run name under build/benchmarks and positive rounds')
+    if args.index_pages and (args.source != "sodium" or args.modes != ["m2-d3d12"]):
+        parser.error("The pinned Vulkan device does not enable nonuniform storage-buffer indexing. Select --source sodium --modes m2-d3d12")
     if args.depth and any(not m.startswith('m2-') for m in args.modes):
         parser.error('Depth runs require M2')
     root.mkdir(parents=True, exist_ok=True)

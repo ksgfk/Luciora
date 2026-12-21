@@ -31,6 +31,19 @@ public record SceneTelemetry(long frame, long epoch, long accepted, long errors,
         int item(int itemId);
     }
 
+    private static int depthViews;
+
+    public static void depthViews(int count) {
+        if (count < 0 || count > 4) {
+            throw new IllegalArgumentException("Invalid depth view count");
+        }
+        depthViews = count;
+    }
+
+    public static int depthViews() {
+        return depthViews;
+    }
+
     private static volatile Materials materials;
 
     public static void publishMaterials(Materials table) {

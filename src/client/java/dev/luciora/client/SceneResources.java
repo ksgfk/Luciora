@@ -49,6 +49,7 @@ public final class SceneResources {
         void luciora$seenFrame(long frame);
     }
 
+    static final ArrayList<GpuBuffer> TERRAIN_BUFFERS = new ArrayList<>();
     private static int heaps;
     private static int tagPages;
     private static long sequence;
@@ -98,6 +99,7 @@ public final class SceneResources {
     }
 
     static void beginTerrain() {
+        TERRAIN_BUFFERS.clear();
         heaps = 0;
         tagPages = 0;
     }
@@ -115,6 +117,9 @@ public final class SceneResources {
         if (tracked.luciora$seenFrame() != frame) {
             tracked.luciora$seenFrame(frame);
             heaps++;
+            if (WorldScene.MANAGED) {
+                TERRAIN_BUFFERS.add(buffer);
+            }
             if (tags) {
                 tagPages++;
             }
@@ -183,12 +188,14 @@ public final class SceneResources {
     }
 
     public static synchronized void upsertRigidMesh(int id, int quads, float[] bounds, float[] vertices) {
+        WorldScene.mesh(id, quads, vertices);
         if (sink != null) {
             sink.upsertRigidMesh(id, quads, bounds, vertices);
         }
     }
 
     public static synchronized void removeRigidMesh(int id) {
+        WorldScene.mesh(id, 0, null);
         if (sink != null) {
             sink.removeRigidMesh(id);
         }

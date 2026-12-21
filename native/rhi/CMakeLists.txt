@@ -125,6 +125,8 @@ add_library(luciora_world STATIC
     src/geometry/world_features.cpp
     src/pipeline/data_driven_blit_pass.cpp
     src/pipeline/kernel_pass.cpp
+    src/world/visible_scene.cpp
+    src/world/world_renderer.cpp
     src/pipeline/immediate_draw.cpp
     src/tape/output_pass.cpp
     src/pipeline/immediate_pass.cpp
@@ -188,6 +190,7 @@ add_custom_command(OUTPUT "${pack}"
     COMMAND luciora_shader_pack --root "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
         --include "${CMAKE_CURRENT_SOURCE_DIR}/shaders" --include "${RadRay_SHADERLIB_DIR}"
         --descriptor "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/output.shader.json"
+        --descriptor "${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/terrain.shader.json"
         --output "${pack}"
     DEPENDS luciora_shader_pack "${CMAKE_BINARY_DIR}/bin/${dxc_name}" ${shader_inputs}
     VERBATIM)
@@ -200,3 +203,9 @@ target_include_directories(luciora_gpu_abi PRIVATE include ../include)
 target_link_libraries(luciora_gpu_abi PRIVATE lucioraruntime)
 set_target_properties(luciora_gpu_abi PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME gpu.abi COMMAND luciora_gpu_abi "${pack}")
+
+add_executable(luciora_visible_scene tests/visible_scene_test.cpp src/world/visible_scene.cpp)
+target_compile_features(luciora_visible_scene PRIVATE cxx_std_20)
+target_include_directories(luciora_visible_scene PRIVATE include ../include)
+target_compile_options(luciora_visible_scene PRIVATE ${luciora_warnings})
+add_test(NAME gpu.visible_scene COMMAND luciora_visible_scene)

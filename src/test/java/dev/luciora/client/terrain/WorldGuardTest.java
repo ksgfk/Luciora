@@ -140,7 +140,7 @@ final class WorldGuardTest {
     }
 
     @Test
-    void rejectsPartialOverlapFreeCloseAndEarlyUpload() throws InterruptedException {
+    void rejectsPartialOverlapWorkerWriteCloseAndEarlyUpload() throws InterruptedException {
         var errors = new ArrayList<String>();
         var guard = new WorldGuard(errors::add);
         Object heap = new Object();

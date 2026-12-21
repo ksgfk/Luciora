@@ -1,7 +1,6 @@
 package dev.luciora.client.mixin.terrain;
 
 import com.mojang.blaze3d.vertex.UberGpuBuffer;
-import dev.luciora.client.SceneResources;
 import dev.luciora.client.terrain.SectionGeometry;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -18,9 +17,8 @@ abstract class UberGpuBufferMixin<T> {
         if (allocation != null) {
             var heap = buffer.getGpuBuffer(allocation);
             long offset = allocation.getOffsetFromHeap();
-            if (SceneResources.VERIFY) {
-                SceneResources.GUARD.write(heap, offset, allocation.getSize());
-            }
+            // A worker can retire a mesh after extraction. The snapshot still owns its read
+            // range until World ends. Reuse is checked at the actual GPU copy or mapping.
             if (key instanceof SectionGeometry.Carrier carrier && carrier.luciora$geometry() != null) {
                 carrier.luciora$geometry().freed(heap, offset);
             }

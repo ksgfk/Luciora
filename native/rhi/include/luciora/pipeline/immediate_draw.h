@@ -15,6 +15,7 @@
 #include <luciora/shader/immediate_pipeline.h>
 
 namespace luciora {
+class StaticGeometryRegistry;
 class ImmediateDraw final {
 public:
     bool Decode(
@@ -30,7 +31,9 @@ public:
         const RasterPassTargets& targets,
         const radray::Rect& area, ImmediatePipeline* selected = nullptr);
     void ReuseBindings(std::span<ImmediateDraw*, 64> table) noexcept;
-    void Import(radray::RDGBuilder& graph, FrameTextureImports& imports);
+    void MeasureInstances(luciora_gpu_frame_metrics& metrics) const noexcept;
+    bool BindInstances(const StaticGeometryRegistry& geometry, uint64_t bytes);
+    void Import(radray::RDGBuilder& graph, FrameTextureImports& imports, radray::RDGBufferHandle instances = {});
     template <class Builder>
     void Declare(Builder& pass) const;
     bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth);
@@ -57,6 +60,9 @@ private:
     static Binding ReadBinding(const radray::byte* base, size_t index) noexcept;
 
     const ImmediateDraw* _preparedBy{};
+    bool _instanced{}, _particle{};
+    radray::GpuBuffer* _meshPage{};
+    uint64_t _meshOffset{}, _meshBytes{};
     uint64_t _argumentOffset{};
     const RasterPassTargets* _targets{};
     ImmediatePipeline* _pipeline{};

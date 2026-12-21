@@ -165,6 +165,37 @@ void RasterPassPlan::AddInstanceFeature(InstancedGeometryFeature& decoded, std::
     ops.emplace_back(feature);
 }
 
+RasterPassPlan* RasterPassPlan::ContinueDomain(std::pmr::memory_resource& memory, uint32_t domain) const {
+    if (!_domainMask || (_domainMask & (1u << domain)) || _targets.Stage || _containsTimestamp) return nullptr;
+    auto* next = FrameArray<RasterPassPlan>(memory, 1).data();
+    next->_name = _name;
+    next->_area = _area;
+    next->_width = _width;
+    next->_height = _height;
+    next->_targets = _targets;
+    next->_colors = FrameArray<Attachment>(memory, _colors.size());
+    std::copy(_colors.begin(), _colors.end(), next->_colors.begin());
+    for (auto& a : next->_colors) a.Clear = false;
+    next->_depth = _depth;
+    next->_depth.Clear = false;
+    return next;
+}
+
+void RasterPassPlan::Domain(uint32_t domain) {
+    constexpr std::string_view names[] = {"World.Lit", "World.VFX", "World.UI", "ViewModel.Raster", "Screen.GUI"};
+    if (domain >= std::size(names)) return;
+    _domainMask |= 1u << domain;
+    _name = _domainMask == (1u << domain) ? names[domain] : "World.Mixed";
+}
+
+bool RasterPassPlan::AddManaged(std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, WorldRenderer& world, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner) {
+    ManagedTerrain* pass = nullptr;
+    if (!world.Terrain(memory, mark, bytes, owner, _targets, _area, pass)) return false;
+    if (pass) ops.emplace_back(pass);
+    _name = mark.Layer == 1 ? "World.Solid" : "World.Cutout";
+    return true;
+}
+
 void RasterPassPlan::WriteTimestamp(std::pmr::vector<RasterOp>& ops, uint32_t physicalIndex) {
     ops.emplace_back(physicalIndex);
     _containsTimestamp = true;
@@ -182,11 +213,14 @@ void RasterPassPlan::Finish(std::pmr::memory_resource& memory, const std::pmr::v
 void RasterPassPlan::Measure(luciora_gpu_frame_metrics& metrics) const {
     for (const auto& command : _commands) {
         if (auto* draw = command.Get<ImmediateDraw>()) {
+            draw->MeasureInstances(metrics);
             ++metrics.scene_calls;
             metrics.bind_calls += draw->BindingCount();
         } else if (auto* staticGeometry = command.Get<InstancedGeometryFeature>()) {
             metrics.scene_calls += staticGeometry->DrawCount();
             metrics.bind_calls += staticGeometry->BindingCount();
+        } else if (auto* terrain = command.Get<ManagedTerrain>()) {
+            terrain->Measure(metrics);
         } else if (auto* feature = command.Get<TerrainFeature>()) {
             const auto& view = *feature->View;
             const auto& layer = view.Draws->Layers[std::min(feature->Stage, uint32_t(Translucent))];
@@ -206,9 +240,11 @@ void RasterPassPlan::ImportResources(radray::RDGBuilder& graph, FrameTextureImpo
                                      radray::RDGBufferHandle instanceBuffer, radray::RDGBufferHandle geometryIndirectBuffer) {
     for (auto& command : _commands) {
         if (auto* draw = command.Get<ImmediateDraw>())
-            draw->Import(graph, imports);
+            draw->Import(graph, imports, instanceBuffer);
         else if (auto* terrain = command.Get<TerrainFeature>())
             terrain->Import(graph, imports);
+        else if (auto* managed = command.Get<ManagedTerrain>())
+            managed->Import(graph, imports);
         else if (auto* staticGeometry = command.Get<InstancedGeometryFeature>()) {
             staticGeometry->Import(graph, imports, instanceBuffer, geometryIndirectBuffer);
         }
@@ -250,6 +286,11 @@ bool RasterPassPlan::Record(const StageData& data, radray::RDGRasterPassContext&
             if (!draw->Record(encoder, stateCache)) return false;
         } else if (auto* staticGeometry = command.Get<InstancedGeometryFeature>()) {
             if (!staticGeometry->Record(encoder, stateCache)) return false;
+        } else if (auto* terrain = command.Get<ManagedTerrain>()) {
+            encoder.SetScissor(data.Pass->_area);
+            if (!terrain->Record(encoder)) return false;
+            stateCache.Invalidate();
+            stateCache.SeedScissor(data.Pass->_area);
         } else {
             if (!command.Get<TerrainFeature>()->Record(encoder)) return false;
             const auto scissor = command.Get<TerrainFeature>()->Scissor;
@@ -268,6 +309,10 @@ bool RasterPassPlan::Prepare(StageData& data, radray::RDGPrepareContext& ctx) no
     for (auto& cmd : data.Pass->_commands) {
         if (auto* draw = cmd.Get<ImmediateDraw>(); draw && !draw->Prepare(ctx, format)) {
             RADRAY_ERR_LOG("{}: failed to prepare dynamic draw", data.Pass->_name);
+            return false;
+        }
+        if (auto* managed = cmd.Get<ManagedTerrain>(); managed && !managed->Prepare(ctx, format)) {
+            RADRAY_ERR_LOG("Unable to prepare managed terrain");
             return false;
         }
         if (auto* terrain = cmd.Get<TerrainFeature>(); terrain && !terrain->Prepare(ctx, format)) {
@@ -289,6 +334,8 @@ void RasterPassPlan::Declare(Builder& pass, radray::RDGBufferHandle instanceBuff
             draw->Declare(pass);
         else if (auto* terrain = command.Get<TerrainFeature>())
             terrain->Declare(pass);
+        else if (auto* managed = command.Get<ManagedTerrain>())
+            managed->Declare(pass);
         else if (auto* staticGeometry = command.Get<InstancedGeometryFeature>())
             staticGeometry->Declare(pass);
     }
@@ -378,7 +425,7 @@ bool TiledRasterPlan::WritesColor(const luciora_gpu_texture* texture) const noex
 }
 
 TiledRasterPlan* TiledRasterPlan::Decode(radray::FrameSlot& slot, std::pmr::memory_resource& memory,
-                                         std::span<const radray::byte> record, luciora_gpu_renderer* owner, uint32_t maxColors, std::string_view name) {
+                                         std::span<const radray::byte> record, luciora_gpu_renderer* owner, uint32_t maxColors, std::string_view name, bool managed) {
     struct Header {
         uint32_t Opcode, Size;
         luciora_gpu_pass_layout* Layout;
@@ -421,6 +468,27 @@ TiledRasterPlan* TiledRasterPlan::Decode(radray::FrameSlot& slot, std::pmr::memo
         }
     }
     auto layout = header.Layout->Impl->Execution(clears, discards, dontLoad);
+    if (managed && topology.Stages.size() == 5 && layout) {
+        // Only attachment-local scratch may be replaced. Loaded or exported textures
+        // are shared with the surrounding tape and keep their original identities.
+        for (size_t i = 0; i < targets.size(); ++i) {
+            const auto& attachment = layout->GetDescription().Attachments[i];
+            auto& target = targets[i];
+            if (attachment.Load == radray::gpu::LoadAction::Load || attachment.Store != radray::gpu::StoreAction::Discard) continue;
+            auto* texture = ResolveHandle(owner, target.View.texture);
+            if (!texture || target.View.mip || target.View.layer || attachment.Format != texture->Desc.Format) return nullptr;
+            auto* local = FrameArray<RasterPassPlan::LocalColor>(memory, 1).data();
+            using radray::gpu::TextureUse;
+            const bool depth = radray::gpu::IsDepthStencilFormat(attachment.Format);
+            auto usage = depth ? TextureUse::DepthStencilRead | TextureUse::DepthStencilWrite : radray::gpu::TextureUses{TextureUse::RenderTarget};
+            usage |= TextureUse::PixelLocal;
+            const bool memoryless = layout->IsNativeTiled() && slot.GetDevice().GetCapabilities().Features.SupportsMemorylessAttachments;
+            local->Descriptor = {.Dim = radray::gpu::TextureDimension::Dim2D, .Width = texture->Desc.Width, .Height = texture->Desc.Height, .DepthOrArraySize = 1, .MipLevels = 1, .SampleCount = 1, .Format = attachment.Format, .Usage = usage, .Hints = memoryless ? radray::gpu::ResourceHint::Memoryless : radray::gpu::ResourceHint::None};
+            target.Local = local;
+            target.View = {};
+        }
+        name = "World.OIT";
+    }
     return Create(slot, memory, owner, header.Area, layout, targets, name);
 }
 
@@ -476,8 +544,10 @@ bool TiledRasterPlan::Replay(radray::RDGBuilder& graph, FrameTextureImports& imp
     const auto& first = *Stages.front();
     const auto& layout = first._targets.Stage->Layout;
     const bool full = first._area.Width == first._width && first._area.Height == first._height;
-    for (auto& a : _attachments)
+    for (auto& a : _attachments) {
+        if (a.Local && !a.Local->Handle.IsValid()) a.Local->Handle = graph.CreateTexture(a.Local->Descriptor);
         a.Handle = a.Local ? a.Local->Handle : imports.Import(a.Texture, a.Clear && full);
+    }
     bool timed = false;
     for (auto* stage : Stages) {
         stage->ImportResources(graph, imports, instanceBuffer, geometryIndirectBuffer);

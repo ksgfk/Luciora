@@ -18,7 +18,15 @@ import dev.luciora.diagnostics.SceneTelemetry;
 
 /** One render-thread pool per region manager. Vertex arena relocations do not move these allocations. */
 public final class TagHeap implements AutoCloseable {
-    static final int PAGE_BYTES = 32 << 20;
+    static final int PAGE_BYTES = pageBytes();
+
+    private static int pageBytes() {
+        int size = Integer.getInteger("luciora.world.pageMiB", 32);
+        if (size != 32 && size != 64 && size != 128) {
+            throw new IllegalArgumentException("Invalid terrain page size");
+        }
+        return size << 20;
+    }
 
     public interface Mesh extends SceneTelemetry.TaggedMesh {
         float[] luciora$bounds();

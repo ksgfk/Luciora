@@ -1,4 +1,5 @@
 #pragma once
+#include <luciora/world/visible_scene.h>
 
 #include <radray/runtime/surface_presenter.h>
 #include <luciora/session/batch_envelope.h>
@@ -37,7 +38,7 @@ public:
         const luciora_gpu_batch_desc& batch,
         luciora_gpu_renderer* owner,
         const StaticGeometryRegistry& meshes,
-        const TerrainResidency& terrain);
+        VisibleScene& terrain);
     void Finish(radray::gpu::Device& device);
     radray::gpu::FenceStatus WaitFence(uint64_t sequence, uint64_t timeoutNs) noexcept;
     uint64_t SampleFence() const noexcept;

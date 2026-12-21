@@ -109,7 +109,7 @@ public final class WorldGuard {
             }
             Ranges ranges = reads.get(buffer);
             if (protecting() && ranges != null && ranges.overlaps(offset, Math.addExact(offset, size))) {
-                fail("Referenced terrain allocation freed or overwritten during World at " + offset + " length " + size);
+                fail("Referenced terrain allocation overwritten during World at " + offset + " length " + size);
             }
         }
     }

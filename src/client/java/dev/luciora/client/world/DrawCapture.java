@@ -1,5 +1,6 @@
 package dev.luciora.client.world;
 
+import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.Map;
 
@@ -94,6 +95,8 @@ public final class DrawCapture {
             writer.resolveIndex(sequential[pending], slice(INDEX, buffer, 0, buffer.size()), pattern.type().bytes);
             patterns[pending] = null;
         }
+        singlePacket = false;
+        semanticDraw = false;
         writer = null;
         projection = null;
         hud = null;
@@ -153,6 +156,24 @@ public final class DrawCapture {
         return value instanceof TextureViewAndSampler pair ? SceneResources.id(pair.view().texture()) : 0;
     }
 
+    private static boolean semanticDraw;
+    private static boolean singlePacket;
+    private static int packetIndices;
+    private static int packetBase;
+
+    public static MemorySegment instances(int kind, int count, int base) {
+        if (writer == null || !singlePacket || packetIndices != count || packetBase != base) {
+            return MemorySegment.NULL;
+        }
+        singlePacket = false;
+        return writer.lastInstances(kind);
+    }
+
+    public static int domain() {
+        var scope = POLICY.current();
+        return scope == DrawPolicy.Scope.TERRAIN ? DrawPolicy.LIT : scope.domain(semanticDraw);
+    }
+
     public static boolean active() {
         return writer != null && POLICY.accepts(0, false, false);
     }
@@ -160,6 +181,8 @@ public final class DrawCapture {
     public static void observe(FrontendRenderPipeline pipeline, Map<String, Object> uniforms, GpuBufferSlice[] vertices,
                                GpuBuffer indices, int indexStride, RenderPass.RenderArea area, int[] rectangles, byte[] constants, boolean indexed,
                                int count, int instances, int first, int base, int firstInstance, int draws, GpuBufferSlice indirect) {
+        semanticDraw = false;
+        singlePacket = false;
         if (!active() || draws == 0 || indirect == null && (instances == 0 || count == 0)) {
             return;
         }
@@ -186,6 +209,7 @@ public final class DrawCapture {
         if (info.material() != null && indexed && instances == 1 && firstInstance == 0
                 && indirect == null && (scope == DrawPolicy.Scope.WORLD || scope == DrawPolicy.Scope.HAND)
                 && semantic(scope, info, uniforms, vertices[0], indices, indexStride, command)) {
+            semanticDraw = true;
             return;
         }
         if (rectangles == null) {
@@ -274,6 +298,16 @@ public final class DrawCapture {
         Slice vb = slice(VERTEX, vertex.buffer(), vertex.offset() + start, bytes);
         int parts = ModelCapture.emit(writer, surface, vertex.buffer(), sequential ? null : index, command,
                 vb, ib, sequential ? 0 : stride, vertices);
+        if (parts == 1 && sequential && !hand) {
+            // The stock vertex shader applies DynamicTransforms. Only an identity residual
+            // may be applied verbatim here. All other draws use their original vertices.
+            singlePacket = true;
+            for (int i = 0; i < 16; ++i) {
+                singlePacket &= transform[i] == (i % 5 == 0 ? 1.0F : 0.0F);
+            }
+            packetBase = command.base();
+            packetIndices = command.count();
+        }
         if (hand) {
             extraHand += parts - 1;
         } else {

@@ -32,6 +32,18 @@ public final class DrawWriter implements AutoCloseable {
     private long current;
     private long bindingStart;
 
+    /** Consecutive instances for the last semantic packet. Sorted and split draws keep the source permutation. */
+    public MemorySegment lastInstances(int kind) {
+        long at = semantic.used - SEMANTIC_SIZE;
+        if (at < 0 || semantic.data.get(JAVA_INT, at + 288) != kind || semantic.data.get(JAVA_INT, at + 84) != 0) {
+            return MemorySegment.NULL;
+        }
+        long first = semantic.data.get(JAVA_INT, at + 292);
+        long count = semantic.data.get(JAVA_INT, at + 296);
+        int stride = kind == RIGID_INSTANCES ? RIGID_SIZE : PARTICLE_SIZE;
+        return (kind == RIGID_INSTANCES ? rigid : particles).data.asSlice(first * stride, count * stride);
+    }
+
     public SceneTelemetry.Geometry geometry() {
         return new SceneTelemetry.Geometry(semantic.view(), SEMANTIC_SIZE, rigid.view(), RIGID_SIZE, particles.view(), PARTICLE_SIZE);
     }

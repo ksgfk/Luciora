@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include <luciora/pipeline/raster_records.h>
+#include <luciora/geometry/static_geometry_registry.h>
 
 namespace luciora {
 ImmediateDraw::Binding ImmediateDraw::ReadBinding(const radray::byte* base, size_t index) noexcept {
@@ -76,6 +77,12 @@ bool ImmediateDraw::Decode(
         auto& r = _resources[i];
         const auto b = ReadBinding(_bindingBytes, i);
         r.Kind = b.kind;
+        if (b.kind == 8 || b.kind == 9) {
+            if (_kind != 1 || _pipeline->State.Points || b.slot != b.kind - 8) return false;
+            r.Kind = 0;
+            _instanced = true;
+            continue;
+        }
         if (b.kind == 7) {
             if (!targets.World || b.resource || (b.format >> 6u)) return false;
             continue;
@@ -150,12 +157,46 @@ void ImmediateDraw::ReuseBindings(std::span<ImmediateDraw*, 64> table) noexcept 
     }
 }
 
-void ImmediateDraw::Import(radray::RDGBuilder& graph, FrameTextureImports& imports) {
+void ImmediateDraw::MeasureInstances(luciora_gpu_frame_metrics& metrics) const noexcept {
+    if (_meshPage) {
+        auto& quads = _particle ? metrics.particle_quads : metrics.rigid_quads;
+        quads += uint64_t(_instances) * (_count / 6);
+    }
+}
+
+bool ImmediateDraw::BindInstances(const StaticGeometryRegistry& geometry, uint64_t bytes) {
+    if (!_instanced) return true;
+    bool instances = false;
+    for (size_t i = 0; i < _resources.size(); ++i) {
+        const auto b = ReadBinding(_bindingBytes, i);
+        if (b.kind == 8) {
+            if (_meshPage || b.resource > INT32_MAX || _base || _first) return false;
+            const auto* mesh = geometry.Find(int32_t(b.resource));
+            if (!mesh || mesh->IndexCount != _count) return false;
+            _particle = b.resource == StaticGeometryRegistry::kParticleUnitQuadId;
+            _meshPage = mesh->Geometry.GetGpuBuffer().Get();
+            _meshOffset = mesh->Geometry.GetByteOffset();
+            _meshBytes = mesh->Geometry.GetByteSize();
+            if (!_meshPage) return false;
+        } else if (b.kind == 9) {
+            if (instances || _firstInstance || !_instances || b.offset > bytes || b.size > bytes - b.offset ||
+                (b.size != uint64_t(_instances) * sizeof(luciora_rigid_instance_desc) && b.size != uint64_t(_instances) * sizeof(luciora_particle_instance_desc))) return false;
+            if (!_meshPage || b.size != uint64_t(_instances) * (_particle ? sizeof(luciora_particle_instance_desc) : sizeof(luciora_rigid_instance_desc))) return false;
+            instances = true;
+        }
+    }
+    return instances == (_meshPage != nullptr);
+}
+
+void ImmediateDraw::Import(radray::RDGBuilder& graph, FrameTextureImports& imports, radray::RDGBufferHandle instances) {
     if (_preparedBy) return;
     if (_targets->World) _worldView = _pipeline->Program->Globals.Import(imports, _targets->Width, _targets->Height);
     for (auto& r : _resources) {
         if (r.Kind == 6) continue;
-        if (r.Kind == 7)
+        if (r.Kind == 0 && !r.Buffer) {
+            auto b = ReadBinding(_bindingBytes, size_t(&r - _resources.data()));
+            r.BufferHandle = b.kind == 8 ? graph.ImportPersistentOwned(radray::IntrusivePtr<radray::GpuBuffer>(_meshPage)) : instances;
+        } else if (r.Kind == 7)
             r.ImageHandle = imports.WaterMask;
         else if (r.Kind == 5)
             r.ImageHandle = imports.ImportSample(*r.Texture);
@@ -338,8 +379,8 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
             continue;
         }
         auto slice = ctx.ResolveBuffer(r.BufferHandle);
-        slice.Offset += b.offset;
-        slice.Size = b.size;
+        slice.Offset += b.kind == 8 ? _meshOffset : b.offset;
+        slice.Size = b.kind == 8 ? _meshBytes : b.size;
         if (_pipeline->State.Points && r.Kind < 2) {
             const auto binding = r.Kind == 1 ? program.PointIndices : program.PointVertices[b.slot];
             if (binding) {

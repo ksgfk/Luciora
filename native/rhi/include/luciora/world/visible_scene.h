@@ -1,0 +1,53 @@
+#pragma once
+#include <luciora/platform.h>
+#include <luciora/bridge.h>
+#include <array>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace luciora {
+struct TerrainArgument {
+    uint32_t Count, Instances, First;
+    int32_t BaseVertex;
+    uint32_t FirstInstance;
+};
+static_assert(sizeof(TerrainArgument) == 20);
+
+struct TerrainHeader {
+    int32_t Origin[3];
+    float Visibility;
+    uint32_t Face, Baked, BaseVertex, TagByteOffset;
+    uint32_t Constant[4];
+};
+static_assert(sizeof(TerrainHeader) == 48);
+
+struct VisibleLayer {
+    const luciora_terrain_section_desc* Section;
+    const luciora_terrain_layer_desc* Layer;
+    uint32_t Mask;
+};
+
+struct Frustum {
+    std::array<std::array<float, 4>, 6> Planes;
+    static Frustum From(const luciora_world_view_desc& view) noexcept;
+    bool Intersects(const luciora_terrain_section_desc& section, const luciora_world_view_desc& view) const noexcept;
+};
+
+// Section IDs are valid only in the current epoch. Pointers into the table are
+// borrowed until the following Apply. No frame may retain them past graph setup.
+class VisibleScene final {
+public:
+    bool Apply(uint64_t epoch, const luciora_world_view_desc& view, std::span<const uint32_t> removed,
+               std::span<const luciora_terrain_section_desc> updates, std::span<const uint32_t> visible);
+    std::span<const VisibleLayer> Layers() const noexcept;
+    static uint32_t Mask(const luciora_terrain_section_desc& section, const luciora_world_view_desc& view) noexcept;
+    static size_t Emit(const VisibleLayer& layer, uint32_t firstInstance, std::span<TerrainArgument, LUCIORA_BUCKET_COUNT> output) noexcept;
+    static bool Subdraw(const VisibleLayer& layer, int32_t baseVertex, TerrainHeader& header) noexcept;
+
+private:
+    uint64_t _epoch{};
+    std::vector<luciora_terrain_section_desc> _sections;
+    std::vector<VisibleLayer> _visible;
+};
+}  // namespace luciora

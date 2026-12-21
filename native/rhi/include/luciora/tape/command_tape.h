@@ -1,4 +1,5 @@
 #pragma once
+#include <luciora/world/visible_scene.h>
 
 #include <luciora/graph/frame_plan.h>
 
@@ -127,9 +128,9 @@ public:
     bool Compile(
         const luciora_gpu_batch_desc& batch,
         luciora_gpu_renderer* owner,
-        const SrpShaderLibrary& shaders,
+        SrpShaderLibrary& shaders,
         const StaticGeometryRegistry& staticGeometry,
-        const TerrainResidency& terrain,
+        VisibleScene& terrain,
         FrameReadbacks& frame,
         FrameTimestamps& timestamps);
     bool HasBlit() const noexcept;

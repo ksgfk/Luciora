@@ -1,4 +1,5 @@
 #pragma once
+#include <luciora/world/world_renderer.h>
 
 #include <cstdint>
 #include <memory_resource>
@@ -12,10 +13,13 @@
 #include <luciora/geometry/world_features.h>
 
 namespace luciora {
-using RasterOp = FrameOp<uint32_t, ImmediateDraw, TerrainFeature, InstancedGeometryFeature, radray::Rect>;
+using RasterOp = FrameOp<uint32_t, ImmediateDraw, ManagedTerrain, TerrainFeature, InstancedGeometryFeature, radray::Rect>;
 
 class RasterPassPlan final {
 public:
+    RasterPassPlan* ContinueDomain(std::pmr::memory_resource& memory, uint32_t domain) const;
+    void Domain(uint32_t domain);
+    bool AddManaged(std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, WorldRenderer& world, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner);
     struct TargetView {
         const luciora_gpu_texture* Texture{};
         uint32_t Mip{}, Layer{};
@@ -36,7 +40,7 @@ public:
         luciora_gpu_world_target View{};
         uint32_t Clear{};
         radray::gpu::ColorClearValue Value{};
-        const LocalColor* Local{};
+        LocalColor* Local{};
     };
     static RasterPassPlan* Create(
         std::pmr::memory_resource& memory, luciora_gpu_renderer* owner, radray::Rect area,
@@ -93,7 +97,7 @@ private:
         uint32_t Layer{};
         bool Clear{};
         radray::gpu::ColorClearValue Value{};
-        const LocalColor* Local{};
+        LocalColor* Local{};
     };
 
     void AddTerrainFeature(TerrainFeature& feature, std::pmr::vector<RasterOp>& ops);
@@ -104,6 +108,7 @@ private:
     uint32_t _width{};
     uint32_t _height{};
     std::span<Attachment> _colors;
+    uint32_t _domainMask{};
     RasterPassTargets _targets;
     Attachment _depth;
     std::span<RasterOp> _commands;
@@ -116,7 +121,7 @@ class KernelPass;
 class TiledRasterPlan final {
 public:
     static TiledRasterPlan* Decode(radray::FrameSlot& slot, std::pmr::memory_resource& memory,
-                                   std::span<const radray::byte> record, luciora_gpu_renderer* owner, uint32_t maxColors, std::string_view name);
+                                   std::span<const radray::byte> record, luciora_gpu_renderer* owner, uint32_t maxColors, std::string_view name, bool managed);
     static TiledRasterPlan* Create(radray::FrameSlot& slot, std::pmr::memory_resource& memory, luciora_gpu_renderer* owner, radray::Rect area,
                                    const radray::shared_ptr<const radray::gpu::TiledPassLayout>& layout,
                                    std::span<const RasterPassPlan::Target> attachments, std::string_view name,

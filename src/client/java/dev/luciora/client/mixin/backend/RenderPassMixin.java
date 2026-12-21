@@ -96,7 +96,8 @@ abstract class RenderPassMixin {
         luciora$draw(false, count, instances, first, 0, firstInstance, 1, null);
     }
 
-    @Inject(method = "drawIndexed", at = @At("RETURN"))
+    @Inject(method = "drawIndexed", at = @At(value = "INVOKE",
+            target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;drawIndexed(IIIII)V"))
     private void luciora$indexed(int count, int instances, int first, int base, int firstInstance, CallbackInfo ci) {
         luciora$draw(true, count, instances, first, base, firstInstance, 1, null);
     }

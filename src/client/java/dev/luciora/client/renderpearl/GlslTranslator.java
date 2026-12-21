@@ -87,8 +87,12 @@ final class GlslTranslator {
         boolean vanillaTerrain = pipeline.getShaders().get(ShaderType.VERTEX).toString().equals("minecraft:core/terrain")
                 && pipeline.getLocation().getNamespace().equals("minecraft");
         var main = SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, false, vanillaTerrain);
-        boolean resident = terrain;
-        var companion = resident ? SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, true, false) : null;
+        var mode = InstanceShader.mode(pipeline);
+        String adapted = mode == null ? null : InstanceShader.adapt(inputs.vertex(), mode);
+        boolean resident = terrain || adapted != null;
+        var companion = adapted != null ? SpirvPipelineTransformer.transform(compile(adapted, "instances", true),
+                fs, texels, layout, false, false, false) : terrain
+                ? SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, true, false) : null;
         return new Result(sources(main), resident ? sources(companion) : null,
             new Interface(new TreeMap<>(main.attributes()), uniforms(main, indices), resident && companion.vertexIndex(),
                           resident && companion.instanceIndex(), main.pushBytes(), resident,

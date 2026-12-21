@@ -5,6 +5,7 @@ import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
+import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.luciora.client.rhi.NativeRenderer;
@@ -30,6 +31,9 @@ final class LucioraPipeline implements BackendRenderPipeline {
     final List<LucioraPrograms.Route> routes;
     final int uniformCount;
     final boolean nativeWorldKernel;
+    final int terrainLayer;
+    final int atlasRoute;
+    final int lightRoute;
     final int waterMaskUniform;
     final PrimitiveTopology topology;
     final boolean logicalTerrainIds;
@@ -51,6 +55,15 @@ final class LucioraPipeline implements BackendRenderPipeline {
         vertexMask = slots;
         this.origin = prepared.origin();
         this.routes = prepared.routes();
+        var shader = pipeline.getShaders().get(ShaderType.VERTEX).toString();
+        boolean packed = shader.equals("minecraft:core/terrain") && pipeline.getLocation().getNamespace().equals("minecraft");
+        boolean sodium = shader.equals("sodium:blocks/block_layer_opaque") || shader.equals("sodium:blocks/block_layer_cutout");
+        atlasRoute = resourceRoute(baseIndices.getInt(packed ? "Sampler0" : "u_BlockTex"));
+        lightRoute = resourceRoute(baseIndices.getInt(packed ? "Sampler2" : "u_LightTex"));
+        boolean opaque = pipeline.getDepthStencilState() != null && pipeline.getDepthStencilState().writeDepth()
+                && pipeline.getColorTargetStates().size() == 1 && pipeline.getColorTargetStates().getFirst().blendFunction().isEmpty();
+        boolean cutout = pipeline.getShaderDefines().values().containsKey("ALPHA_CUTOUT") || shader.endsWith("_cutout");
+        terrainLayer = (packed || sodium) && opaque && atlasRoute >= 0 && lightRoute >= 0 ? (cutout ? 2 : 1) : 0;
         nativeWorldKernel = pipeline == RenderPipelines.BLIT_DEPTH_BOUNDS || pipeline == RenderPipelines.OIT_DEPTH_BOUNDS_CULL ||
             pipeline == RenderPipelines.OIT_COMPOSITE || pipeline == RenderPipelines.INTEGRATE_DEPTH;
         waterMaskUniform = baseIndices.getInt("WaterMaskSampler");
@@ -115,6 +128,14 @@ final class LucioraPipeline implements BackendRenderPipeline {
                                           pipeline.getColorTargetStates(), pipeline.getDepthStencilState() != null, pipeline.pushConstantSize(), subpass);
         SceneResources.compiled(compiled, pipeline.getDepthStencilState());
         return compiled;
+    }
+
+    private int resourceRoute(int index) {
+        if (index < 0) {
+            return -1;
+        }
+        var route = routes.get(index);
+        return route.binding() | (route.group() << 16);
     }
 
     boolean supportsInstanced(String mode) {

@@ -74,7 +74,7 @@ bool ModularFramePipeline::CompileTape(
     const luciora_gpu_batch_desc& batch,
     luciora_gpu_renderer* owner,
     const StaticGeometryRegistry& meshes,
-    const TerrainResidency& terrain) {
+    VisibleScene& terrain) {
     auto& resources = _slots[slot.GetIndex()];
     return compiler.Compile(
         batch,

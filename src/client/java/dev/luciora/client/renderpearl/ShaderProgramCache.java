@@ -81,6 +81,7 @@ final class ShaderProgramCache {
         var fields = new TreeMap<String, String>();
         fields.putAll(NativeShaderPack.headers());
         fields.put("policy", ShaderPackResources.POLICY + ";spirv-il-v11-packed-base;shaderc-vulkan1.2-debug-performance-auto-bind;spvc-hlsl60");
+        fields.put("instances", String.valueOf(InstanceShader.mode(pipeline)));
         fields.put("residentTerrain", Boolean.toString(terrain));
         fields.put("points", Boolean.toString(pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS));
         if (pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS)

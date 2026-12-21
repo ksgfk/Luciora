@@ -200,7 +200,7 @@ bool Renderer::SubmitFrame(
     std::pmr::vector<GeometryUpload> uploads(&slot.GetScratchMemoryResource());
     if (!_staticGeometry->PrepareQuadIndices(*_terrain, slot, uploads) ||
         batch.view_count || batch.world_count ||
-        !_pipeline->CompileTape(slot, tape, batch, owner, *_staticGeometry, *_terrain) || (tape.HasBlit() && !_presenter)) {
+        !_pipeline->CompileTape(slot, tape, batch, owner, *_staticGeometry, _visibleScene) || (tape.HasBlit() && !_presenter)) {
         RADRAY_ERR_LOG("Invalid command tape or view");
         return fail();
     }
@@ -212,7 +212,6 @@ bool Renderer::SubmitFrame(
     if (!visible && !offscreen) return true;
     if (measure) {
         RADRAY_PROFILE_SCOPE_N("Luciora.Benchmark.BatchMetrics");
-        tape.Measure(result.Metrics);
         _terrain->MeasureGeometry(result.Metrics);
         _staticGeometry->MeasureGeometry(result.Metrics);
     }
@@ -262,6 +261,7 @@ bool Renderer::SubmitFrame(
         const auto usage = slot.GetMemoryUsage();
         const auto pages = _pipeline->GetUploadPageUsage(slot);
         auto& metrics = result.Metrics;
+        tape.Measure(metrics);
         metrics.slot_index = slot.GetIndex();
         metrics.linear_initial_bytes = usage.InitialBytes;
         metrics.linear_overflow_calls = usage.LinearOverflow.Calls;

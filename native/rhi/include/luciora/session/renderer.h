@@ -1,4 +1,5 @@
 #pragma once
+#include <luciora/world/visible_scene.h>
 
 #include <radray/runtime/surface_presenter.h>
 
@@ -75,6 +76,7 @@ private:
 
     radray::DeviceContext& _device;
     radray::unique_ptr<radray::FrameScheduler> _scheduler;
+    VisibleScene _visibleScene;
     radray::unique_ptr<TerrainResidency> _terrain;
     radray::unique_ptr<StaticGeometryRegistry> _staticGeometry;
     ModularFramePipeline* _pipeline{};

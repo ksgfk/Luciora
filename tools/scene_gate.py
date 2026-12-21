@@ -60,6 +60,8 @@ def main():
     parser.add_argument('--backend', default='mojang', choices=['mojang', 'd3d12', 'vulkan'])
     parser.add_argument('--stage', type=Path)
     parser.add_argument('--managed', action='store_true')
+    parser.add_argument('--depth', type=int, choices=(0, 1, 2, 4), default=0)
+    parser.add_argument('--index-pages', action='store_true')
     parser.add_argument('--source', choices=SOURCES)
     parser.add_argument('--single', choices=['reference', 'native', 'pbr', 'java'])
     parser.add_argument('--oit', action='store_true')
@@ -91,6 +93,16 @@ def main():
     identity = dict(classes=digest.hexdigest(), fixture=str(GAME), backend=opts.backend, managed=opts.managed,
                     scene=str(current_snapshot(Path(spec['nativeStageDirs']['Debug']))),
                     rhi=read_json(stage / 'native-manifest.json')['buildId'] if stage else None)
+    if stage:
+        identity['shaderPack'] = read_json(stage / 'native-manifest.json')['shaderPack'][0]['sha256']
+    if opts.depth or opts.index_pages:
+        if not opts.managed or opts.single not in ('native', 'pbr'):
+            parser.error('Use a single managed run to check additional views or indexed pages')
+        if opts.index_pages and (opts.source != 'sodium' or opts.backend != 'd3d12'):
+            parser.error('Indexed pages require the D3D12 Sodium fixture')
+        identity.update(depth=opts.depth, indexed=opts.index_pages)
+        spec['commonJvmArgs'] = [*spec['commonJvmArgs'], f'-Dluciora.harness.depthPasses={opts.depth}',
+                                 '-Dluciora.world.indexTagPages=' + str(opts.index_pages).lower()]
     with file_lock(GAME / '.luciora-probe.lock'):
         if not (GAME / 'options.txt').exists():
             (GAME / 'options.txt').write_text('onboardAccessibility:false\npauseOnLostFocus:false\nenableVsync:false\n',

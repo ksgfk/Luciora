@@ -189,7 +189,7 @@ public final class NativeRenderer implements AutoCloseable {
     private final List<NativeBuffer> writableBuffers = new ArrayList<>();
     private final Arena scratch = Arena.ofConfined();
     private final MemorySegment waitResult = scratch.allocate(NativeBindings.WAIT_BYTES, 8), batchDesc = scratch.allocate(NativeBindings.BATCH_BYTES, 8), submitResult = scratch.allocate(NativeBindings.SUBMIT_BYTES, 8);
-    public static final int TELEMETRY_HEADER_BYTES = 240, GPU_PASS_BYTES = 48, GPU_PASS_CAPACITY = 96;
+    public static final int TELEMETRY_HEADER_BYTES = 304, GPU_PASS_BYTES = 48, GPU_PASS_CAPACITY = 96;
     public static final int TELEMETRY_BYTES = TELEMETRY_HEADER_BYTES + GPU_PASS_BYTES * GPU_PASS_CAPACITY;
     private static final int TELEMETRY_CAPACITY = 32;
     private final MemorySegment telemetryCount = scratch.allocate(JAVA_INT);
@@ -780,7 +780,7 @@ public final class NativeRenderer implements AutoCloseable {
             throw new IllegalStateException("Cannot sync query pool", failure);
         }
     }
-    public PendingSubmit enqueueFrame(MemorySegment commands, MemorySegment uploads, SurfaceState surface,
+    public PendingSubmit enqueueFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instances, SurfaceState surface,
                                       boolean measure, boolean borrow, MemorySegment queries) {
         checkOpen();
         if (surface != null && attachedSurface == null)
@@ -806,6 +806,8 @@ public final class NativeRenderer implements AutoCloseable {
             desc.set(JAVA_LONG, 40, commands.byteSize());
             desc.set(ADDRESS, 48, uploads);
             desc.set(JAVA_LONG, 56, uploads.byteSize());
+            desc.set(ADDRESS, 64, instances);
+            desc.set(JAVA_LONG, 72, instances.byteSize());
             int count = 0;
             for (int i = 0; i < writableBuffers.size(); i++)
                 count = Math.addExact(count, writableBuffers.get(i).rangeCount());

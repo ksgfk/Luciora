@@ -90,6 +90,17 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
             Benchmark.gpuBatches++;
             Benchmark.gpuNs += record.get(JAVA_LONG, 16);
         }
+        Benchmark.terrainMdi += record.get(JAVA_LONG, 88);
+        Benchmark.terrainRecords += record.get(JAVA_LONG, 80);
+        Benchmark.terrainUpload += record.get(JAVA_LONG, 56);
+        Benchmark.terrainPlanNs += record.get(JAVA_LONG, 216);
+        Benchmark.terrainRecordNs += record.get(JAVA_LONG, 224);
+        Benchmark.depthPlanNs += record.get(JAVA_LONG, 232);
+        Benchmark.depthRecordNs += record.get(JAVA_LONG, 240);
+        Benchmark.depthCalls += record.get(JAVA_LONG, 248);
+        Benchmark.depthRecords += record.get(JAVA_LONG, 256);
+        Benchmark.gpuRigidQuads += record.get(JAVA_LONG, 264);
+        Benchmark.gpuParticleQuads += record.get(JAVA_LONG, 272);
         Benchmark.waitNs += record.get(JAVA_LONG, 24);
         Benchmark.prepareNs += record.get(JAVA_LONG, 32);
         Benchmark.rdgNs += record.get(JAVA_LONG, 40);

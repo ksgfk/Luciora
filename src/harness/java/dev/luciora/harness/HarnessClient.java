@@ -2,6 +2,7 @@ package dev.luciora.harness;
 
 import java.nio.file.Path;
 
+import dev.luciora.diagnostics.SceneTelemetry;
 import dev.luciora.harness.benchmark.Benchmark;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -13,6 +14,9 @@ import net.minecraft.resources.Identifier;
 public final class HarnessClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
+        if (FabricLoader.getInstance().isModLoaded("luciora")) {
+            SceneTelemetry.depthViews(Integer.getInteger("luciora.harness.depthPasses", 0));
+        }
         if (Boolean.getBoolean("luciora.harness.scene")) {
             if (SceneProbe.PBR && !ResourceLoader.registerBuiltinPack(Identifier.parse("luciora-harness:pbr"),
                     FabricLoader.getInstance().getModContainer("luciora-harness").orElseThrow(), PackActivationType.ALWAYS_ENABLED)) {

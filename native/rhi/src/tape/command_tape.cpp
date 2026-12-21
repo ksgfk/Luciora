@@ -43,7 +43,9 @@ enum class Opcode : uint32_t {
     NextTiledStage,
     EndTiledPass,
     CompositeUi,
-    Phase
+    Phase,
+    Scene,
+    Domain
 };
 
 struct Header {
@@ -211,9 +213,9 @@ void FrameTapePlan::MeasureCommands(std::span<const TapeOp> commands, luciora_gp
 bool TapeCompiler::Compile(
     const luciora_gpu_batch_desc& batch,
     luciora_gpu_renderer* owner,
-    const SrpShaderLibrary& shaders,
+    SrpShaderLibrary& shaders,
     const StaticGeometryRegistry& staticGeometry,
-    const TerrainResidency& terrain,
+    VisibleScene& terrain,
     FrameReadbacks& frame,
     FrameTimestamps& timestamps) {
     RADRAY_PROFILE_SCOPE_N("Luciora.TapeCompiler.Compile");
@@ -276,6 +278,9 @@ bool TapeCompiler::Compile(
     constexpr std::string_view kTiledNames[]{"PreWorld.Tiled", "World.Tiled", "PostWorld.Tiled"};
     uint32_t phase = 0;
     uint32_t worldIndex = 0;
+    bool hasViewport = false;
+    WorldRenderer* world = nullptr;
+    WorldDraw mark{};
     RasterPassPlan* raster = nullptr;
     TiledRasterPlan* tiled = nullptr;
     size_t stageIndex = 0;
@@ -293,7 +298,8 @@ bool TapeCompiler::Compile(
         commands = commands.subspan(header.Size);
         // Sodium closes staging mappings while recording a pass. These are uploads to
         // newly allocated slices. Emit them after prior work but before the consuming pass.
-        if (raster && header.Op != Opcode::Draw && header.Op != Opcode::WriteBufferBytes &&
+        if (mark.Opcode && header.Op != Opcode::Draw) return false;
+        if (raster && header.Op != Opcode::Domain && header.Op != Opcode::Draw && header.Op != Opcode::WriteBufferBytes &&
             header.Op != Opcode::WriteTimestamp && header.Op != Opcode::SetViewport &&
             (tiled ? (header.Op != Opcode::NextTiledStage && header.Op != Opcode::EndTiledPass) : header.Op != Opcode::EndPass)) {
             RADRAY_ERR_LOG("Unexpected opcode {} inside a raster pass, tiled={}", uint32_t(header.Op), tiled != nullptr);
@@ -373,6 +379,7 @@ bool TapeCompiler::Compile(
                 if (!raster || !Read(bytes, wire) || wire.Area.X < 0 || wire.Area.Y < 0 || !wire.Area.Width || !wire.Area.Height) return false;
                 auto* area = FrameArray<radray::Rect>(memory, 1).data();
                 *area = wire.Area;
+                hasViewport = true;
                 rasterOps.emplace_back(area);
                 break;
             }
@@ -540,12 +547,41 @@ bool TapeCompiler::Compile(
                 phase = marker.Phase;
                 break;
             }
+            case Opcode::Scene:
+                if (world || phase != 1 || raster) return false;
+                world = FrameArray<WorldRenderer>(memory, 1).data();
+                if (!world->Capture(memory, bytes, terrain, owner, shaders)) return false;
+                break;
+            case Opcode::Domain:
+                if (!raster || !Read(bytes, mark) || mark.Domain > 4 || mark.Layer > 2) return false;
+                if (!tiled && !rasterOps.empty() && !hasViewport) {
+                    if (auto* next = raster->ContinueDomain(memory, mark.Domain)) {
+                        raster->Finish(memory, rasterOps);
+                        ops.emplace_back(raster);
+                        rasterOps.clear();
+                        raster = next;
+                    }
+                }
+                raster->Domain(mark.Domain);
+                break;
             case Opcode::ExecuteWorld: return false;
             case Opcode::Draw:
-                if (!raster || !raster->AddDraw(memory, rasterOps, bytes, owner)) return false;
+                if (!raster) return false;
+                if (world && phase == 1 && mark.Layer && !tiled) {
+                    if (!raster->AddManaged(memory, rasterOps, *world, mark, bytes, owner)) {
+                        RADRAY_ERR_LOG("Invalid managed layer {}", mark.Layer);
+                        return false;
+                    }
+                } else if (!raster->AddDraw(memory, rasterOps, bytes, owner))
+                    return false;
+                if (!rasterOps.empty() && (!world || phase != 1 || !mark.Layer || tiled)) {
+                    auto* draw = rasterOps.back().Get<ImmediateDraw>();
+                    if (draw && !draw->BindInstances(staticGeometry, _instanceUploads.size())) return false;
+                }
+                mark = {};
                 break;
             case Opcode::BeginTiledPass:
-                tiled = TiledRasterPlan::Decode(_slot, memory, bytes, owner, maxColors, kTiledNames[phase]);
+                tiled = TiledRasterPlan::Decode(_slot, memory, bytes, owner, maxColors, kTiledNames[phase], world && phase == 1);
                 if (!tiled) {
                     RADRAY_ERR_LOG("Invalid tiled render pass");
                     return false;
@@ -570,6 +606,7 @@ bool TapeCompiler::Compile(
                 }
                 break;
             case Opcode::BeginPass:
+                hasViewport = false;
                 raster = RasterPassPlan::Decode(memory, bytes, owner, maxColors, false, kPhaseNames[phase]);
                 if (!raster) return false;
                 flushClears(raster);
