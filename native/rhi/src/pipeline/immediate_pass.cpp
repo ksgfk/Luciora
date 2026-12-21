@@ -182,10 +182,10 @@ RasterPassPlan* RasterPassPlan::ContinueDomain(std::pmr::memory_resource& memory
 }
 
 void RasterPassPlan::Domain(uint32_t domain) {
-    constexpr std::string_view names[] = {"World.Lit", "World.VFX", "World.UI", "ViewModel.Raster", "Screen.GUI"};
-    if (domain >= std::size(names)) return;
+    constexpr std::string_view kDomainNames[] = {"World.Lit", "World.VFX", "World.UI", "ViewModel.Raster", "Screen.GUI"};
+    if (domain >= std::size(kDomainNames)) return;
     _domainMask |= 1u << domain;
-    _name = _domainMask == (1u << domain) ? names[domain] : "World.Mixed";
+    _name = _domainMask == (1u << domain) ? kDomainNames[domain] : "World.Mixed";
 }
 
 bool RasterPassPlan::AddManaged(std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, WorldRenderer& world, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner) {

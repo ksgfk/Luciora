@@ -17,7 +17,7 @@ public:
     void Import(radray::RDGBuilder& graph, FrameTextureImports& imports);
     template <class Builder>
     void Declare(Builder& pass) const;
-    bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth);
+    bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) noexcept;
     bool Record(radray::gpu::GraphicsCommandEncoder& enc) const noexcept;
     void Measure(luciora_gpu_frame_metrics& metrics) const;
 

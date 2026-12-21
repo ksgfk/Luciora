@@ -9,6 +9,23 @@ constexpr uint32_t kMaxId = 1u << 20;
 constexpr auto kMaxVertex = std::numeric_limits<int32_t>::max();
 constexpr auto kMaxOffset = std::numeric_limits<uint32_t>::max();
 
+// Each nonempty physical span contributes a nonzero three-bit facing code.
+// The compact source can permute facings on every upload.
+uint32_t PhysicalOrder(const luciora_terrain_layer_desc& layer) noexcept {
+    uint32_t order = 0;
+    uint32_t cursor = 0;
+    for (uint32_t i = 0; i < LUCIORA_BUCKET_COUNT && cursor < layer.face_count; ++i) {
+        for (uint32_t j = 0; j < LUCIORA_BUCKET_COUNT; ++j) {
+            const auto range = layer.buckets[j];
+            if (range.quad_count && range.start_quad == cursor) {
+                order |= (j + 1) << (i * 3);
+                cursor += range.quad_count;
+                break;
+            }
+        }
+    }
+    return order;
+}
 bool Valid(const luciora_terrain_layer_desc& layer) noexcept {
     if (layer.struct_size != sizeof(layer) || !layer.heap_resource_id || layer.layer >= LUCIORA_LAYER_COUNT ||
         !layer.face_count || layer.face_count > kMaxOffset / 6 || layer.format > LUCIORA_TERRAIN_SODIUM_COMPACT) return false;
@@ -105,7 +122,7 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
     }
     for (auto id : removed) {
         if (!id || id > kMaxId) return false;
-        if (id < _sections.size()) _sections[id].layer_count = 0;
+        if (id < _sections.size()) _sections[id].Desc.layer_count = 0;
     }
     size_t count = _sections.size();
     for (const auto& section : updates) {
@@ -115,18 +132,23 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
     }
     _sections.resize(count);
     for (const auto& section : updates) {
-        for (uint32_t i = 0; i < section.layer_count; ++i)
+        auto& resident = _sections[section.section_id];
+        for (uint32_t i = 0; i < section.layer_count; ++i) {
             if (!Valid(section.layers[i])) return false;
-        _sections[section.section_id] = section;
+            resident.Orders[i] = PhysicalOrder(section.layers[i]);
+        }
+        resident.Desc = section;
     }
     _visible.reserve(visible.size() * LUCIORA_LAYER_COUNT);
     for (const auto id : visible) {
-        if (!id || id >= count || !_sections[id].layer_count) return false;
-        const auto& section = _sections[id];
+        if (!id || id >= count || !_sections[id].Desc.layer_count) return false;
+        const auto& section = _sections[id].Desc;
         const uint32_t mask = Mask(section, view);
         for (uint32_t i = 0; i < section.layer_count; ++i) {
             const auto& layer = section.layers[i];
-            _visible.push_back({&section, &layer, layer.layer == LUCIORA_SOLID ? mask : 127u});
+            const bool directional = layer.layer == LUCIORA_SOLID ||
+                                     (layer.layer == LUCIORA_CUTOUT && layer.format == LUCIORA_TERRAIN_SODIUM_COMPACT);
+            _visible.push_back({&section, &layer, directional ? mask : 127u, _sections[id].Orders[i]});
         }
     }
     return true;
@@ -150,9 +172,10 @@ size_t VisibleScene::Emit(const VisibleLayer& item, uint32_t firstInstance, std:
         return 1;
     }
     uint32_t end = 0;
-    for (uint32_t j = 0; j < LUCIORA_BUCKET_COUNT; ++j) {
+    for (auto order = item.Order; order; order >>= 3) {
+        const uint32_t j = (order & 7u) - 1;
+        if (!(item.Mask & (1u << j))) continue;
         const auto range = layer.buckets[j];
-        if (!(item.Mask & (1u << j)) || !range.quad_count) continue;
         if (count && end == range.start_quad) {
             output[count - 1].Count += range.quad_count * 6;
         } else {

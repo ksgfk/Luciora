@@ -73,6 +73,15 @@ int luciora::TestVisibleScene() {
     TerrainHeader header{};
     CHECK(VisibleScene::Subdraw(scene.Layers()[0], 61, header) && header.TagByteOffset == 400);
     CHECK(!VisibleScene::Subdraw(scene.Layers()[0], 62, header));
+    // Adjacent visible spans merge even when the facing order is reversed.
+    layer.layer = LUCIORA_CUTOUT;
+    layer.buckets[1] = {5, 5};
+    layer.buckets[6] = {0, 3};
+    view.camera_block[0] = 4;
+    CHECK(scene.Apply(1, view, {}, {&section, 1}, id));
+    CHECK(VisibleScene::Emit(scene.Layers()[0], 5, args) == 1);
+    CHECK(args[0].Count == 30 && args[0].BaseVertex == 41 && args[0].FirstInstance == 5);
+    layer.layer = LUCIORA_SOLID;
     layer.tag_slice = {};
     layer.flags = LUCIORA_LAYER_CONSTANT_TAG;
     layer.constant_tag[3] = 0x12345678;

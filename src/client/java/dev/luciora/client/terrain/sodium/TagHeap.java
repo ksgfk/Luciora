@@ -21,7 +21,7 @@ public final class TagHeap implements AutoCloseable {
     static final int PAGE_BYTES = pageBytes();
 
     private static int pageBytes() {
-        int size = Integer.getInteger("luciora.world.pageMiB", 32);
+        int size = Integer.getInteger("luciora.world.pageMiB", Boolean.getBoolean("luciora.world.managed") ? 128 : 32);
         if (size != 32 && size != 64 && size != 128) {
             throw new IllegalArgumentException("Invalid terrain page size");
         }

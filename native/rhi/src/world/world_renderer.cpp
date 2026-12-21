@@ -1,4 +1,5 @@
 #include <luciora/world/world_renderer.h>
+#include <luciora/abi/exception.h>
 #include <luciora/pipeline/raster_records.h>
 #include <radray/logger.h>
 #include <radray/profiler.h>
@@ -212,7 +213,7 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
         auto& group = _batches[entry.Group];
         sorted[group.First + group.Count++] = entry;
     }
-    const size_t capacity = n * (layer == LUCIORA_SOLID ? LUCIORA_BUCKET_COUNT : 1);
+    const size_t capacity = n * (layer == LUCIORA_SOLID || _compact ? LUCIORA_BUCKET_COUNT : 1);
     auto args = Scratch<TerrainArgument>(memory, capacity);
     auto headers = Scratch<TerrainHeader>(memory, capacity);
     uint32_t count = 0;
@@ -327,9 +328,9 @@ void ManagedTerrain::Upload(radray::RDGBuilder& graph) {
                 return true; }));
     }
     if (_compact) {
-        static constexpr uint32_t zero[4]{};
+        static constexpr uint32_t kZero[4]{};
         _dummy = graph.CreateDynamicBuffer({.MaxSize = 16, .Usage = radray::gpu::BufferUse::Resource, .Alignment = 256},
-                                           radray::RDGUploadSource::BorrowedBytes(std::as_bytes(std::span{zero})));
+                                           radray::RDGUploadSource::BorrowedBytes(std::as_bytes(std::span{kZero})));
     }
     for (size_t i = 0; i < _pageCount; ++i) _pages[i].Handle = ImportBuffer(*_pages[i].Buffer, graph);
     for (size_t i = 0; i < _batches.size(); ++i) {
@@ -410,7 +411,7 @@ bool ManagedTerrain::Depth(radray::RDGBuilder& graph) {
     return true;
 }
 
-bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) {
+bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) noexcept try {
     using radray::gpu::VertexFormat;
     using radray::gpu::VertexStepMode;
     auto& library = *_world->_shaders;
@@ -523,6 +524,8 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
         if (!batch.Set) return false;
     }
     return true;
+} catch (...) {
+    AbortUnexpectedException("ManagedTerrain::Prepare");
 }
 
 bool ManagedTerrain::Record(radray::gpu::GraphicsCommandEncoder& enc) const noexcept {

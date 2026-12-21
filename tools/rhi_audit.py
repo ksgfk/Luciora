@@ -40,7 +40,7 @@ def measure(args, spec, preset, run, source, mode):
     config = dict(preset, source=source, mode='luciora-native' if backend else 'reference')
     flags = ['-Dluciora.harness.timings=true']
     identity = dict(config=config, mode=mode, jfr=args.jfr, profiler=bool(args.capture and backend),
-                    depth=args.depth, tagPageMiB=args.page_mib, indexedPages=args.index_pages, classes=spec['classDigest'])
+                    depth=args.depth, tagPageMiB=args.page_mib if managed else 32, indexedPages=args.index_pages, classes=spec['classDigest'])
     if backend:
         stage = args.stage.resolve()
         manifest = read_json(stage / 'native-manifest.json')
@@ -117,7 +117,7 @@ def main():
     parser.add_argument('--timeout', type=int, default=420)
     parser.add_argument('--capture', type=Path)
     parser.add_argument('--jfr', action='store_true')
-    parser.add_argument('--page-mib', type=int, choices=[32, 64, 128], default=32)
+    parser.add_argument('--page-mib', type=int, choices=[32, 64, 128], default=128)
     parser.add_argument('--index-pages', action='store_true')
     parser.add_argument('--depth', type=int, choices=[0, 1, 2, 4], default=0)
     args = parser.parse_args()

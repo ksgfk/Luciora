@@ -259,6 +259,10 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         boolean indexed = kind == 1 || kind == 3;
         if (indexed && indexBuffer == null)
             throw new IllegalStateException("Index buffer required");
+        int layer = WorldScene.MANAGED && kind == 3 ? pipeline.terrainLayer : 0;
+        if (layer != 0 && tape.recordedLayer(layer)) {
+            return;
+        }
         long checkpoint = tape.drawCheckpoint();
         try {
             if (WorldScene.MANAGED && kind == 1 && instances == 1 && first == 0 && firstInstance == 0
@@ -266,6 +270,9 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
                 return;
             }
             recordDraw(pipeline, kind, count, instances, first, baseVertex, firstInstance, indirect, indexed);
+            if (layer != 0) {
+                tape.recordedTerrain(layer);
+            }
         } catch (RuntimeException | Error failure) {
             tape.discardDrawGroup(checkpoint);
             throw failure;

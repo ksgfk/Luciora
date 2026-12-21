@@ -26,6 +26,7 @@ struct VisibleLayer {
     const luciora_terrain_section_desc* Section;
     const luciora_terrain_layer_desc* Layer;
     uint32_t Mask;
+    uint32_t Order;
 };
 
 // Store adjacent bounds together so each plane can test a block with unit-stride loads.
@@ -49,12 +50,16 @@ public:
                std::span<const luciora_terrain_section_desc> updates, std::span<const uint32_t> visible);
     std::span<const VisibleLayer> Layers() const noexcept;
     static uint32_t Mask(const luciora_terrain_section_desc& section, const luciora_world_view_desc& view) noexcept;
-    static size_t Emit(const VisibleLayer& layer, uint32_t firstInstance, std::span<TerrainArgument, LUCIORA_BUCKET_COUNT> output) noexcept;
-    static bool Subdraw(const VisibleLayer& layer, int32_t baseVertex, TerrainHeader& header) noexcept;
+    static size_t Emit(const VisibleLayer& item, uint32_t firstInstance, std::span<TerrainArgument, LUCIORA_BUCKET_COUNT> output) noexcept;
+    static bool Subdraw(const VisibleLayer& item, int32_t baseVertex, TerrainHeader& header) noexcept;
 
 private:
     uint64_t _epoch{};
-    std::vector<luciora_terrain_section_desc> _sections;
+    struct Resident {
+        luciora_terrain_section_desc Desc;
+        uint32_t Orders[LUCIORA_LAYER_COUNT];
+    };
+    std::vector<Resident> _sections;
     std::vector<VisibleLayer> _visible;
 };
 }  // namespace luciora

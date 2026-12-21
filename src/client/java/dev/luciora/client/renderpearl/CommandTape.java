@@ -214,6 +214,8 @@ public final class CommandTape implements AutoCloseable {
         storage.callbacks.submitted.add(callback);
     }
     private boolean finalized, rasterOpen, tiled;
+    private boolean managedWorld;
+    private int managedLayers;
     private NativeRenderer.SurfaceState surface;
     private Runnable presentation;
     private long surfaceCommandOffset = -1;
@@ -527,6 +529,21 @@ public final class CommandTape implements AutoCloseable {
         offset += updates.byteSize();
         entry.asSlice(offset, visible.byteSize()).copyFrom(visible);
         entry.asSlice(offset + visible.byteSize(), removed.byteSize()).copyFrom(removed);
+        managedWorld = true;
+        managedLayers = 0;
+    }
+
+    // The native world plan expands the first complete binding set into all visible arenas.
+    // Tiled stages and passes outside the scene continue to consume every original command.
+    boolean recordedLayer(int layer) {
+        return managedWorld && !tiled && (managedLayers & (1 << layer)) != 0;
+    }
+
+    void recordedTerrain(int layer) {
+        if (managedWorld && !tiled) {
+            managedLayers |= 1 << layer;
+            WorldScene.terrainLayer(layer);
+        }
     }
 
     void phase(int phase) {
@@ -538,6 +555,7 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, 0, 25);
         entry.set(JAVA_INT, 4, 16);
         entry.set(JAVA_INT, 8, phase);
+        if (phase != 1) managedWorld = false;
         entry.set(JAVA_INT, 12, 0);
     }
 
@@ -686,9 +704,6 @@ public final class CommandTape implements AutoCloseable {
             mark.set(JAVA_INT, 4, 24);
             mark.set(JAVA_INT, 8, WorldScene.drawDomain());
             mark.set(JAVA_INT, 12, pipeline.terrainLayer);
-            if (pipeline.terrainLayer != 0) {
-                WorldScene.terrainLayer(pipeline.terrainLayer);
-            }
             mark.set(JAVA_INT, 16, pipeline.atlasRoute);
             mark.set(JAVA_INT, 20, pipeline.lightRoute);
         }
