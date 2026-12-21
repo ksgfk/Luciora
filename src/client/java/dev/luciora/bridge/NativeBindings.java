@@ -14,8 +14,8 @@ import java.lang.invoke.MethodHandle;
 import java.util.Optional;
 
 public final class NativeBindings implements AutoCloseable {
-    static final int ABI_VERSION = 6;
-    static final int ABI_INFO_SIZE = 64;
+    static final int ABI_VERSION = 7;
+    static final int ABI_INFO_SIZE = 68;
     static final int OK = 0;
 
     private final NativeLibraryLocator payload;
@@ -83,7 +83,8 @@ public final class NativeBindings implements AutoCloseable {
             int[] expected = {ABI_INFO_SIZE, ABI_VERSION, SceneFrameWriter.FRAME_SIZE, SceneFrameWriter.VIEW_SIZE,
                     SceneFrameWriter.TERRAIN_SIZE, SceneFrameWriter.SECTION_SIZE, SceneFrameWriter.LAYER_SIZE, NativeSceneSink.STATS_SIZE,
                     DrawWriter.SLICE_SIZE, DrawWriter.SEMANTIC_SIZE, DrawWriter.OPAQUE_SIZE, DrawWriter.BINDING_SIZE,
-                    NativeSceneSink.MESH_SIZE, DrawWriter.RIGID_SIZE, DrawWriter.PARTICLE_SIZE, NativeSceneSink.MATERIAL_SIZE};
+                    NativeSceneSink.MESH_SIZE, DrawWriter.RIGID_SIZE, DrawWriter.PARTICLE_SIZE, NativeSceneSink.MATERIAL_SIZE,
+                    NativeSceneSink.RIGID_VERTEX_SIZE};
             for (int i = 0; i < expected.length; i++) {
                 if (info.getAtIndex(JAVA_INT, i) != expected[i]) {
                     throw new UnsatisfiedLinkError("Luciora ABI mismatch at field " + i);

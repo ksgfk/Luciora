@@ -105,9 +105,9 @@ public final class SceneResources {
         }
     }
 
-    public static synchronized void upsertRigidMesh(int id, int quads, float[] bounds) {
+    public static synchronized void upsertRigidMesh(int id, int quads, float[] bounds, float[] vertices) {
         if (sink != null) {
-            sink.upsertRigidMesh(id, quads, bounds);
+            sink.upsertRigidMesh(id, quads, bounds, vertices);
         }
     }
 

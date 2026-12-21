@@ -14,8 +14,8 @@ import zipfile
 
 from host_platform import HOST, PLATFORMS, add_toolchain_option, native_environment, run
 
-ABI_VERSION = 6
-ABI_INFO_SIZE = 64
+ABI_VERSION = 7
+ABI_INFO_SIZE = 68
 PACKAGE_HASHES = 'META-INF/luciora-native-hashes.json'
 
 

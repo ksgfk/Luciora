@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import dev.luciora.bridge.DrawWriter;
 import dev.luciora.bridge.DrawWriter.Slice;
 import dev.luciora.bridge.DrawWriter.Surface;
+import dev.luciora.bridge.DrawWriter.UvRect;
 import net.minecraft.client.model.geom.ModelPart;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
@@ -12,7 +13,7 @@ import org.joml.Matrix4fc;
 /** Draw-local intervals in original vertex order. Only exact, disjoint quad runs may replace a slice. */
 final class RigidBatch {
     private record Part(int start, int end, long owner, ModelPart part, RigidMeshes.Mesh mesh, Matrix4f pose,
-                        int color, int overlay, int light) {
+                        int color, int overlay, int light, UvRect uv) {
     }
 
     private record Mark(int start, int material, boolean reactive) {
@@ -36,12 +37,12 @@ final class RigidBatch {
     }
 
     void append(int start, int end, long owner, ModelPart part, RigidMeshes.Mesh mesh, Matrix4fc pose,
-                int color, int overlay, int light) {
+                int color, int overlay, int light, UvRect uv) {
         if (start < 0 || start % 4 != 0 || end - start != mesh.quads() * 4L || !pose.isFinite()
                 || !parts.isEmpty() && start < parts.getLast().end) {
             return;
         }
-        parts.add(new Part(start, end, owner, part, mesh, new Matrix4f(pose), color, overlay, light));
+        parts.add(new Part(start, end, owner, part, mesh, new Matrix4f(pose), color, overlay, light, uv));
     }
 
     int emit(DrawWriter writer, Surface surface, Slice vertex, Slice index, int stride, int vertices, PoseHistory history) {
@@ -93,7 +94,8 @@ final class RigidBatch {
                 stable &= previous != null;
                 Bounds.transform(p.mesh.local(), pose, bounds);
                 Bounds.include(batch, bounds);
-                writer.rigid(p.mesh.id(), mark.material, p.color, p.overlay, p.light, previous != null, pose, previous == null ? pose : previous, bounds);
+                writer.rigid(p.mesh.id(), mark.material, p.color, p.overlay, p.light, previous != null,
+                        pose, previous == null ? pose : previous, bounds, p.uv);
                 cursor = p.end;
             } while (i < parts.size() && parts.get(i).start == cursor);
             writer.instances(surface, reactive ? DrawPolicy.REACTIVE : stable ? DrawPolicy.STABLE : fallback, index, stride, first.start,

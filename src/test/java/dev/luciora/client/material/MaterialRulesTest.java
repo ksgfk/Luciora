@@ -90,6 +90,23 @@ final class MaterialRulesTest {
     }
 
     @Test
+    void acceptsOnlyStringCommentsAndNeverTreatsThemAsParameters() {
+        var rules = new MaterialRules();
+        rules.read(new StringReader("""
+                [{"blocks":["stone"],"comment":"sound=stone","roughness":0.25}]
+                """));
+        for (String value : List.of("null", "true", "1", "[]", "{}")) {
+            assertThrows(IllegalArgumentException.class, () -> rules.read(new StringReader("""
+                    [{"blocks":["stone"],"roughness":0.5,"comment":%s}]
+                    """.formatted(value))));
+        }
+        assertThrows(IllegalArgumentException.class, () -> rules.read(new StringReader("""
+                [{"blocks":["stone"],"comment":"only a hint"}]
+                """)));
+        assertEquals(0.25F, rules.resolve(Kind.BLOCKS, Identifier.parse("stone"), SurfaceMaterial.DEFAULT).roughness());
+    }
+
+    @Test
     void invalidFileCannotPartiallyOverrideEarlierRules() {
         var rules = new MaterialRules();
         assertThrows(IllegalArgumentException.class, () -> rules.read(new StringReader("""

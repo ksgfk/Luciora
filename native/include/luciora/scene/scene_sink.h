@@ -1,6 +1,7 @@
 #pragma once
 
 #include <luciora/bridge.h>
+#include <array>
 #include <unordered_map>
 #include <vector>
 
@@ -17,6 +18,13 @@ public:
     luciora_status Query(luciora_scene_stats* stats) const noexcept;
 
 private:
+    struct RigidMesh {
+        uint32_t QuadCount;
+        std::array<float, 3> LocalMin;
+        std::array<float, 3> LocalMax;
+        std::vector<luciora_rigid_vertex_desc> Vertices;
+    };
+
     struct Resource {
         luciora_resource_kind Kind;
         uint64_t Capacity;
@@ -35,7 +43,7 @@ private:
     std::vector<luciora_material_desc> _materials{{sizeof(luciora_material_desc), LUCIORA_ARCHETYPE_DEFAULT, LUCIORA_TRANSLUCENCY_NONE,
                                                    LUCIORA_WIND_NONE, 1, 0, 0.04F, 0, 0, 0, 0, 0, 0}};
     std::unordered_map<luciora_resource_id, Resource> _resources;
-    std::unordered_map<uint32_t, luciora_rigid_mesh_desc> _meshes;
+    std::unordered_map<uint32_t, RigidMesh> _meshes;
     luciora_resource_id _lastId = 0;
     uint64_t _visit = 0;
     luciora_scene_stats _stats{};

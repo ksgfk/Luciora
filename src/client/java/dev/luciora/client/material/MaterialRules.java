@@ -97,6 +97,10 @@ final class MaterialRules {
         List<Runnable> changes = new ArrayList<>();
         for (var element : JsonParser.parseReader(reader).getAsJsonArray()) {
             JsonObject fields = element.getAsJsonObject();
+            var comment = fields.remove("comment");
+            if (comment != null && (!comment.isJsonPrimitive() || !comment.getAsJsonPrimitive().isString())) {
+                throw new IllegalArgumentException("Material comment must be a string");
+            }
             int start = changes.size();
             for (Kind kind : Kind.values()) {
                 var targets = fields.remove(kind.name().toLowerCase(Locale.ROOT));
@@ -126,7 +130,7 @@ final class MaterialRules {
     }
 
     Iterable<Identifier> equipment() {
-        return rules.get(Kind.EQUIPMENT).keySet();
+        return rules.get(Kind.EQUIPMENT).keySet().stream().sorted().toList();
     }
 
     SurfaceMaterial resolve(Kind kind, Identifier id, SurfaceMaterial base) {

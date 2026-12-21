@@ -11,6 +11,9 @@ final class RigidMeshes {
     record Mesh(int id, int quads, float[] local) {
     }
 
+    record Geometry(Mesh mesh, float[] vertices) {
+    }
+
     private final IdentityHashMap<ModelPart, Mesh> meshes = new IdentityHashMap<>();
     private int sequence;
 
@@ -22,29 +25,50 @@ final class RigidMeshes {
         if (cached != null || meshes.containsKey(part)) {
             return cached;
         }
-        Mesh mesh = inspect(cubes, sequence + 1);
+        Geometry geometry = inspect(cubes, sequence + 1);
+        Mesh mesh = geometry == null ? null : geometry.mesh;
         if (mesh != null) {
             sequence = mesh.id;
-            SceneResources.upsertRigidMesh(mesh.id, mesh.quads, mesh.local);
+            SceneResources.upsertRigidMesh(mesh.id, mesh.quads, mesh.local, geometry.vertices);
         }
         meshes.put(part, mesh);
         return mesh;
     }
 
     // Cube.minX etc. exclude inflation. Only the emitted polygon coordinates describe the actual geometry.
-    private static Mesh inspect(List<ModelPart.Cube> cubes, int id) {
-        float[] local = Bounds.empty();
+    static Geometry inspect(List<ModelPart.Cube> cubes, int id) {
         int quads = 0;
         for (var cube : cubes) {
             if (cube.getClass() != ModelPart.Cube.class) {
                 return null;
             }
+            quads = Math.addExact(quads, cube.polygons.length);
+        }
+        if (quads == 0) {
+            return null;
+        }
+        float[] local = Bounds.empty();
+        float[] vertices = new float[Math.multiplyExact(quads, 4 * 8)];
+        int offset = 0;
+        for (var cube : cubes) {
             for (var polygon : cube.polygons) {
-                if (polygon.vertices().length != 4) {
+                var normal = polygon.normal();
+                if (polygon.vertices().length != 4 || !normal.isFinite()
+                        || normal.x() == 0 && normal.y() == 0 && normal.z() == 0) {
                     return null;
                 }
-                quads++;
                 for (var v : polygon.vertices()) {
+                    if (!Float.isFinite(v.u()) || !Float.isFinite(v.v())) {
+                        return null;
+                    }
+                    vertices[offset++] = v.worldX();
+                    vertices[offset++] = v.worldY();
+                    vertices[offset++] = v.worldZ();
+                    vertices[offset++] = normal.x();
+                    vertices[offset++] = normal.y();
+                    vertices[offset++] = normal.z();
+                    vertices[offset++] = v.u();
+                    vertices[offset++] = v.v();
                     local[0] = Math.min(local[0], v.worldX());
                     local[1] = Math.min(local[1], v.worldY());
                     local[2] = Math.min(local[2], v.worldZ());
@@ -54,7 +78,7 @@ final class RigidMeshes {
                 }
             }
         }
-        return quads > 0 && Bounds.finite(local) ? new Mesh(id, quads, local) : null;
+        return Bounds.finite(local) ? new Geometry(new Mesh(id, quads, local), vertices) : null;
     }
 
     void clear() {

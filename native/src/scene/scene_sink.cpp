@@ -133,7 +133,24 @@ luciora_status SceneSink::UpsertRigidMesh(const luciora_rigid_mesh_desc* mesh) {
         mesh->quad_count > UINT32_MAX / 6 || mesh->reserved || !Bounds(mesh->local_min, mesh->local_max)) {
         return Reject("invalid rigid mesh");
     }
-    _meshes.insert_or_assign(mesh->mesh_id, *mesh);
+    const auto count = mesh->quad_count * 4;
+    const auto* vertices = mesh->vertices;
+    if (!Array(vertices, count, mesh->vertex_bytes)) return Reject("invalid rigid vertex array");
+
+    auto low = std::to_array(vertices[0].position);
+    auto high = low;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto& v = vertices[i];
+        if (!Finite(v.position) || !Finite(v.normal) || !Finite(v.uv)) return Reject("nonfinite rigid vertex");
+        const double x = v.normal[0], y = v.normal[1], z = v.normal[2];
+        if (x * x + y * y + z * z == 0) return Reject("zero rigid normal");
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            low[axis] = std::min(low[axis], v.position[axis]);
+            high[axis] = std::max(high[axis], v.position[axis]);
+        }
+    }
+    if (low != std::to_array(mesh->local_min) || high != std::to_array(mesh->local_max)) return Reject("rigid mesh bounds mismatch");
+    _meshes.insert_or_assign(mesh->mesh_id, RigidMesh{mesh->quad_count, low, high, {vertices, vertices + count}});
     return LUCIORA_STATUS_OK;
 }
 
@@ -212,7 +229,7 @@ bool SceneSink::ValidateInstances(const luciora_semantic_draw_desc& draw, const 
             const auto& instance = frame.rigid_instances[i];
             const auto mesh = _meshes.find(instance.mesh_id);
             if (mesh == _meshes.end() || instance.material_id >= _materials.size() || instance.has_prev_matrix > 1 ||
-                !Finite(instance.world_rel_matrix) || !Finite(instance.prev_world_rel_matrix) ||
+                !Finite(instance.world_rel_matrix) || !Finite(instance.prev_world_rel_matrix) || !Finite(instance.uv_rect) ||
                 !Bounds(instance.aabb_min, instance.aabb_max)) return false;
             if (!instance.has_prev_matrix && (draw.temporal_policy == LUCIORA_STABLE ||
                                               !std::equal(instance.world_rel_matrix, instance.world_rel_matrix + 16, instance.prev_world_rel_matrix))) return false;
@@ -221,7 +238,7 @@ bool SceneSink::ValidateInstances(const luciora_semantic_draw_desc& draw, const 
             }
             if (instance.material_id) ++next.tagged_rigid_instances;
             reactive |= _materials[instance.material_id].reactive_weight > 0;
-            quads += mesh->second.quad_count;
+            quads += mesh->second.QuadCount;
         }
         next.rigid_instance_quads += quads;
     } else if (draw.geometry_kind == LUCIORA_GEOMETRY_PARTICLE_INSTANCES) {

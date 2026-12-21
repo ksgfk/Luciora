@@ -10,15 +10,25 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import dev.luciora.bridge.DrawWriter;
 import dev.luciora.bridge.DrawWriter.Material;
 import dev.luciora.bridge.DrawWriter.Slice;
 import dev.luciora.bridge.DrawWriter.Surface;
+import dev.luciora.bridge.DrawWriter.UvRect;
 import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.SpriteCoordinateExpander;
+import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.renderer.texture.UvMapping;
 import net.minecraft.core.Direction;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
@@ -46,8 +56,76 @@ final class RigidMeshesTest {
         assertNull(registry.get(part, List.of(cube)));
     }
 
+    @Test
+    void packsInflatedFacesInCompileOrderWithMirroredNormalsAndLocalUvs() {
+        var cube = new ModelPart.Cube(2, 4, 0, 0, 0, 16, 8, 4, 1, 2, 3, true, 64, 64, Set.of(Direction.WEST, Direction.EAST));
+        var other = new ModelPart.Cube(0, 0, 8, 8, 8, 2, 2, 2, 0, 0, 0, false, 16, 16, Set.of(Direction.UP));
+        var cubes = List.of(cube, other);
+        float[] data = RigidMeshes.inspect(cubes, 1).vertices();
+        assertEquals(3 * 4 * 8, data.length);
+        assertEquals(17F / 16, data[0]);
+        assertEquals(1F, data[3]);
+        assertEquals(-1F, data[32 + 3]);
+        int i = 0;
+        for (var source : cubes) {
+            for (var face : source.polygons) {
+                for (var v : face.vertices()) {
+                    var n = face.normal();
+                    assertArrayEquals(new float[]{v.worldX(), v.worldY(), v.worldZ(), n.x(), n.y(), n.z(), v.u(), v.v()},
+                            Arrays.copyOfRange(data, i, i + 8));
+                    i += 8;
+                }
+            }
+        }
+        var vertices = other.polygons[0].vertices();
+        for (var normal : List.of(new Vector3f(), new Vector3f(Float.NaN))) {
+            other.polygons[0] = new ModelPart.Polygon(vertices, normal);
+            assertNull(RigidMeshes.inspect(cubes, 2));
+        }
+        other.polygons[0] = new ModelPart.Polygon(vertices, new Vector3f(0, 1, 0));
+        vertices[3] = vertices[3].remap(0, Float.NaN);
+        assertNull(RigidMeshes.inspect(cubes, 2));
+        vertices[3] = new ModelPart.Vertex(Float.POSITIVE_INFINITY, 0, 0, 0, 0);
+        assertNull(RigidMeshes.inspect(cubes, 2));
+    }
+
+    @Test
+    void preservesAtlasAndDirectUvsAroundAnUnknownMappingSlice() {
+        try (var bytes = new ByteBufferBuilder(256);
+             var sprite = new TextureAtlasSprite(MissingTextureAtlasSprite.getLocation(), MissingTextureAtlasSprite.create(),
+                     128, 64, 15, 31, 1) { };
+             var writer = new DrawWriter()) {
+            var builder = new BufferBuilder(bytes, PrimitiveTopology.QUADS, DefaultVertexFormat.ENTITY);
+            var atlas = new SpriteCoordinateExpander(builder, sprite);
+            var unknown = new SpriteCoordinateExpander(builder, new UvMapping() {
+                @Override
+                public float getU(float u) {
+                    return u * u;
+                }
+
+                @Override
+                public float getV(float v) {
+                    return v;
+                }
+            });
+            var batch = new RigidBatch();
+            batch.append(0, 8, 0, part, mesh, new Matrix4f(), -1, 0, 0, ModelCapture.uvRect(atlas));
+            assertNull(ModelCapture.uvRect(unknown));
+            batch.append(16, 24, 0, part, mesh, new Matrix4f(), -1, 0, 0, ModelCapture.uvRect(builder));
+            assertEquals(3, batch.emit(writer, surface, new Slice(10, 0, 24 * 36), Slice.EMPTY, 0, 24, new PoseHistory()));
+            var stream = writer.geometry();
+            assertEquals(192, stream.rigidStride());
+            assertEquals(384, stream.rigid().byteSize());
+            assertArrayEquals(new float[]{0.125F, 0.25F, 0.5F, 0.75F}, stream.rigid().asSlice(176, 16).toArray(JAVA_FLOAT));
+            assertArrayEquals(new float[]{0, 1, 0, 1}, stream.rigid().asSlice(192 + 176, 16).toArray(JAVA_FLOAT));
+            assertEquals(DrawWriter.VERTEX_SLICE, stream.draws().get(JAVA_INT, stream.drawStride() + 288));
+            assertEquals(8 * 36, stream.draws().get(JAVA_LONG, stream.drawStride() + 40));
+            assertEquals(8 * 36, stream.draws().get(JAVA_LONG, stream.drawStride() + 48));
+        }
+    }
+
     private void add(RigidBatch batch, int start) {
-        batch.append(start, start + 8, 9, part, mesh, new Matrix4f().translation(start, 0, 0).scale(-2, 3, 1), -1, 3, 5);
+        batch.append(start, start + 8, 9, part, mesh, new Matrix4f().translation(start, 0, 0).scale(-2, 3, 1), -1, 3, 5, UvRect.FULL);
     }
 
     @Test
@@ -81,7 +159,7 @@ final class RigidMeshesTest {
             add(batch, start);
         }
         // Never convert a partial mesh.
-        batch.append(28, 32, 9, part, mesh, new Matrix4f(), -1, 0, 0);
+        batch.append(28, 32, 9, part, mesh, new Matrix4f(), -1, 0, 0, UvRect.FULL);
         var history = new PoseHistory();
         history.begin(new PoseHistory.Camera(0, 0, 0, 0, 0, 0));
         try (DrawWriter writer = new DrawWriter()) {
@@ -126,8 +204,8 @@ final class RigidMeshesTest {
             var batch = new RigidBatch();
             batch.material(0, 8, 0);
             batch.material(8, 65534, 0.1F);
-            batch.append(0, 8, 9, part, mesh, new Matrix4f(), -1, 0, 0);
-            batch.append(8, 16, 10, part, mesh, new Matrix4f(), -1, 0, 0);
+            batch.append(0, 8, 9, part, mesh, new Matrix4f(), -1, 0, 0, UvRect.FULL);
+            batch.append(8, 16, 10, part, mesh, new Matrix4f(), -1, 0, 0, UvRect.FULL);
             batch.material(16, 7, 0);
             batch.material(20, 6, 1);
             batch.material(24, 0, 0);
@@ -167,9 +245,9 @@ final class RigidMeshesTest {
             history.begin(new PoseHistory.Camera(2_000_000, 0, 0, 0, 0, 0));
             var batch = new RigidBatch();
             int x = frame == 4 ? 30 : frame;
-            batch.append(0, 8, 9, part, mesh, new Matrix4f().translation(x, 0, 0), -1, 0, 0);
+            batch.append(0, 8, 9, part, mesh, new Matrix4f().translation(x, 0, 0), -1, 0, 0, UvRect.FULL);
             if (frame > 0) {
-                batch.append(8, 16, 10, part, mesh, new Matrix4f(), -1, 0, 0);
+                batch.append(8, 16, 10, part, mesh, new Matrix4f(), -1, 0, 0, UvRect.FULL);
             }
             var material = new Material(0, 0, 0, frame == 3 ? DrawPolicy.GLINT : 0, 36);
             var model = new Surface(0, material, 1, 0, 0, frame == 3 ? 2 : 0, surface.transform(), 0);

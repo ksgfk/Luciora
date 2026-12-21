@@ -19,7 +19,7 @@ public final class DrawWriter implements AutoCloseable {
     public static final int PARTICLE_INSTANCES = 2;
     private static final int HAS_BOUNDS = 16;
     public static final int SEMANTIC_SIZE = 328;
-    public static final int RIGID_SIZE = 176;
+    public static final int RIGID_SIZE = 192;
     public static final int PARTICLE_SIZE = 56;
     static final int OPAQUE_SIZE = 392;
     static final int BINDING_SIZE = 48;
@@ -59,7 +59,12 @@ public final class DrawWriter implements AutoCloseable {
                           float[] transform, float glintAlpha) {
     }
 
-    public void rigid(int mesh, int materialId, int color, int overlay, int light, boolean history, float[] pose, float[] previous, float[] bounds) {
+    public record UvRect(float u0, float u1, float v0, float v1) {
+        public static final UvRect FULL = new UvRect(0, 1, 0, 1);
+    }
+
+    public void rigid(int mesh, int materialId, int color, int overlay, int light, boolean history,
+                      float[] pose, float[] previous, float[] bounds, UvRect uv) {
         long base = rigid.reserve(RIGID_SIZE);
         MemorySegment data = rigid.data;
         data.set(JAVA_INT, base, mesh);
@@ -71,6 +76,10 @@ public final class DrawWriter implements AutoCloseable {
         MemorySegment.copy(pose, 0, data, JAVA_FLOAT, base + 24, 16);
         MemorySegment.copy(previous, 0, data, JAVA_FLOAT, base + 88, 16);
         MemorySegment.copy(bounds, 0, data, JAVA_FLOAT, base + 152, 6);
+        data.set(JAVA_FLOAT, base + 176, uv.u0);
+        data.set(JAVA_FLOAT, base + 180, uv.u1);
+        data.set(JAVA_FLOAT, base + 184, uv.v0);
+        data.set(JAVA_FLOAT, base + 188, uv.v1);
     }
 
     /** Source order is xyz, quaternion, scale, UV. */

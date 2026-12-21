@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <luciora/platform.h>
 
-#define LUCIORA_ABI_VERSION 6u
+#define LUCIORA_ABI_VERSION 7u
 #define LUCIORA_BUCKET_COUNT 7u
 #define LUCIORA_LAYER_COUNT 3u
 
@@ -70,6 +70,7 @@ typedef struct luciora_abi_info {
     uint32_t rigid_instance_size;
     uint32_t particle_instance_size;
     uint32_t material_size;
+    uint32_t rigid_vertex_size;
 } luciora_abi_info;
 
 typedef struct luciora_world_view_desc {
@@ -150,6 +151,12 @@ typedef struct luciora_buffer_slice {
 
 LUCIORA_ENUM(luciora_geometry_kind){LUCIORA_GEOMETRY_VERTEX_SLICE, LUCIORA_GEOMETRY_RIGID_INSTANCES, LUCIORA_GEOMETRY_PARTICLE_INSTANCES};
 
+typedef struct luciora_rigid_vertex_desc {
+    float position[3];  // ModelPart local coordinates in blocks, including inflation and mirroring.
+    float normal[3];    // Polygon normal after mirroring.
+    float uv[2];        // Before sprite expansion.
+} luciora_rigid_vertex_desc;
+
 typedef struct luciora_rigid_mesh_desc {
     uint32_t struct_size;
     uint32_t mesh_id;
@@ -157,6 +164,8 @@ typedef struct luciora_rigid_mesh_desc {
     uint32_t reserved;
     float local_min[3];
     float local_max[3];
+    const luciora_rigid_vertex_desc* vertices;  // quad_count * 4 in compilation order, borrowed until upsert returns.
+    uint64_t vertex_bytes;
 } luciora_rigid_mesh_desc;
 
 // Packed array elements. The ABI query specifies their strides.
@@ -171,6 +180,7 @@ typedef struct luciora_rigid_instance_desc {
     float prev_world_rel_matrix[16];  // Previous rendered pose at the current origin, or current pose on reset.
     float aabb_min[3];
     float aabb_max[3];
+    float uv_rect[4];  // u0, u1, v0, v1. Direct textures use 0, 1, 0, 1.
 } luciora_rigid_instance_desc;
 
 typedef struct luciora_particle_instance_desc {

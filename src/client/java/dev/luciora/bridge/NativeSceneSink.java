@@ -14,11 +14,12 @@ import dev.luciora.diagnostics.SurfaceMaterial;
 public final class NativeSceneSink implements AutoCloseable {
     static final int STATS_SIZE = 160;
     static final int MATERIAL_SIZE = 52;
-    static final int MESH_SIZE = 40;
+    static final int MESH_SIZE = 56;
+    static final int RIGID_VERTEX_SIZE = 32;
     private final NativeBindings bindings;
     private final Arena arena = Arena.ofShared();
     private final MemorySegment output = arena.allocate(STATS_SIZE, 8);
-    private final MemorySegment mesh = arena.allocate(MESH_SIZE, 4);
+    private final MemorySegment mesh = arena.allocate(MESH_SIZE, 8);
     private final MemorySegment handle;
 
     public record Stats(int sections, long frame, long epoch, long accepted, long errors, long faces,
@@ -115,12 +116,15 @@ public final class NativeSceneSink implements AutoCloseable {
         }
     }
 
-    public synchronized void upsertRigidMesh(int id, int quads, float[] bounds) {
-        try {
+    public synchronized void upsertRigidMesh(int id, int quads, float[] bounds, float[] vertices) {
+        try (Arena temporary = Arena.ofConfined()) {
             mesh.set(JAVA_INT, 0, MESH_SIZE);
             mesh.set(JAVA_INT, 4, id);
             mesh.set(JAVA_INT, 8, quads);
             MemorySegment.copy(bounds, 0, mesh, JAVA_FLOAT, 16, 6);
+            MemorySegment data = temporary.allocateFrom(JAVA_FLOAT, vertices);
+            mesh.set(ADDRESS, 40, data);
+            mesh.set(JAVA_LONG, 48, data.byteSize());
             check((int) bindings.upsertRigidMesh.invokeExact(live(), mesh));
         } catch (Throwable failure) {
             throw NativeBindings.propagate(failure);

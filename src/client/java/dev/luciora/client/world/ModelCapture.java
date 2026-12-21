@@ -13,6 +13,7 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import dev.luciora.bridge.DrawWriter;
 import dev.luciora.bridge.DrawWriter.Slice;
 import dev.luciora.bridge.DrawWriter.Surface;
+import dev.luciora.bridge.DrawWriter.UvRect;
 import dev.luciora.client.material.MaterialTable;
 import dev.luciora.client.mixin.world.BufferBuilderAccessor;
 import dev.luciora.client.mixin.world.ParticleStorageAccessor;
@@ -21,6 +22,7 @@ import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.SpriteCoordinateExpander;
 import net.minecraft.client.renderer.StagedVertexBuffer.Draw;
 import net.minecraft.client.renderer.StagedVertexBuffer.ExecuteInfo;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.world.item.Item;
 
 /** Render-thread side table. Preparation can precede terrain extraction, but only a semantic draw commits records. */
@@ -169,16 +171,31 @@ public final class ModelCapture {
         return ((StagedDrawAccessor) draw).luciora$vertexCount() + ((BufferBuilderAccessor) builder).luciora$vertices();
     }
 
+    // Arbitrary UvMapping implementations need not be affine. Leave their emitted vertices in the slice.
+    static UvRect uvRect(VertexConsumer consumer) {
+        if (consumer instanceof BufferBuilder) {
+            return UvRect.FULL;
+        }
+        if (consumer instanceof SpriteCoordinateExpander expander && expander.mapping() instanceof TextureAtlasSprite sprite) {
+            return new UvRect(sprite.getU0(), sprite.getU1(), sprite.getV0(), sprite.getV1());
+        }
+        return null;
+    }
+
     public static void compiled(int start, ModelPart part, List<ModelPart.Cube> cubes, PoseStack.Pose pose,
                                 VertexConsumer consumer, int light, int overlay, int color) {
         if (start < 0 || cubes.isEmpty()) {
+            return;
+        }
+        UvRect uv = uvRect(consumer);
+        if (uv == null) {
             return;
         }
         var mesh = MESHES.get(part, cubes);
         if (mesh != null) {
             Draw draw = BUILDERS.get(unwrap(consumer));
             MODELS.computeIfAbsent(draw, ignored -> new RigidBatch())
-                    .append(start, cursor(consumer), prepared.owner, part, mesh, pose.pose(), color, overlay, light);
+                    .append(start, cursor(consumer), prepared.owner, part, mesh, pose.pose(), color, overlay, light, uv);
         }
     }
 

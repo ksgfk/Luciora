@@ -23,6 +23,7 @@ import dev.luciora.bridge.DrawWriter.Material;
 import dev.luciora.bridge.DrawWriter.Raster;
 import dev.luciora.bridge.DrawWriter.Slice;
 import dev.luciora.bridge.DrawWriter.Surface;
+import dev.luciora.bridge.DrawWriter.UvRect;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -297,6 +298,75 @@ final class NativeIntegrationTest {
         assertEquals(0, sink.stats().accepted());
     }
 
+    private static float[] vertices(int quads) {
+        float[] quad = {
+                -1, -1, 0, 0, 0, 1, 0, 0,
+                 1, -1, 0, 0, 0, 1, 1, 0,
+                 1,  1, 0, 0, 0, 1, 1, 1,
+                -1,  1, 0, 0, 0, 1, 0, 1
+        };
+        float[] data = new float[quads * quad.length];
+        for (int i = 0; i < quads; i++) {
+            System.arraycopy(quad, 0, data, i * quad.length, quad.length);
+        }
+        return data;
+    }
+
+    @Test
+    void rejectsMissingOrMisalignedVertexPointersWithCorrectByteCount() throws Throwable {
+        try (Arena arena = Arena.ofConfined()) {
+            var output = arena.allocate(ADDRESS);
+            assertEquals(0, (int) bindings.create.invokeExact(output));
+            var handle = output.get(ADDRESS, 0);
+            try {
+                var mesh = arena.allocate(NativeSceneSink.MESH_SIZE, 8);
+                mesh.set(JAVA_INT, 0, NativeSceneSink.MESH_SIZE);
+                mesh.set(JAVA_INT, 4, 7);
+                mesh.set(JAVA_INT, 8, 1);
+                MemorySegment.copy(new float[]{-1, -1, 0, 1, 1, 0}, 0, mesh, JAVA_FLOAT, 16, 6);
+                var data = arena.allocateFrom(JAVA_FLOAT, vertices(1));
+                mesh.set(JAVA_LONG, 48, data.byteSize());
+                assertEquals(1, (int) bindings.upsertRigidMesh.invokeExact(handle, mesh));
+                mesh.set(ADDRESS, 40, data.asSlice(1));
+                assertEquals(1, (int) bindings.upsertRigidMesh.invokeExact(handle, mesh));
+                mesh.set(ADDRESS, 40, data);
+                assertEquals(0, (int) bindings.upsertRigidMesh.invokeExact(handle, mesh));
+            } finally {
+                bindings.destroy.invokeExact(handle);
+            }
+        }
+    }
+
+    @Test
+    void invalidReplacementsAndSpriteRectsPreserveAcceptedGeometry() {
+        float[] box = {-1, -1, 0, 1, 1, 0};
+        sink.upsertRigidMesh(7, 2, box, vertices(2));
+        instances(1, 1);
+        sink.submit(writer);
+        assertThrows(IllegalStateException.class, () -> sink.upsertRigidMesh(7, 1, box, vertices(2)));
+        for (int index : new int[]{24, 28, 31}) {
+            float[] data = vertices(1);
+            data[index] = Float.NaN;
+            assertThrows(IllegalStateException.class, () -> sink.upsertRigidMesh(7, 1, box, data));
+        }
+        float[] zeroNormal = vertices(1);
+        zeroNormal[29] = 0;
+        assertThrows(IllegalStateException.class, () -> sink.upsertRigidMesh(7, 1, box, zeroNormal));
+        for (float max : new float[]{0.5F, 1.5F}) {
+            float[] wrong = {-1, -1, 0, max, 1, 0};
+            assertThrows(IllegalStateException.class, () -> sink.upsertRigidMesh(7, 1, wrong, vertices(1)));
+        }
+        instances(2, 2);
+        var rigid = array(writer.packet(), 432, 2L * DrawWriter.RIGID_SIZE);
+        rigid.set(JAVA_FLOAT, 192 + 184, Float.NaN);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        assertEquals(1, sink.stats().accepted());
+        assertEquals(2, sink.stats().quads().rigid());
+        rigid.set(JAVA_FLOAT, 192 + 184, 0.25F);
+        sink.submit(writer);
+        assertEquals(4, sink.stats().quads().rigid());
+    }
+
     private void instances(long frame, int count) {
         writer.begin(frame, 1, 0, ATLAS, 2);
         writer.view(new float[48], 0, 0, 0, 0, 0, 0, new float[8], 0, false);
@@ -308,7 +378,7 @@ final class NativeIntegrationTest {
         pose[0] = pose[5] = pose[10] = pose[15] = 1;
         float[] box = {-1, -1, 0, 1, 1, 0};
         for (int i = 0; i < count; i++) {
-            draws.rigid(7, 0, 0xFFAABBCC, 3, 4, true, pose, pose, box);
+            draws.rigid(7, 0, 0xFFAABBCC, 3, 4, true, pose, pose, box, UvRect.FULL);
             draws.particles(new float[]{0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1}, new int[]{-1, 123}, 1);
         }
         draws.instances(model, 0, Slice.EMPTY, 0, 0, DrawWriter.RIGID_INSTANCES, count, box);
@@ -351,7 +421,7 @@ final class NativeIntegrationTest {
 
     @Test
     void copiesValidTablesAndRejectsInvalidReplacements() {
-        assertEquals(64, NativeBindings.ABI_INFO_SIZE);
+        assertEquals(68, NativeBindings.ABI_INFO_SIZE);
         assertEquals(52, NativeSceneSink.MATERIAL_SIZE);
         assertEquals(160, NativeSceneSink.STATS_SIZE);
         assertEquals(1, sink.stats().materialCount());
@@ -363,7 +433,7 @@ final class NativeIntegrationTest {
             assertThrows(IllegalStateException.class, () -> sink.setMaterialTable(List.of(SurfaceMaterial.DEFAULT, material(0, bad))));
         }
         assertEquals(2, sink.stats().materialCount());
-        sink.upsertRigidMesh(7, 1, new float[]{-1, -1, 0, 1, 1, 0});
+        sink.upsertRigidMesh(7, 1, new float[]{-1, -1, 0, 1, 1, 0}, vertices(1));
         instances(1, 2);
         var draw = array(writer.packet(), 376, DrawWriter.SEMANTIC_SIZE);
         var rigid = array(writer.packet(), 432, DrawWriter.RIGID_SIZE * 2);
@@ -389,23 +459,24 @@ final class NativeIntegrationTest {
     }
 
     @Test
-    void verifiesV6LayoutsGrowthAndMeshLifetime() {
-        assertEquals(6, NativeBindings.ABI_VERSION);
+    void verifiesV7LayoutsGrowthAndMeshLifetime() {
+        assertEquals(7, NativeBindings.ABI_VERSION);
         assertEquals(72, SceneFrameWriter.TERRAIN_SIZE);
-        assertEquals(40, NativeSceneSink.MESH_SIZE);
-        assertEquals(176, DrawWriter.RIGID_SIZE);
+        assertEquals(56, NativeSceneSink.MESH_SIZE);
+        assertEquals(32, NativeSceneSink.RIGID_VERTEX_SIZE);
+        assertEquals(192, DrawWriter.RIGID_SIZE);
         assertEquals(56, DrawWriter.PARTICLE_SIZE);
         assertEquals(328, DrawWriter.SEMANTIC_SIZE);
         assertEquals(464, SceneFrameWriter.FRAME_SIZE);
         instances(1, 512);
         assertThrows(IllegalStateException.class, () -> sink.submit(writer));
         float[] box = {-1, -1, 0, 1, 1, 0};
-        assertThrows(IllegalStateException.class, () -> sink.upsertRigidMesh(0, 1, box));
-        assertThrows(IllegalStateException.class, () -> sink.upsertRigidMesh(7, 0, box));
-        assertThrows(IllegalStateException.class, () -> sink.upsertRigidMesh(7, 1, new float[]{1, 0, 0, 0, 0, 0}));
-        assertThrows(IllegalStateException.class, () -> sink.upsertRigidMesh(7, 1, new float[]{0, 0, 0, Float.NaN, 0, 0}));
-        sink.upsertRigidMesh(7, 1, box);
-        sink.upsertRigidMesh(7, 6, box);
+        assertThrows(IllegalStateException.class, () -> sink.upsertRigidMesh(0, 1, box, vertices(1)));
+        assertThrows(IllegalStateException.class, () -> sink.upsertRigidMesh(7, 0, box, vertices(0)));
+        assertThrows(IllegalStateException.class, () -> sink.upsertRigidMesh(7, 1, new float[]{1, 0, 0, 0, 0, 0}, vertices(1)));
+        assertThrows(IllegalStateException.class, () -> sink.upsertRigidMesh(7, 1, new float[]{0, 0, 0, Float.NaN, 0, 0}, vertices(1)));
+        sink.upsertRigidMesh(7, 1, box, vertices(1));
+        sink.upsertRigidMesh(7, 6, box, vertices(6));
         sink.submit(writer);
         assertEquals(new NativeSceneSink.QuadStats(3072, 512, 0), sink.stats().quads());
         var geometry = writer.draws().geometry();
@@ -426,7 +497,7 @@ final class NativeIntegrationTest {
     @Test
     void sharesTheOriginalPermutationAcrossMixedSortedRuns() {
         float[] box = {-1, -1, 0, 1, 1, 0};
-        sink.upsertRigidMesh(7, 1, box);
+        sink.upsertRigidMesh(7, 1, box, vertices(1));
         sink.registerBuffer(6, 432);
         sink.registerBuffer(8, 36);
         writer.begin(1, 1, 0, ATLAS, 2);
@@ -437,7 +508,7 @@ final class NativeIntegrationTest {
         var vertex = new Slice(6, 0, 432);
         var sorted = new Slice(8, 0, 36);
         draws.vertices(surface, 1, vertex, sorted, 2, 0, 4);
-        draws.rigid(7, 0, -1, 0, 0, false, new float[16], new float[16], box);
+        draws.rigid(7, 0, -1, 0, 0, false, new float[16], new float[16], box, UvRect.FULL);
         draws.instances(surface, 1, sorted, 2, 4, DrawWriter.RIGID_INSTANCES, 1, box);
         draws.vertices(surface, 1, vertex, sorted, 2, 8, 4);
         writer.worldExtracted();
@@ -453,14 +524,14 @@ final class NativeIntegrationTest {
 
     @Test
     void rejectsCorruptInstancesBoundsPoliciesAndRanges() {
-        sink.upsertRigidMesh(7, 1, new float[]{-1, -1, 0, 1, 1, 0});
+        sink.upsertRigidMesh(7, 1, new float[]{-1, -1, 0, 1, 1, 0}, vertices(1));
         int nan = Float.floatToIntBits(Float.NaN);
         int two = Float.floatToIntBits(2);
         for (int[] field : new int[][]{
-                {0, 448, 175}, {0, 456, 57}, {0, 448, 0},
+                {0, 448, 191}, {0, 456, 57}, {0, 448, 0},
                 {1, 24, 0}, {1, 288, 9}, {1, 292, 1}, {1, 296, -1}, {1, 296, 1}, {1, 300, 0}, {1, 312, nan},
                 {2, 0, 9}, {2, 4, 1}, {2, 20, 0}, {2, 20, 2}, {2, 24, nan}, {2, 88, nan},
-                {2, 152, two}, {2, 164, two}, {2, 172, nan}, {2, DrawWriter.RIGID_SIZE + 20, 0},
+                {2, 152, two}, {2, 164, two}, {2, 172, nan}, {2, 176, nan}, {2, 188, nan}, {2, DrawWriter.RIGID_SIZE + 20, 0},
                 {3, 8, 0}, {3, 12, 0}, {3, 296, 0}, {3, 304, 0}, {3, 312, 0},
                 {4, 0, nan}, {4, 16, nan}, {4, 28, 0}, {4, 32, nan}, {4, 12, two}}) {
             instances(1, 2);
@@ -481,7 +552,7 @@ final class NativeIntegrationTest {
 
     @Test
     void keepsStableExclusiveToWorldRigidsWithCompleteHistoryAndNoGlint() {
-        sink.upsertRigidMesh(7, 1, new float[]{-1, -1, 0, 1, 1, 0});
+        sink.upsertRigidMesh(7, 1, new float[]{-1, -1, 0, 1, 1, 0}, vertices(1));
         instances(1, 1);
         var model = array(writer.packet(), 376, DrawWriter.SEMANTIC_SIZE);
         model.set(JAVA_INT, 24, 16 | 2);

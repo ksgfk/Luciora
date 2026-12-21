@@ -40,7 +40,7 @@ class NativeStageTest(unittest.TestCase):
             return {'path': name, 'size': 64, 'sha256': 'a' * 64}
 
         return {
-            'schemaVersion': 4, 'abiVersion': 6, 'abiInfoSize': 64, 'platform': platform.id,
+            'schemaVersion': 4, 'abiVersion': 7, 'abiInfoSize': 68, 'platform': platform.id,
             'configuration': 'Debug', 'crt': platform.crt('Debug'), 'toolchain': 'Clang-22',
             'profilerEnabled': False, 'buildId': 'a' * 64,
             'files': [entry(platform.runtime_library_name)],

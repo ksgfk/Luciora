@@ -4,13 +4,16 @@
 #include <cstddef>
 #include <cstdio>
 
-static_assert(sizeof(luciora_abi_info) == 64 && sizeof(luciora_quad_range) == 8);
+static_assert(sizeof(luciora_abi_info) == 68 && offsetof(luciora_abi_info, rigid_vertex_size) == 64 && sizeof(luciora_quad_range) == 8);
 static_assert(sizeof(luciora_material_desc) == 52 && offsetof(luciora_material_desc, roughness) == 16 &&
               offsetof(luciora_material_desc, reactive_weight) == 48);
 static_assert(offsetof(luciora_scene_stats, material_count) == 144 && offsetof(luciora_scene_stats, tagged_rigid_instances) == 152);
-static_assert(sizeof(luciora_rigid_mesh_desc) == 40 && offsetof(luciora_rigid_mesh_desc, local_min) == 16);
-static_assert(sizeof(luciora_rigid_instance_desc) == 176 && offsetof(luciora_rigid_instance_desc, world_rel_matrix) == 24 &&
-              offsetof(luciora_rigid_instance_desc, prev_world_rel_matrix) == 88 && offsetof(luciora_rigid_instance_desc, aabb_min) == 152);
+static_assert(sizeof(luciora_rigid_vertex_desc) == 32 && offsetof(luciora_rigid_vertex_desc, normal) == 12 && offsetof(luciora_rigid_vertex_desc, uv) == 24);
+static_assert(sizeof(luciora_rigid_mesh_desc) == 56 && offsetof(luciora_rigid_mesh_desc, local_min) == 16 &&
+              offsetof(luciora_rigid_mesh_desc, vertices) == 40 && offsetof(luciora_rigid_mesh_desc, vertex_bytes) == 48);
+static_assert(sizeof(luciora_rigid_instance_desc) == 192 && offsetof(luciora_rigid_instance_desc, world_rel_matrix) == 24 &&
+              offsetof(luciora_rigid_instance_desc, prev_world_rel_matrix) == 88 && offsetof(luciora_rigid_instance_desc, aabb_min) == 152 &&
+              offsetof(luciora_rigid_instance_desc, uv_rect) == 176);
 static_assert(sizeof(luciora_particle_instance_desc) == 56 && offsetof(luciora_particle_instance_desc, color_argb) == 48);
 static_assert(offsetof(luciora_semantic_draw_desc, geometry_kind) == 288 && offsetof(luciora_semantic_draw_desc, aabb_min) == 300);
 static_assert(offsetof(luciora_scene_frame_desc, rigid_instances) == 432 && offsetof(luciora_scene_frame_desc, particle_instance_bytes) == 456);
@@ -53,7 +56,8 @@ luciora_status luciora_query_abi(luciora_abi_info* info) noexcept {
     *info = {sizeof(*info), LUCIORA_ABI_VERSION, sizeof(luciora_scene_frame_desc), sizeof(luciora_world_view_desc),
              sizeof(luciora_terrain_scene_desc), sizeof(luciora_terrain_section_desc), sizeof(luciora_terrain_layer_desc), sizeof(luciora_scene_stats),
              sizeof(luciora_buffer_slice), sizeof(luciora_semantic_draw_desc), sizeof(luciora_opaque_draw_desc), sizeof(luciora_opaque_binding_desc),
-             sizeof(luciora_rigid_mesh_desc), sizeof(luciora_rigid_instance_desc), sizeof(luciora_particle_instance_desc), sizeof(luciora_material_desc)};
+             sizeof(luciora_rigid_mesh_desc), sizeof(luciora_rigid_instance_desc), sizeof(luciora_particle_instance_desc), sizeof(luciora_material_desc),
+             sizeof(luciora_rigid_vertex_desc)};
     return LUCIORA_STATUS_OK;
 }
 

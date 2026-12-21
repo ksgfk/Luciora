@@ -15,7 +15,7 @@ import net.minecraft.world.phys.Vec3;
 
 /** Inspect the actual ABI records while the frame is still borrowed. Identify fixtures independently by location. */
 final class GeometryAudit {
-    // Independently decode the v6 wire tags.
+    // Independently decode the v7 wire tags.
     private static final int WORLD_LIT = 0;
     private static final int RIGID_INSTANCES = 1;
     private static final int INLINE_GLINT = 2;
@@ -107,8 +107,10 @@ final class GeometryAudit {
                         if (material == 0 || material != chestId) {
                             throw new IllegalStateException("Chest material " + material + " expected " + chestId);
                         }
+                        checkUv(rigid, p, true);
                         chest++;
                     } else {
+                        checkUv(rigid, p, false);
                         stand++;
                         moved |= moving && delta > 0.001F;
                     }
@@ -118,6 +120,19 @@ final class GeometryAudit {
         }
         consecutive = still && chest == 3 && stand >= 8 && armor >= 3 ? consecutive + 1 : 0;
         stationary = Math.max(stationary, consecutive);
+    }
+
+    private static void checkUv(MemorySegment rigid, long base, boolean chest) {
+        float u0 = rigid.get(JAVA_FLOAT, base + 176);
+        float u1 = rigid.get(JAVA_FLOAT, base + 180);
+        float v0 = rigid.get(JAVA_FLOAT, base + 184);
+        float v1 = rigid.get(JAVA_FLOAT, base + 188);
+        boolean valid = chest
+                ? 0 <= u0 && u0 < u1 && u1 <= 1 && u1 - u0 < 1 && 0 <= v0 && v0 < v1 && v1 <= 1 && v1 - v0 < 1
+                : u0 == 0 && u1 == 1 && v0 == 0 && v1 == 1;
+        if (!valid) {
+            throw new IllegalStateException((chest ? "Chest" : "Armor stand") + " UV " + u0 + ", " + u1 + ", " + v0 + ", " + v1);
+        }
     }
 
     private static int countTagged(MemorySegment stream, int stride, int offset) {

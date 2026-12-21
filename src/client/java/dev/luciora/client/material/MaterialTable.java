@@ -57,7 +57,7 @@ public final class MaterialTable implements SceneTelemetry.Materials {
         equipment = Map.of();
     }
 
-    private MaterialTable(MaterialRules rules) {
+    MaterialTable(MaterialRules rules) {
         Pool pool = new Pool();
         blockStateToMaterial = new short[Block.BLOCK_STATE_REGISTRY.size()];
         for (BlockState state : Block.BLOCK_STATE_REGISTRY) {
@@ -92,6 +92,35 @@ public final class MaterialTable implements SceneTelemetry.Materials {
         current = table;
         SceneTelemetry.publishMaterials(table);
         LucioraDiagnostics.info("Compiled " + table.entries.size() + " materials for " + table.blockStateToMaterial.length + " block states");
+    }
+
+    /** Only explicit reloads need to invalidate resident face headers. Vanilla handles world and pack changes. */
+    public static boolean reloadAndRefresh(Minecraft client) {
+        MaterialTable previous = current;
+        reload(client);
+        if (client.level == null || !current.terrainChanged(previous)) {
+            return false;
+        }
+        client.levelExtractor.allChanged();
+        return true;
+    }
+
+    boolean terrainChanged(MaterialTable previous) {
+        return changed(blockStateToMaterial, previous.blockStateToMaterial, previous)
+                || changed(fluids, previous.fluids, previous);
+    }
+
+    private boolean changed(short[] ids, short[] oldIds, MaterialTable previous) {
+        if (ids.length != oldIds.length) {
+            return true;
+        }
+        // The same ordinal can denote a different surface after re-interning.
+        for (int i = 0; i < ids.length; i++) {
+            if (!entries.get(Short.toUnsignedInt(ids[i])).equals(previous.entries.get(Short.toUnsignedInt(oldIds[i])))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static MaterialTable current() {
