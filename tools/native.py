@@ -14,8 +14,8 @@ import zipfile
 
 from host_platform import HOST, PLATFORMS, add_toolchain_option, native_environment, run
 
-ABI_VERSION = 3
-ABI_INFO_SIZE = 48
+ABI_VERSION = 6
+ABI_INFO_SIZE = 64
 PACKAGE_HASHES = 'META-INF/luciora-native-hashes.json'
 
 
@@ -55,7 +55,8 @@ def checked_dependencies(dll, environment, config):
         if re.search(r'\sUNIQUE\s', symbols):
             raise RuntimeError(f'GNU unique symbol in unloadable library: {dll}')
     expected = {'luciora_get_abi_version', 'luciora_query_abi', 'luciora_create_scene_sink', 'luciora_destroy_scene_sink',
-                'luciora_register_resource', 'luciora_unregister_resource', 'luciora_submit_scene_frame', 'luciora_query_scene_stats'}
+                'luciora_register_resource', 'luciora_unregister_resource', 'luciora_set_material_table', 'luciora_upsert_rigid_mesh', 'luciora_remove_rigid_mesh',
+                'luciora_submit_scene_frame', 'luciora_query_scene_stats'}
     if actual != expected:
         raise RuntimeError(f'ABI {ABI_VERSION} export mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}')
     return classify_dependencies(dll, environment, config)

@@ -3,5 +3,6 @@
   "package": "dev.luciora.harness.mixin",
   "compatibilityLevel": "JAVA_25",
   "mixins": [],
-  "client": ["SectionAuditMixin", "FrameAuditMixin", "DrawAuditMixin"]
+  "client": ["TerrainAuditMixin", "SectionAuditMixin", "FrameAuditMixin", "DrawAuditMixin", "PipelineAuditMixin",
+             "AtlasDeviceMixin", "AtlasUploadMixin"]
 }

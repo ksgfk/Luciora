@@ -194,5 +194,6 @@ tasks.register('verifySceneScreenshots', JavaExec) {
     dependsOn tasks.named('harnessClasses')
     classpath = sourceSets.harness.output
     mainClass = 'dev.luciora.harness.SceneVisualCheck'
+    systemProperty 'luciora.harness.pbr', lucioraSystemProps.getOrDefault('luciora.harness.pbr', 'false')
     args file('runs/scene/screenshots').absolutePath
 }

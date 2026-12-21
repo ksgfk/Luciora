@@ -10,9 +10,9 @@ import java.lang.foreign.MemorySegment;
 
 /** One reusable, synchronous ABI packet. All offsets are bytes in luciora/bridge.h. */
 public final class SceneFrameWriter implements AutoCloseable {
-    static final int FRAME_SIZE = 432;
+    static final int FRAME_SIZE = 464;
     static final int VIEW_SIZE = 260;
-    static final int TERRAIN_SIZE = 40;
+    static final int TERRAIN_SIZE = 72;
     static final int SECTION_SIZE = 440;
     static final int LAYER_SIZE = 128;
     private static final int TERRAIN = FRAME_SIZE;
@@ -25,8 +25,12 @@ public final class SceneFrameWriter implements AutoCloseable {
     private int count;
     private long section;
     private int layers;
+    private Atlases atlases;
 
-    public void begin(long frameIndex, long epoch, int maxSections, long atlas, long lightmap) {
+    public record Atlases(long block, long normal, long specular, int width, int height, int mipLevels) {
+    }
+
+    public void begin(long frameIndex, long epoch, int maxSections, Atlases atlas, long lightmap) {
         if (maxSections < 0) {
             throw new IllegalArgumentException("Negative section capacity");
         }
@@ -36,6 +40,7 @@ public final class SceneFrameWriter implements AutoCloseable {
             arena = Arena.ofShared();
             data = arena.allocate(Math.max(4096, Long.highestOneBit(required - 1) * 2), 8);
         }
+        atlases = atlas;
         draws.reset();
         capacity = maxSections;
         count = 0;
@@ -47,9 +52,14 @@ public final class SceneFrameWriter implements AutoCloseable {
         data.set(JAVA_LONG, 16, epoch);
         data.set(ADDRESS, 304, data.asSlice(TERRAIN, TERRAIN_SIZE));
         data.set(JAVA_INT, TERRAIN, TERRAIN_SIZE);
-        data.set(JAVA_LONG, TERRAIN + 8, atlas);
+        data.set(JAVA_LONG, TERRAIN + 8, atlas.block());
         data.set(JAVA_LONG, TERRAIN + 16, lightmap);
         data.set(ADDRESS, TERRAIN + 24, data.asSlice(SECTIONS));
+        data.set(JAVA_LONG, TERRAIN + 40, atlas.normal());
+        data.set(JAVA_LONG, TERRAIN + 48, atlas.specular());
+        data.set(JAVA_INT, TERRAIN + 56, atlas.width());
+        data.set(JAVA_INT, TERRAIN + 60, atlas.height());
+        data.set(JAVA_INT, TERRAIN + 64, atlas.mipLevels());
     }
 
     /** Three successive column-major 4x4 matrices followed by split position and environment. */
@@ -104,6 +114,10 @@ public final class SceneFrameWriter implements AutoCloseable {
         data.set(JAVA_INT, base + 68, Math.toIntExact(offset / 16 + faces * 2L));
         MemorySegment.copy(ranges, 0, data, JAVA_INT, base + 72, 14);
         data.set(JAVA_INT, section + 48, ++layers);
+    }
+
+    public Atlases atlases() {
+        return atlases;
     }
 
     public DrawWriter draws() {

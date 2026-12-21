@@ -2,11 +2,19 @@ package dev.luciora.harness;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
+import net.fabricmc.fabric.api.resource.v1.pack.PackActivationType;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.resources.Identifier;
 
 public final class HarnessClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         if (Boolean.getBoolean("luciora.harness.scene")) {
+            if (SceneProbe.PBR && !ResourceLoader.registerBuiltinPack(Identifier.parse("luciora-harness:pbr"),
+                    FabricLoader.getInstance().getModContainer("luciora-harness").orElseThrow(), PackActivationType.ALWAYS_ENABLED)) {
+                throw new IllegalStateException("Missing PBR fixture pack");
+            }
             ClientTickEvents.END_CLIENT_TICK.register(new SceneProbe()::tick);
         }
     }

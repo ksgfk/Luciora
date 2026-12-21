@@ -5,6 +5,7 @@ import java.util.List;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
@@ -20,18 +21,24 @@ final class SceneProbe {
     private static final Logger LOGGER = LoggerFactory.getLogger("SceneProbe");
     private static final String WORLD = "LucioraSceneProbe";
     private static final BlockPos TARGET = new BlockPos(0, 141, 3);
+    static final boolean PBR = Boolean.getBoolean("luciora.harness.pbr");
     private static final boolean OIT = Boolean.getBoolean("luciora.harness.oit");
+    private static final String CLEAR_DISPLAY = "kill @e[type=block_display,tag=luciora_probe]";
     private static final String CLEAR_STAND = "kill @e[type=armor_stand,tag=luciora_probe]";
     private static final String CLEAR_DROPS = "execute positioned 0 141 3 run kill @e[type=minecraft:item,distance=..5]";
-    private static final List<String> COMMANDS = List.of("weather clear", "time set noon", CLEAR_STAND, CLEAR_DROPS,
+    private static final List<String> COMMANDS = List.of("weather clear", "time set noon", CLEAR_STAND, CLEAR_DISPLAY, CLEAR_DROPS,
             "item replace entity @a weapon.mainhand with air",
             "fill -5 140 -4 5 140 8 minecraft:smooth_stone", "fill -5 141 -4 5 145 8 minecraft:air",
-            "tp @a 0.5 141 -2.5 0 15", "setblock 0 141 3 minecraft:stone");
+            "setblock 3 143 5 iron_block", "setblock 4 141 7 oak_leaves[persistent=true]",
+            "setblock 4 140 2 dirt", "setblock 4 141 2 short_grass", "setblock 2 141 7 glowstone",
+            "tp @a 0.5 141 -2.5 0 15");
     private final String mode = !FabricLoader.getInstance().isModLoaded("luciora") ? "reference"
             : System.getProperty("luciora.native.dir") == null ? "java" : "scene";
     private int ticks;
     private boolean opened;
-    private int phase;
+    private boolean reloaded;
+    private int phase = -1;
+    private int platformQuads;
     private int stable;
     private long previous;
     private volatile boolean pending;
@@ -44,10 +51,16 @@ final class SceneProbe {
             if (!client.isGameLoadFinished() || client.gui.overlay() != null || client.gui.screen() == null) {
                 return;
             }
+            if (PBR && mode.equals("scene") && !reloaded) {
+                reloaded = true;
+                client.reloadResourcePacks();
+                return;
+            }
             opened = true;
             client.options.pauseOnLostFocus = false;
             client.options.renderDistance().set(12);
             client.options.improvedTransparency().set(OIT);
+            client.options.ambientOcclusion().set(true);
             if (client.getLevelSource().levelExists(WORLD)) {
                 client.createWorldOpenFlows().openWorld(WORLD, client::stop);
             } else {
@@ -65,7 +78,7 @@ final class SceneProbe {
         if (!WORLD.equals(server.getWorldData().getLevelName())) {
             throw new IllegalStateException("Refusing scene probe outside fixture world");
         }
-        if (phase == 0) {
+        if (phase < 0) {
             commands(client, COMMANDS);
             return;
         }
@@ -84,9 +97,24 @@ final class SceneProbe {
             previous = frame;
         }
         var state = client.level.getBlockState(TARGET);
+        // The initial teleport can overlap a compile of the old platform. Wait for its mesh before editing.
+        if (phase == 0) {
+            int quads = solidQuads(client);
+            if (client.player.getZ() < 0 && client.level.getBlockState(TARGET.below()).is(Blocks.SMOOTH_STONE)
+                    && state.isAir() && quads > 0 && quads == platformQuads) {
+                if (++stable == 10) {
+                    commands(client, List.of("setblock 0 141 3 minecraft:stone"));
+                }
+            } else {
+                stable = 0;
+            }
+            platformQuads = quads;
+            return;
+        }
         boolean ready = switch (phase) {
-            case 1 -> state.is(Blocks.STONE);
-            case 2 -> state.isAir();
+            // Five exposed stone faces replace the one covered top face.
+            case 1 -> state.is(Blocks.STONE) && solidQuads(client) == platformQuads + 4;
+            case 2 -> state.isAir() && solidQuads(client) == platformQuads;
             case 3 -> state.is(Blocks.GLASS) && client.player.getX() > 1;
             case 4 -> state.is(Blocks.STONE_SLAB) && !state.getFluidState().isEmpty();
             case 5 -> state.is(Blocks.STAINED_GLASS.blue());
@@ -95,6 +123,7 @@ final class SceneProbe {
             case 8 -> client.player.getZ() < 0;
             case 9 -> client.level.getBlockState(new BlockPos(0, 141, 1)).is(Blocks.CHEST)
                     && !client.player.getMainHandItem().isEmpty();
+            case 10 -> state.isAir() && client.player.getMainHandItem().isEmpty();
             default -> client.player.getZ() > 80;
         };
         if (!ready) {
@@ -103,12 +132,24 @@ final class SceneProbe {
         }
         stable++;
         if (phase <= 9 && (stable == 15 || stable == 26)) {
-            String name = mode + (OIT ? "-oit" : "") + "-" + phase + "-" + stable + ".png";
+            String name = mode + (PBR ? "-pbr" : "") + (OIT ? "-oit" : "") + "-" + phase + "-" + stable + ".png";
             Screenshot.grab(client.gameDirectory, name, client.gameRenderer.mainRenderTarget(), 1,
                     message -> LOGGER.info("{}", message.getString()));
         }
+        // Exercise motion after both visual samples to keep the reference and native screenshots comparable.
+        if (phase == 9 && stable == 27) {
+            if (validate) {
+                GeometryAudit.move();
+            }
+            execute(client, List.of("tp @e[type=armor_stand,tag=luciora_probe] 1.8 141 1.5 125 0"));
+        }
         if (stable < 35) {
             return;
+        }
+        if (validate) {
+            PbrAudit.verify();
+            TerrainAudit.verify();
+            GeometryAudit.verify();
         }
         LOGGER.info("mode={} phase={} block={} {}", mode, phase, state, validate ? ProbeStats.summary() : "");
         switch (phase) {
@@ -124,7 +165,11 @@ final class SceneProbe {
                     "item replace entity @e[type=armor_stand,tag=luciora_probe] armor.chest with diamond_chestplate[enchantments={protection:1}]",
                     "item replace entity @a weapon.mainhand with diamond_sword"));
             case 9 -> commands(client, List.of(CLEAR_STAND, CLEAR_DROPS, "item replace entity @a weapon.mainhand with air",
-                    "setblock 0 141 1 air", "tp @a -56.5 63 86.5 0 15"));
+                    "setblock 0 141 1 air",
+                    "summon block_display 0 141 3 {Tags:[\"luciora_probe\"],block_state:\"minecraft:gold_block\"}",
+                    "summon item -0.6 141 2 {Item:{id:\"minecraft:iron_block\",count:1},PickupDelay:32767s}",
+                    "summon item 1.6 141 2 {Item:{id:\"minecraft:diamond_block\",count:1},PickupDelay:32767s}"));
+            case 10 -> commands(client, List.of(CLEAR_DISPLAY, CLEAR_DROPS, "tp @a -56.5 63 86.5 0 15"));
             default -> {
                 LOGGER.info("Scene probe complete {} {}", mode, validate ? ProbeStats.summary() : "");
                 client.stop();
@@ -132,10 +177,28 @@ final class SceneProbe {
         }
     }
 
+    private static int solidQuads(Minecraft client) {
+        var area = client.levelRenderer.viewArea();
+        var section = area == null ? null : area.getRenderSectionAt(TARGET);
+        if (section == null || section.hasCompileTaskScheduled()) {
+            return 0;
+        }
+        var draw = section.getSectionMesh().getSectionDraw(ChunkSectionLayer.SOLID);
+        return draw == null ? 0 : draw.indexCount() / 6;
+    }
+
     private void commands(Minecraft client, List<String> commands) {
-        var server = client.getSingleplayerServer();
         phase++;
         stable = 0;
+        if (mode.equals("scene")) {
+            TerrainAudit.begin(phase);
+            GeometryAudit.begin(phase);
+        }
+        execute(client, commands);
+    }
+
+    private void execute(Minecraft client, List<String> commands) {
+        var server = client.getSingleplayerServer();
         pending = true;
         server.execute(() -> {
             var source = server.createCommandSourceStack().withSuppressedOutput();

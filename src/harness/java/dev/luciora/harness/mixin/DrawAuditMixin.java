@@ -1,8 +1,9 @@
 package dev.luciora.harness.mixin;
 
-import java.util.Collection;
 import java.util.HashMap;
 
+import com.llamalad7.mixinextras.sugar.Local;
+import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.frontend.FrontendRenderPass;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.luciora.harness.DrawAudit;
@@ -18,16 +19,18 @@ abstract class DrawAuditMixin {
     @Shadow public FrontendRenderPipeline boundPipeline;
     @Shadow @Final protected HashMap<String, Object> uniforms;
 
-    @Inject(method = "drawMultipleIndexed", at = @At("RETURN"), require = 1)
-    private void lucioraHarness$multiple(Collection<?> draws, Collection<String> dynamic, Object userData, CallbackInfo ci) {
-        if (!boundPipeline.uniformIndices().containsKey("TerrainVertexBuffer")) {
-            for (int i = 0; i < draws.size(); i++) {
-                DrawAudit.draw(boundPipeline, uniforms);
-            }
-        }
+    @Inject(method = "drawMultipleIndexed", at = @At(value = "INVOKE",
+            target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;drawIndexed(IIIII)V"), require = 1)
+    private void lucioraHarness$multiple(CallbackInfo ci, @Local RenderPass.Draw<?> draw) {
+        DrawAudit.indexed(boundPipeline, uniforms, draw.indexCount(), 1);
     }
 
-    @Inject(method = {"draw", "drawIndexed", "drawIndirect", "drawIndexedIndirect"}, at = @At("RETURN"), require = 4)
+    @Inject(method = "drawIndexed", at = @At("RETURN"), require = 1)
+    private void lucioraHarness$indexed(int count, int instances, int first, int base, int firstInstance, CallbackInfo ci) {
+        DrawAudit.indexed(boundPipeline, uniforms, count, instances);
+    }
+
+    @Inject(method = {"draw", "drawIndirect", "drawIndexedIndirect"}, at = @At("RETURN"), require = 3)
     private void lucioraHarness$count(CallbackInfo ci) {
         DrawAudit.draw(boundPipeline, uniforms);
     }

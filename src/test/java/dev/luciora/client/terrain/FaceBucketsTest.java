@@ -75,7 +75,8 @@ final class FaceBucketsTest {
             for (int i = 0; i < count; i++) {
                 int start = (total + i) * 32;
                 assertEquals(bucket, Math.min(6, data.getInt(start + 20)));
-                assertEquals(0L, data.getLong(start + 24));
+                assertEquals(0, data.getInt(start + 24));
+                assertEquals(-1, data.getInt(start + 28));
             }
             total += count;
         }

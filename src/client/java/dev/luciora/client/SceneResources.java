@@ -3,6 +3,7 @@ package dev.luciora.client;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.List;
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import dev.luciora.bridge.NativeBindings;
@@ -10,8 +11,10 @@ import dev.luciora.bridge.NativePlatform;
 import dev.luciora.bridge.NativeSceneSink;
 import dev.luciora.client.terrain.WorldGuard;
 import dev.luciora.client.world.DrawCapture;
+import dev.luciora.client.world.ModelCapture;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 import dev.luciora.diagnostics.SceneTelemetry;
+import dev.luciora.diagnostics.SurfaceMaterial;
 
 /** Identity only. Never substitute a buffer, texture or device passed to the backend. */
 public final class SceneResources {
@@ -96,6 +99,24 @@ public final class SceneResources {
         }
     }
 
+    public static synchronized void setMaterialTable(List<SurfaceMaterial> table) {
+        if (sink != null) {
+            sink.setMaterialTable(table);
+        }
+    }
+
+    public static synchronized void upsertRigidMesh(int id, int quads, float[] bounds) {
+        if (sink != null) {
+            sink.upsertRigidMesh(id, quads, bounds);
+        }
+    }
+
+    public static synchronized void removeRigidMesh(int id) {
+        if (sink != null) {
+            sink.removeRigidMesh(id);
+        }
+    }
+
     static synchronized void submit() {
         if (sink != null) {
             try {
@@ -103,17 +124,26 @@ public final class SceneResources {
             } catch (IllegalStateException invalid) {
                 LucioraDiagnostics.warn("Scene rejected", invalid);
             }
+            var observer = SceneTelemetry.geometryObserver();
+            if (observer != null) {
+                observer.accept(WorldScene.WRITER.draws().geometry());
+            }
             var stats = sink.stats();
             var draws = stats.draws();
+            var atlases = WorldScene.WRITER.atlases();
             SceneTelemetry.publish(new SceneTelemetry(stats.frame(), stats.epoch(), stats.accepted(),
                     stats.errors() + GUARD.errors(), stats.heaps(), stats.sections(), stats.compact(),
                     stats.translucent(), stats.faces(), stats.solid(), stats.culled(), draws.lit(), draws.vfx(),
                     draws.ui(), draws.viewModel(), draws.gui(), draws.semantic(), draws.opaque(), draws.projectionMatches(),
-                    draws.inlineGlint(), draws.oit(), DrawCapture.stageOne(), DrawCapture.skipped()));
+                    draws.inlineGlint(), draws.oit(), DrawCapture.stageOne(), DrawCapture.skipped(),
+                    DrawCapture.extraLit(), DrawCapture.extraHand(), stats.quads().rigid(), stats.quads().particles(), stats.quads().fallback(),
+                    stats.materialCount(), stats.taggedSemanticDraws(), stats.taggedRigidInstances(),
+                    stats.pbrAtlasFlags(), atlases.normal(), atlases.specular()));
         }
     }
 
     public static synchronized void stop() {
+        ModelCapture.reload();
         WorldScene.WRITER.close();
         IDS.clear();
         TRANSIENT.clear();

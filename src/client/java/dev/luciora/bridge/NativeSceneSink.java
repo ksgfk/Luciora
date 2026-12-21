@@ -1,21 +1,32 @@
 package dev.luciora.bridge;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.util.List;
+
+import dev.luciora.diagnostics.SurfaceMaterial;
 
 public final class NativeSceneSink implements AutoCloseable {
-    static final int STATS_SIZE = 120;
+    static final int STATS_SIZE = 160;
+    static final int MATERIAL_SIZE = 52;
+    static final int MESH_SIZE = 40;
     private final NativeBindings bindings;
     private final Arena arena = Arena.ofShared();
     private final MemorySegment output = arena.allocate(STATS_SIZE, 8);
+    private final MemorySegment mesh = arena.allocate(MESH_SIZE, 4);
     private final MemorySegment handle;
 
     public record Stats(int sections, long frame, long epoch, long accepted, long errors, long faces,
-                        long solid, long culled, int heaps, int visibleMask, int compact, int translucent, DrawStats draws) {
+                        long solid, long culled, int heaps, int visibleMask, int compact, int translucent, DrawStats draws,
+                        QuadStats quads, int materialCount, int taggedSemanticDraws, int taggedRigidInstances, int pbrAtlasFlags) {
+    }
+
+    public record QuadStats(long rigid, long particles, long fallback) {
     }
 
     public record DrawStats(int lit, int vfx, int ui, int viewModel, int gui, int semantic, int opaque,
@@ -74,6 +85,56 @@ public final class NativeSceneSink implements AutoCloseable {
         }
     }
 
+    public synchronized void setMaterialTable(List<SurfaceMaterial> materials) {
+        int count = materials.size();
+        if (count > 65535) {
+            throw new IllegalArgumentException("Material table exceeds uint16 limit");
+        }
+        try (Arena temporary = Arena.ofConfined()) {
+            MemorySegment data = temporary.allocate((long) MATERIAL_SIZE * count, 4);
+            long base = 0;
+            for (var material : materials) {
+                data.set(JAVA_INT, base, MATERIAL_SIZE);
+                data.set(JAVA_INT, base + 4, material.archetype().ordinal());
+                data.set(JAVA_INT, base + 8, material.translucencyFamily().ordinal());
+                data.set(JAVA_INT, base + 12, material.windMode().ordinal());
+                data.set(JAVA_FLOAT, base + 16, material.roughness());
+                data.set(JAVA_FLOAT, base + 20, material.metallic());
+                data.set(JAVA_FLOAT, base + 24, material.reflectance());
+                data.set(JAVA_FLOAT, base + 28, material.emission());
+                data.set(JAVA_FLOAT, base + 32, material.porosity());
+                data.set(JAVA_FLOAT, base + 36, material.subsurface());
+                data.set(JAVA_FLOAT, base + 40, material.upwardNormalWeight());
+                data.set(JAVA_FLOAT, base + 44, material.windStrength());
+                data.set(JAVA_FLOAT, base + 48, material.reactiveWeight());
+                base += MATERIAL_SIZE;
+            }
+            check((int) bindings.setMaterialTable.invokeExact(live(), data, count));
+        } catch (Throwable failure) {
+            throw NativeBindings.propagate(failure);
+        }
+    }
+
+    public synchronized void upsertRigidMesh(int id, int quads, float[] bounds) {
+        try {
+            mesh.set(JAVA_INT, 0, MESH_SIZE);
+            mesh.set(JAVA_INT, 4, id);
+            mesh.set(JAVA_INT, 8, quads);
+            MemorySegment.copy(bounds, 0, mesh, JAVA_FLOAT, 16, 6);
+            check((int) bindings.upsertRigidMesh.invokeExact(live(), mesh));
+        } catch (Throwable failure) {
+            throw NativeBindings.propagate(failure);
+        }
+    }
+
+    public synchronized void removeRigidMesh(int id) {
+        try {
+            check((int) bindings.removeRigidMesh.invokeExact(live(), id));
+        } catch (Throwable failure) {
+            throw NativeBindings.propagate(failure);
+        }
+    }
+
     public synchronized void submit(SceneFrameWriter writer) {
         try {
             check((int) bindings.submit.invokeExact(live(), writer.packet()));
@@ -93,7 +154,9 @@ public final class NativeSceneSink implements AutoCloseable {
                     new DrawStats(output.get(JAVA_INT, 80), output.get(JAVA_INT, 84), output.get(JAVA_INT, 88),
                             output.get(JAVA_INT, 92), output.get(JAVA_INT, 96), output.get(JAVA_INT, 100),
                             output.get(JAVA_INT, 104), output.get(JAVA_INT, 108), output.get(JAVA_INT, 112),
-                            output.get(JAVA_INT, 116)));
+                            output.get(JAVA_INT, 116)),
+                    new QuadStats(output.get(JAVA_LONG, 120), output.get(JAVA_LONG, 128), output.get(JAVA_LONG, 136)),
+                    output.get(JAVA_INT, 144), output.get(JAVA_INT, 148), output.get(JAVA_INT, 152), output.get(JAVA_INT, 156));
         } catch (Throwable failure) {
             throw NativeBindings.propagate(failure);
         }

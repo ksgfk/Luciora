@@ -14,8 +14,8 @@ import java.lang.invoke.MethodHandle;
 import java.util.Optional;
 
 public final class NativeBindings implements AutoCloseable {
-    static final int ABI_VERSION = 3;
-    static final int ABI_INFO_SIZE = 48;
+    static final int ABI_VERSION = 6;
+    static final int ABI_INFO_SIZE = 64;
     static final int OK = 0;
 
     private final NativeLibraryLocator payload;
@@ -26,6 +26,9 @@ public final class NativeBindings implements AutoCloseable {
     final MethodHandle destroy;
     final MethodHandle register;
     final MethodHandle unregister;
+    final MethodHandle setMaterialTable;
+    final MethodHandle upsertRigidMesh;
+    final MethodHandle removeRigidMesh;
     final MethodHandle submit;
     final MethodHandle stats;
     private int activeSinks;
@@ -58,6 +61,9 @@ public final class NativeBindings implements AutoCloseable {
         destroy = bind(symbols, "luciora_destroy_scene_sink", FunctionDescriptor.ofVoid(ADDRESS));
         register = bind(symbols, "luciora_register_resource", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_INT, JAVA_LONG));
         unregister = bind(symbols, "luciora_unregister_resource", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG));
+        setMaterialTable = bind(symbols, "luciora_set_material_table", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
+        upsertRigidMesh = bind(symbols, "luciora_upsert_rigid_mesh", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+        removeRigidMesh = bind(symbols, "luciora_remove_rigid_mesh", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
         submit = bind(symbols, "luciora_submit_scene_frame", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
         stats = bind(symbols, "luciora_query_scene_stats", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
     }
@@ -76,7 +82,8 @@ public final class NativeBindings implements AutoCloseable {
             }
             int[] expected = {ABI_INFO_SIZE, ABI_VERSION, SceneFrameWriter.FRAME_SIZE, SceneFrameWriter.VIEW_SIZE,
                     SceneFrameWriter.TERRAIN_SIZE, SceneFrameWriter.SECTION_SIZE, SceneFrameWriter.LAYER_SIZE, NativeSceneSink.STATS_SIZE,
-                    DrawWriter.SLICE_SIZE, DrawWriter.SEMANTIC_SIZE, DrawWriter.OPAQUE_SIZE, DrawWriter.BINDING_SIZE};
+                    DrawWriter.SLICE_SIZE, DrawWriter.SEMANTIC_SIZE, DrawWriter.OPAQUE_SIZE, DrawWriter.BINDING_SIZE,
+                    NativeSceneSink.MESH_SIZE, DrawWriter.RIGID_SIZE, DrawWriter.PARTICLE_SIZE, NativeSceneSink.MATERIAL_SIZE};
             for (int i = 0; i < expected.length; i++) {
                 if (info.getAtIndex(JAVA_INT, i) != expected[i]) {
                     throw new UnsatisfiedLinkError("Luciora ABI mismatch at field " + i);

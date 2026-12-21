@@ -27,21 +27,27 @@ public final class DrawCapture {
     private static final float[] TRANSFORM = new float[36];
     private static final ArrayList<Sequential> SEQUENTIAL = new ArrayList<>();
     private static long nextSampler;
+    private static Matrix4fc rotation;
     private static Matrix4fc inverse;
     private static GpuBufferSlice projection;
     private static GpuBufferSlice hud;
     private static DrawWriter writer;
     private static float glintAlpha;
+    private static int extraLit;
+    private static int extraHand;
     private static int skipped;
     private static int stageOne;
 
     private DrawCapture() {
     }
 
-    public static void begin(SceneFrameWriter frame, Matrix4fc rotationInverse, GpuBufferSlice worldProjection) {
+    public static void begin(SceneFrameWriter frame, Matrix4fc viewRotation, Matrix4fc rotationInverse, GpuBufferSlice worldProjection) {
+        rotation = viewRotation;
         inverse = rotationInverse;
         writer = frame.draws();
         projection = worldProjection;
+        extraLit = 0;
+        extraHand = 0;
         skipped = 0;
         stageOne = 0;
         frame.worldProjection(slice(projection));
@@ -90,6 +96,14 @@ public final class DrawCapture {
 
     public static void glintAlpha(float alpha) {
         glintAlpha = alpha;
+    }
+
+    public static int extraLit() {
+        return extraLit;
+    }
+
+    public static int extraHand() {
+        return extraHand;
     }
 
     public static int skipped() {
@@ -213,7 +227,7 @@ public final class DrawCapture {
                 || !(uniforms.get("DynamicTransforms") instanceof GpuBufferSlice dynamic)) {
             return false;
         }
-        float[] transform = Transforms.read(dynamic, hand ? null : inverse, TRANSFORM);
+        float[] transform = Transforms.read(dynamic, rotation, hand ? null : inverse, TRANSFORM);
         long albedo = texture(uniforms.get("Sampler0"));
         int flags = material.flags();
         boolean glint = (flags & DrawPolicy.GLINT) != 0;
@@ -236,10 +250,16 @@ public final class DrawCapture {
         Slice ib = sequential ? Slice.EMPTY : slice(index, first, size);
         SceneResources.GUARD.draw(dynamic.buffer(), dynamic.offset(), dynamic.length());
         SceneResources.GUARD.draw(activeProjection.buffer(), activeProjection.offset(), activeProjection.length());
-        writer.semantic(scope.domain(true), scope.temporal(flags), material,
-                slice(vertex.buffer(), vertex.offset() + start, bytes), ib, sequential ? 0 : stride, vertices,
-                new Command(true, command.count(), 1, 0, 0, 0, 1), albedo, info.overlay() ? texture(uniforms.get("Sampler1")) : 0,
+        var surface = new DrawWriter.Surface(scope.domain(true), material, albedo, info.overlay() ? texture(uniforms.get("Sampler1")) : 0,
                 info.lightmap() ? texture(uniforms.get("Sampler2")) : 0, aux, transform, glint ? glintAlpha : 0);
+        Slice vb = slice(vertex.buffer(), vertex.offset() + start, bytes);
+        int parts = ModelCapture.emit(writer, surface, vertex.buffer(), sequential ? null : index, command,
+                vb, ib, sequential ? 0 : stride, vertices);
+        if (hand) {
+            extraHand += parts - 1;
+        } else {
+            extraLit += parts - 1;
+        }
         return true;
     }
 }

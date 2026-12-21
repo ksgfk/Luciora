@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <luciora/platform.h>
 
-#define LUCIORA_ABI_VERSION 3u
+#define LUCIORA_ABI_VERSION 6u
 #define LUCIORA_BUCKET_COUNT 7u
 #define LUCIORA_LAYER_COUNT 3u
 
@@ -24,6 +24,32 @@ LUCIORA_ENUM(luciora_render_domain){LUCIORA_WORLD_LIT, LUCIORA_WORLD_VFX, LUCIOR
 LUCIORA_ENUM(luciora_temporal_policy){LUCIORA_STABLE, LUCIORA_REACTIVE, LUCIORA_POST_TEMPORAL};
 LUCIORA_ENUM(luciora_terrain_layer){LUCIORA_SOLID, LUCIORA_CUTOUT, LUCIORA_TRANSLUCENT};
 
+LUCIORA_ENUM(luciora_surface_archetype){
+    LUCIORA_ARCHETYPE_DEFAULT, LUCIORA_ARCHETYPE_STONE, LUCIORA_ARCHETYPE_METAL, LUCIORA_ARCHETYPE_WOOD,
+    LUCIORA_ARCHETYPE_FOLIAGE_LEAVES, LUCIORA_ARCHETYPE_FOLIAGE_CROSS, LUCIORA_ARCHETYPE_WATER, LUCIORA_ARCHETYPE_GLASS,
+    LUCIORA_ARCHETYPE_EMISSIVE, LUCIORA_ARCHETYPE_AMETHYST, LUCIORA_ARCHETYPE_CLOTH, LUCIORA_ARCHETYPE_SLIME};
+LUCIORA_ENUM(luciora_translucency_family){LUCIORA_TRANSLUCENCY_NONE, LUCIORA_REFRACTIVE_FLUID, LUCIORA_TRANSLUCENT_SURFACE};
+LUCIORA_ENUM(luciora_wind_mode){LUCIORA_WIND_NONE, LUCIORA_WIND_LEAVES, LUCIORA_WIND_CROSS_PLANT, LUCIORA_WIND_HANGING};
+// Terrain b.z holds material_id in the low half and these flags in the high half. b.w is four UNORM8 AO values.
+LUCIORA_ENUM(luciora_face_flags){LUCIORA_FACE_HAS_PBR_NORMAL = 1, LUCIORA_FACE_HAS_PBR_SPECULAR = 2};
+
+typedef struct luciora_material_desc {
+    uint32_t struct_size;
+    luciora_surface_archetype archetype;
+    luciora_translucency_family translucency_family;
+    luciora_wind_mode wind_mode;
+    // All scalars are finite and in [0, 1] except emission and wind_strength, which are nonnegative.
+    float roughness;
+    float metallic;
+    float reflectance;
+    float emission;
+    float porosity;
+    float subsurface;
+    float upward_normal_weight;
+    float wind_strength;
+    float reactive_weight;  // Positive values exclude stable temporal accumulation.
+} luciora_material_desc;
+
 typedef uint64_t luciora_resource_id;  // Zero denotes an absent resource.
 typedef struct luciora_scene_sink luciora_scene_sink;
 
@@ -40,6 +66,10 @@ typedef struct luciora_abi_info {
     uint32_t semantic_size;
     uint32_t opaque_size;
     uint32_t binding_size;
+    uint32_t rigid_mesh_size;
+    uint32_t rigid_instance_size;
+    uint32_t particle_instance_size;
+    uint32_t material_size;
 } luciora_abi_info;
 
 typedef struct luciora_world_view_desc {
@@ -94,13 +124,20 @@ typedef struct luciora_terrain_scene_desc {
     luciora_resource_id lightmap;
     const luciora_terrain_section_desc* sections;
     uint64_t section_bytes;
+    // Optional RGBA8_UNORM companions share the block atlas layout, including every mip and sprite UV.
+    luciora_resource_id normal_atlas;    // Tangent normal XY, direct AO, height.
+    luciora_resource_id specular_atlas;  // Roughness, metallic, reflectance, emission.
+    uint32_t atlas_width;
+    uint32_t atlas_height;
+    uint32_t atlas_mip_levels;  // Includes level zero.
+    uint32_t reserved;
 } luciora_terrain_scene_desc;
 
 LUCIORA_ENUM(luciora_alpha_mode){LUCIORA_ALPHA_OPAQUE, LUCIORA_ALPHA_CUTOUT, LUCIORA_ALPHA_TRANSLUCENT};
 LUCIORA_ENUM(luciora_vertex_layout){LUCIORA_VERTEX_ENTITY, LUCIORA_VERTEX_NEW_ENTITY, LUCIORA_VERTEX_BLOCK,
                                     LUCIORA_VERTEX_PARTICLE, LUCIORA_VERTEX_POSITION_COLOR_TEX_LIGHT, LUCIORA_VERTEX_ENTITY_GLINT_SPECIAL};
 LUCIORA_ENUM(luciora_semantic_flags){LUCIORA_SEMANTIC_CULL = 1, LUCIORA_SEMANTIC_INLINE_GLINT = 2,
-                                     LUCIORA_SEMANTIC_DISSOLVING = 4, LUCIORA_SEMANTIC_EMISSIVE_EYES = 8};
+                                     LUCIORA_SEMANTIC_DISSOLVING = 4, LUCIORA_SEMANTIC_EMISSIVE_EYES = 8, LUCIORA_SEMANTIC_HAS_BOUNDS = 16};
 LUCIORA_ENUM(luciora_binding_kind){LUCIORA_UNIFORM_BUFFER, LUCIORA_TEXEL_BUFFER, LUCIORA_SAMPLED_TEXTURE, LUCIORA_SUBPASS_INPUT};
 LUCIORA_ENUM(luciora_blend_mode){LUCIORA_BLEND_NONE, LUCIORA_BLEND_ALPHA, LUCIORA_BLEND_ADDITIVE, LUCIORA_BLEND_OTHER};
 LUCIORA_ENUM(luciora_draw_flags){LUCIORA_INDEXED = 1, LUCIORA_INDIRECT = 2, LUCIORA_SCISSOR = 4};
@@ -110,6 +147,39 @@ typedef struct luciora_buffer_slice {
     uint64_t byte_offset;
     uint64_t byte_size;
 } luciora_buffer_slice;
+
+LUCIORA_ENUM(luciora_geometry_kind){LUCIORA_GEOMETRY_VERTEX_SLICE, LUCIORA_GEOMETRY_RIGID_INSTANCES, LUCIORA_GEOMETRY_PARTICLE_INSTANCES};
+
+typedef struct luciora_rigid_mesh_desc {
+    uint32_t struct_size;
+    uint32_t mesh_id;
+    uint32_t quad_count;
+    uint32_t reserved;
+    float local_min[3];
+    float local_max[3];
+} luciora_rigid_mesh_desc;
+
+// Packed array elements. The ABI query specifies their strides.
+typedef struct luciora_rigid_instance_desc {
+    uint32_t mesh_id;
+    uint32_t material_id;
+    uint32_t color_argb;
+    uint32_t packed_overlay;
+    uint32_t packed_light;
+    uint32_t has_prev_matrix;
+    float world_rel_matrix[16];       // Includes the draw transform.
+    float prev_world_rel_matrix[16];  // Previous rendered pose at the current origin, or current pose on reset.
+    float aabb_min[3];
+    float aabb_max[3];
+} luciora_rigid_instance_desc;
+
+typedef struct luciora_particle_instance_desc {
+    float pos_scale[4];      // Camera-relative center and half size.
+    float rotation_quat[4];  // x, y, z, w.
+    float uv_rect[4];        // u0, u1, v0, v1.
+    uint32_t color_argb;
+    uint32_t packed_light;
+} luciora_particle_instance_desc;
 
 typedef struct luciora_semantic_draw_desc {
     uint32_t struct_size;
@@ -137,6 +207,14 @@ typedef struct luciora_semantic_draw_desc {
     float glint_texture_matrix[16];
     float glint_alpha;
     uint32_t sequence;  // Zero-based order across both tracks.
+    luciora_geometry_kind geometry_kind;
+    uint32_t first_instance;  // Dense in sequence order within each instance stream.
+    uint32_t instance_count;
+    float aabb_min[3];
+    float aabb_max[3];
+    // Sorted quads retain the original permutation in index_slice. Each packet owns
+    // only the source vertices starting here, in the original draw's coordinates.
+    uint32_t source_first_vertex;
 } luciora_semantic_draw_desc;
 
 typedef struct luciora_opaque_binding_desc {
@@ -201,6 +279,10 @@ typedef struct luciora_scene_frame_desc {
     uint64_t semantic_bytes;
     uint64_t opaque_bytes;
     luciora_buffer_slice world_projection;
+    const luciora_rigid_instance_desc* rigid_instances;
+    const luciora_particle_instance_desc* particle_instances;
+    uint64_t rigid_instance_bytes;
+    uint64_t particle_instance_bytes;
 } luciora_scene_frame_desc;
 
 typedef struct luciora_scene_stats {
@@ -223,6 +305,13 @@ typedef struct luciora_scene_stats {
     uint32_t world_projection_matches;  // Count matched UBO slots, including aliases.
     uint32_t inline_glint_draws;
     uint32_t oit_draws;
+    uint64_t rigid_instance_quads;
+    uint64_t particle_instance_quads;
+    uint64_t fallback_slice_quads;
+    uint32_t material_count;
+    uint32_t tagged_semantic_draws;  // Nonzero draw material, independent of per-instance tags.
+    uint32_t tagged_rigid_instances;
+    uint32_t pbr_atlas_flags;  // LUCIORA_FACE_HAS_PBR_* for live companion textures.
 } luciora_scene_stats;
 
 // Initialize the leading size on every descriptor, including outputs. Serialize calls per sink.
@@ -234,6 +323,10 @@ LUCIORA_API luciora_status luciora_create_scene_sink(luciora_scene_sink** out_si
 LUCIORA_API void luciora_destroy_scene_sink(luciora_scene_sink* sink) LUCIORA_NOEXCEPT;
 LUCIORA_API luciora_status luciora_register_resource(luciora_scene_sink* sink, luciora_resource_id id, luciora_resource_kind kind, uint64_t capacity) LUCIORA_NOEXCEPT;
 LUCIORA_API luciora_status luciora_unregister_resource(luciora_scene_sink* sink, luciora_resource_id id) LUCIORA_NOEXCEPT;
+// Atomically replace the initial default-only table. Copies 1..65535 entries, with DEFAULT at index zero.
+LUCIORA_API luciora_status luciora_set_material_table(luciora_scene_sink* sink, const luciora_material_desc* materials, uint32_t count) LUCIORA_NOEXCEPT;
+LUCIORA_API luciora_status luciora_upsert_rigid_mesh(luciora_scene_sink* sink, const luciora_rigid_mesh_desc* mesh) LUCIORA_NOEXCEPT;
+LUCIORA_API luciora_status luciora_remove_rigid_mesh(luciora_scene_sink* sink, uint32_t mesh_id) LUCIORA_NOEXCEPT;
 LUCIORA_API luciora_status luciora_submit_scene_frame(luciora_scene_sink* sink, const luciora_scene_frame_desc* frame) LUCIORA_NOEXCEPT;
 LUCIORA_API luciora_status luciora_query_scene_stats(const luciora_scene_sink* sink, luciora_scene_stats* stats) LUCIORA_NOEXCEPT;
 

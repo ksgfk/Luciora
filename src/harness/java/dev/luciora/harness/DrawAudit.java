@@ -1,16 +1,24 @@
 package dev.luciora.harness;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import net.minecraft.client.renderer.RenderPassLayouts;
 
 /** Independent count of vanilla frontend calls, including repeats that extraction must discard. */
 public final class DrawAudit {
+    private static final Set<CompiledRenderPipeline> MANAGED = Collections.newSetFromMap(new IdentityHashMap<>());
     private static GpuBufferSlice projection;
     private static boolean hand;
+    static long semanticQuads;
+    static int semanticCalls;
     static int raw;
     static int viewModel;
     static int matches;
@@ -23,6 +31,8 @@ public final class DrawAudit {
     static void begin() {
         projection = RenderSystem.getProjectionMatrixBuffer();
         hand = false;
+        semanticQuads = 0;
+        semanticCalls = 0;
         raw = 0;
         viewModel = 0;
         matches = 0;
@@ -36,6 +46,36 @@ public final class DrawAudit {
 
     static void end() {
         projection = null;
+    }
+
+    /** Identify the vanilla fixture by its actual shader family, independently of the extractor's factory tags. */
+    public static void compiled(RenderPipeline pipeline, CompiledRenderPipeline compiled) {
+        String path = pipeline.getLocation().getPath();
+        if (!path.endsWith("breeze_wind") && !path.endsWith("energy_swirl") && !path.endsWith("particles_weather")
+                && pipeline.getShaders().values().stream().anyMatch(id -> switch (id.getPath()) {
+                    case "core/entity", "core/block", "core/item", "core/particle", "core/rendertype_entity_shadow" -> true;
+                    default -> false;
+                })) {
+            MANAGED.add(compiled);
+        }
+    }
+
+    public static void closed() {
+        MANAGED.clear();
+    }
+
+    public static void indexed(FrontendRenderPipeline pipeline, Map<String, Object> uniforms, int count, int instances) {
+        var pass = pipeline.subpass();
+        if (projection != null && pass != RenderPassLayouts.OIT_ACCUMULATE_SUBPASS && pass != RenderPassLayouts.OIT_TRANSMITTANCE_SUBPASS
+                && !pipeline.uniformIndices().containsKey("TerrainVertexBuffer") && MANAGED.contains(pipeline)
+                && (hand || projection.equals(uniforms.get("Projection")))) {
+            if (count % 6 != 0 || instances != 1) {
+                throw new IllegalStateException("Unexpected semantic topology " + count + " x " + instances);
+            }
+            semanticQuads += count / 6;
+            semanticCalls++;
+        }
+        draw(pipeline, uniforms);
     }
 
     public static void draw(FrontendRenderPipeline pipeline, Map<String, Object> uniforms) {

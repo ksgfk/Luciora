@@ -31,12 +31,18 @@ public final class Transforms {
         inverse.mul(SCRATCH.set(modelViewWithOffset), SCRATCH).get(output);
     }
 
-    static float[] read(GpuBufferSlice slice, Matrix4fc inverse, float[] output) {
+    static float[] read(GpuBufferSlice slice, Matrix4fc rotation, Matrix4fc inverse, float[] output) {
         float[] data = VALUES.get(slice);
         if (data == null || inverse == null) {
             return data;
         }
-        relative(inverse, data, output);
+        // For ordinary staged models the two rotations cancel exactly. Avoid amplifying
+        // rounding noise by the distance to the part when only the camera turns.
+        if (SCRATCH.set(data).equals(rotation, 0.0F)) {
+            SCRATCH.identity().get(output);
+        } else {
+            relative(inverse, data, output);
+        }
         System.arraycopy(data, 16, output, 16, 20);
         return output;
     }

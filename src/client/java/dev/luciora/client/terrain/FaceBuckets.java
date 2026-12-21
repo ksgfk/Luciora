@@ -1,6 +1,6 @@
 package dev.luciora.client.terrain;
 
-import static java.lang.foreign.ValueLayout.JAVA_LONG_UNALIGNED;
+import static java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED;
 
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
@@ -19,7 +19,13 @@ public final class FaceBuckets {
 
     /** The builder owns a freshly reserved, writable 32-byte face at this address. */
     public static long initialize(long header) {
-        MemorySegment.ofAddress(header).reinterpret(HEADER).set(JAVA_LONG_UNALIGNED, 24, 0L);
+        return initialize(header, 0, 0xFFFF_FFFF);
+    }
+
+    static long initialize(long header, int materialAndFlags, int ao) {
+        MemorySegment face = MemorySegment.ofAddress(header).reinterpret(HEADER);
+        face.set(JAVA_INT_UNALIGNED, 24, materialAndFlags);
+        face.set(JAVA_INT_UNALIGNED, 28, ao);
         return header;
     }
 

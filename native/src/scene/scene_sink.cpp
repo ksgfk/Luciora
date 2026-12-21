@@ -1,5 +1,6 @@
 #include <luciora/scene/scene_sink.h>
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdio>
@@ -11,6 +12,37 @@ template <std::size_t N>
 bool Finite(const float (&values)[N]) noexcept {
     for (float v : values) {
         if (!std::isfinite(v)) return false;
+    }
+    return true;
+}
+
+bool Bounds(const float (&lo)[3], const float (&hi)[3]) noexcept {
+    return Finite(lo) && Finite(hi) && lo[0] <= hi[0] && lo[1] <= hi[1] && lo[2] <= hi[2];
+}
+
+bool ValidTemporalPolicy(const luciora_semantic_draw_desc& draw, bool reactive) noexcept {
+    if (draw.flags & LUCIORA_SEMANTIC_INLINE_GLINT) return draw.temporal_policy == LUCIORA_REACTIVE;
+    if (draw.domain == LUCIORA_VIEW_MODEL) {
+        return draw.temporal_policy == LUCIORA_POST_TEMPORAL || (reactive && draw.temporal_policy == LUCIORA_REACTIVE);
+    }
+    return draw.temporal_policy == LUCIORA_REACTIVE ||
+           (draw.temporal_policy == LUCIORA_STABLE && !reactive && draw.geometry_kind == LUCIORA_GEOMETRY_RIGID_INSTANCES);
+}
+
+bool ContainsParticle(const luciora_semantic_draw_desc& draw, const luciora_particle_instance_desc& particle) noexcept {
+    if (!Finite(particle.pos_scale) || !Finite(particle.rotation_quat) || !Finite(particle.uv_rect)) return false;
+    const auto& q = particle.rotation_quat;
+    const double x = q[0], y = q[1], z = q[2], w = q[3];
+    const double norm = x * x + y * y + z * z + w * w;
+    if (norm == 0) return false;
+    // Project the two rotated half axes, including normalization as in Quaternionf.transform.
+    const double extent[] = {std::abs(w * w + x * x - y * y - z * z) + std::abs(2 * (x * y - w * z)),
+                             std::abs(2 * (x * y + w * z)) + std::abs(w * w - x * x + y * y - z * z),
+                             std::abs(2 * (x * z - w * y)) + std::abs(2 * (y * z + w * x))};
+    for (unsigned i = 0; i < 3; ++i) {
+        const double radius = extent[i] * std::abs(particle.pos_scale[3]) / norm;
+        if (draw.aabb_min[i] > static_cast<float>(particle.pos_scale[i] - radius) ||
+            draw.aabb_max[i] < static_cast<float>(particle.pos_scale[i] + radius)) return false;
     }
     return true;
 }
@@ -53,6 +85,12 @@ bool Array(const T* ptr, uint32_t count, uint64_t bytes) noexcept {
     return (!count || (ptr && reinterpret_cast<uintptr_t>(ptr) % alignof(T) == 0)) && bytes == count * sizeof(T);
 }
 
+template <class T>
+bool InstanceStream(const T* ptr, uint64_t bytes) noexcept {
+    const auto count = bytes / sizeof(T);
+    return count <= UINT32_MAX && Array(ptr, static_cast<uint32_t>(count), bytes);
+}
+
 }  // namespace
 
 luciora_status SceneSink::Reject(const char* reason) noexcept {
@@ -73,6 +111,34 @@ luciora_status SceneSink::Register(luciora_resource_id id, luciora_resource_kind
 
 luciora_status SceneSink::Unregister(luciora_resource_id id) noexcept {
     return _resources.erase(id) == 1 ? LUCIORA_STATUS_OK : Reject("unknown resource ID");
+}
+
+luciora_status SceneSink::SetMaterialTable(const luciora_material_desc* materials, uint32_t count) {
+    if (!count || count > UINT16_MAX || !materials || reinterpret_cast<uintptr_t>(materials) % alignof(luciora_material_desc) != 0 ||
+        materials[0].struct_size != sizeof(*materials) || materials[0].archetype != LUCIORA_ARCHETYPE_DEFAULT) return Reject("invalid material table");
+    constexpr auto kUnit = [](float value) { return value >= 0 && value <= 1; };
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto& m = materials[i];
+        if (m.struct_size != sizeof(m) || m.archetype > LUCIORA_ARCHETYPE_SLIME || m.translucency_family > LUCIORA_TRANSLUCENT_SURFACE ||
+            m.wind_mode > LUCIORA_WIND_HANGING || !kUnit(m.roughness) || !kUnit(m.metallic) || !kUnit(m.reflectance) ||
+            !std::isfinite(m.emission) || m.emission < 0 || !kUnit(m.porosity) || !kUnit(m.subsurface) || !kUnit(m.upward_normal_weight) ||
+            !std::isfinite(m.wind_strength) || m.wind_strength < 0 || !kUnit(m.reactive_weight)) return Reject("invalid material descriptor");
+    }
+    _materials.assign(materials, materials + count);
+    return LUCIORA_STATUS_OK;
+}
+
+luciora_status SceneSink::UpsertRigidMesh(const luciora_rigid_mesh_desc* mesh) {
+    if (!mesh || mesh->struct_size != sizeof(*mesh) || !mesh->mesh_id || !mesh->quad_count ||
+        mesh->quad_count > UINT32_MAX / 6 || mesh->reserved || !Bounds(mesh->local_min, mesh->local_max)) {
+        return Reject("invalid rigid mesh");
+    }
+    _meshes.insert_or_assign(mesh->mesh_id, *mesh);
+    return LUCIORA_STATUS_OK;
+}
+
+luciora_status SceneSink::RemoveRigidMesh(uint32_t id) noexcept {
+    return _meshes.erase(id) ? LUCIORA_STATUS_OK : Reject("unknown rigid mesh");
 }
 
 bool SceneSink::IsTexture(luciora_resource_id id) const noexcept {
@@ -134,21 +200,71 @@ bool SceneSink::IsSlice(const luciora_buffer_slice& slice) const noexcept {
            slice.byte_offset <= it->second.Capacity && slice.byte_size <= it->second.Capacity - slice.byte_offset;
 }
 
+bool SceneSink::ValidateInstances(const luciora_semantic_draw_desc& draw, const luciora_scene_frame_desc& frame, luciora_scene_stats& next) const noexcept {
+    if (!draw.instance_count || !(draw.flags & LUCIORA_SEMANTIC_HAS_BOUNDS) || !Empty(draw.vertex_slice) ||
+        draw.vertex_stride || draw.vertex_count || draw.index_count || draw.first_index || draw.base_vertex) return false;
+    const uint64_t end = uint64_t{draw.first_instance} + draw.instance_count;
+    uint64_t quads = 0;
+    bool reactive = _materials[draw.material_id].reactive_weight > 0;
+    if (draw.geometry_kind == LUCIORA_GEOMETRY_RIGID_INSTANCES) {
+        if (end > frame.rigid_instance_bytes / sizeof(luciora_rigid_instance_desc)) return false;
+        for (uint64_t i = draw.first_instance; i < end; ++i) {
+            const auto& instance = frame.rigid_instances[i];
+            const auto mesh = _meshes.find(instance.mesh_id);
+            if (mesh == _meshes.end() || instance.material_id >= _materials.size() || instance.has_prev_matrix > 1 ||
+                !Finite(instance.world_rel_matrix) || !Finite(instance.prev_world_rel_matrix) ||
+                !Bounds(instance.aabb_min, instance.aabb_max)) return false;
+            if (!instance.has_prev_matrix && (draw.temporal_policy == LUCIORA_STABLE ||
+                                              !std::equal(instance.world_rel_matrix, instance.world_rel_matrix + 16, instance.prev_world_rel_matrix))) return false;
+            for (unsigned axis = 0; axis < 3; ++axis) {
+                if (draw.aabb_min[axis] > instance.aabb_min[axis] || draw.aabb_max[axis] < instance.aabb_max[axis]) return false;
+            }
+            if (instance.material_id) ++next.tagged_rigid_instances;
+            reactive |= _materials[instance.material_id].reactive_weight > 0;
+            quads += mesh->second.quad_count;
+        }
+        next.rigid_instance_quads += quads;
+    } else if (draw.geometry_kind == LUCIORA_GEOMETRY_PARTICLE_INSTANCES) {
+        if (draw.vertex_layout != LUCIORA_VERTEX_PARTICLE || end > frame.particle_instance_bytes / sizeof(luciora_particle_instance_desc)) return false;
+        for (uint64_t i = draw.first_instance; i < end; ++i) {
+            if (!ContainsParticle(draw, frame.particle_instances[i])) return false;
+        }
+        quads = draw.instance_count;
+        next.particle_instance_quads += quads;
+    } else {
+        return false;
+    }
+    if (!ValidTemporalPolicy(draw, reactive)) return false;
+    return quads <= UINT32_MAX / 6 && (Empty(draw.index_slice) ||
+                                       IndexRange(draw.index_slice, draw.index_stride, draw.source_first_vertex / 4 * 6, static_cast<uint32_t>(quads * 6)));
+}
+
 bool SceneSink::ValidateSemantic(const luciora_semantic_draw_desc& draw, const luciora_scene_frame_desc& frame, luciora_scene_stats& next) const noexcept {
     if (draw.struct_size != sizeof(draw) || (draw.domain != LUCIORA_WORLD_LIT && draw.domain != LUCIORA_VIEW_MODEL) ||
-        draw.temporal_policy > LUCIORA_POST_TEMPORAL || (draw.domain == LUCIORA_WORLD_LIT && draw.temporal_policy == LUCIORA_POST_TEMPORAL) ||
-        (draw.domain == LUCIORA_VIEW_MODEL && (!frame.has_view_model || draw.temporal_policy == LUCIORA_STABLE)) ||
+        (draw.domain == LUCIORA_VIEW_MODEL && !frame.has_view_model) ||
         draw.vertex_layout > LUCIORA_VERTEX_ENTITY_GLINT_SPECIAL || draw.alpha_mode > LUCIORA_ALPHA_TRANSLUCENT ||
         !(draw.alpha_cutoff >= 0 && draw.alpha_cutoff <= 1) || !(draw.glint_alpha >= 0 && draw.glint_alpha <= 1) ||
-        draw.flags & ~15u || draw.material_id || !Finite(draw.world_rel_matrix) || !Finite(draw.color_modulator) ||
+        draw.flags & ~31u || draw.material_id >= _materials.size() || !Finite(draw.world_rel_matrix) || !Finite(draw.color_modulator) ||
         !Finite(draw.glint_texture_matrix)) return false;
 
     const bool glint = (draw.flags & LUCIORA_SEMANTIC_INLINE_GLINT) != 0;
     const bool dissolve = (draw.flags & LUCIORA_SEMANTIC_DISSOLVING) != 0;
-    if ((glint && (dissolve || draw.temporal_policy != LUCIORA_REACTIVE)) ||
+    if ((glint && dissolve) ||
         (glint || dissolve) != (draw.aux_texture != 0) || !IsTexture(draw.albedo_texture) ||
         (draw.overlay_texture && !IsTexture(draw.overlay_texture)) || (draw.lightmap_texture && !IsTexture(draw.lightmap_texture)) ||
         (draw.aux_texture && !IsTexture(draw.aux_texture))) return false;
+    if (draw.material_id) ++next.tagged_semantic_draws;
+    if ((draw.flags & LUCIORA_SEMANTIC_HAS_BOUNDS) && !Bounds(draw.aabb_min, draw.aabb_max)) return false;
+    if (Empty(draw.index_slice)) {
+        if (draw.index_stride || draw.source_first_vertex) return false;
+    } else if (!IsSlice(draw.index_slice) || draw.source_first_vertex % 4 || draw.source_first_vertex / 4 > UINT32_MAX / 6) {
+        return false;
+    }
+    if (glint) ++next.inline_glint_draws;
+    ++next.domain_draws[draw.domain];
+    if (draw.geometry_kind != LUCIORA_GEOMETRY_VERTEX_SLICE) return ValidateInstances(draw, frame, next);
+    if (!ValidTemporalPolicy(draw, _materials[draw.material_id].reactive_weight > 0)) return false;
+    if (draw.first_instance || draw.instance_count || draw.index_count % 6) return false;
     // ENTITY, NEW_ENTITY, BLOCK, PARTICLE, POSITION_COLOR_TEX_LIGHT, ENTITY_GLINT_SPECIAL.
     constexpr uint32_t kStrides[] = {36, 36, 28, 28, 28, 44};
     if (!IsSlice(draw.vertex_slice) || !draw.vertex_count || draw.vertex_stride != kStrides[draw.vertex_layout] || !draw.index_count ||
@@ -157,11 +273,11 @@ bool SceneSink::ValidateSemantic(const luciora_semantic_draw_desc& draw, const l
     if (Empty(draw.index_slice)) {
         if (draw.index_stride || draw.first_index % 6 || draw.index_count % 6 || draw.base_vertex < 0 ||
             (uint64_t{draw.first_index} + draw.index_count) / 6 * 4 + draw.base_vertex > draw.vertex_count) return false;
-    } else if (!IsSlice(draw.index_slice) || !IndexRange(draw.index_slice, draw.index_stride, draw.first_index, draw.index_count)) {
+    } else if (!IndexRange(draw.index_slice, draw.index_stride, draw.first_index, draw.index_count) ||
+               !IndexRange(draw.index_slice, draw.index_stride, draw.source_first_vertex / 4 * 6, draw.index_count)) {
         return false;
     }
-    if (glint) ++next.inline_glint_draws;
-    ++next.domain_draws[draw.domain];
+    next.fallback_slice_quads += draw.index_count / 6;
     return true;
 }
 
@@ -226,6 +342,8 @@ luciora_status SceneSink::Submit(const luciora_scene_frame_desc* frame) noexcept
     if (!frame || frame->struct_size != sizeof(*frame) ||
         frame->has_view_model > 1 || !Finite(frame->view_model_projection) ||
         !Array(frame->semantic_draws, frame->semantic_draw_count, frame->semantic_bytes) ||
+        !InstanceStream(frame->rigid_instances, frame->rigid_instance_bytes) ||
+        !InstanceStream(frame->particle_instances, frame->particle_instance_bytes) ||
         !Array(frame->opaque_draws, frame->opaque_draw_count, frame->opaque_bytes) ||
         (Empty(frame->world_projection) ? frame->semantic_draw_count || frame->opaque_draw_count
                                         : !IsSlice(frame->world_projection) || frame->world_projection.byte_size < 64)) return Reject("invalid frame");
@@ -246,6 +364,11 @@ luciora_status SceneSink::Submit(const luciora_scene_frame_desc* frame) noexcept
         terrain->section_bytes != terrain->section_count * sizeof(luciora_terrain_section_desc) ||
         (terrain->section_count && !terrain->sections)) return Reject("invalid terrain array");
     if (!IsTexture(terrain->block_atlas) || !IsTexture(terrain->lightmap)) return Reject("unknown atlas or lightmap");
+    if (!terrain->atlas_width || !terrain->atlas_height || !terrain->atlas_mip_levels || terrain->reserved) {
+        return Reject("invalid atlas geometry or reserved field");
+    }
+    if (terrain->normal_atlas && !IsTexture(terrain->normal_atlas)) return Reject("unknown normal atlas");
+    if (terrain->specular_atlas && !IsTexture(terrain->specular_atlas)) return Reject("unknown specular atlas");
 
     ++_visit;
     luciora_scene_stats next{};
@@ -254,6 +377,8 @@ luciora_status SceneSink::Submit(const luciora_scene_frame_desc* frame) noexcept
     next.accepted_frames = _stats.accepted_frames + 1;
     next.validation_errors = _stats.validation_errors;
     next.section_count = terrain->section_count;
+    if (terrain->normal_atlas) next.pbr_atlas_flags |= LUCIORA_FACE_HAS_PBR_NORMAL;
+    if (terrain->specular_atlas) next.pbr_atlas_flags |= LUCIORA_FACE_HAS_PBR_SPECULAR;
     for (uint32_t i = 0; i < terrain->section_count; ++i) {
         const auto& section = terrain->sections[i];
         if (section.struct_size != sizeof(section) || section.reserved || !section.layer_count ||
@@ -276,19 +401,29 @@ luciora_status SceneSink::Submit(const luciora_scene_frame_desc* frame) noexcept
     }
     next.semantic_draws = frame->semantic_draw_count;
     next.opaque_draws = frame->opaque_draw_count;
+    uint64_t rigid = 0;
+    uint64_t particles = 0;
     uint32_t semantic = 0;
     uint32_t opaque = 0;
     const uint64_t total = uint64_t{next.semantic_draws} + next.opaque_draws;
     if (total > UINT32_MAX) return Reject("draw count overflow");
     for (uint32_t i = 0; i < total; ++i) {
         if (semantic < next.semantic_draws && frame->semantic_draws[semantic].sequence == i) {
-            if (!ValidateSemantic(frame->semantic_draws[semantic++], *frame, next)) return Reject("invalid semantic draw");
+            const auto& draw = frame->semantic_draws[semantic++];
+            if (draw.geometry_kind != LUCIORA_GEOMETRY_VERTEX_SLICE) {
+                auto& cursor = draw.geometry_kind == LUCIORA_GEOMETRY_RIGID_INSTANCES ? rigid : particles;
+                if (cursor != draw.first_instance) return Reject("overlap or gap in instance stream");
+                cursor += draw.instance_count;
+            }
+            if (!ValidateSemantic(draw, *frame, next)) return Reject("invalid semantic draw");
         } else if (opaque < next.opaque_draws && frame->opaque_draws[opaque].sequence == i) {
             if (!ValidateOpaque(frame->opaque_draws[opaque++], *frame, next)) return Reject("invalid opaque draw");
         } else {
             return Reject("invalid draw sequence");
         }
     }
+    if (rigid * sizeof(luciora_rigid_instance_desc) != frame->rigid_instance_bytes ||
+        particles * sizeof(luciora_particle_instance_desc) != frame->particle_instance_bytes) return Reject("unused instances");
     _stats = next;
     return LUCIORA_STATUS_OK;
 }
@@ -299,6 +434,7 @@ luciora_status SceneSink::Query(luciora_scene_stats* stats) const noexcept {
         return LUCIORA_STATUS_FAILED;
     }
     *stats = _stats;
+    stats->material_count = static_cast<uint32_t>(_materials.size());
     stats->struct_size = sizeof(*stats);
     return LUCIORA_STATUS_OK;
 }

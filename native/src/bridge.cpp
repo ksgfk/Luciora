@@ -4,14 +4,28 @@
 #include <cstddef>
 #include <cstdio>
 
-static_assert(sizeof(luciora_abi_info) == 48 && sizeof(luciora_quad_range) == 8);
+static_assert(sizeof(luciora_abi_info) == 64 && sizeof(luciora_quad_range) == 8);
+static_assert(sizeof(luciora_material_desc) == 52 && offsetof(luciora_material_desc, roughness) == 16 &&
+              offsetof(luciora_material_desc, reactive_weight) == 48);
+static_assert(offsetof(luciora_scene_stats, material_count) == 144 && offsetof(luciora_scene_stats, tagged_rigid_instances) == 152);
+static_assert(sizeof(luciora_rigid_mesh_desc) == 40 && offsetof(luciora_rigid_mesh_desc, local_min) == 16);
+static_assert(sizeof(luciora_rigid_instance_desc) == 176 && offsetof(luciora_rigid_instance_desc, world_rel_matrix) == 24 &&
+              offsetof(luciora_rigid_instance_desc, prev_world_rel_matrix) == 88 && offsetof(luciora_rigid_instance_desc, aabb_min) == 152);
+static_assert(sizeof(luciora_particle_instance_desc) == 56 && offsetof(luciora_particle_instance_desc, color_argb) == 48);
+static_assert(offsetof(luciora_semantic_draw_desc, geometry_kind) == 288 && offsetof(luciora_semantic_draw_desc, aabb_min) == 300);
+static_assert(offsetof(luciora_scene_frame_desc, rigid_instances) == 432 && offsetof(luciora_scene_frame_desc, particle_instance_bytes) == 456);
+static_assert(offsetof(luciora_scene_stats, rigid_instance_quads) == 120);
 static_assert(sizeof(luciora_world_view_desc) == 260 && offsetof(luciora_world_view_desc, camera_block) == 196);
-static_assert(sizeof(luciora_scene_frame_desc) == 432 && offsetof(luciora_scene_frame_desc, view) == 32 && offsetof(luciora_scene_frame_desc, terrain) == 304);
-static_assert(sizeof(luciora_terrain_scene_desc) == 40 && offsetof(luciora_terrain_scene_desc, sections) == 24);
+static_assert(sizeof(luciora_scene_frame_desc) == 464 && offsetof(luciora_scene_frame_desc, view) == 32 && offsetof(luciora_scene_frame_desc, terrain) == 304);
+static_assert(sizeof(luciora_terrain_scene_desc) == 72 && offsetof(luciora_terrain_scene_desc, sections) == 24);
+static_assert(offsetof(luciora_terrain_scene_desc, normal_atlas) == 40 && offsetof(luciora_terrain_scene_desc, specular_atlas) == 48);
+static_assert(offsetof(luciora_terrain_scene_desc, atlas_width) == 56 && offsetof(luciora_terrain_scene_desc, atlas_height) == 60);
+static_assert(offsetof(luciora_terrain_scene_desc, atlas_mip_levels) == 64 && offsetof(luciora_terrain_scene_desc, reserved) == 68);
+static_assert(offsetof(luciora_scene_stats, pbr_atlas_flags) == 156);
 static_assert(sizeof(luciora_terrain_section_desc) == 440 && offsetof(luciora_terrain_section_desc, layers) == 56);
 static_assert(sizeof(luciora_terrain_layer_desc) == 128 && offsetof(luciora_terrain_layer_desc, buckets) == 72);
 static_assert(sizeof(luciora_buffer_slice) == 24 && offsetof(luciora_buffer_slice, byte_size) == 16);
-static_assert(sizeof(luciora_semantic_draw_desc) == 288 && offsetof(luciora_semantic_draw_desc, vertex_slice) == 32 &&
+static_assert(sizeof(luciora_semantic_draw_desc) == 328 && offsetof(luciora_semantic_draw_desc, vertex_slice) == 32 &&
               offsetof(luciora_semantic_draw_desc, world_rel_matrix) == 136 && offsetof(luciora_semantic_draw_desc, glint_alpha) == 280);
 static_assert(sizeof(luciora_opaque_binding_desc) == 48 && offsetof(luciora_opaque_binding_desc, resource) == 16);
 static_assert(sizeof(luciora_opaque_draw_desc) == 392 && offsetof(luciora_opaque_draw_desc, vertex_slices) == 112 &&
@@ -19,7 +33,7 @@ static_assert(sizeof(luciora_opaque_draw_desc) == 392 && offsetof(luciora_opaque
 static_assert(offsetof(luciora_scene_frame_desc, view_model_projection) == 312 && offsetof(luciora_scene_frame_desc, semantic_draws) == 376 &&
               offsetof(luciora_scene_frame_desc, world_projection) == 408);
 static_assert(offsetof(luciora_scene_stats, domain_draws) == 80);
-static_assert(sizeof(luciora_scene_stats) == 120 && offsetof(luciora_scene_stats, heap_count) == 64);
+static_assert(sizeof(luciora_scene_stats) == 160 && offsetof(luciora_scene_stats, heap_count) == 64);
 
 namespace {
 luciora_status Fail(const char* message) noexcept {
@@ -38,7 +52,8 @@ luciora_status luciora_query_abi(luciora_abi_info* info) noexcept {
     if (!info || info->abi_info_size != sizeof(*info)) return Fail("Invalid ABI info");
     *info = {sizeof(*info), LUCIORA_ABI_VERSION, sizeof(luciora_scene_frame_desc), sizeof(luciora_world_view_desc),
              sizeof(luciora_terrain_scene_desc), sizeof(luciora_terrain_section_desc), sizeof(luciora_terrain_layer_desc), sizeof(luciora_scene_stats),
-             sizeof(luciora_buffer_slice), sizeof(luciora_semantic_draw_desc), sizeof(luciora_opaque_draw_desc), sizeof(luciora_opaque_binding_desc)};
+             sizeof(luciora_buffer_slice), sizeof(luciora_semantic_draw_desc), sizeof(luciora_opaque_draw_desc), sizeof(luciora_opaque_binding_desc),
+             sizeof(luciora_rigid_mesh_desc), sizeof(luciora_rigid_instance_desc), sizeof(luciora_particle_instance_desc), sizeof(luciora_material_desc)};
     return LUCIORA_STATUS_OK;
 }
 
@@ -68,6 +83,28 @@ luciora_status luciora_register_resource(luciora_scene_sink* sink, luciora_resou
 
 luciora_status luciora_unregister_resource(luciora_scene_sink* sink, luciora_resource_id id) noexcept {
     return sink ? sink->Scene.Unregister(id) : Fail("Missing scene sink");
+}
+
+luciora_status luciora_set_material_table(luciora_scene_sink* sink, const luciora_material_desc* materials, uint32_t count) noexcept {
+    if (!sink) return Fail("Missing scene sink");
+    try {
+        return sink->Scene.SetMaterialTable(materials, count);
+    } catch (...) {
+        return Fail("Material table allocation failed");
+    }
+}
+
+luciora_status luciora_upsert_rigid_mesh(luciora_scene_sink* sink, const luciora_rigid_mesh_desc* mesh) noexcept {
+    if (!sink) return Fail("Missing scene sink");
+    try {
+        return sink->Scene.UpsertRigidMesh(mesh);
+    } catch (...) {
+        return Fail("Rigid mesh registration failed");
+    }
+}
+
+luciora_status luciora_remove_rigid_mesh(luciora_scene_sink* sink, uint32_t mesh_id) noexcept {
+    return sink ? sink->Scene.RemoveRigidMesh(mesh_id) : Fail("Missing scene sink");
 }
 
 luciora_status luciora_submit_scene_frame(luciora_scene_sink* sink, const luciora_scene_frame_desc* frame) noexcept {

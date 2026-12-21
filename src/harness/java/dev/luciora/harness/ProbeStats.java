@@ -24,6 +24,7 @@ public final class ProbeStats {
 
     /** Independently resolve vanilla's current allocations under its draw group lock. */
     public static void inspect(LevelRenderer renderer) {
+        SceneTelemetry.observeGeometry(GeometryAudit::inspect);
         DrawAudit.begin();
         HEAPS.clear();
         faces = 0;
@@ -67,14 +68,27 @@ public final class ProbeStats {
         if (stats == null) {
             return;
         }
+        if (stats.pbrAtlasFlags() != (SceneProbe.PBR ? 3 : 0)
+                || (stats.normalAtlas() != 0) != SceneProbe.PBR || (stats.specularAtlas() != 0) != SceneProbe.PBR
+                || SceneProbe.PBR && stats.normalAtlas() == stats.specularAtlas()) {
+            throw new IllegalStateException("Unexpected PBR atlas handles or flags " + stats);
+        }
         // All lit draws in this fixture use exactly one main projection. Opaque matches count UBO slots.
-        if (DrawAudit.raw != stats.semantic() + stats.opaque() + stats.skipped()
-                || DrawAudit.matches != stats.lit() + stats.projectionMatches() || DrawAudit.viewModel != stats.viewModel()
+        int sources = stats.semantic() - stats.extraLit() - stats.extraHand();
+        if (DrawAudit.semanticQuads != stats.rigidQuads() + stats.particleQuads() + stats.fallbackQuads()
+                || DrawAudit.semanticCalls != sources) {
+            throw new IllegalStateException("Vanilla semantic draws=" + DrawAudit.semanticCalls + " quads="
+                    + DrawAudit.semanticQuads + " received " + stats);
+        }
+        if (DrawAudit.raw != sources + stats.opaque() + stats.skipped()
+                || DrawAudit.matches != stats.lit() - stats.extraLit() + stats.projectionMatches()
+                || DrawAudit.viewModel != stats.viewModel() - stats.extraHand()
                 || DrawAudit.depthBounds != stats.stageOne() || DrawAudit.later != stats.skipped()) {
             throw new IllegalStateException("Frontend calls=" + DrawAudit.raw + " projection=" + DrawAudit.matches
                     + " hand=" + DrawAudit.viewModel + " OIT=" + DrawAudit.depthBounds + "/" + DrawAudit.later + " " + stats);
         }
-        if (stats.frame() != ++audited || stats.errors() != 0 || stats.gui() != 0
+        if (!GeometryAudit.matches(stats) || stats.materialCount() != SceneTelemetry.materials().entries().size()
+                || stats.frame() != ++audited || stats.errors() != 0 || stats.gui() != 0
                 || stats.lit() + stats.vfx() + stats.ui() + stats.viewModel() != stats.semantic() + stats.opaque() || stats.heaps() != HEAPS.size()
                 || stats.sections() != sections || stats.faces() != faces || stats.solid() != solid
                 || stats.translucent() != translucent) {
@@ -97,7 +111,7 @@ public final class ProbeStats {
                 || (phase >= 4 && phase <= 5 && stats.translucent() == 0)) {
             return 0;
         }
-        if (phase == 9 && (stats.inlineGlint() < 1 || stats.ui() < 1 || stats.lit() < 2 || stats.viewModel() < 1
+        if (phase == 9 && (stats.taggedRigidInstances() < 6 || stats.inlineGlint() < 1 || stats.ui() < 1 || stats.lit() < 2 || stats.viewModel() < 1
                 || stats.vfx() < 1 || stats.projectionMatches() < 1 || stats.semantic() < 2 || stats.opaque() < 1
                 || (Boolean.getBoolean("luciora.harness.oit")
                     ? stats.stageOne() == 0 || stats.skipped() != 2 * stats.stageOne()
@@ -109,6 +123,6 @@ public final class ProbeStats {
 
     static String summary() {
         var stats = SceneTelemetry.latest();
-        return stats + " audited=" + audited + " culled=" + 100.0 * stats.culled() / stats.solid() + "%";
+        return stats + " " + GeometryAudit.summary() + " audited=" + audited + " culled=" + 100.0 * stats.culled() / stats.solid() + "%";
     }
 }

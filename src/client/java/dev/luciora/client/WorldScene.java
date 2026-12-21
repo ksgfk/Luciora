@@ -2,9 +2,11 @@ package dev.luciora.client;
 
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import dev.luciora.bridge.SceneFrameWriter;
+import dev.luciora.client.material.PbrAtlases;
 import dev.luciora.client.mixin.terrain.RenderSectionAccessor;
 import dev.luciora.client.terrain.SectionGeometry;
 import dev.luciora.client.world.DrawCapture;
+import dev.luciora.client.world.ModelCapture;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
@@ -29,6 +31,7 @@ public final class WorldScene {
 
     public static void reset() {
         epoch++;
+        ModelCapture.reset();
         ready = false;
         warmup = 0;
     }
@@ -52,6 +55,8 @@ public final class WorldScene {
         }
         ready = true;
         SceneResources.GUARD.begin();
+        // Vanilla prepares and uploads model groups before extractSectionDrawGroups.
+        ModelCapture.begin();
         return true;
     }
 
@@ -65,6 +70,7 @@ public final class WorldScene {
     public static void finish() {
         if (active) {
             DrawCapture.end();
+            ModelCapture.end();
             WRITER.worldExtracted();
             if (SceneResources.GUARD.end()) {
                 SceneResources.submit();
@@ -92,14 +98,15 @@ public final class WorldScene {
         int x = (int) Math.floor(camera.pos.x);
         int y = (int) Math.floor(camera.pos.y);
         int z = (int) Math.floor(camera.pos.z);
+        ModelCapture.camera(x, y, z, camera.pos.x - x, camera.pos.y - y, camera.pos.z - z);
         WRITER.view(MATRICES, x, y, z, fraction(camera.pos.x, x), fraction(camera.pos.y, y),
                 fraction(camera.pos.z, z), FOG, camera.cameraEntityPartialTicks, improved);
     }
 
     /** Called within vanilla's dispatcher lock, after repositioning and before either draw path. */
-    public static void extract(LevelRenderer renderer, CameraRenderState camera, boolean improved, long atlas, long lightmap) {
+    public static void extract(LevelRenderer renderer, CameraRenderState camera, boolean improved, long lightmap) {
         var visible = renderer.visibleSections();
-        WRITER.begin(++frame, epoch, visible.size(), atlas, lightmap);
+        WRITER.begin(++frame, epoch, visible.size(), PbrAtlases.descriptor(), lightmap);
         view(camera, improved);
         for (int i = 0; i < visible.size(); i++) {
             var section = visible.get(i);
@@ -132,6 +139,6 @@ public final class WorldScene {
         }
         SceneResources.GUARD.extracted();
         active = true;
-        DrawCapture.begin(WRITER, INVERSE, worldProjection);
+        DrawCapture.begin(WRITER, camera.viewRotationMatrix, INVERSE, worldProjection);
     }
 }

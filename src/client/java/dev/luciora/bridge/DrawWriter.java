@@ -9,18 +9,32 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 
+import dev.luciora.diagnostics.SceneTelemetry;
+
 /** Only metadata grows. Resolve all interior pointers once after the last append. */
 public final class DrawWriter implements AutoCloseable {
     static final int SLICE_SIZE = 24;
-    static final int SEMANTIC_SIZE = 288;
+    public static final int VERTEX_SLICE = 0;
+    public static final int RIGID_INSTANCES = 1;
+    public static final int PARTICLE_INSTANCES = 2;
+    private static final int HAS_BOUNDS = 16;
+    public static final int SEMANTIC_SIZE = 328;
+    public static final int RIGID_SIZE = 176;
+    public static final int PARTICLE_SIZE = 56;
     static final int OPAQUE_SIZE = 392;
     static final int BINDING_SIZE = 48;
     private final Stream semantic = new Stream();
+    private final Stream rigid = new Stream();
+    private final Stream particles = new Stream();
     private final Stream opaque = new Stream();
     private final Stream extras = new Stream();
     private int sequence;
     private long current;
     private long bindingStart;
+
+    public SceneTelemetry.Geometry geometry() {
+        return new SceneTelemetry.Geometry(semantic.view(), SEMANTIC_SIZE, rigid.view(), RIGID_SIZE, particles.view(), PARTICLE_SIZE);
+    }
 
     public record Slice(long resource, long offset, long bytes) {
         public static final Slice EMPTY = new Slice(0, 0, 0);
@@ -41,34 +55,86 @@ public final class DrawWriter implements AutoCloseable {
     public record Command(boolean indexed, int count, int instances, int first, int base, int firstInstance, int draws) {
     }
 
-    public void semantic(int domain, int policy, Material material, Slice vertex, Slice index, int indexStride,
-                         int vertices, Command command, long albedo, long overlay, long lightmap, long aux,
-                         float[] transform, float glintAlpha) {
+    public record Surface(int domain, Material material, long albedo, long overlay, long lightmap, long aux,
+                          float[] transform, float glintAlpha) {
+    }
+
+    public void rigid(int mesh, int materialId, int color, int overlay, int light, boolean history, float[] pose, float[] previous, float[] bounds) {
+        long base = rigid.reserve(RIGID_SIZE);
+        MemorySegment data = rigid.data;
+        data.set(JAVA_INT, base, mesh);
+        data.set(JAVA_INT, base + 4, materialId);
+        data.set(JAVA_INT, base + 8, color);
+        data.set(JAVA_INT, base + 12, overlay);
+        data.set(JAVA_INT, base + 16, light);
+        data.set(JAVA_INT, base + 20, history ? 1 : 0);
+        MemorySegment.copy(pose, 0, data, JAVA_FLOAT, base + 24, 16);
+        MemorySegment.copy(previous, 0, data, JAVA_FLOAT, base + 88, 16);
+        MemorySegment.copy(bounds, 0, data, JAVA_FLOAT, base + 152, 6);
+    }
+
+    /** Source order is xyz, quaternion, scale, UV. */
+    public void particles(float[] values, int[] attributes, int count) {
+        long base = particles.reserve(Math.multiplyExact(count, PARTICLE_SIZE));
+        MemorySegment data = particles.data;
+        for (int i = 0; i < count; i++, base += PARTICLE_SIZE) {
+            int offset = i * 12;
+            MemorySegment.copy(values, offset, data, JAVA_FLOAT, base, 3);
+            data.set(JAVA_FLOAT, base + 12, values[offset + 7]);
+            MemorySegment.copy(values, offset + 3, data, JAVA_FLOAT, base + 16, 4);
+            MemorySegment.copy(values, offset + 8, data, JAVA_FLOAT, base + 32, 4);
+            MemorySegment.copy(attributes, i * 2, data, JAVA_INT, base + 48, 2);
+        }
+    }
+
+    public void vertices(Surface surface, int policy, Slice vertex, Slice index, int indexStride, int start, int count) {
+        vertices(surface, policy, vertex, index, indexStride, start, count, 0);
+    }
+
+    public void vertices(Surface surface, int policy, Slice vertex, Slice index, int indexStride, int start, int count, int materialId) {
+        long base = header(surface, policy, index, indexStride, start);
+        semantic.data.set(JAVA_INT, base + 28, materialId);
+        int stride = surface.material.stride;
+        new Slice(vertex.resource, vertex.offset + (long) start * stride, (long) count * stride).put(semantic.data, base + 32);
+        semantic.data.set(JAVA_INT, base + 80, stride);
+        semantic.data.set(JAVA_INT, base + 88, count);
+        semantic.data.set(JAVA_INT, base + 92, count / 4 * 6);
+    }
+
+    /** Seal the last count records after appending the entire contiguous run. */
+    public void instances(Surface surface, int policy, Slice index, int indexStride, int start, int kind, int count, float[] bounds) {
+        int end = Math.toIntExact(kind == RIGID_INSTANCES ? rigid.used / RIGID_SIZE : particles.used / PARTICLE_SIZE);
+        long base = header(surface, policy, index, indexStride, start);
+        semantic.data.set(JAVA_INT, base + 24, surface.material.flags | HAS_BOUNDS);
+        semantic.data.set(JAVA_INT, base + 288, kind);
+        semantic.data.set(JAVA_INT, base + 292, end - count);
+        semantic.data.set(JAVA_INT, base + 296, count);
+        MemorySegment.copy(bounds, 0, semantic.data, JAVA_FLOAT, base + 300, 6);
+    }
+
+    private long header(Surface surface, int policy, Slice index, int indexStride, int start) {
+        Material material = surface.material;
         long base = semantic.reserve(SEMANTIC_SIZE);
         MemorySegment data = semantic.data;
+        data.asSlice(base, SEMANTIC_SIZE).fill((byte) 0);
         data.set(JAVA_INT, base, SEMANTIC_SIZE);
-        data.set(JAVA_INT, base + 4, domain);
+        data.set(JAVA_INT, base + 4, surface.domain);
         data.set(JAVA_INT, base + 8, policy);
         data.set(JAVA_INT, base + 12, material.layout);
         data.set(JAVA_INT, base + 16, material.alpha);
         data.set(JAVA_FLOAT, base + 20, material.cutoff);
         data.set(JAVA_INT, base + 24, material.flags);
-        data.set(JAVA_INT, base + 28, 0);
-        vertex.put(data, base + 32);
         index.put(data, base + 56);
-        data.set(JAVA_INT, base + 80, material.stride);
         data.set(JAVA_INT, base + 84, indexStride);
-        data.set(JAVA_INT, base + 88, vertices);
-        data.set(JAVA_INT, base + 92, command.count);
-        data.set(JAVA_INT, base + 96, command.first);
-        data.set(JAVA_INT, base + 100, command.base);
-        data.set(JAVA_LONG, base + 104, albedo);
-        data.set(JAVA_LONG, base + 112, overlay);
-        data.set(JAVA_LONG, base + 120, lightmap);
-        data.set(JAVA_LONG, base + 128, aux);
-        MemorySegment.copy(transform, 0, data, JAVA_FLOAT, base + 136, 36);
-        data.set(JAVA_FLOAT, base + 280, glintAlpha);
+        data.set(JAVA_LONG, base + 104, surface.albedo);
+        data.set(JAVA_LONG, base + 112, surface.overlay);
+        data.set(JAVA_LONG, base + 120, surface.lightmap);
+        data.set(JAVA_LONG, base + 128, surface.aux);
+        MemorySegment.copy(surface.transform, 0, data, JAVA_FLOAT, base + 136, 36);
+        data.set(JAVA_FLOAT, base + 280, surface.glintAlpha);
         data.set(JAVA_INT, base + 284, sequence++);
+        data.set(JAVA_INT, base + 324, index.resource == 0 ? 0 : start);
+        return base;
     }
 
     public void opaque(int domain, int policy, Raster raster, int stage, Command command, int[] rectangles,
@@ -144,6 +210,8 @@ public final class DrawWriter implements AutoCloseable {
 
     void reset() {
         semantic.used = 0;
+        rigid.used = 0;
+        particles.used = 0;
         opaque.used = 0;
         extras.used = 0;
         sequence = 0;
@@ -172,11 +240,17 @@ public final class DrawWriter implements AutoCloseable {
         frame.set(ADDRESS, 384, opaque.data);
         frame.set(JAVA_LONG, 392, semantic.used);
         frame.set(JAVA_LONG, 400, opaque.used);
+        frame.set(ADDRESS, 432, rigid.data);
+        frame.set(ADDRESS, 440, particles.data);
+        frame.set(JAVA_LONG, 448, rigid.used);
+        frame.set(JAVA_LONG, 456, particles.used);
     }
 
     @Override
     public void close() {
         semantic.close();
+        rigid.close();
+        particles.close();
         opaque.close();
         extras.close();
     }
@@ -185,6 +259,10 @@ public final class DrawWriter implements AutoCloseable {
         private Arena arena;
         private MemorySegment data = MemorySegment.NULL;
         private long used;
+
+        MemorySegment view() {
+            return data.asSlice(0, used).asReadOnly();
+        }
 
         long reserve(int length) {
             long start = used;

@@ -17,22 +17,25 @@ public final class SceneVisualCheck {
         Path directory = Path.of(args[0]);
         int failures = 0;
         for (String setting : List.of("", "-oit")) {
-            failures += compare(directory, setting);
+            failures += compare(directory, setting, "scene");
+            if (Boolean.getBoolean("luciora.harness.pbr")) {
+                failures += compare(directory, setting, "scene-pbr");
+            }
         }
         if (failures != 0) {
             throw new IllegalStateException(failures + " scene comparisons failed");
         }
     }
 
-    private static int compare(Path directory, String setting) throws IOException {
+    private static int compare(Path directory, String setting, String mode) throws IOException {
         int failures = 0;
         for (int phase = 1; phase <= 9; phase++) {
             for (int tick : List.of(15, 26)) {
                 String suffix = setting + "-" + phase + "-" + tick + ".png";
                 var reference = read(directory.resolve("reference" + suffix));
-                var observed = read(directory.resolve("scene" + suffix));
+                var observed = read(directory.resolve(mode + suffix));
                 double difference = difference(reference, observed, phase == 9);
-                System.out.printf(Locale.ROOT, "oit=%b phase=%d tick=%d mean absolute RGB error=%.3f%n", !setting.isEmpty(), phase, tick, difference);
+                System.out.printf(Locale.ROOT, "%s oit=%b phase=%d tick=%d mean absolute RGB error=%.3f%n", mode, !setting.isEmpty(), phase, tick, difference);
                 // Particles, dropped items and mobs vary between runs. Large changes require visual review.
                 if (difference > 3.0) {
                     failures++;
