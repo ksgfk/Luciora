@@ -33,7 +33,7 @@ final class NativeManifestTest {
     void stageFixture() throws IOException {
         manifest = new JsonObject();
         manifest.addProperty("schemaVersion", 4);
-        manifest.addProperty("abiVersion", 7);
+        manifest.addProperty("abiVersion", 8);
         manifest.addProperty("abiInfoSize", 68);
         manifest.addProperty("platform", PLATFORM.id);
         manifest.addProperty("configuration", "Release");
@@ -123,6 +123,9 @@ final class NativeManifestTest {
             invalid.addProperty(key, 99);
             assertThrows(IllegalArgumentException.class, () -> parse(invalid));
         }
+        JsonObject legacy = manifest.deepCopy();
+        legacy.addProperty("abiVersion", 7);
+        assertThrows(IllegalArgumentException.class, () -> parse(legacy));
         JsonObject instrumented = manifest.deepCopy();
         instrumented.addProperty("profilerEnabled", true);
         assertThrows(IllegalArgumentException.class, () -> parse(instrumented));

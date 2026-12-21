@@ -93,7 +93,7 @@ public final class TerrainMaterials implements AutoCloseable {
         return FaceBuckets.initialize(pointer, (flags << 16) | (material & 0xFFFF), value);
     }
 
-    static int unshade(int brightness, float shade) {
+    public static int unshade(int brightness, float shade) {
         if (!(shade > 0)) {
             return -1;
         }

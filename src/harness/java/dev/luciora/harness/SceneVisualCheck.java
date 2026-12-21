@@ -10,6 +10,8 @@ import javax.imageio.ImageIO;
 
 /** Compare central terrain, extending the fixture area to the armor and sword in phase nine. */
 public final class SceneVisualCheck {
+    private static final String PREFIX = Boolean.getBoolean("luciora.harness.sodium") ? "sodium-" : "";
+
     private SceneVisualCheck() {
     }
 
@@ -32,8 +34,8 @@ public final class SceneVisualCheck {
         for (int phase = 1; phase <= 9; phase++) {
             for (int tick : List.of(15, 26)) {
                 String suffix = setting + "-" + phase + "-" + tick + ".png";
-                var reference = read(directory.resolve("reference" + suffix));
-                var observed = read(directory.resolve(mode + suffix));
+                var reference = read(directory.resolve(PREFIX + "reference" + suffix));
+                var observed = read(directory.resolve(PREFIX + mode + suffix));
                 double difference = difference(reference, observed, phase == 9);
                 System.out.printf(Locale.ROOT, "%s oit=%b phase=%d tick=%d mean absolute RGB error=%.3f%n", mode, !setting.isEmpty(), phase, tick, difference);
                 // Particles, dropped items and mobs vary between runs. Large changes require visual review.

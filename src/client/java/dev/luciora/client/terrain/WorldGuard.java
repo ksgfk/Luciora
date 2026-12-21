@@ -4,14 +4,17 @@ import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.function.Consumer;
 
+import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
+
 /** The render thread publishes the read set under the dispatcher lock. Workers may free allocations. */
 public final class WorldGuard {
-    private enum Phase { IDLE, PRE_WORLD, WORLD, AFTER_WORLD, UPLOADED }
+    private enum Phase { IDLE, AWAITING_UPLOAD, PRE_WORLD, WORLD, AFTER_WORLD, UPLOADED }
 
     private final Consumer<String> diagnostic;
     private final IdentityHashMap<Object, Ranges> reads = new IdentityHashMap<>();
     private final IdentityHashMap<Object, Ranges> draws = new IdentityHashMap<>();
     private volatile Phase phase = Phase.IDLE;
+    private TerrainUploadPhase expected;
     private boolean valid;
     private long errors;
 
@@ -19,12 +22,13 @@ public final class WorldGuard {
         this.diagnostic = diagnostic;
     }
 
-    public synchronized void begin() {
+    public synchronized void begin(TerrainUploadPhase uploadPhase) {
+        valid = true;
         if (phase != Phase.IDLE) {
             fail("Missing world frame end");
         }
-        phase = Phase.PRE_WORLD;
-        valid = true;
+        expected = uploadPhase;
+        phase = expected == TerrainUploadPhase.PRE_WORLD ? Phase.AWAITING_UPLOAD : Phase.PRE_WORLD;
     }
 
     public synchronized void reference(Object heap, long offset, long size) {
@@ -75,14 +79,37 @@ public final class WorldGuard {
         if (phase != Phase.WORLD) {
             fail("Missing world extraction");
         }
+        if (expected == TerrainUploadPhase.PRE_WORLD) {
+            phase = Phase.UPLOADED;
+            return;
+        }
         phase = Phase.AFTER_WORLD;
+        clearReads();
+    }
+
+    private void clearReads() {
         for (Ranges ranges : reads.values()) {
             ranges.used = 0;
         }
     }
 
     /** Synchronous compilation can force multiple uploads after the frame graph. */
-    public synchronized boolean upload() {
+    public synchronized boolean upload(TerrainUploadPhase uploadPhase) {
+        if (phase == Phase.IDLE) {
+            return false;
+        }
+        if (expected != uploadPhase) {
+            fail("Unexpected terrain upload phase");
+            return false;
+        }
+        if (phase == Phase.AWAITING_UPLOAD) {
+            phase = Phase.PRE_WORLD;
+            return valid;
+        }
+        if (expected == TerrainUploadPhase.PRE_WORLD) {
+            fail("Unexpected second pre-world terrain upload");
+            return false;
+        }
         if (phase == Phase.WORLD || phase == Phase.PRE_WORLD) {
             fail("Terrain upload before World completed");
         }
@@ -106,7 +133,10 @@ public final class WorldGuard {
 
     public synchronized boolean end() {
         if (phase != Phase.UPLOADED) {
-            fail("Missing post-world terrain upload");
+            fail("Missing terrain upload or world end");
+        }
+        if (expected == TerrainUploadPhase.PRE_WORLD || phase != Phase.UPLOADED) {
+            clearReads();
         }
         for (Ranges ranges : draws.values()) {
             ranges.used = 0;

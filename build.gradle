@@ -8,6 +8,7 @@ base {
 }
 
 def sceneProbe = providers.systemProperty('luciora.harness.scene').orNull == 'true'
+def sodiumProbe = providers.systemProperty('luciora.harness.sodium').orNull == 'true'
 def gameRunDir = sceneProbe ? 'runs/scene' : localConfig('gameRunDir', 'run')
 def hostOs = System.getProperty('os.name').toLowerCase(Locale.ROOT)
 ext.nativeWindows = hostOs.startsWith('windows')
@@ -114,7 +115,7 @@ loom {
 }
 
 if (sceneProbe) {
-    tasks.matching { it.name in ['runClient', 'runClientNative'] }.configureEach {
+    tasks.matching { it.name in ['runClient', 'runClientNative', 'runClientNativeRelease'] }.configureEach {
         dependsOn tasks.named('harnessClasses')
         classpath += sourceSets.harness.output
     }
@@ -125,12 +126,22 @@ tasks.matching { it.name == 'runClientReference' }.configureEach {
     classpath = classpath.filter { file -> !excluded.contains(file.toPath().toAbsolutePath().normalize()) }
 }
 
+repositories {
+    exclusiveContent {
+        forRepository { maven { url = uri('https://api.modrinth.com/maven') } }
+        filter { includeGroup 'maven.modrinth' }
+    }
+}
+
 configurations {
+    sodiumRuntime { transitive = false }
     harnessCompileClasspath.extendsFrom(clientCompileClasspath)
     harnessRuntimeClasspath.extendsFrom(clientRuntimeClasspath)
 }
 
 dependencies {
+    clientCompileOnly "maven.modrinth:sodium:${project.sodium_version}"
+    sodiumRuntime "maven.modrinth:sodium:${project.sodium_version}"
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
@@ -140,6 +151,26 @@ dependencies {
     testImplementation platform("org.junit:junit-bom:${project.junit_version}")
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.register('resolveOptionalMods') {
+    group = 'build setup'
+    def sodium = configurations.sodiumRuntime
+    inputs.files(sodium)
+    doLast {
+        def artifact = sodium.singleFile
+        def hash = java.security.MessageDigest.getInstance('SHA-512').digest(artifact.bytes).encodeHex().toString()
+        if (hash != 'e4dea8840af5397584f0b665b6acc551ce0170e41f47428b11f18755269203c7ab3133d89e171ea28af14dfdad279e328252246e7d1d137315e258df6cb3f391') {
+            throw new GradleException("Unexpected Sodium SHA-512 for $artifact: $hash")
+        }
+        logger.lifecycle("Verified Sodium $artifact SHA-512 $hash")
+    }
+}
+
+if (sodiumProbe) {
+    tasks.matching { it.name in ['runClient', 'runClientNative', 'runClientNativeRelease', 'runClientReference'] }.configureEach {
+        classpath += configurations.sodiumRuntime
+    }
 }
 
 tasks.withType(ProcessResources).configureEach {
@@ -190,10 +221,11 @@ apply from: 'gradle/native.gradle'
 
 tasks.register('verifySceneScreenshots', JavaExec) {
     group = 'verification'
-    description = 'Compare existing native probe screenshots against the vanilla reference'
+    description = 'Compare existing native probe screenshots against the selected terrain reference'
     dependsOn tasks.named('harnessClasses')
     classpath = sourceSets.harness.output
     mainClass = 'dev.luciora.harness.SceneVisualCheck'
+    systemProperty 'luciora.harness.sodium', sodiumProbe
     systemProperty 'luciora.harness.pbr', lucioraSystemProps.getOrDefault('luciora.harness.pbr', 'false')
     args file('runs/scene/screenshots').absolutePath
 }

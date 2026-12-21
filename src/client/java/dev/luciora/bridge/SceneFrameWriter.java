@@ -13,8 +13,8 @@ public final class SceneFrameWriter implements AutoCloseable {
     static final int FRAME_SIZE = 464;
     static final int VIEW_SIZE = 260;
     static final int TERRAIN_SIZE = 72;
-    static final int SECTION_SIZE = 440;
-    static final int LAYER_SIZE = 128;
+    static final int SECTION_SIZE = 536;
+    static final int LAYER_SIZE = 160;
     private static final int TERRAIN = FRAME_SIZE;
     private static final int SECTIONS = TERRAIN + TERRAIN_SIZE;
 
@@ -96,6 +96,17 @@ public final class SceneFrameWriter implements AutoCloseable {
 
     public void layer(int kind, long vertex, long offset, long bytes, long index, long indexOffset,
                       long indexBytes, int faces, int indices, int[] ranges) {
+        layer(kind, vertex, offset, bytes, index, indexOffset, indexBytes, faces, indices, ranges, false, DrawWriter.Slice.EMPTY);
+    }
+
+    public void compactLayer(int kind, DrawWriter.Slice vertices, DrawWriter.Slice index, DrawWriter.Slice tags,
+                             int faces, int indices, int[] ranges) {
+        layer(kind, vertices.resource(), vertices.offset(), vertices.bytes(), index.resource(), index.offset(),
+                index.bytes(), faces, indices, ranges, true, tags);
+    }
+
+    private void layer(int kind, long vertex, long offset, long bytes, long index, long indexOffset,
+                       long indexBytes, int faces, int indices, int[] ranges, boolean compact, DrawWriter.Slice tags) {
         if (section == 0 || layers >= 3) {
             throw new IllegalStateException("Missing section or too many layers");
         }
@@ -110,9 +121,12 @@ public final class SceneFrameWriter implements AutoCloseable {
         data.set(JAVA_LONG, base + 48, indexBytes);
         data.set(JAVA_INT, base + 56, faces);
         data.set(JAVA_INT, base + 60, indices);
-        data.set(JAVA_INT, base + 64, Math.toIntExact(offset / 16));
-        data.set(JAVA_INT, base + 68, Math.toIntExact(offset / 16 + faces * 2L));
+        data.set(JAVA_INT, base + 64, compact ? 0 : Math.toIntExact(offset / 16));
+        data.set(JAVA_INT, base + 68, compact ? 0 : Math.toIntExact(offset / 16 + faces * 2L));
         MemorySegment.copy(ranges, 0, data, JAVA_INT, base + 72, 14);
+        data.set(JAVA_INT, base + 128, compact ? 1 : 0);
+        data.set(JAVA_INT, base + 132, 0);
+        tags.put(data, base + 136);
         data.set(JAVA_INT, section + 48, ++layers);
     }
 
@@ -140,8 +154,18 @@ public final class SceneFrameWriter implements AutoCloseable {
         data.set(JAVA_INT, 24, 1);
     }
 
-    public void postWorldUpload() {
-        data.set(JAVA_INT, 28, 1);
+    public enum TerrainUploadPhase {
+        POST_WORLD(1), PRE_WORLD(2);
+
+        private final int code;
+
+        TerrainUploadPhase(int code) {
+            this.code = code;
+        }
+    }
+
+    public void terrainUpload(TerrainUploadPhase phase) {
+        data.set(JAVA_INT, 28, phase.code);
     }
 
     MemorySegment packet() {

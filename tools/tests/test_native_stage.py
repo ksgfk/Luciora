@@ -40,7 +40,7 @@ class NativeStageTest(unittest.TestCase):
             return {'path': name, 'size': 64, 'sha256': 'a' * 64}
 
         return {
-            'schemaVersion': 4, 'abiVersion': 7, 'abiInfoSize': 68, 'platform': platform.id,
+            'schemaVersion': 4, 'abiVersion': 8, 'abiInfoSize': 68, 'platform': platform.id,
             'configuration': 'Debug', 'crt': platform.crt('Debug'), 'toolchain': 'Clang-22',
             'profilerEnabled': False, 'buildId': 'a' * 64,
             'files': [entry(platform.runtime_library_name)],
@@ -54,7 +54,7 @@ class NativeStageTest(unittest.TestCase):
 
     def test_rejects_wrong_abi_and_missing_components(self):
         for platform in PLATFORMS.values():
-            for key, value in (('abiVersion', 71), ('abiVersion', True), ('abiInfoSize', 248),
+            for key, value in (('abiVersion', 7), ('abiVersion', True), ('abiInfoSize', 248),
                                ('crt', 'static'), ('buildId', 'x'), ('files', []),
                                ('extra', []), ('licenses', []), ('profilerEnabled', 'false')):
                 with self.subTest(platform=platform.id, key=key, value=value), self.assertRaises(RuntimeError):
@@ -109,6 +109,14 @@ class NativeStageTest(unittest.TestCase):
             package_mod(root, HOST.toolchains[0], stage / 'input.jar', stage / 'output.jar', [stage])
             with zipfile.ZipFile(stage / 'output.jar') as archive:
                 files = {name: archive.read(name) for name in archive.namelist()}
+            for extra in ('net/caffeinemc/mods/sodium/Stub.class', 'assets/sodium/shaders/test', 'META-INF/jars/sodium.jar'):
+                with self.subTest(extra=extra):
+                    with zipfile.ZipFile(stage / 'bundled.jar', 'w') as archive:
+                        for path, contents in files.items():
+                            archive.writestr(path, contents)
+                        archive.writestr(extra, b'fixture')
+                    with self.assertRaisesRegex(RuntimeError, 'bundled'):
+                        verify_package(stage / 'bundled.jar')
             prefix = f'natives/{HOST.id}/'
             for name in ('fabric.mod.json', prefix + 'native-manifest.json', prefix + HOST.runtime_library_name,
                          'META-INF/licenses/luciora-native/LICENSE'):

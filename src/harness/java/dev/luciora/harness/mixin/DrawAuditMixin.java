@@ -30,6 +30,12 @@ abstract class DrawAuditMixin {
         DrawAudit.indexed(boundPipeline, uniforms, count, instances);
     }
 
+    @Inject(method = {"multiDrawIndexed(Ljava/nio/IntBuffer;III)V",
+            "multiDrawIndexed(Lorg/lwjgl/PointerBuffer;Ljava/nio/IntBuffer;Ljava/nio/IntBuffer;I)V"}, at = @At("HEAD"), require = 2)
+    private void lucioraHarness$batch(CallbackInfo ci) {
+        DrawAudit.draw(boundPipeline, uniforms);
+    }
+
     @Inject(method = {"draw", "drawIndirect", "drawIndexedIndirect"}, at = @At("RETURN"), require = 3)
     private void lucioraHarness$count(CallbackInfo ci) {
         DrawAudit.draw(boundPipeline, uniforms);

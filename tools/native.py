@@ -14,7 +14,7 @@ import zipfile
 
 from host_platform import HOST, PLATFORMS, add_toolchain_option, native_environment, run
 
-ABI_VERSION = 7
+ABI_VERSION = 8
 ABI_INFO_SIZE = 68
 PACKAGE_HASHES = 'META-INF/luciora-native-hashes.json'
 
@@ -267,6 +267,8 @@ def verify_package(path):
         names = archive.namelist()
         if len(names) != len(set(names)) or 'fabric.mod.json' not in names or PACKAGE_HASHES not in names:
             raise RuntimeError('Missing or duplicate mod JAR entries.')
+        if any(name.startswith(('net/caffeinemc/', 'assets/sodium/', 'sodium.')) or name.endswith('.jar') for name in names):
+            raise RuntimeError('Unexpected bundled optional mod or nested JAR.')
         fabric = archive.read('fabric.mod.json')
         mod = json.loads(fabric)
         client = 'dev.luciora.client.LucioraClientMod'

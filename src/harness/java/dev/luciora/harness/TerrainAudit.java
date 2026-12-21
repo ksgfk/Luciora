@@ -12,6 +12,7 @@ import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 
@@ -28,6 +29,7 @@ public final class TerrainAudit {
     private int glow;
     private int slab;
     private int water;
+    private int sides;
     private int glass;
     private boolean corner;
 
@@ -39,6 +41,20 @@ public final class TerrainAudit {
     }
 
     public static void inspect(RenderSectionRegion region, SectionCompiler.Results result) {
+        inspect(region, (audit, sample) -> result.renderedLayers.forEach((layer, mesh) -> {
+            int faces = mesh.drawState().vertexCount() / 4;
+            var data = mesh.vertexBuffer().asReadOnlyBuffer().slice().order(ByteOrder.nativeOrder());
+            for (int i = 0; i < faces; i++) {
+                audit.face(region, sample, layer, data, i * 32, faces * 32);
+            }
+        }));
+    }
+
+    interface Reader {
+        void read(TerrainAudit audit, int sample);
+    }
+
+    static void inspect(BlockGetter region, Reader reader) {
         int sample = phase;
         if (sample != 1 && sample != 4 && sample != 5) {
             return;
@@ -52,19 +68,13 @@ public final class TerrainAudit {
         }
         var audit = new TerrainAudit();
         try {
-            result.renderedLayers.forEach((layer, mesh) -> {
-                int faces = mesh.drawState().vertexCount() / 4;
-                var data = mesh.vertexBuffer().asReadOnlyBuffer().slice().order(ByteOrder.nativeOrder());
-                for (int i = 0; i < faces; i++) {
-                    audit.face(region, sample, layer, data, i * 32, faces * 32);
-                }
-            });
+            reader.read(audit, sample);
             if (sample == 1 && (audit.ironFaces != 6 || audit.directions != 63 || audit.leaves == 0
                     || audit.grass == 0 || audit.glow == 0 || !audit.corner)
-                    || sample == 4 && (audit.slab == 0 || audit.water == 0) || sample == 5 && audit.glass == 0) {
+                    || sample == 4 && (audit.slab == 0 || audit.water == 0 || audit.sides == 0) || sample == 5 && audit.glass == 0) {
                 throw new IllegalStateException("Incomplete fixture iron=" + audit.ironFaces + " mask=" + audit.directions
                         + " leaves=" + audit.leaves + " grass=" + audit.grass + " glow=" + audit.glow + " corner=" + audit.corner
-                        + " slab=" + audit.slab + " water=" + audit.water + " glass=" + audit.glass);
+                        + " slab=" + audit.slab + " water=" + audit.water + " sides=" + audit.sides + " glass=" + audit.glass);
             }
             recordSample(sample);
         } catch (RuntimeException invalid) {
@@ -81,7 +91,6 @@ public final class TerrainAudit {
     }
 
     private void face(RenderSectionRegion region, int sample, ChunkSectionLayer layer, ByteBuffer data, int p, int dictionary) {
-        var table = SceneTelemetry.materials();
         int packed = data.getInt(p);
         int x = coordinate(packed);
         int y = 128 + coordinate(packed >>> 8);
@@ -89,20 +98,32 @@ public final class TerrainAudit {
         if (x < 0 || x > 5 || z < 0 || z > 8 || y < 140 || y > 143) {
             return;
         }
-        int header = data.getInt(p + 24);
+        int quad = dictionary + data.getInt(p + 20) * 128;
+        int plane = -1;
+        for (int axis = 0; axis < 3; axis++) {
+            int q = quad + axis * 4;
+            float value = data.getFloat(q);
+            if (value == data.getFloat(q + 32) && value == data.getFloat(q + 64) && value == data.getFloat(q + 96)) {
+                plane = axis * 2 + (value == 0 ? 0 : 1);
+            }
+        }
+        check(region, sample, layer, new BlockPos(x, y, z), data.getLong(p + 24), plane, data.getInt(p + 8));
+    }
+
+    void check(BlockGetter region, int sample, ChunkSectionLayer layer, BlockPos pos, long tag, int plane, int brightness) {
+        var table = SceneTelemetry.materials();
+        int header = (int) tag;
         int id = header & 0xFFFF;
         int flags = header >>> 16;
-        int ao = data.getInt(p + 28);
+        int ao = (int) (tag >>> 32);
         if (id >= table.entries().size() || flags > 3) {
             throw new IllegalStateException("Invalid material or PBR flags " + header);
         }
         var material = table.entries().get(id);
-        var pos = new BlockPos(x, y, z);
         var state = region.getBlockState(pos);
         boolean fluid = sample == 4 && pos.equals(TARGET) && layer == ChunkSectionLayer.TRANSLUCENT;
-        int quad = dictionary + data.getInt(p + 20) * 128;
         // Only the still surface has a companion. Vertical faces against glass use water_overlay.
-        boolean surface = fluid && horizontal(data, quad);
+        boolean surface = fluid && plane / 2 == 1;
         int expectedFlags = !SceneProbe.PBR ? 0 : state.is(Blocks.IRON_BLOCK) ? 3
                 : state.is(Blocks.GLOWSTONE) ? 2 : surface ? 1 : 0;
         if (flags != expectedFlags) {
@@ -119,6 +140,8 @@ public final class TerrainAudit {
                         && ao == -1, "water", id, ao);
                 if (surface) {
                     water++;
+                } else {
+                    sides++;
                 }
             } else if (sample == 4) {
                 require(layer == ChunkSectionLayer.SOLID && material.archetype() == Archetype.STONE, "slab", id, ao);
@@ -140,16 +163,15 @@ public final class TerrainAudit {
         } else if (state.is(Blocks.IRON_BLOCK)) {
             require(material.archetype() == Archetype.METAL && material.metallic() > 0.9F && ao == -1, "iron", id, ao);
             ironFaces++;
-            for (int axis = 0; axis < 3; axis++) {
-                int q = quad + axis * 4;
-                float plane = data.getFloat(q);
-                if (plane == data.getFloat(q + 32) && plane == data.getFloat(q + 64) && plane == data.getFloat(q + 96)) {
-                    int channel = axis == 0 ? 153 : axis == 2 ? 204 : plane == 0 ? 127 : 255;
-                    int brightness = data.getInt(p + 8);
-                    require(brightness == channel * 0x01010101, "directional " + channel, id, brightness);
-                    directions |= 1 << (axis * 2 + (plane == 0 ? 0 : 1));
-                }
-            }
+            int channel = switch (plane) {
+                case 0, 1 -> 153;
+                case 2 -> 127;
+                case 3 -> 255;
+                case 4, 5 -> 204;
+                default -> throw new IllegalStateException("Iron face is not axial");
+            };
+            require(brightness == channel * 0x01010101, "directional " + channel, id, brightness);
+            directions |= 1 << plane;
         } else if (state.is(Blocks.OAK_LEAVES)) {
             require(material.archetype() == Archetype.FOLIAGE_LEAVES && material.windMode() == Wind.LEAVES
                     && material.windStrength() > 0, "leaves", id, ao);
@@ -162,11 +184,6 @@ public final class TerrainAudit {
             require(material.archetype() == Archetype.EMISSIVE && material.emission() > 0 && ao == -1, "glowstone", id, ao);
             glow++;
         }
-    }
-
-    private static boolean horizontal(ByteBuffer data, int quad) {
-        float y = data.getFloat(quad + 4);
-        return y == data.getFloat(quad + 36) && y == data.getFloat(quad + 68) && y == data.getFloat(quad + 100);
     }
 
     private static void require(boolean valid, String fixture, int id, int packed) {

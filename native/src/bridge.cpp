@@ -25,8 +25,10 @@ static_assert(offsetof(luciora_terrain_scene_desc, normal_atlas) == 40 && offset
 static_assert(offsetof(luciora_terrain_scene_desc, atlas_width) == 56 && offsetof(luciora_terrain_scene_desc, atlas_height) == 60);
 static_assert(offsetof(luciora_terrain_scene_desc, atlas_mip_levels) == 64 && offsetof(luciora_terrain_scene_desc, reserved) == 68);
 static_assert(offsetof(luciora_scene_stats, pbr_atlas_flags) == 156);
-static_assert(sizeof(luciora_terrain_section_desc) == 440 && offsetof(luciora_terrain_section_desc, layers) == 56);
-static_assert(sizeof(luciora_terrain_layer_desc) == 128 && offsetof(luciora_terrain_layer_desc, buckets) == 72);
+static_assert(sizeof(luciora_terrain_section_desc) == 536 && offsetof(luciora_terrain_section_desc, layers) == 56);
+static_assert(sizeof(luciora_terrain_layer_desc) == 160 && offsetof(luciora_terrain_layer_desc, buckets) == 72);
+static_assert(offsetof(luciora_terrain_layer_desc, format) == 128 && offsetof(luciora_terrain_layer_desc, tag_slice) == 136);
+static_assert(offsetof(luciora_scene_frame_desc, terrain_upload_phase) == 28);
 static_assert(sizeof(luciora_buffer_slice) == 24 && offsetof(luciora_buffer_slice, byte_size) == 16);
 static_assert(sizeof(luciora_semantic_draw_desc) == 328 && offsetof(luciora_semantic_draw_desc, vertex_slice) == 32 &&
               offsetof(luciora_semantic_draw_desc, world_rel_matrix) == 136 && offsetof(luciora_semantic_draw_desc, glint_alpha) == 280);

@@ -177,28 +177,45 @@ bool SceneSink::VisitSlice(luciora_resource_id id, uint64_t offset, uint64_t siz
 
 bool SceneSink::ValidateLayer(const luciora_terrain_layer_desc& layer, uint32_t mask, luciora_scene_stats& next) noexcept {
     const uint64_t faces = layer.face_count;
-    const uint64_t headers = faces * 32;
-    if (!faces || faces * 6 != layer.index_count || layer.byte_offset % 16 != 0 ||
-        layer.byte_size <= headers || (layer.byte_size - headers) % 128 != 0 ||
-        (layer.byte_size - headers) / 128 > faces ||
-        !VisitSlice(layer.heap_resource_id, layer.byte_offset, layer.byte_size, next) ||
-        layer.face_texel_offset != layer.byte_offset / 16 ||
-        layer.baked_texel_offset != (layer.byte_offset + headers) / 16) return false;
-
-    if (layer.layer == LUCIORA_TRANSLUCENT) {
-        const uint64_t indices = layer.index_count;
-        if ((layer.index_byte_size != indices * 2 && layer.index_byte_size != indices * 4) ||
-            layer.index_byte_offset % (layer.index_byte_size / indices) != 0 ||
-            !VisitSlice(layer.index_resource_id, layer.index_byte_offset, layer.index_byte_size, next)) return false;
-        ++next.translucent_sections;
-    } else if (layer.index_resource_id || layer.index_byte_offset || layer.index_byte_size) {
-        return false;
+    const uint64_t indices = layer.index_count;
+    const bool compact = layer.format == LUCIORA_TERRAIN_SODIUM_COMPACT;
+    if (!faces || layer.reserved || !VisitSlice(layer.heap_resource_id, layer.byte_offset, layer.byte_size, next)) return false;
+    const auto& tags = layer.tag_slice;
+    if (compact) {
+        if (layer.byte_offset % 20 || layer.byte_size != faces * 80 || layer.face_texel_offset || layer.baked_texel_offset ||
+            tags.byte_offset % 8 || tags.byte_size != faces * 8 || !VisitSlice(tags.resource_id, tags.byte_offset, tags.byte_size, next)) return false;
+    } else {
+        const uint64_t headers = faces * 32;
+        if (layer.format != LUCIORA_TERRAIN_VANILLA_PACKED || !Empty(tags) || layer.byte_offset % 16 ||
+            layer.byte_size <= headers || (layer.byte_size - headers) % 128 || (layer.byte_size - headers) / 128 > faces ||
+            layer.face_texel_offset != layer.byte_offset / 16 || layer.baked_texel_offset != (layer.byte_offset + headers) / 16) return false;
     }
 
+    const luciora_buffer_slice index{layer.index_resource_id, layer.index_byte_offset, layer.index_byte_size};
+    const bool translucent = layer.layer == LUCIORA_TRANSLUCENT;
+    if ((!compact || Empty(index)) && indices != faces * 6) return false;
+    if (!Empty(index)) {
+        if (!translucent || !indices || indices % 6 || (index.byte_size != indices * 2 && index.byte_size != indices * 4) ||
+            index.byte_offset % (index.byte_size / indices) || !VisitSlice(index.resource_id, index.byte_offset, index.byte_size, next)) return false;
+    } else if (!compact && translucent) {
+        return false;
+    }
+    if (translucent) ++next.translucent_sections;
+
+    // Compact slots may be permuted. Disjoint subranges of [0, faces) with total length faces form a partition.
     uint64_t cursor = 0;
     for (unsigned i = 0; i < LUCIORA_BUCKET_COUNT; ++i) {
         const auto& bucket = layer.buckets[i];
-        if (bucket.start_quad != cursor || (layer.layer != LUCIORA_SOLID && i != 6 && bucket.quad_count)) return false;
+        if (compact) {
+            const uint64_t end = uint64_t{bucket.start_quad} + bucket.quad_count;
+            if (end > faces || (!bucket.quad_count && bucket.start_quad)) return false;
+            for (unsigned j = 0; j < i && bucket.quad_count; ++j) {
+                const auto& other = layer.buckets[j];
+                if (other.start_quad < end && uint64_t{other.start_quad} + other.quad_count > bucket.start_quad) return false;
+            }
+        } else if (bucket.start_quad != cursor || (layer.layer != LUCIORA_SOLID && i != 6 && bucket.quad_count)) {
+            return false;
+        }
         cursor += bucket.quad_count;
         if (!(mask & (1u << i))) next.culled_faces += bucket.quad_count;
     }
@@ -372,7 +389,8 @@ luciora_status SceneSink::Submit(const luciora_scene_frame_desc* frame) noexcept
                      v.fog_distances[0], v.fog_distances[1], v.fog_distances[2], v.fog_distances[3], v.partial_tick, v.use_improved_transparency);
         return Reject("invalid view");
     }
-    if (frame->pre_world_uploads != 1 || frame->world_extracted != 1 || frame->post_world_terrain_upload_after_world != 1 ||
+    if (frame->pre_world_uploads != 1 || frame->world_extracted != 1 ||
+        (frame->terrain_upload_phase != LUCIORA_TERRAIN_UPLOAD_POST_WORLD && frame->terrain_upload_phase != LUCIORA_TERRAIN_UPLOAD_PRE_WORLD) ||
         (_stats.accepted_frames && (frame->frame_index <= _stats.frame_index || frame->world_epoch < _stats.world_epoch))) {
         return Reject("invalid frame order");
     }

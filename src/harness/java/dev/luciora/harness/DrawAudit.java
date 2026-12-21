@@ -64,10 +64,14 @@ public final class DrawAudit {
         MANAGED.clear();
     }
 
+    private static boolean terrain(FrontendRenderPipeline pipeline) {
+        return pipeline.uniformIndices().containsKey("TerrainVertexBuffer") || pipeline.uniformIndices().containsKey("u_SectionTimeInfo");
+    }
+
     public static void indexed(FrontendRenderPipeline pipeline, Map<String, Object> uniforms, int count, int instances) {
         var pass = pipeline.subpass();
         if (projection != null && pass != RenderPassLayouts.OIT_ACCUMULATE_SUBPASS && pass != RenderPassLayouts.OIT_TRANSMITTANCE_SUBPASS
-                && !pipeline.uniformIndices().containsKey("TerrainVertexBuffer") && MANAGED.contains(pipeline)
+                && !terrain(pipeline) && MANAGED.contains(pipeline)
                 && (hand || projection.equals(uniforms.get("Projection")))) {
             if (count % 6 != 0 || instances != 1) {
                 throw new IllegalStateException("Unexpected semantic topology " + count + " x " + instances);
@@ -79,7 +83,7 @@ public final class DrawAudit {
     }
 
     public static void draw(FrontendRenderPipeline pipeline, Map<String, Object> uniforms) {
-        if (projection == null || pipeline.uniformIndices().containsKey("TerrainVertexBuffer")) {
+        if (projection == null || terrain(pipeline)) {
             return;
         }
         raw++;

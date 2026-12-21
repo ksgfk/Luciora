@@ -17,7 +17,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Pseudo
 @Mixin(value = {ItemFeatureRenderer.class, BlockModelFeatureRenderer.class, MovingBlockFeatureRenderer.class},
         targets = {"net.fabricmc.fabric.impl.client.indigo.renderer.render.ExtendedBlockModelFeatureRenderer",
-                "net.fabricmc.fabric.impl.client.indigo.renderer.render.ExtendedItemFeatureRenderer"})
+                "net.fabricmc.fabric.impl.client.indigo.renderer.render.ExtendedItemFeatureRenderer",
+                "net.caffeinemc.mods.sodium.client.render.frapi.render.ExtendedBlockModelFeatureRenderer",
+                "net.caffeinemc.mods.sodium.client.render.frapi.render.ExtendedItemFeatureRenderer"})
 abstract class AtlasFeatureMixin {
     // The first iterator visits submits in their final sorted order, before any builder is acquired.
     @ModifyExpressionValue(method = "buildGroup", at = @At(value = "INVOKE",

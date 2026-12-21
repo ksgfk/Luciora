@@ -17,11 +17,23 @@
         <disallow pkg="dev.luciora.harness"/>
         <disallow pkg="net.minecraft"/>
         <disallow pkg="com.mojang.renderpearl"/>
+        <disallow pkg="net.caffeinemc"/>
+    </subpackage>
+
+    <subpackage name="harness">
+        <disallow pkg="dev.luciora.client"/>
+        <disallow pkg="dev.luciora.bridge"/>
     </subpackage>
 
     <!-- client: production mod must not depend on development harness -->
     <subpackage name="client" strategyOnMismatch="allowed">
         <disallow pkg="dev.luciora.harness"/>
+        <disallow pkg="org.spongepowered.asm.mixin"/>
+        <disallow pkg="com.llamalad7.mixinextras"/>
+        <subpackage name="mixin">
+            <allow pkg="org.spongepowered.asm.mixin"/>
+            <allow pkg="com.llamalad7.mixinextras"/>
+        </subpackage>
         <subpackage name="renderpearl">
             <disallow pkg="dev.luciora.client.terrain"/>
             <disallow pkg="dev.luciora.client.world"/>

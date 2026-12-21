@@ -22,6 +22,7 @@ public final class NativeSceneSink implements AutoCloseable {
     private final MemorySegment mesh = arena.allocate(MESH_SIZE, 8);
     private final MemorySegment handle;
 
+    /** Heap counts include side streams. Culled faces count directional buckets across all layers. */
     public record Stats(int sections, long frame, long epoch, long accepted, long errors, long faces,
                         long solid, long culled, int heaps, int visibleMask, int compact, int translucent, DrawStats draws,
                         QuadStats quads, int materialCount, int taggedSemanticDraws, int taggedRigidInstances, int pbrAtlasFlags) {

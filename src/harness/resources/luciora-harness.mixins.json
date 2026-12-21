@@ -1,8 +1,20 @@
 {
   "required": true,
+  "plugin": "dev.luciora.harness.mixin.TerrainPlugin",
   "package": "dev.luciora.harness.mixin",
   "compatibilityLevel": "JAVA_25",
   "mixins": [],
-  "client": ["TerrainAuditMixin", "SectionAuditMixin", "FrameAuditMixin", "DrawAuditMixin", "PipelineAuditMixin",
-             "AtlasDeviceMixin", "AtlasUploadMixin"]
+  "client": [
+    "SodiumStorageAccessor",
+    "SodiumSectionAuditMixin",
+    "SodiumTerrainAuditMixin",
+    "SodiumRendererAccessor",
+    "TerrainAuditMixin",
+    "SectionAuditMixin",
+    "FrameAuditMixin",
+    "DrawAuditMixin",
+    "PipelineAuditMixin",
+    "AtlasDeviceMixin",
+    "AtlasUploadMixin"
+  ]
 }

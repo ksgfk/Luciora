@@ -19,6 +19,7 @@ import dev.luciora.diagnostics.SurfaceMaterial.Translucency;
 import dev.luciora.diagnostics.SurfaceMaterial.Wind;
 
 import dev.luciora.bridge.DrawWriter.Command;
+import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
 import dev.luciora.bridge.DrawWriter.Material;
 import dev.luciora.bridge.DrawWriter.Raster;
 import dev.luciora.bridge.DrawWriter.Slice;
@@ -35,7 +36,7 @@ final class NativeIntegrationTest {
     private static final int SECTION = TERRAIN + SceneFrameWriter.TERRAIN_SIZE;
     private static final SceneFrameWriter.Atlases ATLAS = new SceneFrameWriter.Atlases(1, 0, 0, 1024, 512, 5);
     private static final int SOLID = SECTION + 56;
-    private static final int TRANSLUCENT = SOLID + 128;
+    private static final int TRANSLUCENT = SOLID + SceneFrameWriter.LAYER_SIZE;
     private final SceneFrameWriter writer = new SceneFrameWriter();
     private NativeBindings bindings;
     private NativeSceneSink sink;
@@ -65,7 +66,84 @@ final class NativeIntegrationTest {
         writer.layer(0, 3, 32, 352, 0, 0, 0, 7, 42, new int[]{0, 1, 1, 1, 2, 1, 3, 1, 4, 1, 5, 1, 6, 1});
         writer.layer(2, 4, 0, 160, 5, 8, 12, 1, 6, new int[]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
         writer.worldExtracted();
-        writer.postWorldUpload();
+        writer.terrainUpload(TerrainUploadPhase.POST_WORLD);
+    }
+
+    private static final int COMPACT_TRANSLUCENT = SOLID + 2 * SceneFrameWriter.LAYER_SIZE;
+
+    private void compact(long frame, int indexCount, int stride) {
+        writer.begin(frame, 3, 1, ATLAS, 2);
+        writer.view(new float[48], 20, 20, 20, 0, 0, 0, new float[8], 0.5F, false);
+        writer.terrainUpload(TerrainUploadPhase.PRE_WORLD);
+        writer.section(0, 0, 0, 1000, new float[]{0, 0, 0, 16, 1, 16});
+        int[] reordered = {5, 1, 0, 1, 6, 1, 3, 1, 1, 1, 2, 1, 4, 1};
+        for (int layer = 0; layer < 3; layer++) {
+            int indices = layer == 2 ? indexCount : 42;
+            Slice index = layer == 2 && stride != 0 ? new Slice(8, 4, indices * (long) stride) : Slice.EMPTY;
+            writer.compactLayer(layer, new Slice(6, 20 + 560L * layer, 560), index,
+                    new Slice(7, 8 + layer * 56L, 56), 7, indices, reordered);
+        }
+        writer.worldExtracted();
+    }
+
+    private void compactResources() {
+        sink.registerBuffer(6, 1700);
+        sink.registerBuffer(7, 176);
+        sink.registerBuffer(8, 256);
+    }
+
+    @Test
+    void acceptsReorderedCompactLayersWithSequentialSharedAndSplitIndices() {
+        compactResources();
+        int frame = 0;
+        for (int[] test : new int[][]{{42, 0}, {42, 4}, {36, 4}, {48, 2}}) {
+            compact(++frame, test[0], test[1]);
+            sink.submit(writer);
+            var stats = sink.stats();
+            assertEquals(test[1] == 0 ? 2 : 3, stats.heaps());
+            assertEquals(1, stats.translucent());
+            assertEquals(21, stats.faces());
+            assertEquals(7, stats.solid());
+            assertEquals(9, stats.culled());
+        }
+        // Reuse the packet for vanilla without retaining a tag pointer or a compact format.
+        frame(5, 0, 0, 0);
+        sink.submit(writer);
+        assertEquals(5, sink.stats().accepted());
+    }
+
+    @Test
+    void rejectsInvalidCompactSlicesPartitionsAndPhases() {
+        compactResources();
+        int last = COMPACT_TRANSLUCENT;
+        for (int[] change : new int[][]{
+                {28, 0}, {28, 3}, {SOLID + 128, 2}, {SOLID + 132, 1}, {SOLID + 56, 0},
+                {SOLID + 16, 16}, {last + 16, 1160}, {SOLID + 24, 540}, {SOLID + 64, 1}, {SOLID + 68, 14},
+                {SOLID + 136, 0}, {SOLID + 136, 1}, {SOLID + 144, 4}, {last + 144, 128}, {SOLID + 152, 48},
+                {SOLID + 72, 4}, {SOLID + 76, 0}, {SOLID + 84, 0}, {SOLID + 88, 7},
+                {SOLID + 60, 36}, {last + 60, 0}, {last + 60, 35}, {last + 40, 2}, {last + 40, 116},
+                {last + 48, 140}, {last + 32, 0}, {last + 32, 1}}) {
+            compact(1, 36, 4);
+            writer.packet().set(JAVA_INT, change[0], change[1]);
+            assertThrows(IllegalStateException.class, () -> sink.submit(writer), "offset " + change[0]);
+        }
+        compact(1, 35, 4);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        compact(1, 36, 0);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        compact(1, 42, 0);
+        new Slice(8, 0, 84).put(writer.packet(), SOLID + 32);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        compact(1, 42, 0);
+        Slice.EMPTY.put(writer.packet(), SOLID + 136);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        frame(1, 0, 0, 0);
+        new Slice(7, 0, 56).put(writer.packet(), SOLID + 136);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        frame(1, 0, 0, 0);
+        Slice.EMPTY.put(writer.packet(), TRANSLUCENT + 32);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        assertEquals(0, sink.stats().accepted());
     }
 
     @Test
@@ -109,7 +187,7 @@ final class NativeIntegrationTest {
     void rejectsOutOfBoundsOverflowAndWrongResourceKinds() {
         for (long[] change : new long[][]{{SOLID + 16, 48}, {SOLID + 16, -16}, {SOLID + 8, 2},
                 {TRANSLUCENT + 40, 10}, {TRANSLUCENT + 48, 11}, {TRANSLUCENT + 32, 0},
-                {TERRAIN + 8, 3}, {TERRAIN + 16, 0}, {TERRAIN + 32, 439}}) {
+                {TERRAIN + 8, 3}, {TERRAIN + 16, 0}, {TERRAIN + 32, SceneFrameWriter.SECTION_SIZE - 1}}) {
             frame(1, 0, 0, 0);
             writer.packet().set(JAVA_LONG, change[0], change[1]);
             assertThrows(IllegalStateException.class, () -> sink.submit(writer));
@@ -127,7 +205,7 @@ final class NativeIntegrationTest {
             writer.begin(++index, 1, 0, atlas, 2);
             writer.view(new float[48], 0, 0, 0, 0, 0, 0, new float[8], 0, false);
             writer.worldExtracted();
-            writer.postWorldUpload();
+            writer.terrainUpload(TerrainUploadPhase.POST_WORLD);
             var packet = writer.packet();
             assertEquals(atlas.normal(), packet.get(JAVA_LONG, TERRAIN + 40));
             assertEquals(atlas.specular(), packet.get(JAVA_LONG, TERRAIN + 48));
@@ -180,7 +258,7 @@ final class NativeIntegrationTest {
         }
         assertThrows(IllegalStateException.class, () -> writer.section(0, 0, 0, 0, new float[6]));
         writer.worldExtracted();
-        writer.postWorldUpload();
+        writer.terrainUpload(TerrainUploadPhase.POST_WORLD);
         sink.submit(writer);
         assertEquals(1, sink.stats().heaps());
         assertEquals(80, sink.stats().sections());
@@ -188,7 +266,7 @@ final class NativeIntegrationTest {
         writer.begin(2, 5, 0, ATLAS, 2);
         writer.view(new float[48], 0, 0, 0, 0, 0, 0, new float[8], 0, false);
         writer.worldExtracted();
-        writer.postWorldUpload();
+        writer.terrainUpload(TerrainUploadPhase.POST_WORLD);
         sink.submit(writer);
         assertEquals(0, sink.stats().heaps());
         assertEquals(0, sink.stats().sections());
@@ -215,7 +293,7 @@ final class NativeIntegrationTest {
             draws.endOpaque(0b1010);
         }
         writer.worldExtracted();
-        writer.postWorldUpload();
+        writer.terrainUpload(TerrainUploadPhase.POST_WORLD);
     }
 
     @Test
@@ -234,7 +312,7 @@ final class NativeIntegrationTest {
             draws.endOpaque(0);
         }
         writer.worldExtracted();
-        writer.postWorldUpload();
+        writer.terrainUpload(TerrainUploadPhase.POST_WORLD);
         assertThrows(IllegalStateException.class, () -> sink.submit(writer));
         writer.viewModel(new float[16]);
         writer.packet().set(JAVA_INT, 288, 0);
@@ -384,7 +462,7 @@ final class NativeIntegrationTest {
         draws.instances(model, 0, Slice.EMPTY, 0, 0, DrawWriter.RIGID_INSTANCES, count, box);
         draws.instances(debris, 1, Slice.EMPTY, 0, 0, DrawWriter.PARTICLE_INSTANCES, count, box);
         writer.worldExtracted();
-        writer.postWorldUpload();
+        writer.terrainUpload(TerrainUploadPhase.POST_WORLD);
     }
 
     private static SurfaceMaterial material(float roughness, float reactive) {
@@ -460,7 +538,7 @@ final class NativeIntegrationTest {
 
     @Test
     void verifiesV7LayoutsGrowthAndMeshLifetime() {
-        assertEquals(7, NativeBindings.ABI_VERSION);
+        assertEquals(8, NativeBindings.ABI_VERSION);
         assertEquals(72, SceneFrameWriter.TERRAIN_SIZE);
         assertEquals(56, NativeSceneSink.MESH_SIZE);
         assertEquals(32, NativeSceneSink.RIGID_VERTEX_SIZE);
@@ -512,7 +590,7 @@ final class NativeIntegrationTest {
         draws.instances(surface, 1, sorted, 2, 4, DrawWriter.RIGID_INSTANCES, 1, box);
         draws.vertices(surface, 1, vertex, sorted, 2, 8, 4);
         writer.worldExtracted();
-        writer.postWorldUpload();
+        writer.terrainUpload(TerrainUploadPhase.POST_WORLD);
         var stream = array(writer.packet(), 376, 3L * DrawWriter.SEMANTIC_SIZE);
         long offset = DrawWriter.SEMANTIC_SIZE + 324;
         stream.set(JAVA_INT, offset, 12);

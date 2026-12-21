@@ -9,6 +9,7 @@ import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import dev.luciora.bridge.NativeBindings;
 import dev.luciora.bridge.NativePlatform;
 import dev.luciora.bridge.NativeSceneSink;
+import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
 import dev.luciora.client.terrain.WorldGuard;
 import dev.luciora.client.world.DrawCapture;
 import dev.luciora.client.world.ModelCapture;
@@ -93,9 +94,9 @@ public final class SceneResources {
         });
     }
 
-    public static void terrainUpload() {
-        if (GUARD.upload()) {
-            WorldScene.WRITER.postWorldUpload();
+    public static void terrainUpload(TerrainUploadPhase phase) {
+        if (GUARD.upload(phase)) {
+            WorldScene.WRITER.terrainUpload(phase);
         }
     }
 

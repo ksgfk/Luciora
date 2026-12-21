@@ -2,23 +2,23 @@ package dev.luciora.client;
 
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import dev.luciora.bridge.SceneFrameWriter;
+import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
 import dev.luciora.client.material.PbrAtlases;
-import dev.luciora.client.mixin.terrain.RenderSectionAccessor;
-import dev.luciora.client.terrain.SectionGeometry;
+import dev.luciora.client.terrain.TerrainSource;
 import dev.luciora.client.world.DrawCapture;
 import dev.luciora.client.world.ModelCapture;
 import dev.luciora.diagnostics.LucioraDiagnostics;
-import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import org.joml.Matrix4f;
 
 public final class WorldScene {
     static final SceneFrameWriter WRITER = new SceneFrameWriter();
-    private static final ChunkSectionLayer[] LAYERS = ChunkSectionLayer.values();
+    private static final TerrainSource TERRAIN = TerrainSource.current();
     private static final Matrix4f INVERSE = new Matrix4f();
     private static final float[] MATRICES = new float[48];
     private static final float[] FOG = new float[8];
+    private static CameraRenderState pending;
     private static GpuBufferSlice worldProjection;
     private static boolean active;
     private static boolean ready;
@@ -30,6 +30,7 @@ public final class WorldScene {
     }
 
     public static void reset() {
+        pending = null;
         epoch++;
         ModelCapture.reset();
         ready = false;
@@ -54,7 +55,8 @@ public final class WorldScene {
             LucioraDiagnostics.info("Camera projection initialized after " + warmup + " warmup frames");
         }
         ready = true;
-        SceneResources.GUARD.begin();
+        pending = camera;
+        SceneResources.GUARD.begin(TERRAIN.uploadPhase());
         // Vanilla prepares and uploads model groups before extractSectionDrawGroups.
         ModelCapture.begin();
         return true;
@@ -103,40 +105,21 @@ public final class WorldScene {
                 fraction(camera.pos.z, z), FOG, camera.cameraEntityPartialTicks, improved);
     }
 
-    /** Called within vanilla's dispatcher lock, after repositioning and before either draw path. */
-    public static void extract(LevelRenderer renderer, CameraRenderState camera, boolean improved, long lightmap) {
-        var visible = renderer.visibleSections();
-        WRITER.begin(++frame, epoch, visible.size(), PbrAtlases.descriptor(), lightmap);
-        view(camera, improved);
-        for (int i = 0; i < visible.size(); i++) {
-            var section = visible.get(i);
-            var mesh = section.getSectionMesh();
-            if (!(mesh instanceof SectionGeometry.Carrier carrier) || carrier.luciora$geometry() == null) {
-                continue;
-            }
-            SectionGeometry geometry = carrier.luciora$geometry();
-            boolean started = false;
-            for (var layer : LAYERS) {
-                var resident = geometry.resident(layer);
-                if (resident == null) {
-                    continue;
-                }
-                var info = resident.layer();
-                var slice = resident.slice();
-                if (!started) {
-                    var origin = section.getRenderOrigin();
-                    WRITER.section(origin.getX(), origin.getY(), origin.getZ(),
-                            ((RenderSectionAccessor) section).luciora$uploadedTime(), geometry.bounds());
-                    started = true;
-                }
-                if (resident.indexId() != 0) {
-                    SceneResources.GUARD.reference(slice.indexBuffer(), slice.indexBufferOffset(), resident.indexBytes());
-                }
-                SceneResources.GUARD.reference(slice.vertexBuffer(), slice.vertexBufferOffset(), info.bytes());
-                WRITER.layer(layer.ordinal(), resident.vertexId(), slice.vertexBufferOffset(), info.bytes(),
-                        resident.indexId(), slice.indexBufferOffset(), resident.indexBytes(), info.faces(), resident.indices(), info.ranges());
-            }
+    public static void extract() {
+        if (pending == null) {
+            return;
         }
+        var camera = pending;
+        pending = null;
+        var client = Minecraft.getInstance();
+        var renderer = client.levelRenderer;
+        var game = client.gameRenderer;
+        WRITER.begin(++frame, epoch, TERRAIN.capacity(renderer), PbrAtlases.descriptor(), SceneResources.id(game.lightmap().texture()));
+        if (TERRAIN.uploadPhase() == TerrainUploadPhase.PRE_WORLD) {
+            SceneResources.terrainUpload(TerrainUploadPhase.PRE_WORLD);
+        }
+        view(camera, game.useImprovedTransparency());
+        TERRAIN.extract(renderer, WRITER);
         SceneResources.GUARD.extracted();
         active = true;
         DrawCapture.begin(WRITER, camera.viewRotationMatrix, INVERSE, worldProjection);

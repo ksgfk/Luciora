@@ -21,24 +21,18 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(LevelRenderer.class)
 abstract class LevelRendererMixin {
     @Shadow @Final private GameRenderer gameRenderer;
-    @Unique private CameraRenderState luciora$camera;
     @Unique private boolean luciora$active;
 
     @Inject(method = "render", at = @At("HEAD"))
     private void luciora$begin(GraphicsResourceAllocator allocator, boolean outline, CameraRenderState camera,
                                GpuBufferSlice fog, boolean depth, CallbackInfo ci) {
         luciora$active = WorldScene.begin(camera, gameRenderer.mainCamera().getFov());
-        luciora$camera = luciora$active ? camera : null;
     }
 
     @Inject(method = "extractSectionDrawGroups", at = @At(value = "FIELD", ordinal = 0,
             target = "Lnet/minecraft/client/renderer/LevelRenderer;visibleSections:Lit/unimi/dsi/fastutil/objects/ObjectArrayList;"))
     private void luciora$world(CallbackInfoReturnable<Integer> ci) {
-        if (luciora$camera != null) {
-            WorldScene.extract((LevelRenderer) (Object) this, luciora$camera, gameRenderer.useImprovedTransparency(),
-                    SceneResources.id(gameRenderer.lightmap().texture()));
-            luciora$camera = null;
-        }
+        WorldScene.extract();
     }
 
     @Inject(method = "render", at = @At(value = "INVOKE",

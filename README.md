@@ -4,15 +4,18 @@
 
 # Luciora
 
-Luciora 是 Minecraft 26.4 的 Fabric 客户端模组。游戏继续使用原版 RenderPearl 后端。Java 25 在区块构网时将材质 ID 与四角体素 AO 写到面头的最后 8 字节，原地重排 SOLID 面头并计算各层共用的紧凑包围盒。原版继续负责上传和绘制。可选的 C++20 接收器通过 FFM 同步校验场景元数据，无需图形设备。
+Luciora 是 Minecraft 26.4 的 Fabric 客户端模组。游戏继续使用 RenderPearl 后端，由原版或可选的 Sodium 0.9.4 负责地形上传和绘制。Java 25 为两种来源提取逐面材质、PBR 标志、纯体素 AO、朝向分桶和区段紧凑包围盒。可选的 C++20 接收器通过 FFM 同步校验场景元数据，无需图形设备。
 
 ## 构建与启动
 
 先准备 JDK 25、Python 3 和 Gradle/Loom 所需的本地缓存。Native 构建另需 CMake 3.25+、Ninja 和 C++20 编译器。Windows x86-64 支持 clang-cl 和 MSVC，Linux x86-64 支持 GCC 和 Clang。按需复制 `local.properties.example` 到本机的 `local.properties`，通过 `lucioraNativeToolchain` 选择编译器。
 
+首次在已有 Gradle/Loom 缓存的机器上运行一次 `resolveOptionalMods`。它从 Modrinth 获取 Fabric 版 `mc26.4-0.9.4-fabric`，核对 [build.gradle](build.gradle) 固定的 SHA-512。编译两套适配器都需要这份缓存。之后离线构建，默认的测试和游戏运行类路径不含 Sodium。只有显式传入 `-Dluciora.harness.sodium=true` 才向四个客户端运行任务添加这个模组。发布包仅声明可选依赖，不内嵌 Sodium。
+
 ```powershell
+.\gradlew.bat resolveOptionalMods
 .\gradlew.bat --offline check
-.\gradlew.bat --offline nativeTestDebug
+.\gradlew.bat --offline nativeTestDebug nativeTestRelease
 .\gradlew.bat --offline runClient
 .\gradlew.bat --offline runClientNative
 .\gradlew.bat --offline packageNativeMod verifyNativePackage
@@ -22,14 +25,23 @@ Linux 使用 `./gradlew`。`runClient` 可以独立运行 Java 提取器。`runC
 
 ## 场景契约
 
-[ABI v7](native/include/luciora/bridge.h) 使用进程内的 64 位资源 ID。0 表示空引用。刚体网格有独立的 32 位 ID。单个接收器顺序处理注册、注销和帧提交。描述符及其嵌套指针只在提交期间有效。FFM 写入器复用可扩展的内存段，传递场景元数据和推送常量。绘制所用的顶点、索引、间接命令与 UBO 仍由原版持有。
+[ABI v8](native/include/luciora/bridge.h) 使用进程内的 64 位资源 ID。0 表示空引用。刚体网格有独立的 32 位 ID。单个接收器顺序处理注册、注销和帧提交。描述符及其嵌套指针只在提交期间有效。FFM 写入器复用可扩展的内存段，传递场景元数据和推送常量。绘制所用的顶点、索引、间接命令与 UBO 仍由原版持有。
 
 C 函数和类型使用 `luciora_` 前缀，如 `luciora_submit_scene_frame` 和 `luciora_scene_frame_desc`。宏和枚举常量使用 `LUCIORA_` 前缀，如 `LUCIORA_STATUS_OK`。原生库只导出全名符号，升级时请同时更新 Java 绑定与原生库。
 
-- 新相机首次更新前，FOV 为零且投影非有限的预热帧会被记录，从相机就绪后开始提交。世界渲染入口开始记录时序。两条原版地形绘制路径共用 `extractSectionDrawGroups`。提取器在上传回调中记录当前物理 Heap、偏移和有效数据长度，在释放时撤销记录。每帧在原版分配锁内读取可见网格的驻留信息。
-- MC 26.4 先执行世界帧图，再上传地形，最后绘制第一人称手持物。守卫在世界帧图结束时解除地形区间保护，在首次地形上传入口记录时间标记，继续保护双轨绘制的缓冲切片。手持域结束后，`GameRenderer.renderLevel` 每帧同步提交一次。原版顺序索引缓冲可能在半透明准备阶段扩容，黑盒轨在封包时解析当前缓冲和索引步长。
-- 统计中的 Heap 数只包含本帧引用的物理缓冲。紧凑区段指至少一个轴的跨度小于 16。剔除比例为按相机方位可排除的 SOLID 面数除以该层总面数，原版仍然绘制全部桶。非轴对齐和退化面归入 Other。CUTOUT 和 TRANSLUCENT 保持原始顺序。
-- 32 字节面头的 `b.z`（+24）低 16 位保存材质 ID，高 16 位按 Sprite 保存 PBR 标志，位 0 为法线、位 1 为高光。`b.w`（+28）按顶点顺序保存四个 UNORM8 体素 AO 值，默认 `0xFFFF_FFFF`。平滑光照从 `QuadInstance` 乘方向光前读取，平面光与流体面保持全亮。Fabric 直发面按当前维度和面的方向光系数还原。原版 `a.z`（+8）保持不变。含水方块的流体面在独立作用域中绑定流体材质。
+新相机首次更新前，FOV 为零且投影非有限的预热帧会被记录，从相机就绪后开始提交。世界渲染入口开始记录时序。Fabric Loader 检测到 Sodium 后，客户端和 Harness 各自切换地形 Mixin，两条路径共用 SpriteLoader 和 TextureAtlas 的伴生图集逻辑。手持域结束后，`GameRenderer.renderLevel` 每帧同步提交一次。
+
+| 地形来源 | 上传相位 `terrain_upload_phase` | 提取点与保护区间 |
+| --- | --- | --- |
+| 原版 | 1（POST_WORLD） | 在 `extractSectionDrawGroups` 的分配锁内读取可见网格。世界帧图结束时解除地形保护，首次上传时记录相位。绘制切片保护到提交前。 |
+| Sodium | 2（PRE_WORLD） | 在 `prepareChunkRendering` 返回时确认上传完成，遍历当帧 `SortedRenderLists`。几何、索引、标签和绘制切片一直保护到帧结束。 |
+
+`luciora_terrain_layer_desc` 占 160 字节。两种格式的朝向桶都按 +X、−X、+Y、−Y、+Z、−Z、Other 编号。统计中的 Heap 数按本帧实际引用的几何、索引和标签物理缓冲去重。紧凑区段指至少一个轴的跨度小于 16。`culled_faces` 汇总所有层中按相机方位可排除的面，诊断中的比例以 `face_count` 为分母。统计不改变游戏绘制。
+
+- `VANILLA_PACKED` 使用 16 字节对齐的两跳布局，每面一个 32 字节面头，后接共享的 128 字节烘焙四边形。SOLID 原地按桶号连续排列，其他层保持顺序并归入 Other。只有 TRANSLUCENT 带索引，`tag_slice` 必须为空。
+- `SODIUM_COMPACT` 保持每面 4 个 20 字节顶点和原始方向暗化。两个纹素偏移为零。非空桶可按任意顺序紧密覆盖几何区间，空桶起点为零。顺序绘制不带索引切片。半透明共享索引按区段用量取范围，局部索引按实际分配长度取范围，允许 BSP 切分后索引数与面数的六倍不同。
+- 每个 Region 的每个渲染层独立持有标签缓冲。`tag_slice` 按 8 字节对齐，每面 8 字节，顺序跟随顶点段合并。混合朝向时按源缓冲顺序拼接，BSP 子面继承父标签并按 `writeToIndex` 更新。段回收与顶点释放同步，扩容时由主存副本重排，Region 销毁时关闭缓冲。
+- 两种格式的标签编码相同。低 32 位对应原版面头的 `b.z`（+24），低 16 位保存材质 ID，高 16 位按 Sprite 保存 PBR 标志，位 0 为法线、位 1 为高光。高 32 位对应 `b.w`（+28），按顶点顺序保存四个 UNORM8 体素 AO，默认 `0xFFFF_FFFF`。构网任务固定材质表与图集快照。平滑光照在乘方向光前采集，平面光、自发光和流体保持全亮。直发面按当前维度的方向光系数还原。原版 `a.z`（+8）保持不变。含水方块的流体面独立绑定流体材质。
 
 ### 材质与覆盖
 
@@ -53,7 +65,7 @@ C 函数和类型使用 `luciora_` 前缀，如 `luciora_submit_scene_frame` 和
 
 `/luciora materials export <namespace>` 按注册表生成 `config/luciora/materials/<namespace>.json`。命名空间支持 Tab 补全，覆盖已有文件需追加 `overwrite`。模板按第一层默认参数归并方块、流体、非方块物品与实体，字符串 `comment` 仅作提示。方块取默认状态，亮度随状态变化时省略 `emission`。
 
-模板在下次编译时作为第四层覆盖生效。编辑后执行 `/luciora materials reload`，聊天栏会显示材质总数。世界已加载且方块状态或流体的材质发生变化时，客户端重编驻留地形区段，更新面头 `b.z`。
+模板在下次编译时作为第四层覆盖生效。编辑后执行 `/luciora materials reload`，聊天栏会显示材质总数。世界已加载且方块状态或流体的材质发生变化时，客户端重编驻留地形区段，更新面头或旁路标签。
 
 ### PBR 伴生图集
 
@@ -103,28 +115,33 @@ C 函数和类型使用 `luciora_` 前缀，如 `luciora_submit_scene_frame` 和
 以下命令按顺序运行。仅显式传入 `-Dluciora.harness.scene=true` 时，测试使用 `runs/scene/saves/LucioraSceneProbe` 专用存档。第一次创建，以后原地复用。探针会改变该测试世界的时间、天气、玩家位置和测试方块，运行完自动退出。普通启动不加载探针。Harness 不进入发布包。
 
 ```powershell
-foreach ($oit in 'false', 'true') {
-    .\gradlew.bat --offline runClientReference "-Dluciora.harness.scene=true" "-Dluciora.harness.oit=$oit"
-    .\gradlew.bat --offline runClientNative "-Dluciora.harness.scene=true" "-Dluciora.harness.oit=$oit"
-    .\gradlew.bat --offline runClientNative "-Dluciora.harness.scene=true" "-Dluciora.harness.oit=$oit" "-Dluciora.harness.pbr=true"
+foreach ($source in 'vanilla', 'sodium') {
+    $mods = @()
+    if ($source -eq 'sodium') { $mods += '-Dluciora.harness.sodium=true' }
+    foreach ($oit in 'false', 'true') {
+        $probe = @('-Dluciora.harness.scene=true', "-Dluciora.harness.oit=$oit") + $mods
+        .\gradlew.bat --offline runClientReference @probe
+        .\gradlew.bat --offline runClientNative @probe
+        .\gradlew.bat --offline runClientNative @probe "-Dluciora.harness.pbr=true"
+    }
+    .\gradlew.bat --offline verifySceneScreenshots @mods "-Dluciora.harness.pbr=true"
+    .\gradlew.bat --offline runClient @mods "-Dluciora.harness.scene=true"
 }
-.\gradlew.bat --offline verifySceneScreenshots "-Dluciora.harness.pbr=true"
-.\gradlew.bat --offline runClient "-Dluciora.harness.scene=true"
 ```
 
 默认模式检查没有分配伴生纹理，两个句柄和标志均为 0。启用 `luciora.harness.pbr` 后，Harness 加载[微型测试包](src/harness/resources/resourcepacks/pbr)，进世界前重载一次资源，检查旧纹理关闭、各 Mip 上传区域、底色、静态写入次数和水面帧序。逐面检查铁块为 3、萤石为 2、静水表面为 1，石头、半砖和玻璃旁的水侧面均为 0。
 
-参考运行只加载 Harness。专用存档会替换主手物品、生成和清理带测试标签的附魔盔甲架。路线覆盖加载、移动、破坏、玻璃、含水台阶、自然地形，以及瞄准箱子时的选框、盔甲流光和手持剑。
+参考运行不加载 Luciora，只加载 Harness 和选定的地形来源。专用存档会替换主手物品、生成和清理带测试标签的附魔盔甲架。路线覆盖加载、移动、破坏、玻璃、含水台阶、自然地形，以及瞄准箱子时的选框、盔甲流光和手持剑。
 
-- 第 1 阶段先等平台区段完成构网，放置石头后确认 SOLID 净增 4 个面再采样。只读解码区段面头，核对悬空铁块六面的方向亮度和纯 AO、接地凹角、树叶、短草与萤石。
+- 第 1 阶段先等平台区段完成构网，放置石头后确认 SOLID 净增 4 个面再采样。只读解码原版区段面头或 Sodium 紧凑顶点与旁路标签，核对悬空铁块六面的方向亮度和纯 AO、接地凹角、树叶、短草与萤石。
 - 第 2 阶段确认面数恢复，按位置和石头精灵 UV 验证破坏粒子。
 - 第 4、5 阶段分别核对同一格石半砖和水面的材质 ID、折射层与染色玻璃的透明表面层。
 - 第 9 阶段验证箱子、附魔胸甲和手持剑的材质，核对箱子的精灵子矩形和盔甲架的全幅 UV，检查静止历史矩阵与流光策略。在两次截图之后移动并旋转盔甲架，检查帧间位移。
 - 第 10 阶段检查铁块和钻石块掉落物、金块展示实体在同一帧中的三个材质 ID。随后清理测试实体。
 
-Harness 在分配锁内独立查询地形切片，并逐帧核对原版前端绘制次数、手持绘制、主投影绑定和 OIT 子阶段。前端按原版着色器族独立统计语义绘制的四边形数，逐帧与 Native 按网格拓扑、粒子数和回退索引数计算的总和比较。
+Harness 在原版分配锁内独立查询地形切片，或逆序遍历 Sodium 可见列表核对区段、物理缓冲和各层面数，并逐帧核对前端非地形绘制次数、手持绘制、主投影绑定和 OIT 子阶段。前端按原版着色器族独立统计语义绘制的四边形数，逐帧与 Native 按网格拓扑、粒子数和回退索引数计算的总和比较。
 
-日志记录各阶段的帧统计，截图写到 `runs/scene/screenshots/`。`verifySceneScreenshots` 比较两种透明度设置各 18 对截图。加上 `-Dluciora.harness.pbr=true` 后还会将 `scene-pbr` 截图和同一组原版参考图比较，共 72 对。最后一个场景的比较区域包含盔甲和剑。RGB 通道平均绝对误差超过 3（8 位）时检查失败。动态粒子、掉落物、生物和光照会随时间变化，抽帧比较无法保证所有帧像素完全相同。
+日志记录各阶段的帧统计，截图写到 `runs/scene/screenshots/`。`verifySceneScreenshots` 比较两种透明度设置各 18 对截图。加上 `-Dluciora.harness.pbr=true` 后还会将 `scene-pbr` 截图和同源参考图比较，每种地形来源共 72 对。Sodium 截图使用 `sodium-reference`、`sodium-scene`、`sodium-scene-pbr` 等独立前缀。最后一个场景的比较区域包含盔甲和剑。RGB 通道平均绝对误差超过 3（8 位）时检查失败。动态粒子、掉落物、生物和光照会随时间变化，抽帧比较无法保证所有帧像素完全相同。
 
 ## 打包
 

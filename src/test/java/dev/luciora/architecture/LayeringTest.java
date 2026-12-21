@@ -1,6 +1,7 @@
 package dev.luciora.architecture;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.io.IOException;
 import java.lang.classfile.ClassFile;
@@ -16,16 +17,21 @@ import org.junit.jupiter.api.Test;
 
 final class LayeringTest {
     @Test
+    void keepsOptionalModsOffTheTestRuntime() {
+        assertNull(getClass().getClassLoader().getResource("net/caffeinemc/mods/sodium/client/render/SodiumWorldRenderer.class"));
+    }
+
+    @Test
     void enforcesCompiledLayerBoundaries() throws Exception {
         Path production = classes(NativeBindings.class);
         check(production.resolve("diagnostics"), List.of("dev/luciora/bridge/", "dev/luciora/client/",
-                "net/minecraft/", "com/mojang/", "net/fabricmc/", "renderpearl/"));
-        check(production.resolve("bridge"), List.of("dev/luciora/client/", "net/minecraft/", "renderpearl/"));
+                "net/minecraft/", "com/mojang/", "net/fabricmc/", "net/caffeinemc/", "renderpearl/"));
+        check(production.resolve("bridge"), List.of("dev/luciora/client/", "net/minecraft/", "net/caffeinemc/", "renderpearl/"));
         check(production, List.of("dev/luciora/harness/"), production.resolve("client/mixin"));
         assertFalse(Files.exists(production.resolve("harness")));
         Path harness = classes(HarnessClient.class);
         assertFalse(Files.exists(harness.resolve("client")));
-        check(harness.resolve("harness"), List.of("dev/luciora/client/", "dev/luciora/bridge/"));
+        check(harness.resolve("harness"), List.of("dev/luciora/client/", "dev/luciora/bridge/"), harness.resolve("harness/mixin"));
     }
 
     private static Path classes(Class<?> type) throws URISyntaxException {

@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <luciora/platform.h>
 
-#define LUCIORA_ABI_VERSION 7u
+#define LUCIORA_ABI_VERSION 8u
 #define LUCIORA_BUCKET_COUNT 7u
 #define LUCIORA_LAYER_COUNT 3u
 
@@ -91,6 +91,15 @@ typedef struct luciora_quad_range {
     uint32_t quad_count;
 } luciora_quad_range;
 
+typedef struct luciora_buffer_slice {
+    luciora_resource_id resource_id;
+    uint64_t byte_offset;
+    uint64_t byte_size;
+} luciora_buffer_slice;
+
+LUCIORA_ENUM(luciora_terrain_format){LUCIORA_TERRAIN_VANILLA_PACKED, LUCIORA_TERRAIN_SODIUM_COMPACT};
+LUCIORA_ENUM(luciora_terrain_upload_phase){LUCIORA_TERRAIN_UPLOAD_POST_WORLD = 1, LUCIORA_TERRAIN_UPLOAD_PRE_WORLD = 2};
+
 typedef struct luciora_terrain_layer_desc {
     uint32_t struct_size;
     luciora_terrain_layer layer;
@@ -105,6 +114,9 @@ typedef struct luciora_terrain_layer_desc {
     uint32_t face_texel_offset;
     uint32_t baked_texel_offset;
     luciora_quad_range buckets[LUCIORA_BUCKET_COUNT];  // +X -X +Y -Y +Z -Z Other. Unsorted layers use Other.
+    luciora_terrain_format format;
+    uint32_t reserved;
+    luciora_buffer_slice tag_slice;  // Compact only. One b.z/b.w pair per quad in physical vertex order.
 } luciora_terrain_layer_desc;
 
 typedef struct luciora_terrain_section_desc {
@@ -142,12 +154,6 @@ LUCIORA_ENUM(luciora_semantic_flags){LUCIORA_SEMANTIC_CULL = 1, LUCIORA_SEMANTIC
 LUCIORA_ENUM(luciora_binding_kind){LUCIORA_UNIFORM_BUFFER, LUCIORA_TEXEL_BUFFER, LUCIORA_SAMPLED_TEXTURE, LUCIORA_SUBPASS_INPUT};
 LUCIORA_ENUM(luciora_blend_mode){LUCIORA_BLEND_NONE, LUCIORA_BLEND_ALPHA, LUCIORA_BLEND_ADDITIVE, LUCIORA_BLEND_OTHER};
 LUCIORA_ENUM(luciora_draw_flags){LUCIORA_INDEXED = 1, LUCIORA_INDIRECT = 2, LUCIORA_SCISSOR = 4};
-
-typedef struct luciora_buffer_slice {
-    luciora_resource_id resource_id;
-    uint64_t byte_offset;
-    uint64_t byte_size;
-} luciora_buffer_slice;
 
 LUCIORA_ENUM(luciora_geometry_kind){LUCIORA_GEOMETRY_VERTEX_SLICE, LUCIORA_GEOMETRY_RIGID_INSTANCES, LUCIORA_GEOMETRY_PARTICLE_INSTANCES};
 
@@ -277,7 +283,7 @@ typedef struct luciora_scene_frame_desc {
     uint64_t frame_index;
     uint64_t world_epoch;
     uint32_t world_extracted;
-    uint32_t post_world_terrain_upload_after_world;
+    luciora_terrain_upload_phase terrain_upload_phase;
     luciora_world_view_desc view;
     uint32_t semantic_draw_count;
     uint32_t opaque_draw_count;
@@ -304,8 +310,8 @@ typedef struct luciora_scene_stats {
     uint64_t validation_errors;
     uint64_t face_count;
     uint64_t solid_faces;
-    uint64_t culled_faces;
-    uint32_t heap_count;           // Unique physical vertex and index buffers referenced this frame.
+    uint64_t culled_faces;         // Back-facing buckets across all layers.
+    uint32_t heap_count;           // Unique physical vertex, tag and index buffers referenced this frame.
     uint32_t visible_bucket_mask;  // Union of the per-section masks for solid layers.
     uint32_t compact_sections;     // At least one extent below 16 blocks.
     uint32_t translucent_sections;

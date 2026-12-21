@@ -19,6 +19,7 @@
     "java": ">=25",
     "fabric-api": ">=${fabric_api_min_version}"
   },
+  "suggests": { "sodium": ">=0.9.4" },
   "entrypoints": {
     "client": ["dev.luciora.client.LucioraClientMod"]
   }

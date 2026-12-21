@@ -21,6 +21,7 @@ final class SceneProbe {
     private static final Logger LOGGER = LoggerFactory.getLogger("SceneProbe");
     private static final String WORLD = "LucioraSceneProbe";
     private static final BlockPos TARGET = new BlockPos(0, 141, 3);
+    private static final boolean SODIUM = FabricLoader.getInstance().isModLoaded("sodium");
     static final boolean PBR = Boolean.getBoolean("luciora.harness.pbr");
     private static final boolean OIT = Boolean.getBoolean("luciora.harness.oit");
     private static final String CLEAR_DISPLAY = "kill @e[type=block_display,tag=luciora_probe]";
@@ -132,7 +133,7 @@ final class SceneProbe {
         }
         stable++;
         if (phase <= 9 && (stable == 15 || stable == 26)) {
-            String name = mode + (PBR ? "-pbr" : "") + (OIT ? "-oit" : "") + "-" + phase + "-" + stable + ".png";
+            String name = (SODIUM ? "sodium-" : "") + mode + (PBR ? "-pbr" : "") + (OIT ? "-oit" : "") + "-" + phase + "-" + stable + ".png";
             Screenshot.grab(client.gameDirectory, name, client.gameRenderer.mainRenderTarget(), 1,
                     message -> LOGGER.info("{}", message.getString()));
         }
@@ -178,6 +179,9 @@ final class SceneProbe {
     }
 
     private static int solidQuads(Minecraft client) {
+        if (SODIUM) {
+            return SodiumProbe.solidQuads();
+        }
         var area = client.levelRenderer.viewArea();
         var section = area == null ? null : area.getRenderSectionAt(TARGET);
         if (section == null || section.hasCompileTaskScheduled()) {

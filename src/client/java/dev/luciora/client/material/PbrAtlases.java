@@ -101,6 +101,10 @@ public final class PbrAtlases {
         return atlas != null && atlas.finder != null ? atlas : null;
     }
 
+    public int flags(TextureAtlasSprite sprite) {
+        return flags.getOrDefault(sprite, 0);
+    }
+
     public int flags(BakedQuad quad) {
         if (quad.materialInfo() != null && quad.materialInfo().sprite() != null) {
             return flags.getOrDefault(quad.materialInfo().sprite(), 0);

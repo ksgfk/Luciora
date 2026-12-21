@@ -11,6 +11,11 @@ public record SceneTelemetry(long frame, long epoch, long accepted, long errors,
                              int extraLit, int extraHand, long rigidQuads, long particleQuads, long fallbackQuads,
                              int materialCount, int taggedSemanticDraws, int taggedRigidInstances,
                              int pbrAtlasFlags, long normalAtlas, long specularAtlas) {
+    /** Read-only face stream in the physical order of the corresponding mesh. */
+    public interface TaggedMesh {
+        long[] luciora$faceTags();
+    }
+
     public interface Materials {
         List<SurfaceMaterial> entries();
         int block(int stateId);
