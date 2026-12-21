@@ -84,9 +84,11 @@ final class GlslTranslator {
                 texels.put(u.name(), u.gpuFormat().name());
         boolean points = pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS;
         var layout = points ? pointLayout(pipeline) : List.<SpirvPipelineTransformer.Attribute>of();
-        var main = SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, false);
+        boolean vanillaTerrain = pipeline.getShaders().get(ShaderType.VERTEX).toString().equals("minecraft:core/terrain")
+                && pipeline.getLocation().getNamespace().equals("minecraft");
+        var main = SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, false, vanillaTerrain);
         boolean resident = terrain;
-        var companion = resident ? SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, true) : null;
+        var companion = resident ? SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, true, false) : null;
         return new Result(sources(main), resident ? sources(companion) : null,
             new Interface(new TreeMap<>(main.attributes()), uniforms(main, indices), resident && companion.vertexIndex(),
                           resident && companion.instanceIndex(), main.pushBytes(), resident,

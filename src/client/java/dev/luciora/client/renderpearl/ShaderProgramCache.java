@@ -80,7 +80,7 @@ final class ShaderProgramCache {
         var manifest = environment.manifest();
         var fields = new TreeMap<String, String>();
         fields.putAll(NativeShaderPack.headers());
-        fields.put("policy", ShaderPackResources.POLICY + ";spirv-il-v10-vanilla;shaderc-vulkan1.2-debug-performance-auto-bind;spvc-hlsl60");
+        fields.put("policy", ShaderPackResources.POLICY + ";spirv-il-v11-packed-base;shaderc-vulkan1.2-debug-performance-auto-bind;spvc-hlsl60");
         fields.put("residentTerrain", Boolean.toString(terrain));
         fields.put("points", Boolean.toString(pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS));
         if (pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS)
@@ -100,6 +100,7 @@ final class ShaderProgramCache {
             Spvc.spvc_get_version(a, b, c);
             fields.put("spvc", a.get(0) + "." + b.get(0) + "." + c.get(0));
         }
+        fields.put("builtin", Boolean.toString(pipeline.getLocation().getNamespace().equals("minecraft")));
         fields.put("vs.id", pipeline.getShaders().get(ShaderType.VERTEX).toString());
         fields.put("fs.id", pipeline.getShaders().get(ShaderType.FRAGMENT).toString());
         fields.put("vs.main", vertex);

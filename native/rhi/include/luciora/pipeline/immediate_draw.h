@@ -29,6 +29,7 @@ public:
         luciora_gpu_renderer* owner,
         const RasterPassTargets& targets,
         const radray::Rect& area, ImmediatePipeline* selected = nullptr);
+    void ReuseBindings(std::span<ImmediateDraw*, 64> table) noexcept;
     void Import(radray::RDGBuilder& graph, FrameTextureImports& imports);
     template <class Builder>
     void Declare(Builder& pass) const;
@@ -55,6 +56,8 @@ private:
 
     static Binding ReadBinding(const radray::byte* base, size_t index) noexcept;
 
+    const ImmediateDraw* _preparedBy{};
+    uint64_t _argumentOffset{};
     const RasterPassTargets* _targets{};
     ImmediatePipeline* _pipeline{};
     std::pmr::memory_resource* _planMemory{};

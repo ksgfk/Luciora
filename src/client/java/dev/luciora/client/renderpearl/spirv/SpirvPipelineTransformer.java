@@ -39,7 +39,7 @@ public final class SpirvPipelineTransformer {
     }
 
     public static Program transform(byte[] vertex, byte[] fragment, Map<String, String> texels, List<Attribute> attributes, boolean points,
-                                    boolean resident) {
+                                    boolean resident, boolean vanillaTerrain) {
         var vs = parse(vertex);
         var fs = parse(fragment);
         if (vs.model() != SpvExecutionModelVertex || fs.model() != SpvExecutionModelFragment)
@@ -98,7 +98,12 @@ public final class SpirvPipelineTransformer {
         var vk = parse(vs.bytes());
         var dx = parse(vs.bytes());
         wrapVertex(vk, vid, iid, visibility, size, varying, attributes, points, resident, false);
-        wrapVertex(dx, vid, iid, visibility, size, varying, attributes, points, resident, true);
+        // Minecraft's packed multi-draw path uses firstIndex / firstInstance and a
+        // zero baseVertex. The instance stream is stepped by IA on both backends.
+        // Preserve the D3D draw-base adapter for all other vertex layouts.
+        boolean packedMultiDraw = vanillaTerrain && !resident && packed != null && visibility != 0
+                && names.containsValue("ChunkPosition") && names.containsValue("BufferStartOffsets");
+        wrapVertex(dx, packedMultiDraw ? 0 : vid, iid, visibility, size, varying, attributes, points, resident, true);
         wrapFragment(fs);
         if (local != null) {
             wrapFragment(local);

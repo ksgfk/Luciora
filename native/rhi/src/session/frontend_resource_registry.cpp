@@ -211,16 +211,28 @@ bool FrontendResourceRegistry::RegisterPipeline(const luciora_gpu_pipeline_desc&
             if (desc.shader_pack || desc.shader_pack_size || !_materialHandles.contains(originalHandle)) return false;
         } else {
             pack = !desc.shader_pack && !desc.shader_pack_size ? _defaults : DecodePack({desc.shader_pack, desc.shader_pack_size}, true);
-            if (!pack || !desc.program || !material.light_mode || !material.variant) { RADRAY_ERR_LOG("Missing shader pack or pass name"); return false; }
+            if (!pack || !desc.program || !material.light_mode || !material.variant) {
+                RADRAY_ERR_LOG("Missing shader pack or pass name");
+                return false;
+            }
             const auto shader = std::ranges::find(pack->Pack.Shaders, std::string_view(desc.program), &SrpShaderRecord::Id);
-            if (shader == pack->Pack.Shaders.end()) { RADRAY_ERR_LOG("Shader missing from pack"); return false; }
+            if (shader == pack->Pack.Shaders.end()) {
+                RADRAY_ERR_LOG("Shader missing from pack");
+                return false;
+            }
             const auto pass = std::ranges::find_if(shader->Passes, [&](const auto& p) {
                 return p.LightMode == material.light_mode && p.KeywordMask == material.keyword_mask;
             });
-            if (pass == shader->Passes.end()) { RADRAY_ERR_LOG("Unknown pass or keyword mask"); return false; }
+            if (pass == shader->Passes.end()) {
+                RADRAY_ERR_LOG("Unknown pass or keyword mask");
+                return false;
+            }
             const auto& variants = pack->Pack.Families[pass->Family].Variants;
             const auto entry = std::ranges::find(variants, std::string_view(material.variant), &radray::shader::ShaderVariantInterfaceDesc::Name);
-            if (entry == variants.end()) { RADRAY_ERR_LOG("Unknown variant"); return false; }
+            if (entry == variants.end()) {
+                RADRAY_ERR_LOG("Unknown variant");
+                return false;
+            }
             if (desc.pixel_local_words) {
                 const auto* stage = pack->Pack.PixelLocalFragment(*pass, uint32_t(entry - variants.begin()));
                 if (!stage) {

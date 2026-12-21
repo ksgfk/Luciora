@@ -172,6 +172,11 @@ void RasterPassPlan::WriteTimestamp(std::pmr::vector<RasterOp>& ops, uint32_t ph
 
 void RasterPassPlan::Finish(std::pmr::memory_resource& memory, const std::pmr::vector<RasterOp>& ops) {
     _commands = FreezeFrameArray(memory, ops);
+    if (ops.size() > 1) {
+        ImmediateDraw* table[64]{};
+        for (const auto& command : _commands)
+            if (auto* draw = command.Get<ImmediateDraw>()) draw->ReuseBindings(table);
+    }
 }
 
 void RasterPassPlan::Measure(luciora_gpu_frame_metrics& metrics) const {

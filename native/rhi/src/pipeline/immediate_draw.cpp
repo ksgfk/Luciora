@@ -119,7 +119,39 @@ bool ImmediateDraw::Decode(
     return true;
 }
 
+// Indirect terrain batches alternate heaps in translucent sort order. Only the
+// argument range and push constants may differ between equivalent bindings.
+// A match refers to an earlier draw in this very pass, never another frame.
+void ImmediateDraw::ReuseBindings(std::span<ImmediateDraw*, 64> table) noexcept {
+    if ((_kind != 2 && _kind != 3) || _pipeline->State.Points || _pipeline->Program->DrawBasesLayout) return;
+    auto key = reinterpret_cast<uintptr_t>(_pipeline);
+    size_t argument = _resources.size();
+    for (size_t i = 0; i < _resources.size(); ++i) {
+        const auto& resource = _resources[i];
+        if (resource.Kind == 2) {
+            if (argument != _resources.size()) return;
+            argument = i;
+        }
+        if (resource.Kind < 5) key = std::rotl(key, 9) ^ reinterpret_cast<uintptr_t>(resource.Buffer);
+    }
+    if (argument == _resources.size()) return;
+    auto& original = table[(key * 0x9e3779b97f4a7c15ull) >> 58];
+    const auto at = argument * sizeof(Binding) + offsetof(Binding, offset);
+    const auto end = argument * sizeof(Binding) + offsetof(Binding, kind);
+    const auto binding = ReadBinding(_bindingBytes, argument);
+    _argumentOffset = binding.offset;
+    if (original && original->_pipeline == _pipeline && original->_kind == _kind &&
+        _resources.size() == original->_resources.size() && !std::memcmp(_bindingBytes, original->_bindingBytes, at) &&
+        !std::memcmp(_bindingBytes + end, original->_bindingBytes + end, _resources.size() * sizeof(Binding) - end)) {
+        _preparedBy = original;
+        _indirect.Size = binding.size;
+    } else {
+        original = this;
+    }
+}
+
 void ImmediateDraw::Import(radray::RDGBuilder& graph, FrameTextureImports& imports) {
+    if (_preparedBy) return;
     if (_targets->World) _worldView = _pipeline->Program->Globals.Import(imports, _targets->Width, _targets->Height);
     for (auto& r : _resources) {
         if (r.Kind == 6) continue;
@@ -215,6 +247,7 @@ void ImmediateDraw::Import(radray::RDGBuilder& graph, FrameTextureImports& impor
 
 template <class Builder>
 void ImmediateDraw::Declare(Builder& pass) const {
+    if (_preparedBy) return;
     constexpr radray::gpu::BufferSyncState kStates[]{
         radray::gpu::BufferSyncState::Vertex(),
         radray::gpu::BufferSyncState::Index(),
@@ -240,6 +273,16 @@ template void ImmediateDraw::Declare(radray::RDGRasterPassBuilder&) const;
 template void ImmediateDraw::Declare(radray::RDGTiledStageBuilder&) const;
 
 bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) {
+    if (_preparedBy) {
+        if (!_preparedBy->_pso || !_preparedBy->_indirect.Buffer) return false;
+        _pso = _preparedBy->_pso;
+        _vertices = _preparedBy->_vertices;
+        _indices = _preparedBy->_indices;
+        _sets = _preparedBy->_sets;
+        _indirect.Buffer = _preparedBy->_indirect.Buffer;
+        _indirect.Offset = _preparedBy->_indirect.Offset - _preparedBy->_argumentOffset + _argumentOffset;
+        return true;
+    }
     auto& slot = ctx.GetSlot();
     _pso = _pipeline->Resolve(depth, *_targets);
     if (!_pso) return false;
