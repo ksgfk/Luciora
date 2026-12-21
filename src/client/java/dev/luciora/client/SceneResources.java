@@ -10,6 +10,7 @@ import dev.luciora.bridge.NativeBindings;
 import dev.luciora.bridge.NativePlatform;
 import dev.luciora.bridge.NativeSceneSink;
 import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
+import dev.luciora.client.terrain.TerrainResidency;
 import dev.luciora.client.terrain.WorldGuard;
 import dev.luciora.client.world.DrawCapture;
 import dev.luciora.client.world.ModelCapture;
@@ -19,10 +20,20 @@ import dev.luciora.diagnostics.SurfaceMaterial;
 
 /** Identity only. Never substitute a buffer, texture or device passed to the backend. */
 public final class SceneResources {
+    public static final boolean VERIFY = SceneTelemetry.VERIFY;
     public static final WorldGuard GUARD = new WorldGuard(message ->
             LucioraDiagnostics.warn(message, new IllegalStateException(message)));
     private static final IdentityHashMap<Object, Long> IDS = new IdentityHashMap<>();
     private static final ArrayList<GpuBuffer> TRANSIENT = new ArrayList<>();
+    public interface Tracked {
+        long luciora$id();
+        void luciora$id(long id);
+        long luciora$seenFrame();
+        void luciora$seenFrame(long frame);
+    }
+
+    private static int heaps;
+    private static int tagPages;
     private static long sequence;
     private static NativeBindings bindings;
     private static NativeSceneSink sink;
@@ -52,7 +63,11 @@ public final class SceneResources {
     public static synchronized void created(Object resource, boolean transientBuffer) {
         start();
         long id = ++sequence;
-        IDS.put(resource, id);
+        if (resource instanceof Tracked tracked) {
+            tracked.luciora$id(id);
+        } else {
+            IDS.put(resource, id);
+        }
         if (transientBuffer) {
             TRANSIENT.add((GpuBuffer) resource);
         }
@@ -65,7 +80,42 @@ public final class SceneResources {
         }
     }
 
-    public static synchronized long id(Object resource) {
+    static void beginTerrain() {
+        heaps = 0;
+        tagPages = 0;
+    }
+
+    static int heaps() {
+        return heaps;
+    }
+
+    static int tagPages() {
+        return tagPages;
+    }
+
+    public static void seen(GpuBuffer buffer, long frame, boolean tags) {
+        var tracked = (Tracked) buffer;
+        if (tracked.luciora$seenFrame() != frame) {
+            tracked.luciora$seenFrame(frame);
+            heaps++;
+            if (tags) {
+                tagPages++;
+            }
+        }
+    }
+
+    public static long id(Object resource) {
+        if (resource instanceof Tracked tracked) {
+            long id = tracked.luciora$id();
+            if (id == 0) {
+                throw new IllegalStateException("Closed scene resource");
+            }
+            return id;
+        }
+        return fallbackId(resource);
+    }
+
+    private static synchronized long fallbackId(Object resource) {
         Long id = IDS.get(resource);
         if (id == null) {
             throw new IllegalStateException("Unregistered scene resource " + resource);
@@ -74,9 +124,18 @@ public final class SceneResources {
     }
 
     public static synchronized void closed(Object resource) {
-        Long id = IDS.remove(resource);
-        if (id != null) {
-            GUARD.released(resource);
+        long id;
+        if (resource instanceof Tracked tracked) {
+            id = tracked.luciora$id();
+            tracked.luciora$id(0);
+        } else {
+            Long stored = IDS.remove(resource);
+            id = stored == null ? 0 : stored;
+        }
+        if (id != 0) {
+            if (VERIFY) {
+                GUARD.released(resource);
+            }
             if (sink != null) {
                 sink.unregister(id);
             }
@@ -123,6 +182,7 @@ public final class SceneResources {
             try {
                 sink.submit(WorldScene.WRITER);
             } catch (IllegalStateException invalid) {
+                TerrainResidency.WORLD.reset();
                 LucioraDiagnostics.warn("Scene rejected", invalid);
             }
             var observer = SceneTelemetry.geometryObserver();
@@ -139,7 +199,7 @@ public final class SceneResources {
                     draws.inlineGlint(), draws.oit(), DrawCapture.stageOne(), DrawCapture.skipped(),
                     DrawCapture.extraLit(), DrawCapture.extraHand(), stats.quads().rigid(), stats.quads().particles(), stats.quads().fallback(),
                     stats.materialCount(), stats.taggedSemanticDraws(), stats.taggedRigidInstances(),
-                    stats.pbrAtlasFlags(), atlases.normal(), atlases.specular()));
+                    stats.pbrAtlasFlags(), atlases.normal(), atlases.specular(), stats.residentSections(), stats.constantTagLayers()));
         }
     }
 

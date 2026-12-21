@@ -16,7 +16,11 @@ import net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVarian
 public final class Pipelines {
     private static final Map<ShaderSource, ShaderOrigins> SOURCES = new IdentityHashMap<>();
     private static final Map<RenderPipeline, Candidate> FACTORIES = new IdentityHashMap<>();
-    private static final Map<CompiledRenderPipeline, Info> COMPILED = new IdentityHashMap<>();
+    public interface Tracked {
+        Info luciora$info();
+        void luciora$info(Info info);
+    }
+
     private static long sequence;
 
     private Pipelines() {
@@ -95,11 +99,14 @@ public final class Pipelines {
         DrawWriter.Raster raster = new DrawWriter.Raster(++sequence, depth != null, depth != null && depth.writeDepth(),
                 depth == null ? 0 : depth.depthTest().ordinal(),
                 depth != null && (depth.depthBiasScaleFactor() != 0 || depth.depthBiasConstant() != 0), blend(pipeline));
-        COMPILED.put(pipeline, new Info(raster, false, null, false, false));
+        ((Tracked) (Object) pipeline).luciora$info(new Info(raster, false, null, false, false));
     }
 
     public static synchronized void resolve(CompiledRenderPipeline compiled, RenderPipeline pipeline, ShaderSource source) {
-        Info info = COMPILED.get(compiled);
+        if (!(compiled instanceof Tracked tracked)) {
+            return;
+        }
+        Info info = tracked.luciora$info();
         Candidate candidate = FACTORIES.get(pipeline);
         ShaderOrigins origins = SOURCES.get(source);
         if (info == null || info.standard || candidate == null || origins == null) {
@@ -111,15 +118,11 @@ public final class Pipelines {
                 return;
             }
         }
-        COMPILED.put(compiled, new Info(info.raster, true, candidate.managed ? material(pipeline, candidate) : null,
+        tracked.luciora$info(new Info(info.raster, true, candidate.managed ? material(pipeline, candidate) : null,
                 candidate.overlay, candidate.lightmap));
     }
 
-    static synchronized Info get(FrontendRenderPipeline pipeline) {
-        return COMPILED.get(pipeline);
-    }
-
-    public static synchronized void close(CompiledRenderPipeline pipeline) {
-        COMPILED.remove(pipeline);
+    static Info get(FrontendRenderPipeline pipeline) {
+        return ((Tracked) (Object) pipeline).luciora$info();
     }
 }

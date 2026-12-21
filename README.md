@@ -25,9 +25,13 @@ Linux 使用 `./gradlew`。`runClient` 可以独立运行 Java 提取器。`runC
 
 ## 场景契约
 
-[ABI v9](native/include/luciora/bridge.h) 使用进程内的 64 位资源 ID。0 表示空引用。刚体网格有独立的 32 位 ID。单个接收器顺序处理注册、注销和帧提交。描述符及其嵌套指针只在提交期间有效。FFM 写入器复用可扩展的内存段，传递场景元数据和推送常量。绘制所用的顶点、索引、间接命令与 UBO 仍由原版持有。
+[ABI v10](native/include/luciora/bridge.h) 使用进程内的 64 位资源 ID。0 表示空引用。刚体网格有独立的 32 位 ID。单个接收器顺序处理注册、注销和帧提交。描述符及其嵌套指针只在提交期间有效。FFM 写入器复用可扩展的内存段，传递场景元数据和推送常量。绘制所用的顶点、索引、间接命令与 UBO 仍由原版持有。
 
 C 函数和类型使用 `luciora_` 前缀，如 `luciora_submit_scene_frame` 和 `luciora_scene_frame_desc`。宏和枚举常量使用 `LUCIORA_` 前缀，如 `LUCIORA_STATUS_OK`。原生库只导出全名符号，升级时请同时更新 Java 绑定与原生库。
+
+每个 `world_epoch` 从空驻留表开始。472 字节帧描述符指向 112 字节的地形描述符。接收器先移除卸载的槽位，再按非零 `section_id` 更新新增或变更的区段，最后按当帧可见 ID 计算可见面数、朝向剔除和物理缓冲数。槽位可在同一帧先移除再复用。离开视野的区段仍可驻留。顶点或索引上传、Sodium 分配迁移和淡入时间变化都会使元数据失效。未变更区段每帧只传 4 字节 ID，变更时另传 584 字节描述符。168 字节统计中的 `resident_sections` 是全部有效槽位数，`constant_tag_layers` 只计本帧可见层。原版重排半透明索引时保留顶点和槽位，新索引就绪前只导出可绘制的层。拒帧保留前一成功帧的统计和驻留表。`validation_errors` 在查询时返回累计错误数，包含连续拒帧及资源、材质、网格操作的校验失败。Java 遇到拒帧会记录错误并在新纪元重新同步。
+
+普通运行、Release、Profiler 和 Tideworn 默认关闭 Java 读写区间审计。Release 仍检查帧顺序、描述符大小、数组长度与对齐、槽位有效性及实际访问的资源范围。启动 JVM 时设置 `-Dluciora.verify=true` 可开启区间检查，并通过 `LUCIORA_FRAME_VALIDATE` 启用 Native 矩阵、包围盒、绑定和时序策略等深度校验。Debug 接收器始终执行深度校验。`check` 的 JUnit 测试、两套 Native 测试和 SceneProbe 自动开启验证。下表的保护区间适用于严格模式。
 
 新相机首次更新前，FOV 为零且投影非有限的预热帧会被记录，从相机就绪后开始提交。世界渲染入口开始记录时序。Fabric Loader 检测到 Sodium 后，客户端和 Harness 各自切换地形 Mixin，两条路径共用 SpriteLoader 和 TextureAtlas 的伴生图集逻辑。手持域结束后，`GameRenderer.renderLevel` 每帧同步提交一次。
 
@@ -36,11 +40,11 @@ C 函数和类型使用 `luciora_` 前缀，如 `luciora_submit_scene_frame` 和
 | 原版 | 1（POST_WORLD） | 在 `extractSectionDrawGroups` 的分配锁内读取可见网格。世界帧图结束时解除地形保护，首次上传时记录相位。绘制切片保护到提交前。 |
 | Sodium | 2（PRE_WORLD） | 在 `prepareChunkRendering` 返回时确认上传完成，遍历当帧 `SortedRenderLists`。几何、索引、标签和绘制切片一直保护到帧结束。 |
 
-`luciora_terrain_layer_desc` 占 160 字节。两种格式的朝向桶都按 +X、−X、+Y、−Y、+Z、−Z、Other 编号。统计中的 Heap 数按本帧实际引用的几何、索引和标签物理缓冲去重。紧凑区段指至少一个轴的跨度小于 16。`culled_faces` 汇总所有层中按相机方位可排除的面，诊断中的比例以 `face_count` 为分母。统计不改变游戏绘制。
+`luciora_terrain_layer_desc` 占 176 字节。两种格式的朝向桶都按 +X、−X、+Y、−Y、+Z、−Z、Other 编号。统计中的 Heap 数按本帧实际引用的几何、索引和标签物理缓冲去重。紧凑区段指至少一个轴的跨度小于 16。`culled_faces` 汇总所有层中按相机方位可排除的面，诊断中的比例以 `face_count` 为分母。统计不改变游戏绘制。
 
 - `VANILLA_PACKED` 使用 16 字节对齐的两跳布局，每面一个 32 字节面头，后接共享的 128 字节烘焙四边形。SOLID 原地按桶号连续排列，其他层保持顺序并归入 Other。只有 TRANSLUCENT 带索引，`tag_slice` 必须为空。
 - `SODIUM_COMPACT` 保持每面 4 个 20 字节顶点和原始方向暗化。两个纹素偏移为零。非空桶可按任意顺序紧密覆盖几何区间，空桶起点为零。顺序绘制不带索引切片。半透明层仅在 `isLocalIndex` 为真时按实际分配长度导出局部索引，允许 BSP 切分后索引数与面数的六倍不同。使用 `SharedIndexSorter` 的半透明层也按顺序绘制处理，索引切片为空，`index_count = face_count × 6`。
-- 原版面头的 `a.y` 保留纯染色，`b.zw` 保存材质、PBR 和纯 AO，`UNIFORM_TINT` 恒为 0。Sodium 保留原始顶点颜色乘光照的结果，额外的 `tag_slice` 按 16 字节对齐，每面一个小端 `RGBA32_UINT` 纹素。顶点序与最终物理顶点段一致。混合朝向时按源缓冲顺序拼接，BSP 子面继承材质、PBR 和纯 AO，在覆写 `writeToIndex` 时按四个当前顶点重新编码染色。
+- 原版面头的 `a.y` 保留纯染色，`b.zw` 保存材质、PBR 和纯 AO，`UNIFORM_TINT` 恒为 0。Sodium 保留原始顶点颜色乘光照的结果，非恒定层的 `tag_slice` 按 16 字节对齐，每面一个小端 `RGBA32_UINT` 纹素。顶点序与最终物理顶点段一致。混合朝向时按源缓冲顺序拼接，BSP 子面继承材质、PBR 和纯 AO，在覆写 `writeToIndex` 时按四个当前顶点重新编码染色。
 
 | Sodium 标签 | 含义 |
 | --- | --- |
@@ -50,7 +54,7 @@ C 函数和类型使用 `luciora_` 前缀，如 `luciora_submit_scene_frame` 和
 
 构网任务固定材质表与图集快照。平滑光照在乘方向光前采集，平面光、自发光和流体保持全亮。直发面按当前维度的方向光系数还原。原版 `a.z`（+8）保持不变。含水方块的流体面独立绑定流体材质。
 
-每个 `RenderRegionManager` 持有一个跨 Region 和渲染层共享的 [TagHeap](src/client/java/dev/luciora/client/terrain/sodium/TagHeap.java)。每页 32 MiB，使用 MC 的 `TlsfAllocator` 按 16 字节对齐分配。Sodium 先释放本批替换的区段，再统一分配。每批共用暂存区，页内相邻分配合并为一次 `CommandEncoder.writeToBuffer`。导出切片不含分配器填充。上传后断开构网结果上的标签数组，驻留区段只持有分配引用、面数与包围盒。批末和区域清理后回收空页，重载和退出世界时随管理器关闭整个池。
+每个 `RenderRegionManager` 持有一个跨 Region 和渲染层共享的 [TagHeap](src/client/java/dev/luciora/client/terrain/sodium/TagHeap.java)。每页 32 MiB，使用 MC 的 `TlsfAllocator` 按 16 字节对齐分配。构网线程始终保留逐面标签供审计。上传时若整层每个面的四个字完全一致，则设置 `LUCIORA_LAYER_CONSTANT_TAG`，直接在 `constant_tag[4]` 中保存这四个字，清空 `tag_slice` 并释放构网数组。此层不分配标签页，也不触发标签上传。逐面流和原版层的 `constant_tag` 必须全零。非恒定层共享随管理器释放的堆外暂存区，按 2 的幂扩容并跨批复用，页内相邻分配合并为一次 `CommandEncoder.writeToBuffer`。导出切片不含分配器填充。上传后断开构网结果上的标签数组，驻留区段缓存分配引用或内联标签、分桶、面数与包围盒。批末和区域清理后回收空页，重载和退出世界时随管理器关闭整个池。
 
 ### 材质与覆盖
 

@@ -2,7 +2,7 @@
 
 #include <luciora/bridge.h>
 #include <array>
-#include <unordered_map>
+#include <cstddef>
 #include <vector>
 
 namespace luciora {
@@ -25,25 +25,73 @@ private:
         std::vector<luciora_rigid_vertex_desc> Vertices;
     };
 
-    struct Resource {
+    struct ResourceSlot {
+        luciora_resource_id Id;
         luciora_resource_kind Kind;
         uint64_t Capacity;
         uint64_t LastVisit;
     };
 
-    bool IsSlice(const luciora_buffer_slice& slice) const noexcept;
-    bool ValidateInstances(const luciora_semantic_draw_desc& draw, const luciora_scene_frame_desc& frame, luciora_scene_stats& next) const noexcept;
-    bool ValidateSemantic(const luciora_semantic_draw_desc& draw, const luciora_scene_frame_desc& frame, luciora_scene_stats& next) const noexcept;
-    bool ValidateOpaque(const luciora_opaque_draw_desc& draw, const luciora_scene_frame_desc& frame, luciora_scene_stats& next) const noexcept;
-    bool IsTexture(luciora_resource_id id) const noexcept;
-    bool VisitSlice(luciora_resource_id id, uint64_t offset, uint64_t size, luciora_scene_stats& next) noexcept;
-    bool ValidateLayer(const luciora_terrain_layer_desc& layer, uint32_t mask, luciora_scene_stats& next) noexcept;
+    // Resource slots can move between calls. Cache pointers only for the duration of Submit.
+    struct ResourceCache {
+        using Recent = std::array<ResourceSlot*, 2>;
+
+        SceneSink& Sink;
+        Recent Buffers{};
+        Recent Textures{};
+
+        ResourceSlot* Find(luciora_resource_id id, Recent& recent) noexcept;
+        bool IsTexture(luciora_resource_id id) noexcept;
+        ResourceSlot* Slice(const luciora_buffer_slice& slice) noexcept;
+        bool VisitSlice(const luciora_buffer_slice& slice, luciora_scene_stats& next) noexcept;
+    };
+
+    struct ResidentLayer {
+        luciora_buffer_slice Vertex;
+        luciora_buffer_slice Index;
+        luciora_buffer_slice Tags;
+        uint32_t Faces;
+        uint32_t Buckets[LUCIORA_BUCKET_COUNT];
+        luciora_terrain_layer Kind;
+        bool IsConstantTag;
+        uint32_t ConstantTag[4];
+    };
+
+    struct ResidentSection {
+        uint64_t LastVisibleVisit;
+        uint64_t LastUpsert;
+        int32_t Origin[3];
+        int64_t FadeStart;
+        float Min[3];
+        float Max[3];
+        uint32_t LayerCount;
+        bool IsCompact;
+        ResidentLayer Layers[LUCIORA_LAYER_COUNT];
+    };
+
+    struct Undo {
+        uint32_t Id;
+        ResidentSection Previous;
+    };
+
+    std::size_t FindSlot(luciora_resource_id id) const noexcept;
+    bool DecodeLayer(ResourceCache& resources, const luciora_terrain_layer_desc& layer, ResidentLayer& result) const noexcept;
+    bool Upsert(ResourceCache& resources, const luciora_terrain_section_desc& section, bool strict, luciora_scene_stats& next);
+    bool Visit(ResourceCache& resources, uint32_t id, const luciora_world_view_desc& view, bool strict, luciora_scene_stats& next) noexcept;
+    bool ApplyTerrain(const luciora_terrain_scene_desc& terrain, const luciora_world_view_desc& view, bool strict, luciora_scene_stats& next);
+    bool ValidateInstances(const luciora_semantic_draw_desc& draw, const luciora_scene_frame_desc& frame, bool strict, luciora_scene_stats& next) const noexcept;
+    bool ValidateSemantic(ResourceCache& resources, const luciora_semantic_draw_desc& draw, const luciora_scene_frame_desc& frame, bool strict, luciora_scene_stats& next) const noexcept;
+    bool ValidateOpaque(ResourceCache& resources, const luciora_opaque_draw_desc& draw, const luciora_scene_frame_desc& frame, bool strict, luciora_scene_stats& next) const noexcept;
     luciora_status Reject(const char* reason) noexcept;
 
     std::vector<luciora_material_desc> _materials{{sizeof(luciora_material_desc), LUCIORA_ARCHETYPE_DEFAULT, LUCIORA_TRANSLUCENCY_NONE,
                                                    LUCIORA_WIND_NONE, 1, 0, 0.04F, 0, 0, 0, 0, 0, 0}};
-    std::unordered_map<luciora_resource_id, Resource> _resources;
-    std::unordered_map<uint32_t, RigidMesh> _meshes;
+    std::vector<ResourceSlot> _resources = std::vector<ResourceSlot>(64);
+    std::size_t _live = 0;
+    std::vector<RigidMesh> _meshes;
+    std::vector<ResidentSection> _sections;
+    std::vector<Undo> _undo;
+    uint64_t _errors = 0;
     luciora_resource_id _lastId = 0;
     uint64_t _visit = 0;
     luciora_scene_stats _stats{};

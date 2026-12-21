@@ -33,7 +33,7 @@ final class NativeManifestTest {
     void stageFixture() throws IOException {
         manifest = new JsonObject();
         manifest.addProperty("schemaVersion", 4);
-        manifest.addProperty("abiVersion", 9);
+        manifest.addProperty("abiVersion", 10);
         manifest.addProperty("abiInfoSize", 68);
         manifest.addProperty("platform", PLATFORM.id);
         manifest.addProperty("configuration", "Release");

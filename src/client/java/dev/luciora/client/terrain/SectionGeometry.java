@@ -1,6 +1,7 @@
 package dev.luciora.client.terrain;
 
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import dev.luciora.client.SceneResources;
@@ -10,7 +11,7 @@ import net.minecraft.client.renderer.chunk.SectionCompiler;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSectionBufferSlice;
 
-/** Metadata follows the mesh identity through asynchronous uploads. Residency uses the dispatcher lock. */
+/** The dispatcher lock protects extraction. The mesh monitor serializes allocation changes and close. */
 public final class SectionGeometry {
     public record Layer(int bytes, int faces, int[] ranges) {
     }
@@ -27,11 +28,85 @@ public final class SectionGeometry {
         void luciora$setGeometry(SectionGeometry geometry);
     }
 
+    private static final ChunkSectionLayer[] LAYERS = ChunkSectionLayer.values();
     private final float[] bounds = FaceBuckets.emptyBounds();
     private final Layer[] layers = new Layer[3];
     private final Resident[] residents = new Resident[3];
 
-    private SectionGeometry() {
+    private volatile int sectionId;
+    private long sectionEpoch;
+    private boolean dirty;
+    private boolean closed;
+    private long syncedFadeStart;
+    private int totalFaces;
+    private Resident pendingIndex;
+    private GpuBuffer solid;
+    private GpuBuffer cutout;
+    private GpuBuffer translucent;
+    private GpuBuffer index;
+
+    SectionGeometry() {
+    }
+
+    int totalFaces() {
+        return totalFaces;
+    }
+
+    int drawableFaces() {
+        return pendingIndex == null ? totalFaces : totalFaces - pendingIndex.layer().faces();
+    }
+
+    // Called under the dispatcher lock. Capture the ID once for both the delta and visibility.
+    int cleanId(long fade) {
+        int id = sectionId;
+        return !dirty && syncedFadeStart == fade && sectionEpoch == TerrainResidency.WORLD.epoch() ? id : 0;
+    }
+
+    synchronized int synchronize(long fade) {
+        if (closed || drawableFaces() == 0) {
+            return 0;
+        }
+        var pool = TerrainResidency.WORLD;
+        if (sectionEpoch != pool.epoch() || sectionId == 0) {
+            sectionEpoch = pool.epoch();
+            sectionId = pool.acquire();
+        }
+        syncedFadeStart = fade;
+        dirty = false;
+        return sectionId;
+    }
+
+    void seen(long frame) {
+        if (solid != null) {
+            SceneResources.seen(solid, frame, false);
+        }
+        if (cutout != null) {
+            SceneResources.seen(cutout, frame, false);
+        }
+        if (translucent != null) {
+            SceneResources.seen(translucent, frame, false);
+        }
+        if (index != null) {
+            SceneResources.seen(index, frame, false);
+        }
+    }
+
+    private void releaseSlot() {
+        int id = sectionId;
+        sectionId = 0;
+        TerrainResidency.WORLD.release(sectionEpoch, id);
+    }
+
+    public synchronized void close() {
+        closed = true;
+        releaseSlot();
+        Arrays.fill(residents, null);
+        pendingIndex = null;
+        totalFaces = 0;
+        solid = null;
+        cutout = null;
+        translucent = null;
+        index = null;
     }
 
     public float[] bounds() {
@@ -39,7 +114,8 @@ public final class SectionGeometry {
     }
 
     public Resident resident(ChunkSectionLayer layer) {
-        return residents[layer.ordinal()];
+        var resident = residents[layer.ordinal()];
+        return resident == pendingIndex ? null : resident;
     }
 
     public static SectionGeometry compile(SectionCompiler.Results results) {
@@ -63,18 +139,58 @@ public final class SectionGeometry {
         }
         long indexId = draw.hasCustomIndexBuffer() ? SceneResources.id(slice.indexBuffer()) : 0;
         long indexBytes = draw.hasCustomIndexBuffer() ? (long) draw.indexCount() * draw.indexType().bytes : 0;
-        geometry.residents[layer.ordinal()] = new Resident(geometry.layers[layer.ordinal()], slice,
-                SceneResources.id(slice.vertexBuffer()), indexId, indexBytes, draw.indexCount());
+        geometry.uploaded(layer, new Resident(geometry.layers[layer.ordinal()], slice,
+                SceneResources.id(slice.vertexBuffer()), indexId, indexBytes, draw.indexCount()));
     }
 
-    public void freed(GpuBuffer heap, long offset) {
-        for (int i = 0; i < residents.length; i++) {
-            if (residents[i] != null) {
-                var slice = residents[i].slice();
-                if ((slice.vertexBuffer() == heap && slice.vertexBufferOffset() == offset)
-                        || (slice.indexBuffer() == heap && slice.indexBufferOffset() == offset)) {
-                    residents[i] = null;
+    synchronized void uploaded(ChunkSectionLayer layer, Resident resident) {
+        if (closed) {
+            return;
+        }
+        int i = layer.ordinal();
+        if (residents[i] == null) {
+            totalFaces += resident.layer().faces();
+        }
+        residents[i] = resident;
+        dirty = true;
+        cache(layer, resident);
+    }
+
+    private void cache(ChunkSectionLayer layer, Resident resident) {
+        var vertex = resident == null ? null : resident.slice().vertexBuffer();
+        switch (layer) {
+            case SOLID -> solid = vertex;
+            case CUTOUT -> cutout = vertex;
+            case TRANSLUCENT -> {
+                translucent = vertex;
+                index = resident == null || resident.indexId() == 0 ? null : resident.slice().indexBuffer();
+                pendingIndex = null;
+            }
+        }
+    }
+
+    public synchronized void freed(GpuBuffer heap, long offset) {
+        for (var layer : LAYERS) {
+            int i = layer.ordinal();
+            var resident = residents[i];
+            if (resident == null) {
+                continue;
+            }
+            var slice = resident.slice();
+            if (slice.vertexBuffer() == heap && slice.vertexBufferOffset() == offset) {
+                dirty = true;
+                totalFaces -= resident.layer().faces();
+                residents[i] = null;
+                cache(layer, null);
+                if (totalFaces == 0) {
+                    releaseSlot();
                 }
+            } else if (resident.indexId() != 0 && slice.indexBuffer() == heap && slice.indexBufferOffset() == offset) {
+                // A resort frees the old index first. Keep the vertex lease but never export a freed range.
+                dirty = true;
+                pendingIndex = resident;
+                translucent = null;
+                index = null;
             }
         }
     }

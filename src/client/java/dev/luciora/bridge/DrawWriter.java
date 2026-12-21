@@ -36,8 +36,37 @@ public final class DrawWriter implements AutoCloseable {
         return new SceneTelemetry.Geometry(semantic.view(), SEMANTIC_SIZE, rigid.view(), RIGID_SIZE, particles.view(), PARTICLE_SIZE);
     }
 
-    public record Slice(long resource, long offset, long bytes) {
+    public static final class Slice {
         public static final Slice EMPTY = new Slice(0, 0, 0);
+        private long resource;
+        private long offset;
+        private long bytes;
+
+        public Slice(long resource, long offset, long bytes) {
+            set(resource, offset, bytes);
+        }
+
+        public Slice set(long resource, long offset, long bytes) {
+            if (this == EMPTY) {
+                throw new IllegalStateException("Cannot modify the empty slice");
+            }
+            this.resource = resource;
+            this.offset = offset;
+            this.bytes = bytes;
+            return this;
+        }
+
+        public long resource() {
+            return resource;
+        }
+
+        public long offset() {
+            return offset;
+        }
+
+        public long bytes() {
+            return bytes;
+        }
 
         void put(MemorySegment data, long base) {
             data.set(JAVA_LONG, base, resource);
@@ -52,19 +81,86 @@ public final class DrawWriter implements AutoCloseable {
     public record Raster(long pipeline, boolean depthTest, boolean depthWrite, int compare, boolean bias, int blend) {
     }
 
-    public record Command(boolean indexed, int count, int instances, int first, int base, int firstInstance, int draws) {
+    public static final class Command {
+        private boolean indexed;
+        private int count;
+        private int instances;
+        private int first;
+        private int base;
+        private int firstInstance;
+        private int draws;
+
+        public Command(boolean indexed, int count, int instances, int first, int base, int firstInstance, int draws) {
+            set(indexed, count, instances, first, base, firstInstance, draws);
+        }
+
+        public Command set(boolean indexed, int count, int instances, int first, int base, int firstInstance, int draws) {
+            this.indexed = indexed;
+            this.count = count;
+            this.instances = instances;
+            this.first = first;
+            this.base = base;
+            this.firstInstance = firstInstance;
+            this.draws = draws;
+            return this;
+        }
+
+        public int count() {
+            return count;
+        }
+
+        public int first() {
+            return first;
+        }
+
+        public int base() {
+            return base;
+        }
     }
 
-    public record Surface(int domain, Material material, long albedo, long overlay, long lightmap, long aux,
-                          float[] transform, float glintAlpha) {
-    }
+    public static final class Surface {
+        private int domain;
+        private Material material;
+        private long albedo;
+        private long overlay;
+        private long lightmap;
+        private long aux;
+        private float[] transform;
+        private float glintAlpha;
 
-    public record UvRect(float u0, float u1, float v0, float v1) {
-        public static final UvRect FULL = new UvRect(0, 1, 0, 1);
+        public Surface(int domain, Material material, long albedo, long overlay, long lightmap, long aux,
+                       float[] transform, float glintAlpha) {
+            set(domain, material, albedo, overlay, lightmap, aux, transform, glintAlpha);
+        }
+
+        public Surface set(int domain, Material material, long albedo, long overlay, long lightmap, long aux,
+                           float[] transform, float glintAlpha) {
+            this.domain = domain;
+            this.material = material;
+            this.albedo = albedo;
+            this.overlay = overlay;
+            this.lightmap = lightmap;
+            this.aux = aux;
+            this.transform = transform;
+            this.glintAlpha = glintAlpha;
+            return this;
+        }
+
+        public int domain() {
+            return domain;
+        }
+
+        public Material material() {
+            return material;
+        }
+
+        public float[] transform() {
+            return transform;
+        }
     }
 
     public void rigid(int mesh, int materialId, int color, int overlay, int light, boolean history,
-                      float[] pose, float[] previous, float[] bounds, UvRect uv) {
+                      float[] pose, float[] previous, float[] bounds, float[] uvs, int uvOffset) {
         long base = rigid.reserve(RIGID_SIZE);
         MemorySegment data = rigid.data;
         data.set(JAVA_INT, base, mesh);
@@ -76,10 +172,7 @@ public final class DrawWriter implements AutoCloseable {
         MemorySegment.copy(pose, 0, data, JAVA_FLOAT, base + 24, 16);
         MemorySegment.copy(previous, 0, data, JAVA_FLOAT, base + 88, 16);
         MemorySegment.copy(bounds, 0, data, JAVA_FLOAT, base + 152, 6);
-        data.set(JAVA_FLOAT, base + 176, uv.u0);
-        data.set(JAVA_FLOAT, base + 180, uv.u1);
-        data.set(JAVA_FLOAT, base + 184, uv.v0);
-        data.set(JAVA_FLOAT, base + 188, uv.v1);
+        MemorySegment.copy(uvs, uvOffset, data, JAVA_FLOAT, base + 176, 4);
     }
 
     /** Source order is xyz, quaternion, scale, UV. */
@@ -104,7 +197,9 @@ public final class DrawWriter implements AutoCloseable {
         long base = header(surface, policy, index, indexStride, start);
         semantic.data.set(JAVA_INT, base + 28, materialId);
         int stride = surface.material.stride;
-        new Slice(vertex.resource, vertex.offset + (long) start * stride, (long) count * stride).put(semantic.data, base + 32);
+        semantic.data.set(JAVA_LONG, base + 32, vertex.resource);
+        semantic.data.set(JAVA_LONG, base + 40, vertex.offset + (long) start * stride);
+        semantic.data.set(JAVA_LONG, base + 48, (long) count * stride);
         semantic.data.set(JAVA_INT, base + 80, stride);
         semantic.data.set(JAVA_INT, base + 88, count);
         semantic.data.set(JAVA_INT, base + 92, count / 4 * 6);

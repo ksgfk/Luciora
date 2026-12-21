@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.foreign.MemorySegment;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
@@ -75,6 +76,54 @@ final class TagHeapTest {
         public void luciora$attach(long[] values, float[] bounds) {
             tags = values;
         }
+    }
+
+    @Test
+    void constantTagsNeedNeitherPageNorTransfer() {
+        try (var heap = new TagHeap(() -> { throw new AssertionError("allocated a page"); })) {
+            var slots = new TagHeap.Slots();
+            var batch = heap.new Batch();
+            var mesh = new Mesh(0);
+            mesh.tags = new long[]{4, 5, 4, 5};
+            batch.add(slots, 1, mesh);
+            assertNull(mesh.tags);
+            assertEquals(2, slots.faces(1));
+            assertEquals(4, slots.constantTag0(1));
+            assertEquals(5, slots.constantTag1(1));
+            assertNull(slots.buffer(1));
+            assertEquals(0, slots.resourceId(1));
+            assertThrows(IllegalStateException.class, () -> batch.add(slots, 1, new Mesh(0)));
+            batch.upload((buffer, offset, data) -> { throw new AssertionError("unexpected upload"); });
+            slots.remove(1);
+            assertEquals(0, slots.faces(1));
+            assertNull(slots.bounds(1));
+        }
+    }
+
+    @Test
+    void stagingSurvivesBatchesUntilGrowthOrManagerClose() {
+        var slots = new TagHeap.Slots();
+        var segments = new ArrayList<MemorySegment>();
+        try (var heap = new TagHeap(() -> new Buffer(256 << 10))) {
+            for (int bytes : new int[]{512, 64 << 10, 128 << 10}) {
+                var batch = heap.new Batch();
+                var mesh = new Mesh(1);
+                mesh.tags = new long[bytes / Long.BYTES];
+                mesh.tags[0] = 1;
+                batch.add(slots, 0, mesh);
+                batch.add(slots, 8, new Mesh(0));
+                batch.upload((buffer, offset, data) -> segments.add(MemorySegment.ofBuffer(data)));
+                slots.close();
+                assertTrue(segments.getLast().scope().isAlive());
+                if (bytes <= 64 << 10) {
+                    assertTrue(segments.getFirst().scope().isAlive());
+                }
+            }
+            assertEquals(3, segments.size());
+            assertEquals(segments.getFirst().address(), segments.get(1).address());
+            assertFalse(segments.getFirst().scope().isAlive());
+        }
+        assertFalse(segments.getLast().scope().isAlive());
     }
 
     @Test

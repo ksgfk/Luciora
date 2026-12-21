@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <luciora/platform.h>
 
-#define LUCIORA_ABI_VERSION 9u
+#define LUCIORA_ABI_VERSION 10u
 #define LUCIORA_BUCKET_COUNT 7u
 #define LUCIORA_LAYER_COUNT 3u
 
@@ -97,6 +97,8 @@ typedef struct luciora_buffer_slice {
     uint64_t byte_size;
 } luciora_buffer_slice;
 
+LUCIORA_ENUM(luciora_frame_flags){LUCIORA_FRAME_VALIDATE = 1};
+LUCIORA_ENUM(luciora_terrain_layer_flags){LUCIORA_LAYER_CONSTANT_TAG = 1};
 LUCIORA_ENUM(luciora_terrain_format){LUCIORA_TERRAIN_VANILLA_PACKED, LUCIORA_TERRAIN_SODIUM_COMPACT};
 LUCIORA_ENUM(luciora_terrain_upload_phase){LUCIORA_TERRAIN_UPLOAD_POST_WORLD = 1, LUCIORA_TERRAIN_UPLOAD_PRE_WORLD = 2};
 
@@ -115,13 +117,14 @@ typedef struct luciora_terrain_layer_desc {
     uint32_t baked_texel_offset;
     luciora_quad_range buckets[LUCIORA_BUCKET_COUNT];  // +X -X +Y -Y +Z -Z Other. Unsorted layers use Other.
     luciora_terrain_format format;
-    uint32_t reserved;
+    uint32_t flags;
     // VANILLA_PACKED: empty. a.y carries tint, b.zw material/PBR and pure AO. UNIFORM_TINT is always clear.
     // SODIUM_COMPACT: one 16-byte aligned little-endian uint4 per quad in physical vertex order.
     // w0 = material_id | (flags << 16), w1 = four pure UNORM8 AO values (vertex 0 in the low byte).
     // Before shading: UNIFORM_TINT stores w2 = 0x00BBGGRR, w3 = 0. Otherwise w2,w3 hold four RGB565
     // values in vertex order, low half first, red in bits 0..4, green in 5..10 and blue in 11..15.
     luciora_buffer_slice tag_slice;
+    uint32_t constant_tag[4];  // CONSTANT_TAG replaces the entire stream. Otherwise all four words are zero.
 } luciora_terrain_layer_desc;
 
 typedef struct luciora_terrain_section_desc {
@@ -131,23 +134,30 @@ typedef struct luciora_terrain_section_desc {
     float min_xyz[3];  // Section-local, including all layers.
     float max_xyz[3];
     uint32_t layer_count;
-    uint32_t reserved;
+    uint32_t section_id;                                     // Dense, 1..1048576, scoped to world_epoch.
     luciora_terrain_layer_desc layers[LUCIORA_LAYER_COUNT];  // First layer_count entries are populated.
 } luciora_terrain_section_desc;
 
 typedef struct luciora_terrain_scene_desc {
     uint32_t struct_size;
-    uint32_t section_count;
+    uint32_t visible_section_count;
     luciora_resource_id block_atlas;
     luciora_resource_id lightmap;
-    const luciora_terrain_section_desc* sections;
-    uint64_t section_bytes;
+    const uint32_t* visible_section_ids;
+    uint64_t visible_section_bytes;
     // Optional RGBA8_UNORM companions share the block atlas layout, including every mip and sprite UV.
     luciora_resource_id normal_atlas;    // Tangent normal XY, direct AO, height.
     luciora_resource_id specular_atlas;  // Roughness, metallic, reflectance, emission.
     uint32_t atlas_width;
     uint32_t atlas_height;
     uint32_t atlas_mip_levels;  // Includes level zero.
+    // Apply removals before upserts, then resolve the unique visible IDs. A new epoch starts empty.
+    uint32_t upserted_section_count;
+    const luciora_terrain_section_desc* upserted_sections;
+    uint64_t upserted_section_bytes;
+    const uint32_t* removed_section_ids;
+    uint64_t removed_section_bytes;
+    uint32_t removed_section_count;
     uint32_t reserved;
 } luciora_terrain_scene_desc;
 
@@ -170,7 +180,7 @@ typedef struct luciora_rigid_vertex_desc {
 
 typedef struct luciora_rigid_mesh_desc {
     uint32_t struct_size;
-    uint32_t mesh_id;
+    uint32_t mesh_id;  // Dense, 1..1048576.
     uint32_t quad_count;
     uint32_t reserved;
     float local_min[3];
@@ -304,6 +314,8 @@ typedef struct luciora_scene_frame_desc {
     const luciora_particle_instance_desc* particle_instances;
     uint64_t rigid_instance_bytes;
     uint64_t particle_instance_bytes;
+    uint32_t flags;
+    uint32_t reserved;
 } luciora_scene_frame_desc;
 
 typedef struct luciora_scene_stats {
@@ -312,7 +324,7 @@ typedef struct luciora_scene_stats {
     uint64_t frame_index;
     uint64_t world_epoch;
     uint64_t accepted_frames;
-    uint64_t validation_errors;
+    uint64_t validation_errors;  // Cumulative validation failures at query time, including rejected submissions.
     uint64_t face_count;
     uint64_t solid_faces;
     uint64_t culled_faces;         // Back-facing buckets across all layers.
@@ -333,6 +345,8 @@ typedef struct luciora_scene_stats {
     uint32_t tagged_semantic_draws;  // Nonzero draw material, independent of per-instance tags.
     uint32_t tagged_rigid_instances;
     uint32_t pbr_atlas_flags;  // LUCIORA_FACE_HAS_PBR_* for live companion textures.
+    uint32_t resident_sections;
+    uint32_t constant_tag_layers;
 } luciora_scene_stats;
 
 // Initialize the leading size on every descriptor, including outputs. Serialize calls per sink.

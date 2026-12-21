@@ -8,13 +8,15 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 
+import dev.luciora.diagnostics.SceneTelemetry;
+
 /** One reusable, synchronous ABI packet. All offsets are bytes in luciora/bridge.h. */
 public final class SceneFrameWriter implements AutoCloseable {
-    static final int FRAME_SIZE = 464;
+    static final int FRAME_SIZE = 472;
     static final int VIEW_SIZE = 260;
-    static final int TERRAIN_SIZE = 72;
-    static final int SECTION_SIZE = 536;
-    static final int LAYER_SIZE = 160;
+    static final int TERRAIN_SIZE = 112;
+    static final int SECTION_SIZE = 584;
+    static final int LAYER_SIZE = 176;
     private static final int TERRAIN = FRAME_SIZE;
     private static final int SECTIONS = TERRAIN + TERRAIN_SIZE;
 
@@ -23,6 +25,9 @@ public final class SceneFrameWriter implements AutoCloseable {
     private MemorySegment data;
     private int capacity;
     private int count;
+    private int upserts;
+    private long visible;
+    private long frame;
     private long faceCount;
     private long section;
     private int layers;
@@ -32,19 +37,22 @@ public final class SceneFrameWriter implements AutoCloseable {
     }
 
     public void begin(long frameIndex, long epoch, int maxSections, Atlases atlas, long lightmap) {
-        if (maxSections < 0) {
+        begin(frameIndex, epoch, maxSections, atlas, lightmap, null, 0);
+    }
+
+    public void begin(long frameIndex, long epoch, int maxSections, Atlases atlas, long lightmap, int[] removed, int removedCount) {
+        if (maxSections < 0 || removedCount < 0) {
             throw new IllegalArgumentException("Negative section capacity");
         }
-        long required = SECTIONS + (long) maxSections * SECTION_SIZE;
-        if (data == null || required > data.byteSize()) {
-            close();
-            arena = Arena.ofShared();
-            data = arena.allocate(Math.max(4096, Long.highestOneBit(required - 1) * 2), 8);
-        }
+        visible = SECTIONS + (long) maxSections * SECTION_SIZE;
+        long removals = visible + maxSections * 4L;
+        reserve(removals + removedCount * 4L);
         atlases = atlas;
         draws.reset();
         capacity = maxSections;
         count = 0;
+        upserts = 0;
+        frame = frameIndex;
         faceCount = 0;
         section = 0;
         data.asSlice(0, SECTIONS).fill((byte) 0);
@@ -53,15 +61,37 @@ public final class SceneFrameWriter implements AutoCloseable {
         data.set(JAVA_LONG, 8, frameIndex);
         data.set(JAVA_LONG, 16, epoch);
         data.set(ADDRESS, 304, data.asSlice(TERRAIN, TERRAIN_SIZE));
+        data.set(JAVA_INT, 464, SceneTelemetry.VERIFY ? 1 : 0);
+        terrain(atlas, lightmap, removed, removedCount, removals);
+    }
+
+    private void reserve(long required) {
+        if (data == null || required > data.byteSize()) {
+            if (arena != null) {
+                arena.close();
+            }
+            arena = Arena.ofShared();
+            data = arena.allocate(Math.max(4096, Long.highestOneBit(required - 1) * 2), 8);
+        }
+    }
+
+    private void terrain(Atlases atlas, long lightmap, int[] removed, int removedCount, long removals) {
         data.set(JAVA_INT, TERRAIN, TERRAIN_SIZE);
         data.set(JAVA_LONG, TERRAIN + 8, atlas.block());
         data.set(JAVA_LONG, TERRAIN + 16, lightmap);
-        data.set(ADDRESS, TERRAIN + 24, data.asSlice(SECTIONS));
+        data.set(ADDRESS, TERRAIN + 24, data.asSlice(visible));
         data.set(JAVA_LONG, TERRAIN + 40, atlas.normal());
         data.set(JAVA_LONG, TERRAIN + 48, atlas.specular());
         data.set(JAVA_INT, TERRAIN + 56, atlas.width());
         data.set(JAVA_INT, TERRAIN + 60, atlas.height());
         data.set(JAVA_INT, TERRAIN + 64, atlas.mipLevels());
+        data.set(ADDRESS, TERRAIN + 72, data.asSlice(SECTIONS));
+        if (removedCount > 0) {
+            MemorySegment.copy(removed, 0, data, JAVA_INT, removals, removedCount);
+            data.set(ADDRESS, TERRAIN + 88, data.asSlice(removals));
+            data.set(JAVA_LONG, TERRAIN + 96, removedCount * 4L);
+            data.set(JAVA_INT, TERRAIN + 104, removedCount);
+        }
     }
 
     /** Three successive column-major 4x4 matrices followed by split position and environment. */
@@ -80,39 +110,67 @@ public final class SceneFrameWriter implements AutoCloseable {
         data.set(JAVA_INT, 288, improvedTransparency ? 1 : 0);
     }
 
-    public void section(int x, int y, int z, long fadeStart, float[] bounds) {
+    public long frame() {
+        return frame;
+    }
+
+    public void visibleSection(int id, int faces) {
         if (count >= capacity) {
+            throw new IllegalStateException("Visible section capacity exceeded");
+        }
+        data.set(JAVA_INT, visible + count++ * 4L, id);
+        faceCount += faces;
+    }
+
+    public void upsertSection(int id, int x, int y, int z, long fadeStart, float[] bounds) {
+        if (upserts >= capacity) {
             throw new IllegalStateException("Terrain section capacity exceeded");
         }
-        section = SECTIONS + (long) count * SECTION_SIZE;
+        section = SECTIONS + (long) upserts * SECTION_SIZE;
         data.set(JAVA_INT, section, SECTION_SIZE);
         data.set(JAVA_INT, section + 4, x);
         data.set(JAVA_INT, section + 8, y);
         data.set(JAVA_INT, section + 12, z);
         data.set(JAVA_LONG, section + 16, fadeStart);
         MemorySegment.copy(bounds, 0, data, JAVA_FLOAT, section + 24, 6);
-        data.set(JAVA_LONG, section + 48, 0);
+        data.set(JAVA_INT, section + 48, 0);
+        data.set(JAVA_INT, section + 52, id);
         layers = 0;
-        count++;
+        upserts++;
     }
 
     public void layer(int kind, long vertex, long offset, long bytes, long index, long indexOffset,
                       long indexBytes, int faces, int indices, int[] ranges) {
-        layer(kind, vertex, offset, bytes, index, indexOffset, indexBytes, faces, indices, ranges, false, DrawWriter.Slice.EMPTY);
+        long base = header(kind, vertex, offset, bytes, index, indexOffset, indexBytes, faces, indices, ranges);
+        data.set(JAVA_INT, base + 64, Math.toIntExact(offset / 16));
+        data.set(JAVA_INT, base + 68, Math.toIntExact(offset / 16 + faces * 2L));
+        data.set(JAVA_LONG, base + 128, 0);
+        tag(base, 0, 0, 0, 0, 0);
     }
 
-    public void compactLayer(int kind, DrawWriter.Slice vertices, DrawWriter.Slice index, DrawWriter.Slice tags,
-                             int faces, int indices, int[] ranges) {
-        layer(kind, vertices.resource(), vertices.offset(), vertices.bytes(), index.resource(), index.offset(),
-                index.bytes(), faces, indices, ranges, true, tags);
+    public void compactLayer(int kind, long vertex, long offset, long index, long indexOffset, int faces, int indices,
+                             int[] ranges, long tags, long tagOffset, long tag0, long tag1) {
+        long base = header(kind, vertex, offset, faces * 80L, index, indexOffset, index == 0 ? 0 : indices * 4L,
+                faces, indices, ranges);
+        data.set(JAVA_LONG, base + 64, 0);
+        data.set(JAVA_INT, base + 128, 1);
+        data.set(JAVA_INT, base + 132, tags == 0 ? 1 : 0);
+        tag(base, tags, tagOffset, tags == 0 ? 0 : faces * 16L, tag0, tag1);
     }
 
-    private void layer(int kind, long vertex, long offset, long bytes, long index, long indexOffset,
-                       long indexBytes, int faces, int indices, int[] ranges, boolean compact, DrawWriter.Slice tags) {
+    private void tag(long base, long resource, long offset, long size, long first, long second) {
+        data.set(JAVA_LONG, base + 136, resource);
+        data.set(JAVA_LONG, base + 144, offset);
+        data.set(JAVA_LONG, base + 152, size);
+        data.set(JAVA_LONG, base + 160, first);
+        data.set(JAVA_LONG, base + 168, second);
+    }
+
+    private long header(int kind, long vertex, long offset, long bytes, long index, long indexOffset,
+                        long indexBytes, int faces, int indices, int[] ranges) {
         if (section == 0 || layers >= 3) {
             throw new IllegalStateException("Missing section or too many layers");
         }
-        faceCount += faces;
         long base = section + 56 + (long) layers * LAYER_SIZE;
         data.set(JAVA_INT, base, LAYER_SIZE);
         data.set(JAVA_INT, base + 4, kind);
@@ -124,13 +182,9 @@ public final class SceneFrameWriter implements AutoCloseable {
         data.set(JAVA_LONG, base + 48, indexBytes);
         data.set(JAVA_INT, base + 56, faces);
         data.set(JAVA_INT, base + 60, indices);
-        data.set(JAVA_INT, base + 64, compact ? 0 : Math.toIntExact(offset / 16));
-        data.set(JAVA_INT, base + 68, compact ? 0 : Math.toIntExact(offset / 16 + faces * 2L));
         MemorySegment.copy(ranges, 0, data, JAVA_INT, base + 72, 14);
-        data.set(JAVA_INT, base + 128, compact ? 1 : 0);
-        data.set(JAVA_INT, base + 132, 0);
-        tags.put(data, base + 136);
         data.set(JAVA_INT, section + 48, ++layers);
+        return base;
     }
 
     public long faces() {
@@ -161,7 +215,9 @@ public final class SceneFrameWriter implements AutoCloseable {
     public void worldExtracted() {
         draws.finish(data);
         data.set(JAVA_INT, TERRAIN + 4, count);
-        data.set(JAVA_LONG, TERRAIN + 32, (long) count * SECTION_SIZE);
+        data.set(JAVA_LONG, TERRAIN + 32, count * 4L);
+        data.set(JAVA_INT, TERRAIN + 68, upserts);
+        data.set(JAVA_LONG, TERRAIN + 80, (long) upserts * SECTION_SIZE);
         data.set(JAVA_INT, 24, 1);
     }
 

@@ -23,7 +23,6 @@ import dev.luciora.bridge.DrawWriter;
 import dev.luciora.bridge.DrawWriter.Material;
 import dev.luciora.bridge.DrawWriter.Slice;
 import dev.luciora.bridge.DrawWriter.Surface;
-import dev.luciora.bridge.DrawWriter.UvRect;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.SpriteCoordinateExpander;
 import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
@@ -109,9 +108,9 @@ final class RigidMeshesTest {
                 }
             });
             var batch = new RigidBatch();
-            batch.append(0, 8, 0, part, mesh, new Matrix4f(), -1, 0, 0, ModelCapture.uvRect(atlas));
-            assertNull(ModelCapture.uvRect(unknown));
-            batch.append(16, 24, 0, part, mesh, new Matrix4f(), -1, 0, 0, ModelCapture.uvRect(builder));
+            batch.append(0, 8, 0, part, mesh, new Matrix4f(), -1, 0, 0, ModelCapture.sprite(atlas));
+            assertNull(ModelCapture.sprite(unknown));
+            batch.append(16, 24, 0, part, mesh, new Matrix4f(), -1, 0, 0, ModelCapture.sprite(builder));
             assertEquals(3, batch.emit(writer, surface, new Slice(10, 0, 24 * 36), Slice.EMPTY, 0, 24, new PoseHistory()));
             var stream = writer.geometry();
             assertEquals(192, stream.rigidStride());
@@ -125,7 +124,7 @@ final class RigidMeshesTest {
     }
 
     private void add(RigidBatch batch, int start) {
-        batch.append(start, start + 8, 9, part, mesh, new Matrix4f().translation(start, 0, 0).scale(-2, 3, 1), -1, 3, 5, UvRect.FULL);
+        batch.append(start, start + 8, 9, part, mesh, new Matrix4f().translation(start, 0, 0).scale(-2, 3, 1), -1, 3, 5, null);
     }
 
     @Test
@@ -159,7 +158,7 @@ final class RigidMeshesTest {
             add(batch, start);
         }
         // Never convert a partial mesh.
-        batch.append(28, 32, 9, part, mesh, new Matrix4f(), -1, 0, 0, UvRect.FULL);
+        batch.append(28, 32, 9, part, mesh, new Matrix4f(), -1, 0, 0, null);
         var history = new PoseHistory();
         history.begin(new PoseHistory.Camera(0, 0, 0, 0, 0, 0));
         try (DrawWriter writer = new DrawWriter()) {
@@ -204,8 +203,8 @@ final class RigidMeshesTest {
             var batch = new RigidBatch();
             batch.material(0, 8, 0);
             batch.material(8, 65534, 0.1F);
-            batch.append(0, 8, 9, part, mesh, new Matrix4f(), -1, 0, 0, UvRect.FULL);
-            batch.append(8, 16, 10, part, mesh, new Matrix4f(), -1, 0, 0, UvRect.FULL);
+            batch.append(0, 8, 9, part, mesh, new Matrix4f(), -1, 0, 0, null);
+            batch.append(8, 16, 10, part, mesh, new Matrix4f(), -1, 0, 0, null);
             batch.material(16, 7, 0);
             batch.material(20, 6, 1);
             batch.material(24, 0, 0);
@@ -245,9 +244,9 @@ final class RigidMeshesTest {
             history.begin(new PoseHistory.Camera(2_000_000, 0, 0, 0, 0, 0));
             var batch = new RigidBatch();
             int x = frame == 4 ? 30 : frame;
-            batch.append(0, 8, 9, part, mesh, new Matrix4f().translation(x, 0, 0), -1, 0, 0, UvRect.FULL);
+            batch.append(0, 8, 9, part, mesh, new Matrix4f().translation(x, 0, 0), -1, 0, 0, null);
             if (frame > 0) {
-                batch.append(8, 16, 10, part, mesh, new Matrix4f(), -1, 0, 0, UvRect.FULL);
+                batch.append(8, 16, 10, part, mesh, new Matrix4f(), -1, 0, 0, null);
             }
             var material = new Material(0, 0, 0, frame == 3 ? DrawPolicy.GLINT : 0, 36);
             var model = new Surface(0, material, 1, 0, 0, frame == 3 ? 2 : 0, surface.transform(), 0);

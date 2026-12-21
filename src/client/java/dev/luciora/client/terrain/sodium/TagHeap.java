@@ -5,6 +5,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.function.Supplier;
 
@@ -12,6 +13,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.TlsfAllocator;
 import com.mojang.blaze3d.vertex.TlsfAllocator.Allocation;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import dev.luciora.client.SceneResources;
 import dev.luciora.diagnostics.SceneTelemetry;
 
 /** One render-thread pool per region manager. Vertex arena relocations do not move these allocations. */
@@ -28,14 +30,11 @@ public final class TagHeap implements AutoCloseable {
         int luciora$indices(int section);
     }
 
-    public interface Region {
-        long[] luciora$fadeStarts();
-    }
-
     private static final class Page extends TlsfAllocator.Heap {
         final TlsfAllocator allocator;
         final GpuBuffer buffer;
         final int number;
+        long resourceId;
 
         Page(GpuBuffer buffer, int number) {
             super(buffer.size());
@@ -48,6 +47,9 @@ public final class TagHeap implements AutoCloseable {
     public static final class Slots implements AutoCloseable {
         private final Allocation[] allocations = new Allocation[256];
         private final int[] counts = new int[256];
+        private final long[] constantTag0 = new long[256];
+        private final long[] constantTag1 = new long[256];
+        private final int[][] ranges = new int[256][];
         private final float[][] bounds = new float[256][];
 
         public void remove(int section) {
@@ -55,20 +57,68 @@ public final class TagHeap implements AutoCloseable {
             if (allocation != null) {
                 ((Page) allocation.getHeap()).allocator.free(allocation);
                 allocations[section] = null;
-                counts[section] = 0;
-                bounds[section] = null;
+            }
+            counts[section] = 0;
+            constantTag0[section] = 0;
+            constantTag1[section] = 0;
+            bounds[section] = null;
+        }
+
+        public void vertices(int section, int[] segments) {
+            int[] buckets = ranges[section];
+            if (buckets == null) {
+                ranges[section] = buckets = new int[14];
+            } else {
+                Arrays.fill(buckets, 0);
+            }
+            int cursor = 0;
+            for (int i = 0; i < 14; i += 2) {
+                int count = segments[i] / 4;
+                if (count != 0) {
+                    int slot = CompactTags.bucket(segments[i + 1]) * 2;
+                    buckets[slot] = cursor;
+                    buckets[slot + 1] = count;
+                    cursor += count;
+                }
             }
         }
 
+        int[] ranges(int section) {
+            return ranges[section];
+        }
+
+        int faces(int section) {
+            return counts[section];
+        }
+
+        long constantTag0(int section) {
+            return constantTag0[section];
+        }
+
+        long constantTag1(int section) {
+            return constantTag1[section];
+        }
+
+        long resourceId(int section) {
+            if (allocations[section] == null) {
+                return 0;
+            }
+            Page page = (Page) allocations[section].getHeap();
+            if (page.resourceId == 0) {
+                page.resourceId = SceneResources.id(page.buffer);
+            }
+            return page.resourceId;
+        }
+
         public GpuBuffer buffer(int section) {
-            return ((Page) allocations[section].getHeap()).buffer;
+            return allocations[section] == null ? null : ((Page) allocations[section].getHeap()).buffer;
         }
 
         public long offset(int section, int faces) {
             if (faces != counts[section]) {
                 throw new IllegalStateException("Resident terrain tag count mismatch");
             }
-            return allocations[section].getOffsetFromHeap();
+            return allocations[section] == null ? 0 : allocations[section].getOffsetFromHeap();
         }
 
         public float[] bounds(int section) {
@@ -94,6 +144,19 @@ public final class TagHeap implements AutoCloseable {
     private final ArrayList<Page> pages = new ArrayList<>();
     private final Supplier<GpuBuffer> createBuffer;
     private int nextPage;
+    private Arena stagingArena;
+    private MemorySegment stagingData;
+
+    private MemorySegment staging(long capacity) {
+        if (stagingData == null || stagingData.byteSize() < capacity) {
+            if (stagingArena != null) {
+                stagingArena.close();
+            }
+            stagingArena = Arena.ofConfined();
+            stagingData = stagingArena.allocate(Math.max(64L << 10, Long.highestOneBit(capacity - 1) * 2), CompactTags.STRIDE);
+        }
+        return stagingData;
+    }
 
     public TagHeap() {
         this(() -> RenderSystem.getDevice().createBuffer(() -> "Luciora terrain tags",
@@ -129,14 +192,21 @@ public final class TagHeap implements AutoCloseable {
         private long capacity;
 
         public void add(Slots slots, int section, Mesh mesh) {
-            if (slots.allocations[section] != null) {
+            if (slots.counts[section] != 0) {
                 throw new IllegalStateException("Previous tags still resident");
             }
             long[] tags = mesh.luciora$faceTags();
-            Allocation allocation = allocate(tags.length * (long) Long.BYTES);
+            boolean constant = CompactTags.constant(tags);
+            Allocation allocation = constant ? null : allocate(tags.length * (long) Long.BYTES);
             slots.allocations[section] = allocation;
             slots.counts[section] = tags.length / 2;
             slots.bounds[section] = mesh.luciora$bounds();
+            if (constant) {
+                slots.constantTag0[section] = tags[0];
+                slots.constantTag1[section] = tags[1];
+                mesh.luciora$attach(null, null);
+                return;
+            }
             writes.add(new Write((Page) allocation.getHeap(), allocation.getOffsetFromHeap(), allocation.getSize(), mesh));
             capacity += allocation.getSize();
         }
@@ -150,9 +220,12 @@ public final class TagHeap implements AutoCloseable {
         }
 
         void upload(Transfer transfer) {
+            if (writes.isEmpty()) {
+                return;
+            }
             writes.sort(Comparator.comparingInt((Write w) -> w.page.number).thenComparingLong(Write::offset));
-            try (var staging = Arena.ofConfined()) {
-                var data = staging.allocate(capacity, CompactTags.STRIDE);
+            try {
+                var data = staging(capacity);
                 long cursor = 0;
                 int i = 0;
                 while (i < writes.size()) {
@@ -197,5 +270,10 @@ public final class TagHeap implements AutoCloseable {
             page.buffer.close();
         }
         pages.clear();
+        if (stagingArena != null) {
+            stagingArena.close();
+            stagingArena = null;
+            stagingData = null;
+        }
     }
 }

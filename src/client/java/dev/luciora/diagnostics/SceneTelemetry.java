@@ -10,7 +10,9 @@ public record SceneTelemetry(long frame, long epoch, long accepted, long errors,
                              int projectionMatches, int inlineGlint, int opaqueOit, int stageOne, int skipped,
                              int extraLit, int extraHand, long rigidQuads, long particleQuads, long fallbackQuads,
                              int materialCount, int taggedSemanticDraws, int taggedRigidInstances,
-                             int pbrAtlasFlags, long normalAtlas, long specularAtlas) {
+                             int pbrAtlasFlags, long normalAtlas, long specularAtlas, int residentSections, int constantTagLayers) {
+    public static final boolean VERIFY = Boolean.getBoolean("luciora.verify");
+
     /** Read-only face stream in the physical order of the corresponding mesh. */
     public interface TaggedMesh {
         long[] luciora$faceTags();

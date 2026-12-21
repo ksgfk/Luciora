@@ -1,20 +1,36 @@
 package dev.luciora.client.world;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 
 import dev.luciora.bridge.DrawWriter;
 
 /** Borrow layer storage until the corresponding draw. A layer may be appended in multiple submissions. */
 final class ParticleCapture {
-    private record Layer(float[] values, int[] attributes, int count) {
-    }
-
-    private final ArrayList<Layer> layers = new ArrayList<>();
+    private float[][] data = new float[4][];
+    private int[][] metadata = new int[4][];
+    private int[] sizes = new int[4];
+    private int layers;
     private final float[] bounds = Bounds.empty();
     private int count;
 
+    void clear() {
+        Arrays.fill(data, 0, layers, null);
+        Arrays.fill(metadata, 0, layers, null);
+        Arrays.fill(bounds, 0, 3, Float.POSITIVE_INFINITY);
+        Arrays.fill(bounds, 3, 6, Float.NEGATIVE_INFINITY);
+        layers = 0;
+        count = 0;
+    }
+
     void append(float[] values, int[] attributes, int size) {
-        layers.add(new Layer(values, attributes, size));
+        if (layers == sizes.length) {
+            data = Arrays.copyOf(data, layers * 2);
+            metadata = Arrays.copyOf(metadata, layers * 2);
+            sizes = Arrays.copyOf(sizes, layers * 2);
+        }
+        data[layers] = values;
+        metadata[layers] = attributes;
+        sizes[layers++] = size;
         count += size;
         for (int i = 0; i < size; i++) {
             include(bounds, values, i * 12);
@@ -43,8 +59,8 @@ final class ParticleCapture {
         if (surface.material().layout() != 3 || count * 4L != vertices || !Bounds.finite(bounds)) {
             return false;
         }
-        for (Layer layer : layers) {
-            writer.particles(layer.values, layer.attributes, layer.count);
+        for (int i = 0; i < layers; i++) {
+            writer.particles(data[i], metadata[i], sizes[i]);
         }
         writer.instances(surface, DrawPolicy.REACTIVE, DrawWriter.Slice.EMPTY, 0, 0, DrawWriter.PARTICLE_INSTANCES, count, bounds);
         return true;

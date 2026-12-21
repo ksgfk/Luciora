@@ -110,6 +110,7 @@ public final class ProbeStats {
         if (!GeometryAudit.matches(stats) || stats.materialCount() != SceneTelemetry.materials().entries().size()
                 || stats.frame() != ++audited || stats.errors() != 0 || stats.gui() != 0
                 || stats.lit() + stats.vfx() + stats.ui() + stats.viewModel() != stats.semantic() + stats.opaque() || stats.heaps() != HEAPS.size()
+                || stats.residentSections() < stats.sections() || stats.constantTagLayers() > stats.sections() * 3
                 || stats.sections() != sections || stats.faces() != faces || stats.solid() != solid
                 || stats.translucent() != translucent) {
             throw new IllegalStateException("Frontend frame " + audited + " had " + HEAPS.size() + " heaps, "

@@ -20,6 +20,13 @@ abstract class CompiledSectionMeshMixin implements SectionGeometry.Carrier {
         luciora$geometry = ((SectionGeometry.Carrier) (Object) results).luciora$geometry();
     }
 
+    @Inject(method = "close", at = @At("HEAD"))
+    private void luciora$close(CallbackInfo ci) {
+        if (luciora$geometry != null) {
+            luciora$geometry.close();
+        }
+    }
+
     @Override
     public SectionGeometry luciora$geometry() {
         return luciora$geometry;

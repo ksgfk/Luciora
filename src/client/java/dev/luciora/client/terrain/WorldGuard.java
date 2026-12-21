@@ -13,6 +13,10 @@ public final class WorldGuard {
     private final Consumer<String> diagnostic;
     private final IdentityHashMap<Object, Ranges> reads = new IdentityHashMap<>();
     private final IdentityHashMap<Object, Ranges> draws = new IdentityHashMap<>();
+    private Object first;
+    private Object second;
+    private Ranges firstRanges;
+    private Ranges secondRanges;
     private volatile Phase phase = Phase.IDLE;
     private TerrainUploadPhase expected;
     private boolean valid;
@@ -44,7 +48,7 @@ public final class WorldGuard {
             fail("Invalid terrain read");
             return;
         }
-        var ranges = reads.computeIfAbsent(heap, unused -> new Ranges());
+        var ranges = ranges(heap);
         if (ranges.used == 0) {
             heaps++;
             if (tags) {
@@ -52,6 +56,18 @@ public final class WorldGuard {
             }
         }
         ranges.add(offset, Math.addExact(offset, size));
+    }
+
+    private Ranges ranges(Object heap) {
+        if (first == heap && firstRanges != null) {
+            return firstRanges;
+        }
+        Ranges result = second == heap && secondRanges != null ? secondRanges : reads.computeIfAbsent(heap, unused -> new Ranges());
+        second = first;
+        secondRanges = firstRanges;
+        first = heap;
+        firstRanges = result;
+        return result;
     }
 
     public synchronized int heaps() {
@@ -111,6 +127,9 @@ public final class WorldGuard {
     }
 
     private void clearReads() {
+        if (reads.isEmpty()) {
+            return;
+        }
         for (Ranges ranges : reads.values()) {
             ranges.used = 0;
         }
@@ -148,6 +167,10 @@ public final class WorldGuard {
         if (live != null && live.used > 0) {
             fail("Referenced draw buffer closed during World");
         }
+        if (resource == first || resource == second) {
+            first = second = null;
+            firstRanges = secondRanges = null;
+        }
         Ranges removed = reads.remove(resource);
         if (protecting() && removed != null && removed.used > 0) {
             fail("Referenced terrain heap closed during World");
@@ -161,8 +184,10 @@ public final class WorldGuard {
         if (expected == TerrainUploadPhase.PRE_WORLD || phase != Phase.UPLOADED) {
             clearReads();
         }
-        for (Ranges ranges : draws.values()) {
-            ranges.used = 0;
+        if (!draws.isEmpty()) {
+            for (Ranges ranges : draws.values()) {
+                ranges.used = 0;
+            }
         }
         phase = Phase.IDLE;
         return valid;
@@ -182,7 +207,28 @@ public final class WorldGuard {
         private long[] intervals = new long[64];
         private int used;
 
+        private long minStart;
+        private long maxEnd;
+        private boolean dirty;
+
         void add(long start, long end) {
+            if (used == 0) {
+                minStart = start;
+                maxEnd = end;
+                dirty = false;
+            } else {
+                minStart = Math.min(minStart, start);
+                maxEnd = Math.max(maxEnd, end);
+                if (intervals[used - 1] == start) {
+                    intervals[used - 1] = end;
+                    return;
+                }
+                if (intervals[0] == end) {
+                    intervals[0] = start;
+                    return;
+                }
+                dirty |= start < intervals[used - 1];
+            }
             if (used == intervals.length) {
                 intervals = Arrays.copyOf(intervals, used * 2);
             }
@@ -191,12 +237,67 @@ public final class WorldGuard {
         }
 
         boolean overlaps(long start, long end) {
-            for (int i = 0; i < used; i += 2) {
-                if (start < intervals[i + 1] && intervals[i] < end) {
-                    return true;
+            if (used == 0 || end <= minStart || start >= maxEnd) {
+                return false;
+            }
+            if (dirty) {
+                merge();
+            }
+            int low = 0;
+            int high = used / 2;
+            while (low < high) {
+                int mid = (low + high) >>> 1;
+                if (intervals[mid * 2 + 1] <= start) {
+                    low = mid + 1;
+                } else {
+                    high = mid;
                 }
             }
-            return false;
+            return low * 2 < used && intervals[low * 2] < end;
+        }
+
+        // Sort pairs by start without allocating a comparator or a scratch array.
+        private void merge() {
+            for (int parent = used / 4 - 1; parent >= 0; parent--) {
+                sift(parent, used / 2);
+            }
+            for (int last = used / 2 - 1; last > 0; last--) {
+                swap(0, last);
+                sift(0, last);
+            }
+            int out = 2;
+            for (int i = 2; i < used; i += 2) {
+                if (intervals[i] <= intervals[out - 1]) {
+                    intervals[out - 1] = Math.max(intervals[out - 1], intervals[i + 1]);
+                } else {
+                    intervals[out++] = intervals[i];
+                    intervals[out++] = intervals[i + 1];
+                }
+            }
+            used = out;
+            dirty = false;
+        }
+
+        private void sift(int root, int count) {
+            while (root * 2 + 1 < count) {
+                int child = root * 2 + 1;
+                if (child + 1 < count && intervals[child * 2] < intervals[child * 2 + 2]) {
+                    child++;
+                }
+                if (intervals[root * 2] >= intervals[child * 2]) {
+                    return;
+                }
+                swap(root, child);
+                root = child;
+            }
+        }
+
+        private void swap(int a, int b) {
+            for (int i = 0; i < 2; i++) {
+                long value = intervals[a * 2 + i];
+                intervals[a * 2 + i] = intervals[b * 2 + i];
+                intervals[b * 2 + i] = value;
+            }
         }
     }
 }

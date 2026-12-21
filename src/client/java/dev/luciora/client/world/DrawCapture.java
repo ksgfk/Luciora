@@ -1,12 +1,12 @@
 package dev.luciora.client.world;
 
-import java.util.ArrayList;
-import java.util.IdentityHashMap;
+import java.util.Arrays;
 import java.util.Map;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
@@ -23,9 +23,21 @@ import org.joml.Matrix4fc;
 /** Only the render thread observes draws. The frontend owns all bound objects. */
 public final class DrawCapture {
     private static final DrawPolicy POLICY = new DrawPolicy();
-    private static final IdentityHashMap<Object, Long> SAMPLERS = new IdentityHashMap<>();
+    public interface Sampler {
+        long luciora$samplerId();
+    }
+
+    private static final int[] DEFAULT_RECTANGLES = new int[8];
     private static final float[] TRANSFORM = new float[36];
-    private static final ArrayList<Sequential> SEQUENTIAL = new ArrayList<>();
+    // The writer consumes every field synchronously. Vertex and index slices may be live together.
+    private static final Slice VERTEX = new Slice(0, 0, 0);
+    private static final Slice INDEX = new Slice(0, 0, 0);
+    private static final Slice RESOURCE = new Slice(0, 0, 0);
+    private static final Command COMMAND = new Command(false, 0, 0, 0, 0, 0, 0);
+    private static final DrawWriter.Surface SURFACE = new DrawWriter.Surface(0, null, 0, 0, 0, 0, null, 0);
+    private static RenderSystem.AutoStorageIndexBuffer[] patterns = new RenderSystem.AutoStorageIndexBuffer[32];
+    private static long[] sequential = new long[32];
+    private static int pending;
     private static long nextSampler;
     private static Matrix4fc rotation;
     private static Matrix4fc inverse;
@@ -71,9 +83,6 @@ public final class DrawCapture {
         }
     }
 
-    private record Sequential(long draw, RenderSystem.AutoStorageIndexBuffer pattern) {
-    }
-
     private static RenderSystem.AutoStorageIndexBuffer pattern(GpuBuffer buffer) {
         var quad = RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS);
         var lines = RenderSystem.getSequentialBuffer(PrimitiveTopology.LINES);
@@ -84,10 +93,12 @@ public final class DrawCapture {
     public static void end() {
         pop();
         // prepareTranslucents may replace a shared IB after earlier passes. Its index pattern is immutable.
-        for (Sequential ref : SEQUENTIAL) {
-            writer.resolveIndex(ref.draw, slice(ref.pattern.getBuffer().slice()), ref.pattern.type().bytes);
+        while (pending != 0) {
+            var pattern = patterns[--pending];
+            var buffer = pattern.getBuffer();
+            writer.resolveIndex(sequential[pending], slice(INDEX, buffer, 0, buffer.size()), pattern.type().bytes);
+            patterns[pending] = null;
         }
-        SEQUENTIAL.clear();
         writer = null;
         projection = null;
         hud = null;
@@ -114,8 +125,8 @@ public final class DrawCapture {
         return stageOne;
     }
 
-    public static void samplerClosed(Object sampler) {
-        SAMPLERS.remove(sampler);
+    public static long nextSamplerId() {
+        return ++nextSampler;
     }
 
     private static int stage(RenderPassLayout.Subpass pass) {
@@ -136,13 +147,15 @@ public final class DrawCapture {
         if (value == null) {
             return Slice.EMPTY;
         }
-        return slice(value.buffer(), value.offset(), value.length());
+        return slice(RESOURCE, value.buffer(), value.offset(), value.length());
     }
 
     // TransientGpuBuffer supports references but explicitly forbids calling buffer.slice().
-    private static Slice slice(GpuBuffer buffer, long offset, long bytes) {
-        SceneResources.GUARD.draw(buffer, offset, bytes);
-        return new Slice(SceneResources.id(buffer), offset, bytes);
+    private static Slice slice(Slice target, GpuBuffer buffer, long offset, long bytes) {
+        if (SceneResources.VERIFY) {
+            SceneResources.GUARD.draw(buffer, offset, bytes);
+        }
+        return target.set(SceneResources.id(buffer), offset, bytes);
     }
 
     private static long texture(Object value) {
@@ -154,9 +167,9 @@ public final class DrawCapture {
     }
 
     public static void observe(FrontendRenderPipeline pipeline, Map<String, Object> uniforms, GpuBufferSlice[] vertices,
-                               GpuBuffer indices, int indexStride, int[] rectangles, byte[] constants, Command command,
-                               GpuBufferSlice indirect) {
-        if (!active() || command.draws() == 0 || indirect == null && (command.instances() == 0 || command.count() == 0)) {
+                               GpuBuffer indices, int indexStride, RenderPass.RenderArea area, int[] rectangles, byte[] constants, boolean indexed,
+                               int count, int instances, int first, int base, int firstInstance, int draws, GpuBufferSlice indirect) {
+        if (!active() || draws == 0 || indirect == null && (instances == 0 || count == 0)) {
             return;
         }
         var info = Pipelines.get(pipeline);
@@ -177,18 +190,31 @@ public final class DrawCapture {
         if (stage == 1) {
             stageOne++;
         }
+        var command = COMMAND.set(indexed, count, instances, first, base, firstInstance, draws);
         var scope = POLICY.current();
-        if (info.material() != null && command.indexed() && command.instances() == 1 && command.firstInstance() == 0
+        if (info.material() != null && indexed && instances == 1 && firstInstance == 0
                 && indirect == null && (scope == DrawPolicy.Scope.WORLD || scope == DrawPolicy.Scope.HAND)
                 && semantic(scope, info, uniforms, vertices[0], indices, indexStride, command)) {
             return;
         }
-        var auto = command.indexed() ? pattern(indices) : null;
-        Slice index = command.indexed() && auto == null ? slice(indices, 0, indices.size()) : Slice.EMPTY;
+        if (rectangles == null) {
+            rectangles = DEFAULT_RECTANGLES;
+            rectangles[0] = area.x();
+            rectangles[1] = area.y();
+            rectangles[2] = area.width();
+            rectangles[3] = area.height();
+        }
+        var auto = indexed ? pattern(indices) : null;
+        Slice index = indexed && auto == null ? slice(INDEX, indices, 0, indices.size()) : Slice.EMPTY;
         writer.opaque(scope.domain(false), scope.temporal(0), info.raster(), stage, command, rectangles, index,
-                command.indexed() ? indexStride : 0, slice(indirect), constants);
+                indexed ? indexStride : 0, slice(indirect), constants);
         if (auto != null) {
-            SEQUENTIAL.add(new Sequential(writer.currentOpaque(), auto));
+            if (pending == sequential.length) {
+                sequential = Arrays.copyOf(sequential, pending * 2);
+                patterns = Arrays.copyOf(patterns, pending * 2);
+            }
+            sequential[pending] = writer.currentOpaque();
+            patterns[pending++] = auto;
         }
         for (int i = 0; i < pipeline.usedVertexBufferSlots().size(); i++) {
             int slot = pipeline.usedVertexBufferSlots().getInt(i);
@@ -209,10 +235,10 @@ public final class DrawCapture {
                     mask |= 1 << slot;
                 }
             } else if (value instanceof TextureViewAndSampler pair) {
-                long sampler = SAMPLERS.computeIfAbsent(pair.sampler(), ignored -> ++nextSampler);
-                writer.binding(2, slot, uniform.binding(), new Slice(texture(pair), 0, 0), sampler);
+                long sampler = ((Sampler) pair.sampler()).luciora$samplerId();
+                writer.binding(2, slot, uniform.binding(), RESOURCE.set(texture(pair), 0, 0), sampler);
             } else if (value instanceof GpuTextureView attachment) {
-                writer.binding(3, slot, uniform.binding(), new Slice(SceneResources.id(attachment.texture()), 0, 0), 0);
+                writer.binding(3, slot, uniform.binding(), RESOURCE.set(SceneResources.id(attachment.texture()), 0, 0), 0);
             }
         }
         writer.endOpaque(mask);
@@ -247,12 +273,14 @@ public final class DrawCapture {
         long first = (long) command.first() * stride;
         long size = (long) command.count() * stride;
         // StagedVertexBuffer custom quad indices are local to the draw, even when buffers are pooled.
-        Slice ib = sequential ? Slice.EMPTY : slice(index, first, size);
-        SceneResources.GUARD.draw(dynamic.buffer(), dynamic.offset(), dynamic.length());
-        SceneResources.GUARD.draw(activeProjection.buffer(), activeProjection.offset(), activeProjection.length());
-        var surface = new DrawWriter.Surface(scope.domain(true), material, albedo, info.overlay() ? texture(uniforms.get("Sampler1")) : 0,
+        Slice ib = sequential ? Slice.EMPTY : slice(INDEX, index, first, size);
+        if (SceneResources.VERIFY) {
+            SceneResources.GUARD.draw(dynamic.buffer(), dynamic.offset(), dynamic.length());
+            SceneResources.GUARD.draw(activeProjection.buffer(), activeProjection.offset(), activeProjection.length());
+        }
+        var surface = SURFACE.set(scope.domain(true), material, albedo, info.overlay() ? texture(uniforms.get("Sampler1")) : 0,
                 info.lightmap() ? texture(uniforms.get("Sampler2")) : 0, aux, transform, glint ? glintAlpha : 0);
-        Slice vb = slice(vertex.buffer(), vertex.offset() + start, bytes);
+        Slice vb = slice(VERTEX, vertex.buffer(), vertex.offset() + start, bytes);
         int parts = ModelCapture.emit(writer, surface, vertex.buffer(), sequential ? null : index, command,
                 vb, ib, sequential ? 0 : stride, vertices);
         if (hand) {

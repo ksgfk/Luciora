@@ -24,7 +24,6 @@ import dev.luciora.bridge.DrawWriter.Material;
 import dev.luciora.bridge.DrawWriter.Raster;
 import dev.luciora.bridge.DrawWriter.Slice;
 import dev.luciora.bridge.DrawWriter.Surface;
-import dev.luciora.bridge.DrawWriter.UvRect;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -62,7 +61,8 @@ final class NativeIntegrationTest {
     private void frame(long index, int x, int y, int z) {
         writer.begin(index, 3, 1, ATLAS, 2);
         writer.view(new float[48], x, y, z, 0.5F, 0.5F, 0.5F, new float[8], 0.75F, true);
-        writer.section(-16, 32, 0, 1000, new float[]{0, 0, 0, 16, 1, 16});
+        writer.visibleSection(1, 8);
+        writer.upsertSection(1, -16, 32, 0, 1000, new float[]{0, 0, 0, 16, 1, 16});
         writer.layer(0, 3, 32, 352, 0, 0, 0, 7, 42, new int[]{0, 1, 1, 1, 2, 1, 3, 1, 4, 1, 5, 1, 6, 1});
         writer.layer(2, 4, 0, 160, 5, 8, 12, 1, 6, new int[]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
         writer.worldExtracted();
@@ -75,13 +75,15 @@ final class NativeIntegrationTest {
         writer.begin(frame, 3, 1, ATLAS, 2);
         writer.view(new float[48], 20, 20, 20, 0, 0, 0, new float[8], 0.5F, false);
         writer.terrainUpload(TerrainUploadPhase.PRE_WORLD);
-        writer.section(0, 0, 0, 1000, new float[]{0, 0, 0, 16, 1, 16});
+        writer.visibleSection(1, 21);
+        writer.upsertSection(1, 0, 0, 0, 1000, new float[]{0, 0, 0, 16, 1, 16});
         int[] reordered = {5, 1, 0, 1, 6, 1, 3, 1, 1, 1, 2, 1, 4, 1};
         for (int layer = 0; layer < 3; layer++) {
             int indices = layer == 2 ? indexCount : 42;
             Slice index = layer == 2 && stride != 0 ? new Slice(8, 4, indices * (long) stride) : Slice.EMPTY;
-            writer.compactLayer(layer, new Slice(6, 20 + 560L * layer, 560), index,
-                    new Slice(7, 16 + layer * 112L, 112), 7, indices, reordered);
+            writer.compactLayer(layer, 6, 20 + 560L * layer, index.resource(), index.offset(),
+                    7, indices, reordered, 7, 16 + layer * 112L, 0, 0);
+            index.put(writer.packet(), SOLID + layer * SceneFrameWriter.LAYER_SIZE + 32);
         }
         writer.worldExtracted();
     }
@@ -146,12 +148,183 @@ final class NativeIntegrationTest {
         assertEquals(0, sink.stats().accepted());
     }
 
+    private void visibility(long frame, long epoch, int[] removed, int... ids) {
+        writer.begin(frame, epoch, ids.length, ATLAS, 2, removed, removed.length);
+        writer.view(new float[48], -16, 32, 0, 0, 0, 0, new float[8], 0, false);
+        for (int id : ids) {
+            writer.visibleSection(id, 8);
+        }
+        writer.terrainUpload(TerrainUploadPhase.POST_WORLD);
+        writer.worldExtracted();
+    }
+
+    @Test
+    void reportsFailuresBeforeAnySuccessfulFrame() {
+        assertThrows(IllegalStateException.class, () -> sink.registerBuffer(3, 384));
+        assertEquals(1, sink.stats().errors());
+        assertThrows(IllegalStateException.class, () -> sink.setMaterialTable(List.of()));
+        assertEquals(2, sink.stats().errors());
+        assertThrows(IllegalStateException.class, () -> sink.upsertRigidMesh(0, 1, new float[6], vertices(1)));
+        assertEquals(3, sink.stats().errors());
+        assertEquals(0, sink.stats().accepted());
+        frame(1, 0, 0, 0);
+        sink.submit(writer);
+        assertEquals(3, sink.stats().errors());
+    }
+
+    @Test
+    void retainsAcrossFramesAndRollsBackFailedUpdatesRemovalsAndEpochChanges() {
+        frame(1, 1, 31, 17);
+        sink.submit(writer);
+        visibility(2, 3, new int[0], 1);
+        sink.submit(writer);
+        var saved = sink.stats();
+        assertEquals(8, saved.faces());
+        assertEquals(0, saved.culled());
+        assertEquals(1, saved.residentSections());
+        long errors = saved.errors();
+        for (int flags : new int[]{0, 1}) {
+            for (int[] ids : new int[][]{{1, 1}, {0}, {2}, {-1}}) {
+                visibility(3, 3, new int[0], ids);
+                writer.packet().set(JAVA_INT, 464, flags);
+                assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+            }
+            visibility(3, 4, new int[0], 1);
+            writer.packet().set(JAVA_INT, 464, flags);
+            assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+            visibility(3, 3, new int[]{1}, 1);
+            writer.packet().set(JAVA_INT, 464, flags);
+            assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+            frame(3, 0, 0, 0);
+            writer.packet().set(JAVA_INT, 464, flags);
+            writer.packet().set(JAVA_INT, SECTION + 48, 1);
+            array(writer.packet(), TERRAIN + 24, 4).set(JAVA_INT, 0, 2);
+            assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+            var current = sink.stats();
+            errors += 7;
+            assertEquals(errors, current.errors());
+            assertEquals(saved.frame(), current.frame());
+            assertEquals(saved.epoch(), current.epoch());
+            assertEquals(saved.accepted(), current.accepted());
+            assertEquals(saved.residentSections(), current.residentSections());
+            assertEquals(saved.sections(), current.sections());
+            assertEquals(saved.faces(), current.faces());
+            assertEquals(saved.culled(), current.culled());
+            assertEquals(saved.heaps(), current.heaps());
+        }
+        visibility(3, 3, new int[0], 1);
+        sink.submit(writer);
+        assertEquals(8, sink.stats().faces());
+        frame(4, 0, 0, 0);
+        writer.packet().set(JAVA_INT, SECTION + 48, 1);
+        sink.submit(writer);
+        assertEquals(7, sink.stats().faces());
+        visibility(5, 3, new int[]{1});
+        sink.submit(writer);
+        assertEquals(0, sink.stats().residentSections());
+        frame(6, 0, 0, 0);
+        sink.submit(writer);
+        visibility(7, 4, new int[0]);
+        sink.submit(writer);
+        assertEquals(0, sink.stats().residentSections());
+    }
+
+    @Test
+    void reusesRemovedSlotInSameFrameAndSurvivesResourceRegistryChurn() {
+        frame(1, 0, 0, 0);
+        sink.submit(writer);
+        for (int i = 6; i < 2048; i++) {
+            sink.registerBuffer(i, 384);
+        }
+        for (int i = 6; i < 2048; i += 2) {
+            sink.unregister(i);
+        }
+        visibility(2, 3, new int[]{1}, 1);
+        writer.upsertSection(1, 0, 0, 0, 0, new float[]{0, 0, 0, 1, 1, 1});
+        writer.layer(1, 2047, 0, 160, 0, 0, 0, 1, 6, new int[]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
+        writer.worldExtracted();
+        sink.submit(writer);
+        assertEquals(1, sink.stats().residentSections());
+        assertEquals(1, sink.stats().faces());
+        assertEquals(1, sink.stats().heaps());
+        for (int i = 2047; i >= 7; i -= 2) {
+            sink.unregister(i);
+        }
+        visibility(3, 3, new int[0], 1);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        assertEquals(1, sink.stats().errors());
+        assertEquals(2, sink.stats().frame());
+    }
+
+    @Test
+    void rejectsRetiredRetainedBuffersEvenWithoutAudit() {
+        frame(1, 0, 0, 0);
+        sink.submit(writer);
+        sink.unregister(3);
+        visibility(2, 3, new int[0], 1);
+        writer.packet().set(JAVA_INT, 464, 0);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        assertEquals(1, sink.stats().accepted());
+    }
+
+    @Test
+    void acceptsOnlyExclusiveWellFormedConstantTagsAndCountsNoTagHeap() {
+        compactResources();
+        compact(1, 42, 0);
+        for (int i = 0; i < 3; i++) {
+            long layer = SOLID + (long) i * SceneFrameWriter.LAYER_SIZE;
+            writer.packet().set(JAVA_INT, layer + 132, 1);
+            Slice.EMPTY.put(writer.packet(), layer + 136);
+            writer.packet().set(JAVA_INT, layer + 160, 4 << 16);
+            writer.packet().set(JAVA_INT, layer + 168, 0xABCDEF);
+        }
+        for (int[] field : new int[][]{{132, 2}, {136, 7}, {160, 1}, {160, 8 << 16}, {168, -1}, {172, 1}}) {
+            int original = writer.packet().get(JAVA_INT, SOLID + field[0]);
+            writer.packet().set(JAVA_INT, SOLID + field[0], field[1]);
+            assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+            writer.packet().set(JAVA_INT, SOLID + field[0], original);
+        }
+        sink.submit(writer);
+        assertEquals(3, sink.stats().constantTagLayers());
+        assertEquals(1, sink.stats().heaps());
+        compact(2, 42, 0);
+        writer.packet().set(JAVA_INT, SOLID + 164, 1);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        frame(2, 0, 0, 0);
+        writer.packet().set(JAVA_INT, SOLID + 132, 1);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        writer.packet().set(JAVA_INT, SOLID + 132, 0);
+        writer.packet().set(JAVA_INT, SOLID + 172, 1);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+    }
+
+    @Test
+    void debugAlwaysAuditsAndReleaseHonorsTheFrameFlag() {
+        frame(1, 0, 0, 0);
+        assertEquals(1, writer.packet().get(JAVA_INT, 464));
+        for (int offset : new int[]{464, 468, TERRAIN + 108, SECTION + 52, TERRAIN + 80}) {
+            int original = writer.packet().get(JAVA_INT, offset);
+            writer.packet().set(JAVA_INT, offset, offset == SECTION + 52 ? 0 : 2);
+            assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+            writer.packet().set(JAVA_INT, offset, original);
+        }
+        writer.packet().set(JAVA_FLOAT, 36, Float.NaN);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        writer.packet().set(JAVA_INT, 464, 0);
+        if ("Release".equals(System.getProperty("luciora.native.configuration"))) {
+            sink.submit(writer);
+            assertEquals(8, sink.stats().faces());
+        } else {
+            assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        }
+    }
+
     @Test
     void roundTripsMultipleHeapsAndCameraMasks() {
         frame(1, 1, 31, 17);
         long address = writer.packet().address();
         sink.submit(writer);
-        assertEquals(new NativeSceneSink.Stats(1, 1, 3, 1, 0, 8, 7, 3, 3, 0b1011001, 1, 1, NativeSceneSink.DrawStats.EMPTY, new NativeSceneSink.QuadStats(0, 0, 0), 1, 0, 0, 0), sink.stats());
+        assertEquals(new NativeSceneSink.Stats(1, 1, 3, 1, 0, 8, 7, 3, 3, 0b1011001, 1, 1, NativeSceneSink.DrawStats.EMPTY, new NativeSceneSink.QuadStats(0, 0, 0), 1, 0, 0, 0, 1, 0), sink.stats());
         frame(2, -16, 32, 0);
         assertEquals(address, writer.packet().address());
         sink.submit(writer);
@@ -180,6 +353,7 @@ final class NativeIntegrationTest {
         assertEquals(offsets.length + 1, sink.stats().errors());
         frame(2, 0, 0, 0);
         sink.submit(writer);
+        assertEquals(offsets.length + 1, sink.stats().errors());
         assertEquals(3, sink.stats().heaps());
     }
 
@@ -225,7 +399,7 @@ final class NativeIntegrationTest {
             }
         }
         frame(5, 0, 0, 0);
-        writer.packet().set(JAVA_INT, TERRAIN + 68, 1);
+        writer.packet().set(JAVA_INT, TERRAIN + 108, 1);
         assertThrows(IllegalStateException.class, () -> sink.submit(writer));
         assertEquals(4, sink.stats().accepted());
         assertEquals(3, sink.stats().pbrAtlasFlags());
@@ -244,6 +418,10 @@ final class NativeIntegrationTest {
         frame(1, 0, 0, 0);
         writer.packet().set(JAVA_FLOAT, SECTION + 24, 17);
         assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        assertEquals(0, sink.stats().accepted());
+        assertEquals(8, sink.stats().errors());
+        frame(1, 0, 0, 0);
+        sink.submit(writer);
         assertEquals(8, sink.stats().errors());
     }
 
@@ -253,10 +431,11 @@ final class NativeIntegrationTest {
         writer.view(new float[48], 0, 0, 0, 0, 0, 0, new float[8], 0, false);
         sink.registerBuffer(6, 80 * 160);
         for (int i = 0; i < 80; i++) {
-            writer.section(i * 16, 0, 0, 1, new float[]{0, 0, 0, 16, 16, 16});
+            writer.visibleSection(i + 1, 1);
+            writer.upsertSection(i + 1, i * 16, 0, 0, 1, new float[]{0, 0, 0, 16, 16, 16});
             writer.layer(1, 6, i * 160L, 160, 0, 0, 0, 1, 6, new int[]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
         }
-        assertThrows(IllegalStateException.class, () -> writer.section(0, 0, 0, 0, new float[6]));
+        assertThrows(IllegalStateException.class, () -> writer.upsertSection(81, 0, 0, 0, 0, new float[6]));
         writer.worldExtracted();
         writer.terrainUpload(TerrainUploadPhase.POST_WORLD);
         sink.submit(writer);
@@ -456,7 +635,7 @@ final class NativeIntegrationTest {
         pose[0] = pose[5] = pose[10] = pose[15] = 1;
         float[] box = {-1, -1, 0, 1, 1, 0};
         for (int i = 0; i < count; i++) {
-            draws.rigid(7, 0, 0xFFAABBCC, 3, 4, true, pose, pose, box, UvRect.FULL);
+            draws.rigid(7, 0, 0xFFAABBCC, 3, 4, true, pose, pose, box, new float[]{0, 1, 0, 1}, 0);
             draws.particles(new float[]{0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1}, new int[]{-1, 123}, 1);
         }
         draws.instances(model, 0, Slice.EMPTY, 0, 0, DrawWriter.RIGID_INSTANCES, count, box);
@@ -501,7 +680,7 @@ final class NativeIntegrationTest {
     void copiesValidTablesAndRejectsInvalidReplacements() {
         assertEquals(68, NativeBindings.ABI_INFO_SIZE);
         assertEquals(52, NativeSceneSink.MATERIAL_SIZE);
-        assertEquals(160, NativeSceneSink.STATS_SIZE);
+        assertEquals(168, NativeSceneSink.STATS_SIZE);
         assertEquals(1, sink.stats().materialCount());
         sink.setMaterialTable(List.of(SurfaceMaterial.DEFAULT, material(0.5F, 1)));
         assertThrows(IllegalStateException.class, () -> sink.setMaterialTable(List.of()));
@@ -537,15 +716,15 @@ final class NativeIntegrationTest {
     }
 
     @Test
-    void verifiesV7LayoutsGrowthAndMeshLifetime() {
-        assertEquals(9, NativeBindings.ABI_VERSION);
-        assertEquals(72, SceneFrameWriter.TERRAIN_SIZE);
+    void verifiesV10LayoutsGrowthAndMeshLifetime() {
+        assertEquals(10, NativeBindings.ABI_VERSION);
+        assertEquals(112, SceneFrameWriter.TERRAIN_SIZE);
         assertEquals(56, NativeSceneSink.MESH_SIZE);
         assertEquals(32, NativeSceneSink.RIGID_VERTEX_SIZE);
         assertEquals(192, DrawWriter.RIGID_SIZE);
         assertEquals(56, DrawWriter.PARTICLE_SIZE);
         assertEquals(328, DrawWriter.SEMANTIC_SIZE);
-        assertEquals(464, SceneFrameWriter.FRAME_SIZE);
+        assertEquals(472, SceneFrameWriter.FRAME_SIZE);
         instances(1, 512);
         assertThrows(IllegalStateException.class, () -> sink.submit(writer));
         float[] box = {-1, -1, 0, 1, 1, 0};
@@ -586,7 +765,7 @@ final class NativeIntegrationTest {
         var vertex = new Slice(6, 0, 432);
         var sorted = new Slice(8, 0, 36);
         draws.vertices(surface, 1, vertex, sorted, 2, 0, 4);
-        draws.rigid(7, 0, -1, 0, 0, false, new float[16], new float[16], box, UvRect.FULL);
+        draws.rigid(7, 0, -1, 0, 0, false, new float[16], new float[16], box, new float[]{0, 1, 0, 1}, 0);
         draws.instances(surface, 1, sorted, 2, 4, DrawWriter.RIGID_INSTANCES, 1, box);
         draws.vertices(surface, 1, vertex, sorted, 2, 8, 4);
         writer.worldExtracted();

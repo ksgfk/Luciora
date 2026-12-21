@@ -31,24 +31,40 @@ public final class VanillaTerrainAdapter implements TerrainSource {
                 continue;
             }
             SectionGeometry geometry = carrier.luciora$geometry();
-            boolean started = false;
-            for (var layer : LAYERS) {
-                var resident = geometry.resident(layer);
-                if (resident == null) {
+            long fade = ((RenderSectionAccessor) section).luciora$uploadedTime();
+            int id = geometry.cleanId(fade);
+            boolean dirty = id == 0;
+            if (dirty) {
+                id = geometry.synchronize(fade);
+                if (id == 0) {
                     continue;
                 }
-                var info = resident.layer();
-                var slice = resident.slice();
-                if (!started) {
-                    var origin = section.getRenderOrigin();
-                    writer.section(origin.getX(), origin.getY(), origin.getZ(),
-                            ((RenderSectionAccessor) section).luciora$uploadedTime(), geometry.bounds());
-                    started = true;
-                }
+                var origin = section.getRenderOrigin();
+                writer.upsertSection(id, origin.getX(), origin.getY(), origin.getZ(), fade, geometry.bounds());
+            }
+            geometry.seen(writer.frame());
+            if (dirty || SceneResources.VERIFY) {
+                layers(writer, geometry, dirty);
+            }
+            writer.visibleSection(id, geometry.drawableFaces());
+        }
+    }
+
+    private static void layers(SceneFrameWriter writer, SectionGeometry geometry, boolean dirty) {
+        for (var layer : LAYERS) {
+            var resident = geometry.resident(layer);
+            if (resident == null) {
+                continue;
+            }
+            var info = resident.layer();
+            var slice = resident.slice();
+            if (SceneResources.VERIFY) {
                 if (resident.indexId() != 0) {
                     SceneResources.GUARD.reference(slice.indexBuffer(), slice.indexBufferOffset(), resident.indexBytes());
                 }
                 SceneResources.GUARD.reference(slice.vertexBuffer(), slice.vertexBufferOffset(), info.bytes());
+            }
+            if (dirty) {
                 writer.layer(layer.ordinal(), resident.vertexId(), slice.vertexBufferOffset(), info.bytes(),
                         resident.indexId(), slice.indexBufferOffset(), resident.indexBytes(), info.faces(), resident.indices(), info.ranges());
             }

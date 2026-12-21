@@ -115,6 +115,9 @@ loom {
 }
 
 if (sceneProbe) {
+    tasks.matching { it.name in ['runClient', 'runClientNative', 'runClientNativeRelease', 'runClientReference'] }.configureEach {
+        systemProperty 'luciora.verify', 'true'
+    }
     tasks.matching { it.name in ['runClient', 'runClientNative', 'runClientNativeRelease'] }.configureEach {
         dependsOn tasks.named('harnessClasses')
         classpath += sourceSets.harness.output
@@ -213,6 +216,7 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.named('test', Test) {
     useJUnitPlatform { excludeTags 'native' }
+    systemProperty 'luciora.verify', 'true'
     systemProperty 'joml.nounsafe', 'true'
     jvmArgs '--enable-native-access=ALL-UNNAMED'
 }

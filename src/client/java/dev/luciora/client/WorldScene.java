@@ -4,6 +4,7 @@ import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
 import dev.luciora.client.material.PbrAtlases;
+import dev.luciora.client.terrain.TerrainResidency;
 import dev.luciora.client.terrain.TerrainSource;
 import dev.luciora.client.world.DrawCapture;
 import dev.luciora.client.world.ModelCapture;
@@ -25,14 +26,13 @@ public final class WorldScene {
     private static boolean ready;
     private static int warmup;
     private static long frame;
-    private static long epoch = 1;
 
     private WorldScene() {
     }
 
     public static void reset() {
         pending = null;
-        epoch++;
+        TerrainResidency.WORLD.reset();
         ModelCapture.reset();
         ready = false;
         warmup = 0;
@@ -81,6 +81,8 @@ public final class WorldScene {
             WRITER.worldExtracted();
             if (SceneResources.GUARD.end()) {
                 SceneResources.submit();
+            } else {
+                TerrainResidency.WORLD.reset();
             }
             if (observer != null) {
                 observer.submitted(SceneResources.GUARD.errors());
@@ -126,7 +128,8 @@ public final class WorldScene {
         var client = Minecraft.getInstance();
         var renderer = client.levelRenderer;
         var game = client.gameRenderer;
-        WRITER.begin(++frame, epoch, TERRAIN.capacity(renderer), PbrAtlases.descriptor(), SceneResources.id(game.lightmap().texture()));
+        SceneResources.beginTerrain();
+        TerrainResidency.WORLD.begin(WRITER, ++frame, TERRAIN.capacity(renderer), PbrAtlases.descriptor(), SceneResources.id(game.lightmap().texture()));
         if (TERRAIN.uploadPhase() == TerrainUploadPhase.PRE_WORLD) {
             SceneResources.terrainUpload(TerrainUploadPhase.PRE_WORLD);
         }
@@ -136,7 +139,7 @@ public final class WorldScene {
         active = true;
         DrawCapture.begin(WRITER, camera.viewRotationMatrix, INVERSE, worldProjection);
         if (observer != null) {
-            observer.extracted(WRITER.sections(), WRITER.faces(), SceneResources.GUARD.heaps(), SceneResources.GUARD.tagPages());
+            observer.extracted(WRITER.sections(), WRITER.faces(), SceneResources.heaps(), SceneResources.tagPages());
         }
     }
 }

@@ -12,7 +12,7 @@ import java.util.List;
 import dev.luciora.diagnostics.SurfaceMaterial;
 
 public final class NativeSceneSink implements AutoCloseable {
-    static final int STATS_SIZE = 160;
+    static final int STATS_SIZE = 168;
     static final int MATERIAL_SIZE = 52;
     static final int MESH_SIZE = 56;
     static final int RIGID_VERTEX_SIZE = 32;
@@ -25,7 +25,8 @@ public final class NativeSceneSink implements AutoCloseable {
     /** Heap counts include side streams. Culled faces count directional buckets across all layers. */
     public record Stats(int sections, long frame, long epoch, long accepted, long errors, long faces,
                         long solid, long culled, int heaps, int visibleMask, int compact, int translucent, DrawStats draws,
-                        QuadStats quads, int materialCount, int taggedSemanticDraws, int taggedRigidInstances, int pbrAtlasFlags) {
+                        QuadStats quads, int materialCount, int taggedSemanticDraws, int taggedRigidInstances, int pbrAtlasFlags,
+                        int residentSections, int constantTagLayers) {
     }
 
     public record QuadStats(long rigid, long particles, long fallback) {
@@ -161,7 +162,8 @@ public final class NativeSceneSink implements AutoCloseable {
                             output.get(JAVA_INT, 104), output.get(JAVA_INT, 108), output.get(JAVA_INT, 112),
                             output.get(JAVA_INT, 116)),
                     new QuadStats(output.get(JAVA_LONG, 120), output.get(JAVA_LONG, 128), output.get(JAVA_LONG, 136)),
-                    output.get(JAVA_INT, 144), output.get(JAVA_INT, 148), output.get(JAVA_INT, 152), output.get(JAVA_INT, 156));
+                    output.get(JAVA_INT, 144), output.get(JAVA_INT, 148), output.get(JAVA_INT, 152), output.get(JAVA_INT, 156),
+                    output.get(JAVA_INT, 160), output.get(JAVA_INT, 164));
         } catch (Throwable failure) {
             throw NativeBindings.propagate(failure);
         }

@@ -12,7 +12,6 @@ import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.frontend.FrontendRenderPass;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
-import dev.luciora.bridge.DrawWriter.Command;
 import dev.luciora.client.world.DrawCapture;
 import org.lwjgl.PointerBuffer;
 import org.spongepowered.asm.mixin.Final;
@@ -87,8 +86,8 @@ abstract class RenderPassMixin {
     private void luciora$draw(boolean indexed, int count, int instances, int first, int base, int firstInstance,
                               int draws, GpuBufferSlice indirect) {
         if (DrawCapture.active()) {
-            DrawCapture.observe(boundPipeline, uniforms, vertexBuffers, indexBuffer, luciora$stride, luciora$rectangles(),
-                    luciora$constants, new Command(indexed, count, instances, first, base, firstInstance, draws), indirect);
+            DrawCapture.observe(boundPipeline, uniforms, vertexBuffers, indexBuffer, luciora$stride, renderArea, luciora$rect,
+                    luciora$constants, indexed, count, instances, first, base, firstInstance, draws, indirect);
         }
     }
 

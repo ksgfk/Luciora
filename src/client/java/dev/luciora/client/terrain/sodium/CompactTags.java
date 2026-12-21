@@ -21,6 +21,18 @@ public final class CompactTags {
         int luciora$color(int vertex);
     }
 
+    public static boolean constant(long[] tags) {
+        if (tags.length == 0 || (tags.length & 1) != 0) {
+            throw new IllegalArgumentException("Expected one pair of words per face");
+        }
+        for (int i = 2; i < tags.length; i += 2) {
+            if (tags[i] != tags[0] || tags[i + 1] != tags[1]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public static int bucket(int facing) {
         return BUCKETS[facing];
     }

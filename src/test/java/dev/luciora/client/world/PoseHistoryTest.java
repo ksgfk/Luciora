@@ -22,6 +22,29 @@ final class PoseHistoryTest {
     }
 
     @Test
+    void growsThroughHashCollisionsAndRetiresConsumedAndSkippedOwners() {
+        for (int frame = 0; frame < 5; frame++) {
+            history.begin(origin);
+            for (int i = 1; i <= 400; i++) {
+                long key = ((long) i << 32) | i;
+                if (frame == 2 && i % 2 == 0) {
+                    continue;
+                }
+                for (int j = 0; j < 3; j++) {
+                    float[] current = pose(i + j);
+                    float[] old = history.record(key, part, current);
+                    if (frame == 0 || frame == 3 && i % 2 == 0) {
+                        assertNull(old);
+                    } else {
+                        assertArrayEquals(current, old);
+                    }
+                }
+            }
+            history.end();
+        }
+    }
+
+    @Test
     void rebasesTheLastRenderedPoseAcrossBlocksAndViewRotations() {
         for (int i = 0; i < 50; i++) {
             Camera camera = new Camera(2_000_000 + i / 3, 78 + i % 2, -2_000_000 - i / 6,

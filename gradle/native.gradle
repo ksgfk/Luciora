@@ -99,6 +99,8 @@ def registerNativeTest = { String configuration, TaskProvider stageTask ->
         binaryResultsDirectory = layout.buildDirectory.dir("test-results/${testName}/binary")
         lucioraTestSystemProps.each { key, value -> systemProperty key, value }
         systemProperty 'junit.jupiter.execution.parallel.enabled', 'false'
+        systemProperty 'luciora.verify', 'true'
+        systemProperty 'luciora.native.configuration', configuration
         systemProperty 'luciora.native.dir', stageDir
         testLogging.showStandardStreams = true
         outputs.upToDateWhen { false }

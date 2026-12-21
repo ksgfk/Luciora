@@ -18,7 +18,9 @@ abstract class UberGpuBufferMixin<T> {
         if (allocation != null) {
             var heap = buffer.getGpuBuffer(allocation);
             long offset = allocation.getOffsetFromHeap();
-            SceneResources.GUARD.write(heap, offset, allocation.getSize());
+            if (SceneResources.VERIFY) {
+                SceneResources.GUARD.write(heap, offset, allocation.getSize());
+            }
             if (key instanceof SectionGeometry.Carrier carrier && carrier.luciora$geometry() != null) {
                 carrier.luciora$geometry().freed(heap, offset);
             }

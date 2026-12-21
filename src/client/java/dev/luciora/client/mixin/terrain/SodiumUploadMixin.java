@@ -2,6 +2,7 @@ package dev.luciora.client.mixin.terrain;
 
 import java.util.Collection;
 
+import dev.luciora.client.terrain.sodium.RegionSections;
 import dev.luciora.client.terrain.sodium.TagHeap;
 import net.caffeinemc.mods.sodium.client.render.chunk.UniformBufferManager;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.BuilderTaskOutput;
@@ -28,7 +29,7 @@ abstract class SodiumUploadMixin {
     private void luciora$fade(Args args, RenderRegion region, Collection<BuilderTaskOutput> results, UniformBufferManager uniforms) {
         int section = args.get(1);
         int relative = args.get(2);
-        ((TagHeap.Region) region).luciora$fadeStarts()[section] = relative < 0 ? 0 : region.getCreationTime() + relative;
+        ((RegionSections.Region) region).luciora$sections().fade(section, relative < 0 ? 0 : region.getCreationTime() + relative);
     }
 
     @Inject(method = "uploadResults(Ljava/util/Collection;Lnet/caffeinemc/mods/sodium/client/render/chunk/UniformBufferManager;)V",

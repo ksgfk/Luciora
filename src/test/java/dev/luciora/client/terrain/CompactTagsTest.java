@@ -11,6 +11,14 @@ import dev.luciora.client.terrain.sodium.CompactTags;
 import org.junit.jupiter.api.Test;
 
 final class CompactTagsTest {
+    @Test
+    void comparesBothWordsAcrossEveryFace() {
+        assertEquals(true, CompactTags.constant(new long[]{1, 2}));
+        assertEquals(true, CompactTags.constant(new long[]{1, 2, 1, 2}));
+        assertEquals(false, CompactTags.constant(new long[]{1, 2, 1, 3}));
+        assertEquals(false, CompactTags.constant(new long[]{1, 2, 3, 2}));
+    }
+
     private record Update(int index, long tag) implements CompactTags.Split {
         @Override
         public long luciora$tag() {

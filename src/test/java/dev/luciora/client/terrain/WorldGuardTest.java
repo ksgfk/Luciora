@@ -12,6 +12,30 @@ import org.junit.jupiter.api.Test;
 
 final class WorldGuardTest {
     @Test
+    void mergesUnorderedAndAdjacentReadsAndInvalidatesRecentHeaps() {
+        var guard = new WorldGuard(message -> { });
+        Object heap = new Object();
+        guard.begin(PRE_WORLD);
+        assertTrue(guard.upload(PRE_WORLD));
+        for (int i = 100; i >= 0; i--) {
+            guard.reference(heap, i * 10, 4);
+            guard.reference(heap, i * 10 + 4, 2);
+            guard.reference(heap, i * 10 + 1, 2);
+        }
+        for (int i = 0; i <= 100; i++) {
+            guard.write(heap, i * 10 + 6, 4);
+        }
+        assertEquals(0, guard.errors());
+        guard.reference(heap, 508, 2);
+        guard.write(heap, 508, 1);
+        guard.write(heap, 1005, 1);
+        guard.released(heap);
+        guard.reference(heap, 0, 2);
+        guard.write(heap, 0, 1);
+        assertEquals(4, guard.errors());
+    }
+
+    @Test
     void protectsPreWorldGeometryIndicesTagsAndDrawsUntilEnd() {
         var guard = new WorldGuard(message -> { });
         Object geometry = new Object();

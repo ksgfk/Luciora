@@ -45,6 +45,9 @@ final class SceneProbe {
     private volatile boolean pending;
 
     void tick(Minecraft client) {
+        if (!Boolean.getBoolean("luciora.verify")) {
+            throw new IllegalStateException("Scene probe requires -Dluciora.verify=true");
+        }
         if (++ticks > 3600) {
             throw new IllegalStateException("Scene probe timeout at phase " + phase);
         }
