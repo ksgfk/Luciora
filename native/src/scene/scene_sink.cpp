@@ -210,8 +210,8 @@ SceneSink::ResourceSlot* SceneSink::ResourceCache::Slice(const luciora_buffer_sl
     return slot;
 }
 
-bool SceneSink::ResourceCache::VisitSlice(const luciora_buffer_slice& slice, luciora_scene_stats& next) noexcept {
-    auto* slot = Slice(slice);
+bool SceneSink::ResourceCache::VisitBuffer(luciora_resource_id id, luciora_scene_stats& next) noexcept {
+    auto* slot = Find(id, Buffers);
     if (!slot) return false;
     // Upserts may have warmed the cache, but only visible slices count as heaps.
     if (slot->LastVisit != Sink._visit) {
@@ -221,25 +221,26 @@ bool SceneSink::ResourceCache::VisitSlice(const luciora_buffer_slice& slice, luc
     return true;
 }
 
-bool SceneSink::DecodeLayer(ResourceCache& resources, const luciora_terrain_layer_desc& layer, ResidentLayer& result) const noexcept {
+bool SceneSink::DecodeLayer(ResourceCache& resources, const luciora_terrain_layer_desc& layer, ResidentSection& result) const noexcept {
     const uint64_t faces = layer.face_count;
     const uint64_t indices = layer.index_count;
     const bool compact = layer.format == LUCIORA_TERRAIN_SODIUM_COMPACT;
-    result.Vertex = {layer.heap_resource_id, layer.byte_offset, layer.byte_size};
-    if (!faces || layer.flags > LUCIORA_LAYER_CONSTANT_TAG || !resources.Slice(result.Vertex)) return false;
-    result.IsConstantTag = layer.flags == LUCIORA_LAYER_CONSTANT_TAG;
+    const luciora_buffer_slice vertex{layer.heap_resource_id, layer.byte_offset, layer.byte_size};
+    if (!faces || layer.flags > LUCIORA_LAYER_CONSTANT_TAG || !resources.Slice(vertex)) return false;
+    const bool constant = layer.flags == LUCIORA_LAYER_CONSTANT_TAG;
     const auto& words = layer.constant_tag;
-    if (result.IsConstantTag) {
+    if (constant) {
         if (!compact || !Empty(layer.tag_slice) || (words[0] & 0xffffu) >= _materials.size() || (words[0] >> 16) > 7u ||
             ((words[0] & (LUCIORA_FACE_UNIFORM_TINT << 16)) && ((words[2] >> 24) || words[3]))) return false;
-        std::copy_n(words, 4, result.ConstantTag);
+        ++result.ConstantLayers;
+        result.MaxTagMaterial = std::max(result.MaxTagMaterial, static_cast<uint16_t>(words[0]));
     } else if (words[0] || words[1] || words[2] || words[3]) {
         return false;
     }
     const auto& tags = layer.tag_slice;
     if (compact) {
         if (layer.byte_offset % 20 || layer.byte_size != faces * 80 || layer.face_texel_offset || layer.baked_texel_offset ||
-            (!result.IsConstantTag && (tags.byte_offset % 16 || tags.byte_size != faces * 16 || !resources.Slice(tags)))) return false;
+            (!constant && (tags.byte_offset % 16 || tags.byte_size != faces * 16 || !resources.Slice(tags)))) return false;
     } else {
         const uint64_t headers = faces * 32;
         if (layer.format != LUCIORA_TERRAIN_VANILLA_PACKED || !Empty(tags) || layer.byte_offset % 16 ||
@@ -256,15 +257,25 @@ bool SceneSink::DecodeLayer(ResourceCache& resources, const luciora_terrain_laye
     } else if (!compact && translucent) {
         return false;
     }
-    result.Index = index;
-    result.Tags = tags;
-    result.Faces = layer.face_count;
-    result.Kind = layer.layer;
+    // Only the translucent layer can have an index slice. The three layers have
+    // at most one vertex and one tag resource each.
+    const auto add = [&](luciora_resource_id id) {
+        for (uint8_t i = 0; i < result.HeapCount; ++i) {
+            if (result.Heaps[i] == id) return;
+        }
+        result.Heaps[result.HeapCount++] = id;
+    };
+    add(vertex.resource_id);
+    if (index.resource_id) add(index.resource_id);
+    if (tags.resource_id) add(tags.resource_id);
+    result.Faces += faces;
+    if (layer.layer == LUCIORA_SOLID) result.SolidFaces = layer.face_count;
+    if (translucent) result.HasTranslucent = true;
     std::array<luciora_quad_range, LUCIORA_BUCKET_COUNT> ranges{};
     unsigned count = 0;
     for (unsigned i = 0; i < LUCIORA_BUCKET_COUNT; ++i) {
         const auto& range = layer.buckets[i];
-        result.Buckets[i] = range.quad_count;
+        if (i < 6) result.Buckets[i] += range.quad_count;
         if (compact && !range.quad_count) {
             if (range.start_quad) return false;
             continue;
@@ -292,10 +303,9 @@ bool SceneSink::Upsert(ResourceCache& resources, const luciora_terrain_section_d
     if (resident.LastUpsert == _visit) return false;
     _undo.push_back({id, resident});
     if (!resident.LayerCount) ++next.resident_sections;
+    resident = {};
     resident.LastUpsert = _visit;
-    resident.FadeStart = section.fade_start_ms;
-    resident.LayerCount = section.layer_count;
-    resident.IsCompact = false;
+    resident.LayerCount = static_cast<uint8_t>(section.layer_count);
     for (unsigned i = 0; i < 3; ++i) {
         resident.Origin[i] = section.origin[i];
         resident.Min[i] = section.min_xyz[i];
@@ -306,7 +316,7 @@ bool SceneSink::Upsert(ResourceCache& resources, const luciora_terrain_section_d
     for (uint32_t j = 0; j < section.layer_count; ++j) {
         const auto& layer = section.layers[j];
         if (layer.struct_size != sizeof(layer) || layer.layer >= LUCIORA_LAYER_COUNT ||
-            (used & (1u << layer.layer)) || !DecodeLayer(resources, layer, resident.Layers[j])) return false;
+            (used & (1u << layer.layer)) || !DecodeLayer(resources, layer, resident)) return false;
         used |= 1u << layer.layer;
     }
     return true;
@@ -325,23 +335,17 @@ bool SceneSink::Visit(ResourceCache& resources, uint32_t id, const luciora_world
         if (camera >= section.Min[axis]) mask |= 1u << (axis * 2);
         if (camera <= section.Max[axis]) mask |= 2u << (axis * 2);
     }
-    for (unsigned i = 0; i < section.LayerCount; ++i) {
-        const auto& layer = section.Layers[i];
-        if (!resources.VisitSlice(layer.Vertex, next) || (layer.Index.resource_id && !resources.VisitSlice(layer.Index, next)) ||
-            (layer.Tags.resource_id && !resources.VisitSlice(layer.Tags, next))) return false;
-        if (layer.IsConstantTag) {
-            if ((layer.ConstantTag[0] & 0xffffu) >= _materials.size()) return false;
-            ++next.constant_tag_layers;
-        }
-        next.face_count += layer.Faces;
-        if (layer.Kind == LUCIORA_SOLID) {
-            next.solid_faces += layer.Faces;
-            next.visible_bucket_mask |= mask;
-        }
-        next.translucent_sections += layer.Kind == LUCIORA_TRANSLUCENT;
-        for (unsigned j = 0; j < 6; ++j) {
-            if (!(mask & (1u << j))) next.culled_faces += layer.Buckets[j];
-        }
+    if (section.MaxTagMaterial >= _materials.size()) return false;
+    for (uint8_t i = 0; i < section.HeapCount; ++i) {
+        if (!resources.VisitBuffer(section.Heaps[i], next)) return false;
+    }
+    next.face_count += section.Faces;
+    next.solid_faces += section.SolidFaces;
+    if (section.SolidFaces) next.visible_bucket_mask |= mask;
+    next.translucent_sections += section.HasTranslucent;
+    next.constant_tag_layers += section.ConstantLayers;
+    for (unsigned j = 0; j < 6; ++j) {
+        if (!(mask & (1u << j))) next.culled_faces += section.Buckets[j];
     }
     return true;
 }

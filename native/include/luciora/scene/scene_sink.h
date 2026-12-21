@@ -43,30 +43,27 @@ private:
         ResourceSlot* Find(luciora_resource_id id, Recent& recent) noexcept;
         bool IsTexture(luciora_resource_id id) noexcept;
         ResourceSlot* Slice(const luciora_buffer_slice& slice) noexcept;
-        bool VisitSlice(const luciora_buffer_slice& slice, luciora_scene_stats& next) noexcept;
+        bool VisitBuffer(luciora_resource_id id, luciora_scene_stats& next) noexcept;
     };
 
-    struct ResidentLayer {
-        luciora_buffer_slice Vertex;
-        luciora_buffer_slice Index;
-        luciora_buffer_slice Tags;
-        uint32_t Faces;
-        uint32_t Buckets[LUCIORA_BUCKET_COUNT];
-        luciora_terrain_layer Kind;
-        bool IsConstantTag;
-        uint32_t ConstantTag[4];
-    };
-
+    // Resource IDs cannot be recycled and their capacities are immutable. Upsert checks
+    // individual ranges once. Visibility only needs liveness and the union of heap IDs.
     struct ResidentSection {
         uint64_t LastVisibleVisit;
         uint64_t LastUpsert;
         int32_t Origin[3];
-        int64_t FadeStart;
         float Min[3];
         float Max[3];
-        uint32_t LayerCount;
+        uint32_t SolidFaces;
+        uint64_t Faces;
+        uint64_t Buckets[6];
+        luciora_resource_id Heaps[2 * LUCIORA_LAYER_COUNT + 1];
+        uint16_t MaxTagMaterial;
+        uint8_t HeapCount;
+        uint8_t LayerCount;
+        uint8_t ConstantLayers;
         bool IsCompact;
-        ResidentLayer Layers[LUCIORA_LAYER_COUNT];
+        bool HasTranslucent;
     };
 
     struct Undo {
@@ -75,7 +72,7 @@ private:
     };
 
     std::size_t FindSlot(luciora_resource_id id) const noexcept;
-    bool DecodeLayer(ResourceCache& resources, const luciora_terrain_layer_desc& layer, ResidentLayer& result) const noexcept;
+    bool DecodeLayer(ResourceCache& resources, const luciora_terrain_layer_desc& layer, ResidentSection& result) const noexcept;
     bool Upsert(ResourceCache& resources, const luciora_terrain_section_desc& section, bool strict, luciora_scene_stats& next);
     bool Visit(ResourceCache& resources, uint32_t id, const luciora_world_view_desc& view, bool strict, luciora_scene_stats& next) noexcept;
     bool ApplyTerrain(const luciora_terrain_scene_desc& terrain, const luciora_world_view_desc& view, bool strict, luciora_scene_stats& next);

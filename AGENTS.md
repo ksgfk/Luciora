@@ -4,6 +4,7 @@
 
 ## 硬规则
 
+- ABI v10 的资源 ID 在同一场景内单调分配，容量不可变。区段更新时校验范围，每帧复查存活。仅索引重排保留区段 ID，顶点释放才移除驻留层。查询必须即时反映累计校验错误。
 - 平台差异集中在 C++ 的 `luciora/platform.h`、Java 的 `NativePlatform` 和 Python 的 `tools/host_platform.py`。
 - Native 源码、工具、测试和 C ABI 头统一使用 `luciora/platform.h` 判断平台与编译器。公共头保持与系统 SDK 隔离。
 - 物理源码集隔离生产与测试驱动：`src/main` + `src/client`（`luciora`）不包含 benchmark、视觉验证或原版管线目录导出代码；`src/harness`（`luciora-harness`）仅用于参考运行、自动化脚本与测试，不进入任何发布 JAR。
