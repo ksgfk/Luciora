@@ -1,9 +1,13 @@
 package dev.luciora.harness;
 
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
+
+import java.lang.foreign.MemorySegment;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Set;
 
+import dev.luciora.diagnostics.LucioraTelemetry;
 import dev.luciora.diagnostics.SceneTelemetry;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
@@ -17,6 +21,38 @@ public final class ProbeStats {
     private static int sections;
     private static int translucent;
     private static long audited;
+    private static long rigid;
+    private static long particles;
+    private static long depthCalls;
+    private static long terrainCalls;
+
+    static {
+        if (Boolean.getBoolean("luciora.world.managed")) {
+            LucioraTelemetry.setListener(new LucioraTelemetry.TelemetryListener() {
+                @Override
+                public boolean isMeasuring() {
+                    return true;
+                }
+
+                @Override
+                public void retired(MemorySegment record) {
+                    terrainCalls += record.get(JAVA_LONG, 88);
+                    depthCalls += record.get(JAVA_LONG, 248);
+                    rigid += record.get(JAVA_LONG, 264);
+                    particles += record.get(JAVA_LONG, 272);
+                }
+            });
+        }
+    }
+
+    static String verifyRetired() {
+        String counts = "terrain=" + terrainCalls + " depth=" + depthCalls + " rigid=" + rigid + " particles=" + particles;
+        if (Boolean.getBoolean("luciora.world.managed") && (terrainCalls == 0 || rigid == 0 || particles == 0
+                || (SceneTelemetry.depthViews() > 0) != (depthCalls > 0))) {
+            throw new IllegalStateException("Incomplete managed frame coverage " + counts);
+        }
+        return counts;
+    }
 
     private ProbeStats() {
     }

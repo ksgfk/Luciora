@@ -686,6 +686,9 @@ public final class CommandTape implements AutoCloseable {
             mark.set(JAVA_INT, 4, 24);
             mark.set(JAVA_INT, 8, WorldScene.drawDomain());
             mark.set(JAVA_INT, 12, pipeline.terrainLayer);
+            if (pipeline.terrainLayer != 0) {
+                WorldScene.terrainLayer(pipeline.terrainLayer);
+            }
             mark.set(JAVA_INT, 16, pipeline.atlasRoute);
             mark.set(JAVA_INT, 20, pipeline.lightRoute);
         }

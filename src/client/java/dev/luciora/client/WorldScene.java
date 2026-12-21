@@ -72,6 +72,20 @@ public final class WorldScene {
     private static CameraRenderState pending;
     private static GpuBufferSlice worldProjection;
     private static boolean active;
+    private static int terrainLayers;
+    private static int previousLayers;
+
+    public static void terrainLayer(int layer) {
+        if (active && layer != 0) {
+            terrainLayers |= 1 << (layer - 1);
+        }
+    }
+
+    /** Only elide duplicate vanilla draws after seeing a supported pipeline in the preceding world. */
+    public static int previousTerrainLayers() {
+        return active && MANAGED ? previousLayers : 0;
+    }
+
     private static boolean ready;
     private static int warmup;
     private static long frame;
@@ -87,6 +101,7 @@ public final class WorldScene {
 
     public static void reset() {
         pending = null;
+        terrainLayers = previousLayers = 0;
         TerrainResidency.WORLD.reset();
         ModelCapture.reset();
         ready = false;
@@ -197,6 +212,8 @@ public final class WorldScene {
                 device.currentBatch().world(WRITER, SceneResources.TERRAIN_BUFFERS, SceneTelemetry.depthViews());
             }
         }
+        previousLayers = terrainLayers;
+        terrainLayers = 0;
         active = true;
         DrawCapture.begin(WRITER, camera.viewRotationMatrix, INVERSE, worldProjection);
         if (observer != null) {

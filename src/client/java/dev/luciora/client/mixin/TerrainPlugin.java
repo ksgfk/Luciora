@@ -14,6 +14,9 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         String name = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
+        if (name.equals("ManagedLayersMixin")) {
+            return !sodium && Boolean.getBoolean("luciora.world.managed");
+        }
         if (name.startsWith("Sodium") || targetClassName.startsWith("net.caffeinemc.")) {
             return sodium;
         }

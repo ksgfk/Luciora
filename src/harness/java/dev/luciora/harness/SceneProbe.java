@@ -175,6 +175,9 @@ final class SceneProbe {
                     "summon item 1.6 141 2 {Item:{id:\"minecraft:diamond_block\",count:1},PickupDelay:32767s}"));
             case 10 -> commands(client, List.of(CLEAR_DISPLAY, CLEAR_DROPS, "tp @a -56.5 63 86.5 0 15"));
             default -> {
+                if (validate && Boolean.getBoolean("luciora.world.managed")) {
+                    LOGGER.info("Retired world draws {}", ProbeStats.verifyRetired());
+                }
                 LOGGER.info("Scene probe complete {} {}", mode, validate ? ProbeStats.summary() : "");
                 client.stop();
             }

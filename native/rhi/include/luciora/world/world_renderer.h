@@ -39,12 +39,12 @@ private:
         luciora_gpu_buffer* Arena{};
         luciora_gpu_buffer* Tags{};
         uint32_t First{}, Count{}, Start{}, Items{};
+        uint32_t GeometrySource{}, DataSource{};
         radray::RDGBufferHandle Geometry, Data;
         radray::gpu::ShaderParameterSet* Set{};
         radray::gpu::VertexBufferBinding Vertex;
     };
     struct Range {
-        float Min[3], Max[3];
         uint32_t First, Count;
     };
     static constexpr size_t kPages = 24;
@@ -57,6 +57,7 @@ private:
     uint64_t _planNs{};
     mutable uint64_t _recordNs{};
     std::span<Range> _ranges;
+    std::span<FrustumBlock> _bounds;
     bool Create(std::pmr::memory_resource& memory, WorldRenderer& world, uint32_t layer);
     void Cull(std::pmr::memory_resource& memory, const ManagedTerrain& source);
     void Upload(radray::RDGBuilder& graph);
@@ -92,7 +93,8 @@ private:
         uint64_t Id;
         luciora_gpu_buffer* Buffer;
     };
-    luciora_gpu_buffer* Buffer(uint64_t id) const noexcept;
+    uint32_t ResourceIndex(uint64_t id) const noexcept;
+    std::span<uint32_t> _resourceSlots;
     std::span<const Resource> _resources;
     std::span<const VisibleLayer> _layers;
     luciora_world_view_desc _view{};

@@ -55,6 +55,24 @@ Frustum Frustum::From(const luciora_world_view_desc& view) noexcept {
     return result;
 }
 
+void Frustum::Cull(std::span<const FrustumBlock> blocks, std::span<uint32_t> outside) const noexcept {
+    for (const auto& block : blocks) {
+        std::array<uint32_t, FrustumBlock::Width> mask{};
+        for (const auto& plane : Planes) {
+            const auto& x = plane[0] < 0 ? block.Min[0] : block.Max[0];
+            const auto& y = plane[1] < 0 ? block.Min[1] : block.Max[1];
+            const auto& z = plane[2] < 0 ? block.Min[2] : block.Max[2];
+            for (size_t i = 0; i < mask.size(); ++i) {
+                const float distance = plane[3] + plane[0] * x[i] + plane[1] * y[i] + plane[2] * z[i];
+                mask[i] |= uint32_t(distance < -0.001f);
+            }
+        }
+        const auto n = std::min(mask.size(), outside.size());
+        std::copy_n(mask.data(), n, outside.data());
+        outside = outside.subspan(n);
+    }
+}
+
 bool Frustum::Intersects(const luciora_terrain_section_desc& section, const luciora_world_view_desc& view) const noexcept {
     for (const auto& plane : Planes) {
         float d = plane[3];

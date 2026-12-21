@@ -3,6 +3,7 @@
 #include <radray/logger.h>
 #include <radray/profiler.h>
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstring>
 
@@ -49,6 +50,16 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
         if (!r.Id || !r.Buffer || !r.Buffer->Gpu || IsReadbackBuffer(*r.Buffer)) return false;
     }
     _resources = resources;
+    _resourceSlots = FrameArray<uint32_t>(memory, std::bit_ceil(2 * resources.size() + 1));
+    const size_t mask = _resourceSlots.size() - 1;
+    for (uint32_t i = 0; i < resources.size(); ++i) {
+        size_t slot = resources[i].Id & mask;
+        while (_resourceSlots[slot]) {
+            if (resources[_resourceSlots[slot] - 1].Id == resources[i].Id) return false;
+            slot = (slot + 1) & mask;
+        }
+        _resourceSlots[slot] = i + 1;
+    }
     auto updates = std::span{reinterpret_cast<const luciora_terrain_section_desc*>(bytes.data()), header.Updated / sizeof(luciora_terrain_section_desc)};
     bytes = bytes.subspan(header.Updated);
     auto visible = std::span{reinterpret_cast<const uint32_t*>(bytes.data()), header.Visible / 4};
@@ -61,10 +72,14 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
     return true;
 }
 
-luciora_gpu_buffer* WorldRenderer::Buffer(uint64_t id) const noexcept {
-    for (const auto& resource : _resources)
-        if (resource.Id == id) return resource.Buffer;
-    return nullptr;
+uint32_t WorldRenderer::ResourceIndex(uint64_t id) const noexcept {
+    const size_t mask = _resourceSlots.size() - 1;
+    size_t slot = id & mask;
+    while (const auto value = _resourceSlots[slot]) {
+        if (_resources[value - 1].Id == id) return value;
+        slot = (slot + 1) & mask;
+    }
+    return 0;
 }
 
 bool WorldRenderer::Terrain(std::pmr::memory_resource& memory, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner, const RasterPassTargets& targets, radray::Rect area, ManagedTerrain*& result) {
@@ -127,14 +142,22 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
     auto entries = Scratch<Entry>(memory, world._layers.size());
     size_t n = 0;
     std::pmr::vector<Batch> batches(&memory);
+    const size_t width = world._resources.size() + 1;
+    // Index small tables directly, but bound scratch space for unusually fragmented scenes.
+    auto pairs = FrameArray<uint32_t>(memory, width <= 256 ? width * width : 0);
+    auto geometrySources = FrameArray<uint32_t>(memory, width);
+    auto dataSources = FrameArray<uint32_t>(memory, width);
     for (const auto& item : world._layers) {
         const auto& desc = *item.Layer;
         if (desc.layer != layer) continue;
 
+        if (n && _compact != (desc.format == LUCIORA_TERRAIN_SODIUM_COMPACT)) return false;
         _compact = desc.format == LUCIORA_TERRAIN_SODIUM_COMPACT;
         if (!_compact) _indexed = false;
-        auto* arena = world.Buffer(desc.heap_resource_id);
-        auto* tags = desc.tag_slice.resource_id ? world.Buffer(desc.tag_slice.resource_id) : nullptr;
+        const auto arenaId = world.ResourceIndex(desc.heap_resource_id);
+        auto tagId = desc.tag_slice.resource_id ? world.ResourceIndex(desc.tag_slice.resource_id) : 0;
+        auto* arena = arenaId ? world._resources[arenaId - 1].Buffer : nullptr;
+        auto* tags = tagId ? world._resources[tagId - 1].Buffer : nullptr;
         if (!arena || !BufferContainsRange(*arena, desc.byte_offset, desc.byte_size) || desc.index_resource_id ||
             (desc.tag_slice.resource_id && (!tags || !BufferContainsRange(*tags, desc.tag_slice.byte_offset, desc.tag_slice.byte_size)))) return false;
         uint32_t page = 0;
@@ -146,13 +169,26 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
             }
             if (page == _pageCount) _pages[_pageCount++].Buffer = tags;
             tags = nullptr;
+            tagId = 0;
         }
         uint32_t group = 0;
-        while (group < batches.size() && (batches[group].Arena != arena || batches[group].Tags != tags)) ++group;
+        if (pairs.empty()) {
+            while (group < batches.size() && (batches[group].Arena != arena || batches[group].Tags != tags)) ++group;
+        } else {
+            auto& pair = pairs[arenaId * width + tagId];
+            if (!pair) pair = uint32_t(batches.size()) + 1;
+            group = pair - 1;
+        }
         if (group == batches.size()) {
             auto& b = batches.emplace_back();
             b.Arena = arena;
             b.Tags = tags;
+            auto& geom = geometrySources[arenaId];
+            auto& data = dataSources[_compact ? tagId : arenaId];
+            if (!geom) geom = group + 1;
+            if (!data) data = group + 1;
+            b.GeometrySource = geom - 1;
+            b.DataSource = data - 1;
         }
         ++batches[group].Count;
         entries[n++] = {&item, group, page};
@@ -167,7 +203,11 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
         group.Count = 0;
     }
     auto sorted = Scratch<Entry>(memory, n);
-    if (world._views) _ranges = Scratch<Range>(memory, n);
+    if (world._views) {
+        _ranges = Scratch<Range>(memory, n);
+        _bounds = Scratch<FrustumBlock>(memory, (n + FrustumBlock::Width - 1) / FrustumBlock::Width);
+        _bounds.back() = {};
+    }
     for (const auto& entry : entries.first(n)) {
         auto& group = _batches[entry.Group];
         sorted[group.First + group.Count++] = entry;
@@ -188,13 +228,15 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
             const auto length = VisibleScene::Emit(*item, count, temp);
             if (count + length > capacity) return false;
             if (!_ranges.empty()) {
+                auto& block = _bounds[row / FrustumBlock::Width];
+                const auto lane = row % FrustumBlock::Width;
                 auto& range = _ranges[row++];
                 range.First = count;
                 range.Count = uint32_t(length);
                 for (unsigned a = 0; a < 3; ++a) {
                     float origin = float(int64_t(item->Section->origin[a]) - view.camera_block[a]) - view.camera_fraction[a];
-                    range.Min[a] = origin + item->Section->min_xyz[a];
-                    range.Max[a] = origin + item->Section->max_xyz[a];
+                    block.Min[a][lane] = origin + item->Section->min_xyz[a];
+                    block.Max[a][lane] = origin + item->Section->max_xyz[a];
                 }
             }
             for (size_t j = 0; j < length; ++j) {
@@ -221,26 +263,30 @@ void ManagedTerrain::Cull(std::pmr::memory_resource& memory, const ManagedTerrai
     _indexed = source._indexed;
     _depth = true;
     _batches = FrameArray<Batch>(memory, source._batches.size());
-    const auto planes = Frustum::From(_world->_view).Planes;
+    auto outside = Scratch<uint32_t>(memory, source._ranges.size());
+    Frustum::From(_world->_view).Cull(source._bounds, outside);
     auto args = Scratch<TerrainArgument>(memory, source._args.size());
     uint32_t count = 0;
     for (size_t i = 0; i < _batches.size(); ++i) {
         auto& dst = _batches[i];
         dst = source._batches[i];
         dst.First = count;
-        for (const auto& range : source._ranges.subspan(dst.Start, dst.Items)) {
-            bool visible = true;
-            for (const auto& p : planes) {
-                float d = p[3] + p[0] * (p[0] < 0 ? range.Min[0] : range.Max[0]) + p[1] * (p[1] < 0 ? range.Min[1] : range.Max[1]) + p[2] * (p[2] < 0 ? range.Min[2] : range.Max[2]);
-                if (d < -0.001f) {
-                    visible = false;
-                    break;
-                }
+        // Keep firstInstance indices into the original headers while compacting adjacent runs.
+        uint32_t begin = source._batches[i].First;
+        const uint32_t end = begin + source._batches[i].Count;
+        auto flush = [&](uint32_t limit) {
+            if (begin != limit) {
+                std::memcpy(args.data() + count, source._args.data() + begin, (limit - begin) * sizeof(TerrainArgument));
+                count += limit - begin;
             }
-            if (visible) {
-                for (uint32_t n = 0; n < range.Count; ++n) args[count++] = source._args[range.First + n];
-            }
+        };
+        for (uint32_t j = dst.Start; j < dst.Start + dst.Items; ++j) {
+            if (!outside[j]) continue;
+            const auto& range = source._ranges[j];
+            flush(range.First);
+            begin = range.First + range.Count;
         }
+        flush(end);
         dst.Count = count - dst.First;
     }
     _args = args.first(count);
@@ -286,10 +332,11 @@ void ManagedTerrain::Upload(radray::RDGBuilder& graph) {
                                            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(std::span{zero})));
     }
     for (size_t i = 0; i < _pageCount; ++i) _pages[i].Handle = ImportBuffer(*_pages[i].Buffer, graph);
-    for (auto& batch : _batches) {
+    for (size_t i = 0; i < _batches.size(); ++i) {
+        auto& batch = _batches[i];
         if (_compact) {
-            batch.Geometry = ImportBuffer(*batch.Arena, graph);
-            batch.Data = batch.Tags ? ImportBuffer(*batch.Tags, graph) : _dummy;
+            if (batch.GeometrySource == i) batch.Geometry = ImportBuffer(*batch.Arena, graph);
+            if (batch.DataSource == i) batch.Data = batch.Tags ? ImportBuffer(*batch.Tags, graph) : _dummy;
         } else
             batch.Data = ImportBuffer(*batch.Arena, graph);
     }
@@ -332,9 +379,10 @@ void ManagedTerrain::Declare(Builder& pass) const {
     pass.ReadBuffer(_arguments, BufferSyncState::Indirect());
     pass.ReadBuffer(_indices, BufferSyncState::Index());
     for (size_t i = 0; i < _pageCount; ++i) pass.ReadBuffer(_pages[i].Handle, BufferSyncState::ShaderRead());
-    for (const auto& batch : _batches) {
-        if (_compact) pass.ReadBuffer(batch.Geometry, BufferSyncState::Vertex());
-        pass.ReadBuffer(batch.Data, BufferSyncState::ShaderRead());
+    for (size_t i = 0; i < _batches.size(); ++i) {
+        const auto& batch = _batches[i];
+        if (_compact && batch.GeometrySource == i) pass.ReadBuffer(batch.Geometry, BufferSyncState::Vertex());
+        if (batch.DataSource == i) pass.ReadBuffer(batch.Data, BufferSyncState::ShaderRead());
     }
     if (!_depth) {
         pass.ReadTexture(_atlas.Handle);
@@ -452,8 +500,18 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
             return false;
         }
     }
-    for (auto& batch : _batches) {
-        if (_compact) batch.Vertex = {0, FrameVertexView(ctx.ResolveBuffer(batch.Geometry))};
+    for (size_t i = 0; i < _batches.size(); ++i) {
+        auto& batch = _batches[i];
+        if (_compact) {
+            if (batch.GeometrySource == i)
+                batch.Vertex = {0, FrameVertexView(ctx.ResolveBuffer(batch.Geometry))};
+            else
+                batch.Vertex = _batches[batch.GeometrySource].Vertex;
+        }
+        if (batch.DataSource != i) {
+            batch.Set = _batches[batch.DataSource].Set;
+            continue;
+        }
         if (_indexed) {
             batch.Set = indexedSet;
             continue;
@@ -472,14 +530,20 @@ bool ManagedTerrain::Record(radray::gpu::GraphicsCommandEncoder& enc) const noex
     enc.BindGraphicsPipelineState(_pso);
     enc.BindShaderParameterSet(0, _view);
     enc.BindIndexBuffer(_indexView);
+    if (!_compact) enc.BindVertexBuffers({&_instanceView, 1});
+    luciora_gpu_buffer* boundArena = nullptr;
+    radray::gpu::ShaderParameterSet* boundSet = nullptr;
     for (const auto& batch : _batches) {
         if (!batch.Count) continue;
-        enc.BindShaderParameterSet(1, batch.Set);
-        if (_compact) {
+        if (boundSet != batch.Set) {
+            boundSet = batch.Set;
+            enc.BindShaderParameterSet(1, boundSet);
+        }
+        if (_compact && boundArena != batch.Arena) {
+            boundArena = batch.Arena;
             const radray::gpu::VertexBufferBinding vertices[] = {batch.Vertex, _instanceView};
             enc.BindVertexBuffers(vertices);
-        } else
-            enc.BindVertexBuffers({&_instanceView, 1});
+        }
         enc.DrawIndexedIndirect(_indirect.Buffer.Get(), _indirect.Offset + uint64_t(batch.First) * 20, batch.Count);
     }
     _recordNs = Elapsed(start);

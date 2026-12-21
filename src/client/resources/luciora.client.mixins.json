@@ -23,6 +23,7 @@
     "terrain.BlockModelLighterMixin",
     "terrain.CompiledSectionMeshMixin",
     "terrain.DispatcherMixin",
+    "terrain.ManagedLayersMixin",
     "terrain.RenderSectionAccessor",
     "terrain.RenderSectionMixin",
     "terrain.SectionBufferBuilderMixin",

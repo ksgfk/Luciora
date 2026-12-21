@@ -28,9 +28,16 @@ struct VisibleLayer {
     uint32_t Mask;
 };
 
+// Store adjacent bounds together so each plane can test a block with unit-stride loads.
+struct FrustumBlock {
+    static constexpr size_t Width = 16;
+    float Min[3][Width], Max[3][Width];
+};
+
 struct Frustum {
     std::array<std::array<float, 4>, 6> Planes;
     static Frustum From(const luciora_world_view_desc& view) noexcept;
+    void Cull(std::span<const FrustumBlock> blocks, std::span<uint32_t> outside) const noexcept;
     bool Intersects(const luciora_terrain_section_desc& section, const luciora_world_view_desc& view) const noexcept;
 };
 

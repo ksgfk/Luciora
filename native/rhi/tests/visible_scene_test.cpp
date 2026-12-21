@@ -37,6 +37,27 @@ int luciora::TestVisibleScene() {
     CHECK(Frustum::From(view).Intersects(section, view));
     view.camera_block[0] = 4;
     CHECK(!Frustum::From(view).Intersects(section, view));
+    FrustumBlock blocks[2]{};
+    uint32_t outside[21]{};
+    for (int i = 0; i < 21; ++i) {
+        auto& block = blocks[i / FrustumBlock::Width];
+        for (int a = 0; a < 3; ++a) {
+            const float origin = float((i * (a + 1)) % 7 - 3);
+            block.Min[a][i % FrustumBlock::Width] = origin - 1;
+            block.Max[a][i % FrustumBlock::Width] = origin + 1;
+        }
+    }
+    const auto frustum = Frustum::From(view);
+    frustum.Cull(blocks, outside);
+    for (int i = 0; i < 21; ++i) {
+        auto box = section;
+        for (int a = 0; a < 3; ++a) {
+            box.origin[a] = view.camera_block[a] + (i * (a + 1)) % 7 - 3;
+            box.min_xyz[a] = -1;
+            box.max_xyz[a] = 1;
+        }
+        CHECK(bool(outside[i]) != frustum.Intersects(box, view));
+    }
     view.camera_block[0] = -4;
     CHECK(scene.Apply(1, view, {}, {}, id));
     CHECK(VisibleScene::Emit(scene.Layers()[0], 0, args) == 1 && args[0].First == 12 && args[0].Count == 48);
