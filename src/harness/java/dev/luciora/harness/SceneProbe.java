@@ -1,0 +1,148 @@
+package dev.luciora.harness;
+
+import java.util.List;
+
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.LevelSettings;
+import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/** Opt-in integration fixture. Never issue commands in a user's current world. */
+final class SceneProbe {
+    private static final Logger LOGGER = LoggerFactory.getLogger("SceneProbe");
+    private static final String WORLD = "LucioraSceneProbe";
+    private static final BlockPos TARGET = new BlockPos(0, 141, 3);
+    private static final boolean OIT = Boolean.getBoolean("luciora.harness.oit");
+    private static final String CLEAR_STAND = "kill @e[type=armor_stand,tag=luciora_probe]";
+    private static final String CLEAR_DROPS = "execute positioned 0 141 3 run kill @e[type=minecraft:item,distance=..5]";
+    private static final List<String> COMMANDS = List.of("weather clear", "time set noon", CLEAR_STAND, CLEAR_DROPS,
+            "item replace entity @a weapon.mainhand with air",
+            "fill -5 140 -4 5 140 8 minecraft:smooth_stone", "fill -5 141 -4 5 145 8 minecraft:air",
+            "tp @a 0.5 141 -2.5 0 15", "setblock 0 141 3 minecraft:stone");
+    private final String mode = !FabricLoader.getInstance().isModLoaded("luciora") ? "reference"
+            : System.getProperty("luciora.native.dir") == null ? "java" : "scene";
+    private int ticks;
+    private boolean opened;
+    private int phase;
+    private int stable;
+    private long previous;
+    private volatile boolean pending;
+
+    void tick(Minecraft client) {
+        if (++ticks > 3600) {
+            throw new IllegalStateException("Scene probe timeout at phase " + phase);
+        }
+        if (!opened) {
+            if (!client.isGameLoadFinished() || client.gui.overlay() != null || client.gui.screen() == null) {
+                return;
+            }
+            opened = true;
+            client.options.pauseOnLostFocus = false;
+            client.options.renderDistance().set(12);
+            client.options.improvedTransparency().set(OIT);
+            if (client.getLevelSource().levelExists(WORLD)) {
+                client.createWorldOpenFlows().openWorld(WORLD, client::stop);
+            } else {
+                var settings = new LevelSettings(WORLD, GameType.CREATIVE, LevelSettings.DifficultySettings.DEFAULT,
+                        true, WorldDataConfiguration.DEFAULT);
+                client.createWorldOpenFlows().createFreshLevel(WORLD, settings, new WorldOptions(86420L, false, false),
+                        WorldPresets::createNormalWorldDimensions, client.gui.screen());
+            }
+            return;
+        }
+        var server = client.getSingleplayerServer();
+        if (server == null || client.player == null || client.level == null || client.gui.screen() != null || pending) {
+            return;
+        }
+        if (!WORLD.equals(server.getWorldData().getLevelName())) {
+            throw new IllegalStateException("Refusing scene probe outside fixture world");
+        }
+        if (phase == 0) {
+            commands(client, COMMANDS);
+            return;
+        }
+        if (client.mouseHandler.isMouseGrabbed()) {
+            client.mouseHandler.releaseMouse();
+        }
+        client.player.setYRot(phase == 7 ? 125 : phase >= 3 && phase <= 5 ? 19 : 0);
+        client.player.setXRot(phase == 7 ? 5 : phase == 8 ? 50 : phase == 9 ? 19 : 15);
+        client.player.setOldRot();
+        boolean validate = mode.equals("scene");
+        if (validate) {
+            long frame = ProbeStats.readyFrame(phase);
+            if (frame == 0 || frame == previous) {
+                return;
+            }
+            previous = frame;
+        }
+        var state = client.level.getBlockState(TARGET);
+        boolean ready = switch (phase) {
+            case 1 -> state.is(Blocks.STONE);
+            case 2 -> state.isAir();
+            case 3 -> state.is(Blocks.GLASS) && client.player.getX() > 1;
+            case 4 -> state.is(Blocks.STONE_SLAB) && !state.getFluidState().isEmpty();
+            case 5 -> state.is(Blocks.STAINED_GLASS.blue());
+            case 6 -> state.isAir();
+            case 7 -> client.player.getZ() > 80;
+            case 8 -> client.player.getZ() < 0;
+            case 9 -> client.level.getBlockState(new BlockPos(0, 141, 1)).is(Blocks.CHEST)
+                    && !client.player.getMainHandItem().isEmpty();
+            default -> client.player.getZ() > 80;
+        };
+        if (!ready) {
+            stable = 0;
+            return;
+        }
+        stable++;
+        if (phase <= 9 && (stable == 15 || stable == 26)) {
+            String name = mode + (OIT ? "-oit" : "") + "-" + phase + "-" + stable + ".png";
+            Screenshot.grab(client.gameDirectory, name, client.gameRenderer.mainRenderTarget(), 1,
+                    message -> LOGGER.info("{}", message.getString()));
+        }
+        if (stable < 35) {
+            return;
+        }
+        LOGGER.info("mode={} phase={} block={} {}", mode, phase, state, validate ? ProbeStats.summary() : "");
+        switch (phase) {
+            case 1 -> commands(client, List.of("setblock 0 141 3 air destroy", CLEAR_DROPS));
+            case 2 -> commands(client, List.of("tp @a 2.5 141 -2.5 19 15", "setblock 0 141 3 glass"));
+            case 3 -> commands(client, List.of("fill -1 141 2 1 141 4 glass", "setblock 0 141 3 stone_slab[waterlogged=true]"));
+            case 4 -> commands(client, List.of("fill -1 141 2 1 141 4 air", "setblock 0 141 3 blue_stained_glass"));
+            case 5 -> commands(client, List.of("setblock 0 141 3 air", "tp @a 0.5 141 -2.5 0 15"));
+            case 6 -> commands(client, List.of("tp @a -56.5 63 86.5 125 5"));
+            case 7 -> commands(client, List.of("tp @a 0.5 141 -2.5 0 50"));
+            case 8 -> commands(client, List.of("tp @a 0.5 141 -2.5 0 19", "setblock 0 141 1 chest[facing=north]",
+                    "summon armor_stand 1.6 141 1.5 {Tags:[\"luciora_probe\"],Rotation:[180f,0f]}",
+                    "item replace entity @e[type=armor_stand,tag=luciora_probe] armor.chest with diamond_chestplate[enchantments={protection:1}]",
+                    "item replace entity @a weapon.mainhand with diamond_sword"));
+            case 9 -> commands(client, List.of(CLEAR_STAND, CLEAR_DROPS, "item replace entity @a weapon.mainhand with air",
+                    "setblock 0 141 1 air", "tp @a -56.5 63 86.5 0 15"));
+            default -> {
+                LOGGER.info("Scene probe complete {} {}", mode, validate ? ProbeStats.summary() : "");
+                client.stop();
+            }
+        }
+    }
+
+    private void commands(Minecraft client, List<String> commands) {
+        var server = client.getSingleplayerServer();
+        phase++;
+        stable = 0;
+        pending = true;
+        server.execute(() -> {
+            var source = server.createCommandSourceStack().withSuppressedOutput();
+            for (String command : commands) {
+                server.getCommands().performPrefixedCommand(source, command);
+            }
+            pending = false;
+        });
+    }
+}

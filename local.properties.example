@@ -1,11 +1,11 @@
 # Machine-local environment overrides for Gradle and helper scripts.
 # Copy this file to local.properties (git-ignored) and adjust values as needed.
 
-# Optional HTTP(S) proxy URL used by Gradle and tools/fetch_radray.py.
-# If blank, Gradle keeps its JVM proxy settings and fetch_radray.py checks proxy environment variables.
+# Optional HTTP(S) proxy URL used by Gradle.
+# If blank, Gradle keeps its JVM proxy settings.
 # proxy=http://127.0.0.1:10808
 
-# Python executable used by Gradle native/shader tasks.
+# Python executable used by Gradle native tasks.
 # python=python
 
 # Parallel job count for CMake/Ninja native builds.
@@ -13,9 +13,6 @@ parallel=8
 
 # Native compiler override. Windows supports clang-cl (default) and msvc. Linux supports gcc (default) and clang.
 # lucioraNativeToolchain=msvc
-
-# Optional local RadRay checkout directory override.
-# radraySourceDir=
 
 # Default game directory for interactive loom runClient* tasks.
 gameRunDir=run

@@ -12,11 +12,10 @@ import sys
 import tempfile
 import zipfile
 
-from build_dependencies import enabled_packages
 from host_platform import HOST, PLATFORMS, add_toolchain_option, native_environment, run
 
-ABI_VERSION = 1
-ABI_INFO_SIZE = 16
+ABI_VERSION = 3
+ABI_INFO_SIZE = 48
 PACKAGE_HASHES = 'META-INF/luciora-native-hashes.json'
 
 
@@ -55,7 +54,8 @@ def checked_dependencies(dll, environment, config):
         symbols = run(['readelf', '-Ws', str(dll)], dll.parent, environment, True).stdout
         if re.search(r'\sUNIQUE\s', symbols):
             raise RuntimeError(f'GNU unique symbol in unloadable library: {dll}')
-    expected = {'lc_get_abi_version', 'lc_query_abi', 'lc_create_runtime', 'lc_destroy_runtime', 'lc_query_device_info'}
+    expected = {'luciora_get_abi_version', 'luciora_query_abi', 'luciora_create_scene_sink', 'luciora_destroy_scene_sink',
+                'luciora_register_resource', 'luciora_unregister_resource', 'luciora_submit_scene_frame', 'luciora_query_scene_stats'}
     if actual != expected:
         raise RuntimeError(f'ABI {ABI_VERSION} export mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}')
     return classify_dependencies(dll, environment, config)
@@ -74,11 +74,7 @@ def classify_dependencies(dll, environment, config):
     names = sorted(set(re.findall(r'^\s*([\w.-]+\.dll)\s*$', text, re.MULTILINE | re.IGNORECASE)))
     if not names:
         raise RuntimeError('dumpbin returned no DLL dependencies; cannot classify the payload.')
-    system = {'kernel32.dll', 'kernelbase.dll', 'ntdll.dll', 'user32.dll', 'gdi32.dll', 'advapi32.dll',
-              'ole32.dll', 'oleaut32.dll', 'shell32.dll', 'shlwapi.dll', 'ws2_32.dll', 'bcrypt.dll',
-              'crypt32.dll', 'secur32.dll', 'version.dll', 'winmm.dll', 'd3d12.dll', 'dxgi.dll',
-              'd3dcompiler_47.dll', 'vulkan-1.dll', 'setupapi.dll', 'cfgmgr32.dll', 'userenv.dll',
-              'psapi.dll', 'dbghelp.dll', 'dwmapi.dll', 'imm32.dll', 'wintrust.dll'}
+    system = {'kernel32.dll', 'kernelbase.dll', 'ntdll.dll'}
     for name in names:
         lower = name.lower()
         release_crt = {'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll', 'ucrtbase.dll'}
@@ -107,47 +103,25 @@ def license_bytes(path):
     return data
 
 
-def collect_licenses(radray, destination, profiler=False):
-    packages = enabled_packages(radray, profiler=profiler)
-    roots = [('RadRay', radray), *[(p['name'], radray / 'third_party' / Path(p['source']).parts[0]) for p in packages],
-             ('radray_dxc', Path(__file__).resolve().parents[1] / 'native/licenses/radray_dxc')]
-    files = []
-    for name, source in roots:
-        if not source.is_dir():
-            raise RuntimeError(f'Missing license source {source}; explicitly restore RadRay third-party sources first.')
-        candidates = [path for path in source.iterdir() if path.is_file() and
-                      path.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'COPYRIGHT', 'NOTICE', 'THIRDPARTYNOTICES'))]
-        for directory in source.iterdir():
-            if directory.name.casefold() == 'licenses' and directory.is_dir():
-                candidates.extend(path for path in directory.rglob('*') if path.is_file())
-        candidates = sorted(set(candidates))
-        if not candidates:
-            raise RuntimeError(f'No license files found for {name}; supply its upstream license before packaging.')
-        for path in candidates:
-            target = destination / 'licenses' / name / path.relative_to(source)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(license_bytes(path))
-            files.append(file_entry(destination, target))
-    return files
-
-
 def check_manifest(manifest):
     if not isinstance(manifest, dict) or not isinstance(manifest.get('platform'), str):
         raise RuntimeError('Invalid native manifest.')
     platform = PLATFORMS.get(manifest['platform'])
-    versions = {'schemaVersion': 3, 'abiVersion': ABI_VERSION, 'abiInfoSize': ABI_INFO_SIZE}
+    versions = {'schemaVersion': 4, 'abiVersion': ABI_VERSION, 'abiInfoSize': ABI_INFO_SIZE}
     if (platform is None or any(type(manifest.get(k)) is not int or manifest[k] != v for k, v in versions.items())
             or manifest.get('configuration') not in ('Debug', 'Release')
             or manifest.get('crt') != platform.crt(manifest['configuration'])
-            or not isinstance(manifest.get('radrayDirty'), bool)
             or not isinstance(manifest.get('profilerEnabled'), bool)
             or not isinstance(manifest.get('toolchain'), str) or not manifest['toolchain'].strip()):
         raise RuntimeError('Unsupported native manifest.')
-    for key, length in (('buildId', 64), ('radrayCommit', 40)):
-        if not isinstance(manifest.get(key), str) or not re.fullmatch('[0-9a-f]{' + str(length) + '}', manifest[key]):
-            raise RuntimeError(f'Invalid native manifest {key}.')
+    if not isinstance(manifest.get('buildId'), str) or not re.fullmatch('[0-9a-f]{64}', manifest['buildId']):
+        raise RuntimeError('Invalid native build ID.')
+    allowed = set(versions) | {'platform', 'configuration', 'crt', 'toolchain', 'buildId', 'profilerEnabled',
+                               'files', 'licenses', 'systemDependencies'}
+    if manifest.keys() - allowed:
+        raise RuntimeError('Unexpected native manifest keys.')
     seen = set()
-    for group in ('files', 'companions', 'licenses'):
+    for group in ('files', 'licenses'):
         entries = manifest.get(group)
         if not isinstance(entries, list) or not entries:
             raise RuntimeError(f'Missing native {group}.')
@@ -163,19 +137,14 @@ def check_manifest(manifest):
             seen.add(path.casefold())
     if [entry['path'] for entry in manifest['files']] != [platform.runtime_library_name]:
         raise RuntimeError(f'Expected {platform.runtime_library_name} as the main library.')
-    if [entry['path'] for entry in manifest['companions']] != [platform.compiler_library_name]:
-        raise RuntimeError(f'Expected {platform.compiler_library_name} as the DXC companion.')
-    if any(not entry['path'].startswith('licenses/') for entry in manifest['licenses']):
-        raise RuntimeError('License entries must be inside licenses/.')
-    required = {'licenses/RadRay/LICENSE', 'licenses/radray_dxc/LICENSE.TXT', 'licenses/radray_dxc/ThirdPartyNotices.txt'}
-    if not required <= {entry['path'] for entry in manifest['licenses']}:
-        raise RuntimeError('Missing RadRay or DXC license or third-party notices.')
+    if [entry['path'] for entry in manifest['licenses']] != ['licenses/LICENSE']:
+        raise RuntimeError('Expected the Luciora LICENSE.')
 
 
 def verify_snapshot(snapshot):
     manifest = read_json(snapshot / 'native-manifest.json')
     check_manifest(manifest)
-    for entry in manifest['files'] + manifest['companions'] + manifest['licenses']:
+    for entry in manifest['files'] + manifest['licenses']:
         path = snapshot / entry['path']
         if not path.is_file() or path.stat().st_size != entry['size'] or digest(path) != entry['sha256']:
             raise RuntimeError(f'Native payload mismatch: {path}')
@@ -193,29 +162,24 @@ def current_snapshot(stage):
     return snapshot
 
 
-def stage_native(root, binary, radray, toolchain, config, environment):
+def stage_native(root, binary, toolchain, config, environment):
     metadata = read_json(binary / 'bin/native-build.json')
     dll = binary / 'bin' / HOST.runtime_library_name
-    revision = run(['git', '-C', str(radray), 'rev-parse', 'HEAD'], root, environment, True).stdout.strip()
-    dirty = bool(run(['git', '-C', str(radray), 'status', '--porcelain', '--untracked-files=normal'], root, environment, True).stdout.strip())
     compiler_id = {'gcc': 'GNU', 'clang': 'Clang', 'clang-cl': 'Clang', 'msvc': 'MSVC'}[toolchain]
-    if (metadata.get('platform') != HOST.id or metadata.get('radrayCommit') != revision or metadata.get('radrayDirty') != dirty
+    if (metadata.get('platform') != HOST.id
             or metadata.get('configuration') != config or not metadata['toolchain'].startswith(compiler_id + '-')):
         raise RuntimeError('Native source identity changed; configure and build before staging.')
     dependencies = checked_dependencies(dll, environment, config)
-    companions = [binary / 'bin' / HOST.compiler_library_name]
-    imports = {path.name: classify_dependencies(path, environment, config) for path in companions}
     stage = native_stage_dir(root, toolchain, config)
     stage.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.stage-', dir=stage) as directory:
         temporary = Path(directory)
         shutil.copyfile(dll, temporary / dll.name)
         metadata['files'] = [file_entry(temporary, temporary / dll.name)]
-        for path in companions:
-            shutil.copy(path, temporary / path.name)
-        metadata['companions'] = [file_entry(temporary, temporary / path.name) for path in companions]
-        metadata['companionDependencies'] = imports
-        metadata['licenses'] = collect_licenses(radray, temporary, metadata.get('profilerEnabled', False))
+        license_file = temporary / 'licenses/LICENSE'
+        license_file.parent.mkdir()
+        license_file.write_bytes(license_bytes(root / 'LICENSE'))
+        metadata['licenses'] = [file_entry(temporary, license_file)]
         metadata['systemDependencies'] = dependencies
         write_json(temporary / 'native-manifest.json', metadata)
         verify_snapshot(temporary)
@@ -235,20 +199,17 @@ def stage_native(root, binary, radray, toolchain, config, environment):
     print(f'Native snapshot: {destination}')
 
 
-def check_distribution(manifest, locked):
-    if manifest['configuration'] != 'Release' or manifest['radrayDirty'] or manifest.get('profilerEnabled') is not False:
+def check_distribution(manifest):
+    if manifest['configuration'] != 'Release' or manifest.get('profilerEnabled') is not False:
         raise RuntimeError('Distribution requires a clean Release native build without profiler instrumentation.')
-    if manifest['radrayCommit'] != locked:
-        raise RuntimeError('Distribution requires the pinned RadRay commit.')
 
 
 def package_mod(root, toolchain, input_jar, output_jar=None, stages=None):
-    locked = read_json(root / 'native/radray.lock.json')['commit']
     snapshots = {}
     for stage in stages or [native_stage_dir(root, toolchain, 'Release')]:
         snapshot = current_snapshot(stage)
         manifest = verify_snapshot(snapshot)
-        check_distribution(manifest, locked)
+        check_distribution(manifest)
         platform = manifest['platform']
         if platform in snapshots:
             raise RuntimeError(f'Duplicate stage for {platform}')
@@ -285,7 +246,7 @@ def package_mod(root, toolchain, input_jar, output_jar=None, stages=None):
                 prefix = f'natives/{platform}/'
                 hashes[prefix + 'native-manifest.json'] = snapshot.name
                 target.write(snapshot / 'native-manifest.json', prefix + 'native-manifest.json')
-                for entry in manifest['files'] + manifest['companions']:
+                for entry in manifest['files']:
                     target.write(snapshot / entry['path'], prefix + entry['path'])
                 for entry in manifest['licenses']:
                     name = 'META-INF/licenses/luciora-native/' + entry['path'].removeprefix('licenses/')
@@ -318,7 +279,6 @@ def verify_package(path):
         platforms = {name.split('/')[1] for name in names if name.startswith('natives/') and name != 'natives/'}
         if not platforms or platforms - PLATFORMS.keys():
             raise RuntimeError(f'Unsupported or missing native platforms: {platforms}')
-        locked = read_json(Path(__file__).resolve().parents[1] / 'native/radray.lock.json')['commit']
         payload_paths = set()
         for platform in platforms:
             prefix = f'natives/{platform}/'
@@ -331,9 +291,9 @@ def verify_package(path):
             check_manifest(manifest)
             if manifest['platform'] != platform:
                 raise RuntimeError(f'Native platform mismatch in {manifest_name}')
-            check_distribution(manifest, locked)
+            check_distribution(manifest)
             payload_paths.add(manifest_name)
-            for entry in manifest['files'] + manifest['companions'] + manifest['licenses']:
+            for entry in manifest['files'] + manifest['licenses']:
                 name = ('META-INF/licenses/luciora-native/' + entry['path'].removeprefix('licenses/')
                         if entry['path'].startswith('licenses/') else prefix + entry['path'])
                 if name not in names:
@@ -356,15 +316,13 @@ def main():
     parser.add_argument('--config', choices=('Debug', 'Release'), default='Debug')
     add_toolchain_option(parser)
     parser.add_argument('--parallel', type=int, default=8)
-    parser.add_argument('--radray-source', type=Path)
     parser.add_argument('--profiler', action='store_true')
     parser.add_argument('--input-jar', type=Path)
     parser.add_argument('--output-jar', type=Path, help='Override the package path (defaults to a platform or universal JAR next to --input-jar)')
     parser.add_argument('--stage', action='append', type=Path, help='Release stage to package (repeat for multiple platforms)')
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
-    radray = (args.radray_source or root / 'external/RadRay').resolve()
-    binary = root / 'build/native' / HOST.triplet(args.toolchain, args.config) / args.config
+    binary = root / 'build/native/scene' / HOST.triplet(args.toolchain) / args.config
     if args.parallel < 1:
         parser.error('--parallel must be positive')
     if args.command == 'package':
@@ -378,12 +336,12 @@ def main():
     else:
         environment = native_environment(args.toolchain)
         if args.command == 'configure':
-            run(['cmake', '--preset', HOST.preset(args.toolchain, args.config), '-DRADRAY_SOURCE_DIR=' + str(radray),
+            run(['cmake', '--preset', HOST.preset(args.toolchain, args.config),
                  '-DLUCIORA_ENABLE_PROFILER=' + ('ON' if args.profiler else 'OFF')], root / 'native', environment)
         elif args.command == 'build':
             run(['cmake', '--build', str(binary), '--target', 'lucioraruntime', '--parallel', str(args.parallel)], root, environment)
         else:
-            stage_native(root, binary, radray, args.toolchain, args.config, environment)
+            stage_native(root, binary, args.toolchain, args.config, environment)
 
 
 if __name__ == '__main__':

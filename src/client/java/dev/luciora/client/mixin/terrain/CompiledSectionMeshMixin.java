@@ -1,0 +1,27 @@
+package dev.luciora.client.mixin.terrain;
+
+import dev.luciora.client.terrain.SectionGeometry;
+import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
+import net.minecraft.client.renderer.chunk.SectionCompiler;
+import net.minecraft.client.renderer.chunk.TranslucencyPointOfView;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(CompiledSectionMesh.class)
+abstract class CompiledSectionMeshMixin implements SectionGeometry.Carrier {
+    @Unique
+    private SectionGeometry luciora$geometry;
+
+    @Inject(method = "<init>", at = @At("RETURN"))
+    private void luciora$attach(TranslucencyPointOfView pov, SectionCompiler.Results results, long start, CallbackInfo ci) {
+        luciora$geometry = ((SectionGeometry.Carrier) (Object) results).luciora$geometry();
+    }
+
+    @Override
+    public SectionGeometry luciora$geometry() {
+        return luciora$geometry;
+    }
+}

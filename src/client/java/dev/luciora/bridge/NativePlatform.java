@@ -1,22 +1,17 @@
 package dev.luciora.bridge;
 
-import java.util.List;
 import java.util.Locale;
 
 public enum NativePlatform {
-    WINDOWS("windows-x86_64", "lucioraruntime.dll", "dxcompiler.dll", NativeBackend.D3D12, NativeBackend.VULKAN),
-    LINUX("linux-x86_64", "liblucioraruntime.so", "libdxcompiler.so", NativeBackend.VULKAN);
+    WINDOWS("windows-x86_64", "lucioraruntime.dll"),
+    LINUX("linux-x86_64", "liblucioraruntime.so");
 
     final String id;
     final String library;
-    final String compiler;
-    private final List<NativeBackend> backends;
 
-    NativePlatform(String id, String library, String compiler, NativeBackend... backends) {
+    NativePlatform(String id, String library) {
         this.id = id;
         this.library = library;
-        this.compiler = compiler;
-        this.backends = List.of(backends);
     }
 
     public static NativePlatform current() {
@@ -35,10 +30,6 @@ public enum NativePlatform {
             }
         }
         throw new UnsupportedOperationException("Unsupported Luciora host " + name + " / " + architecture);
-    }
-
-    public List<NativeBackend> backends() {
-        return backends;
     }
 
     String crt(String configuration) {

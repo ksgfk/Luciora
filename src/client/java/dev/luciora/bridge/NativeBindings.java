@@ -1,35 +1,22 @@
 package dev.luciora.bridge;
 
-import static java.lang.foreign.MemoryLayout.PathElement.groupElement;
 import static java.lang.foreign.ValueLayout.ADDRESS;
-import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
-import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.StructLayout;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.util.Optional;
 
 public final class NativeBindings implements AutoCloseable {
-    static final int ABI_VERSION = 1;
+    static final int ABI_VERSION = 3;
+    static final int ABI_INFO_SIZE = 48;
     static final int OK = 0;
-    static final int VALIDATION = 1;
-    static final StructLayout ABI_INFO = MemoryLayout.structLayout(
-            JAVA_INT.withName("abi_info_size"), JAVA_INT.withName("abi_version"),
-            JAVA_INT.withName("runtime_desc_size"), JAVA_INT.withName("device_info_size"));
-    static final StructLayout RUNTIME_DESC = MemoryLayout.structLayout(
-            JAVA_INT.withName("struct_size"), JAVA_INT.withName("backend"), JAVA_INT.withName("flags"));
-    static final StructLayout DEVICE_INFO = MemoryLayout.structLayout(
-            JAVA_INT.withName("struct_size"), JAVA_INT.withName("backend"),
-            MemoryLayout.sequenceLayout(256, JAVA_BYTE).withName("device_name"),
-            JAVA_INT.withName("vendor_id"), JAVA_INT.withName("direct_queue_count"),
-            JAVA_INT.withName("max_texture_2d_dimension"), JAVA_INT.withName("timestamp_queries"));
 
     private final NativeLibraryLocator payload;
     private final Arena library;
@@ -37,8 +24,11 @@ public final class NativeBindings implements AutoCloseable {
     final MethodHandle queryAbi;
     final MethodHandle create;
     final MethodHandle destroy;
-    final MethodHandle queryDevice;
-    private int activeRuntimes;
+    final MethodHandle register;
+    final MethodHandle unregister;
+    final MethodHandle submit;
+    final MethodHandle stats;
+    private int activeSinks;
 
     public static Optional<NativeBindings> load(NativePlatform platform) throws IOException {
         var located = NativeLibraryLocator.locate(platform, System.getProperty("luciora.native.dir"),
@@ -61,12 +51,15 @@ public final class NativeBindings implements AutoCloseable {
         this.payload = payload;
         this.library = library;
         SymbolLookup symbols = SymbolLookup.libraryLookup(payload.library(), library);
-        getAbiVersion = bind(symbols, "lc_get_abi_version", FunctionDescriptor.of(JAVA_INT));
-        queryAbi = bind(symbols, "lc_query_abi", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        getAbiVersion = bind(symbols, "luciora_get_abi_version", FunctionDescriptor.of(JAVA_INT));
+        queryAbi = bind(symbols, "luciora_query_abi", FunctionDescriptor.of(JAVA_INT, ADDRESS));
         verifyAbi();
-        create = bind(symbols, "lc_create_runtime", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
-        destroy = bind(symbols, "lc_destroy_runtime", FunctionDescriptor.ofVoid(ADDRESS));
-        queryDevice = bind(symbols, "lc_query_device_info", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+        create = bind(symbols, "luciora_create_scene_sink", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        destroy = bind(symbols, "luciora_destroy_scene_sink", FunctionDescriptor.ofVoid(ADDRESS));
+        register = bind(symbols, "luciora_register_resource", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_INT, JAVA_LONG));
+        unregister = bind(symbols, "luciora_unregister_resource", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG));
+        submit = bind(symbols, "luciora_submit_scene_frame", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+        stats = bind(symbols, "luciora_query_scene_stats", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
     }
 
     private static MethodHandle bind(SymbolLookup symbols, String name, FunctionDescriptor descriptor) {
@@ -76,27 +69,22 @@ public final class NativeBindings implements AutoCloseable {
 
     private void verifyAbi() {
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment info = sized(arena, ABI_INFO);
-            if ((int) getAbiVersion.invokeExact() != ABI_VERSION || (int) queryAbi.invokeExact(info) != OK
-                    || field(info, ABI_INFO, "abi_info_size") != ABI_INFO.byteSize()
-                    || field(info, ABI_INFO, "abi_version") != ABI_VERSION
-                    || field(info, ABI_INFO, "runtime_desc_size") != RUNTIME_DESC.byteSize()
-                    || field(info, ABI_INFO, "device_info_size") != DEVICE_INFO.byteSize()) {
-                throw new UnsatisfiedLinkError("Luciora ABI version or record size mismatch");
+            MemorySegment info = arena.allocate(ABI_INFO_SIZE, 4);
+            info.set(JAVA_INT, 0, ABI_INFO_SIZE);
+            if ((int) getAbiVersion.invokeExact() != ABI_VERSION || (int) queryAbi.invokeExact(info) != OK) {
+                throw new UnsatisfiedLinkError("Luciora ABI mismatch");
+            }
+            int[] expected = {ABI_INFO_SIZE, ABI_VERSION, SceneFrameWriter.FRAME_SIZE, SceneFrameWriter.VIEW_SIZE,
+                    SceneFrameWriter.TERRAIN_SIZE, SceneFrameWriter.SECTION_SIZE, SceneFrameWriter.LAYER_SIZE, NativeSceneSink.STATS_SIZE,
+                    DrawWriter.SLICE_SIZE, DrawWriter.SEMANTIC_SIZE, DrawWriter.OPAQUE_SIZE, DrawWriter.BINDING_SIZE};
+            for (int i = 0; i < expected.length; i++) {
+                if (info.getAtIndex(JAVA_INT, i) != expected[i]) {
+                    throw new UnsatisfiedLinkError("Luciora ABI mismatch at field " + i);
+                }
             }
         } catch (Throwable failure) {
             throw propagate(failure);
         }
-    }
-
-    static MemorySegment sized(Arena arena, StructLayout layout) {
-        MemorySegment record = arena.allocate(layout);
-        record.set(JAVA_INT, 0, Math.toIntExact(layout.byteSize()));
-        return record;
-    }
-
-    static int field(MemorySegment record, StructLayout layout, String name) {
-        return record.get(JAVA_INT, layout.byteOffset(groupElement(name)));
     }
 
     static RuntimeException propagate(Throwable failure) {
@@ -109,19 +97,19 @@ public final class NativeBindings implements AutoCloseable {
         return new IllegalStateException("Luciora native call failed", failure);
     }
 
-    public synchronized NativeRuntime createRuntime(NativeBackend backend, boolean validation) {
+    public synchronized NativeSceneSink createSceneSink() {
         if (!library.scope().isAlive()) {
             throw new IllegalStateException("Native library is closed");
         }
-        NativeRuntime runtime = new NativeRuntime(this, backend, validation);
-        activeRuntimes++;
-        return runtime;
+        NativeSceneSink sink = new NativeSceneSink(this);
+        activeSinks++;
+        return sink;
     }
 
     synchronized void release(MemorySegment handle) {
         try {
             destroy.invokeExact(handle);
-            activeRuntimes--;
+            activeSinks--;
         } catch (Throwable failure) {
             throw propagate(failure);
         }
@@ -129,8 +117,8 @@ public final class NativeBindings implements AutoCloseable {
 
     @Override
     public synchronized void close() throws IOException {
-        if (activeRuntimes != 0) {
-            throw new IllegalStateException("Close all runtimes before unloading the native library");
+        if (activeSinks != 0) {
+            throw new IllegalStateException("Close all sinks before unloading the native library");
         }
         if (library.scope().isAlive()) {
             library.close();

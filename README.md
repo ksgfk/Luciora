@@ -4,118 +4,70 @@
 
 # Luciora
 
-基于 Fabric 的 Minecraft 客户端模组，包含 Java 25 FFM/C ABI 桥接与使用 RadRay RHI 的 C++20 native 设备会话。
+Luciora 是 Minecraft 26.4 的 Fabric 客户端模组。游戏继续使用原版 RenderPearl 后端。Java 25 在区块构网时初始化面头的最后 8 字节，原地重排 SOLID 面头并计算各层共用的紧凑包围盒。原版继续负责上传和绘制。可选的 C++20 接收器通过 FFM 同步校验场景元数据，无需图形设备。
 
-Windows x86-64 支持 D3D12 和 Vulkan，Linux x86-64 支持 Vulkan（X11 Xlib / Wayland）。
+## 构建与启动
 
-## 快速开始
+先准备 JDK 25、Python 3 和 Gradle/Loom 所需的本地缓存。Native 构建另需 CMake 3.25+、Ninja 和 C++20 编译器。Windows x86-64 支持 clang-cl 和 MSVC，Linux x86-64 支持 GCC 和 Clang。按需复制 `local.properties.example` 到本机的 `local.properties`，通过 `lucioraNativeToolchain` 选择编译器。
 
 ```powershell
-# 1. 准备 RadRay 与 native 依赖（Windows x64 默认 clang-cl）
-python tools/fetch_radray.py restore
-python external/RadRay/tools/fetch_third_party.py restore
-python external/RadRay/tools/fetch_sdks.py restore --only radray_dxc --sdk-dir build/native-dependencies/windows-x86_64/SDKs
-python tools/build_dependencies.py --config Release
-python tools/build_dependencies.py --config Debug
-
-# 2. 构建、测试与开发启动
-.\gradlew.bat build
-.\gradlew.bat nativeTestDebug
-.\gradlew.bat runClientNative
+.\gradlew.bat --offline check
+.\gradlew.bat --offline nativeTestDebug
+.\gradlew.bat --offline runClient
+.\gradlew.bat --offline runClientNative
+.\gradlew.bat --offline packageNativeMod verifyNativePackage
 ```
 
-普通 Java `build` 不触发 native 构建；发布单平台 mod JAR 运行 `.\gradlew.bat packageNativeMod`。本机代理、工具链与路径覆盖可复制 `local.properties.example` 为 `local.properties`。
+Linux 使用 `./gradlew`。`runClient` 可以独立运行 Java 提取器。`runClientNative` 构建并加载 Debug 主库。`nativeTestDebug` 通过 JUnit 和 FFM 校验 ABI、资源存活、切片范围、时序和朝向掩码，可以在无 GPU 的机器上运行。负例会输出预期的 native 诊断。`check` 包含 Java 架构、算法、Checkstyle 和 Python 打包测试。
 
-合体包使用两端 `nativeStageRelease` 生成的快照。将 `build/libs/luciora-<版本>.jar` 和两个 stage 目录传给打包脚本，即可在输入 JAR 旁生成 `luciora-<版本>-universal.jar`。
+## 场景契约
+
+[ABI v3](native/include/luciora/bridge.h) 使用进程内的 64 位资源 ID。0 表示空引用。单个接收器顺序处理注册、注销和帧提交。描述符及其嵌套指针只在提交期间有效。FFM 写入器复用可扩展的内存段，传递场景元数据和推送常量。顶点、索引、间接命令与 UBO 仍由原版持有。
+
+C 函数和类型使用 `luciora_` 前缀，如 `luciora_submit_scene_frame` 和 `luciora_scene_frame_desc`。宏和枚举常量使用 `LUCIORA_` 前缀，如 `LUCIORA_STATUS_OK`。原生库只导出全名符号，升级时请同时更新 Java 绑定与原生库。
+
+- 新相机首次更新前，FOV 为零且投影非有限的预热帧会被记录，从相机就绪后开始提交。世界渲染入口开始记录时序。两条原版地形绘制路径共用 `extractSectionDrawGroups`。提取器在上传回调中记录当前物理 Heap、偏移和有效数据长度，在释放时撤销记录。每帧在原版分配锁内读取可见网格的驻留信息。
+- MC 26.4 先执行世界帧图，再上传地形，最后绘制第一人称手持物。守卫在世界帧图结束时解除地形区间保护，在首次地形上传入口记录时间标记，继续保护双轨绘制的缓冲切片。手持域结束后，`GameRenderer.renderLevel` 每帧同步提交一次。原版顺序索引缓冲可能在半透明准备阶段扩容，黑盒轨在封包时解析当前缓冲和索引步长。
+- 统计中的 Heap 数只包含本帧引用的物理缓冲。紧凑区段指至少一个轴的跨度小于 16。剔除比例为按相机方位可排除的 SOLID 面数除以该层总面数，原版仍然绘制全部桶。非轴对齐和退化面归入 Other。CUTOUT 和 TRANSLUCENT 保持原始顺序。
+- 面头 `b.zw` 当前清零。刚体历史姿态、紧凑粒子、材质和纯 AO 留给后续阶段。
+
+### 非地形绘制
+
+`FrontendRenderPass` 在每次绘制时提供当前管线、顶点槽、索引和实际生效的绑定。两条轨道通过 `sequence` 保存全局顺序。地形和屏幕 GUI 不进入绘制数组。
+
+| 渲染域 | 记录内容 | 时域策略 |
+| --- | --- | --- |
+| `WORLD_LIT` | 原版受管实体、方块、物品、粒子和实体阴影 | `REACTIVE` |
+| `WORLD_VFX` | 天空、天气、独立特效、未知管线和被改写的着色器 | `REACTIVE` |
+| `WORLD_UI` | 瞄准选框和轮廓、穿墙文本、置顶调试图形 | 轮廓用 `REACTIVE`，穿墙和置顶用 `POST_TEMPORAL` |
+| `VIEW_MODEL` | 独立 HUD 投影下的手持物和 3D HUD | `POST_TEMPORAL`，内联流光用 `REACTIVE` |
+| `SCREEN_GUI` | 仅作边界标记 | 场景内计数为零 |
+
+语义轨要求原版工厂对象、对应投影切片及可追溯的 CPU 变换。重载时递归检查着色器和引用文件的资源来源。主世界变换按列主序计算 `inverse(viewRotation) × ModelViewMat × translate(ModelOffset)`。手持域保留自己的相机空间。黑盒轨记录管线与采样器标识、光栅摘要、矩形、几何和绑定。接收器依据资源 ID、偏移和长度独立重算主投影 UBO 槽位掩码。
+
+开启 Improved Transparency 后，原版三遍照常执行。采集器只保留标准几何的首遍，依赖真实输入附件的未知多阶段绘制保留各遍。诊断中的 `stageOne` 和 `skipped` 分别计首遍采集和后续跳过的绘制。图像的最后一个采样视图可以比纹理所有者存活更久，资源登记跟随底层图像寿命。
+
+## 实机验证
+
+以下命令按顺序运行。仅显式传入 `-Dluciora.harness.scene=true` 时，测试使用 `runs/scene/saves/LucioraSceneProbe` 专用存档。第一次创建，以后原地复用。探针会改变该测试世界的时间、天气、玩家位置和测试方块，运行完自动退出。普通启动不加载探针。Harness 不进入发布包。
+
+```powershell
+foreach ($oit in 'false', 'true') {
+    .\gradlew.bat --offline runClientReference "-Dluciora.harness.scene=true" "-Dluciora.harness.oit=$oit"
+    .\gradlew.bat --offline runClientNative "-Dluciora.harness.scene=true" "-Dluciora.harness.oit=$oit"
+}
+.\gradlew.bat --offline verifySceneScreenshots
+.\gradlew.bat --offline runClient "-Dluciora.harness.scene=true"
+```
+
+参考运行只加载 Harness。专用存档会替换主手物品、生成和清理带测试标签的附魔盔甲架。路线覆盖加载、移动、破坏、玻璃、含水台阶、自然地形，以及瞄准箱子时的选框、盔甲流光和手持剑。Harness 在分配锁内独立查询地形切片，并逐帧核对原版前端绘制次数、手持绘制、主投影绑定和 OIT 子阶段。日志记录各阶段的帧统计，截图写到 `runs/scene/screenshots/`。`verifySceneScreenshots` 比较两种透明度设置各 18 对截图。最后一个场景的比较区域包含盔甲和剑。RGB 通道平均绝对误差超过 3（8 位）时检查失败。动态粒子、掉落物、生物和光照会随时间变化，抽帧比较无法保证所有帧像素完全相同。
+
+## 打包
+
+`packageNativeMod` 将 Release 主库、清单和本仓库 [LICENSE](LICENSE) 打入平台 JAR，并校验文件哈希。可将两台机器生成的 `nativeStageRelease` 目录一起传给打包工具生成通用包。
 
 ```powershell
 python tools/native.py package --input-jar "build/libs/luciora-<版本>.jar" `
     --stage build/native/stage/windows-x86_64/clang-cl/Release `
     --stage build/native/stage/linux-x86_64/gcc/Release
 ```
-
-## 呈现设置
-
-启用 Luciora 后，可以在 Minecraft 的视频设置中切换「呈现延迟」，更改在后续呈现时生效。垂直同步和帧率上限沿用 Minecraft 设置。游戏目录下的 `config/luciora.json` 支持以下字段。
-
-| 字段 | 默认值 | 可选值与作用 |
-| --- | --- | --- |
-| `renderPipeline` | `"luciora:vanilla"` | 在视频设置的「渲染管线」中选择 Vanilla 或 URP。游戏显示资源重载进度，加载成功后立即切换。 |
-| `worldRenderers` | `{}` | 按管线 ID 配置世界渲染。Vanilla 接受空对象，URP 的选项见下文。 |
-| `presentationLatency` | `"auto"` | `"auto"` 随垂直同步开启主动等待，目标为两帧。`"low"` 在后端支持时于输入前等待，目标为一帧。`"off"` 关闭主动呈现等待。 |
-| `backBufferCount` | `"auto"` | 默认向 RadRay 请求三张交换链图像，也可填写整数 `2` 或 `3`。驱动决定实际图像数。手动修改此项后重启游戏。 |
-| `hdrMode` | `"auto"` | 可选 `"off"`、`"scrgb"`、`"hdr10"`。URP 在系统支持 HDR 时优先选 scRGB，指定 HDR10 时优先选 PQ。首选不可用时试另一种 HDR 格式，最后回退 SDR。Vanilla 始终以 8-bit SDR 呈现。 |
-| `hdrPeakNits` | `"auto"` | 取显示器峰值，缺失时取 1000。手动范围 400–4000 nits，滑块步长 50。 |
-| `hdrPaperWhiteNits` | `"auto"` | 取系统 SDR 白点，缺失时取 203，并限制在有效峰值内。手动范围 80–500 nits，滑块步长 10。 |
-| `hdrUiNits` | `"auto"` | 跟随场景纸白，自动档最高 203 nits。手动范围 80–400 nits，滑块步长 10。 |
-
-在视频设置的「HDR 设置…」中可以直接观察当前输出格式、系统白点和面板峰值。世界内打开该页会保留清晰的游戏背景。四项设置在后续呈现时生效，启动参数 `-Dluciora.presentation.<字段>=<值>` 可分别锁定对应控件。
-
-### URP 画质与实时预览
-
-URP 使用线性 Rec.709 渲染世界和第一人称手部。需要第三方模组自定义 GLSL 世界绘制时，请选择 Vanilla。URP 会跳过缺少对应原生材质 Pass 的绘制。
-
-[URP 数据契约与验证方法](doc/urp.md) 介绍地形材质、光照、流体、运动矢量和时域资源的布局，以及如何在同一存档上复测画质与帧耗时。
-
-在世界内打开视频设置中的 URP 选项，切换预设或拖动滑块即可预览。按住 **P** 临时隐藏面板，松开恢复。「完成」写入配置，「取消」还原打开面板时的参数。预设保留曝光、色调映射和光照强度。配置文件中的同名字段优先于预设，字段顺序不影响结果。
-
-| `preset` | 世界渲染比例 | 每级日月阴影边长 | 局部光源阴影上限 | 彩色透射阴影 |
-| --- | ---: | ---: | ---: | --- |
-| `high` | 75% | 1024 | 1 | 关 |
-| `ultra`（默认参数） | 100% | 1536 | 2 | 开 |
-| `cinematic` | 100% | 2048 | 4 | 开 |
-
-局部阴影数量限制的是立方体阴影图的分配。其余光源仍进入集群光照，近场遮挡还使用方块占据数据。日月阴影的四级半径分别为 18、44、96、192 格。主相机之外的区段在可见区段之后逐步准备，投影覆盖受客户端已加载区块和视距限制。
-
-在 `config/luciora.json` 中可以按以下方式降低世界分辨率，同时保留界面原生分辨率。
-
-```json
-{
-  "renderPipeline": "luciora:urp",
-  "worldRenderers": {
-    "luciora:urp": {
-      "preset": "ultra",
-      "renderScale": 0.67,
-      "sharpness": 0.48,
-      "translucencyMode": "auto",
-      "tonemapOperator": "agx",
-      "autoExposure": true,
-      "exposureEv": 0
-    }
-  }
-}
-```
-
-- `renderScale` 同时缩放世界颜色和深度缓冲的宽高。界面提供 50%、67%、75%、85%、100%，配置文件兼容 `0.25` 至 `1.0`。默认开启 `antiAliasing` 与 `temporalAntiAliasing`。缩放时通过 TAAU 重建原生分辨率，`sharpness` 控制重建后的锐化强度，范围 0–1。关闭时域抗锯齿可改用空间抗锯齿。
-- `shadowResolution` 可取 `0`、`1024`、`1536`、`2048`。设为 0 会关闭阴影图。`localShadows` 可取 0–4。`coloredShadows`、`contactShadows` 和 `terrainOcclusion` 分别控制彩色透射、接触阴影和基于深度金字塔的地形遮挡剔除。
-- `ambientOcclusion`、`indirectLight`、`lightShafts`、`bloom` 分别调整环境光遮蔽、间接光、体积雾和泛光，默认 1，范围 0–2。设为 0 可关闭相应效果。曝光补偿及同一资源布局下的非零强度调整保留时域历史。
-- `surfaceReflections` 控制不透明表面的屏幕空间反射。`waterReflections` 控制水面场景反射，`waterRefraction` 独立控制水下景物折射，`waterInteractions` 控制运动引起的涟漪和尾迹。还可以分别开关 `softParticles`、`heatHaze`、`lensEffects`。这些开关默认开启。旧配置若只关闭了 `waterReflections`，升级后仍会折射。将这两项都设成 `false` 可同时关闭。
-- `translucencyMode` 默认 `"auto"`，跟随游戏的透明度设置。`"tiled_oit"` 使用分块顺序无关透明，`"sorted_forward"` 使用排序前向透明。
-- `tonemapOperator` 控制世界色调映射，默认 `"agx"`，也支持 `"aces"` 和 `"neutral"`。`autoExposure` 默认为 `true`，根据场景亮度直方图逐帧适应。`exposureEv` 默认 `0`，每增加 1 EV，世界亮度在映射前翻倍。AgX 和 ACES 在 HDR 下沿用 SDR 的中间调，并按峰值与纸白之比扩展高光。Neutral 保留线性中间调，按输出范围压缩高光。
-
-资源包可以在方块图集里为同名基础贴图提供 [LabPBR 1.3](https://shaderlabs.org/wiki/LabPBR_Material_Standard) 的 `_n` 和 `_s` 伴随贴图。两者可以单独存在，尺寸分别记录。材质诊断页可以检查法线方向、粗糙度和 F0。没有伴随贴图的网格使用内禀材质路径，保留方块状态、顶点遮蔽、天空光和方块光。
-
-`debugView` 默认 `"off"`。材质与几何视图有 `albedo`、`normal`、`roughnessF0`、`hiZ`、`waterMask`、`waterDepth`。光照视图有 `skyLight`、`blockLight`、`clusteredLights`、`shadows`、`gtao`、`bentNormal`、`ssgi`、`ssr`、`froxels`。时域视图有 `motionVectors`、`reactiveMask`。
-
-### 显示与截图
-
-HDR 输出保留 RGBA8 SDR 镜像，F2、全景图和 Tracy 都可读取。界面独立绘制并按界面亮度合成。打开暂停菜单时，先把 HUD 合入镜像供背景模糊读取，再绘制菜单。自定义 `luciora:output` 的 `OutputSizes` 以实际输出尺寸执行缩放，后续由内置呈现步骤处理显示编码。
-
-设备诊断中的 `Presentation request` 显示 Luciora 请求的设置。支持呈现日志的 RadRay 会在交换链配置生效后输出 `SurfacePresenter: backend=` INFO 行。D3D12 记录同步间隔和撕裂标志，Vulkan 记录实际呈现模式。两者都记录等待机制、主动排队上限和实际图像数。`wait=unavailable` 表示本次请求的 Vulkan 呈现等待不可用，`queueLimit=0` 表示主动等待关闭或不可用。跑图结果 `summary.json` 的 `client.presentationApplied` 取路线开始时最近一次后端日志，有记录才写入。
-
-### HDR 跑图实测（2026-12-10）
-
-使用同一份 Newisle 1.3.1 存档原地测试，固定晴天、正午，视距 32 区块。Windows D3D12、RTX 4080、1920 × 1080、Release，关闭垂直同步与 profiler。每组预热 90 秒后跑同一条 60 秒路线，各采样一次。变更前基线为 Luciora `f06ca54` 与 RadRay `209f371`，基线同样应用了关闭 profiler 所需的地形计数器编译修正。
-
-| 管线与呈现 | 帧间隔 P50 / P95（ms） | GPU 帧耗时 P50 / P95（ms） | 采样专用显存（MiB） |
-| --- | ---: | ---: | ---: |
-| 变更前 Vanilla SDR | 2.752 / 6.174 | 0.863 / 1.117 | 1595.8 |
-| Vanilla SDR | 2.698 / 5.729 | 0.869 / 1.076 | 1595.8 |
-| URP SDR | 2.753 / 5.852 | 0.891 / 1.105 | 1595.9 |
-| URP scRGB | 2.737 / 5.977 | 0.936 / 1.146 | 1685.1 |
-
-相对 URP SDR，scRGB 的 GPU 帧耗时 P50 增加 0.045 ms，采样专用显存增加 89.3 MiB。该次 scRGB 呈现的场景纸白为 280 nits，面板峰值为 408.76 nits，界面亮度为 203 nits。
-
-同一 RTX 4080 上，固定暗角后的 10 个 Vanilla 场景在 D3D12 和 Vulkan 上共 20 张截图，逐像素复现了变更前 Luciora 的图像。与 Minecraft 原版 Vulkan 参考比较，20 张均通过 `tools/validate_visual.py --enforce-gate`，共有 51 个像素的通道值有差异。Vulkan 最大通道差为 1，D3D12 雨景边缘最大为 21（8-bit）。
-
-Luciora 采用 MIT 许可证。

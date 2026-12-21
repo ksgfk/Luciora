@@ -1,0 +1,114 @@
+package dev.luciora.harness;
+
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import dev.luciora.diagnostics.SceneTelemetry;
+import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+
+/** Only loaded in the native probe. Reference runs omit all Luciora production classes. */
+public final class ProbeStats {
+    private static final Set<GpuBuffer> HEAPS = Collections.newSetFromMap(new IdentityHashMap<>());
+    private static final ChunkSectionLayer[] LAYERS = ChunkSectionLayer.values();
+    private static long faces;
+    private static long solid;
+    private static int sections;
+    private static int translucent;
+    private static long audited;
+
+    private ProbeStats() {
+    }
+
+    /** Independently resolve vanilla's current allocations under its draw group lock. */
+    public static void inspect(LevelRenderer renderer) {
+        DrawAudit.begin();
+        HEAPS.clear();
+        faces = 0;
+        solid = 0;
+        sections = 0;
+        translucent = 0;
+        var dispatcher = renderer.sectionRenderDispatcher();
+        for (var section : renderer.visibleSections()) {
+            var mesh = section.getSectionMesh();
+            boolean visible = false;
+            for (var layer : LAYERS) {
+                var draw = mesh.getSectionDraw(layer);
+                if (draw == null) {
+                    continue;
+                }
+                var slice = dispatcher.getRenderSectionSlice(mesh, layer);
+                if (slice == null || draw.hasCustomIndexBuffer() && slice.indexBuffer() == null) {
+                    continue;
+                }
+                visible = true;
+                HEAPS.add(slice.vertexBuffer());
+                if (draw.hasCustomIndexBuffer()) {
+                    HEAPS.add(slice.indexBuffer());
+                }
+                faces += draw.indexCount() / 6;
+                if (layer == ChunkSectionLayer.SOLID) {
+                    solid += draw.indexCount() / 6;
+                } else if (layer == ChunkSectionLayer.TRANSLUCENT) {
+                    translucent++;
+                }
+            }
+            if (visible) {
+                sections++;
+            }
+        }
+    }
+
+    public static void verify() {
+        DrawAudit.end();
+        var stats = SceneTelemetry.latest();
+        if (stats == null) {
+            return;
+        }
+        // All lit draws in this fixture use exactly one main projection. Opaque matches count UBO slots.
+        if (DrawAudit.raw != stats.semantic() + stats.opaque() + stats.skipped()
+                || DrawAudit.matches != stats.lit() + stats.projectionMatches() || DrawAudit.viewModel != stats.viewModel()
+                || DrawAudit.depthBounds != stats.stageOne() || DrawAudit.later != stats.skipped()) {
+            throw new IllegalStateException("Frontend calls=" + DrawAudit.raw + " projection=" + DrawAudit.matches
+                    + " hand=" + DrawAudit.viewModel + " OIT=" + DrawAudit.depthBounds + "/" + DrawAudit.later + " " + stats);
+        }
+        if (stats.frame() != ++audited || stats.errors() != 0 || stats.gui() != 0
+                || stats.lit() + stats.vfx() + stats.ui() + stats.viewModel() != stats.semantic() + stats.opaque() || stats.heaps() != HEAPS.size()
+                || stats.sections() != sections || stats.faces() != faces || stats.solid() != solid
+                || stats.translucent() != translucent) {
+            throw new IllegalStateException("Vanilla frame " + audited + " had " + HEAPS.size() + " heaps, "
+                    + sections + " sections, " + translucent + " translucent, " + faces + " faces, "
+                    + solid + " solid. Received " + stats);
+        }
+    }
+
+    static long readyFrame(int phase) {
+        SceneTelemetry stats = SceneTelemetry.latest();
+        if (stats == null) {
+            return 0;
+        }
+        if (stats.errors() != 0 || stats.accepted() != stats.frame() || stats.culled() > stats.solid()
+                || stats.solid() > stats.faces() || stats.compact() > stats.sections()) {
+            throw new IllegalStateException("Invalid frame " + stats);
+        }
+        if (stats.heaps() < 2 || stats.sections() < 10 || stats.compact() == 0 || stats.solid() == 0
+                || (phase >= 4 && phase <= 5 && stats.translucent() == 0)) {
+            return 0;
+        }
+        if (phase == 9 && (stats.inlineGlint() < 1 || stats.ui() < 1 || stats.lit() < 2 || stats.viewModel() < 1
+                || stats.vfx() < 1 || stats.projectionMatches() < 1 || stats.semantic() < 2 || stats.opaque() < 1
+                || (Boolean.getBoolean("luciora.harness.oit")
+                    ? stats.stageOne() == 0 || stats.skipped() != 2 * stats.stageOne()
+                    : stats.stageOne() != 0 || stats.skipped() != 0))) {
+            return 0;
+        }
+        return stats.frame();
+    }
+
+    static String summary() {
+        var stats = SceneTelemetry.latest();
+        return stats + " audited=" + audited + " culled=" + 100.0 * stats.culled() / stats.solid() + "%";
+    }
+}

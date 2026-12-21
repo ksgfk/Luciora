@@ -22,8 +22,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 final class NativeManifestTest {
     private static final NativePlatform PLATFORM = NativePlatform.current();
-    private static final List<String> LICENSES = List.of("licenses/RadRay/LICENSE",
-            "licenses/radray_dxc/LICENSE.TXT", "licenses/radray_dxc/ThirdPartyNotices.txt");
+    private static final List<String> LICENSES = List.of("licenses/LICENSE");
 
     @TempDir
     Path root;
@@ -33,26 +32,23 @@ final class NativeManifestTest {
     @BeforeEach
     void stageFixture() throws IOException {
         manifest = new JsonObject();
-        manifest.addProperty("schemaVersion", 3);
-        manifest.addProperty("abiVersion", 1);
-        manifest.addProperty("abiInfoSize", 16);
+        manifest.addProperty("schemaVersion", 4);
+        manifest.addProperty("abiVersion", 3);
+        manifest.addProperty("abiInfoSize", 48);
         manifest.addProperty("platform", PLATFORM.id);
         manifest.addProperty("configuration", "Release");
         manifest.addProperty("crt", PLATFORM.crt("Release"));
-        manifest.addProperty("radrayDirty", false);
         manifest.addProperty("profilerEnabled", false);
         manifest.addProperty("buildId", "a".repeat(64));
-        manifest.addProperty("radrayCommit", "b".repeat(40));
         manifest.addProperty("toolchain", "Clang");
         manifest.add("files", entries(List.of(PLATFORM.library)));
-        manifest.add("companions", entries(List.of(PLATFORM.compiler)));
         manifest.add("licenses", entries(LICENSES));
         byte[] data = bytes(manifest);
         String id = NativeManifest.sha256(data);
         snapshot = Files.createDirectory(root.resolve(id));
         Files.write(snapshot.resolve("native-manifest.json"), data);
         Files.writeString(root.resolve("current.json"), "{\"schemaVersion\":1,\"contentId\":\"" + id + "\"}");
-        for (String group : List.of("files", "companions", "licenses")) {
+        for (String group : List.of("files", "licenses")) {
             for (var file : manifest.getAsJsonArray(group)) {
                 String path = file.getAsJsonObject().get("path").getAsString();
                 Path target = snapshot.resolve(path);
@@ -93,12 +89,12 @@ final class NativeManifestTest {
         try (NativeLibraryLocator payload = locate()) {
             assertEquals(snapshot.resolve(PLATFORM.library).toRealPath(), payload.library());
         }
-        assertTrue(Files.exists(snapshot.resolve(PLATFORM.compiler)));
+        assertTrue(Files.exists(snapshot.resolve(PLATFORM.library)));
     }
 
     @Test
     void rejectsEqualLengthTamperingBeforeLoading() throws IOException {
-        for (String path : List.of(PLATFORM.library, PLATFORM.compiler, LICENSES.getLast())) {
+        for (String path : List.of(PLATFORM.library, LICENSES.getLast())) {
             Path target = snapshot.resolve(path);
             Files.writeString(target, "x".repeat(path.length()));
             assertThrows(IOException.class, this::locate);
@@ -113,7 +109,7 @@ final class NativeManifestTest {
         Files.writeString(root.resolve("current.json"), "{\"schemaVersion\":1,\"contentId\":\"../bad\"}");
         assertThrows(IllegalArgumentException.class, this::locate);
         for (String path : List.of("../bad", "licenses/../bad", "licenses/./bad", "licenses/absolute:bad",
-                "licenses/other\\bad", "licenses/RADRAY/LICENSE")) {
+                "licenses/other\\bad", "licenses/license")) {
             JsonObject invalid = manifest.deepCopy();
             invalid.getAsJsonArray("licenses").add(entries(List.of(path)).get(0));
             assertThrows(IllegalArgumentException.class, () -> parse(invalid));
@@ -124,14 +120,15 @@ final class NativeManifestTest {
     void rejectsAbiDriftAndUnsafeDistribution() {
         for (String key : List.of("abiVersion", "abiInfoSize", "schemaVersion")) {
             JsonObject invalid = manifest.deepCopy();
-            invalid.addProperty(key, 2);
+            invalid.addProperty(key, 99);
             assertThrows(IllegalArgumentException.class, () -> parse(invalid));
         }
-        for (String key : List.of("profilerEnabled", "radrayDirty")) {
-            JsonObject invalid = manifest.deepCopy();
-            invalid.addProperty(key, true);
-            assertThrows(IllegalArgumentException.class, () -> parse(invalid));
-        }
+        JsonObject instrumented = manifest.deepCopy();
+        instrumented.addProperty("profilerEnabled", true);
+        assertThrows(IllegalArgumentException.class, () -> parse(instrumented));
+        JsonObject extra = manifest.deepCopy();
+        extra.add("additionalLibraries", new JsonArray());
+        assertThrows(IllegalArgumentException.class, () -> parse(extra));
         manifest.getAsJsonArray("licenses").remove(0);
         assertThrows(IllegalArgumentException.class, () -> parse(manifest));
     }
@@ -143,7 +140,7 @@ final class NativeManifestTest {
             String prefix = "natives/" + PLATFORM.id + "/";
             String name = prefix + "native-manifest.json";
             Files.createDirectories(root.resolve(prefix));
-            for (String path : List.of(PLATFORM.library, PLATFORM.compiler, "native-manifest.json")) {
+            for (String path : List.of(PLATFORM.library, "native-manifest.json")) {
                 Files.copy(snapshot.resolve(path), root.resolve(prefix + path));
             }
             Files.createDirectories(root.resolve("META-INF/licenses"));
@@ -155,10 +152,9 @@ final class NativeManifestTest {
             try (var payload = NativeLibraryLocator.locate(PLATFORM, "", loader).orElseThrow()) {
                 extracted = payload.library();
                 assertArrayEquals(Files.readAllBytes(snapshot.resolve(PLATFORM.library)), Files.readAllBytes(extracted));
-                assertTrue(Files.isRegularFile(payload.compiler()));
             }
             assertFalse(Files.exists(extracted.getParent()));
-            Files.writeString(root.resolve(prefix + PLATFORM.compiler), "x".repeat(PLATFORM.compiler.length()));
+            Files.writeString(root.resolve(prefix + PLATFORM.library), "x".repeat(PLATFORM.library.length()));
             assertThrows(IOException.class, () -> NativeLibraryLocator.locate(PLATFORM, null, loader));
         }
     }

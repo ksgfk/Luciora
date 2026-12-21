@@ -16,6 +16,7 @@
         <disallow pkg="dev.luciora.client"/>
         <disallow pkg="dev.luciora.harness"/>
         <disallow pkg="net.minecraft"/>
+        <disallow pkg="com.mojang.renderpearl"/>
     </subpackage>
 
     <!-- client: production mod must not depend on development harness -->

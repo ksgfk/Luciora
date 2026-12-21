@@ -21,7 +21,7 @@ final class LayeringTest {
         check(production.resolve("diagnostics"), List.of("dev/luciora/bridge/", "dev/luciora/client/",
                 "net/minecraft/", "com/mojang/", "net/fabricmc/", "renderpearl/"));
         check(production.resolve("bridge"), List.of("dev/luciora/client/", "net/minecraft/", "renderpearl/"));
-        check(production, List.of("dev/luciora/harness/", "org/spongepowered/asm/mixin/"));
+        check(production, List.of("dev/luciora/harness/"), production.resolve("client/mixin"));
         assertFalse(Files.exists(production.resolve("harness")));
         Path harness = classes(HarnessClient.class);
         assertFalse(Files.exists(harness.resolve("client")));
@@ -33,6 +33,10 @@ final class LayeringTest {
     }
 
     private static void check(Path directory, List<String> forbidden) throws IOException {
+        check(directory, forbidden, null);
+    }
+
+    private static void check(Path directory, List<String> forbidden, Path mixins) throws IOException {
         try (var stream = Files.walk(directory)) {
             List<Path> files = stream.filter(path -> path.toString().endsWith(".class")).toList();
             assertFalse(files.isEmpty(), directory.toString());
@@ -40,6 +44,10 @@ final class LayeringTest {
                 for (var entry : ClassFile.of().parse(file).constantPool()) {
                     if (entry instanceof Utf8Entry text) {
                         String value = text.stringValue().replace('.', '/');
+                        if (mixins != null && !file.startsWith(mixins)) {
+                            assertFalse(value.contains("org/spongepowered/asm/mixin/") || value.contains("com/llamalad7/mixinextras/"),
+                                    () -> file + " references " + value);
+                        }
                         for (String prefix : forbidden) {
                             assertFalse(value.contains(prefix), () -> file + " references " + value);
                         }

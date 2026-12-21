@@ -4,12 +4,9 @@ import groovy.json.JsonOutput
 def nativePython = localConfig('python', nativeWindows ? 'python' : 'python3')
 def nativeParallel = localConfig('parallel', '8')
 def nativeToolchain = lucioraNativeToolchain
-def radraySource = localConfig('radraySourceDir', null)
 def buildProfiler = providers.gradleProperty('luciora.build.profiler').getOrElse('false').toBoolean()
 def lucioraTestSystemProps = providers.systemPropertiesPrefixedBy('luciora.').get()
 def nativeScript = layout.projectDirectory.file('tools/native.py').asFile.absolutePath
-
-def radrayDir = file(radraySource ?: 'external/RadRay')
 
 tasks.register('testNativeTools', Exec) {
     group = 'verification'
@@ -17,27 +14,7 @@ tasks.register('testNativeTools', Exec) {
     commandLine nativePython, '-B', '-m', 'unittest', 'discover', '-s', 'tools/tests', '-v'
 }
 
-// The root build still registers this task. Step 0 has no pipeline exporter.
-tasks.matching { it.name == 'exportVanillaPipelines' }.configureEach { enabled = false }
-
-// RadRay's checker recognizes public headers by their modules/<name>/include layout.
-def platformLintDir = layout.buildDirectory.dir('verification/platform-headers')
-def preparePlatformLint = tasks.register('preparePlatformHeaderCheck', Sync) {
-    into platformLintDir
-    from(new File(radrayDir, 'tools/lint_platform_headers.py')) { into 'tools' }
-    from('native') {
-        include 'include/**', 'src/**', 'tests/**', 'tools/**'
-        into 'modules/luciora'
-    }
-}
-def checkPlatformHeaders = tasks.register('checkPlatformHeaders', Exec) {
-    group = 'verification'
-    description = 'Apply RadRay platform, Windows SDK header and Win32 API rules to Luciora native code'
-    dependsOn preparePlatformLint
-    workingDir platformLintDir.get().asFile
-    commandLine nativePython, 'tools/lint_platform_headers.py'
-}
-tasks.named('check') { dependsOn tasks.named('testNativeTools'), checkPlatformHeaders }
+tasks.named('check') { dependsOn tasks.named('testNativeTools') }
 
 def registerNative = { String name, String command, String configuration ->
     tasks.register(name, Exec) {
@@ -46,13 +23,9 @@ def registerNative = { String name, String command, String configuration ->
         workingDir layout.projectDirectory.asFile
         commandLine nativePython, '-B', nativeScript, command, '--config', configuration, '--parallel', nativeParallel,
             '--toolchain', nativeToolchain
-        if (radraySource != null) {
-            args '--radray-source', radraySource
-        }
         if (buildProfiler) {
             args '--profiler'
         }
-        // Let CMake/Ninja decide what is stale, including transitive RadRay sources.
     }
 }
 
@@ -112,7 +85,7 @@ def registerNativeTest = { String configuration, TaskProvider stageTask ->
     def testName = "nativeTest${configuration}"
     tasks.register(testName, Test) {
         group = 'verification'
-        description = "Run JUnit tests against the staged ${configuration} native library and the host GPU backends"
+        description = "Run JUnit tests against the staged ${configuration} native library"
         dependsOn tasks.named('testClasses'), stageTask
         shouldRunAfter tasks.named('test')
         testClassesDirs = sourceSets.test.output.classesDirs
@@ -127,7 +100,6 @@ def registerNativeTest = { String configuration, TaskProvider stageTask ->
         lucioraTestSystemProps.each { key, value -> systemProperty key, value }
         systemProperty 'junit.jupiter.execution.parallel.enabled', 'false'
         systemProperty 'luciora.native.dir', stageDir
-        // GPU/driver state is external to Gradle's inputs; explicit invocations always run.
         testLogging.showStandardStreams = true
         outputs.upToDateWhen { false }
         outputs.cacheIf { false }
@@ -139,7 +111,7 @@ registerNativeTest('Release', stageRelease)
 
 tasks.register('nativeTest') {
     group = 'verification'
-    description = 'Run the default (Debug) native GPU test suite'
+    description = 'Run the default (Debug) native scene test suite'
     dependsOn debugTests
 }
 

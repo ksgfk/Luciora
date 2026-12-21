@@ -16,9 +16,7 @@ import sys
 class HostPlatform:
     os: str
     toolchains: tuple
-    backends: tuple
     runtime_library_name: str
-    compiler_library_name: str
 
     @property
     def id(self):
@@ -33,7 +31,7 @@ class HostPlatform:
             return 'MDd' if config == 'Debug' else 'MD'
         return 'gnu'
 
-    def triplet(self, toolchain, config):
+    def triplet(self, toolchain):
         if self.windows:
             return f'windows-x64-{toolchain.replace("-", "")}'
         return f'linux-x64-{toolchain}'
@@ -50,22 +48,12 @@ class HostPlatform:
         return name + '.dll' if self.windows else 'lib' + name + '.so'
 
     @property
-    def compiler_companions(self):
-        if self.windows:
-            return (self.compiler_library_name,)
-        return ('radray_shader_worker', self.compiler_library_name)
-
-    @property
     def gradle_wrapper(self):
         return 'gradlew.bat' if self.windows else './gradlew'
 
-    @property
-    def library_dir(self):
-        return 'bin' if self.windows else 'lib'
 
-
-WINDOWS = HostPlatform('windows', ('clang-cl', 'msvc'), ('d3d12', 'vulkan'), 'lucioraruntime.dll', 'dxcompiler.dll')
-LINUX = HostPlatform('linux', ('gcc', 'clang'), ('vulkan',), 'liblucioraruntime.so', 'libdxcompiler.so')
+WINDOWS = HostPlatform('windows', ('clang-cl', 'msvc'), 'lucioraruntime.dll')
+LINUX = HostPlatform('linux', ('gcc', 'clang'), 'liblucioraruntime.so')
 PLATFORMS = {host.id: host for host in (WINDOWS, LINUX)}
 
 
@@ -80,10 +68,6 @@ def current_host():
 HOST = current_host()
 
 
-def supported_backends():
-    return HOST.backends
-
-
 def add_toolchain_option(parser):
     parser.add_argument('--toolchain', choices=HOST.toolchains, default=HOST.toolchains[0])
 
@@ -92,27 +76,13 @@ def native_environment(toolchain):
     if toolchain not in HOST.toolchains:
         raise ValueError(f'Unsupported {HOST.id} toolchain: {toolchain}')
     environment = msvc_environment() if HOST.windows else os.environ.copy()
-    compilers = {'gcc': ('gcc', 'g++'), 'clang': ('clang', 'clang++'), 'clang-cl': ('clang-cl',), 'msvc': ('cl',)}
+    compilers = {'gcc': ('g++',), 'clang': ('clang++',), 'clang-cl': ('clang-cl',), 'msvc': ('cl',)}
     required = ['cmake', 'ninja', *compilers[toolchain]]
-    if not HOST.windows:
-        required.append('pkg-config')
     path = next(value for key, value in environment.items() if key.casefold() == 'path')
     for tool in required:
         if not shutil.which(tool, path=path):
             raise RuntimeError(f'Missing {tool} for {HOST.id} {toolchain}')
     return environment
-
-
-def dxc_root(root, radray):
-    isolated = root / 'build/native-dependencies' / HOST.id / 'SDKs/radray_dxc/extracted'
-    return isolated if isolated.is_dir() else radray / 'SDKs/radray_dxc/extracted'
-
-
-def dxc_environment(sdk, env):
-    env = env.copy()
-    key = next(key for key in env if key.casefold() == 'path') if HOST.windows else 'LD_LIBRARY_PATH'
-    env[key] = os.pathsep.join(filter(None, (str(sdk / HOST.library_dir), env.get(key))))
-    return env
 
 
 @contextmanager

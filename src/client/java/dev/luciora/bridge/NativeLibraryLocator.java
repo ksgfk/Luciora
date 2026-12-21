@@ -8,7 +8,7 @@ import java.util.Optional;
 
 import dev.luciora.bridge.NativeManifest.Entry;
 
-record NativeLibraryLocator(Path library, Path compiler, boolean temporary) implements AutoCloseable {
+record NativeLibraryLocator(Path library, boolean temporary) implements AutoCloseable {
     private static final String MANIFEST = "native-manifest.json";
     private static final String HASHES = "META-INF/luciora-native-hashes.json";
 
@@ -24,8 +24,7 @@ record NativeLibraryLocator(Path library, Path compiler, boolean temporary) impl
             for (Entry license : manifest.licenses()) {
                 verify(snapshot, license);
             }
-            return Optional.of(new NativeLibraryLocator(verify(snapshot, manifest.library()),
-                    verify(snapshot, manifest.compiler()), false));
+            return Optional.of(new NativeLibraryLocator(verify(snapshot, manifest.library()), false));
         }
 
         String prefix = "natives/" + platform.id + "/";
@@ -42,9 +41,8 @@ record NativeLibraryLocator(Path library, Path compiler, boolean temporary) impl
             }
         }
         Path temp = Files.createTempDirectory("luciora-").toRealPath();
-        NativeLibraryLocator payload = new NativeLibraryLocator(temp.resolve(platform.library), temp.resolve(platform.compiler), true);
+        NativeLibraryLocator payload = new NativeLibraryLocator(temp.resolve(platform.library), true);
         try {
-            extract(loader, prefix, temp, manifest.compiler());
             extract(loader, prefix, temp, manifest.library());
             return Optional.of(payload);
         } catch (IOException | RuntimeException | Error failure) {
@@ -89,7 +87,6 @@ record NativeLibraryLocator(Path library, Path compiler, boolean temporary) impl
     public void close() throws IOException {
         if (temporary) {
             Files.deleteIfExists(library);
-            Files.deleteIfExists(compiler);
             Files.deleteIfExists(library.getParent());
         }
     }

@@ -1,0 +1,132 @@
+package dev.luciora.client;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import dev.luciora.bridge.NativeBindings;
+import dev.luciora.bridge.NativePlatform;
+import dev.luciora.bridge.NativeSceneSink;
+import dev.luciora.client.terrain.WorldGuard;
+import dev.luciora.client.world.DrawCapture;
+import dev.luciora.diagnostics.LucioraDiagnostics;
+import dev.luciora.diagnostics.SceneTelemetry;
+
+/** Identity only. Never substitute a buffer, texture or device passed to the backend. */
+public final class SceneResources {
+    public static final WorldGuard GUARD = new WorldGuard(message ->
+            LucioraDiagnostics.warn(message, new IllegalStateException(message)));
+    private static final IdentityHashMap<Object, Long> IDS = new IdentityHashMap<>();
+    private static final ArrayList<GpuBuffer> TRANSIENT = new ArrayList<>();
+    private static long sequence;
+    private static NativeBindings bindings;
+    private static NativeSceneSink sink;
+    private static boolean initialized;
+
+    private SceneResources() {
+    }
+
+    public static synchronized void start() {
+        if (initialized) {
+            return;
+        }
+        initialized = true;
+        try {
+            bindings = NativeBindings.load(NativePlatform.current()).orElse(null);
+            if (bindings == null) {
+                LucioraDiagnostics.info("Java scene extraction enabled");
+                return;
+            }
+            sink = bindings.createSceneSink();
+            LucioraDiagnostics.info("Native scene validation enabled");
+        } catch (IOException | RuntimeException | LinkageError failure) {
+            LucioraDiagnostics.warn("Native scene validation unavailable. Continuing in Java.", failure);
+        }
+    }
+
+    public static synchronized void created(Object resource, boolean transientBuffer) {
+        start();
+        long id = ++sequence;
+        IDS.put(resource, id);
+        if (transientBuffer) {
+            TRANSIENT.add((GpuBuffer) resource);
+        }
+        if (sink != null) {
+            if (resource instanceof GpuBuffer buffer) {
+                sink.registerBuffer(id, buffer.size());
+            } else {
+                sink.registerTexture(id);
+            }
+        }
+    }
+
+    public static synchronized long id(Object resource) {
+        Long id = IDS.get(resource);
+        if (id == null) {
+            throw new IllegalStateException("Unregistered scene resource " + resource);
+        }
+        return id;
+    }
+
+    public static synchronized void closed(Object resource) {
+        Long id = IDS.remove(resource);
+        if (id != null) {
+            GUARD.released(resource);
+            if (sink != null) {
+                sink.unregister(id);
+            }
+        }
+    }
+
+    // Transient slices can expire on submit without an explicit close().
+    public static synchronized void retireTransient() {
+        TRANSIENT.removeIf(buffer -> {
+            if (!buffer.isClosed()) {
+                return false;
+            }
+            closed(buffer);
+            return true;
+        });
+    }
+
+    public static void terrainUpload() {
+        if (GUARD.upload()) {
+            WorldScene.WRITER.postWorldUpload();
+        }
+    }
+
+    static synchronized void submit() {
+        if (sink != null) {
+            try {
+                sink.submit(WorldScene.WRITER);
+            } catch (IllegalStateException invalid) {
+                LucioraDiagnostics.warn("Scene rejected", invalid);
+            }
+            var stats = sink.stats();
+            var draws = stats.draws();
+            SceneTelemetry.publish(new SceneTelemetry(stats.frame(), stats.epoch(), stats.accepted(),
+                    stats.errors() + GUARD.errors(), stats.heaps(), stats.sections(), stats.compact(),
+                    stats.translucent(), stats.faces(), stats.solid(), stats.culled(), draws.lit(), draws.vfx(),
+                    draws.ui(), draws.viewModel(), draws.gui(), draws.semantic(), draws.opaque(), draws.projectionMatches(),
+                    draws.inlineGlint(), draws.oit(), DrawCapture.stageOne(), DrawCapture.skipped()));
+        }
+    }
+
+    public static synchronized void stop() {
+        WorldScene.WRITER.close();
+        IDS.clear();
+        TRANSIENT.clear();
+        if (sink != null) {
+            sink.close();
+            sink = null;
+        }
+        if (bindings != null) {
+            try {
+                bindings.close();
+            } catch (IOException failure) {
+                LucioraDiagnostics.warn("Native cleanup failed", failure);
+            }
+        }
+    }
+}

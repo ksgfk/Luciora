@@ -4,7 +4,7 @@
   "version": "${version}",
   "name": "Luciora",
   "icon": "assets/luciora/icon.png",
-  "description": "Probes GPU devices through RadRay and the Java native bridge.",
+  "description": "Extracts terrain scene data alongside vanilla rendering with optional native validation.",
   "environment": "client",
   "accessWidener": "luciora.accesswidener",
   "mixins": [

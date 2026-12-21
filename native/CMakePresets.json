@@ -44,45 +44,33 @@
     {
       "name": "win-x64-debug",
       "inherits": "win-x64-debug-base",
-      "binaryDir": "${sourceDir}/../build/native/windows-x64-clangcl/Debug",
-      "installDir": "${sourceDir}/../build/native/install/windows-x86_64/clang-cl/Debug",
+      "binaryDir": "${sourceDir}/../build/native/scene/windows-x64-clangcl/Debug",
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "clang-cl",
-        "CMAKE_CXX_COMPILER": "clang-cl",
-        "RADRAY_DEPENDENCY_TRIPLET": "windows-x64-clangcl"
+        "CMAKE_CXX_COMPILER": "clang-cl"
       }
     },
     {
       "name": "win-x64-release",
       "inherits": "win-x64-release-base",
-      "binaryDir": "${sourceDir}/../build/native/windows-x64-clangcl/Release",
-      "installDir": "${sourceDir}/../build/native/install/windows-x86_64/clang-cl/Release",
+      "binaryDir": "${sourceDir}/../build/native/scene/windows-x64-clangcl/Release",
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "clang-cl",
-        "CMAKE_CXX_COMPILER": "clang-cl",
-        "RADRAY_DEPENDENCY_TRIPLET": "windows-x64-clangcl"
+        "CMAKE_CXX_COMPILER": "clang-cl"
       }
     },
     {
       "name": "win-x64-debug-msvc",
       "inherits": "win-x64-debug-base",
-      "binaryDir": "${sourceDir}/../build/native/windows-x64-msvc/Debug",
-      "installDir": "${sourceDir}/../build/native/install/windows-x86_64/msvc/Debug",
+      "binaryDir": "${sourceDir}/../build/native/scene/windows-x64-msvc/Debug",
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "cl",
-        "CMAKE_CXX_COMPILER": "cl",
-        "RADRAY_DEPENDENCY_TRIPLET": "windows-x64-msvc"
+        "CMAKE_CXX_COMPILER": "cl"
       }
     },
     {
       "name": "win-x64-release-msvc",
       "inherits": "win-x64-release-base",
-      "binaryDir": "${sourceDir}/../build/native/windows-x64-msvc/Release",
-      "installDir": "${sourceDir}/../build/native/install/windows-x86_64/msvc/Release",
+      "binaryDir": "${sourceDir}/../build/native/scene/windows-x64-msvc/Release",
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "cl",
-        "CMAKE_CXX_COMPILER": "cl",
-        "RADRAY_DEPENDENCY_TRIPLET": "windows-x64-msvc"
+        "CMAKE_CXX_COMPILER": "cl"
       }
     },
     {
@@ -93,14 +81,11 @@
         "rhs": "Linux"
       },
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/../build/native/linux-x64-gcc/Debug",
-      "installDir": "${sourceDir}/../build/native/install/linux-x86_64/gcc/Debug",
+      "binaryDir": "${sourceDir}/../build/native/scene/linux-x64-gcc/Debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_C_COMPILER": "gcc",
         "CMAKE_CXX_COMPILER": "g++",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
-        "RADRAY_DEPENDENCY_TRIPLET": "linux-x64-gcc"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true
       }
     },
     {
@@ -111,14 +96,11 @@
         "rhs": "Linux"
       },
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/../build/native/linux-x64-gcc/Release",
-      "installDir": "${sourceDir}/../build/native/install/linux-x86_64/gcc/Release",
+      "binaryDir": "${sourceDir}/../build/native/scene/linux-x64-gcc/Release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_C_COMPILER": "gcc",
         "CMAKE_CXX_COMPILER": "g++",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
-        "RADRAY_DEPENDENCY_TRIPLET": "linux-x64-gcc"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true
       }
     },
     {
@@ -129,14 +111,11 @@
         "rhs": "Linux"
       },
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/../build/native/linux-x64-clang/Debug",
-      "installDir": "${sourceDir}/../build/native/install/linux-x86_64/clang/Debug",
+      "binaryDir": "${sourceDir}/../build/native/scene/linux-x64-clang/Debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
-        "RADRAY_DEPENDENCY_TRIPLET": "linux-x64-clang"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true
       }
     },
     {
@@ -147,14 +126,11 @@
         "rhs": "Linux"
       },
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/../build/native/linux-x64-clang/Release",
-      "installDir": "${sourceDir}/../build/native/install/linux-x86_64/clang/Release",
+      "binaryDir": "${sourceDir}/../build/native/scene/linux-x64-clang/Release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
-        "RADRAY_DEPENDENCY_TRIPLET": "linux-x64-clang"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true
       }
     }
   ],

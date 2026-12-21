@@ -21,12 +21,10 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.Strictness;
 
-record NativeManifest(Entry library, Entry compiler, List<Entry> licenses) {
+record NativeManifest(Entry library, List<Entry> licenses) {
     private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
     private static final Pattern HASH = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern FILE = Pattern.compile("[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*");
-    private static final Set<String> REQUIRED_LICENSES = Set.of("licenses/RadRay/LICENSE",
-            "licenses/radray_dxc/LICENSE.TXT", "licenses/radray_dxc/ThirdPartyNotices.txt");
 
     record Entry(String path, long size, String sha256) {
         void verify(InputStream input) throws IOException {
@@ -54,27 +52,26 @@ record NativeManifest(Entry library, Entry compiler, List<Entry> licenses) {
     static NativeManifest parse(byte[] bytes, String expectedHash, NativePlatform platform, boolean packaged) {
         require(sha256(bytes).equals(expectedHash), "manifest SHA-256");
         JsonObject json = object(bytes);
-        require(number(json, "schemaVersion") == 3 && string(json, "platform").equals(platform.id), "platform or schema");
+        require(number(json, "schemaVersion") == 4 && string(json, "platform").equals(platform.id), "platform or schema");
         require(number(json, "abiVersion") == NativeBindings.ABI_VERSION
-                && number(json, "abiInfoSize") == NativeBindings.ABI_INFO.byteSize(), "ABI");
+                && number(json, "abiInfoSize") == NativeBindings.ABI_INFO_SIZE, "ABI");
         String configuration = string(json, "configuration");
         require((configuration.equals("Debug") || configuration.equals("Release"))
                 && string(json, "crt").equals(platform.crt(configuration)), "configuration or CRT");
         require(HASH.matcher(string(json, "buildId")).matches()
-                && string(json, "radrayCommit").matches("[0-9a-f]{40}") && !string(json, "toolchain").isBlank(), "build identity");
-        boolean dirty = bool(json, "radrayDirty");
+                && !string(json, "toolchain").isBlank(), "build identity");
+        require(Set.of("schemaVersion", "platform", "abiVersion", "abiInfoSize", "configuration", "crt",
+                "buildId", "toolchain", "profilerEnabled", "files", "licenses", "systemDependencies")
+                .containsAll(json.keySet()), "unexpected field");
         boolean profiler = bool(json, "profilerEnabled");
-        require(!packaged || (configuration.equals("Release") && !dirty && !profiler), "distribution build");
+        require(!packaged || (configuration.equals("Release") && !profiler), "distribution build");
 
         Set<String> seen = new HashSet<>();
         List<Entry> files = entries(json, "files", seen);
-        List<Entry> companions = entries(json, "companions", seen);
         List<Entry> licenses = entries(json, "licenses", seen);
         require(files.size() == 1 && files.getFirst().path.equals(platform.library), "runtime library");
-        require(companions.size() == 1 && companions.getFirst().path.equals(platform.compiler), "DXC library");
-        require(licenses.stream().allMatch(entry -> entry.path.startsWith("licenses/"))
-                && licenses.stream().map(Entry::path).toList().containsAll(REQUIRED_LICENSES), "licenses");
-        return new NativeManifest(files.getFirst(), companions.getFirst(), licenses);
+        require(licenses.size() == 1 && licenses.getFirst().path.equals("licenses/LICENSE"), "licenses");
+        return new NativeManifest(files.getFirst(), licenses);
     }
 
     private static List<Entry> entries(JsonObject json, String group, Set<String> seen) {

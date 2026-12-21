@@ -7,7 +7,8 @@ base {
     archivesName = 'luciora'
 }
 
-def gameRunDir = localConfig('gameRunDir', 'run')
+def sceneProbe = providers.systemProperty('luciora.harness.scene').orNull == 'true'
+def gameRunDir = sceneProbe ? 'runs/scene' : localConfig('gameRunDir', 'run')
 def hostOs = System.getProperty('os.name').toLowerCase(Locale.ROOT)
 ext.nativeWindows = hostOs.startsWith('windows')
 def hostToolchains = nativeWindows ? ['clang-cl', 'msvc'] : ['gcc', 'clang']
@@ -112,6 +113,13 @@ loom {
     }
 }
 
+if (sceneProbe) {
+    tasks.matching { it.name in ['runClient', 'runClientNative'] }.configureEach {
+        dependsOn tasks.named('harnessClasses')
+        classpath += sourceSets.harness.output
+    }
+}
+
 tasks.matching { it.name == 'runClientReference' }.configureEach {
     def excluded = (sourceSets.main.output.files + sourceSets.client.output.files).collect { it.toPath().toAbsolutePath().normalize() } as Set
     classpath = classpath.filter { file -> !excluded.contains(file.toPath().toAbsolutePath().normalize()) }
@@ -174,16 +182,17 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.named('test', Test) {
     useJUnitPlatform { excludeTags 'native' }
+    systemProperty 'joml.nounsafe', 'true'
     jvmArgs '--enable-native-access=ALL-UNNAMED'
 }
 
 apply from: 'gradle/native.gradle'
 
-tasks.register('exportVanillaPipelines', JavaExec) {
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'dev.luciora.tools.ExportVanillaPipelines'
-    workingDir layout.buildDirectory
-    jvmArgs '--enable-native-access=ALL-UNNAMED'
-    args layout.buildDirectory.file('vanilla/pipelines.json').get().asFile.absolutePath
+tasks.register('verifySceneScreenshots', JavaExec) {
+    group = 'verification'
+    description = 'Compare existing native probe screenshots against the vanilla reference'
+    dependsOn tasks.named('harnessClasses')
+    classpath = sourceSets.harness.output
+    mainClass = 'dev.luciora.harness.SceneVisualCheck'
+    args file('runs/scene/screenshots').absolutePath
 }

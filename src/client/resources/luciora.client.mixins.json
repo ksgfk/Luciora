@@ -3,5 +3,34 @@
   "package": "dev.luciora.client.mixin",
   "compatibilityLevel": "JAVA_25",
   "mixins": [],
-  "client": []
+  "client": [
+    "backend.CommandEncoderMixin",
+    "backend.PipelineCompileMixin",
+    "backend.PipelineMixin",
+    "backend.RenderPassMixin",
+    "backend.ResourceMixin",
+    "backend.SamplerMixin",
+    "backend.TextureMixin",
+    "backend.TransientBufferMixin",
+    "terrain.CompiledSectionMeshMixin",
+    "terrain.DispatcherMixin",
+    "terrain.RenderSectionAccessor",
+    "terrain.RenderSectionMixin",
+    "terrain.SectionBufferBuilderMixin",
+    "terrain.SectionCompilerMixin",
+    "terrain.SectionResultsMixin",
+    "terrain.UberGpuBufferMixin",
+    "world.DynamicGpuDataMixin",
+    "world.GameRendererMixin",
+    "world.GlobalSettingsMixin",
+    "world.LevelRendererMixin",
+    "world.PipelineCacheMixin",
+    "world.PipelineFactoryMixin",
+    "world.ShaderManagerMixin",
+    "world.ShapeOutlineMixin",
+    "world.TerrainScopeMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
 }

@@ -9,7 +9,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from host_platform import HOST, PLATFORMS
-from native import check_manifest, digest, license_bytes, package_mod, read_json, verify_package, write_json
+from native import check_manifest, digest, license_bytes, package_mod, verify_package, write_json
 
 
 class NativeStageTest(unittest.TestCase):
@@ -40,15 +40,14 @@ class NativeStageTest(unittest.TestCase):
             return {'path': name, 'size': 64, 'sha256': 'a' * 64}
 
         return {
-            'schemaVersion': 3, 'abiVersion': 1, 'abiInfoSize': 16, 'platform': platform.id,
+            'schemaVersion': 4, 'abiVersion': 3, 'abiInfoSize': 48, 'platform': platform.id,
             'configuration': 'Debug', 'crt': platform.crt('Debug'), 'toolchain': 'Clang-22',
-            'radrayDirty': False, 'profilerEnabled': False, 'buildId': 'a' * 64, 'radrayCommit': 'b' * 40,
-            'files': [entry(platform.runtime_library_name)], 'companions': [entry(platform.compiler_library_name)],
-            'licenses': [entry('licenses/RadRay/LICENSE'), entry('licenses/radray_dxc/LICENSE.TXT'),
-                         entry('licenses/radray_dxc/ThirdPartyNotices.txt')],
+            'profilerEnabled': False, 'buildId': 'a' * 64,
+            'files': [entry(platform.runtime_library_name)],
+            'licenses': [entry('licenses/LICENSE')],
         }
 
-    def test_step_zero_manifests(self):
+    def test_scene_manifests(self):
         for platform in PLATFORMS.values():
             with self.subTest(platform=platform.id):
                 check_manifest(self.manifest(platform))
@@ -56,15 +55,15 @@ class NativeStageTest(unittest.TestCase):
     def test_rejects_wrong_abi_and_missing_components(self):
         for platform in PLATFORMS.values():
             for key, value in (('abiVersion', 71), ('abiVersion', True), ('abiInfoSize', 248),
-                               ('crt', 'static'), ('radrayCommit', 'x'), ('files', []),
-                               ('companions', []), ('licenses', []), ('profilerEnabled', 'false')):
+                               ('crt', 'static'), ('buildId', 'x'), ('files', []),
+                               ('extra', []), ('licenses', []), ('profilerEnabled', 'false')):
                 with self.subTest(platform=platform.id, key=key, value=value), self.assertRaises(RuntimeError):
                     check_manifest({**self.manifest(platform), key: value})
 
     def test_rejects_invalid_file_records(self):
         for platform in PLATFORMS.values():
-            for group, field, value in (('files', 'path', 'other.dll'), ('companions', 'path', 'other.so'),
-                                        ('files', 'sha256', 'g' * 64), ('companions', 'size', 0),
+            for group, field, value in (('files', 'path', 'other.dll'), ('files', 'path', 'other.so'),
+                                        ('files', 'sha256', 'g' * 64), ('files', 'size', 0),
                                         ('licenses', 'path', 'licenses/../other'), ('licenses', 'sha256', None)):
                 manifest = self.manifest(platform)
                 manifest[group][0][field] = value
@@ -88,9 +87,8 @@ class NativeStageTest(unittest.TestCase):
             snapshot = stage / 'payload'
             snapshot.mkdir()
             manifest = self.manifest(HOST)
-            manifest.update(configuration='Release', crt=HOST.crt('Release'),
-                            radrayCommit=read_json(root / 'native/radray.lock.json')['commit'])
-            for group in ('files', 'companions', 'licenses'):
+            manifest.update(configuration='Release', crt=HOST.crt('Release'))
+            for group in ('files', 'licenses'):
                 for entry in manifest[group]:
                     path = snapshot / entry['path']
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -113,7 +111,7 @@ class NativeStageTest(unittest.TestCase):
                 files = {name: archive.read(name) for name in archive.namelist()}
             prefix = f'natives/{HOST.id}/'
             for name in ('fabric.mod.json', prefix + 'native-manifest.json', prefix + HOST.runtime_library_name,
-                         prefix + HOST.compiler_library_name, 'META-INF/licenses/luciora-native/RadRay/LICENSE'):
+                         'META-INF/licenses/luciora-native/LICENSE'):
                 with self.subTest(file=name):
                     data = files[name]
                     changed = data + b' ' if name.endswith('.json') else b'x' * len(data)
