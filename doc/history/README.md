@@ -39,6 +39,7 @@
 | 2026-12-10 | [现代管线第一刀：自己的 SceneColor](2026-12-10-modern-slice-1-hdr-scene-color-plan.md)：改为“边写管线边补基础设施”的路线后的第一个切片；`luciora:modern` 把 vanilla 内容画进自声明的 RDG 瞬态 `RGBA16F` SceneColor 并恒等写回，只拆有状态渲染器、本地纹理目标与世界帧边界三堵墙，同时删除 `test_urp` / `urp_forward`；2026-12-09 总体计划降为构想池；归档时尚未实施。 |
 | 2026-12-10 | [HDR 呈现底座与双层线性管线架构收敛计划](2026-12-10-hdr-architecture-convergence-plan.md)：诊断单画布格式篡改原型问题并定稿两阶段闭环方案；Phase 1 协同 `RadRay` 收口跨平台显示探测与 HDR10 元数据、清退 4 个格式伪装 Mixin、落地 `HdrWorldColor` + `UiLayer` 双层分离合成（全屏后处理帧优雅降级、持久 `MainTarget` 原生支撑 4B/px 截图）及主流 3A 四维 HDR 实时设置子界面；Phase 2 接入 `_SRGB` 贴图线性化、第一人称手部收编与参数化 Display Mapper；归档时尚未实施。 |
 | 2026-12-15 | [零复制数据提取、多源适配与类 Unity 数据驱动材质架构蓝图](2026-12-15-data-driven-extraction-and-material-architecture.md)：基于 `73b5604`（MC 26.4 / RenderPearl）复盘既有二次拷贝与架空 `UberGpuBuffer` 的兼容性局限（2026-12-21 经 MC 26.4 源码交叉核验修订），定稿“零复制原生显存底盘 + 可插拔多源适配器（Vanilla / Sodium / RHI 兜底）+ 按需开放数据层 + 数据驱动 RDG”顶层架构；确立五大标准渲染域、保留刚体 `ModelFastTrack` 的去 Shader 语义包与线性化/MRT 惰性双变体黑盒闭包契约、`Projection` 描述符级抖动重定向与自动 `R8` `Reactive Mask` 时域策略、原版 `SOLID` 32B 面头原地 7 桶重排 + `b.zw` 8B 原位零旁路细标签/纯净 AO、VS 双对角线解析 TBN 与十字草法线修正、四级标准材质原型库 + 类 Unity `Shader/Material`（独立物种 PSO + 地形/图集 GPU `MaterialTable`）体系，以及原版 OIT 动态联动、遵循 `CommandTape` 的真实 `Post-World` 地形拷贝因果时间线、刚体部件渲染帧历史矩阵、连续转码伴生 PBR 图集与四阶段渐进切片路线；归档时尚未实施。 |
+| 2026-12-21 | [RHI 回归、双源世界 RDG 最小接管与 M2 架构压力体检路线计划](2026-12-21-rhi-reintegration-and-m2-architecture-audit-plan.md)：基于 ABI v10（驻留地形增量同步、常量标签豁免与零审计快速路径）Tideworn 实测收敛结论与 M1 起始上游基线 RadRay `d6cef48ac9d4fe59ff577d548dba54609be3bd57`（含 D3D12 `GPU_UPLOAD` 映射页冗余屏障折叠），确立在进入 M3/M4 画质管线开发前严格锁定 `M0 → M1 → M2 → M2-Audit` 的阶段止损与架构证伪策略；固化经 Sodium 0.9.4 字节码与 RadRay 源码核实的五项排雷结论（引导 Sodium 进入 `VK_INDIRECT` 规避 `VulkanDevice` 嗅探退回 `OPENGL`、针对 D3D12 `SV_VertexID` 不含 `BaseVertexLocation` 明确 `firstInstance + IA Slot 1 PER_INSTANCE` 子绘制头或协同上游 RadRay 演进跨后端间接 `BaseVertex` 原语两条正交路径、界定复用游戏缓冲与 RDG 五大域重排及混合刚体批次的取舍边界、全线采用 `ByteAddressBuffer` 替代 `StructuredBuffer`/`TexelBuffer` 的三条对齐与 `NonUniformResourceIndex`/堆用途铁律、保持 `SceneSink` 无 GPU 可测与 `Post-World` 因果序），并制定含合成多视角扩展斜率探针在内的五项 `M2-Audit` 压测准入关卡；归档时尚未实施。 |
 
 ## 源码调查与早期上下文
 
@@ -58,6 +59,7 @@
 
 | 记录日期 | 内容 |
 | --- | --- |
+| 2026-12-22 | [Luciora RHI 回归与 M2 架构体检执行记录](2026-12-22-rhi-reintegration-and-m2-architecture-audit.md) 记录 M0 至 M2 的实现与偏离、双源双后端截图及 Tideworn 五项实测。Windows 功能门禁通过，Sodium 仍有性能损失，M3 继续冻结。 |
 | 2026-12-04 | [窗口接管与帧循环重构实施及验收](2026-12-04-frameloop-redesign-implementation.md) 记录 ABI 36 的落地修正、旧输出材质像素回归、GPU 完成水位及 Windows 双后端和 Linux 双窗口协议的验证结果。 |
 | 2026-12-01 | [Linux 跨平台实施与换机交接](2026-12-01-linux-cross-platform-implementation-handoff.md) 记录 ABI v33、双端验收结果、DXC 与分配器修复，以及待复测的 X11/Wayland 交换链。 |
 | 2026-11-29 | [三层世界渲染与 Native 模块化实施记录](2026-11-29-three-tier-world-rdg-implementation.md) 记录 ABI 31、六子域、真实游戏探针、原存档零线性溢出和仍待验收的像素门槛。 |

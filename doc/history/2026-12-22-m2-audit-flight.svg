@@ -1,0 +1,73 @@
+<svg aria-labelledby="title desc" xmlns="http://www.w3.org/2000/svg" width="1120" height="462" viewBox="0 0 1120 462" role="img">
+  <title id="title">Tideworn 飞行窗口帧率</title>
+  <desc id="desc">M2 的 Vanilla 飞行帧率和 1% Low 均高于参考和透传。Sodium 的平均帧率仍然低于两组基线。</desc>
+  <style>text{font-family:"Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}</style>
+  <rect x="0" y="0" width="1120" height="462" rx="8" fill="#fafbfc" />
+  <text font-size="24" font-weight="700" text-anchor="start" x="28" y="39" fill="#172939">Tideworn · 45 秒飞行</text>
+  <text font-size="15" font-weight="400" text-anchor="end" x="1090" y="37" fill="#466176">1920 × 1080    /    视距 32    /    RTX 4080    /    两轮中位数</text>
+  <rect x="28" y="57" width="1064" height="1" rx="3" fill="#d5dfe6" />
+  <text font-size="21" font-weight="650" text-anchor="start" x="28" y="93" fill="#172939">Vanilla</text>
+  <text font-size="14" font-weight="600" text-anchor="end" x="449" y="92" fill="#466176">FPS</text>
+  <text font-size="14" font-weight="600" text-anchor="end" x="544" y="92" fill="#466176">1% Low</text>
+  <rect x="144" y="115" width="1" height="251" rx="0" fill="#d7e1e7" />
+  <text font-size="13" font-weight="400" text-anchor="middle" x="144" y="386" fill="#526a7a">0</text>
+  <rect x="230" y="115" width="1" height="251" rx="0" fill="#d7e1e7" />
+  <text font-size="13" font-weight="400" text-anchor="middle" x="230" y="386" fill="#526a7a">300</text>
+  <rect x="316" y="115" width="1" height="251" rx="0" fill="#d7e1e7" />
+  <text font-size="13" font-weight="400" text-anchor="middle" x="316" y="386" fill="#526a7a">600</text>
+  <rect x="402" y="115" width="1" height="251" rx="0" fill="#d7e1e7" />
+  <text font-size="13" font-weight="400" text-anchor="middle" x="402" y="386" fill="#526a7a">900</text>
+  <text font-size="16" font-weight="650" text-anchor="start" x="28" y="138" fill="#263d55">原生 VK</text>
+  <rect x="144" y="123" width="120.48" height="20" rx="3" fill="#263d55" />
+  <text font-size="16" font-weight="650" text-anchor="end" x="449" y="138" fill="#263d55">420.3</text>
+  <text font-size="16" font-weight="650" text-anchor="end" x="544" y="138" fill="#263d55">77.6</text>
+  <text font-size="16" font-weight="650" text-anchor="start" x="28" y="189" fill="#65819b">M1 DX</text>
+  <rect x="144" y="174" width="99.88" height="20" rx="3" fill="#65819b" />
+  <text font-size="16" font-weight="650" text-anchor="end" x="449" y="189" fill="#65819b">348.4</text>
+  <text font-size="16" font-weight="650" text-anchor="end" x="544" y="189" fill="#65819b">70.1</text>
+  <text font-size="16" font-weight="650" text-anchor="start" x="28" y="240" fill="#117567">M2 DX</text>
+  <rect x="144" y="225" width="200.18" height="20" rx="3" fill="#117567" />
+  <text font-size="16" font-weight="650" text-anchor="end" x="449" y="240" fill="#117567">698.3</text>
+  <text font-size="16" font-weight="650" text-anchor="end" x="544" y="240" fill="#117567">107.3</text>
+  <text font-size="16" font-weight="650" text-anchor="start" x="28" y="291" fill="#65819b">M1 VK</text>
+  <rect x="144" y="276" width="94.44" height="20" rx="3" fill="#65819b" />
+  <text font-size="16" font-weight="650" text-anchor="end" x="449" y="291" fill="#65819b">329.5</text>
+  <text font-size="16" font-weight="650" text-anchor="end" x="544" y="291" fill="#65819b">67.8</text>
+  <text font-size="16" font-weight="650" text-anchor="start" x="28" y="342" fill="#117567">M2 VK</text>
+  <rect x="144" y="327" width="187.77" height="20" rx="3" fill="#117567" />
+  <text font-size="16" font-weight="650" text-anchor="end" x="449" y="342" fill="#117567">655.0</text>
+  <text font-size="16" font-weight="650" text-anchor="end" x="544" y="342" fill="#117567">102.2</text>
+  <text font-size="21" font-weight="650" text-anchor="start" x="574" y="93" fill="#172939">Sodium</text>
+  <text font-size="14" font-weight="600" text-anchor="end" x="995" y="92" fill="#466176">FPS</text>
+  <text font-size="14" font-weight="600" text-anchor="end" x="1090" y="92" fill="#466176">1% Low</text>
+  <rect x="690" y="115" width="1" height="251" rx="0" fill="#d7e1e7" />
+  <text font-size="13" font-weight="400" text-anchor="middle" x="690" y="386" fill="#526a7a">0</text>
+  <rect x="776" y="115" width="1" height="251" rx="0" fill="#d7e1e7" />
+  <text font-size="13" font-weight="400" text-anchor="middle" x="776" y="386" fill="#526a7a">300</text>
+  <rect x="862" y="115" width="1" height="251" rx="0" fill="#d7e1e7" />
+  <text font-size="13" font-weight="400" text-anchor="middle" x="862" y="386" fill="#526a7a">600</text>
+  <rect x="948" y="115" width="1" height="251" rx="0" fill="#d7e1e7" />
+  <text font-size="13" font-weight="400" text-anchor="middle" x="948" y="386" fill="#526a7a">900</text>
+  <text font-size="16" font-weight="650" text-anchor="start" x="574" y="138" fill="#263d55">原生 VK</text>
+  <rect x="690" y="123" width="247.71" height="20" rx="3" fill="#263d55" />
+  <text font-size="16" font-weight="650" text-anchor="end" x="995" y="138" fill="#263d55">864.1</text>
+  <text font-size="16" font-weight="650" text-anchor="end" x="1090" y="138" fill="#263d55">190.8</text>
+  <text font-size="16" font-weight="650" text-anchor="start" x="574" y="189" fill="#65819b">M1 DX</text>
+  <rect x="690" y="174" width="241.8" height="20" rx="3" fill="#65819b" />
+  <text font-size="16" font-weight="650" text-anchor="end" x="995" y="189" fill="#65819b">843.5</text>
+  <text font-size="16" font-weight="650" text-anchor="end" x="1090" y="189" fill="#65819b">174.4</text>
+  <text font-size="16" font-weight="650" text-anchor="start" x="574" y="240" fill="#117567">M2 DX</text>
+  <rect x="690" y="225" width="228.71" height="20" rx="3" fill="#117567" />
+  <text font-size="16" font-weight="650" text-anchor="end" x="995" y="240" fill="#117567">797.8</text>
+  <text font-size="16" font-weight="650" text-anchor="end" x="1090" y="240" fill="#117567">164.1</text>
+  <text font-size="16" font-weight="650" text-anchor="start" x="574" y="291" fill="#65819b">M1 VK</text>
+  <rect x="690" y="276" width="226.3" height="20" rx="3" fill="#65819b" />
+  <text font-size="16" font-weight="650" text-anchor="end" x="995" y="291" fill="#65819b">789.4</text>
+  <text font-size="16" font-weight="650" text-anchor="end" x="1090" y="291" fill="#65819b">170.9</text>
+  <text font-size="16" font-weight="650" text-anchor="start" x="574" y="342" fill="#117567">M2 VK</text>
+  <rect x="690" y="327" width="215.8" height="20" rx="3" fill="#117567" />
+  <text font-size="16" font-weight="650" text-anchor="end" x="995" y="342" fill="#117567">752.8</text>
+  <text font-size="16" font-weight="650" text-anchor="end" x="1090" y="342" fill="#117567">167.9</text>
+  <rect x="28" y="406" width="1064" height="1" rx="3" fill="#d5dfe6" />
+  <text font-size="15" font-weight="400" text-anchor="start" x="28" y="440" fill="#374e63">条形长度代表平均 FPS。DX 为 D3D12，VK 为 Vulkan。M1 使用优化后的透传版本，M2 使用最终四槽版本。</text>
+</svg>
