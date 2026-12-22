@@ -61,6 +61,7 @@
 
 | 记录日期 | 内容 |
 | --- | --- |
+| 2026-12-23 | [正交能力解耦、原版 L3 与双层画布验收](2026-12-23-capability-decoupling-and-flagship-vanilla-verification.md) 和[Tideworn 逐场数据](2026-12-23-capability-decoupling-and-flagship-vanilla-verification.csv) 记录 `71648af` 的双后端 288 对截图、9 项冲突测试、原版主线程收益与 Sodium 静止慢帧回退。 |
 | 2026-12-22 | [LuisaCompute 着色器栈迁移验收与 Tideworn 逐场归因（GPU ABI 74）](2026-12-22-luisa-shader-migration-verification.md) 和[逐场数据](2026-12-22-luisa-shader-migration-verification.csv) 记录 `043affa` 的双轨新编译器栈门禁、288 对截图、冷编译提速、Vanilla 稳态可见面数波动归因及主线程 `ReadProgram` 重复校验开销定位。 |
 | 2026-12-22 | [M2 实验 2B · Sodium 地形分批顺序](2026-12-22-m2-terrain-order.md) 和[逐场数据](2026-12-22-m2-terrain-order.csv) 对比原分批、前 8 个、全部和前 2 个 Region 保序的 GPU 耗时、录制成本与慢帧。 |
 | 2026-12-22 | [M2 地形分层计时与单变量实验](2026-12-22-m2-terrain-isolation.md) 和[逐场数据](2026-12-22-m2-terrain-isolation.csv) 记录 12 场 Tideworn 补测、实际提交量、SOLID 去 clip 与常驻索引的独立对照。 |
