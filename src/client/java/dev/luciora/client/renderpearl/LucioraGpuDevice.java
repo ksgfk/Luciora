@@ -29,7 +29,7 @@ import dev.luciora.client.rhi.NativeBuffer;
 import dev.luciora.client.rhi.NativeEnvironment;
 import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.client.rhi.NativeRuntime;
-import dev.luciora.client.rhi.NativeShaderPack;
+import dev.luciora.client.rhi.NativeProgram;
 import dev.luciora.client.config.LucioraConfig;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
@@ -54,7 +54,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         return shaderPacks;
     }
 
-    public void replaceShaderPacks(List<NativeShaderPack> packs) {
+    public void replaceShaderPacks(List<NativeProgram> packs) {
         replaceShaderPacks(ShaderPackReloader.Snapshot.of(packs));
     }
 
@@ -104,9 +104,9 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
 
     LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory,
                      LucioraConfig config) {
-        activePacks = ShaderPackReloader.Snapshot.of(List.of(renderer.initialSrpPack()));
+        activePacks = ShaderPackReloader.Snapshot.of(List.of());
         programs = new LucioraPrograms(gameDirectory, runtime.environment(), activePacks);
-        shaderPacks = new ShaderPackResources(runtime.environment(), gameDirectory, renderer.initialSrpPack());
+        shaderPacks = new ShaderPackResources();
         backend = new LucioraGpuDeviceBackend(runtime, renderer, debug, config);
         frontend = new FrontendGpuDevice(backend, new GpuDebugOptions(0, false, debug, false, false, debug));
         encoder = new FrontendCommandEncoder(null, frontend, backend.encoder) {

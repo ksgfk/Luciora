@@ -4,7 +4,7 @@
 #include <span>
 #include <string_view>
 
-#include <radray/shader/shader_layout.h>
+#include <luciora/shader/rhi_program.h>
 
 namespace luciora {
 struct SrpColorState {
@@ -16,12 +16,12 @@ struct SrpColorState {
 // Missing fields inherit the calling RenderPipeline. Independent kernels supply fresh defaults.
 class SrpPassStateTemplate final {
 public:
-    static std::optional<SrpPassStateTemplate> Parse(std::string_view text, const radray::shader::ShaderFamilyLayoutDesc& family);
+    static std::optional<SrpPassStateTemplate> Parse(std::string_view text, const RhiProgramData& family);
     bool Apply(radray::gpu::PrimitiveState& primitive, std::optional<radray::gpu::DepthStencilState>& depth,
                std::span<radray::gpu::ColorTargetState> colors) const;
     bool HasAttachments() const noexcept;
     bool Accepts(size_t count) const noexcept;
-    radray::vector<radray::shader::ShaderBindingReference> SrgbTextures;
+    radray::vector<RhiBindingRef> SrgbTextures;
 
 private:
     std::optional<radray::gpu::CullMode> _cull;

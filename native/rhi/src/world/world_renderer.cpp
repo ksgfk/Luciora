@@ -24,7 +24,7 @@ std::span<T> Scratch(std::pmr::memory_resource& memory, size_t count) {
     return {data, count};
 }
 }  // namespace
-bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, VisibleScene& scene, luciora_gpu_renderer* owner, SrpShaderLibrary& shaders) {
+bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, VisibleScene& scene, luciora_gpu_renderer* owner, RhiPipelineLibrary& shaders) {
     RADRAY_PROFILE_SCOPE_N("Luciora.WorldRenderer.Capture");
     struct Header {
         uint32_t Opcode, Size;
@@ -456,8 +456,8 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
     (void)announced;
     auto layout = library.Layout(*pass, 0).Release();
     if (!layout) return false;
-    radray::GraphicsPsoKey key{};
-    key.Shader = pass->Shader.GetHandle();
+    RhiGraphicsKey key{};
+    key.Shader = pass->Shader.get();
     key.ExplicitLayout = layout;
     key.Variant = 0;
     key.Primitive.FaceClockwise = radray::gpu::FrontFace::CW;
@@ -493,7 +493,7 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
     _instanceView = {slot, FrameVertexView(ctx.ResolveBuffer(_instances))};
     _indexView = FrameIndexView(ctx.ResolveBuffer(_world->_indices));
     _indirect = ctx.ResolveBuffer(_arguments);
-    const auto& asset = *pass->Shader.Get();
+    const auto& asset = *pass->Shader;
     auto id = [&](const char* binding) { return asset.FindBinding(binding)->Reference.BindingId; };
     auto globals = layout->GetGroupLayout(0).Release();
     auto raw = layout->GetGroupLayout(1).Release();

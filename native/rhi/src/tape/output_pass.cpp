@@ -9,38 +9,18 @@
 #include <radray/inline_vector.h>
 #include <luciora/graph/frame_upload.h>
 #include <luciora/pipeline/kernel_pass.h>
-#include <luciora/shader/srp_shader_library.h>
+#include <luciora/shader/rhi_pipeline_library.h>
 
 namespace luciora {
-bool OutputPassResources::Accepts(const radray::shader::ShaderFamilyLayoutDesc& family, bool requireScaling) {
-    const auto variant = std::find_if(family.Variants.begin(), family.Variants.end(), [](const auto& v) { return v.Name == "Default"; });
-    if (variant == family.Variants.end() || !variant->DXIL || !variant->SPIRV) return false;
-    const auto& layout = family.SharedLayout;
-    std::optional<radray::shader::ShaderBindingReference> scene, parameters;
-    for (const auto& group : layout.Groups) {
-        for (const auto& entry : group.Bindings) {
-            const auto& binding = entry.Binding;
-            if (binding.Count != 1) continue;
-            const radray::shader::ShaderBindingReference ref{group.GroupSlot, binding.BindingId};
-            if (entry.Name == "SceneColor" && binding.Kind == radray::gpu::BindingKind::Texture) scene = ref;
-            if (entry.Name == "OutputParameters" && binding.Kind == radray::gpu::BindingKind::CBuffer &&
-                entry.BufferByteSize >= 16 && entry.BufferByteSize <= 256 && entry.TypeIndex) {
-                if (requireScaling && (entry.BufferByteSize < 32 || !SrpShaderLibrary::HasOutputSizes(family, *entry.TypeIndex))) return false;
-                auto field = radray::shader::FindShaderTypeMember(layout.Types, *entry.TypeIndex, "OutputRegion");
-                if (field && field->AbsoluteOffset == 0 && field->Size == 16 &&
-                    field->Kind == radray::shader::ShaderTypeKind::Vector && field->ScalarKind == radray::shader::ShaderScalarKind::SignedInteger)
-                    parameters = ref;
-            }
+bool OutputPassResources::Accepts(const RhiProgramData& family, bool requireScaling) {
+    bool scene = false, parameters = false;
+    for (auto& group : family.SharedLayout.Groups)
+        for (auto& entry : group.Bindings) {
+            if (entry.Binding.Count != 1) return false;
+            if (entry.Name == "SceneColor" && entry.Binding.Kind == radray::gpu::BindingKind::Texture) scene = true;
+            if (entry.Name == "OutputParameters" && entry.Binding.Kind == radray::gpu::BindingKind::CBuffer && entry.BufferByteSize >= (requireScaling ? 32u : 16u)) parameters = true;
         }
-    }
-    if (!scene || !parameters || scene->GroupSlot != parameters->GroupSlot) return false;
-    for (auto* iface : {&*variant->DXIL, &*variant->SPIRV}) {
-        const auto& bindings = iface->ActiveBindings;
-        if (iface->Stages != radray::gpu::ShaderStage::Graphics || !iface->VertexInputs.empty() || !iface->ActivePushConstants.empty() ||
-            bindings.size() != 2 || std::find(bindings.begin(), bindings.end(), *scene) == bindings.end() ||
-            std::find(bindings.begin(), bindings.end(), *parameters) == bindings.end()) return false;
-    }
-    return true;
+    return scene && parameters && family.Interface.VertexInputs.empty() && family.Interface.ActiveBindings.size() == 2 && family.Interface.ActivePushConstants.empty();
 }
 
 namespace {
@@ -56,13 +36,13 @@ struct DisplayTransfer {
 };
 
 struct OutputKernel {
-    SrpShaderLibrary& Library;
+    RhiPipelineLibrary& Library;
     const SrpMaterialPass& Material;
     uint32_t Variant;
-    const SrpShaderLibrary::FullscreenPass& Layout;
+    const RhiPipelineLibrary::FullscreenPass& Layout;
 };
 
-OutputKernel ResolveOutput(SrpShaderLibrary& library, const SrpMaterialPass& pass, radray::gpu::TextureFormat format) {
+OutputKernel ResolveOutput(RhiPipelineLibrary& library, const SrpMaterialPass& pass, radray::gpu::TextureFormat format) {
     const auto variant = pass.FindVariant("Default");
     const auto* cached = variant ? library.Fullscreen(pass, *variant, format) : nullptr;
     if (!cached || !cached->OutputGroup) RADRAY_ABORT("Invalid fullscreen output pipeline");
@@ -99,7 +79,7 @@ void DrawOutput(radray::RDGBuilder& graph, const OutputKernel& pass,
 }
 }  // namespace
 
-bool OutputPassResources::CompositeUi(radray::RDGBuilder& graph, SrpShaderLibrary& shaders, radray::RDGTextureHandle mirror,
+bool OutputPassResources::CompositeUi(radray::RDGBuilder& graph, RhiPipelineLibrary& shaders, radray::RDGTextureHandle mirror,
                                       radray::RDGTextureHandle ui, radray::RDGTextureHandle& display, bool hdr) {
     const auto* builtin = shaders.Builtin("luciora:output");
     const auto* material = builtin ? builtin->Find("luciora:ui_mirror", 0) : nullptr;
@@ -123,7 +103,7 @@ bool OutputPassResources::CompositeUi(radray::RDGBuilder& graph, SrpShaderLibrar
 
 void OutputPassResources::AddPass(
     radray::RDGBuilder& graph,
-    SrpShaderLibrary& shaders,
+    RhiPipelineLibrary& shaders,
     radray::RDGTextureHandle source,
     radray::RDGTextureHandle destination,
     uint32_t width,

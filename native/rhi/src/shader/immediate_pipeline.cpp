@@ -55,7 +55,7 @@ bool ImmediatePipeline::ResolveProgram() {
     if (!pass) return false;
     auto variant = pass->FindVariant(_variant);
     if (!variant) return false;
-    const auto* asset = (_pixelLocal ? pass->PixelLocalShader : pass->Shader).Get().Get();
+    const auto* asset = (_pixelLocal ? pass->PixelLocalShader : pass->Shader).get();
     auto iface = asset->GetVariantInterface(*variant);
     if (!iface || iface->Stages != radray::gpu::ShaderStage::Graphics || iface->ActivePushConstants.size() > 1) return false;
     auto layout = _library->Layout(*pass, *variant, _pixelLocal).Release();
@@ -63,7 +63,7 @@ bool ImmediatePipeline::ResolveProgram() {
     auto program = radray::make_unique<RasterProgram>();
     if (!_sourceMode.empty()) {
         const auto* source = _library->Find(_material, _sourceMode, _mask);
-        if (!source || !program->MapWorldBindings(*source->Shader.Get(), *asset, *iface)) return false;
+        if (!source || !program->MapWorldBindings(*source->Shader, *asset, *iface)) return false;
     }
     _state = &pass->State;
     program->DiffuseTextures.assign(_state->SrgbTextures.begin(), _state->SrgbTextures.end());
@@ -115,7 +115,7 @@ bool ImmediatePipeline::ResolveProgram() {
         if (!State.Points && pass->UsesD3D12DrawBases && drawBases && drawBases->Reference == ref && ref.GroupSlot == 3 &&
             asset->GetBackend() == radray::gpu::GpuBackend::D3D12) {
             if (drawBases->Kind != radray::gpu::BindingKind::CBuffer || drawBases->BufferByteSize > (extended ? 96u : 16u) ||
-                std::ranges::count(iface->ActiveBindings, ref.GroupSlot, &radray::shader::ShaderBindingReference::GroupSlot) != 1)
+                std::ranges::count(iface->ActiveBindings, ref.GroupSlot, &RhiBindingRef::GroupSlot) != 1)
                 return false;
             program->DrawBasesGroup = ref.GroupSlot;
             program->DrawBasesSlot = ref.BindingId;
@@ -133,10 +133,10 @@ bool ImmediatePipeline::ResolveProgram() {
         else
             program->HasHighBindings = true;
     }
-    _materialKey.Shader = pass->Shader.GetHandle();
+    _materialKey.Shader = pass->Shader.get();
     _materialKey.Variant = *variant;
     if (_pixelLocal) {
-        _materialKey.PixelLocalVariant = radray::PixelLocalShaderVariant{pass->PixelLocalShader.GetHandle(), *variant, std::move(layout)};
+        _materialKey.PixelLocalVariant = RhiComputeKey{pass->PixelLocalShader.get(), *variant, std::move(layout)};
         _materialKey.ExplicitLayout = _library->Layout(*pass, *variant).Release();
         if (!_materialKey.ExplicitLayout) return false;
     } else {
@@ -298,7 +298,7 @@ radray::gpu::GraphicsPipelineState* ImmediatePipeline::Resolve(
 radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
     radray::gpu::Device& device,
     const luciora_gpu_pipeline_desc& desc,
-    SrpShaderLibrary& library) {
+    RhiPipelineLibrary& library) {
     if (desc.struct_size != sizeof(desc) || !desc.program || !desc.words || desc.word_count < 9) return {};
     const auto* w = desc.words;
     const uint32_t topology = w[0];
@@ -316,7 +316,7 @@ radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
     const auto slope = std::bit_cast<float>(w[5]);
     if (!std::isfinite(bias) || double(bias) < INT32_MIN || double(bias) > INT32_MAX || !std::isfinite(slope)) return {};
     auto item = radray::make_unique<ImmediatePipeline>();
-    if (!desc.material || !desc.light_mode || !*desc.light_mode || !desc.variant || !*desc.variant || desc.shader_pack_size) return {};
+    if (!desc.material || !desc.light_mode || !*desc.light_mode || !desc.variant || !*desc.variant || desc.program_size) return {};
     item->_library = &library;
     if (desc.pass_layout) item->_compatible = radray::gpu::TiledStageTarget{desc.pass_layout->Impl->Compatible(), desc.subpass_index};
     item->_material = desc.material;

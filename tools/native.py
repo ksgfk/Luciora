@@ -205,7 +205,24 @@ def check_distribution(manifest):
         raise RuntimeError('Distribution requires a clean Release native build without profiler instrumentation.')
 
 
-def package_mod(root, toolchain, input_jar, output_jar=None, stages=None):
+def rhi_payload(manifest, platform):
+    host = PLATFORMS[platform]
+    check_distribution(manifest)
+    if (manifest.get('schemaVersion') != 3 or manifest.get('abiVersion') != 74 or manifest.get('abiInfoSize') != 248
+            or manifest.get('platform') != platform or manifest.get('crt') != host.crt('Release')
+            or manifest.get('radrayDirty') is not False or 'auditControl' in manifest
+            or not re.fullmatch('[0-9a-f]{64}', manifest.get('buildId', ''))
+            or not all(re.fullmatch('[0-9a-f]{40}', manifest.get(key, '')) for key in ('luisaCommit', 'radrayCommit'))):
+        raise RuntimeError('Incompatible RHI build')
+    entries = manifest['files'] + manifest['companions']
+    if (len(manifest['files']) != 1 or [entry['path'] for entry in entries] != [host.runtime_library_name, *host.compiler_companions]
+            or any(not isinstance(entry.get('size'), int) or entry['size'] <= 0
+                   or not re.fullmatch('[0-9a-f]{64}', entry.get('sha256', '')) for entry in entries)):
+        raise RuntimeError('Unexpected RHI payload')
+    return entries
+
+
+def package_mod(root, toolchain, input_jar, output_jar=None, stages=None, rhi_stage=None):
     snapshots = {}
     for stage in stages or [native_stage_dir(root, toolchain, 'Release')]:
         snapshot = current_snapshot(stage)
@@ -231,7 +248,7 @@ def package_mod(root, toolchain, input_jar, output_jar=None, stages=None):
             names = set()
             hashes = {}
             for item in source.infolist():
-                if item.filename in names or item.filename == PACKAGE_HASHES or item.filename.startswith(('natives/', 'META-INF/licenses/luciora-native/')):
+                if item.filename in names or item.filename == PACKAGE_HASHES or item.filename.startswith(('natives/', 'rhi/', 'META-INF/licenses/luciora-native/')):
                     raise RuntimeError(f'Duplicate/reserved JAR path: {item.filename}')
                 if re.search(r'(?i)^META-INF/[^/]+\.(SF|RSA|DSA|EC)$', item.filename):
                     raise RuntimeError('Cannot merge native files into a signed JAR.')
@@ -256,6 +273,27 @@ def package_mod(root, toolchain, input_jar, output_jar=None, stages=None):
                         licenses[name] = entry
                     elif licenses[name] != entry:
                         raise RuntimeError(f'Conflicting platform licenses at {name}')
+            if rhi_stage:
+                data = (rhi_stage / 'native-manifest.json').read_bytes()
+                metadata = json.loads(data)
+                platform = metadata['platform']
+                if platform not in snapshots:
+                    raise RuntimeError('RHI and scene platforms must match')
+                for dependency in ('radray', 'luisa'):
+                    if metadata[dependency + 'Commit'] != read_json(root / f'native/{dependency}.lock.json')['commit']:
+                        raise RuntimeError(f'Unexpected {dependency} revision')
+                prefix = f'rhi/{platform}/'
+                for entry in rhi_payload(metadata, platform):
+                    target.write(rhi_stage / entry['path'], prefix + entry['path'])
+                target.writestr(prefix + 'native-manifest.json', data)
+                hashes[prefix + 'native-manifest.json'] = hashlib.sha256(data).hexdigest()
+                notices = sorted((rhi_stage / 'licenses').glob('*.txt'))
+                if not notices:
+                    raise RuntimeError('Missing RHI licenses')
+                for notice in notices:
+                    name = 'META-INF/licenses/luciora-native/rhi/' + notice.name
+                    target.write(notice, name)
+                    hashes[name] = digest(notice)
             target.writestr(PACKAGE_HASHES, json.dumps(hashes, sort_keys=True) + '\n')
         verify_package(temporary)
         os.replace(temporary, output_jar)
@@ -305,9 +343,29 @@ def verify_package(path):
                 if len(data) != entry['size'] or hashlib.sha256(data).hexdigest() != entry['sha256']:
                     raise RuntimeError(f'Packaged payload mismatch: {name}')
                 payload_paths.add(name)
+            prefix = f'rhi/{platform}/'
+            manifest_name = prefix + 'native-manifest.json'
+            if manifest_name in names:
+                data = archive.read(manifest_name)
+                hashes[manifest_name] = hashlib.sha256(data).hexdigest()
+                payload_paths.add(manifest_name)
+                for entry in rhi_payload(json.loads(data), platform):
+                    name = prefix + entry['path']
+                    if name not in names:
+                        raise RuntimeError(f'Missing {name}')
+                    data = archive.read(name)
+                    if len(data) != entry['size'] or hashlib.sha256(data).hexdigest() != entry['sha256']:
+                        raise RuntimeError(f'Packaged RHI payload mismatch: {name}')
+                    payload_paths.add(name)
+                notices = [name for name in names if re.fullmatch(r'META-INF/licenses/luciora-native/rhi/[A-Za-z0-9_.-]+[.]txt', name)]
+                if not notices:
+                    raise RuntimeError('Missing packaged RHI licenses')
+                for name in notices:
+                    payload_paths.add(name)
+                    hashes[name] = hashlib.sha256(archive.read(name)).hexdigest()
         if json.loads(archive.read(PACKAGE_HASHES)) != hashes:
             raise RuntimeError('Packaged metadata hash mismatch.')
-        unexpected = {name for name in names if not name.endswith('/') and name.startswith(('natives/', 'META-INF/licenses/luciora-native/'))} - payload_paths
+        unexpected = {name for name in names if not name.endswith('/') and name.startswith(('natives/', 'rhi/', 'META-INF/licenses/luciora-native/'))} - payload_paths
         if unexpected:
             raise RuntimeError(f'Unlisted native payload: {sorted(unexpected)}')
     print(f'Package structure and hashes OK: {path.name}')
@@ -322,6 +380,7 @@ def main():
     parser.add_argument('--profiler', action='store_true')
     parser.add_argument('--input-jar', type=Path)
     parser.add_argument('--output-jar', type=Path, help='Override the package path (defaults to a platform or universal JAR next to --input-jar)')
+    parser.add_argument('--rhi-stage', type=Path, help='Optional verified Release RHI host/bin')
     parser.add_argument('--stage', action='append', type=Path, help='Release stage to package (repeat for multiple platforms)')
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
@@ -331,7 +390,12 @@ def main():
     if args.command == 'package':
         if args.input_jar is None:
             parser.error('package requires --input-jar')
-        package_mod(root, args.toolchain, args.input_jar, args.output_jar, args.stage)
+        rhi = args.rhi_stage
+        if not rhi and not args.stage:
+            candidate = root / 'build/rhi' / HOST.triplet(args.toolchain) / 'Release/host/bin'
+            if (candidate / 'native-manifest.json').is_file():
+                rhi = candidate
+        package_mod(root, args.toolchain, args.input_jar, args.output_jar, args.stage, rhi)
     elif args.command == 'verify':
         if args.input_jar is None:
             parser.error('verify requires --input-jar')

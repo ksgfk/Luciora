@@ -1,7 +1,7 @@
 #pragma once
 
 #include <optional>
-#include <radray/runtime/shader_asset.h>
+#include <luciora/shader/rhi_program.h>
 #include <radray/types.h>
 #include <luciora/gpu.h>
 #include <luciora/graph/frame_upload.h>
@@ -68,7 +68,7 @@ public:
                                  uint32_t outputWidth, uint32_t outputHeight, uint32_t frameIndex, const float* previous = nullptr,
                                  bool temporal = false, const UrpLighting* lighting = nullptr);
     static luciora_gpu_world_state TerrainCamera(const luciora_gpu_terrain_view_desc& view);
-    static WorldViewGlobals Reflect(const radray::ShaderAsset& asset, const radray::shader::ShaderVariantTargetInterfaceDesc& iface);
+    static WorldViewGlobals Reflect(const RhiShaderProgram& asset, const RhiInterface& iface);
     WorldViewInputs Import(FrameTextureImports& imports, uint32_t width, uint32_t height) const;
     bool Bind(FrameParameterBindings& bindings, radray::RDGPrepareContext& ctx, const WorldViewInputs& inputs) const;
     static radray::gpu::TextureView* TextureView2D(radray::RDGPrepareContext& ctx, radray::RDGTextureHandle texture);

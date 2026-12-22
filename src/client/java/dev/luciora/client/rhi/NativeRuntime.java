@@ -42,11 +42,11 @@ public final class NativeRuntime implements AutoCloseable {
             return NativeDeviceInfo.read(info);
         }
     }
-    public NativeRenderer createRenderer(NativeShaderPack defaultSrp, NativeRenderer.SubmissionMode submission) {
+    public NativeRenderer createRenderer(NativeRenderer.SubmissionMode submission) {
         checkOpen();
         if (renderer != null)
             throw new IllegalStateException("Runtime already has a renderer");
-        renderer = NativeRenderer.create(this, bindings, handle, Objects.requireNonNull(defaultSrp), Objects.requireNonNull(submission));
+        renderer = NativeRenderer.create(this, bindings, handle, Objects.requireNonNull(submission));
         return renderer;
     }
     void releasedRenderer(NativeRenderer value) {

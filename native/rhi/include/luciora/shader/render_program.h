@@ -1,5 +1,5 @@
 #pragma once
-#include <luciora/shader/srp_shader_library.h>
+#include <luciora/shader/rhi_pipeline_library.h>
 
 #include <cstdint>
 #include <memory_resource>
@@ -8,7 +8,7 @@
 #include <string_view>
 
 #include <radray/gpu/types.h>
-#include <radray/shader/shader_layout.h>
+#include <luciora/shader/rhi_program.h>
 #include <radray/types.h>
 #include <luciora/graph/frame_upload.h>
 #include <luciora/graph/world_view_globals.h>
@@ -35,13 +35,13 @@ public:
     uint32_t DrawBasesSlot{};
     radray::array<radray::vector<uint32_t>, kRasterBindingGroups> Required;
     radray::array<uint64_t, kRasterBindingGroups> RequiredMask{};
-    radray::InlineVector<radray::shader::ShaderBindingReference, 4> DiffuseTextures;
+    radray::InlineVector<RhiBindingRef, 4> DiffuseTextures;
     bool HasHighBindings{};
-    std::optional<radray::shader::ShaderBindingReference> ResidentFrame;
-    std::optional<radray::shader::ShaderBindingReference> OriginalQuads, PackedTerrain;
+    std::optional<RhiBindingRef> ResidentFrame;
+    std::optional<RhiBindingRef> OriginalQuads, PackedTerrain;
     WorldViewGlobals Globals;
-    bool MapWorldBindings(const radray::ShaderAsset& source, const radray::ShaderAsset& target,
-                          const radray::shader::ShaderVariantTargetInterfaceDesc& iface);
+    bool MapWorldBindings(const RhiShaderProgram& source, const RhiShaderProgram& target,
+                          const RhiInterface& iface);
     std::span<const radray::byte> RouteWorldBindings(std::pmr::memory_resource& memory, std::span<const radray::byte> bindings) const;
 
     bool BindPixelLocal(FrameParameterBindings& groups, radray::RDGPrepareContext& ctx, uint16_t slot, uint32_t routing, uint32_t input) const;

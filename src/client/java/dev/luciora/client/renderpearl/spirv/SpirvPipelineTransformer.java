@@ -1,20 +1,20 @@
 package dev.luciora.client.renderpearl.spirv;
 
-import static org.lwjgl.util.spvc.Spv.SpvBuiltInInstanceIndex;
-import static org.lwjgl.util.spvc.Spv.SpvBuiltInPointCoord;
-import static org.lwjgl.util.spvc.Spv.SpvBuiltInPointSize;
-import static org.lwjgl.util.spvc.Spv.SpvBuiltInVertexIndex;
-import static org.lwjgl.util.spvc.Spv.SpvDecorationBuiltIn;
-import static org.lwjgl.util.spvc.Spv.SpvDecorationLocation;
-import static org.lwjgl.util.spvc.Spv.SpvExecutionModelFragment;
-import static org.lwjgl.util.spvc.Spv.SpvExecutionModelVertex;
-import static org.lwjgl.util.spvc.Spv.SpvOpTypeFloat;
-import static org.lwjgl.util.spvc.Spv.SpvOpTypeVector;
-import static org.lwjgl.util.spvc.Spv.SpvStorageClassInput;
-import static org.lwjgl.util.spvc.Spv.SpvStorageClassOutput;
-import static org.lwjgl.util.spvc.Spv.SpvStorageClassPushConstant;
-import static org.lwjgl.util.spvc.Spv.SpvStorageClassUniform;
-import static org.lwjgl.util.spvc.Spv.SpvStorageClassUniformConstant;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvBuiltInInstanceIndex;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvBuiltInPointCoord;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvBuiltInPointSize;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvBuiltInVertexIndex;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvDecorationBuiltIn;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvDecorationLocation;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvExecutionModelFragment;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvExecutionModelVertex;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpTypeFloat;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpTypeVector;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassInput;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassOutput;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassPushConstant;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassUniform;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassUniformConstant;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -132,8 +132,6 @@ public final class SpirvPipelineTransformer {
         return new Stage(vulkan, d3d, !dx.globals(SpvStorageClassInput).isEmpty(), !dx.globals(SpvStorageClassOutput).isEmpty());
     }
     private static void nameBlocks(SpirvModule vk) {
-        // SPIRV-Cross qualifies HLSL cbuffer members with their instance name.
-        // Publish the same member identity in the Vulkan lane of the shader family.
         for (int storage : new int[] {SpvStorageClassUniform, SpvStorageClassPushConstant})
             for (int block : vk.globals(storage)) {
                 vk.memberName(vk.pointee(block), 0, vk.name(block) + "_raw");

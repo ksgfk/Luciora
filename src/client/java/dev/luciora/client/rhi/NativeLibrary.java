@@ -16,6 +16,10 @@ final class NativeLibrary implements AutoCloseable {
         }
         arena = Arena.ofShared();
         try {
+            for (var file : payload.manifest().companions()) {
+                var companion = payload.libraryPath().resolveSibling(file.path());
+                SymbolLookup.libraryLookup(NativePlatform.current().libraryLookupPath(companion), arena);
+            }
             SymbolLookup lookup = SymbolLookup.libraryLookup(NativePlatform.current().libraryLookupPath(payload.libraryPath()), arena);
             bindings = new NativeBindings(lookup);
             int abiVersion = bindings.inspect(payload.manifest());

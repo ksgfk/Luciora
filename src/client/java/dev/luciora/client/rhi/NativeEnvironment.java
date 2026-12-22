@@ -1,9 +1,6 @@
 package dev.luciora.client.rhi;
 
-import java.io.IOException;
-import java.nio.file.Path;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
@@ -77,7 +74,7 @@ public final class NativeEnvironment implements AutoCloseable {
         manifest = payload.manifest();
         library = new NativeLibrary(payload, logger);
         try {
-            library.bindings().initEnvironment(backend, validation, singleThread, payload.compilerLookupPath());
+            library.bindings().initEnvironment(backend, validation, singleThread);
         } catch (RuntimeException | Error failure) {
             // A failed init never acquires the singleton, including duplicate init.
             library.close();
@@ -95,14 +92,13 @@ public final class NativeEnvironment implements AutoCloseable {
         return manifest;
     }
 
-    /** Compiles CPU shader assets on the calling executor and atomically publishes the pack. */
-    public NativeShaderPack compileShaderPack(String descriptor, Map<String, byte[]> sources, List<Path> includeDirs, Path destination) throws IOException {
+    public NativeProgram compileProgram(String shader, List<NativeProgram.Stages> stages) {
         var lock = compilerLifetime.readLock();
         lock.lock();
         try {
             if (closed)
                 throw new IllegalStateException("Native environment is closed");
-            return NativeShaderPack.compile(library.bindings(), descriptor, sources, includeDirs, destination);
+            return NativeProgram.compile(library.bindings(), shader, backend, stages);
         } finally {
             lock.unlock();
         }

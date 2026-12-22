@@ -255,7 +255,7 @@ tasks.register('writeLaunchSpec', WriteLaunchSpecTask) {
 ['Debug', 'Release'].each { configuration ->
     tasks.register("rhiBuild${configuration}", Exec) {
         group = 'native'
-        description = "Build the optional RenderPearl backend against the installed ${configuration} RadRay package"
+        description = "Build the optional RenderPearl backend against the installed ${configuration} RadRay and Luisa compiler packages"
         commandLine nativePython, '-B', 'tools/radray.py', 'build', '--toolchain', nativeToolchain,
                 '--config', configuration, '--parallel', nativeParallel
         if (buildProfiler) {

@@ -1,6 +1,6 @@
 #pragma once
 #include <luciora/graph/resource_uploads.h>
-#include <luciora/shader/srp_shader_library.h>
+#include <luciora/shader/rhi_pipeline_library.h>
 namespace luciora {
 class ImmediatePipeline;
 

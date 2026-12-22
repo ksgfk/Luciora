@@ -4,7 +4,7 @@
 namespace luciora {
 class FrontendResourceRegistry final {
 public:
-    FrontendResourceRegistry(luciora_gpu_renderer* owner, Renderer& renderer, SubmissionTracker& progress, const radray::shared_ptr<SrpPackSource>& defaults);
+    FrontendResourceRegistry(luciora_gpu_renderer* owner, Renderer& renderer, SubmissionTracker& progress, const radray::shared_ptr<ProgramSource>& defaults);
     PendingResourceOps& Pending() noexcept;
     bool CreateQueryPool(uint32_t count, luciora_gpu_query_pool*& out);
     bool CreateTexture(const luciora_gpu_texture_desc& desc, luciora_gpu_texture*& out);
@@ -13,7 +13,7 @@ public:
     bool CreatePassLayout(const luciora_gpu_pass_layout_desc& desc, luciora_gpu_pass_layout*& out);
     bool RemovePassLayout(luciora_gpu_pass_layout* layout);
     bool RegisterPipeline(const luciora_gpu_pipeline_desc& desc, luciora_gpu_pipeline*& out);
-    bool ReplaceShaderPacks(std::span<const luciora_gpu_shader_pack_bytes> blobs);
+    bool ReplaceShaderPacks(std::span<const luciora_gpu_program_bytes> blobs);
     bool RegisterMaterial(std::string_view shader, uint64_t& handle);
     bool RemoveMaterial(uint64_t handle);
     bool RemovePipeline(luciora_gpu_pipeline* pipeline);
@@ -27,13 +27,13 @@ private:
     luciora_gpu_renderer* _owner;
     Renderer& _renderer;
     SubmissionTracker& _progress;
-    radray::shared_ptr<SrpPackSource> _defaults;
-    radray::shared_ptr<SrpPackSource> DecodePack(const luciora_gpu_shader_pack_bytes& blob, bool registration);
+    radray::shared_ptr<ProgramSource> _defaults;
+    radray::shared_ptr<ProgramSource> DecodePack(const luciora_gpu_program_bytes& blob, bool registration);
     PendingResourceOps _pending;
     uint64_t _shaderGeneration{};
-    radray::vector<radray::weak_ptr<SrpPackSource>> _packSources;
+    radray::vector<radray::weak_ptr<ProgramSource>> _packSources;
     struct RegistrationPack {
-        radray::weak_ptr<SrpPackSource> Source;
+        radray::weak_ptr<ProgramSource> Source;
         radray::vector<radray::byte> Bytes;
     } _registrationPack;
     radray::set<radray::string, std::less<>> _shaderIds;

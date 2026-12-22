@@ -214,7 +214,7 @@ void FrameTapePlan::MeasureCommands(std::span<const TapeOp> commands, luciora_gp
 bool TapeCompiler::Compile(
     const luciora_gpu_batch_desc& batch,
     luciora_gpu_renderer* owner,
-    SrpShaderLibrary& shaders,
+    RhiPipelineLibrary& shaders,
     const StaticGeometryRegistry& staticGeometry,
     VisibleScene& terrain,
     FrameReadbacks& frame,
@@ -708,7 +708,7 @@ void FrameTapePlan::ReplayTextureBuffer(
 bool FrameTapePlan::Replay(
     radray::RDGBuilder& graph,
     FrameTextureImports& imports,
-    SrpShaderLibrary& shaders,
+    RhiPipelineLibrary& shaders,
     const FrameTimestamps& timestamps,
     const FrameReadbacks& readbacks,
     radray::RDGTextureHandle backBuffer,

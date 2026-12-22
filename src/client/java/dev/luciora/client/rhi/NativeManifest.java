@@ -6,16 +6,18 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Optional;
+import java.util.ArrayList;
 
 public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, String radrayCommit,
                              boolean radrayDirty, String configuration, String platform,
-                             String toolchain, String crt, FileEntry library, Optional<FileEntry> worker, FileEntry compiler, FileEntry shaderPack) {
-    public static final int ABI_VERSION = 73;
+                             String toolchain, String crt, FileEntry library, String luisaCommit, List<FileEntry> companions) {
+    public static final int ABI_VERSION = 74;
     public record FileEntry(String path, long size, String sha256) {}
 
     List<FileEntry> payloadFiles() {
-        return worker.map(entry -> List.of(library, entry, compiler, shaderPack)).orElseGet(() -> List.of(library, compiler, shaderPack));
+        var files = new ArrayList<>(companions);
+        files.add(library);
+        return List.copyOf(files);
     }
 
     public static NativeManifest parse(byte[] bytes) {
@@ -33,13 +35,17 @@ public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, St
         if (!target.validCrt(configuration, crt) || !buildId.matches("[0-9a-f]{64}") || !commit.matches("[0-9a-f]{40}") || toolchain.isBlank() || !object.get("radrayDirty").getAsJsonPrimitive().isBoolean()) {
             throw new IllegalArgumentException("Invalid Luciora native build identity");
         }
-        var worker = target.compilerWorker().map(name -> readFile(object, "companions", 0, 2, name));
-        int compilerIndex = worker.isPresent() ? 1 : 0;
+        String luisa = object.get("luisaCommit").getAsString();
+        if (!luisa.matches("[0-9a-f]{40}"))
+            throw new IllegalArgumentException("Invalid Luisa compiler revision");
+        var names = target.compilerLibraries();
+        var companions = new ArrayList<FileEntry>();
+        for (int i = 0; i < names.size(); i++)
+            companions.add(readFile(object, "companions", i, names.size(), names.get(i)));
         return new NativeManifest(ABI_VERSION, 248, buildId, commit, object.get("radrayDirty").getAsBoolean(),
                                   configuration, platform, toolchain, crt,
                                   readFile(object, "files", 0, 1, target.runtimeLibrary()),
-                                  worker, readFile(object, "companions", compilerIndex, compilerIndex + 1, target.compilerLibrary()),
-                                  readFile(object, "shaderPack", 0, 1, "default.lcsp"));
+                                  luisa, List.copyOf(companions));
     }
 
     private static FileEntry readFile(JsonObject object, String listName, int index, int count, String expectedName) {

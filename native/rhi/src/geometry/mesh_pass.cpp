@@ -1,6 +1,6 @@
 #include <luciora/geometry/mesh_pass.h>
 #include <luciora/graph/world_view_globals.h>
-#include <luciora/shader/srp_shader_library.h>
+#include <luciora/shader/rhi_pipeline_library.h>
 
 #include <algorithm>
 #include <span>
@@ -31,7 +31,7 @@ bool MeshPassResources::SupportsTerrainTargets(radray::gpu::Device& device) {
     return true;
 }
 
-radray::GraphicsPsoKey MeshPassResources::TerrainRasterState(uint32_t stage) {
+RhiGraphicsKey MeshPassResources::TerrainRasterState(uint32_t stage) {
     auto primitive = radray::gpu::PrimitiveState::Default();
     primitive.Cull = radray::gpu::CullMode::Back;
     primitive.UnclippedDepth = false;
@@ -61,14 +61,14 @@ radray::GraphicsPsoKey MeshPassResources::TerrainRasterState(uint32_t stage) {
         targets[0].Blend = radray::gpu::BlendState{add, add};
         targets[1] = targets[0];
     }
-    radray::GraphicsPsoKey state{};
+    RhiGraphicsKey state{};
     state.Primitive = primitive;
     state.DepthStencil = depth;
     state.ColorTargets.assign(targets.begin(), targets.begin() + (stage == OitTransmittance ? 2 : 1));
     return state;
 }
 
-MeshPassResources::MeshPassResources(SrpShaderLibrary& library)
+MeshPassResources::MeshPassResources(RhiPipelineLibrary& library)
     : _library(library), _objects(radray::make_unique<Objects>()) {}
 
 std::span<const TerrainBindingGroup> MeshPassResources::Groups(uint32_t stage, const radray::gpu::TiledStageTarget* target) const noexcept {
@@ -124,13 +124,13 @@ radray::gpu::GraphicsPipelineState* MeshPassResources::Pipeline(uint32_t stage, 
     return Resolve(compact ? _objects->Compact[stage] : _objects->Regular[stage], colors, depth, target);
 }
 
-bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& library, const MaterialArchetype& terrain,
+bool MeshPassResources::Create(radray::gpu::Device& device, RhiPipelineLibrary& library, const MaterialArchetype& terrain,
                                radray::unique_ptr<MeshPassResources>& output, bool urp) {
     if (output || !SupportsTerrainTargets(device)) return false;
     auto result = radray::unique_ptr<MeshPassResources>(new MeshPassResources(library));
     result->_urp = urp;
     auto& objects = *result->_objects;
-    const auto define = [&](Program& program, const radray::GraphicsPsoKey& key) {
+    const auto define = [&](Program& program, const RhiGraphicsKey& key) {
         program.Key = key;
         // URP normally submits packed section meshes. Resolve compatibility
         // vertex formats and OIT variants only when a draw actually uses them.
@@ -174,7 +174,7 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
         const auto* pass = terrain.Find(mode, 1);
         const auto variant = pass ? pass->FindVariant(stage <= Translucent ? kSurfaces[stage] : "Default") : std::nullopt;
         if (!variant) return false;
-        auto& asset = *pass->Shader.Get();
+        auto& asset = *pass->Shader;
         const auto iface = asset.GetVariantInterface(*variant);
         auto layout = library.Layout(*pass, *variant).Release();
         if (!iface || !layout || !iface->ActivePushConstants.empty() || iface->Stages != radray::gpu::ShaderStage::Graphics) return false;
@@ -198,7 +198,7 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
         auto key = TerrainRasterState(stage);
         if (urp && stage <= Translucent) key.ColorTargets.front().Format = radray::gpu::TextureFormat::RGBA16_FLOAT;
         if (!pass->State.Apply(key.Primitive, key.DepthStencil, key.ColorTargets)) return false;
-        key.Shader = pass->Shader.GetHandle();
+        key.Shader = pass->Shader.get();
         key.Variant = *variant;
         key.ExplicitLayout = std::move(layout);
         key.VertexLayouts = {{0, 28, radray::gpu::VertexStepMode::Vertex}, {1, 16, radray::gpu::VertexStepMode::Instance}};
@@ -214,7 +214,7 @@ bool MeshPassResources::Create(radray::gpu::Device& device, SrpShaderLibrary& li
                 if (!localGroups[i].Layout) return false;
                 localGroups[i].Bindings = groups[i].Bindings;
             }
-            objects.Regular[stage].PixelLocal = radray::PixelLocalShaderVariant{pass->PixelLocalShader.GetHandle(), *variant, std::move(local)};
+            objects.Regular[stage].PixelLocal = RhiComputeKey{pass->PixelLocalShader.get(), *variant, std::move(local)};
         }
         if (!define(objects.Regular[stage], key)) return false;
         if (stage == Solid || stage == Cutout) {

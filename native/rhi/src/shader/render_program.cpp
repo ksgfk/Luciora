@@ -9,8 +9,8 @@
 
 namespace luciora {
 // IDs are compact within each family. Match the captured family to its world pass once by reflected name.
-bool RasterProgram::MapWorldBindings(const radray::ShaderAsset& source, const radray::ShaderAsset& target,
-                                     const radray::shader::ShaderVariantTargetInterfaceDesc& iface) {
+bool RasterProgram::MapWorldBindings(const RhiShaderProgram& source, const RhiShaderProgram& target,
+                                     const RhiInterface& iface) {
     auto& remap = _worldSlots.emplace();
     for (const auto& group : source.GetLayoutDesc().Groups) {
         if (group.GroupSlot >= remap.size()) return false;
@@ -97,7 +97,7 @@ bool RasterProgram::BindTexture(FrameParameterBindings& groups, radray::RDGPrepa
             RADRAY_ERR_LOG("Sampling view dimension is incompatible with the texture");
             return false;
         }
-        const bool diffuse = std::ranges::find(DiffuseTextures, radray::shader::ShaderBindingReference{group, slot}) != DiffuseTextures.end();
+        const bool diffuse = std::ranges::find(DiffuseTextures, RhiBindingRef{group, slot}) != DiffuseTextures.end();
         auto* view = GetSamplingView(ctx, texture, handle, sampling, (dimension & 1u) != 0, diffuse);
         if (!view) return false;
         groups.Group(group).push_back({slot, 0, view});

@@ -1,0 +1,24 @@
+set(LuisaCompiler_CONFIGURATION "@CMAKE_BUILD_TYPE@")
+set(LuisaCompiler_SHARED "@shared@")
+foreach(_target IN ITEMS @shared@ @archives@)
+    set_target_properties(LuisaCompiler::${_target} PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${_sdk}/include"
+        INTERFACE_COMPILE_FEATURES cxx_std_20)
+endforeach()
+set_property(TARGET LuisaCompiler::luisa-compute-core PROPERTY INTERFACE_COMPILE_DEFINITIONS
+    "$<TARGET_PROPERTY:luisa-compute-core,INTERFACE_COMPILE_DEFINITIONS>")
+foreach(_target IN ITEMS luisa-compute-ast luisa-compute-ext-dxil-builder)
+    target_link_libraries(LuisaCompiler::${_target} INTERFACE LuisaCompiler::luisa-compute-core)
+endforeach()
+foreach(_target IN ITEMS luisa-compute-runtime luisa-compute-xir)
+    target_link_libraries(LuisaCompiler::${_target} INTERFACE LuisaCompiler::luisa-compute-ast)
+endforeach()
+target_link_libraries(LuisaCompiler::luisa-compute-dsl INTERFACE LuisaCompiler::luisa-compute-runtime)
+# The vstl object library is incorporated into luisa-runtime by upstream.
+add_library(LuisaCompiler::luisa-compute-vstl INTERFACE IMPORTED)
+target_link_libraries(LuisaCompiler::luisa-compute-vstl INTERFACE LuisaCompiler::luisa-compute-runtime)
+target_link_libraries(LuisaCompiler::glslang INTERFACE LuisaCompiler::luisa-compute-vstl)
+target_compile_definitions(LuisaCompiler::glslang INTERFACE LUISA_VSTL)
+add_library(LuisaCompiler::SPIRV-Tools ALIAS LuisaCompiler::SPIRV-Tools-static)
+target_link_libraries(LuisaCompiler::SPIRV-Tools-opt INTERFACE LuisaCompiler::SPIRV-Tools-static)
+unset(_sdk)

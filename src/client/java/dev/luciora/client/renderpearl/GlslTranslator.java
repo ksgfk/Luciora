@@ -6,21 +6,16 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import dev.luciora.client.rhi.NativeEnvironment;
-import dev.luciora.client.rhi.NativeShaderPack;
-import dev.luciora.client.rhi.SrpShaderInterface;
+import dev.luciora.client.rhi.NativeProgram;
+import dev.luciora.client.rhi.ProgramInterface;
 import dev.luciora.client.renderpearl.ShaderVariantRoutes.Uniform;
 import dev.luciora.client.renderpearl.spirv.SpirvPipelineTransformer;
-import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import org.lwjgl.system.MemoryStack;
-import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.util.shaderc.Shaderc;
-import org.lwjgl.util.spvc.Spv;
-import org.lwjgl.util.spvc.Spvc;
 
 final class GlslTranslator {
     static final String MODE = "luciora:immediate";
@@ -29,7 +24,7 @@ final class GlslTranslator {
     static final String VARIANT = "Default";
     static final String LOGICAL_DRAW = "LcTerrainDraw";
     record Interface(Map<Integer, String> attributes, Map<String, Uniform> uniforms, boolean vertexBase, boolean instanceBase, int pushBytes, boolean resident, Map<Integer, String> residentAttributes, Map<String, Uniform> residentUniforms) {
-        LucioraPrograms.Program program(String shader, NativeShaderPack pack, NativeEnvironment.Backend backend, String mode, long mask) {
+        LucioraPrograms.Program program(String shader, NativeProgram pack, NativeEnvironment.Backend backend, String mode, long mask) {
             var iface = pack.shaderInterface(shader, mode, mask, VARIANT, backend);
             var names = attributes;
             var resources = uniforms;
@@ -37,7 +32,7 @@ final class GlslTranslator {
                 names = residentAttributes;
                 resources = residentUniforms;
                 var bindings = iface.bindings().stream().filter(b -> !b.name().equals("LcTerrainParams") && !b.name().equals("LcOriginalQuads") && !b.name().equals("LcPackedTerrain")).toList();
-                iface = new SrpShaderInterface(iface.stages(), iface.vertices(), bindings, iface.constants(), iface.d3d12DrawBases());
+                iface = new ProgramInterface(iface.stages(), iface.vertices(), bindings, iface.constants(), iface.d3d12DrawBases());
                 if (vertexBase || instanceBase) {
                     names = new HashMap<>(names);
                     if (names.put(6, LOGICAL_DRAW) != null)
@@ -51,8 +46,7 @@ final class GlslTranslator {
                                                new LucioraPrograms.MaterialPass(shader, mode, mask));
         }
     }
-    record Sources(String hlsl, byte[] vertex, byte[] fragment, byte[] pixelLocalFragment) {}
-    record Result(Sources ordinary, Sources resident, Interface hints) {}
+    record Result(SpirvPipelineTransformer.Program ordinary, SpirvPipelineTransformer.Program resident, Interface hints) {}
 
     static List<SpirvPipelineTransformer.Attribute> pointLayout(RenderPipeline pipeline) {
         var result = new ArrayList<SpirvPipelineTransformer.Attribute>();
@@ -93,7 +87,7 @@ final class GlslTranslator {
         var companion = adapted != null ? SpirvPipelineTransformer.transform(compile(adapted, "instances", true),
                 fs, texels, layout, false, false, false) : terrain
                 ? SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, true, false) : null;
-        return new Result(sources(main), resident ? sources(companion) : null,
+        return new Result(main, companion,
             new Interface(new TreeMap<>(main.attributes()), uniforms(main, indices), resident && companion.vertexIndex(),
                           resident && companion.instanceIndex(), main.pushBytes(), resident,
                           resident ? new TreeMap<>(companion.attributes()) : Map.of(), resident ? uniforms(companion, indices) : Map.of()));
@@ -127,61 +121,5 @@ final class GlslTranslator {
             if (compiler != 0)
                 Shaderc.shaderc_compiler_release(compiler);
         }
-    }
-    private static void check(long context, int result) {
-        if (result != Spvc.SPVC_SUCCESS)
-            throw new IllegalArgumentException("SPIRV-Cross " + result +
-                                               (context == 0 ? "" : " " + Spvc.spvc_context_get_last_error_string(context)));
-    }
-    static String hlsl(SpirvPipelineTransformer.Stage stage, boolean vertex) {
-        long context = 0;
-        var buffer = MemoryUtil.memAlloc(Math.max(stage.d3d().length, stage.vulkan().length)).order(ByteOrder.LITTLE_ENDIAN);
-        try (var stack = MemoryStack.stackPush()) {
-            var out = stack.callocPointer(1);
-            check(0, Spvc.spvc_context_create(out));
-            context = out.get(0);
-            var vk = buffer.put(stage.vulkan()).flip().asIntBuffer();
-            check(context, Spvc.spvc_context_parse_spirv(context, vk, vk.remaining(), out));
-            var words = buffer.clear().put(stage.d3d()).flip().asIntBuffer();
-            check(context, Spvc.spvc_context_parse_spirv(context, words, words.remaining(), out));
-            check(context,
-                  Spvc.spvc_context_create_compiler(context, Spvc.SPVC_BACKEND_HLSL, out.get(0), Spvc.SPVC_CAPTURE_MODE_TAKE_OWNERSHIP, out));
-            long cross = out.get(0);
-            check(context, Spvc.spvc_compiler_create_compiler_options(cross, out));
-            long options = out.get(0);
-            check(context, Spvc.spvc_compiler_options_set_uint(options, Spvc.SPVC_COMPILER_OPTION_HLSL_SHADER_MODEL, 60));
-            check(context, Spvc.spvc_compiler_options_set_bool(options, Spvc.SPVC_COMPILER_OPTION_HLSL_USE_ENTRY_POINT_NAME, true));
-            check(context, Spvc.spvc_compiler_install_compiler_options(cross, options));
-            String entry = vertex ? "VSMain" : "PSMain";
-            check(context, Spvc.spvc_compiler_rename_entry_point(cross, entry, "LcMain",
-                                                                 vertex ? Spv.SpvExecutionModelVertex : Spv.SpvExecutionModelFragment));
-            check(context, Spvc.spvc_compiler_compile(cross, out));
-            return MemoryUtil.memUTF8(out.get(0));
-        } finally {
-            if (context != 0)
-                Spvc.spvc_context_destroy(context);
-            MemoryUtil.memFree(buffer);
-        }
-    }
-    private static String entrySource(SpirvPipelineTransformer.Stage stage, boolean vertex) {
-        String scope = vertex ? "LcVS" : "LcFS";
-        String result = stage.output() ? "SPIRV_Cross_Output" : "void";
-        String arg = stage.input() ? "SPIRV_Cross_Input input" : "";
-        String stub =
-            (stage.input() ? "struct SPIRV_Cross_Input { " + (vertex ? "uint value : SV_VertexID" : "float4 value : SV_Position") + "; };\n"
-                           : "") +
-            (stage.output() ? "struct SPIRV_Cross_Output { float4 value : " + (vertex ? "SV_Position" : "SV_Target0") + "; };\n" : "") + result +
-            " LcMain(" + arg + ") { " + (stage.output() ? "return (SPIRV_Cross_Output)0;" : "") + " }\n";
-        // Keep resources at global scope. DXC preserves namespace qualifiers in reflection.
-        return "#define LcMain " + scope + "Main\n#define SPIRV_Cross_Input " + scope + "Input\n#define SPIRV_Cross_Output " + scope +
-            "Output\n#if __SHADER_TARGET_STAGE == __SHADER_STAGE_" + (vertex ? "VERTEX" : "PIXEL") + "\n" +
-            hlsl(stage, vertex) + "\n#else\n" + stub + "#endif\n[shader(\"" + (vertex ? "vertex" : "pixel") + "\")] " +
-            result + " " + (vertex ? "VSMain" : "PSMain") + "(" + arg + ") { " +
-            (stage.output() ? "return " : "") + "LcMain(" + (stage.input() ? "input" : "") +
-            "); }\n#undef LcMain\n#undef SPIRV_Cross_Input\n#undef SPIRV_Cross_Output\n";
-    }
-    private static Sources sources(SpirvPipelineTransformer.Program p) {
-        String source = entrySource(p.vertex(), true) + entrySource(p.fragment(), false);
-        return new Sources(source, p.vertex().vulkan(), p.fragment().vulkan(), p.pixelLocalFragment());
     }
 }

@@ -5,7 +5,7 @@
 #include <radray/nullable.h>
 #include <radray/types.h>
 #include <luciora/shader/render_program.h>
-#include <luciora/shader/srp_shader_library.h>
+#include <luciora/shader/rhi_pipeline_library.h>
 #include <luciora/abi/resource_handles.h>
 
 namespace luciora {
@@ -21,7 +21,7 @@ public:
     static radray::unique_ptr<ImmediatePipeline> Create(
         radray::gpu::Device& device,
         const luciora_gpu_pipeline_desc& desc,
-        SrpShaderLibrary& library);
+        RhiPipelineLibrary& library);
 
     bool Accepts(const RasterPassTargets& targets) const noexcept;
     ImmediatePipeline* SelectVanillaPass(luciora_gpu_world_draw_origin origin);
@@ -43,7 +43,7 @@ public:
     RasterProgram* Program{};
 
 private:
-    SrpShaderLibrary* _library{};
+    RhiPipelineLibrary* _library{};
     const SrpPassStateTemplate* _state{};
     ImmediatePipeline* SelectWorldPass(std::string_view mode, bool remap);
     uint64_t _material{}, _mask{};
@@ -64,7 +64,7 @@ private:
     uint64_t _worldRevision{};
     radray::InlineVector<CachedState, 2> _worldStates;
     radray::InlineVector<CachedState, 2> _states;
-    radray::GraphicsPsoKey _materialKey;
+    RhiGraphicsKey _materialKey;
 };
 }  // namespace luciora
 

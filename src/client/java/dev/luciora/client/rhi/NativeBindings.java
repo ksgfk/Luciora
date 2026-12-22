@@ -26,7 +26,7 @@ final class NativeBindings {
     long shaderToolchain;
     private final MethodHandle query;
     private final MethodHandle initEnvironment;
-    final MethodHandle inspectShaderPack, queryShaderInterface, compileShaderPack, replaceShaderPacks, registerMaterial, destroyMaterial;
+    final MethodHandle inspectProgram, queryShaderInterface, compileProgram, releaseProgram, replaceShaderPacks, registerMaterial, destroyMaterial;
     final MethodHandle setActiveWorldRenderer, configureWorldRenderer, setHdrConfig, getDisplayStatus;
     private final MethodHandle destroyEnvironment;
     private final MethodHandle create;
@@ -51,11 +51,12 @@ final class NativeBindings {
         query = bind.apply("luciora_gpu_query_abi", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         initEnvironment = bind.apply("luciora_gpu_init_env",
                                      FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
-        inspectShaderPack = bind.apply("luciora_gpu_inspect_shader_pack", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+        inspectProgram = bind.apply("luciora_gpu_inspect_program", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
             ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         queryShaderInterface = bind.apply("luciora_gpu_query_shader_interface", signature(1));
-        compileShaderPack = bind.apply("luciora_gpu_compile_shader_pack", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
-        replaceShaderPacks = bind.apply("luciora_gpu_replace_shader_packs",
+        compileProgram = bind.apply("luciora_gpu_compile_program", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        releaseProgram = bind.apply("luciora_gpu_release_program", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+        replaceShaderPacks = bind.apply("luciora_gpu_replace_programs",
                                         FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         registerMaterial = bind.apply("luciora_gpu_register_material", signature(3));
         setHdrConfig = bind.apply("luciora_gpu_set_hdr_config", signature(2));
@@ -130,13 +131,12 @@ final class NativeBindings {
         }
     }
 
-    void initEnvironment(NativeEnvironment.Backend backend, boolean validation, boolean singleThread, String compilerPath) {
+    void initEnvironment(NativeEnvironment.Backend backend, boolean validation, boolean singleThread) {
         try (Arena scratch = Arena.ofConfined()) {
-            MemorySegment desc = scratch.allocate(24, 8);
-            desc.set(ValueLayout.JAVA_INT, 0, 24);
+            MemorySegment desc = scratch.allocate(12, 4);
+            desc.set(ValueLayout.JAVA_INT, 0, 12);
             desc.set(ValueLayout.JAVA_INT, 4, backend.nativeValue());
             desc.set(ValueLayout.JAVA_INT, 8, (validation ? 1 : 0) | (singleThread ? 2 : 0));
-            desc.set(ValueLayout.ADDRESS, 16, scratch.allocateFrom(compilerPath));
             int status = (int)initEnvironment.invokeExact(desc);
             checkStatus("luciora_gpu_init_env", status);
         } catch (RuntimeException | Error failure) {

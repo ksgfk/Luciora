@@ -23,8 +23,8 @@
 #include <luciora/build_info.h>
 #include <luciora/abi/device_info.h>
 #include <luciora/abi/exception.h>
-#include <luciora/shader/lazy_shader_compiler.h>
-#include <luciora/shader/shader_pack_compiler.h>
+#include <luciora/shader/rhi_program.h>
+#include <cstdlib>
 #include <luciora/session/renderer.h>
 #include <luciora/session/renderer_frontend.h>
 
@@ -70,11 +70,9 @@ static_assert(sizeof(LUCIORA_RADRAY_REVISION) <= sizeof(luciora_gpu_abi_info::ra
 static_assert(sizeof(LUCIORA_CONFIGURATION) <= sizeof(luciora_gpu_abi_info::configuration));
 static_assert(sizeof(LUCIORA_TOOLCHAIN) <= sizeof(luciora_gpu_abi_info::toolchain));
 static_assert(sizeof(luciora_gpu_pipeline_desc) == 96 && offsetof(luciora_gpu_pipeline_desc, material) == 56 && offsetof(luciora_gpu_pipeline_desc, pass_layout) == 88);
-static_assert(sizeof(luciora_gpu_env_desc) == 24 && alignof(luciora_gpu_env_desc) == 8);
-static_assert(offsetof(luciora_gpu_env_desc, compiler_worker_path) == 16);
-static_assert(sizeof(luciora_gpu_shader_pack_compile_desc) == 48 && offsetof(luciora_gpu_shader_pack_compile_desc, output_path) == 40);
-static_assert(sizeof(luciora_gpu_shader_source) == 24);
-static_assert(sizeof(luciora_gpu_shader_pack_bytes) == 16);
+static_assert(sizeof(luciora_gpu_env_desc) == 12);
+static_assert(sizeof(luciora_gpu_program_desc) == 48 && offsetof(luciora_gpu_program_desc, output) == 32);
+static_assert(sizeof(luciora_gpu_program_bytes) == 16);
 static_assert(sizeof(luciora_gpu_runtime_desc) == 32);
 static_assert(alignof(luciora_gpu_runtime_desc) == 8);
 static_assert(!std::is_default_constructible_v<radray::DeviceContext>);
@@ -92,7 +90,7 @@ static_assert(sizeof(luciora_gpu_device_info) == 600 && offsetof(luciora_gpu_dev
               offsetof(luciora_gpu_device_info, timestamp_period_ns) == 584 && offsetof(luciora_gpu_device_info, name) == 40 && offsetof(luciora_gpu_device_info, driver) == 360);
 static_assert(sizeof(luciora_gpu_texture_desc) == 32 && offsetof(luciora_gpu_texture_desc, array_layers) == 20);
 static_assert(sizeof(luciora_gpu_texture_upload_desc) == 56 && offsetof(luciora_gpu_texture_upload_desc, pixels) == 40 && offsetof(luciora_gpu_texture_upload_desc, byte_size) == 48 && offsetof(luciora_gpu_texture_upload_desc, texture) == 8);
-static_assert(sizeof(luciora_gpu_renderer_desc) == 24 && offsetof(luciora_gpu_renderer_desc, shader_pack) == 8 && offsetof(luciora_gpu_renderer_desc, shader_pack_size) == 16);
+static_assert(sizeof(luciora_gpu_renderer_desc) == 8);
 static_assert(sizeof(luciora_gpu_terrain_mesh_layout) == 72 && alignof(luciora_gpu_terrain_mesh_layout) == 8);
 static_assert(offsetof(luciora_gpu_terrain_mesh_layout, flags) == 28 && offsetof(luciora_gpu_terrain_mesh_layout, minimum) == 32 &&
               offsetof(luciora_gpu_terrain_mesh_layout, maximum) == 44 && offsetof(luciora_gpu_terrain_mesh_layout, original_quad_groups) == 56 &&
@@ -131,12 +129,10 @@ namespace {
 std::atomic_flag claimed = ATOMIC_FLAG_INIT;
 thread_local luciora::RenderChannel* frontend = nullptr;
 radray::unique_ptr<radray::Environment> environment;
-std::shared_mutex compilerLifetime;
-radray::unique_ptr<luciora::LazyShaderCompiler> shaderCompiler;
 std::mutex reflectionMutex;
 radray::vector<radray::byte> reflectionBytes;
-luciora::SrpShaderPack reflectionPack;
-radray::vector<uint32_t> reflectionOffsets;
+luciora::RhiPackage reflectionPack;
+
 luciora_gpu_runtime* activeRuntime = nullptr;
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables,fuchsia-statically-constructed-objects)
 
@@ -159,16 +155,15 @@ bool Owner(luciora_gpu_renderer* renderer) {
 
 // A hot pack may serve hundreds of queries. Never key this cache by a borrowed FFM address.
 bool ReflectPack(const void* data, uint64_t size) {
-    if (!data || !size || size > luciora::kShaderPackMaxSize) {
+    if (!data || !size || size > luciora::kProgramMaxSize) {
         RADRAY_ERR_LOG("Missing or oversized shader pack");
         return false;
     }
     const std::span bytes(static_cast<const radray::byte*>(data), size);
     if (size == reflectionBytes.size() && std::memcmp(data, reflectionBytes.data(), size) == 0) return true;
-    if (!luciora::ReadSrpShaderPack(bytes, reflectionPack, &reflectionOffsets)) return false;
-    // Queries use offsets into the caller's pack. The decoded bytecode
-    // would duplicate the immutable comparison buffer for every stage.
-    decltype(reflectionPack.Bytecode){}.swap(reflectionPack.Bytecode);
+    luciora::RhiPackage candidate;
+    if (!luciora::ReadProgram(bytes, candidate)) return false;
+    reflectionPack = std::move(candidate);
     reflectionBytes.assign(bytes.begin(), bytes.end());
     return true;
 }
@@ -207,7 +202,7 @@ luciora_status luciora_gpu_query_abi(luciora_gpu_abi_info* info, uint32_t capaci
         *info = {};
         info->struct_size = sizeof(luciora_gpu_abi_info);
         info->abi_version = luciora_gpu_get_abi_version();
-        info->shader_toolchain = radray::shader::kShaderToolchainIdentity;
+        info->shader_toolchain = LUCIORA_COMPILER_ID;
         info->pointer_size = sizeof(void*);
         info->flags = 4u | (LUCIORA_STATIC_CRT << 1) | LUCIORA_RADRAY_DIRTY;
         std::memcpy(info->build_id, LUCIORA_BUILD_ID, sizeof(LUCIORA_BUILD_ID));
@@ -251,8 +246,6 @@ luciora_status luciora_gpu_init_env(const luciora_gpu_env_desc* desc) noexcept {
         auto stopFailedProfiler = radray::MakeScopeGuard([]() noexcept {
             if (!frontend) radray::ShutdownProfiler();
         });
-        auto compiler = luciora::LazyShaderCompiler::Create(desc->compiler_worker_path ? desc->compiler_worker_path : "");
-        if (!compiler) return false;
         auto session = luciora::RenderChannel::Create((desc->flags & LUCIORA_GPU_ENV_SINGLE_THREAD) != 0);
         if (!session) return false;
         const bool started = session->Barrier([&] {
@@ -263,16 +256,14 @@ luciora_status luciora_gpu_init_env(const luciora_gpu_env_desc* desc) noexcept {
             return static_cast<bool>(environment);
         });
         if (started) {
-            std::unique_lock lock(compilerLifetime);
-            shaderCompiler = std::move(compiler);
             frontend = session.release();
         }
         return started;
     });
 }
 
-luciora_status luciora_gpu_inspect_shader_pack(const void* data, uint64_t size, char* ids, uint32_t capacity, uint32_t* bytes, uint32_t* count) noexcept {
-    return Invoke("luciora_gpu_inspect_shader_pack", [&] {
+luciora_status luciora_gpu_inspect_program(const void* data, uint64_t size, char* ids, uint32_t capacity, uint32_t* bytes, uint32_t* count) noexcept {
+    return Invoke("luciora_gpu_inspect_program", [&] {
         if (!bytes || !count || (capacity && !ids)) {
             RADRAY_ERR_LOG("Invalid shader ID output buffers");
             return false;
@@ -303,24 +294,28 @@ luciora_status luciora_gpu_query_shader_interface(luciora_gpu_shader_interface_q
             return false;
         }
         std::lock_guard lock(reflectionMutex);
-        if (!ReflectPack(q->pack_data, q->pack_size)) return false;
+        const bool builtin = !q->program_data && !q->program_size;
+        if (builtin) {
+            bool d3d = q->backend == LUCIORA_GPU_BACKEND_D3D12;
+            if (!reflectionBytes.empty() || reflectionPack.Families.empty() || reflectionPack.Families.front().D3D12 != d3d) {
+                if (!luciora::CreateBuiltins(d3d, reflectionPack)) return false;
+                reflectionBytes.clear();
+            }
+        } else if (!ReflectPack(q->program_data, q->program_size))
+            return false;
         q->flags = q->stage_mask = q->vertex_count = q->binding_count = q->push_count = q->name_bytes = 0;
         q->pixel_local_offset = q->pixel_local_word_count = 0;
         const bool dx = q->backend == LUCIORA_GPU_BACKEND_D3D12;
         for (const auto& shader : reflectionPack.Shaders) {
             if (shader.Id != q->shader_id) continue;
-            const auto tag = shader.Tags.find("luciora:draw_bases");
-            if (dx && tag != shader.Tags.end() && tag->second == "d3d12") q->flags = 2;
             for (const auto& pass : shader.Passes) {
                 if (pass.LightMode != q->light_mode || pass.KeywordMask != q->keyword_mask) continue;
                 const auto& family = reflectionPack.Families[pass.Family];
-                for (const auto& variant : family.Variants) {
-                    if (variant.Name != q->variant) continue;
-                    const auto& lane = dx ? variant.DXIL : variant.SPIRV;
-                    if (!lane) break;
-                    const auto index = uint32_t(&variant - family.Variants.data());
-                    if (const auto* stage = reflectionPack.PixelLocalFragment(pass, index)) {
-                        const auto offset = reflectionOffsets[stage->Bytecode];
+                if (family.D3D12 == dx && std::string_view(q->variant) == "Default") {
+                    if (family.UsesD3D12DrawBases) q->flags = 2;
+                    const auto* lane = &family.Interface;
+                    if (const auto* stage = reflectionPack.PixelLocalFragment(pass, 0)) {
+                        const auto offset = stage->Offset;
                         const auto size = stage->ByteSize;
                         if (offset % alignof(uint32_t) || size % sizeof(uint32_t)) {
                             RADRAY_ERR_LOG("Invalid pixel-local SPIR-V word range");
@@ -334,7 +329,7 @@ luciora_status luciora_gpu_query_shader_interface(luciora_gpu_shader_interface_q
                     q->binding_count = uint32_t(lane->ActiveBindings.size());
                     q->push_count = uint32_t(lane->ActivePushConstants.size());
                     const auto& layout = family.SharedLayout;
-                    radray::vector<const radray::shader::ShaderBindingDesc*> bindings;
+                    radray::vector<const luciora::RhiBindingEntry*> bindings;
                     for (const auto& v : lane->VertexInputs) q->name_bytes += uint32_t(v.Semantic.size() + 1);
                     for (const auto& ref : lane->ActiveBindings) {
                         for (const auto& group : layout.Groups) {
@@ -363,7 +358,7 @@ luciora_status luciora_gpu_query_shader_interface(luciora_gpu_shader_interface_q
                     };
                     for (uint32_t i = 0; i < q->vertex_count; ++i) {
                         const auto& v = lane->VertexInputs[i];
-                        q->vertices[i] = {copy(v.Semantic), uint32_t(v.Semantic.size()), v.SemanticIndex, uint32_t(v.ComponentKind) - 1, v.ComponentCount};
+                        q->vertices[i] = {copy(v.Semantic), uint32_t(v.Semantic.size()), v.SemanticIndex, uint32_t(v.ComponentKind), v.ComponentCount};
                     }
                     for (uint32_t i = 0; i < q->binding_count; ++i) {
                         const auto& b = *bindings[i];
@@ -385,56 +380,42 @@ luciora_status luciora_gpu_query_shader_interface(luciora_gpu_shader_interface_q
     });
 }
 
-luciora_status luciora_gpu_compile_shader_pack(const luciora_gpu_shader_pack_compile_desc* desc) noexcept {
-    return Invoke("luciora_gpu_compile_shader_pack", [&] {
-        if (!desc || desc->struct_size != sizeof(*desc) || desc->reserved || !desc->descriptor_json ||
-            !desc->source_count || !desc->sources || (desc->include_count && !desc->include_dirs) || !desc->output_path) {
-            RADRAY_ERR_LOG("Invalid shader pack compilation descriptor");
+luciora_status luciora_gpu_compile_program(luciora_gpu_program_desc* desc) noexcept {
+    return Invoke("luciora_gpu_compile_program", [&] {
+        if (!desc || desc->struct_size != sizeof(*desc) || !desc->shader_id || !desc->stages || desc->pair_count < 1 || desc->pair_count > 2 || desc->reserved ||
+            desc->output.data || desc->output.size || (desc->backend != LUCIORA_GPU_BACKEND_D3D12 && desc->backend != LUCIORA_GPU_BACKEND_VULKAN)) {
+            RADRAY_ERR_LOG("Invalid program descriptor");
             return false;
         }
-        std::shared_lock lock(compilerLifetime);
-        if (!shaderCompiler) {
-            RADRAY_ERR_LOG("Cannot compile a shader pack without an active environment");
-            return false;
-        }
-        auto outputName = radray::Utf8ToPath(desc->output_path);
-        if (!outputName || !outputName->is_absolute()) {
-            RADRAY_ERR_LOG("Shader pack output path must be absolute UTF-8");
-            return false;
-        }
-        radray::vector<luciora::ShaderSourceInput> sources;
-        radray::set<std::string_view> names;
-        for (const auto& src : std::span{desc->sources, desc->source_count}) {
-            if (!src.logical_name || !radray::shader::IsLogicalSourceName(src.logical_name) || !names.insert(src.logical_name).second ||
-                !src.data || !src.size || src.size > luciora::kShaderPackMaxSize) {
-                RADRAY_ERR_LOG("Invalid HLSL source input");
+        std::array<std::vector<uint32_t>, 6> storage;
+        std::array<luciora::ProgramInput, 2> pairs;
+        for (size_t k = 0; k < desc->pair_count * 3u; k++) {
+            auto range = desc->stages[k];
+            if (range.size > 16777216 || range.size % 4 || (!range.data && range.size) || (!range.size && k % 3 != 2)) {
+                RADRAY_ERR_LOG("Invalid SPIR-V stage range");
                 return false;
             }
-            sources.push_back({src.logical_name, std::as_bytes(std::span{src.data, size_t(src.size)})});
+            storage[k].resize(range.size / 4);
+            if (range.size) std::memcpy(storage[k].data(), range.data, range.size);
+            if (k % 3 == 2) pairs[k / 3] = {storage[k - 2], storage[k - 1], storage[k]};
         }
-        radray::vector<std::filesystem::path> includes;
-        for (auto dir : std::span{desc->include_dirs, desc->include_count}) {
-            auto path = dir ? radray::Utf8ToPath(dir) : std::nullopt;
-            if (!path || !path->is_absolute()) {
-                RADRAY_ERR_LOG("Shader include path must be absolute UTF-8");
-                return false;
-            }
-            includes.push_back(std::move(*path));
-        }
-        const std::string_view descriptor{desc->descriptor_json};
         radray::vector<radray::byte> bytes;
-        const auto* client = shaderCompiler->Get();
-        if (!client) {
-            RADRAY_ERR_LOG("Staged shader compiler is unavailable");
+        if (!luciora::CompileProgram(desc->shader_id, desc->backend == LUCIORA_GPU_BACKEND_D3D12, {pairs.data(), desc->pair_count}, bytes)) return false;
+        auto* buffer = std::malloc(bytes.size());
+        if (!buffer) {
+            RADRAY_ERR_LOG("Cannot allocate program bytes");
             return false;
         }
-        if (!luciora::CompileShaderPack(*client, {{&descriptor, 1}, sources, includes, {}}, bytes)) return false;
-        if (!radray::WriteBinaryFile(*outputName, bytes)) {
-            RADRAY_ERR_LOG("Cannot write compiled shader pack");
-            return false;
-        }
+        std::memcpy(buffer, bytes.data(), bytes.size());
+        desc->output = {buffer, bytes.size()};
         return true;
     });
+}
+void luciora_gpu_release_program(luciora_gpu_program_bytes* output) noexcept {
+    if (output) {
+        std::free(const_cast<void*>(output->data));
+        *output = {};
+    }
 }
 
 luciora_status luciora_gpu_destroy_env(void) noexcept {
@@ -450,12 +431,9 @@ luciora_status luciora_gpu_destroy_env(void) noexcept {
         }
         radray::unique_ptr<luciora::RenderChannel> session(std::exchange(frontend, nullptr));
         {
-            std::unique_lock lock(compilerLifetime);
-            shaderCompiler.reset();
             std::lock_guard guard(reflectionMutex);
             reflectionBytes = {};
             reflectionPack = {};
-            reflectionOffsets = {};
         }
         session->Barrier([] {
             RADRAY_PROFILE_SCOPE_N("Luciora.Environment.Destroy");
@@ -530,8 +508,7 @@ luciora_status luciora_gpu_create_renderer(luciora_gpu_runtime* runtime, const l
     auto* session = frontend;
     return Barrier("luciora_gpu_create_renderer", [&] {
         if (!runtime || runtime != activeRuntime || !environment || runtime->Renderer ||
-            !desc || desc->struct_size != sizeof(*desc) || !desc->shader_pack || !desc->shader_pack_size ||
-            desc->shader_pack_size > luciora::kShaderPackMaxSize || !output) {
+            !desc || desc->struct_size != sizeof(*desc) || !output) {
             RADRAY_ERR_LOG("Invalid renderer descriptor or owner/shader pack");
             return false;
         }
@@ -540,14 +517,11 @@ luciora_status luciora_gpu_create_renderer(luciora_gpu_runtime* runtime, const l
             return false;
         }
         auto owned = radray::unique_ptr<luciora_gpu_renderer>(new luciora_gpu_renderer{runtime, {}, {}, false});
-        const std::span shaders{static_cast<const radray::byte*>(desc->shader_pack), size_t(desc->shader_pack_size)};
-        auto defaults = radray::make_shared<luciora::SrpPackSource>();
-        if (!luciora::ReadSrpShaderPack(shaders, defaults->Pack)) return false;
-        defaults->Digest = luciora::PackDigest(shaders);
+        auto defaults = radray::make_shared<luciora::ProgramSource>();
+        if (!luciora::CreateBuiltins(runtime->Runtime.Context->GetDevice().GetBackend() == radray::gpu::GpuBackend::D3D12, defaults->Pack)) return false;
         if (!luciora::Renderer::Create(*runtime->Runtime.Context, defaults, desc->flags, owned->Renderer)) return false;
         owned->Frames = radray::make_unique<luciora::RendererFrontend>(owned.get(), *session, *owned->Renderer, defaults);
-        const luciora_gpu_shader_pack_bytes pack{desc->shader_pack, desc->shader_pack_size};
-        if (!owned->Frames->Resources.ReplaceShaderPacks({&pack, 1})) return false;
+        if (!owned->Frames->Resources.ReplaceShaderPacks({})) return false;
         owned->Wireframe = owned->Renderer->SupportsWireframe();
         runtime->Renderer = owned.release();
         *output = runtime->Renderer;
@@ -599,8 +573,8 @@ luciora_status luciora_gpu_detach_surface(luciora_gpu_renderer* renderer) noexce
     });
 }
 
-luciora_status luciora_gpu_replace_shader_packs(luciora_gpu_renderer* renderer, const luciora_gpu_shader_pack_bytes* packs, uint32_t count) noexcept {
-    return Barrier("luciora_gpu_replace_shader_packs", [&] {
+luciora_status luciora_gpu_replace_programs(luciora_gpu_renderer* renderer, const luciora_gpu_program_bytes* packs, uint32_t count) noexcept {
+    return Barrier("luciora_gpu_replace_programs", [&] {
         return Owner(renderer) && (!count || packs) && renderer->Frames->Resources.ReplaceShaderPacks({packs, count});
     });
 }

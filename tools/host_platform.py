@@ -28,7 +28,8 @@ class HostPlatform:
 
     @property
     def compiler_companions(self):
-        return ('dxcompiler.dll',) if self.windows else ('radray_shader_worker', 'libdxcompiler.so')
+        return tuple(self.shared_library_name('luisa-' + name) for name in
+                     ('core', 'ast', 'runtime', 'dsl', 'xir', 'ext-dxil-builder'))
 
     def crt(self, config):
         if self.windows:

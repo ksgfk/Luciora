@@ -61,7 +61,7 @@ def measure(args, spec, preset, run, source, mode):
         if manifest['configuration'] != 'Release' or manifest['profilerEnabled'] != bool(args.capture):
             raise ValueError('Expected a Release stage with profiling matched to --capture')
         identity.update(rhiBuildId=manifest['buildId'], revision=manifest['radrayCommit'],
-                        shaderPack=manifest['shaderPack'][0]['sha256'], control=manifest.get('auditControl', 'normal'))
+                        luisaCommit=manifest.get('luisaCommit'), control=manifest.get('auditControl', 'normal'))
         if identity['control'] != 'normal' and (not managed or source != 'sodium'):
             raise ValueError('Use the control stage only with --source sodium and M2')
         flags.extend(['-Dluciora.rhi=' + backend, '-Dluciora.rhi.dir=' + str(stage),

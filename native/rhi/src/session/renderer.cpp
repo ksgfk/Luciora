@@ -75,7 +75,7 @@ radray::DeviceContext& Renderer::Runtime() noexcept {
 
 bool Renderer::Create(
     radray::DeviceContext& device,
-    const radray::shared_ptr<SrpPackSource>& defaults,
+    const radray::shared_ptr<ProgramSource>& defaults,
     uint32_t flags,
     radray::unique_ptr<Renderer>& out) {
     RADRAY_PROFILE_SCOPE_N("Luciora.Renderer.Create");

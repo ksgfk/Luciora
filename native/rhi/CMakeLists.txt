@@ -15,8 +15,6 @@ if(WIN32 AND MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
     set(LUCIORA_STATIC_CRT 0)
     set(luciora_warnings /EHsc /W4 /wd4324 /permissive- $<$<CXX_COMPILER_ID:MSVC>:/Zc:preprocessor> /utf-8)
     set(platform_libraries dxgi user32)
-    set(dxc_library bin/dxcompiler.dll)
-    set(RADRAY_BUILD_SHADER_WORKER OFF)
     set(gradle_wrapper gradlew.bat)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         set(host_toolchain clang-cl)
@@ -38,8 +36,6 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(
     set(LUCIORA_STATIC_CRT 0)
     set(LUCIORA_CRT gnu)
     set(luciora_warnings -Wall -Wextra -Wpedantic)
-    set(dxc_library lib/libdxcompiler.so)
-    set(RADRAY_BUILD_SHADER_WORKER ON)
     set(gradle_wrapper gradlew)
     option(LUCIORA_ENABLE_X11 "Enable Xlib Vulkan WSI support" ON)
     option(LUCIORA_ENABLE_WAYLAND "Enable Wayland Vulkan WSI support" ON)
@@ -62,27 +58,52 @@ string(JSON LUCIORA_RADRAY_REVISION GET "${lock}" commit)
 set(LUCIORA_RADRAY_DIRTY 0)
 set(LUCIORA_RADRAY_DIRTY_JSON false)
 list(PREPEND CMAKE_PREFIX_PATH "${RADRAY_PREFIX}")
-find_package(RadRay CONFIG REQUIRED COMPONENTS runtime)
+find_package(RadRay CONFIG REQUIRED COMPONENTS gpu_impl)
+include(cmake/runtime.cmake)
+file(READ ../luisa.lock.json luisa_lock)
+string(JSON LUCIORA_LUISA_REVISION GET "${luisa_lock}" commit)
+find_package(LuisaCompiler CONFIG REQUIRED)
+if(NOT LuisaCompiler_REVISION STREQUAL LUCIORA_LUISA_REVISION OR NOT LuisaCompiler_CONFIGURATION STREQUAL CMAKE_BUILD_TYPE)
+    message(FATAL_ERROR "LuisaCompiler revision or build configuration mismatch")
+endif()
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+foreach(lib IN LISTS LuisaCompiler_SHARED)
+    get_target_property(path LuisaCompiler::${lib} IMPORTED_LOCATION)
+    configure_file("${path}" "${CMAKE_BINARY_DIR}/bin/" COPYONLY)
+endforeach()
+
 find_package(yyjson CONFIG REQUIRED)
 set(LUCIORA_TOOLCHAIN "${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}")
-file(GLOB_RECURSE identity_files CONFIGURE_DEPENDS include/*.h src/*.cpp cmake/* shaders/* tools/*.cpp)
+file(GLOB_RECURSE identity_files CONFIGURE_DEPENDS include/*.h src/*.cpp cmake/* ../luisa/*)
 list(APPEND identity_files "${CMAKE_CURRENT_LIST_FILE}" "${CMAKE_CURRENT_SOURCE_DIR}/../include/luciora/platform.h" "${CMAKE_CURRENT_SOURCE_DIR}/../include/luciora/bridge.h")
 list(SORT identity_files)
-set(identity "${LUCIORA_PLATFORM};${LUCIORA_ENABLE_X11};${LUCIORA_ENABLE_WAYLAND};${LUCIORA_RADRAY_REVISION};${radray_status};${CMAKE_BUILD_TYPE};${LUCIORA_TOOLCHAIN};${LUCIORA_CRT};${CMAKE_CXX_FLAGS};${CMAKE_CXX_FLAGS_DEBUG};${CMAKE_CXX_FLAGS_RELEASE};${LUCIORA_ENABLE_PROFILER}")
+set(identity "${LUCIORA_PLATFORM};${LUCIORA_ENABLE_X11};${LUCIORA_ENABLE_WAYLAND};${LUCIORA_RADRAY_REVISION};${LUCIORA_LUISA_REVISION};${CMAKE_BUILD_TYPE};${LUCIORA_TOOLCHAIN};${LUCIORA_CRT};${CMAKE_CXX_FLAGS};${CMAKE_CXX_FLAGS_DEBUG};${CMAKE_CXX_FLAGS_RELEASE};${LUCIORA_ENABLE_PROFILER}")
 foreach(source IN LISTS identity_files)
     file(SHA256 "${source}" source_hash)
     string(APPEND identity ";${source_hash}")
 endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${identity_files})
 string(SHA256 LUCIORA_BUILD_ID "${identity}")
-get_filename_component(dxc_name "${dxc_library}" NAME)
+string(SUBSTRING "${LUCIORA_BUILD_ID}" 0 16 compiler_id)
 configure_file(cmake/build_info.h.in generated/luciora/build_info.h @ONLY)
 configure_file(cmake/native-build.json.in bin/native-build.json @ONLY)
 
-configure_file("${RADRAY_DXC_ROOT}/${dxc_library}" "bin/${dxc_name}" COPYONLY)
-if(RADRAY_BUILD_SHADER_WORKER)
-    file(COPY "${RADRAY_PREFIX}/bin/${CMAKE_BUILD_TYPE}/radray_shader_worker" DESTINATION "${CMAKE_BINARY_DIR}/bin")
-endif()
+# Keep Luisa's EASTL, spdlog and bundled fmt definitions private.
+add_library(luciora_compiler STATIC
+    src/shader/dsl_rhi_intrinsics.cpp
+    src/shader/builtin_output_shaders.cpp
+    src/shader/builtin_terrain_shaders.cpp
+    src/shader/xir_rhi_compiler.cpp
+    src/shader/xir_spirv_emitter.cpp
+    src/shader/xir_dxil_emitter.cpp
+    src/shader/spirv_reflection.cpp
+    src/shader/spirv_dxil_translator.cpp)
+target_include_directories(luciora_compiler PUBLIC include ../include)
+target_compile_features(luciora_compiler PUBLIC cxx_std_20)
+target_link_libraries(luciora_compiler PRIVATE LuisaCompiler::luisa-compute-dsl LuisaCompiler::luisa-compute-xir
+    LuisaCompiler::luisa-compute-ext-dxil-builder LuisaCompiler::glslang LuisaCompiler::SPIRV-Tools-opt)
+target_compile_options(luciora_compiler PRIVATE ${luciora_warnings})
+set_target_properties(luciora_compiler PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
 add_library(luciora_base STATIC
     src/abi/device_info.cpp
@@ -91,7 +112,7 @@ add_library(luciora_base STATIC
     src/platform/native_surface.cpp
     src/platform/thread_sync.cpp
 )
-target_link_libraries(luciora_base PUBLIC RadRay::runtime RadRay::shader)
+target_link_libraries(luciora_base PUBLIC RadRay::runtime RadRay::gpu)
 add_library(luciora_graph STATIC
     src/graph/buffer_pool.cpp
     src/graph/frame_readbacks.cpp
@@ -107,13 +128,11 @@ target_link_libraries(luciora_graph PUBLIC luciora_base)
 add_library(luciora_shader STATIC
     src/shader/immediate_pipeline.cpp
     src/shader/pass_state.cpp
-    src/shader/lazy_shader_compiler.cpp
+    src/shader/rhi_program.cpp
     src/shader/render_program.cpp
-    src/shader/shader_pack_compiler.cpp
-    src/shader/srp_shader_library.cpp
-    src/shader/srp_shader_pack.cpp
+    src/shader/rhi_pipeline_library.cpp
 )
-target_link_libraries(luciora_shader PUBLIC luciora_graph)
+target_link_libraries(luciora_shader PUBLIC luciora_graph PRIVATE luciora_compiler)
 add_library(luciora_world STATIC
     src/geometry/geometry_pool.cpp
     src/geometry/mesh_pass.cpp
@@ -171,41 +190,33 @@ set_target_properties(lucioraruntime PROPERTIES
 )
 
 if(NOT WIN32)
-    set_target_properties(lucioraruntime PROPERTIES CXX_VISIBILITY_PRESET hidden C_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+    set_target_properties(lucioraruntime PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN" CXX_VISIBILITY_PRESET hidden C_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
     target_link_options(lucioraruntime PRIVATE "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/lucioraruntime.map")
     set_property(TARGET lucioraruntime APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/lucioraruntime.map")
 endif()
 set(wsi_definitions $<$<BOOL:${LUCIORA_ENABLE_X11}>:RADRAY_ENABLE_XLIB> $<$<BOOL:${LUCIORA_ENABLE_WAYLAND}>:RADRAY_ENABLE_WAYLAND>)
 set_property(SOURCE src/platform/native_surface.cpp APPEND PROPERTY COMPILE_DEFINITIONS ${wsi_definitions})
-add_executable(luciora_shader_pack ${shader_tool_exclude} tools/shader_pack.cpp src/shader/pass_state.cpp src/shader/srp_shader_pack.cpp src/shader/shader_pack_compiler.cpp src/abi/exception.cpp)
-target_include_directories(luciora_shader_pack PRIVATE include ../include)
-target_link_libraries(luciora_shader_pack PRIVATE RadRay::shader yyjson::yyjson)
-target_compile_features(luciora_shader_pack PRIVATE cxx_std_20)
-target_compile_options(luciora_shader_pack PRIVATE ${luciora_warnings})
-set_target_properties(luciora_shader_pack PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-
-file(GLOB_RECURSE shader_inputs CONFIGURE_DEPENDS shaders/*)
-set(pack "${CMAKE_BINARY_DIR}/bin/default.lcsp")
-add_custom_command(OUTPUT "${pack}"
-    COMMAND luciora_shader_pack --root "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
-        --include "${CMAKE_CURRENT_SOURCE_DIR}/shaders" --include "${RadRay_SHADERLIB_DIR}"
-        --descriptor "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/output.shader.json"
-        --descriptor "${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/terrain.shader.json"
-        --output "${pack}"
-    DEPENDS luciora_shader_pack "${CMAKE_BINARY_DIR}/bin/${dxc_name}" ${shader_inputs}
-    VERBATIM)
-add_custom_target(luciora_builtin ALL DEPENDS "${pack}")
-
 enable_testing()
 add_executable(luciora_gpu_abi tests/gpu_abi.c)
 target_compile_features(luciora_gpu_abi PRIVATE c_std_11)
 target_include_directories(luciora_gpu_abi PRIVATE include ../include)
 target_link_libraries(luciora_gpu_abi PRIVATE lucioraruntime)
 set_target_properties(luciora_gpu_abi PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-add_test(NAME gpu.abi COMMAND luciora_gpu_abi "${pack}")
+add_test(NAME gpu.abi COMMAND luciora_gpu_abi)
 
 add_executable(luciora_visible_scene tests/visible_scene_test.cpp src/world/visible_scene.cpp)
 target_compile_features(luciora_visible_scene PRIVATE cxx_std_20)
 target_include_directories(luciora_visible_scene PRIVATE include ../include)
 target_compile_options(luciora_visible_scene PRIVATE ${luciora_warnings})
 add_test(NAME gpu.visible_scene COMMAND luciora_visible_scene)
+
+foreach(test xir_rhi spirv_dxil)
+    add_executable(luciora_${test} tests/${test}.cpp)
+    target_link_libraries(luciora_${test} PRIVATE luciora_compiler LuisaCompiler::SPIRV-Tools)
+    if(test STREQUAL "xir_rhi")
+        target_link_libraries(luciora_xir_rhi PRIVATE LuisaCompiler::luisa-compute-dsl)
+    endif()
+    target_compile_options(luciora_${test} PRIVATE ${luciora_warnings})
+    set_target_properties(luciora_${test} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME gpu.${test} COMMAND luciora_${test})
+endforeach()

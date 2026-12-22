@@ -233,14 +233,3 @@ tasks.register('verifySceneScreenshots', JavaExec) {
     systemProperty 'luciora.harness.pbr', lucioraSystemProps.getOrDefault('luciora.harness.pbr', 'false')
     args file('runs/scene/screenshots').absolutePath
 }
-
-tasks.named('processClientResources') {
-    from('external/RadRay/shaderlib') {
-        include '**/*.hlsli'
-        into 'assets/radray/luciora/shaders'
-    }
-    from('native/rhi/shaders') {
-        include 'common/*.hlsli'
-        into 'assets/luciora/luciora/shaders'
-    }
-}

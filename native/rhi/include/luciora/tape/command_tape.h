@@ -23,7 +23,7 @@
 
 namespace luciora {
 class OutputPassResources;
-class SrpShaderLibrary;
+class RhiPipelineLibrary;
 
 class FrameTapePlan {
 public:
@@ -33,7 +33,7 @@ public:
     bool Replay(
         radray::RDGBuilder& graph,
         FrameTextureImports& imports,
-        SrpShaderLibrary& shaders,
+        RhiPipelineLibrary& shaders,
         const FrameTimestamps& timestamps,
         const FrameReadbacks& readbacks,
         radray::RDGTextureHandle backBuffer,
@@ -131,7 +131,7 @@ public:
     bool Compile(
         const luciora_gpu_batch_desc& batch,
         luciora_gpu_renderer* owner,
-        SrpShaderLibrary& shaders,
+        RhiPipelineLibrary& shaders,
         const StaticGeometryRegistry& staticGeometry,
         VisibleScene& terrain,
         FrameReadbacks& frame,

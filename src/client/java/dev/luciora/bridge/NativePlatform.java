@@ -1,7 +1,7 @@
 package dev.luciora.bridge;
 
 import java.nio.file.Path;
-import java.util.Optional;
+import java.util.List;
 import java.util.Locale;
 
 public enum NativePlatform {
@@ -43,9 +43,9 @@ public enum NativePlatform {
 
     public String id() { return id; }
     public String runtimeLibrary() { return library; }
-    public String compilerLibrary() { return this == WINDOWS ? "dxcompiler.dll" : "libdxcompiler.so"; }
-    public Optional<String> compilerWorker() {
-        return this == WINDOWS ? Optional.empty() : Optional.of("radray_shader_worker");
+    public List<String> compilerLibraries() {
+        return List.of("core", "ast", "runtime", "dsl", "xir", "ext-dxil-builder").stream()
+                .map(name -> this == WINDOWS ? "luisa-" + name + ".dll" : "libluisa-" + name + ".so").toList();
     }
 
     public static String hostDescription() {

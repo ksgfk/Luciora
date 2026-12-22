@@ -1,21 +1,21 @@
 package dev.luciora.client.renderpearl.spirv;
 
-import static org.lwjgl.util.spvc.Spv.SpvDecorationComponent;
-import static org.lwjgl.util.spvc.Spv.SpvDecorationLocation;
-import static org.lwjgl.util.spvc.Spv.SpvOpAccessChain;
-import static org.lwjgl.util.spvc.Spv.SpvOpCompositeConstruct;
-import static org.lwjgl.util.spvc.Spv.SpvOpCompositeExtract;
-import static org.lwjgl.util.spvc.Spv.SpvOpCopyObject;
-import static org.lwjgl.util.spvc.Spv.SpvOpInBoundsAccessChain;
-import static org.lwjgl.util.spvc.Spv.SpvOpLoad;
-import static org.lwjgl.util.spvc.Spv.SpvOpStore;
-import static org.lwjgl.util.spvc.Spv.SpvOpTypeArray;
-import static org.lwjgl.util.spvc.Spv.SpvOpTypeMatrix;
-import static org.lwjgl.util.spvc.Spv.SpvOpTypeStruct;
-import static org.lwjgl.util.spvc.Spv.SpvOpTypeVector;
-import static org.lwjgl.util.spvc.Spv.SpvStorageClassInput;
-import static org.lwjgl.util.spvc.Spv.SpvStorageClassOutput;
-import static org.lwjgl.util.spvc.Spv.SpvStorageClassPrivate;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvDecorationComponent;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvDecorationLocation;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpAccessChain;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpCompositeConstruct;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpCompositeExtract;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpCopyObject;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpInBoundsAccessChain;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpLoad;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpStore;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpTypeArray;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpTypeMatrix;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpTypeStruct;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpTypeVector;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassInput;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassOutput;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassPrivate;
 
 import dev.luciora.client.renderpearl.spirv.SpirvModule.Inst;
 import java.util.ArrayList;

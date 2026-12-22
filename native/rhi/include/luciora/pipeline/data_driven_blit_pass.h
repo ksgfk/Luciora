@@ -5,16 +5,16 @@
 #include <string_view>
 
 #include <luciora/graph/resource_uploads.h>
-#include <luciora/shader/srp_shader_library.h>
+#include <luciora/shader/rhi_pipeline_library.h>
 
 namespace luciora {
 class DataDrivenBlitPass final {
 public:
     static std::optional<DataDrivenBlitPass> Decode(std::span<const radray::byte> payload, luciora_gpu_renderer* owner,
-                                                    std::pmr::memory_resource& memory, const SrpShaderLibrary* registrations);
+                                                    std::pmr::memory_resource& memory, const RhiPipelineLibrary* registrations);
     const luciora_gpu_texture* Destination() const noexcept;
     bool Samples(const luciora_gpu_texture* texture) const noexcept;
-    void AddPass(radray::RDGBuilder& graph, FrameTextureImports& imports, SrpShaderLibrary& library) const;
+    void AddPass(radray::RDGBuilder& graph, FrameTextureImports& imports, RhiPipelineLibrary& library) const;
 
 private:
     struct Input {

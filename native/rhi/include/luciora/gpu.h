@@ -5,7 +5,7 @@
 #include <luciora/platform.h>
 #include <luciora/bridge.h>
 
-#define LUCIORA_GPU_ABI_VERSION 73u
+#define LUCIORA_GPU_ABI_VERSION 74u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -142,7 +142,7 @@ LUCIORA_GPU_ENUM(luciora_gpu_frame_flags){
     LUCIORA_GPU_FRAME_TERRAIN_LOGICAL_TRANSLUCENT = 131072,
     LUCIORA_GPU_FRAME_TERRAIN_CASTERS = 262144};
 
-// Column-major shader constants in common/per_view.hlsli.
+// Column-major shader constants shared with the terrain DSL.
 LUCIORA_GPU_ENUM(luciora_gpu_world_view_flags){
     LUCIORA_GPU_WORLD_VIEW_SKY = 1,
     LUCIORA_GPU_WORLD_VIEW_OIT = 2,
@@ -225,8 +225,6 @@ typedef struct luciora_gpu_env_desc {
     uint32_t struct_size;
     luciora_gpu_backend backend;
     luciora_gpu_env_flags flags;
-    // Borrowed absolute UTF-8 path to DXC on Windows or to the shader worker next to DXC on Linux.
-    const char* compiler_worker_path;
 } luciora_gpu_env_desc;
 
 LUCIORA_GPU_ENUM(luciora_gpu_surface_type){
@@ -305,34 +303,26 @@ typedef struct luciora_gpu_device_info {
     uint64_t host_coherent_atom_size;
 } luciora_gpu_device_info;
 
-// Pack bytes are borrowed only during luciora_gpu_create_renderer; no pointer is retained.
 typedef struct luciora_gpu_renderer_desc {
     uint32_t struct_size, flags;
-    const void* shader_pack;
-    uint64_t shader_pack_size;
 } luciora_gpu_renderer_desc;
 
-typedef struct luciora_gpu_shader_source {
-    const char* logical_name;
-    const uint8_t* data;
-    uint64_t size;
-} luciora_gpu_shader_source;
-
-typedef struct luciora_gpu_shader_pack_compile_desc {
-    uint32_t struct_size;
-    uint32_t source_count;
-    const char* descriptor_json;
-    const luciora_gpu_shader_source* sources;
-    const char* const* include_dirs;
-    uint32_t include_count;
-    uint32_t reserved;
-    const char* output_path;  // Caller-owned temporary file, published after success.
-} luciora_gpu_shader_pack_compile_desc;
-
-typedef struct luciora_gpu_shader_pack_bytes {
+// All input ranges are borrowed. Each pair is VS, PS and optional Vulkan pixel-local PS.
+typedef struct luciora_gpu_program_bytes {
     const void* data;
     uint64_t size;
-} luciora_gpu_shader_pack_bytes;
+} luciora_gpu_program_bytes;
+
+typedef struct luciora_gpu_program_desc {
+    uint32_t struct_size;
+    luciora_gpu_backend backend;
+    const char* shader_id;
+    const luciora_gpu_program_bytes* stages;
+    uint32_t pair_count;
+    uint32_t reserved;
+    // On success the caller owns this allocation until luciora_gpu_release_program.
+    luciora_gpu_program_bytes output;
+} luciora_gpu_program_desc;
 
 typedef struct luciora_gpu_pass_layout luciora_gpu_pass_layout;
 
@@ -377,8 +367,8 @@ typedef struct luciora_gpu_pipeline_desc {
     const uint32_t* pixel_local_words;
     uint32_t pixel_local_word_count, subpass_index;
     /* When material and both pack fields are zero, resolve program from the immutable default pack. */
-    const void* shader_pack;
-    uint64_t shader_pack_size;
+    const void* program_data;
+    uint64_t program_size;
     uint64_t material;
     const char* light_mode;
     const char* variant;
@@ -852,8 +842,8 @@ typedef struct luciora_gpu_shader_push_info {
 typedef struct luciora_gpu_shader_interface_query {
     uint32_t struct_size;
     luciora_gpu_backend backend;
-    const void* pack_data;
-    uint64_t pack_size;
+    const void* program_data;
+    uint64_t program_size;
     const char* shader_id;
     const char* light_mode;
     const char* variant;
@@ -868,19 +858,20 @@ typedef struct luciora_gpu_shader_interface_query {
     luciora_gpu_shader_push_info* pushes;
     uint32_t name_capacity, name_bytes;
     char* names;
-    // Byte offset into pack_data and word count of the paired SPIR-V fragment, both zero if absent.
+    // Byte offset into program_data and word count of the paired SPIR-V fragment, both zero if absent.
     uint32_t pixel_local_offset, pixel_local_word_count;
 } luciora_gpu_shader_interface_query;
 
 // Counts include the NUL terminators. With zero capacities only sizes are reported.
 // Interface string pointers borrow the caller's names buffer until it is released.
-LUCIORA_API luciora_status luciora_gpu_inspect_shader_pack(const void* pack_data, uint64_t pack_size, char* ids, uint32_t capacity, uint32_t* bytes, uint32_t* count) LUCIORA_GPU_NOEXCEPT;
+LUCIORA_API luciora_status luciora_gpu_inspect_program(const void* program_data, uint64_t program_size, char* ids, uint32_t capacity, uint32_t* bytes, uint32_t* count) LUCIORA_GPU_NOEXCEPT;
 LUCIORA_API luciora_status luciora_gpu_query_shader_interface(luciora_gpu_shader_interface_query* query) LUCIORA_GPU_NOEXCEPT;
 
-LUCIORA_API luciora_status luciora_gpu_compile_shader_pack(const luciora_gpu_shader_pack_compile_desc* desc) LUCIORA_GPU_NOEXCEPT;
+LUCIORA_API luciora_status luciora_gpu_compile_program(luciora_gpu_program_desc* desc) LUCIORA_GPU_NOEXCEPT;
+LUCIORA_API void luciora_gpu_release_program(luciora_gpu_program_bytes* output) LUCIORA_GPU_NOEXCEPT;
 
 // Replaces the renderer extension set at its next batch boundary. Input bytes are borrowed for this call.
-LUCIORA_API luciora_status luciora_gpu_replace_shader_packs(luciora_gpu_renderer*, const luciora_gpu_shader_pack_bytes*, uint32_t count) LUCIORA_GPU_NOEXCEPT;
+LUCIORA_API luciora_status luciora_gpu_replace_programs(luciora_gpu_renderer*, const luciora_gpu_program_bytes*, uint32_t count) LUCIORA_GPU_NOEXCEPT;
 
 // A material selects the currently staged definition. Release it after all tape references have been consumed.
 LUCIORA_API luciora_status luciora_gpu_register_material(luciora_gpu_renderer*, const char* shader_id, uint64_t* handle) LUCIORA_GPU_NOEXCEPT;

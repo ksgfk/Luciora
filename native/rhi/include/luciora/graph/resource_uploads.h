@@ -26,7 +26,7 @@ radray::gpu::TextureFormat ToTextureFormat(luciora_gpu_pixel_format format) noex
 
 // Frame-local lighting can be reused by a later hand projection in the same RDG.
 struct WorldLightingBindings {
-    // ViewEffects in common/per_view.hlsli. Shadow bits describe populated atlases.
+    // ViewEffects shared with the terrain DSL. Shadow bits describe populated atlases.
     enum Effect : uint32_t {
         SurfaceReflections = 1u,
         SoftParticles = 2u,

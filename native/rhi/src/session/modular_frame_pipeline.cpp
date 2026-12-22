@@ -20,7 +20,7 @@ uint64_t ModularFramePipeline::GraphStartNs() const noexcept { return _graphStar
 
 ModularFramePipeline::ModularFramePipeline(
     radray::DeviceContext& device,
-    radray::unique_ptr<SrpShaderLibrary> shaders,
+    radray::unique_ptr<RhiPipelineLibrary> shaders,
     bool indirect)
     : RenderGraphFramePipeline(device, 2, 8u << 20),
       _shaders(std::move(shaders)),
@@ -30,7 +30,7 @@ bool ModularFramePipeline::UsesIndirect() const noexcept {
     return _indirect;
 }
 
-SrpShaderLibrary& ModularFramePipeline::ShaderLibrary() noexcept {
+RhiPipelineLibrary& ModularFramePipeline::ShaderLibrary() noexcept {
     return *_shaders;
 }
 
@@ -97,16 +97,16 @@ uint64_t ModularFramePipeline::SampleFence() const noexcept {
 
 bool ModularFramePipeline::Create(
     radray::DeviceContext& device,
-    const radray::shared_ptr<SrpPackSource>& defaults,
+    const radray::shared_ptr<ProgramSource>& defaults,
     bool indirect,
     radray::unique_ptr<ModularFramePipeline>& out) {
     RADRAY_PROFILE_SCOPE_N("Luciora.Pipeline.Create");
     if (out) RADRAY_ABORT("Frame pipeline output occupied");
-    auto library = radray::make_unique<SrpShaderLibrary>(device);
+    auto library = radray::make_unique<RhiPipelineLibrary>(device);
     if (!library->LoadDefaults(defaults)) return false;
     const auto* output = library->Builtin("luciora:output");
     const auto* pass = output ? output->Find("luciora:immediate", 0) : nullptr;
-    if (!pass || !OutputPassResources::Accepts(pass->Shader.Get()->GetFamilyDesc(), true)) {
+    if (!pass || !OutputPassResources::Accepts(pass->Shader->GetFamilyDesc(), true)) {
         RADRAY_ERR_LOG("Default SRP pack lacks a usable output interface");
         return false;
     }

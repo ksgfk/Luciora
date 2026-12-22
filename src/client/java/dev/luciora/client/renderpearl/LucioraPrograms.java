@@ -11,7 +11,7 @@ import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import dev.luciora.client.rhi.NativeEnvironment;
-import dev.luciora.client.rhi.NativeShaderPack;
+import dev.luciora.client.rhi.NativeProgram;
 import dev.luciora.client.rhi.NativeTexture;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntList;
@@ -38,7 +38,7 @@ final class LucioraPrograms {
     record Program(String program, Map<String, Input> inputs, Map<String, Resource> resources, int pushBytes, InstancedProgram instanced, MaterialPass material) {}
     record Route(int group, int binding, int sampler, UniformType type, GpuFormat format, int dimension, char sampleType, int formatIndex, int inputAttachment) {}
     record InstancedPreparation(String mode, MaterialPass pass, String name, int[] words, List<Route> routes, List<String> uniforms, boolean logicalDrawIds) {}
-    record Preparation(String name, int[] words, List<Route> routes, List<String> uniforms, NativeShaderPack pack, InstancedPreparation instanced,
+    record Preparation(String name, int[] words, List<Route> routes, List<String> uniforms, NativeProgram pack, InstancedPreparation instanced,
                        ShaderOrigins.Kind origin, MaterialPass material) {}
     private final ShaderProgramCache cache;
 
@@ -102,7 +102,7 @@ final class LucioraPrograms {
                 prepared.origin(), prepared.material());
     }
 
-    private static Preparation prepare(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, Program program, NativeShaderPack pack, ShaderOrigins.Kind origin) {
+    private static Preparation prepare(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, Program program, NativeProgram pack, ShaderOrigins.Kind origin) {
         if (program.pushBytes() > pipeline.pushConstantSize())
             throw new IllegalArgumentException("Push constant range exceeds pipeline layout");
         var declared = BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts());

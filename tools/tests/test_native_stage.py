@@ -9,7 +9,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from host_platform import HOST, PLATFORMS
-from native import check_manifest, digest, license_bytes, package_mod, verify_package, write_json
+from native import check_manifest, digest, license_bytes, package_mod, rhi_payload, verify_package, write_json
 
 
 class NativeStageTest(unittest.TestCase):
@@ -46,6 +46,24 @@ class NativeStageTest(unittest.TestCase):
             'files': [entry(platform.runtime_library_name)],
             'licenses': [entry('licenses/LICENSE')],
         }
+
+    def test_rhi_manifest_requires_the_exact_release_compiler_set(self):
+        for platform, host in PLATFORMS.items():
+            def entry(name):
+                return dict(path=name, size=1, sha256='e' * 64)
+
+            manifest = dict(schemaVersion=3, abiVersion=74, abiInfoSize=248, platform=platform,
+                            crt=host.crt('Release'), buildId='c' * 64, radrayDirty=False,
+                            radrayCommit='a' * 40, luisaCommit='b' * 40, profilerEnabled=False,
+                            configuration='Release', files=[entry(host.runtime_library_name)],
+                            companions=[entry(name) for name in host.compiler_companions])
+            self.assertEqual(len(rhi_payload(manifest, platform)), 7)
+            for changes in (dict(abiVersion=73), dict(radrayDirty=True), dict(luisaCommit=''),
+                            dict(profilerEnabled=True), dict(auditControl='no-tag-load'),
+                            dict(companions=manifest['companions'][:-1]),
+                            dict(companions=[entry('../other'), *manifest['companions'][1:]])):
+                with self.subTest(platform=platform, changes=changes), self.assertRaises(RuntimeError):
+                    rhi_payload({**manifest, **changes}, platform)
 
     def test_scene_manifests(self):
         for platform in PLATFORMS.values():

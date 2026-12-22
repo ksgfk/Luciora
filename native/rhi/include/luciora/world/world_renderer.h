@@ -1,4 +1,5 @@
 #pragma once
+#include <luciora/shader/builtin_terrain_shaders.h>
 
 #include <luciora/platform.h>
 #include <luciora/world/visible_scene.h>
@@ -23,13 +24,7 @@ public:
 
 private:
     friend class WorldRenderer;
-    struct Parameters {
-        float Projection[16], Rotation[16];
-        int32_t Camera[3];
-        float Cutoff;
-        float Fraction[3], Padding;
-        float Color[4], Fog[4], Pixel[2], Shrink[2];
-    };
+    using Parameters = compiler::TerrainParameters;
     struct Image {
         luciora_gpu_texture* Texture{};
         radray::RDGTextureHandle Handle;
@@ -82,7 +77,7 @@ private:
 
 class WorldRenderer final {
 public:
-    bool Capture(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, VisibleScene& scene, luciora_gpu_renderer* owner, SrpShaderLibrary& shaders);
+    bool Capture(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, VisibleScene& scene, luciora_gpu_renderer* owner, RhiPipelineLibrary& shaders);
     bool Terrain(std::pmr::memory_resource& memory, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner, const RasterPassTargets& targets, radray::Rect area, ManagedTerrain*& result);
     bool SetupGraph(radray::RDGBuilder& graph, ManagedTerrain& terrain);
     bool ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device& device, radray::IntrusivePtr<radray::GpuBuffer>& resident, uint64_t& uploaded);
@@ -98,7 +93,7 @@ private:
     std::span<const Resource> _resources;
     std::span<const VisibleLayer> _layers;
     luciora_world_view_desc _view{};
-    SrpShaderLibrary* _shaders{};
+    RhiPipelineLibrary* _shaders{};
     radray::RDGBufferHandle _indices;
     uint32_t _maxQuads{};
     uint32_t _drawn{}, _views{};

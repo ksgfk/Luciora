@@ -7,7 +7,7 @@
 #include <radray/nullable.h>
 #include <radray/runtime/frame_slot.h>
 #include <radray/runtime/rdg.h>
-#include <radray/shader/shader_layout.h>
+#include <luciora/shader/rhi_program.h>
 #include <radray/types.h>
 #include <luciora/graph/resource_uploads.h>
 
@@ -16,15 +16,15 @@ struct HdrPresentationParams {
     float PaperWhiteScale{1}, UiWhiteScale{1}, Headroom{1};
 };
 
-class SrpShaderLibrary;
+class RhiPipelineLibrary;
 class OutputPassResources final {
 public:
-    static bool CompositeUi(radray::RDGBuilder& graph, SrpShaderLibrary& shaders, radray::RDGTextureHandle mirror,
+    static bool CompositeUi(radray::RDGBuilder& graph, RhiPipelineLibrary& shaders, radray::RDGTextureHandle mirror,
                             radray::RDGTextureHandle ui, radray::RDGTextureHandle& display, bool hdr);
-    static bool Accepts(const radray::shader::ShaderFamilyLayoutDesc& family, bool requireScaling = false);
+    static bool Accepts(const RhiProgramData& family, bool requireScaling = false);
     static void AddPass(
         radray::RDGBuilder& graph,
-        SrpShaderLibrary& shaders,
+        RhiPipelineLibrary& shaders,
         radray::RDGTextureHandle source,
         radray::RDGTextureHandle destination,
         uint32_t width,

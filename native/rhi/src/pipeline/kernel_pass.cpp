@@ -15,12 +15,12 @@ bool Writable(radray::gpu::BindingKind kind) {
 }
 }  // namespace
 
-KernelPass::KernelPass(SrpShaderLibrary& library, const SrpMaterialPass& pass, uint32_t variant)
+KernelPass::KernelPass(RhiPipelineLibrary& library, const SrpMaterialPass& pass, uint32_t variant)
     : _library(&library), _pass(&pass), _variant(variant) {}
 
-std::optional<KernelPass> KernelPass::Create(SrpShaderLibrary& library, const SrpMaterialPass& pass, uint32_t variant,
+std::optional<KernelPass> KernelPass::Create(RhiPipelineLibrary& library, const SrpMaterialPass& pass, uint32_t variant,
                                              std::span<const Binding> inputs, std::span<const radray::byte> push) {
-    const auto& asset = *pass.Shader.Get();
+    const auto& asset = *pass.Shader;
     const auto iface = asset.GetVariantInterface(variant);
     if (!iface || !iface->VertexInputs.empty() || iface->ActivePushConstants.size() > 1 ||
         (iface->Stages != radray::gpu::ShaderStage::Graphics && iface->Stages != radray::gpu::ShaderStage::Compute)) return {};
@@ -67,8 +67,8 @@ std::optional<KernelPass> KernelPass::Create(SrpShaderLibrary& library, const Sr
 
 bool KernelPass::Graphics(const radray::gpu::AttachmentSignature& signature, const radray::gpu::TiledStageTarget* target) {
     if (_compute || (_pixelLocal && !target)) return false;
-    radray::GraphicsPsoKey key{};
-    key.Shader = _pass->Shader.GetHandle();
+    RhiGraphicsKey key{};
+    key.Shader = _pass->Shader.get();
     key.Variant = _variant;
     key.ExplicitLayout = _layout;
     key.Primitive.Cull = radray::gpu::CullMode::None;
@@ -81,7 +81,7 @@ bool KernelPass::Graphics(const radray::gpu::AttachmentSignature& signature, con
         if (!_pass->PixelLocalShader) return false;
         _layout = _library->Layout(*_pass, _variant, true).Release();
         if (!_layout) return false;
-        key.PixelLocalVariant = radray::PixelLocalShaderVariant{_pass->PixelLocalShader.GetHandle(), _variant, _layout};
+        key.PixelLocalVariant = RhiComputeKey{_pass->PixelLocalShader.get(), _variant, _layout};
     }
     _graphics = _library->Graphics(key, target).Get();
     return _graphics != nullptr;
@@ -244,7 +244,7 @@ bool KernelPass::RecordTiledFullscreenStage(radray::RDGTiledPassBuilder& group, 
 bool KernelPass::AddCompute(radray::RDGBuilder& graph, std::string_view name, radray::array<uint32_t, 3> groups) && {
     if (!_compute || std::ranges::find(groups, 0u) != groups.end()) return false;
     _groups = groups;
-    _computeState = _library->Compute({_pass->Shader.GetHandle(), _variant, _layout}).Get();
+    _computeState = _library->Compute({_pass->Shader.get(), _variant, _layout}).Get();
     if (!_computeState) return false;
     graph.AddComputePass(name, std::move(*this), [](auto& builder, KernelPass& data) { data.Declare(builder); }, Dispatch, Prepare);
     return true;

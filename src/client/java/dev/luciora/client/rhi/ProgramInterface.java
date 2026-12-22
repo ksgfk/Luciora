@@ -7,7 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Active interface of one baked variant on the selected GPU backend. */
-public record SrpShaderInterface(int stages, List<Vertex> vertices, List<Binding> bindings, List<Push> constants, boolean d3d12DrawBases) {
+public record ProgramInterface(int stages, List<Vertex> vertices, List<Binding> bindings, List<Push> constants, boolean d3d12DrawBases) {
     public record Vertex(String semantic, int index, int component, int width) {}
     public record Binding(String name, int group, int slot, int kind, int count) {}
     public record Push(int id, int bytes) {}
@@ -22,13 +22,13 @@ public record SrpShaderInterface(int stages, List<Vertex> vertices, List<Binding
     }
 
     // Cache only offsets. The FFM arena used by a reflection query is closed before the PSO is registered.
-    record Reflection(SrpShaderInterface layout, int pixelLocalOffset, int pixelLocalWordCount) {
+    record Reflection(ProgramInterface layout, int pixelLocalOffset, int pixelLocalWordCount) {
         MemorySegment pixelLocalWords(MemorySegment pack) {
             return pack.asSlice(pixelLocalOffset, Integer.BYTES * (long)pixelLocalWordCount, Integer.BYTES);
         }
     }
 
-    static Reflection read(NativeBindings api, NativeShaderPack pack, Key key) {
+    static Reflection read(NativeBindings api, NativeProgram pack, Key key) {
         try (Arena arena = Arena.ofConfined()) {
             var query = arena.allocate(136, 8);
             query.set(ValueLayout.JAVA_INT, 0, 136);
@@ -59,7 +59,7 @@ public record SrpShaderInterface(int stages, List<Vertex> vertices, List<Binding
                                           number(bindings, i + 20), number(bindings, i + 24)));
             for (long i = 0; i < pushes.byteSize(); i += 8)
                 constants.add(new Push(number(pushes, i), number(pushes, i + 4)));
-            var layout = new SrpShaderInterface(number(query, 56), List.copyOf(inputs), List.copyOf(resources), List.copyOf(constants), (flags & 2) != 0);
+            var layout = new ProgramInterface(number(query, 56), List.copyOf(inputs), List.copyOf(resources), List.copyOf(constants), (flags & 2) != 0);
             return new Reflection(layout, number(query, 128), number(query, 132));
         } catch (RuntimeException | Error failure) {
             throw failure;

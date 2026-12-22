@@ -14,7 +14,7 @@
 #include <radray/types.h>
 #include <luciora/tape/command_tape.h>
 #include <luciora/tape/output_pass.h>
-#include <luciora/shader/srp_shader_library.h>
+#include <luciora/shader/rhi_pipeline_library.h>
 #include <luciora/geometry/static_geometry_registry.h>
 #include <luciora/geometry/terrain_residency.h>
 
@@ -23,11 +23,11 @@ class ModularFramePipeline final : public radray::RenderGraphFramePipeline {
 public:
     static bool Create(
         radray::DeviceContext& device,
-        const radray::shared_ptr<SrpPackSource>& defaults,
+        const radray::shared_ptr<ProgramSource>& defaults,
         bool indirect,
         radray::unique_ptr<ModularFramePipeline>& out);
     bool UsesIndirect() const noexcept;
-    SrpShaderLibrary& ShaderLibrary() noexcept;
+    RhiPipelineLibrary& ShaderLibrary() noexcept;
     TapeCompiler& BeginTape(radray::FrameSlot& slot);
     void SetTape(BatchEnvelope& input, FrameTapePlan& tape, radray::SurfaceFrame& surface, const std::function<void()>& consumed, uint64_t latencyId) noexcept;
     void ClearInput() noexcept;
@@ -70,7 +70,7 @@ private:
 
     ModularFramePipeline(
         radray::DeviceContext& device,
-        radray::unique_ptr<SrpShaderLibrary> shaders,
+        radray::unique_ptr<RhiPipelineLibrary> shaders,
         bool indirect);
 
     void OnFrameSlotRetired(radray::FrameSlot& slot, const radray::RDGGpuTimingSnapshot& snapshot) noexcept override;
@@ -78,7 +78,7 @@ private:
     void SetupGraph(radray::RDGBuilder& graph, radray::FrameSlot& slot) noexcept override;
     bool SubmitFrame(radray::FrameSlot& slot, radray::RDGSubmitPlan& plan) noexcept override;
 
-    radray::unique_ptr<SrpShaderLibrary> _shaders;
+    radray::unique_ptr<RhiPipelineLibrary> _shaders;
     radray::IntrusivePtr<radray::GpuBuffer> _terrainIndices;
     bool _recorded{};
     radray::array<SlotResources, 2> _slots;

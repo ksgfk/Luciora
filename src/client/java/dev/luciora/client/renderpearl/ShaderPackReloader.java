@@ -2,7 +2,7 @@ package dev.luciora.client.renderpearl;
 
 import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.blaze3d.systems.RenderSystem;
-import dev.luciora.client.rhi.NativeShaderPack;
+import dev.luciora.client.rhi.NativeProgram;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.HashMap;
@@ -13,9 +13,9 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.resources.ResourceManager;
 
 public final class ShaderPackReloader {
-    record Snapshot(List<NativeShaderPack> packs, Map<String, NativeShaderPack> shaders) {
-        static Snapshot of(List<NativeShaderPack> packs) {
-            var shaders = new HashMap<String, NativeShaderPack>();
+    record Snapshot(List<NativeProgram> packs, Map<String, NativeProgram> shaders) {
+        static Snapshot of(List<NativeProgram> packs) {
+            var shaders = new HashMap<String, NativeProgram>();
             for (var pack : packs) {
                 for (String id : pack.shaderIds()) {
                     if (shaders.putIfAbsent(id, pack) != null)
@@ -38,7 +38,7 @@ public final class ShaderPackReloader {
         }
     }
 
-    public static void prepare(ShaderSource source, Set<Identifier> vanillaFiles, List<NativeShaderPack> packs) {
+    public static void prepare(ShaderSource source, Set<Identifier> vanillaFiles, List<NativeProgram> packs) {
         ShaderOrigins.attach(source, vanillaFiles, Snapshot.of(packs));
     }
 

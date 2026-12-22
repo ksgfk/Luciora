@@ -36,7 +36,7 @@ public:
     ~Renderer() noexcept;
     static bool Create(
         radray::DeviceContext& device,
-        const radray::shared_ptr<SrpPackSource>& defaults,
+        const radray::shared_ptr<ProgramSource>& defaults,
         uint32_t flags,
         radray::unique_ptr<Renderer>& out);
     ModularFramePipeline& Pipeline() noexcept;

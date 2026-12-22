@@ -19,15 +19,15 @@ uint64_t NextMaterialHandle() {
 }
 }  // namespace
 
-FrontendResourceRegistry::FrontendResourceRegistry(luciora_gpu_renderer* owner, Renderer& renderer, SubmissionTracker& progress, const radray::shared_ptr<SrpPackSource>& defaults)
+FrontendResourceRegistry::FrontendResourceRegistry(luciora_gpu_renderer* owner, Renderer& renderer, SubmissionTracker& progress, const radray::shared_ptr<ProgramSource>& defaults)
     : _owner(owner), _renderer(renderer), _progress(progress), _defaults(defaults) {
     if (defaults) _packSources.push_back(defaults);
 }
 
 PendingResourceOps& FrontendResourceRegistry::Pending() noexcept { return _pending; }
 
-radray::shared_ptr<SrpPackSource> FrontendResourceRegistry::DecodePack(const luciora_gpu_shader_pack_bytes& blob, bool registration) {
-    if (!blob.data || !blob.size || blob.size > kShaderPackMaxSize) return {};
+radray::shared_ptr<ProgramSource> FrontendResourceRegistry::DecodePack(const luciora_gpu_program_bytes& blob, bool registration) {
+    if (!blob.data || !blob.size || blob.size > kProgramMaxSize) return {};
     const std::span bytes{static_cast<const radray::byte*>(blob.data), size_t(blob.size)};
     // One resource pack can register hundreds of variants before publication.
     // Compare owned bytes, never borrowed addresses or a caller-provided CRC.
@@ -38,7 +38,7 @@ radray::shared_ptr<SrpPackSource> FrontendResourceRegistry::DecodePack(const luc
 
     std::erase_if(_packSources, [](const auto& source) { return source.expired(); });
     const auto digest = PackDigest(bytes);
-    radray::shared_ptr<SrpPackSource> source;
+    radray::shared_ptr<ProgramSource> source;
     for (const auto& weak : _packSources) {
         if (auto candidate = weak.lock(); candidate && candidate->Digest == digest) {
             source = std::move(candidate);
@@ -46,8 +46,8 @@ radray::shared_ptr<SrpPackSource> FrontendResourceRegistry::DecodePack(const luc
         }
     }
     if (!source) {
-        source = radray::make_shared<SrpPackSource>();
-        if (!ReadSrpShaderPack(bytes, source->Pack)) return {};
+        source = radray::make_shared<ProgramSource>();
+        if (!ReadProgram(bytes, source->Pack)) return {};
         source->Digest = digest;
         _packSources.push_back(source);
     }
@@ -58,10 +58,14 @@ radray::shared_ptr<SrpPackSource> FrontendResourceRegistry::DecodePack(const luc
     return source;
 }
 
-bool FrontendResourceRegistry::ReplaceShaderPacks(std::span<const luciora_gpu_shader_pack_bytes> blobs) {
+bool FrontendResourceRegistry::ReplaceShaderPacks(std::span<const luciora_gpu_program_bytes> blobs) {
     if (!_progress.Open()) return false;
-    radray::vector<radray::shared_ptr<SrpPackSource>> packs;
+    radray::vector<radray::shared_ptr<ProgramSource>> packs;
     decltype(_shaderIds) ids;
+    if (_defaults) {
+        packs.push_back(_defaults);
+        for (const auto& shader : _defaults->Pack.Shaders) ids.insert(shader.Id);
+    }
     for (auto blob : blobs) {
         auto source = DecodePack(blob, false);
         if (!source) return false;
@@ -197,25 +201,25 @@ bool FrontendResourceRegistry::RegisterPipeline(const luciora_gpu_pipeline_desc&
         RADRAY_ERR_LOG("Pipeline subpass does not belong to its render pass layout");
         return false;
     }
-    if (bool(desc.pixel_local_words) != bool(desc.pixel_local_word_count) || desc.pixel_local_word_count > kShaderPackMaxSize / sizeof(uint32_t) ||
+    if (bool(desc.pixel_local_words) != bool(desc.pixel_local_word_count) || desc.pixel_local_word_count > kProgramMaxSize / sizeof(uint32_t) ||
         (desc.pixel_local_words && (!desc.pass_layout || desc.material))) {
         RADRAY_ERR_LOG("Invalid SPIR-V fragment descriptor for a tiled pipeline");
         return false;
     }
     auto material = desc;
-    radray::shared_ptr<SrpPackSource> pack;
+    radray::shared_ptr<ProgramSource> pack;
     uint64_t originalHandle;
     {
         originalHandle = material.material;
         if (originalHandle) {
-            if (desc.shader_pack || desc.shader_pack_size || !_materialHandles.contains(originalHandle)) return false;
+            if (desc.program_data || desc.program_size || !_materialHandles.contains(originalHandle)) return false;
         } else {
-            pack = !desc.shader_pack && !desc.shader_pack_size ? _defaults : DecodePack({desc.shader_pack, desc.shader_pack_size}, true);
+            pack = !desc.program_data && !desc.program_size ? _defaults : DecodePack({desc.program_data, desc.program_size}, true);
             if (!pack || !desc.program || !material.light_mode || !material.variant) {
                 RADRAY_ERR_LOG("Missing shader pack or pass name");
                 return false;
             }
-            const auto shader = std::ranges::find(pack->Pack.Shaders, std::string_view(desc.program), &SrpShaderRecord::Id);
+            const auto shader = std::ranges::find(pack->Pack.Shaders, std::string_view(desc.program), &RhiMaterial::Id);
             if (shader == pack->Pack.Shaders.end()) {
                 RADRAY_ERR_LOG("Shader missing from pack");
                 return false;
@@ -227,14 +231,12 @@ bool FrontendResourceRegistry::RegisterPipeline(const luciora_gpu_pipeline_desc&
                 RADRAY_ERR_LOG("Unknown pass or keyword mask");
                 return false;
             }
-            const auto& variants = pack->Pack.Families[pass->Family].Variants;
-            const auto entry = std::ranges::find(variants, std::string_view(material.variant), &radray::shader::ShaderVariantInterfaceDesc::Name);
-            if (entry == variants.end()) {
+            if (std::string_view(material.variant) != "Default") {
                 RADRAY_ERR_LOG("Unknown variant");
                 return false;
             }
             if (desc.pixel_local_words) {
-                const auto* stage = pack->Pack.PixelLocalFragment(*pass, uint32_t(entry - variants.begin()));
+                const auto* stage = pack->Pack.PixelLocalFragment(*pass, 0);
                 if (!stage) {
                     RADRAY_ERR_LOG("Shader pass has no paired pixel-local stage");
                     return false;
@@ -247,8 +249,8 @@ bool FrontendResourceRegistry::RegisterPipeline(const luciora_gpu_pipeline_desc&
                 material.pixel_local_words = nullptr;
                 material.pixel_local_word_count = 0;
             }
-            material.shader_pack = nullptr;
-            material.shader_pack_size = 0;
+            material.program_data = nullptr;
+            material.program_size = 0;
         }
         material.material = NextMaterialHandle();
     }

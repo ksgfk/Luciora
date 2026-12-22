@@ -241,31 +241,24 @@ public final class NativeRenderer implements AutoCloseable {
         }
     }
     private NativeSurface attachedSurface;
-    private final NativeShaderPack initialSrpPack;
     private volatile Boolean urpOit;
     private volatile boolean urpMotion = true;
     private volatile boolean urpWaterInteractions = true;
     private volatile boolean urpWaterReflections = true;
     private volatile boolean urpColoredShadows = true;
-    private NativeRenderer(NativeRuntime owner, NativeBindings bindings, NativeShaderPack initialSrpPack) {
+    private NativeRenderer(NativeRuntime owner, NativeBindings bindings) {
         this.owner = owner;
         this.bindings = bindings;
-        this.initialSrpPack = initialSrpPack;
     }
     public NativeEnvironment.Backend backend() {
         return owner.backend();
     }
-    public NativeShaderPack initialSrpPack() {
-        return initialSrpPack;
-    }
-    static NativeRenderer create(NativeRuntime owner, NativeBindings bindings, MemorySegment runtime, NativeShaderPack defaultSrp, SubmissionMode submission) {
-        var renderer = new NativeRenderer(owner, bindings, defaultSrp);
+    static NativeRenderer create(NativeRuntime owner, NativeBindings bindings, MemorySegment runtime, SubmissionMode submission) {
+        var renderer = new NativeRenderer(owner, bindings);
         try (var arena = Arena.ofConfined()) {
-            var desc = arena.allocate(24, 8);
-            desc.set(JAVA_INT, 0, 24);
+            var desc = arena.allocate(8, 4);
+            desc.set(JAVA_INT, 0, 8);
             desc.set(JAVA_INT, 4, submission.flags());
-            desc.set(ADDRESS, 8, defaultSrp.borrow(arena));
-            desc.set(JAVA_LONG, 16, defaultSrp.size());
             var output = arena.allocate(ADDRESS);
             NativeBindings.call(bindings.createRenderer, "create renderer", runtime, desc, output);
             renderer.handle = output.get(ADDRESS, 0);
@@ -275,7 +268,7 @@ public final class NativeRenderer implements AutoCloseable {
             throw failure;
         }
     }
-    public void replaceShaderPacks(List<NativeShaderPack> packs) {
+    public void replaceShaderPacks(List<NativeProgram> packs) {
         checkOpen();
         try (var arena = Arena.ofConfined()) {
             var table = arena.allocate(16L * packs.size(), 8);
@@ -555,16 +548,16 @@ public final class NativeRenderer implements AutoCloseable {
         return registerPipeline(variant, words, material, null, mode, variant, mask, null);
     }
 
-    public long registerMaterialPipeline(NativeShaderPack source, String shader, String mode, String variant, long mask, int[] words) {
+    public long registerMaterialPipeline(NativeProgram source, String shader, String mode, String variant, long mask, int[] words) {
         return registerMaterialPipeline(source, shader, mode, variant, mask, words, null);
     }
 
-    public long registerMaterialPipeline(NativeShaderPack source, String shader, String mode, String variant, long mask, int[] words,
+    public long registerMaterialPipeline(NativeProgram source, String shader, String mode, String variant, long mask, int[] words,
                                          RenderPassLayout.Subpass subpass) {
         return registerPipeline(shader, words, null, Objects.requireNonNull(source), mode, variant, mask, subpass);
     }
 
-    private long registerPipeline(String program, int[] words, NativeMaterial material, NativeShaderPack source, String mode, String variant,
+    private long registerPipeline(String program, int[] words, NativeMaterial material, NativeProgram source, String mode, String variant,
                                   long mask, RenderPassLayout.Subpass subpass) {
         checkOpen();
         try (var arena = Arena.ofConfined()) {
@@ -580,7 +573,7 @@ public final class NativeRenderer implements AutoCloseable {
             desc.set(ADDRESS, 72, arena.allocateFrom(variant));
             desc.set(JAVA_LONG, 80, mask);
             desc.set(JAVA_INT, 4, words.length);
-            if (source != null && source != initialSrpPack) {
+            if (source != null) {
                 var pack = source.borrow(arena);
                 desc.set(ADDRESS, 40, pack);
                 desc.set(JAVA_LONG, 48, source.size());

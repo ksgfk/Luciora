@@ -51,7 +51,7 @@ public final class DrawAudit {
 
     /** Identify the vanilla fixture by its actual shader family, independently of the extractor's factory tags. */
     public static void compiled(RenderPipeline pipeline, CompiledRenderPipeline compiled) {
-        // DXC can drop a declared sampler buffer when the selected variant never reads it.
+        // Optimization can remove a declared sampler buffer when the selected variant never reads it.
         if (pipeline.getShaders().values().stream().anyMatch(id -> "sodium".equals(id.getNamespace())
                 && "blocks/block_layer_opaque".equals(id.getPath()))) {
             TERRAIN.add(compiled);

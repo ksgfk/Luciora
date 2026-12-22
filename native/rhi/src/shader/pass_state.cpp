@@ -88,7 +88,7 @@ void SetColor(const SrpColorState& state, radray::gpu::ColorTargetState& target)
 }
 }  // namespace
 
-std::optional<SrpPassStateTemplate> SrpPassStateTemplate::Parse(std::string_view text, const radray::shader::ShaderFamilyLayoutDesc& family) {
+std::optional<SrpPassStateTemplate> SrpPassStateTemplate::Parse(std::string_view text, const RhiProgramData& family) {
     SrpPassStateTemplate result;
     if (text == "{}") return result;
     radray::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(yyjson_read(text.data(), text.size(), 0), yyjson_doc_free);
@@ -121,7 +121,7 @@ std::optional<SrpPassStateTemplate> SrpPassStateTemplate::Parse(std::string_view
                     const auto& binding = declaration.Binding;
                     if (found || binding.Kind != radray::gpu::BindingKind::Texture ||
                         (binding.Vulkan && binding.Vulkan->InputAttachmentIndex)) return {};
-                    const radray::shader::ShaderBindingReference ref{group.GroupSlot, binding.BindingId};
+                    const RhiBindingRef ref{group.GroupSlot, binding.BindingId};
                     if (std::ranges::find(result.SrgbTextures, ref) != result.SrgbTextures.end()) return {};
                     result.SrgbTextures.push_back(ref);
                     found = true;

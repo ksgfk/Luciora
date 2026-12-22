@@ -57,7 +57,7 @@ private:
 }  // namespace
 
 std::optional<DataDrivenBlitPass> DataDrivenBlitPass::Decode(std::span<const radray::byte> payload, luciora_gpu_renderer* owner,
-                                                             std::pmr::memory_resource& memory, const SrpShaderLibrary* registrations) {
+                                                             std::pmr::memory_resource& memory, const RhiPipelineLibrary* registrations) {
     DataDrivenBlitPass pass{};
     Reader reader(payload);
     luciora_gpu_texture* destination{};
@@ -102,7 +102,7 @@ bool DataDrivenBlitPass::Samples(const luciora_gpu_texture* texture) const noexc
     return std::ranges::any_of(_inputs, [texture](const Input& i) { return i.Texture == texture; });
 }
 
-void DataDrivenBlitPass::AddPass(radray::RDGBuilder& graph, FrameTextureImports& imports, SrpShaderLibrary& library) const {
+void DataDrivenBlitPass::AddPass(radray::RDGBuilder& graph, FrameTextureImports& imports, RhiPipelineLibrary& library) const {
     const auto* material = _material ? library.Find(_material, _mode, _mask) : library.Find(_shader, _mode, _mask);
     if (!material) return;
     auto variant = material->FindVariant(_variant);
@@ -110,7 +110,7 @@ void DataDrivenBlitPass::AddPass(radray::RDGBuilder& graph, FrameTextureImports&
     auto bindings = FrameArray<KernelPass::Binding>(*_memory, _inputs.size());
     size_t used = 0;
     for (const auto& input : _inputs) {
-        const auto loc = material->Shader.Get()->FindBinding(input.Name);
+        const auto loc = material->Shader->FindBinding(input.Name);
         if (!loc) continue;
         using radray::gpu::BindingKind;
         if (loc->Count != 1 || loc->Kind != (input.Texture ? BindingKind::Texture : BindingKind::CBuffer) ||

@@ -9,7 +9,7 @@
 #include <radray/profiler.h>
 
 namespace luciora {
-RendererFrontend::RendererFrontend(luciora_gpu_renderer* owner, RenderChannel& session, Renderer& renderer, const radray::shared_ptr<SrpPackSource>& defaults)
+RendererFrontend::RendererFrontend(luciora_gpu_renderer* owner, RenderChannel& session, Renderer& renderer, const radray::shared_ptr<ProgramSource>& defaults)
     : Progress(owner, session, renderer), Resources(owner, renderer, Progress, defaults) {}
 
 bool RendererFrontend::Submit(const luciora_gpu_batch_desc& desc, luciora_gpu_submit_result& out) {

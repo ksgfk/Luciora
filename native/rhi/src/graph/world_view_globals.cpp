@@ -96,7 +96,7 @@ luciora_gpu_world_state WorldViewGlobals::TerrainCamera(const luciora_gpu_terrai
     return camera;
 }
 
-WorldViewGlobals WorldViewGlobals::Reflect(const radray::ShaderAsset& asset, const radray::shader::ShaderVariantTargetInterfaceDesc& iface) {
+WorldViewGlobals WorldViewGlobals::Reflect(const RhiShaderProgram& asset, const RhiInterface& iface) {
     WorldViewGlobals result;
     auto active = [&](std::string_view name, radray::gpu::BindingKind kind) -> std::optional<uint32_t> {
         auto loc = asset.FindBinding(name);

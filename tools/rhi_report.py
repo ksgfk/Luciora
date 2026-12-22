@@ -79,7 +79,7 @@ def reduce_runs(folders):
                 row = dict(session=folder.name + '/' + session.name, source=source, mode=identity['mode'],
                            window=phase, depth=depth, pageMiB=group[3], indexed=group[4],
                            profiled=group[5], buildId=group[6], control=identity.get('control', 'normal'),
-                           shaderPack=identity.get('shaderPack', ''), **sample, **coverage(sample))
+                           luisaCommit=identity.get('luisaCommit', ''), **sample, **coverage(sample))
                 if depth:
                     row['depthCpuUs'] = (sample['depthPlanNsMean'] + sample['depthRecordNsMean']) / 1000
                     row['depthGpuUs'] = sample['depthGpuNsMean'] / 1000

@@ -1,12 +1,12 @@
 #pragma once
-#include <luciora/shader/srp_shader_library.h>
+#include <luciora/shader/rhi_pipeline_library.h>
 
 #include <cstdint>
 #include <span>
 
 #include <radray/gpu/types.h>
 #include <radray/inline_vector.h>
-#include <radray/runtime/pso_cache.h>
+#include <luciora/shader/rhi_pipeline_library.h>
 #include <radray/types.h>
 #include <luciora/gpu.h>
 #include <luciora/graph/resource_uploads.h>
@@ -22,7 +22,7 @@ enum TerrainPass : uint32_t {
     Wireframe = 6
 };
 
-class SrpShaderLibrary;
+class RhiPipelineLibrary;
 class MaterialArchetype;
 
 enum class TerrainInput { PerView,
@@ -53,7 +53,7 @@ struct TerrainBindingGroup {
 
 class MeshPassResources final {
 public:
-    static bool Create(radray::gpu::Device& device, SrpShaderLibrary& library, const MaterialArchetype& terrain,
+    static bool Create(radray::gpu::Device& device, RhiPipelineLibrary& library, const MaterialArchetype& terrain,
                        radray::unique_ptr<MeshPassResources>& output, bool urp = false);
     std::span<const TerrainBindingGroup> Groups(uint32_t stage, const radray::gpu::TiledStageTarget* target = nullptr) const noexcept;
     bool SupportsWireframe() const noexcept;
@@ -66,7 +66,7 @@ public:
 
 private:
     static bool SupportsTerrainTargets(radray::gpu::Device& device);
-    static radray::GraphicsPsoKey TerrainRasterState(uint32_t stage);
+    static RhiGraphicsKey TerrainRasterState(uint32_t stage);
     struct Program {
         struct State {
             radray::InlineVector<radray::gpu::TextureFormat, 2> Colors;
@@ -74,8 +74,8 @@ private:
             radray::gpu::GraphicsPipelineState* Pso;
             std::optional<radray::gpu::TiledStageTarget> Target;
         };
-        radray::GraphicsPsoKey Key;
-        std::optional<radray::PixelLocalShaderVariant> PixelLocal;
+        RhiGraphicsKey Key;
+        std::optional<RhiComputeKey> PixelLocal;
         radray::InlineVector<State, 2> States;
     };
     struct Objects {
@@ -85,10 +85,10 @@ private:
         Program CompactWire;
     };
 
-    explicit MeshPassResources(SrpShaderLibrary& library);
+    explicit MeshPassResources(RhiPipelineLibrary& library);
     radray::gpu::GraphicsPipelineState* Resolve(Program& program, std::span<const radray::gpu::TextureFormat> colors,
                                                 radray::gpu::TextureFormat depth, const radray::gpu::TiledStageTarget* target = nullptr) const;
-    SrpShaderLibrary& _library;
+    RhiPipelineLibrary& _library;
 
     radray::unique_ptr<Objects> _objects;
     bool _urp{};

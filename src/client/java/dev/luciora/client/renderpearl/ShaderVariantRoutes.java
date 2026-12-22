@@ -1,6 +1,6 @@
 package dev.luciora.client.renderpearl;
 
-import dev.luciora.client.rhi.SrpShaderInterface;
+import dev.luciora.client.rhi.ProgramInterface;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -12,7 +12,7 @@ record ShaderVariantRoutes(Map<String, LucioraPrograms.Input> inputs, Map<String
         return type.startsWith("isampler") || type.startsWith("usampler") ? type.substring(1) : type;
     }
 
-    static ShaderVariantRoutes resolve(SrpShaderInterface iface, Map<Integer, String> attributes, Map<String, Uniform> names) {
+    static ShaderVariantRoutes resolve(ProgramInterface iface, Map<Integer, String> attributes, Map<String, Uniform> names) {
         if (iface.stages() != 3 || iface.constants().size() > 1)
             throw new IllegalArgumentException("Incompatible Minecraft raster interface");
         var inputs = new HashMap<String, LucioraPrograms.Input>();
@@ -29,7 +29,7 @@ record ShaderVariantRoutes(Map<String, LucioraPrograms.Input> inputs, Map<String
             if (inputs.put(name, new LucioraPrograms.Input(v.index(), type)) != null)
                 throw new IllegalArgumentException("Duplicate Minecraft vertex input " + name);
         }
-        var samplers = new HashMap<String, SrpShaderInterface.Binding>();
+        var samplers = new HashMap<String, ProgramInterface.Binding>();
         for (var b : iface.bindings())
             if (b.kind() == 9)
                 samplers.put(b.name(), b);
@@ -65,7 +65,7 @@ record ShaderVariantRoutes(Map<String, LucioraPrograms.Input> inputs, Map<String
         return new ShaderVariantRoutes(Map.copyOf(inputs), Map.copyOf(resources), iface.constants().isEmpty() ? 0 : iface.constants().getFirst().bytes());
     }
 
-    static ShaderVariantRoutes fromCatalog(SrpShaderInterface iface, Map<String, LucioraPrograms.Input> inputs, Map<String, LucioraPrograms.Resource> resources) {
+    static ShaderVariantRoutes fromCatalog(ProgramInterface iface, Map<String, LucioraPrograms.Input> inputs, Map<String, LucioraPrograms.Resource> resources) {
         var attributes = new HashMap<Integer, String>();
         inputs.forEach((name, input) -> attributes.put(input.location(), name));
         var names = new HashMap<String, Uniform>();

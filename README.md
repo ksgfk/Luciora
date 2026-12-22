@@ -23,6 +23,20 @@ Luciora 是 Minecraft 26.4 的 Fabric 客户端模组。游戏继续使用 Rende
 
 Linux 使用 `./gradlew`。`runClient` 可以独立运行 Java 提取器。`runClientNative` 构建并加载 Debug 主库。`nativeTestDebug` 通过 JUnit 和 FFM 校验 ABI、资源存活、切片范围、时序和朝向掩码，可以在无 GPU 的机器上运行。负例会输出预期的 native 诊断。`check` 包含 Java 架构、算法、Checkstyle 和 Python 打包测试。
 
+### 可选的 Luisa 着色器编译器和 RHI
+
+场景接收器仍使用 ABI v10。可选渲染后端使用独立的 GPU ABI 74。准备 CMake 3.26+，在 `local.properties` 中设置 `luisaSourceDir`。按 [LuisaCompute 版本锁](native/luisa.lock.json) 和 [RadRay 版本锁](native/radray.lock.json) 恢复两棵干净的工作树，准备好 Luisa 的递归子模块和 RadRay 的本机 SDK。以下示例使用 Windows x64 的默认 clang-cl 工具链。
+
+```powershell
+python -B tools/luisa.py install --config Release
+python -B tools/radray.py install --config Release
+python -B tools/radray.py build --config Release
+```
+
+前两步分别安装本地编译器和 GPU SDK。最后一步消费已安装的包和锁定检出中的运行时源码，并运行四项 CTest。Debug 构建需将三条命令中的配置一起改成 `Debug`。开发时用 JVM 参数 `-Dluciora.rhi=d3d12` 或 `-Dluciora.rhi=vulkan` 选择后端，将 `luciora.rhi.dir` 设为 `build/rhi/windows-x64-clangcl/Release/host/bin` 的绝对路径。
+
+内置输出与地形着色器从 Luisa DSL 生成 XIR，分别发射 DXIL 和 SPIR-V。游戏及模组的 GLSL 先经 shaderc 和 Java 的 SPIR-V 改写，再按后端转换或反射。缓存位于游戏目录的 `.luciora/shader-cache/v7/`。迁移前的程序包不能用于 ABI 74。
+
 ## 场景契约
 
 [ABI v10](native/include/luciora/bridge.h) 使用进程内的 64 位资源 ID。0 表示空引用。刚体网格有独立的 32 位 ID。单个接收器顺序处理注册、注销和帧提交。描述符及其嵌套指针只在提交期间有效。FFM 写入器复用可扩展的内存段，传递场景元数据和推送常量。绘制所用的顶点、索引、间接命令与 UBO 仍由原版持有。
@@ -174,7 +188,9 @@ python -B tools/benchmark.py --rounds 2
 
 ## 打包
 
-`packageNativeMod` 将 Release 主库、清单和本仓库 [LICENSE](LICENSE) 打入平台 JAR，并校验文件哈希。可将两台机器生成的 `nativeStageRelease` 目录一起传给打包工具生成通用包。
+`packageNativeMod` 将 Release 主库、清单和本仓库 [LICENSE](LICENSE) 打入平台 JAR，并校验文件哈希。若已生成同工具链的 `Release/host/bin/native-manifest.json`，打包还会核对两份版本锁，收录 RHI、Luisa 动态库及许可证。更新 RHI 后应先重建该目录。打包会拒绝 profiler 和诊断对照构建。
+
+可将两台机器生成的 `nativeStageRelease` 目录一起传给打包工具生成通用包。显式指定场景库目录时，按需用 `--rhi-stage` 传入其中一个平台的 RHI 目录。
 
 ```powershell
 python tools/native.py package --input-jar "build/libs/luciora-<版本>.jar" `

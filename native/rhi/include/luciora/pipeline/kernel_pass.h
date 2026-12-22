@@ -1,7 +1,7 @@
 #pragma once
 
 #include <luciora/graph/frame_upload.h>
-#include <luciora/shader/srp_shader_library.h>
+#include <luciora/shader/rhi_pipeline_library.h>
 
 namespace luciora {
 // A kernel owns its resolved binding plan. Argument names and push bytes may be temporary.
@@ -25,7 +25,7 @@ public:
         radray::gpu::ColorClearValue Clear{};
     };
 
-    static std::optional<KernelPass> Create(SrpShaderLibrary& library, const SrpMaterialPass& pass, uint32_t variant,
+    static std::optional<KernelPass> Create(RhiPipelineLibrary& library, const SrpMaterialPass& pass, uint32_t variant,
                                             std::span<const Binding> inputs, std::span<const radray::byte> push = {});
     bool AddFullscreenRaster(radray::RDGBuilder& graph, std::string_view name, radray::Rect area,
                              std::span<const Target> colors, const Target* depth = nullptr) &&;
@@ -38,9 +38,9 @@ public:
     bool AddCompute(radray::RDGBuilder& graph, std::string_view name, radray::array<uint32_t, 3> groups) &&;
 
 private:
-    KernelPass(SrpShaderLibrary& library, const SrpMaterialPass& pass, uint32_t variant);
+    KernelPass(RhiPipelineLibrary& library, const SrpMaterialPass& pass, uint32_t variant);
     struct Entry {
-        radray::ShaderBindingLocation Location;
+        RhiBindingLocation Location;
         Binding Value;
     };
     bool Graphics(const radray::gpu::AttachmentSignature& signature, const radray::gpu::TiledStageTarget* target);
@@ -51,11 +51,11 @@ private:
     static bool Draw(const KernelPass& pass, radray::RDGRasterPassContext& ctx) noexcept;
     static bool Dispatch(const KernelPass& pass, radray::RDGComputePassContext& ctx) noexcept;
 
-    SrpShaderLibrary* _library;
+    RhiPipelineLibrary* _library;
     const SrpMaterialPass* _pass;
     uint32_t _variant;
     bool _compute{}, _pixelLocal{};
-    radray::shared_ptr<radray::GpuPipelineLayout> _layout;
+    radray::shared_ptr<RhiPipelineLayout> _layout;
     radray::gpu::GraphicsPipelineState* _graphics{};
     radray::gpu::ComputePipelineState* _computeState{};
     radray::InlineVector<Entry, 4> _bindings;

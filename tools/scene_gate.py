@@ -94,7 +94,7 @@ def main():
                     scene=str(current_snapshot(Path(spec['nativeStageDirs']['Debug']))),
                     rhi=read_json(stage / 'native-manifest.json')['buildId'] if stage else None)
     if stage:
-        identity['shaderPack'] = read_json(stage / 'native-manifest.json')['shaderPack'][0]['sha256']
+        identity['luisaCommit'] = read_json(stage / 'native-manifest.json')['luisaCommit']
     if opts.depth or opts.index_pages:
         if not opts.managed or opts.single not in ('native', 'pbr'):
             parser.error('Use a single managed run to check additional views or indexed pages')
