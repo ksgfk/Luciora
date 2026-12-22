@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmark import MODES, SOURCES, aggregate, launch, matrix, mounted, options, report, window
 from native import read_json
+from rhi_audit import check_terrain
 
 
 class BenchmarkTest(unittest.TestCase):
@@ -58,6 +59,16 @@ class BenchmarkTest(unittest.TestCase):
         self.assertIn('time of minecraft:overworld set 6000', config['commands'])
         self.assertIn('weather clear', config['commands'])
         self.assertIn('tp @a -920.0 170.0 -350.0 90 20', config['commands'])
+
+    def test_layer_timings_and_indirect_counts(self):
+        sample = dict(solidGpuNsMean=700, cutoutGpuNsMean=300, translucentGpuNsMean=100,
+                      otherWorldGpuNsMean=200, worldGpuNsMean=1300, solidIndicesMean=120,
+                      cutoutIndicesMean=42, solidRecordsMean=5.5, cutoutRecordsMean=2.5, terrainRecordsMean=8)
+        check_terrain(sample, True)
+        check_terrain(dict(sample, terrainRecordsMean=0), False)
+        for field in ('solidGpuNsMean', 'cutoutIndicesMean', 'solidRecordsMean', 'worldGpuNsMean', 'terrainRecordsMean'):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check_terrain(dict(sample, **{field: 0}), True)
 
     def test_mount_uses_original_and_unlinks_on_failure(self):
         with tempfile.TemporaryDirectory() as directory:

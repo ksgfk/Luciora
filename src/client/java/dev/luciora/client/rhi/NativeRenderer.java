@@ -189,7 +189,7 @@ public final class NativeRenderer implements AutoCloseable {
     private final List<NativeBuffer> writableBuffers = new ArrayList<>();
     private final Arena scratch = Arena.ofConfined();
     private final MemorySegment waitResult = scratch.allocate(NativeBindings.WAIT_BYTES, 8), batchDesc = scratch.allocate(NativeBindings.BATCH_BYTES, 8), submitResult = scratch.allocate(NativeBindings.SUBMIT_BYTES, 8);
-    public static final int TELEMETRY_HEADER_BYTES = 304, GPU_PASS_BYTES = 48, GPU_PASS_CAPACITY = 96;
+    public static final int TELEMETRY_HEADER_BYTES = 336, GPU_PASS_BYTES = 48, GPU_PASS_CAPACITY = 96;
     public static final int TELEMETRY_BYTES = TELEMETRY_HEADER_BYTES + GPU_PASS_BYTES * GPU_PASS_CAPACITY;
     private static final int TELEMETRY_CAPACITY = 32;
     private final MemorySegment telemetryCount = scratch.allocate(JAVA_INT);

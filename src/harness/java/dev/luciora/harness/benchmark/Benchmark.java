@@ -49,6 +49,13 @@ public final class Benchmark {
     static long drawCalls;
     static long bindCalls;
     static long worldGpuNs;
+    static long solidGpuNs;
+    static long cutoutGpuNs;
+    static long translucentGpuNs;
+    static long solidIndices;
+    static long cutoutIndices;
+    static long solidRecords;
+    static long cutoutRecords;
     static long depthGpuNs;
     static long terrainMdi;
     static long terrainRecords;
@@ -126,7 +133,7 @@ public final class Benchmark {
             throw new IllegalStateException("Incorrect benchmark classpath");
         }
         if (production) {
-            new BenchmarkTelemetry(nativeMode);
+            new BenchmarkTelemetry(nativeMode, config.source.equals("sodium"));
         }
         BenchmarkCounters.enable();
         points = new Vec3[config.route.length];
@@ -278,6 +285,7 @@ public final class Benchmark {
             var streaming = BenchmarkCounters.snapshot().delta(start);
             var result = new Results(chunks, rebuilt / 1e6, confirmation, burst, stationary, streaming);
             phase = Phase.DONE;
+            TerrainTimings.close();
             Files.writeString(directory.resolve("windows.csv"), "phase,startMs,endMs\n"
                     + "steady," + steady.startMs + "," + flight.startMs + "\n"
                     + "flight," + flight.startMs + "," + System.currentTimeMillis() + "\n");
@@ -330,7 +338,7 @@ public final class Benchmark {
 
     /** Store primitive samples only. Defer CSV formatting and disk I/O until after both windows. */
     private static final class Frames {
-        private static final int STRIDE = 43;
+        private static final int STRIDE = 51;
         private final long[] samples = new long[STRIDE * 100_000];
         private int cursor;
         private long previous;
@@ -354,6 +362,8 @@ public final class Benchmark {
             terrainMdi = terrainRecords = terrainUpload = terrainPlanNs = terrainRecordNs = depthPlanNs = depthRecordNs = depthCalls = depthRecords = 0;
             gpuBatches = gpuNs = waitNs = prepareNs = rdgNs = presentNs = 0;
             stagingCapacity = dynamicCapacity = drawCalls = bindCalls = worldGpuNs = depthGpuNs = 0;
+            solidGpuNs = cutoutGpuNs = translucentGpuNs = 0;
+            solidIndices = cutoutIndices = solidRecords = cutoutRecords = 0;
         }
 
         void add(long now) {
@@ -391,6 +401,14 @@ public final class Benchmark {
             samples[cursor++] = drawCalls;
             samples[cursor++] = bindCalls;
             samples[cursor++] = worldGpuNs;
+            samples[cursor++] = solidGpuNs;
+            samples[cursor++] = cutoutGpuNs;
+            samples[cursor++] = translucentGpuNs;
+            samples[cursor++] = worldGpuNs - solidGpuNs - cutoutGpuNs - translucentGpuNs;
+            samples[cursor++] = solidIndices;
+            samples[cursor++] = cutoutIndices;
+            samples[cursor++] = solidRecords;
+            samples[cursor++] = cutoutRecords;
             samples[cursor++] = depthGpuNs;
             samples[cursor++] = terrainMdi;
             samples[cursor++] = terrainRecords;
@@ -413,7 +431,8 @@ public final class Benchmark {
                 out.write("frameNs,allocatedBytes,extractNs,submitNs,heaps,tagPages,sections,faces,builds,"
                         + "mainCpuNs,rigidQuads,particleQuads,fallbackQuads,opaqueDraws,compileNs,compileCalls,entitiesNs,entityCalls,"
                         + "syncNs,enqueueNs,gpuBatches,gpuNs,waitNs,prepareNs,rdgNs,presentNs,stagingCapacity,dynamicCapacity,"
-                        + "drawCalls,bindCalls,worldGpuNs,depthGpuNs,"
+                        + "drawCalls,bindCalls,worldGpuNs,solidGpuNs,cutoutGpuNs,translucentGpuNs,otherWorldGpuNs,"
+                        + "solidIndices,cutoutIndices,solidRecords,cutoutRecords,depthGpuNs,"
                         + "terrainMdi,terrainRecords,terrainUpload,terrainPlanNs,terrainRecordNs,depthPlanNs,depthRecordNs,depthCalls,depthRecords,gpuRigidQuads,gpuParticleQuads\n");
                 for (int i = 0; i < cursor; i++) {
                     out.write(Long.toString(samples[i]));

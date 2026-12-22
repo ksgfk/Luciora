@@ -5,7 +5,7 @@
 #include <luciora/platform.h>
 #include <luciora/bridge.h>
 
-#define LUCIORA_GPU_ABI_VERSION 72u
+#define LUCIORA_GPU_ABI_VERSION 73u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -761,6 +761,8 @@ typedef struct luciora_gpu_frame_metrics {
     uint64_t terrain_plan_ns, terrain_record_ns;
     uint64_t depth_plan_ns, depth_record_ns, depth_calls, depth_records;
     uint64_t rigid_quads, particle_quads;
+    // Main view only. Sum IndexCount across the submitted indirect arguments, excluding depth replays.
+    uint64_t solid_indices, cutout_indices, solid_records, cutout_records;
 } luciora_gpu_frame_metrics;
 
 // Repeated RDG passes with the same name are summed within each batch.

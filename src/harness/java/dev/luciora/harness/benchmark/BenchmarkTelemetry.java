@@ -11,11 +11,13 @@ import dev.luciora.diagnostics.SceneTelemetry;
 /** Loaded only when the production mod is present. */
 final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraTelemetry.TelemetryListener {
     private final boolean nativeMode;
+    private final boolean sodium;
     private long start;
     private long previous;
 
-    BenchmarkTelemetry(boolean nativeMode) {
+    BenchmarkTelemetry(boolean nativeMode, boolean sodium) {
         this.nativeMode = nativeMode;
+        this.sodium = sodium;
         SceneTelemetry.observeFrames(this);
         if (Boolean.getBoolean("luciora.harness.timings")) {
             LucioraTelemetry.setListener(this);
@@ -81,11 +83,13 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
     @Override
     public void onBatchSubmitted(Object renderer, long sequence, long javaPrepareNs, long nativeCallNs) {
         Benchmark.enqueueNs += javaPrepareNs + nativeCallNs;
+        TerrainTimings.submitted(sequence);
     }
 
     // Completion belongs to a retired sequence. Only compare totals over a window.
     @Override
     public void retired(MemorySegment record) {
+        TerrainTimings.retired(record.get(JAVA_LONG, 0));
         if ((record.get(JAVA_INT, 8) & 1) != 0) {
             Benchmark.gpuBatches++;
             Benchmark.gpuNs += record.get(JAVA_LONG, 16);
@@ -101,6 +105,10 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
         Benchmark.depthRecords += record.get(JAVA_LONG, 256);
         Benchmark.gpuRigidQuads += record.get(JAVA_LONG, 264);
         Benchmark.gpuParticleQuads += record.get(JAVA_LONG, 272);
+        Benchmark.solidIndices += record.get(JAVA_LONG, 280);
+        Benchmark.cutoutIndices += record.get(JAVA_LONG, 288);
+        Benchmark.solidRecords += record.get(JAVA_LONG, 296);
+        Benchmark.cutoutRecords += record.get(JAVA_LONG, 304);
         Benchmark.waitNs += record.get(JAVA_LONG, 24);
         Benchmark.prepareNs += record.get(JAVA_LONG, 32);
         Benchmark.rdgNs += record.get(JAVA_LONG, 40);
@@ -115,6 +123,15 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
     public void pass(String name, long ns) {
         if (name.startsWith("World.")) {
             Benchmark.worldGpuNs += ns;
+            // Sodium can share one raster pass across layers. Only its inline pairs identify the boundaries.
+            if (!sodium) {
+                switch (name) {
+                    case "World.Solid" -> Benchmark.solidGpuNs += ns;
+                    case "World.Cutout" -> Benchmark.cutoutGpuNs += ns;
+                    case "World.Translucent" -> Benchmark.translucentGpuNs += ns;
+                    default -> { }
+                }
+            }
         } else if (name.startsWith("Depth.")) {
             Benchmark.depthGpuNs += ns;
         }

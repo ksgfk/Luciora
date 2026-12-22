@@ -9,6 +9,8 @@
     "ModelBenchmarkMixin",
     "EntityBenchmarkMixin",
     "SodiumBenchmarkMeshMixin",
+    "SodiumBenchmarkTerrainMixin",
+    "SodiumBenchmarkIndirectMixin",
     "SodiumBenchmarkUploadMixin",
     "VanillaBenchmarkMeshMixin",
     "VanillaBenchmarkUploadMixin",

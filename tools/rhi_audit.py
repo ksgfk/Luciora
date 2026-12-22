@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime
 import hashlib
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -13,6 +14,19 @@ from host_platform import HOST, process_options, terminate_process_tree
 from native import check_distribution, current_snapshot, read_json, verify_snapshot, write_json
 
 BACKENDS = ('vulkan', 'd3d12') if HOST.windows else ('vulkan',)
+
+
+def check_terrain(sample, managed):
+    """Compare totals over the window. A Java frame can retire zero or several GPU batches."""
+    for layer in ('solid', 'cutout'):
+        for field in ('GpuNs', 'Indices', 'Records'):
+            if not sample.get(layer + field + 'Mean', 0) > 0:
+                raise ValueError(f'Missing Sodium {layer} {field}')
+    parts = sum(sample[name + 'GpuNsMean'] for name in ('solid', 'cutout', 'translucent', 'otherWorld'))
+    if not math.isclose(parts, sample['worldGpuNsMean']) or sample['otherWorldGpuNsMean'] < 0:
+        raise ValueError('Inconsistent world GPU timings')
+    if managed and not math.isclose(sample['solidRecordsMean'] + sample['cutoutRecordsMean'], sample['terrainRecordsMean']):
+        raise ValueError('Managed terrain subdraw count mismatch')
 
 
 @contextmanager
@@ -86,6 +100,12 @@ def measure(args, spec, preset, run, source, mode):
         sample = result[window]
         if backend and not sample['gpuBatchesMean']:
             raise RuntimeError(f'Missing {window} GPU timings in {session}')
+        if backend and source == 'sodium':
+            check_terrain(sample, managed)
+            print(f"{window}  " + "  ".join(
+                f"{layer} {sample[layer + 'GpuNsMean']/1000:.1f} us "
+                f"{sample[layer + 'IndicesMean']:.0f} indices / {sample[layer + 'RecordsMean']:.1f} subdraws"
+                for layer in ('solid', 'cutout')), flush=True)
         if args.depth and not sample['depthGpuNsMean']:
             raise RuntimeError(f'Missing {window} depth timings in {session}')
         print(f"{window}  {sample['fps']:.1f} FPS  1% {sample['low1Fps']:.1f}  "

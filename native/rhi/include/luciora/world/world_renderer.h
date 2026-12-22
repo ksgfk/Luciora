@@ -69,7 +69,7 @@ private:
     std::span<TerrainHeader> _headers;
     std::span<TerrainArgument> _args;
     uint32_t _maxQuads{};
-    bool _compact{}, _depth{}, _indexed{};
+    bool _compact{}, _depth{}, _indexed{}, _cutout{};
     radray::RDGBufferHandle _instances, _arguments, _constants, _indices, _dummy;
     radray::RDGBufferSlice _indirect;
     radray::gpu::VertexBufferBinding _instanceView;

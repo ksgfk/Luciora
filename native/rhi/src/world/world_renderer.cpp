@@ -129,7 +129,8 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
     std::copy_n(view.camera_fraction, 3, _params.Fraction);
     std::copy_n(view.fog_color, 4, _params.Color);
     std::copy_n(view.fog_distances, 4, _params.Fog);
-    _params.Cutoff = layer == LUCIORA_CUTOUT ? 0.5f : 0.0f;
+    _cutout = layer == LUCIORA_CUTOUT;
+    _params.Cutoff = _cutout ? 0.5f : 0.0f;
     {
         _params.Pixel[0] = 1.0f / float(_atlas.Texture->Desc.Width);
         _params.Pixel[1] = 1.0f / float(_atlas.Texture->Desc.Height);
@@ -304,6 +305,9 @@ void ManagedTerrain::Measure(luciora_gpu_frame_metrics& metrics) const {
         metrics.terrain_plan_ns += _planNs;
         metrics.terrain_record_ns += _recordNs;
         metrics.terrain_records += _args.size();
+        auto& indices = _cutout ? metrics.cutout_indices : metrics.solid_indices;
+        for (const auto& arg : _args) indices += arg.Count;
+        (_cutout ? metrics.cutout_records : metrics.solid_records) += _args.size();
         for (const auto& group : _batches) metrics.terrain_calls += group.Count != 0;
     }
     metrics.terrain_upload_bytes += _args.size_bytes() + _headers.size_bytes() + uint64_t(_maxQuads) * 24;
