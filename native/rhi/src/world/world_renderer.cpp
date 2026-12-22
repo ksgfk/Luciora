@@ -420,8 +420,12 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
     using radray::gpu::VertexStepMode;
     auto& library = *_world->_shaders;
     auto* builtin = library.Builtin("luciora:terrain");
-    const auto name = _indexed ? (_depth ? "luciora:compact_pages_depth" : "luciora:compact_pages") : _compact ? (_depth ? "luciora:compact_depth" : "luciora:compact")
-                                                                                                               : (_depth ? "luciora:packed_depth" : "luciora:packed");
+    static constexpr std::string_view kPasses[][3] = {
+        {"luciora:packed", "luciora:packed_cutout", "luciora:packed_depth"},
+        {"luciora:compact", "luciora:compact_cutout", "luciora:compact_depth"},
+        {"luciora:compact_pages", "luciora:compact_pages_cutout", "luciora:compact_pages_depth"},
+    };
+    const auto name = kPasses[_indexed ? 2 : _compact ? 1 : 0][_depth ? 2 : _cutout ? 1 : 0];
     const auto* pass = builtin ? builtin->Find(name, 0) : nullptr;
     if (!pass) return false;
     static const bool announced = []() {

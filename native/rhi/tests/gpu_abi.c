@@ -31,6 +31,21 @@ static int check_reflection(const void* data, uint64_t size) {
         query.variant = "Default";
         REQUIRE(luciora_gpu_query_shader_interface(&query) == LUCIORA_STATUS_OK);
         REQUIRE(query.stage_mask && query.binding_count && query.name_bytes > query.binding_count);
+        const char* terrain[][2] = {
+            {"luciora:packed", "luciora:packed_cutout"},
+            {"luciora:compact", "luciora:compact_cutout"},
+            {"luciora:compact_pages", "luciora:compact_pages_cutout"},
+        };
+        query.shader_id = "luciora:terrain";
+        for (size_t i = 0; i < sizeof(terrain) / sizeof(terrain[0]); ++i) {
+            query.light_mode = terrain[i][0];
+            REQUIRE(luciora_gpu_query_shader_interface(&query) == LUCIORA_STATUS_OK);
+            const uint32_t bindings = query.binding_count;
+            const uint32_t stages = query.stage_mask;
+            query.light_mode = terrain[i][1];
+            REQUIRE(luciora_gpu_query_shader_interface(&query) == LUCIORA_STATUS_OK);
+            REQUIRE(bindings && query.binding_count == bindings && stages && query.stage_mask == stages);
+        }
         query.pack_size = size - 1;
         REQUIRE(luciora_gpu_query_shader_interface(&query) == LUCIORA_STATUS_FAILED);
     }

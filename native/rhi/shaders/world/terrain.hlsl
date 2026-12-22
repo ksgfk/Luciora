@@ -25,7 +25,9 @@ float4 PSMain(Vertex input) : SV_Target0 {
     float2 center = round(texel) - 0.5;
     float2 delta = saturate((texel - center - 0.5) * Pixel / size + 0.5);
     float4 result = Atlas.SampleGrad(AtlasSampler, (center + delta) * Pixel, du, dv) * input.color;
+#if ALPHA_CUTOUT
     clip(result.a - Cutoff);
+#endif
     float2 fog = saturate((input.distance - FogDistances.xz) / max(0.00001, FogDistances.yw - FogDistances.xz));
     result.rgb = lerp(FogColor.rgb, result.rgb, (1 - max(fog.x, fog.y)) * input.visibility);
     return result;

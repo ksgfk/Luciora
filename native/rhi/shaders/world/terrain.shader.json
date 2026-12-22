@@ -7,7 +7,18 @@
       "defines": {
         "COMPACT": "0",
         "INDEXED_PAGES": "0",
-        "DEPTH_PASS": "0"
+        "DEPTH_PASS": "0",
+        "ALPHA_CUTOUT": "0"
+      }
+    },
+    {
+      "lightMode": "luciora:packed_cutout",
+      "source": "world/terrain.hlsl",
+      "defines": {
+        "COMPACT": "0",
+        "INDEXED_PAGES": "0",
+        "DEPTH_PASS": "0",
+        "ALPHA_CUTOUT": "1"
       }
     },
     {
@@ -25,7 +36,18 @@
       "defines": {
         "COMPACT": "1",
         "INDEXED_PAGES": "0",
-        "DEPTH_PASS": "0"
+        "DEPTH_PASS": "0",
+        "ALPHA_CUTOUT": "0"
+      }
+    },
+    {
+      "lightMode": "luciora:compact_cutout",
+      "source": "world/terrain.hlsl",
+      "defines": {
+        "COMPACT": "1",
+        "INDEXED_PAGES": "0",
+        "DEPTH_PASS": "0",
+        "ALPHA_CUTOUT": "1"
       }
     },
     {
@@ -43,7 +65,18 @@
       "defines": {
         "COMPACT": "1",
         "INDEXED_PAGES": "1",
-        "DEPTH_PASS": "0"
+        "DEPTH_PASS": "0",
+        "ALPHA_CUTOUT": "0"
+      }
+    },
+    {
+      "lightMode": "luciora:compact_pages_cutout",
+      "source": "world/terrain.hlsl",
+      "defines": {
+        "COMPACT": "1",
+        "INDEXED_PAGES": "1",
+        "DEPTH_PASS": "0",
+        "ALPHA_CUTOUT": "1"
       }
     },
     {
