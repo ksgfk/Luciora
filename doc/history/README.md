@@ -59,6 +59,7 @@
 
 | 记录日期 | 内容 |
 | --- | --- |
+| 2026-12-22 | [M2 性能归因与 Tideworn 飞行复核](2026-12-22-m2-performance-attribution.md) 和[逐场数据](2026-12-22-m2-performance-attribution.csv) 记录 RTX 3060 上的同版透传、接管、标签跳读与 GC 暂停对照。 |
 | 2026-12-22 | [Luciora RHI 回归与 M2 架构体检执行记录](2026-12-22-rhi-reintegration-and-m2-architecture-audit.md) 记录 M0 至 M2 的实现与偏离、双源双后端截图及 Tideworn 五项实测。Windows 功能门禁通过，Sodium 仍有性能损失，M3 继续冻结。 |
 | 2026-12-04 | [窗口接管与帧循环重构实施及验收](2026-12-04-frameloop-redesign-implementation.md) 记录 ABI 36 的落地修正、旧输出材质像素回归、GPU 完成水位及 Windows 双后端和 Linux 双窗口协议的验证结果。 |
 | 2026-12-01 | [Linux 跨平台实施与换机交接](2026-12-01-linux-cross-platform-implementation-handoff.md) 记录 ABI v33、双端验收结果、DXC 与分配器修复，以及待复测的 X11/Wayland 交换链。 |
