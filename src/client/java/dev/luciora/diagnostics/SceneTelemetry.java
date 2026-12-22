@@ -3,6 +3,7 @@ package dev.luciora.diagnostics;
 import java.lang.foreign.MemorySegment;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 public record SceneTelemetry(long frame, long epoch, long accepted, long errors, int heaps, int sections,
                              int compact, int translucent, long faces, long solid, long culled,
@@ -10,18 +11,8 @@ public record SceneTelemetry(long frame, long epoch, long accepted, long errors,
                              int projectionMatches, int inlineGlint, int opaqueOit, int stageOne, int skipped,
                              int extraLit, int extraHand, long rigidQuads, long particleQuads, long fallbackQuads,
                              int materialCount, int taggedSemanticDraws, int taggedRigidInstances,
-                             int pbrAtlasFlags, long normalAtlas, long specularAtlas, int residentSections, int constantTagLayers) {
+                             int pbrAtlasFlags, long normalAtlas, long specularAtlas, int residentSections) {
     public static final boolean VERIFY = Boolean.getBoolean("luciora.verify");
-
-    /** Read-only face stream in the physical order of the corresponding mesh. */
-    public interface TaggedMesh {
-        long[] luciora$faceTags();
-    }
-
-    /** Physical page identity is borrowed for the current render frame. */
-    public interface TaggedStorage {
-        Object luciora$tagBuffer(int section);
-    }
 
     public interface Materials {
         List<SurfaceMaterial> entries();
@@ -29,6 +20,16 @@ public record SceneTelemetry(long frame, long epoch, long accepted, long errors,
         int fluid(int fluidId);
         int equipment(String asset);
         int item(int itemId);
+    }
+
+    private static volatile Supplier<String> contract = () -> "unavailable";
+
+    public static void contract(Supplier<String> reporter) {
+        contract = reporter;
+    }
+
+    public static String status() {
+        return contract.get();
     }
 
     private static int depthViews;
@@ -60,8 +61,17 @@ public record SceneTelemetry(long frame, long epoch, long accepted, long errors,
 
     /** Synchronous render-thread boundaries, available with or without a native receiver. */
     public interface FrameObserver {
+        default void uploading() {
+        }
+
+        default void geometryReady() {
+        }
+
+        default void uploaded() {
+        }
+
         void extracting();
-        void extracted(int sections, long faces, int heaps, int tagPages);
+        void extracted(int sections, long faces, int heaps);
         void submitting();
         void submitted(long errors);
     }

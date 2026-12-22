@@ -1,5 +1,6 @@
 package dev.luciora.client.mixin.world;
 
+import dev.luciora.client.WorldScene;
 import dev.luciora.client.material.MaterialTable;
 import dev.luciora.client.world.ModelCapture;
 import net.minecraft.client.Minecraft;
@@ -14,6 +15,7 @@ abstract class ModelManagerMixin {
     @Inject(method = "apply", at = @At("RETURN"))
     private void luciora$retire(CallbackInfo ci) {
         ModelCapture.reload();
+        WorldScene.reload();
         MaterialTable.reload(Minecraft.getInstance());
     }
 }

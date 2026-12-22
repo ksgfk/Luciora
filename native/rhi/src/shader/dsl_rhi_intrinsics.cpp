@@ -14,9 +14,6 @@ const lc::Type* ViewType(const Binding& b) {
     }
     return nullptr;
 }
-std::array<UInt, 4> Intrinsics::LoadRawBuffer4(Word page, Word address) const {
-    return {LoadRawBuffer(page, address), LoadRawBuffer(page, address + 4u), LoadRawBuffer(page, address + 8u), LoadRawBuffer(page, address + 12u)};
-}
 Float Intrinsics::Uniform(uint32_t word) const { return lc::as<float>(Constant(word)); }
 Int Intrinsics::Signed(uint32_t word) const { return lc::as<int>(Constant(word)); }
 }  // namespace luciora::compiler

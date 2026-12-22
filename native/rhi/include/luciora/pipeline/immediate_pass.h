@@ -27,15 +27,15 @@ public:
     };
     TargetView Color(uint32_t slot) const noexcept;
     TargetView Depth() const noexcept;
-    static RasterPassPlan* Decode(
-        std::pmr::memory_resource& memory,
-        std::span<const radray::byte> record,
-        luciora_gpu_renderer* owner,
-        uint32_t maxColors, bool world, std::string_view name);
     struct LocalColor {
         radray::gpu::TextureDescriptor Descriptor;
         radray::RDGTextureHandle Handle;
     };
+    static RasterPassPlan* Decode(
+        std::pmr::memory_resource& memory,
+        std::span<const radray::byte> record,
+        luciora_gpu_renderer* owner,
+        uint32_t maxColors, bool world, std::string_view name, LocalColor* canvas = nullptr);
     struct Target {
         luciora_gpu_world_target View{};
         uint32_t Clear{};

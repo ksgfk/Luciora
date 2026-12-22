@@ -1,9 +1,12 @@
 package dev.luciora.client.renderpearl;
 
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import dev.luciora.client.rhi.NativeBuffer;
+import dev.luciora.client.WorldScene;
 import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.commands.GpuQueryPool;
 import com.mojang.renderpearl.api.commands.RenderPass;
@@ -25,7 +28,6 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder;
 import com.mojang.renderpearl.frontend.FrontendGpuDevice;
 import com.mojang.renderpearl.util.ShaderCompileException;
-import dev.luciora.client.rhi.NativeBuffer;
 import dev.luciora.client.rhi.NativeEnvironment;
 import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.client.rhi.NativeRuntime;
@@ -73,6 +75,65 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     private final FrontendCommandEncoder encoder;
     record UiLayer(GpuTextureView mirror, GpuTextureView target) {}
     static final ScopedValue<UiLayer> UI_LAYER = ScopedValue.newInstance();
+    private GpuTextureView uiTarget;
+    private NativeBuffer shiftedProjection;
+    private float jitterX;
+    private float jitterY;
+
+    /** Request a subpixel offset for the next world canvas. A rejected canvas consumes the request unchanged. */
+    public void jitter(float pixelsX, float pixelsY) {
+        if (!(Math.abs(pixelsX) <= 0.5f && Math.abs(pixelsY) <= 0.5f)) {
+            throw new IllegalArgumentException("Jitter outside the pixel");
+        }
+        jitterX = pixelsX;
+        jitterY = pixelsY;
+    }
+
+    public void canvas(GpuTexture color, GpuTexture depth, GpuBufferSlice projection, float[] matrices) {
+        var tape = currentBatch();
+        tape.canvas(color, depth, projection);
+        float x = jitterX;
+        float y = jitterY;
+        jitterX = jitterY = 0;
+        if (projection != null && projection.length() == 64 && (x != 0 || y != 0)) {
+            if (shiftedProjection == null) {
+                shiftedProjection = (NativeBuffer) createBuffer(() -> "Luciora.Jitter",
+                        GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, 64);
+            }
+            tape.jitter(shiftedProjection, CanvasPolicy.shift(matrices, 2 * x / color.getWidth(0), -2 * y / color.getHeight(0)));
+        }
+    }
+
+    public void screen(GpuTextureView main, Runnable render) {
+        var mirror = main.texture();
+        if (mirror.getFormat() != GpuFormat.RGBA8_UNORM || main.baseMipLevel() != 0) {
+            render.run();
+            return;
+        }
+        int w = mirror.getWidth(0);
+        int h = mirror.getHeight(0);
+        if (uiTarget == null || uiTarget.texture().getWidth(0) != w || uiTarget.texture().getHeight(0) != h) {
+            releaseUi();
+            var image = createTexture("Luciora.UiLayer", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING,
+                    GpuFormat.RGBA8_UNORM, w, h, 1, 1);
+            try {
+                uiTarget = createTextureView(image);
+            } catch (RuntimeException | Error failure) {
+                image.close();
+                throw failure;
+            }
+        }
+        ScopedValue.where(UI_LAYER, new UiLayer(main, uiTarget)).run(render);
+    }
+
+    private void releaseUi() {
+        if (uiTarget != null) {
+            var image = uiTarget.texture();
+            uiTarget.close();
+            image.close();
+            uiTarget = null;
+        }
+    }
 
     private IdentityHashMap<RenderPipeline, Set<LucioraPipeline>> compiledPipelines = new IdentityHashMap<>();
     public enum Phase { PRE_WORLD, WORLD, POST_WORLD }
@@ -183,6 +244,10 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     public GpuTextureView createTextureView(GpuTexture texture, int base, int count) {
         return backend.createTextureView(texture, base, count);
     }
+    public static String registrationStats() {
+        return LucioraPipeline.registrationStats();
+    }
+
     public GpuBuffer createFenceRotatedBuffer(int usage, long size, NativeBuffer.WriteSource source) {
         return backend.renderer.createFenceRotatedBuffer(usage, size, backend.encoder::writeStaging, source);
     }
@@ -221,6 +286,8 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     }
 
     public CompletableFuture<CompiledRenderPipeline.Pending> compilePipeline(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, ShaderSource source, Executor executor) {
+        // A foreign terrain registration must revoke elision before asynchronous preparation begins.
+        boolean trusted = WorldScene.trusted(pipeline, source);
         if (pipeline.getPolygonMode() == PolygonMode.WIREFRAME && !backend.info.features().wireframeFillMode()) {
             LoggerFactory.getLogger("luciora").warn("Wireframe pipeline unavailable on this device: {}", pipeline.getLocation());
             return CompletableFuture.completedFuture(CompiledRenderPipeline.Pending.NULL);
@@ -232,7 +299,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
                     throw new IllegalArgumentException("Unsupported push constant range " + pushBytes);
                 var reload = ShaderOrigins.reload(source);
                 var packs = reload != null && reload.packs() != null ? reload.packs() : activePacks;
-                var prepared = programs.prepare(pipeline, subpass, source, packs);
+                var prepared = programs.prepare(pipeline, subpass, source, packs, trusted);
                 return () -> {
                     backend.renderer.checkOpen();
                     var registry = reload != null && reload.packs() != null ? reload.pipelines() : compiledPipelines;
@@ -259,6 +326,11 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     }
     @Override
     public void close() {
+        if (shiftedProjection != null) {
+            shiftedProjection.close();
+            shiftedProjection = null;
+        }
+        releaseUi();
         compiledPipelines.clear();
         backend.close();
     }

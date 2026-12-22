@@ -18,7 +18,7 @@ public final class DrawWriter implements AutoCloseable {
     public static final int RIGID_INSTANCES = 1;
     public static final int PARTICLE_INSTANCES = 2;
     private static final int HAS_BOUNDS = 16;
-    public static final int SEMANTIC_SIZE = 328;
+    public static final int SEMANTIC_SIZE = 336;
     public static final int RIGID_SIZE = 192;
     public static final int PARTICLE_SIZE = 56;
     static final int OPAQUE_SIZE = 392;
@@ -206,7 +206,7 @@ public final class DrawWriter implements AutoCloseable {
     }
 
     public void vertices(Surface surface, int policy, Slice vertex, Slice index, int indexStride, int start, int count, int materialId) {
-        long base = header(surface, policy, index, indexStride, start);
+        long base = header(surface, policy, index, indexStride, start, materialId != 0);
         semantic.data.set(JAVA_INT, base + 28, materialId);
         int stride = surface.material.stride;
         semantic.data.set(JAVA_LONG, base + 32, vertex.resource);
@@ -220,7 +220,7 @@ public final class DrawWriter implements AutoCloseable {
     /** Seal the last count records after appending the entire contiguous run. */
     public void instances(Surface surface, int policy, Slice index, int indexStride, int start, int kind, int count, float[] bounds) {
         int end = Math.toIntExact(kind == RIGID_INSTANCES ? rigid.used / RIGID_SIZE : particles.used / PARTICLE_SIZE);
-        long base = header(surface, policy, index, indexStride, start);
+        long base = header(surface, policy, index, indexStride, start, kind == RIGID_INSTANCES);
         semantic.data.set(JAVA_INT, base + 24, surface.material.flags | HAS_BOUNDS);
         semantic.data.set(JAVA_INT, base + 288, kind);
         semantic.data.set(JAVA_INT, base + 292, end - count);
@@ -228,12 +228,16 @@ public final class DrawWriter implements AutoCloseable {
         MemorySegment.copy(bounds, 0, semantic.data, JAVA_FLOAT, base + 300, 6);
     }
 
-    private long header(Surface surface, int policy, Slice index, int indexStride, int start) {
+    private long header(Surface surface, int policy, Slice index, int indexStride, int start, boolean exact) {
         Material material = surface.material;
         long base = semantic.reserve(SEMANTIC_SIZE);
         MemorySegment data = semantic.data;
         data.asSlice(base, SEMANTIC_SIZE).fill((byte) 0);
         data.set(JAVA_INT, base, SEMANTIC_SIZE);
+        data.set(JAVA_INT, base + 328, Capabilities.SHADER_REPLACEABLE | Capabilities.VERTEX_POSITION_KNOWN
+                | (exact ? Capabilities.EXACT_PRIMITIVE_MATERIAL : 0)
+                | (policy == 0 ? Capabilities.MOTION_HISTORY : 0));
+        domains[surface.domain] |= data.get(JAVA_INT, base + 328);
         data.set(JAVA_INT, base + 4, surface.domain);
         data.set(JAVA_INT, base + 8, policy);
         data.set(JAVA_INT, base + 12, material.layout);
@@ -258,6 +262,7 @@ public final class DrawWriter implements AutoCloseable {
         current = opaque.reserve(OPAQUE_SIZE);
         MemorySegment data = opaque.data.asSlice(current, OPAQUE_SIZE).fill((byte) 0);
         data.set(JAVA_INT, 0, OPAQUE_SIZE);
+        data.set(JAVA_INT, 388, Capabilities.DRAW_PASSTHROUGH);
         data.set(JAVA_INT, 4, domain);
         data.set(JAVA_INT, 8, policy);
         data.set(JAVA_INT, 12, raster.depthTest ? 1 : 0);
@@ -317,6 +322,14 @@ public final class DrawWriter implements AutoCloseable {
         extras.data.set(JAVA_LONG, base + 40, sampler);
     }
 
+    public void wrap(long offset) {
+        if (offset < 0 || offset >= opaque.used || offset % OPAQUE_SIZE != 0) {
+            throw new IllegalArgumentException("Invalid canvas descriptor");
+        }
+        int mask = opaque.data.get(JAVA_INT, offset + 364);
+        opaque.data.set(JAVA_INT, offset + 388, Capabilities.SAFE_CANVAS_WRAP | (mask == 0 ? 0 : Capabilities.JITTER_REDIRECT));
+    }
+
     public void endOpaque(int projectionMask) {
         long bytes = extras.used - bindingStart;
         opaque.data.set(JAVA_INT, current + 360, Math.toIntExact(bytes / BINDING_SIZE));
@@ -324,7 +337,18 @@ public final class DrawWriter implements AutoCloseable {
         opaque.data.set(JAVA_LONG, current + 368, bytes);
     }
 
+    private final int[] domains = new int[4];
+    private final int[] published = new int[4];
+
+    /** Union of the capabilities actually emitted in the most recently sealed frame. */
+    public int capabilities(int domain) {
+        return published[domain];
+    }
+
     void reset() {
+        for (int i = 0; i < domains.length; i++) {
+            domains[i] = 0;
+        }
         semantic.used = 0;
         rigid.used = 0;
         particles.used = 0;
@@ -336,6 +360,7 @@ public final class DrawWriter implements AutoCloseable {
     void finish(MemorySegment frame) {
         long cursor = 0;
         for (long base = 0; base < opaque.used; base += OPAQUE_SIZE) {
+            domains[opaque.data.get(JAVA_INT, base + 4)] |= opaque.data.get(JAVA_INT, base + 388);
             int constants = opaque.data.get(JAVA_INT, base + 384);
             if (constants > 0) {
                 opaque.data.set(ADDRESS, base + 376, extras.data.asSlice(cursor, constants));
@@ -351,6 +376,7 @@ public final class DrawWriter implements AutoCloseable {
             throw new IllegalStateException("Incomplete opaque draw");
         }
         frame.set(JAVA_INT, 292, Math.toIntExact(semantic.used / SEMANTIC_SIZE));
+        System.arraycopy(domains, 0, published, 0, domains.length);
         frame.set(JAVA_INT, 296, Math.toIntExact(opaque.used / OPAQUE_SIZE));
         frame.set(ADDRESS, 376, semantic.data);
         frame.set(ADDRESS, 384, opaque.data);

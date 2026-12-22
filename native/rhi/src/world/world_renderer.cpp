@@ -1,6 +1,7 @@
 #include <luciora/world/world_renderer.h>
 #include <luciora/abi/exception.h>
 #include <luciora/geometry/terrain_draw.h>
+#include <luciora/pipeline/kernel_pass.h>
 #include <luciora/pipeline/raster_records.h>
 #include <radray/logger.h>
 #include <radray/profiler.h>
@@ -40,7 +41,6 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
     if (((extent + 7) & ~uint64_t(7)) != bytes.size() || header.Updated % sizeof(luciora_terrain_section_desc) || header.Visible % 4 || header.Removed % 4 ||
         (header.Options & 255) > 4 || (header.Options & ~511u)) return false;
     _views = header.Options & 255;
-    _indexed = (header.Options & 256) != 0;
     _shaders = &shaders;
     _view = header.View;
     bytes = bytes.subspan(sizeof(header));
@@ -85,12 +85,15 @@ uint32_t WorldRenderer::ResourceIndex(uint64_t id) const noexcept {
 }
 
 bool WorldRenderer::Terrain(std::pmr::memory_resource& memory, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner, const RasterPassTargets& targets, radray::Rect area, ManagedTerrain*& result) {
-    const auto layer = mark.Layer - 1;
-    if (layer > 1 || targets.Formats.size() != 1) return false;
+    const auto layer = (mark.Layer & 3u) - 1;
+    if (layer > 1 || (targets.Formats.size() != 1 &&
+                      !(targets.Formats.size() == 2 && targets.Formats[0] == radray::gpu::TextureFormat::RGBA16_FLOAT &&
+                        targets.Formats[1] == radray::gpu::TextureFormat::R8_UNORM))) return false;
     if (_drawn & (1u << layer)) return true;
     wire::Draw draw{};
     if (!wire::ReadRasterHeader(bytes, draw)) return false;
     auto& pass = FrameArray<ManagedTerrain>(memory, 1).front();
+    pass._params.ExtendedColor = (mark.Layer & 4u) != 0;
     pass._area = area;
     pass._targets = &targets;
     for (uint32_t i = 0; i < draw.Bindings; ++i) {
@@ -107,12 +110,13 @@ bool WorldRenderer::Terrain(std::pmr::memory_resource& memory, const WorldDraw& 
     if (!pass._atlas.Texture || !pass._light.Texture) return false;
     _drawn |= 1u << layer;
     if (!pass.Create(memory, *this, layer)) return false;
-    if (pass._args.empty()) return true;
+    if (pass._args.empty() && pass._items.empty()) return true;
     pass._extra = FrameArray<ManagedTerrain>(memory, _views);
+    uint32_t rotation = 0;
     for (auto& depth : pass._extra) {
         depth._area = area;
         depth._targets = &targets;
-        depth.Cull(memory, pass);
+        depth.Cull(memory, pass, rotation++);
     }
     result = &pass;
     return true;
@@ -122,7 +126,6 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
     RADRAY_PROFILE_SCOPE_N("Luciora.WorldRenderer.Pack");
     _world = &world;
     const auto start = Clock::now();
-    _indexed = world._indexed;
     const auto& view = world._view;
     std::copy_n(view.projection, 16, _params.Projection);
     std::copy_n(view.view_rotation, 16, _params.Rotation);
@@ -139,7 +142,7 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
     }
     struct Entry {
         const VisibleLayer* Item;
-        uint32_t Group, PageId;
+        uint32_t Group;
     };
 
     auto entries = Scratch<Entry>(memory, world._layers.size());
@@ -147,55 +150,22 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
     uint32_t maxQuads = 0;
     std::pmr::vector<Batch> batches(&memory);
     const size_t width = world._resources.size() + 1;
-    // Index small tables directly, but bound scratch space for unusually fragmented scenes.
-    auto pairs = FrameArray<uint32_t>(memory, width <= 256 ? width * width : 0);
-    auto geometrySources = FrameArray<uint32_t>(memory, width);
-    auto dataSources = FrameArray<uint32_t>(memory, width);
+    auto groups = FrameArray<uint32_t>(memory, width);
     for (const auto& item : world._layers) {
         const auto& desc = *item.Layer;
         if (desc.layer != layer) continue;
 
-        if (n && _compact != (desc.format == LUCIORA_TERRAIN_SODIUM_COMPACT)) return false;
-        _compact = desc.format == LUCIORA_TERRAIN_SODIUM_COMPACT;
-        if (!_compact) _indexed = false;
         const auto arenaId = world.ResourceIndex(desc.heap_resource_id);
-        auto tagId = desc.tag_slice.resource_id ? world.ResourceIndex(desc.tag_slice.resource_id) : 0;
         auto* arena = arenaId ? world._resources[arenaId - 1].Buffer : nullptr;
-        auto* tags = tagId ? world._resources[tagId - 1].Buffer : nullptr;
-        if (!arena || !BufferContainsRange(*arena, desc.byte_offset, desc.byte_size) || desc.index_resource_id ||
-            (desc.tag_slice.resource_id && (!tags || !BufferContainsRange(*tags, desc.tag_slice.byte_offset, desc.tag_slice.byte_size)))) return false;
-        uint32_t page = 0;
-        if (_indexed && tags) {
-            while (page < _pageCount && _pages[page].Buffer != tags) ++page;
-            if (page >= kPages) {
-                RADRAY_ERR_LOG("Tag descriptor capacity exceeded");
-                return false;
-            }
-            if (page == _pageCount) _pages[_pageCount++].Buffer = tags;
-            tags = nullptr;
-            tagId = 0;
+        if (!arena || !BufferContainsRange(*arena, desc.byte_offset, desc.byte_size) || desc.index_resource_id) return false;
+        auto& id = groups[arenaId];
+        if (!id) {
+            batches.emplace_back().Arena = arena;
+            id = uint32_t(batches.size());
         }
-        uint32_t group = 0;
-        if (pairs.empty()) {
-            while (group < batches.size() && (batches[group].Arena != arena || batches[group].Tags != tags)) ++group;
-        } else {
-            auto& pair = pairs[arenaId * width + tagId];
-            if (!pair) pair = uint32_t(batches.size()) + 1;
-            group = pair - 1;
-        }
-        if (group == batches.size()) {
-            auto& b = batches.emplace_back();
-            b.Arena = arena;
-            b.Tags = tags;
-            auto& geom = geometrySources[arenaId];
-            auto& data = dataSources[_compact ? tagId : arenaId];
-            if (!geom) geom = group + 1;
-            if (!data) data = group + 1;
-            b.GeometrySource = geom - 1;
-            b.DataSource = data - 1;
-        }
+        const auto group = id - 1;
         ++batches[group].Count;
-        entries[n++] = {&item, group, page};
+        entries[n++] = {&item, group};
         maxQuads = std::max(maxQuads, desc.face_count);
     }
     if (!n) return true;
@@ -207,7 +177,8 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
         group.Count = 0;
     }
     auto sorted = Scratch<Entry>(memory, n);
-    if (world._views) {
+    const bool compute = n <= 65535 * 64 && n * LUCIORA_BUCKET_COUNT <= world._shaders->IndirectDrawLimit();
+    if (world._views && !compute) {
         _ranges = Scratch<Range>(memory, n);
         _bounds = Scratch<FrustumBlock>(memory, (n + FrustumBlock::Width - 1) / FrustumBlock::Width);
         _bounds.back() = {};
@@ -216,7 +187,39 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
         auto& group = _batches[entry.Group];
         sorted[group.First + group.Count++] = entry;
     }
-    const size_t capacity = n * (layer == LUCIORA_SOLID || _compact ? LUCIORA_BUCKET_COUNT : 1);
+    if (compute) {
+        _items = Scratch<compiler::CullItem>(memory, n);
+        _headers = Scratch<TerrainHeader>(memory, n);
+        _cullView = {Frustum::From(view).Planes, uint32_t(n), {}};
+        // The counter prefix is followed by four disjoint worst-case argument ranges per heap.
+        uint32_t arguments = uint32_t(_batches.size()) * 16;
+        uint32_t counter = 0;
+        for (auto& batch : _batches) {
+            batch.Counter = counter;
+            batch.Arguments = arguments;
+            batch.BinStride = batch.Count * LUCIORA_BUCKET_COUNT * sizeof(TerrainArgument);
+            arguments += batch.BinStride * 4;
+            counter += 16;
+            for (uint32_t i = batch.First; i < batch.First + batch.Count; ++i) {
+                auto& src = *sorted[i].Item;
+                if (!VisibleScene::Subdraw(src, 0, _headers[i])) return false;
+                auto& dst = _items[i];
+                dst.Counter = batch.Counter;
+                dst.Arguments = batch.Arguments;
+                dst.BinStride = batch.BinStride;
+                for (unsigned a = 0; a < 3; ++a) {
+                    const float origin = float(int64_t(src.Section->origin[a]) - view.camera_block[a]) - view.camera_fraction[a];
+                    dst.Min[a] = origin + src.Section->min_xyz[a];
+                    dst.Max[a] = origin + src.Section->max_xyz[a];
+                }
+                for (uint32_t j = 0; j < LUCIORA_BUCKET_COUNT; ++j) dst.Quads[j] = src.Layer->buckets[j].quad_count;
+            }
+        }
+        world._maxQuads = std::max(world._maxQuads, maxQuads);
+        _planNs = Elapsed(start);
+        return true;
+    }
+    const size_t capacity = n * (layer != LUCIORA_TRANSLUCENT ? LUCIORA_BUCKET_COUNT : 1);
     auto args = Scratch<TerrainArgument>(memory, capacity);
     auto headers = Scratch<TerrainHeader>(memory, capacity);
     uint32_t count = 0;
@@ -246,7 +249,6 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
             for (size_t j = 0; j < length; ++j) {
                 args[count] = temp[j];
                 if (!VisibleScene::Subdraw(*item, temp[j].BaseVertex, headers[count])) return false;
-                if (_indexed && headers[count].TagByteOffset != UINT32_MAX) headers[count].Constant[0] = entry.PageId;
                 ++count;
             }
         }
@@ -259,15 +261,29 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
     return true;
 }
 
-void ManagedTerrain::Cull(std::pmr::memory_resource& memory, const ManagedTerrain& source) {
+void ManagedTerrain::Cull(std::pmr::memory_resource& memory, const ManagedTerrain& source, uint32_t rotation) {
     RADRAY_PROFILE_SCOPE_N("Luciora.WorldRenderer.DepthCull");
     const auto start = Clock::now();
     _world = source._world;
     _params = source._params;
-    _compact = source._compact;
-    _indexed = source._indexed;
     _depth = true;
     _batches = FrameArray<Batch>(memory, source._batches.size());
+    if (!source._items.empty()) {
+        std::copy(source._batches.begin(), source._batches.end(), _batches.begin());
+        _items = source._items;
+        auto view = _world->_view;
+        for (uint32_t turn = 0; turn < rotation; ++turn) {
+            for (int j = 0; j < 4; ++j) {
+                float x = view.view_rotation[j];
+                view.view_rotation[j] = view.view_rotation[8 + j];
+                view.view_rotation[8 + j] = -x;
+            }
+        }
+        std::copy_n(view.view_rotation, 16, _params.Rotation);
+        _cullView = {Frustum::From(view).Planes, uint32_t(_items.size()), {}};
+        _planNs = Elapsed(start);
+        return;
+    }
     auto outside = Scratch<uint32_t>(memory, source._ranges.size());
     Frustum::From(_world->_view).Cull(source._bounds, outside);
     auto args = Scratch<TerrainArgument>(memory, source._args.size());
@@ -299,20 +315,23 @@ void ManagedTerrain::Cull(std::pmr::memory_resource& memory, const ManagedTerrai
 }
 
 void ManagedTerrain::Measure(luciora_gpu_frame_metrics& metrics) const {
+    const auto records = _args.size() + _items.size();
+    const auto calls = _items.empty() ? 1u : 4u;
     if (_depth) {
         metrics.depth_plan_ns += _planNs;
         metrics.depth_record_ns += _recordNs;
-        metrics.depth_records += _args.size();
-        for (const auto& group : _batches) metrics.depth_calls += group.Count != 0;
+        metrics.depth_records += records;
+        for (const auto& group : _batches) metrics.depth_calls += group.Count ? calls : 0;
     } else {
         metrics.terrain_plan_ns += _planNs;
         metrics.terrain_record_ns += _recordNs;
-        metrics.terrain_records += _args.size();
+        metrics.terrain_records += records;
         auto& indices = _cutout ? metrics.cutout_indices : metrics.solid_indices;
         for (const auto& arg : _args) indices += arg.Count;
-        (_cutout ? metrics.cutout_records : metrics.solid_records) += _args.size();
-        for (const auto& group : _batches) metrics.terrain_calls += group.Count != 0;
+        (_cutout ? metrics.cutout_records : metrics.solid_records) += records;
+        for (const auto& group : _batches) metrics.terrain_calls += group.Count ? calls : 0;
     }
+    if (!_depth) metrics.terrain_upload_bytes += _items.size_bytes();
     metrics.terrain_upload_bytes += _args.size_bytes() + _headers.size_bytes();
     for (const auto& extra : _extra) extra.Measure(metrics);
 }
@@ -321,22 +340,35 @@ void ManagedTerrain::Upload(radray::RDGBuilder& graph) {
     _constants = FrameConstantBuffer(graph, std::as_bytes(std::span{&_params, 1}));
     _instances = graph.CreateDynamicBuffer({.MaxSize = _headers.size_bytes(), .Usage = radray::gpu::BufferUse::Vertex},
                                            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_headers)));
-    _arguments = graph.CreateDynamicBuffer({.MaxSize = _args.size_bytes(), .Usage = radray::gpu::BufferUse::Indirect},
-                                           radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_args)));
-    if (_compact) {
-        static constexpr uint32_t kZero[4]{};
-        _dummy = graph.CreateDynamicBuffer({.MaxSize = 16, .Usage = radray::gpu::BufferUse::Resource, .Alignment = 256},
-                                           radray::RDGUploadSource::BorrowedBytes(std::as_bytes(std::span{kZero})));
+    if (!_items.empty())
+        _sections = graph.CreateDynamicBuffer({.MaxSize = _items.size_bytes(), .Usage = radray::gpu::BufferUse::Resource, .Alignment = 256},
+                                              radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_items)));
+    for (auto& batch : _batches) batch.Data = ImportBuffer(*batch.Arena, graph);
+}
+
+bool ManagedTerrain::Commands(radray::RDGBuilder& graph) {
+    using radray::gpu::BufferUse;
+    if (_items.empty()) {
+        _arguments = graph.CreateDynamicBuffer({.MaxSize = _args.size_bytes(), .Usage = BufferUse::Indirect},
+                                               radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_args)));
+        return true;
     }
-    for (size_t i = 0; i < _pageCount; ++i) _pages[i].Handle = ImportBuffer(*_pages[i].Buffer, graph);
-    for (size_t i = 0; i < _batches.size(); ++i) {
-        auto& batch = _batches[i];
-        if (_compact) {
-            if (batch.GeometrySource == i) batch.Geometry = ImportBuffer(*batch.Arena, graph);
-            if (batch.DataSource == i) batch.Data = batch.Tags ? ImportBuffer(*batch.Tags, graph) : _dummy;
-        } else
-            batch.Data = ImportBuffer(*batch.Arena, graph);
-    }
+    auto& library = *_world->_shaders;
+    const auto* program = library.Builtin("luciora:world_cull");
+    const auto* pass = program ? program->Find("luciora:cull", 0) : nullptr;
+    if (!pass) return false;
+    const auto& last = _batches.back();
+    _arguments = graph.CreateBuffer({.Size = last.Arguments + 4 * last.BinStride,
+                                     .Usage = BufferUse::UnorderedAccess | BufferUse::CopyDestination | BufferUse::Indirect});
+    graph.UploadBuffer(_arguments, 0, radray::RDGUploadSource::Generated(_batches.size() * 16, 0u, +[](const uint32_t&, radray::RDGUploadWriteContext& ctx) noexcept {
+        std::fill(ctx.Bytes.begin(), ctx.Bytes.end(), radray::byte{});
+        return true; }));
+    KernelPass::Binding bindings[] = {
+        {.Name = "CullView", .Buffer = FrameConstantBuffer(graph, std::as_bytes(std::span{&_cullView, 1}))},
+        {.Name = "Sections", .Buffer = _sections},
+        {.Name = "Commands", .Buffer = _arguments, .ReadWrite = true}};
+    auto kernel = KernelPass::Create(library, *pass, 0, bindings);
+    return kernel && std::move(*kernel).AddCompute(graph, "World.Cull", {(_cullView.Count + 63) / 64, 1, 1});
 }
 
 bool WorldRenderer::ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device& device, radray::IntrusivePtr<radray::GpuBuffer>& resident, uint64_t& uploaded) {
@@ -369,21 +401,17 @@ bool WorldRenderer::ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device
 
 bool WorldRenderer::SetupGraph(radray::RDGBuilder& graph, ManagedTerrain& terrain) {
     terrain.Upload(graph);
+    if (!terrain.Commands(graph)) return false;
     for (auto& pass : terrain._extra) {
-        if (pass._args.empty()) continue;
+        if (pass._args.empty() && pass._items.empty()) continue;
         const auto start = Clock::now();
         pass._instances = terrain._instances;
-        pass._constants = terrain._constants;
-        pass._dummy = terrain._dummy;
-        pass._pages = terrain._pages;
-        pass._pageCount = terrain._pageCount;
+        pass._sections = terrain._sections;
+        pass._constants = pass._items.empty() ? terrain._constants : FrameConstantBuffer(graph, std::as_bytes(std::span{&pass._params, 1}));
         for (size_t i = 0; i < pass._batches.size(); ++i) {
-            pass._batches[i].Geometry = terrain._batches[i].Geometry;
             pass._batches[i].Data = terrain._batches[i].Data;
         }
-        pass._arguments = graph.CreateDynamicBuffer({.MaxSize = pass._args.size_bytes(), .Usage = radray::gpu::BufferUse::Indirect},
-                                                    radray::RDGUploadSource::BorrowedBytes(std::as_bytes(pass._args)));
-        if (!pass.Depth(graph)) return false;
+        if (!pass.Commands(graph) || !pass.Depth(graph)) return false;
         pass._planNs += Elapsed(start);
     }
     return true;
@@ -402,11 +430,9 @@ void ManagedTerrain::Declare(Builder& pass) const {
     pass.ReadBuffer(_instances, BufferSyncState::Vertex());
     pass.ReadBuffer(_arguments, BufferSyncState::Indirect());
     pass.ReadBuffer(_world->_indices, BufferSyncState::Index());
-    for (size_t i = 0; i < _pageCount; ++i) pass.ReadBuffer(_pages[i].Handle, BufferSyncState::ShaderRead());
     for (size_t i = 0; i < _batches.size(); ++i) {
         const auto& batch = _batches[i];
-        if (_compact && batch.GeometrySource == i) pass.ReadBuffer(batch.Geometry, BufferSyncState::Vertex());
-        if (batch.DataSource == i) pass.ReadBuffer(batch.Data, BufferSyncState::ShaderRead());
+        pass.ReadBuffer(batch.Data, BufferSyncState::ShaderRead());
     }
     if (!_depth) {
         pass.ReadTexture(_atlas.Handle);
@@ -422,7 +448,7 @@ bool ManagedTerrain::Depth(radray::RDGBuilder& graph) {
     struct Stage {
         ManagedTerrain* Pass;
     };
-    auto pass = graph.AddRasterPass(_compact ? "Depth.SodiumCompact" : "Depth.VanillaPacked", Stage{this}, [](auto& builder, Stage& data) { data.Pass->Declare(builder); }, +[](const Stage& data, radray::RDGRasterPassContext& ctx) noexcept {
+    auto pass = graph.AddRasterPass("Depth.VanillaPacked", Stage{this}, [](auto& builder, Stage& data) { data.Pass->Declare(builder); }, +[](const Stage& data, radray::RDGRasterPassContext& ctx) noexcept {
             const auto area=data.Pass->_area;
             ctx.GetEncoder().SetViewport({float(area.X),float(area.Y),float(area.Width),float(area.Height),0,1});
             ctx.GetEncoder().SetScissor(area);
@@ -439,14 +465,8 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
     using radray::gpu::VertexStepMode;
     auto& library = *_world->_shaders;
     auto* builtin = library.Builtin("luciora:terrain");
-    static constexpr std::string_view kPasses[][3] = {
-        {"luciora:packed", "luciora:packed_cutout", "luciora:packed_depth"},
-        {"luciora:compact", "luciora:compact_cutout", "luciora:compact_depth"},
-        {"luciora:compact_pages", "luciora:compact_pages_cutout", "luciora:compact_pages_depth"},
-    };
-    const auto name = kPasses[_indexed ? 2 : _compact ? 1
-                                                      : 0][_depth ? 2 : _cutout ? 1
-                                                                                : 0];
+    const auto name = _depth ? "luciora:packed_depth" : _targets->Formats.size() == 2 ? (_cutout ? "luciora:packed_cutout_hdr" : "luciora:packed_hdr")
+                                                                                      : (_cutout ? "luciora:packed_cutout" : "luciora:packed");
     const auto* pass = builtin ? builtin->Find(name, 0) : nullptr;
     if (!pass) return false;
     static const bool announced = []() {
@@ -467,30 +487,20 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
     key.DepthStencil = radray::gpu::DepthStencilState{.Format = depth, .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
     key.DepthStencil->DepthTestEnable = true;
     key.DepthStencil->DepthWriteEnable = true;
-    uint32_t slot = _compact ? 1u : 0u;
-    if (_compact) key.VertexLayouts.push_back({0, 20, VertexStepMode::Vertex});
-    key.VertexLayouts.push_back({slot, 48, VertexStepMode::Instance});
+    constexpr uint32_t kSlot = 0;
+    key.VertexLayouts.push_back({kSlot, sizeof(TerrainHeader), VertexStepMode::Instance});
     auto attr = [&](uint32_t binding, uint32_t offset, uint32_t location, VertexFormat format) {
         key.VertexAttributes.push_back({binding, offset, "TEXCOORD", location, format});
     };
-    attr(slot, 0, 0, VertexFormat::SINT32X3);
-    if (!_depth) attr(slot, 12, 1, VertexFormat::FLOAT32);
-    attr(slot, 16, 2, VertexFormat::UINT32X4);
-    if (_compact) {
-        attr(slot, 32, 3, VertexFormat::UINT32X4);
-        attr(0, 0, 4, VertexFormat::UINT32X2);
-        if (!_depth) {
-            attr(0, 8, 5, VertexFormat::UNORM8X4);
-            attr(0, 12, 6, VertexFormat::UINT16X2);
-            attr(0, 16, 7, VertexFormat::UINT8X4);
-        }
-    }
+    attr(kSlot, 0, 0, VertexFormat::SINT32X3);
+    if (!_depth) attr(kSlot, 12, 1, VertexFormat::FLOAT32);
+    attr(kSlot, 16, 2, VertexFormat::UINT32X2);
     _pso = library.Graphics(key, _depth ? nullptr : _targets->Stage).Get();
     if (!_pso) {
         RADRAY_ERR_LOG("World PSO {} rejected, {} vertex attributes", name, key.VertexAttributes.size());
         return false;
     }
-    _instanceView = {slot, FrameVertexView(ctx.ResolveBuffer(_instances))};
+    _instanceView = {kSlot, FrameVertexView(ctx.ResolveBuffer(_instances))};
     _indexView = FrameIndexView(ctx.ResolveBuffer(_world->_indices));
     _indirect = ctx.ResolveBuffer(_arguments);
     const auto& asset = *pass->Shader;
@@ -517,35 +527,7 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
     _view = ctx.GetSlot().AcquireParameterSet(globals, frame).Get();
     if (!_view) return false;
     auto& data = groups.Group(1);
-    radray::gpu::ShaderParameterSet* indexedSet = nullptr;
-    if (_indexed) {
-        const uint32_t binding = id("Pages");
-        for (uint32_t i = 0; i < kPages; ++i) {
-            auto slice = ctx.ResolveBuffer(i < _pageCount ? _pages[i].Handle : _dummy);
-            data.push_back({binding, i, radray::gpu::ShaderBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, 0}});
-        }
-        indexedSet = ctx.GetSlot().AcquireParameterSet(raw, data).Get();
-        if (!indexedSet) {
-            RADRAY_ERR_LOG("Tag page descriptor array rejected");
-            return false;
-        }
-    }
-    for (size_t i = 0; i < _batches.size(); ++i) {
-        auto& batch = _batches[i];
-        if (_compact) {
-            if (batch.GeometrySource == i)
-                batch.Vertex = {0, FrameVertexView(ctx.ResolveBuffer(batch.Geometry))};
-            else
-                batch.Vertex = _batches[batch.GeometrySource].Vertex;
-        }
-        if (batch.DataSource != i) {
-            batch.Set = _batches[batch.DataSource].Set;
-            continue;
-        }
-        if (_indexed) {
-            batch.Set = indexedSet;
-            continue;
-        }
+    for (auto& batch : _batches) {
         auto slice = ctx.ResolveBuffer(batch.Data);
         data.clear();
         data.push_back({id("Heap"), 0, radray::gpu::ShaderBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size & ~uint64_t(3)}, 0}});
@@ -562,8 +544,7 @@ bool ManagedTerrain::Record(radray::gpu::GraphicsCommandEncoder& enc) const noex
     enc.BindGraphicsPipelineState(_pso);
     enc.BindShaderParameterSet(0, _view);
     enc.BindIndexBuffer(_indexView);
-    if (!_compact) enc.BindVertexBuffers({&_instanceView, 1});
-    luciora_gpu_buffer* boundArena = nullptr;
+    enc.BindVertexBuffers({&_instanceView, 1});
     radray::gpu::ShaderParameterSet* boundSet = nullptr;
     for (const auto& batch : _batches) {
         if (!batch.Count) continue;
@@ -571,12 +552,14 @@ bool ManagedTerrain::Record(radray::gpu::GraphicsCommandEncoder& enc) const noex
             boundSet = batch.Set;
             enc.BindShaderParameterSet(1, boundSet);
         }
-        if (_compact && boundArena != batch.Arena) {
-            boundArena = batch.Arena;
-            const radray::gpu::VertexBufferBinding vertices[] = {batch.Vertex, _instanceView};
-            enc.BindVertexBuffers(vertices);
+        if (_items.empty()) {
+            enc.DrawIndexedIndirect(_indirect.Buffer.Get(), _indirect.Offset + uint64_t(batch.First) * 20, batch.Count);
+        } else {
+            for (uint32_t bin = 0; bin < 4; ++bin) {
+                enc.DrawIndexedIndirectCount(_indirect.Buffer.Get(), _indirect.Offset + batch.Arguments + bin * batch.BinStride,
+                                             _indirect.Buffer.Get(), _indirect.Offset + batch.Counter + bin * 4, batch.Count * LUCIORA_BUCKET_COUNT);
+            }
         }
-        enc.DrawIndexedIndirect(_indirect.Buffer.Get(), _indirect.Offset + uint64_t(batch.First) * 20, batch.Count);
     }
     _recordNs = Elapsed(start);
     return enc.IsValid();

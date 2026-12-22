@@ -23,6 +23,10 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
                 && !Boolean.getBoolean("luciora.harness.timings")) {
             return false;
         }
+        if (Boolean.getBoolean("luciora.harness.exclusive") && (name.equals("SectionAuditMixin")
+                || name.equals("VanillaBenchmarkUploadMixin") || name.equals("VanillaBenchmarkResidentMixin"))) {
+            return false;
+        }
         if (name.contains("Benchmark")) {
             return !scene && System.getProperty("luciora.harness.benchmark") != null
                     && (!name.startsWith("Sodium") || sodium) && (!name.startsWith("Vanilla") || !sodium);

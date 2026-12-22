@@ -5,7 +5,8 @@ struct TerrainParameters {
     float Projection[16], Rotation[16];
     int32_t Camera[3];
     float Cutoff;
-    float Fraction[3], Padding;
+    float Fraction[3];
+    uint32_t ExtendedColor;
     float Color[4], Fog[4], Pixel[2], Shrink[2];
 };
 static_assert(sizeof(TerrainParameters) == 208);

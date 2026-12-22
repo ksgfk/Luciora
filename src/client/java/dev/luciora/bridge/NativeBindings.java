@@ -14,7 +14,7 @@ import java.lang.invoke.MethodHandle;
 import java.util.Optional;
 
 public final class NativeBindings implements AutoCloseable {
-    static final int ABI_VERSION = 10;
+    static final int ABI_VERSION = 11;
     static final int ABI_INFO_SIZE = 68;
     static final int OK = 0;
 

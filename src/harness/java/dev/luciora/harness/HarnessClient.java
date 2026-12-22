@@ -18,6 +18,9 @@ public final class HarnessClient implements ClientModInitializer {
             SceneTelemetry.depthViews(Integer.getInteger("luciora.harness.depthPasses", 0));
         }
         if (Boolean.getBoolean("luciora.harness.scene")) {
+            if (System.getProperty("luciora.harness.conflict") != null) {
+                ConflictProbe.install();
+            }
             if (SceneProbe.PBR && !ResourceLoader.registerBuiltinPack(Identifier.parse("luciora-harness:pbr"),
                     FabricLoader.getInstance().getModContainer("luciora-harness").orElseThrow(), PackActivationType.ALWAYS_ENABLED)) {
                 throw new IllegalStateException("Missing PBR fixture pack");

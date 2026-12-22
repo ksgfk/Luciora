@@ -24,10 +24,13 @@ struct Writer {
     std::map<const xir::Value*, V> Values;
     std::map<uint32_t, uint32_t> Inputs, Outputs;
     std::map<uint32_t, dx::ResourceId> Textures, Samplers;
-    dx::ResourceId Cbuffer{}, Raw{};
+    dx::ResourceId Cbuffer{}, Raw{}, Storage{};
     bool Pages{};
-    explicit Writer(bool pixel) : B({pixel ? dx::ShaderKind::Pixel : dx::ShaderKind::Vertex, 6, 5}) {
-        B.set_disable_math_refactoring(true);
+    explicit Writer(const RasterStage& desc) : B({desc.Compute ? dx::ShaderKind::Compute : desc.Pixel ? dx::ShaderKind::Pixel
+                                                                                                      : dx::ShaderKind::Vertex,
+                                                  6, 5}) {
+        if (desc.Compute) B.set_compute_props(64, 1, 1);
+        B.set_disable_math_refactoring(desc.PreciseMath && !desc.Pixel && !desc.Compute);
     }
     V U(uint32_t value) { return B.make_int_constant(32, value); }
     V Extract(V v, uint32_t index) { return B.create_extract_value(v, {&index, 1}); }
@@ -86,7 +89,7 @@ Reflection Writer::Declare(const RasterStage& desc) {
             case Resource::Sampler: Samplers[b.Slot] = B.add_sampler({.name = name, .kind = b.Comparison ? dx::SamplerKind::Comparison : dx::SamplerKind::Default, .reg_slot = b.Slot, .reg_space = b.Set, .range_size = b.Count}); break;
             case Resource::Raw:
                 if (b.Writable)
-                    Raw = B.add_uav({.name = name, .kind = K::RawBuffer, .reg_slot = b.Slot, .reg_space = b.Set, .range_size = b.Count});
+                    Storage = B.add_uav({.name = name, .kind = K::RawBuffer, .reg_slot = b.Slot, .reg_space = b.Set, .range_size = b.Count});
                 else
                     Raw = B.add_srv({.name = name, .kind = K::RawBuffer, .reg_slot = b.Slot, .reg_space = b.Set, .range_size = b.Count});
                 Pages = b.Count > 1;
@@ -144,7 +147,8 @@ Reflection Writer::Declare(const RasterStage& desc) {
             (input ? Inputs : Outputs)[v.Location] = input ? B.add_input_signature_element(d) : B.add_output_signature_element(d);
         }
     }
-    if (!B.pack_signatures()) throw std::runtime_error("DXIL signature packing failed");
+    reflection.Compute = desc.Compute;
+    if (!desc.Compute && !B.pack_signatures()) throw std::runtime_error("DXIL signature packing failed");
     return reflection;
 }
 V Writer::Cast(const xir::CastInst& inst) {
@@ -232,19 +236,22 @@ V Writer::Call(const xir::CallInst& inst) {
         auto word = lit(0);
         return Extract(B.create_cbuffer_load_legacy(B.create_resource_handle(Cbuffer), U(word / 4), I), word % 4);
     }
-    if (name == "raw" || name == "raw_store") {
-        auto handle = B.create_resource_handle(Raw, Pages ? arg(0) : V{}, Pages);
+    if (name == "dispatch_index") return B.create_thread_id(0);
+    if (name == "increment") return B.create_atomic_bin_op(B.create_resource_handle(Storage), dx::AtomicOp::Add, {arg(0), V{}, V{}}, U(1));
+    if (name == "word_at" || name == "channel") return Extract(arg(0), lit(1));
+    if (name == "raw4" || name == "raw_store") {
+        auto handle = B.create_resource_handle(name == "raw4" ? Raw : Storage, Pages ? arg(0) : V{}, Pages);
         if (name == "raw_store") {
             B.create_raw_buffer_store(handle, arg(1), {}, {arg(2), V{}, V{}, V{}}, 1, 4, I);
             return {};
         }
-        return Extract(B.create_raw_buffer_load(handle, arg(1), {}, 1, 4, I), 0);
+        return B.create_raw_buffer_load(handle, arg(1), {}, 0xf, 4, I);
     }
     if (name == "ddx" || name == "ddy") return Dx(name == "ddx" ? Op::DerivFineX : Op::DerivFineY, F, {arg(0)});
     if (name == "discard") return Dx(Op::Discard, B.make_void_type(), {arg(0)});
     if (name == "load") {
         auto handle = B.create_resource_handle(Textures.at(lit(0)));
-        return Extract(B.create_texture_load(handle, U(0), {arg(1), arg(2), V{}}, {}, F), lit(3));
+        return B.create_texture_load(handle, U(0), {arg(1), arg(2), V{}}, {}, F);
     }
     if (name == "texel") return Extract(B.create_buffer_load(B.create_resource_handle(Textures.at(lit(0))), arg(1), {}, F), lit(2));
     if (name == "grad" || name == "level" || name == "compare" || name == "sample") {
@@ -260,18 +267,17 @@ V Writer::Call(const xir::CallInst& inst) {
             args.ddx[1] = arg(5);
             args.ddy[0] = arg(6);
             args.ddy[1] = arg(7);
-            lane = lit(8);
         } else if (name == "level") {
             op = Op::SampleLevel;
             args.lod_or_bias = arg(4);
-            lane = lit(5);
         } else if (name == "compare") {
             op = Op::SampleCmp;
             args.coord[2] = arg(4);
             args.compare_val = arg(5);
         } else
             lane = lit(4);
-        return Extract(B.create_texture_sample(op, tex, sampler, args, F), lane);
+        auto sample = B.create_texture_sample(op, tex, sampler, args, F);
+        return name == "level" || name == "grad" ? sample : Extract(sample, lane);
     }
     throw std::invalid_argument("unknown DXIL graphics intrinsic");
 }
@@ -313,7 +319,7 @@ void Writer::Emit(xir::KernelFunction& kernel, dx::FunctionId fn) {
 }  // namespace
 Stage EmitDxil(const RasterStage& desc, xir::Module& module) {
     Stage result;
-    Writer w(desc.Pixel);
+    Writer w(desc);
     auto& b = w.B;
     auto fn = b.make_function(b.make_function_type(b.make_void_type(), {}), "main", dx::Linkage::External);
     result.Interface = w.Declare(desc);

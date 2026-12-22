@@ -36,7 +36,7 @@ public final class FaceBuckets {
         return bounds;
     }
 
-    /** Returns seven (start, count) pairs. Non-solid layers keep their original draw order. */
+    /** Returns seven (start, count) pairs. Translucent layers keep their original draw order. */
     public static int[] analyze(ByteBuffer buffer, int faces, boolean solid, float[] bounds) {
         ByteBuffer data = buffer.slice().order(ByteOrder.nativeOrder());
         int dictionary = Math.multiplyExact(faces, HEADER);

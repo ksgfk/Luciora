@@ -18,6 +18,7 @@ import dev.luciora.bridge.DrawWriter.Command;
 import dev.luciora.bridge.DrawWriter.Slice;
 import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.client.SceneResources;
+import dev.luciora.client.terrain.TerrainGate;
 import net.minecraft.client.renderer.RenderPassLayouts;
 import org.joml.Matrix4fc;
 
@@ -96,6 +97,7 @@ public final class DrawCapture {
             patterns[pending] = null;
         }
         singlePacket = false;
+        opaque = -1;
         semanticDraw = false;
         writer = null;
         projection = null;
@@ -169,18 +171,29 @@ public final class DrawCapture {
         return writer.lastInstances(kind);
     }
 
+    private static long opaque = -1;
+
+    public static long opaqueDescriptor() {
+        return writer == null || !active() ? -1 : opaque;
+    }
+
+    public static boolean terrain() {
+        return POLICY.current() == DrawPolicy.Scope.TERRAIN;
+    }
+
     public static int domain() {
         var scope = POLICY.current();
         return scope == DrawPolicy.Scope.TERRAIN ? DrawPolicy.LIT : scope.domain(semanticDraw);
     }
 
     public static boolean active() {
-        return writer != null && POLICY.accepts(0, false, false);
+        return writer != null && POLICY.accepts(0, false, false, TerrainGate.external());
     }
 
     public static void observe(FrontendRenderPipeline pipeline, Map<String, Object> uniforms, GpuBufferSlice[] vertices,
                                GpuBuffer indices, int indexStride, RenderPass.RenderArea area, int[] rectangles, byte[] constants, boolean indexed,
                                int count, int instances, int first, int base, int firstInstance, int draws, GpuBufferSlice indirect) {
+        opaque = -1;
         semanticDraw = false;
         singlePacket = false;
         if (!active() || draws == 0 || indirect == null && (instances == 0 || count == 0)) {
@@ -197,7 +210,7 @@ public final class DrawCapture {
                 }
             }
         }
-        if (!POLICY.accepts(stage, info.standard(), input)) {
+        if (!POLICY.accepts(stage, info.standard(), input, TerrainGate.external())) {
             skipped++;
             return;
         }
@@ -257,6 +270,7 @@ public final class DrawCapture {
             }
         }
         writer.endOpaque(mask);
+        opaque = writer.currentOpaque();
     }
 
     private static boolean semantic(DrawPolicy.Scope scope, Pipelines.Info info, Map<String, Object> uniforms,

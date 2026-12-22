@@ -5,7 +5,7 @@
 #include <luciora/platform.h>
 #include <luciora/bridge.h>
 
-#define LUCIORA_GPU_ABI_VERSION 74u
+#define LUCIORA_GPU_ABI_VERSION 75u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus

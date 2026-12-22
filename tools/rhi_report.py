@@ -51,7 +51,7 @@ def slopes(series):
     for key, phases in sorted(series.items()):
         if not all(k in phases for k in (1, 2, 4)):
             continue
-        row = dict(zip(('source', 'mode', 'window', 'pageMiB', 'indexed', 'profiled', 'buildId'), key))
+        row = dict(zip(('source', 'mode', 'window', 'profiled', 'buildId'), key))
         for field in ('depthCpuUs', 'depthGpuUs'):
             values = [0.0, *(median(r[field] for r in phases[k]) for k in (1, 2, 4))]
             fit = linear_regression([0, 1, 2, 4], values)
@@ -74,11 +74,9 @@ def reduce_runs(folders):
             for phase in ('steady', 'flight'):
                 sample = stats[phase]
                 depth = identity['depth']
-                group = (source, identity['mode'], phase, identity.get('tagPageMiB', 32),
-                         identity.get('indexedPages', False), identity['profiler'], identity.get('rhiBuildId', ''))
+                group = (source, identity['mode'], phase, identity['profiler'], identity.get('rhiBuildId', ''))
                 row = dict(session=folder.name + '/' + session.name, source=source, mode=identity['mode'],
-                           window=phase, depth=depth, pageMiB=group[3], indexed=group[4],
-                           profiled=group[5], buildId=group[6], control=identity.get('control', 'normal'),
+                           window=phase, depth=depth, profiled=group[3], buildId=group[4], control=identity.get('control', 'normal'),
                            luisaCommit=identity.get('luisaCommit', ''), **sample, **coverage(sample))
                 if depth:
                     row['depthCpuUs'] = (sample['depthPlanNsMean'] + sample['depthRecordNsMean']) / 1000

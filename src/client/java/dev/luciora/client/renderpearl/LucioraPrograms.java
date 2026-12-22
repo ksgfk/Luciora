@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.function.Supplier;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
@@ -39,7 +40,7 @@ final class LucioraPrograms {
     record Route(int group, int binding, int sampler, UniformType type, GpuFormat format, int dimension, char sampleType, int formatIndex, int inputAttachment) {}
     record InstancedPreparation(String mode, MaterialPass pass, String name, int[] words, List<Route> routes, List<String> uniforms, boolean logicalDrawIds) {}
     record Preparation(String name, int[] words, List<Route> routes, List<String> uniforms, NativeProgram pack, InstancedPreparation instanced,
-                       ShaderOrigins.Kind origin, MaterialPass material) {}
+                       ShaderOrigins.Kind origin, MaterialPass material, Supplier<ShaderProgramCache.Artifact> canvas) {}
     private final ShaderProgramCache cache;
 
     LucioraPrograms(Path gameDirectory, NativeEnvironment environment, ShaderPackReloader.Snapshot builtinPacks) {
@@ -85,21 +86,22 @@ final class LucioraPrograms {
         return "p_" + digest(String.join("\0", fields));
     }
 
-    Preparation prepare(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, ShaderSource source, ShaderPackReloader.Snapshot packs) {
+    Preparation prepare(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, ShaderSource source, ShaderPackReloader.Snapshot packs, boolean trusted) {
         var stages = pipeline.getShaders();
         var vertex = source.getShader(stages.get(ShaderType.VERTEX), ShaderType.VERTEX);
         var fragment = source.getShader(stages.get(ShaderType.FRAGMENT), ShaderType.FRAGMENT);
-        var external = cache.resolve(pipeline, source, vertex, fragment, false);
-        var prepared = prepare(pipeline, subpass, external.program(), external.pack(), ShaderOrigins.Kind.CUSTOM);
+        var external = cache.resolve(pipeline, source, vertex, fragment, trusted);
+        var prepared = prepare(pipeline, subpass, external.program(), external.pack(), trusted ? ShaderOrigins.Kind.VANILLA : ShaderOrigins.Kind.CUSTOM);
         var companion = external.resident();
         String mode = InstanceShader.mode(pipeline);
-        if (companion == null || mode == null) {
-            return prepared;
+        InstancedPreparation instanced = null;
+        if (companion != null && mode != null) {
+            var instance = new InstancedProgram(mode, companion.program(), companion.inputs(), companion.resources(), companion.pushBytes());
+            instanced = prepareInstanced(pipeline, subpass, BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()), instance, companion.material());
         }
-        var instance = new InstancedProgram(mode, companion.program(), companion.inputs(), companion.resources(), companion.pushBytes());
-        var instanced = prepareInstanced(pipeline, subpass, BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()), instance, companion.material());
+        var canvas = CanvasPolicy.accepts(pipeline) ? cache.canvas(pipeline, source, vertex, fragment, trusted) : null;
         return new Preparation(prepared.name(), prepared.words(), prepared.routes(), prepared.uniforms(), prepared.pack(), instanced,
-                prepared.origin(), prepared.material());
+                prepared.origin(), prepared.material(), canvas);
     }
 
     private static Preparation prepare(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, Program program, NativeProgram pack, ShaderOrigins.Kind origin) {
@@ -179,7 +181,7 @@ final class LucioraPrograms {
         if (origin == ShaderOrigins.Kind.VANILLA && program.instanced() != null && pipeline.getPrimitiveTopology() == PrimitiveTopology.QUADS) {
             instanced = prepareInstanced(pipeline, subpass, declared, program.instanced(), program.material());
         }
-        return new Preparation(program.program(), words, List.copyOf(routes), List.copyOf(names), pack, instanced, origin, program.material());
+        return new Preparation(program.program(), words, List.copyOf(routes), List.copyOf(names), pack, instanced, origin, program.material(), null);
     }
 
     private static void resolveResources(List<BindGroupLayout.UniformDescription> declared, Map<String, Resource> resources,

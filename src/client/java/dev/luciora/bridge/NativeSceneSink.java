@@ -26,7 +26,7 @@ public final class NativeSceneSink implements AutoCloseable {
     public record Stats(int sections, long frame, long epoch, long accepted, long errors, long faces,
                         long solid, long culled, int heaps, int visibleMask, int compact, int translucent, DrawStats draws,
                         QuadStats quads, int materialCount, int taggedSemanticDraws, int taggedRigidInstances, int pbrAtlasFlags,
-                        int residentSections, int constantTagLayers) {
+                        int residentSections) {
     }
 
     public record QuadStats(long rigid, long particles, long fallback) {
@@ -163,7 +163,7 @@ public final class NativeSceneSink implements AutoCloseable {
                             output.get(JAVA_INT, 116)),
                     new QuadStats(output.get(JAVA_LONG, 120), output.get(JAVA_LONG, 128), output.get(JAVA_LONG, 136)),
                     output.get(JAVA_INT, 144), output.get(JAVA_INT, 148), output.get(JAVA_INT, 152), output.get(JAVA_INT, 156),
-                    output.get(JAVA_INT, 160), output.get(JAVA_INT, 164));
+                    output.get(JAVA_INT, 160));
         } catch (Throwable failure) {
             throw NativeBindings.propagate(failure);
         }

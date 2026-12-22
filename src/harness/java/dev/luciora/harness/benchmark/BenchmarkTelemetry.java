@@ -12,6 +12,8 @@ import dev.luciora.diagnostics.SceneTelemetry;
 final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraTelemetry.TelemetryListener {
     private final boolean nativeMode;
     private final boolean sodium;
+    private final boolean exclusive = Boolean.getBoolean("luciora.harness.exclusive");
+    private long uploadStart;
     private long start;
     private long previous;
 
@@ -25,17 +27,37 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
     }
 
     @Override
+    public void uploading() {
+        if (exclusive) {
+            uploadStart = System.nanoTime();
+        }
+    }
+
+    @Override
+    public void geometryReady() {
+        if (exclusive) {
+            BenchmarkCounters.geometryUploaded();
+        }
+    }
+
+    @Override
+    public void uploaded() {
+        if (exclusive) {
+            BenchmarkCounters.uploaded(uploadStart);
+        }
+    }
+
+    @Override
     public void extracting() {
         start = System.nanoTime();
     }
 
     @Override
-    public void extracted(int sections, long faces, int heaps, int tagPages) {
+    public void extracted(int sections, long faces, int heaps) {
         Benchmark.extract = System.nanoTime() - start;
         Benchmark.sections = sections;
         Benchmark.faces = faces;
         Benchmark.heaps = heaps;
-        Benchmark.pages = tagPages;
     }
 
     @Override

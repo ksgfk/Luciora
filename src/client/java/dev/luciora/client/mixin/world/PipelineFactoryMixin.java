@@ -13,6 +13,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(RenderPipelines.class)
 abstract class PipelineFactoryMixin {
+    @Inject(method = "terrain", at = @At("RETURN"))
+    private static void luciora$terrain(RenderPipelines.TerrainParameters params, CallbackInfoReturnable<RenderPipeline> result) {
+        Pipelines.terrain(result.getReturnValue(), params.variant());
+    }
+
     @Inject(method = "entity", at = @At("RETURN"))
     private static void luciora$entity(RenderPipelines.EntityParameters params, CallbackInfoReturnable<RenderPipeline> result) {
         Pipelines.entity(result.getReturnValue(), params.variant());

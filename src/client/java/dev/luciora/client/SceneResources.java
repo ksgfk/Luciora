@@ -51,7 +51,6 @@ public final class SceneResources {
 
     static final ArrayList<GpuBuffer> TERRAIN_BUFFERS = new ArrayList<>();
     private static int heaps;
-    private static int tagPages;
     private static long sequence;
     private static NativeBindings bindings;
     private static NativeSceneSink sink;
@@ -101,27 +100,19 @@ public final class SceneResources {
     static void beginTerrain() {
         TERRAIN_BUFFERS.clear();
         heaps = 0;
-        tagPages = 0;
     }
 
     static int heaps() {
         return heaps;
     }
 
-    static int tagPages() {
-        return tagPages;
-    }
-
-    public static void seen(GpuBuffer buffer, long frame, boolean tags) {
+    public static void seen(GpuBuffer buffer, long frame) {
         var tracked = (Tracked) buffer;
         if (tracked.luciora$seenFrame() != frame) {
             tracked.luciora$seenFrame(frame);
             heaps++;
             if (WorldScene.MANAGED) {
                 TERRAIN_BUFFERS.add(buffer);
-            }
-            if (tags) {
-                tagPages++;
             }
         }
     }
@@ -223,7 +214,7 @@ public final class SceneResources {
                     draws.inlineGlint(), draws.oit(), DrawCapture.stageOne(), DrawCapture.skipped(),
                     DrawCapture.extraLit(), DrawCapture.extraHand(), stats.quads().rigid(), stats.quads().particles(), stats.quads().fallback(),
                     stats.materialCount(), stats.taggedSemanticDraws(), stats.taggedRigidInstances(),
-                    stats.pbrAtlasFlags(), atlases.normal(), atlases.specular(), stats.residentSections(), stats.constantTagLayers()));
+                    stats.pbrAtlasFlags(), atlases.normal(), atlases.specular(), stats.residentSections()));
         }
     }
 

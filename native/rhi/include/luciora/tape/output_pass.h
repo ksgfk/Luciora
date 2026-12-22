@@ -19,6 +19,8 @@ struct HdrPresentationParams {
 class RhiPipelineLibrary;
 class OutputPassResources final {
 public:
+    static bool TransferCanvas(radray::RDGBuilder& graph, RhiPipelineLibrary& shaders, radray::RDGTextureHandle source,
+                               radray::RDGTextureHandle destination, bool linearSource);
     static bool CompositeUi(radray::RDGBuilder& graph, RhiPipelineLibrary& shaders, radray::RDGTextureHandle mirror,
                             radray::RDGTextureHandle ui, radray::RDGTextureHandle& display, bool hdr);
     static bool Accepts(const RhiProgramData& family, bool requireScaling = false);

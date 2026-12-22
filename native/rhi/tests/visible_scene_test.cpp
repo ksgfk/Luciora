@@ -61,34 +61,12 @@ int luciora::TestVisibleScene() {
     view.camera_block[0] = -4;
     CHECK(scene.Apply(1, view, {}, {}, id));
     CHECK(VisibleScene::Emit(scene.Layers()[0], 0, args) == 1 && args[0].First == 12 && args[0].Count == 48);
-    layer.format = LUCIORA_TERRAIN_SODIUM_COMPACT;
-    layer.byte_size = 800;
-    layer.byte_offset = 41 * 20;
-    layer.tag_slice = {77, 320, 160};
-    layer.buckets[0] = {3, 2};
-    layer.buckets[1] = {0, 3};
-    CHECK(scene.Apply(1, view, id, {&section, 1}, id));
-    CHECK(VisibleScene::Emit(scene.Layers()[0], 2, args) == 2);
-    CHECK(args[1].BaseVertex == 61 && args[1].FirstInstance == 3 && !args[1].First);
-    TerrainHeader header{};
-    CHECK(VisibleScene::Subdraw(scene.Layers()[0], 61, header) && header.TagByteOffset == 400);
-    CHECK(!VisibleScene::Subdraw(scene.Layers()[0], 62, header));
-    // Adjacent visible spans merge even when the facing order is reversed.
     layer.layer = LUCIORA_CUTOUT;
-    layer.buckets[1] = {5, 5};
-    layer.buckets[6] = {0, 3};
-    view.camera_block[0] = 4;
     CHECK(scene.Apply(1, view, {}, {&section, 1}, id));
-    CHECK(VisibleScene::Emit(scene.Layers()[0], 5, args) == 1);
-    CHECK(args[0].Count == 30 && args[0].BaseVertex == 41 && args[0].FirstInstance == 5);
-    layer.layer = LUCIORA_SOLID;
-    layer.tag_slice = {};
-    layer.flags = LUCIORA_LAYER_CONSTANT_TAG;
-    layer.constant_tag[3] = 0x12345678;
-    layer.byte_offset = 13 * 20;
-    CHECK(scene.Apply(1, view, {}, {&section, 1}, id));
-    CHECK(VisibleScene::Subdraw(scene.Layers()[0], 13, header) && header.TagByteOffset == UINT32_MAX &&
-          header.Constant[3] == 0x12345678);
+    CHECK(VisibleScene::Emit(scene.Layers()[0], 0, args) == 1 && args[0].Count == 48);
+    TerrainHeader header{};
+    CHECK(VisibleScene::Subdraw(scene.Layers()[0], 0, header));
+    CHECK(!VisibleScene::Subdraw(scene.Layers()[0], 1, header));
     CHECK(!scene.Apply(1, view, id, {}, id));
     CHECK(!scene.Apply(2, view, {}, {}, id));
     layer.buckets[0] = {2, 2};

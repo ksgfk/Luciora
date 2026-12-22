@@ -22,7 +22,8 @@ public final class DrawPolicy {
                 case WORLD -> managed ? LIT : VFX;
                 case OUTLINE, SEE_THROUGH, ALWAYS_ON_TOP -> UI;
                 case HAND -> VIEW_MODEL;
-                case SCREEN, TERRAIN -> GUI;
+                case TERRAIN -> VFX;
+                case SCREEN -> GUI;
             };
         }
 
@@ -52,7 +53,11 @@ public final class DrawPolicy {
     }
 
     public boolean accepts(int stage, boolean vanilla, boolean subpassInput) {
-        return current() != Scope.SCREEN && current() != Scope.TERRAIN
+        return accepts(stage, vanilla, subpassInput, false);
+    }
+
+    boolean accepts(int stage, boolean vanilla, boolean subpassInput, boolean external) {
+        return current() != Scope.SCREEN && (current() != Scope.TERRAIN || external)
                 && (stage == 0 || stage == 1 || stage > 1 && !vanilla && subpassInput);
     }
 }

@@ -1,5 +1,8 @@
 package dev.luciora.client.terrain;
 
+import java.util.List;
+
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection;
 import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
 import dev.luciora.client.SceneResources;
@@ -17,13 +20,22 @@ public final class VanillaTerrainAdapter implements TerrainSource {
 
     @Override
     public int capacity(LevelRenderer renderer) {
-        return renderer.visibleSections().size();
+        var scene = GpuWorldScene.current();
+        return scene == null ? renderer.visibleSections().size() : scene.capacity();
     }
 
     /** Called under the dispatcher lock before either vanilla draw path. */
     @Override
     public void extract(LevelRenderer renderer, SceneFrameWriter writer) {
-        var visible = renderer.visibleSections();
+        var scene = GpuWorldScene.current();
+        if (scene == null) {
+            extract(renderer.visibleSections(), writer);
+        } else {
+            scene.extract(writer);
+        }
+    }
+
+    static void extract(List<RenderSection> visible, SceneFrameWriter writer) {
         for (int i = 0; i < visible.size(); i++) {
             var section = visible.get(i);
             var mesh = section.getSectionMesh();
@@ -50,7 +62,7 @@ public final class VanillaTerrainAdapter implements TerrainSource {
         }
     }
 
-    private static void layers(SceneFrameWriter writer, SectionGeometry geometry, boolean dirty) {
+    static void layers(SceneFrameWriter writer, SectionGeometry geometry, boolean dirty) {
         for (var layer : LAYERS) {
             var resident = geometry.resident(layer);
             if (resident == null) {

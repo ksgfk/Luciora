@@ -6,6 +6,7 @@ import csv
 from datetime import datetime
 import math
 import os
+import re
 from pathlib import Path
 from statistics import fmean, median
 import subprocess
@@ -45,6 +46,24 @@ def mounted(save, game):
             yield
         finally:
             unlink_directory(link)
+
+
+def vanilla_modules(spec):
+    # The Fabric rendering extensions attach to LevelRenderer even without Indigo.
+    rendering = ('fabric-renderer-api-v1-', 'fabric-renderer-indigo-', 'fabric-rendering-v1-', 'fabric-model-loading-api-v1-')
+    spec['baseClasspath'] = [p for p in spec['baseClasspath'] if not Path(p).name.startswith(rendering) and not re.match(r'fabric-api-[0-9]', Path(p).name)]
+    # Loom's development jars already implement the missing optional rendering interfaces.
+    loom = Path(os.environ.get('GRADLE_USER_HOME', Path.home() / '.gradle')) / 'caches' / 'fabric-loom'
+    for i, path in enumerate(spec['baseClasspath']):
+        match = re.fullmatch(r'minecraft-(clientOnly|common)-.*[.]jar', Path(path).name)
+        if match:
+            name = 'client-only' if match[1] == 'clientOnly' else 'common'
+            vanilla = loom / Path(path).parent.name / f'minecraft-{name}.jar'
+            if not vanilla.is_file():
+                raise ValueError(f'Missing vanilla split jar: {vanilla}')
+            spec['baseClasspath'][i] = str(vanilla)
+            key = 'fabric.gameJarPath' + ('.client' if match[1] == 'clientOnly' else '')
+            spec['commonSystemProperties'][key] = str(vanilla)
 
 
 def launch(spec, config, game, config_path):
@@ -133,14 +152,13 @@ def window(path, counters, mode):
                   p50Ms=p50, p95Ms=p95, p99Ms=p99, low1Fps=1000 / fmean(slow), bytesFrame=allocated / len(rows),
                   mbSecond=allocated / sum(times) / 1000)
     if 'gpuBatches' in rows[0]:
-        for field in list(rows[0])[9:]:
+        for field in list(rows[0])[list(rows[0]).index('mainCpuNs'):]:
             result[field + 'Mean'] = fmean(row[field] for row in rows)
         for field in ('waitNs', 'rdgNs', 'enqueueNs', 'syncNs', 'presentNs', 'prepareNs'):
             result[field + 'P99'] = percentiles(row[field] for row in rows)[-1]
     if mode != 'reference':
-        for key in ('heaps', 'tagPages', 'sections', 'faces'):
+        for key in ('heaps', 'sections', 'faces'):
             result['visible' + key[0].upper() + key[1:]] = fmean(row[key] for row in rows)
-        result['maxTagPages'] = max(row['tagPages'] for row in rows)
         for name, fields in [('extract', ['extractNs']), ('submit', ['submitNs']), ('side', ['extractNs', 'submitNs'])]:
             values = [sum(row[key] for key in fields) / 1000 for row in rows]
             if min(values) <= 0:
@@ -246,7 +264,7 @@ def report(directory, runs):
             side = [row for row in current if row['mode'] != 'reference']
             if side:
                 table(lines, side, '可见资源（逐帧平均）', '物理缓冲 | 标签页 | 标签页峰值 | 区段 | 面',
-                      'visibleHeaps visibleTagPages maxTagPages visibleSections visibleFaces')
+                      'visibleHeaps visibleSections visibleFaces')
                 table(lines, side, '旁路主线程耗时（µs）', '提取 P50 | 提交 P50 | 同帧合计 P50 | P95 | P99',
                       'extractP50Us submitP50Us sideP50Us sideP95Us sideP99Us')
                 lines.extend(['', '提交含帧封包和可选的同步 FFM 校验。同帧合计不含分散在绘制和模型处理中的钩子。'])

@@ -1,5 +1,10 @@
 package dev.luciora.client.mixin.world;
 
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import dev.luciora.client.world.ModelCapture;
+import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import dev.luciora.client.world.DrawCapture;
 import dev.luciora.client.world.DrawPolicy;
 import net.minecraft.client.renderer.feature.RenderTypeFeatureRenderer;
@@ -11,6 +16,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(RenderTypeFeatureRenderer.class)
 abstract class ShapeOutlineMixin {
+    @Inject(method = "getVertexBuilder", at = @At("RETURN"))
+    private void luciora$modelBuilder(RenderType type, CallbackInfoReturnable<VertexConsumer> result) {
+        if ((Object) this instanceof ModelFeatureRenderer) {
+            ModelCapture.modelBuilder(result.getReturnValue(), type);
+        }
+    }
+
     @Inject(method = "executeGroup", at = @At("HEAD"))
     private void luciora$hit(CallbackInfo ci) {
         if ((Object) this instanceof ShapeOutlineFeatureRenderer) {

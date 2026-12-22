@@ -45,7 +45,8 @@ enum class Opcode : uint32_t {
     CompositeUi,
     Phase,
     Scene,
-    Domain
+    Domain,
+    BeginCanvas
 };
 
 struct Header {
@@ -278,6 +279,7 @@ bool TapeCompiler::Compile(
     constexpr std::string_view kPhaseNames[]{"PreWorld.Raster", "World.Raster", "PostWorld.Raster"};
     constexpr std::string_view kTiledNames[]{"PreWorld.Tiled", "World.Tiled", "PostWorld.Tiled"};
     uint32_t phase = 0;
+    Canvas canvas{};
     uint32_t worldIndex = 0;
     bool hasViewport = false;
     WorldDraw mark{};
@@ -544,6 +546,13 @@ bool TapeCompiler::Compile(
                     uint32_t Phase, Reserved;
                 } marker{};
                 if (!Read(bytes, marker) || marker.Reserved || marker.Phase > 2) return false;
+                if (canvas.Colors) {
+                    if (marker.Phase != 2) return false;
+                    flushClears();
+                    canvas.Resolve = true;
+                    append(canvas);
+                    canvas = {};
+                }
                 phase = marker.Phase;
                 break;
             }
@@ -553,7 +562,7 @@ bool TapeCompiler::Compile(
                 if (!_world->Capture(memory, bytes, terrain, owner, shaders)) return false;
                 break;
             case Opcode::Domain:
-                if (!raster || !Read(bytes, mark) || mark.Domain > 4 || mark.Layer > 2) return false;
+                if (!raster || !Read(bytes, mark) || mark.Domain > 4 || (mark.Layer > 2 && mark.Layer != 5 && mark.Layer != 6)) return false;
                 if (!tiled && !rasterOps.empty() && !hasViewport) {
                     if (auto* next = raster->ContinueDomain(memory, mark.Domain)) {
                         raster->Finish(memory, rasterOps);
@@ -605,6 +614,33 @@ bool TapeCompiler::Compile(
                     tiled = nullptr;
                 }
                 break;
+            case Opcode::BeginCanvas: {
+                if (phase != 1 || raster || bytes.size() != sizeof(wire::Pass) + 80) return false;
+                luciora_gpu_texture *mirror{}, *depth{};
+                std::memcpy(&mirror, bytes.data() + sizeof(wire::Pass), sizeof(luciora_gpu_texture*));
+                std::memcpy(&depth, bytes.data() + sizeof(wire::Pass) + 40, sizeof(luciora_gpu_texture*));
+                if (!ResolveHandle(owner, mirror) || !ResolveHandle(owner, depth) || mirror == depth ||
+                    !(mirror->Flags & LUCIORA_GPU_TEXTURE_ATTACHMENT) || mirror->Desc.MipLevels != 1 ||
+                    mirror->Desc.ArrayLayers != 1 || mirror->Desc.Format != radray::gpu::TextureFormat::RGBA8_UNORM) return false;
+                if (!canvas.Colors) {
+                    flushClears();
+                    auto colors = FrameArray<RasterPassPlan::LocalColor>(memory, 2);
+                    for (auto& color : colors) {
+                        color.Descriptor = {.Dim = radray::gpu::TextureDimension::Dim2D, .Width = mirror->Desc.Width, .Height = mirror->Desc.Height, .DepthOrArraySize = 1, .MipLevels = 1, .SampleCount = 1};
+                        color.Descriptor.Usage = radray::gpu::TextureUse::RenderTarget | radray::gpu::TextureUse::Resource;
+                    }
+                    colors[0].Descriptor.Format = radray::gpu::TextureFormat::RGBA16_FLOAT;
+                    colors[1].Descriptor.Format = radray::gpu::TextureFormat::R8_UNORM;
+                    canvas = {mirror, depth, colors.data(), false};
+                    append(canvas);
+                }
+                if (canvas.Mirror != mirror || canvas.Depth != depth) return false;
+                hasViewport = false;
+                raster = RasterPassPlan::Decode(memory, bytes, owner, maxColors, false, "World.HdrSceneColor", canvas.Colors);
+                if (!raster) return false;
+                flushClears(raster);
+                break;
+            }
             case Opcode::BeginPass:
                 hasViewport = false;
                 raster = RasterPassPlan::Decode(memory, bytes, owner, maxColors, false, kPhaseNames[phase]);
@@ -624,7 +660,7 @@ bool TapeCompiler::Compile(
     flushClears();
     _commands = FreezeFrameArray(memory, ops);
     _geometryIndirectArgs = FreezeFrameArray(memory, arguments);
-    return !raster && worldIndex == batch.world_count &&
+    return !raster && !canvas.Colors && worldIndex == batch.world_count &&
            queries == batch.query_count &&
            frame.Prepare(device) && timestamps.Prepare(device, _slot.GetQueue(), timestampTargets);
 }
@@ -749,10 +785,24 @@ bool FrameTapePlan::Replay(
     } output;
     auto invalidate = [&](const luciora_gpu_texture* target) { if (target == output.Mirror) output = {}; };
     for (auto command : _commands) {
-        if (auto* ui = command.Get<CompositeUi>()) {
+        if (auto* canvas = command.Get<Canvas>()) {
+            const auto mirror = imports.Import(canvas->Mirror);
+            auto& hdr = canvas->Colors[0];
+            auto& reactive = canvas->Colors[1];
+            if (!canvas->Resolve) {
+                hdr.Handle = graph.CreateTexture(hdr.Descriptor);
+                reactive.Handle = graph.CreateTexture(reactive.Descriptor);
+                graph.AddClearColor(reactive.Handle, {}, radray::RDGAttachmentSlice{0, 0, 1});
+                if (!OutputPassResources::TransferCanvas(graph, shaders, mirror, hdr.Handle, false)) return false;
+            } else {
+                if (!OutputPassResources::TransferCanvas(graph, shaders, hdr.Handle, mirror, true)) return false;
+                graph.MarkOutput(mirror);
+                output = {canvas->Mirror, hdr.Handle, {}};
+            }
+        } else if (auto* ui = command.Get<CompositeUi>()) {
             const auto mirror = imports.Import(ui->Mirror);
             const auto layer = imports.Import(ui->Ui);
-            if (output.Mirror != ui->Mirror) output = {ui->Mirror};
+            if (output.Mirror != ui->Mirror || output.Ui.IsValid()) output = {ui->Mirror};
             if (!OutputPassResources::CompositeUi(graph, shaders, mirror, layer, output.Display, ui->Mirror == presented)) return false;
             output.Ui = layer;
             graph.MarkOutput(mirror);

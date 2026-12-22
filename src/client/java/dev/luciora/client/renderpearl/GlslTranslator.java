@@ -68,7 +68,7 @@ final class GlslTranslator {
         return List.copyOf(result);
     }
 
-    static Result translate(GlslInputs inputs, RenderPipeline pipeline, boolean terrain) {
+    static Result translate(GlslInputs inputs, RenderPipeline pipeline, boolean trusted, boolean zeroBase) {
         var vs = compile(inputs.vertex(), pipeline.getShaders().get(ShaderType.VERTEX).toString(), true);
         var fs = compile(inputs.fragment(), pipeline.getShaders().get(ShaderType.FRAGMENT).toString(), false);
         var indices = SpirvPipelineTransformer.inputAttachments(fs);
@@ -78,15 +78,14 @@ final class GlslTranslator {
                 texels.put(u.name(), u.gpuFormat().name());
         boolean points = pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS;
         var layout = points ? pointLayout(pipeline) : List.<SpirvPipelineTransformer.Attribute>of();
-        boolean vanillaTerrain = pipeline.getShaders().get(ShaderType.VERTEX).toString().equals("minecraft:core/terrain")
+        boolean vanillaTerrain = zeroBase && pipeline.getShaders().get(ShaderType.VERTEX).toString().equals("minecraft:core/terrain")
                 && pipeline.getLocation().getNamespace().equals("minecraft");
         var main = SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, false, vanillaTerrain);
-        var mode = InstanceShader.mode(pipeline);
+        var mode = trusted ? InstanceShader.mode(pipeline) : null;
         String adapted = mode == null ? null : InstanceShader.adapt(inputs.vertex(), mode);
-        boolean resident = terrain || adapted != null;
+        boolean resident = adapted != null;
         var companion = adapted != null ? SpirvPipelineTransformer.transform(compile(adapted, "instances", true),
-                fs, texels, layout, false, false, false) : terrain
-                ? SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, true, false) : null;
+                fs, texels, layout, false, false, false) : null;
         return new Result(main, companion,
             new Interface(new TreeMap<>(main.attributes()), uniforms(main, indices), resident && companion.vertexIndex(),
                           resident && companion.instanceIndex(), main.pushBytes(), resident,

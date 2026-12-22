@@ -47,11 +47,15 @@ public final class ProbeStats {
 
     static String verifyRetired() {
         String counts = "terrain=" + terrainCalls + " depth=" + depthCalls + " rigid=" + rigid + " particles=" + particles;
-        if (Boolean.getBoolean("luciora.world.managed") && (terrainCalls == 0 || rigid == 0 || particles == 0
+        if (Boolean.getBoolean("luciora.world.managed") && (((SceneProbe.SODIUM || ConflictProbe.override()) ? terrainCalls != 0 : terrainCalls == 0) || rigid == 0 || particles == 0
                 || (SceneTelemetry.depthViews() > 0) != (depthCalls > 0))) {
             throw new IllegalStateException("Incomplete managed frame coverage " + counts);
         }
         return counts;
+    }
+
+    static String contract() {
+        return SceneTelemetry.status();
     }
 
     private ProbeStats() {
@@ -63,7 +67,7 @@ public final class ProbeStats {
         inspectVanilla(renderer);
     }
 
-    static void begin() {
+    public static void begin() {
         SceneTelemetry.observeGeometry(GeometryAudit::inspect);
         DrawAudit.begin();
         HEAPS.clear();
@@ -145,10 +149,11 @@ public final class ProbeStats {
         }
         if (!GeometryAudit.matches(stats) || stats.materialCount() != SceneTelemetry.materials().entries().size()
                 || stats.frame() != ++audited || stats.errors() != 0 || stats.gui() != 0
-                || stats.lit() + stats.vfx() + stats.ui() + stats.viewModel() != stats.semantic() + stats.opaque() || stats.heaps() != HEAPS.size()
-                || stats.residentSections() < stats.sections() || stats.constantTagLayers() > stats.sections() * 3
+                || stats.lit() + stats.vfx() + stats.ui() + stats.viewModel() != stats.semantic() + stats.opaque()
+                || stats.residentSections() < stats.sections() || SceneProbe.SODIUM && stats.residentSections() != 0
+                || !Boolean.getBoolean("luciora.harness.exclusive") && (stats.heaps() != HEAPS.size()
                 || stats.sections() != sections || stats.faces() != faces || stats.solid() != solid
-                || stats.translucent() != translucent) {
+                || stats.translucent() != translucent)) {
             throw new IllegalStateException("Frontend frame " + audited + " had " + HEAPS.size() + " heaps, "
                     + sections + " sections, " + translucent + " translucent, " + faces + " faces, "
                     + solid + " solid. Received " + stats);
@@ -164,15 +169,15 @@ public final class ProbeStats {
                 || stats.solid() > stats.faces() || stats.compact() > stats.sections()) {
             throw new IllegalStateException("Invalid frame " + stats);
         }
-        if (stats.heaps() < 2 || stats.sections() < 10 || stats.compact() == 0 || stats.solid() == 0
-                || (phase >= 4 && phase <= 5 && stats.translucent() == 0)) {
+        if (!SceneProbe.SODIUM && (stats.heaps() < 2 || stats.sections() < 10 || stats.compact() == 0 || stats.solid() == 0
+                || (phase >= 4 && phase <= 5 && stats.translucent() == 0))) {
             return 0;
         }
         if (phase == 9 && (stats.taggedRigidInstances() < 6 || stats.inlineGlint() < 1 || stats.ui() < 1 || stats.lit() < 2 || stats.viewModel() < 1
                 || stats.vfx() < 1 || stats.projectionMatches() < 1 || stats.semantic() < 2 || stats.opaque() < 1
                 || (Boolean.getBoolean("luciora.harness.oit")
-                    ? stats.stageOne() == 0 || stats.skipped() != 2 * stats.stageOne()
-                    : stats.stageOne() != 0 || stats.skipped() != 0))) {
+                    ? stats.stageOne() == 0 || stats.skipped() + DrawAudit.inputPasses != 2 * stats.stageOne()
+                    : stats.stageOne() != 0 || stats.skipped() != 0 || DrawAudit.inputPasses != 0))) {
             return 0;
         }
         return stats.frame();

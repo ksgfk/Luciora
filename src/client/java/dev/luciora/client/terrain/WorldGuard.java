@@ -22,7 +22,6 @@ public final class WorldGuard {
     private boolean valid;
     private long errors;
     private int heaps;
-    private int tagPages;
 
     public WorldGuard(Consumer<String> diagnostic) {
         this.diagnostic = diagnostic;
@@ -34,16 +33,11 @@ public final class WorldGuard {
             fail("Missing world frame end");
         }
         heaps = 0;
-        tagPages = 0;
         expected = uploadPhase;
         phase = expected == TerrainUploadPhase.PRE_WORLD ? Phase.AWAITING_UPLOAD : Phase.PRE_WORLD;
     }
 
-    public void reference(Object heap, long offset, long size) {
-        reference(heap, offset, size, false);
-    }
-
-    public synchronized void reference(Object heap, long offset, long size, boolean tags) {
+    public synchronized void reference(Object heap, long offset, long size) {
         if (phase != Phase.PRE_WORLD || size <= 0 || offset < 0) {
             fail("Invalid terrain read");
             return;
@@ -51,9 +45,6 @@ public final class WorldGuard {
         var ranges = ranges(heap);
         if (ranges.used == 0) {
             heaps++;
-            if (tags) {
-                tagPages++;
-            }
         }
         ranges.add(offset, Math.addExact(offset, size));
     }
@@ -72,10 +63,6 @@ public final class WorldGuard {
 
     public synchronized int heaps() {
         return heaps;
-    }
-
-    public synchronized int tagPages() {
-        return tagPages;
     }
 
     public synchronized void extracted() {

@@ -1,6 +1,7 @@
 #include <luciora/shader/xir_rhi_compiler.h>
 #include <luciora/shader/builtin_terrain_shaders.h>
 #include <luciora/shader/builtin_output_shaders.h>
+#include <luciora/shader/world_cull.h>
 #include <luciora/shader/xir_spirv_emitter.h>
 #include <luciora/shader/xir_dxil_emitter.h>
 #include <luisa/xir/passes/destructure_cfg.h>
@@ -20,6 +21,7 @@ std::vector<Builtin> CompileBuiltins(bool d3d) {
     std::vector<Builtin> programs;
     AddOutputShaders(programs, d3d);
     AddTerrainShaders(programs, d3d);
+    programs.push_back({"luciora:world_cull", "luciora:cull", CompileWorldCull(d3d), {}});
     return programs;
 }
 Stage CompileStage(const RasterStage& stage, bool d3d, const std::function<void(const Intrinsics&)>& shader) {

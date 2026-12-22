@@ -6,6 +6,7 @@ import com.google.common.cache.CacheBuilder;
 import com.google.common.hash.Hashing;
 import com.google.common.util.concurrent.UncheckedExecutionException;
 import com.google.gson.Gson;
+import dev.luciora.client.WorldScene;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
@@ -47,7 +48,7 @@ final class ShaderProgramCache {
 
     ShaderProgramCache(Path gameDirectory, NativeEnvironment environment) {
         this.environment = environment;
-        directory = gameDirectory.resolve(".luciora/shader-cache/v7");
+        directory = gameDirectory.resolve(".luciora/shader-cache/v8");
     }
 
     private static String libraryDigest(SharedLibrary library) {
@@ -59,11 +60,12 @@ final class ShaderProgramCache {
         }
     }
 
-    Artifact resolve(RenderPipeline pipeline, ShaderSource source, String vertex, String fragment, boolean terrain) {
+    Artifact resolve(RenderPipeline pipeline, ShaderSource source, String vertex, String fragment, boolean trusted) {
         var inputs = GlslInputs.preprocess(pipeline, source, vertex, fragment);
-        String key = key(pipeline, vertex, fragment, inputs, terrain);
+        boolean zeroBase = trusted && WorldScene.vanillaTerrain(pipeline, source);
+        String key = key(pipeline, vertex, fragment, inputs, trusted, zeroBase);
         try {
-            return compiled.get(key, () -> loadOrCompile(key, inputs, pipeline, terrain));
+            return compiled.get(key, () -> loadOrCompile(key, inputs, pipeline, trusted, zeroBase));
         } catch (ExecutionException | UncheckedExecutionException failure) {
             if (failure.getCause() instanceof RuntimeException cause)
                 throw cause;
@@ -73,7 +75,20 @@ final class ShaderProgramCache {
         }
     }
 
-    private String key(RenderPipeline pipeline, String vertex, String fragment, GlslInputs inputs, boolean terrain) {
+    Supplier<Artifact> canvas(RenderPipeline pipeline, ShaderSource source, String vertex, String fragment, boolean trusted) {
+        var inputs = GlslInputs.preprocess(pipeline, source, vertex, fragment);
+        boolean zeroBase = trusted && WorldScene.vanillaTerrain(pipeline, source);
+        String key = "linear1-" + key(pipeline, vertex, fragment, inputs, trusted, zeroBase);
+        return () -> {
+            try {
+                return compiled.get(key, () -> loadOrCompile(key, inputs, pipeline, trusted, zeroBase));
+            } catch (ExecutionException failure) {
+                throw new IllegalArgumentException("Cannot derive canvas program", failure.getCause());
+            }
+        };
+    }
+
+    private String key(RenderPipeline pipeline, String vertex, String fragment, GlslInputs inputs, boolean trusted, boolean zeroBase) {
         var digest = ShaderPackResources.sha256();
         var manifest = environment.manifest();
         var fields = new TreeMap<String, String>();
@@ -82,7 +97,8 @@ final class ShaderProgramCache {
         fields.put("luisa", manifest.luisaCommit());
         manifest.companions().forEach(file -> fields.put(file.path(), file.sha256()));
         fields.put("instances", String.valueOf(InstanceShader.mode(pipeline)));
-        fields.put("residentTerrain", Boolean.toString(terrain));
+        fields.put("zeroBase", Boolean.toString(zeroBase));
+        fields.put("trustedPipeline", Boolean.toString(trusted));
         fields.put("points", Boolean.toString(pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS));
         if (pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS)
             fields.put("pointLayout", GlslTranslator.pointLayout(pipeline).toString());
@@ -112,7 +128,7 @@ final class ShaderProgramCache {
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    private Artifact loadOrCompile(String key, GlslInputs inputs, RenderPipeline pipeline, boolean terrain) throws IOException {
+    private Artifact loadOrCompile(String key, GlslInputs inputs, RenderPipeline pipeline, boolean trusted, boolean zeroBase) throws IOException {
         Path target = directory.resolve(key + ".zip");
         if (Files.isRegularFile(target)) {
             try {
@@ -120,11 +136,12 @@ final class ShaderProgramCache {
             } catch (IOException | RuntimeException invalid) { /* Replace the archive after a successful compile. */
             }
         }
-        var result = GlslTranslator.translate(inputs, pipeline, terrain);
+        var result = GlslTranslator.translate(inputs, pipeline, trusted, zeroBase);
         byte[] hints = JSON.toJson(result.hints()).getBytes(StandardCharsets.UTF_8);
         String shader = shaderId(key, hints);
-        var ordinary = stages(result.ordinary());
-        var pairs = result.resident() == null ? List.of(ordinary) : List.of(ordinary, stages(result.resident()));
+        boolean canvas = key.startsWith("linear1-");
+        var ordinary = stages(result.ordinary(), canvas);
+        var pairs = result.resident() == null ? List.of(ordinary) : List.of(ordinary, stages(result.resident(), canvas));
         var pack = environment.compileProgram(shader, pairs);
         Files.createDirectories(directory);
         var archive = Files.createTempFile(directory, ".glsl-", ".zip");
@@ -151,10 +168,17 @@ final class ShaderProgramCache {
         }
     }
 
-    private NativeProgram.Stages stages(SpirvPipelineTransformer.Program program) {
-        if (environment.backend() == NativeEnvironment.Backend.D3D12)
-            return new NativeProgram.Stages(program.vertex().d3d(), program.fragment().d3d(), null);
-        return new NativeProgram.Stages(program.vertex().vulkan(), program.fragment().vulkan(), program.pixelLocalFragment());
+    private NativeProgram.Stages stages(SpirvPipelineTransformer.Program program, boolean canvas) {
+        boolean dx = environment.backend() == NativeEnvironment.Backend.D3D12;
+        byte[] vertex = dx ? program.vertex().d3d() : program.vertex().vulkan();
+        byte[] pixel = dx ? program.fragment().d3d() : program.fragment().vulkan();
+        if (canvas) {
+            if (program.pixelLocalFragment() != null) {
+                throw new IllegalArgumentException("Pixel local subpass");
+            }
+            return new NativeProgram.Stages(vertex, SpirvPipelineTransformer.canvas(pixel), null);
+        }
+        return new NativeProgram.Stages(vertex, pixel, dx ? null : program.pixelLocalFragment());
     }
 
     private Artifact artifact(GlslTranslator.Interface hints, String shader, NativeProgram pack) {

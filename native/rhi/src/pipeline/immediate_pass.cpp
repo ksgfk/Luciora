@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cmath>
 
 #include <luciora/pipeline/raster_records.h>
 #include <luciora/pipeline/pass_layout.h>
@@ -13,7 +14,7 @@ RasterPassPlan* RasterPassPlan::Decode(
     std::pmr::memory_resource& memory,
     std::span<const radray::byte> record,
     luciora_gpu_renderer* owner,
-    uint32_t maxColors, bool world, std::string_view name) {
+    uint32_t maxColors, bool world, std::string_view name, LocalColor* canvas) {
     struct Wire {
         luciora_gpu_texture* Id;
         uint32_t Mip;
@@ -30,6 +31,20 @@ RasterPassPlan* RasterPassPlan::Decode(
         Wire wire{};
         std::memcpy(&wire, record.data() + sizeof(header) + i * sizeof(Wire), sizeof(wire));
         attachments.push_back({{wire.Id, wire.Mip, wire.Layer}, wire.Clear, wire.Value});
+    }
+    if (canvas) {
+        if (header.Colors != 1 || header.Depth != 1 || maxColors < 2 || attachments[0].Clear > 1 ||
+            attachments[0].View.mip || attachments[0].View.layer || attachments[1].View.mip || attachments[1].View.layer) return nullptr;
+        auto value = attachments[0].Value;
+        if (attachments[0].Clear) {
+            for (uint32_t i = 0; i < 3; ++i) {
+                auto& v = value.Value[i];
+                v = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+            }
+        }
+        const Target targets[] = {{.Clear = attachments[0].Clear, .Value = value, .Local = canvas},
+                                  {.Clear = attachments[0].Clear, .Local = canvas + 1}};
+        return Create(memory, owner, header.Area, targets, &attachments.back(), world, name);
     }
     auto* pass = Create(memory, owner, header.Area, {attachments.data(), header.Colors},
                         header.Depth ? &attachments.back() : nullptr, world, name);

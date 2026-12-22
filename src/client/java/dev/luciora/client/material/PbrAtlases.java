@@ -8,7 +8,9 @@ import dev.luciora.bridge.SceneFrameWriter.Atlases;
 import dev.luciora.client.SceneResources;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.QuadView;
+import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.fabric.api.client.renderer.v1.sprite.SpriteFinder;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.texture.SpriteLoader;
 import net.minecraft.client.renderer.texture.atlas.SpriteResourceLoader;
@@ -22,12 +24,14 @@ import net.minecraft.server.packs.resources.ResourceManager;
 public final class PbrAtlases {
     private static volatile PbrAtlases current;
     private final IdentityHashMap<TextureAtlasSprite, Integer> flags = new IdentityHashMap<>();
-    private final Atlases descriptor;
-    private final SpriteFinder finder;
+    private final AtlasMaterialLut materials;
+    private volatile Atlases descriptor;
+    private final Object finder;
     private PbrTexture normal;
     private PbrTexture specular;
 
     private PbrAtlases(GpuTexture block, SpriteLoader.Preparations layout, ResourceManager resources) {
+        materials = new AtlasMaterialLut(layout.regions().values(), block.getWidth(0), block.getHeight(0));
         try {
             boolean oldPbr = "oldpbr".equalsIgnoreCase(System.getProperty("luciora.pbr.format"));
             var files = resources.listResources("textures", id -> id.getPath().endsWith(PbrMap.NORMAL.suffix)
@@ -61,7 +65,8 @@ public final class PbrAtlases {
                 }
                 flags.merge(base, map.flag, (a, b) -> a | b);
             }
-            finder = flags.isEmpty() ? null : layout.spriteFinder();
+            finder = flags.isEmpty() ? null : FabricLoader.getInstance().isModLoaded("fabric-renderer-api-v1")
+                    ? layout.spriteFinder() : layout;
             descriptor = new Atlases(SceneResources.id(block), normal == null ? 0 : normal.id(),
                     specular == null ? 0 : specular.id(), block.getWidth(0), block.getHeight(0), block.getMipLevels());
         } catch (RuntimeException | Error failure) {
@@ -91,6 +96,13 @@ public final class PbrAtlases {
         current = new PbrAtlases(block, layout, resources);
     }
 
+    static void reload(Minecraft client, MaterialTable table) {
+        var atlas = current;
+        if (atlas != null) {
+            atlas.descriptor = atlas.materials.bake(client, table, atlas.descriptor);
+        }
+    }
+
     public static Atlases descriptor() {
         return current.descriptor;
     }
@@ -117,11 +129,20 @@ public final class PbrAtlases {
             u += UVPair.unpackU(uv);
             v += UVPair.unpackV(uv);
         }
-        return flags.getOrDefault(finder.find(u * 0.25F, v * 0.25F), 0);
+        if (finder instanceof SpriteLoader.Preparations) {
+            for (var entry : flags.entrySet()) {
+                var sprite = entry.getKey();
+                if (u >= sprite.getU0() * 4 && u < sprite.getU1() * 4 && v >= sprite.getV0() * 4 && v < sprite.getV1() * 4) {
+                    return entry.getValue();
+                }
+            }
+            return 0;
+        }
+        return flags.getOrDefault(((SpriteFinder) finder).find(u * 0.25F, v * 0.25F), 0);
     }
 
     public int flags(QuadView quad) {
-        return flags.getOrDefault(finder.find(quad), 0);
+        return flags.getOrDefault(((SpriteFinder) finder).find(quad), 0);
     }
 
     public static void cycle() {
@@ -145,6 +166,7 @@ public final class PbrAtlases {
     }
 
     private void close() {
+        materials.close();
         if (normal != null) {
             normal.close();
         }

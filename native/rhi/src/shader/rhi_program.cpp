@@ -19,7 +19,8 @@ void Require(bool valid) {
 }
 
 void Merge(RhiProgramData& d, const compiler::Reflection& reflection, Bytes code, uint32_t offset) {
-    auto stage = reflection.Pixel ? Stage::Pixel : Stage::Vertex;
+    auto stage = reflection.Compute ? Stage::Compute : reflection.Pixel ? Stage::Pixel
+                                                                        : Stage::Vertex;
     Require(!code.empty() && code.size() <= kProgramMaxSize);
     d.Interface.Stages |= stage;
     d.Code.push_back({stage, reflection.Entry.c_str(), {code.begin(), code.end()}, offset, uint32_t(code.size()), radray::HashData128(code.data(), code.size())});
@@ -91,7 +92,70 @@ struct Reader {
         return value;
     }
 };
-constexpr uint32_t kMagic = 0x3743504c;
+constexpr uint32_t kMagic = 0x3843504c;
+void WriteString(Buffer& data, std::string_view value) {
+    Require(value.size() <= 65535);
+    Number(data, uint32_t(value.size()));
+    Append(data, std::as_bytes(std::span{value}));
+    while (data.size() % 4) data.push_back(std::byte{});
+}
+std::string ReadString(Reader& reader) {
+    auto n = reader.Read();
+    Require(n <= 65535);
+    auto bytes = reader.Take(n);
+    Require(std::ranges::find(bytes, std::byte{}) == bytes.end());
+    reader.Take((4 - n % 4) % 4);
+    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+}
+void WriteReflection(Buffer& data, const compiler::Reflection& reflection) {
+    Number(data, reflection.Pixel);
+    WriteString(data, reflection.Entry);
+    Number(data, uint32_t(reflection.Vertices.size()));
+    for (auto v : reflection.Vertices) {
+        Number(data, v.Location);
+        Number(data, v.Width);
+        Number(data, uint32_t(v.Component));
+    }
+    Number(data, uint32_t(reflection.Bindings.size()));
+    for (const auto& [id, b] : reflection.Bindings) {
+        WriteString(data, b.Name);
+        Number(data, uint32_t(b.Kind));
+        Number(data, b.Set);
+        Number(data, b.Slot);
+        Number(data, b.Count);
+        Number(data, b.Bytes);
+        Number(data, b.Attachment.value_or(UINT32_MAX));
+        Number(data, b.Writable);
+    }
+}
+compiler::Reflection ReadReflection(Reader& reader, bool pixel) {
+    Require(reader.Read() == uint32_t(pixel));
+    compiler::Reflection result{ReadString(reader), pixel, {}, {}};
+    auto vertices = reader.Read();
+    Require(!result.Entry.empty() && vertices <= 256 && (!pixel || !vertices));
+    for (uint32_t i = 0; i < vertices; ++i) {
+        auto location = reader.Read(), width = reader.Read(), type = reader.Read();
+        Require(location < 256 && width >= 1 && width <= 4 && type <= uint32_t(compiler::Scalar::Boolean));
+        result.Vertices.push_back({location, width, compiler::Scalar(type)});
+    }
+    auto count = reader.Read();
+    Require(count <= 4096);
+    for (uint32_t i = 0; i < count; ++i) {
+        auto& b = result.Bindings[i];
+        b.Name = ReadString(reader);
+        auto kind = reader.Read();
+        b.Set = reader.Read();
+        b.Slot = reader.Read();
+        b.Count = reader.Read();
+        b.Bytes = reader.Read();
+        auto attachment = reader.Read(), writable = reader.Read();
+        Require(kind <= uint32_t(Resource::Push) && writable <= 1 && b.Count && b.Count <= 65536);
+        b.Kind = Resource(kind);
+        if (attachment != UINT32_MAX) b.Attachment = attachment;
+        b.Writable = writable != 0;
+    }
+    return result;
+}
 }  // namespace
 bool CompileProgram(std::string_view id, bool d3d, std::span<const ProgramInput> inputs, Buffer& bytes) try {
     Require(!id.empty() && id.size() < 4096 && !inputs.empty() && inputs.size() <= 2);
@@ -106,16 +170,23 @@ bool CompileProgram(std::string_view id, bool d3d, std::span<const ProgramInput>
         Require(!input.Vertex.empty() && !input.Pixel.empty());
         for (auto words : {input.Vertex, input.Pixel, d3d ? compiler::Words{} : input.Local}) {
             Require(words.size() <= 4194304);
-            Number(data, uint32_t(words.size_bytes()));
-            if (words.empty()) continue;
-            Require(compiler::ValidateSpirv(words));
-            Append(data, std::as_bytes(words));
-            if (d3d) {
-                auto dxil = compiler::TranslateDxil(words);
-                Require(!dxil.empty());
-                Number(data, uint32_t(dxil.size()));
-                Append(data, dxil);
+            if (words.empty()) {
+                Number(data, 0);
+                continue;
             }
+            auto reflection = compiler::ReflectSpirv(words);
+            Require(reflection.has_value() && !reflection->Compute);
+            std::vector<std::byte> dxil;
+            Bytes code = std::as_bytes(words);
+            if (d3d) {
+                dxil = compiler::TranslateDxil(words);
+                Require(compiler::ValidateDxil(dxil));
+                code = dxil;
+                reflection->Entry = "main";
+            }
+            Number(data, uint32_t(code.size()));
+            WriteReflection(data, *reflection);
+            Append(data, code);
         }
     }
     bytes.swap(data);
@@ -144,19 +215,10 @@ bool ReadProgram(Bytes bytes, RhiPackage& output) try {
             size = reader.Read();
             if (i == 2 && !size) continue;
             Require(size > 0 && size % 4 == 0 && size <= 16777216 && (!dx || i != 2));
+            auto reflection = ReadReflection(reader, i != 0);
             auto offset = uint32_t(reader.Pos);
-            auto spv = reader.Take(size);
-            std::vector<uint32_t> words(size / 4);
-            std::memcpy(words.data(), spv.data(), size);
-            auto reflection = compiler::ReflectSpirv(words);
-            Require(reflection && reflection->Pixel == (i != 0));
-            Bytes code = spv;
-            if (dx) {
-                code = reader.Take(reader.Read());
-                Require(compiler::ValidateDxil(code));
-                reflection->Entry = "main";
-            }
-            Merge(i == 2 ? local : regular, *reflection, code, offset);
+            auto code = reader.Take(size);
+            Merge(i == 2 ? local : regular, reflection, code, offset);
             if (!i && !dx) local = regular;
         }
         auto family = uint32_t(result.Families.size());
@@ -188,7 +250,7 @@ bool CreateBuiltins(bool d3d, RhiPackage& output) try {
         auto& family = result.Families.emplace_back();
         family.D3D12 = d3d;
         for (auto* stage : {&program.Vertex, &program.Pixel})
-            Merge(family, stage->Interface, d3d ? Bytes{stage->Dxil} : std::as_bytes(std::span{stage->Spirv}), 0);
+            if (!stage->Spirv.empty() || !stage->Dxil.empty()) Merge(family, stage->Interface, d3d ? Bytes{stage->Dxil} : std::as_bytes(std::span{stage->Spirv}), 0);
     }
     output = std::move(result);
     return true;

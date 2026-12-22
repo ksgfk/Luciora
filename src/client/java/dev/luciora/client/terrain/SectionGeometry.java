@@ -78,16 +78,16 @@ public final class SectionGeometry {
 
     void seen(long frame) {
         if (solid != null) {
-            SceneResources.seen(solid, frame, false);
+            SceneResources.seen(solid, frame);
         }
         if (cutout != null) {
-            SceneResources.seen(cutout, frame, false);
+            SceneResources.seen(cutout, frame);
         }
         if (translucent != null) {
-            SceneResources.seen(translucent, frame, false);
+            SceneResources.seen(translucent, frame);
         }
         if (index != null) {
-            SceneResources.seen(index, frame, false);
+            SceneResources.seen(index, frame);
         }
     }
 
@@ -97,7 +97,12 @@ public final class SectionGeometry {
         TerrainResidency.WORLD.release(sectionEpoch, id);
     }
 
+    synchronized boolean closed() {
+        return closed;
+    }
+
     public synchronized void close() {
+        GpuWorldScene.release(this);
         closed = true;
         releaseSlot();
         Arrays.fill(residents, null);
@@ -124,16 +129,21 @@ public final class SectionGeometry {
             ByteBuffer data = mesh.vertexBuffer();
             int faces = mesh.drawState().vertexCount() / 4;
             geometry.layers[layer.ordinal()] = new Layer(data.remaining(), faces,
-                    FaceBuckets.analyze(data, faces, layer == ChunkSectionLayer.SOLID, geometry.bounds));
+                    FaceBuckets.analyze(data, faces, layer != ChunkSectionLayer.TRANSLUCENT, geometry.bounds));
         });
         return geometry;
     }
 
     /** Either upload can finish first. A resort may replace only the index allocation. */
     public static void uploaded(SectionRenderDispatcher dispatcher, CompiledSectionMesh mesh, ChunkSectionLayer layer) {
+        if (GpuWorldScene.current() == null) {
+            uploaded(mesh, layer, dispatcher.getRenderSectionSlice(mesh, layer));
+        }
+    }
+
+    static void uploaded(CompiledSectionMesh mesh, ChunkSectionLayer layer, RenderSectionBufferSlice slice) {
         var geometry = ((Carrier) mesh).luciora$geometry();
         var draw = mesh.getSectionDraw(layer);
-        var slice = dispatcher.getRenderSectionSlice(mesh, layer);
         if (geometry == null || draw == null || slice == null || draw.hasCustomIndexBuffer() && slice.indexBuffer() == null) {
             return;
         }

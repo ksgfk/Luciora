@@ -19,10 +19,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class ModelPartMixin {
     @Shadow @Final private List<ModelPart.Cube> cubes;
 
-    @Inject(method = "compile", at = @At("HEAD"))
+    @Inject(method = "compile", at = @At("HEAD"), cancellable = true)
     private void luciora$start(PoseStack.Pose pose, VertexConsumer builder, int light, int overlay, int color,
                                CallbackInfo ci, @Share("lucioraStart") LocalIntRef start) {
-        start.set(ModelCapture.cursor(builder));
+        int cursor = ModelCapture.cursor(builder);
+        if (ModelCapture.defer(cursor, (ModelPart) (Object) this, cubes, pose, builder, light, overlay, color)) {
+            start.set(-1);
+            ci.cancel();
+            return;
+        }
+        start.set(cursor);
     }
 
     @Inject(method = "compile", at = @At("RETURN"))

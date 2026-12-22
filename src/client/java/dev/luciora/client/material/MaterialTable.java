@@ -88,6 +88,7 @@ public final class MaterialTable implements SceneTelemetry.Materials {
 
     public static void reload(Minecraft client) {
         MaterialTable table = new MaterialTable(MaterialRules.load(client.getResourceManager(), client.gameDirectory.toPath()));
+        PbrAtlases.reload(client, table);
         SceneResources.setMaterialTable(table.entries);
         current = table;
         SceneTelemetry.publishMaterials(table);

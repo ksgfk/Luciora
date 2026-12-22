@@ -30,26 +30,31 @@ void Pixel(const Intrinsics& r, bool layers, bool mirror) {
     };
     auto x = coord(0), y = coord(1);
     if (mirror) {
-        for (uint32_t k = 0; k < 4; k++) r.Output(0u, k, r.LoadTex2D(0u, x, y, k));
+        auto pixel = r.LoadTex2D(0u, x, y);
+        for (uint32_t k = 0; k < 4; k++) r.Output(0u, k, r.Channel(pixel, k));
         return;
     }
     auto height = lc::select(r.Signed(0), r.Signed(5), r.Signed(5) > 0);
     y = lc::select(y, height - 1 - y, r.Signed(0) > 0);
-    auto alpha = r.LoadTex2D(0u, x, y, 3u);
+    auto pixel = r.LoadTex2D(0u, x, y);
+    auto alpha = r.Channel(pixel, 3u);
     auto transfer = r.Signed(2), linear = r.Signed(1);
     auto bypass = (transfer == 0) & (linear == 0);
     std::array<Float, 3> src, light;
     Float coverage = 0.f, norm = 0.f;
+    std::array<Float, 4> overlay;
     if (layers) {
-        coverage = r.LoadTex2D(2u, x, y, 3u);
+        auto top = r.LoadTex2D(2u, x, y);
+        for (uint32_t k = 0; k < 4; k++) overlay[k] = r.Channel(top, k);
+        coverage = overlay[3];
         norm = coverage;
-        for (uint32_t k = 0; k < 3; k++) norm = lc::max(norm, r.LoadTex2D(2u, x, y, k));
+        for (uint32_t k = 0; k < 3; k++) norm = lc::max(norm, overlay[k]);
     }
     for (uint32_t k = 0; k < 3; k++) {
-        src[k] = r.LoadTex2D(0u, x, y, k);
+        src[k] = r.Channel(pixel, k);
         light[k] = lc::select(Decode(src[k]), src[k], linear != 0) * r.Uniform(3);
         if (layers) {
-            auto ui = Decode(r.LoadTex2D(2u, x, y, k) / lc::max(norm, 0.0001f)) * norm;
+            auto ui = Decode(overlay[k] / lc::max(norm, 0.0001f)) * norm;
             light[k] = light[k] * (1.f - coverage) + lc::select(0.f, ui, norm > 0.0001f) * r.Uniform(8);
         }
     }

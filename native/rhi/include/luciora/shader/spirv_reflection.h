@@ -39,6 +39,7 @@ struct Reflection {
     bool Pixel{};
     std::map<uint32_t, Binding> Bindings;
     std::vector<Vertex> Vertices;
+    bool Compute{};
 };
 using Words = std::span<const uint32_t>;
 struct Instruction {

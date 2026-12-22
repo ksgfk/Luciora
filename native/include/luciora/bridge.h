@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <luciora/platform.h>
 
-#define LUCIORA_ABI_VERSION 10u
+#define LUCIORA_ABI_VERSION 11u
 #define LUCIORA_BUCKET_COUNT 7u
 #define LUCIORA_LAYER_COUNT 3u
 
@@ -31,7 +31,7 @@ LUCIORA_ENUM(luciora_surface_archetype){
 LUCIORA_ENUM(luciora_translucency_family){LUCIORA_TRANSLUCENCY_NONE, LUCIORA_REFRACTIVE_FLUID, LUCIORA_TRANSLUCENT_SURFACE};
 LUCIORA_ENUM(luciora_wind_mode){LUCIORA_WIND_NONE, LUCIORA_WIND_LEAVES, LUCIORA_WIND_CROSS_PLANT, LUCIORA_WIND_HANGING};
 // Terrain b.z holds material_id in the low half and these flags in the high half. b.w is four UNORM8 AO values.
-LUCIORA_ENUM(luciora_face_flags){LUCIORA_FACE_HAS_PBR_NORMAL = 1, LUCIORA_FACE_HAS_PBR_SPECULAR = 2, LUCIORA_FACE_UNIFORM_TINT = 4};
+LUCIORA_ENUM(luciora_face_flags){LUCIORA_FACE_HAS_PBR_NORMAL = 1, LUCIORA_FACE_HAS_PBR_SPECULAR = 2};
 
 typedef struct luciora_material_desc {
     uint32_t struct_size;
@@ -98,8 +98,21 @@ typedef struct luciora_buffer_slice {
 } luciora_buffer_slice;
 
 LUCIORA_ENUM(luciora_frame_flags){LUCIORA_FRAME_VALIDATE = 1};
-LUCIORA_ENUM(luciora_terrain_layer_flags){LUCIORA_LAYER_CONSTANT_TAG = 1};
-LUCIORA_ENUM(luciora_terrain_format){LUCIORA_TERRAIN_VANILLA_PACKED, LUCIORA_TERRAIN_SODIUM_COMPACT};
+LUCIORA_ENUM(luciora_capability_flags){
+    LUCIORA_CAP_DRAW_PASSTHROUGH = 1u << 0,
+    LUCIORA_CAP_SAFE_CANVAS_WRAP = 1u << 1,
+    LUCIORA_CAP_JITTER_REDIRECT = 1u << 2,
+    LUCIORA_CAP_SHADER_REPLACEABLE = 1u << 3,
+    LUCIORA_CAP_VERTEX_POSITION_KNOWN = 1u << 4,
+    LUCIORA_CAP_RESIDENT_360_SCENE = 1u << 5,
+    LUCIORA_CAP_ATLAS_MATERIAL_LUT = 1u << 6,
+    LUCIORA_CAP_COMPANION_NORMAL = 1u << 7,
+    LUCIORA_CAP_COMPANION_SPECULAR = 1u << 8,
+    LUCIORA_CAP_EXACT_PRIMITIVE_MATERIAL = 1u << 9,
+    LUCIORA_CAP_PURE_VOXEL_AO = 1u << 10,
+    LUCIORA_CAP_MOTION_HISTORY = 1u << 11};
+LUCIORA_ENUM(luciora_takeover_level){LUCIORA_TAKEOVER_L1_PER_DRAW = 1, LUCIORA_TAKEOVER_L2_PREP_ELISION = 2, LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT = 3};
+LUCIORA_ENUM(luciora_terrain_format){LUCIORA_TERRAIN_VANILLA_PACKED};
 LUCIORA_ENUM(luciora_terrain_upload_phase){LUCIORA_TERRAIN_UPLOAD_POST_WORLD = 1, LUCIORA_TERRAIN_UPLOAD_PRE_WORLD = 2};
 
 typedef struct luciora_terrain_layer_desc {
@@ -117,14 +130,7 @@ typedef struct luciora_terrain_layer_desc {
     uint32_t baked_texel_offset;
     luciora_quad_range buckets[LUCIORA_BUCKET_COUNT];  // +X -X +Y -Y +Z -Z Other. Unsorted layers use Other.
     luciora_terrain_format format;
-    uint32_t flags;
-    // VANILLA_PACKED: empty. a.y carries tint, b.zw material/PBR and pure AO. UNIFORM_TINT is always clear.
-    // SODIUM_COMPACT: one 16-byte aligned little-endian uint4 per quad in physical vertex order.
-    // w0 = material_id | (flags << 16), w1 = four pure UNORM8 AO values (vertex 0 in the low byte).
-    // Before shading: UNIFORM_TINT stores w2 = 0x00BBGGRR, w3 = 0. Otherwise w2,w3 hold four RGB565
-    // values in vertex order, low half first, red in bits 0..4, green in 5..10 and blue in 11..15.
-    luciora_buffer_slice tag_slice;
-    uint32_t constant_tag[4];  // CONSTANT_TAG replaces the entire stream. Otherwise all four words are zero.
+    uint32_t reserved;
 } luciora_terrain_layer_desc;
 
 typedef struct luciora_terrain_section_desc {
@@ -159,6 +165,11 @@ typedef struct luciora_terrain_scene_desc {
     uint64_t removed_section_bytes;
     uint32_t removed_section_count;
     uint32_t reserved;
+    luciora_resource_id material_lut_atlas;
+    uint32_t material_lut_width;
+    uint32_t material_lut_height;
+    uint32_t capability_flags;
+    luciora_takeover_level takeover_level;
 } luciora_terrain_scene_desc;
 
 LUCIORA_ENUM(luciora_alpha_mode){LUCIORA_ALPHA_OPAQUE, LUCIORA_ALPHA_CUTOUT, LUCIORA_ALPHA_TRANSLUCENT};
@@ -246,6 +257,7 @@ typedef struct luciora_semantic_draw_desc {
     // Sorted quads retain the original permutation in index_slice. Each packet owns
     // only the source vertices starting here, in the original draw's coordinates.
     uint32_t source_first_vertex;
+    uint32_t capability_flags;
 } luciora_semantic_draw_desc;
 
 typedef struct luciora_opaque_binding_desc {
@@ -289,7 +301,7 @@ typedef struct luciora_opaque_draw_desc {
     uint64_t binding_bytes;
     const uint8_t* push_constants;
     uint32_t push_constant_bytes;
-    uint32_t reserved;
+    uint32_t capability_flags;
 } luciora_opaque_draw_desc;
 
 typedef struct luciora_scene_frame_desc {
@@ -328,7 +340,7 @@ typedef struct luciora_scene_stats {
     uint64_t face_count;
     uint64_t solid_faces;
     uint64_t culled_faces;         // Back-facing buckets across all layers.
-    uint32_t heap_count;           // Unique physical vertex, tag and index buffers referenced this frame.
+    uint32_t heap_count;           // Unique physical vertex and index buffers referenced this frame.
     uint32_t visible_bucket_mask;  // Union of the per-section masks for solid layers.
     uint32_t compact_sections;     // At least one extent below 16 blocks.
     uint32_t translucent_sections;
@@ -346,7 +358,6 @@ typedef struct luciora_scene_stats {
     uint32_t tagged_rigid_instances;
     uint32_t pbr_atlas_flags;  // LUCIORA_FACE_HAS_PBR_* for live companion textures.
     uint32_t resident_sections;
-    uint32_t constant_tag_layers;
 } luciora_scene_stats;
 
 // Initialize the leading size on every descriptor, including outputs. Serialize calls per sink.

@@ -92,6 +92,7 @@ void SetPolygonMode(radray::gpu::PrimitiveState& primitive, const radray::gpu::D
 // All library operations run on the render worker, including releasing asset references.
 class RhiPipelineLibrary final {
 public:
+    uint32_t IndirectDrawLimit() const noexcept;
     explicit RhiPipelineLibrary(radray::DeviceContext& device);
     // A world owns its PSOs and shares immutable shader assets with the session.
     radray::unique_ptr<RhiPipelineLibrary> CreateWorldLibrary() const;

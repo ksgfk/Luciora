@@ -21,7 +21,7 @@ final class SceneProbe {
     private static final Logger LOGGER = LoggerFactory.getLogger("SceneProbe");
     private static final String WORLD = "LucioraSceneProbe";
     private static final BlockPos TARGET = new BlockPos(0, 141, 3);
-    private static final boolean SODIUM = FabricLoader.getInstance().isModLoaded("sodium");
+    static final boolean SODIUM = FabricLoader.getInstance().isModLoaded("sodium");
     static final boolean PBR = Boolean.getBoolean("luciora.harness.pbr");
     private static final boolean OIT = Boolean.getBoolean("luciora.harness.oit");
     private static final String CLEAR_DISPLAY = "kill @e[type=block_display,tag=luciora_probe]";
@@ -84,6 +84,9 @@ final class SceneProbe {
         }
         if (phase < 0) {
             commands(client, COMMANDS);
+            return;
+        }
+        if (System.getProperty("luciora.harness.conflict") != null && ConflictProbe.tick(client, phase)) {
             return;
         }
         if (client.mouseHandler.isMouseGrabbed()) {
@@ -152,7 +155,9 @@ final class SceneProbe {
         }
         if (validate) {
             PbrAudit.verify();
-            TerrainAudit.verify();
+            if (!SODIUM) {
+                TerrainAudit.verify();
+            }
             GeometryAudit.verify();
         }
         LOGGER.info("mode={} phase={} block={} {}", mode, phase, state, validate ? ProbeStats.summary() : "");
@@ -176,6 +181,7 @@ final class SceneProbe {
             case 10 -> commands(client, List.of(CLEAR_DISPLAY, CLEAR_DROPS, "tp @a -56.5 63 86.5 0 15"));
             default -> {
                 if (validate && Boolean.getBoolean("luciora.world.managed")) {
+                    LOGGER.info("Scene contract {}", ProbeStats.contract());
                     LOGGER.info("Retired world draws {}", ProbeStats.verifyRetired());
                 }
                 LOGGER.info("Scene probe complete {} {}", mode, validate ? ProbeStats.summary() : "");
@@ -201,7 +207,9 @@ final class SceneProbe {
         phase++;
         stable = 0;
         if (mode.equals("scene")) {
-            TerrainAudit.begin(phase);
+            if (!SODIUM) {
+                TerrainAudit.begin(phase);
+            }
             GeometryAudit.begin(phase);
         }
         execute(client, commands);

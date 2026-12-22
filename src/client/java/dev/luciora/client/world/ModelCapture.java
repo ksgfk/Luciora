@@ -7,6 +7,13 @@ import java.util.IdentityHashMap;
 import java.util.List;
 
 import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import dev.luciora.client.mixin.world.RenderTypeAccessor;
+import dev.luciora.client.renderpearl.CommandTape;
+import dev.luciora.client.terrain.GpuWorldScene;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import org.lwjgl.system.MemoryUtil;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
@@ -76,6 +83,8 @@ public final class ModelCapture {
     private static final ArrayDeque<Owner> OWNERS = new ArrayDeque<>();
     private static final IdentityHashMap<PoseStack.Pose, Submit> SUBMITS = new IdentityHashMap<>();
     private static final IdentityHashMap<VertexConsumer, Draw> BUILDERS = new IdentityHashMap<>();
+    private static final IdentityHashMap<VertexConsumer, Boolean> ELIGIBLE = new IdentityHashMap<>();
+    private static final RigidBakes BAKES = new RigidBakes();
     private static final IdentityHashMap<Draw, RigidBatch> MODELS = new IdentityHashMap<>();
     private static final IdentityHashMap<Draw, ParticleCapture> PARTICLES = new IdentityHashMap<>();
     private static Submit prepared = Submit.EMPTY;
@@ -101,6 +110,8 @@ public final class ModelCapture {
         OWNERS.clear();
         SUBMITS.clear();
         BUILDERS.clear();
+        ELIGIBLE.clear();
+        BAKES.clear();
         MODELS.clear();
         PARTICLES.clear();
         Arrays.fill(heads, 0);
@@ -240,6 +251,57 @@ public final class ModelCapture {
             return sprite;
         }
         return null;
+    }
+
+    public static void modelBuilder(VertexConsumer consumer, RenderType type) {
+        if (active && GpuWorldScene.current() != null && !type.sortOnUpload() && type.format() == DefaultVertexFormat.ENTITY
+                && type.primitiveTopology() == PrimitiveTopology.QUADS && Pipelines.rigid(((RenderTypeAccessor) (Object) type).luciora$pipeline())) {
+            ELIGIBLE.put(consumer, true);
+        }
+    }
+
+    public static boolean defer(int start, ModelPart part, List<ModelPart.Cube> cubes, PoseStack.Pose pose,
+                                VertexConsumer consumer, int light, int overlay, int color) {
+        if (start < 0 || start % 4 != 0 || !(consumer instanceof BufferBuilder) || !ELIGIBLE.containsKey(consumer)
+                || !pose.pose().isFinite()) {
+            return false;
+        }
+        Draw draw = BUILDERS.get(consumer);
+        if (!BAKES.contiguous(draw, start)) {
+            return false;
+        }
+        var mesh = MESHES.get(part, cubes);
+        if (mesh == null) {
+            return false;
+        }
+        int count = Math.multiplyExact(mesh.quads(), 4);
+        var buffer = (BufferBuilderAccessor) consumer;
+        int bytes = Math.multiplyExact(count, DefaultVertexFormat.ENTITY.getVertexSize());
+        // Keep vanilla offsets and sequential index counts. Never expose uninitialized staging bytes.
+        MemoryUtil.memSet(buffer.luciora$buffer().reserve(bytes), 0, bytes);
+        buffer.luciora$vertices(Math.addExact(buffer.luciora$vertices(), count));
+        BAKES.append(draw, start + count, cubes, pose, light, overlay, color);
+        batch(draw).append(start, start + count, prepared.owner, part, mesh, pose.pose(), color, overlay, light, null);
+        return true;
+    }
+
+    public static void restore(CommandTape tape, GpuBufferSlice slice, int base) {
+        if (slice == null || BAKES.empty()) {
+            return;
+        }
+        long offset = slice.offset() + (long) base * DefaultVertexFormat.ENTITY.getVertexSize();
+        for (int chain = heads[bucket(slice.buffer(), offset)]; chain != 0;) {
+            var binding = BINDINGS.get(chain - 1);
+            if (binding.buffer == slice.buffer() && binding.offset == offset) {
+                BAKES.restore(binding.draw, tape, slice.buffer(), offset);
+                return;
+            }
+            chain = binding.next;
+        }
+    }
+
+    public static String bakeStats() {
+        return BAKES.stats();
     }
 
     public static void compiled(int start, ModelPart part, List<ModelPart.Cube> cubes, PoseStack.Pose pose,

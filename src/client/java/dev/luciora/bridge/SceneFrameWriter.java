@@ -14,9 +14,9 @@ import dev.luciora.diagnostics.SceneTelemetry;
 public final class SceneFrameWriter implements AutoCloseable {
     static final int FRAME_SIZE = 472;
     static final int VIEW_SIZE = 260;
-    static final int TERRAIN_SIZE = 112;
-    static final int SECTION_SIZE = 584;
-    static final int LAYER_SIZE = 176;
+    static final int TERRAIN_SIZE = 136;
+    static final int SECTION_SIZE = 464;
+    static final int LAYER_SIZE = 136;
     private static final int TERRAIN = FRAME_SIZE;
     private static final int SECTIONS = TERRAIN + TERRAIN_SIZE;
 
@@ -33,7 +33,22 @@ public final class SceneFrameWriter implements AutoCloseable {
     private int layers;
     private Atlases atlases;
 
-    public record Atlases(long block, long normal, long specular, int width, int height, int mipLevels) {
+    public record Atlases(long block, long normal, long specular, int width, int height, int mipLevels,
+                          long lut, int lutWidth, int lutHeight) {
+        public Atlases(long block, long normal, long specular, int width, int height, int mipLevels) {
+            this(block, normal, specular, width, height, mipLevels, 0, 0, 0);
+        }
+
+        public int capabilities() {
+            return (normal == 0 ? 0 : Capabilities.COMPANION_NORMAL)
+                    | (specular == 0 ? 0 : Capabilities.COMPANION_SPECULAR)
+                    | (lut == 0 ? 0 : Capabilities.ATLAS_MATERIAL_LUT);
+        }
+    }
+
+    public void terrainCapabilities(int flags, int level) {
+        data.set(JAVA_INT, TERRAIN + 128, flags | atlases.capabilities());
+        data.set(JAVA_INT, TERRAIN + 132, level);
     }
 
     public void begin(long frameIndex, long epoch, int maxSections, Atlases atlas, long lightmap) {
@@ -86,6 +101,10 @@ public final class SceneFrameWriter implements AutoCloseable {
         data.set(JAVA_INT, TERRAIN + 60, atlas.height());
         data.set(JAVA_INT, TERRAIN + 64, atlas.mipLevels());
         data.set(ADDRESS, TERRAIN + 72, data.asSlice(SECTIONS));
+        data.set(JAVA_LONG, TERRAIN + 112, atlas.lut());
+        data.set(JAVA_INT, TERRAIN + 120, atlas.lutWidth());
+        data.set(JAVA_INT, TERRAIN + 124, atlas.lutHeight());
+        terrainCapabilities(0, Capabilities.L1_PER_DRAW);
         if (removedCount > 0) {
             MemorySegment.copy(removed, 0, data, JAVA_INT, removals, removedCount);
             data.set(ADDRESS, TERRAIN + 88, data.asSlice(removals));
@@ -112,6 +131,16 @@ public final class SceneFrameWriter implements AutoCloseable {
 
     public long frame() {
         return frame;
+    }
+
+    /** A dense snapshot of the current resident slots. The writer owns its copy after this call. */
+    public void visibleSections(int[] ids, int length, long faces) {
+        if (count != 0 || length < 0 || length > capacity || faces < 0) {
+            throw new IllegalArgumentException("Invalid visibility snapshot");
+        }
+        MemorySegment.copy(ids, 0, data, JAVA_INT, visible, length);
+        count = length;
+        faceCount = faces;
     }
 
     public void visibleSection(int id, int faces) {
@@ -145,25 +174,6 @@ public final class SceneFrameWriter implements AutoCloseable {
         data.set(JAVA_INT, base + 64, Math.toIntExact(offset / 16));
         data.set(JAVA_INT, base + 68, Math.toIntExact(offset / 16 + faces * 2L));
         data.set(JAVA_LONG, base + 128, 0);
-        tag(base, 0, 0, 0, 0, 0);
-    }
-
-    public void compactLayer(int kind, long vertex, long offset, long index, long indexOffset, int faces, int indices,
-                             int[] ranges, long tags, long tagOffset, long tag0, long tag1) {
-        long base = header(kind, vertex, offset, faces * 80L, index, indexOffset, index == 0 ? 0 : indices * 4L,
-                faces, indices, ranges);
-        data.set(JAVA_LONG, base + 64, 0);
-        data.set(JAVA_INT, base + 128, 1);
-        data.set(JAVA_INT, base + 132, tags == 0 ? 1 : 0);
-        tag(base, tags, tagOffset, tags == 0 ? 0 : faces * 16L, tag0, tag1);
-    }
-
-    private void tag(long base, long resource, long offset, long size, long first, long second) {
-        data.set(JAVA_LONG, base + 136, resource);
-        data.set(JAVA_LONG, base + 144, offset);
-        data.set(JAVA_LONG, base + 152, size);
-        data.set(JAVA_LONG, base + 160, first);
-        data.set(JAVA_LONG, base + 168, second);
     }
 
     private long header(int kind, long vertex, long offset, long bytes, long index, long indexOffset,

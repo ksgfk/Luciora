@@ -33,7 +33,7 @@ class BenchmarkTest(unittest.TestCase):
             launch(spec, {}, 'game', 'config')
 
     def test_retired_timings_belong_to_window(self):
-        names = ('frameNs,allocatedBytes,extractNs,submitNs,heaps,tagPages,sections,faces,builds,'
+        names = ('frameNs,allocatedBytes,extractNs,submitNs,heaps,sections,faces,builds,'
                  'mainCpuNs,syncNs,enqueueNs,gpuBatches,gpuNs,waitNs,prepareNs,rdgNs,presentNs')
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'flight.csv'
@@ -41,10 +41,11 @@ class BenchmarkTest(unittest.TestCase):
                 out = csv.writer(stream)
                 out.writerow(names.split(','))
                 for batches in (0, 2):
-                    out.writerow([2_000_000, 128, 800, 200, 4, 0, 3, 120, 0, 5000, 0, 10,
+                    out.writerow([2_000_000, 128, 800, 200, 4, 3, 120, 0, 5000, 0, 10,
                                   batches, batches * 1234, batches * 35, 0, 250, 0])
             sample = window(path, {}, 'luciora-native')
             self.assertEqual(sample['fps'], 500)
+            self.assertEqual(sample['mainCpuNsMean'], 5000)
             self.assertEqual(sample['gpuBatchesMean'], 1)
             self.assertEqual(sample['gpuNsMean'], 1234)
             self.assertEqual(sample['waitNsP99'], 70)
@@ -113,16 +114,16 @@ class BenchmarkTest(unittest.TestCase):
             path = Path(directory) / 'steady.csv'
             with path.open('w', newline='', encoding='utf-8') as stream:
                 writer = csv.writer(stream)
-                writer.writerow('frameNs,allocatedBytes,extractNs,submitNs,heaps,tagPages,sections,faces,builds'.split(','))
+                writer.writerow('frameNs,allocatedBytes,extractNs,submitNs,heaps,sections,faces,builds'.split(','))
                 for i in range(100):
-                    writer.writerow([10_000_000 if i < 99 else 20_000_000, 101, 500, 250, 9, 2, 42, 1001, 20])
+                    writer.writerow([10_000_000 if i < 99 else 20_000_000, 101, 500, 250, 9, 42, 1001, 20])
             metrics = window(path, {'sections': 0}, 'luciora-java')
             self.assertEqual(metrics['frames'], 100)
             self.assertAlmostEqual(metrics['meanMs'], 10.1)
             self.assertEqual(metrics['p99Ms'], 10)
             self.assertEqual(metrics['low1Fps'], 50)
             self.assertEqual(metrics['sideP50Us'], .75)
-            self.assertEqual(metrics['visibleTagPages'], 2)
+            self.assertEqual(metrics['visibleSections'], 42)
             self.assertEqual(metrics['bytesFrame'], 101)
             self.assertAlmostEqual(metrics['mbSecond'], .01)
             results = aggregate([('vanilla', 'reference', {'steady': {'fps': fps}}) for fps in (10, 20, 200)])

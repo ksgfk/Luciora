@@ -70,7 +70,6 @@ public final class Benchmark {
     static long gpuParticleQuads;
     static int sections;
     static int heaps;
-    static int pages;
 
     public static void model(long elapsed) {
         compileNs += elapsed;
@@ -254,7 +253,8 @@ public final class Benchmark {
             }
             return;
         }
-        if (production && (extract <= 0 || submit <= 0 || sections == 0)) {
+        if (production && (extract <= 0 || submit <= 0
+                || (config.source.equals("sodium") ? sections != 0 || heaps != 0 || faces != 0 : sections == 0))) {
             throw new IllegalStateException("Missing extraction or submission");
         }
         if (phase == Phase.STEADY) {
@@ -338,7 +338,7 @@ public final class Benchmark {
 
     /** Store primitive samples only. Defer CSV formatting and disk I/O until after both windows. */
     private static final class Frames {
-        private static final int STRIDE = 51;
+        private static final int STRIDE = 50;
         private final long[] samples = new long[STRIDE * 100_000];
         private int cursor;
         private long previous;
@@ -373,7 +373,6 @@ public final class Benchmark {
             samples[cursor++] = extract;
             samples[cursor++] = submit;
             samples[cursor++] = heaps;
-            samples[cursor++] = pages;
             samples[cursor++] = sections;
             samples[cursor++] = faces;
             samples[cursor++] = BenchmarkCounters.builds();
@@ -428,7 +427,7 @@ public final class Benchmark {
 
         void write(Path path) throws IOException {
             try (var out = Files.newBufferedWriter(path)) {
-                out.write("frameNs,allocatedBytes,extractNs,submitNs,heaps,tagPages,sections,faces,builds,"
+                out.write("frameNs,allocatedBytes,extractNs,submitNs,heaps,sections,faces,builds,"
                         + "mainCpuNs,rigidQuads,particleQuads,fallbackQuads,opaqueDraws,compileNs,compileCalls,entitiesNs,entityCalls,"
                         + "syncNs,enqueueNs,gpuBatches,gpuNs,waitNs,prepareNs,rdgNs,presentNs,stagingCapacity,dynamicCapacity,"
                         + "drawCalls,bindCalls,worldGpuNs,solidGpuNs,cutoutGpuNs,translucentGpuNs,otherWorldGpuNs,"

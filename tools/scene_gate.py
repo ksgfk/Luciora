@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import time
 
-from benchmark import ROOT, SOURCES, launch, sample
+from benchmark import ROOT, SOURCES, launch, sample, vanilla_modules
 from host_platform import file_lock
 from native import read_json, verify_snapshot, current_snapshot
 
@@ -26,6 +26,11 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
              '-Dluciora.harness.oit=' + str(oit).lower(), '-Dluciora.harness.pbr=' + str(mode == 'pbr').lower(),
              '-Dluciora.harness.sodium=' + str(source == 'sodium').lower()]
     gpu = backend != 'mojang' and mode in ('native', 'pbr')
+    conflict = spec.get('conflict')
+    if conflict:
+        props.append('-Dluciora.harness.conflict=' + conflict)
+    if gpu and spec.get('exclusive'):
+        props.append('-Dluciora.harness.exclusive=true')
     if gpu:
         props.extend(['-Dluciora.rhi=' + backend, '-Dluciora.rhi.dir=' + str(stage), '-Dluciora.rhi.validation=true',
                       '-Dluciora.world.managed=' + str(managed).lower()])
@@ -36,9 +41,13 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
     text = log.read_text(encoding='utf-8', errors='replace')
     if 'Scene probe complete' not in text or (gpu and f'backend={backend} driver validation=true' not in text):
         raise RuntimeError(f'Incomplete probe or incorrect backend: {log}')
+    if gpu and spec.get('exclusive') and 'Terrain epoch L3=true' not in text:
+        raise RuntimeError(f'L3 lock not granted: {log}')
     if gpu and source == 'sodium' and 'Sodium draw backend VK_INDIRECT' not in text:
         raise RuntimeError(f'Missing Sodium indirect commands in {log}')
-    if gpu and managed and 'Luciora WorldRenderer active' not in text:
+    if conflict and f'Conflict {conflict} verified' not in text:
+        raise RuntimeError(f'Conflict assertion missing: {log}')
+    if gpu and managed and source == 'vanilla' and conflict != 'source' and 'Luciora WorldRenderer active' not in text:
         raise RuntimeError(f'Missing managed scene in {log}')
     if re.search(r'\[error\]|\[critical\]|VUID-|Validation Error:|D3D12 ERROR:|Cannot (register|prepare) pipeline|Scene rejected', text):
         raise RuntimeError(f'Validation or pipeline error: {log}')
@@ -61,10 +70,12 @@ def main():
     parser.add_argument('--stage', type=Path)
     parser.add_argument('--managed', action='store_true')
     parser.add_argument('--depth', type=int, choices=(0, 1, 2, 4), default=0)
-    parser.add_argument('--index-pages', action='store_true')
     parser.add_argument('--source', choices=SOURCES)
     parser.add_argument('--single', choices=['reference', 'native', 'pbr', 'java'])
     parser.add_argument('--oit', action='store_true')
+    parser.add_argument('--conflict', choices=('source', 'sodium-source', 'layout', 'hot', 'hook', 'reload', 'rtt', 'blend', 'invert'))
+    parser.add_argument('--exclusive', action='store_true', help='Require L3 without the dispatcher observer')
+    parser.add_argument('--lut', choices=('full', 'gcd'), default='full')
     parser.add_argument('--resume', action='store_true', help='Reuse only verified samples with an identical fixture and runtime')
     opts = parser.parse_args()
     if opts.backend != 'mojang' and not opts.stage:
@@ -95,18 +106,43 @@ def main():
                     rhi=read_json(stage / 'native-manifest.json')['buildId'] if stage else None)
     if stage:
         identity['luisaCommit'] = read_json(stage / 'native-manifest.json')['luisaCommit']
-    if opts.depth or opts.index_pages:
+    if opts.conflict:
+        expected = 'sodium' if opts.conflict == 'sodium-source' else 'vanilla'
+        if opts.source != expected or opts.single != 'native' or not opts.managed or not stage:
+            parser.error(f'Conflict requires --source {expected} --single native --managed and a native stage')
+        if opts.exclusive != (opts.conflict == 'reload'):
+            parser.error('Only the epoch reload fixture requires --exclusive')
+        identity['conflict'] = spec['conflict'] = opts.conflict
+    if opts.exclusive:
+        if opts.source != 'vanilla' or not opts.managed or not stage:
+            parser.error('L3 requires managed vanilla on a native backend')
+        identity['exclusive'] = True
+        vanilla_modules(spec)
+        spec['exclusive'] = True
+    if opts.lut != 'full':
+        identity['lut'] = opts.lut
+        spec['commonJvmArgs'] = [*spec['commonJvmArgs'], f'-Dluciora.materialLut={opts.lut}']
+    if opts.depth:
         if not opts.managed or opts.single not in ('native', 'pbr'):
-            parser.error('Use a single managed run to check additional views or indexed pages')
-        if opts.index_pages and (opts.source != 'sodium' or opts.backend != 'd3d12'):
-            parser.error('Indexed pages require the D3D12 Sodium fixture')
-        identity.update(depth=opts.depth, indexed=opts.index_pages)
-        spec['commonJvmArgs'] = [*spec['commonJvmArgs'], f'-Dluciora.harness.depthPasses={opts.depth}',
-                                 '-Dluciora.world.indexTagPages=' + str(opts.index_pages).lower()]
+            parser.error('Use a single managed run to check additional views')
+        identity.update(depth=opts.depth)
+        spec['commonJvmArgs'] = [*spec['commonJvmArgs'], f'-Dluciora.harness.depthPasses={opts.depth}']
     with file_lock(GAME / '.luciora-probe.lock'):
         if not (GAME / 'options.txt').exists():
             (GAME / 'options.txt').write_text('onboardAccessibility:false\npauseOnLostFocus:false\nenableVsync:false\n',
                                               encoding='utf-8')
+        if opts.conflict == 'reload':
+            # A preceding always-enabled adversary can persist its selection in this test profile.
+            options = GAME / 'options.txt'
+            lines = options.read_text(encoding='utf-8').splitlines()
+            for index, line in enumerate(lines):
+                if line.startswith('resourcePacks:'):
+                    packs = json.loads(line.split(':', 1)[1])
+                    if 'luciora-harness:foreign' in packs:
+                        packs.remove('luciora-harness:foreign')
+                        lines[index] = 'resourcePacks:' + json.dumps(packs, separators=(',', ':'))
+                        options.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+                    break
         for source in [opts.source] if opts.source else SOURCES:
             def client(mode, oit):
                 marker = directory / f'{source}-{mode}-{oit}.json'

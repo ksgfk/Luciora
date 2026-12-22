@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from benchmark import ROOT, OUTPUT, SOURCES, aggregate, matrix, run_one
+from benchmark import ROOT, OUTPUT, SOURCES, aggregate, matrix, run_one, vanilla_modules
 from host_platform import HOST, process_options, terminate_process_tree
 from native import check_distribution, current_snapshot, read_json, verify_snapshot, write_json
 
@@ -54,7 +54,7 @@ def measure(args, spec, preset, run, source, mode):
     config = dict(preset, source=source, mode='luciora-native' if backend else 'reference')
     flags = ['-Dluciora.harness.timings=true']
     identity = dict(config=config, mode=mode, jfr=args.jfr, profiler=bool(args.capture and backend),
-                    depth=args.depth, tagPageMiB=args.page_mib if managed else 32, indexedPages=args.index_pages, classes=spec['classDigest'])
+                    depth=args.depth, classes=spec['classDigest'])
     if backend:
         stage = args.stage.resolve()
         manifest = read_json(stage / 'native-manifest.json')
@@ -66,8 +66,9 @@ def measure(args, spec, preset, run, source, mode):
             raise ValueError('Use the control stage only with --source sodium and M2')
         flags.extend(['-Dluciora.rhi=' + backend, '-Dluciora.rhi.dir=' + str(stage),
                       '-Dluciora.world.managed=' + str(managed).lower()])
-    if managed:
-        flags.extend([f'-Dluciora.world.pageMiB={args.page_mib}', '-Dluciora.world.indexTagPages=' + str(args.index_pages).lower()])
+    if args.exclusive:
+        identity['exclusive'] = True
+        flags.append('-Dluciora.harness.exclusive=true')
     if args.jfr:
         flags.append('-XX:StartFlightRecording=filename=../frame.jfr,settings=profile,dumponexit=true')
     if args.depth:
@@ -92,8 +93,10 @@ def measure(args, spec, preset, run, source, mode):
         raise RuntimeError(f'Incorrect backend or pipeline error in {session}')
     if backend and source == 'sodium' and 'Sodium draw backend VK_INDIRECT' not in log:
         raise RuntimeError(f'Unexpected Sodium backend in {session}')
-    if managed and 'Luciora WorldRenderer active' not in log:
+    if managed and source == 'vanilla' and 'Luciora WorldRenderer active' not in log:
         raise RuntimeError(f'Missing managed scene in {session}')
+    if managed and args.exclusive and 'Terrain epoch L3=true' not in log:
+        raise RuntimeError(f'Missing L3 epoch in {session}')
     if args.jfr and not (session / 'frame.jfr').stat().st_size:
         raise RuntimeError(f'Missing JFR profile in {session}')
     for window in ('steady', 'flight'):
@@ -101,7 +104,7 @@ def measure(args, spec, preset, run, source, mode):
         if backend and not sample['gpuBatchesMean']:
             raise RuntimeError(f'Missing {window} GPU timings in {session}')
         if backend and source == 'sodium':
-            check_terrain(sample, managed)
+            check_terrain(sample, False)
             print(f"{window}  " + "  ".join(
                 f"{layer} {sample[layer + 'GpuNsMean']/1000:.1f} us "
                 f"{sample[layer + 'IndicesMean']:.0f} indices / {sample[layer + 'RecordsMean']:.1f} subdraws"
@@ -136,9 +139,8 @@ def main():
                         default=['reference', *[f'm1-{b}' for b in BACKENDS]])
     parser.add_argument('--timeout', type=int, default=420)
     parser.add_argument('--capture', type=Path)
+    parser.add_argument('--exclusive', action='store_true', help='Use the same pure vanilla classpath for all modes')
     parser.add_argument('--jfr', action='store_true')
-    parser.add_argument('--page-mib', type=int, choices=[32, 64, 128], default=128)
-    parser.add_argument('--index-pages', action='store_true')
     parser.add_argument('--depth', type=int, choices=[0, 1, 2, 4], default=0)
     args = parser.parse_args()
     if args.capture:
@@ -146,12 +148,14 @@ def main():
     root = (OUTPUT / args.name).resolve()
     if args.rounds <= 0 or root.parent != OUTPUT.resolve() or root.name != args.name:
         parser.error('Specify a run name under build/benchmarks and positive rounds')
-    if args.index_pages and (args.source != "sodium" or args.modes != ["m2-d3d12"]):
-        parser.error("The pinned Vulkan device does not enable nonuniform storage-buffer indexing. Select --source sodium --modes m2-d3d12")
     if args.depth and any(not m.startswith('m2-') for m in args.modes):
         parser.error('Depth runs require M2')
     root.mkdir(parents=True, exist_ok=True)
     spec = read_json(args.spec)
+    if args.exclusive:
+        if args.source != 'vanilla':
+            parser.error('Pure vanilla runs require --source vanilla')
+        vanilla_modules(spec)
     digest = hashlib.sha256()
     for role in ('luciora', 'lucioraHarness', 'sodium'):
         for entry in spec['mods'][role]:

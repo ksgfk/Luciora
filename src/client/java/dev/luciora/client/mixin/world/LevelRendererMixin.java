@@ -29,7 +29,13 @@ abstract class LevelRendererMixin {
         luciora$active = WorldScene.begin(camera, gameRenderer.mainCamera().getFov());
     }
 
-    @Inject(method = "extractSectionDrawGroups", at = @At(value = "FIELD", ordinal = 0,
+    @Inject(method = "render", at = @At(value = "INVOKE",
+            target = "Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder;execute(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder$Inspector;)V"))
+    private void luciora$beforeGraph(CallbackInfo ci) {
+        WorldScene.extract();
+    }
+
+    @Inject(method = "extractSectionDrawGroups", require = 0, at = @At(value = "FIELD", ordinal = 0,
             target = "Lnet/minecraft/client/renderer/LevelRenderer;visibleSections:Lit/unimi/dsi/fastutil/objects/ObjectArrayList;"))
     private void luciora$world(CallbackInfoReturnable<Integer> ci) {
         WorldScene.extract();

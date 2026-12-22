@@ -93,9 +93,10 @@ Module Module::Create(Words words) {
         SpvHasResultAndType(SpvOp(i.Op), &result, &typed);
         if (result) m._defs.at(i[typed ? 1 : 0]) = i;
         if (i.Op == SpvOpEntryPoint) {
-            Require(!m.EntryId && (i[0] == SpvExecutionModelVertex || i[0] == SpvExecutionModelFragment));
+            Require(!m.EntryId && (i[0] == SpvExecutionModelVertex || i[0] == SpvExecutionModelFragment || i[0] == SpvExecutionModelGLCompute));
             m.EntryId = i[1];
             iface.Pixel = i[0] == SpvExecutionModelFragment;
+            iface.Compute = i[0] == SpvExecutionModelGLCompute;
             iface.Entry = Name(i.Args.subspan(2));
         } else if (i.Op == SpvOpName)
             names[i[0]] = Name(i.Args.subspan(1));

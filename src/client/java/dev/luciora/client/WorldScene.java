@@ -6,14 +6,22 @@ import java.nio.ByteOrder;
 import java.util.Arrays;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.ShaderSource;
+import dev.luciora.client.world.Pipelines;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import dev.luciora.client.renderpearl.CommandTape;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
+import dev.luciora.bridge.Capabilities;
 import dev.luciora.bridge.SceneFrameWriter;
+import dev.luciora.client.terrain.TerrainGate;
+import dev.luciora.client.terrain.GpuWorldScene;
 import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
 import dev.luciora.client.material.PbrAtlases;
 import dev.luciora.client.terrain.TerrainResidency;
 import dev.luciora.client.terrain.TerrainSource;
 import dev.luciora.client.world.DrawCapture;
+import dev.luciora.client.world.DrawPolicy;
 import dev.luciora.client.world.ModelCapture;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 import dev.luciora.diagnostics.SceneTelemetry;
@@ -27,6 +35,10 @@ public final class WorldScene {
 
     public static int meshIndices(int mesh) {
         return mesh > 0 && mesh < meshIndices.length ? meshIndices[mesh] : 0;
+    }
+
+    public static void restoreVertices(CommandTape tape, GpuBufferSlice slice, int base) {
+        ModelCapture.restore(tape, slice, base);
     }
 
     public static MemorySegment instances(int kind, int count, int base) {
@@ -74,6 +86,58 @@ public final class WorldScene {
     private static boolean active;
     private static int terrainLayers;
     private static int previousLayers;
+    private static int capabilities;
+    private static boolean report = true;
+
+    public static boolean vanillaTerrain(RenderPipeline pipeline, ShaderSource source) {
+        return Pipelines.vanillaTerrain(pipeline, source);
+    }
+
+    public static boolean trusted(RenderPipeline pipeline, ShaderSource source) {
+        return Pipelines.trusted(pipeline, source);
+    }
+
+    public static boolean managedTerrain() {
+        return active && MANAGED && !TerrainGate.external() && DrawCapture.terrain();
+    }
+
+    public static void reload() {
+        terrainLayers = previousLayers = 0;
+        report = true;
+    }
+
+    private static String canvas = "0B observation";
+
+    public static long opaqueDescriptor() {
+        return DrawCapture.opaqueDescriptor();
+    }
+
+    public static void wrapped(long draw) {
+        if (draw >= 0) {
+            WRITER.draws().wrap(draw);
+        }
+    }
+
+    public static void canvas(String reason, int matched) {
+        String value = reason == null ? "0A linear projectionMatches=" + matched : "0B LDR " + reason;
+        if (!value.equals(canvas) && (canvas.equals("0B observation") || canvas.startsWith("0A") != value.startsWith("0A"))) {
+            LucioraDiagnostics.info("World canvas " + value);
+        }
+        canvas = value;
+    }
+
+    private static String domain(int id) {
+        return "0x" + Integer.toHexString(WRITER.draws().capabilities(id));
+    }
+
+    public static String status() {
+        int level = GpuWorldScene.current() != null ? 3 : MANAGED && TerrainGate.allowElision() && previousLayers != 0 ? 2 : 1;
+        return "backend=" + System.getProperty("luciora.rhi", "RenderPearl") + " terrain=" + TERRAIN.getClass().getSimpleName()
+                + " L" + level + " capabilities=0x" + Integer.toHexString(capabilities)
+                + " lit=" + domain(DrawPolicy.LIT) + " vfx=" + domain(DrawPolicy.VFX)
+                + " ui=" + domain(DrawPolicy.UI) + " hand=" + domain(DrawPolicy.VIEW_MODEL)
+                + " " + LucioraGpuDevice.registrationStats() + " canvas=" + canvas + " " + ModelCapture.bakeStats() + " veto=" + TerrainGate.evidence();
+    }
 
     public static void terrainLayer(int layer) {
         if (active && layer != 0) {
@@ -83,7 +147,7 @@ public final class WorldScene {
 
     /** Only elide duplicate vanilla draws after seeing a supported pipeline in the preceding world. */
     public static int previousTerrainLayers() {
-        return active && MANAGED ? previousLayers : 0;
+        return active && MANAGED && TerrainGate.allowElision() ? previousLayers : 0;
     }
 
     private static boolean ready;
@@ -101,7 +165,7 @@ public final class WorldScene {
 
     public static void reset() {
         pending = null;
-        terrainLayers = previousLayers = 0;
+        reload();
         TerrainResidency.WORLD.reset();
         ModelCapture.reset();
         ready = false;
@@ -208,16 +272,32 @@ public final class WorldScene {
         SceneResources.GUARD.extracted();
         if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
             device.phase(LucioraGpuDevice.Phase.WORLD);
+            var main = game.mainRenderTarget();
+            device.canvas(main.getColorTexture(), main.getDepthTexture(), worldProjection, MATRICES);
             if (MANAGED) {
                 device.currentBatch().world(WRITER, SceneResources.TERRAIN_BUFFERS, SceneTelemetry.depthViews());
             }
         }
-        previousLayers = terrainLayers;
+        previousLayers = TerrainGate.allowElision() ? terrainLayers : 0;
+        int flags = TerrainGate.external() ? Capabilities.DRAW_PASSTHROUGH
+                : Capabilities.EXACT_PRIMITIVE_MATERIAL | Capabilities.PURE_VOXEL_AO
+                | (Pipelines.terrainVertex() ? Capabilities.VERTEX_POSITION_KNOWN : 0)
+                | (Pipelines.terrainShader() && previousLayers != 0 ? Capabilities.SHADER_REPLACEABLE : 0);
+        if (GpuWorldScene.current() != null) {
+            flags |= Capabilities.RESIDENT_360_SCENE;
+        }
+        capabilities = flags | WRITER.atlases().capabilities();
+        WRITER.terrainCapabilities(flags, GpuWorldScene.current() != null ? Capabilities.L3_EXCLUSIVE_RESIDENT
+                : MANAGED && previousLayers != 0 ? Capabilities.L2_PREP_ELISION : Capabilities.L1_PER_DRAW);
+        if (report) {
+            report = false;
+            LucioraDiagnostics.info(status());
+        }
         terrainLayers = 0;
         active = true;
         DrawCapture.begin(WRITER, camera.viewRotationMatrix, INVERSE, worldProjection);
         if (observer != null) {
-            observer.extracted(WRITER.sections(), WRITER.faces(), SceneResources.heaps(), SceneResources.tagPages());
+            observer.extracted(WRITER.sections(), WRITER.faces(), SceneResources.heaps());
         }
     }
 }

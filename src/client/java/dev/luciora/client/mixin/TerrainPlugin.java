@@ -1,9 +1,16 @@
 package dev.luciora.client.mixin;
 
+import java.io.IOException;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 
+import dev.luciora.client.terrain.TerrainGate;
 import net.fabricmc.loader.api.FabricLoader;
+import org.objectweb.asm.tree.MethodInsnNode;
+import org.spongepowered.asm.mixin.Mixins;
+import org.spongepowered.asm.service.MixinService;
 import org.objectweb.asm.tree.ClassNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
@@ -11,21 +18,92 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 public final class TerrainPlugin implements IMixinConfigPlugin {
     private final boolean sodium = FabricLoader.getInstance().isModLoaded("sodium");
 
+    private static final Set<String> DISPATCH = Set.of("LevelRenderer", "SectionRenderDispatcher",
+            "SectionRenderDispatcher$RenderSection", "UberGpuBuffer", "ChunkSectionsToRender");
+    private boolean vanillaReady;
+    private boolean indirectReady;
+
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         String name = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
         if (name.equals("ManagedLayersMixin")) {
-            return !sodium && Boolean.getBoolean("luciora.world.managed");
+            return vanillaReady && Boolean.getBoolean("luciora.world.managed");
         }
         if (name.startsWith("Sodium") || targetClassName.startsWith("net.caffeinemc.")) {
-            return sodium;
+            return indirectReady;
         }
-        return !sodium || !mixinClassName.contains(".mixin.terrain.")
+        return vanillaReady || !mixinClassName.contains(".mixin.terrain.")
                 || name.equals("TextureAtlasMixin") || name.equals("SpriteLoaderMixin");
     }
 
     @Override
     public void onLoad(String mixinPackage) {
+        Map<String, ClassNode> nodes = new HashMap<>();
+        try {
+            if (sodium) {
+                TerrainGate.external("external terrain owner");
+                check(nodes, "net.caffeinemc.mods.sodium.client.gpu.device.backend.DrawBackend", "chooseBackend", "()Lnet/caffeinemc/mods/sodium/client/gpu/device/backend/DrawBackend;");
+                indirectReady = true;
+                return;
+            }
+            check(nodes, "net.minecraft.client.renderer.LevelRenderer", "extractSectionDrawGroups", "(ZLjava/util/List;Ljava/util/Map;)I", "iterator", "values", "vertexBufferFaceSize");
+            check(nodes, "net.minecraft.client.renderer.LevelRenderer", "clearVisibleSections", "()V", "clear");
+            check(nodes, "net.minecraft.client.renderer.chunk.SectionCompiler", "compile", "(Lnet/minecraft/core/SectionPos;Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;Lcom/mojang/blaze3d/vertex/VertexSorting;Lnet/minecraft/client/renderer/SectionBufferBuilderPack;)Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;", "getBlockState", "tesselate");
+            check(nodes, "net.minecraft.client.renderer.chunk.SectionRenderDispatcher", "uploadTerrainBuffersToGpu", "()V");
+            check(nodes, "net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection", "reset", "()V", "getAndSet");
+            check(nodes, "net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection", "setSectionMesh", "(Lnet/minecraft/client/renderer/chunk/SectionMesh;)Lnet/minecraft/client/renderer/chunk/SectionMesh;", "getAndSet");
+            check(nodes, "net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection", "vertexBufferUploadCallback", "(Lnet/minecraft/client/renderer/chunk/CompiledSectionMesh;Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;)V");
+            check(nodes, "net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection", "indexBufferUploadCallback", "(Lnet/minecraft/client/renderer/chunk/CompiledSectionMesh;Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;Z)V");
+            check(nodes, "com.mojang.blaze3d.vertex.UberGpuBuffer", "freeAllocation", "(Ljava/lang/Object;)V");
+            check(nodes, "com.mojang.blaze3d.vertex.SectionBufferBuilder", "<init>", "(Lcom/mojang/blaze3d/vertex/ByteBufferBuilder;Lcom/mojang/renderpearl/api/pipeline/PrimitiveTopology;Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;)V");
+            check(nodes, "com.mojang.blaze3d.vertex.SectionBufferBuilder", "addQuad", "(Lnet/minecraft/client/resources/model/geometry/BakedQuad;FFFIIJ)V", "reserve");
+            check(nodes, "net.minecraft.client.renderer.block.BlockModelLighter", "prepareQuadAmbientOcclusion", "(Lnet/minecraft/client/renderer/block/BlockAndTintGetter;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Lnet/minecraft/client/resources/model/geometry/BakedQuad;Lcom/mojang/blaze3d/vertex/QuadInstance;)V", "scaleBrightness");
+            check(nodes, "net.minecraft.client.renderer.block.BlockModelLighter", "prepareQuadFlat", "(Lnet/minecraft/client/renderer/block/BlockAndTintGetter;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;ILnet/minecraft/client/resources/model/geometry/BakedQuad;Lcom/mojang/blaze3d/vertex/QuadInstance;)V");
+            check(nodes, "net.minecraft.client.renderer.chunk.ChunkSectionsToRender", "renderLayers", "([Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;Lcom/mojang/renderpearl/api/textures/GpuSampler;Lcom/mojang/renderpearl/api/commands/RenderPass;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Lnet/minecraft/client/renderer/chunk/ChunkSectionsToRender$ImprovedFogTextures;ZLnet/minecraft/client/renderer/oit/OitStage;Z)V");
+            check(nodes, "net.minecraft.client.renderer.chunk.CompiledSectionMesh", "<init>", "(Lnet/minecraft/client/renderer/chunk/TranslucencyPointOfView;Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;J)V");
+            check(nodes, "net.minecraft.client.renderer.chunk.CompiledSectionMesh", "close", "()V");
+            var section = nodes.get("net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection");
+            if (section.fields.stream().noneMatch(f -> f.name.equals("uploadedTime") && f.desc.equals("J"))) {
+                throw new IllegalStateException("RenderSection.uploadedTime");
+            }
+            check(nodes, "net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection", "addSectionBuffersToUberBuffer",
+                    "(Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;Lnet/minecraft/client/renderer/chunk/CompiledSectionMesh;Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)Z", "addAllocation");
+            check(nodes, "net.minecraft.client.renderer.chunk.SectionRenderDispatcher", "getRenderSectionSlice",
+                    "(Lnet/minecraft/client/renderer/chunk/SectionMesh;Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;)Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSectionBufferSlice;");
+            check(nodes, "net.minecraft.client.Minecraft", "lambda$reloadResourcePacks$2",
+                    "(Ljava/util/concurrent/CompletableFuture;Lnet/minecraft/client/GameLoadCookie;)V", "allChanged");
+            vanillaReady = true;
+        } catch (IOException | ClassNotFoundException | RuntimeException failure) {
+            TerrainGate.external("ASM group disabled " + failure);
+        }
+    }
+
+    private static void check(Map<String, ClassNode> nodes, String target, String name, String descriptor, String... calls)
+            throws IOException, ClassNotFoundException {
+        var node = nodes.get(target);
+        if (node == null) {
+            node = MixinService.getService().getBytecodeProvider().getClassNode(target, false);
+            nodes.put(target, node);
+        }
+        for (var method : node.methods) {
+            if (!method.name.equals(name) || !method.desc.equals(descriptor)) {
+                continue;
+            }
+            for (String call : calls) {
+                boolean found = false;
+                for (var instruction : method.instructions) {
+                    if (instruction instanceof MethodInsnNode invoke && invoke.name.equals(call)) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    throw new IllegalStateException(target + "." + name + " missing " + call);
+                }
+            }
+            return;
+        }
+        throw new IllegalStateException(target + "." + name + descriptor);
     }
 
     @Override
@@ -35,6 +113,21 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
 
     @Override
     public void acceptTargets(Set<String> myTargets, Set<String> otherTargets) {
+        for (String target : otherTargets) {
+            if (!DISPATCH.contains(target.substring(target.lastIndexOf('.') + 1))) {
+                continue;
+            }
+            boolean identified = false;
+            for (var mixin : Mixins.getMixinsForClass(target)) {
+                if (!mixin.getConfig().getMixinPackage().equals("dev.luciora.client.mixin.")) {
+                    identified = true;
+                    TerrainGate.veto(mixin.getClassName() + " -> " + target);
+                }
+            }
+            if (!identified) {
+                TerrainGate.veto("unknown mixin -> " + target);
+            }
+        }
     }
 
     @Override

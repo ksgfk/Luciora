@@ -185,6 +185,7 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         entry.set(JAVA_LONG, at + 40, 0);
     }
     private void writeSlice(MemorySegment entry, long at, int kind, int slot, GpuBufferSlice slice, int format, int usage) {
+        if (kind == 3) tape.uniform(slice, entry, at);
         writeBuffer(entry, at, kind, slot, slice.buffer(), slice.offset(), slice.length(), format, usage);
     }
     private void writeUniforms(MemorySegment entry, long at, List<LucioraPrograms.Route> routes, int[] map) {
@@ -259,7 +260,7 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         boolean indexed = kind == 1 || kind == 3;
         if (indexed && indexBuffer == null)
             throw new IllegalStateException("Index buffer required");
-        int layer = WorldScene.MANAGED && kind == 3 ? pipeline.terrainLayer : 0;
+        int layer = WorldScene.managedTerrain() && kind == 3 ? pipeline.terrainLayer : 0;
         if (layer != 0 && tape.recordedLayer(layer)) {
             return;
         }
@@ -268,6 +269,9 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
             if (WorldScene.MANAGED && kind == 1 && instances == 1 && first == 0 && firstInstance == 0
                     && pipeline.instancedHandle != 0 && recordInstances(count, baseVertex)) {
                 return;
+            }
+            if (kind == 1 && (vertexMask & pipeline.vertexMask & 1) != 0) {
+                WorldScene.restoreVertices(tape, vertices[0], baseVertex);
             }
             recordDraw(pipeline, kind, count, instances, first, baseVertex, firstInstance, indirect, indexed);
             if (layer != 0) {

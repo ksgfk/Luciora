@@ -4,13 +4,13 @@
 
 # Luciora
 
-Luciora 是 Minecraft 26.4 的 Fabric 客户端模组。游戏继续使用 RenderPearl 后端，由原版或可选的 Sodium 0.9.4 负责地形上传和绘制。Java 25 为两种来源提取逐面材质、PBR 标志、纯体素 AO、朝向分桶和区段紧凑包围盒。可选的 C++20 接收器通过 FFM 同步校验场景元数据，无需图形设备。
+Luciora 是 Minecraft 26.4 的 Fabric 客户端模组。Java 25 提取场景，C++20 接收器可独立校验元数据。可选的 D3D12 / Vulkan 后端经 RenderPearl 接收游戏命令，使用 LuisaCompute 编译内置着色器，由 RadRay 录制和提交绘制。原版区段可交给 Luciora 管理，外部地形保留自己的构网、可见性、着色器和批次顺序。
 
 ## 构建与启动
 
 先准备 JDK 25、Python 3 和 Gradle/Loom 所需的本地缓存。Native 构建另需 CMake 3.25+、Ninja 和 C++20 编译器。Windows x86-64 支持 clang-cl 和 MSVC，Linux x86-64 支持 GCC 和 Clang。按需复制 `local.properties.example` 到本机的 `local.properties`，通过 `lucioraNativeToolchain` 选择编译器。
 
-首次在已有 Gradle/Loom 缓存的机器上运行一次 `resolveOptionalMods`。它从 Modrinth 获取 Fabric 版 `mc26.4-0.9.4-fabric`，核对 [build.gradle](build.gradle) 固定的 SHA-512。编译两套适配器都需要这份缓存。之后离线构建，默认的测试和游戏运行类路径不含 Sodium。只有显式传入 `-Dluciora.harness.sodium=true` 才向四个客户端运行任务添加这个模组。发布包仅声明可选依赖，不内嵌 Sodium。
+首次在已有 Gradle/Loom 缓存的机器上运行一次 `resolveOptionalMods`。它从 Modrinth 获取 Fabric 版 `mc26.4-0.9.4-fabric`，核对 [build.gradle](build.gradle) 固定的 SHA-512。编译后端选择钩子与测试驱动需要这份缓存。之后离线构建，默认的测试和游戏运行类路径不含 Sodium。只有显式传入 `-Dluciora.harness.sodium=true` 才向四个客户端运行任务添加这个模组。发布包仅声明可选依赖，不内嵌 Sodium。
 
 ```powershell
 .\gradlew.bat resolveOptionalMods
@@ -25,7 +25,7 @@ Linux 使用 `./gradlew`。`runClient` 可以独立运行 Java 提取器。`runC
 
 ### 可选的 Luisa 着色器编译器和 RHI
 
-场景接收器仍使用 ABI v10。可选渲染后端使用独立的 GPU ABI 74。准备 CMake 3.26+，在 `local.properties` 中设置 `luisaSourceDir`。按 [LuisaCompute 版本锁](native/luisa.lock.json) 和 [RadRay 版本锁](native/radray.lock.json) 恢复两棵干净的工作树，准备好 Luisa 的递归子模块和 RadRay 的本机 SDK。以下示例使用 Windows x64 的默认 clang-cl 工具链。
+场景接收器使用 ABI v11。可选渲染后端使用独立的 GPU ABI 75。准备 CMake 3.26+，在 `local.properties` 中设置 `luisaSourceDir`。按 [LuisaCompute 版本锁](native/luisa.lock.json) 和 [RadRay 版本锁](native/radray.lock.json) 恢复两棵干净的工作树，准备好 Luisa 的递归子模块和 RadRay 的本机 SDK。以下示例使用 Windows x64 的默认 clang-cl 工具链。
 
 ```powershell
 python -B tools/luisa.py install --config Release
@@ -35,40 +35,27 @@ python -B tools/radray.py build --config Release
 
 前两步分别安装本地编译器和 GPU SDK。最后一步消费已安装的包和锁定检出中的运行时源码，并运行四项 CTest。Debug 构建需将三条命令中的配置一起改成 `Debug`。开发时用 JVM 参数 `-Dluciora.rhi=d3d12` 或 `-Dluciora.rhi=vulkan` 选择后端，将 `luciora.rhi.dir` 设为 `build/rhi/windows-x64-clangcl/Release/host/bin` 的绝对路径。
 
-内置输出与地形着色器从 Luisa DSL 生成 XIR，分别发射 DXIL 和 SPIR-V。游戏及模组的 GLSL 先经 shaderc 和 Java 的 SPIR-V 改写，再按后端转换或反射。缓存位于游戏目录的 `.luciora/shader-cache/v7/`。迁移前的程序包不能用于 ABI 74。
+内置输出与地形着色器从 Luisa DSL 生成 XIR，分别发射 DXIL 和 SPIR-V。游戏及模组的 GLSL 先经 shaderc 和 Java 的 SPIR-V 改写，再按后端转换或反射。缓存位于游戏目录的 `.luciora/shader-cache/v8/`。LPC8 容器保存各阶段入口、顶点输入、绑定和推送常量反射。编译时验证字节码，加载时检查容器结构与边界。
 
 ## 场景契约
 
-[ABI v10](native/include/luciora/bridge.h) 使用进程内的 64 位资源 ID。0 表示空引用。刚体网格有独立的 32 位 ID。单个接收器顺序处理注册、注销和帧提交。描述符及其嵌套指针只在提交期间有效。FFM 写入器复用可扩展的内存段，传递场景元数据和推送常量。绘制所用的顶点、索引、间接命令与 UBO 仍由原版持有。
+[场景 ABI v11](native/include/luciora/bridge.h) 与 [GPU ABI 75](native/rhi/include/luciora/gpu.h) 分别管理场景校验和设备提交。资源 ID 为单调分配的 64 位非零整数，容量在注册后固定。区段更新时核对范围，每帧复查存活。索引重排期间保留顶点与区段 ID，顶点释放时移除对应层。拒帧保留前一成功帧，查询立即反映累计错误。每个世界纪元从空表开始。
 
-C 函数和类型使用 `luciora_` 前缀，如 `luciora_submit_scene_frame` 和 `luciora_scene_frame_desc`。宏和枚举常量使用 `LUCIORA_` 前缀，如 `LUCIORA_STATUS_OK`。原生库只导出全名符号，升级时请同时更新 Java 绑定与原生库。
+帧、地形、区段、层描述符分别占 472、136、464、136 字节。原版面头携带材质、PBR 标志和四角 AO。SOLID 和 CUTOUT 按 +X、−X、+Y、−Y、+Z、−Z、其他七个方向分桶，半透明层保留原版排序索引。世界结束后提交地形上传，手持域结束后提交场景。
 
-每个 `world_epoch` 从空驻留表开始。472 字节帧描述符指向 112 字节的地形描述符。接收器先移除卸载的槽位，再按非零 `section_id` 更新新增或变更的区段，最后按当帧可见 ID 计算可见面数、朝向剔除和物理缓冲数。槽位可在同一帧先移除再复用。离开视野的区段仍可驻留。顶点或索引上传、Sodium 分配迁移和淡入时间变化都会使元数据失效。未变更区段每帧只传 4 字节 ID，变更时另传 584 字节描述符。168 字节统计中的 `resident_sections` 是全部有效槽位数，`constant_tag_layers` 只计本帧可见层。原版重排半透明索引时保留顶点和槽位，新索引就绪前只导出可绘制的层。拒帧保留前一成功帧的统计和驻留表。`validation_errors` 在查询时返回累计错误数，包含连续拒帧及资源、材质、网格操作的校验失败。Java 遇到拒帧会记录错误并在新纪元重新同步。
-
-普通运行、Release、Profiler 和 Tideworn 默认关闭 Java 读写区间审计。Release 仍检查帧顺序、描述符大小、数组长度与对齐、槽位有效性及实际访问的资源范围。启动 JVM 时设置 `-Dluciora.verify=true` 可开启区间检查，并通过 `LUCIORA_FRAME_VALIDATE` 启用 Native 矩阵、包围盒、绑定和时序策略等深度校验。Debug 接收器始终执行深度校验。`check` 的 JUnit 测试、两套 Native 测试和 SceneProbe 自动开启验证。下表的保护区间适用于严格模式。
-
-新相机首次更新前，FOV 为零且投影非有限的预热帧会被记录，从相机就绪后开始提交。世界渲染入口开始记录时序。Fabric Loader 检测到 Sodium 后，客户端和 Harness 各自切换地形 Mixin，两条路径共用 SpriteLoader 和 TextureAtlas 的伴生图集逻辑。手持域结束后，`GameRenderer.renderLevel` 每帧同步提交一次。
-
-| 地形来源 | 上传相位 `terrain_upload_phase` | 提取点与保护区间 |
-| --- | --- | --- |
-| 原版 | 1（POST_WORLD） | 在 `extractSectionDrawGroups` 的分配锁内读取可见网格。世界帧图结束时解除地形保护，首次上传时记录相位。绘制切片保护到提交前。 |
-| Sodium | 2（PRE_WORLD） | 在 `prepareChunkRendering` 返回时确认上传完成，遍历当帧 `SortedRenderLists`。几何、索引、标签和绘制切片一直保护到帧结束。 |
-
-`luciora_terrain_layer_desc` 占 176 字节。两种格式的朝向桶都按 +X、−X、+Y、−Y、+Z、−Z、Other 编号。统计中的 Heap 数按本帧实际引用的几何、索引和标签物理缓冲去重。紧凑区段指至少一个轴的跨度小于 16。`culled_faces` 汇总所有层中按相机方位可排除的面，诊断中的比例以 `face_count` 为分母。统计不改变游戏绘制。
-
-- `VANILLA_PACKED` 使用 16 字节对齐的两跳布局，每面一个 32 字节面头，后接共享的 128 字节烘焙四边形。SOLID 原地按桶号连续排列，其他层保持顺序并归入 Other。只有 TRANSLUCENT 带索引，`tag_slice` 必须为空。
-- `SODIUM_COMPACT` 保持每面 4 个 20 字节顶点和原始方向暗化。两个纹素偏移为零。非空桶可按任意顺序紧密覆盖几何区间，空桶起点为零。顺序绘制不带索引切片。半透明层仅在 `isLocalIndex` 为真时按实际分配长度导出局部索引，允许 BSP 切分后索引数与面数的六倍不同。使用 `SharedIndexSorter` 的半透明层也按顺序绘制处理，索引切片为空，`index_count = face_count × 6`。
-- 原版面头的 `a.y` 保留纯染色，`b.zw` 保存材质、PBR 和纯 AO，`UNIFORM_TINT` 恒为 0。Sodium 保留原始顶点颜色乘光照的结果，非恒定层的 `tag_slice` 按 16 字节对齐，每面一个小端 `RGBA32_UINT` 纹素。顶点序与最终物理顶点段一致。混合朝向时按源缓冲顺序拼接，BSP 子面继承材质、PBR 和纯 AO，在覆写 `writeToIndex` 时按四个当前顶点重新编码染色。
-
-| Sodium 标签 | 含义 |
+| 接管级别 | 准入和行为 |
 | --- | --- |
-| `w0`，+0 | 对应原版 `b.z`（+24）。低 16 位为材质 ID，高 16 位为标志。标志位 0、1 分别表示法线、高光伴生图，位 2 为 `LUCIORA_FACE_UNIFORM_TINT`。 |
-| `w1`，+4 | 对应原版 `b.w`（+28）。从低到高依次为顶点 0..3 的四个 UNORM8 纯体素 AO，默认 `0xFFFFFFFF`。 |
-| `w2,w3`，+8 | 在 `ChunkMeshBufferBuilder.push` 编码前取各角点低 24 位。四角同色时置位 2，`w2 = 0x00BBGGRR`，`w3 = 0`。否则清位 2，按顶点顺序从低半字开始打包四个 RGB565，R 在位 0..4、G 在位 5..10、B 在位 11..15，分别舍弃低 3、2、3 位。 |
+| L1 | 保留完整原版缓冲和列表。逐条核对工厂对象、着色器依赖、顶点布局与光栅状态。 |
+| L2 | 首帧及重载首帧先观测。已确认可接管的实体层和裁剪层保留首个有效绘制以取得原绑定。第三方调度注入或未知地形管线会否决省略。 |
+| L3 | 只在进入世界或重载完成时裁决。所有已上传区段进入按层隔离的分页缓冲。构网线程准备暂存数据，渲染线程通过命令带上传，原版回调完成网格发布。可见集和常驻几何稳定后，原版仅遍历透明区段及受管层绑定所需的区段。 |
 
-构网任务固定材质表与图集快照。平滑光照在乘方向光前采集，平面光、自发光和流体保持全亮。直发面按当前维度的方向光系数还原。原版 `a.z`（+8）保持不变。含水方块的流体面独立绑定流体材质。
+运行时使用 `/luciora status` 查看后端、提供器、地形能力掩码、上一帧各绘制域的能力并集、注册耗时、画布与否决证据。完整 Fabric API 的渲染模块会注入 `LevelRenderer`，因此常规安装会保留上传和列表。纯原版配置可只安装模组清单列出的 Fabric API 子模块及其依赖。受管路径需要 `-Dluciora.world.managed=true` 与 Luciora 后端。支持计数间接绘制的设备用 Compute 测试视锥和朝向，按四个距离段写出绘制参数；缺少设备能力时保留 CPU 路径。
 
-每个 `RenderRegionManager` 持有一个跨 Region 和渲染层共享的 [TagHeap](src/client/java/dev/luciora/client/terrain/sodium/TagHeap.java)。每页 32 MiB，使用 MC 的 `TlsfAllocator` 按 16 字节对齐分配。构网线程始终保留逐面标签供审计。上传时若整层每个面的四个字完全一致，则设置 `LUCIORA_LAYER_CONSTANT_TAG`，直接在 `constant_tag[4]` 中保存这四个字，清空 `tag_slice` 并释放构网数组。此层不分配标签页，也不触发标签上传。逐面流和原版层的 `constant_tag` 必须全零。非恒定层共享随管理器释放的堆外暂存区，按 2 的幂扩容并跨批复用，页内相邻分配合并为一次 `CommandEncoder.writeToBuffer`。导出切片不含分配器填充。上传后断开构网结果上的标签数组，驻留区段缓存分配引用或内联标签、分桶、面数与包围盒。批末和区域清理后回收空页，重载和退出世界时随管理器关闭整个池。
+外部地形通过 `ExternalRhiProvider` 提交零驻留区段和完整图集。进入世界图之前确认 PRE_WORLD 上传相位。Sodium 只在 Luciora 后端选择 `VK_INDIRECT`，原始间接绘制直接执行。资源包改写地形 GLSL 后保留 D3D12 绘制基址。可识别的 Fabric 顶点颜色扩展仅在源码摘要一致时允许等价的受管着色器。
+
+`AtlasMaterialLut` 使用 R16_UINT，遍历加权变体和当前状态选中的多部件模型。共享精灵优先采用流体材质，其次是方块默认状态，同级取较小的材质 ID。进世界、资源重载和材质重载均重建查找表。默认逐纹素生成，`-Dluciora.materialLut=gcd` 使用全图尺寸和所有精灵矩形的最大公约数。步长为 1 时自动使用全分辨率。
+
+世界主颜色与深度配对且片元输出、混合状态均可证明兼容时，0A 变体写线性 RGBA16F 和 R8 响应蒙版。`LucioraGpuDevice.jitter` 接收下一帧的亚像素偏移。仅完全匹配主投影资源 ID、偏移和长度的槽位在 0A 提交时重定向。默认偏移为零。变体尚未就绪或主目标出现不兼容绘制时，保留原始命令和 LDR 画布。私有离屏目标维持原有附件及着色器。标准透明 GUI 使用独立的 `UiLayer` 合成，反色等依赖目标颜色的绘制保留在显示转换后的主目标上。主目标回读仍为 4 字节每像素。
 
 ### 材质与覆盖
 
@@ -92,7 +79,7 @@ C 函数和类型使用 `luciora_` 前缀，如 `luciora_submit_scene_frame` 和
 
 `/luciora materials export <namespace>` 按注册表生成 `config/luciora/materials/<namespace>.json`。命名空间支持 Tab 补全，覆盖已有文件需追加 `overwrite`。模板按第一层默认参数归并方块、流体、非方块物品与实体，字符串 `comment` 仅作提示。方块取默认状态，亮度随状态变化时省略 `emission`。
 
-模板在下次编译时作为第四层覆盖生效。编辑后执行 `/luciora materials reload`，聊天栏会显示材质总数。世界已加载且方块状态或流体的材质发生变化时，客户端重编驻留地形区段，更新面头或旁路标签。
+模板在下次编译时作为第四层覆盖生效。编辑后执行 `/luciora materials reload`，聊天栏会显示材质总数。世界已加载且方块状态或流体的材质发生变化时，客户端重编驻留地形区段，更新原版面头和图集查找表。
 
 ### PBR 伴生图集
 
@@ -127,7 +114,9 @@ C 函数和类型使用 `luciora_` 前缀，如 `luciora_submit_scene_frame` 和
 
 方块实体与实体的模型提交保留各自材质，手持物品和盔甲按对应物品或装备资产覆盖。同一图集绘制内，刚体逐实例绑定材质，回退切片按材质变化拆分。`tagged_semantic_draws` 和 `tagged_rigid_instances` 分别统计非零的绘制与实例材质 ID。
 
-`ModelPart.compile` 仍向原版写入全部顶点。模型准备早于地形提取，`ModelCapture` 从世界渲染入口开始记账。它把同一 `StagedVertexBuffer.Draw` 已提交的顶点数与当前 `BufferBuilder` 游标相加，在 `getExecuteInfo` 时关联实际缓冲和区间。只有通过语义轨检查的前端绘制会写入实例流。
+L3 下，纯净实体管线的无排序标准刚体批次可以跳过 `ModelPart.compile` 顶点计算。保留原版槽位和索引范围，在遇到混排或需要原绘制的消费者时，按保留的姿态补写对应前缀。状态中的 `rigidDeferred` 和 `rigidReplayed` 分别累计延迟与补写的部件数。其他路径保留原版顶点。
+
+模型准备早于地形提取，`ModelCapture` 从世界渲染入口开始记账。它把同一 `StagedVertexBuffer.Draw` 已提交的顶点数与当前 `BufferBuilder` 游标相加，在 `getExecuteInfo` 时关联实际缓冲和区间。只有通过语义轨检查的前端绘制会写入实例流。
 
 - `RigidMeshes` 首次注册标准部件时，按原版编译顺序提交每个四边形的四个局部顶点。每个顶点占 32 字节，包含膨胀与镜像后的位置、面法线和精灵展开前的 UV。Native 重算包围盒并复制网格，模型集重载时注销旧 ID。
 - 每个刚体实例占 192 字节，包含已合成绘制变换的部件矩阵、历史矩阵、变换后的包围盒与 `uv_rect`（u0、u1、v0、v1）。直连纹理使用全幅，图集精灵使用子矩形，未知 UV 映射回退到 `VERTEX_SLICE`。
@@ -160,15 +149,28 @@ foreach ($source in 'vanilla', 'sodium') {
 
 参考运行不加载 Luciora，只加载 Harness 和选定的地形来源。专用存档会替换主手物品、生成和清理带测试标签的附魔盔甲架。路线覆盖加载、移动、破坏、玻璃、含水台阶、自然地形，以及瞄准箱子时的选框、盔甲流光和手持剑。
 
-- 第 1 阶段先等平台区段完成构网，放置石头后确认 SOLID 净增 4 个面再采样。只读解码原版区段面头或 Sodium 紧凑顶点与旁路标签，核对悬空铁块六面的方向亮度和纯 AO、接地凹角、树叶、短草与萤石。Sodium 侧额外核对六面均为无损白色纯染色、蓝色染色玻璃的白色顶点染色及树叶、短草和水的生物群系色。
+- 第 1 阶段先等平台区段完成构网，放置石头后确认 SOLID 净增 4 个面再采样。原版探针检查区段面头、方向亮度、AO 和材质。外部地形检查原生间接批次与零驻留契约。
 - 第 2 阶段确认面数恢复，按位置和石头精灵 UV 验证破坏粒子。
 - 第 4、5 阶段分别核对同一格石半砖和水面的材质 ID、折射层与染色玻璃的透明表面层。
 - 第 9 阶段验证箱子、附魔胸甲和手持剑的材质，核对箱子的精灵子矩形和盔甲架的全幅 UV，检查静止历史矩阵与流光策略。在两次截图之后移动并旋转盔甲架，检查帧间位移。
 - 第 10 阶段检查铁块和钻石块掉落物、金块展示实体在同一帧中的三个材质 ID。随后清理测试实体。
 
-Harness 在原版分配锁内独立查询地形切片，或逆序遍历 Sodium 可见列表核对区段、物理缓冲和各层面数，并逐帧核对前端非地形绘制次数、手持绘制、主投影绑定和 OIT 子阶段。前端按原版着色器族独立统计语义绘制的四边形数，逐帧与 Native 按网格拓扑、粒子数和回退索引数计算的总和比较。
+Harness 在原版分配锁内独立查询地形切片，或在外部地形下核对零驻留区段，并逐帧核对前端非地形绘制次数、手持绘制、主投影绑定和 OIT 子阶段。前端按原版着色器族独立统计语义绘制的四边形数，逐帧与 Native 按网格拓扑、粒子数和回退索引数计算的总和比较。
 
-日志记录各阶段的帧统计，截图写到 `runs/scene/screenshots/`。`verifySceneScreenshots` 比较两种透明度设置各 18 对截图。加上 `-Dluciora.harness.pbr=true` 后还会将 `scene-pbr` 截图和同源参考图比较，每种地形来源共 72 对。Sodium 截图使用 `sodium-reference`、`sodium-scene`、`sodium-scene-pbr` 等独立前缀。最后一个场景的比较区域包含盔甲和剑。RGB 通道平均绝对误差超过 3（8 位）时检查失败。动态粒子、掉落物、生物和光照会随时间变化，抽帧比较无法保证所有帧像素完全相同。
+日志记录各阶段的帧统计，截图写到 `runs/scene/screenshots/`。`verifySceneScreenshots` 比较两种透明度设置各 18 对截图。加上 `-Dluciora.harness.pbr=true` 后还会将 `scene-pbr` 截图和同源参考图比较，每种地形来源共 72 对。Sodium 截图使用 `sodium-reference`、`sodium-scene`、`sodium-scene-pbr` 等独立前缀。最后一个场景的比较区域包含盔甲和剑。RGB 通道平均绝对误差达到 3（8 位）时检查失败。动态粒子、掉落物、生物和光照会随时间变化，抽帧比较无法保证所有帧像素完全相同。
+
+用 `python -B tools/scene_gate.py --stage build/rhi/windows-x64-clangcl/Release/host/bin --backend d3d12 --source vanilla --managed --exclusive --name pure-d3d12` 检查 L3。专用配置使用 Loom 缓存中的原版拆分 JAR，去掉附加渲染模块和会触碰调度类的区段观察器，并要求日志确认 L3 锁定。省略 `--exclusive` 可检查完整 Fabric 组合。用 `--lut gcd` 切换实验网格。
+
+冲突夹具在同一命令中增加 `--single native --conflict <用例>` 并使用独立的 `--name`。只有 `reload` 需要 `--exclusive`。除 `sodium-source` 使用 `--source sodium` 外，其他用例使用 `--source vanilla`。
+
+| 用例 | 验证内容 |
+| --- | --- |
+| `source`、`sodium-source` | 地形资源包覆写与外部间接批次 |
+| `layout`、`hot`、`hook` | 同步长异义布局、预注册后热切、第三方调度钩子 |
+| `reload` | 切入资源包时退出 L3 并通过原版重建 |
+| `rtt`、`invert`、`blend` | 私有 R8 读回、高亮 GUI 反色读回、世界中段特殊混合触发整帧 LDR 回退 |
+
+Tideworn 配对可使用 `python -B tools/rhi_audit.py --stage build/rhi/windows-x64-clangcl/Release/host/bin --rounds 1 --source vanilla --exclusive --modes m1-d3d12 m2-d3d12`。仅测 K=4 时使用 `--modes m2-d3d12 --depth 4`。Sodium 组使用 `--source sodium` 并去掉 `--exclusive`。
 
 ## Tideworn 旁路基准
 

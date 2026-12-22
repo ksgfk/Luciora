@@ -14,7 +14,7 @@ import zipfile
 
 from host_platform import HOST, PLATFORMS, add_toolchain_option, native_environment, run
 
-ABI_VERSION = 10
+ABI_VERSION = 11
 ABI_INFO_SIZE = 68
 PACKAGE_HASHES = 'META-INF/luciora-native-hashes.json'
 
@@ -208,7 +208,7 @@ def check_distribution(manifest):
 def rhi_payload(manifest, platform):
     host = PLATFORMS[platform]
     check_distribution(manifest)
-    if (manifest.get('schemaVersion') != 3 or manifest.get('abiVersion') != 74 or manifest.get('abiInfoSize') != 248
+    if (manifest.get('schemaVersion') != 3 or manifest.get('abiVersion') != 75 or manifest.get('abiInfoSize') != 248
             or manifest.get('platform') != platform or manifest.get('crt') != host.crt('Release')
             or manifest.get('radrayDirty') is not False or 'auditControl' in manifest
             or not re.fullmatch('[0-9a-f]{64}', manifest.get('buildId', ''))

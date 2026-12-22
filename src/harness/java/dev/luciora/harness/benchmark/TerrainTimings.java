@@ -10,7 +10,6 @@ public final class TerrainTimings {
     public static final int SOLID = 0;
     public static final int CUTOUT = 1;
     public static final int TRANSLUCENT = 2;
-    private static final boolean MANAGED = Boolean.getBoolean("luciora.world.managed");
     private static final int BATCHES = 64;
     private static final int PAIRS = 8;
     private static final Batch[] pending = new Batch[BATCHES];
@@ -59,8 +58,8 @@ public final class TerrainTimings {
     }
 
     public static void drawn(long commands, int count) {
-        // Managed draws use different arguments on the worker. Never count their Java binding anchors.
-        if (MANAGED || (active != SOLID && active != CUTOUT)) {
+        // Both benchmark modes consume the original VKIndirectDrawBatch.
+        if (active != SOLID && active != CUTOUT) {
             return;
         }
         long indices = 0;

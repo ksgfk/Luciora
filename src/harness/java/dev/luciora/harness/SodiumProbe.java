@@ -1,6 +1,5 @@
 package dev.luciora.harness;
 
-import dev.luciora.diagnostics.SceneTelemetry;
 import dev.luciora.harness.mixin.SodiumRendererAccessor;
 import net.caffeinemc.mods.sodium.client.render.SodiumWorldRenderer;
 import net.caffeinemc.mods.sodium.client.render.chunk.LocalSectionIndex;
@@ -23,36 +22,6 @@ public final class SodiumProbe {
 
     public static void inspect() {
         ProbeStats.begin();
-        var manager = ((SodiumRendererAccessor) SodiumWorldRenderer.instance()).lucioraHarness$manager();
-        var lists = manager.getRenderLists().iterator(true);
-        while (lists.hasNext()) {
-            var list = lists.next();
-            var region = list.getRegion();
-            var resources = region.getResources();
-            var sections = list.sectionsWithGeometryIterator(true);
-            while (sections != null && sections.hasNext()) {
-                int section = sections.nextByteAsInt();
-                boolean visible = false;
-                for (var pass : DefaultTerrainRenderPasses.ALL) {
-                    var storage = region.getStorage(pass);
-                    if (storage == null) {
-                        continue;
-                    }
-                    long pointer = storage.getDataPointer(section);
-                    int faces = quads(pointer);
-                    if (faces > 0) {
-                        visible = true;
-                        boolean indexed = pass.isTranslucent() && SectionRenderDataUnsafe.isLocalIndex(pointer);
-                        Object page = ((SceneTelemetry.TaggedStorage) storage).luciora$tagBuffer(section);
-                        ProbeStats.layer(resources.getGeometryBuffer(), page, indexed ? resources.getIndexBuffer() : null,
-                                faces, pass == DefaultTerrainRenderPasses.SOLID, pass == DefaultTerrainRenderPasses.TRANSLUCENT);
-                    }
-                }
-                if (visible) {
-                    ProbeStats.section();
-                }
-            }
-        }
     }
 
     static int quads(long pointer) {

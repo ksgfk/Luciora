@@ -88,6 +88,12 @@ protected:
         uint32_t PhysicalIndex{};
     };
 
+    struct Canvas {
+        luciora_gpu_texture* Mirror;
+        luciora_gpu_texture* Depth;
+        RasterPassPlan::LocalColor* Colors;
+        bool Resolve;
+    };
     struct CompositeUi {
         luciora_gpu_texture* Mirror;
         luciora_gpu_texture* Ui;
@@ -103,7 +109,7 @@ protected:
     };
 
     using TapeOp = FrameOp<Clear, Upload, Copy, Blit, Timestamp, WriteBuffer, CopyBuffer, TextureBuffer, RasterPassPlan, TiledRasterPlan,
-                           DataDrivenBlitPass, CompositeUi>;
+                           DataDrivenBlitPass, CompositeUi, Canvas>;
     static void MeasureCommands(std::span<const TapeOp> commands, luciora_gpu_frame_metrics& metrics);
 
     void ReplayTextureBuffer(

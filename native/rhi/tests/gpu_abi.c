@@ -25,8 +25,6 @@ static int check_reflection(void) {
         REQUIRE(query.stage_mask && query.binding_count && query.name_bytes > query.binding_count);
         const char* terrain[][2] = {
             {"luciora:packed", "luciora:packed_cutout"},
-            {"luciora:compact", "luciora:compact_cutout"},
-            {"luciora:compact_pages", "luciora:compact_pages_cutout"},
         };
         query.shader_id = "luciora:terrain";
         for (size_t i = 0; i < sizeof(terrain) / sizeof(terrain[0]); ++i) {

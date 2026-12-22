@@ -58,10 +58,8 @@ private:
         uint64_t Faces;
         uint64_t Buckets[6];
         luciora_resource_id Heaps[2 * LUCIORA_LAYER_COUNT + 1];
-        uint16_t MaxTagMaterial;
         uint8_t HeapCount;
         uint8_t LayerCount;
-        uint8_t ConstantLayers;
         bool IsCompact;
         bool HasTranslucent;
     };

@@ -110,6 +110,11 @@ radray::array<uint32_t, 8> PackDigest(std::span<const radray::byte> bytes) noexc
     return hash;
 }
 
+uint32_t RhiPipelineLibrary::IndirectDrawLimit() const noexcept {
+    const auto& caps = _device.GetCapabilities();
+    return caps.Features.IndirectDrawCount && caps.Features.IndirectFirstInstance ? caps.Limits.MaxDrawIndirectCount : 0;
+}
+
 RhiPipelineLibrary::RhiPipelineLibrary(radray::DeviceContext& device)
     : _device(device.GetDevice()),
       _nativeCache(device.GetPipelineCache()) {}

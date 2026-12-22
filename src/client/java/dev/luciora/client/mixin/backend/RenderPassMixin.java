@@ -91,7 +91,8 @@ abstract class RenderPassMixin {
         }
     }
 
-    @Inject(method = "draw", at = @At("RETURN"))
+    @Inject(method = "draw", at = @At(value = "INVOKE",
+            target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;draw(IIII)V"))
     private void luciora$direct(int count, int instances, int first, int firstInstance, CallbackInfo ci) {
         luciora$draw(false, count, instances, first, 0, firstInstance, 1, null);
     }
@@ -109,12 +110,14 @@ abstract class RenderPassMixin {
         luciora$draw(true, draw.indexCount(), 1, draw.firstIndex(), draw.baseVertex(), 0, 1, null);
     }
 
-    @Inject(method = "drawIndexedIndirect", at = @At("RETURN"))
+    @Inject(method = "drawIndexedIndirect", at = @At(value = "INVOKE",
+            target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;drawIndexedIndirect(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;I)V"))
     private void luciora$indexedIndirect(GpuBufferSlice commands, int count, CallbackInfo ci) {
         luciora$draw(true, 0, 0, 0, 0, 0, count, commands);
     }
 
-    @Inject(method = "drawIndirect", at = @At("RETURN"))
+    @Inject(method = "drawIndirect", at = @At(value = "INVOKE",
+            target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;drawIndirect(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;I)V"))
     private void luciora$indirect(GpuBufferSlice commands, int count, CallbackInfo ci) {
         luciora$draw(false, 0, 0, 0, 0, 0, count, commands);
     }

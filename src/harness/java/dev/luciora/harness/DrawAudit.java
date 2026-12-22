@@ -9,6 +9,7 @@ import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import net.minecraft.client.renderer.RenderPassLayouts;
 
@@ -25,6 +26,7 @@ public final class DrawAudit {
     static int matches;
     static int depthBounds;
     static int later;
+    static int inputPasses;
 
     private DrawAudit() {
     }
@@ -39,6 +41,7 @@ public final class DrawAudit {
         matches = 0;
         depthBounds = 0;
         later = 0;
+        inputPasses = 0;
     }
 
     public static void hand() {
@@ -91,14 +94,20 @@ public final class DrawAudit {
     }
 
     public static void draw(FrontendRenderPipeline pipeline, Map<String, Object> uniforms) {
-        if (projection == null || terrain(pipeline)) {
+        if (projection == null || terrain(pipeline) && !Boolean.getBoolean("luciora.harness.sodium")) {
             return;
         }
         raw++;
         var pass = pipeline.subpass();
         if (pass == RenderPassLayouts.OIT_ACCUMULATE_SUBPASS || pass == RenderPassLayouts.OIT_TRANSMITTANCE_SUBPASS) {
-            later++;
-            return;
+            // External OIT passes that consume actual subpass inputs must be retained and audited.
+            boolean externalInput = SceneProbe.SODIUM && terrain(pipeline) && pipeline.uniforms().stream()
+                    .anyMatch(u -> u.inputAttachmentIndex() >= 0 && uniforms.get(u.name()) instanceof GpuTextureView);
+            if (!externalInput) {
+                later++;
+                return;
+            }
+            inputPasses++;
         }
         if (pass == RenderPassLayouts.OIT_DEPTH_BOUNDS_SUBPASS) {
             depthBounds++;

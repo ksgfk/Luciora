@@ -7,6 +7,10 @@ import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
+import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
+import com.mojang.renderpearl.api.pipeline.ShaderType;
+import dev.luciora.client.terrain.TerrainGate;
+import net.minecraft.client.renderer.pipeline.variant.TerrainRenderPipelineVariant;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
@@ -21,7 +25,78 @@ public final class Pipelines {
         void luciora$info(Info info);
     }
 
+    private static final Map<RenderPipeline, String> TERRAIN = new IdentityHashMap<>();
+    private static final Map<RenderPipeline, String> SIGNATURES = new IdentityHashMap<>();
+    private static final Map<RenderPipeline, Boolean> RIGID = new IdentityHashMap<>();
     private static long sequence;
+
+    static synchronized boolean rigid(RenderPipeline pipeline) {
+        return RIGID.containsKey(pipeline);
+    }
+
+    public static synchronized void terrain(RenderPipeline pipeline, TerrainRenderPipelineVariant variant) {
+        if (variant == TerrainRenderPipelineVariant.SOLID || variant == TerrainRenderPipelineVariant.CUTOUT
+                || variant == TerrainRenderPipelineVariant.TRANSLUCENT) {
+            TERRAIN.putIfAbsent(pipeline, signature(pipeline));
+        }
+    }
+
+    private static String signature(RenderPipeline pipeline) {
+        var result = new StringBuilder().append(pipeline.getPrimitiveTopology()).append(pipeline.getDepthStencilState())
+                .append(pipeline.getColorTargetStates()).append(pipeline.isCull()).append(pipeline.getShaderDefines())
+                .append(BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()));
+        for (var format : pipeline.getVertexFormatBindings()) {
+            result.append('/');
+            if (format != null) {
+                result.append(format.getVertexSize()).append('/').append(format.getStepRate());
+                for (var element : format.getElements()) {
+                    result.append(element.name()).append(element.format()).append('@').append(element.offset());
+                }
+            }
+        }
+        return result.toString();
+    }
+
+    private static String rejectedSource(RenderPipeline pipeline, ShaderSource source, boolean allowEquivalent) {
+        var origins = SOURCES.get(source);
+        if (origins == null || !pipeline.getShaders().containsKey(ShaderType.FRAGMENT)
+                || !pipeline.getShaders().containsKey(ShaderType.VERTEX)) {
+            return "missing shader source or stage";
+        }
+        for (var entry : pipeline.getShaders().entrySet()) {
+            var id = entry.getValue();
+            var failure = origins.terrainEvidence(id.getNamespace() + ":shaders/" + id.getPath() + entry.getKey().getExtension(),
+                    allowEquivalent && entry.getKey() == ShaderType.VERTEX);
+            if (failure != null) {
+                return failure;
+            }
+        }
+        return null;
+    }
+
+    public static synchronized boolean vanillaTerrain(RenderPipeline pipeline, ShaderSource source) {
+        return TERRAIN.containsKey(pipeline) && rejectedSource(pipeline, source, false) == null;
+    }
+
+    public static synchronized boolean trusted(RenderPipeline pipeline, ShaderSource source) {
+        String expected = TERRAIN.get(pipeline);
+        boolean consumer = expected != null || pipeline.getVertexFormatBindings().stream()
+                .anyMatch(format -> format == DefaultVertexFormat.BLOCK || format == DefaultVertexFormat.CHUNK_DATA_INSTANCED)
+                || BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()).stream()
+                .anyMatch(u -> u.name().equals("TerrainVertexBuffer") || u.name().equals("ChunkSection"));
+        if (expected == null) {
+            expected = SIGNATURES.get(pipeline);
+        }
+        boolean equivalent = TERRAIN.containsKey(pipeline);
+        String reason = rejectedSource(pipeline, source, equivalent);
+        if (reason == null && (expected == null || !expected.equals(signature(pipeline)))) {
+            reason = "unknown factory, layout or raster state";
+        }
+        if (reason != null && consumer) {
+            TerrainGate.veto(pipeline.getLocation() + " " + reason);
+        }
+        return reason == null;
+    }
 
     private Pipelines() {
     }
@@ -32,10 +107,40 @@ public final class Pipelines {
     public record Info(DrawWriter.Raster raster, boolean standard, DrawWriter.Material material, boolean overlay, boolean lightmap) {
     }
 
+    private static ShaderOrigins latest;
+    private static volatile boolean terrainVertex;
+    private static volatile boolean terrainShader;
+
+    public static boolean terrainVertex() {
+        return terrainVertex;
+    }
+
+    public static boolean terrainShader() {
+        return terrainShader;
+    }
+
+    public static synchronized boolean cleanTerrain() {
+        if (latest == null) {
+            return false;
+        }
+        for (String stage : new String[]{"terrain.vsh", "terrain.fsh"}) {
+            String failure = latest.terrainEvidence("minecraft:shaders/core/" + stage, true);
+            if (failure != null) {
+                TerrainGate.veto(failure);
+                return false;
+            }
+        }
+        return true;
+    }
+
     public static synchronized void sources(ShaderSource config, ShaderOrigins origins) {
         if (origins == null) {
             SOURCES.remove(config);
         } else {
+            RIGID.clear();
+            latest = origins;
+            terrainVertex = origins.terrainEvidence("minecraft:shaders/core/terrain.vsh", true) == null;
+            terrainShader = terrainVertex && origins.terrainEvidence("minecraft:shaders/core/terrain.fsh", false) == null;
             SOURCES.put(config, origins);
         }
     }
@@ -43,6 +148,7 @@ public final class Pipelines {
     public static synchronized void factory(RenderPipeline pipeline, boolean managed, boolean translucent,
                                             boolean overlay, boolean lightmap) {
         if (!FACTORIES.containsKey(pipeline)) {
+            SIGNATURES.put(pipeline, signature(pipeline));
             FACTORIES.put(pipeline, new Candidate(managed, translucent, false, overlay, lightmap));
         }
     }
@@ -51,6 +157,7 @@ public final class Pipelines {
         if (FACTORIES.containsKey(pipeline)) {
             return;
         }
+        SIGNATURES.put(pipeline, signature(pipeline));
         boolean lit = variant != EntityRenderPipelineVariant.BREEZE_WIND && variant != EntityRenderPipelineVariant.ENERGY_SWIRL
                 && EntityRenderPipelineVariant.values().stream().anyMatch(value -> value == variant);
         FACTORIES.put(pipeline, new Candidate(lit, variant.supportsOit(), variant == EntityRenderPipelineVariant.EYES,
@@ -108,15 +215,11 @@ public final class Pipelines {
         }
         Info info = tracked.luciora$info();
         Candidate candidate = FACTORIES.get(pipeline);
-        ShaderOrigins origins = SOURCES.get(source);
-        if (info == null || info.standard || candidate == null || origins == null) {
+        if (info == null || info.standard || candidate == null || !trusted(pipeline, source)) {
             return;
         }
-        for (var entry : pipeline.getShaders().entrySet()) {
-            var id = entry.getValue();
-            if (!origins.vanilla(id.getNamespace() + ":shaders/" + id.getPath() + entry.getKey().getExtension())) {
-                return;
-            }
+        if (candidate.managed && !candidate.translucent && pipeline.getVertexFormatBinding(0) == DefaultVertexFormat.ENTITY) {
+            RIGID.put(pipeline, true);
         }
         tracked.luciora$info(new Info(info.raster, true, candidate.managed ? material(pipeline, candidate) : null,
                 candidate.overlay, candidate.lightmap));

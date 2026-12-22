@@ -32,8 +32,8 @@ struct Writer {
     std::map<const xir::Value*, Id> Values;
     std::map<uint32_t, Id> Inputs, Outputs, Textures, Samplers;
     std::map<uint32_t, Args> Pending;
-    Id Cbuffer{}, Raw{};
-    bool Pages{};
+    Id Cbuffer{}, Raw{}, Storage{}, Invocation{};
+    bool Pages{}, PreciseMath{};
     Id Type(const lc::Type* t);
     Id Get(const xir::Value* v);
     Id Arithmetic(const xir::ArithmeticInst& inst);
@@ -62,6 +62,10 @@ void Writer::Declare(const RasterStage& desc, spv::Instruction* entry) {
         entry->addIdOperand(id);
         return id;
     };
+    if (desc.Compute) {
+        Invocation = variable(B.makeVectorType(U, 3), Sc::Input, "Invocation");
+        B.addDecoration(Invocation, D::BuiltIn, int(spv::BuiltIn::GlobalInvocationId));
+    }
     for (bool input : {true, false}) {
         for (const auto& attr : input ? desc.Inputs : desc.Outputs) {
             auto type = attr.Location == FrontFacing ? B.makeBoolType() : attr.Component == Scalar::Float ? F
@@ -97,8 +101,8 @@ void Writer::Declare(const RasterStage& desc, spv::Instruction* entry) {
             id = Samplers[r.Slot] = variable(B.makeSamplerType(nullptr), Sc::UniformConstant, r.Name.c_str());
         else {
             bool uniform = r.Kind == Resource::Uniform;
-            Id array = uniform ? B.makeArrayType(B.makeVectorType(U, 4), B.makeUintConstant(r.Bytes / 16), 16) : B.makeRuntimeArray(U);
-            B.addDecoration(array, D::ArrayStride, uniform ? 16 : 4);
+            Id array = uniform ? B.makeArrayType(B.makeVectorType(U, 4), B.makeUintConstant(r.Bytes / 16), 16) : B.makeRuntimeArray(r.Writable ? U : B.makeVectorType(U, 4));
+            B.addDecoration(array, D::ArrayStride, uniform || !r.Writable ? 16 : 4);
             Id block = B.makeStructType({array}, {}, r.Name.c_str());
             B.addDecoration(block, D::Block);
             B.addMemberDecoration(block, 0, D::Offset, 0);
@@ -110,7 +114,8 @@ void Writer::Declare(const RasterStage& desc, spv::Instruction* entry) {
                 B.addCapability(spv::Capability::StorageBufferArrayNonUniformIndexing);
             }
             id = variable(block, uniform ? Sc::Uniform : Sc::StorageBuffer, r.Name.c_str());
-            (uniform ? Cbuffer : Raw) = id;
+            (uniform ? Cbuffer : r.Writable ? Storage
+                                            : Raw) = id;
         }
         B.addDecoration(id, D::DescriptorSet, int(r.Set));
         B.addDecoration(id, D::Binding, int(r.Slot));
@@ -205,7 +210,7 @@ Id Writer::Arithmetic(const xir::ArithmeticInst& inst) {
         if (op == O::OpINotEqual) op = O::OpLogicalNotEqual;
     }
     auto id = B.createOp(op, t, a);
-    if (fp && (op == O::OpFAdd || op == O::OpFMul || op == O::OpFSub || op == O::OpFDiv)) B.addDecoration(id, D::NoContraction);
+    if (PreciseMath && fp && (op == O::OpFAdd || op == O::OpFMul || op == O::OpFSub || op == O::OpFDiv)) B.addDecoration(id, D::NoContraction);
     return id;
 }
 Id Writer::Call(const xir::CallInst& inst) {
@@ -229,16 +234,23 @@ Id Writer::Call(const xir::CallInst& inst) {
         auto word = lit(0);
         return load(B.createOp(O::OpAccessChain, B.makePointer(Sc::Uniform, U), Args{Cbuffer, B.makeUintConstant(0), B.makeUintConstant(word / 4), B.makeUintConstant(word % 4)}));
     }
-    if (n == "raw" || n == "raw_store") {
+    if (n == "dispatch_index") return B.createCompositeExtract(load(Invocation), U, 0);
+    if (n == "increment") {
+        auto index = B.createBinOp(O::OpShiftRightLogical, U, arg(0), B.makeUintConstant(2));
+        auto ptr = B.createOp(O::OpAccessChain, B.makePointer(Sc::StorageBuffer, U), Args{Storage, B.makeUintConstant(0), index});
+        return B.createOp(O::OpAtomicIAdd, U, Args{ptr, B.makeUintConstant(uint32_t(spv::Scope::Device)), B.makeUintConstant(0), B.makeUintConstant(1)});
+    }
+    if (n == "channel" || n == "word_at") return B.createCompositeExtract(arg(0), n == "channel" ? F : U, lit(1));
+    if (n == "raw4" || n == "raw_store") {
         Args offsets;
         if (Pages) {
             offsets.push_back(arg(0));
             B.addDecoration(arg(0), D::NonUniform);
         }
         offsets.push_back(B.makeUintConstant(0));
-        offsets.push_back(B.createBinOp(O::OpShiftRightLogical, U, arg(1), B.makeUintConstant(2)));
-        offsets.insert(offsets.begin(), Raw);
-        auto ptr = B.createOp(O::OpAccessChain, B.makePointer(Sc::StorageBuffer, U), offsets);
+        offsets.push_back(B.createBinOp(O::OpShiftRightLogical, U, arg(1), B.makeUintConstant(n == "raw4" ? 4 : 2)));
+        offsets.insert(offsets.begin(), n == "raw4" ? Raw : Storage);
+        auto ptr = B.createOp(O::OpAccessChain, B.makePointer(Sc::StorageBuffer, n == "raw4" ? B.makeVectorType(U, 4) : U), offsets);
         if (Pages) B.addDecoration(ptr, D::NonUniform);
         if (n == "raw_store") {
             B.createStore(arg(2), ptr);
@@ -258,7 +270,7 @@ Id Writer::Call(const xir::CallInst& inst) {
         auto tex = load(Textures.at(lit(0)));
         Id coord = B.createCompositeConstruct(B.makeVectorType(I, 2), {arg(1), arg(2)});
         auto result = B.createOp(O::OpImageFetch, V, std::vector<spv::IdImmediate>{{true, tex}, {true, coord}, {false, spv::ImageOperandsMask::Lod}, {true, B.makeIntConstant(0)}});
-        return B.createCompositeExtract(result, F, lit(3));
+        return result;
     }
     if (n == "texel" || n == "subpass") {
         auto tex = load(Textures.at(lit(0)));
@@ -284,8 +296,8 @@ Id Writer::Call(const xir::CallInst& inst) {
             args.emplace_back(true, arg(4));
         }
         auto op = n == "sample" ? O::OpImageSampleImplicitLod : O::OpImageSampleExplicitLod;
-        return B.createCompositeExtract(B.createOp(op, V, args), F, lit(n == "grad" ? 8 : n == "level" ? 5
-                                                                                                       : 4));
+        auto sample = B.createOp(op, V, args);
+        return n == "sample" ? B.createCompositeExtract(sample, F, lit(4)) : sample;
     }
     throw std::invalid_argument("unknown graphics intrinsic");
 }
@@ -296,8 +308,12 @@ std::vector<uint32_t> EmitSpirv(const RasterStage& stage, xir::Module& module) {
     b.addCapability(spv::Capability::Shader);
     b.setMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
     auto* fn = b.makeEntryPoint("main");
-    auto* entry = b.addEntryPoint(stage.Pixel ? spv::ExecutionModel::Fragment : spv::ExecutionModel::Vertex, fn, "main");
+    auto* entry = b.addEntryPoint(stage.Compute ? spv::ExecutionModel::GLCompute : stage.Pixel ? spv::ExecutionModel::Fragment
+                                                                                               : spv::ExecutionModel::Vertex,
+                                  fn, "main");
     if (stage.Pixel) b.addExecutionMode(fn, spv::ExecutionMode::OriginUpperLeft);
+    if (stage.Compute) b.addExecutionMode(fn, spv::ExecutionMode::LocalSize, 64, 1, 1);
+    w.PreciseMath = stage.PreciseMath && !stage.Pixel && !stage.Compute;
     w.Declare(stage, entry);
     for (auto* f : module.function_list()) {
         if (f->derived_function_tag() != xir::DerivedFunctionTag::KERNEL) continue;

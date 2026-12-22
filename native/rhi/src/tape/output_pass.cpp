@@ -79,6 +79,17 @@ void DrawOutput(radray::RDGBuilder& graph, const OutputKernel& pass,
 }
 }  // namespace
 
+bool OutputPassResources::TransferCanvas(radray::RDGBuilder& graph, RhiPipelineLibrary& shaders, radray::RDGTextureHandle source,
+                                         radray::RDGTextureHandle destination, bool linearSource) {
+    const auto* builtin = shaders.Builtin("luciora:output");
+    const auto* transfer = builtin ? builtin->Find("luciora:immediate", 0) : nullptr;
+    if (!transfer) return false;
+    const auto target = *graph.GetTextureDescriptor(destination);
+    DrawOutput(graph, ResolveOutput(shaders, *transfer, target.Format), source, destination, target.Width, target.Height,
+               0, false, true, {.LinearSource = linearSource, .Encoding = linearSource ? DisplayEncoding::Sdr : DisplayEncoding::ScRgb, .Ui = {}});
+    return true;
+}
+
 bool OutputPassResources::CompositeUi(radray::RDGBuilder& graph, RhiPipelineLibrary& shaders, radray::RDGTextureHandle mirror,
                                       radray::RDGTextureHandle ui, radray::RDGTextureHandle& display, bool hdr) {
     const auto* builtin = shaders.Builtin("luciora:output");

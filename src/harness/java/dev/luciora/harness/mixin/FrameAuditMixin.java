@@ -10,6 +10,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(GameRenderer.class)
 abstract class FrameAuditMixin {
+    @Inject(method = "renderLevel", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Z)V"))
+    private void lucioraHarness$begin(CallbackInfo ci) {
+        if (Boolean.getBoolean("luciora.harness.exclusive") && System.getProperty("luciora.native.dir") != null) {
+            ProbeStats.begin();
+        }
+    }
+
     @Inject(method = "render3dHud", at = @At("HEAD"), require = 1)
     private void lucioraHarness$hand(CallbackInfo ci) {
         DrawAudit.hand();

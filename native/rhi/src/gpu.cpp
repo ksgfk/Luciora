@@ -132,6 +132,7 @@ radray::unique_ptr<radray::Environment> environment;
 std::mutex reflectionMutex;
 radray::vector<radray::byte> reflectionBytes;
 luciora::RhiPackage reflectionPack;
+luciora::RhiPackage builtinPacks[2];
 
 luciora_gpu_runtime* activeRuntime = nullptr;
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables,fuchsia-statically-constructed-objects)
@@ -295,26 +296,23 @@ luciora_status luciora_gpu_query_shader_interface(luciora_gpu_shader_interface_q
         }
         std::lock_guard lock(reflectionMutex);
         const bool builtin = !q->program_data && !q->program_size;
+        auto& pack = builtin ? builtinPacks[q->backend == LUCIORA_GPU_BACKEND_D3D12 ? 1 : 0] : reflectionPack;
         if (builtin) {
-            bool d3d = q->backend == LUCIORA_GPU_BACKEND_D3D12;
-            if (!reflectionBytes.empty() || reflectionPack.Families.empty() || reflectionPack.Families.front().D3D12 != d3d) {
-                if (!luciora::CreateBuiltins(d3d, reflectionPack)) return false;
-                reflectionBytes.clear();
-            }
+            if (pack.Families.empty() && !luciora::CreateBuiltins(q->backend == LUCIORA_GPU_BACKEND_D3D12, pack)) return false;
         } else if (!ReflectPack(q->program_data, q->program_size))
             return false;
         q->flags = q->stage_mask = q->vertex_count = q->binding_count = q->push_count = q->name_bytes = 0;
         q->pixel_local_offset = q->pixel_local_word_count = 0;
         const bool dx = q->backend == LUCIORA_GPU_BACKEND_D3D12;
-        for (const auto& shader : reflectionPack.Shaders) {
+        for (const auto& shader : pack.Shaders) {
             if (shader.Id != q->shader_id) continue;
             for (const auto& pass : shader.Passes) {
                 if (pass.LightMode != q->light_mode || pass.KeywordMask != q->keyword_mask) continue;
-                const auto& family = reflectionPack.Families[pass.Family];
+                const auto& family = pack.Families[pass.Family];
                 if (family.D3D12 == dx && std::string_view(q->variant) == "Default") {
                     if (family.UsesD3D12DrawBases) q->flags = 2;
                     const auto* lane = &family.Interface;
-                    if (const auto* stage = reflectionPack.PixelLocalFragment(pass, 0)) {
+                    if (const auto* stage = pack.PixelLocalFragment(pass, 0)) {
                         const auto offset = stage->Offset;
                         const auto size = stage->ByteSize;
                         if (offset % alignof(uint32_t) || size % sizeof(uint32_t)) {
@@ -434,6 +432,7 @@ luciora_status luciora_gpu_destroy_env(void) noexcept {
             std::lock_guard guard(reflectionMutex);
             reflectionBytes = {};
             reflectionPack = {};
+            for (auto& pack : builtinPacks) pack = {};
         }
         session->Barrier([] {
             RADRAY_PROFILE_SCOPE_N("Luciora.Environment.Destroy");

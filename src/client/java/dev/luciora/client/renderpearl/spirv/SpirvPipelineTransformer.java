@@ -8,6 +8,13 @@ import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvDecorationB
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvDecorationLocation;
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvExecutionModelFragment;
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvExecutionModelVertex;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpCompositeConstruct;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpCompositeExtract;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpExtInst;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpFAdd;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpFMul;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpFOrdLessThan;
+import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpSelect;
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpTypeFloat;
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvOpTypeVector;
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassInput;
@@ -115,6 +122,45 @@ public final class SpirvPipelineTransformer {
         var fragmentStage = stage(fs, parse(fs.bytes()));
         return new Program(vertexStage, fragmentStage, local == null ? null : local.bytes(), Map.copyOf(names), Map.copyOf(bindings), vid != 0, iid != 0, resources.pushBytes);
     }
+    /** Keep the original entry and its kill/return paths. Only successful fragments reach the two stores. */
+    public static byte[] canvas(byte[] original) {
+        var fs = parse(original);
+        var outputs = fs.globals(SpvStorageClassOutput);
+        if (fs.model() != SpvExecutionModelFragment || outputs.size() != 1) {
+            throw SpirvModule.invalid("canvas requires a single fragment output");
+        }
+        int color = outputs.getFirst();
+        int vector = fs.pointee(color);
+        var type = fs.def(vector);
+        if (fs.decoration(color, -1, SpvDecorationLocation, -1) != 0 || type.op() != SpvOpTypeVector
+                || type.get(2) != 4 || fs.def(type.get(1)).op() != SpvOpTypeFloat || fs.def(type.get(1)).get(1) != 32) {
+            throw SpirvModule.invalid("canvas requires location zero float4");
+        }
+        var pixel = new EntryPointWrapper(fs, "PSMain");
+        int mask = fs.variable(SpvStorageClassOutput, pixel.fp);
+        fs.decorate(mask, SpvDecorationLocation, 1);
+        fs.name(mask, "ReactiveMask");
+        pixel.call();
+        int input = pixel.load(color);
+        int[] channels = new int[4];
+        for (int i = 0; i < 4; i++) {
+            int v = pixel.op(SpvOpCompositeExtract, pixel.fp, input, i);
+            if (i < 3) {
+                int low = pixel.op(SpvOpFMul, pixel.fp, v, pixel.f(1f / 12.92f));
+                int small = pixel.op(SpvOpFOrdLessThan, pixel.bool, v, pixel.f(0.04045f));
+                int base = pixel.op(SpvOpFMul, pixel.fp, pixel.op(SpvOpFAdd, pixel.fp, v, pixel.f(0.055f)), pixel.f(1f / 1.055f));
+                int positive = pixel.op(SpvOpSelect, pixel.fp, small, pixel.f(1f), base);
+                int high = pixel.op(SpvOpExtInst, pixel.fp, fs.glsl(), 26, positive, pixel.f(2.4f));
+                v = pixel.op(SpvOpSelect, pixel.fp, small, low, high);
+            }
+            channels[i] = v;
+        }
+        pixel.store(color, pixel.op(SpvOpCompositeConstruct, vector, channels));
+        pixel.store(mask, pixel.f(1f));
+        pixel.finish(false);
+        return fs.bytes();
+    }
+
     private static void wrapFragment(SpirvModule fs) {
         var pixel = new EntryPointWrapper(fs, "PSMain");
         pixel.call();

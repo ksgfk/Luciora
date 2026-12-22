@@ -21,6 +21,8 @@ final class DrawPolicyTest {
         assertEquals(DrawPolicy.REACTIVE, policy.current().temporal(0));
         policy.push(Scope.TERRAIN);
         assertFalse(policy.accepts(1, true, false));
+        assertTrue(policy.accepts(1, false, false, true));
+        assertEquals(DrawPolicy.VFX, policy.current().domain(false));
         policy.pop();
         assertEquals(Scope.WORLD, policy.current());
         for (Scope scope : new Scope[]{Scope.OUTLINE, Scope.SEE_THROUGH, Scope.ALWAYS_ON_TOP}) {

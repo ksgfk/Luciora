@@ -11,7 +11,7 @@ import java.util.ArrayList;
 public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, String radrayCommit,
                              boolean radrayDirty, String configuration, String platform,
                              String toolchain, String crt, FileEntry library, String luisaCommit, List<FileEntry> companions) {
-    public static final int ABI_VERSION = 74;
+    public static final int ABI_VERSION = 75;
     public record FileEntry(String path, long size, String sha256) {}
 
     List<FileEntry> payloadFiles() {
