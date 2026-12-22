@@ -1,5 +1,6 @@
 #include <luciora/world/world_renderer.h>
 #include <luciora/abi/exception.h>
+#include <luciora/geometry/terrain_draw.h>
 #include <luciora/pipeline/raster_records.h>
 #include <radray/logger.h>
 #include <radray/profiler.h>
@@ -143,6 +144,7 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
 
     auto entries = Scratch<Entry>(memory, world._layers.size());
     size_t n = 0;
+    uint32_t maxQuads = 0;
     std::pmr::vector<Batch> batches(&memory);
     const size_t width = world._resources.size() + 1;
     // Index small tables directly, but bound scratch space for unusually fragmented scenes.
@@ -194,7 +196,7 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
         }
         ++batches[group].Count;
         entries[n++] = {&item, group, page};
-        _maxQuads = std::max(_maxQuads, desc.face_count);
+        maxQuads = std::max(maxQuads, desc.face_count);
     }
     if (!n) return true;
     _batches = FreezeFrameArray(memory, batches);
@@ -252,6 +254,7 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
     }
     _headers = headers.first(count);
     _args = args.first(count);
+    if (count) world._maxQuads = std::max(world._maxQuads, maxQuads);
     _planNs = Elapsed(start);
     return true;
 }
@@ -310,7 +313,7 @@ void ManagedTerrain::Measure(luciora_gpu_frame_metrics& metrics) const {
         (_cutout ? metrics.cutout_records : metrics.solid_records) += _args.size();
         for (const auto& group : _batches) metrics.terrain_calls += group.Count != 0;
     }
-    metrics.terrain_upload_bytes += _args.size_bytes() + _headers.size_bytes() + uint64_t(_maxQuads) * 24;
+    metrics.terrain_upload_bytes += _args.size_bytes() + _headers.size_bytes();
     for (const auto& extra : _extra) extra.Measure(metrics);
 }
 
@@ -320,17 +323,6 @@ void ManagedTerrain::Upload(radray::RDGBuilder& graph) {
                                            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_headers)));
     _arguments = graph.CreateDynamicBuffer({.MaxSize = _args.size_bytes(), .Usage = radray::gpu::BufferUse::Indirect},
                                            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_args)));
-    if (!_indices.IsValid()) {
-        const uint64_t size = uint64_t(_maxQuads) * 24;
-        _indices = graph.CreateDynamicBuffer({.MaxSize = size, .Usage = radray::gpu::BufferUse::Index},
-                                             radray::RDGUploadSource::Generated(size, _maxQuads, +[](const uint32_t& quads, radray::RDGUploadWriteContext& ctx) noexcept {
-                auto* indices=reinterpret_cast<uint32_t*>(ctx.Bytes.data());
-                for(uint32_t i=0;i<quads;++i){
-                    const uint32_t v=i*4;
-                    for(uint32_t d:{0u,1u,2u,2u,3u,0u})*indices++=v+d;
-                }
-                return true; }));
-    }
     if (_compact) {
         static constexpr uint32_t kZero[4]{};
         _dummy = graph.CreateDynamicBuffer({.MaxSize = 16, .Usage = radray::gpu::BufferUse::Resource, .Alignment = 256},
@@ -347,11 +339,38 @@ void ManagedTerrain::Upload(radray::RDGBuilder& graph) {
     }
 }
 
+bool WorldRenderer::ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device& device, radray::IntrusivePtr<radray::GpuBuffer>& resident, uint64_t& uploaded) {
+    if (!_maxQuads) return true;
+    constexpr uint64_t kQuadBytes = 6 * sizeof(uint32_t);
+    if (resident && resident->GetDesc().Size >= _maxQuads * kQuadBytes) {
+        _indices = graph.ImportPersistentOwned(resident);
+        return true;
+    }
+    // VisibleScene bounds face_count by UINT32_MAX / 6. Round up without overflowing the vertex count.
+    const uint32_t capacity = std::min(std::bit_ceil(_maxQuads), UINT32_MAX / 6u);
+    const uint64_t bytes = capacity * kQuadBytes;
+    auto buffer = radray::GpuBuffer::Create(device, {
+                                                        .Size = bytes,
+                                                        .Usage = radray::gpu::BufferUse::Index | radray::gpu::BufferUse::CopyDestination,
+                                                    });
+    if (!buffer) {
+        RADRAY_ERR_LOG("Cannot allocate managed terrain quad indices ({} bytes)", bytes);
+        return false;
+    }
+    // Older frame graphs retain their own references to the previous allocation.
+    resident = buffer.Release();
+    resident->GetBuffer()->SetDebugName("ManagedTerrain.QuadIndices");
+    _indices = graph.ImportPersistentOwned(resident);
+    graph.UploadBuffer(_indices, 0, radray::RDGUploadSource::Generated(bytes, capacity, +[](const uint32_t& quads, radray::RDGUploadWriteContext& context) noexcept { return WriteQuadIndices(context.Bytes, quads * 4); }));
+    graph.MarkOutput(_indices);
+    uploaded = bytes;
+    return true;
+}
+
 bool WorldRenderer::SetupGraph(radray::RDGBuilder& graph, ManagedTerrain& terrain) {
     terrain.Upload(graph);
     for (auto& pass : terrain._extra) {
         if (pass._args.empty()) continue;
-        pass._indices = terrain._indices;
         const auto start = Clock::now();
         pass._instances = terrain._instances;
         pass._constants = terrain._constants;
@@ -382,7 +401,7 @@ void ManagedTerrain::Declare(Builder& pass) const {
     pass.ReadBuffer(_constants, BufferSyncState::CBuffer());
     pass.ReadBuffer(_instances, BufferSyncState::Vertex());
     pass.ReadBuffer(_arguments, BufferSyncState::Indirect());
-    pass.ReadBuffer(_indices, BufferSyncState::Index());
+    pass.ReadBuffer(_world->_indices, BufferSyncState::Index());
     for (size_t i = 0; i < _pageCount; ++i) pass.ReadBuffer(_pages[i].Handle, BufferSyncState::ShaderRead());
     for (size_t i = 0; i < _batches.size(); ++i) {
         const auto& batch = _batches[i];
@@ -425,7 +444,9 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
         {"luciora:compact", "luciora:compact_cutout", "luciora:compact_depth"},
         {"luciora:compact_pages", "luciora:compact_pages_cutout", "luciora:compact_pages_depth"},
     };
-    const auto name = kPasses[_indexed ? 2 : _compact ? 1 : 0][_depth ? 2 : _cutout ? 1 : 0];
+    const auto name = kPasses[_indexed ? 2 : _compact ? 1
+                                                      : 0][_depth ? 2 : _cutout ? 1
+                                                                                : 0];
     const auto* pass = builtin ? builtin->Find(name, 0) : nullptr;
     if (!pass) return false;
     static const bool announced = []() {
@@ -470,7 +491,7 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
         return false;
     }
     _instanceView = {slot, FrameVertexView(ctx.ResolveBuffer(_instances))};
-    _indexView = FrameIndexView(ctx.ResolveBuffer(_indices));
+    _indexView = FrameIndexView(ctx.ResolveBuffer(_world->_indices));
     _indirect = ctx.ResolveBuffer(_arguments);
     const auto& asset = *pass->Shader.Get();
     auto id = [&](const char* binding) { return asset.FindBinding(binding)->Reference.BindingId; };

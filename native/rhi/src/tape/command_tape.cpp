@@ -191,6 +191,7 @@ void TapeCompiler::FinishUploads(std::pmr::vector<GeometryUpload>& uploads) {
 }
 
 void FrameTapePlan::Measure(luciora_gpu_frame_metrics& metrics) const {
+    metrics.terrain_upload_bytes += _terrainIndexUpload;
     for (const auto& geometry : _worldUploads) metrics.scene_upload_bytes += geometry.Source.GetMaxSize();
     metrics.scene_upload_bytes += _instanceUploads.size();
     metrics.scene_upload_bytes += uint64_t(_geometryIndirectArgs.size()) * sizeof(radray::gpu::DrawIndexedIndirectArguments);
@@ -279,7 +280,6 @@ bool TapeCompiler::Compile(
     uint32_t phase = 0;
     uint32_t worldIndex = 0;
     bool hasViewport = false;
-    WorldRenderer* world = nullptr;
     WorldDraw mark{};
     RasterPassPlan* raster = nullptr;
     TiledRasterPlan* tiled = nullptr;
@@ -548,9 +548,9 @@ bool TapeCompiler::Compile(
                 break;
             }
             case Opcode::Scene:
-                if (world || phase != 1 || raster) return false;
-                world = FrameArray<WorldRenderer>(memory, 1).data();
-                if (!world->Capture(memory, bytes, terrain, owner, shaders)) return false;
+                if (_world || phase != 1 || raster) return false;
+                _world = FrameArray<WorldRenderer>(memory, 1).data();
+                if (!_world->Capture(memory, bytes, terrain, owner, shaders)) return false;
                 break;
             case Opcode::Domain:
                 if (!raster || !Read(bytes, mark) || mark.Domain > 4 || mark.Layer > 2) return false;
@@ -567,21 +567,21 @@ bool TapeCompiler::Compile(
             case Opcode::ExecuteWorld: return false;
             case Opcode::Draw:
                 if (!raster) return false;
-                if (world && phase == 1 && mark.Layer && !tiled) {
-                    if (!raster->AddManaged(memory, rasterOps, *world, mark, bytes, owner)) {
+                if (_world && phase == 1 && mark.Layer && !tiled) {
+                    if (!raster->AddManaged(memory, rasterOps, *_world, mark, bytes, owner)) {
                         RADRAY_ERR_LOG("Invalid managed layer {}", mark.Layer);
                         return false;
                     }
                 } else if (!raster->AddDraw(memory, rasterOps, bytes, owner))
                     return false;
-                if (!rasterOps.empty() && (!world || phase != 1 || !mark.Layer || tiled)) {
+                if (!rasterOps.empty() && (!_world || phase != 1 || !mark.Layer || tiled)) {
                     auto* draw = rasterOps.back().Get<ImmediateDraw>();
                     if (draw && !draw->BindInstances(staticGeometry, _instanceUploads.size())) return false;
                 }
                 mark = {};
                 break;
             case Opcode::BeginTiledPass:
-                tiled = TiledRasterPlan::Decode(_slot, memory, bytes, owner, maxColors, kTiledNames[phase], world && phase == 1);
+                tiled = TiledRasterPlan::Decode(_slot, memory, bytes, owner, maxColors, kTiledNames[phase], _world && phase == 1);
                 if (!tiled) {
                     RADRAY_ERR_LOG("Invalid tiled render pass");
                     return false;
@@ -711,7 +711,9 @@ bool FrameTapePlan::Replay(
     SrpShaderLibrary& shaders,
     const FrameTimestamps& timestamps,
     const FrameReadbacks& readbacks,
-    radray::RDGTextureHandle backBuffer) {
+    radray::RDGTextureHandle backBuffer,
+    radray::IntrusivePtr<radray::GpuBuffer>& terrainIndices) {
+    if (_world && !_world->ImportIndices(graph, imports.Slot().GetDevice(), terrainIndices, _terrainIndexUpload)) return false;
     for (const auto command : _commands) {
         if (auto* upload = command.Get<Upload>()) {
             imports.RegisterTextureWrite(upload->Target.Texture->Texture.Get());

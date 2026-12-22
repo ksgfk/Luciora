@@ -79,6 +79,7 @@ private:
     bool SubmitFrame(radray::FrameSlot& slot, radray::RDGSubmitPlan& plan) noexcept override;
 
     radray::unique_ptr<SrpShaderLibrary> _shaders;
+    radray::IntrusivePtr<radray::GpuBuffer> _terrainIndices;
     bool _recorded{};
     radray::array<SlotResources, 2> _slots;
     // Published once, owned by the scheduler through frontend shutdown.

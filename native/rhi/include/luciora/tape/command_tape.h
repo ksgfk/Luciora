@@ -36,7 +36,8 @@ public:
         SrpShaderLibrary& shaders,
         const FrameTimestamps& timestamps,
         const FrameReadbacks& readbacks,
-        radray::RDGTextureHandle backBuffer);
+        radray::RDGTextureHandle backBuffer,
+        radray::IntrusivePtr<radray::GpuBuffer>& terrainIndices);
 
 protected:
     struct Region {
@@ -111,6 +112,8 @@ protected:
         const FrameReadbacks& readbacks,
         const TextureBuffer& op);
 
+    WorldRenderer* _world{};
+    uint64_t _terrainIndexUpload{};
     std::span<GeometryUpload> _worldUploads;
     std::span<const radray::byte> _instanceUploads;
     std::span<radray::gpu::DrawIndexedIndirectArguments> _geometryIndirectArgs;

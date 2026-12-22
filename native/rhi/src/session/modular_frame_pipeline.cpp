@@ -153,7 +153,7 @@ void ModularFramePipeline::SetupGraph(radray::RDGBuilder& graph, radray::FrameSl
     FrameTextureImports imports{graph, slot, limits};
     _pending->Resources.AddUploads(graph, imports, _pending->Shadows);
     const auto backBuffer = _surface->HasImage() ? _surface->ImportToGraph(graph) : radray::RDGTextureHandle{};
-    _recorded = _tape->Replay(graph, imports, *_shaders, resources.Timestamps, resources.Readbacks, backBuffer);
+    _recorded = _tape->Replay(graph, imports, *_shaders, resources.Timestamps, resources.Readbacks, backBuffer, _terrainIndices);
     resources.Timestamps.Resolve(graph);
 }
 

@@ -68,9 +68,8 @@ private:
     std::span<Batch> _batches;
     std::span<TerrainHeader> _headers;
     std::span<TerrainArgument> _args;
-    uint32_t _maxQuads{};
     bool _compact{}, _depth{}, _indexed{}, _cutout{};
-    radray::RDGBufferHandle _instances, _arguments, _constants, _indices, _dummy;
+    radray::RDGBufferHandle _instances, _arguments, _constants, _dummy;
     radray::RDGBufferSlice _indirect;
     radray::gpu::VertexBufferBinding _instanceView;
     radray::gpu::IndexBufferView _indexView{};
@@ -86,6 +85,7 @@ public:
     bool Capture(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, VisibleScene& scene, luciora_gpu_renderer* owner, SrpShaderLibrary& shaders);
     bool Terrain(std::pmr::memory_resource& memory, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner, const RasterPassTargets& targets, radray::Rect area, ManagedTerrain*& result);
     bool SetupGraph(radray::RDGBuilder& graph, ManagedTerrain& terrain);
+    bool ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device& device, radray::IntrusivePtr<radray::GpuBuffer>& resident, uint64_t& uploaded);
 
 private:
     friend class ManagedTerrain;
@@ -99,6 +99,8 @@ private:
     std::span<const VisibleLayer> _layers;
     luciora_world_view_desc _view{};
     SrpShaderLibrary* _shaders{};
+    radray::RDGBufferHandle _indices;
+    uint32_t _maxQuads{};
     uint32_t _drawn{}, _views{};
     bool _indexed{};
 };
