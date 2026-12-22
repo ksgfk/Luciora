@@ -59,6 +59,7 @@
 
 | 记录日期 | 内容 |
 | --- | --- |
+| 2026-12-22 | [M2 实验 2B · Sodium 地形分批顺序](2026-12-22-m2-terrain-order.md) 和[逐场数据](2026-12-22-m2-terrain-order.csv) 对比原分批、前 8 个、全部和前 2 个 Region 保序的 GPU 耗时、录制成本与慢帧。 |
 | 2026-12-22 | [M2 地形分层计时与单变量实验](2026-12-22-m2-terrain-isolation.md) 和[逐场数据](2026-12-22-m2-terrain-isolation.csv) 记录 12 场 Tideworn 补测、实际提交量、SOLID 去 clip 与常驻索引的独立对照。 |
 | 2026-12-22 | [M2 性能归因与 Tideworn 飞行复核](2026-12-22-m2-performance-attribution.md) 和[逐场数据](2026-12-22-m2-performance-attribution.csv) 记录 RTX 3060 上的同版透传、接管、标签跳读与 GC 暂停对照。 |
 | 2026-12-22 | [Luciora RHI 回归与 M2 架构体检执行记录](2026-12-22-rhi-reintegration-and-m2-architecture-audit.md) 记录 M0 至 M2 的实现与偏离、双源双后端截图及 Tideworn 五项实测。Windows 功能门禁通过，Sodium 仍有性能损失，M3 继续冻结。 |
