@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "dependencies": {
+    "radray": {
+      "repository": "https://github.com/ksgfk/RadRay.git",
+      "commit": "57bef5d24e1b2c5b6826273bc1969c24b1b1e902"
+    },
+    "luisa": {
+      "repository": "https://github.com/ksgfk/LuisaCompute.git",
+      "commit": "97b669231ee571858f73f9ef3f3a74a11d54e7a6"
+    }
+  }
+}

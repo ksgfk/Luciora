@@ -1,0 +1,213 @@
+"""Restore locked native sources explicitly, or build and install both SDKs offline."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+from host_platform import HOST, add_toolchain_option, compiler_console, file_lock, native_environment, run
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCES = {'radray': 'RadRay', 'luisa': 'LuisaCompute'}
+
+
+def load_lock(root):
+    lock = json.loads((root / 'dependencies.lock.json').read_text(encoding='utf-8'))
+    if not isinstance(lock, dict) or type(lock.get('schemaVersion')) is not int or lock['schemaVersion'] != 1:
+        raise ValueError('Expected dependency lock schema version 1')
+    entries = lock.get('dependencies')
+    if not isinstance(entries, dict) or entries.keys() != SOURCES.keys():
+        raise ValueError('Expected a version 1 dependency lock for RadRay and LuisaCompute')
+    for name, entry in entries.items():
+        if (not isinstance(entry, dict) or not isinstance(entry.get('repository'), str)
+                or not entry['repository'].startswith('https://')
+                or not isinstance(entry.get('commit'), str) or not re.fullmatch('[0-9a-f]{40}', entry['commit'])):
+            raise ValueError(f'Invalid {name} repository or commit in dependencies.lock.json')
+    return entries
+
+
+def luisa_seed(root):
+    properties = root / 'local.properties'
+    if properties.is_file():
+        for line in properties.read_text(encoding='utf-8-sig').splitlines():
+            key, _, value = line.partition('=')
+            if key.strip() == 'luisaSourceDir' and value.strip():
+                return (root / value.strip()).resolve()
+    return None
+
+
+def git(source, *args):
+    return subprocess.check_output(['git', '-C', source, *args], encoding='utf-8').rstrip('\n')
+
+
+def is_pinned(source, revision):
+    if (not (source / '.git').exists() or git(source, 'rev-parse', 'HEAD') != revision
+            or git(source, 'status', '--porcelain', '--ignore-submodules=none')):
+        return False
+    if not (source / '.gitmodules').is_file():
+        return True
+    return all(line.startswith(' ') for line in git(source, 'submodule', 'status', '--recursive').splitlines())
+
+
+def check_source(source, revision):
+    if not is_pinned(source, revision):
+        raise ValueError(f'Expected clean {source} at {revision} with its pinned submodules')
+
+
+def checkout(source, revision, repository, seed=None):
+    if seed and source.resolve() == seed.resolve():
+        raise ValueError(f'Local Git source and managed checkout must be distinct: {source}')
+    current = None
+    if not (source / '.git').exists():
+        if source.exists() and any(source.iterdir()):
+            raise ValueError(f'Refusing to overwrite {source}')
+        source.mkdir(parents=True, exist_ok=True)
+        git(source, 'init', '--quiet')
+        git(source, 'remote', 'add', 'origin', repository)
+    else:
+        if git(source, 'status', '--porcelain', '--ignore-submodules=none'):
+            raise ValueError(f'Refusing to change a dirty checkout: {source}')
+        current = git(source, 'rev-parse', 'HEAD')
+        if current != revision and git(source, 'branch', '--show-current'):
+            raise ValueError(f'Refusing to switch a local branch in {source}')
+
+    if current != revision:
+        if seed and not (seed / '.git').exists():
+            raise ValueError(f'Missing local Git source: {seed}')
+        git(source, 'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--depth=1', seed or repository, revision)
+        git(source, 'checkout', '--quiet', '--no-recurse-submodules', '--no-overwrite-ignore', '--detach', revision)
+    if not seed or not (source / '.gitmodules').is_file():
+        return
+
+    # Read the pinned tree, since the developer checkout may have different submodule revisions.
+    git(source, 'submodule', '--quiet', 'init')
+    for entry in git(source, 'ls-tree', '-rz', 'HEAD').split('\0'):
+        if entry.startswith('160000 commit '):
+            header, path = entry.split('\t', 1)
+            checkout(source / path, header.split()[-1], seed / path, seed=seed / path)
+
+
+def restore_source(source, entry, seed=None):
+    revision = entry['commit']
+
+    def restore(target):
+        checkout(target, revision, entry['repository'], seed)
+        if (target / '.gitmodules').is_file():
+            git(target, 'submodule', 'sync', '--recursive')
+            if not seed:
+                git(target, 'submodule', 'update', '--init', '--recursive')
+        check_source(target, revision)
+
+    if source.exists():
+        if not is_pinned(source, revision):
+            restore(source)
+    else:
+        source.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=source.parent) as temporary:
+            target = Path(temporary) / source.name
+            restore(target)
+            target.rename(source)
+
+
+def sdk_dir(root, args):
+    variant = args.config + ('-profiler' if args.profiler else '')
+    return root / 'build/rhi' / HOST.triplet(args.toolchain) / variant
+
+
+def radray_packages(source, profiler):
+    conditions = {'TRUE', 'RADRAY_ENABLE_MIMALLOC', 'RADRAY_ENABLE_VULKAN'}
+    if HOST.windows:
+        conditions.update(('RADRAY_ENABLE_D3D12', 'RADRAY_ENABLE_NVAPI'))
+    if profiler:
+        conditions.add('RADRAY_ENABLE_PROFILER')
+    catalog = json.loads((source / 'cmake/DependencyCatalog.json').read_text(encoding='utf-8'))
+    return ','.join(entry['name'] for entry in catalog if entry['when'] in conditions)
+
+
+def restore(root, name, entry, profiler):
+    source = root / 'external' / SOURCES[name]
+    seed = luisa_seed(root) if name == 'luisa' else None
+    print(f"Restoring {source} at {entry['commit']} from {seed or entry['repository']}", flush=True)
+    restore_source(source, entry, seed)
+    if name == 'radray':
+        subprocess.run([sys.executable, '-B', 'tools/fetch_third_party.py', 'restore',
+                        '--only', radray_packages(source, profiler)], cwd=source, check=True)
+
+
+def install(root, name, entry, args, env):
+    source = root / 'external' / SOURCES[name]
+    revision = entry['commit']
+    base = sdk_dir(root, args)
+    options = HOST.cmake_compilers(args.toolchain, args.config)
+    if name == 'luisa':
+        project = root / 'native/luisa'
+        binary = base / 'luisa'
+        options.update(CMAKE_INSTALL_PREFIX=base / ('luisa-' + revision),
+                       LUISA_SOURCE_DIR=source.as_posix(), LUISA_REVISION=revision)
+    else:
+        triplet = HOST.triplet(args.toolchain)
+        command = [sys.executable, '-B', 'tools/build_third_party.py', 'build', '--triplet', triplet,
+                   '--config', args.config, '--parallel', str(args.parallel), '--only', radray_packages(source, args.profiler)]
+        if args.clean:
+            command.append('--clean')
+        subprocess.run(command, check=True, cwd=source, env=env, stdout=sys.stdout, stderr=sys.stderr, **compiler_console())
+        project = source
+        binary = base / 'gpu'
+        options.update(CMAKE_INSTALL_PREFIX=base / ('gpu-' + revision), CMAKE_POSITION_INDEPENDENT_CODE='ON',
+                       CMAKE_EXPORT_COMPILE_COMMANDS='ON', RADRAY_DEPENDENCY_TRIPLET=triplet,
+                       RADRAY_INSTALL='ON', RADRAY_ENABLE_PROFILER='ON' if args.profiler else 'OFF')
+        for key in ('BUILD_SHADER', 'BUILD_TESTS', 'BUILD_BENCHMARKS', 'BUILD_EXAMPLES', 'BUILD_WINDOW',
+                    'BUILD_SHADER_TOOLS', 'BUILD_COMPILE_COMMANDS', 'BUILD_SHADER_REFLECTOR_TOOLS',
+                    'ENABLE_ZLIB', 'ENABLE_LIBJPEG', 'ENABLE_AUTO_OPTIMIZATION', 'ENABLE_XCB'):
+            options['RADRAY_' + key] = 'OFF'
+    run(['cmake', '-G', 'Ninja', '-S', str(project), '-B', str(binary),
+         *[f'-D{k}={v}' for k, v in options.items()]], root, env)
+    run(['cmake', '--build', str(binary), '--parallel', str(args.parallel)], root, env)
+    check_source(source, revision)
+    run(['cmake', '--install', str(binary)], root, env)
+    if name == 'radray':
+        # The GPU package requires the shaderlib directory even without the shader component.
+        for header in (options['CMAKE_INSTALL_PREFIX'] / 'share/RadRay/shaderlib').rglob('*.hlsli'):
+            header.unlink()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    steps = parser.add_subparsers(dest='step', required=True)
+    fetch = steps.add_parser('restore', help='Restore pinned sources, submodules and RadRay third parties')
+    build = steps.add_parser('install', help='Build the restored SDKs offline')
+    for step in (fetch, build):
+        step.add_argument('--only', choices=SOURCES, help='Limit the operation to one dependency')
+        step.add_argument('--profiler', action='store_true', help='Include profiler dependencies')
+    build.add_argument('--config', choices=('Debug', 'Release'), required=True)
+    build.add_argument('--parallel', type=int, default=8)
+    build.add_argument('--clean', action='store_true', help='Rebuild the selected RadRay third-party packages')
+    add_toolchain_option(build)
+    args = parser.parse_args(argv)
+    if args.step == 'install' and args.parallel < 1:
+        parser.error('--parallel must be positive')
+    entries = load_lock(ROOT)
+    names = [args.only] if args.only else SOURCES
+    lock_dir = ROOT / 'build/native-dependencies'
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    with file_lock(lock_dir / 'dependencies.lock'):
+        if args.step == 'restore':
+            for name in names:
+                restore(ROOT, name, entries[name], args.profiler)
+        else:
+            for name in names:
+                check_source(ROOT / 'external' / SOURCES[name], entries[name]['commit'])
+            env = native_environment(args.toolchain)
+            for name in names:
+                install(ROOT, name, entries[name], args, env)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError) as failure:
+        print(f'error: {failure}', file=sys.stderr)
+        sys.exit(1)

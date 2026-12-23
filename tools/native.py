@@ -12,6 +12,7 @@ import sys
 import tempfile
 import zipfile
 
+from dependencies import SOURCES, check_source, load_lock, sdk_dir
 from host_platform import HOST, PLATFORMS, add_toolchain_option, native_environment, run
 
 ABI_VERSION = 11
@@ -37,6 +38,42 @@ def write_json(path, value):
 
 def native_stage_dir(root, toolchain, config):
     return root / 'build/native/stage' / HOST.id / toolchain / config
+
+
+def native_build_dir(root, args, *, rhi):
+    # Scene-only tasks must not reconfigure the full project's SDKs or tests.
+    variant = args.config + ('-profiler' if args.profiler else '') + ('' if rhi else '-scene')
+    return root / 'build/cmake' / HOST.triplet(args.toolchain) / variant
+
+
+def configure_native(root, args, environment, *, rhi):
+    binary = native_build_dir(root, args, rhi=rhi)
+    run(['cmake', '--preset', HOST.preset(args.toolchain, args.config), '-B', str(binary),
+         '-DLUCIORA_BUILD_RHI=' + ('ON' if rhi else 'OFF'),
+         '-DLUCIORA_ENABLE_PROFILER=' + ('ON' if args.profiler else 'OFF')], root, environment)
+    return binary
+
+
+def build_runtime(root, args, env):
+    radray = root / 'external' / SOURCES['radray']
+    check_source(radray, load_lock(root)['radray']['commit'])
+    base = sdk_dir(root, args)
+    binary = configure_native(root, args, env, rhi=True)
+    run(['cmake', '--build', str(binary), '--parallel', str(args.parallel)], root, env)
+    run(['ctest', '--test-dir', str(binary), '--output-on-failure', '--no-tests=error'], root, env)
+
+    output = binary / 'rhi/bin'
+    manifest = read_json(output / 'native-build.json')
+    luisa = base / ('luisa-' + manifest['luisaCommit'])
+    stage = base / 'host/bin'
+    notices = stage / 'licenses'
+    shutil.copytree(luisa / 'licenses', notices, dirs_exist_ok=True)
+    shutil.copyfile(radray / 'LICENSE', notices / 'RadRay.txt')
+    for name in (HOST.runtime_library_name, *HOST.compiler_companions, 'native-build.json'):
+        shutil.copyfile(output / name, stage / name)
+    manifest['files'] = [file_entry(stage, stage / HOST.runtime_library_name)]
+    manifest['companions'] = [file_entry(stage, stage / name) for name in HOST.compiler_companions]
+    write_json(stage / 'native-manifest.json', manifest)
 
 
 def checked_dependencies(dll, environment, config):
@@ -267,8 +304,8 @@ def package_mod(root, toolchain, input_jar, output_jar=None, stages=None, rhi_st
                 rhi_platform = rhi_data['platform']
                 if rhi_platform not in snapshots:
                     raise RuntimeError('RHI and scene platforms must match')
-                for dependency in ('radray', 'luisa'):
-                    if rhi_data[dependency + 'Commit'] != read_json(root / f'native/{dependency}.lock.json')['commit']:
+                for dependency, pin in load_lock(root).items():
+                    if rhi_data[dependency + 'Commit'] != pin['commit']:
                         raise RuntimeError(f'Unexpected {dependency} revision')
                 rhi_payload(rhi_data, rhi_platform)
             for platform, (snapshot, manifest) in sorted(snapshots.items()):
@@ -389,7 +426,7 @@ def verify_package(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('configure', 'build', 'stage', 'package', 'verify'))
+    parser.add_argument('command', choices=('configure', 'build', 'build-rhi', 'stage', 'package', 'verify'))
     parser.add_argument('--config', choices=('Debug', 'Release'), default='Debug')
     add_toolchain_option(parser)
     parser.add_argument('--parallel', type=int, default=8)
@@ -400,7 +437,6 @@ def main():
     parser.add_argument('--stage', action='append', type=Path, help='Release stage to package (repeat for multiple platforms)')
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
-    binary = root / 'build/native/scene' / HOST.triplet(args.toolchain) / args.config
     if args.parallel < 1:
         parser.error('--parallel must be positive')
     if args.command == 'package':
@@ -416,15 +452,17 @@ def main():
         if args.input_jar is None:
             parser.error('verify requires --input-jar')
         verify_package(args.input_jar)
+    elif args.command == 'build-rhi':
+        build_runtime(root, args, native_environment(args.toolchain))
     else:
         environment = native_environment(args.toolchain)
+        binary = native_build_dir(root, args, rhi=False)
         if args.command == 'configure':
-            run(['cmake', '--preset', HOST.preset(args.toolchain, args.config),
-                 '-DLUCIORA_ENABLE_PROFILER=' + ('ON' if args.profiler else 'OFF')], root / 'native', environment)
+            configure_native(root, args, environment, rhi=False)
         elif args.command == 'build':
             run(['cmake', '--build', str(binary), '--target', 'luciora-scene', '--parallel', str(args.parallel)], root, environment)
         else:
-            stage_native(root, binary, args.toolchain, args.config, environment)
+            stage_native(root, binary / 'native', args.toolchain, args.config, environment)
 
 
 if __name__ == '__main__':

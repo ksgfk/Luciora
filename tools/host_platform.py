@@ -11,6 +11,9 @@ import signal
 import subprocess
 import sys
 
+COMPILERS = {'gcc': ('gcc', 'g++'), 'clang': ('clang', 'clang++'),
+             'clang-cl': ('clang-cl', 'clang-cl'), 'msvc': ('cl', 'cl')}
+
 
 @dataclass(frozen=True)
 class HostPlatform:
@@ -41,6 +44,15 @@ class HostPlatform:
         if self.windows:
             return f'windows-x64-{toolchain.replace("-", "")}'
         return f'linux-x64-{toolchain}'
+
+    def cmake_compilers(self, toolchain, config):
+        cc, cxx = COMPILERS[toolchain]
+        options = dict(CMAKE_C_COMPILER=cc, CMAKE_CXX_COMPILER=cxx, CMAKE_BUILD_TYPE=config)
+        if self.windows:
+            options['CMAKE_MSVC_RUNTIME_LIBRARY'] = 'MultiThreaded' + ('Debug' if config == 'Debug' else '') + 'DLL'
+        if toolchain == 'gcc':
+            options['CMAKE_CXX_FLAGS'] = '-fno-gnu-unique'
+        return options
 
     def preset(self, toolchain, config):
         prefix = 'win' if self.windows else 'linux'
@@ -82,8 +94,7 @@ def native_environment(toolchain):
     if toolchain not in HOST.toolchains:
         raise ValueError(f'Unsupported {HOST.id} toolchain: {toolchain}')
     environment = msvc_environment() if HOST.windows else os.environ.copy()
-    compilers = {'gcc': ('g++',), 'clang': ('clang++',), 'clang-cl': ('clang-cl',), 'msvc': ('cl',)}
-    required = ['cmake', 'ninja', *compilers[toolchain]]
+    required = ['cmake', 'ninja', *COMPILERS[toolchain]]
     path = next(value for key, value in environment.items() if key.casefold() == 'path')
     for tool in required:
         if not shutil.which(tool, path=path):

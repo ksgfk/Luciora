@@ -1,6 +1,5 @@
 # Upstream couples the runtime component to the shader component. RDG needs
 # mesh command storage but never calls the material or vertex reflection APIs.
-set(LUCIORA_RADRAY_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../external/RadRay" CACHE PATH "Locked RadRay checkout")
 set(runtime "${LUCIORA_RADRAY_SOURCE_DIR}/modules/runtime")
 set(overlay "${CMAKE_CURRENT_BINARY_DIR}/runtime")
 set(headers "${runtime}/include/radray/runtime")
@@ -26,4 +25,3 @@ target_include_directories(luciora_rdg SYSTEM PUBLIC "${overlay}" "${runtime}/in
 target_link_libraries(luciora_rdg PUBLIC RadRay::gpu PRIVATE RadRay::gpu_impl)
 target_compile_features(luciora_rdg PUBLIC cxx_std_20)
 target_compile_options(luciora_rdg PRIVATE ${luciora_warnings})
-set_target_properties(luciora_rdg PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)

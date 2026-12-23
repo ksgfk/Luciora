@@ -44,33 +44,37 @@
     {
       "name": "win-x64-debug",
       "inherits": "win-x64-debug-base",
-      "binaryDir": "${sourceDir}/../build/native/scene/windows-x64-clangcl/Debug",
+      "binaryDir": "${sourceDir}/build/cmake/windows-x64-clangcl/Debug",
       "cacheVariables": {
-        "CMAKE_CXX_COMPILER": "clang-cl"
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "CMAKE_C_COMPILER": "clang-cl"
       }
     },
     {
       "name": "win-x64-release",
       "inherits": "win-x64-release-base",
-      "binaryDir": "${sourceDir}/../build/native/scene/windows-x64-clangcl/Release",
+      "binaryDir": "${sourceDir}/build/cmake/windows-x64-clangcl/Release",
       "cacheVariables": {
-        "CMAKE_CXX_COMPILER": "clang-cl"
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "CMAKE_C_COMPILER": "clang-cl"
       }
     },
     {
       "name": "win-x64-debug-msvc",
       "inherits": "win-x64-debug-base",
-      "binaryDir": "${sourceDir}/../build/native/scene/windows-x64-msvc/Debug",
+      "binaryDir": "${sourceDir}/build/cmake/windows-x64-msvc/Debug",
       "cacheVariables": {
-        "CMAKE_CXX_COMPILER": "cl"
+        "CMAKE_CXX_COMPILER": "cl",
+        "CMAKE_C_COMPILER": "cl"
       }
     },
     {
       "name": "win-x64-release-msvc",
       "inherits": "win-x64-release-base",
-      "binaryDir": "${sourceDir}/../build/native/scene/windows-x64-msvc/Release",
+      "binaryDir": "${sourceDir}/build/cmake/windows-x64-msvc/Release",
       "cacheVariables": {
-        "CMAKE_CXX_COMPILER": "cl"
+        "CMAKE_CXX_COMPILER": "cl",
+        "CMAKE_C_COMPILER": "cl"
       }
     },
     {
@@ -81,11 +85,12 @@
         "rhs": "Linux"
       },
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/../build/native/scene/linux-x64-gcc/Debug",
+      "binaryDir": "${sourceDir}/build/cmake/linux-x64-gcc/Debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_CXX_COMPILER": "g++",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "CMAKE_C_COMPILER": "gcc"
       }
     },
     {
@@ -96,11 +101,12 @@
         "rhs": "Linux"
       },
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/../build/native/scene/linux-x64-gcc/Release",
+      "binaryDir": "${sourceDir}/build/cmake/linux-x64-gcc/Release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_CXX_COMPILER": "g++",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "CMAKE_C_COMPILER": "gcc"
       }
     },
     {
@@ -111,11 +117,12 @@
         "rhs": "Linux"
       },
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/../build/native/scene/linux-x64-clang/Debug",
+      "binaryDir": "${sourceDir}/build/cmake/linux-x64-clang/Debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_CXX_COMPILER": "clang++",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "CMAKE_C_COMPILER": "clang"
       }
     },
     {
@@ -126,70 +133,47 @@
         "rhs": "Linux"
       },
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/../build/native/scene/linux-x64-clang/Release",
+      "binaryDir": "${sourceDir}/build/cmake/linux-x64-clang/Release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_CXX_COMPILER": "clang++",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "CMAKE_C_COMPILER": "clang"
       }
     }
   ],
   "buildPresets": [
     {
       "name": "win-x64-debug",
-      "configurePreset": "win-x64-debug",
-      "targets": [
-        "luciora-scene"
-      ]
+      "configurePreset": "win-x64-debug"
     },
     {
       "name": "win-x64-release",
-      "configurePreset": "win-x64-release",
-      "targets": [
-        "luciora-scene"
-      ]
+      "configurePreset": "win-x64-release"
     },
     {
       "name": "win-x64-debug-msvc",
-      "configurePreset": "win-x64-debug-msvc",
-      "targets": [
-        "luciora-scene"
-      ]
+      "configurePreset": "win-x64-debug-msvc"
     },
     {
       "name": "win-x64-release-msvc",
-      "configurePreset": "win-x64-release-msvc",
-      "targets": [
-        "luciora-scene"
-      ]
+      "configurePreset": "win-x64-release-msvc"
     },
     {
       "name": "linux-x64-debug",
-      "configurePreset": "linux-x64-debug",
-      "targets": [
-        "luciora-scene"
-      ]
+      "configurePreset": "linux-x64-debug"
     },
     {
       "name": "linux-x64-release",
-      "configurePreset": "linux-x64-release",
-      "targets": [
-        "luciora-scene"
-      ]
+      "configurePreset": "linux-x64-release"
     },
     {
       "name": "linux-x64-debug-clang",
-      "configurePreset": "linux-x64-debug-clang",
-      "targets": [
-        "luciora-scene"
-      ]
+      "configurePreset": "linux-x64-debug-clang"
     },
     {
       "name": "linux-x64-release-clang",
-      "configurePreset": "linux-x64-release-clang",
-      "targets": [
-        "luciora-scene"
-      ]
+      "configurePreset": "linux-x64-release-clang"
     }
   ]
 }

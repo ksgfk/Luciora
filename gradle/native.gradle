@@ -251,15 +251,11 @@ tasks.register('writeLaunchSpec', WriteLaunchSpecTask) {
     outputFile = layout.buildDirectory.file('native/launch-spec.json')
 }
 
-// The RadRay install and SDK restoration are explicit, independent operations.
+// SDK restoration and installation stay independent of the main build.
 ['Debug', 'Release'].each { configuration ->
-    tasks.register("rhiBuild${configuration}", Exec) {
-        group = 'native'
-        description = "Build the optional RenderPearl backend against the installed ${configuration} RadRay and Luisa compiler packages"
-        commandLine nativePython, '-B', 'tools/radray.py', 'build', '--toolchain', nativeToolchain,
-                '--config', configuration, '--parallel', nativeParallel
-        if (buildProfiler) {
-            args '--profiler'
-        }
+    registerNative("rhiBuild${configuration}", 'build-rhi', configuration).configure {
+        description = "Build both Luciora libraries, run CTest and stage the ${configuration} RenderPearl backend"
     }
 }
+
+tasks.named('packageNativeMod') { mustRunAfter tasks.named('rhiBuildRelease') }

@@ -17,5 +17,6 @@ parallel=8
 # Default game directory for interactive loom runClient* tasks.
 gameRunDir=run
 
-# Clean, pinned LuisaCompute checkout for tools/luisa.py install. Use forward slashes.
+# Optional read-only Git source for tools/dependencies.py restore, including submodules.
+# The pinned copy lives in external/LuisaCompute. Use forward slashes.
 # luisaSourceDir=F:/cpp/LuisaCompute

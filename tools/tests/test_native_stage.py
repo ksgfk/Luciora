@@ -8,8 +8,9 @@ import unittest
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from dependencies import load_lock
 from host_platform import HOST, PLATFORMS
-from native import check_manifest, digest, license_bytes, package_mod, read_json, rhi_payload, verify_package, write_json
+from native import check_manifest, digest, license_bytes, package_mod, rhi_payload, verify_package, write_json
 
 
 class NativeStageTest(unittest.TestCase):
@@ -151,11 +152,12 @@ class NativeStageTest(unittest.TestCase):
             licenses = rhi_stage / 'licenses'
             licenses.mkdir(parents=True)
             (licenses / 'RadRay.txt').write_text('MIT\n', encoding='utf-8')
+            pins = load_lock(root)
             rhi_manifest = {
                 'schemaVersion': 3, 'abiVersion': 76, 'abiInfoSize': 248, 'platform': HOST.id,
                 'crt': HOST.crt('Release'), 'buildId': 'c' * 64, 'radrayDirty': False,
-                'radrayCommit': read_json(root / 'native/radray.lock.json')['commit'],
-                'luisaCommit': read_json(root / 'native/luisa.lock.json')['commit'],
+                'radrayCommit': pins['radray']['commit'],
+                'luisaCommit': pins['luisa']['commit'],
                 'profilerEnabled': False, 'configuration': 'Release',
                 'files': [], 'companions': [],
             }
@@ -164,6 +166,11 @@ class NativeStageTest(unittest.TestCase):
                     data = name.encode()
                     (rhi_stage / name).write_bytes(data)
                     rhi_manifest[group].append({'path': name, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
+            for name in pins:
+                wrong = {**rhi_manifest, name + 'Commit': '0' * 40}
+                write_json(rhi_stage / 'native-manifest.json', wrong)
+                with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, f'Unexpected {name} revision'):
+                    package_mod(root, HOST.toolchains[0], stage / 'input.jar', stage / 'full.jar', [stage], rhi_stage)
             write_json(rhi_stage / 'native-manifest.json', rhi_manifest)
             package_mod(root, HOST.toolchains[0], stage / 'input.jar', stage / 'full.jar', [stage], rhi_stage)
             with zipfile.ZipFile(stage / 'full.jar') as archive:

@@ -7,8 +7,7 @@ out/
 
 # Local dependencies and CMake configuration
 /external/
-/native/CMakeUserPresets.json
-/native/build/
+/CMakeUserPresets.json
 __pycache__/
 
 # IDE state (Loom regenerates Minecraft run configurations)

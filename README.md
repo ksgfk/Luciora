@@ -8,7 +8,7 @@ Luciora 是 Minecraft 26.4 的 Fabric 客户端模组。Java 25 提取场景，C
 
 ## 构建与启动
 
-先准备 JDK 25、Python 3 和 Gradle/Loom 所需的本地缓存。Native 构建另需 CMake 3.25+、Ninja 和 C++20 编译器。Windows x86-64 支持 clang-cl 和 MSVC，Linux x86-64 支持 GCC 和 Clang。按需复制 `local.properties.example` 到本机的 `local.properties`，通过 `lucioraNativeToolchain` 选择编译器。
+先准备 JDK 25、Python 3 和 Gradle/Loom 所需的本地缓存。Native 构建另需 CMake 3.25+、Ninja 和支持 C11 与 C++20 的工具链。Windows x86-64 支持 clang-cl 和 MSVC，Linux x86-64 支持 GCC 和 Clang。按需复制 `local.properties.example` 到本机的 `local.properties`，通过 `lucioraNativeToolchain` 选择编译器。
 
 首次在已有 Gradle/Loom 缓存的机器上运行一次 `resolveOptionalMods`。它从 Modrinth 获取 Fabric 版 `mc26.4-0.9.4-fabric`，核对 [build.gradle](build.gradle) 固定的 SHA-512。编译后端选择钩子与测试驱动需要这份缓存。之后离线构建，默认的测试和游戏运行类路径不含 Sodium。只有显式传入 `-Dluciora.harness.sodium=true` 才向四个客户端运行任务添加这个模组。发布包仅声明可选依赖，不内嵌 Sodium。
 
@@ -23,17 +23,33 @@ Luciora 是 Minecraft 26.4 的 Fabric 客户端模组。Java 25 提取场景，C
 
 Linux 使用 `./gradlew`。`runClient` 可以独立运行 Java 提取器。`runClientNative` 构建并加载 Debug 主库。`nativeTestDebug` 通过 JUnit 和 FFM 校验 ABI、资源存活、切片范围、时序和朝向掩码，可以在无 GPU 的机器上运行。负例会输出预期的 native 诊断。`check` 包含 Java 架构、算法、Checkstyle 和 Python 打包测试。
 
-### 可选的 Luisa 着色器编译器和 RHI
+### CMake 工程
 
-场景接收器使用 ABI v11。可选渲染后端使用独立的 GPU ABI 76。准备 CMake 3.26+，在 `local.properties` 中设置 `luisaSourceDir`。按 [LuisaCompute 版本锁](native/luisa.lock.json) 和 [RadRay 版本锁](native/radray.lock.json) 恢复两棵干净的工作树，准备好 Luisa 的递归子模块和 RadRay 的本机 SDK。以下示例使用 Windows x64 的默认 clang-cl 工具链。
+在 IDE 中打开仓库根目录。[顶层 CMakeLists.txt](CMakeLists.txt) 和 [构建预设](CMakePresets.json) 统一管理 `native/` 的 `luciora-scene` 和 `rhi/` 的 `luciora-runtime`。默认只构建场景库，无需图形 SDK。安装下节的两个 SDK 后，在 x64 开发者 PowerShell 中从仓库根目录执行以下命令即可构建两个库并运行 RHI 测试。
 
 ```powershell
-python -B tools/luisa.py install --config Release
-python -B tools/radray.py install --config Release
-python -B tools/radray.py build --config Release
+cmake --preset win-x64-release -DLUCIORA_BUILD_RHI=ON
+cmake --build --preset win-x64-release --parallel 8
+ctest --test-dir build/cmake/windows-x64-clangcl/Release --output-on-failure
 ```
 
-前两步分别安装本地编译器和 GPU SDK。最后一步消费已安装的包和锁定检出中的运行时源码，并运行四项 CTest。Debug 构建需将三条命令中的配置一起改成 `Debug`。开发时用 JVM 参数 `-Dluciora.rhi=d3d12` 或 `-Dluciora.rhi=vulkan` 选择后端，将 `luciora.rhi.dir` 设为 `build/rhi/windows-x64-clangcl/Release/host/bin` 的绝对路径。
+同一构建目录下的 `native/bin` 和 `rhi/bin` 分别保存两个库及其构建清单。重新配置时传入 `-DLUCIORA_BUILD_RHI=OFF` 可关闭后端。Gradle 的 `nativeBuildDebug` 和 `nativeBuildRelease` 使用独立的场景库缓存，不会改动完整工程的配置。
+
+### 可选的 Luisa 着色器编译器和 RHI
+
+准备 Git 和 CMake 3.26+。根目录的 [dependencies.lock.json](dependencies.lock.json) 统一固定 RadRay 和 LuisaCompute 的仓库与提交。以下示例使用 Windows x64 的默认 clang-cl 工具链。
+
+```powershell
+python -B tools/dependencies.py restore
+python -B tools/dependencies.py install --config Release
+.\gradlew.bat --offline rhiBuildRelease
+```
+
+1. `restore` 将源码恢复到 `external/RadRay` 和 `external/LuisaCompute`，包括 RadRay 所需的第三方源码和 Luisa 的递归子模块。只有这一步可能联网。在 `local.properties` 设置 `luisaSourceDir` 后，脚本从该路径的本地 Git 仓库和子模块复制锁定提交，保留原工作树的分支与改动。本地仓库须已有这些提交。未设置时从锁文件指定的仓库拉取。
+2. `install` 从 `external/` 离线构建并安装两个 SDK。前两步都支持 `--only radray` 或 `--only luisa`。切换 Debug 配置只需重新安装对应的 SDK 并执行 `rhiBuildDebug`。
+3. `rhiBuildRelease` 也可用 `python -B tools/native.py build-rhi --config Release` 执行。它构建两个库，运行四项 CTest，并将后端、伴生库、许可证和清单放入 `build/rhi/windows-x64-clangcl/Release/host/bin`，供启动和打包使用。
+
+开发时用 JVM 参数 `-Dluciora.rhi=d3d12` 或 `-Dluciora.rhi=vulkan` 选择后端，将 `luciora.rhi.dir` 设为对应 `host/bin` 的绝对路径。
 
 内置输出与地形着色器从 Luisa DSL 生成 XIR，分别发射 DXIL 和 SPIR-V。游戏及模组的 GLSL 先经 shaderc 和 Java 的 SPIR-V 改写，再按后端转换或反射。缓存位于游戏目录的 `.luciora/shader-cache/v8/`。LPC8 容器保存各阶段入口、顶点输入、绑定和推送常量反射。编译时验证字节码，加载时检查容器结构与边界。
 
@@ -55,7 +71,7 @@ python -B tools/radray.py build --config Release
 
 ## 场景契约
 
-[场景 ABI v11](native/include/luciora/bridge.h) 与 [GPU ABI 76](native/rhi/include/luciora/gpu.h) 分别管理场景校验和设备提交。资源 ID 为单调分配的 64 位非零整数，容量在注册后固定。区段更新时核对范围，每帧复查存活。索引重排期间保留顶点与区段 ID，顶点释放时移除对应层。拒帧保留前一成功帧，查询立即反映累计错误。每个世界纪元从空表开始。
+[场景 ABI v11](native/include/luciora/bridge.h) 与 [GPU ABI 76](rhi/include/luciora/gpu.h) 分别管理场景校验和设备提交。资源 ID 为单调分配的 64 位非零整数，容量在注册后固定。区段更新时核对范围，每帧复查存活。索引重排期间保留顶点与区段 ID，顶点释放时移除对应层。拒帧保留前一成功帧，查询立即反映累计错误。每个世界纪元从空表开始。
 
 帧、地形、区段、层描述符分别占 472、136、464、136 字节。原版面头携带材质、PBR 标志和四角 AO。SOLID 和 CUTOUT 按 +X、−X、+Y、−Y、+Z、−Z、其他七个方向分桶，半透明层保留原版排序索引。世界结束后提交地形上传，手持域结束后提交场景。
 
@@ -218,7 +234,7 @@ python -B tools/benchmark.py --rounds 2
 
 发布包自提取可用 `python -B tools/scene_gate.py --package build/libs/luciora-<版本>-windows-x86_64.jar --backend d3d12 --pipeline modern --managed --source vanilla --single native --fixture scene-package-check --name package-check`。每次使用全新的 `--fixture`。测试仅通过游戏配置选设备和管线，校验平台包、运行时伴生库、场景接收器和进世界截图。
 
-`packageNativeMod` 将 Release 主库、清单和本仓库 [LICENSE](LICENSE) 打入平台 JAR，并校验文件哈希。若已生成同工具链的 `Release/host/bin/native-manifest.json`，打包还会核对两份版本锁，收录 RHI、Luisa 动态库及许可证。更新 RHI 后应先重建该目录。打包会拒绝 profiler 和诊断对照构建。
+`packageNativeMod` 将 Release 主库、清单和本仓库 [LICENSE](LICENSE) 打入平台 JAR，并校验文件哈希。若已生成同工具链的 `Release/host/bin/native-manifest.json`，打包还会依据 `dependencies.lock.json` 核对两个提交，收录 RHI、Luisa 动态库及许可证。更新 RHI 后应先重建该目录。打包会拒绝 profiler 和诊断对照构建。
 
 可将两台机器生成的 `nativeStageRelease` 目录一起传给打包工具生成通用包。显式指定场景库目录时，按需用 `--rhi-stage` 传入其中一个平台的 RHI 目录。
 
