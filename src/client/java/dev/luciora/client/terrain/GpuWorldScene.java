@@ -39,6 +39,7 @@ public final class GpuWorldScene {
     private long epoch;
     private final ObjectArrayList<RenderSection> draws = new ObjectArrayList<>();
     private int sourceSize = -1;
+    private boolean singleTranslucent;
     private volatile boolean closed;
 
     private GpuWorldScene() {
@@ -62,7 +63,7 @@ public final class GpuWorldScene {
 
         boolean markVisible(ChunkSectionLayer layer) {
             var resident = geometry.resident(layer);
-            if (resident == null) {
+            if (resident == null || layer == ChunkSectionLayer.TRANSLUCENT && resident.indexId() == 0) {
                 return false;
             }
             allocations[layer.ordinal()].page.visible = true;
@@ -97,7 +98,7 @@ public final class GpuWorldScene {
         Page(int minimum, int stream) {
             this.stream = stream;
             boolean index = stream == 3;
-            int capacity = Math.max(minimum, index ? 4 << 20 : 16 << 20);
+            int capacity = Math.max(minimum, stream == 2 ? 64 << 20 : 16 << 20);
             int usage = index ? GpuBuffer.USAGE_INDEX : GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER;
             buffer = RenderSystem.getDevice().createBuffer(() -> "Luciora.WorldPage", usage | GpuBuffer.USAGE_COPY_DST, capacity);
             free.put(0, capacity);
@@ -225,10 +226,16 @@ public final class GpuWorldScene {
             slots[i] = write(upload.data.vertices(), i);
         }
         if (upload.data.indices() != null) {
+            var listener = LucioraTelemetry.listener();
+            long started = listener == null ? 0 : System.nanoTime();
+            int bytes = upload.data.indices().remaining();
             if (slots[3] != null) {
                 slots[3].release();
             }
             slots[3] = write(upload.data.indices(), 3);
+            if (listener != null) {
+                listener.onTerrainIndices(bytes, 0, System.nanoTime() - started);
+            }
         }
         var vertex = slots[i];
         var index = upload.layer == ChunkSectionLayer.TRANSLUCENT ? slots[3] : null;
@@ -270,7 +277,7 @@ public final class GpuWorldScene {
         sourceSize = -1;
     }
 
-    /** Preserve the visible order of all translucent draws and one binding source per opaque layer. */
+    /** The full ID stream never depends on how many binding sources the frontend needs. */
     public ObjectArrayList<RenderSection> drawSections(ObjectArrayList<RenderSection> visible) {
         visibility(visible);
         return draws;
@@ -279,7 +286,8 @@ public final class GpuWorldScene {
     // Vanilla clears before changing the list, even when the replacement has the same size.
     // Mesh replacement, page migration and an epoch reset can also change a cached ID or buffer.
     private void visibility(List<RenderSection> visible) {
-        if (sourceSize == visible.size()) {
+        boolean ordered = WorldScene.orderedTerrain();
+        if (sourceSize == visible.size() && singleTranslucent == ordered) {
             return;
         }
         draws.clear();
@@ -293,6 +301,7 @@ public final class GpuWorldScene {
         }
         boolean solid = false;
         boolean cutout = false;
+        boolean translucent = false;
         for (int i = 0; i < visible.size(); i++) {
             var section = visible.get(i);
             if (!(section.getSectionMesh() instanceof SectionGeometry.Carrier carrier)) {
@@ -307,14 +316,16 @@ public final class GpuWorldScene {
             visibleFaces += geometry.drawableFaces();
             boolean hasSolid = entry.markVisible(ChunkSectionLayer.SOLID);
             boolean hasCutout = entry.markVisible(ChunkSectionLayer.CUTOUT);
-            boolean translucent = entry.markVisible(ChunkSectionLayer.TRANSLUCENT);
-            if (translucent || !solid && hasSolid || !cutout && hasCutout) {
+            boolean hasTranslucent = entry.markVisible(ChunkSectionLayer.TRANSLUCENT);
+            if (hasTranslucent && (!ordered || !translucent) || !solid && hasSolid || !cutout && hasCutout) {
                 draws.add(section);
                 solid |= hasSolid;
                 cutout |= hasCutout;
+                translucent |= hasTranslucent;
             }
         }
         sourceSize = visible.size();
+        singleTranslucent = ordered;
     }
 
     // A release can arrive between the upload drain and extraction. Remove it before sealing the visible ID set.
@@ -402,6 +413,9 @@ public final class GpuWorldScene {
                 }
                 VanillaTerrainAdapter.referenceLayers(geometry);
             }
+        }
+        if (singleTranslucent && draws.size() > 3) {
+            throw new IllegalStateException("More binding sources than managed terrain layers");
         }
         if (count != visibleIdsUsed) {
             throw new IllegalStateException("Stale visible terrain IDs");

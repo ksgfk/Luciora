@@ -565,11 +565,15 @@ bool TapeCompiler::Compile(
                 if (world || phase != 1 || raster) return false;
                 world = FrameArray<WorldRenderer>(memory, 1).data();
                 if (!world->Capture(memory, bytes, terrain, owner, shaders)) return false;
+                if (world->Ordered() && Pipeline->Translucency().Model != TransparencyModel::VanillaOrdered) {
+                    RADRAY_ERR_LOG("World pipeline rejected ordered terrain");
+                    return false;
+                }
                 break;
             case Opcode::Domain:
-                if (!raster || !Read(bytes, mark) || mark.Domain > 4 || mark.Reserved || (mark.Capabilities & ~4095u) || (mark.Layer > 2 && mark.Layer != 5 && mark.Layer != 6)) return false;
+                if (!raster || !Read(bytes, mark) || mark.Domain > 4 || mark.Reserved || (mark.Capabilities & ~4095u) || mark.Layer == 4 || mark.Layer > 7) return false;
                 if (!tiled && !rasterOps.empty() && !hasViewport) {
-                    if (auto* next = raster->ContinueDomain(memory, mark.Domain)) {
+                    if (auto* next = raster->ContinueDomain(memory, mark.Domain, mark.Layer != 0)) {
                         raster->Finish(memory, rasterOps);
                         ops.emplace_back(raster);
                         rasterOps.clear();
@@ -581,6 +585,10 @@ bool TapeCompiler::Compile(
             case Opcode::Draw: {
                 if (!raster) return false;
                 const auto before = rasterOps.size();
+                if ((mark.Layer & 3u) == 3 && (!world || phase != 1 || tiled || !world->Ordered())) {
+                    RADRAY_ERR_LOG("Ordered terrain anchor outside classic world pass");
+                    return false;
+                }
                 if (world && phase == 1 && mark.Layer && !tiled) {
                     if (!raster->AddManaged(memory, rasterOps, *world, mark, bytes, owner)) {
                         RADRAY_ERR_LOG("Invalid managed layer {}", mark.Layer);
@@ -689,6 +697,10 @@ bool TapeCompiler::Compile(
     _frame.Nodes = FreezeFrameArray(memory, nodes);
     _frame.Rigid = FreezeFrameArray(memory, rigid);
     _frame.Particles = FreezeFrameArray(memory, particles);
+    if (world && !world->Complete()) {
+        RADRAY_ERR_LOG("Missing translucent anchor for visible ordered terrain");
+        return false;
+    }
     if (world) _frame.Layers = world->Layers();
     return !raster && !mark.Opcode && !(phase == 1 && canvas.Colors) && queries == batch.query_count &&
            frame.Prepare(device) && timestamps.Prepare(device, _slot.GetQueue(), timestampTargets);

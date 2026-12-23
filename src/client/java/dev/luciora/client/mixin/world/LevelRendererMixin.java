@@ -8,7 +8,9 @@ import dev.luciora.client.world.DrawCapture;
 import dev.luciora.client.world.DrawPolicy;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.state.OptionsRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -21,6 +23,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(LevelRenderer.class)
 abstract class LevelRendererMixin {
     @Shadow @Final private GameRenderer gameRenderer;
+    @Shadow @Final private LevelRenderState levelRenderState;
+    @Shadow @Final private OptionsRenderState optionsRenderState;
     @Unique private boolean luciora$active;
 
     @Inject(method = "render", at = @At("HEAD"))
@@ -32,13 +36,13 @@ abstract class LevelRendererMixin {
     @Inject(method = "render", at = @At(value = "INVOKE",
             target = "Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder;execute(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder$Inspector;)V"))
     private void luciora$beforeGraph(CallbackInfo ci) {
-        WorldScene.extract();
+        WorldScene.extract(optionsRenderState, levelRenderState.renderWireframeTerrain);
     }
 
     @Inject(method = "extractSectionDrawGroups", require = 0, at = @At(value = "FIELD", ordinal = 0,
             target = "Lnet/minecraft/client/renderer/LevelRenderer;visibleSections:Lit/unimi/dsi/fastutil/objects/ObjectArrayList;"))
     private void luciora$world(CallbackInfoReturnable<Integer> ci) {
-        WorldScene.extract();
+        WorldScene.extract(optionsRenderState, levelRenderState.renderWireframeTerrain);
     }
 
     @Inject(method = "render", at = @At(value = "INVOKE",

@@ -51,6 +51,13 @@ const WorldFrameContext& WorldRenderer::Context() const noexcept { return _conte
 const luciora_world_view_desc& WorldRenderer::View() const noexcept { return _view; }
 std::span<const VisibleLayer> WorldRenderer::Layers() const noexcept { return _layers; }
 uint32_t WorldRenderer::DepthViews() const noexcept { return _views; }
+bool WorldRenderer::Ordered() const noexcept { return _ordered; }
+
+bool WorldRenderer::Complete() const noexcept {
+    return !_ordered || (_drawn & (1u << LUCIORA_TRANSLUCENT)) ||
+           std::ranges::none_of(_layers, [](const VisibleLayer& item) { return item.Layer->layer == LUCIORA_TRANSLUCENT; });
+}
+
 void WorldRenderer::RequireQuads(uint32_t count) noexcept { _maxQuads = std::max(_maxQuads, count); }
 radray::RDGBufferHandle WorldRenderer::Indices() const noexcept { return _indices; }
 
@@ -63,19 +70,25 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
         luciora_world_view_desc View;
         uint32_t Options;
         WorldFrameContext Context;
+        int64_t Now, Fade;
     } header{};
-    static_assert(sizeof(Header) == 368 && sizeof(Resource) == 16);
+    static_assert(sizeof(Header) == 384 && sizeof(Resource) == 16);
     if (bytes.size() < sizeof(header)) return false;
     std::memcpy(&header, bytes.data(), sizeof(header));
     const uint64_t extent = sizeof(header) + uint64_t(header.Resources) * sizeof(Resource) + header.Updated + header.Visible + header.Removed;
     if (((extent + 7) & ~uint64_t(7)) != bytes.size() || header.Updated % sizeof(luciora_terrain_section_desc) || header.Visible % 4 || header.Removed % 4 ||
-        (header.Options & 255) > 4 || (header.Options & ~511u)) return false;
+        (header.Options & 255) > 4 || (header.Options & ~1023u)) return false;
     _context = header.Context;
     if (!_context.Resolve(owner)) {
         RADRAY_ERR_LOG("Invalid world atlas, material table or takeover descriptor");
         return false;
     }
     _views = header.Options & 255;
+    _now = header.Now;
+    _fade = header.Fade;
+    _rgss = (header.Options & 256u) != 0;
+    _ordered = (header.Options & 512u) != 0;
+    if (_ordered && _context.Takeover != LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT) return false;
     _shaders = &shaders;
     _view = header.View;
     bytes = bytes.subspan(sizeof(header));
@@ -121,16 +134,19 @@ uint32_t WorldRenderer::ResourceIndex(uint64_t id) const noexcept {
 
 bool WorldRenderer::Terrain(std::pmr::memory_resource& memory, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner, const RasterPassTargets& targets, radray::Rect area, ManagedTerrain*& result) {
     const auto layer = (mark.Layer & 3u) - 1;
-    if (layer > 1 || (targets.Formats.size() != 1 &&
-                      !(targets.Formats.size() == 2 && targets.Formats[0] == radray::gpu::TextureFormat::RGBA16_FLOAT &&
-                        targets.Formats[1] == radray::gpu::TextureFormat::R8_UNORM))) return false;
-    if (_drawn & (1u << layer)) return true;
+    if (layer == LUCIORA_TRANSLUCENT && (!_ordered || targets.Stage ||
+                                         (targets.Formats.size() == 1 && targets.Formats[0] != radray::gpu::TextureFormat::RGBA8_UNORM))) return false;
+    if (layer >= LUCIORA_LAYER_COUNT || (targets.Formats.size() != 1 &&
+                                         !(targets.Formats.size() == 2 && targets.Formats[0] == radray::gpu::TextureFormat::RGBA16_FLOAT &&
+                                           targets.Formats[1] == radray::gpu::TextureFormat::R8_UNORM))) return false;
+    if (_drawn & (1u << layer)) return layer != LUCIORA_TRANSLUCENT;
     wire::Draw draw{};
-    if (!wire::ReadRasterHeader(bytes, draw)) return false;
+    if (!wire::ReadRasterHeader(bytes, draw) || draw.Kind != 3 || !draw.Count) return false;
     auto& pass = FrameArray<ManagedTerrain>(memory, 1).front();
     pass._params.ExtendedColor = (mark.Layer & 4u) != 0;
     pass._area = area;
     pass._targets = &targets;
+    const std::array routes{mark.Sky, mark.Clouds, mark.CloudsDepth, mark.Water};
     for (uint32_t i = 0; i < draw.Bindings; ++i) {
         wire::Binding b{};
         std::memcpy(&b, bytes.data() + sizeof(draw) + i * sizeof(b), sizeof(b));
@@ -138,15 +154,26 @@ bool WorldRenderer::Terrain(std::pmr::memory_resource& memory, const WorldDraw& 
         const uint32_t route = (b.Routing << 16) | b.Slot;
         auto* image = route == mark.Atlas ? &pass._atlas : route == mark.Light ? &pass._light
                                                                                : nullptr;
+        for (size_t j = 0; j < routes.size(); ++j) {
+            if (routes[j] != UINT32_MAX && route == routes[j]) image = &pass._background[j];
+        }
         if (!image) continue;
+        if (image->Texture) return false;
         image->Binding = b;
         image->Texture = ResolveHandle(owner, reinterpret_cast<luciora_gpu_texture*>(b.Resource));
     }
     if (!pass._atlas.Texture || !pass._light.Texture) return false;
+    for (size_t j = 0; j < routes.size(); ++j) {
+        if (routes[j] == UINT32_MAX) continue;
+        if (!pass._background[j].Texture) return false;
+        pass._params.Features |= 1u << j;
+    }
+    if ((mark.Clouds == UINT32_MAX) != (mark.CloudsDepth == UINT32_MAX) ||
+        (mark.Clouds != UINT32_MAX && mark.Sky == UINT32_MAX)) return false;
     _drawn |= 1u << layer;
     if (!pass.Create(memory, *this, layer)) return false;
-    if (pass._args.empty()) return true;
-    pass._extra = FrameArray<ManagedTerrain>(memory, _views);
+    if (pass._args.empty()) return layer != LUCIORA_TRANSLUCENT;
+    if (layer != LUCIORA_TRANSLUCENT) pass._extra = FrameArray<ManagedTerrain>(memory, _views);
     uint32_t rotation = 0;
     for (auto& depth : pass._extra) {
         depth._area = area;
@@ -169,12 +196,12 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
     std::copy_n(view.fog_color, 4, _params.Color);
     std::copy_n(view.fog_distances, 4, _params.Fog);
     _cutout = layer == LUCIORA_CUTOUT;
-    _params.Cutoff = _cutout ? 0.5f : 0.0f;
-    {
-        _params.Pixel[0] = 1.0f / float(_atlas.Texture->Desc.Width);
-        _params.Pixel[1] = 1.0f / float(_atlas.Texture->Desc.Height);
-        for (int i = 0; i < 2; ++i) _params.Shrink[i] = 1.0f / 32768.0f - _params.Pixel[i] / 256.0f;
-    }
+    _translucent = layer == LUCIORA_TRANSLUCENT;
+    _params.Cutoff = _translucent ? 0.1f : _cutout ? 0.5f
+                                                   : 0.0f;
+    _params.UseRgss = world._rgss;
+    _params.Pixel[0] = 1.0f / float(_atlas.Texture->Desc.Width);
+    _params.Pixel[1] = 1.0f / float(_atlas.Texture->Desc.Height);
     struct Entry {
         const VisibleLayer* Item;
         uint32_t Group;
@@ -186,15 +213,33 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
     std::pmr::vector<Batch> batches(&memory);
     const size_t width = world._resources.size() + 1;
     auto groups = FrameArray<uint32_t>(memory, width);
-    for (const auto& item : world._layers) {
+    for (size_t i = 0; i < world._layers.size(); ++i) {
+        const auto& item = world._layers[_translucent ? world._layers.size() - 1 - i : i];
         const auto& desc = *item.Layer;
         if (desc.layer != layer) continue;
 
         const auto arenaId = world.ResourceIndex(desc.heap_resource_id);
         auto* arena = arenaId ? world._resources[arenaId - 1].Buffer : nullptr;
-        if (!arena || !BufferContainsRange(*arena, desc.byte_offset, desc.byte_size) || desc.index_resource_id) return false;
+        if (!arena || !(arena->Usage & LUCIORA_GPU_BUFFER_TEXEL) || !BufferContainsRange(*arena, desc.byte_offset, desc.byte_size)) return false;
         auto& id = groups[arenaId];
-        if (!id) {
+        if (_translucent) {
+            const auto indexId = world.ResourceIndex(desc.index_resource_id);
+            auto* index = indexId ? world._resources[indexId - 1].Buffer : nullptr;
+            if (!index || !(index->Usage & LUCIORA_GPU_BUFFER_INDEX) || desc.index_count != desc.face_count * 6 ||
+                !BufferContainsRange(*index, desc.index_byte_offset, desc.index_byte_size)) return false;
+            const auto stride = desc.index_byte_size / desc.index_count;
+            if ((stride != 2 && stride != 4) || desc.index_byte_size % desc.index_count || desc.index_byte_offset % stride) return false;
+            // Reverse both vanilla group and draw order. Never join nonadjacent runs, even on the same page.
+            if (batches.empty() || batches.back().Arena != arena || batches.back().IndexArena != index || batches.back().IndexStride != stride) {
+                auto& batch = batches.emplace_back();
+                batch.Arena = arena;
+                batch.IndexArena = index;
+                batch.IndexStride = uint32_t(stride);
+            }
+            id = uint32_t(batches.size());
+        } else if (desc.index_resource_id) {
+            return false;
+        } else if (!id) {
             batches.emplace_back().Arena = arena;
             id = uint32_t(batches.size());
         }
@@ -212,7 +257,7 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
         group.Count = 0;
     }
     auto sorted = Scratch<Entry>(memory, n);
-    if (world._views) {
+    if (!_translucent && world._views) {
         _ranges = Scratch<Range>(memory, n);
         _bounds = Scratch<FrustumBlock>(memory, (n + FrustumBlock::Width - 1) / FrustumBlock::Width);
         _bounds.back() = {};
@@ -222,7 +267,7 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
         auto& group = _batches[entry.Group];
         sorted[group.First + group.Count++] = entry;
     }
-    const size_t capacity = n * LUCIORA_BUCKET_COUNT;
+    const size_t capacity = _translucent ? n : n * LUCIORA_BUCKET_COUNT;
     auto args = Scratch<TerrainArgument>(memory, capacity);
     auto headers = Scratch<TerrainHeader>(memory, capacity);
     uint32_t count = 0;
@@ -236,7 +281,7 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
             auto* item = entry.Item;
             std::array<TerrainArgument, LUCIORA_BUCKET_COUNT> temp;
             const auto length = VisibleScene::Emit(*item, count, temp);
-            if (count + length > capacity) return false;
+            if (count + length > capacity || (_translucent && length != 1)) return false;
             if (!_ranges.empty()) {
                 auto& block = _bounds[row / FrustumBlock::Width];
                 const auto lane = row % FrustumBlock::Width;
@@ -252,6 +297,7 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
             for (size_t j = 0; j < length; ++j) {
                 args[count] = temp[j];
                 if (!VisibleScene::Subdraw(*item, temp[j].BaseVertex, headers[count])) return false;
+                headers[count].Visibility = VisibleScene::Visibility(item->Section->fade_start_ms, world._now, world._fade);
                 ++count;
             }
         }
@@ -259,7 +305,7 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
     }
     _headers = headers.first(count);
     _args = args.first(count);
-    if (count) world._maxQuads = std::max(world._maxQuads, maxQuads);
+    if (!_translucent && count) world._maxQuads = std::max(world._maxQuads, maxQuads);
     _planNs = Elapsed(start);
     return true;
 }
@@ -314,9 +360,12 @@ void ManagedTerrain::Measure(luciora_gpu_frame_metrics& metrics) const {
         metrics.terrain_plan_ns += _planNs;
         metrics.terrain_record_ns += _recordNs;
         metrics.terrain_records += records;
-        auto& indices = _cutout ? metrics.cutout_indices : metrics.solid_indices;
+        auto& indices = _translucent ? metrics.translucent_indices : _cutout ? metrics.cutout_indices
+                                                                             : metrics.solid_indices;
         for (const auto& arg : _args) indices += arg.Count;
-        (_cutout ? metrics.cutout_records : metrics.solid_records) += records;
+        (_translucent ? metrics.translucent_records : _cutout ? metrics.cutout_records
+                                                              : metrics.solid_records) += records;
+        if (_translucent) metrics.translucent_calls += _batches.size();
         for (const auto& group : _batches) metrics.terrain_calls += group.Count != 0;
     }
     metrics.terrain_upload_bytes += _args.size_bytes() + _headers.size_bytes();
@@ -330,7 +379,10 @@ void ManagedTerrain::Upload(radray::RDGBuilder& graph) {
     if (_depth) return;
     _instances = graph.CreateDynamicBuffer({.MaxSize = _headers.size_bytes(), .Usage = radray::gpu::BufferUse::Vertex},
                                            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_headers)));
-    for (auto& batch : _batches) batch.Data = ImportBuffer(*batch.Arena, graph);
+    for (auto& batch : _batches) {
+        batch.Data = ImportBuffer(*batch.Arena, graph);
+        if (batch.IndexArena) batch.Indices = ImportBuffer(*batch.IndexArena, graph);
+    }
 }
 
 bool WorldRenderer::ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device& device, radray::IntrusivePtr<radray::GpuBuffer>& resident, uint64_t& uploaded) {
@@ -381,6 +433,8 @@ bool WorldRenderer::SetupGraph(radray::RDGBuilder& graph, ManagedTerrain& terrai
 void ManagedTerrain::Import(radray::RDGBuilder&, FrameTextureImports& imports) {
     _atlas.Handle = imports.ImportSample(*_atlas.Texture);
     _light.Handle = imports.ImportSample(*_light.Texture);
+    for (auto& image : _background)
+        if (image.Texture) image.Handle = imports.ImportSample(*image.Texture);
 }
 
 template <class Builder>
@@ -389,14 +443,17 @@ void ManagedTerrain::Declare(Builder& pass) const {
     pass.ReadBuffer(_constants, BufferSyncState::CBuffer());
     pass.ReadBuffer(_instances, BufferSyncState::Vertex());
     pass.ReadBuffer(_arguments, BufferSyncState::Indirect());
-    pass.ReadBuffer(_world->_indices, BufferSyncState::Index());
+    if (!_translucent) pass.ReadBuffer(_world->_indices, BufferSyncState::Index());
     for (size_t i = 0; i < _batches.size(); ++i) {
         const auto& batch = _batches[i];
         pass.ReadBuffer(batch.Data, BufferSyncState::ShaderRead());
+        if (_translucent) pass.ReadBuffer(batch.Indices, BufferSyncState::Index());
     }
     if (!_depth) {
         pass.ReadTexture(_atlas.Handle);
         pass.ReadTexture(_light.Handle);
+        for (const auto& image : _background)
+            if (image.Texture) pass.ReadTexture(image.Handle);
     }
 }
 template void ManagedTerrain::Declare(radray::RDGRasterPassBuilder&) const;
@@ -434,8 +491,10 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
     using radray::gpu::VertexStepMode;
     auto& library = *_world->_shaders;
     auto* builtin = library.Builtin("luciora:terrain");
-    const auto name = _depth ? "luciora:packed_depth" : _targets->Formats.size() == 2 ? (_cutout ? "luciora:packed_cutout_hdr" : "luciora:packed_hdr")
-                                                                                      : (_cutout ? "luciora:packed_cutout" : "luciora:packed");
+    const bool hdr = _targets->Formats.size() == 2;
+    const auto name = _depth ? "luciora:packed_depth" : _translucent ? (hdr ? "luciora:packed_translucent_hdr" : "luciora:packed_translucent")
+                                                    : _cutout        ? (hdr ? "luciora:packed_cutout_hdr" : "luciora:packed_cutout")
+                                                                     : (hdr ? "luciora:packed_hdr" : "luciora:packed");
     const auto* pass = builtin ? builtin->Find(name, 0) : nullptr;
     if (!pass) return false;
     static const bool announced = []() {
@@ -453,6 +512,13 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
     key.Primitive.Cull = radray::gpu::CullMode::Back;
     if (!_depth)
         for (auto format : _targets->Formats) key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(format));
+    if (_translucent) {
+        using radray::gpu::BlendFactor;
+        using radray::gpu::BlendOperation;
+        key.ColorTargets[0].Blend = radray::gpu::BlendState{
+            {BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha, BlendOperation::Add},
+            {BlendFactor::One, BlendFactor::OneMinusSrcAlpha, BlendOperation::Add}};
+    }
     key.DepthStencil = radray::gpu::DepthStencilState{.Format = depth, .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
     key.DepthStencil->DepthTestEnable = true;
     key.DepthStencil->DepthWriteEnable = true;
@@ -470,7 +536,7 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
         return false;
     }
     _instanceView = {kSlot, FrameVertexView(ctx.ResolveBuffer(_instances))};
-    _indexView = FrameIndexView(ctx.ResolveBuffer(_world->_indices));
+    if (!_translucent) _indexView = FrameIndexView(ctx.ResolveBuffer(_world->_indices));
     _indirect = ctx.ResolveBuffer(_arguments);
     const auto& asset = *pass->Shader;
     auto id = [&](const char* binding) { return asset.FindBinding(binding)->Reference.BindingId; };
@@ -491,12 +557,24 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
             return true;
         };
         if (!image(_atlas, "Atlas", "AtlasSampler") || !image(_light, "Lightmap", "LightSampler")) return false;
+        constexpr const char* kNames[] = {"Sky", "Clouds", "CloudsDepth", "WaterMask"};
+        for (size_t i = 0; i < _background.size(); ++i) {
+            const auto& input = _background[i].Texture ? _background[i] : _atlas;
+            auto* view = GetSamplingView(ctx, *input.Texture, input.Handle, input.Binding.Sampling);
+            if (!view) return false;
+            frame.push_back({id(kNames[i]), 0, view});
+        }
     }
     EnsureOrderedBindings(frame);
     _view = ctx.GetSlot().AcquireParameterSet(globals, frame).Get();
     if (!_view) return false;
     auto& data = groups.Group(1);
     for (auto& batch : _batches) {
+        if (_translucent) {
+            const auto index = ctx.ResolveBuffer(batch.Indices);
+            if (index.Offset > UINT32_MAX) return false;
+            batch.IndexView = {index.Buffer.Get(), uint32_t(index.Offset), batch.IndexStride};
+        }
         auto slice = ctx.ResolveBuffer(batch.Data);
         data.clear();
         data.push_back({id("Heap"), 0, radray::gpu::ShaderBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size & ~uint64_t(3)}, 0}});
@@ -512,7 +590,7 @@ bool ManagedTerrain::Record(radray::gpu::GraphicsCommandEncoder& enc) const noex
     const auto start = Clock::now();
     enc.BindGraphicsPipelineState(_pso);
     enc.BindShaderParameterSet(0, _view);
-    enc.BindIndexBuffer(_indexView);
+    if (!_translucent) enc.BindIndexBuffer(_indexView);
     enc.BindVertexBuffers({&_instanceView, 1});
     radray::gpu::ShaderParameterSet* boundSet = nullptr;
     for (const auto& batch : _batches) {
@@ -521,6 +599,7 @@ bool ManagedTerrain::Record(radray::gpu::GraphicsCommandEncoder& enc) const noex
             boundSet = batch.Set;
             enc.BindShaderParameterSet(1, boundSet);
         }
+        if (_translucent) enc.BindIndexBuffer(batch.IndexView);
         enc.DrawIndexedIndirect(_indirect.Buffer.Get(), _indirect.Offset + uint64_t(batch.First) * sizeof(TerrainArgument), batch.Count);
     }
     _recordNs = Elapsed(start);

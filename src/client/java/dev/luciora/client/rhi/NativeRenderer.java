@@ -188,7 +188,7 @@ public final class NativeRenderer implements AutoCloseable {
     private final List<NativeBuffer> writableBuffers = new ArrayList<>();
     private final Arena scratch = Arena.ofConfined();
     private final MemorySegment waitResult = scratch.allocate(NativeBindings.WAIT_BYTES, 8), batchDesc = scratch.allocate(NativeBindings.BATCH_BYTES, 8), submitResult = scratch.allocate(NativeBindings.SUBMIT_BYTES, 8);
-    public static final int TELEMETRY_HEADER_BYTES = 336, GPU_PASS_BYTES = 48, GPU_PASS_CAPACITY = 96;
+    public static final int TELEMETRY_HEADER_BYTES = 360, GPU_PASS_BYTES = 48, GPU_PASS_CAPACITY = 96;
     public static final int TELEMETRY_BYTES = TELEMETRY_HEADER_BYTES + GPU_PASS_BYTES * GPU_PASS_CAPACITY;
     private static final int TELEMETRY_CAPACITY = 32;
     private final MemorySegment telemetryCount = scratch.allocate(JAVA_INT);
@@ -241,6 +241,11 @@ public final class NativeRenderer implements AutoCloseable {
     }
     private NativeSurface attachedSurface;
     private String worldPipeline = "luciora:vanilla";
+    public enum TransparencyModel {
+        PASSTHROUGH, VANILLA_ORDERED, PHYSICAL
+    }
+
+    private TransparencyModel transparency = TransparencyModel.PASSTHROUGH;
     private boolean linearCanvas;
 
     private NativeRenderer(NativeRuntime owner, NativeBindings bindings) {
@@ -316,6 +321,10 @@ public final class NativeRenderer implements AutoCloseable {
         return worldPipeline;
     }
 
+    public TransparencyModel worldTransparencyModel() {
+        return transparency;
+    }
+
     public boolean linearCanvas() {
         return linearCanvas;
     }
@@ -325,8 +334,13 @@ public final class NativeRenderer implements AutoCloseable {
         if (id.indexOf('\0') >= 0)
             throw new IllegalArgumentException("Embedded NUL in renderer ID");
         try (var arena = Arena.ofConfined()) {
-            var mode = arena.allocate(JAVA_INT);
+            var mode = arena.allocate(JAVA_INT, 2);
             NativeBindings.call(bindings.setActiveWorldRenderer, "select world renderer", handle, arena.allocateFrom(id), mode);
+            transparency = switch (mode.get(JAVA_INT, 4)) {
+                case 1 -> TransparencyModel.VANILLA_ORDERED;
+                case 2 -> TransparencyModel.PHYSICAL;
+                default -> TransparencyModel.PASSTHROUGH;
+            };
             linearCanvas = mode.get(JAVA_INT, 0) == 1;
             worldPipeline = id;
         }

@@ -14,6 +14,12 @@ public record SceneTelemetry(long frame, long epoch, long accepted, long errors,
                              int pbrAtlasFlags, long normalAtlas, long specularAtlas, int residentSections) {
     public static final boolean VERIFY = Boolean.getBoolean("luciora.verify");
 
+    /** Render-thread control at a frame boundary. */
+    public interface PipelineControl {
+        String worldPipeline();
+        void setActiveWorldRenderer(String id);
+    }
+
     public interface Materials {
         List<SurfaceMaterial> entries();
         int block(int stateId);

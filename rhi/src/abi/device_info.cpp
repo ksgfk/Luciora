@@ -35,6 +35,7 @@ void QueryDeviceInfo(radray::gpu::Device& device, radray::gpu::CommandQueue& que
     info.max_draw_indirect_count = caps.Limits.MaxDrawIndirectCount;
     info.host_coherent_atom_size = std::max<uint64_t>(1, caps.Limits.HostCoherentAtomSize);
     info.flags = LUCIORA_GPU_DEVICE_PERSISTENT_MAPPING;
+    if (info.backend == LUCIORA_GPU_BACKEND_D3D12) info.flags |= LUCIORA_GPU_DEVICE_WIREFRAME;
     if (device.GetExtension<radray::gpu::LowLatencyExtension>()) info.flags |= LUCIORA_GPU_DEVICE_LOW_LATENCY;
     if (caps.Features.NarrowQuadrilateralLines) info.flags |= LUCIORA_GPU_DEVICE_NARROW_QUADRILATERAL_LINES;
     if (caps.Features.IndirectDraw) info.flags |= LUCIORA_GPU_DEVICE_INDIRECT_DRAW;

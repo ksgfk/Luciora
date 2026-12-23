@@ -29,6 +29,9 @@ public final class LucioraTelemetry {
         default void onTerrainWrite(long elapsedNs) {
         }
 
+        default void onTerrainIndices(long indexBytes, long orderBytes, long elapsedNs) {
+        }
+
         default void onTerrainReleased(long bytes, long elapsedNs, boolean closedArena) {
         }
 

@@ -60,7 +60,7 @@ python -B tools/dependencies.py install --config Release
 | 键 | 默认值 | 可选值 | JVM 属性 |
 | --- | --- | --- | --- |
 | backend | mojang | mojang、d3d12、vulkan | luciora.rhi |
-| worldPipeline | luciora:vanilla | luciora:vanilla、luciora:modern | luciora.world.pipeline |
+| worldPipeline | luciora:vanilla | luciora:vanilla、luciora:modern、luciora:passthrough | luciora.world.pipeline |
 | managedWorld | true | 布尔，仅自定义后端生效 | luciora.world.managed |
 | materialLut | full | full、gcd | luciora.materialLut |
 | pbrFormat | labpbr | labpbr、oldpbr | luciora.pbr.format |
@@ -71,7 +71,7 @@ python -B tools/dependencies.py install --config Release
 
 ## 场景契约
 
-[场景 ABI v11](native/include/luciora/bridge.h) 与 [GPU ABI 76](rhi/include/luciora/gpu.h) 分别管理场景校验和设备提交。资源 ID 为单调分配的 64 位非零整数，容量在注册后固定。区段更新时核对范围，每帧复查存活。索引重排期间保留顶点与区段 ID，顶点释放时移除对应层。拒帧保留前一成功帧，查询立即反映累计错误。每个世界纪元从空表开始。
+[场景 ABI v11](native/include/luciora/bridge.h) 与 [GPU ABI 77](rhi/include/luciora/gpu.h) 分别管理场景校验和设备提交。资源 ID 为单调分配的 64 位非零整数，容量在注册后固定。区段更新时核对范围，每帧复查存活。索引重排期间保留顶点与区段 ID，顶点释放时移除对应层。拒帧保留前一成功帧，查询立即反映累计错误。每个世界纪元从空表开始。
 
 帧、地形、区段、层描述符分别占 472、136、464、136 字节。原版面头携带材质、PBR 标志和四角 AO。SOLID 和 CUTOUT 按 +X、−X、+Y、−Y、+Z、−Z、其他七个方向分桶，半透明层保留原版排序索引。世界结束后提交地形上传，手持域结束后提交场景。
 
@@ -79,11 +79,11 @@ python -B tools/dependencies.py install --config Release
 | --- | --- |
 | L1 | 保留完整原版缓冲和列表。逐条核对工厂对象、着色器依赖、顶点布局与光栅状态。 |
 | L2 | 首帧及重载首帧先观测。已确认可接管的实体层和裁剪层保留首个有效绘制以取得原绑定。第三方调度注入或未知地形管线会否决省略。 |
-| L3 | 进入世界或重载时授予，发现冲突时撤销。所有已上传区段进入按层隔离的分页缓冲。构网线程准备暂存数据，渲染线程通过命令带上传，原版回调完成网格发布。可见集和常驻几何稳定后，原版仅遍历透明区段及受管层绑定所需的区段。 |
+| L3 | 进入世界或重载时授予，发现冲突时撤销。所有已上传区段进入按层隔离的分页缓冲。构网线程准备暂存数据，渲染线程通过命令带上传，原版回调完成网格发布。可见集和常驻几何稳定后，经典半透明的管线和绑定满足当帧检查时，每层仅保留首个有有效切片的区段作为绑定来源。切换 OIT、线框或透明直通模式时，原版当帧恢复完整的半透明列表。 |
 
 运行时用 `/luciora status` 查看后端、管线、画布、地形提供器、域能力、注册耗时和否决证据。完整 Fabric API 可在构网扩展与只读返回观察器满足字节码契约时进入 L3。调度与缓冲所有权类仍排除全部外部注入。地形核心方法被改写、构网写入未经跟踪或校验不可用时，停用 L3 和 L2。运行中注册不兼容管线会立即阻止后续准备省略，在下一帧前重建原版调度器。
 
-L3 通过区段增量维护 360° 常驻几何。主视图的 `visible_section_ids` 沿用原版 `LevelRenderer.visibleSections()` 经视锥和洞穴遮挡筛选后的顺序，仅提交可见区段引用的缓冲页。转身本身无需重新上传已驻留几何。受管 SOLID 和 CUTOUT 在 CPU 上合并同一区段内相邻的可见朝向范围，每层每个非空页按原版相对顺序提交一次 `DrawIndexedIndirect`。公共层已移除 `World.Cull` 和固定距离分桶，额外剔除策略由具体 `WorldPipeline` 决定。
+L3 通过区段增量维护 360° 常驻几何。主视图的 `visible_section_ids` 沿用原版 `LevelRenderer.visibleSections()` 经视锥和洞穴遮挡筛选后的顺序，仅提交可见区段引用的缓冲页。转身本身无需重新上传已驻留几何。受管 SOLID 和 CUTOUT 在 CPU 上合并同一区段内相邻的可见朝向范围，每层每个非空页按原版相对顺序提交一次 `DrawIndexedIndirect`。经典半透明按可见列表逆序提交，只有相邻的顶点页、索引页与索引位宽均相同才会合批。顶点页和索引页默认分别为 64 MiB 和 16 MiB。`luciora:passthrough` 使用原版 LDR 画布及完整半透明回放，保留不透明层接管。公共层已移除 `World.Cull` 和固定距离分桶，额外剔除策略由具体 `WorldPipeline` 决定。
 
 外部地形通过 `ExternalRhiProvider` 提交零驻留区段和完整图集。进入世界图之前确认 PRE_WORLD 上传相位。Sodium 只在 Luciora 后端选择 `VK_INDIRECT`，原始间接绘制直接执行。资源包改写地形 GLSL 后保留 D3D12 绘制基址。可识别的 Fabric 顶点颜色扩展仅在源码摘要一致时允许等价的受管着色器。
 
@@ -201,6 +201,8 @@ Harness 在原版分配锁内独立查询地形切片，或在外部地形下核
 
 用 `python -B tools/scene_gate.py --stage build/rhi/windows-x64-clangcl/Release/host/bin --backend d3d12 --source vanilla --managed --pipeline modern --name modern-d3d12` 检查完整 Fabric API 的 L3。替换 `--pipeline vanilla`、`--backend vulkan` 或 `--source sodium` 可覆盖其他组合。`--exclusive` 可另外验证精简后的原版类路径。`--lut gcd` 切换实验网格。`--single native --depth 2` 在原版现代管线中进一步要求实录刚体深度。
 
+同一条原版场景命令加 `--translucency` 可对比经典与 OIT 各 18 对截图。第 5 阶段在多层染色玻璃之间放置水池和船，第 7 阶段从海岸观察远景水面和天空。经典模式下，测试驱动在连续帧切换 OIT、线框和 `luciora:passthrough`，按首遍间接绘制的记录数检查单锚点及完整回放，要求场景纪元保持不变。
+
 冲突夹具在同一命令中增加 `--single native --conflict <用例>` 并使用独立的 `--name`。使用完整 Fabric API 和现代管线。除 `sodium-source` 使用 `--source sodium` 外，其他用例使用 `--source vanilla`。
 
 | 用例 | 验证内容 |
@@ -211,6 +213,8 @@ Harness 在原版分配锁内独立查询地形切片，或在外部地形下核
 | `rtt`、`invert`、`blend` | 私有 R8 读回、高亮 GUI 反色读回、世界中段特殊混合触发整帧 LDR 回退 |
 
 用 `python -B tools/rhi_audit.py --stage build/rhi/windows-x64-clangcl/Release/host/bin --rounds 2 --source vanilla --modes vanilla-d3d12 modern-d3d12` 在完整 Fabric API 下正反序配对。额外深度视角使用 `--modes modern-d3d12 --depth 4`。传统旁路对照保留 `m1-d3d12` 与 `m2-d3d12`。
+
+原版管线的 `terrain-flight.json` 记录飞行中段 15–30 秒的帧率、CPU、GPU、半透明批次及命令带回池结果。`translucentMdiPerBatch` 按已回收的 GPU 批次统计。索引与顺序表的上传字节数、渲染线程处理时间按窗口累计。绘制次数分桶使用全程飞行中未发生区段构建的帧。空闲命令带最多保留 1,024 个待复核零基绘制槽，额外容量在回池时释放，堆外流仍受 16 MiB 总上限约束。
 
 只测地形重建时加 `--rebuild-only`，按下方 Tideworn 预设原地跑图，确认排空后跳过静止和飞行。每轮 `verified.json` 的 `burst` 记录重建墙钟时间 `rebuildWallMs` 和主线程累计上传时间 `uploadMs`。L3 另计暂存分配与复制（`stageReserveNs`、`stageCopyNs`）、发布与消费等待调度锁（`publishWaitNs`、`drainWaitNs`）、驻留写入（`residentWriteNs`）和暂存释放（`stageReleaseNs`）。生产者耗时跨线程累加，不能与主线程耗时相加推算墙钟时间。用 `stagePooled / stageCount` 查看命中率，`stagePoolBytes` 为纪元内已分配的池容量，`stagePeakBytes` 和 `stageLiveBytes` 分别是窗口峰值和结束时尚未归还的数据字节数，`arenaCloses` 统计窗口内共享 Arena 的关闭次数。
 

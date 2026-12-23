@@ -59,12 +59,13 @@ void TerrainVertex(const Intrinsics& r, bool depth, bool d3d) {
     r.Output(3u, 0u, 1.f + (r.Input(1u, 0u) - 1.f) * lc::saturate((distance - 16.f) / 16.f));
 }
 void TerrainPixel(const Intrinsics& r, bool cutout, bool linear) {
-    std::array<Float, 2> coord, dx, dy, fog;
+    std::array<Float, 2> coord, dx, dy, fog, footprint;
     for (uint32_t k = 0; k < 2; k++) {
         auto uv = r.Input(1u, k), pixel = r.Uniform(48 + k);
         dx[k] = r.Ddx(uv);
         dy[k] = r.Ddy(uv);
         auto size = lc::max(lc::sqrt(dx[k] * dx[k] + dy[k] * dy[k]), 1e-12f);
+        footprint[k] = size;
         auto texel = uv / pixel;
         auto center = lc::round(texel) - 0.5f;
         auto delta = lc::saturate((texel - center - 0.5f) * pixel / size + 0.5f);
@@ -74,12 +75,61 @@ void TerrainPixel(const Intrinsics& r, bool cutout, bool linear) {
     }
     Four color;
     auto albedo = r.SampleGradTex2D(1u, 2u, coord[0], coord[1], dx[0], dx[1], dy[0], dy[1]);
-    for (uint32_t k = 0; k < 4; k++) color[k] = r.Channel(albedo, k) * r.Input(0u, k);
+    for (uint32_t k = 0; k < 4; ++k) color[k] = r.Channel(albedo, k);
+    auto smooth = [](Real t) {
+        auto x = lc::saturate(t);
+        return x * x * (3.f - 2.f * x);
+    };
+    lc::if_(r.Constant(51u) == 1u, [&] {
+        auto pixel = lc::min(r.Uniform(48), r.Uniform(49));
+        auto blend = smooth(lc::max(footprint[0], footprint[1]) / pixel - 1.f);
+        auto du = lc::sqrt(dx[0] * dx[0] + dx[1] * dx[1]);
+        auto dv = lc::sqrt(dy[0] * dy[0] + dy[1] * dy[1]);
+        auto level = lc::log2(lc::max(1.f, lc::sqrt(du * dv) / pixel));
+        auto low = lc::floor(level);
+        constexpr float kOffsets[][2] = {{.125f, .375f}, {-.125f, -.375f}, {.375f, -.125f}, {-.375f, .125f}};
+        Four sum;
+        for (auto& channel : sum) channel = 0.f;
+        for (const auto& offset : kOffsets) {
+            auto u = r.Input(1u, 0u) + offset[0] * r.Uniform(48);
+            auto v = r.Input(1u, 1u) + offset[1] * r.Uniform(49);
+            auto a = r.SampleLevelTex2D(1u, 2u, u, v, low);
+            auto b = r.SampleLevelTex2D(1u, 2u, u, v, low + 1.f);
+            for (uint32_t k = 0; k < 4; ++k) sum[k] += lc::lerp(r.Channel(a, k), r.Channel(b, k), level - low);
+        }
+        for (uint32_t k = 0; k < 4; ++k) color[k] = lc::lerp(color[k], sum[k] * .25f, blend);
+    });
+    for (uint32_t k = 0; k < 4; ++k) color[k] *= r.Input(0u, k);
     if (cutout) r.DiscardIf(color[3] < r.Uniform(35));
-    auto weight = (1.f - lc::max(fog[0], fog[1])) * r.Input(3u, 0u);
+    auto features = r.Constant(50u);
+    auto x = lc::cast<int>(r.Input(FragCoord, 0u));
+    auto y = lc::cast<int>(r.Input(FragCoord, 1u));
+    auto z = r.Input(FragCoord, 2u);
+    lc::if_((features & 8u) != 0u, [&] {
+        r.DiscardIf(z <= r.Channel(r.LoadTex2D(8u, x, y), 0u));
+    });
+    auto visibility = r.Input(3u, 0u);
+    auto fogValue = lc::max(fog[0], fog[1]);
+    auto backgroundFog = lc::max(smooth((fog[0] - .9f) * 10.f), fog[1]);
+    std::array<Float, 3> background;
+    for (uint32_t k = 0; k < 3; ++k) background[k] = r.Uniform(40 + k);
+    lc::if_(((features & 1u) != 0u) & ((backgroundFog > 0.f) | (visibility < 1.f)), [&] {
+        auto sky = r.LoadTex2D(5u, x, y);
+        for (uint32_t k = 0; k < 3; ++k) background[k] = r.Channel(sky, k);
+        lc::if_((features & 6u) == 6u, [&] {
+            auto clouds = r.LoadTex2D(6u, x, y);
+            auto alpha = r.Channel(clouds, 3u);
+            auto depth = r.Channel(r.LoadTex2D(7u, x, y), 0u);
+            auto behind = lc::select(0.f, alpha, z >= depth);
+            for (uint32_t k = 0; k < 3; ++k) {
+                auto straight = r.Channel(clouds, k) / lc::select(1.f, alpha, alpha > 0.f);
+                background[k] = lc::lerp(background[k], straight, behind);
+            }
+        });
+    });
     for (uint32_t k = 0; k < 3; k++) {
-        auto base = r.Uniform(40 + k);
-        auto value = base + (color[k] - base) * weight;
+        auto target = lc::lerp(r.Uniform(40 + k), background[k], backgroundFog);
+        auto value = lc::lerp(background[k], lc::lerp(color[k], target, fogValue), visibility);
         if (linear)
             r.Output(0u, k, lc::select(lc::pow((lc::max(value, 0.f) + 0.055f) / 1.055f, 2.4f), value / 12.92f, value <= 0.04045f));
         else
@@ -98,9 +148,10 @@ void AddTerrainShaders(std::vector<Builtin>& result, bool d3d) {
         ps.Pixel = true;
         if (pass != 2) {
             ps.Inputs = varyings;
+            ps.Inputs.push_back({FragCoord, 4});
             ps.Outputs = {{0, 4}};
             if (pass > 2) ps.Outputs.push_back({1, 1});
-            ps.Resources = {view, {"Atlas", Resource::Texture, 0, 1}, {"AtlasSampler", Resource::Sampler, 0, 2}};
+            ps.Resources = {view, {"Atlas", Resource::Texture, 0, 1}, {"AtlasSampler", Resource::Sampler, 0, 2}, {"Sky", Resource::Texture, 0, 5}, {"Clouds", Resource::Texture, 0, 6}, {"CloudsDepth", Resource::Texture, 0, 7}, {"WaterMask", Resource::Texture, 0, 8}};
         }
         pixels[pass] = CompileStage(ps, d3d, [&](const Intrinsics& r) {if(pass!=2)TerrainPixel(r,pass==1 || pass==4,pass>2); });
     }
@@ -133,6 +184,8 @@ void AddTerrainShaders(std::vector<Builtin>& result, bool d3d) {
                 result.push_back({"luciora:terrain", mode + "_cutout", vertex, pixels[1]});
                 result.push_back({"luciora:terrain", mode + "_hdr", vertex, pixels[3]});
                 result.push_back({"luciora:terrain", mode + "_cutout_hdr", vertex, pixels[4]});
+                result.push_back({"luciora:terrain", mode + "_translucent", vertex, pixels[1]});
+                result.push_back({"luciora:terrain", mode + "_translucent_hdr", vertex, pixels[4]});
             }
         }
     }

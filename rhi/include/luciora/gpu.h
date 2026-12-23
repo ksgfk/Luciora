@@ -5,7 +5,7 @@
 #include <luciora/platform.h>
 #include <luciora/bridge.h>
 
-#define LUCIORA_GPU_ABI_VERSION 76u
+#define LUCIORA_GPU_ABI_VERSION 77u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -377,6 +377,7 @@ typedef struct luciora_gpu_frame_metrics {
     uint64_t rigid_quads, particle_quads;
     // Main view only. Sum IndexCount across the submitted indirect arguments, excluding depth replays.
     uint64_t solid_indices, cutout_indices, solid_records, cutout_records;
+    uint64_t translucent_indices, translucent_records, translucent_calls;  // NOLINT(readability-identifier-naming) C ABI
 } luciora_gpu_frame_metrics;
 
 // Repeated RDG passes with the same name are summed within each batch.
@@ -441,7 +442,13 @@ LUCIORA_API luciora_status luciora_gpu_set_hdr_config(luciora_gpu_renderer*, con
 LUCIORA_API luciora_status luciora_gpu_get_display_status(luciora_gpu_renderer*, luciora_gpu_display_status*) LUCIORA_GPU_NOEXCEPT;
 #define LUCIORA_GPU_CANVAS_LDR 0u
 #define LUCIORA_GPU_CANVAS_LINEAR_REACTIVE 1u
-LUCIORA_API luciora_status luciora_gpu_set_active_world_renderer(luciora_gpu_renderer*, const char* id, uint32_t* canvas_mode) LUCIORA_GPU_NOEXCEPT;
+#define LUCIORA_GPU_TRANSPARENCY_PASSTHROUGH 0u
+#define LUCIORA_GPU_TRANSPARENCY_VANILLA_ORDERED 1u
+#define LUCIORA_GPU_TRANSPARENCY_PHYSICAL 2u
+typedef struct luciora_gpu_world_modes {
+    uint32_t canvas_mode, transparency_model;  // NOLINT(readability-identifier-naming) C ABI
+} luciora_gpu_world_modes;
+LUCIORA_API luciora_status luciora_gpu_set_active_world_renderer(luciora_gpu_renderer*, const char* id, luciora_gpu_world_modes* modes) LUCIORA_GPU_NOEXCEPT;
 /* Replaces the named renderer's configuration atomically. An empty JSON object restores defaults. */
 LUCIORA_API luciora_status luciora_gpu_configure_world_renderer(luciora_gpu_renderer*, const char* id, const char* json_utf8) LUCIORA_GPU_NOEXCEPT;
 

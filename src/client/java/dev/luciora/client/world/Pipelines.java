@@ -8,8 +8,10 @@ import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
+import com.mojang.renderpearl.api.pipeline.PolygonMode;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import dev.luciora.client.terrain.TerrainGate;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.pipeline.variant.TerrainRenderPipelineVariant;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
@@ -37,12 +39,13 @@ public final class Pipelines {
     public static synchronized void terrain(RenderPipeline pipeline, TerrainRenderPipelineVariant variant) {
         if (variant == TerrainRenderPipelineVariant.SOLID || variant == TerrainRenderPipelineVariant.CUTOUT
                 || variant == TerrainRenderPipelineVariant.TRANSLUCENT) {
-            TERRAIN.putIfAbsent(pipeline, signature(pipeline));
+            TERRAIN.computeIfAbsent(pipeline, Pipelines::signature);
         }
     }
 
     private static String signature(RenderPipeline pipeline) {
-        var result = new StringBuilder().append(pipeline.getPrimitiveTopology()).append(pipeline.getDepthStencilState())
+        var result = new StringBuilder().append(pipeline.getShaders()).append(pipeline.getPolygonMode())
+                .append(pipeline.getPrimitiveTopology()).append(pipeline.getDepthStencilState())
                 .append(pipeline.getColorTargetStates()).append(pipeline.isCull()).append(pipeline.getShaderDefines())
                 .append(BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()));
         for (var format : pipeline.getVertexFormatBindings()) {
@@ -111,6 +114,29 @@ public final class Pipelines {
     }
 
     private static ShaderOrigins latest;
+    private static ShaderSource activeSource;
+
+    // The feature dispatcher decides whether there is a water mask after section extraction.
+    // Prove both possible classic pipelines before omitting any section.
+    public static synchronized boolean orderedTerrain(boolean improvedFog) {
+        return activeSource != null && orderedVariant(improvedFog, false) && orderedVariant(improvedFog, true);
+    }
+
+    private static boolean orderedVariant(boolean fog, boolean water) {
+        var pipeline = ChunkSectionLayer.TRANSLUCENT.pipeline(true, fog, false, false, null, water);
+        var colors = pipeline.getColorTargetStates();
+        var defines = pipeline.getShaderDefines();
+        return TERRAIN.containsKey(pipeline) && pipeline.isCull() && pipeline.getPolygonMode() != PolygonMode.WIREFRAME
+                && DepthStencilState.DEFAULT.equals(pipeline.getDepthStencilState())
+                && "0.1".equals(defines.values().get("ALPHA_CUTOUT"))
+                && defines.flags().contains("CHECK_WATER_MASK") == water
+                && defines.flags().contains("IMPROVED_FOG") == fog && !defines.flags().contains("CLOUDS_IN_FOG")
+                && colors.size() == 1 && colors.getFirst() != null && (colors.getFirst().writeMask() & 15) == 15
+                && BlendFunction.TRANSLUCENT.equals(colors.getFirst().blendFunction().orElse(null))
+                && !pipeline.getVertexFormatBindings().isEmpty() && pipeline.getVertexFormatBinding(0) == DefaultVertexFormat.CHUNK_DATA_INSTANCED
+                && trusted(pipeline, activeSource);
+    }
+
     private static volatile boolean terrainVertex;
     private static volatile boolean terrainShader;
 
@@ -139,9 +165,13 @@ public final class Pipelines {
     public static synchronized void sources(ShaderSource config, ShaderOrigins origins) {
         if (origins == null) {
             SOURCES.remove(config);
+            if (activeSource == config) {
+                activeSource = null;
+            }
         } else {
             RIGID.clear();
             latest = origins;
+            activeSource = config;
             terrainVertex = origins.terrainEvidence("minecraft:shaders/core/terrain.vsh", true) == null;
             terrainShader = terrainVertex && origins.terrainEvidence("minecraft:shaders/core/terrain.fsh", false) == null;
             SOURCES.put(config, origins);

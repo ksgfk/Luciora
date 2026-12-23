@@ -25,6 +25,7 @@ static int check_reflection(void) {
         REQUIRE(query.stage_mask && query.binding_count && query.name_bytes > query.binding_count);
         const char* terrain[][2] = {
             {"luciora:packed", "luciora:packed_cutout"},
+            {"luciora:packed_translucent", "luciora:packed_translucent_hdr"},
         };
         query.shader_id = "luciora:terrain";
         for (size_t i = 0; i < sizeof(terrain) / sizeof(terrain[0]); ++i) {
@@ -44,7 +45,7 @@ static int check_reflection(void) {
 
 int main(void) {
     luciora_gpu_abi_info info = {0};
-    REQUIRE(LUCIORA_GPU_ABI_VERSION == 76u);
+    REQUIRE(LUCIORA_GPU_ABI_VERSION == 77u);
     REQUIRE(luciora_gpu_get_abi_version() == LUCIORA_GPU_ABI_VERSION);
     REQUIRE(sizeof(luciora_gpu_batch_desc) == 160);
     REQUIRE(offsetof(luciora_gpu_batch_desc, reserved_before_queries) == 96);

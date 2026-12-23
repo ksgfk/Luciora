@@ -13,6 +13,7 @@ import dev.luciora.client.world.Pipelines;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import dev.luciora.client.renderpearl.CommandTape;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
+import dev.luciora.client.rhi.NativeRenderer.TransparencyModel;
 import dev.luciora.bridge.Capabilities;
 import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.client.terrain.TerrainGate;
@@ -27,6 +28,9 @@ import dev.luciora.client.world.ModelCapture;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 import dev.luciora.diagnostics.SceneTelemetry;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.TextureFilteringMethod;
+import net.minecraft.client.renderer.state.OptionsRenderState;
+import net.minecraft.util.Util;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import org.joml.Matrix4f;
 
@@ -87,6 +91,8 @@ public final class WorldScene {
     private static boolean active;
     private static int terrainLayers;
     private static int previousLayers;
+    private static boolean ordered;
+    private static boolean wireframe;
     private static int capabilities;
     private static boolean report = true;
 
@@ -103,11 +109,12 @@ public final class WorldScene {
     }
 
     public static boolean managedTerrain() {
-        return active && MANAGED && !TerrainGate.external() && DrawCapture.terrain();
+        return active && MANAGED && !wireframe && !TerrainGate.external() && DrawCapture.terrain();
     }
 
     public static void reload() {
         terrainLayers = previousLayers = 0;
+        ordered = false;
         report = true;
     }
 
@@ -124,7 +131,7 @@ public final class WorldScene {
     }
 
     private static String pipeline() {
-        return RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device ? device.nativeRenderer().worldPipeline() : "mojang";
+        return RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device ? device.worldPipeline() : "mojang";
     }
 
     public static long opaqueDescriptor() {
@@ -165,14 +172,17 @@ public final class WorldScene {
     }
 
     public static void terrainLayer(int layer) {
-        if (active && layer != 0) {
+        if (active && (layer == 1 || layer == 2)) {
             terrainLayers |= 1 << (layer - 1);
         }
     }
 
-    /** Only elide duplicate vanilla draws after seeing a supported pipeline in the preceding world. */
-    public static int previousTerrainLayers() {
-        return active && MANAGED && TerrainGate.allowElision() ? previousLayers : 0;
+    public static boolean orderedTerrain() {
+        return ordered;
+    }
+
+    public static int elidedTerrainLayers() {
+        return active && MANAGED && !wireframe && TerrainGate.allowElision() ? previousLayers | (ordered ? 4 : 0) : 0;
     }
 
     private static boolean ready;
@@ -274,7 +284,7 @@ public final class WorldScene {
                 fraction(camera.pos.z, z), FOG, camera.cameraEntityPartialTicks, improved);
     }
 
-    public static void extract() {
+    public static void extract(OptionsRenderState options, boolean wireframeTerrain) {
         if (pending == null) {
             return;
         }
@@ -292,7 +302,13 @@ public final class WorldScene {
         if (TERRAIN.uploadPhase() == TerrainUploadPhase.PRE_WORLD) {
             SceneResources.terrainUpload(TerrainUploadPhase.PRE_WORLD);
         }
-        view(camera, game.useImprovedTransparency());
+        boolean improved = game.useImprovedTransparency();
+        wireframe = wireframeTerrain;
+        ordered = MANAGED && GpuWorldScene.current() != null && TerrainGate.allowElision()
+                && !improved && !wireframe && RenderSystem.tryGetDevice() instanceof LucioraGpuDevice backend
+                && backend.nativeRenderer().worldTransparencyModel() == TransparencyModel.VANILLA_ORDERED
+                && Pipelines.orderedTerrain(options.improvedFog) && TerrainGate.allowElision();
+        view(camera, improved);
         TERRAIN.extract(renderer, WRITER);
         SceneResources.GUARD.extracted();
         previousLayers = TerrainGate.allowElision() ? terrainLayers : 0;
@@ -312,7 +328,8 @@ public final class WorldScene {
             device.canvas(main.getColorTexture(), main.getDepthTexture(), worldProjection, MATRICES, game.useImprovedTransparency());
             if (MANAGED) {
                 device.currentBatch().world(WRITER, SceneResources.TERRAIN_BUFFERS, SceneTelemetry.depthViews(),
-                        game.lightmap().texture(), device.materialTable());
+                        game.lightmap().texture(), device.materialTable(), Util.getMillis(), Util.toMillis(options.chunkSectionFadeInTime),
+                        options.textureFiltering == TextureFilteringMethod.RGSS, ordered);
             }
         }
         if (report) {

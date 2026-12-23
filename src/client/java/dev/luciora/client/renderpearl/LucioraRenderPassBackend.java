@@ -260,7 +260,7 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         boolean indexed = kind == 1 || kind == 3;
         if (indexed && indexBuffer == null)
             throw new IllegalStateException("Index buffer required");
-        int layer = WorldScene.managedTerrain() && kind == 3 ? pipeline.terrainLayer : 0;
+        int layer = pipeline.managedLayer(kind);
         if (layer != 0 && tape.recordedLayer(layer)) {
             return;
         }

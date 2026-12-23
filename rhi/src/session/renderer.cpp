@@ -336,11 +336,12 @@ bool Renderer::ConfigureWorldRenderer(std::string_view id, std::string_view json
     return pipeline && pipeline->Configure(json);
 }
 
-bool Renderer::SetActiveWorldRenderer(std::string_view id, uint32_t& canvas) {
+bool Renderer::SetActiveWorldRenderer(std::string_view id, uint32_t& canvas, uint32_t& transparency) {
     const auto* pipeline = WorldPipeline::Find(id);
     if (!pipeline) return false;
     _worldPipeline = pipeline;
     canvas = static_cast<uint32_t>(pipeline->Mode());
+    transparency = static_cast<uint32_t>(pipeline->Translucency().Model);
     _revalidate = true;
     return true;
 }

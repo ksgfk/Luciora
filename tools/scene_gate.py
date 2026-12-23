@@ -34,6 +34,8 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
              '-Dluciora.harness.oit=' + str(oit).lower(), '-Dluciora.harness.pbr=' + str(mode == 'pbr').lower(),
              '-Dluciora.harness.sodium=' + str(source == 'sodium').lower()]
     gpu = backend != 'mojang' and mode in ('native', 'pbr')
+    if spec.get('translucency'):
+        props.append('-Dluciora.harness.translucency=true')
     conflict = spec.get('conflict')
     if conflict:
         props.append('-Dluciora.harness.conflict=' + conflict)
@@ -53,6 +55,8 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
     text = log.read_text(encoding='utf-8', errors='replace')
     if 'Scene probe complete' not in text or (gpu and f'backend={backend} driver validation=true' not in text):
         raise RuntimeError(f'Incomplete probe or incorrect backend: {log}')
+    if spec.get('translucency') and gpu and not oit and 'Translucency switches verified' not in text:
+        raise RuntimeError(f'Missing same-epoch translucency switches: {log}')
     if packaged:
         root = GAME / '.luciora/natives'
         if 'Native scene validation enabled' not in text or 'Scene probe complete scene' not in text:
@@ -109,6 +113,7 @@ def main():
     parser.add_argument('--source', choices=SOURCES)
     parser.add_argument('--single', choices=['reference', 'native', 'pbr', 'java'])
     parser.add_argument('--oit', action='store_true')
+    parser.add_argument('--translucency', action='store_true', help='Probe layered glass, water, a boat and live classic/OIT/wireframe/pass-through changes')
     parser.add_argument('--conflict', choices=('source', 'sodium-source', 'layout', 'hot', 'hook', 'level-hook', 'reload', 'rtt', 'blend', 'invert'))
     parser.add_argument('--exclusive', action='store_true', help='Use the reduced vanilla classpath instead of the full API')
     parser.add_argument('--lut', choices=('full', 'gcd'), default='full')
@@ -125,6 +130,10 @@ def main():
     if opts.managed and opts.backend == 'mojang':
         parser.error('Managed rendering requires an RHI stage')
     spec = read_json(opts.spec)
+    if opts.translucency:
+        if not opts.managed or opts.source != 'vanilla' or opts.single not in (None, 'reference', 'native') or opts.conflict:
+            parser.error('Use --managed --source vanilla for the translucency probe without conflict or PBR fixtures')
+        spec['translucency'] = True
     spec['pipeline'] = opts.pipeline
     scene = None
     if opts.package:
@@ -155,6 +164,8 @@ def main():
                     rhi=read_json(stage / 'native-manifest.json')['buildId'] if stage else None)
     if stage:
         identity['luisaCommit'] = read_json(stage / 'native-manifest.json')['luisaCommit']
+    if opts.translucency:
+        identity['translucency'] = True
     if opts.conflict:
         expected = 'sodium' if opts.conflict == 'sodium-source' else 'vanilla'
         if opts.source != expected or opts.single != 'native' or not opts.managed or not stage:
@@ -205,12 +216,12 @@ def main():
                 client(opts.single, opts.oit)
                 continue
             for oit in (False, True):
-                for mode in ('reference', 'native', 'pbr'):
+                for mode in (('reference', 'native') if opts.translucency else ('reference', 'native', 'pbr')):
                     client(mode, oit)
             if opts.backend == 'mojang':
                 client('java', False)
             with (directory / f'{source}-screens.log').open('wb') as log:
-                subprocess.run([spec['javaExecutable'], '-Dluciora.harness.pbr=true',
+                subprocess.run([spec['javaExecutable'], '-Dluciora.harness.pbr=' + str(not opts.translucency).lower(),
                                 '-Dluciora.harness.sodium=' + str(source == 'sodium').lower(),
                                 '-cp', os.pathsep.join(spec['mods']['lucioraHarness']),
                                 'dev.luciora.harness.SceneVisualCheck', str(directory)],

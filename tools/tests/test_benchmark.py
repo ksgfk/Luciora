@@ -18,11 +18,16 @@ class BenchmarkTest(unittest.TestCase):
             path = Path(directory) / 'flight.csv'
             with path.open('w', newline='', encoding='utf-8') as stream:
                 out = csv.writer(stream)
-                out.writerow('frameNs,builds,drawCalls,terrainMdi,bindCalls,mainCpuNs,gpuNs,allocatedBytes,translucentGpuNs,tapeRefsRejected'.split(','))
+                out.writerow('frameNs,builds,drawCalls,terrainMdi,bindCalls,mainCpuNs,gpuNs,allocatedBytes,translucentGpuNs,tapeRefsRejected,'
+                             'translucentIndexBytes,translucentOrderBytes,translucentUploadNs,gpuBatches,translucentMdi'.split(','))
                 for ms, builds, draws in ((14998, 1, 0), (1, 1, 1030), (1, 2, 1044), (3, 2, 1040), (14997, 3, 1040)):
-                    out.writerow([ms * 1_000_000, builds, draws + 35, 35, 0, 0, 0, 0, 0, 1])
+                    out.writerow([ms * 1_000_000, builds, draws + 35, 35, 0, 0, 0, 0, 0, 1, 12, 2, 37, builds, builds])
             result = terrain_flight(path)
             self.assertEqual(result['tapeRefsRejected'], 2)
+            self.assertEqual(result['translucentIndexBytes'], 24)
+            self.assertEqual(result['translucentOrderBytes'], 4)
+            self.assertEqual(result['translucentUploadNs'], 74)
+            self.assertEqual(result['translucentMdiPerBatch'], 1)
             self.assertEqual(result['nonMdiDrawsMean'], 1042)
             self.assertEqual(result['buildFreeBuckets']['1030'], dict(frames=1, medianMs=1))
             self.assertEqual(result['buildFreeBuckets']['1040'], dict(frames=1, medianMs=3))
@@ -107,6 +112,7 @@ class BenchmarkTest(unittest.TestCase):
                       otherWorldGpuNsMean=200, worldGpuNsMean=1300, solidIndicesMean=120,
                       cutoutIndicesMean=42, solidRecordsMean=5.5, cutoutRecordsMean=2.5, terrainRecordsMean=8)
         check_terrain(sample, True)
+        check_terrain(dict(sample, translucentRecordsMean=4.25, terrainRecordsMean=12.25), True)
         check_terrain(dict(sample, terrainRecordsMean=0), False)
         for field in ('solidGpuNsMean', 'cutoutIndicesMean', 'solidRecordsMean', 'worldGpuNsMean', 'terrainRecordsMean'):
             with self.subTest(field=field), self.assertRaises(ValueError):

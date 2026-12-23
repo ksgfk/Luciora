@@ -93,6 +93,7 @@ class RhiPipelineLibrary final {
 public:
     explicit RhiPipelineLibrary(radray::DeviceContext& device);
     const MaterialArchetype* Material(uint64_t handle) const noexcept;
+    bool SupportsWireframe();
     bool LoadDefaults(const radray::shared_ptr<ProgramSource>& source);
     const MaterialArchetype* Builtin(std::string_view shader) const noexcept;
     struct FullscreenPass {

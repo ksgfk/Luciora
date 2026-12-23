@@ -28,6 +28,10 @@ int luciora::TestVisibleScene() {
     CHECK(WriteQuadIndices(std::as_writable_bytes(std::span{large}), kLargeQuadCount));
     CHECK(large.back() == 65536 && large[large.size() - 2] == 65539);
 
+    CHECK(VisibleScene::Visibility(500, 400, 300) == 0.f);
+    CHECK(VisibleScene::Visibility(500, 650, 300) == .5f);
+    CHECK(VisibleScene::Visibility(500, 800, 300) == 1.f);
+    CHECK(VisibleScene::Visibility(500, 500, 0) == 1.f);
     VisibleScene scene;
     luciora_world_view_desc view{};
     view.struct_size = sizeof(view);
@@ -110,6 +114,18 @@ int luciora::TestVisibleScene() {
     CHECK(scene.Layers().empty());
     CHECK(scene.Apply(3, view, {}, {}, id));
     CHECK(scene.Layers().size() == 1 && scene.Layers()[0].Section->section_id == 1);
+    layer.layer = LUCIORA_TRANSLUCENT;
+    layer.index_resource_id = 11;
+    for (const auto stride : {2u, 4u}) {
+        layer.index_byte_size = layer.index_count * stride;
+        layer.index_byte_offset = 37 * stride;
+        CHECK(scene.Apply(3, view, {}, {&section, 1}, id));
+        CHECK(VisibleScene::Emit(scene.Layers()[0], 7, args) == 1);
+        CHECK(args[0].Count == 60 && args[0].First == 37 && args[0].FirstInstance == 7);
+        layer.index_byte_offset++;
+        CHECK(scene.Apply(3, view, {}, {&section, 1}, id));
+        CHECK(!VisibleScene::Emit(scene.Layers()[0], 7, args));
+    }
     layer.buckets[0] = {2, 2};
     CHECK(!scene.Apply(2, view, {}, {&section, 1}, id));
     return 0;

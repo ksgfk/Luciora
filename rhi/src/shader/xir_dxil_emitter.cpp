@@ -210,6 +210,8 @@ V Writer::Arithmetic(const xir::ArithmeticInst& inst) {
         case A::CLAMP: return Dx(min, type, {Dx(max, type, {a, b}), c});
         case A::POW: return Dx(Op::Exp, F, {B.create_bin_op(Bin::FMul, Dx(Op::Log, F, {a}), b)});
         case A::ABS: return Dx(Op::FAbs, F, {a});
+        case A::LOG2: return Dx(Op::Log, F, {a});
+        case A::FLOOR: return Dx(Op::Round_ni, F, {a});
         case A::SQRT: return Dx(Op::Sqrt, F, {a});
         case A::ROUND:
         case A::RINT: return Dx(Op::Round_ne, F, {a});

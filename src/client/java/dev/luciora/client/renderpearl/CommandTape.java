@@ -545,12 +545,12 @@ public final class CommandTape implements AutoCloseable {
     }
 
     public void world(SceneFrameWriter source, List<GpuBuffer> resources, int depthViews,
-                      GpuTexture lightmap, NativeBuffer materials) {
+                      GpuTexture lightmap, NativeBuffer materials, long now, long fade, boolean rgss, boolean ordered) {
         checkRecording();
         var updates = source.updates();
         var visible = source.visibleIds();
         var removed = source.removedIds();
-        int size = Math.toIntExact((368L + resources.size() * 16L + updates.byteSize()
+        int size = Math.toIntExact((384L + resources.size() * 16L + updates.byteSize()
                 + visible.byteSize() + removed.byteSize() + 7L) & ~7L);
         var entry = storage.commands.append(size);
         entry.set(JAVA_INT, 0, 26);
@@ -562,7 +562,8 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, 28, Math.toIntExact(removed.byteSize()));
         entry.asSlice(32, 260).copyFrom(source.worldView());
         if (canvas != null) canvas.worldProjection(storage.commands.used - size + 36);
-        entry.set(JAVA_INT, 292, depthViews);
+        // GameRenderer writes the same texture filtering choice into Globals.UseRgss for this frame.
+        entry.set(JAVA_INT, 292, depthViews | (rgss ? 256 : 0) | (ordered ? 512 : 0));
         entry.set(JAVA_LONG, 296, worldTexture(PbrAtlases.blockTexture()));
         entry.set(JAVA_LONG, 304, worldTexture(lightmap));
         entry.set(JAVA_LONG, 312, worldTexture(PbrAtlases.normalTexture()));
@@ -576,7 +577,9 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, 356, source.terrainFlags());
         entry.set(JAVA_INT, 360, source.takeoverLevel());
         entry.set(JAVA_INT, 364, 0);
-        long offset = 368;
+        entry.set(JAVA_LONG, 368, now);
+        entry.set(JAVA_LONG, 376, fade);
+        long offset = 384;
         for (int i = 0; i < resources.size(); ++i) {
             var buffer = (NativeBuffer) resources.get(i);
             retain(buffer);
@@ -786,16 +789,20 @@ public final class CommandTape implements AutoCloseable {
         if (pushLength < 0 || pushLength > push.length)
             throw new IllegalArgumentException("Invalid push constant length");
         if (WorldScene.MANAGED) {
-            var mark = storage.commands.append(32);
+            var mark = storage.commands.append(48);
             mark.set(JAVA_INT, 0, 27);
-            mark.set(JAVA_INT, 4, 32);
+            mark.set(JAVA_INT, 4, 48);
             mark.set(JAVA_INT, 8, WorldScene.drawDomain());
-            int layer = WorldScene.managedTerrain() && kind == 3 ? pipeline.terrainLayer : 0;
+            int layer = pipeline.managedLayer(kind);
             mark.set(JAVA_INT, 12, layer != 0 && pipeline.extendedColor ? layer | 4 : layer);
             mark.set(JAVA_INT, 16, pipeline.atlasRoute);
             mark.set(JAVA_INT, 20, pipeline.lightRoute);
             mark.set(JAVA_INT, 24, WorldScene.drawCapabilities(instanced, layer != 0));
             mark.set(JAVA_INT, 28, 0);
+            mark.set(JAVA_INT, 32, pipeline.skyRoute);
+            mark.set(JAVA_INT, 36, pipeline.cloudsRoute);
+            mark.set(JAVA_INT, 40, pipeline.cloudsDepthRoute);
+            mark.set(JAVA_INT, 44, pipeline.waterRoute);
         }
         int size = (Math.addExact(64 + Math.multiplyExact(48, bindings), pushLength) + 7) & ~7;
         if (!pipeline.uiBlend) ui = null;
@@ -803,7 +810,7 @@ public final class CommandTape implements AutoCloseable {
             storage.zeroBase.add(pipeline, indirect, storage.commands.position());
         }
         if (canvas != null) canvas.draw(pipeline, storage.commands.position(), instanced,
-                WorldScene.managedTerrain() && kind == 3 && pipeline.terrainLayer != 0);
+                pipeline.managedLayer(kind) != 0);
         var entry = storage.commands.append(size);
         retain(pipeline);
         entry.set(JAVA_INT, 0, 14);

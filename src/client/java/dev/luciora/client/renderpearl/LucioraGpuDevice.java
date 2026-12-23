@@ -34,6 +34,7 @@ import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.client.rhi.NativeRuntime;
 import dev.luciora.client.rhi.NativeProgram;
 import dev.luciora.client.config.LucioraConfig;
+import dev.luciora.diagnostics.SceneTelemetry;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.HashSet;
@@ -46,7 +47,7 @@ import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import org.slf4j.LoggerFactory;
-public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
+public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTelemetry.PipelineControl {
     private final LucioraGpuDeviceBackend backend;
     private final FrontendGpuDevice frontend;
     private final LucioraPrograms programs;
@@ -100,6 +101,12 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         jitterY = pixelsY;
     }
 
+    @Override
+    public String worldPipeline() {
+        return backend.renderer.worldPipeline();
+    }
+
+    @Override
     public void setActiveWorldRenderer(String id) {
         encoder.submit();
         backend.renderer.configureWorldRenderer(id, "{}");

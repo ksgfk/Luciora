@@ -196,6 +196,8 @@ Id Writer::Arithmetic(const xir::ArithmeticInst& inst) {
                                                              : GLSLstd450UClamp);
         case A::POW: return ext(GLSLstd450Pow);
         case A::ABS: return ext(fp ? GLSLstd450FAbs : GLSLstd450SAbs);
+        case A::LOG2: return ext(GLSLstd450Log2);
+        case A::FLOOR: return ext(GLSLstd450Floor);
         case A::SQRT: return ext(GLSLstd450Sqrt);
         case A::ROUND:
         case A::RINT: return ext(GLSLstd450RoundEven);

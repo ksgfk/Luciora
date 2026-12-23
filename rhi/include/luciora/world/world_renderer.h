@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <luciora/shader/builtin_terrain_shaders.h>
 
 #include <luciora/platform.h>
@@ -10,8 +11,9 @@
 namespace luciora {
 struct WorldDraw {
     uint32_t Opcode, Size, Domain, Layer, Atlas, Light, Capabilities, Reserved;
+    uint32_t Sky, Clouds, CloudsDepth, Water;
 };
-static_assert(sizeof(WorldDraw) == 32);
+static_assert(sizeof(WorldDraw) == 48);
 
 struct WorldFrameContext {
     luciora_gpu_texture *Block, *Lightmap, *Normal, *Specular, *Lut;
@@ -41,6 +43,10 @@ private:
     };
     struct Batch {
         luciora_gpu_buffer* Arena{};
+        luciora_gpu_buffer* IndexArena{};
+        uint32_t IndexStride{};
+        radray::RDGBufferHandle Indices;
+        radray::gpu::IndexBufferView IndexView{};
         uint32_t First{}, Count{}, Start{}, Items{};
         radray::RDGBufferHandle Data;
         radray::gpu::ShaderParameterSet* Set{};
@@ -59,10 +65,11 @@ private:
     WorldRenderer* _world{};
     Parameters _params{};
     Image _atlas{}, _light{};
+    std::array<Image, 4> _background{};
     std::span<Batch> _batches;
     std::span<TerrainHeader> _headers;
     std::span<TerrainArgument> _args;
-    bool _depth{}, _cutout{};
+    bool _depth{}, _cutout{}, _translucent{};
     radray::RDGBufferHandle _instances, _arguments, _constants;
     radray::RDGBufferSlice _indirect;
     radray::gpu::VertexBufferBinding _instanceView;
@@ -80,6 +87,8 @@ public:
     const luciora_world_view_desc& View() const noexcept;
     std::span<const VisibleLayer> Layers() const noexcept;
     uint32_t DepthViews() const noexcept;
+    bool Ordered() const noexcept;
+    bool Complete() const noexcept;
     void RequireQuads(uint32_t count) noexcept;
     radray::RDGBufferHandle Indices() const noexcept;
     radray::RDGTextureHandle DepthTarget(radray::RDGBuilder& graph, uint32_t view, uint32_t width, uint32_t height);
@@ -104,6 +113,8 @@ private:
     RhiPipelineLibrary* _shaders{};
     radray::RDGBufferHandle _indices;
     uint32_t _maxQuads{};
+    int64_t _now{}, _fade{};
+    bool _ordered{}, _rgss{};
     uint32_t _drawn{}, _views{};
 };
 }  // namespace luciora

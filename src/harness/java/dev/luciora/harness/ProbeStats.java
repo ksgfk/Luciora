@@ -25,6 +25,8 @@ public final class ProbeStats {
     private static long particles;
     private static long depthCalls;
     private static long terrainCalls;
+    private static long translucentCalls;
+    private static long translucentRecords;
 
     static {
         if (Boolean.getBoolean("luciora.world.managed")) {
@@ -37,6 +39,8 @@ public final class ProbeStats {
                 @Override
                 public void retired(MemorySegment record) {
                     terrainCalls += record.get(JAVA_LONG, 88);
+                    translucentRecords += record.get(JAVA_LONG, 320);
+                    translucentCalls += record.get(JAVA_LONG, 328);
                     depthCalls += record.get(JAVA_LONG, 248);
                     rigid += record.get(JAVA_LONG, 264);
                     particles += record.get(JAVA_LONG, 272);
@@ -46,7 +50,14 @@ public final class ProbeStats {
     }
 
     static String verifyRetired() {
-        String counts = "terrain=" + terrainCalls + " depth=" + depthCalls + " rigid=" + rigid + " particles=" + particles;
+        String counts = "terrain=" + terrainCalls + " depth=" + depthCalls + " rigid=" + rigid + " particles=" + particles
+                + " translucentMdi=" + translucentCalls + " translucentRecords=" + translucentRecords;
+        if (Boolean.getBoolean("luciora.world.managed") && System.getProperty("luciora.harness.conflict") == null) {
+            boolean ordered = !SceneProbe.SODIUM && !Boolean.getBoolean("luciora.harness.oit") && contract().contains(" L3 ");
+            if (ordered != (translucentCalls > 0) || ordered != (translucentRecords > 0)) {
+                throw new IllegalStateException("Unexpected ordered terrain coverage " + counts);
+            }
+        }
         if (Boolean.getBoolean("luciora.world.managed") && (((SceneProbe.SODIUM || ConflictProbe.override()) ? terrainCalls != 0 : terrainCalls == 0) || rigid == 0 || particles == 0
                 || (SceneTelemetry.depthViews() > 0) != (depthCalls > 0))) {
             throw new IllegalStateException("Incomplete managed frame coverage " + counts);
@@ -128,6 +139,7 @@ public final class ProbeStats {
         if (stats == null) {
             return;
         }
+        TranslucencyProbe.verify(stats);
         if (stats.pbrAtlasFlags() != (SceneProbe.PBR ? 3 : 0)
                 || (stats.normalAtlas() != 0) != SceneProbe.PBR || (stats.specularAtlas() != 0) != SceneProbe.PBR
                 || SceneProbe.PBR && stats.normalAtlas() == stats.specularAtlas()) {

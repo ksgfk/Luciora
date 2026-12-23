@@ -24,10 +24,12 @@ final class SceneProbe {
     static final boolean SODIUM = FabricLoader.getInstance().isModLoaded("sodium");
     static final boolean PBR = Boolean.getBoolean("luciora.harness.pbr");
     private static final boolean OIT = Boolean.getBoolean("luciora.harness.oit");
+    private static final boolean TRANSLUCENCY = Boolean.getBoolean("luciora.harness.translucency");
+    private static final String CLEAR_BOAT = "kill @e[type=oak_boat,tag=luciora_probe]";
     private static final String CLEAR_DISPLAY = "kill @e[type=block_display,tag=luciora_probe]";
     private static final String CLEAR_STAND = "kill @e[type=armor_stand,tag=luciora_probe]";
     private static final String CLEAR_DROPS = "execute positioned 0 141 3 run kill @e[type=minecraft:item,distance=..5]";
-    private static final List<String> COMMANDS = List.of("weather clear", "time set noon", CLEAR_STAND, CLEAR_DISPLAY, CLEAR_DROPS,
+    private static final List<String> COMMANDS = List.of("weather clear", "time set noon", CLEAR_STAND, CLEAR_DISPLAY, CLEAR_DROPS, CLEAR_BOAT,
             "item replace entity @a weapon.mainhand with air",
             "fill -5 140 -4 5 140 8 minecraft:smooth_stone", "fill -5 141 -4 5 145 8 minecraft:air",
             "setblock 3 143 5 iron_block", "setblock 4 141 7 oak_leaves[persistent=true]",
@@ -92,7 +94,8 @@ final class SceneProbe {
         if (client.mouseHandler.isMouseGrabbed()) {
             client.mouseHandler.releaseMouse();
         }
-        client.player.setYRot(phase == 7 ? 125 : phase >= 3 && phase <= 5 ? 19 : 0);
+        int coastYaw = TRANSLUCENCY ? 205 : 125;
+        client.player.setYRot(phase == 7 ? coastYaw : phase >= 3 && phase <= 5 ? 19 : 0);
         client.player.setXRot(phase == 7 ? 5 : phase == 8 ? 50 : phase == 9 ? 19 : 15);
         client.player.setOldRot();
         boolean validate = mode.equals("scene");
@@ -138,6 +141,9 @@ final class SceneProbe {
             return;
         }
         stable++;
+        if (TRANSLUCENCY && validate && !OIT && phase == 5 && stable == 3) {
+            TranslucencyProbe.start();
+        }
         if (phase <= 9 && (stable == 15 || stable == 26)) {
             String name = (SODIUM ? "sodium-" : "") + mode + (PBR ? "-pbr" : "") + (OIT ? "-oit" : "") + "-" + phase + "-" + stable + ".png";
             Screenshot.grab(client.gameDirectory, name, client.gameRenderer.mainRenderTarget(), 1,
@@ -165,10 +171,15 @@ final class SceneProbe {
             case 1 -> commands(client, List.of("setblock 0 141 3 air destroy", CLEAR_DROPS));
             case 2 -> commands(client, List.of("tp @a 2.5 141 -2.5 19 15", "setblock 0 141 3 glass"));
             case 3 -> commands(client, List.of("fill -1 141 2 1 141 4 glass", "setblock 0 141 3 stone_slab[waterlogged=true]"));
-            case 4 -> commands(client, List.of("fill -1 141 2 1 141 4 air", "setblock 0 141 3 blue_stained_glass"));
-            case 5 -> commands(client, List.of("setblock 0 141 3 air", "tp @a 0.5 141 -2.5 0 15"));
+            case 4 -> commands(client, TRANSLUCENCY ? List.of("fill -1 141 2 1 141 4 air",
+                    "fill -3 141 1 3 141 6 glass", "fill -2 141 2 2 141 5 water",
+                    "fill -2 141 1 2 142 1 orange_stained_glass", "fill -2 141 5 2 142 5 cyan_stained_glass",
+                    "setblock 0 141 3 blue_stained_glass", "summon oak_boat 1.6 142 3.5 {Tags:[\"luciora_probe\"]}")
+                    : List.of("fill -1 141 2 1 141 4 air", "setblock 0 141 3 blue_stained_glass"));
+            case 5 -> commands(client, TRANSLUCENCY ? List.of(CLEAR_BOAT, "fill -3 141 1 3 142 6 air", CLEAR_DROPS,
+                    "tp @a 0.5 141 -2.5 0 15") : List.of("setblock 0 141 3 air", "tp @a 0.5 141 -2.5 0 15"));
             // Keep wandering mobs out of the terrain comparison in this dedicated probe world.
-            case 6 -> commands(client, List.of("tp @a -56.5 63 86.5 125 5",
+            case 6 -> commands(client, List.of("tp @a -56.5 63 86.5 " + coastYaw + " 5",
                     "execute positioned -56.5 63 86.5 run effect give @e[type=!minecraft:player,distance=..24] minecraft:invisibility 10 0 true"));
             case 7 -> commands(client, List.of("tp @a 0.5 141 -2.5 0 50"));
             case 8 -> commands(client, List.of("tp @a 0.5 141 -2.5 0 19", "setblock 0 141 1 chest[facing=north]",

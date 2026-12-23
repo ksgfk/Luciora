@@ -3,6 +3,7 @@ package dev.luciora.harness.mixin;
 import dev.luciora.harness.HarnessMode;
 import dev.luciora.harness.DrawAudit;
 import dev.luciora.harness.ProbeStats;
+import dev.luciora.harness.TranslucencyProbe;
 import net.minecraft.client.renderer.GameRenderer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -11,6 +12,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(GameRenderer.class)
 abstract class FrameAuditMixin {
+    @Inject(method = "render", at = @At("HEAD"))
+    private void lucioraHarness$translucency(CallbackInfo ci) {
+        if (HarnessMode.NATIVE && Boolean.getBoolean("luciora.harness.translucency")) {
+            TranslucencyProbe.beforeRender((GameRenderer) (Object) this);
+        }
+    }
+
     @Inject(method = "renderLevel", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Z)V"))
     private void lucioraHarness$begin(CallbackInfo ci) {

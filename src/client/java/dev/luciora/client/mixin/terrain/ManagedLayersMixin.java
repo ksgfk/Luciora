@@ -22,7 +22,11 @@ abstract class ManagedLayersMixin {
         ChunkSectionLayer.values(),
         {ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT},
         {ChunkSectionLayer.SOLID, ChunkSectionLayer.TRANSLUCENT},
-        {ChunkSectionLayer.TRANSLUCENT}
+        {ChunkSectionLayer.TRANSLUCENT},
+        {ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT},
+        {ChunkSectionLayer.CUTOUT},
+        {ChunkSectionLayer.SOLID},
+        {}
     };
     @Unique private int luciora$readyLayers;
 
@@ -39,7 +43,7 @@ abstract class ManagedLayersMixin {
     private ObjectListIterator<RenderSection> luciora$draws(ObjectArrayList<RenderSection> visible,
                                                          Operation<ObjectListIterator<RenderSection>> original) {
         var scene = GpuWorldScene.current();
-        return original.call(scene != null && WorldScene.previousTerrainLayers() == 3 ? scene.drawSections(visible) : visible);
+        return original.call(scene != null && (WorldScene.elidedTerrainLayers() & 3) == 3 ? scene.drawSections(visible) : visible);
     }
 
     @Inject(method = "extractSectionDrawGroups", at = @At("HEAD"))
@@ -50,7 +54,7 @@ abstract class ManagedLayersMixin {
     @WrapOperation(method = "extractSectionDrawGroups", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;values()[Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;"))
     private ChunkSectionLayer[] luciora$remaining(Operation<ChunkSectionLayer[]> original) {
-        int mask = WorldScene.previousTerrainLayers();
+        int mask = WorldScene.elidedTerrainLayers();
         return mask == 0 ? original.call() : luciora$layers[mask & luciora$readyLayers];
     }
 
@@ -63,6 +67,8 @@ abstract class ManagedLayersMixin {
             luciora$readyLayers |= 1;
         } else if (layer == ChunkSectionLayer.CUTOUT) {
             luciora$readyLayers |= 2;
+        } else if (layer == ChunkSectionLayer.TRANSLUCENT) {
+            luciora$readyLayers |= 4;
         }
         return original.call(layer);
     }

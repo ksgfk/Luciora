@@ -53,6 +53,7 @@ public:
     std::span<const VisibleLayer> Layers() const noexcept;
     static uint32_t Mask(const luciora_terrain_section_desc& section, const luciora_world_view_desc& view) noexcept;
     static size_t Emit(const VisibleLayer& item, uint32_t firstInstance, std::span<TerrainArgument, LUCIORA_BUCKET_COUNT> output) noexcept;
+    static float Visibility(int64_t start, int64_t now, int64_t duration) noexcept;
     static bool Subdraw(const VisibleLayer& item, int32_t baseVertex, TerrainHeader& header) noexcept;
 
 private:

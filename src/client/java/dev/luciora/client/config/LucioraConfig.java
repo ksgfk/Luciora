@@ -52,7 +52,7 @@ public record LucioraConfig(String backend, String worldPipeline, boolean manage
         String backend = options.choice("backend", "luciora.rhi", "mojang", "d3d12", "vulkan");
         boolean managed = options.flag("managedWorld", "luciora.world.managed", true);
         return new LucioraConfig(backend,
-                options.choice("worldPipeline", "luciora.world.pipeline", "luciora:vanilla", "luciora:modern"),
+                options.choice("worldPipeline", "luciora.world.pipeline", "luciora:vanilla", "luciora:modern", "luciora:passthrough"),
                 managed && !backend.equals("mojang"),
                 options.choice("materialLut", "luciora.materialLut", "full", "gcd"),
                 options.choice("pbrFormat", "luciora.pbr.format", "labpbr", "oldpbr"),

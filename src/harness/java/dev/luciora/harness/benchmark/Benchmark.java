@@ -62,6 +62,12 @@ public final class Benchmark {
     static long cutoutRecords;
     static long depthGpuNs;
     static long terrainMdi;
+    static long translucentIndices;
+    static long translucentRecords;
+    static long translucentMdi;
+    static long translucentIndexBytes;
+    static long translucentOrderBytes;
+    static long translucentUploadNs;
     static long terrainRecords;
     static long terrainUpload;
     static long terrainPlanNs;
@@ -350,7 +356,7 @@ public final class Benchmark {
 
     /** Store primitive samples only. Defer CSV formatting and disk I/O until after both windows. */
     private static final class Frames {
-        private static final int STRIDE = 55;
+        private static final int STRIDE = 61;
         private final long[] samples = new long[STRIDE * 100_000];
         private int cursor;
         private long previous;
@@ -374,6 +380,8 @@ public final class Benchmark {
             terrainMdi = terrainRecords = terrainUpload = terrainPlanNs = terrainRecordNs = depthPlanNs = depthRecordNs = depthCalls = depthRecords = 0;
             gpuBatches = gpuNs = waitNs = prepareNs = rdgNs = presentNs = 0;
             stagingCapacity = dynamicCapacity = drawCalls = bindCalls = worldGpuNs = depthGpuNs = 0;
+            translucentIndices = translucentRecords = translucentMdi = 0;
+            translucentIndexBytes = translucentOrderBytes = translucentUploadNs = 0;
             tapePooled = tapeFull = tapeBytesRejected = tapeRefsRejected = 0;
             solidGpuNs = cutoutGpuNs = translucentGpuNs = 0;
             solidIndices = cutoutIndices = solidRecords = cutoutRecords = 0;
@@ -438,6 +446,12 @@ public final class Benchmark {
             samples[cursor++] = tapeFull;
             samples[cursor++] = tapeBytesRejected;
             samples[cursor++] = tapeRefsRejected;
+            samples[cursor++] = translucentIndices;
+            samples[cursor++] = translucentRecords;
+            samples[cursor++] = translucentMdi;
+            samples[cursor++] = translucentIndexBytes;
+            samples[cursor++] = translucentOrderBytes;
+            samples[cursor++] = translucentUploadNs;
             clearTimers();
             previous = now;
             allocated = bytes;
@@ -451,7 +465,8 @@ public final class Benchmark {
                         + "drawCalls,bindCalls,worldGpuNs,solidGpuNs,cutoutGpuNs,translucentGpuNs,otherWorldGpuNs,"
                         + "solidIndices,cutoutIndices,solidRecords,cutoutRecords,depthGpuNs,"
                         + "terrainMdi,terrainRecords,terrainUpload,terrainPlanNs,terrainRecordNs,depthPlanNs,depthRecordNs,depthCalls,depthRecords,gpuRigidQuads,gpuParticleQuads,"
-                        + "nonMdiDraws,tapePooled,tapeFull,tapeBytesRejected,tapeRefsRejected\n");
+                        + "nonMdiDraws,tapePooled,tapeFull,tapeBytesRejected,tapeRefsRejected,translucentIndices,translucentRecords,translucentMdi,"
+                        + "translucentIndexBytes,translucentOrderBytes,translucentUploadNs\n");
                 for (int i = 0; i < cursor; i++) {
                     out.write(Long.toString(samples[i]));
                     out.write(i % STRIDE == STRIDE - 1 ? '\n' : ',');

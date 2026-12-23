@@ -163,6 +163,21 @@ const MaterialArchetype* RhiPipelineLibrary::Builtin(std::string_view shader) co
     return found == _defaults->Materials.end() ? nullptr : &found->second;
 }
 
+bool RhiPipelineLibrary::SupportsWireframe() {
+    // Non-solid fill is optional and independent of the line rasterization mode.
+    const auto* builtin = Builtin("luciora:output");
+    const auto* pass = builtin ? builtin->Find("luciora:immediate", 0) : nullptr;
+    const auto variant = pass ? pass->FindVariant("Default") : std::nullopt;
+    if (!variant) return false;
+    RhiGraphicsKey key{};
+    key.Shader = pass->Shader.get();
+    key.Variant = *variant;
+    key.ExplicitLayout = Layout(*pass, *variant).Release();
+    SetPolygonMode(key.Primitive, _device, true);
+    key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::RGBA8_UNORM));
+    return Graphics(key).Get() != nullptr;
+}
+
 const RhiPipelineLibrary::FullscreenPass* RhiPipelineLibrary::Fullscreen(
     const SrpMaterialPass& pass, uint32_t variant, radray::gpu::TextureFormat format, radray::gpu::TextureFormat second) {
     const auto id = std::tuple{pass.Shader.get(), variant, format, second, pass.LightMode, pass.KeywordMask};

@@ -76,9 +76,11 @@ static_assert(!std::is_default_constructible_v<radray::Environment>);
 static_assert(sizeof(luciora_gpu_surface_handle) == 24 && offsetof(luciora_gpu_surface_handle, display) == 8 && offsetof(luciora_gpu_surface_handle, window) == 16);
 static_assert(sizeof(luciora_gpu_hdr_config) == 16 && sizeof(luciora_gpu_display_status) == 28 && sizeof(luciora_gpu_surface_state) == 20 && sizeof(luciora_gpu_pacing_result) == 16 && offsetof(luciora_gpu_runtime_desc, compatible_surface) == 8);
 static_assert(sizeof(luciora_gpu_wait_result) == 40 && offsetof(luciora_gpu_wait_result, completed_sequence) == 16 && offsetof(luciora_gpu_wait_result, flags) == 32);
-static_assert(sizeof(luciora_gpu_pass_timing) == 48 && offsetof(luciora_gpu_pass_timing, name) == 8 && offsetof(luciora_gpu_batch_telemetry, passes) == 336);
-static_assert(sizeof(luciora_gpu_batch_telemetry) == 4944 && offsetof(luciora_gpu_batch_telemetry, driver_render_queue_ns) == 320 && offsetof(luciora_gpu_batch_telemetry, host_present_start_ns) == 312 && offsetof(luciora_gpu_frame_metrics, slot_index) == 80 && offsetof(luciora_gpu_frame_metrics, dynamic_capacity) == 152);
+static_assert(sizeof(luciora_gpu_pass_timing) == 48 && offsetof(luciora_gpu_pass_timing, name) == 8 && offsetof(luciora_gpu_batch_telemetry, passes) == 360);
+static_assert(sizeof(luciora_gpu_batch_telemetry) == 4968 && offsetof(luciora_gpu_batch_telemetry, driver_render_queue_ns) == 344 && offsetof(luciora_gpu_batch_telemetry, host_present_start_ns) == 336 && offsetof(luciora_gpu_frame_metrics, slot_index) == 80 && offsetof(luciora_gpu_frame_metrics, dynamic_capacity) == 152);
 static_assert(offsetof(luciora_gpu_batch_telemetry, metrics) + offsetof(luciora_gpu_frame_metrics, solid_indices) == 280);
+static_assert(offsetof(luciora_gpu_batch_telemetry, metrics) + offsetof(luciora_gpu_frame_metrics, translucent_indices) == 312);
+static_assert(sizeof(luciora_gpu_world_modes) == 8 && offsetof(luciora_gpu_world_modes, transparency_model) == 4);
 static_assert(offsetof(luciora_gpu_batch_telemetry, flags) == 8 && offsetof(luciora_gpu_batch_telemetry, pass_count) == 12 &&
               offsetof(luciora_gpu_batch_telemetry, gpu_ns) == 16 && offsetof(luciora_gpu_batch_telemetry, wait_ns) == 24 && offsetof(luciora_gpu_batch_telemetry, prepare_ns) == 32 &&
               offsetof(luciora_gpu_batch_telemetry, rdg_ns) == 40 && offsetof(luciora_gpu_batch_telemetry, present_ns) == 48 && offsetof(luciora_gpu_batch_telemetry, metrics) == 56);
@@ -492,6 +494,8 @@ luciora_status luciora_gpu_create_renderer(luciora_gpu_runtime* runtime, const l
         auto defaults = radray::make_shared<luciora::ProgramSource>();
         if (!luciora::CreateBuiltins(runtime->Runtime.Context->GetDevice().GetBackend() == radray::gpu::GpuBackend::D3D12, defaults->Pack)) return false;
         if (!luciora::Renderer::Create(*runtime->Runtime.Context, defaults, desc->flags, owned->Renderer)) return false;
+        if (runtime->Info.backend == LUCIORA_GPU_BACKEND_VULKAN && owned->Renderer->Pipeline().ShaderLibrary().SupportsWireframe())
+            runtime->Info.flags |= LUCIORA_GPU_DEVICE_WIREFRAME;
         owned->Frames = radray::make_unique<luciora::RendererFrontend>(owned.get(), *session, *owned->Renderer, defaults);
         if (!owned->Frames->Resources.ReplaceShaderPacks({})) return false;
         runtime->Renderer = owned.release();
@@ -571,10 +575,10 @@ luciora_status luciora_gpu_configure_world_renderer(luciora_gpu_renderer* render
     });
 }
 
-luciora_status luciora_gpu_set_active_world_renderer(luciora_gpu_renderer* renderer, const char* id, uint32_t* canvas_mode) noexcept {
+luciora_status luciora_gpu_set_active_world_renderer(luciora_gpu_renderer* renderer, const char* id, luciora_gpu_world_modes* modes) noexcept {
     return Barrier("luciora_gpu_set_active_world_renderer", [&] {
         if (!Owner(renderer) || !id || !renderer->Frames->Progress.Open()) return false;
-        if (canvas_mode && renderer->Renderer->SetActiveWorldRenderer(id, *canvas_mode)) return true;
+        if (modes && renderer->Renderer->SetActiveWorldRenderer(id, modes->canvas_mode, modes->transparency_model)) return true;
         RADRAY_ERR_LOG("Cannot select built-in world renderer {}", id);
         return false;
     });

@@ -22,9 +22,11 @@ int main() try {
         if (generated.Interface.Bindings.size() != ps.Resources.size()) return 5;
         if (d3d ? !compiler::ValidateDxil(generated.Dxil) : !compiler::ValidateSpirv(generated.Spirv)) return 6;
         auto programs = compiler::CompileBuiltins(d3d);
-        if (programs.size() != 10) return 2;
+        if (programs.size() != 12) return 2;
         for (auto& p : programs) {
             std::printf("%s %s\n", d3d ? "D3D12" : "Vulkan", p.Mode.c_str());
+            if ((p.Mode == "luciora:packed_translucent" || p.Mode == "luciora:packed_translucent_hdr") &&
+                p.Pixel.Interface.Bindings.size() != 7) return 10;
             if (p.Mode == "luciora:world_canvas" && p.Pixel.Interface.Bindings.size() != 7) return 7;
             if (p.Mode == "luciora:rigid_depth" && p.Vertex.Interface.Vertices.size() != 5) return 8;
             if (p.Vertex.Interface.Compute) return 9;

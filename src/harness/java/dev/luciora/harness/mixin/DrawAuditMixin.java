@@ -3,6 +3,7 @@ package dev.luciora.harness.mixin;
 import java.util.HashMap;
 
 import com.llamalad7.mixinextras.sugar.Local;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.frontend.FrontendRenderPass;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
@@ -34,6 +35,11 @@ abstract class DrawAuditMixin {
             "multiDrawIndexed(Lorg/lwjgl/PointerBuffer;Ljava/nio/IntBuffer;Ljava/nio/IntBuffer;I)V"}, at = @At("HEAD"), require = 2)
     private void lucioraHarness$batch(CallbackInfo ci) {
         DrawAudit.draw(boundPipeline, uniforms);
+    }
+
+    @Inject(method = "drawIndexedIndirect", at = @At("RETURN"))
+    private void lucioraHarness$terrain(GpuBufferSlice commands, int count, CallbackInfo ci) {
+        DrawAudit.terrainRecords(boundPipeline, count);
     }
 
     @Inject(method = {"draw", "drawIndirect", "drawIndexedIndirect"}, at = @At("RETURN"), require = 3)

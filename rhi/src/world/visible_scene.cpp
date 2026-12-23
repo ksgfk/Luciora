@@ -183,6 +183,13 @@ size_t VisibleScene::Emit(const VisibleLayer& item, uint32_t firstInstance, std:
     return count;
 }
 
+float VisibleScene::Visibility(int64_t start, int64_t now, int64_t duration) noexcept {
+    if (duration <= 0) return 1.f;
+    if (now <= start) return 0.f;
+    const uint64_t age = uint64_t(now) - uint64_t(start);
+    return age >= uint64_t(duration) ? 1.f : float(age) / float(duration);
+}
+
 bool VisibleScene::Subdraw(const VisibleLayer& item, int32_t baseVertex, TerrainHeader& header) noexcept {
     const auto& layer = *item.Layer;
     header = {};

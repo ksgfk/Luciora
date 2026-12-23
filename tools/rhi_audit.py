@@ -46,7 +46,15 @@ def terrain_flight(path):
                                     for k, v in buckets.items()})
     for field in ('mainCpuNs', 'gpuNs', 'allocatedBytes', 'nonMdiDraws', 'bindCalls', 'terrainMdi', 'translucentGpuNs'):
         result[field + 'Mean'] = fmean(int(row[field]) for row in middle)
-    for field in ('tapePooled', 'tapeFull', 'tapeBytesRejected', 'tapeRefsRejected'):
+    for field in ('translucentMdi', 'translucentIndices', 'translucentRecords'):
+        if field in middle[0]:
+            result[field + 'Mean'] = fmean(int(row[field]) for row in middle)
+    if 'translucentMdi' in middle[0] and 'gpuBatches' in middle[0]:
+        batches = sum(int(row['gpuBatches']) for row in middle)
+        if batches:
+            result['translucentMdiPerBatch'] = sum(int(row['translucentMdi']) for row in middle) / batches
+    for field in ('tapePooled', 'tapeFull', 'tapeBytesRejected', 'tapeRefsRejected',
+                  'translucentIndexBytes', 'translucentOrderBytes', 'translucentUploadNs'):
         if field in middle[0]:
             result[field] = sum(int(row[field]) for row in middle)
     return result
@@ -57,11 +65,11 @@ def check_terrain(sample, managed):
     for layer in ('solid', 'cutout'):
         for field in ('GpuNs', 'Indices', 'Records'):
             if not sample.get(layer + field + 'Mean', 0) > 0:
-                raise ValueError(f'Missing Sodium {layer} {field}')
+                raise ValueError(f'Missing terrain {layer} {field}')
     parts = sum(sample[name + 'GpuNsMean'] for name in ('solid', 'cutout', 'translucent', 'otherWorld'))
     if not math.isclose(parts, sample['worldGpuNsMean']) or sample['otherWorldGpuNsMean'] < 0:
         raise ValueError('Inconsistent world GPU timings')
-    if managed and not math.isclose(sample['solidRecordsMean'] + sample['cutoutRecordsMean'], sample['terrainRecordsMean']):
+    if managed and not math.isclose(sample['solidRecordsMean'] + sample['cutoutRecordsMean'] + sample.get('translucentRecordsMean', 0), sample['terrainRecordsMean']):
         raise ValueError('Managed terrain subdraw count mismatch')
 
 
@@ -171,6 +179,10 @@ def measure(args, spec, preset, run, source, mode):
         sample = result[window]
         if backend and not sample['gpuBatchesMean']:
             raise RuntimeError(f'Missing {window} GPU timings in {session}')
+        if pipeline and source == 'vanilla' and not config['improvedTransparency']:
+            check_terrain(sample, True)
+            if not 0 < sample['translucentMdiMean'] <= sample['translucentRecordsMean'] or not sample['translucentIndicesMean']:
+                raise RuntimeError(f'Incomplete {window} translucent terrain coverage in {session}')
         if backend and source == 'sodium':
             check_terrain(sample, False)
             print(f"{window}  " + "  ".join(

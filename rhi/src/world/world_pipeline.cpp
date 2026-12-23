@@ -8,13 +8,18 @@
 
 namespace luciora {
 namespace {
-class VanillaWorldPipeline final : public WorldPipeline {
+class LdrWorldPipeline : public WorldPipeline {
 public:
     CanvasMode Mode() const noexcept override;
     bool SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) const override;
 };
+class VanillaWorldPipeline final : public LdrWorldPipeline {
+public:
+    TranslucencyRequirements Translucency() const noexcept override;
+};
 class ModernWorldPipeline final : public WorldPipeline {
 public:
+    TranslucencyRequirements Translucency() const noexcept override;
     CanvasMode Mode() const noexcept override;
     bool SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) const override;
 };
@@ -62,11 +67,19 @@ bool BeginCanvas(WorldGraph& graph, const WorldFrameContext& context, radray::RD
     return true;
 }
 
-CanvasMode VanillaWorldPipeline::Mode() const noexcept {
+TranslucencyRequirements VanillaWorldPipeline::Translucency() const noexcept {
+    return {TransparencyModel::VanillaOrdered, true, false};
+}
+
+TranslucencyRequirements ModernWorldPipeline::Translucency() const noexcept {
+    return {TransparencyModel::VanillaOrdered, true, false};
+}
+
+CanvasMode LdrWorldPipeline::Mode() const noexcept {
     return CanvasMode::LdrPassthrough;
 }
 
-bool VanillaWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) const {
+bool LdrWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) const {
     return !frame.Canvas.Colors && PrepareGeometry(graph, frame) && graph.Emit(frame.Begin, frame.End);
 }
 
@@ -98,9 +111,15 @@ bool ModernWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame
 }
 }  // namespace
 
+TranslucencyRequirements WorldPipeline::Translucency() const noexcept {
+    return {};
+}
+
 const WorldPipeline* WorldPipeline::Find(std::string_view id) noexcept {
+    static const LdrWorldPipeline passthrough;
     static const VanillaWorldPipeline vanilla;
     static const ModernWorldPipeline modern;
+    if (id == "luciora:passthrough") return &passthrough;
     if (id == "luciora:vanilla") return &vanilla;
     if (id == "luciora:modern") return &modern;
     return nullptr;

@@ -17,6 +17,8 @@ import net.minecraft.client.renderer.RenderPassLayouts;
 public final class DrawAudit {
     private static final Set<CompiledRenderPipeline> MANAGED = Collections.newSetFromMap(new IdentityHashMap<>());
     private static final Set<CompiledRenderPipeline> TERRAIN = Collections.newSetFromMap(new IdentityHashMap<>());
+    private static final Set<CompiledRenderPipeline> TRANSLUCENT = Collections.newSetFromMap(new IdentityHashMap<>());
+    static int translucentRecords;
     private static GpuBufferSlice projection;
     private static boolean hand;
     static long semanticQuads;
@@ -34,6 +36,7 @@ public final class DrawAudit {
     static void begin() {
         projection = RenderSystem.getProjectionMatrixBuffer();
         hand = false;
+        translucentRecords = 0;
         semanticQuads = 0;
         semanticCalls = 0;
         raw = 0;
@@ -59,6 +62,10 @@ public final class DrawAudit {
                 && "blocks/block_layer_opaque".equals(id.getPath()))) {
             TERRAIN.add(compiled);
         }
+        if (pipeline.getShaders().values().stream().anyMatch(id -> "core/terrain".equals(id.getPath()))
+                && "0.1".equals(pipeline.getShaderDefines().values().get("ALPHA_CUTOUT"))) {
+            TRANSLUCENT.add(compiled);
+        }
         String path = pipeline.getLocation().getPath();
         if (!path.endsWith("breeze_wind") && !path.endsWith("energy_swirl") && !path.endsWith("particles_weather")
                 && pipeline.getShaders().values().stream().anyMatch(id -> switch (id.getPath()) {
@@ -72,11 +79,20 @@ public final class DrawAudit {
     public static void closed() {
         MANAGED.clear();
         TERRAIN.clear();
+        TRANSLUCENT.clear();
     }
 
     private static boolean terrain(FrontendRenderPipeline pipeline) {
         return TERRAIN.contains(pipeline) || pipeline.uniformIndices().containsKey("TerrainVertexBuffer")
                 || pipeline.uniformIndices().containsKey("u_SectionTimeInfo");
+    }
+
+    public static void terrainRecords(FrontendRenderPipeline pipeline, int count) {
+        if (projection != null && TRANSLUCENT.contains(pipeline)
+                && pipeline.subpass() != RenderPassLayouts.OIT_ACCUMULATE_SUBPASS
+                && pipeline.subpass() != RenderPassLayouts.OIT_TRANSMITTANCE_SUBPASS) {
+            translucentRecords += count;
+        }
     }
 
     public static void indexed(FrontendRenderPipeline pipeline, Map<String, Object> uniforms, int count, int instances) {

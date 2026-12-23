@@ -18,6 +18,7 @@ import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.luciora.client.SceneResources;
+import dev.luciora.client.WorldScene;
 import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.client.rhi.NativeTexture;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
@@ -38,7 +39,11 @@ final class LucioraPipeline implements BackendRenderPipeline {
     final List<LucioraPrograms.Route> routes;
     final int uniformCount;
     final boolean nativeWorldKernel;
-    final int terrainLayer;
+    private final int terrainLayer;
+    final int skyRoute;
+    final int cloudsRoute;
+    final int cloudsDepthRoute;
+    final int waterRoute;
     final boolean extendedColor;
     final int atlasRoute;
     final int lightRoute;
@@ -73,12 +78,24 @@ final class LucioraPipeline implements BackendRenderPipeline {
         boolean packed = shader.equals("minecraft:core/terrain") && pipeline.getLocation().getNamespace().equals("minecraft");
         atlasRoute = resourceRoute(baseIndices.getInt("Sampler0"));
         lightRoute = resourceRoute(baseIndices.getInt("Sampler2"));
-        boolean opaque = pipeline.getDepthStencilState() != null && pipeline.getDepthStencilState().writeDepth()
-                && pipeline.getColorTargetStates().size() == 1 && pipeline.getColorTargetStates().getFirst().blendFunction().isEmpty();
+        var colors = pipeline.getColorTargetStates();
+        boolean terrain = packed && origin == ShaderOrigins.Kind.VANILLA && atlasRoute >= 0 && lightRoute >= 0
+                && pipeline.getDepthStencilState() != null && pipeline.getDepthStencilState().writeDepth()
+                && colors.size() == 1 && colors.getFirst() != null;
         boolean cutout = pipeline.getShaderDefines().values().containsKey("ALPHA_CUTOUT") || shader.endsWith("_cutout");
         extendedColor = pipeline.getShaderDefines().flags().contains("C_EXTENDED_TERRAIN_VERTEX_COLORS")
                 || pipeline.getShaderDefines().values().containsKey("C_EXTENDED_TERRAIN_VERTEX_COLORS");
-        terrainLayer = packed && origin == ShaderOrigins.Kind.VANILLA && opaque && atlasRoute >= 0 && lightRoute >= 0 ? (cutout ? 2 : 1) : 0;
+        if (terrain && colors.getFirst().blendFunction().isEmpty()) {
+            terrainLayer = cutout ? 2 : 1;
+        } else if (terrain && BlendFunction.TRANSLUCENT.equals(colors.getFirst().blendFunction().orElse(null))) {
+            terrainLayer = 3;
+        } else {
+            terrainLayer = 0;
+        }
+        skyRoute = resourceRoute(baseIndices.getInt("SkySampler"));
+        cloudsRoute = resourceRoute(baseIndices.getInt("CloudsSampler"));
+        cloudsDepthRoute = resourceRoute(baseIndices.getInt("CloudsDepthSampler"));
+        waterRoute = resourceRoute(baseIndices.getInt("WaterMaskSampler"));
         nativeWorldKernel = pipeline == RenderPipelines.BLIT_DEPTH_BOUNDS || pipeline == RenderPipelines.OIT_DEPTH_BOUNDS_CULL ||
             pipeline == RenderPipelines.OIT_COMPOSITE || pipeline == RenderPipelines.INTEGRATE_DEPTH;
         waterMaskUniform = baseIndices.getInt("WaterMaskSampler");
@@ -186,6 +203,11 @@ final class LucioraPipeline implements BackendRenderPipeline {
         registrationNs += System.nanoTime() - started;
         registered++;
         return compiled;
+    }
+
+    int managedLayer(int kind) {
+        if (kind != 3 || terrainLayer == 0 || !WorldScene.managedTerrain()) return 0;
+        return terrainLayer == 3 && !WorldScene.orderedTerrain() ? 0 : terrainLayer;
     }
 
     private int resourceRoute(int index) {

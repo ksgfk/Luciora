@@ -132,8 +132,8 @@ bool RasterPassPlan::AddDraw(
     return true;
 }
 
-RasterPassPlan* RasterPassPlan::ContinueDomain(std::pmr::memory_resource& memory, uint32_t domain) const {
-    if (!_domainMask || (_domainMask & (1u << domain)) || _targets.Stage || _containsTimestamp) return nullptr;
+RasterPassPlan* RasterPassPlan::ContinueDomain(std::pmr::memory_resource& memory, uint32_t domain, bool terrain) const {
+    if (!_domainMask || (!terrain && !_terrain && (_domainMask & (1u << domain))) || _targets.Stage || _containsTimestamp) return nullptr;
     auto* next = FrameArray<RasterPassPlan>(memory, 1).data();
     next->_name = _name;
     next->_area = _area;
@@ -161,7 +161,10 @@ bool RasterPassPlan::AddManaged(std::pmr::memory_resource& memory, std::pmr::vec
     ManagedTerrain* pass = nullptr;
     if (!world.Terrain(memory, mark, bytes, owner, _targets, _area, pass)) return false;
     if (pass) ops.emplace_back(pass);
-    _name = mark.Layer == 1 ? "World.Solid" : "World.Cutout";
+    _terrain = true;
+    const auto layer = mark.Layer & 3u;
+    _name = layer == 1 ? "World.Solid" : layer == 2 ? "World.Cutout"
+                                                    : "World.Translucent";
     return true;
 }
 

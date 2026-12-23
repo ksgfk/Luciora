@@ -16,7 +16,7 @@ using RasterOp = FrameOp<uint32_t, ImmediateDraw, ManagedTerrain, radray::Rect>;
 
 class RasterPassPlan final {
 public:
-    RasterPassPlan* ContinueDomain(std::pmr::memory_resource& memory, uint32_t domain) const;
+    RasterPassPlan* ContinueDomain(std::pmr::memory_resource& memory, uint32_t domain, bool terrain) const;
     void Domain(uint32_t domain);
     radray::Rect Area() const noexcept;
     bool AddManaged(std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, WorldRenderer& world, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner);
@@ -87,6 +87,7 @@ private:
     Attachment _depth;
     std::span<RasterOp> _commands;
     bool _containsTimestamp{};
+    bool _terrain{};
 };
 
 class TiledRasterPlan final {

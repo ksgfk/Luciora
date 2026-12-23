@@ -41,7 +41,7 @@ public:
         uint32_t flags,
         radray::unique_ptr<Renderer>& out);
     ModularFramePipeline& Pipeline() noexcept;
-    bool SetActiveWorldRenderer(std::string_view id, uint32_t& canvas);
+    bool SetActiveWorldRenderer(std::string_view id, uint32_t& canvas, uint32_t& transparency);
     bool ConfigureWorldRenderer(std::string_view id, std::string_view json);
     BufferPool& Buffers() noexcept;
     bool SubmitFrame(

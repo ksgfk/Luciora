@@ -14,8 +14,11 @@ final class BenchmarkTelemetryTest {
         var previous = SceneTelemetry.frameObserver();
         try (var arena = Arena.ofConfined()) {
             var telemetry = new BenchmarkTelemetry(true, true);
-            var record = arena.allocate(336, 8);
-            record.set(JAVA_LONG, 80, 11);
+            var record = arena.allocate(360, 8);
+            record.set(JAVA_LONG, 80, 16);
+            record.set(JAVA_LONG, 312, 174);
+            record.set(JAVA_LONG, 320, 5);
+            record.set(JAVA_LONG, 328, 1);
             record.set(JAVA_LONG, 256, 19);
             record.set(JAVA_LONG, 280, 6_000_000_000L);
             record.set(JAVA_LONG, 288, 72);
@@ -27,7 +30,9 @@ final class BenchmarkTelemetryTest {
             assertEquals(144, Benchmark.cutoutIndices);
             assertEquals(16, Benchmark.solidRecords);
             assertEquals(6, Benchmark.cutoutRecords);
-            assertEquals(Benchmark.terrainRecords, Benchmark.solidRecords + Benchmark.cutoutRecords);
+            assertEquals(348, Benchmark.translucentIndices);
+            assertEquals(2, Benchmark.translucentMdi);
+            assertEquals(Benchmark.terrainRecords, Benchmark.solidRecords + Benchmark.cutoutRecords + Benchmark.translucentRecords);
             assertEquals(38, Benchmark.depthRecords);
 
             telemetry.pass("World.Solid", 111);
@@ -40,6 +45,7 @@ final class BenchmarkTelemetryTest {
         } finally {
             SceneTelemetry.observeFrames(previous);
             Benchmark.terrainRecords = Benchmark.depthRecords = 0;
+            Benchmark.translucentIndices = Benchmark.translucentRecords = Benchmark.translucentMdi = 0;
             Benchmark.solidIndices = Benchmark.cutoutIndices = Benchmark.solidRecords = Benchmark.cutoutRecords = 0;
             Benchmark.worldGpuNs = Benchmark.depthGpuNs = 0;
         }

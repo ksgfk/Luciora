@@ -52,6 +52,13 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
     }
 
     @Override
+    public void onTerrainIndices(long indexBytes, long orderBytes, long elapsedNs) {
+        Benchmark.translucentIndexBytes += indexBytes;
+        Benchmark.translucentOrderBytes += orderBytes;
+        Benchmark.translucentUploadNs += elapsedNs;
+    }
+
+    @Override
     public void onTerrainReleased(long bytes, long elapsedNs, boolean closedArena) {
         BenchmarkCounters.released(bytes, elapsedNs, closedArena);
     }
@@ -161,6 +168,9 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
         Benchmark.cutoutIndices += record.get(JAVA_LONG, 288);
         Benchmark.solidRecords += record.get(JAVA_LONG, 296);
         Benchmark.cutoutRecords += record.get(JAVA_LONG, 304);
+        Benchmark.translucentIndices += record.get(JAVA_LONG, 312);
+        Benchmark.translucentRecords += record.get(JAVA_LONG, 320);
+        Benchmark.translucentMdi += record.get(JAVA_LONG, 328);
         Benchmark.waitNs += record.get(JAVA_LONG, 24);
         Benchmark.prepareNs += record.get(JAVA_LONG, 32);
         Benchmark.rdgNs += record.get(JAVA_LONG, 40);
