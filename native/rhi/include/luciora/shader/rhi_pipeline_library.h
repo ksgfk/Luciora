@@ -91,7 +91,6 @@ void SetPolygonMode(radray::gpu::PrimitiveState& primitive, const radray::gpu::D
 // All library operations run on the render worker, including releasing asset references.
 class RhiPipelineLibrary final {
 public:
-    uint32_t IndirectDrawLimit() const noexcept;
     explicit RhiPipelineLibrary(radray::DeviceContext& device);
     const MaterialArchetype* Material(uint64_t handle) const noexcept;
     bool LoadDefaults(const radray::shared_ptr<ProgramSource>& source);

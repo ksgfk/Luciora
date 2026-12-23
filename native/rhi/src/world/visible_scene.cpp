@@ -38,6 +38,21 @@ bool Valid(const luciora_terrain_layer_desc& layer) noexcept {
 }
 }  // namespace
 
+luciora_world_view_desc DepthView(luciora_world_view_desc view, uint32_t quarterTurns) noexcept {
+    for (uint32_t turn = 0; turn < quarterTurns % 4; ++turn) {
+        for (int i = 0; i < 4; ++i) {
+            // Rotate the view columns and the corresponding inverse rows.
+            const float x = view.view_rotation[i];
+            view.view_rotation[i] = view.view_rotation[8 + i];
+            view.view_rotation[8 + i] = -x;
+            const float inverseX = view.inv_view_rotation[4 * i];
+            view.inv_view_rotation[4 * i] = view.inv_view_rotation[4 * i + 2];
+            view.inv_view_rotation[4 * i + 2] = -inverseX;
+        }
+    }
+    return view;
+}
+
 Frustum Frustum::From(const luciora_world_view_desc& view) noexcept {
     float rows[4][4]{};
     for (int y = 0; y < 4; ++y)

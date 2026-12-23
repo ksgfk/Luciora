@@ -141,7 +141,7 @@ public final class SceneFrameWriter implements AutoCloseable {
         return frame;
     }
 
-    /** A dense snapshot of the current resident slots. The writer owns its copy after this call. */
+    /** Copies the ordered IDs for this view. Offscreen sections stay resident until explicitly removed. */
     public void visibleSections(int[] ids, int length, long faces) {
         if (count != 0 || length < 0 || length > capacity || faces < 0) {
             throw new IllegalArgumentException("Invalid visibility snapshot");

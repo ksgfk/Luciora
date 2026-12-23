@@ -93,7 +93,6 @@ add_library(luciora_compiler STATIC
     src/shader/dsl_rhi_intrinsics.cpp
     src/shader/builtin_output_shaders.cpp
     src/shader/builtin_terrain_shaders.cpp
-    src/shader/world_cull.cpp
     src/shader/xir_rhi_compiler.cpp
     src/shader/xir_spirv_emitter.cpp
     src/shader/xir_dxil_emitter.cpp
@@ -206,7 +205,7 @@ target_include_directories(luciora_visible_scene PRIVATE include ../include)
 target_compile_options(luciora_visible_scene PRIVATE ${luciora_warnings})
 add_test(NAME gpu.visible_scene COMMAND luciora_visible_scene)
 
-foreach(test xir_rhi spirv_dxil world_cull)
+foreach(test xir_rhi spirv_dxil)
     add_executable(luciora_${test} tests/${test}.cpp)
     target_link_libraries(luciora_${test} PRIVATE luciora_compiler LuisaCompiler::SPIRV-Tools)
     if(test STREQUAL "xir_rhi")

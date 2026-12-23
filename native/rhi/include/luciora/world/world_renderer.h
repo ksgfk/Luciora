@@ -3,7 +3,6 @@
 
 #include <luciora/platform.h>
 #include <luciora/world/visible_scene.h>
-#include <luciora/shader/world_cull.h>
 #include <luciora/pipeline/raster_records.h>
 #include <luciora/shader/immediate_pipeline.h>
 #include <luciora/graph/resource_uploads.h>
@@ -43,7 +42,6 @@ private:
     struct Batch {
         luciora_gpu_buffer* Arena{};
         uint32_t First{}, Count{}, Start{}, Items{};
-        uint32_t Counter{}, Arguments{}, BinStride{};
         radray::RDGBufferHandle Data;
         radray::gpu::ShaderParameterSet* Set{};
     };
@@ -56,10 +54,6 @@ private:
     std::span<FrustumBlock> _bounds;
     bool Create(std::pmr::memory_resource& memory, WorldRenderer& world, uint32_t layer);
     void Cull(std::pmr::memory_resource& memory, const ManagedTerrain& source, uint32_t rotation);
-    bool Commands(radray::RDGBuilder& graph);
-    std::span<compiler::CullItem> _items;
-    compiler::CullView _cullView{};
-    radray::RDGBufferHandle _sections;
     void Upload(radray::RDGBuilder& graph);
     bool Depth(radray::RDGBuilder& graph, uint32_t view);
     WorldRenderer* _world{};

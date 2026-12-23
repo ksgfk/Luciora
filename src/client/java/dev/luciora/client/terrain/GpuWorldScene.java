@@ -2,8 +2,8 @@ package dev.luciora.client.terrain;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
@@ -32,13 +32,13 @@ public final class GpuWorldScene {
     private final ConcurrentLinkedQueue<SectionGeometry> retired = new ConcurrentLinkedQueue<>();
     private final IdentityHashMap<SectionGeometry, Entry> loaded = new IdentityHashMap<>();
     private final ArrayList<Page> pages = new ArrayList<>();
-    private final ArrayList<Entry> active = new ArrayList<>();
     private final ArrayList<Entry> updates = new ArrayList<>();
-    private int[] ids = new int[256];
-    private long faces;
+    private int[] visibleIds = new int[256];
+    private int visibleIdsUsed;
+    private long visibleFaces;
     private long epoch;
     private final ObjectArrayList<RenderSection> draws = new ObjectArrayList<>();
-    private int visibleCount = -1;
+    private int sourceSize = -1;
     private volatile boolean closed;
 
     private GpuWorldScene() {
@@ -52,8 +52,7 @@ public final class GpuWorldScene {
         final RenderSection section;
         final SectionGeometry geometry;
         final Allocation[] allocations = new Allocation[4];
-        int slot = -1;
-        int faces;
+        int id;
         boolean queued;
 
         Entry(RenderSection section, SectionGeometry geometry) {
@@ -61,12 +60,16 @@ public final class GpuWorldScene {
             this.geometry = geometry;
         }
 
-        void references(int delta) {
-            for (var allocation : allocations) {
-                if (allocation != null) {
-                    allocation.page.references += delta;
-                }
+        boolean markVisible(ChunkSectionLayer layer) {
+            var resident = geometry.resident(layer);
+            if (resident == null) {
+                return false;
             }
+            allocations[layer.ordinal()].page.visible = true;
+            if (resident.indexId() != 0) {
+                allocations[3].page.visible = true;
+            }
+            return true;
         }
     }
 
@@ -89,7 +92,7 @@ public final class GpuWorldScene {
         final TreeMap<Integer, Integer> free = new TreeMap<>();
         final GpuBuffer buffer;
         final int stream;
-        int references;
+        boolean visible;
 
         Page(int minimum, int stream) {
             this.stream = stream;
@@ -212,9 +215,6 @@ public final class GpuWorldScene {
             return;
         }
         var entry = loaded.computeIfAbsent(geometry, key -> new Entry(upload.section, key));
-        if (entry.slot >= 0) {
-            entry.references(-1);
-        }
         var slots = entry.allocations;
         int i = upload.layer.ordinal();
         if (upload.data.vertices() != null) {
@@ -229,9 +229,6 @@ public final class GpuWorldScene {
                 slots[3].release();
             }
             slots[3] = write(upload.data.indices(), 3);
-        }
-        if (entry.slot >= 0) {
-            entry.references(1);
         }
         var vertex = slots[i];
         var index = upload.layer == ChunkSectionLayer.TRANSLUCENT ? slots[3] : null;
@@ -270,15 +267,30 @@ public final class GpuWorldScene {
     }
 
     public void invalidateVisibility() {
-        visibleCount = -1;
+        sourceSize = -1;
     }
 
     /** Preserve the visible order of all translucent draws and one binding source per opaque layer. */
     public ObjectArrayList<RenderSection> drawSections(ObjectArrayList<RenderSection> visible) {
-        if (visibleCount == visible.size()) {
-            return draws;
+        visibility(visible);
+        return draws;
+    }
+
+    // Vanilla clears before changing the list, even when the replacement has the same size.
+    // Mesh replacement, page migration and an epoch reset can also change a cached ID or buffer.
+    private void visibility(List<RenderSection> visible) {
+        if (sourceSize == visible.size()) {
+            return;
         }
         draws.clear();
+        visibleIdsUsed = 0;
+        visibleFaces = 0;
+        for (var page : pages) {
+            page.visible = false;
+        }
+        if (visibleIds.length < visible.size()) {
+            visibleIds = new int[Math.max(visible.size(), visibleIds.length * 2)];
+        }
         boolean solid = false;
         boolean cutout = false;
         for (int i = 0; i < visible.size(); i++) {
@@ -287,19 +299,22 @@ public final class GpuWorldScene {
                 continue;
             }
             var geometry = carrier.luciora$geometry();
-            if (geometry == null) {
+            var entry = loaded.get(geometry);
+            if (entry == null || entry.id == 0 || entry.section != section) {
                 continue;
             }
-            boolean takeSolid = !solid && geometry.resident(ChunkSectionLayer.SOLID) != null;
-            boolean takeCutout = !cutout && geometry.resident(ChunkSectionLayer.CUTOUT) != null;
-            if (takeSolid || takeCutout || geometry.resident(ChunkSectionLayer.TRANSLUCENT) != null) {
+            visibleIds[visibleIdsUsed++] = entry.id;
+            visibleFaces += geometry.drawableFaces();
+            boolean hasSolid = entry.markVisible(ChunkSectionLayer.SOLID);
+            boolean hasCutout = entry.markVisible(ChunkSectionLayer.CUTOUT);
+            boolean translucent = entry.markVisible(ChunkSectionLayer.TRANSLUCENT);
+            if (translucent || !solid && hasSolid || !cutout && hasCutout) {
                 draws.add(section);
-                solid |= takeSolid;
-                cutout |= takeCutout;
+                solid |= hasSolid;
+                cutout |= hasCutout;
             }
         }
-        visibleCount = visible.size();
-        return draws;
+        sourceSize = visible.size();
     }
 
     // A release can arrive between the upload drain and extraction. Remove it before sealing the visible ID set.
@@ -309,17 +324,7 @@ public final class GpuWorldScene {
             if (entry == null) {
                 continue;
             }
-            if (entry.slot >= 0) {
-                int slot = entry.slot;
-                var last = active.removeLast();
-                if (slot < active.size()) {
-                    ids[slot] = ids[last.slot];
-                    last.slot = slot;
-                    active.set(slot, last);
-                }
-                entry.references(-1);
-                entry.slot = -1;
-                faces -= entry.faces;
+            if (entry.id != 0) {
                 invalidateVisibility();
             }
             for (var allocation : entry.allocations) {
@@ -335,11 +340,16 @@ public final class GpuWorldScene {
         return loaded.size();
     }
 
-    void extract(SceneFrameWriter writer) {
+    void extract(List<RenderSection> visible, SceneFrameWriter writer) {
         long generation = TerrainResidency.WORLD.epoch();
         if (epoch != generation) {
             epoch = generation;
-            for (var entry : active) {
+            invalidateVisibility();
+            for (var entry : loaded.values()) {
+                if (entry.id == 0) {
+                    continue;
+                }
+                entry.id = 0;
                 if (!entry.queued) {
                     updates.add(entry);
                     entry.queued = true;
@@ -359,34 +369,43 @@ public final class GpuWorldScene {
             if (id == 0) {
                 continue;
             }
-            if (entry.slot < 0) {
-                if (active.size() == ids.length) {
-                    ids = Arrays.copyOf(ids, ids.length * 2);
-                }
-                entry.slot = active.size();
-                active.add(entry);
-                entry.references(1);
-                invalidateVisibility();
-            }
-            ids[entry.slot] = id;
-            faces += geometry.drawableFaces() - entry.faces;
-            entry.faces = geometry.drawableFaces();
+            entry.id = id;
+            invalidateVisibility();
             var origin = entry.section.getRenderOrigin();
             writer.upsertSection(id, origin.getX(), origin.getY(), origin.getZ(), fade, geometry.bounds());
-            VanillaTerrainAdapter.layers(writer, geometry, true);
+            VanillaTerrainAdapter.writeLayers(writer, geometry);
         }
         updates.clear();
+        visibility(visible);
         for (var page : pages) {
-            if (page.references > 0) {
+            if (page.visible) {
                 SceneResources.seen(page.buffer, writer.frame());
             }
         }
         if (SceneResources.VERIFY) {
-            for (var entry : active) {
-                VanillaTerrainAdapter.layers(writer, entry.geometry, false);
+            verifyVisibility(visible);
+        }
+        writer.visibleSections(visibleIds, visibleIdsUsed, visibleFaces);
+    }
+
+    private void verifyVisibility(List<RenderSection> visible) {
+        int count = 0;
+        for (var section : visible) {
+            if (section.getSectionMesh() instanceof SectionGeometry.Carrier carrier) {
+                var geometry = carrier.luciora$geometry();
+                if (geometry == null || geometry.drawableFaces() == 0) {
+                    continue;
+                }
+                var entry = loaded.get(geometry);
+                if (entry == null || entry.section != section || count >= visibleIdsUsed || visibleIds[count++] != entry.id) {
+                    throw new IllegalStateException("Terrain visibility differs from the vanilla draw order");
+                }
+                VanillaTerrainAdapter.referenceLayers(geometry);
             }
         }
-        writer.visibleSections(ids, active.size(), faces);
+        if (count != visibleIdsUsed) {
+            throw new IllegalStateException("Stale visible terrain IDs");
+        }
     }
 
     private void close() {

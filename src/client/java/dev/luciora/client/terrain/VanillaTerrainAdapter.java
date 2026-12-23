@@ -31,7 +31,7 @@ public final class VanillaTerrainAdapter implements TerrainSource {
         if (scene == null) {
             extract(renderer.visibleSections(), writer);
         } else {
-            scene.extract(writer);
+            scene.extract(renderer.visibleSections(), writer);
         }
     }
 
@@ -55,14 +55,17 @@ public final class VanillaTerrainAdapter implements TerrainSource {
                 writer.upsertSection(id, origin.getX(), origin.getY(), origin.getZ(), fade, geometry.bounds());
             }
             geometry.seen(writer.frame());
-            if (dirty || SceneResources.VERIFY) {
-                layers(writer, geometry, dirty);
+            if (dirty) {
+                writeLayers(writer, geometry);
+            }
+            if (SceneResources.VERIFY) {
+                referenceLayers(geometry);
             }
             writer.visibleSection(id, geometry.drawableFaces());
         }
     }
 
-    static void layers(SceneFrameWriter writer, SectionGeometry geometry, boolean dirty) {
+    static void writeLayers(SceneFrameWriter writer, SectionGeometry geometry) {
         for (var layer : LAYERS) {
             var resident = geometry.resident(layer);
             if (resident == null) {
@@ -70,16 +73,22 @@ public final class VanillaTerrainAdapter implements TerrainSource {
             }
             var info = resident.layer();
             var slice = resident.slice();
-            if (SceneResources.VERIFY) {
-                if (resident.indexId() != 0) {
-                    SceneResources.GUARD.reference(slice.indexBuffer(), slice.indexBufferOffset(), resident.indexBytes());
-                }
-                SceneResources.GUARD.reference(slice.vertexBuffer(), slice.vertexBufferOffset(), info.bytes());
+            writer.layer(layer.ordinal(), resident.vertexId(), slice.vertexBufferOffset(), info.bytes(),
+                    resident.indexId(), slice.indexBufferOffset(), resident.indexBytes(), info.faces(), resident.indices(), info.ranges());
+        }
+    }
+
+    static void referenceLayers(SectionGeometry geometry) {
+        for (var layer : LAYERS) {
+            var resident = geometry.resident(layer);
+            if (resident == null) {
+                continue;
             }
-            if (dirty) {
-                writer.layer(layer.ordinal(), resident.vertexId(), slice.vertexBufferOffset(), info.bytes(),
-                        resident.indexId(), slice.indexBufferOffset(), resident.indexBytes(), info.faces(), resident.indices(), info.ranges());
+            var slice = resident.slice();
+            if (resident.indexId() != 0) {
+                SceneResources.GUARD.reference(slice.indexBuffer(), slice.indexBufferOffset(), resident.indexBytes());
             }
+            SceneResources.GUARD.reference(slice.vertexBuffer(), slice.vertexBufferOffset(), resident.layer().bytes());
         }
     }
 }

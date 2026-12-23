@@ -33,7 +33,7 @@ python -B tools/radray.py install --config Release
 python -B tools/radray.py build --config Release
 ```
 
-前两步分别安装本地编译器和 GPU SDK。最后一步消费已安装的包和锁定检出中的运行时源码，并运行五项 CTest。Debug 构建需将三条命令中的配置一起改成 `Debug`。开发时用 JVM 参数 `-Dluciora.rhi=d3d12` 或 `-Dluciora.rhi=vulkan` 选择后端，将 `luciora.rhi.dir` 设为 `build/rhi/windows-x64-clangcl/Release/host/bin` 的绝对路径。
+前两步分别安装本地编译器和 GPU SDK。最后一步消费已安装的包和锁定检出中的运行时源码，并运行四项 CTest。Debug 构建需将三条命令中的配置一起改成 `Debug`。开发时用 JVM 参数 `-Dluciora.rhi=d3d12` 或 `-Dluciora.rhi=vulkan` 选择后端，将 `luciora.rhi.dir` 设为 `build/rhi/windows-x64-clangcl/Release/host/bin` 的绝对路径。
 
 内置输出与地形着色器从 Luisa DSL 生成 XIR，分别发射 DXIL 和 SPIR-V。游戏及模组的 GLSL 先经 shaderc 和 Java 的 SPIR-V 改写，再按后端转换或反射。缓存位于游戏目录的 `.luciora/shader-cache/v8/`。LPC8 容器保存各阶段入口、顶点输入、绑定和推送常量反射。编译时验证字节码，加载时检查容器结构与边界。
 
@@ -65,9 +65,13 @@ python -B tools/radray.py build --config Release
 | L2 | 首帧及重载首帧先观测。已确认可接管的实体层和裁剪层保留首个有效绘制以取得原绑定。第三方调度注入或未知地形管线会否决省略。 |
 | L3 | 进入世界或重载时授予，发现冲突时撤销。所有已上传区段进入按层隔离的分页缓冲。构网线程准备暂存数据，渲染线程通过命令带上传，原版回调完成网格发布。可见集和常驻几何稳定后，原版仅遍历透明区段及受管层绑定所需的区段。 |
 
-运行时用 `/luciora status` 查看后端、管线、画布、地形提供器、域能力、注册耗时和否决证据。完整 Fabric API 可在构网扩展与只读返回观察器满足字节码契约时进入 L3。调度与缓冲所有权类仍排除全部外部注入。地形核心方法被改写、构网写入未经跟踪或校验不可用时，停用 L3 和 L2。运行中注册不兼容管线会立即阻止后续准备省略，在下一帧前重建原版调度器。支持计数间接绘制的设备用 Compute 测试视锥和朝向，按四个距离段写出绘制参数。缺少设备能力时保留 CPU 路径。
+运行时用 `/luciora status` 查看后端、管线、画布、地形提供器、域能力、注册耗时和否决证据。完整 Fabric API 可在构网扩展与只读返回观察器满足字节码契约时进入 L3。调度与缓冲所有权类仍排除全部外部注入。地形核心方法被改写、构网写入未经跟踪或校验不可用时，停用 L3 和 L2。运行中注册不兼容管线会立即阻止后续准备省略，在下一帧前重建原版调度器。
+
+L3 通过区段增量维护 360° 常驻几何。主视图的 `visible_section_ids` 沿用原版 `LevelRenderer.visibleSections()` 经视锥和洞穴遮挡筛选后的顺序，仅提交可见区段引用的缓冲页。转身本身无需重新上传已驻留几何。受管 SOLID 和 CUTOUT 在 CPU 上合并同一区段内相邻的可见朝向范围，每层每个非空页按原版相对顺序提交一次 `DrawIndexedIndirect`。公共层已移除 `World.Cull` 和固定距离分桶，额外剔除策略由具体 `WorldPipeline` 决定。
 
 外部地形通过 `ExternalRhiProvider` 提交零驻留区段和完整图集。进入世界图之前确认 PRE_WORLD 上传相位。Sodium 只在 Luciora 后端选择 `VK_INDIRECT`，原始间接绘制直接执行。资源包改写地形 GLSL 后保留 D3D12 绘制基址。可识别的 Fabric 顶点颜色扩展仅在源码摘要一致时允许等价的受管着色器。
+
+D3D12 的 `ZeroBaseDraws` 在画布选择及主机写入结束后复核原版和已核验的 Fabric 扩展地形批次。仅当主机写入完整覆盖间接参数、映射已关闭且每条 `baseVertex` 都为零时，才切换到零基址变体。`firstIndex` 和 `firstInstance` 可非零。其余批次保留通用管线，绘制回滚会一并丢弃对应候选。
 
 `AtlasMaterialLut` 使用 R16_UINT，遍历加权变体和当前状态选中的多部件模型。共享精灵优先采用流体材质，其次是方块默认状态，同级取较小的材质 ID。进世界、资源重载和材质重载均重建查找表。默认逐纹素生成，`-Dluciora.materialLut=gcd` 使用全图尺寸和所有精灵矩形的最大公约数。步长为 1 时自动使用全分辨率。
 

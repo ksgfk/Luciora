@@ -31,7 +31,7 @@ int luciora::TestVisibleScene() {
     VisibleScene scene;
     luciora_world_view_desc view{};
     view.struct_size = sizeof(view);
-    for (int i = 0; i < 16; i += 5) view.projection[i] = view.view_rotation[i] = 1;
+    for (int i = 0; i < 16; i += 5) view.projection[i] = view.view_rotation[i] = view.inv_view_rotation[i] = 1;
     luciora_terrain_section_desc section{};
     section.struct_size = sizeof(section);
     section.section_id = 1;
@@ -75,6 +75,15 @@ int luciora::TestVisibleScene() {
         }
         CHECK(bool(outside[i]) != frustum.Intersects(box, view));
     }
+    auto side = section;
+    side.origin[0] = view.camera_block[0] - 1;
+    auto rotated = DepthView(view, 1);
+    CHECK(rotated.view_rotation[2] == 1 && rotated.view_rotation[8] == -1);
+    CHECK(rotated.inv_view_rotation[2] == -1 && rotated.inv_view_rotation[8] == 1);
+    CHECK(Frustum::From(view).Intersects(side, view));
+    CHECK(!Frustum::From(rotated).Intersects(side, rotated));
+    CHECK(Frustum::From(DepthView(view, 3)).Intersects(side, view));
+    CHECK(DepthView(view, 4).view_rotation[0] == 1);
     view.camera_block[0] = -4;
     CHECK(scene.Apply(1, view, {}, {}, id));
     CHECK(VisibleScene::Emit(scene.Layers()[0], 0, args) == 1 && args[0].First == 12 && args[0].Count == 48);
@@ -86,6 +95,21 @@ int luciora::TestVisibleScene() {
     CHECK(!VisibleScene::Subdraw(scene.Layers()[0], 1, header));
     CHECK(!scene.Apply(1, view, id, {}, id));
     CHECK(!scene.Apply(2, view, {}, {}, id));
+
+    // Swapping the main view changes neither residency nor the submitted section order.
+    auto other = section;
+    other.section_id = 2;
+    other.layers[0].heap_resource_id = 8;
+    const luciora_terrain_section_desc residents[]{section, other};
+    CHECK(scene.Apply(3, view, {}, residents, id));
+    CHECK(scene.Layers().size() == 1 && scene.Layers()[0].Layer->heap_resource_id == 7);
+    uint32_t turned[]{2, 1};
+    CHECK(scene.Apply(3, view, {}, {}, turned));
+    CHECK(scene.Layers().size() == 2 && scene.Layers()[0].Section->section_id == 2 && scene.Layers()[1].Section->section_id == 1);
+    CHECK(scene.Apply(3, view, {}, {}, {}));
+    CHECK(scene.Layers().empty());
+    CHECK(scene.Apply(3, view, {}, {}, id));
+    CHECK(scene.Layers().size() == 1 && scene.Layers()[0].Section->section_id == 1);
     layer.buckets[0] = {2, 2};
     CHECK(!scene.Apply(2, view, {}, {&section, 1}, id));
     return 0;

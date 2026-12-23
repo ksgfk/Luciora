@@ -103,7 +103,6 @@ bool AddRigidDepth(WorldGraph& graph, const CompiledWorldFrame& frame) {
     auto& scene = *frame.Scene;
     auto& memory = graph.Imports.Slot().GetMemoryResource();
     auto& builder = graph.Graph;
-    auto view = scene.View();
     radray::Rect area{};
     for (const auto& node : frame.Nodes) {
         if (node.Domain == LUCIORA_WORLD_LIT && node.Draw && node.Draw->Instances()) {
@@ -121,14 +120,10 @@ bool AddRigidDepth(WorldGraph& graph, const CompiledWorldFrame& frame) {
             draw.Page = builder.ImportPersistentOwned(radray::IntrusivePtr<radray::GpuBuffer>(batch->Mesh));
         }
         if (!count) return true;
+        const auto view = DepthView(scene.View(), eye);
         auto& params = FrameArray<compiler::TerrainParameters>(memory, 1).front();
         std::copy_n(view.projection, 16, params.Projection);
         std::copy_n(view.view_rotation, 16, params.Rotation);
-        for (int j = 0; j < 4; ++j) {
-            float x = view.view_rotation[j];
-            view.view_rotation[j] = view.view_rotation[8 + j];
-            view.view_rotation[8 + j] = -x;
-        }
         auto constant = FrameConstantBuffer(builder, std::as_bytes(std::span{&params, 1}));
         auto depth = scene.DepthTarget(builder, eye, area.X + area.Width, area.Y + area.Height);
         const auto desc = *builder.GetTextureDescriptor(depth);

@@ -62,7 +62,12 @@ abstract class RenderSectionMixin {
     private Object luciora$publish(AtomicReference<?> slot, Object next, Operation<Object> original) {
         this$0.lock();
         try {
-            return original.call(slot, next);
+            var previous = original.call(slot, next);
+            var scene = GpuWorldScene.current();
+            if (scene != null && previous != next) {
+                scene.invalidateVisibility();
+            }
+            return previous;
         } finally {
             this$0.unlock();
         }

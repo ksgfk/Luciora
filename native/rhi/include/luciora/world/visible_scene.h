@@ -28,6 +28,9 @@ struct VisibleLayer {
     uint32_t Order;
 };
 
+// Terrain and rigid geometry share the same camera at each additional depth target.
+luciora_world_view_desc DepthView(luciora_world_view_desc view, uint32_t quarterTurns) noexcept;
+
 // Store adjacent bounds together so each plane can test a block with unit-stride loads.
 struct FrustumBlock {
     static constexpr size_t Width = 16;
