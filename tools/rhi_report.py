@@ -46,12 +46,13 @@ def flight_trace(session):
 
 
 def slopes(series):
-    # Depth timers directly measure only the extra passes. Include K=0 as a zero-cost control.
+    # Depth timers measure only the extra passes, so the cost at K=0 is zero.
     result = []
     for key, phases in sorted(series.items()):
         if not all(k in phases for k in (1, 2, 4)):
             continue
-        row = dict(zip(('source', 'mode', 'window', 'profiled', 'buildId'), key))
+        source, mode, window, profiled, build_id = key
+        row = dict(source=source, mode=mode, window=window, profiled=profiled, buildId=build_id)
         for field in ('depthCpuUs', 'depthGpuUs'):
             values = [0.0, *(median(r[field] for r in phases[k]) for k in (1, 2, 4))]
             fit = linear_regression([0, 1, 2, 4], values)
@@ -76,15 +77,14 @@ def reduce_runs(folders):
                 depth = identity['depth']
                 group = (source, identity['mode'], phase, identity['profiler'], identity.get('rhiBuildId', ''))
                 row = dict(session=folder.name + '/' + session.name, source=source, mode=identity['mode'],
-                           window=phase, depth=depth, profiled=group[3], buildId=group[4], control=identity.get('control', 'normal'),
+                           window=phase, depth=depth, profiled=group[3], buildId=group[4],
                            luisaCommit=identity.get('luisaCommit', ''), **sample, **coverage(sample))
                 if depth:
                     row['depthCpuUs'] = (sample['depthPlanNsMean'] + sample['depthRecordNsMean']) / 1000
                     row['depthGpuUs'] = sample['depthGpuNsMean'] / 1000
                     if min(row['depthCpuUs'], row['depthGpuUs'], row['depthCallsMean']) <= 0:
                         raise ValueError(f'Missing depth measurement in {session}')
-                    if row['control'] == 'normal':
-                        series[group][depth].append(row)
+                    series[group][depth].append(row)
                 table.append(row)
             memory.extend(flight_trace(session))
     if not table:

@@ -244,12 +244,20 @@ def check_distribution(manifest):
 
 def rhi_payload(manifest, platform):
     host = PLATFORMS[platform]
+    expected_keys = {
+        'schemaVersion', 'platform', 'abiVersion', 'abiInfoSize', 'buildId',
+        'radrayCommit', 'luisaCommit', 'radrayDirty', 'configuration', 'crt',
+        'profilerEnabled', 'toolchain', 'files', 'companions',
+    }
+    if not isinstance(manifest, dict) or manifest.keys() != expected_keys:
+        raise RuntimeError('Unexpected RHI manifest keys')
     check_distribution(manifest)
-    if (manifest.get('schemaVersion') != 3 or manifest.get('abiVersion') != 77 or manifest.get('abiInfoSize') != 248
-            or manifest.get('platform') != platform or manifest.get('crt') != host.crt('Release')
-            or manifest.get('radrayDirty') is not False or 'auditControl' in manifest
-            or not re.fullmatch('[0-9a-f]{64}', manifest.get('buildId', ''))
-            or not all(re.fullmatch('[0-9a-f]{40}', manifest.get(key, '')) for key in ('luisaCommit', 'radrayCommit'))):
+    if (manifest['schemaVersion'] != 3 or manifest['abiVersion'] != 77 or manifest['abiInfoSize'] != 248
+            or manifest['platform'] != platform or manifest['crt'] != host.crt('Release')
+            or manifest['radrayDirty'] is not False
+            or not isinstance(manifest['toolchain'], str) or not manifest['toolchain'].strip()
+            or not re.fullmatch('[0-9a-f]{64}', manifest['buildId'])
+            or not all(re.fullmatch('[0-9a-f]{40}', manifest[key]) for key in ('luisaCommit', 'radrayCommit'))):
         raise RuntimeError('Incompatible RHI build')
     entries = manifest['files'] + manifest['companions']
     if (len(manifest['files']) != 1 or [entry['path'] for entry in entries] != [host.runtime_library_name, *host.compiler_companions]

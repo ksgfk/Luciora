@@ -49,7 +49,7 @@ public final class GpuWorldScene {
                           ChunkSectionLayer layer, TerrainStaging.Slice data, Runnable notifyReady) {
     }
 
-    private static final class Entry {
+    static final class Entry {
         final RenderSection section;
         final SectionGeometry geometry;
         final Allocation[] allocations = new Allocation[4];
@@ -215,7 +215,12 @@ public final class GpuWorldScene {
         if (geometry == null || geometry.closed()) {
             return;
         }
-        var entry = loaded.computeIfAbsent(geometry, key -> new Entry(upload.section, key));
+        var entry = geometry.entry;
+        if (entry == null) {
+            entry = new Entry(upload.section, geometry);
+            geometry.entry = entry;
+            loaded.put(geometry, entry);
+        }
         var slots = entry.allocations;
         int i = upload.layer.ordinal();
         if (upload.data.vertices() != null) {
@@ -308,7 +313,10 @@ public final class GpuWorldScene {
                 continue;
             }
             var geometry = carrier.luciora$geometry();
-            var entry = loaded.get(geometry);
+            if (geometry == null) {
+                continue;
+            }
+            var entry = geometry.entry;
             if (entry == null || entry.id == 0 || entry.section != section) {
                 continue;
             }
@@ -335,6 +343,7 @@ public final class GpuWorldScene {
             if (entry == null) {
                 continue;
             }
+            geometry.entry = null;
             if (entry.id != 0) {
                 invalidateVisibility();
             }
@@ -371,7 +380,7 @@ public final class GpuWorldScene {
             var entry = updates.get(i);
             entry.queued = false;
             var geometry = entry.geometry;
-            if (loaded.get(geometry) != entry || !(entry.section.getSectionMesh() instanceof SectionGeometry.Carrier carrier)
+            if (geometry.entry != entry || !(entry.section.getSectionMesh() instanceof SectionGeometry.Carrier carrier)
                     || carrier.luciora$geometry() != geometry) {
                 continue;
             }
@@ -407,8 +416,9 @@ public final class GpuWorldScene {
                 if (geometry == null || geometry.drawableFaces() == 0) {
                     continue;
                 }
-                var entry = loaded.get(geometry);
-                if (entry == null || entry.section != section || count >= visibleIdsUsed || visibleIds[count++] != entry.id) {
+                var entry = geometry.entry;
+                if (entry == null || loaded.get(geometry) != entry || entry.section != section
+                        || count >= visibleIdsUsed || visibleIds[count++] != entry.id) {
                     throw new IllegalStateException("Terrain visibility differs from the vanilla draw order");
                 }
                 VanillaTerrainAdapter.referenceLayers(geometry);
@@ -429,6 +439,10 @@ public final class GpuWorldScene {
                 upload.data.close();
             }
         }
+        for (var entry : loaded.values()) {
+            entry.geometry.entry = null;
+        }
+        loaded.clear();
         staging.close();
         for (Page page : pages) {
             page.buffer.close();

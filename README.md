@@ -238,7 +238,7 @@ python -B tools/benchmark.py --rounds 2
 
 发布包自提取可用 `python -B tools/scene_gate.py --package build/libs/luciora-<版本>-windows-x86_64.jar --backend d3d12 --pipeline modern --managed --source vanilla --single native --fixture scene-package-check --name package-check`。每次使用全新的 `--fixture`。测试仅通过游戏配置选设备和管线，校验平台包、运行时伴生库、场景接收器和进世界截图。
 
-`packageNativeMod` 将 Release 主库、清单和本仓库 [LICENSE](LICENSE) 打入平台 JAR，并校验文件哈希。若已生成同工具链的 `Release/host/bin/native-manifest.json`，打包还会依据 `dependencies.lock.json` 核对两个提交，收录 RHI、Luisa 动态库及许可证。更新 RHI 后应先重建该目录。打包会拒绝 profiler 和诊断对照构建。
+`packageNativeMod` 将 Release 主库、清单和本仓库 [LICENSE](LICENSE) 打入平台 JAR，并校验文件哈希。若已生成同工具链的 `Release/host/bin/native-manifest.json`，打包还会依据 `dependencies.lock.json` 核对两个提交，收录 RHI、Luisa 动态库及许可证。更新 RHI 后应先重建该目录。打包会拒绝 profiler、非 Release、脏依赖以及夹带未知或诊断对照字段的构建。
 
 可将两台机器生成的 `nativeStageRelease` 目录一起传给打包工具生成通用包。显式指定场景库目录时，按需用 `--rhi-stage` 传入其中一个平台的 RHI 目录。
 

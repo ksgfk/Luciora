@@ -56,15 +56,20 @@ class NativeStageTest(unittest.TestCase):
             manifest = dict(schemaVersion=3, abiVersion=77, abiInfoSize=248, platform=platform,
                             crt=host.crt('Release'), buildId='c' * 64, radrayDirty=False,
                             radrayCommit='a' * 40, luisaCommit='b' * 40, profilerEnabled=False,
-                            configuration='Release', files=[entry(host.runtime_library_name)],
+                            configuration='Release', toolchain='Clang-22.1.3',
+                            files=[entry(host.runtime_library_name)],
                             companions=[entry(name) for name in host.compiler_companions])
             self.assertEqual(len(rhi_payload(manifest, platform)), 7)
             for changes in (dict(abiVersion=73), dict(radrayDirty=True), dict(luisaCommit=''),
-                            dict(profilerEnabled=True), dict(auditControl='no-tag-load'),
+                            dict(profilerEnabled=True), dict(configuration='Debug'),
+                            dict(toolchain=''), dict(auditControl='no-tag-load'), dict(extra=1),
                             dict(companions=manifest['companions'][:-1]),
                             dict(companions=[entry('../other'), *manifest['companions'][1:]])):
                 with self.subTest(platform=platform, changes=changes), self.assertRaises(RuntimeError):
                     rhi_payload({**manifest, **changes}, platform)
+            without_toolchain = {k: v for k, v in manifest.items() if k != 'toolchain'}
+            with self.subTest(platform=platform, missing='toolchain'), self.assertRaises(RuntimeError):
+                rhi_payload(without_toolchain, platform)
 
     def test_scene_manifests(self):
         for platform in PLATFORMS.values():
@@ -158,7 +163,7 @@ class NativeStageTest(unittest.TestCase):
                 'crt': HOST.crt('Release'), 'buildId': 'c' * 64, 'radrayDirty': False,
                 'radrayCommit': pins['radray']['commit'],
                 'luisaCommit': pins['luisa']['commit'],
-                'profilerEnabled': False, 'configuration': 'Release',
+                'profilerEnabled': False, 'configuration': 'Release', 'toolchain': 'Clang-22.1.3',
                 'files': [], 'companions': [],
             }
             for group, names in (('files', (HOST.runtime_library_name,)), ('companions', HOST.compiler_companions)):

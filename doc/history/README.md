@@ -64,6 +64,7 @@
 
 | 记录日期 | 内容 |
 | --- | --- |
+| 2026-12-23 | [Pre-M3 经典半透明收官与 `205fa8e` 验收](2026-12-23-managed-translucency-verification.md)、[阶段对照 CSV](2026-12-23-managed-translucency-stages.csv)、[Tideworn 逐场数据](2026-12-23-managed-translucency-verification.csv) 和 [逐秒航线 CSV](2026-12-23-managed-translucency-route.csv) 记录 P0/P1 合入、`205fa8e` 双后端 8 场验收、36 对 × 4 组截图及 11 帧同纪元切换验证，并归档已证伪的 P2 分支 `archive/managed-quad-order-6eaa50b`（GPU ABI 78）。 |
 | 2026-12-23 | [M3 前基座加固验收](2026-12-23-pre-m3-foundation-hardening-verification.md) 和 [Tideworn 逐场数据](2026-12-23-pre-m3-foundation-hardening-verification.csv) 记录完整 Fabric API 下的原版 L3、双后端双管线 576 对截图、冲突回退、发布包验证及原版跑图结果。F1.2 的 Sodium 静止慢帧归因暂缓。 |
 | 2026-12-23 | [正交能力解耦、原版 L3 与双层画布验收](2026-12-23-capability-decoupling-and-flagship-vanilla-verification.md) 和[Tideworn 逐场数据](2026-12-23-capability-decoupling-and-flagship-vanilla-verification.csv) 记录 `71648af` 的双后端 288 对截图、9 项冲突测试、原版主线程收益与 Sodium 静止慢帧回退。 |
 | 2026-12-22 | [LuisaCompute 着色器栈迁移验收与 Tideworn 逐场归因（GPU ABI 74）](2026-12-22-luisa-shader-migration-verification.md) 和[逐场数据](2026-12-22-luisa-shader-migration-verification.csv) 记录 `043affa` 的双轨新编译器栈门禁、288 对截图、冷编译提速、Vanilla 稳态可见面数波动归因及主线程 `ReadProgram` 重复校验开销定位。 |

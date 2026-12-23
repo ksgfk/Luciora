@@ -34,6 +34,8 @@ public final class SectionGeometry {
     private final Resident[] residents = new Resident[3];
 
     private volatile int sectionId;
+    // Owned and mutated exclusively on the render thread by the active GpuWorldScene.
+    GpuWorldScene.Entry entry;
     private long sectionEpoch;
     private boolean dirty;
     private boolean closed;
