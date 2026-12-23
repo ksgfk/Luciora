@@ -24,6 +24,17 @@ final class ZeroBaseDraws {
         return pipelines.length + arguments.length;
     }
 
+    void trim(int maxEntries) {
+        if (size != 0) {
+            throw new IllegalStateException("Cannot trim pending draws");
+        }
+        if (offsets.length > maxEntries) {
+            pipelines = new LucioraPipeline[maxEntries];
+            arguments = new GpuBufferSlice[maxEntries];
+            offsets = new long[maxEntries];
+        }
+    }
+
     void add(LucioraPipeline pipeline, GpuBufferSlice slice, long offset) {
         if (size == offsets.length) {
             int capacity = Math.max(16, size * 2);

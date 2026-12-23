@@ -48,6 +48,10 @@ public final class Benchmark {
     static long dynamicCapacity;
     static long drawCalls;
     static long bindCalls;
+    static long tapePooled;
+    static long tapeFull;
+    static long tapeBytesRejected;
+    static long tapeRefsRejected;
     static long worldGpuNs;
     static long solidGpuNs;
     static long cutoutGpuNs;
@@ -346,7 +350,7 @@ public final class Benchmark {
 
     /** Store primitive samples only. Defer CSV formatting and disk I/O until after both windows. */
     private static final class Frames {
-        private static final int STRIDE = 50;
+        private static final int STRIDE = 55;
         private final long[] samples = new long[STRIDE * 100_000];
         private int cursor;
         private long previous;
@@ -370,6 +374,7 @@ public final class Benchmark {
             terrainMdi = terrainRecords = terrainUpload = terrainPlanNs = terrainRecordNs = depthPlanNs = depthRecordNs = depthCalls = depthRecords = 0;
             gpuBatches = gpuNs = waitNs = prepareNs = rdgNs = presentNs = 0;
             stagingCapacity = dynamicCapacity = drawCalls = bindCalls = worldGpuNs = depthGpuNs = 0;
+            tapePooled = tapeFull = tapeBytesRejected = tapeRefsRejected = 0;
             solidGpuNs = cutoutGpuNs = translucentGpuNs = 0;
             solidIndices = cutoutIndices = solidRecords = cutoutRecords = 0;
         }
@@ -428,6 +433,11 @@ public final class Benchmark {
             samples[cursor++] = depthRecords;
             samples[cursor++] = gpuRigidQuads;
             samples[cursor++] = gpuParticleQuads;
+            samples[cursor++] = drawCalls - terrainMdi;
+            samples[cursor++] = tapePooled;
+            samples[cursor++] = tapeFull;
+            samples[cursor++] = tapeBytesRejected;
+            samples[cursor++] = tapeRefsRejected;
             clearTimers();
             previous = now;
             allocated = bytes;
@@ -440,7 +450,8 @@ public final class Benchmark {
                         + "syncNs,enqueueNs,gpuBatches,gpuNs,waitNs,prepareNs,rdgNs,presentNs,stagingCapacity,dynamicCapacity,"
                         + "drawCalls,bindCalls,worldGpuNs,solidGpuNs,cutoutGpuNs,translucentGpuNs,otherWorldGpuNs,"
                         + "solidIndices,cutoutIndices,solidRecords,cutoutRecords,depthGpuNs,"
-                        + "terrainMdi,terrainRecords,terrainUpload,terrainPlanNs,terrainRecordNs,depthPlanNs,depthRecordNs,depthCalls,depthRecords,gpuRigidQuads,gpuParticleQuads\n");
+                        + "terrainMdi,terrainRecords,terrainUpload,terrainPlanNs,terrainRecordNs,depthPlanNs,depthRecordNs,depthCalls,depthRecords,gpuRigidQuads,gpuParticleQuads,"
+                        + "nonMdiDraws,tapePooled,tapeFull,tapeBytesRejected,tapeRefsRejected\n");
                 for (int i = 0; i < cursor; i++) {
                     out.write(Long.toString(samples[i]));
                     out.write(i % STRIDE == STRIDE - 1 ? '\n' : ',');

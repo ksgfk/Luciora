@@ -4,7 +4,14 @@ import java.lang.foreign.MemorySegment;
 
 /** Zero-allocation static mount point for optional runtime instrumentation. */
 public final class LucioraTelemetry {
+    public enum TapeRecycle {
+        POOLED, FULL, BYTES, REFERENCES
+    }
+
     public interface TelemetryListener {
+        default void onTapeRecycle(TapeRecycle result) {
+        }
+
         default boolean isMeasuring() {
             return false;
         }

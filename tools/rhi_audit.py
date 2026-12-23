@@ -1,12 +1,14 @@
 """Run gated RenderPearl comparisons on the original benchmark save, one JVM at a time."""
 import argparse
 from contextlib import contextmanager
+import csv
 from datetime import datetime
 import hashlib
 import math
 import os
 from pathlib import Path
 import re
+from statistics import fmean, median
 import subprocess
 import time
 
@@ -15,6 +17,39 @@ from host_platform import HOST, process_options, terminate_process_tree
 from native import check_distribution, current_snapshot, read_json, verify_snapshot, write_json
 
 BACKENDS = ('vulkan', 'd3d12') if HOST.windows else ('vulkan',)
+
+
+def terrain_flight(path):
+    """Bucket build-free frames over the full route. Retired draw counters are window averages."""
+    elapsed = 0
+    previous = None
+    buckets = {1030: [], 1040: []}
+    middle = []
+    with path.open(encoding='utf-8', newline='') as stream:
+        for row in csv.DictReader(stream):
+            ns = int(row['frameNs'])
+            elapsed += ns
+            draws = int(row['drawCalls']) - int(row['terrainMdi'])
+            bucket = buckets.get(draws // 5 * 5)
+            if previous == row['builds'] and bucket is not None:
+                bucket.append(ns)
+            previous = row['builds']
+            if 15_000_000_000 <= elapsed < 30_000_000_000:
+                row['nonMdiDraws'] = draws
+                middle.append(row)
+    if elapsed < 30_000_000_000 or not middle:
+        return None
+    times = sorted(int(row['frameNs']) for row in middle)
+    result = dict(frames=len(times), fps=1e9 / fmean(times), p99Ms=times[math.ceil(.99 * len(times)) - 1] / 1e6,
+                  low1Fps=1e9 / fmean(times[-math.ceil(.01 * len(times)):]),
+                  buildFreeBuckets={str(k): dict(frames=len(v), medianMs=median(v) / 1e6 if v else None)
+                                    for k, v in buckets.items()})
+    for field in ('mainCpuNs', 'gpuNs', 'allocatedBytes', 'nonMdiDraws', 'bindCalls', 'terrainMdi', 'translucentGpuNs'):
+        result[field + 'Mean'] = fmean(int(row[field]) for row in middle)
+    for field in ('tapePooled', 'tapeFull', 'tapeBytesRejected', 'tapeRefsRejected'):
+        if field in middle[0]:
+            result[field] = sum(int(row[field]) for row in middle)
+    return result
 
 
 def check_terrain(sample, managed):
@@ -146,6 +181,10 @@ def measure(args, spec, preset, run, source, mode):
             raise RuntimeError(f'Missing {window} depth timings in {session}')
         print(f"{window}  {sample['fps']:.1f} FPS  1% {sample['low1Fps']:.1f}  "
               f"CPU {sample['mainCpuNsMean']/1e6:.3f} ms  GPU {sample['gpuNsMean']/1e6:.3f} ms", flush=True)
+    if pipeline and source == 'vanilla' and not args.rebuild_only:
+        flight = terrain_flight(session / 'flight.csv')
+        if flight:
+            write_json(session / 'terrain-flight.json', flight)
     if args.jfr:
         with (session / 'jfr-samples.txt').open('wb') as samples:
             subprocess.run([spec['javaExecutable'], str(ROOT / 'tools/AuditSamples.java'), str(session / 'frame.jfr')],

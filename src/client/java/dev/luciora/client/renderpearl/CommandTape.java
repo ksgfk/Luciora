@@ -20,6 +20,8 @@ import dev.luciora.client.rhi.NativeBuffer;
 import dev.luciora.client.rhi.NativeMaterial;
 import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.client.rhi.NativeTexture;
+import dev.luciora.diagnostics.LucioraTelemetry;
+import dev.luciora.diagnostics.LucioraTelemetry.TapeRecycle;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -59,6 +61,7 @@ public final class CommandTape implements AutoCloseable {
     static final int MAX_IDLE_ITEMS = 2;
     private static final long MAX_IDLE_BYTES = 16L << 20;
     private static final int MAX_IDLE_REFERENCES = 4096;
+    private static final int MAX_IDLE_ZERO_BASE = 1024;
 
     private static int capacity(ObjectArrayList<?> list) {
         return list.elements().length;
@@ -88,10 +91,26 @@ public final class CommandTape implements AutoCloseable {
             this.commands = new Stream(initialCommands);
             this.uploads = new Stream(initialUploads);
         }
-        boolean fitsIdlePool() {
+        TapeRecycle recycle(ArrayDeque<Storage> pool) {
+            if (pool.size() >= MAX_IDLE_ITEMS) {
+                close();
+                return TapeRecycle.FULL;
+            }
             long bytes = commands.storage.byteSize() + uploads.storage.byteSize() + queryWrites.storage.byteSize() + instances.storage.byteSize();
-            long slots = (long)capacity(references) + capacity(materials) + capacity(bufferReferences) + capacity(queryReferences) + capacity(pipelines) + capacity(rollbacks) + zeroBase.capacity();
-            return bytes <= MAX_IDLE_BYTES && slots + callbacks.submitted.size() + callbacks.completed.size() + callbacks.recyclers.size() <= MAX_IDLE_REFERENCES;
+            if (bytes > MAX_IDLE_BYTES) {
+                close();
+                return TapeRecycle.BYTES;
+            }
+            // Count the two retained reference arrays after reset, independent of the peak draw count.
+            long slots = (long)capacity(references) + capacity(materials) + capacity(bufferReferences) + capacity(queryReferences)
+                    + capacity(pipelines) + capacity(rollbacks) + Math.min(zeroBase.capacity(), 2 * MAX_IDLE_ZERO_BASE);
+            if (slots + callbacks.submitted.size() + callbacks.completed.size() + callbacks.recyclers.size() > MAX_IDLE_REFERENCES) {
+                close();
+                return TapeRecycle.REFERENCES;
+            }
+            reset();
+            pool.addFirst(this);
+            return TapeRecycle.POOLED;
         }
         void reset() {
             commands.reset();
@@ -104,6 +123,7 @@ public final class CommandTape implements AutoCloseable {
             bufferReferences.clear();
             pipelines.clear();
             zeroBase.discard(0);
+            zeroBase.trim(MAX_IDLE_ZERO_BASE);
             rollbacks.clear();
             callbacks.clear();
         }
@@ -992,11 +1012,12 @@ public final class CommandTape implements AutoCloseable {
                 owned.callbacks.recyclers.get(i).run();
         } finally {
             storage = null;
-            if (freeStorage == null || freeStorage.size() >= MAX_IDLE_ITEMS || !owned.fitsIdlePool())
+            if (freeStorage == null)
                 owned.close();
             else {
-                owned.reset();
-                freeStorage.addFirst(owned);
+                var result = owned.recycle(freeStorage);
+                var listener = LucioraTelemetry.listener();
+                if (listener != null) listener.onTapeRecycle(result);
             }
         }
     }

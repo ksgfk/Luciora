@@ -27,6 +27,16 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
     }
 
     @Override
+    public void onTapeRecycle(LucioraTelemetry.TapeRecycle result) {
+        switch (result) {
+            case POOLED -> Benchmark.tapePooled++;
+            case FULL -> Benchmark.tapeFull++;
+            case BYTES -> Benchmark.tapeBytesRejected++;
+            case REFERENCES -> Benchmark.tapeRefsRejected++;
+        }
+    }
+
+    @Override
     public void onTerrainStaged(long bytes, long reserveNs, long copyNs, boolean pooled, long poolBytes) {
         BenchmarkCounters.staged(bytes, reserveNs, copyNs, pooled, poolBytes);
     }

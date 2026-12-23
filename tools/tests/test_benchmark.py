@@ -9,10 +9,24 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmark import MODES, SOURCES, aggregate, launch, matrix, mounted, options, report, summarize, window
 from native import read_json
-from rhi_audit import check_terrain, pipeline_evidence
+from rhi_audit import check_terrain, pipeline_evidence, terrain_flight
 
 
 class BenchmarkTest(unittest.TestCase):
+    def test_terrain_buckets_and_middle_window_use_distinct_populations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'flight.csv'
+            with path.open('w', newline='', encoding='utf-8') as stream:
+                out = csv.writer(stream)
+                out.writerow('frameNs,builds,drawCalls,terrainMdi,bindCalls,mainCpuNs,gpuNs,allocatedBytes,translucentGpuNs,tapeRefsRejected'.split(','))
+                for ms, builds, draws in ((14998, 1, 0), (1, 1, 1030), (1, 2, 1044), (3, 2, 1040), (14997, 3, 1040)):
+                    out.writerow([ms * 1_000_000, builds, draws + 35, 35, 0, 0, 0, 0, 0, 1])
+            result = terrain_flight(path)
+            self.assertEqual(result['tapeRefsRejected'], 2)
+            self.assertEqual(result['nonMdiDrawsMean'], 1042)
+            self.assertEqual(result['buildFreeBuckets']['1030'], dict(frames=1, medianMs=1))
+            self.assertEqual(result['buildFreeBuckets']['1040'], dict(frames=1, medianMs=3))
+
     def test_rebuild_only_preserves_upload_breakdown_without_fabricating_frame_windows(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
