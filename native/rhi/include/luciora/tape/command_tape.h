@@ -1,6 +1,7 @@
 #pragma once
 #include <luciora/world/visible_scene.h>
 
+#include <luciora/geometry/static_geometry_registry.h>
 #include <luciora/graph/frame_plan.h>
 
 #include <cstddef>
@@ -120,9 +121,7 @@ protected:
 
     WorldRenderer* _world{};
     uint64_t _terrainIndexUpload{};
-    std::span<GeometryUpload> _worldUploads;
     std::span<const radray::byte> _instanceUploads;
-    std::span<radray::gpu::DrawIndexedIndirectArguments> _geometryIndirectArgs;
     std::span<TapeOp> _commands;
 };
 static_assert(std::is_trivially_destructible_v<FrameTapePlan> && std::is_trivially_destructible_v<RasterPassPlan>);
@@ -144,7 +143,6 @@ public:
         FrameTimestamps& timestamps);
     bool HasBlit() const noexcept;
     bool HasOffscreenCommands() const noexcept;
-    void FinishUploads(std::pmr::vector<GeometryUpload>& uploads);
 
 private:
     radray::FrameSlot& _slot;
@@ -155,6 +153,5 @@ private:
     size_t _recordsCapacity{128 * 1024};
     void* _recordsBuffer{};
     std::optional<std::pmr::monotonic_buffer_resource> _records;
-    radray::vector<GeometryUpload> _uploads;
 };
 }  // namespace luciora

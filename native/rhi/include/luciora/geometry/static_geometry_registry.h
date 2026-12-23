@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <memory_resource>
 #include <span>
 #include <type_traits>
 
@@ -9,12 +8,11 @@
 #include <radray/runtime/gpu_device.h>
 #include <radray/types.h>
 #include <luciora/geometry/geometry_pool.h>
-#include <luciora/geometry/terrain_residency.h>
+#include <luciora/graph/resource_uploads.h>
 
 namespace luciora {
 struct StaticMesh {
     GeometryAllocation Geometry;
-    uint32_t VertexCount{};
     uint32_t IndexCount{};
 };
 static_assert(std::is_nothrow_destructible_v<StaticMesh>);
@@ -35,13 +33,11 @@ public:
     bool Upsert(int32_t meshId, std::span<const radray::byte> vertices, uint32_t vertexCount, uint32_t indexCount, uint32_t& outPageId);
     bool Remove(int32_t meshId);
     const StaticMesh* Find(int32_t meshId) const noexcept;
-    bool PrepareQuadIndices(TerrainResidency& terrain, radray::FrameSlot& slot, std::pmr::vector<GeometryUpload>& uploads);
     bool HasPending() const noexcept;
     bool HasUploads() const noexcept;
     void RetireGeometry(radray::FrameSlot& slot);
-    void FlushPending(radray::FrameSlot& slot, std::pmr::vector<GeometryUpload>& uploads);
+    void FlushPending(radray::FrameSlot& slot, radray::vector<PendingBufferUpload>& uploads);
     void MeasureGeometry(luciora_gpu_frame_metrics& metrics) const noexcept;
-    void Reset() noexcept;
     void BeginSlot();
 
 private:
@@ -50,8 +46,7 @@ private:
 
     radray::unique_ptr<PagedGeometryPool> _vertices;
     radray::vector<StaticMesh> _meshes;
-    radray::vector<GeometryUpload> _pendingUploads;
+    radray::vector<PendingBufferUpload> _pendingUploads;
     radray::vector<GeometryAllocation> _retired;
-    uint32_t _maxVertexCount{};
 };
 }  // namespace luciora

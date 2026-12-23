@@ -119,27 +119,6 @@ RhiPipelineLibrary::RhiPipelineLibrary(radray::DeviceContext& device)
     : _device(device.GetDevice()),
       _nativeCache(device.GetPipelineCache()) {}
 
-RhiPipelineLibrary::RhiPipelineLibrary(const RhiPipelineLibrary& session, WorldTag)
-    : _device(session._device), _nativeCache(session._nativeCache), _world(true),
-      _defaults(session._defaults), _materials(session._materials) {}
-
-radray::unique_ptr<RhiPipelineLibrary> RhiPipelineLibrary::CreateWorldLibrary() const {
-    return radray::unique_ptr<RhiPipelineLibrary>(new RhiPipelineLibrary(*this, WorldTag{}));
-}
-
-void RhiPipelineLibrary::ActivateWorldLibrary(RhiPipelineLibrary& world) noexcept {
-    _activeWorld = &world;
-    ++_worldRevision;
-}
-
-RhiPipelineLibrary& RhiPipelineLibrary::WorldLibrary() noexcept {
-    return _activeWorld ? *_activeWorld : *this;
-}
-
-uint64_t RhiPipelineLibrary::WorldRevision() const noexcept {
-    return _worldRevision;
-}
-
 radray::shared_ptr<const RhiPipelineLibrary::CompiledPack> RhiPipelineLibrary::ResolvePack(const radray::shared_ptr<ProgramSource>& source) {
     for (const auto& compiled : _packs)
         if (compiled->Source.lock() == source) return compiled;
@@ -184,10 +163,6 @@ bool RhiPipelineLibrary::LoadDefaults(const radray::shared_ptr<ProgramSource>& s
 }
 
 const MaterialArchetype* RhiPipelineLibrary::Builtin(std::string_view shader) const noexcept {
-    if (_world) {
-        auto current = _materials.find(shader);
-        if (current != _materials.end()) return current->second.get();
-    }
     if (!_defaults) return nullptr;
     const auto found = _defaults->Materials.find(shader);
     return found == _defaults->Materials.end() ? nullptr : &found->second;
@@ -259,17 +234,14 @@ bool RhiPipelineLibrary::Replace(std::span<const radray::shared_ptr<ProgramSourc
     return true;
 }
 
-bool RhiPipelineLibrary::Publish(std::span<const MaterialChange> changes, const std::function<bool()>& rebuildWorld) {
+bool RhiPipelineLibrary::Publish(std::span<const MaterialChange> changes) {
     for (const auto& change : changes) {
         if (const auto* mount = std::get_if<MountShaderPacks>(&change)) {
-            auto previous = std::move(_materials);
-            if (Replace(mount->Packs) && (!rebuildWorld || rebuildWorld())) {
-                _generation = mount->Generation;
-            } else {
-                _materials = std::move(previous);
+            if (!Replace(mount->Packs)) {
                 RADRAY_ERR_LOG("Could not materialize reloaded shader packs; retaining previous shader library");
                 return false;
             }
+            _generation = mount->Generation;
         } else if (const auto* add = std::get_if<RegisterMaterial>(&change)) {
             auto material = _materials.find(add->Shader);
             if (add->Generation == _generation && material != _materials.end()) {
@@ -307,7 +279,6 @@ void RhiPipelineLibrary::Apply(std::span<const MaterialChange> changes, radray::
                 for (auto* shader : {pass.Shader.get(), pass.PixelLocalShader.get()}) {
                     if (!shader) continue;
                     Retire(slot, shader);
-                    if (_activeWorld) _activeWorld->Retire(slot, shader);
                 }
             }
         slot.Emplace<radray::shared_ptr<const CompiledPack>>(pack);

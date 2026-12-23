@@ -57,10 +57,6 @@ static_assert(std::is_same_v<std::underlying_type_t<luciora_status>, uint32_t>);
 static_assert(std::is_same_v<std::underlying_type_t<luciora_gpu_backend>, uint32_t>);
 static_assert(std::is_same_v<std::underlying_type_t<luciora_gpu_env_flags>, uint32_t>);
 
-static_assert(sizeof(luciora_gpu_world_state) == 624 && offsetof(luciora_gpu_world_state, flags) == 204 && offsetof(luciora_gpu_world_state, flash) == 608);
-static_assert(sizeof(luciora_gpu_water_wake) == 16 && offsetof(luciora_gpu_world_state, wakes) == 480);
-static_assert(offsetof(luciora_gpu_world_state, climate) == 368 && offsetof(luciora_gpu_world_state, seconds) == 400);
-static_assert(sizeof(luciora_gpu_world_light) == 32 && offsetof(luciora_gpu_world_light, tint) == 16 && offsetof(luciora_gpu_world_light, flags) == 24);
 static_assert(sizeof(luciora_gpu_abi_info) == 248 && offsetof(luciora_gpu_abi_info, shader_toolchain) == 16);
 static_assert(sizeof(luciora_gpu_shader_interface_query) == 136 && sizeof(luciora_gpu_shader_vertex_attr) == 24 && sizeof(luciora_gpu_shader_binding_info) == 32);
 static_assert(offsetof(luciora_gpu_abi_info, build_id) == 24);
@@ -91,36 +87,13 @@ static_assert(sizeof(luciora_gpu_device_info) == 600 && offsetof(luciora_gpu_dev
 static_assert(sizeof(luciora_gpu_texture_desc) == 32 && offsetof(luciora_gpu_texture_desc, array_layers) == 20);
 static_assert(sizeof(luciora_gpu_texture_upload_desc) == 56 && offsetof(luciora_gpu_texture_upload_desc, pixels) == 40 && offsetof(luciora_gpu_texture_upload_desc, byte_size) == 48 && offsetof(luciora_gpu_texture_upload_desc, texture) == 8);
 static_assert(sizeof(luciora_gpu_renderer_desc) == 8);
-static_assert(sizeof(luciora_gpu_terrain_mesh_layout) == 72 && alignof(luciora_gpu_terrain_mesh_layout) == 8);
-static_assert(offsetof(luciora_gpu_terrain_mesh_layout, flags) == 28 && offsetof(luciora_gpu_terrain_mesh_layout, minimum) == 32 &&
-              offsetof(luciora_gpu_terrain_mesh_layout, maximum) == 44 && offsetof(luciora_gpu_terrain_mesh_layout, original_quad_groups) == 56 &&
-              offsetof(luciora_gpu_terrain_mesh_layout, original_quad_groups_bytes) == 64 && offsetof(luciora_gpu_terrain_mesh_layout, packed_bytes) == 68);
-static_assert(sizeof(luciora_gpu_index_update) == 24);
-static_assert(sizeof(luciora_gpu_mesh_update) == 32);
-static_assert(offsetof(luciora_gpu_mesh_update, vertex_count) == 16 && offsetof(luciora_gpu_mesh_update, layer) == 20 && offsetof(luciora_gpu_mesh_update, layout) == 24);
-static_assert(sizeof(luciora_gpu_visible_item) == 24);
-static_assert(offsetof(luciora_gpu_visible_item, mesh) == 0 && offsetof(luciora_gpu_visible_item, element_mask) == 8);
-static_assert(offsetof(luciora_gpu_visible_item, sort_key) == 12 && offsetof(luciora_gpu_visible_item, first_instance) == 16 && offsetof(luciora_gpu_visible_item, instance_count) == 20);
-static_assert(sizeof(luciora_gpu_terrain_view_desc) == 328 && sizeof(luciora_gpu_texture_sampling) == 16);
-static_assert(offsetof(luciora_gpu_terrain_view_desc, projection) == 84);
-static_assert(offsetof(luciora_gpu_terrain_view_desc, indices) == 24);
-static_assert(offsetof(luciora_gpu_terrain_view_desc, index_count) == 64);
-static_assert(offsetof(luciora_gpu_terrain_view_desc, camera_block) == 212);
-static_assert(offsetof(luciora_gpu_terrain_view_desc, fog_distances) == 252);
-static_assert(offsetof(luciora_gpu_terrain_view_desc, visible_version) == 272);
-static_assert(offsetof(luciora_gpu_terrain_view_desc, origins_version) == 280);
-static_assert(offsetof(luciora_gpu_terrain_view_desc, instances_version) == 288);
-static_assert(offsetof(luciora_gpu_terrain_view_desc, instance_slots) == 296 && offsetof(luciora_gpu_terrain_view_desc, instance_capacity) == 304 &&
-              offsetof(luciora_gpu_terrain_view_desc, instance_base_version) == 312 &&
-              offsetof(luciora_gpu_terrain_view_desc, fade_now_ms) == 320 && offsetof(luciora_gpu_terrain_view_desc, fade_duration_ms) == 324);
-static_assert(sizeof(luciora_gpu_instance) == 16 && offsetof(luciora_gpu_instance, fade_start_ms) == 12);
+static_assert(sizeof(luciora_gpu_texture_sampling) == 16);
 static_assert(!std::is_default_constructible_v<luciora::Renderer>);
 
 struct luciora_gpu_renderer {
     luciora_gpu_runtime* Owner{};
     radray::unique_ptr<luciora::Renderer> Renderer;
     radray::unique_ptr<luciora::RendererFrontend> Frames;
-    bool Wireframe{};
 };
 
 namespace {
@@ -515,13 +488,12 @@ luciora_status luciora_gpu_create_renderer(luciora_gpu_runtime* runtime, const l
             RADRAY_ERR_LOG("Unknown or mutually exclusive terrain submission flags: {}", desc->flags);
             return false;
         }
-        auto owned = radray::unique_ptr<luciora_gpu_renderer>(new luciora_gpu_renderer{runtime, {}, {}, false});
+        auto owned = radray::unique_ptr<luciora_gpu_renderer>(new luciora_gpu_renderer{runtime, {}, {}});
         auto defaults = radray::make_shared<luciora::ProgramSource>();
         if (!luciora::CreateBuiltins(runtime->Runtime.Context->GetDevice().GetBackend() == radray::gpu::GpuBackend::D3D12, defaults->Pack)) return false;
         if (!luciora::Renderer::Create(*runtime->Runtime.Context, defaults, desc->flags, owned->Renderer)) return false;
         owned->Frames = radray::make_unique<luciora::RendererFrontend>(owned.get(), *session, *owned->Renderer, defaults);
         if (!owned->Frames->Resources.ReplaceShaderPacks({})) return false;
-        owned->Wireframe = owned->Renderer->SupportsWireframe();
         runtime->Renderer = owned.release();
         *output = runtime->Renderer;
         return true;
@@ -549,9 +521,7 @@ luciora_status luciora_gpu_query_device_info(luciora_gpu_runtime* runtime, lucio
             RADRAY_ERR_LOG("Invalid device info owner, thread or capacity: {}", capacity);
             return false;
         }
-        auto value = runtime->Info;
-        if (runtime->Renderer && runtime->Renderer->Wireframe) value.flags |= LUCIORA_GPU_DEVICE_WIREFRAME;
-        *info = value;
+        *info = runtime->Info;
         return true;
     });
 }
@@ -745,20 +715,8 @@ luciora_status luciora_gpu_destroy_buffer(luciora_gpu_renderer* renderer, lucior
 }
 
 static_assert(sizeof(luciora_gpu_buffer_desc) == 24 && sizeof(luciora_gpu_buffer_result) == 16 && sizeof(luciora_gpu_mapped_range) == 24);
-static_assert(sizeof(luciora_gpu_world_binding) == 48 && sizeof(luciora_gpu_world_bindings) == 24 &&
-              sizeof(luciora_gpu_world_dynamic_draw) == 72 && sizeof(luciora_gpu_world_instance_batch) == 88 &&
-              sizeof(luciora_gpu_ordered_world_item) == 32 && sizeof(luciora_gpu_world_terrain) == 456 &&
-              sizeof(luciora_gpu_water_section) == 2576 && offsetof(luciora_gpu_water_section, optics) == 2048 &&
-              offsetof(luciora_gpu_water_section, exposure) == 2304 && offsetof(luciora_gpu_water_section, optics_mode) == 2560 && sizeof(luciora_gpu_world_volume) == 266988 &&
-              offsetof(luciora_gpu_world_volume, detail_offset) == 264224 && offsetof(luciora_gpu_world_volume, detail_words) == 265596 &&
-              offsetof(luciora_gpu_world_volume, reflection_mask) == 265600 && offsetof(luciora_gpu_world_volume, reflection_base) == 265604 &&
-              offsetof(luciora_gpu_world_volume, bubble_count) == 265608 && offsetof(luciora_gpu_world_volume, water_index) == 265612 && offsetof(luciora_gpu_world_volume, water_count) == 266984 && offsetof(luciora_gpu_world_volume, boundaries) == 263424 && sizeof(luciora_gpu_wake_boundary) == 100 && sizeof(luciora_gpu_volume_section) == 768 && offsetof(luciora_gpu_world_frame_desc, volume) == 216 &&
-              sizeof(luciora_gpu_world_frame_desc) == 240 && offsetof(luciora_gpu_world_frame_desc, volume_detail) == 232 && offsetof(luciora_gpu_world_frame_desc, water_sections) == 224 && offsetof(luciora_gpu_world_frame_desc, lights) == 192 && offsetof(luciora_gpu_world_frame_desc, light_count) == 200 &&
-              sizeof(luciora_gpu_world_part) == 64 && offsetof(luciora_gpu_world_frame_desc, parts) == 208 && offsetof(luciora_gpu_world_frame_desc, part_count) == 204 &&
-              offsetof(luciora_gpu_world_frame_desc, view_model_projection) == 80 && offsetof(luciora_gpu_world_frame_desc, terrain) == 144 &&
-              offsetof(luciora_gpu_world_frame_desc, entity_outline) == 56 && offsetof(luciora_gpu_world_frame_desc, view) == 72);
 static_assert(sizeof(luciora_gpu_batch_desc) == 160 && offsetof(luciora_gpu_batch_desc, latency_frame_id) == 152 && offsetof(luciora_gpu_batch_desc, host_submit_ns) == 144 && sizeof(luciora_gpu_submit_result) == 48 && offsetof(luciora_gpu_submit_result, progress) == 8);
-static_assert(offsetof(luciora_gpu_batch_desc, instance_uploads) == 64 && offsetof(luciora_gpu_batch_desc, dirty_ranges) == 80 && offsetof(luciora_gpu_batch_desc, views) == 96);
+static_assert(offsetof(luciora_gpu_batch_desc, instance_uploads) == 64 && offsetof(luciora_gpu_batch_desc, dirty_ranges) == 80 && offsetof(luciora_gpu_batch_desc, queries) == 112 && offsetof(luciora_gpu_batch_desc, query_count) == 120);
 
 luciora_status luciora_gpu_submit_frame(luciora_gpu_renderer* renderer, const luciora_gpu_batch_desc* batch, luciora_gpu_submit_result* result) noexcept {
     return Invoke("luciora_gpu_submit_frame", [&] {

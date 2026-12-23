@@ -1,6 +1,5 @@
 #pragma once
 
-#include <functional>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -94,11 +93,6 @@ class RhiPipelineLibrary final {
 public:
     uint32_t IndirectDrawLimit() const noexcept;
     explicit RhiPipelineLibrary(radray::DeviceContext& device);
-    // A world owns its PSOs and shares immutable shader assets with the session.
-    radray::unique_ptr<RhiPipelineLibrary> CreateWorldLibrary() const;
-    void ActivateWorldLibrary(RhiPipelineLibrary& world) noexcept;
-    RhiPipelineLibrary& WorldLibrary() noexcept;
-    uint64_t WorldRevision() const noexcept;
     const MaterialArchetype* Material(uint64_t handle) const noexcept;
     bool LoadDefaults(const radray::shared_ptr<ProgramSource>& source);
     const MaterialArchetype* Builtin(std::string_view shader) const noexcept;
@@ -115,7 +109,7 @@ public:
     };
     const FullscreenPass* Fullscreen(const SrpMaterialPass& pass, uint32_t variant, radray::gpu::TextureFormat format,
                                      radray::gpu::TextureFormat second = radray::gpu::TextureFormat::UNKNOWN);
-    bool Publish(std::span<const MaterialChange> changes, const std::function<bool()>& rebuildWorld = {});
+    bool Publish(std::span<const MaterialChange> changes);
     void Apply(std::span<const MaterialChange> changes, radray::FrameSlot& slot);
     [[nodiscard]] bool IsRegistered(uint64_t handle) const noexcept;
     const SrpMaterialPass* Find(std::string_view shader, std::string_view lightMode, uint64_t mask = 0) const noexcept;
@@ -134,11 +128,6 @@ private:
     bool Replace(std::span<const radray::shared_ptr<ProgramSource>> packs);
     radray::gpu::Device& _device;
     radray::Nullable<radray::gpu::PipelineCache*> _nativeCache;
-    struct WorldTag {};
-    RhiPipelineLibrary(const RhiPipelineLibrary& session, WorldTag);
-    RhiPipelineLibrary* _activeWorld{};
-    uint64_t _worldRevision{};
-    bool _world{};
     struct GroupCache {
         radray::vector<radray::gpu::BindingDescriptor> Entries;
         radray::weak_ptr<radray::gpu::BindingGroupLayout> Object;

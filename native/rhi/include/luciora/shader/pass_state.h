@@ -19,7 +19,6 @@ public:
     static std::optional<SrpPassStateTemplate> Parse(std::string_view text, const RhiProgramData& family);
     bool Apply(radray::gpu::PrimitiveState& primitive, std::optional<radray::gpu::DepthStencilState>& depth,
                std::span<radray::gpu::ColorTargetState> colors) const;
-    bool HasAttachments() const noexcept;
     bool Accepts(size_t count) const noexcept;
     radray::vector<RhiBindingRef> SrgbTextures;
 

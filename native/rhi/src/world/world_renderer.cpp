@@ -1,6 +1,7 @@
 #include <luciora/world/world_renderer.h>
 #include <luciora/abi/exception.h>
-#include <luciora/geometry/terrain_draw.h>
+#include <luciora/geometry/quad_indices.h>
+#include <luciora/graph/frame_plan.h>
 #include <luciora/pipeline/kernel_pass.h>
 #include <luciora/pipeline/raster_records.h>
 #include <radray/logger.h>
@@ -97,15 +98,15 @@ bool WorldRenderer::Terrain(std::pmr::memory_resource& memory, const WorldDraw& 
     pass._area = area;
     pass._targets = &targets;
     for (uint32_t i = 0; i < draw.Bindings; ++i) {
-        luciora_gpu_world_binding b{};
+        wire::Binding b{};
         std::memcpy(&b, bytes.data() + sizeof(draw) + i * sizeof(b), sizeof(b));
-        if (b.kind != 5) continue;
-        const uint32_t route = (b.routing << 16) | b.slot;
+        if (b.Kind != 5) continue;
+        const uint32_t route = (b.Routing << 16) | b.Slot;
         auto* image = route == mark.Atlas ? &pass._atlas : route == mark.Light ? &pass._light
                                                                                : nullptr;
         if (!image) continue;
         image->Binding = b;
-        image->Texture = ResolveHandle(owner, reinterpret_cast<luciora_gpu_texture*>(b.resource));
+        image->Texture = ResolveHandle(owner, reinterpret_cast<luciora_gpu_texture*>(b.Resource));
     }
     if (!pass._atlas.Texture || !pass._light.Texture) return false;
     _drawn |= 1u << layer;
@@ -373,14 +374,13 @@ bool ManagedTerrain::Commands(radray::RDGBuilder& graph) {
 
 bool WorldRenderer::ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device& device, radray::IntrusivePtr<radray::GpuBuffer>& resident, uint64_t& uploaded) {
     if (!_maxQuads) return true;
-    constexpr uint64_t kQuadBytes = 6 * sizeof(uint32_t);
-    if (resident && resident->GetDesc().Size >= _maxQuads * kQuadBytes) {
+    if (resident && resident->GetDesc().Size >= _maxQuads * kQuadIndexBytes) {
         _indices = graph.ImportPersistentOwned(resident);
         return true;
     }
     // VisibleScene bounds face_count by UINT32_MAX / 6. Round up without overflowing the vertex count.
     const uint32_t capacity = std::min(std::bit_ceil(_maxQuads), UINT32_MAX / 6u);
-    const uint64_t bytes = capacity * kQuadBytes;
+    const uint64_t bytes = capacity * kQuadIndexBytes;
     auto buffer = radray::GpuBuffer::Create(device, {
                                                         .Size = bytes,
                                                         .Usage = radray::gpu::BufferUse::Index | radray::gpu::BufferUse::CopyDestination,
@@ -393,7 +393,7 @@ bool WorldRenderer::ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device
     resident = buffer.Release();
     resident->GetBuffer()->SetDebugName("ManagedTerrain.QuadIndices");
     _indices = graph.ImportPersistentOwned(resident);
-    graph.UploadBuffer(_indices, 0, radray::RDGUploadSource::Generated(bytes, capacity, +[](const uint32_t& quads, radray::RDGUploadWriteContext& context) noexcept { return WriteQuadIndices(context.Bytes, quads * 4); }));
+    graph.UploadBuffer(_indices, 0, radray::RDGUploadSource::Generated(bytes, capacity, +[](const uint32_t& quads, radray::RDGUploadWriteContext& context) noexcept { return WriteQuadIndices(context.Bytes, quads); }));
     graph.MarkOutput(_indices);
     uploaded = bytes;
     return true;
@@ -514,8 +514,8 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
     if (!_depth) {
         auto image = [&](const Image& input, const char* texture, const char* sampler) {
             const auto& b = input.Binding;
-            auto* view = GetSamplingView(ctx, *input.Texture, input.Handle, b.sampling);
-            auto* state = GetTextureSampler(ctx.GetSlot().GetDevice(), b.format & 63u, b.sampling);
+            auto* view = GetSamplingView(ctx, *input.Texture, input.Handle, b.Sampling);
+            auto* state = GetTextureSampler(ctx.GetSlot().GetDevice(), b.Format & 63u, b.Sampling);
             if (!view || !state) return false;
             frame.push_back({id(texture), 0, view});
             frame.push_back({id(sampler), 0, state});

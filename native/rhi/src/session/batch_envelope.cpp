@@ -36,11 +36,11 @@ bool ValidSurfaceState(const luciora_gpu_surface_state& state) noexcept {
 bool BatchEnvelope::Freeze(const luciora_gpu_batch_desc& input) {
     auto desc = input;
     if (!ValidSurfaceState(desc.surface) ||
-        desc.struct_size != sizeof(desc) || desc.reserved || desc.view_reserved || desc.query_reserved || desc.world_reserved ||
+        desc.struct_size != sizeof(desc) || desc.reserved || desc.query_reserved ||
+        desc.reserved_before_queries[0] || desc.reserved_before_queries[1] ||
+        desc.reserved_after_queries[0] || desc.reserved_after_queries[1] ||
         (desc.flags & ~(LUCIORA_GPU_BATCH_MEASURE | LUCIORA_GPU_BATCH_BORROW_POOLED)) ||
-        desc.dirty_ranges || desc.dirty_count || desc.view_count || desc.views ||
-        !ValidArray(desc.queries, desc.query_count, UINT32_MAX) ||
-        desc.world_count || desc.worlds) {
+        desc.dirty_ranges || desc.dirty_count || !ValidArray(desc.queries, desc.query_count, UINT32_MAX)) {
         return false;
     }
     const bool borrow = (desc.flags & LUCIORA_GPU_BATCH_BORROW_POOLED) != 0;

@@ -119,8 +119,6 @@ add_library(luciora_graph STATIC
     src/graph/frame_readbacks.cpp
     src/graph/frame_plan.cpp
     src/graph/frame_upload.cpp
-    src/graph/urp_lighting.cpp
-    src/graph/world_view_globals.cpp
     src/graph/resource_uploads.cpp
     src/pipeline/pass_layout.cpp
     src/graph/timestamp_queries.cpp
@@ -136,13 +134,8 @@ add_library(luciora_shader STATIC
 target_link_libraries(luciora_shader PUBLIC luciora_graph PRIVATE luciora_compiler)
 add_library(luciora_world STATIC
     src/geometry/geometry_pool.cpp
-    src/geometry/mesh_pass.cpp
+    src/geometry/quad_indices.cpp
     src/geometry/static_geometry_registry.cpp
-    src/geometry/terrain_draw.cpp
-    src/geometry/world_color.cpp
-    src/geometry/terrain_feature.cpp
-    src/geometry/terrain_residency.cpp
-    src/geometry/world_features.cpp
     src/pipeline/data_driven_blit_pass.cpp
     src/pipeline/kernel_pass.cpp
     src/world/visible_scene.cpp
@@ -205,7 +198,7 @@ target_link_libraries(luciora_gpu_abi PRIVATE luciora-runtime)
 set_target_properties(luciora_gpu_abi PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME gpu.abi COMMAND luciora_gpu_abi)
 
-add_executable(luciora_visible_scene tests/visible_scene_test.cpp src/world/visible_scene.cpp)
+add_executable(luciora_visible_scene tests/visible_scene_test.cpp src/world/visible_scene.cpp src/geometry/quad_indices.cpp)
 target_compile_features(luciora_visible_scene PRIVATE cxx_std_20)
 target_include_directories(luciora_visible_scene PRIVATE include ../include)
 target_compile_options(luciora_visible_scene PRIVATE ${luciora_warnings})

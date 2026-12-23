@@ -37,8 +37,7 @@ enum class Opcode : uint32_t {
     Draw,
     BlitMaterial = 17,
     BlitRegisteredMaterial,
-    ExecuteWorld,
-    SetViewport,
+    SetViewport = 20,  // Opcode 19 is retired.
     BeginTiledPass,
     NextTiledStage,
     EndTiledPass,
@@ -159,7 +158,6 @@ void TapeCompiler::Reset() {
     RADRAY_PROFILE_SCOPE_N("Luciora.TapeCompiler.Reset");
     static_cast<FrameTapePlan&>(*this) = {};
     _hasBlit = _hasOffscreenCommands = false;
-    _uploads.clear();
     RADRAY_PROFILE_PLOT("Luciora.TapeCompiler.OverflowBytes", double(_recordsUpstream.Bytes));
     constexpr size_t kMaxRecordsCapacity = 4 * 1024 * 1024;
     constexpr size_t kCapacityGranularity = 64 * 1024;
@@ -186,16 +184,9 @@ void TapeCompiler::Reset() {
     _recordsUpstream.Bytes = 0;
 }
 
-void TapeCompiler::FinishUploads(std::pmr::vector<GeometryUpload>& uploads) {
-    _uploads.assign(std::make_move_iterator(uploads.begin()), std::make_move_iterator(uploads.end()));
-    _worldUploads = _uploads;
-}
-
 void FrameTapePlan::Measure(luciora_gpu_frame_metrics& metrics) const {
     metrics.terrain_upload_bytes += _terrainIndexUpload;
-    for (const auto& geometry : _worldUploads) metrics.scene_upload_bytes += geometry.Source.GetMaxSize();
     metrics.scene_upload_bytes += _instanceUploads.size();
-    metrics.scene_upload_bytes += uint64_t(_geometryIndirectArgs.size()) * sizeof(radray::gpu::DrawIndexedIndirectArguments);
     MeasureCommands(_commands, metrics);
 }
 
@@ -229,7 +220,6 @@ bool TapeCompiler::Compile(
     }
     auto& memory = *_records;
     std::pmr::vector<TimestampTarget> timestampTargets(&_slot.GetScratchMemoryResource());
-    std::pmr::vector<radray::gpu::DrawIndexedIndirectArguments> arguments(&_slot.GetScratchMemoryResource());
     std::pmr::vector<TapeOp> ops(&_slot.GetScratchMemoryResource());
     std::pmr::vector<RasterOp> rasterOps(&_slot.GetScratchMemoryResource());
     auto append = [&]<class T>(T payload) -> decltype(auto) {
@@ -280,7 +270,6 @@ bool TapeCompiler::Compile(
     constexpr std::string_view kTiledNames[]{"PreWorld.Tiled", "World.Tiled", "PostWorld.Tiled"};
     uint32_t phase = 0;
     Canvas canvas{};
-    uint32_t worldIndex = 0;
     bool hasViewport = false;
     WorldDraw mark{};
     RasterPassPlan* raster = nullptr;
@@ -573,7 +562,6 @@ bool TapeCompiler::Compile(
                 }
                 raster->Domain(mark.Domain);
                 break;
-            case Opcode::ExecuteWorld: return false;
             case Opcode::Draw:
                 if (!raster) return false;
                 if (_world && phase == 1 && mark.Layer && !tiled) {
@@ -581,11 +569,8 @@ bool TapeCompiler::Compile(
                         RADRAY_ERR_LOG("Invalid managed layer {}", mark.Layer);
                         return false;
                     }
-                } else if (!raster->AddDraw(memory, rasterOps, bytes, owner))
+                } else if (!raster->AddDraw(memory, rasterOps, bytes, owner, staticGeometry, _instanceUploads.size())) {
                     return false;
-                if (!rasterOps.empty() && (!_world || phase != 1 || !mark.Layer || tiled)) {
-                    auto* draw = rasterOps.back().Get<ImmediateDraw>();
-                    if (draw && !draw->BindInstances(staticGeometry, _instanceUploads.size())) return false;
                 }
                 mark = {};
                 break;
@@ -615,10 +600,10 @@ bool TapeCompiler::Compile(
                 }
                 break;
             case Opcode::BeginCanvas: {
-                if (phase != 1 || raster || bytes.size() != sizeof(wire::Pass) + 80) return false;
+                if (phase != 1 || raster || bytes.size() != sizeof(wire::Pass) + 2 * sizeof(wire::Attachment)) return false;
                 luciora_gpu_texture *mirror{}, *depth{};
                 std::memcpy(&mirror, bytes.data() + sizeof(wire::Pass), sizeof(luciora_gpu_texture*));
-                std::memcpy(&depth, bytes.data() + sizeof(wire::Pass) + 40, sizeof(luciora_gpu_texture*));
+                std::memcpy(&depth, bytes.data() + sizeof(wire::Pass) + sizeof(wire::Attachment), sizeof(luciora_gpu_texture*));
                 if (!ResolveHandle(owner, mirror) || !ResolveHandle(owner, depth) || mirror == depth ||
                     !(mirror->Flags & LUCIORA_GPU_TEXTURE_ATTACHMENT) || mirror->Desc.MipLevels != 1 ||
                     mirror->Desc.ArrayLayers != 1 || mirror->Desc.Format != radray::gpu::TextureFormat::RGBA8_UNORM) return false;
@@ -636,14 +621,14 @@ bool TapeCompiler::Compile(
                 }
                 if (canvas.Mirror != mirror || canvas.Depth != depth) return false;
                 hasViewport = false;
-                raster = RasterPassPlan::Decode(memory, bytes, owner, maxColors, false, "World.HdrSceneColor", canvas.Colors);
+                raster = RasterPassPlan::Decode(memory, bytes, owner, maxColors, "World.HdrSceneColor", canvas.Colors);
                 if (!raster) return false;
                 flushClears(raster);
                 break;
             }
             case Opcode::BeginPass:
                 hasViewport = false;
-                raster = RasterPassPlan::Decode(memory, bytes, owner, maxColors, false, kPhaseNames[phase]);
+                raster = RasterPassPlan::Decode(memory, bytes, owner, maxColors, kPhaseNames[phase]);
                 if (!raster) return false;
                 flushClears(raster);
                 break;
@@ -659,9 +644,7 @@ bool TapeCompiler::Compile(
     }
     flushClears();
     _commands = FreezeFrameArray(memory, ops);
-    _geometryIndirectArgs = FreezeFrameArray(memory, arguments);
-    return !raster && !canvas.Colors && worldIndex == batch.world_count &&
-           queries == batch.query_count &&
+    return !raster && !canvas.Colors && queries == batch.query_count &&
            frame.Prepare(device) && timestamps.Prepare(device, _slot.GetQueue(), timestampTargets);
 }
 
@@ -759,20 +742,12 @@ bool FrameTapePlan::Replay(
             imports.RegisterTextureWrite(transfer->Image.Texture->Texture.Get());
         }
     }
-    for (auto& upload : _worldUploads) ImportGeometryUpload(upload, graph);
 
     radray::RDGBufferHandle instanceBuffer;
     if (!_instanceUploads.empty()) {
         instanceBuffer = graph.CreateDynamicBuffer(
             {.MaxSize = _instanceUploads.size(), .Usage = radray::gpu::BufferUse::Vertex, .Residency = StreamResidency(_instanceUploads.size())},
             radray::RDGUploadSource::BorrowedBytes(_instanceUploads));
-    }
-    radray::RDGBufferHandle geometryIndirectBuffer;
-    if (!_geometryIndirectArgs.empty()) {
-        const auto argBytes = std::as_bytes(std::span{_geometryIndirectArgs});
-        geometryIndirectBuffer = graph.CreateDynamicBuffer(
-            {.MaxSize = argBytes.size(), .Usage = radray::gpu::BufferUse::Indirect},
-            radray::RDGUploadSource::BorrowedBytes(argBytes));
     }
     const luciora_gpu_texture* presented{};
     if (backBuffer.IsValid() && OutputFormat != radray::gpu::SwapChainFormat::BT709_G22_8BIT) {
@@ -855,10 +830,10 @@ bool FrameTapePlan::Replay(
             ReplayTextureBuffer(graph, imports, readbacks, *transfer);
         } else if (auto* tiled = command.Get<TiledRasterPlan>()) {
             if (output.Mirror && tiled->WritesColor(output.Mirror)) output = {};
-            if (!tiled->Replay(graph, imports, timestamps, instanceBuffer, geometryIndirectBuffer)) return false;
+            tiled->Replay(graph, imports, timestamps, instanceBuffer);
         } else if (auto* raster = command.Get<RasterPassPlan>()) {
             if (output.Mirror && raster->WritesColor(output.Mirror)) output = {};
-            raster->Replay(graph, imports, timestamps, instanceBuffer, geometryIndirectBuffer);
+            raster->Replay(graph, imports, timestamps, instanceBuffer);
         } else if (auto timestamp = command.Get<Timestamp>()) {
             timestamps.Write(graph, timestamp->PhysicalIndex);
         } else if (auto* material = command.Get<DataDrivenBlitPass>()) {

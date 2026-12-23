@@ -1,12 +1,8 @@
 #include <luciora/graph/resource_uploads.h>
-#include <luciora/graph/world_view_globals.h>
-#include <luciora/graph/frame_upload.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <numeric>
-#include <utility>
 
 #include <radray/logger.h>
 #include <radray/types.h>
@@ -220,24 +216,6 @@ radray::RDGTextureHandle FrameTextureImports::Import(const luciora_gpu_texture* 
     return Import(texture->Texture, overwrite);
 }
 
-radray::RDGBufferHandle FrameTextureImports::WorldViewBuffer(uint32_t width, uint32_t height, const luciora_gpu_world_state* fallback) {
-    const auto* camera = _view ? _view : fallback;
-    if (!_viewBuffer.IsValid() && camera) {
-        auto* globals = _slot.Emplace<PerViewUniforms>(WorldViewGlobals::Build(*camera, width, height, _outputWidth, _outputHeight, _frameIndex, _previous, _temporal, &Lighting));
-        globals->FogStrength = Scene.FogStrength;
-        globals->ViewEffects = Scene.ViewEffects;
-        globals->LightCount = Scene.LightCount;
-        globals->ClusterWidth = Scene.ClusterWidth;
-        globals->ClusterHeight = Scene.ClusterHeight;
-        globals->PointEmitters = Scene.PointEmitters;
-        globals->PreviousSeconds = Scene.PreviousSeconds;
-        globals->PreviousStorm = Scene.PreviousStorm;
-        globals->PreviousOffset = Scene.PreviousOffset;
-        _viewBuffer = FrameConstantBuffer(_graph, std::as_bytes(std::span{globals, 1}));
-    }
-    return _viewBuffer;
-}
-
 uint64_t FrameTextureImports::PointBufferAlignment() const noexcept { return std::max(uint64_t{16}, _limits.TexelBufferOffsetAlignment); }
 
 radray::RDGBufferHandle FrameTextureImports::EmptyPointIndices() {
@@ -276,10 +254,6 @@ FrameTextureImports::DrawBaseBinding FrameTextureImports::DrawBaseBuffer(uint32_
     it->second = {_packedDrawBases, uint32_t(_drawBaseValues->size()) * kStride};
     _drawBaseValues->push_back(key);
     return it->second;
-}
-
-std::pmr::memory_resource* FrameTextureImports::Scratch() const noexcept {
-    return _cleared.get_allocator().resource();
 }
 
 radray::RDGTextureHandle FrameTextureImports::Import(
@@ -391,19 +365,5 @@ bool PrepareTextureUpload(const luciora_gpu_texture& handle, const luciora_gpu_t
     pending.Desc.row_pitch = uint32_t(rowBytes);
     pending.Desc.byte_size = pending.Bytes.size();
     return true;
-}
-
-uint32_t FrameTextureImports::ViewFrame() const noexcept { return _frameIndex; }
-
-void FrameTextureImports::SetWorldView(const luciora_gpu_world_state* view, uint32_t outputWidth, uint32_t outputHeight, uint32_t frameIndex, const float* previous, bool temporal, uint32_t shadowResolution) {
-    _outputWidth = outputWidth;
-    _outputHeight = outputHeight;
-    _frameIndex = frameIndex;
-    _previous = previous;
-    _temporal = temporal;
-    ShadowResolution = shadowResolution;
-    Lighting = view ? UrpLighting::Evaluate(*view, shadowResolution) : UrpLighting{};
-    _view = view;
-    _viewBuffer = {};
 }
 }  // namespace luciora

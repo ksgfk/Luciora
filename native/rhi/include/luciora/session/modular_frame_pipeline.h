@@ -16,7 +16,6 @@
 #include <luciora/tape/output_pass.h>
 #include <luciora/shader/rhi_pipeline_library.h>
 #include <luciora/geometry/static_geometry_registry.h>
-#include <luciora/geometry/terrain_residency.h>
 
 namespace luciora {
 class ModularFramePipeline final : public radray::RenderGraphFramePipeline {
@@ -24,9 +23,7 @@ public:
     static bool Create(
         radray::DeviceContext& device,
         const radray::shared_ptr<ProgramSource>& defaults,
-        bool indirect,
         radray::unique_ptr<ModularFramePipeline>& out);
-    bool UsesIndirect() const noexcept;
     RhiPipelineLibrary& ShaderLibrary() noexcept;
     TapeCompiler& BeginTape(radray::FrameSlot& slot);
     void SetTape(BatchEnvelope& input, FrameTapePlan& tape, radray::SurfaceFrame& surface, const std::function<void()>& consumed, uint64_t latencyId) noexcept;
@@ -70,8 +67,7 @@ private:
 
     ModularFramePipeline(
         radray::DeviceContext& device,
-        radray::unique_ptr<RhiPipelineLibrary> shaders,
-        bool indirect);
+        radray::unique_ptr<RhiPipelineLibrary> shaders);
 
     void OnFrameSlotRetired(radray::FrameSlot& slot, const radray::RDGGpuTimingSnapshot& snapshot) noexcept override;
     void ExtractFrameData(radray::FrameSlot& slot) noexcept override;
@@ -90,7 +86,6 @@ private:
     bool _measure{};
     uint64_t _graphStartNs{};
     uint64_t _queueEndNs{};
-    bool _indirect{};
     BatchEnvelope* _pending{};
     uint64_t _latencyId{};
     FrameTapePlan* _tape{};

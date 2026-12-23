@@ -91,9 +91,7 @@ bool FrontendResourceRegistry::ReplaceShaderPacks(std::span<const luciora_gpu_pr
     // This barrier orders pending registrations before the mount, even without a frame between them.
     auto& pipeline = _renderer.Pipeline();
     changes.emplace_back(MountShaderPacks{_shaderGeneration + 1, std::move(packs)});
-    const bool mounted = pipeline.ShaderLibrary().Publish(changes, [&] {
-        return true;
-    });
+    const bool mounted = pipeline.ShaderLibrary().Publish(changes);
     changes.clear();
     if (!mounted) return false;
     ++_shaderGeneration;

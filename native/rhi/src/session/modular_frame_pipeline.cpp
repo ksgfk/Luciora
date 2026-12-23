@@ -20,15 +20,9 @@ uint64_t ModularFramePipeline::GraphStartNs() const noexcept { return _graphStar
 
 ModularFramePipeline::ModularFramePipeline(
     radray::DeviceContext& device,
-    radray::unique_ptr<RhiPipelineLibrary> shaders,
-    bool indirect)
+    radray::unique_ptr<RhiPipelineLibrary> shaders)
     : RenderGraphFramePipeline(device, 2, 8u << 20),
-      _shaders(std::move(shaders)),
-      _indirect(indirect) {}
-
-bool ModularFramePipeline::UsesIndirect() const noexcept {
-    return _indirect;
-}
+      _shaders(std::move(shaders)) {}
 
 RhiPipelineLibrary& ModularFramePipeline::ShaderLibrary() noexcept {
     return *_shaders;
@@ -98,7 +92,6 @@ uint64_t ModularFramePipeline::SampleFence() const noexcept {
 bool ModularFramePipeline::Create(
     radray::DeviceContext& device,
     const radray::shared_ptr<ProgramSource>& defaults,
-    bool indirect,
     radray::unique_ptr<ModularFramePipeline>& out) {
     RADRAY_PROFILE_SCOPE_N("Luciora.Pipeline.Create");
     if (out) RADRAY_ABORT("Frame pipeline output occupied");
@@ -111,7 +104,7 @@ bool ModularFramePipeline::Create(
         return false;
     }
     out = radray::unique_ptr<ModularFramePipeline>(new ModularFramePipeline(
-        device, std::move(library), indirect));
+        device, std::move(library)));
     return true;
 }
 
@@ -189,6 +182,11 @@ void ModularFramePipeline::MeasureBatch(radray::FrameSlot& slot, bool enabled, u
 
 void ModularFramePipeline::RecordTelemetry(luciora_gpu_batch_telemetry report, uint64_t latencyId, const radray::SurfacePacer& pacer) {
     // The worker records CPU data before BeginFrame or WaitIdle can retire this slot.
+    if (_terrainIndices) {
+        const auto bytes = _terrainIndices->GetDesc().Size;
+        report.metrics.index_capacity += bytes;
+        report.metrics.geometry_allocated += bytes;
+    }
     _inFlightTelemetry.push_back({report, latencyId, pacer, false});
 }
 

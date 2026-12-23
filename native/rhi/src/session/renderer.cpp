@@ -31,12 +31,10 @@ radray::SurfaceFrameRequest SurfaceRequest(const luciora_gpu_surface_state& surf
 Renderer::Renderer(
     radray::DeviceContext& device,
     radray::unique_ptr<radray::FrameScheduler> scheduler,
-    radray::unique_ptr<TerrainResidency> terrain,
     radray::unique_ptr<StaticGeometryRegistry> staticGeometry,
     ModularFramePipeline* pipeline)
     : _device(device),
       _scheduler(std::move(scheduler)),
-      _terrain(std::move(terrain)),
       _staticGeometry(std::move(staticGeometry)),
       _pipeline(pipeline) {}
 
@@ -65,10 +63,6 @@ bool Renderer::RemoveModelMesh(int32_t meshId) {
     return _staticGeometry->Remove(meshId);
 }
 
-bool Renderer::SupportsWireframe() const noexcept {
-    return false;
-}
-
 radray::DeviceContext& Renderer::Runtime() noexcept {
     return _device;
 }
@@ -81,21 +75,21 @@ bool Renderer::Create(
     RADRAY_PROFILE_SCOPE_N("Luciora.Renderer.Create");
     if (out) RADRAY_ABORT("Renderer output occupied");
     const auto& caps = device.GetDevice().GetCapabilities();
-    bool indirect = false;
-    if (!SelectTerrainSubmission(flags, caps, indirect)) return false;
-    radray::unique_ptr<TerrainResidency> terrain;
-    if (!TerrainResidency::Create(device, terrain)) return false;
+    if (flags == LUCIORA_GPU_RENDERER_INDIRECT &&
+        (!caps.Features.IndirectDraw || !caps.Features.IndirectFirstInstance || caps.Limits.MaxDrawIndirectCount <= 1)) {
+        RADRAY_ERR_LOG("Requested multi-draw indirect submission is unavailable");
+        return false;
+    }
     radray::unique_ptr<StaticGeometryRegistry> staticGeometry;
     if (!StaticGeometryRegistry::Create(device.GetDevice(), staticGeometry)) return false;
     radray::unique_ptr<ModularFramePipeline> pipeline;
-    if (!ModularFramePipeline::Create(device, defaults, indirect, pipeline)) return false;
+    if (!ModularFramePipeline::Create(device, defaults, pipeline)) return false;
     auto* borrowed = pipeline.get();
     auto scheduler = radray::FrameScheduler::Create(device, std::move(pipeline), 2).Release();
     if (!scheduler) return false;
     auto renderer = radray::unique_ptr<Renderer>(new Renderer(
         device,
         std::move(scheduler),
-        std::move(terrain),
         std::move(staticGeometry),
         borrowed));
     if (!renderer->_buffers.Prewarm(device.GetDevice())) return false;
@@ -105,8 +99,6 @@ bool Renderer::Create(
 
 Renderer::~Renderer() noexcept try {
     _scheduler->WaitIdle();
-    _staticGeometry->Reset();
-    _terrain->Reset();
 } catch (...) {
     AbortUnexpectedException("Renderer::~Renderer");
 }
@@ -155,9 +147,8 @@ bool Renderer::SubmitFrame(
     if (batch.surface.flags & LUCIORA_GPU_SURFACE_STATE_DISPLAY_CHANGED) _revalidate = true;
     if (_poisoned || device.IsDeviceLost()) return fail();
     if (_presenter && (batch.surface.flags & LUCIORA_GPU_SURFACE_STATE_HIDDEN)) _presenter->NotifyHidden();
-    const auto& resources = envelope.Resources;
-    const bool pendingWork = batch.view_count || batch.query_count || batch.world_count ||
-                             !envelope.Shadows.empty() || !resources.TextureUploads.empty() || !resources.BufferUploads.empty();
+    auto& resources = envelope.Resources;
+    const bool pendingWork = batch.query_count || !envelope.Shadows.empty() || !resources.TextureUploads.empty() || !resources.BufferUploads.empty();
     const bool changes = !resources.MaterialChanges.empty() || !resources.Warmup.empty() || !resources.RemovedModelMeshes.empty() || !resources.RetiredPipelines.empty();
     if (!batch.command_bytes && !pendingWork && !changes && !_staticGeometry->HasPending()) return true;
     const auto latencyId = batch.latency_frame_id;
@@ -196,25 +187,19 @@ bool Renderer::SubmitFrame(
     auto& tape = _pipeline->BeginTape(slot);
     const bool geometryWork = _staticGeometry->HasPending();
     _staticGeometry->BeginSlot();
-    _terrain->BeginSlotViews({batch.views, batch.view_count}, slot);
-    std::pmr::vector<GeometryUpload> uploads(&slot.GetScratchMemoryResource());
-    if (!_staticGeometry->PrepareQuadIndices(*_terrain, slot, uploads) ||
-        batch.view_count || batch.world_count ||
-        !_pipeline->CompileTape(slot, tape, batch, owner, *_staticGeometry, _visibleScene) || (tape.HasBlit() && !_presenter)) {
-        RADRAY_ERR_LOG("Invalid command tape or view");
+    if (!_pipeline->CompileTape(slot, tape, batch, owner, *_staticGeometry, _visibleScene) || (tape.HasBlit() && !_presenter)) {
+        RADRAY_ERR_LOG("Invalid command tape");
         return fail();
     }
-    _staticGeometry->FlushPending(slot, uploads);
-    tape.FinishUploads(uploads);
+    if (measure) {
+        RADRAY_PROFILE_SCOPE_N("Luciora.Benchmark.BatchMetrics");
+        _staticGeometry->MeasureGeometry(result.Metrics);
+    }
+    _staticGeometry->FlushPending(slot, resources.BufferUploads);
     const auto& surface = batch.surface;
     const bool visible = tape.HasBlit() && (surface.flags & LUCIORA_GPU_SURFACE_STATE_VISIBLE) && surface.width && surface.height;
     const bool offscreen = pendingWork || geometryWork || tape.HasOffscreenCommands();
     if (!visible && !offscreen) return true;
-    if (measure) {
-        RADRAY_PROFILE_SCOPE_N("Luciora.Benchmark.BatchMetrics");
-        _terrain->MeasureGeometry(result.Metrics);
-        _staticGeometry->MeasureGeometry(result.Metrics);
-    }
     const auto prepared = now();
     radray::SurfaceFrame image;
     const bool markSubmit = visible && latencyId;

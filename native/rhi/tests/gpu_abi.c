@@ -45,6 +45,12 @@ static int check_reflection(void) {
 int main(void) {
     luciora_gpu_abi_info info = {0};
     REQUIRE(luciora_gpu_get_abi_version() == LUCIORA_GPU_ABI_VERSION);
+    REQUIRE(sizeof(luciora_gpu_batch_desc) == 160);
+    REQUIRE(offsetof(luciora_gpu_batch_desc, reserved_before_queries) == 96);
+    REQUIRE(offsetof(luciora_gpu_batch_desc, queries) == 112);
+    REQUIRE(offsetof(luciora_gpu_batch_desc, reserved_after_queries) == 128);
+    REQUIRE(offsetof(luciora_gpu_batch_desc, host_submit_ns) == 144);
+    REQUIRE(offsetof(luciora_gpu_batch_desc, latency_frame_id) == 152);
     REQUIRE(luciora_gpu_query_abi(&info, sizeof(info) - 1) == LUCIORA_STATUS_FAILED);
     REQUIRE(info.struct_size == 0);
     REQUIRE(luciora_gpu_query_abi(&info, sizeof(info)) == LUCIORA_STATUS_OK);

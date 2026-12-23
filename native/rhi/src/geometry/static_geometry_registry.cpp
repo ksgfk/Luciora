@@ -1,11 +1,9 @@
 #include <luciora/geometry/static_geometry_registry.h>
 
 #include <algorithm>
-#include <cstring>
 #include <utility>
 
 #include <radray/logger.h>
-#include <luciora/abi/exception.h>
 
 namespace luciora {
 bool StaticGeometryRegistry::HasUploads() const noexcept { return !_pendingUploads.empty(); }
@@ -137,17 +135,11 @@ bool StaticGeometryRegistry::Store(
         return false;
     }
     if (size_t(meshId) >= _meshes.size()) _meshes.resize(size_t(meshId) + 1);
-    radray::vector<radray::byte> owned(vertices.begin(), vertices.end());
-    _pendingUploads.push_back({
-        subAlloc.GetGpuBuffer(),
-        subAlloc.GetByteOffset(),
-        radray::RDGUploadSource::OwnedBytes(std::move(owned)),
-    });
+    _pendingUploads.push_back({subAlloc.GetGpuBuffer(), {vertices.begin(), vertices.end()}, subAlloc.GetByteOffset()});
     auto& mesh = _meshes[meshId];
     if (mesh.Geometry) _retired.push_back(std::move(mesh.Geometry));
-    mesh = StaticMesh{std::move(subAlloc), vertexCount, indexCount};
+    mesh = StaticMesh{std::move(subAlloc), indexCount};
     outPageId = pageId;
-    _maxVertexCount = std::max(_maxVertexCount, vertexCount);
     return true;
 }
 
@@ -168,18 +160,7 @@ const StaticMesh* StaticGeometryRegistry::Find(int32_t meshId) const noexcept {
     return meshId >= 0 && size_t(meshId) < _meshes.size() && _meshes[meshId].Geometry ? &_meshes[meshId] : nullptr;
 }
 
-bool StaticGeometryRegistry::PrepareQuadIndices(
-    TerrainResidency& terrain,
-    radray::FrameSlot& slot,
-    std::pmr::vector<GeometryUpload>& uploads) {
-    if (!_maxVertexCount) return true;
-    bool grew = false;
-    if (!terrain.EnsureQuadIndices(_maxVertexCount, uploads, &slot, nullptr, &grew)) return false;
-    if (grew && !terrain.ResyncQuadMeshes()) return false;
-    return true;
-}
-
-void StaticGeometryRegistry::FlushPending(radray::FrameSlot& slot, std::pmr::vector<GeometryUpload>& uploads) {
+void StaticGeometryRegistry::FlushPending(radray::FrameSlot& slot, radray::vector<PendingBufferUpload>& uploads) {
     for (auto& upload : _pendingUploads) {
         uploads.push_back(std::move(upload));
     }
@@ -195,14 +176,8 @@ void StaticGeometryRegistry::RetireGeometry(radray::FrameSlot& slot) {
 }
 
 void StaticGeometryRegistry::MeasureGeometry(luciora_gpu_frame_metrics& metrics) const noexcept {
+    for (const auto& upload : _pendingUploads) metrics.scene_upload_bytes += upload.Bytes.size();
     metrics.vertex_capacity += _vertices->GetCapacityBytes();
     metrics.geometry_allocated += _vertices->GetAllocatedBytes();
-}
-
-void StaticGeometryRegistry::Reset() noexcept {
-    _meshes.clear();
-    _pendingUploads.clear();
-    _retired.clear();
-    _maxVertexCount = 0;
 }
 }  // namespace luciora

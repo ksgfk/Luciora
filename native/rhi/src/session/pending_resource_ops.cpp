@@ -9,7 +9,7 @@ PendingResourceOps& PendingResourceOps::operator=(PendingResourceOps&&) noexcept
 void PendingResourceOps::AddUploads(radray::RDGBuilder& graph, FrameTextureImports& imports, std::span<const ShadowWrite> shadows) {
     for (auto& upload : BufferUploads) {
         auto target = graph.ImportPersistentOwned(upload.Target);
-        graph.UploadBuffer(target, 0, radray::RDGUploadSource::OwnedBytes(std::move(upload.Bytes)));
+        graph.UploadBuffer(target, upload.Offset, radray::RDGUploadSource::OwnedBytes(std::move(upload.Bytes)));
         graph.MarkOutput(target);
     }
     for (auto& write : shadows) {

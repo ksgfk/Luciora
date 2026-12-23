@@ -4,7 +4,8 @@
 #include <luciora/platform.h>
 #include <luciora/world/visible_scene.h>
 #include <luciora/shader/world_cull.h>
-#include <luciora/pipeline/immediate_draw.h>
+#include <luciora/pipeline/raster_records.h>
+#include <luciora/shader/immediate_pipeline.h>
 #include <luciora/graph/resource_uploads.h>
 
 namespace luciora {
@@ -29,7 +30,7 @@ private:
     struct Image {
         luciora_gpu_texture* Texture{};
         radray::RDGTextureHandle Handle;
-        luciora_gpu_world_binding Binding;
+        wire::Binding Binding;
     };
     struct Batch {
         luciora_gpu_buffer* Arena{};

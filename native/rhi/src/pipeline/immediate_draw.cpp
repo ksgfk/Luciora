@@ -1,9 +1,9 @@
-#include <radray/logger.h>
 #include <luciora/pipeline/immediate_draw.h>
 
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <iterator>
 
 #include <luciora/pipeline/raster_records.h>
 #include <luciora/geometry/static_geometry_registry.h>
@@ -24,105 +24,97 @@ bool ImmediateDraw::Decode(
     std::span<const radray::byte> bytes,
     luciora_gpu_renderer* owner,
     const RasterPassTargets& targets,
-    const radray::Rect& area, ImmediatePipeline* selected) {
-    wire::Draw h{};
-    if (!wire::ReadRasterHeader(bytes, h)) return false;
-    const auto payload = bytes.subspan(sizeof(h));
-    const size_t bindingsBytes = size_t(h.Bindings) * sizeof(Binding);
-    return Decode(memory, luciora_gpu_world_dynamic_draw{
-                              h.Pipeline,
-                              {reinterpret_cast<const Binding*>(payload.data()), reinterpret_cast<const uint8_t*>(payload.data() + bindingsBytes), h.Bindings, h.Push},
-                              {h.Scissor.X, h.Scissor.Y, h.Scissor.Width, h.Scissor.Height},
-                              h.Kind,
-                              h.Count,
-                              h.Instances,
-                              h.First,
-                              h.FirstInstance,
-                              h.Base,
-                          },
-                  owner, targets, area, selected);
-}
-
-bool ImmediateDraw::Decode(
-    std::pmr::memory_resource& memory,
-    const luciora_gpu_world_dynamic_draw& draw,
-    luciora_gpu_renderer* owner,
-    const RasterPassTargets& targets,
-    const radray::Rect& area, ImmediatePipeline* selected) {
-    const auto& scissor = draw.scissor;
-    if (scissor.x < area.X || scissor.y < area.Y ||
-        uint64_t(scissor.x) + scissor.width > uint64_t(area.X) + area.Width ||
-        uint64_t(scissor.y) + scissor.height > uint64_t(area.Y) + area.Height) return false;
-    auto* pipeline = ResolveHandle(owner, draw.pipeline);
-    _pipeline = pipeline ? (selected ? selected : pipeline->Impl.get()) : nullptr;
-    if (_pipeline) _pipeline = _pipeline->SelectStage(targets);
+    const radray::Rect& area,
+    const StaticGeometryRegistry& geometry,
+    uint64_t instanceBytes) {
+    wire::Draw draw{};
+    if (!wire::ReadRasterHeader(bytes, draw)) return false;
+    const auto& scissor = draw.Scissor;
+    if (scissor.X < area.X || scissor.Y < area.Y ||
+        uint64_t(scissor.X) + scissor.Width > uint64_t(area.X) + area.Width ||
+        uint64_t(scissor.Y) + scissor.Height > uint64_t(area.Y) + area.Height) return false;
+    auto* pipeline = ResolveHandle(owner, draw.Pipeline);
+    _pipeline = pipeline && pipeline->Impl ? pipeline->Impl->SelectStage(targets) : nullptr;
     if (!_pipeline || !_pipeline->ResolveProgram() || !_pipeline->Accepts(targets)) return false;
     _targets = &targets;
     _planMemory = &memory;
-    _kind = draw.kind;
-    _count = draw.count;
-    _instances = draw.instances;
-    _first = draw.first;
-    _firstInstance = draw.first_instance;
-    _base = draw.base_vertex;
-    _scissor = {scissor.x, scissor.y, scissor.width, scissor.height};
+    _kind = draw.Kind;
+    _count = draw.Count;
+    _instances = draw.Instances;
+    _first = draw.First;
+    _firstInstance = draw.FirstInstance;
+    _base = draw.Base;
+    _scissor = scissor;
     if (_pipeline->State.Points && (_kind > 1 || _count > UINT32_MAX / 6)) return false;
     if (_kind == 4 && (_count < 3 || _count > UINT32_MAX / 3)) return false;
-    const auto routed = _pipeline->Program->RouteWorldBindings(memory, std::as_bytes(std::span{draw.bindings.entries, draw.bindings.count}));
-    _bindingBytes = routed.data();
-    _resources = FrameArray<Resource>(memory, routed.size() / sizeof(Binding));
+    const auto payload = bytes.subspan(sizeof(draw));
+    _bindingBytes = payload.data();
+    _resources = FrameArray<Resource>(memory, draw.Bindings);
     bool hasIndirect = false;
     bool hasIndex = false;
+    bool hasInstances = false;
     for (size_t i = 0; i < _resources.size(); ++i) {
         auto& r = _resources[i];
         const auto b = ReadBinding(_bindingBytes, i);
-        r.Kind = b.kind;
-        if (b.kind == 8 || b.kind == 9) {
-            if (_kind != 1 || _pipeline->State.Points || b.slot != b.kind - 8) return false;
+        r.Kind = b.Kind;
+        // The mesh and instance stream supply vertex slots 0 and 1. The draw still binds its own index buffer.
+        if (b.Kind == 8) {
+            if (_kind != 1 || _pipeline->State.Points || b.Slot || _meshPage || b.Resource > INT32_MAX || _base || _first) return false;
+            const auto* mesh = geometry.Find(int32_t(b.Resource));
+            if (!mesh || mesh->IndexCount != _count) return false;
+            _particle = b.Resource == StaticGeometryRegistry::kParticleUnitQuadId;
+            _meshPage = mesh->Geometry.GetGpuBuffer().Get();
+            _meshOffset = mesh->Geometry.GetByteOffset();
+            _meshBytes = mesh->Geometry.GetByteSize();
+            if (!_meshPage) return false;
             r.Kind = 0;
-            _instanced = true;
             continue;
         }
-        if (b.kind == 7) {
-            if (!targets.World || b.resource || (b.format >> 6u)) return false;
+        if (b.Kind == 9) {
+            const auto stride = _particle ? sizeof(luciora_particle_instance_desc) : sizeof(luciora_rigid_instance_desc);
+            if (!_meshPage || b.Slot != 1 || hasInstances || _firstInstance || !_instances || b.Offset > instanceBytes ||
+                b.Size > instanceBytes - b.Offset || b.Size != uint64_t(_instances) * stride) return false;
+            hasInstances = true;
+            r.Kind = 0;
             continue;
         }
-        if (b.kind == 6) {
-            if (!targets.Stage || b.resource || b.format >= targets.Stage->Layout->GetDescription().Stages[targets.Stage->Index].Inputs.size()) return false;
+        if (b.Kind == 6) {
+            if (!targets.Stage || b.Resource || b.Format >= targets.Stage->Layout->GetDescription().Stages[targets.Stage->Index].Inputs.size()) return false;
             continue;
         }
-        if (b.kind == 5) {
-            auto* image = ResolveHandle(owner, reinterpret_cast<luciora_gpu_texture*>(b.resource));
-            if (!image || !b.sampling.mip_count || b.sampling.base_mip >= image->Desc.MipLevels ||
-                b.sampling.mip_count > image->Desc.MipLevels - b.sampling.base_mip) {
+        if (b.Kind == 5) {
+            auto* image = ResolveHandle(owner, reinterpret_cast<luciora_gpu_texture*>(b.Resource));
+            if (!image || !b.Sampling.mip_count || b.Sampling.base_mip >= image->Desc.MipLevels ||
+                b.Sampling.mip_count > image->Desc.MipLevels - b.Sampling.base_mip) {
                 return false;
             }
             r.Texture = image;
         } else {
             constexpr uint32_t kUsage[]{LUCIORA_GPU_BUFFER_VERTEX, LUCIORA_GPU_BUFFER_INDEX, LUCIORA_GPU_BUFFER_INDIRECT, LUCIORA_GPU_BUFFER_UNIFORM, LUCIORA_GPU_BUFFER_TEXEL};
-            r.Buffer = ResolveHandle(owner, reinterpret_cast<luciora_gpu_buffer*>(b.resource));
-            if (b.kind >= 5 || !r.Buffer || !(r.Buffer->Usage & kUsage[b.kind]) || !BufferContainsRange(*r.Buffer, b.offset, b.size)) {
+            if (b.Kind >= std::size(kUsage)) return false;
+            r.Buffer = ResolveHandle(owner, reinterpret_cast<luciora_gpu_buffer*>(b.Resource));
+            if (!r.Buffer || !(r.Buffer->Usage & kUsage[b.Kind]) || !BufferContainsRange(*r.Buffer, b.Offset, b.Size)) {
                 return false;
             }
             if (_pipeline->State.Points) {
-                if (b.kind == 0 && b.slot >= 16) return false;
-                if (b.kind == 1 && (uint64_t(_first) * b.format + b.offset > UINT32_MAX || b.offset % std::max(1u, uint32_t(b.format))))
+                if (b.Kind == 0 && b.Slot >= 16) return false;
+                if (b.Kind == 1 && (uint64_t(_first) * b.Format + b.Offset > UINT32_MAX || b.Offset % std::max(1u, uint32_t(b.Format))))
                     return false;
             }
-            if (b.kind == 1) hasIndex = true;
-            if (b.kind == 1 && ((b.format != 2 && b.format != 4) || b.offset > UINT32_MAX ||
-                                (_kind == 1 && (uint64_t(_first) + _count) > b.size / b.format))) {
+            if (b.Kind == 1) hasIndex = true;
+            if (b.Kind == 1 && ((b.Format != 2 && b.Format != 4) || b.Offset > UINT32_MAX ||
+                                (_kind == 1 && (uint64_t(_first) + _count) > b.Size / b.Format))) {
                 return false;
             }
-            if (b.kind == 2) {
-                if ((_kind != 2 && _kind != 3) || _count > b.size / (_kind == 2 ? 16 : 20)) return false;
+            if (b.Kind == 2) {
+                if ((_kind != 2 && _kind != 3) || _count > b.Size / (_kind == 2 ? 16 : 20)) return false;
                 hasIndirect = true;
             }
         }
     }
+    if (hasInstances != (_meshPage != nullptr)) return false;
     if (((_kind == 1 || _kind == 3) && !hasIndex) || ((_kind == 2 || _kind == 3) && !hasIndirect)) return false;
-    _push = FramePushConstants(memory, {reinterpret_cast<const radray::byte*>(draw.bindings.push), draw.bindings.push_bytes},
-                               _pipeline->Program->PushBytes);
+    _push = FramePushConstants(memory, payload.subspan(draw.Bindings * sizeof(Binding), draw.Push), _pipeline->Program->PushBytes);
     return true;
 }
 
@@ -143,15 +135,15 @@ void ImmediateDraw::ReuseBindings(std::span<ImmediateDraw*, 64> table) noexcept 
     }
     if (argument == _resources.size()) return;
     auto& original = table[(key * 0x9e3779b97f4a7c15ull) >> 58];
-    const auto at = argument * sizeof(Binding) + offsetof(Binding, offset);
-    const auto end = argument * sizeof(Binding) + offsetof(Binding, kind);
+    const auto at = argument * sizeof(Binding) + offsetof(Binding, Offset);
+    const auto end = argument * sizeof(Binding) + offsetof(Binding, Kind);
     const auto binding = ReadBinding(_bindingBytes, argument);
-    _argumentOffset = binding.offset;
+    _argumentOffset = binding.Offset;
     if (original && original->_pipeline == _pipeline && original->_kind == _kind &&
         _resources.size() == original->_resources.size() && !std::memcmp(_bindingBytes, original->_bindingBytes, at) &&
         !std::memcmp(_bindingBytes + end, original->_bindingBytes + end, _resources.size() * sizeof(Binding) - end)) {
         _preparedBy = original;
-        _indirect.Size = binding.size;
+        _indirect.Size = binding.Size;
     } else {
         original = this;
     }
@@ -164,41 +156,14 @@ void ImmediateDraw::MeasureInstances(luciora_gpu_frame_metrics& metrics) const n
     }
 }
 
-bool ImmediateDraw::BindInstances(const StaticGeometryRegistry& geometry, uint64_t bytes) {
-    if (!_instanced) return true;
-    bool instances = false;
-    for (size_t i = 0; i < _resources.size(); ++i) {
-        const auto b = ReadBinding(_bindingBytes, i);
-        if (b.kind == 8) {
-            if (_meshPage || b.resource > INT32_MAX || _base || _first) return false;
-            const auto* mesh = geometry.Find(int32_t(b.resource));
-            if (!mesh || mesh->IndexCount != _count) return false;
-            _particle = b.resource == StaticGeometryRegistry::kParticleUnitQuadId;
-            _meshPage = mesh->Geometry.GetGpuBuffer().Get();
-            _meshOffset = mesh->Geometry.GetByteOffset();
-            _meshBytes = mesh->Geometry.GetByteSize();
-            if (!_meshPage) return false;
-        } else if (b.kind == 9) {
-            if (instances || _firstInstance || !_instances || b.offset > bytes || b.size > bytes - b.offset ||
-                (b.size != uint64_t(_instances) * sizeof(luciora_rigid_instance_desc) && b.size != uint64_t(_instances) * sizeof(luciora_particle_instance_desc))) return false;
-            if (!_meshPage || b.size != uint64_t(_instances) * (_particle ? sizeof(luciora_particle_instance_desc) : sizeof(luciora_rigid_instance_desc))) return false;
-            instances = true;
-        }
-    }
-    return instances == (_meshPage != nullptr);
-}
-
 void ImmediateDraw::Import(radray::RDGBuilder& graph, FrameTextureImports& imports, radray::RDGBufferHandle instances) {
     if (_preparedBy) return;
-    if (_targets->World) _worldView = _pipeline->Program->Globals.Import(imports, _targets->Width, _targets->Height);
     for (auto& r : _resources) {
         if (r.Kind == 6) continue;
         if (r.Kind == 0 && !r.Buffer) {
             auto b = ReadBinding(_bindingBytes, size_t(&r - _resources.data()));
-            r.BufferHandle = b.kind == 8 ? graph.ImportPersistentOwned(radray::IntrusivePtr<radray::GpuBuffer>(_meshPage)) : instances;
-        } else if (r.Kind == 7)
-            r.ImageHandle = imports.WaterMask;
-        else if (r.Kind == 5)
+            r.BufferHandle = b.Kind == 8 ? graph.ImportPersistentOwned(radray::IntrusivePtr<radray::GpuBuffer>(_meshPage)) : instances;
+        } else if (r.Kind == 5)
             r.ImageHandle = imports.ImportSample(*r.Texture);
         else
             r.BufferHandle = ImportBuffer(*r.Buffer, graph);
@@ -214,11 +179,11 @@ void ImmediateDraw::Import(radray::RDGBuilder& graph, FrameTextureImports& impor
             words[6] = _count;
             for (size_t i = 0; i < _resources.size(); ++i) {
                 const auto b = ReadBinding(_bindingBytes, i);
-                const auto delta = uint32_t(b.offset % _storageAlignment);
-                if (b.kind == 0) words[8 + b.slot] = delta;
-                if (b.kind == 1) {
-                    words[4] = delta + _first * b.format;
-                    words[5] = b.format;
+                const auto delta = uint32_t(b.Offset % _storageAlignment);
+                if (b.Kind == 0) words[8 + b.Slot] = delta;
+                if (b.Kind == 1) {
+                    words[4] = delta + _first * b.Format;
+                    words[5] = b.Format;
                 }
             }
             _pointParams = FrameConstantBuffer(graph, std::as_bytes(words), radray::DynamicBufferResidency::HostOnly);
@@ -245,7 +210,7 @@ void ImmediateDraw::Import(radray::RDGBuilder& graph, FrameTextureImports& impor
             };
             graph.AddCopyPass(
                      "Draw argument bases",
-                     CopyBases{args.BufferHandle, _drawBases, argBinding.offset, _count, _kind == 2 ? 16u : 20u},
+                     CopyBases{args.BufferHandle, _drawBases, argBinding.Offset, _count, _kind == 2 ? 16u : 20u},
                      +[](const CopyBases& op, radray::RDGCopyPassContext& ctx) noexcept {
                          const auto src = ctx.ResolveBuffer(op.From);
                          const auto dst = ctx.ResolveBuffer(op.To);
@@ -298,7 +263,7 @@ void ImmediateDraw::Declare(Builder& pass) const {
     };
     for (const auto& r : _resources) {
         if (r.Kind == 6) continue;
-        if (r.Kind == 5 || r.Kind == 7) {
+        if (r.Kind == 5) {
             if (r.ImageHandle.IsValid()) pass.ReadTexture(r.ImageHandle);
         } else {
             pass.ReadBuffer(r.BufferHandle, _pipeline->State.Points && r.Kind < 2 ? radray::gpu::BufferSyncState::ShaderRead() : kStates[r.Kind]);
@@ -307,7 +272,6 @@ void ImmediateDraw::Declare(Builder& pass) const {
     if (_pointParams.IsValid()) pass.ReadBuffer(_pointParams, radray::gpu::BufferSyncState::CBuffer());
     if (_emptyPointIndices.IsValid()) pass.ReadBuffer(_emptyPointIndices, radray::gpu::BufferSyncState::ShaderRead());
     if (_drawBases.IsValid()) pass.ReadBuffer(_drawBases, radray::gpu::BufferSyncState::CBuffer());
-    _worldView.Declare(pass);
     if (_fan.IsValid()) pass.ReadBuffer(_fan, radray::gpu::BufferSyncState::Index());
 }
 template void ImmediateDraw::Declare(radray::RDGRasterPassBuilder&) const;
@@ -343,48 +307,44 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
         const auto& r = _resources[i];
         const auto b = ReadBinding(_bindingBytes, i);
         if (r.Kind == 6) {
-            if (!program.BindPixelLocal(bindings, ctx, b.slot, b.routing, b.format)) return false;
-            continue;
-        }
-        if (r.Kind == 7) {
-            if (!program.BindWaterMask(bindings, ctx, r.ImageHandle, b.slot, b.routing, b.format, b.sampling)) return false;
+            if (!program.BindPixelLocal(bindings, ctx, b.Slot, b.Routing, b.Format)) return false;
             continue;
         }
         if (r.Kind == 5) {
-            if (!program.BindTexture(bindings, ctx, *r.Texture, r.ImageHandle, b.slot, b.routing, b.format, b.sampling)) return false;
+            if (!program.BindTexture(bindings, ctx, *r.Texture, r.ImageHandle, b.Slot, b.Routing, b.Format, b.Sampling)) return false;
             continue;
         }
-        const uint32_t group = b.routing & 0xffffu;
+        const uint32_t group = b.Routing & 0xffffu;
         if (group >= program.Groups.size()) return false;
         if (r.Kind == 3) {
-            if (program.RequiresBinding(group, b.slot)) {
+            if (program.RequiresBinding(group, b.Slot)) {
                 auto slice = ctx.ResolveBuffer(r.BufferHandle);
-                slice.Offset += b.offset;
-                slice.Size = b.size;
-                bindings.Group(group).push_back(FrameConstantBinding(b.slot, slice));
+                slice.Offset += b.Offset;
+                slice.Size = b.Size;
+                bindings.Group(group).push_back(FrameConstantBinding(b.Slot, slice));
             }
             continue;
         }
         if (r.Kind == 4) {
-            if (program.RequiresBinding(group, b.slot)) {
+            if (program.RequiresBinding(group, b.Slot)) {
                 auto slice = ctx.ResolveBuffer(r.BufferHandle);
-                slice.Offset += b.offset;
-                slice.Size = b.size;
+                slice.Offset += b.Offset;
+                slice.Size = b.Size;
                 bindings.Group(group).push_back({
-                    b.slot,
+                    b.Slot,
                     0,
-                    radray::gpu::ShaderTexelBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, ToTextureFormat(luciora_gpu_pixel_format(b.format))},
+                    radray::gpu::ShaderTexelBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, ToTextureFormat(luciora_gpu_pixel_format(b.Format))},
                 });
             }
             continue;
         }
         auto slice = ctx.ResolveBuffer(r.BufferHandle);
-        slice.Offset += b.kind == 8 ? _meshOffset : b.offset;
-        slice.Size = b.kind == 8 ? _meshBytes : b.size;
+        slice.Offset += b.Kind == 8 ? _meshOffset : b.Offset;
+        slice.Size = b.Kind == 8 ? _meshBytes : b.Size;
         if (_pipeline->State.Points && r.Kind < 2) {
-            const auto binding = r.Kind == 1 ? program.PointIndices : program.PointVertices[b.slot];
+            const auto binding = r.Kind == 1 ? program.PointIndices : program.PointVertices[b.Slot];
             if (binding) {
-                const auto delta = b.offset % _storageAlignment;
+                const auto delta = b.Offset % _storageAlignment;
                 slice.Offset -= delta;
                 slice.Size = (slice.Size + delta + 3u) & ~uint64_t{3};
                 bindWords(*binding, slice);
@@ -392,10 +352,10 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
             continue;
         }
         switch (r.Kind) {
-            case 0: _vertices[vertex++] = {b.slot, FrameVertexView(slice)}; break;
+            case 0: _vertices[vertex++] = {b.Slot, FrameVertexView(slice)}; break;
             case 1:
                 if (slice.Offset > UINT32_MAX) return false;
-                _indices = {slice.Buffer.Get(), uint32_t(slice.Offset), b.format};
+                _indices = {slice.Buffer.Get(), uint32_t(slice.Offset), b.Format};
                 break;
             case 2: _indirect = slice; break;
         }
@@ -413,7 +373,6 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
             _drawBaseSets[i] = set.Get();
         }
     }
-    if (!program.Globals.Bind(bindings, ctx, _worldView)) return false;
     if (_fan.IsValid()) _indices = FrameIndexView(ctx.ResolveBuffer(_fan));
     if ((!_pipeline->State.Points && (_kind == 1 || _kind == 3 || _kind == 4) && !_indices.Target) ||
         ((_kind == 2 || _kind == 3) && !_indirect.Buffer)) {
@@ -431,17 +390,13 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
 }
 
 bool ImmediateDraw::Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache) const noexcept {
-    return Record(enc, cache, _scissor, _push);
-}
-
-bool ImmediateDraw::Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache, const radray::Rect& scissor, std::span<const radray::byte> push) const noexcept {
     cache.BindPipeline(enc, _pso);
-    cache.SetScissor(enc, scissor);
+    cache.SetScissor(enc, _scissor);
     cache.SetStencil(enc, 0);
     for (uint32_t i = 0; i < _sets.size(); ++i) {
         if (_sets[i]) cache.BindParameterSet(enc, i, _sets[i]);
     }
-    if (!push.empty() && !enc.SetPushConstants(_pipeline->Program->PushId, 0, push)) return false;
+    if (!_push.empty() && !enc.SetPushConstants(_pipeline->Program->PushId, 0, _push)) return false;
     if (!_vertices.empty()) enc.BindVertexBuffers({_vertices.data(), _vertices.size()});
     if (_indices.Target) cache.BindIndexBuffer(enc, _indices);
     if (!_drawBaseSets.empty()) {

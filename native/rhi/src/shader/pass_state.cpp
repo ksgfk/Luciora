@@ -136,10 +136,6 @@ std::optional<SrpPassStateTemplate> SrpPassStateTemplate::Parse(std::string_view
     return result;
 }
 
-bool SrpPassStateTemplate::HasAttachments() const noexcept {
-    return _attachments.has_value();
-}
-
 bool SrpPassStateTemplate::Accepts(size_t count) const noexcept {
     return !_attachments || _attachments->size() == count;
 }

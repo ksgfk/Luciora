@@ -5,7 +5,6 @@
 
 #include <cstdint>
 #include <functional>
-#include <memory_resource>
 #include <optional>
 #include <mutex>
 #include <span>
@@ -13,6 +12,7 @@
 #include <radray/runtime/frame_scheduler.h>
 #include <radray/runtime/gpu_device.h>
 #include <radray/types.h>
+#include <luciora/graph/buffer_pool.h>
 #include <luciora/session/batch_envelope.h>
 #include <luciora/shader/immediate_pipeline.h>
 #include <luciora/session/modular_frame_pipeline.h>
@@ -63,21 +63,18 @@ public:
         uint32_t indexCount,
         uint32_t& pageId);
     bool RemoveModelMesh(int32_t meshId);
-    bool SupportsWireframe() const noexcept;
     radray::DeviceContext& Runtime() noexcept;
 
 private:
     Renderer(
         radray::DeviceContext& device,
         radray::unique_ptr<radray::FrameScheduler> scheduler,
-        radray::unique_ptr<TerrainResidency> terrain,
         radray::unique_ptr<StaticGeometryRegistry> staticGeometry,
         ModularFramePipeline* pipeline);
 
     radray::DeviceContext& _device;
     radray::unique_ptr<radray::FrameScheduler> _scheduler;
     VisibleScene _visibleScene;
-    radray::unique_ptr<TerrainResidency> _terrain;
     radray::unique_ptr<StaticGeometryRegistry> _staticGeometry;
     ModularFramePipeline* _pipeline{};
     BufferPool _buffers;

@@ -1,5 +1,9 @@
 #include "visible_scene_test.h"
+#include <luciora/geometry/quad_indices.h>
 #include <luciora/world/visible_scene.h>
+
+#include <algorithm>
+#include <array>
 #include <cstdio>
 
 #define CHECK(expr)                                                          \
@@ -11,6 +15,19 @@
     } while (0)
 
 int luciora::TestVisibleScene() {
+    std::array<uint32_t, 12> indices{};
+    const auto bytes = std::as_writable_bytes(std::span{indices});
+    CHECK(!WriteQuadIndices(bytes.first(bytes.size() - 1), 2));
+    CHECK(!WriteQuadIndices(bytes, 1));
+    CHECK(WriteQuadIndices(bytes, 2));
+    constexpr uint32_t kExpected[]{0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4};
+    CHECK(std::ranges::equal(indices, kExpected));
+
+    constexpr uint32_t kLargeQuadCount = 16385;
+    static std::array<uint32_t, kLargeQuadCount * 6> large{};
+    CHECK(WriteQuadIndices(std::as_writable_bytes(std::span{large}), kLargeQuadCount));
+    CHECK(large.back() == 65536 && large[large.size() - 2] == 65539);
+
     VisibleScene scene;
     luciora_world_view_desc view{};
     view.struct_size = sizeof(view);
