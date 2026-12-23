@@ -49,9 +49,29 @@ record NativeManifest(Entry library, List<Entry> licenses) {
         return hash;
     }
 
+    private static final Set<String> PACKAGED_FIELDS = Set.of(
+            "schemaVersion", "platform", "configuration", "crt", "profilerEnabled", "scene", "runtime");
+    private static final Set<String> SCENE_FIELDS = Set.of(
+            "schemaVersion", "platform", "abiVersion", "abiInfoSize", "configuration", "crt",
+            "buildId", "toolchain", "profilerEnabled", "files", "licenses", "systemDependencies");
+
     static NativeManifest parse(byte[] bytes, String expectedHash, NativePlatform platform, boolean packaged) {
         require(sha256(bytes).equals(expectedHash), "manifest SHA-256");
         JsonObject json = object(bytes);
+        if (!packaged) {
+            return parseScene(json, platform, false);
+        }
+        require(number(json, "schemaVersion") == 5 && string(json, "platform").equals(platform.id), "platform or schema");
+        require(string(json, "configuration").equals("Release")
+                && string(json, "crt").equals(platform.crt("Release"))
+                && !bool(json, "profilerEnabled"), "distribution build");
+        require(PACKAGED_FIELDS.containsAll(json.keySet()), "unexpected field");
+        require(json.has("scene") && json.get("scene").isJsonObject(), "scene");
+        require(!json.has("runtime") || json.get("runtime").isJsonObject(), "runtime");
+        return parseScene(json.getAsJsonObject("scene"), platform, true);
+    }
+
+    private static NativeManifest parseScene(JsonObject json, NativePlatform platform, boolean packaged) {
         require(number(json, "schemaVersion") == 4 && string(json, "platform").equals(platform.id), "platform or schema");
         require(number(json, "abiVersion") == NativeBindings.ABI_VERSION
                 && number(json, "abiInfoSize") == NativeBindings.ABI_INFO_SIZE, "ABI");
@@ -60,16 +80,14 @@ record NativeManifest(Entry library, List<Entry> licenses) {
                 && string(json, "crt").equals(platform.crt(configuration)), "configuration or CRT");
         require(HASH.matcher(string(json, "buildId")).matches()
                 && !string(json, "toolchain").isBlank(), "build identity");
-        require(Set.of("schemaVersion", "platform", "abiVersion", "abiInfoSize", "configuration", "crt",
-                "buildId", "toolchain", "profilerEnabled", "files", "licenses", "systemDependencies")
-                .containsAll(json.keySet()), "unexpected field");
+        require(SCENE_FIELDS.containsAll(json.keySet()), "unexpected field");
         boolean profiler = bool(json, "profilerEnabled");
         require(!packaged || (configuration.equals("Release") && !profiler), "distribution build");
 
         Set<String> seen = new HashSet<>();
         List<Entry> files = entries(json, "files", seen);
         List<Entry> licenses = entries(json, "licenses", seen);
-        require(files.size() == 1 && files.getFirst().path.equals(platform.library), "runtime library");
+        require(files.size() == 1 && files.getFirst().path.equals(platform.library), "scene library");
         require(licenses.size() == 1 && licenses.getFirst().path.equals("licenses/LICENSE"), "licenses");
         return new NativeManifest(files.getFirst(), licenses);
     }

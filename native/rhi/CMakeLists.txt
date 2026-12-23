@@ -176,13 +176,13 @@ foreach(layer base graph shader world tape session)
     target_compile_options(luciora_${layer} PRIVATE ${luciora_warnings})
     set_target_properties(luciora_${layer} PROPERTIES CXX_EXTENSIONS OFF CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 endforeach()
-add_library(lucioraruntime SHARED src/gpu.cpp include/luciora/gpu.h)
-target_compile_features(lucioraruntime PRIVATE cxx_std_20)
-target_include_directories(lucioraruntime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_compile_definitions(lucioraruntime PRIVATE LUCIORA_RUNTIME_EXPORTS)
-target_compile_options(lucioraruntime PRIVATE ${luciora_warnings})
-target_link_libraries(lucioraruntime PRIVATE luciora_session RadRay::gpu_impl)
-set_target_properties(lucioraruntime PROPERTIES
+add_library(luciora-runtime SHARED src/gpu.cpp include/luciora/gpu.h)
+target_compile_features(luciora-runtime PRIVATE cxx_std_20)
+target_include_directories(luciora-runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_definitions(luciora-runtime PRIVATE LUCIORA_RUNTIME_EXPORTS)
+target_compile_options(luciora-runtime PRIVATE ${luciora_warnings})
+target_link_libraries(luciora-runtime PRIVATE luciora_session RadRay::gpu_impl)
+set_target_properties(luciora-runtime PROPERTIES
     CXX_EXTENSIONS OFF
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
@@ -191,9 +191,9 @@ set_target_properties(lucioraruntime PROPERTIES
 )
 
 if(NOT WIN32)
-    set_target_properties(lucioraruntime PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN" CXX_VISIBILITY_PRESET hidden C_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-    target_link_options(lucioraruntime PRIVATE "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/lucioraruntime.map")
-    set_property(TARGET lucioraruntime APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/lucioraruntime.map")
+    set_target_properties(luciora-runtime PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN" CXX_VISIBILITY_PRESET hidden C_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+    target_link_options(luciora-runtime PRIVATE "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/luciora-runtime.map")
+    set_property(TARGET luciora-runtime APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/luciora-runtime.map")
 endif()
 set(wsi_definitions $<$<BOOL:${LUCIORA_ENABLE_X11}>:RADRAY_ENABLE_XLIB> $<$<BOOL:${LUCIORA_ENABLE_WAYLAND}>:RADRAY_ENABLE_WAYLAND>)
 set_property(SOURCE src/platform/native_surface.cpp APPEND PROPERTY COMPILE_DEFINITIONS ${wsi_definitions})
@@ -201,7 +201,7 @@ enable_testing()
 add_executable(luciora_gpu_abi tests/gpu_abi.c)
 target_compile_features(luciora_gpu_abi PRIVATE c_std_11)
 target_include_directories(luciora_gpu_abi PRIVATE include ../include)
-target_link_libraries(luciora_gpu_abi PRIVATE lucioraruntime)
+target_link_libraries(luciora_gpu_abi PRIVATE luciora-runtime)
 set_target_properties(luciora_gpu_abi PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME gpu.abi COMMAND luciora_gpu_abi)
 

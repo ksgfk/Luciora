@@ -11,7 +11,8 @@ final class NativePlatformTest {
     void mapsWindowsX64() {
         NativePlatform platform = NativePlatform.detect("Windows 11", "AMD64");
         assertEquals("windows-x86_64", platform.id);
-        assertEquals("lucioraruntime.dll", platform.library);
+        assertEquals("luciora-scene.dll", platform.library);
+        assertEquals("luciora-runtime.dll", platform.runtimeLibrary());
         assertEquals("MDd", platform.crt("Debug"));
         assertEquals("MD", platform.crt("Release"));
     }
@@ -20,7 +21,8 @@ final class NativePlatformTest {
     void mapsLinuxX64() {
         NativePlatform platform = NativePlatform.detect("Linux", "x86_64");
         assertEquals("linux-x86_64", platform.id);
-        assertEquals("liblucioraruntime.so", platform.library);
+        assertEquals("libluciora-scene.so", platform.library);
+        assertEquals("libluciora-runtime.so", platform.runtimeLibrary());
         assertEquals("gnu", platform.crt("Debug"));
     }
 

@@ -139,56 +139,56 @@
       "name": "win-x64-debug",
       "configurePreset": "win-x64-debug",
       "targets": [
-        "lucioraruntime"
+        "luciora-scene"
       ]
     },
     {
       "name": "win-x64-release",
       "configurePreset": "win-x64-release",
       "targets": [
-        "lucioraruntime"
+        "luciora-scene"
       ]
     },
     {
       "name": "win-x64-debug-msvc",
       "configurePreset": "win-x64-debug-msvc",
       "targets": [
-        "lucioraruntime"
+        "luciora-scene"
       ]
     },
     {
       "name": "win-x64-release-msvc",
       "configurePreset": "win-x64-release-msvc",
       "targets": [
-        "lucioraruntime"
+        "luciora-scene"
       ]
     },
     {
       "name": "linux-x64-debug",
       "configurePreset": "linux-x64-debug",
       "targets": [
-        "lucioraruntime"
+        "luciora-scene"
       ]
     },
     {
       "name": "linux-x64-release",
       "configurePreset": "linux-x64-release",
       "targets": [
-        "lucioraruntime"
+        "luciora-scene"
       ]
     },
     {
       "name": "linux-x64-debug-clang",
       "configurePreset": "linux-x64-debug-clang",
       "targets": [
-        "lucioraruntime"
+        "luciora-scene"
       ]
     },
     {
       "name": "linux-x64-release-clang",
       "configurePreset": "linux-x64-release-clang",
       "targets": [
-        "lucioraruntime"
+        "luciora-scene"
       ]
     }
   ]

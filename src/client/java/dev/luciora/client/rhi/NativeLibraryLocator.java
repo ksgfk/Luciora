@@ -19,6 +19,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.Set;
 import net.fabricmc.loader.api.ModContainer;
 
 public final class NativeLibraryLocator {
@@ -53,6 +54,7 @@ public final class NativeLibraryLocator {
         var platform = NativePlatform.current();
         String development = System.getProperty("luciora.rhi.dir");
         Path sourceDirectory;
+        byte[] metadata;
         String source;
         if (development != null) {
             if (development.isBlank())
@@ -71,14 +73,30 @@ public final class NativeLibraryLocator {
                     throw new IOException("Native stage manifest does not match current.json");
                 }
             }
+            metadata = readSmallFile(sourceDirectory.resolve("native-manifest.json"));
         } else {
-            Optional<Path> embedded = mod.findPath("rhi/" + platform.id() + "/native-manifest.json");
+            Optional<Path> embedded = mod.findPath("natives/" + platform.id() + "/native-manifest.json");
             if (embedded.isEmpty())
                 return Optional.empty();
-            sourceDirectory = embedded.get().getParent();
+            Path manifestPath = embedded.get();
+            sourceDirectory = manifestPath.getParent();
             source = "Luciora mod JAR";
+            JsonObject wrapper = JsonParser.parseString(new String(readSmallFile(manifestPath), StandardCharsets.UTF_8)).getAsJsonObject();
+            if (wrapper.get("schemaVersion").getAsInt() != 5
+                    || !wrapper.get("platform").getAsString().equals(platform.id())
+                    || !wrapper.get("configuration").getAsString().equals("Release")
+                    || !platform.validCrt("Release", wrapper.get("crt").getAsString())
+                    || !wrapper.get("profilerEnabled").getAsJsonPrimitive().isBoolean()
+                    || wrapper.get("profilerEnabled").getAsBoolean()
+                    || !Set.of("schemaVersion", "platform", "configuration", "crt", "profilerEnabled", "scene", "runtime").containsAll(wrapper.keySet())) {
+                throw new IOException("Invalid packaged native-manifest.json");
+            }
+            if (!wrapper.has("runtime"))
+                return Optional.empty();
+            if (!wrapper.get("runtime").isJsonObject())
+                throw new IOException("Invalid runtime entry in native-manifest.json");
+            metadata = wrapper.getAsJsonObject("runtime").toString().getBytes(StandardCharsets.UTF_8);
         }
-        byte[] metadata = readSmallFile(sourceDirectory.resolve("native-manifest.json"));
         NativeManifest manifest = NativeManifest.parse(metadata);
         if (!manifest.platform().equals(platform.id()))
             throw new IOException("Native payload " + manifest.platform() + " does not match host " + platform.id());

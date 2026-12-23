@@ -9,7 +9,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from host_platform import HOST, PLATFORMS
-from native import check_manifest, digest, license_bytes, package_mod, rhi_payload, verify_package, write_json
+from native import check_manifest, digest, license_bytes, package_mod, read_json, rhi_payload, verify_package, write_json
 
 
 class NativeStageTest(unittest.TestCase):
@@ -43,7 +43,7 @@ class NativeStageTest(unittest.TestCase):
             'schemaVersion': 4, 'abiVersion': 11, 'abiInfoSize': 68, 'platform': platform.id,
             'configuration': 'Debug', 'crt': platform.crt('Debug'), 'toolchain': 'Clang-22',
             'profilerEnabled': False, 'buildId': 'a' * 64,
-            'files': [entry(platform.runtime_library_name)],
+            'files': [entry(platform.scene_library_name)],
             'licenses': [entry('licenses/LICENSE')],
         }
 
@@ -136,7 +136,7 @@ class NativeStageTest(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, 'bundled'):
                         verify_package(stage / 'bundled.jar')
             prefix = f'natives/{HOST.id}/'
-            for name in ('fabric.mod.json', prefix + 'native-manifest.json', prefix + HOST.runtime_library_name,
+            for name in ('fabric.mod.json', prefix + 'native-manifest.json', prefix + HOST.scene_library_name,
                          'META-INF/licenses/luciora-native/LICENSE'):
                 with self.subTest(file=name):
                     data = files[name]
@@ -146,3 +146,47 @@ class NativeStageTest(unittest.TestCase):
                             archive.writestr(path, changed if name == path else contents)
                     with self.assertRaisesRegex(RuntimeError, 'mismatch'):
                         verify_package(stage / 'changed.jar')
+
+            rhi_stage = stage / 'rhi-stage'
+            licenses = rhi_stage / 'licenses'
+            licenses.mkdir(parents=True)
+            (licenses / 'RadRay.txt').write_text('MIT\n', encoding='utf-8')
+            rhi_manifest = {
+                'schemaVersion': 3, 'abiVersion': 75, 'abiInfoSize': 248, 'platform': HOST.id,
+                'crt': HOST.crt('Release'), 'buildId': 'c' * 64, 'radrayDirty': False,
+                'radrayCommit': read_json(root / 'native/radray.lock.json')['commit'],
+                'luisaCommit': read_json(root / 'native/luisa.lock.json')['commit'],
+                'profilerEnabled': False, 'configuration': 'Release',
+                'files': [], 'companions': [],
+            }
+            for group, names in (('files', (HOST.runtime_library_name,)), ('companions', HOST.compiler_companions)):
+                for name in names:
+                    data = name.encode()
+                    (rhi_stage / name).write_bytes(data)
+                    rhi_manifest[group].append({'path': name, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
+            write_json(rhi_stage / 'native-manifest.json', rhi_manifest)
+            package_mod(root, HOST.toolchains[0], stage / 'input.jar', stage / 'full.jar', [stage], rhi_stage)
+            with zipfile.ZipFile(stage / 'full.jar') as archive:
+                full_files = {name: archive.read(name) for name in archive.namelist()}
+            self.assertFalse(any(name.startswith('rhi/') for name in full_files))
+            for name in (prefix + 'native-manifest.json', prefix + HOST.scene_library_name,
+                         prefix + HOST.runtime_library_name,
+                         *(prefix + lib for lib in HOST.compiler_companions)):
+                self.assertIn(name, full_files)
+            self.assertNotIn(prefix + 'scene-manifest.json', full_files)
+            self.assertNotIn(prefix + 'runtime-manifest.json', full_files)
+            for name in (prefix + 'native-manifest.json', prefix + HOST.runtime_library_name):
+                with self.subTest(full_file=name):
+                    data = full_files[name]
+                    changed = data + b' ' if name.endswith('.json') else b'x' * len(data)
+                    with zipfile.ZipFile(stage / 'changed-full.jar', 'w') as archive:
+                        for path, contents in full_files.items():
+                            archive.writestr(path, changed if name == path else contents)
+                    with self.assertRaisesRegex(RuntimeError, 'mismatch'):
+                        verify_package(stage / 'changed-full.jar')
+            with zipfile.ZipFile(stage / 'legacy-rhi.jar', 'w') as archive:
+                for path, contents in full_files.items():
+                    archive.writestr(path, contents)
+                archive.writestr(f'rhi/{HOST.id}/legacy.dll', b'fixture')
+            with self.assertRaisesRegex(RuntimeError, 'Unlisted'):
+                verify_package(stage / 'legacy-rhi.jar')

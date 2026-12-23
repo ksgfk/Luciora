@@ -16,6 +16,7 @@ import sys
 class HostPlatform:
     os: str
     toolchains: tuple
+    scene_library_name: str
     runtime_library_name: str
 
     @property
@@ -57,8 +58,8 @@ class HostPlatform:
         return 'gradlew.bat' if self.windows else './gradlew'
 
 
-WINDOWS = HostPlatform('windows', ('clang-cl', 'msvc'), 'lucioraruntime.dll')
-LINUX = HostPlatform('linux', ('gcc', 'clang'), 'liblucioraruntime.so')
+WINDOWS = HostPlatform('windows', ('clang-cl', 'msvc'), 'luciora-scene.dll', 'luciora-runtime.dll')
+LINUX = HostPlatform('linux', ('gcc', 'clang'), 'libluciora-scene.so', 'libluciora-runtime.so')
 PLATFORMS = {host.id: host for host in (WINDOWS, LINUX)}
 
 

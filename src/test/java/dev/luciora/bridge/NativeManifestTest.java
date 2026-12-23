@@ -77,7 +77,18 @@ final class NativeManifestTest {
 
     private static void parse(JsonObject object) {
         byte[] data = bytes(object);
-        NativeManifest.parse(data, NativeManifest.sha256(data), PLATFORM, true);
+        NativeManifest.parse(data, NativeManifest.sha256(data), PLATFORM, false);
+    }
+
+    private static JsonObject packaged(JsonObject scene) {
+        JsonObject wrapper = new JsonObject();
+        wrapper.addProperty("schemaVersion", 5);
+        wrapper.addProperty("platform", PLATFORM.id);
+        wrapper.addProperty("configuration", "Release");
+        wrapper.addProperty("crt", PLATFORM.crt("Release"));
+        wrapper.addProperty("profilerEnabled", false);
+        wrapper.add("scene", scene);
+        return wrapper;
     }
 
     private NativeLibraryLocator locate() throws IOException {
@@ -128,10 +139,17 @@ final class NativeManifestTest {
         assertThrows(IllegalArgumentException.class, () -> parse(legacy));
         JsonObject instrumented = manifest.deepCopy();
         instrumented.addProperty("profilerEnabled", true);
-        assertThrows(IllegalArgumentException.class, () -> parse(instrumented));
+        byte[] instrumentedBytes = bytes(packaged(instrumented));
+        assertThrows(IllegalArgumentException.class,
+                () -> NativeManifest.parse(instrumentedBytes, NativeManifest.sha256(instrumentedBytes), PLATFORM, true));
         JsonObject extra = manifest.deepCopy();
         extra.add("additionalLibraries", new JsonArray());
         assertThrows(IllegalArgumentException.class, () -> parse(extra));
+        JsonObject extraWrapper = packaged(manifest);
+        extraWrapper.add("extra", new JsonArray());
+        byte[] extraWrapperBytes = bytes(extraWrapper);
+        assertThrows(IllegalArgumentException.class,
+                () -> NativeManifest.parse(extraWrapperBytes, NativeManifest.sha256(extraWrapperBytes), PLATFORM, true));
         manifest.getAsJsonArray("licenses").remove(0);
         assertThrows(IllegalArgumentException.class, () -> parse(manifest));
     }
@@ -142,14 +160,15 @@ final class NativeManifestTest {
             assertTrue(NativeLibraryLocator.locate(PLATFORM, null, loader).isEmpty());
             String prefix = "natives/" + PLATFORM.id + "/";
             String name = prefix + "native-manifest.json";
+            JsonObject wrapper = packaged(manifest);
+            byte[] wrapperBytes = bytes(wrapper);
             Files.createDirectories(root.resolve(prefix));
-            for (String path : List.of(PLATFORM.library, "native-manifest.json")) {
-                Files.copy(snapshot.resolve(path), root.resolve(prefix + path));
-            }
+            Files.copy(snapshot.resolve(PLATFORM.library), root.resolve(prefix + PLATFORM.library));
+            Files.write(root.resolve(name), wrapperBytes);
             Files.createDirectories(root.resolve("META-INF/licenses"));
             Files.move(snapshot.resolve("licenses"), root.resolve("META-INF/licenses/luciora-native"));
             JsonObject hashes = new JsonObject();
-            hashes.addProperty(name, NativeManifest.sha256(bytes(manifest)));
+            hashes.addProperty(name, NativeManifest.sha256(wrapperBytes));
             Files.write(root.resolve("META-INF/luciora-native-hashes.json"), bytes(hashes));
             Path extracted;
             try (var payload = NativeLibraryLocator.locate(PLATFORM, "", loader).orElseThrow()) {

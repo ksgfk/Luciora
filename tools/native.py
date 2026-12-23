@@ -136,8 +136,8 @@ def check_manifest(manifest):
                     or not isinstance(entry.get('sha256'), str) or not re.fullmatch('[0-9a-f]{64}', entry['sha256'])):
                 raise RuntimeError(f'Invalid or repeated native payload file: {path!r}')
             seen.add(path.casefold())
-    if [entry['path'] for entry in manifest['files']] != [platform.runtime_library_name]:
-        raise RuntimeError(f'Expected {platform.runtime_library_name} as the main library.')
+    if [entry['path'] for entry in manifest['files']] != [platform.scene_library_name]:
+        raise RuntimeError(f'Expected {platform.scene_library_name} as the scene library.')
     if [entry['path'] for entry in manifest['licenses']] != ['licenses/LICENSE']:
         raise RuntimeError('Expected the Luciora LICENSE.')
 
@@ -165,7 +165,7 @@ def current_snapshot(stage):
 
 def stage_native(root, binary, toolchain, config, environment):
     metadata = read_json(binary / 'bin/native-build.json')
-    dll = binary / 'bin' / HOST.runtime_library_name
+    dll = binary / 'bin' / HOST.scene_library_name
     compiler_id = {'gcc': 'GNU', 'clang': 'Clang', 'clang-cl': 'Clang', 'msvc': 'MSVC'}[toolchain]
     if (metadata.get('platform') != HOST.id
             or metadata.get('configuration') != config or not metadata['toolchain'].startswith(compiler_id + '-')):
@@ -260,10 +260,27 @@ def package_mod(root, toolchain, input_jar, output_jar=None, stages=None, rhi_st
             if 'fabric.mod.json' not in names:
                 raise RuntimeError('Input is not a Fabric mod JAR.')
             licenses = {}
+            rhi_data = None
+            rhi_platform = None
+            if rhi_stage:
+                rhi_data = read_json(rhi_stage / 'native-manifest.json')
+                rhi_platform = rhi_data['platform']
+                if rhi_platform not in snapshots:
+                    raise RuntimeError('RHI and scene platforms must match')
+                for dependency in ('radray', 'luisa'):
+                    if rhi_data[dependency + 'Commit'] != read_json(root / f'native/{dependency}.lock.json')['commit']:
+                        raise RuntimeError(f'Unexpected {dependency} revision')
+                rhi_payload(rhi_data, rhi_platform)
             for platform, (snapshot, manifest) in sorted(snapshots.items()):
                 prefix = f'natives/{platform}/'
-                hashes[prefix + 'native-manifest.json'] = snapshot.name
-                target.write(snapshot / 'native-manifest.json', prefix + 'native-manifest.json')
+                unified = {
+                    'schemaVersion': 5,
+                    'platform': platform,
+                    'configuration': manifest['configuration'],
+                    'crt': manifest['crt'],
+                    'profilerEnabled': manifest['profilerEnabled'],
+                    'scene': manifest,
+                }
                 for entry in manifest['files']:
                     target.write(snapshot / entry['path'], prefix + entry['path'])
                 for entry in manifest['licenses']:
@@ -273,27 +290,20 @@ def package_mod(root, toolchain, input_jar, output_jar=None, stages=None, rhi_st
                         licenses[name] = entry
                     elif licenses[name] != entry:
                         raise RuntimeError(f'Conflicting platform licenses at {name}')
-            if rhi_stage:
-                data = (rhi_stage / 'native-manifest.json').read_bytes()
-                metadata = json.loads(data)
-                platform = metadata['platform']
-                if platform not in snapshots:
-                    raise RuntimeError('RHI and scene platforms must match')
-                for dependency in ('radray', 'luisa'):
-                    if metadata[dependency + 'Commit'] != read_json(root / f'native/{dependency}.lock.json')['commit']:
-                        raise RuntimeError(f'Unexpected {dependency} revision')
-                prefix = f'rhi/{platform}/'
-                for entry in rhi_payload(metadata, platform):
-                    target.write(rhi_stage / entry['path'], prefix + entry['path'])
-                target.writestr(prefix + 'native-manifest.json', data)
-                hashes[prefix + 'native-manifest.json'] = hashlib.sha256(data).hexdigest()
-                notices = sorted((rhi_stage / 'licenses').glob('*.txt'))
-                if not notices:
-                    raise RuntimeError('Missing RHI licenses')
-                for notice in notices:
-                    name = 'META-INF/licenses/luciora-native/rhi/' + notice.name
-                    target.write(notice, name)
-                    hashes[name] = digest(notice)
+                if rhi_data is not None and rhi_platform == platform:
+                    for entry in rhi_payload(rhi_data, platform):
+                        target.write(rhi_stage / entry['path'], prefix + entry['path'])
+                    unified['runtime'] = rhi_data
+                    notices = sorted((rhi_stage / 'licenses').glob('*.txt'))
+                    if not notices:
+                        raise RuntimeError('Missing RHI licenses')
+                    for notice in notices:
+                        name = 'META-INF/licenses/luciora-native/rhi/' + notice.name
+                        target.write(notice, name)
+                        hashes[name] = digest(notice)
+                encoded = (json.dumps(unified, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+                target.writestr(prefix + 'native-manifest.json', encoded)
+                hashes[prefix + 'native-manifest.json'] = hashlib.sha256(encoded).hexdigest()
             target.writestr(PACKAGE_HASHES, json.dumps(hashes, sort_keys=True) + '\n')
         verify_package(temporary)
         os.replace(temporary, output_jar)
@@ -328,7 +338,15 @@ def verify_package(path):
                 raise RuntimeError(f'Missing {manifest_name}')
             data = archive.read(manifest_name)
             hashes[manifest_name] = hashlib.sha256(data).hexdigest()
-            manifest = json.loads(data)
+            unified = json.loads(data)
+            if (not isinstance(unified, dict) or type(unified.get('schemaVersion')) is not int or unified['schemaVersion'] != 5
+                    or unified.get('platform') != platform or unified.get('configuration') != 'Release'
+                    or unified.get('crt') != PLATFORMS[platform].crt('Release')
+                    or unified.get('profilerEnabled') is not False
+                    or unified.keys() - {'schemaVersion', 'platform', 'configuration', 'crt', 'profilerEnabled', 'scene', 'runtime'}
+                    or not isinstance(unified.get('scene'), dict)):
+                raise RuntimeError(f'Invalid packaged manifest: {manifest_name}')
+            manifest = unified['scene']
             check_manifest(manifest)
             if manifest['platform'] != platform:
                 raise RuntimeError(f'Native platform mismatch in {manifest_name}')
@@ -343,13 +361,11 @@ def verify_package(path):
                 if len(data) != entry['size'] or hashlib.sha256(data).hexdigest() != entry['sha256']:
                     raise RuntimeError(f'Packaged payload mismatch: {name}')
                 payload_paths.add(name)
-            prefix = f'rhi/{platform}/'
-            manifest_name = prefix + 'native-manifest.json'
-            if manifest_name in names:
-                data = archive.read(manifest_name)
-                hashes[manifest_name] = hashlib.sha256(data).hexdigest()
-                payload_paths.add(manifest_name)
-                for entry in rhi_payload(json.loads(data), platform):
+            if 'runtime' in unified:
+                runtime = unified['runtime']
+                if not isinstance(runtime, dict):
+                    raise RuntimeError(f'Invalid runtime entry in {manifest_name}')
+                for entry in rhi_payload(runtime, platform):
                     name = prefix + entry['path']
                     if name not in names:
                         raise RuntimeError(f'Missing {name}')
@@ -406,7 +422,7 @@ def main():
             run(['cmake', '--preset', HOST.preset(args.toolchain, args.config),
                  '-DLUCIORA_ENABLE_PROFILER=' + ('ON' if args.profiler else 'OFF')], root / 'native', environment)
         elif args.command == 'build':
-            run(['cmake', '--build', str(binary), '--target', 'lucioraruntime', '--parallel', str(args.parallel)], root, environment)
+            run(['cmake', '--build', str(binary), '--target', 'luciora-scene', '--parallel', str(args.parallel)], root, environment)
         else:
             stage_native(root, binary, args.toolchain, args.config, environment)
 

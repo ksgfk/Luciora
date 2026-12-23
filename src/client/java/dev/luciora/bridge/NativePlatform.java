@@ -5,15 +5,17 @@ import java.util.List;
 import java.util.Locale;
 
 public enum NativePlatform {
-    WINDOWS("windows-x86_64", "lucioraruntime.dll"),
-    LINUX("linux-x86_64", "liblucioraruntime.so");
+    WINDOWS("windows-x86_64", "luciora-scene.dll", "luciora-runtime.dll"),
+    LINUX("linux-x86_64", "libluciora-scene.so", "libluciora-runtime.so");
 
     final String id;
     final String library;
+    final String runtimeLibrary;
 
-    NativePlatform(String id, String library) {
+    NativePlatform(String id, String library, String runtimeLibrary) {
         this.id = id;
         this.library = library;
+        this.runtimeLibrary = runtimeLibrary;
     }
 
     public static NativePlatform current() {
@@ -42,7 +44,7 @@ public enum NativePlatform {
     }
 
     public String id() { return id; }
-    public String runtimeLibrary() { return library; }
+    public String runtimeLibrary() { return runtimeLibrary; }
     public List<String> compilerLibraries() {
         return List.of("core", "ast", "runtime", "dsl", "xir", "ext-dxil-builder").stream()
                 .map(name -> this == WINDOWS ? "luisa-" + name + ".dll" : "libluisa-" + name + ".so").toList();
