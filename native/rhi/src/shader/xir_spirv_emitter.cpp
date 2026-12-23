@@ -94,7 +94,7 @@ void Writer::Declare(const RasterStage& desc, spv::Instruction* entry) {
                                                                                                                                           : spv::Dim::Dim2D;
             if (r.Attachment) B.addCapability(spv::Capability::InputAttachment);
             if (r.Kind == Resource::Texel) B.addCapability(spv::Capability::SampledBuffer);
-            auto type = B.makeImageType(F, dim, r.Comparison, r.Shape == ImageShape::Array, false, r.Attachment ? 2 : 1, spv::ImageFormat::Unknown, nullptr);
+            auto type = B.makeImageType(r.UnsignedImage ? U : F, dim, r.Comparison, r.Shape == ImageShape::Array, false, r.Attachment ? 2 : 1, spv::ImageFormat::Unknown, nullptr);
             id = Textures[r.Slot] = variable(type, Sc::UniformConstant, r.Name.c_str());
             if (r.Attachment) B.addDecoration(id, D::InputAttachmentIndex, int(*r.Attachment));
         } else if (r.Kind == Resource::Sampler)
@@ -381,7 +381,10 @@ std::vector<uint32_t> EmitSpirv(const RasterStage& stage, xir::Module& module) {
     if (!ValidateSpirv(words)) throw std::runtime_error("invalid SPIR-V before optimization");
     spvtools::Optimizer opt(SPV_ENV_VULKAN_1_2);
     opt.RegisterPerformancePasses();
-    if (!opt.Run(words.data(), words.size(), &result) || !ValidateSpirv(result)) throw std::runtime_error("invalid optimized SPIR-V");
+    // The declared RDG layout also covers inputs reserved for later lighting stages.
+    spvtools::OptimizerOptions options;
+    options.set_preserve_bindings(true);
+    if (!opt.Run(words.data(), words.size(), &result, options) || !ValidateSpirv(result)) throw std::runtime_error("invalid optimized SPIR-V");
     return result;
 }
 }  // namespace luciora::compiler

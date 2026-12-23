@@ -26,6 +26,35 @@ std::span<T> Scratch(std::pmr::memory_resource& memory, size_t count) {
     return {data, count};
 }
 }  // namespace
+bool WorldFrameContext::Resolve(luciora_gpu_renderer* owner) {
+    using radray::gpu::TextureFormat;
+    auto valid = [owner](luciora_gpu_texture* value) {
+        return ResolveHandle(owner, value) && value->Desc.ArrayLayers == 1 && (value->Desc.Usage & radray::gpu::TextureUse::Resource);
+    };
+    if (!valid(Block) || !valid(Lightmap) || !ResolveHandle(owner, Materials) || !Materials->Gpu ||
+        !(Materials->Usage & LUCIORA_GPU_BUFFER_TEXEL) || !MaterialCount || MaterialCount > UINT16_MAX ||
+        Materials->Size != uint64_t(MaterialCount) * 64 || Reserved || (Capabilities & ~4095u) ||
+        Takeover < LUCIORA_TAKEOVER_L1_PER_DRAW || Takeover > LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT ||
+        (Takeover == LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT) != bool(Capabilities & LUCIORA_CAP_RESIDENT_360_SCENE)) return false;
+    auto companion = [&](luciora_gpu_texture* image, uint32_t flag) {
+        if (!image) return !(Capabilities & flag);
+        return (Capabilities & flag) && valid(image) && image->Desc.Format == TextureFormat::RGBA8_UNORM &&
+               image->Desc.Width == Block->Desc.Width && image->Desc.Height == Block->Desc.Height &&
+               image->Desc.MipLevels == Block->Desc.MipLevels;
+    };
+    if (!companion(Normal, LUCIORA_CAP_COMPANION_NORMAL) || !companion(Specular, LUCIORA_CAP_COMPANION_SPECULAR)) return false;
+    if (!Lut) return !LutWidth && !LutHeight && !(Capabilities & LUCIORA_CAP_ATLAS_MATERIAL_LUT);
+    return (Capabilities & LUCIORA_CAP_ATLAS_MATERIAL_LUT) && valid(Lut) && Lut->Desc.Format == TextureFormat::R16_UINT &&
+           Lut->Desc.Width == LutWidth && Lut->Desc.Height == LutHeight && Lut->Desc.MipLevels == 1;
+}
+
+const WorldFrameContext& WorldRenderer::Context() const noexcept { return _context; }
+const luciora_world_view_desc& WorldRenderer::View() const noexcept { return _view; }
+std::span<const VisibleLayer> WorldRenderer::Layers() const noexcept { return _layers; }
+uint32_t WorldRenderer::DepthViews() const noexcept { return _views; }
+void WorldRenderer::RequireQuads(uint32_t count) noexcept { _maxQuads = std::max(_maxQuads, count); }
+radray::RDGBufferHandle WorldRenderer::Indices() const noexcept { return _indices; }
+
 bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, VisibleScene& scene, luciora_gpu_renderer* owner, RhiPipelineLibrary& shaders) {
     RADRAY_PROFILE_SCOPE_N("Luciora.WorldRenderer.Capture");
     struct Header {
@@ -34,13 +63,19 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
         uint32_t Resources, Updated, Visible, Removed;
         luciora_world_view_desc View;
         uint32_t Options;
+        WorldFrameContext Context;
     } header{};
-    static_assert(sizeof(Header) == 296 && sizeof(Resource) == 16);
+    static_assert(sizeof(Header) == 368 && sizeof(Resource) == 16);
     if (bytes.size() < sizeof(header)) return false;
     std::memcpy(&header, bytes.data(), sizeof(header));
     const uint64_t extent = sizeof(header) + uint64_t(header.Resources) * sizeof(Resource) + header.Updated + header.Visible + header.Removed;
     if (((extent + 7) & ~uint64_t(7)) != bytes.size() || header.Updated % sizeof(luciora_terrain_section_desc) || header.Visible % 4 || header.Removed % 4 ||
         (header.Options & 255) > 4 || (header.Options & ~511u)) return false;
+    _context = header.Context;
+    if (!_context.Resolve(owner)) {
+        RADRAY_ERR_LOG("Invalid world atlas, material table or takeover descriptor");
+        return false;
+    }
     _views = header.Options & 255;
     _shaders = &shaders;
     _view = header.View;
@@ -402,7 +437,9 @@ bool WorldRenderer::ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device
 bool WorldRenderer::SetupGraph(radray::RDGBuilder& graph, ManagedTerrain& terrain) {
     terrain.Upload(graph);
     if (!terrain.Commands(graph)) return false;
+    uint32_t view = 0;
     for (auto& pass : terrain._extra) {
+        auto index = view++;
         if (pass._args.empty() && pass._items.empty()) continue;
         const auto start = Clock::now();
         pass._instances = terrain._instances;
@@ -411,16 +448,15 @@ bool WorldRenderer::SetupGraph(radray::RDGBuilder& graph, ManagedTerrain& terrai
         for (size_t i = 0; i < pass._batches.size(); ++i) {
             pass._batches[i].Data = terrain._batches[i].Data;
         }
-        if (!pass.Commands(graph) || !pass.Depth(graph)) return false;
+        if (!pass.Commands(graph) || !pass.Depth(graph, index)) return false;
         pass._planNs += Elapsed(start);
     }
     return true;
 }
 
-void ManagedTerrain::Import(radray::RDGBuilder& graph, FrameTextureImports& imports) {
+void ManagedTerrain::Import(radray::RDGBuilder&, FrameTextureImports& imports) {
     _atlas.Handle = imports.ImportSample(*_atlas.Texture);
     _light.Handle = imports.ImportSample(*_light.Texture);
-    if (!_world->SetupGraph(graph, *this)) RADRAY_ABORT("WorldRenderer graph setup failed");
 }
 
 template <class Builder>
@@ -442,9 +478,18 @@ void ManagedTerrain::Declare(Builder& pass) const {
 template void ManagedTerrain::Declare(radray::RDGRasterPassBuilder&) const;
 template void ManagedTerrain::Declare(radray::RDGTiledStageBuilder&) const;
 
-bool ManagedTerrain::Depth(radray::RDGBuilder& graph) {
-    auto depth = graph.CreateTexture({.Dim = radray::gpu::TextureDimension::Dim2D, .Width = _targets->Width, .Height = _targets->Height, .DepthOrArraySize = 1, .MipLevels = 1, .SampleCount = 1, .Format = radray::gpu::TextureFormat::D32_FLOAT, .Usage = radray::gpu::TextureUse::DepthStencilWrite});
-    graph.MarkOutput(depth);
+radray::RDGTextureHandle WorldRenderer::DepthTarget(radray::RDGBuilder& graph, uint32_t view, uint32_t width, uint32_t height) {
+    auto& depth = _depthTargets[view];
+    if (!depth.IsValid()) {
+        depth = graph.CreateTexture({.Dim = radray::gpu::TextureDimension::Dim2D, .Width = width, .Height = height, .DepthOrArraySize = 1, .MipLevels = 1, .SampleCount = 1, .Format = radray::gpu::TextureFormat::D32_FLOAT, .Usage = radray::gpu::TextureUse::DepthStencilWrite});
+        graph.AddClearDepthStencil(depth, {0, 0}, true, false);
+        graph.MarkOutput(depth);
+    }
+    return depth;
+}
+
+bool ManagedTerrain::Depth(radray::RDGBuilder& graph, uint32_t view) {
+    auto depth = _world->DepthTarget(graph, view, _targets->Width, _targets->Height);
     struct Stage {
         ManagedTerrain* Pass;
     };
@@ -455,7 +500,7 @@ bool ManagedTerrain::Depth(radray::RDGBuilder& graph) {
             return data.Pass->Record(ctx.GetEncoder()); }, +[](Stage& data, radray::RDGPrepareContext& ctx) noexcept { return data.Pass->Prepare(ctx, radray::gpu::TextureFormat::D32_FLOAT); });
     pass.SetRenderArea(_area);
     pass.SetDepthStencil(depth, radray::gpu::TextureSyncState::DepthStencilWrite(),
-                         radray::gpu::LoadAction::Clear, radray::gpu::StoreAction::Store,
+                         radray::gpu::LoadAction::Load, radray::gpu::StoreAction::Store,
                          radray::gpu::LoadAction::DontCare, radray::gpu::StoreAction::Discard, {0, 0});
     return true;
 }

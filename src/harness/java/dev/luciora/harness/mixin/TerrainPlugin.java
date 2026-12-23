@@ -14,6 +14,13 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         String name = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
+        String conflict = System.getProperty("luciora.harness.conflict", "");
+        if (name.equals("DispatcherHookMixin")) {
+            return conflict.equals("hook");
+        }
+        if (name.equals("LevelHookMixin")) {
+            return conflict.equals("level-hook");
+        }
         boolean scene = Boolean.getBoolean("luciora.harness.scene");
         if ((name.equals("SodiumBenchmarkTerrainMixin") || name.equals("SodiumBenchmarkIndirectMixin"))
                 && (!Boolean.getBoolean("luciora.harness.timings") || System.getProperty("luciora.rhi") == null)) {

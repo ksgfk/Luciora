@@ -44,6 +44,7 @@ static int check_reflection(void) {
 
 int main(void) {
     luciora_gpu_abi_info info = {0};
+    REQUIRE(LUCIORA_GPU_ABI_VERSION == 76u);
     REQUIRE(luciora_gpu_get_abi_version() == LUCIORA_GPU_ABI_VERSION);
     REQUIRE(sizeof(luciora_gpu_batch_desc) == 160);
     REQUIRE(offsetof(luciora_gpu_batch_desc, reserved_before_queries) == 96);

@@ -6,7 +6,6 @@ import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
-import com.google.gson.JsonParser;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.device.GpuDeviceLossException;
 import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
@@ -241,11 +240,9 @@ public final class NativeRenderer implements AutoCloseable {
         }
     }
     private NativeSurface attachedSurface;
-    private volatile Boolean urpOit;
-    private volatile boolean urpMotion = true;
-    private volatile boolean urpWaterInteractions = true;
-    private volatile boolean urpWaterReflections = true;
-    private volatile boolean urpColoredShadows = true;
+    private String worldPipeline = "luciora:vanilla";
+    private boolean linearCanvas;
+
     private NativeRenderer(NativeRuntime owner, NativeBindings bindings) {
         this.owner = owner;
         this.bindings = bindings;
@@ -313,43 +310,14 @@ public final class NativeRenderer implements AutoCloseable {
         try (var arena = Arena.ofConfined()) {
             NativeBindings.call(bindings.configureWorldRenderer, "configure world renderer", handle, arena.allocateFrom(id), arena.allocateFrom(json));
         }
-        // The collector must select the matching Minecraft queues before any pipeline is bound.
-        if ("luciora:urp".equals(id)) {
-            var settings = JsonParser.parseString(json).getAsJsonObject();
-            urpColoredShadows = !settings.has("coloredShadows") || settings.get("coloredShadows").getAsBoolean();
-            urpWaterReflections = !settings.has("waterReflections") || settings.get("waterReflections").getAsBoolean();
-            urpWaterInteractions = !settings.has("waterInteractions") || settings.get("waterInteractions").getAsBoolean();
-            String debug = settings.has("debugView") ? settings.get("debugView").getAsString() : "off";
-            urpMotion = switch (debug) {
-                case "motionVectors", "reactiveMask" -> true;
-                case "off" -> (!settings.has("antiAliasing") || settings.get("antiAliasing").getAsBoolean()) &&
-                    (!settings.has("temporalAntiAliasing") || settings.get("temporalAntiAliasing").getAsBoolean());
-                default -> false;
-            };
-            var mode = settings.get("translucencyMode");
-            urpOit = mode == null || "auto".equals(mode.getAsString()) ? null : Boolean.valueOf("tiled_oit".equals(mode.getAsString()));
-        }
     }
 
-    public boolean urpColoredShadows() {
-        return urpColoredShadows;
+    public String worldPipeline() {
+        return worldPipeline;
     }
 
-    public boolean urpWaterReflections() {
-        return urpWaterReflections;
-    }
-
-    public boolean urpWaterInteractions() {
-        return urpWaterInteractions;
-    }
-
-    public boolean urpMotion() {
-        return urpMotion;
-    }
-
-    public boolean urpUsesOit(boolean gameSetting) {
-        var policy = urpOit;
-        return policy == null ? gameSetting : policy;
+    public boolean linearCanvas() {
+        return linearCanvas;
     }
 
     public void setActiveWorldRenderer(String id) {
@@ -357,7 +325,10 @@ public final class NativeRenderer implements AutoCloseable {
         if (id.indexOf('\0') >= 0)
             throw new IllegalArgumentException("Embedded NUL in renderer ID");
         try (var arena = Arena.ofConfined()) {
-            NativeBindings.call(bindings.setActiveWorldRenderer, "select world renderer", handle, arena.allocateFrom(id));
+            var mode = arena.allocate(JAVA_INT);
+            NativeBindings.call(bindings.setActiveWorldRenderer, "select world renderer", handle, arena.allocateFrom(id), mode);
+            linearCanvas = mode.get(JAVA_INT, 0) == 1;
+            worldPipeline = id;
         }
     }
 
@@ -543,36 +514,24 @@ public final class NativeRenderer implements AutoCloseable {
         }
     }
 
-    public long registerMaterialPipeline(NativeMaterial material, String mode, String variant, long mask, int[] words) {
-        Objects.requireNonNull(material);
-        return registerPipeline(variant, words, material, null, mode, variant, mask, null);
-    }
+    /** Prepared on the shader executor. Only publication and render-pass lookup require device ownership. */
+    public final class PipelineRegistration {
+        private final RenderPassLayout.Subpass subpass;
+        private final MemorySegment desc;
+        private final MemorySegment result;
 
-    public long registerMaterialPipeline(NativeProgram source, String shader, String mode, String variant, long mask, int[] words) {
-        return registerMaterialPipeline(source, shader, mode, variant, mask, words, null);
-    }
-
-    public long registerMaterialPipeline(NativeProgram source, String shader, String mode, String variant, long mask, int[] words,
-                                         RenderPassLayout.Subpass subpass) {
-        return registerPipeline(shader, words, null, Objects.requireNonNull(source), mode, variant, mask, subpass);
-    }
-
-    private long registerPipeline(String program, int[] words, NativeMaterial material, NativeProgram source, String mode, String variant,
-                                  long mask, RenderPassLayout.Subpass subpass) {
-        checkOpen();
-        try (var arena = Arena.ofConfined()) {
-            var desc = arena.allocate(96, 8);
-            var out = arena.allocate(JAVA_LONG);
+        private PipelineRegistration(Arena arena, String program, int[] words, NativeProgram source, String mode,
+                                     String variant, long mask, RenderPassLayout.Subpass subpass) {
+            this.subpass = subpass;
+            desc = arena.allocate(96, 8);
+            result = arena.allocate(JAVA_LONG);
             desc.set(JAVA_INT, 0, 96);
+            desc.set(JAVA_INT, 4, words.length);
+            desc.set(ADDRESS, 8, arena.allocateFrom(program));
+            desc.set(ADDRESS, 16, arena.allocateFrom(JAVA_INT, words));
             if (subpass != null) {
                 desc.set(JAVA_INT, 36, subpass.index());
-                desc.set(JAVA_LONG, 88, passLayout(subpass.renderPassLayout()));
             }
-            desc.set(JAVA_LONG, 56, material == null ? 0 : material.recordingHandle(this));
-            desc.set(ADDRESS, 64, arena.allocateFrom(mode));
-            desc.set(ADDRESS, 72, arena.allocateFrom(variant));
-            desc.set(JAVA_LONG, 80, mask);
-            desc.set(JAVA_INT, 4, words.length);
             if (source != null) {
                 var pack = source.borrow(arena);
                 desc.set(ADDRESS, 40, pack);
@@ -585,12 +544,43 @@ public final class NativeRenderer implements AutoCloseable {
                     }
                 }
             }
-            desc.set(ADDRESS, 8, arena.allocateFrom(program));
-            desc.set(ADDRESS, 16, arena.allocateFrom(JAVA_INT, words));
-            NativeBindings.call(bindings.registerPipeline, "register pipeline", handle, desc, out);
-            return out.get(JAVA_LONG, 0);
+            desc.set(ADDRESS, 64, arena.allocateFrom(mode));
+            desc.set(ADDRESS, 72, arena.allocateFrom(variant));
+            desc.set(JAVA_LONG, 80, mask);
+        }
+
+        public long register() {
+            checkOpen();
+            if (subpass != null) {
+                desc.set(JAVA_LONG, 88, passLayout(subpass.renderPassLayout()));
+            }
+            NativeBindings.call(bindings.registerPipeline, "register pipeline", handle, desc, result);
+            return result.get(JAVA_LONG, 0);
         }
     }
+
+    public PipelineRegistration prepareMaterialPipeline(NativeProgram source, String shader, String mode, String variant,
+                                                        long mask, int[] words, RenderPassLayout.Subpass subpass) {
+        // A cancelled Pending may never be published. All pointers share the descriptor's automatic lifetime.
+        return new PipelineRegistration(Arena.ofAuto(), shader, words, Objects.requireNonNull(source), mode, variant, mask, subpass);
+    }
+
+    public long registerMaterialPipeline(NativeMaterial material, String mode, String variant, long mask, int[] words) {
+        checkOpen();
+        try (var arena = Arena.ofConfined()) {
+            var registration = new PipelineRegistration(arena, variant, words, null, mode, variant, mask, null);
+            registration.desc.set(JAVA_LONG, 56, material.recordingHandle(this));
+            return registration.register();
+        }
+    }
+
+    public long registerMaterialPipeline(NativeProgram source, String shader, String mode, String variant, long mask, int[] words) {
+        checkOpen();
+        try (var arena = Arena.ofConfined()) {
+            return new PipelineRegistration(arena, shader, words, Objects.requireNonNull(source), mode, variant, mask, null).register();
+        }
+    }
+
     public void destroyPipeline(long id) {
         checkThread();
         if (!isClosed())

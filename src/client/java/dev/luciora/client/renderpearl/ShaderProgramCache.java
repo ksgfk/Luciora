@@ -6,7 +6,6 @@ import com.google.common.cache.CacheBuilder;
 import com.google.common.hash.Hashing;
 import com.google.common.util.concurrent.UncheckedExecutionException;
 import com.google.gson.Gson;
-import dev.luciora.client.WorldScene;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
@@ -60,9 +59,8 @@ final class ShaderProgramCache {
         }
     }
 
-    Artifact resolve(RenderPipeline pipeline, ShaderSource source, String vertex, String fragment, boolean trusted) {
+    Artifact resolve(RenderPipeline pipeline, ShaderSource source, String vertex, String fragment, boolean trusted, boolean zeroBase) {
         var inputs = GlslInputs.preprocess(pipeline, source, vertex, fragment);
-        boolean zeroBase = trusted && WorldScene.vanillaTerrain(pipeline, source);
         String key = key(pipeline, vertex, fragment, inputs, trusted, zeroBase);
         try {
             return compiled.get(key, () -> loadOrCompile(key, inputs, pipeline, trusted, zeroBase));
@@ -75,9 +73,8 @@ final class ShaderProgramCache {
         }
     }
 
-    Supplier<Artifact> canvas(RenderPipeline pipeline, ShaderSource source, String vertex, String fragment, boolean trusted) {
+    Supplier<Artifact> canvas(RenderPipeline pipeline, ShaderSource source, String vertex, String fragment, boolean trusted, boolean zeroBase) {
         var inputs = GlslInputs.preprocess(pipeline, source, vertex, fragment);
-        boolean zeroBase = trusted && WorldScene.vanillaTerrain(pipeline, source);
         String key = "linear1-" + key(pipeline, vertex, fragment, inputs, trusted, zeroBase);
         return () -> {
             try {

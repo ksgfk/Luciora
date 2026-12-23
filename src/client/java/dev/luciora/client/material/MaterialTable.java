@@ -1,5 +1,7 @@
 package dev.luciora.client.material;
 
+import dev.luciora.client.renderpearl.LucioraGpuDevice;
+import com.mojang.blaze3d.systems.RenderSystem;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -89,6 +91,9 @@ public final class MaterialTable implements SceneTelemetry.Materials {
     public static void reload(Minecraft client) {
         MaterialTable table = new MaterialTable(MaterialRules.load(client.getResourceManager(), client.gameDirectory.toPath()));
         PbrAtlases.reload(client, table);
+        if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
+            device.replaceMaterials(table.entries);
+        }
         SceneResources.setMaterialTable(table.entries);
         current = table;
         SceneTelemetry.publishMaterials(table);

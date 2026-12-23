@@ -243,6 +243,33 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
         ranges[2 * first + 1] = end;
         rangeCount = count;
     }
+    /** Only a fully written host range frozen by this submission can prove the indexed argument bases. */
+    public boolean zeroBaseIndexed(long offset, long length, int count) {
+        if (writeSource != WriteSource.HOST_SHADOW || usage() != (USAGE_MAP_WRITE | USAGE_INDIRECT_PARAMETERS)
+                || base == null || released || !openWrites.isEmpty() || length != 20L * count) {
+            return false;
+        }
+        for (int i = 0; i < rangeCount; i++) {
+            if (offset >= ranges[2 * i] && length <= ranges[2 * i + 1] - offset) {
+                return zeroBaseIndexed(base, offset, count);
+            }
+        }
+        return false;
+    }
+
+    static boolean zeroBaseIndexed(MemorySegment arguments, long offset, int count) {
+        if (count <= 0 || offset < 0 || (offset & 3) != 0 || 20L * count > arguments.byteSize() - offset) {
+            return false;
+        }
+        // Indexed indirect word 3 is signed baseVertex. firstIndex and firstInstance may be nonzero.
+        for (int i = 0; i < count; i++) {
+            if (arguments.get(JAVA_INT, offset + 20L * i + 12) != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     int rangeCount() {
         return rangeCount;
     }

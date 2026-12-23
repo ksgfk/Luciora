@@ -19,6 +19,8 @@
     "SodiumRendererAccessor",
     "TerrainAuditMixin",
     "SectionAuditMixin",
+    "DispatcherHookMixin",
+    "LevelHookMixin",
     "FrameAuditMixin",
     "GuiAuditMixin",
     "DrawAuditMixin",

@@ -105,6 +105,18 @@ void AddTerrainShaders(std::vector<Builtin>& result, bool d3d) {
         pixels[pass] = CompileStage(ps, d3d, [&](const Intrinsics& r) {if(pass!=2)TerrainPixel(r,pass==1 || pass==4,pass>2); });
     }
     {
+        RasterStage rigid{false, {{0, 3}, {1, 4}, {2, 4}, {3, 4}, {4, 4}}, {{Position, 4}}, {view}};
+        auto vertexDepth = CompileStage(rigid, d3d, [d3d](const Intrinsics& r) {
+            Four pos;
+            for (uint32_t i = 0; i < 4; ++i) {
+                pos[i] = r.Input(4u, i);
+                for (uint32_t j = 0; j < 3; ++j) pos[i] += r.Input(j + 1, i) * r.Input(0u, j);
+            }
+            auto clip = Transform(r, 0, Transform(r, 16, pos));
+            if (d3d) clip[1] = -clip[1];
+            for (uint32_t k = 0; k < 4; ++k) r.Output(Position, k, clip[k]);
+        });
+        result.push_back({"luciora:terrain", "luciora:rigid_depth", std::move(vertexDepth), pixels[2]});
         const std::string mode = "luciora:packed";
         for (bool depth : {false, true}) {
             RasterStage vs{false, {{VertexIndex, 1, Scalar::Unsigned}, {0, 3, Scalar::Signed}, {2, 2, Scalar::Unsigned}}, {{Position, 4}}, {view, {"Heap", Resource::Raw, 1, 0, 1u}}};

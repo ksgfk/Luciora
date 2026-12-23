@@ -1,4 +1,5 @@
 import csv
+import json
 import os
 from pathlib import Path
 import sys
@@ -6,12 +7,38 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from benchmark import MODES, SOURCES, aggregate, launch, matrix, mounted, options, report, window
+from benchmark import MODES, SOURCES, aggregate, launch, matrix, mounted, options, report, summarize, window
 from native import read_json
-from rhi_audit import check_terrain
+from rhi_audit import check_terrain, pipeline_evidence
 
 
 class BenchmarkTest(unittest.TestCase):
+    def test_rebuild_only_preserves_upload_breakdown_without_fabricating_frame_windows(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            rebuild = dict(workerSections=12, workerFaces=60, workerCpuNs=120000, uploadCalls=4,
+                           uploadNs=24000, stageCount=25, stagePooled=24, stagePeakBytes=4096, stageReleaseNs=3000)
+            data = dict(rebuild=rebuild, chunks=10, rebuildWallMs=1.0, confirmationMs=2000)
+            (folder / 'measurements.json').write_text(json.dumps(data), encoding='utf-8')
+            result = summarize(folder, 'luciora-native', {}, rebuild_only=True)
+            self.assertEqual(set(result), {'burst', 'memory'})
+            self.assertEqual(result['burst']['stagePooled'], 24)
+            self.assertEqual(result['burst']['uploadMs'], 0.024)
+            self.assertEqual(result['burst']['stageReleaseNs'], 3000)
+
+    def test_world_pipeline_evidence(self):
+        modes = ['vanilla-d3d12', 'modern-d3d12']
+        self.assertEqual([mode for _, _, mode in matrix(2, ['vanilla'], modes)], modes + modes[::-1])
+        status = 'pipeline=luciora:vanilla terrain=VanillaTerrainAdapter L3 pipelines=118 registerNs=25812000 canvas=LDR passthrough'
+        self.assertEqual(pipeline_evidence(status, 'vanilla', False)['registerNs'], 25812000)
+        modern = status.replace('luciora:vanilla', 'luciora:modern').replace('LDR passthrough', '0B observation')
+        with self.assertRaises(ValueError):
+            pipeline_evidence(modern, 'modern', False)
+        with self.assertRaises(ValueError):
+            pipeline_evidence(status + '\nWorld canvas 0A linear', 'vanilla', False)
+        self.assertTrue(pipeline_evidence(modern + '\nWorld canvas 0A linear', 'modern', False)['linear'])
+        self.assertFalse(pipeline_evidence(modern.replace('0B observation', '0B LDR Tiled OIT'), 'modern', True)['linear'])
+
     def test_paired_order_and_classpath(self):
         order = list(matrix(2))
         self.assertEqual(len(order), 12)

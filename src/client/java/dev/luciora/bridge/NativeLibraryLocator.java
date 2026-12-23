@@ -13,6 +13,11 @@ record NativeLibraryLocator(Path library, boolean temporary) implements AutoClos
     private static final String HASHES = "META-INF/luciora-native-hashes.json";
 
     static Optional<NativeLibraryLocator> locate(NativePlatform platform, String directory, ClassLoader loader) throws IOException {
+        return locate(platform, directory, null, loader);
+    }
+
+    static Optional<NativeLibraryLocator> locate(NativePlatform platform, String directory, Path gameDirectory,
+                                                  ClassLoader loader) throws IOException {
         if (directory != null && !directory.isBlank()) {
             Path root = Path.of(directory).toRealPath();
             String id = NativeManifest.contentId(Files.readAllBytes(root.resolve("current.json")));
@@ -40,7 +45,15 @@ record NativeLibraryLocator(Path library, boolean temporary) implements AutoClos
                 license.verify(input);
             }
         }
-        Path temp = Files.createTempDirectory("luciora-").toRealPath();
+        Path temp;
+        if (gameDirectory == null) {
+            temp = Files.createTempDirectory("luciora-").toRealPath();
+        } else {
+            Path root = gameDirectory.resolve(".luciora/natives").resolve(platform.id);
+            Files.createDirectories(root);
+            // Each scene library is owned by one FFM arena and removed after unloading.
+            temp = Files.createTempDirectory(root, "scene-").toRealPath();
+        }
         NativeLibraryLocator payload = new NativeLibraryLocator(temp.resolve(platform.library), true);
         try {
             extract(loader, prefix, temp, manifest.library());

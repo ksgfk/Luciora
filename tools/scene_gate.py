@@ -10,8 +10,8 @@ import subprocess
 import time
 
 from benchmark import ROOT, SOURCES, launch, sample, vanilla_modules
-from host_platform import file_lock
-from native import read_json, verify_snapshot, current_snapshot
+from host_platform import HOST, file_lock
+from native import read_json, verify_package, verify_snapshot, current_snapshot
 
 GAME = ROOT / 'runs/scene'
 
@@ -19,6 +19,14 @@ GAME = ROOT / 'runs/scene'
 def run(spec, directory, source, mode, oit, backend, stage, managed):
     config = dict(mode={'java': 'luciora-java', 'reference': 'reference'}.get(mode, 'luciora-native'),
                   source=source, width=854, height=480)
+    packaged = spec.get('packaged', False)
+    if packaged:
+        # Use only the mod JAR and the game's JSON file to discover native libraries and select the device.
+        config['mode'] = 'luciora-java'
+        (GAME / 'config').mkdir()
+        (GAME / 'config/luciora.json').write_text(json.dumps(dict(
+            backend=backend, worldPipeline='luciora:' + spec['pipeline'], managedWorld=managed,
+            rhiValidation=True)), encoding='utf-8')
     args = launch(spec, config, GAME, directory)
     args = [arg for arg in args if not arg.startswith('-Dluciora.harness.benchmark=')]
     args[args.index('--username') + 1] = 'LucioraProbe'
@@ -29,10 +37,14 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
     conflict = spec.get('conflict')
     if conflict:
         props.append('-Dluciora.harness.conflict=' + conflict)
-    if gpu and spec.get('exclusive'):
+    if gpu and source == 'vanilla' and managed:
         props.append('-Dluciora.harness.exclusive=true')
-    if gpu:
-        props.extend(['-Dluciora.rhi=' + backend, '-Dluciora.rhi.dir=' + str(stage), '-Dluciora.rhi.validation=true',
+    if packaged:
+        if any(arg.startswith(('-Dluciora.native.', '-Dluciora.rhi', '-Dluciora.world.')) for arg in args):
+            raise RuntimeError('Unexpected native override in packaged run')
+        props.append('-Dluciora.harness.packaged=true')
+    elif gpu:
+        props.extend(['-Dluciora.world.pipeline=luciora:' + spec['pipeline'], '-Dluciora.rhi=' + backend, '-Dluciora.rhi.dir=' + str(stage), '-Dluciora.rhi.validation=true',
                       '-Dluciora.world.managed=' + str(managed).lower()])
     log = directory / f'{source}-{mode}-{oit}.log'
     print(log, flush=True)
@@ -41,10 +53,31 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
     text = log.read_text(encoding='utf-8', errors='replace')
     if 'Scene probe complete' not in text or (gpu and f'backend={backend} driver validation=true' not in text):
         raise RuntimeError(f'Incomplete probe or incorrect backend: {log}')
-    if gpu and spec.get('exclusive') and 'Terrain epoch L3=true' not in text:
+    if packaged:
+        root = GAME / '.luciora/natives'
+        if 'Native scene validation enabled' not in text or 'Scene probe complete scene' not in text:
+            raise RuntimeError(f'Missing packaged scene validation: {log}')
+        for name in (HOST.runtime_library_name, *HOST.compiler_companions):
+            if not any(root.rglob(name)):
+                raise RuntimeError(f'Missing extracted runtime dependency {name}')
+    if gpu and 'pipeline=luciora:' + spec['pipeline'] not in text:
+        raise RuntimeError(f'Pipeline not selected: {log}')
+    if gpu and source == 'vanilla' and managed and conflict in (None, 'reload') and 'Terrain epoch L3=true veto=none' not in text:
         raise RuntimeError(f'L3 lock not granted: {log}')
     if gpu and source == 'sodium' and 'Sodium draw backend VK_INDIRECT' not in text:
         raise RuntimeError(f'Missing Sodium indirect commands in {log}')
+    if gpu and not conflict:
+        linear = 'World canvas 0A linear' in text
+        if spec['pipeline'] == 'vanilla':
+            if linear or 'canvas=LDR passthrough' not in text:
+                raise RuntimeError(f'Expected direct LDR: {log}')
+        elif oit:
+            if linear or 'canvas=0B LDR Tiled OIT' not in text:
+                raise RuntimeError(f'Expected Tiled OIT fallback: {log}')
+        elif not linear:
+            raise RuntimeError(f'Missing linear world canvas: {log}')
+    if spec.get('rigidDepth') and 'World rigid depth active' not in text:
+        raise RuntimeError(f'Missing rigid depth draw: {log}')
     if conflict and f'Conflict {conflict} verified' not in text:
         raise RuntimeError(f'Conflict assertion missing: {log}')
     if gpu and managed and source == 'vanilla' and conflict != 'source' and 'Luciora WorldRenderer active' not in text:
@@ -67,24 +100,40 @@ def main():
     parser.add_argument('--name', required=True)
     parser.add_argument('--fixture', default='scene')
     parser.add_argument('--backend', default='mojang', choices=['mojang', 'd3d12', 'vulkan'])
-    parser.add_argument('--stage', type=Path)
+    parser.add_argument('--pipeline', choices=('vanilla', 'modern'), default='vanilla')
+    library = parser.add_mutually_exclusive_group()
+    library.add_argument('--stage', type=Path)
+    library.add_argument('--package', type=Path, help='Test a platform JAR in a new --fixture, using config/luciora.json')
     parser.add_argument('--managed', action='store_true')
     parser.add_argument('--depth', type=int, choices=(0, 1, 2, 4), default=0)
     parser.add_argument('--source', choices=SOURCES)
     parser.add_argument('--single', choices=['reference', 'native', 'pbr', 'java'])
     parser.add_argument('--oit', action='store_true')
-    parser.add_argument('--conflict', choices=('source', 'sodium-source', 'layout', 'hot', 'hook', 'reload', 'rtt', 'blend', 'invert'))
-    parser.add_argument('--exclusive', action='store_true', help='Require L3 without the dispatcher observer')
+    parser.add_argument('--conflict', choices=('source', 'sodium-source', 'layout', 'hot', 'hook', 'level-hook', 'reload', 'rtt', 'blend', 'invert'))
+    parser.add_argument('--exclusive', action='store_true', help='Use the reduced vanilla classpath instead of the full API')
     parser.add_argument('--lut', choices=('full', 'gcd'), default='full')
     parser.add_argument('--resume', action='store_true', help='Reuse only verified samples with an identical fixture and runtime')
     opts = parser.parse_args()
-    if opts.backend != 'mojang' and not opts.stage:
+    if opts.conflict == 'blend' and opts.pipeline != 'modern':
+        parser.error('The blend fallback test requires --pipeline modern')
+    if opts.package:
+        if opts.backend == 'mojang' or opts.single != 'native' or opts.source != 'vanilla' or not opts.managed or opts.resume:
+            parser.error('Packaged runs require a new managed native vanilla probe on D3D12 or Vulkan')
+        verify_package(opts.package)
+    if opts.backend != 'mojang' and not (opts.stage or opts.package):
         parser.error('Select the RHI stage directory')
     if opts.managed and opts.backend == 'mojang':
         parser.error('Managed rendering requires an RHI stage')
     spec = read_json(opts.spec)
-    spec['nativeStageDirs']['Release'] = spec['nativeStageDirs']['Debug']
-    verify_snapshot(current_snapshot(Path(spec['nativeStageDirs']['Debug'])))
+    spec['pipeline'] = opts.pipeline
+    scene = None
+    if opts.package:
+        spec['packaged'] = True
+        spec['mods']['luciora'] = [str(opts.package.resolve(strict=True))]
+    else:
+        spec['nativeStageDirs']['Release'] = spec['nativeStageDirs']['Debug']
+        scene = current_snapshot(Path(spec['nativeStageDirs']['Debug']))
+        verify_snapshot(scene)
     directory = (ROOT / 'build/probes' / opts.name).resolve()
     if directory.parent != (ROOT / 'build/probes').resolve():
         parser.error('Specify a single run name')
@@ -93,7 +142,7 @@ def main():
     GAME = (ROOT / 'runs' / opts.fixture).resolve()
     if GAME.parent != (ROOT / 'runs').resolve() or not re.fullmatch('scene[-a-z0-9]*', opts.fixture):
         parser.error('Expected a dedicated scene probe directory')
-    GAME.mkdir(exist_ok=True, parents=True)
+    GAME.mkdir(exist_ok=not opts.package, parents=True)
     stage = opts.stage.resolve() if opts.stage else None
     digest = hashlib.sha256()
     for group in ('luciora', 'lucioraHarness'):
@@ -101,8 +150,8 @@ def main():
             for binary in sorted(Path(path).rglob('*')):
                 if binary.is_file():
                     digest.update(binary.read_bytes())
-    identity = dict(classes=digest.hexdigest(), fixture=str(GAME), backend=opts.backend, managed=opts.managed,
-                    scene=str(current_snapshot(Path(spec['nativeStageDirs']['Debug']))),
+    identity = dict(classes=digest.hexdigest(), pipeline=opts.pipeline, fixture=str(GAME), backend=opts.backend, managed=opts.managed,
+                    scene=str(scene) if scene else 'packaged',
                     rhi=read_json(stage / 'native-manifest.json')['buildId'] if stage else None)
     if stage:
         identity['luisaCommit'] = read_json(stage / 'native-manifest.json')['luisaCommit']
@@ -110,7 +159,7 @@ def main():
         expected = 'sodium' if opts.conflict == 'sodium-source' else 'vanilla'
         if opts.source != expected or opts.single != 'native' or not opts.managed or not stage:
             parser.error(f'Conflict requires --source {expected} --single native --managed and a native stage')
-        if opts.exclusive != (opts.conflict == 'reload'):
+        if opts.exclusive and opts.conflict != 'reload':
             parser.error('Only the epoch reload fixture requires --exclusive')
         identity['conflict'] = spec['conflict'] = opts.conflict
     if opts.exclusive:
@@ -125,6 +174,7 @@ def main():
     if opts.depth:
         if not opts.managed or opts.single not in ('native', 'pbr'):
             parser.error('Use a single managed run to check additional views')
+        spec['rigidDepth'] = opts.pipeline == 'modern' and opts.source == 'vanilla' and not opts.conflict
         identity.update(depth=opts.depth)
         spec['commonJvmArgs'] = [*spec['commonJvmArgs'], f'-Dluciora.harness.depthPasses={opts.depth}']
     with file_lock(GAME / '.luciora-probe.lock'):

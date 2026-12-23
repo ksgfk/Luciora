@@ -10,9 +10,17 @@
 
 namespace luciora {
 struct WorldDraw {
-    uint32_t Opcode, Size, Domain, Layer, Atlas, Light;
+    uint32_t Opcode, Size, Domain, Layer, Atlas, Light, Capabilities, Reserved;
 };
-static_assert(sizeof(WorldDraw) == 24);
+static_assert(sizeof(WorldDraw) == 32);
+
+struct WorldFrameContext {
+    luciora_gpu_texture *Block, *Lightmap, *Normal, *Specular, *Lut;
+    luciora_gpu_buffer* Materials;
+    uint32_t LutWidth, LutHeight, MaterialCount, Capabilities, Takeover, Reserved;
+    bool Resolve(luciora_gpu_renderer* owner);
+};
+static_assert(sizeof(WorldFrameContext) == 72);
 
 class WorldRenderer;
 class ManagedTerrain final {
@@ -53,7 +61,7 @@ private:
     compiler::CullView _cullView{};
     radray::RDGBufferHandle _sections;
     void Upload(radray::RDGBuilder& graph);
-    bool Depth(radray::RDGBuilder& graph);
+    bool Depth(radray::RDGBuilder& graph, uint32_t view);
     WorldRenderer* _world{};
     Parameters _params{};
     Image _atlas{}, _light{};
@@ -74,6 +82,13 @@ private:
 
 class WorldRenderer final {
 public:
+    const WorldFrameContext& Context() const noexcept;
+    const luciora_world_view_desc& View() const noexcept;
+    std::span<const VisibleLayer> Layers() const noexcept;
+    uint32_t DepthViews() const noexcept;
+    void RequireQuads(uint32_t count) noexcept;
+    radray::RDGBufferHandle Indices() const noexcept;
+    radray::RDGTextureHandle DepthTarget(radray::RDGBuilder& graph, uint32_t view, uint32_t width, uint32_t height);
     bool Capture(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, VisibleScene& scene, luciora_gpu_renderer* owner, RhiPipelineLibrary& shaders);
     bool Terrain(std::pmr::memory_resource& memory, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner, const RasterPassTargets& targets, radray::Rect area, ManagedTerrain*& result);
     bool SetupGraph(radray::RDGBuilder& graph, ManagedTerrain& terrain);
@@ -90,6 +105,8 @@ private:
     std::span<const Resource> _resources;
     std::span<const VisibleLayer> _layers;
     luciora_world_view_desc _view{};
+    WorldFrameContext _context{};
+    radray::RDGTextureHandle _depthTargets[4]{};
     RhiPipelineLibrary* _shaders{};
     radray::RDGBufferHandle _indices;
     uint32_t _maxQuads{};

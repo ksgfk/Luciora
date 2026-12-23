@@ -208,7 +208,7 @@ def check_distribution(manifest):
 def rhi_payload(manifest, platform):
     host = PLATFORMS[platform]
     check_distribution(manifest)
-    if (manifest.get('schemaVersion') != 3 or manifest.get('abiVersion') != 75 or manifest.get('abiInfoSize') != 248
+    if (manifest.get('schemaVersion') != 3 or manifest.get('abiVersion') != 76 or manifest.get('abiInfoSize') != 248
             or manifest.get('platform') != platform or manifest.get('crt') != host.crt('Release')
             or manifest.get('radrayDirty') is not False or 'auditControl' in manifest
             or not re.fullmatch('[0-9a-f]{64}', manifest.get('buildId', ''))

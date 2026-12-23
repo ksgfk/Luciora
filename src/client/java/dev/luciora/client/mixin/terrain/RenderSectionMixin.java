@@ -39,27 +39,20 @@ abstract class RenderSectionMixin {
         if (scene == null) {
             return;
         }
-        this$0.lock();
-        try {
-            if (mesh.getSectionDraw(layer) != null) {
-                boolean vertex = vertices != null;
-                boolean index = indices != null;
-                scene.enqueue(this$0, (SectionRenderDispatcher.RenderSection) (Object) this, mesh, layer, vertices, indices, () -> {
-                    if (!index) {
-                        mesh.setIndexBufferUploaded(layer);
-                    }
-                    if (vertex) {
-                        vertexBufferUploadCallback(mesh, layer);
-                    }
-                    if (index) {
-                        indexBufferUploadCallback(mesh, layer, !vertex);
-                    }
-                });
+        boolean vertex = vertices != null;
+        boolean index = indices != null;
+        scene.enqueue(this$0, (SectionRenderDispatcher.RenderSection) (Object) this, mesh, layer, vertices, indices, () -> {
+            if (!index) {
+                mesh.setIndexBufferUploaded(layer);
             }
-            ci.setReturnValue(true);
-        } finally {
-            this$0.unlock();
-        }
+            if (vertex) {
+                vertexBufferUploadCallback(mesh, layer);
+            }
+            if (index) {
+                indexBufferUploadCallback(mesh, layer, !vertex);
+            }
+        });
+        ci.setReturnValue(true);
     }
 
     // An empty compile publishes its replacement before taking the dispatcher's release lock.

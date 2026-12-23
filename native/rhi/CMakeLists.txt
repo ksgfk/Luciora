@@ -140,6 +140,8 @@ add_library(luciora_world STATIC
     src/pipeline/kernel_pass.cpp
     src/world/visible_scene.cpp
     src/world/world_renderer.cpp
+    src/world/world_pipeline.cpp
+    src/world/rigid_depth.cpp
     src/pipeline/immediate_draw.cpp
     src/tape/output_pass.cpp
     src/pipeline/immediate_pass.cpp

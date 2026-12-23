@@ -34,7 +34,7 @@ final class SceneProbe {
             "setblock 4 140 2 dirt", "setblock 4 141 2 short_grass", "setblock 2 141 7 glowstone",
             "tp @a 0.5 141 -2.5 0 15");
     private final String mode = !FabricLoader.getInstance().isModLoaded("luciora") ? "reference"
-            : System.getProperty("luciora.native.dir") == null ? "java" : "scene";
+            : HarnessMode.NATIVE ? "scene" : "java";
     private int ticks;
     private boolean opened;
     private boolean reloaded;
@@ -167,7 +167,9 @@ final class SceneProbe {
             case 3 -> commands(client, List.of("fill -1 141 2 1 141 4 glass", "setblock 0 141 3 stone_slab[waterlogged=true]"));
             case 4 -> commands(client, List.of("fill -1 141 2 1 141 4 air", "setblock 0 141 3 blue_stained_glass"));
             case 5 -> commands(client, List.of("setblock 0 141 3 air", "tp @a 0.5 141 -2.5 0 15"));
-            case 6 -> commands(client, List.of("tp @a -56.5 63 86.5 125 5"));
+            // Keep wandering mobs out of the terrain comparison in this dedicated probe world.
+            case 6 -> commands(client, List.of("tp @a -56.5 63 86.5 125 5",
+                    "execute positioned -56.5 63 86.5 run effect give @e[type=!minecraft:player,distance=..24] minecraft:invisibility 10 0 true"));
             case 7 -> commands(client, List.of("tp @a 0.5 141 -2.5 0 50"));
             case 8 -> commands(client, List.of("tp @a 0.5 141 -2.5 0 19", "setblock 0 141 1 chest[facing=north]",
                     "summon armor_stand 1.6 141 1.5 {Tags:[\"luciora_probe\"],Rotation:[180f,0f]}",

@@ -27,6 +27,26 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
     }
 
     @Override
+    public void onTerrainStaged(long bytes, long reserveNs, long copyNs, boolean pooled, long poolBytes) {
+        BenchmarkCounters.staged(bytes, reserveNs, copyNs, pooled, poolBytes);
+    }
+
+    @Override
+    public void onTerrainLock(boolean drain, long waitNs) {
+        BenchmarkCounters.lockWait(drain, waitNs);
+    }
+
+    @Override
+    public void onTerrainWrite(long elapsedNs) {
+        BenchmarkCounters.residentWrite += elapsedNs;
+    }
+
+    @Override
+    public void onTerrainReleased(long bytes, long elapsedNs, boolean closedArena) {
+        BenchmarkCounters.released(bytes, elapsedNs, closedArena);
+    }
+
+    @Override
     public void uploading() {
         if (exclusive) {
             uploadStart = System.nanoTime();

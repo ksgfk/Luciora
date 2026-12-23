@@ -20,6 +20,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
@@ -40,7 +41,12 @@ final class LucioraPrograms {
     record Route(int group, int binding, int sampler, UniformType type, GpuFormat format, int dimension, char sampleType, int formatIndex, int inputAttachment) {}
     record InstancedPreparation(String mode, MaterialPass pass, String name, int[] words, List<Route> routes, List<String> uniforms, boolean logicalDrawIds) {}
     record Preparation(String name, int[] words, List<Route> routes, List<String> uniforms, NativeProgram pack, InstancedPreparation instanced,
-                       ShaderOrigins.Kind origin, MaterialPass material, Supplier<ShaderProgramCache.Artifact> canvas) {}
+                       ShaderOrigins.Kind origin, MaterialPass material, Supplier<ShaderProgramCache.Artifact> canvas) {
+        // Only the implicit D3D12 base parameter may differ. Both programs consume the same recorded bindings.
+        boolean sameBindings(Preparation other) {
+            return uniforms.equals(other.uniforms) && routes.equals(other.routes) && Arrays.equals(words, other.words);
+        }
+    }
     private final ShaderProgramCache cache;
 
     LucioraPrograms(Path gameDirectory, NativeEnvironment environment, ShaderPackReloader.Snapshot builtinPacks) {
@@ -86,11 +92,11 @@ final class LucioraPrograms {
         return "p_" + digest(String.join("\0", fields));
     }
 
-    Preparation prepare(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, ShaderSource source, ShaderPackReloader.Snapshot packs, boolean trusted) {
+    Preparation prepare(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, ShaderSource source, ShaderPackReloader.Snapshot packs, boolean trusted, boolean zeroBase) {
         var stages = pipeline.getShaders();
         var vertex = source.getShader(stages.get(ShaderType.VERTEX), ShaderType.VERTEX);
         var fragment = source.getShader(stages.get(ShaderType.FRAGMENT), ShaderType.FRAGMENT);
-        var external = cache.resolve(pipeline, source, vertex, fragment, trusted);
+        var external = cache.resolve(pipeline, source, vertex, fragment, trusted, zeroBase);
         var prepared = prepare(pipeline, subpass, external.program(), external.pack(), trusted ? ShaderOrigins.Kind.VANILLA : ShaderOrigins.Kind.CUSTOM);
         var companion = external.resident();
         String mode = InstanceShader.mode(pipeline);
@@ -99,7 +105,7 @@ final class LucioraPrograms {
             var instance = new InstancedProgram(mode, companion.program(), companion.inputs(), companion.resources(), companion.pushBytes());
             instanced = prepareInstanced(pipeline, subpass, BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()), instance, companion.material());
         }
-        var canvas = CanvasPolicy.accepts(pipeline) ? cache.canvas(pipeline, source, vertex, fragment, trusted) : null;
+        var canvas = CanvasPolicy.accepts(pipeline) ? cache.canvas(pipeline, source, vertex, fragment, trusted, zeroBase) : null;
         return new Preparation(prepared.name(), prepared.words(), prepared.routes(), prepared.uniforms(), prepared.pack(), instanced,
                 prepared.origin(), prepared.material(), canvas);
     }

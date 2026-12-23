@@ -185,6 +185,7 @@ bool Renderer::SubmitFrame(
         return collect();
     }
     auto& tape = _pipeline->BeginTape(slot);
+    tape.Pipeline = _worldPipeline;
     const bool geometryWork = _staticGeometry->HasPending();
     _staticGeometry->BeginSlot();
     if (!_pipeline->CompileTape(slot, tape, batch, owner, *_staticGeometry, _visibleScene) || (tape.HasBlit() && !_presenter)) {
@@ -331,11 +332,15 @@ radray::SurfaceAcquireResult Renderer::AcquireSurface(radray::SurfaceFrameReques
 }
 
 bool Renderer::ConfigureWorldRenderer(std::string_view id, std::string_view json) {
-    return id == "luciora:vanilla" && json == "{}";
+    const auto* pipeline = WorldPipeline::Find(id);
+    return pipeline && pipeline->Configure(json);
 }
 
-bool Renderer::SetActiveWorldRenderer(std::string_view id) {
-    if (id != "luciora:vanilla") return false;
+bool Renderer::SetActiveWorldRenderer(std::string_view id, uint32_t& canvas) {
+    const auto* pipeline = WorldPipeline::Find(id);
+    if (!pipeline) return false;
+    _worldPipeline = pipeline;
+    canvas = static_cast<uint32_t>(pipeline->Mode());
     _revalidate = true;
     return true;
 }

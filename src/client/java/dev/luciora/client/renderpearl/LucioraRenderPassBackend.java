@@ -311,7 +311,7 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
             var routes = pipeline.instancedRoutes;
             int meshIndices = rigid ? WorldScene.meshIndices(id) : 6;
             var entry = tape.beginDraw(pipeline, true, 1, meshIndices, Math.toIntExact((end - at) / stride), 0, 0, 0,
-                    scissorX, scissorY, scissorW, scissorH, 3 + routes.size(), push, pushLength);
+                    scissorX, scissorY, scissorW, scissorH, 3 + routes.size(), push, pushLength, null);
             binding(entry, 0, rigid ? id + 16 : 1, 8, 0, 0, 0, 0);
             binding(entry, 48, 0, 9, 1, 0, upload + at, end - at);
             writeBuffer(entry, 96, 1, 0, indexBuffer, 0, indexBuffer.size(), indexType.bytes, GpuBuffer.USAGE_INDEX);
@@ -326,7 +326,7 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         // A new subpass can reuse a vertex binding but fullscreen pipelines must not see it.
         int active = vertexMask & selected.vertexMask;
         int bindings = Integer.bitCount(active) + (indexed ? 1 : 0) + (indirect != null ? 1 : 0) + selected.routes.size();
-        var entry = tape.beginDraw(selected, false, kind, count, instances, first, firstInstance, baseVertex, scissorX, scissorY, scissorW, scissorH, bindings, push, pushLength);
+        var entry = tape.beginDraw(selected, false, kind, count, instances, first, firstInstance, baseVertex, scissorX, scissorY, scissorW, scissorH, bindings, push, pushLength, indirect);
         long at = 0;
         for (int mask = active; mask != 0; mask &= mask - 1) {
             int slot = Integer.numberOfTrailingZeros(mask);

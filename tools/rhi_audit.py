@@ -6,6 +6,7 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 
@@ -29,6 +30,23 @@ def check_terrain(sample, managed):
         raise ValueError('Managed terrain subdraw count mismatch')
 
 
+def pipeline_evidence(log, pipeline, oit):
+    """Require the selected canvas to run and preserve registration time for comparison."""
+    status = re.search(r'pipeline=luciora:' + re.escape(pipeline) + r' .*?pipelines=(\d+) registerNs=(\d+)', log)
+    if not status:
+        raise ValueError(f'Missing registration record for luciora:{pipeline}')
+    linear = 'World canvas 0A linear' in log
+    if pipeline == 'vanilla':
+        expected = 'canvas=LDR passthrough'
+    elif oit:
+        expected = 'canvas=0B LDR Tiled OIT'
+    else:
+        expected = 'World canvas 0A linear'
+    if expected not in log or linear != (pipeline == 'modern' and not oit):
+        raise ValueError(f'Expected {expected}')
+    return dict(pipeline='luciora:' + pipeline, pipelines=int(status[1]), registerNs=int(status[2]), linear=linear)
+
+
 @contextmanager
 def capture(tool, folder):
     if not tool:
@@ -47,7 +65,8 @@ def capture(tool, folder):
 
 def measure(args, spec, preset, run, source, mode):
     renderer, _, backend = mode.partition('-')
-    managed = renderer == 'm2'
+    pipeline = renderer if renderer in ('vanilla', 'modern') else None
+    managed = renderer == 'm2' or pipeline is not None
     suffix = f'-k{args.depth}' if args.depth else ''
     root = OUTPUT / args.name
     session = root / f'{run}-{source}-{mode}{suffix}'
@@ -66,8 +85,10 @@ def measure(args, spec, preset, run, source, mode):
             raise ValueError('Use the control stage only with --source sodium and M2')
         flags.extend(['-Dluciora.rhi=' + backend, '-Dluciora.rhi.dir=' + str(stage),
                       '-Dluciora.world.managed=' + str(managed).lower()])
-    if args.exclusive:
-        identity['exclusive'] = True
+    if pipeline:
+        flags.append('-Dluciora.world.pipeline=luciora:' + pipeline)
+    if args.exclusive or (pipeline and source == 'vanilla'):
+        identity['exclusive'] = args.exclusive
         flags.append('-Dluciora.harness.exclusive=true')
     if args.jfr:
         flags.append('-XX:StartFlightRecording=filename=../frame.jfr,settings=profile,dumponexit=true')
@@ -95,11 +116,23 @@ def measure(args, spec, preset, run, source, mode):
         raise RuntimeError(f'Unexpected Sodium backend in {session}')
     if managed and source == 'vanilla' and 'Luciora WorldRenderer active' not in log:
         raise RuntimeError(f'Missing managed scene in {session}')
-    if managed and args.exclusive and 'Terrain epoch L3=true' not in log:
+    if pipeline:
+        evidence = pipeline_evidence(log, pipeline, config['improvedTransparency'])
+        write_json(session / 'pipeline.json', evidence)
+        print(f"{evidence['pipelines']} pipelines registered in {evidence['registerNs']/1e6:.3f} ms", flush=True)
+    if managed and (args.exclusive or (pipeline and source == 'vanilla')) and 'Terrain epoch L3=true veto=none' not in log:
         raise RuntimeError(f'Missing L3 epoch in {session}')
     if args.jfr and not (session / 'frame.jfr').stat().st_size:
         raise RuntimeError(f'Missing JFR profile in {session}')
-    for window in ('steady', 'flight'):
+    if args.rebuild_only:
+        burst = result['burst']
+        if managed and source == 'vanilla' and (args.exclusive or pipeline):
+            if not burst['stageCount'] or not burst['stageBytes'] or burst['stageLiveBytes']:
+                raise RuntimeError(f'Incomplete L3 staging counters in {session}')
+        print(f"rebuild {burst['rebuildWallMs']:.1f} ms  upload {burst['uploadMs']:.2f} ms  "
+              f"staged {burst['stageCount']}  pooled {burst['stagePooled']}  "
+              f"release {burst['stageReleaseNs']/1e6:.2f} ms  closes {burst['arenaCloses']}", flush=True)
+    for window in (() if args.rebuild_only else ('steady', 'flight')):
         sample = result[window]
         if backend and not sample['gpuBatchesMean']:
             raise RuntimeError(f'Missing {window} GPU timings in {session}')
@@ -135,11 +168,12 @@ def main():
     parser.add_argument('--name', default=datetime.now().strftime('audit-%Y%m%d-%H%M%S'))
     parser.add_argument('--rounds', type=int, default=2)
     parser.add_argument('--source', choices=SOURCES)
-    parser.add_argument('--modes', nargs='+', choices=['reference', *[f'{m}-{b}' for m in ('m1', 'm2') for b in BACKENDS]],
+    parser.add_argument('--modes', nargs='+', choices=['reference', *[f'{m}-{b}' for m in ('m1', 'm2', 'vanilla', 'modern') for b in BACKENDS]],
                         default=['reference', *[f'm1-{b}' for b in BACKENDS]])
     parser.add_argument('--timeout', type=int, default=420)
     parser.add_argument('--capture', type=Path)
     parser.add_argument('--exclusive', action='store_true', help='Use the same pure vanilla classpath for all modes')
+    parser.add_argument('--rebuild-only', action='store_true', help='Stop after the confirmed full-distance rebuild')
     parser.add_argument('--jfr', action='store_true')
     parser.add_argument('--depth', type=int, choices=[0, 1, 2, 4], default=0)
     args = parser.parse_args()
@@ -148,8 +182,8 @@ def main():
     root = (OUTPUT / args.name).resolve()
     if args.rounds <= 0 or root.parent != OUTPUT.resolve() or root.name != args.name:
         parser.error('Specify a run name under build/benchmarks and positive rounds')
-    if args.depth and any(not m.startswith('m2-') for m in args.modes):
-        parser.error('Depth runs require M2')
+    if args.depth and any(not m.startswith(('m2-', 'modern-')) for m in args.modes):
+        parser.error('Depth runs require M2 or modern')
     root.mkdir(parents=True, exist_ok=True)
     spec = read_json(args.spec)
     if args.exclusive:
@@ -171,6 +205,8 @@ def main():
     if not preset.get('commands') or len(preset.get('route', [])) < 2:
         raise ValueError('Expected fixed weather/time commands and a route')
     preset['save'] = str((ROOT / preset['save']).resolve(strict=True))
+    if args.rebuild_only:
+        preset['rebuildOnly'] = True
     preset['nativeBuildId'] = manifest['buildId']
     runs = []
     for run, source, mode in matrix(args.rounds, [args.source] if args.source else SOURCES, args.modes):

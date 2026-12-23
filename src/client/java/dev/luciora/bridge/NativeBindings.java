@@ -1,5 +1,6 @@
 package dev.luciora.bridge;
 
+import java.nio.file.Path;
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
@@ -34,7 +35,11 @@ public final class NativeBindings implements AutoCloseable {
     private int activeSinks;
 
     public static Optional<NativeBindings> load(NativePlatform platform) throws IOException {
-        var located = NativeLibraryLocator.locate(platform, System.getProperty("luciora.native.dir"),
+        return load(platform, null);
+    }
+
+    public static Optional<NativeBindings> load(NativePlatform platform, Path gameDirectory) throws IOException {
+        var located = NativeLibraryLocator.locate(platform, System.getProperty("luciora.native.dir"), gameDirectory,
                 NativeBindings.class.getClassLoader());
         if (located.isEmpty()) {
             return Optional.empty();

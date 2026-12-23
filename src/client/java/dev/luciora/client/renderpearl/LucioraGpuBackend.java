@@ -34,7 +34,7 @@ public final class LucioraGpuBackend implements GpuBackend {
         var loader = FabricLoader.getInstance();
         var gameDir = loader.getGameDir();
         try {
-            config = LucioraConfig.DEFAULT;
+            config = LucioraConfig.current();
             var payload = new NativeLibraryLocator(gameDir, loader.getModContainer("luciora").orElseThrow()).locate().orElseThrow();
             environment = new NativeEnvironment(payload, backend, config.rhiValidation(), config.singleThread(), LoggerFactory.getLogger("luciora"));
         } catch (IOException | RuntimeException failure) {

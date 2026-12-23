@@ -12,6 +12,19 @@ public final class LucioraTelemetry {
         default void onMappedWrites(int writeSourceOrdinal, long bytes) {
         }
 
+        /** Staging and publication can run on multiple mesh workers. */
+        default void onTerrainStaged(long bytes, long reserveNs, long copyNs, boolean pooled, long poolBytes) {
+        }
+
+        default void onTerrainLock(boolean drain, long waitNs) {
+        }
+
+        default void onTerrainWrite(long elapsedNs) {
+        }
+
+        default void onTerrainReleased(long bytes, long elapsedNs, boolean closedArena) {
+        }
+
         default void onPresentedFrames(long count) {
         }
 

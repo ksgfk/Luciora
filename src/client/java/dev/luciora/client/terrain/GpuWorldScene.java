@@ -1,7 +1,5 @@
 package dev.luciora.client.terrain;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -18,6 +16,7 @@ import dev.luciora.client.mixin.terrain.RenderSectionAccessor;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.world.Pipelines;
 import dev.luciora.diagnostics.LucioraDiagnostics;
+import dev.luciora.diagnostics.LucioraTelemetry;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
@@ -28,6 +27,7 @@ import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection
 /** Workers own staging bytes until publication. Only the render thread mutates page ranges. */
 public final class GpuWorldScene {
     private static volatile GpuWorldScene current;
+    private final TerrainStaging staging = new TerrainStaging();
     private final ConcurrentLinkedQueue<Upload> waiting = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<SectionGeometry> retired = new ConcurrentLinkedQueue<>();
     private final IdentityHashMap<SectionGeometry, Entry> loaded = new IdentityHashMap<>();
@@ -45,7 +45,7 @@ public final class GpuWorldScene {
     }
 
     private record Upload(SectionRenderDispatcher dispatcher, RenderSection section, CompiledSectionMesh mesh,
-                          ChunkSectionLayer layer, Arena arena, ByteBuffer vertices, ByteBuffer indices, Runnable notifyReady) {
+                          ChunkSectionLayer layer, TerrainStaging.Slice data, Runnable notifyReady) {
     }
 
     private static final class Entry {
@@ -130,6 +130,7 @@ public final class GpuWorldScene {
         if (!entering || !WorldScene.MANAGED || !(RenderSystem.tryGetDevice() instanceof LucioraGpuDevice)) {
             return;
         }
+        TerrainGate.verifyEpoch();
         if (TerrainGate.allowElision() && Pipelines.cleanTerrain()) {
             current = new GpuWorldScene();
         }
@@ -144,29 +145,47 @@ public final class GpuWorldScene {
         }
     }
 
-    private static ByteBuffer copy(Arena arena, ByteBuffer source) {
-        return source == null ? null : arena.allocate(source.remaining(), 16).copyFrom(MemorySegment.ofBuffer(source)).asByteBuffer();
-    }
-
     public void enqueue(SectionRenderDispatcher dispatcher, RenderSection section, CompiledSectionMesh mesh,
                         ChunkSectionLayer layer, ByteBuffer vertices, ByteBuffer indices, Runnable notifyReady) {
-        var arena = Arena.ofShared();
-        try {
-            var upload = new Upload(dispatcher, section, mesh, layer, arena, copy(arena, vertices), copy(arena, indices), notifyReady);
-            synchronized (waiting) {
-                if (!closed) {
-                    waiting.add(upload);
-                    return;
-                }
-            }
-        } catch (RuntimeException | Error failure) {
-            arena.close();
-            throw failure;
+        if (closed) {
+            return;
         }
-        arena.close();
+        var data = staging.stage(vertices, indices);
+        if (data == null) {
+            return;
+        }
+        boolean published = false;
+        try {
+            var upload = new Upload(dispatcher, section, mesh, layer, data, notifyReady);
+            var listener = LucioraTelemetry.listener();
+            long started = listener == null ? 0 : System.nanoTime();
+            dispatcher.lock();
+            try {
+                if (listener != null) {
+                    listener.onTerrainLock(false, System.nanoTime() - started);
+                }
+                // A worker owns the source buffers, but mesh liveness and publication still require the dispatcher.
+                if (mesh.getSectionDraw(layer) != null) {
+                    synchronized (waiting) {
+                        if (!closed && this == current) {
+                            waiting.add(upload);
+                            published = true;
+                        }
+                    }
+                }
+            } finally {
+                dispatcher.unlock();
+            }
+        } finally {
+            if (!published) {
+                data.close();
+            }
+        }
     }
 
     private Allocation write(ByteBuffer data, int stream) {
+        var listener = LucioraTelemetry.listener();
+        long started = listener == null ? 0 : System.nanoTime();
         int size = Math.addExact(data.remaining(), 15) & ~15;
         Allocation result = null;
         for (Page page : pages) {
@@ -179,8 +198,11 @@ public final class GpuWorldScene {
             pages.add(page);
             result = page.allocate(size);
         }
-        // The command tape snapshots bytes into its fenced frame slot before the shared arena closes.
+        // The command tape snapshots bytes into its fenced frame slot before the staging slice is released.
         RenderSystem.getDevice().createCommandEncoder().writeToBuffer(result.page.buffer.slice(result.offset, data.remaining()), data);
+        if (listener != null) {
+            listener.onTerrainWrite(System.nanoTime() - started);
+        }
         return result;
     }
 
@@ -195,18 +217,18 @@ public final class GpuWorldScene {
         }
         var slots = entry.allocations;
         int i = upload.layer.ordinal();
-        if (upload.vertices != null) {
+        if (upload.data.vertices() != null) {
             if (slots[i] != null) {
                 slots[i].release();
             }
             // Vanilla hashes draw groups by buffer identity across both opaque layers.
-            slots[i] = write(upload.vertices, i);
+            slots[i] = write(upload.data.vertices(), i);
         }
-        if (upload.indices != null) {
+        if (upload.data.indices() != null) {
             if (slots[3] != null) {
                 slots[3].release();
             }
-            slots[3] = write(upload.indices, 3);
+            slots[3] = write(upload.data.indices(), 3);
         }
         if (entry.slot >= 0) {
             entry.references(1);
@@ -227,11 +249,16 @@ public final class GpuWorldScene {
     }
 
     public void drain(SectionRenderDispatcher dispatcher) {
+        var listener = LucioraTelemetry.listener();
+        long started = listener == null ? 0 : System.nanoTime();
         dispatcher.lock();
         try {
+            if (listener != null) {
+                listener.onTerrainLock(true, System.nanoTime() - started);
+            }
             retire();
             for (Upload upload; (upload = waiting.poll()) != null;) {
-                try (var arena = upload.arena) {
+                try (var data = upload.data) {
                     if (upload.dispatcher == dispatcher) {
                         upload(upload);
                     }
@@ -366,9 +393,10 @@ public final class GpuWorldScene {
         synchronized (waiting) {
             closed = true;
             for (Upload upload; (upload = waiting.poll()) != null;) {
-                upload.arena.close();
+                upload.data.close();
             }
         }
+        staging.close();
         for (Page page : pages) {
             page.buffer.close();
         }

@@ -1,25 +1,27 @@
 package dev.luciora.client.mixin;
 
 import java.io.IOException;
-import java.util.List;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import dev.luciora.client.config.LucioraConfig;
 import dev.luciora.client.terrain.TerrainGate;
 import net.fabricmc.loader.api.FabricLoader;
+import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.spongepowered.asm.mixin.Mixins;
-import org.spongepowered.asm.service.MixinService;
-import org.objectweb.asm.tree.ClassNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
+import org.spongepowered.asm.service.MixinService;
 
 public final class TerrainPlugin implements IMixinConfigPlugin {
     private final boolean sodium = FabricLoader.getInstance().isModLoaded("sodium");
 
-    private static final Set<String> DISPATCH = Set.of("LevelRenderer", "SectionRenderDispatcher",
+    private static final Set<String> DISPATCH = Set.of("CompiledSectionMesh", "SectionRenderDispatcher",
             "SectionRenderDispatcher$RenderSection", "UberGpuBuffer", "ChunkSectionsToRender");
+    private final TerrainContract contract = new TerrainContract();
     private boolean vanillaReady;
     private boolean indirectReady;
 
@@ -27,7 +29,7 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         String name = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
         if (name.equals("ManagedLayersMixin")) {
-            return vanillaReady && Boolean.getBoolean("luciora.world.managed");
+            return vanillaReady && LucioraConfig.current().managedWorld();
         }
         if (name.startsWith("Sodium") || targetClassName.startsWith("net.caffeinemc.")) {
             return indirectReady;
@@ -72,6 +74,8 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
                     "(Lnet/minecraft/client/renderer/chunk/SectionMesh;Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;)Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSectionBufferSlice;");
             check(nodes, "net.minecraft.client.Minecraft", "lambda$reloadResourcePacks$2",
                     "(Ljava/util/concurrent/CompletableFuture;Lnet/minecraft/client/GameLoadCookie;)V", "allChanged");
+            contract.capture(nodes);
+            TerrainGate.beforeFirstEpoch(contract::verify);
             vanillaReady = true;
         } catch (IOException | ClassNotFoundException | RuntimeException failure) {
             TerrainGate.external("ASM group disabled " + failure);
@@ -125,7 +129,7 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
                 }
             }
             if (!identified) {
-                TerrainGate.veto("unknown mixin -> " + target);
+                contract.rejectDispatch(target);
             }
         }
     }
@@ -141,5 +145,8 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
 
     @Override
     public void postApply(String target, ClassNode node, String mixin, IMixinInfo info) {
+        if (vanillaReady) {
+            contract.inspect(target, node);
+        }
     }
 }

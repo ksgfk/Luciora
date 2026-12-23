@@ -1,5 +1,6 @@
 package dev.luciora.client.renderpearl;
 
+import dev.luciora.diagnostics.SurfaceMaterial;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import dev.luciora.client.rhi.NativeBuffer;
 import dev.luciora.client.WorldScene;
@@ -77,6 +78,16 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     static final ScopedValue<UiLayer> UI_LAYER = ScopedValue.newInstance();
     private GpuTextureView uiTarget;
     private NativeBuffer shiftedProjection;
+    private final GpuMaterialTable materials = new GpuMaterialTable();
+
+    public void replaceMaterials(List<SurfaceMaterial> entries) {
+        materials.replace(backend.renderer, entries);
+    }
+
+    public NativeBuffer materialTable() {
+        return materials.get(backend.renderer);
+    }
+
     private float jitterX;
     private float jitterY;
 
@@ -89,7 +100,25 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         jitterY = pixelsY;
     }
 
-    public void canvas(GpuTexture color, GpuTexture depth, GpuBufferSlice projection, float[] matrices) {
+    public void setActiveWorldRenderer(String id) {
+        encoder.submit();
+        backend.renderer.configureWorldRenderer(id, "{}");
+        backend.renderer.setActiveWorldRenderer(id);
+        releaseUi();
+        jitterX = jitterY = 0;
+        WorldScene.canvasMode(backend.renderer.linearCanvas());
+    }
+
+    public void canvas(GpuTexture color, GpuTexture depth, GpuBufferSlice projection, float[] matrices, boolean tiled) {
+        if (!backend.renderer.linearCanvas() || tiled) {
+            jitterX = jitterY = 0;
+            if (backend.renderer.linearCanvas()) {
+                WorldScene.canvas("Tiled OIT", 0);
+            } else {
+                WorldScene.canvasMode(false);
+            }
+            return;
+        }
         var tape = currentBatch();
         tape.canvas(color, depth, projection);
         float x = jitterX;
@@ -106,7 +135,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
 
     public void screen(GpuTextureView main, Runnable render) {
         var mirror = main.texture();
-        if (mirror.getFormat() != GpuFormat.RGBA8_UNORM || main.baseMipLevel() != 0) {
+        if (!backend.renderer.linearCanvas() || !WorldScene.linearFrame() || mirror.getFormat() != GpuFormat.RGBA8_UNORM || main.baseMipLevel() != 0) {
             render.run();
             return;
         }
@@ -160,11 +189,14 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         this(runtime, renderer, debug, Path.of("."));
     }
     public LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory) {
-        this(runtime, renderer, debug, gameDirectory, LucioraConfig.DEFAULT);
+        this(runtime, renderer, debug, gameDirectory, LucioraConfig.current());
     }
 
     LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory,
                      LucioraConfig config) {
+        renderer.configureWorldRenderer(config.worldPipeline(), "{}");
+        renderer.setActiveWorldRenderer(config.worldPipeline());
+        WorldScene.canvasMode(renderer.linearCanvas());
         activePacks = ShaderPackReloader.Snapshot.of(List.of());
         programs = new LucioraPrograms(gameDirectory, runtime.environment(), activePacks);
         shaderPacks = new ShaderPackResources();
@@ -249,6 +281,11 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     }
 
     public GpuBuffer createFenceRotatedBuffer(int usage, long size, NativeBuffer.WriteSource source) {
+        // Validate D3D12 indirect arguments in the CPU shadow without reading a write-combined upload heap.
+        if (source == NativeBuffer.WriteSource.MAPPABLE_RING && usage == (GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_INDIRECT_PARAMETERS)
+                && backend() == NativeEnvironment.Backend.D3D12 && WorldScene.usesPackedTerrain()) {
+            return backend.renderer.createBuffer(usage, size, null, backend.encoder::writeStaging);
+        }
         return backend.renderer.createFenceRotatedBuffer(usage, size, backend.encoder::writeStaging, source);
     }
     @Override
@@ -288,6 +325,8 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     public CompletableFuture<CompiledRenderPipeline.Pending> compilePipeline(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, ShaderSource source, Executor executor) {
         // A foreign terrain registration must revoke elision before asynchronous preparation begins.
         boolean trusted = WorldScene.trusted(pipeline, source);
+        boolean zeroBase = trusted && backend() == NativeEnvironment.Backend.D3D12
+                && WorldScene.supportsZeroBaseTerrain(pipeline, source);
         if (pipeline.getPolygonMode() == PolygonMode.WIREFRAME && !backend.info.features().wireframeFillMode()) {
             LoggerFactory.getLogger("luciora").warn("Wireframe pipeline unavailable on this device: {}", pipeline.getLocation());
             return CompletableFuture.completedFuture(CompiledRenderPipeline.Pending.NULL);
@@ -299,12 +338,24 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
                     throw new IllegalArgumentException("Unsupported push constant range " + pushBytes);
                 var reload = ShaderOrigins.reload(source);
                 var packs = reload != null && reload.packs() != null ? reload.packs() : activePacks;
-                var prepared = programs.prepare(pipeline, subpass, source, packs, trusted);
+                var prepared = programs.prepare(pipeline, subpass, source, packs, trusted, false);
+                LucioraPipeline.Layout packed = null;
+                if (zeroBase) {
+                    try {
+                        var candidate = programs.prepare(pipeline, subpass, source, packs, trusted, true);
+                        if (prepared.sameBindings(candidate)) {
+                            packed = LucioraPipeline.prepare(backend.renderer, pipeline, subpass, candidate, null);
+                        }
+                    } catch (RuntimeException failure) {
+                        LoggerFactory.getLogger("luciora").warn("Skipping zero-base variant for {}", pipeline.getLocation(), failure);
+                    }
+                }
+                var layout = LucioraPipeline.prepare(backend.renderer, pipeline, subpass, prepared, packed);
                 return () -> {
                     backend.renderer.checkOpen();
                     var registry = reload != null && reload.packs() != null ? reload.pipelines() : compiledPipelines;
                     try {
-                        return LucioraPipeline.register(backend.renderer, pipeline, subpass, prepared, (key, value) -> {
+                        return LucioraPipeline.register(backend.renderer, pipeline, subpass, layout, (key, value) -> {
                             registry.computeIfAbsent(key, ignored -> new HashSet<>()).add(value);
                         }, (key, value) -> {
                             var variants = registry.get(key);
@@ -331,6 +382,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
             shiftedProjection = null;
         }
         releaseUi();
+        materials.close();
         compiledPipelines.clear();
         backend.close();
     }

@@ -14,6 +14,12 @@
 
 namespace luciora {
 class StaticGeometryRegistry;
+struct InstanceBatch {
+    radray::GpuBuffer* Mesh;
+    uint64_t MeshOffset, MeshBytes, InstanceOffset, InstanceBytes;
+    uint32_t IndexCount, Count, Stride, Capabilities;
+};
+
 class ImmediateDraw final {
 public:
     bool Decode(
@@ -23,8 +29,9 @@ public:
         const RasterPassTargets& targets,
         const radray::Rect& area,
         const StaticGeometryRegistry& geometry,
-        uint64_t instanceBytes);
+        uint64_t instanceBytes, uint32_t capabilities);
     void ReuseBindings(std::span<ImmediateDraw*, 64> table) noexcept;
+    const InstanceBatch* Instances() const noexcept;
     void MeasureInstances(luciora_gpu_frame_metrics& metrics) const noexcept;
     void Import(radray::RDGBuilder& graph, FrameTextureImports& imports, radray::RDGBufferHandle instances = {});
     template <class Builder>
@@ -52,6 +59,7 @@ private:
     static Binding ReadBinding(const radray::byte* base, size_t index) noexcept;
 
     const ImmediateDraw* _preparedBy{};
+    InstanceBatch* _batch{};
     bool _particle{};
     radray::GpuBuffer* _meshPage{};
     uint64_t _meshOffset{}, _meshBytes{};

@@ -1,5 +1,6 @@
 package dev.luciora.client.material;
 
+import dev.luciora.client.config.LucioraConfig;
 import java.io.IOException;
 import java.util.IdentityHashMap;
 
@@ -24,6 +25,7 @@ import net.minecraft.server.packs.resources.ResourceManager;
 public final class PbrAtlases {
     private static volatile PbrAtlases current;
     private final IdentityHashMap<TextureAtlasSprite, Integer> flags = new IdentityHashMap<>();
+    private final GpuTexture block;
     private final AtlasMaterialLut materials;
     private volatile Atlases descriptor;
     private final Object finder;
@@ -31,9 +33,10 @@ public final class PbrAtlases {
     private PbrTexture specular;
 
     private PbrAtlases(GpuTexture block, SpriteLoader.Preparations layout, ResourceManager resources) {
+        this.block = block;
         materials = new AtlasMaterialLut(layout.regions().values(), block.getWidth(0), block.getHeight(0));
         try {
-            boolean oldPbr = "oldpbr".equalsIgnoreCase(System.getProperty("luciora.pbr.format"));
+            boolean oldPbr = "oldpbr".equalsIgnoreCase(LucioraConfig.current().pbrFormat());
             var files = resources.listResources("textures", id -> id.getPath().endsWith(PbrMap.NORMAL.suffix)
                     || id.getPath().endsWith(PbrMap.SPECULAR.suffix));
             for (var entry : files.entrySet()) {
@@ -101,6 +104,22 @@ public final class PbrAtlases {
         if (atlas != null) {
             atlas.descriptor = atlas.materials.bake(client, table, atlas.descriptor);
         }
+    }
+
+    public static GpuTexture blockTexture() {
+        return current.block;
+    }
+
+    public static GpuTexture normalTexture() {
+        return current.normal == null ? null : current.normal.texture();
+    }
+
+    public static GpuTexture specularTexture() {
+        return current.specular == null ? null : current.specular.texture();
+    }
+
+    public static GpuTexture lutTexture() {
+        return current.materials.texture();
     }
 
     public static Atlases descriptor() {

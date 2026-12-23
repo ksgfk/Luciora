@@ -5,7 +5,7 @@
 #include <luciora/platform.h>
 #include <luciora/bridge.h>
 
-#define LUCIORA_GPU_ABI_VERSION 75u
+#define LUCIORA_GPU_ABI_VERSION 76u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -439,7 +439,9 @@ LUCIORA_API luciora_status luciora_gpu_create_renderer(luciora_gpu_runtime*, con
 // Tag IDs are case-sensitive, nonzero, and local to one renderer. Reloading packs preserves the table.
 LUCIORA_API luciora_status luciora_gpu_set_hdr_config(luciora_gpu_renderer*, const luciora_gpu_hdr_config*) LUCIORA_GPU_NOEXCEPT;
 LUCIORA_API luciora_status luciora_gpu_get_display_status(luciora_gpu_renderer*, luciora_gpu_display_status*) LUCIORA_GPU_NOEXCEPT;
-LUCIORA_API luciora_status luciora_gpu_set_active_world_renderer(luciora_gpu_renderer*, const char* id) LUCIORA_GPU_NOEXCEPT;
+#define LUCIORA_GPU_CANVAS_LDR 0u
+#define LUCIORA_GPU_CANVAS_LINEAR_REACTIVE 1u
+LUCIORA_API luciora_status luciora_gpu_set_active_world_renderer(luciora_gpu_renderer*, const char* id, uint32_t* canvas_mode) LUCIORA_GPU_NOEXCEPT;
 /* Replaces the named renderer's configuration atomically. An empty JSON object restores defaults. */
 LUCIORA_API luciora_status luciora_gpu_configure_world_renderer(luciora_gpu_renderer*, const char* id, const char* json_utf8) LUCIORA_GPU_NOEXCEPT;
 

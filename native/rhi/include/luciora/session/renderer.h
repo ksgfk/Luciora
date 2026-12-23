@@ -1,5 +1,6 @@
 #pragma once
 #include <luciora/world/visible_scene.h>
+#include <luciora/world/world_pipeline.h>
 
 #include <radray/runtime/surface_presenter.h>
 
@@ -40,7 +41,7 @@ public:
         uint32_t flags,
         radray::unique_ptr<Renderer>& out);
     ModularFramePipeline& Pipeline() noexcept;
-    bool SetActiveWorldRenderer(std::string_view id);
+    bool SetActiveWorldRenderer(std::string_view id, uint32_t& canvas);
     bool ConfigureWorldRenderer(std::string_view id, std::string_view json);
     BufferPool& Buffers() noexcept;
     bool SubmitFrame(
@@ -87,6 +88,7 @@ private:
     std::optional<radray::gpu::DisplayDescriptor> _display;
     std::optional<radray::gpu::SwapChainFormat> _appliedFormat;
     luciora_gpu_hdr_mode _lastMode{LUCIORA_GPU_HDR_MODE_OFF};
+    const WorldPipeline* _worldPipeline{WorldPipeline::Find("luciora:vanilla")};
     bool _worldHdr{};
     bool _revalidate{true};
     bool _poisoned{};

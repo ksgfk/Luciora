@@ -85,7 +85,7 @@ public final class Benchmark {
 
     private record Config(String save, String source, String mode, int distance, int simulation, int width, int height,
                           boolean improvedTransparency, List<String> commands, double[][] route, float yaw, float pitch,
-                          int steadySeconds, int flightSeconds) {
+                          int steadySeconds, int flightSeconds, boolean rebuildOnly) {
     }
 
     private record Results(int chunks, double rebuildWallMs, double confirmationMs, Snapshot rebuild, Snapshot steady, Snapshot flight) {
@@ -235,7 +235,7 @@ public final class Benchmark {
                     }
                     LOGGER.info("Rebuilding {} chunks at {}", chunks, player.position());
                     phase = Phase.REBUILD;
-                    start = BenchmarkCounters.snapshot();
+                    start = BenchmarkCounters.startWindow();
                     started = System.nanoTime();
                     lastChange = started;
                     client.levelExtractor.allChanged();
@@ -248,6 +248,14 @@ public final class Benchmark {
             } else if (burst != null && now - lastChange >= 2 * SECOND) {
                 confirmation = (now - lastChange) / 1e6;
                 LOGGER.info("Rebuilt in {} ms plus {} ms drain confirmation {}", rebuilt / 1e6, confirmation, burst);
+                if (config.rebuildOnly) {
+                    phase = Phase.DONE;
+                    TerrainTimings.close();
+                    var result = new Results(chunks, rebuilt / 1e6, confirmation, burst, null, null);
+                    Files.writeString(directory.resolve("measurements.json"), new Gson().toJson(result));
+                    client.stop();
+                    return;
+                }
                 phase = Phase.STEADY;
                 startWindow(steady);
             }
@@ -331,7 +339,7 @@ public final class Benchmark {
         interval = new Window();
         interval.phase = frames == steady ? "steady" : "flight";
         interval.begin();
-        start = BenchmarkCounters.snapshot();
+        start = BenchmarkCounters.startWindow();
         started = System.nanoTime();
         frames.reset(started);
     }

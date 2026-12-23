@@ -1,5 +1,6 @@
 package dev.luciora.client.material;
 
+import dev.luciora.client.config.LucioraConfig;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -64,7 +65,7 @@ final class AtlasMaterialLut implements AutoCloseable {
             regions.put(sprite, new Rect(x, y, w + 2 * padX, h + 2 * padY));
             grid = gcd(gcd(gcd(grid, x), y), gcd(gcd(w, h), gcd(padX, padY)));
         }
-        step = "gcd".equals(System.getProperty("luciora.materialLut")) ? grid : 1;
+        step = "gcd".equals(LucioraConfig.current().materialLut()) ? grid : 1;
     }
 
     static int gcd(int x, int y) {
@@ -185,6 +186,10 @@ final class AtlasMaterialLut implements AutoCloseable {
         LucioraDiagnostics.info("AtlasMaterialLut " + width + "x" + height + " step=" + step + " bytes=" + bytes + " shared=" + shared);
         return new Atlases(atlas.block(), atlas.normal(), atlas.specular(), atlas.width(), atlas.height(), atlas.mipLevels(),
                 SceneResources.id(texture), width, height);
+    }
+
+    GpuTexture texture() {
+        return texture;
     }
 
     @Override

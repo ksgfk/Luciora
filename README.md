@@ -25,7 +25,7 @@ Linux 使用 `./gradlew`。`runClient` 可以独立运行 Java 提取器。`runC
 
 ### 可选的 Luisa 着色器编译器和 RHI
 
-场景接收器使用 ABI v11。可选渲染后端使用独立的 GPU ABI 75。准备 CMake 3.26+，在 `local.properties` 中设置 `luisaSourceDir`。按 [LuisaCompute 版本锁](native/luisa.lock.json) 和 [RadRay 版本锁](native/radray.lock.json) 恢复两棵干净的工作树，准备好 Luisa 的递归子模块和 RadRay 的本机 SDK。以下示例使用 Windows x64 的默认 clang-cl 工具链。
+场景接收器使用 ABI v11。可选渲染后端使用独立的 GPU ABI 76。准备 CMake 3.26+，在 `local.properties` 中设置 `luisaSourceDir`。按 [LuisaCompute 版本锁](native/luisa.lock.json) 和 [RadRay 版本锁](native/radray.lock.json) 恢复两棵干净的工作树，准备好 Luisa 的递归子模块和 RadRay 的本机 SDK。以下示例使用 Windows x64 的默认 clang-cl 工具链。
 
 ```powershell
 python -B tools/luisa.py install --config Release
@@ -33,13 +33,29 @@ python -B tools/radray.py install --config Release
 python -B tools/radray.py build --config Release
 ```
 
-前两步分别安装本地编译器和 GPU SDK。最后一步消费已安装的包和锁定检出中的运行时源码，并运行四项 CTest。Debug 构建需将三条命令中的配置一起改成 `Debug`。开发时用 JVM 参数 `-Dluciora.rhi=d3d12` 或 `-Dluciora.rhi=vulkan` 选择后端，将 `luciora.rhi.dir` 设为 `build/rhi/windows-x64-clangcl/Release/host/bin` 的绝对路径。
+前两步分别安装本地编译器和 GPU SDK。最后一步消费已安装的包和锁定检出中的运行时源码，并运行五项 CTest。Debug 构建需将三条命令中的配置一起改成 `Debug`。开发时用 JVM 参数 `-Dluciora.rhi=d3d12` 或 `-Dluciora.rhi=vulkan` 选择后端，将 `luciora.rhi.dir` 设为 `build/rhi/windows-x64-clangcl/Release/host/bin` 的绝对路径。
 
 内置输出与地形着色器从 Luisa DSL 生成 XIR，分别发射 DXIL 和 SPIR-V。游戏及模组的 GLSL 先经 shaderc 和 Java 的 SPIR-V 改写，再按后端转换或反射。缓存位于游戏目录的 `.luciora/shader-cache/v8/`。LPC8 容器保存各阶段入口、顶点输入、绑定和推送常量反射。编译时验证字节码，加载时检查容器结构与边界。
 
+## 启动配置
+
+游戏启动时读取一次 `config/luciora.json`。缺省使用下表默认值，非法值单独回退并记录诊断。JVM 系统属性覆盖文件。开发目录参数与测试开关仍由命令行提供。
+
+| 键 | 默认值 | 可选值 | JVM 属性 |
+| --- | --- | --- | --- |
+| backend | mojang | mojang、d3d12、vulkan | luciora.rhi |
+| worldPipeline | luciora:vanilla | luciora:vanilla、luciora:modern | luciora.world.pipeline |
+| managedWorld | true | 布尔，仅自定义后端生效 | luciora.world.managed |
+| materialLut | full | full、gcd | luciora.materialLut |
+| pbrFormat | labpbr | labpbr、oldpbr | luciora.pbr.format |
+| presentationLatency | auto | auto、low、off、reflex、reflex_boost | luciora.presentation.latency |
+| rhiValidation | false | 布尔 | luciora.rhi.validation |
+| singleThread | false | 布尔 | luciora.render.singleThread |
+| backBufferCount | 0 | 0 自动、2、3 | — |
+
 ## 场景契约
 
-[场景 ABI v11](native/include/luciora/bridge.h) 与 [GPU ABI 75](native/rhi/include/luciora/gpu.h) 分别管理场景校验和设备提交。资源 ID 为单调分配的 64 位非零整数，容量在注册后固定。区段更新时核对范围，每帧复查存活。索引重排期间保留顶点与区段 ID，顶点释放时移除对应层。拒帧保留前一成功帧，查询立即反映累计错误。每个世界纪元从空表开始。
+[场景 ABI v11](native/include/luciora/bridge.h) 与 [GPU ABI 76](native/rhi/include/luciora/gpu.h) 分别管理场景校验和设备提交。资源 ID 为单调分配的 64 位非零整数，容量在注册后固定。区段更新时核对范围，每帧复查存活。索引重排期间保留顶点与区段 ID，顶点释放时移除对应层。拒帧保留前一成功帧，查询立即反映累计错误。每个世界纪元从空表开始。
 
 帧、地形、区段、层描述符分别占 472、136、464、136 字节。原版面头携带材质、PBR 标志和四角 AO。SOLID 和 CUTOUT 按 +X、−X、+Y、−Y、+Z、−Z、其他七个方向分桶，半透明层保留原版排序索引。世界结束后提交地形上传，手持域结束后提交场景。
 
@@ -47,15 +63,17 @@ python -B tools/radray.py build --config Release
 | --- | --- |
 | L1 | 保留完整原版缓冲和列表。逐条核对工厂对象、着色器依赖、顶点布局与光栅状态。 |
 | L2 | 首帧及重载首帧先观测。已确认可接管的实体层和裁剪层保留首个有效绘制以取得原绑定。第三方调度注入或未知地形管线会否决省略。 |
-| L3 | 只在进入世界或重载完成时裁决。所有已上传区段进入按层隔离的分页缓冲。构网线程准备暂存数据，渲染线程通过命令带上传，原版回调完成网格发布。可见集和常驻几何稳定后，原版仅遍历透明区段及受管层绑定所需的区段。 |
+| L3 | 进入世界或重载时授予，发现冲突时撤销。所有已上传区段进入按层隔离的分页缓冲。构网线程准备暂存数据，渲染线程通过命令带上传，原版回调完成网格发布。可见集和常驻几何稳定后，原版仅遍历透明区段及受管层绑定所需的区段。 |
 
-运行时使用 `/luciora status` 查看后端、提供器、地形能力掩码、上一帧各绘制域的能力并集、注册耗时、画布与否决证据。完整 Fabric API 的渲染模块会注入 `LevelRenderer`，因此常规安装会保留上传和列表。纯原版配置可只安装模组清单列出的 Fabric API 子模块及其依赖。受管路径需要 `-Dluciora.world.managed=true` 与 Luciora 后端。支持计数间接绘制的设备用 Compute 测试视锥和朝向，按四个距离段写出绘制参数；缺少设备能力时保留 CPU 路径。
+运行时用 `/luciora status` 查看后端、管线、画布、地形提供器、域能力、注册耗时和否决证据。完整 Fabric API 可在构网扩展与只读返回观察器满足字节码契约时进入 L3。调度与缓冲所有权类仍排除全部外部注入。地形核心方法被改写、构网写入未经跟踪或校验不可用时，停用 L3 和 L2。运行中注册不兼容管线会立即阻止后续准备省略，在下一帧前重建原版调度器。支持计数间接绘制的设备用 Compute 测试视锥和朝向，按四个距离段写出绘制参数。缺少设备能力时保留 CPU 路径。
 
 外部地形通过 `ExternalRhiProvider` 提交零驻留区段和完整图集。进入世界图之前确认 PRE_WORLD 上传相位。Sodium 只在 Luciora 后端选择 `VK_INDIRECT`，原始间接绘制直接执行。资源包改写地形 GLSL 后保留 D3D12 绘制基址。可识别的 Fabric 顶点颜色扩展仅在源码摘要一致时允许等价的受管着色器。
 
 `AtlasMaterialLut` 使用 R16_UINT，遍历加权变体和当前状态选中的多部件模型。共享精灵优先采用流体材质，其次是方块默认状态，同级取较小的材质 ID。进世界、资源重载和材质重载均重建查找表。默认逐纹素生成，`-Dluciora.materialLut=gcd` 使用全图尺寸和所有精灵矩形的最大公约数。步长为 1 时自动使用全分辨率。
 
-世界主颜色与深度配对且片元输出、混合状态均可证明兼容时，0A 变体写线性 RGBA16F 和 R8 响应蒙版。`LucioraGpuDevice.jitter` 接收下一帧的亚像素偏移。仅完全匹配主投影资源 ID、偏移和长度的槽位在 0A 提交时重定向。默认偏移为零。变体尚未就绪或主目标出现不兼容绘制时，保留原始命令和 LDR 画布。私有离屏目标维持原有附件及着色器。标准透明 GUI 使用独立的 `UiLayer` 合成，反色等依赖目标颜色的绘制保留在显示转换后的主目标上。主目标回读仍为 4 字节每像素。
+`luciora:vanilla` 保持原版 LDR 目标，跳过画布转换和 UI 分层。两条管线都可复用受管区段、刚体与粒子实例，或保留外部间接批次。RHI 先编译带全局顺序、域与能力的帧快照，再由管线安排剔除、几何、画布和后续原版命令。现代管线可在主绘制前将受管地形与位置已知的刚体写入同组多视角深度目标。
+
+`luciora:modern` 使用线性画布，Tiled OIT 和不兼容绘制会触发整帧 LDR 回退。世界主颜色与深度配对且片元输出、混合状态均可证明兼容时，0A 变体写线性 RGBA16F 和 R8 响应蒙版。`LucioraGpuDevice.jitter` 接收下一帧的亚像素偏移。仅完全匹配主投影资源 ID、偏移和长度的槽位在 0A 提交时重定向。默认偏移为零。变体尚未就绪或主目标出现不兼容绘制时，保留原始命令和 LDR 画布。私有离屏目标维持原有附件及着色器。标准透明 GUI 使用独立的 `UiLayer` 合成，反色等依赖目标颜色的绘制保留在显示转换后的主目标上。主目标回读仍为 4 字节每像素。
 
 ### 材质与覆盖
 
@@ -128,6 +146,8 @@ L3 下，纯净实体管线的无排序标准刚体批次可以跳过 `ModelPart
 
 ## 实机验证
 
+双管线截图、冲突回退和发布包验证见 [Pre-M3 验收记录](doc/history/2026-12-23-pre-m3-foundation-hardening-verification.md)，跑图数据见 [Tideworn 逐场 CSV](doc/history/2026-12-23-pre-m3-foundation-hardening-verification.csv)。
+
 以下命令按顺序运行。仅显式传入 `-Dluciora.harness.scene=true` 时，测试使用 `runs/scene/saves/LucioraSceneProbe` 专用存档。第一次创建，以后原地复用。探针会改变该测试世界的时间、天气、玩家位置和测试方块，运行完自动退出。普通启动不加载探针。Harness 不进入发布包。
 
 ```powershell
@@ -159,18 +179,20 @@ Harness 在原版分配锁内独立查询地形切片，或在外部地形下核
 
 日志记录各阶段的帧统计，截图写到 `runs/scene/screenshots/`。`verifySceneScreenshots` 比较两种透明度设置各 18 对截图。加上 `-Dluciora.harness.pbr=true` 后还会将 `scene-pbr` 截图和同源参考图比较，每种地形来源共 72 对。Sodium 截图使用 `sodium-reference`、`sodium-scene`、`sodium-scene-pbr` 等独立前缀。最后一个场景的比较区域包含盔甲和剑。RGB 通道平均绝对误差达到 3（8 位）时检查失败。动态粒子、掉落物、生物和光照会随时间变化，抽帧比较无法保证所有帧像素完全相同。
 
-用 `python -B tools/scene_gate.py --stage build/rhi/windows-x64-clangcl/Release/host/bin --backend d3d12 --source vanilla --managed --exclusive --name pure-d3d12` 检查 L3。专用配置使用 Loom 缓存中的原版拆分 JAR，去掉附加渲染模块和会触碰调度类的区段观察器，并要求日志确认 L3 锁定。省略 `--exclusive` 可检查完整 Fabric 组合。用 `--lut gcd` 切换实验网格。
+用 `python -B tools/scene_gate.py --stage build/rhi/windows-x64-clangcl/Release/host/bin --backend d3d12 --source vanilla --managed --pipeline modern --name modern-d3d12` 检查完整 Fabric API 的 L3。替换 `--pipeline vanilla`、`--backend vulkan` 或 `--source sodium` 可覆盖其他组合。`--exclusive` 可另外验证精简后的原版类路径。`--lut gcd` 切换实验网格。`--single native --depth 2` 在原版现代管线中进一步要求实录刚体深度。
 
-冲突夹具在同一命令中增加 `--single native --conflict <用例>` 并使用独立的 `--name`。只有 `reload` 需要 `--exclusive`。除 `sodium-source` 使用 `--source sodium` 外，其他用例使用 `--source vanilla`。
+冲突夹具在同一命令中增加 `--single native --conflict <用例>` 并使用独立的 `--name`。使用完整 Fabric API 和现代管线。除 `sodium-source` 使用 `--source sodium` 外，其他用例使用 `--source vanilla`。
 
 | 用例 | 验证内容 |
 | --- | --- |
 | `source`、`sodium-source` | 地形资源包覆写与外部间接批次 |
-| `layout`、`hot`、`hook` | 同步长异义布局、预注册后热切、第三方调度钩子 |
+| `layout`、`hot`、`hook`、`level-hook` | 同步长异义布局、预注册后热切、调度类与地形核心方法注入 |
 | `reload` | 切入资源包时退出 L3 并通过原版重建 |
 | `rtt`、`invert`、`blend` | 私有 R8 读回、高亮 GUI 反色读回、世界中段特殊混合触发整帧 LDR 回退 |
 
-Tideworn 配对可使用 `python -B tools/rhi_audit.py --stage build/rhi/windows-x64-clangcl/Release/host/bin --rounds 1 --source vanilla --exclusive --modes m1-d3d12 m2-d3d12`。仅测 K=4 时使用 `--modes m2-d3d12 --depth 4`。Sodium 组使用 `--source sodium` 并去掉 `--exclusive`。
+用 `python -B tools/rhi_audit.py --stage build/rhi/windows-x64-clangcl/Release/host/bin --rounds 2 --source vanilla --modes vanilla-d3d12 modern-d3d12` 在完整 Fabric API 下正反序配对。额外深度视角使用 `--modes modern-d3d12 --depth 4`。传统旁路对照保留 `m1-d3d12` 与 `m2-d3d12`。
+
+只测地形重建时加 `--rebuild-only`，按下方 Tideworn 预设原地跑图，确认排空后跳过静止和飞行。每轮 `verified.json` 的 `burst` 记录重建墙钟时间 `rebuildWallMs` 和主线程累计上传时间 `uploadMs`。L3 另计暂存分配与复制（`stageReserveNs`、`stageCopyNs`）、发布与消费等待调度锁（`publishWaitNs`、`drainWaitNs`）、驻留写入（`residentWriteNs`）和暂存释放（`stageReleaseNs`）。生产者耗时跨线程累加，不能与主线程耗时相加推算墙钟时间。用 `stagePooled / stageCount` 查看命中率，`stagePoolBytes` 为纪元内已分配的池容量，`stagePeakBytes` 和 `stageLiveBytes` 分别是窗口峰值和结束时尚未归还的数据字节数，`arenaCloses` 统计窗口内共享 Arena 的关闭次数。
 
 ## Tideworn 旁路基准
 
@@ -189,6 +211,8 @@ python -B tools/benchmark.py --rounds 2
 - 结果写入 `build/benchmarks/<运行名>/`。每次运行保存配置、日志、原始计数、两段逐帧 CSV 与进程内存，汇总在 `summary.json`、`summary.csv` 和 `report.md`。用 `--name` 指定新目录名，使用相同代码和配置时可指定原名继续中断的矩阵。可用 `--source sodium --mode luciora-native --rounds 1` 单独排查一个组合。
 
 ## 打包
+
+发布包自提取可用 `python -B tools/scene_gate.py --package build/libs/luciora-<版本>-windows-x86_64.jar --backend d3d12 --pipeline modern --managed --source vanilla --single native --fixture scene-package-check --name package-check`。每次使用全新的 `--fixture`。测试仅通过游戏配置选设备和管线，校验平台包、运行时伴生库、场景接收器和进世界截图。
 
 `packageNativeMod` 将 Release 主库、清单和本仓库 [LICENSE](LICENSE) 打入平台 JAR，并校验文件哈希。若已生成同工具链的 `Release/host/bin/native-manifest.json`，打包还会核对两份版本锁，收录 RHI、Luisa 动态库及许可证。更新 RHI 后应先重建该目录。打包会拒绝 profiler 和诊断对照构建。
 

@@ -211,7 +211,9 @@ public final class ConflictProbe {
                 }
                 case "rtt" -> changed;
                 case "reload" -> changed && status.contains("terrain.fsh") && status.contains(" L1 ");
-                case "hook" -> status.contains("LevelRenderer") && status.contains(" L1 ");
+                case "hook" -> status.contains("SectionRenderDispatcher") && status.contains(" L1 ");
+                case "level-hook" -> status.contains("LevelRenderer.extractSectionDrawGroups")
+                        && status.contains("lucioraHarness$conflict") && status.contains(" L1 ");
                 default -> false;
             };
             if (!ok) {

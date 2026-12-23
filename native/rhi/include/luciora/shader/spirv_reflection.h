@@ -28,7 +28,7 @@ struct Binding {
     uint32_t Set{}, Slot{}, Count{1}, Bytes{};
     std::optional<uint32_t> Attachment{};
     ImageShape Shape{};
-    bool Comparison{}, Writable{};
+    bool Comparison{}, Writable{}, UnsignedImage{};
 };
 struct Vertex {
     uint32_t Location{}, Width{};

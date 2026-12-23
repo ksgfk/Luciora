@@ -171,8 +171,9 @@ final class NativeManifestTest {
             hashes.addProperty(name, NativeManifest.sha256(wrapperBytes));
             Files.write(root.resolve("META-INF/luciora-native-hashes.json"), bytes(hashes));
             Path extracted;
-            try (var payload = NativeLibraryLocator.locate(PLATFORM, "", loader).orElseThrow()) {
+            try (var payload = NativeLibraryLocator.locate(PLATFORM, "", root, loader).orElseThrow()) {
                 extracted = payload.library();
+                assertTrue(extracted.startsWith(root.resolve(".luciora/natives").resolve(PLATFORM.id).toRealPath()));
                 assertArrayEquals(Files.readAllBytes(snapshot.resolve(PLATFORM.library)), Files.readAllBytes(extracted));
             }
             assertFalse(Files.exists(extracted.getParent()));

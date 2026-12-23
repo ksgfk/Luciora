@@ -46,6 +46,14 @@ public final class SceneFrameWriter implements AutoCloseable {
         }
     }
 
+    public int terrainFlags() {
+        return data.get(JAVA_INT, TERRAIN + 128);
+    }
+
+    public int takeoverLevel() {
+        return data.get(JAVA_INT, TERRAIN + 132);
+    }
+
     public void terrainCapabilities(int flags, int level) {
         data.set(JAVA_INT, TERRAIN + 128, flags | atlases.capabilities());
         data.set(JAVA_INT, TERRAIN + 132, level);

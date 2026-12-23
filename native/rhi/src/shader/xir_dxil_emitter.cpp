@@ -101,7 +101,7 @@ Reflection Writer::Declare(const RasterStage& desc) {
                 auto kind = view == lc::Type::custom("TexCubeView") ? K::TextureCube : view == lc::Type::custom("Tex2DArrayView") ? K::Texture2DArray
                                                                                    : view == lc::Type::custom("TexelBufferView")  ? K::TypedBuffer
                                                                                                                                   : K::Texture2D;
-                Textures[b.Slot] = B.add_srv({.name = name, .kind = kind, .comp_type = C::F32, .reg_slot = b.Slot, .reg_space = b.Set, .range_size = b.Count});
+                Textures[b.Slot] = B.add_srv({.name = name, .kind = kind, .comp_type = b.UnsignedImage ? C::U32 : C::F32, .reg_slot = b.Slot, .reg_space = b.Set, .range_size = b.Count});
                 break;
         }
     }

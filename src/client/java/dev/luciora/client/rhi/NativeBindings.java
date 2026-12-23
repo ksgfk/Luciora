@@ -62,7 +62,7 @@ final class NativeBindings {
         setHdrConfig = bind.apply("luciora_gpu_set_hdr_config", signature(2));
         getDisplayStatus = bind.apply("luciora_gpu_get_display_status", signature(2));
         configureWorldRenderer = bind.apply("luciora_gpu_configure_world_renderer", signature(3));
-        setActiveWorldRenderer = bind.apply("luciora_gpu_set_active_world_renderer", signature(2));
+        setActiveWorldRenderer = bind.apply("luciora_gpu_set_active_world_renderer", signature(3));
         destroyMaterial = bind.apply("luciora_gpu_destroy_material", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
         destroyEnvironment = bind.apply("luciora_gpu_destroy_env",
                                         scalar);

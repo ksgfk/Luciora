@@ -125,9 +125,9 @@ bool RasterPassPlan::AddDraw(
     std::span<const radray::byte> bytes,
     luciora_gpu_renderer* owner,
     const StaticGeometryRegistry& geometry,
-    uint64_t instanceBytes) {
+    uint64_t instanceBytes, uint32_t capabilities) {
     auto* draw = FrameArray<ImmediateDraw>(memory, 1).data();
-    if (!draw->Decode(memory, bytes, owner, _targets, _area, geometry, instanceBytes)) return false;
+    if (!draw->Decode(memory, bytes, owner, _targets, _area, geometry, instanceBytes, capabilities)) return false;
     ops.emplace_back(draw);
     return true;
 }
@@ -147,6 +147,8 @@ RasterPassPlan* RasterPassPlan::ContinueDomain(std::pmr::memory_resource& memory
     next->_depth.Clear = false;
     return next;
 }
+
+radray::Rect RasterPassPlan::Area() const noexcept { return _area; }
 
 void RasterPassPlan::Domain(uint32_t domain) {
     constexpr std::string_view kDomainNames[] = {"World.Lit", "World.VFX", "World.UI", "ViewModel.Raster", "Screen.GUI"};

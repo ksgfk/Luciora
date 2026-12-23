@@ -1,5 +1,6 @@
 package dev.luciora.client.mixin.backend;
 
+import dev.luciora.client.config.LucioraConfig;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.renderpearl.api.device.GpuBackend;
@@ -15,7 +16,7 @@ import org.spongepowered.asm.mixin.injection.At;
 abstract class LucioraBackendMixin {
     @WrapOperation(method = "<init>", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/PreferredGraphicsApi;getBackendsToTry()[Lcom/mojang/renderpearl/api/device/GpuBackend;"))
     private GpuBackend[] luciora$backends(PreferredGraphicsApi preference, Operation<GpuBackend[]> original) {
-        String selected = System.getProperty("luciora.rhi", "mojang");
+        String selected = LucioraConfig.current().backend();
         if ("mojang".equals(selected)) {
             return original.call(preference);
         }

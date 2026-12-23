@@ -571,10 +571,10 @@ luciora_status luciora_gpu_configure_world_renderer(luciora_gpu_renderer* render
     });
 }
 
-luciora_status luciora_gpu_set_active_world_renderer(luciora_gpu_renderer* renderer, const char* id) noexcept {
+luciora_status luciora_gpu_set_active_world_renderer(luciora_gpu_renderer* renderer, const char* id, uint32_t* canvas_mode) noexcept {
     return Barrier("luciora_gpu_set_active_world_renderer", [&] {
         if (!Owner(renderer) || !id || !renderer->Frames->Progress.Open()) return false;
-        if (renderer->Renderer->SetActiveWorldRenderer(id)) return true;
+        if (canvas_mode && renderer->Renderer->SetActiveWorldRenderer(id, *canvas_mode)) return true;
         RADRAY_ERR_LOG("Cannot select built-in world renderer {}", id);
         return false;
     });

@@ -168,17 +168,19 @@ def window(path, counters, mode):
     return result
 
 
-def summarize(directory, mode, peak):
+def summarize(directory, mode, peak, rebuild_only=False):
     raw = read_json(directory / 'measurements.json')
     mesh = raw['rebuild']
     if not mesh['workerSections'] or not mesh['workerFaces'] or not mesh['uploadCalls'] or not mesh['workerCpuNs']:
         raise ValueError(f'Incomplete burst counters: {directory}')
-    if raw['steady']['sections'] or not raw['flight']['sections']:
-        raise ValueError(f'Invalid steady/streaming windows: {directory}')
-    return {'memory': peak, 'burst': dict(mesh, chunks=raw['chunks'], rebuildWallMs=raw['rebuildWallMs'],
+    result = {'memory': peak, 'burst': dict(mesh, chunks=raw['chunks'], rebuildWallMs=raw['rebuildWallMs'],
             confirmationMs=raw['confirmationMs'], workerMs=mesh['workerCpuNs'] / 1e6, uploadMs=mesh['uploadNs'] / 1e6,
-            usSection=mesh['workerCpuNs'] / 1000 / mesh['workerSections'], usKFaces=mesh['workerCpuNs'] / mesh['workerFaces']),
-            **{name: window(directory / (name + '.csv'), raw[name], mode) for name in ('steady', 'flight')}}
+            usSection=mesh['workerCpuNs'] / 1000 / mesh['workerSections'], usKFaces=mesh['workerCpuNs'] / mesh['workerFaces'])}
+    if not rebuild_only:
+        if raw['steady']['sections'] or not raw['flight']['sections']:
+            raise ValueError(f'Invalid steady/streaming windows: {directory}')
+        result.update({name: window(directory / (name + '.csv'), raw[name], mode) for name in ('steady', 'flight')})
+    return result
 
 
 def run_one(spec, preset, directory, timeout, trace=False):
@@ -191,7 +193,7 @@ def run_one(spec, preset, directory, timeout, trace=False):
         peak = sample(launch(spec, preset, game, path), game, directory / 'client.log', timeout,
                       directory / 'memory.csv' if trace else None)
     write_json(directory / 'memory.json', peak)
-    result = summarize(directory, preset['mode'], peak)
+    result = summarize(directory, preset['mode'], peak, preset.get('rebuildOnly', False))
     if trace and (directory / 'windows.csv').is_file():
         with (directory / 'memory.csv').open(encoding='utf-8', newline='') as stream:
             samples = list(csv.DictReader(stream))

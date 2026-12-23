@@ -1,5 +1,6 @@
 package dev.luciora.harness.mixin;
 
+import dev.luciora.harness.HarnessMode;
 import com.mojang.blaze3d.pipeline.PipelineCache;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import dev.luciora.harness.DrawAudit;
@@ -23,7 +24,7 @@ abstract class PipelineAuditMixin {
     @Inject(method = "get(Lcom/mojang/blaze3d/pipeline/PipelineCache$Key;)Lcom/mojang/renderpearl/api/pipeline/CompiledRenderPipeline;",
             at = @At("RETURN"), require = 1)
     private void lucioraHarness$resolve(PipelineCache.Key key, CallbackInfoReturnable<CompiledRenderPipeline> result) {
-        if (System.getProperty("luciora.native.dir") != null) {
+        if (HarnessMode.NATIVE) {
             DrawAudit.compiled(key.pipeline(), result.getReturnValue());
         }
     }

@@ -322,12 +322,18 @@ public final class DrawWriter implements AutoCloseable {
         extras.data.set(JAVA_LONG, base + 40, sampler);
     }
 
-    public void wrap(long offset) {
+    public int semanticCapabilities() {
+        return semantic.data.get(JAVA_INT, semantic.used - SEMANTIC_SIZE + 328);
+    }
+
+    public int wrap(long offset) {
         if (offset < 0 || offset >= opaque.used || offset % OPAQUE_SIZE != 0) {
             throw new IllegalArgumentException("Invalid canvas descriptor");
         }
         int mask = opaque.data.get(JAVA_INT, offset + 364);
-        opaque.data.set(JAVA_INT, offset + 388, Capabilities.SAFE_CANVAS_WRAP | (mask == 0 ? 0 : Capabilities.JITTER_REDIRECT));
+        int flags = Capabilities.SAFE_CANVAS_WRAP | (mask == 0 ? 0 : Capabilities.JITTER_REDIRECT);
+        opaque.data.set(JAVA_INT, offset + 388, flags);
+        return flags;
     }
 
     public void endOpaque(int projectionMask) {

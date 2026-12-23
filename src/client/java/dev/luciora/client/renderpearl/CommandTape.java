@@ -1,5 +1,6 @@
 package dev.luciora.client.renderpearl;
 
+import dev.luciora.client.material.PbrAtlases;
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
@@ -76,6 +77,7 @@ public final class CommandTape implements AutoCloseable {
         final ObjectArrayList<NativeBuffer> bufferReferences = new ObjectArrayList<>();
         final ObjectArrayList<LucioraQueryPool> queryReferences = new ObjectArrayList<>();
         final ObjectArrayList<LucioraPipeline> pipelines = new ObjectArrayList<>();
+        final ZeroBaseDraws zeroBase = new ZeroBaseDraws();
         final ObjectArrayList<Runnable> rollbacks = new ObjectArrayList<>();
         NativeRenderer.BatchCallbacks callbacks = new NativeRenderer.BatchCallbacks();
 
@@ -88,7 +90,7 @@ public final class CommandTape implements AutoCloseable {
         }
         boolean fitsIdlePool() {
             long bytes = commands.storage.byteSize() + uploads.storage.byteSize() + queryWrites.storage.byteSize() + instances.storage.byteSize();
-            long slots = (long)capacity(references) + capacity(materials) + capacity(bufferReferences) + capacity(queryReferences) + capacity(pipelines) + capacity(rollbacks);
+            long slots = (long)capacity(references) + capacity(materials) + capacity(bufferReferences) + capacity(queryReferences) + capacity(pipelines) + capacity(rollbacks) + zeroBase.capacity();
             return bytes <= MAX_IDLE_BYTES && slots + callbacks.submitted.size() + callbacks.completed.size() + callbacks.recyclers.size() <= MAX_IDLE_REFERENCES;
         }
         void reset() {
@@ -101,6 +103,7 @@ public final class CommandTape implements AutoCloseable {
             queryReferences.clear();
             bufferReferences.clear();
             pipelines.clear();
+            zeroBase.discard(0);
             rollbacks.clear();
             callbacks.clear();
         }
@@ -511,12 +514,23 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, at + 20, 0);
         return texture;
     }
-    public void world(SceneFrameWriter source, List<GpuBuffer> resources, int depthViews) {
+    private long worldTexture(GpuTexture texture) {
+        if (texture == null) {
+            return 0;
+        }
+        var image = (NativeTexture) texture;
+        image.checkRecordingOwner(renderer);
+        retain(image);
+        return image.handle();
+    }
+
+    public void world(SceneFrameWriter source, List<GpuBuffer> resources, int depthViews,
+                      GpuTexture lightmap, NativeBuffer materials) {
         checkRecording();
         var updates = source.updates();
         var visible = source.visibleIds();
         var removed = source.removedIds();
-        int size = Math.toIntExact((296L + resources.size() * 16L + updates.byteSize()
+        int size = Math.toIntExact((368L + resources.size() * 16L + updates.byteSize()
                 + visible.byteSize() + removed.byteSize() + 7L) & ~7L);
         var entry = storage.commands.append(size);
         entry.set(JAVA_INT, 0, 26);
@@ -529,7 +543,20 @@ public final class CommandTape implements AutoCloseable {
         entry.asSlice(32, 260).copyFrom(source.worldView());
         if (canvas != null) canvas.worldProjection(storage.commands.used - size + 36);
         entry.set(JAVA_INT, 292, depthViews);
-        long offset = 296;
+        entry.set(JAVA_LONG, 296, worldTexture(PbrAtlases.blockTexture()));
+        entry.set(JAVA_LONG, 304, worldTexture(lightmap));
+        entry.set(JAVA_LONG, 312, worldTexture(PbrAtlases.normalTexture()));
+        entry.set(JAVA_LONG, 320, worldTexture(PbrAtlases.specularTexture()));
+        entry.set(JAVA_LONG, 328, worldTexture(PbrAtlases.lutTexture()));
+        retain(materials);
+        entry.set(JAVA_LONG, 336, materials.handle());
+        entry.set(JAVA_INT, 344, source.atlases().lutWidth());
+        entry.set(JAVA_INT, 348, source.atlases().lutHeight());
+        entry.set(JAVA_INT, 352, Math.toIntExact(materials.size() / GpuMaterialTable.STRIDE));
+        entry.set(JAVA_INT, 356, source.terrainFlags());
+        entry.set(JAVA_INT, 360, source.takeoverLevel());
+        entry.set(JAVA_INT, 364, 0);
+        long offset = 368;
         for (int i = 0; i < resources.size(); ++i) {
             var buffer = (NativeBuffer) resources.get(i);
             retain(buffer);
@@ -610,7 +637,9 @@ public final class CommandTape implements AutoCloseable {
     }
 
     void discardDrawGroup(long checkpoint) {
-        storage.commands.used = checkpoint;
+        storage.zeroBase.discard(checkpoint);
+        if (canvas != null) canvas.discardDrawGroup();
+        storage.commands.truncate(checkpoint);
     }
 
     void nextRasterSubpass() {
@@ -730,24 +759,29 @@ public final class CommandTape implements AutoCloseable {
     }
 
     MemorySegment beginDraw(LucioraPipeline pipeline, boolean instanced, int kind, int count, int instances, int first, int firstInstance, int baseVertex,
-                            int x, int y, int width, int height, int bindings, byte[] push, int pushLength) {
+                            int x, int y, int width, int height, int bindings, byte[] push, int pushLength, GpuBufferSlice indirect) {
         checkRecording();
         if (!rasterOpen || pipeline.owner != renderer || pipeline.isClosed())
             throw new IllegalStateException("Invalid draw pipeline");
         if (pushLength < 0 || pushLength > push.length)
             throw new IllegalArgumentException("Invalid push constant length");
         if (WorldScene.MANAGED) {
-            var mark = storage.commands.append(24);
+            var mark = storage.commands.append(32);
             mark.set(JAVA_INT, 0, 27);
-            mark.set(JAVA_INT, 4, 24);
+            mark.set(JAVA_INT, 4, 32);
             mark.set(JAVA_INT, 8, WorldScene.drawDomain());
             int layer = WorldScene.managedTerrain() && kind == 3 ? pipeline.terrainLayer : 0;
             mark.set(JAVA_INT, 12, layer != 0 && pipeline.extendedColor ? layer | 4 : layer);
             mark.set(JAVA_INT, 16, pipeline.atlasRoute);
             mark.set(JAVA_INT, 20, pipeline.lightRoute);
+            mark.set(JAVA_INT, 24, WorldScene.drawCapabilities(instanced, layer != 0));
+            mark.set(JAVA_INT, 28, 0);
         }
         int size = (Math.addExact(64 + Math.multiplyExact(48, bindings), pushLength) + 7) & ~7;
         if (!pipeline.uiBlend) ui = null;
+        if (kind == 3 && indirect != null && pipeline.hasZeroBaseVariant()) {
+            storage.zeroBase.add(pipeline, indirect, storage.commands.position());
+        }
         if (canvas != null) canvas.draw(pipeline, storage.commands.position(), instanced,
                 WorldScene.managedTerrain() && kind == 3 && pipeline.terrainLayer != 0);
         var entry = storage.commands.append(size);
@@ -906,7 +940,11 @@ public final class CommandTape implements AutoCloseable {
         boolean borrow = freeStorage != null;
         NativeRenderer.PendingSubmit result;
         try {
-            result = renderer.enqueueFrame(storage.commands.contents(), storage.uploads.contents(), storage.instances.contents(), surface, measure, borrow, storage.queryWrites.contents());
+            var commands = storage.commands.contents();
+            if (!storage.zeroBase.isEmpty()) {
+                storage.zeroBase.apply(commands);
+            }
+            result = renderer.enqueueFrame(commands, storage.uploads.contents(), storage.instances.contents(), surface, measure, borrow, storage.queryWrites.contents());
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;

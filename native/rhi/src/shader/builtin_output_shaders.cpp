@@ -75,6 +75,14 @@ void Pixel(const Intrinsics& r, bool layers, bool mirror) {
 void AddOutputShaders(std::vector<Builtin>& result, bool d3d) {
     RasterStage vertex{false, {{VertexIndex, 1, Scalar::Unsigned}}, {{Position, 4}}, {}};
     auto vs = CompileStage(vertex, d3d, Screen);
+    RasterStage canvas{true, {{FragCoord, 4}}, {{0, 4}}, {{"SceneColor", Resource::Texture, 2, 0}, {"BlockAtlas", Resource::Texture, 2, 1}, {"Lightmap", Resource::Texture, 2, 2}, {"NormalAtlas", Resource::Texture, 2, 3}, {"SpecularAtlas", Resource::Texture, 2, 4}, {"Materials", Resource::Raw, 2, 5}, {"MaterialLut", Resource::Texture, 2, 6}}};
+    canvas.Resources.back().UnsignedImage = true;
+    auto decode = CompileStage(canvas, d3d, [](const Intrinsics& r) {
+        auto pixel = r.LoadTex2D(0u, lc::cast<int>(r.Input(FragCoord, 0u)), lc::cast<int>(r.Input(FragCoord, 1u)));
+        for (uint32_t k = 0; k < 3; ++k) r.Output(0u, k, Decode(r.Channel(pixel, k)));
+        r.Output(0u, 3u, 1.f);
+    });
+    result.push_back({"luciora:output", "luciora:world_canvas", vs, std::move(decode)});
     for (int pass = 0; pass < 3; pass++) {
         bool layers = pass == 1, mirror = pass == 2;
         RasterStage pixel{true, {{FragCoord, 4}}, {{0, 4}}, {{mirror ? "UiLayer" : "SceneColor", Resource::Texture, 2, 0}}};

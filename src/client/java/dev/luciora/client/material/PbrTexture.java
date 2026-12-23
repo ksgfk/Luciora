@@ -112,6 +112,10 @@ final class PbrTexture implements AutoCloseable {
         }
     }
 
+    GpuTexture texture() {
+        return texture;
+    }
+
     @Override
     public void close() {
         MemoryUtil.memFree(staging);

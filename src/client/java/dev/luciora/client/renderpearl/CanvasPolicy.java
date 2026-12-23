@@ -1,5 +1,6 @@
 package dev.luciora.client.renderpearl;
 
+import dev.luciora.bridge.Capabilities;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
@@ -85,6 +86,13 @@ final class CanvasPolicy {
         }
     }
 
+    void discardDrawGroup() {
+        // A failed group can leave partially recorded patches at offsets the next command will reuse.
+        if (reason == null) {
+            reason = "draw group discarded";
+        }
+    }
+
     void begin(RenderPassDescriptor desc, long offset, boolean tiled) {
         main = false;
         compatible = false;
@@ -144,7 +152,7 @@ final class CanvasPolicy {
     }
 
     void uniform(GpuBufferSlice slot, long address) {
-        if (main && compatible && matches(slot, projection)) {
+        if (reason == null && main && compatible && matches(slot, projection)) {
             matched++;
             if (redirects != null) {
                 redirects.add(address);
@@ -182,7 +190,11 @@ final class CanvasPolicy {
             }
             for (int i = 0; i < draws.size(); ++i) {
                 commands.set(JAVA_LONG, Math.abs(draws.getLong(i)) + 8, handles.getLong(i));
-                WorldScene.wrapped(descriptors.getLong(i));
+                int flags = WorldScene.wrapped(descriptors.getLong(i));
+                if (WorldScene.MANAGED) {
+                    long address = Math.abs(draws.getLong(i)) - 8;
+                    commands.set(JAVA_INT, address, (commands.get(JAVA_INT, address) & ~Capabilities.DRAW_PASSTHROUGH) | flags);
+                }
             }
         }
         WorldScene.canvas(reason, matched);

@@ -26,7 +26,7 @@ bool ImmediateDraw::Decode(
     const RasterPassTargets& targets,
     const radray::Rect& area,
     const StaticGeometryRegistry& geometry,
-    uint64_t instanceBytes) {
+    uint64_t instanceBytes, uint32_t capabilities) {
     wire::Draw draw{};
     if (!wire::ReadRasterHeader(bytes, draw)) return false;
     const auto& scissor = draw.Scissor;
@@ -74,6 +74,8 @@ bool ImmediateDraw::Decode(
             const auto stride = _particle ? sizeof(luciora_particle_instance_desc) : sizeof(luciora_rigid_instance_desc);
             if (!_meshPage || b.Slot != 1 || hasInstances || _firstInstance || !_instances || b.Offset > instanceBytes ||
                 b.Size > instanceBytes - b.Offset || b.Size != uint64_t(_instances) * stride) return false;
+            _batch = FrameArray<InstanceBatch>(memory, 1).data();
+            *_batch = {_meshPage, _meshOffset, _meshBytes, b.Offset, b.Size, _count, _instances, uint32_t(stride), capabilities};
             hasInstances = true;
             r.Kind = 0;
             continue;
@@ -148,6 +150,8 @@ void ImmediateDraw::ReuseBindings(std::span<ImmediateDraw*, 64> table) noexcept 
         original = this;
     }
 }
+
+const InstanceBatch* ImmediateDraw::Instances() const noexcept { return _batch; }
 
 void ImmediateDraw::MeasureInstances(luciora_gpu_frame_metrics& metrics) const noexcept {
     if (_meshPage) {

@@ -1,5 +1,6 @@
 package dev.luciora.client;
 
+import dev.luciora.client.config.LucioraConfig;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -30,7 +31,7 @@ import net.minecraft.client.renderer.state.level.CameraRenderState;
 import org.joml.Matrix4f;
 
 public final class WorldScene {
-    public static final boolean MANAGED = Boolean.getBoolean("luciora.world.managed");
+    public static final boolean MANAGED = LucioraConfig.current().managedWorld();
     private static int[] meshIndices = new int[256];
 
     public static int meshIndices(int mesh) {
@@ -89,8 +90,12 @@ public final class WorldScene {
     private static int capabilities;
     private static boolean report = true;
 
-    public static boolean vanillaTerrain(RenderPipeline pipeline, ShaderSource source) {
-        return Pipelines.vanillaTerrain(pipeline, source);
+    public static boolean usesPackedTerrain() {
+        return !TerrainGate.external();
+    }
+
+    public static boolean supportsZeroBaseTerrain(RenderPipeline pipeline, ShaderSource source) {
+        return usesPackedTerrain() && Pipelines.supportsZeroBaseTerrain(pipeline, source);
     }
 
     public static boolean trusted(RenderPipeline pipeline, ShaderSource source) {
@@ -106,16 +111,35 @@ public final class WorldScene {
         report = true;
     }
 
-    private static String canvas = "0B observation";
+    private static String canvas = "LDR passthrough";
+    private static boolean linearFrame;
+
+    public static void canvasMode(boolean linear) {
+        linearFrame = false;
+        canvas = linear ? "0B observation" : "LDR passthrough";
+    }
+
+    public static boolean linearFrame() {
+        return linearFrame;
+    }
+
+    private static String pipeline() {
+        return RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device ? device.nativeRenderer().worldPipeline() : "mojang";
+    }
 
     public static long opaqueDescriptor() {
         return DrawCapture.opaqueDescriptor();
     }
 
-    public static void wrapped(long draw) {
-        if (draw >= 0) {
-            WRITER.draws().wrap(draw);
+    public static int wrapped(long draw) {
+        return draw >= 0 ? WRITER.draws().wrap(draw) : Capabilities.SAFE_CANVAS_WRAP;
+    }
+
+    public static int drawCapabilities(boolean instanced, boolean terrain) {
+        if (terrain) {
+            return capabilities;
         }
+        return instanced ? WRITER.draws().semanticCapabilities() : Capabilities.DRAW_PASSTHROUGH;
     }
 
     public static void canvas(String reason, int matched) {
@@ -124,6 +148,7 @@ public final class WorldScene {
             LucioraDiagnostics.info("World canvas " + value);
         }
         canvas = value;
+        linearFrame = reason == null;
     }
 
     private static String domain(int id) {
@@ -132,7 +157,7 @@ public final class WorldScene {
 
     public static String status() {
         int level = GpuWorldScene.current() != null ? 3 : MANAGED && TerrainGate.allowElision() && previousLayers != 0 ? 2 : 1;
-        return "backend=" + System.getProperty("luciora.rhi", "RenderPearl") + " terrain=" + TERRAIN.getClass().getSimpleName()
+        return "backend=" + LucioraConfig.current().backend() + " pipeline=" + pipeline() + " terrain=" + TERRAIN.getClass().getSimpleName()
                 + " L" + level + " capabilities=0x" + Integer.toHexString(capabilities)
                 + " lit=" + domain(DrawPolicy.LIT) + " vfx=" + domain(DrawPolicy.VFX)
                 + " ui=" + domain(DrawPolicy.UI) + " hand=" + domain(DrawPolicy.VIEW_MODEL)
@@ -270,14 +295,6 @@ public final class WorldScene {
         view(camera, game.useImprovedTransparency());
         TERRAIN.extract(renderer, WRITER);
         SceneResources.GUARD.extracted();
-        if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
-            device.phase(LucioraGpuDevice.Phase.WORLD);
-            var main = game.mainRenderTarget();
-            device.canvas(main.getColorTexture(), main.getDepthTexture(), worldProjection, MATRICES);
-            if (MANAGED) {
-                device.currentBatch().world(WRITER, SceneResources.TERRAIN_BUFFERS, SceneTelemetry.depthViews());
-            }
-        }
         previousLayers = TerrainGate.allowElision() ? terrainLayers : 0;
         int flags = TerrainGate.external() ? Capabilities.DRAW_PASSTHROUGH
                 : Capabilities.EXACT_PRIMITIVE_MATERIAL | Capabilities.PURE_VOXEL_AO
@@ -289,6 +306,15 @@ public final class WorldScene {
         capabilities = flags | WRITER.atlases().capabilities();
         WRITER.terrainCapabilities(flags, GpuWorldScene.current() != null ? Capabilities.L3_EXCLUSIVE_RESIDENT
                 : MANAGED && previousLayers != 0 ? Capabilities.L2_PREP_ELISION : Capabilities.L1_PER_DRAW);
+        if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
+            device.phase(LucioraGpuDevice.Phase.WORLD);
+            var main = game.mainRenderTarget();
+            device.canvas(main.getColorTexture(), main.getDepthTexture(), worldProjection, MATRICES, game.useImprovedTransparency());
+            if (MANAGED) {
+                device.currentBatch().world(WRITER, SceneResources.TERRAIN_BUFFERS, SceneTelemetry.depthViews(),
+                        game.lightmap().texture(), device.materialTable());
+            }
+        }
         if (report) {
             report = false;
             LucioraDiagnostics.info(status());

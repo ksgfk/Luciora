@@ -74,8 +74,11 @@ public final class Pipelines {
         return null;
     }
 
-    public static synchronized boolean vanillaTerrain(RenderPipeline pipeline, ShaderSource source) {
-        return TERRAIN.containsKey(pipeline) && rejectedSource(pipeline, source, false) == null;
+    public static synchronized boolean supportsZeroBaseTerrain(RenderPipeline pipeline, ShaderSource source) {
+        // This proves the packed vertex addressing contract only. The batch still has to prove each baseVertex.
+        return TERRAIN.containsKey(pipeline) && !pipeline.getVertexFormatBindings().isEmpty()
+                && pipeline.getVertexFormatBinding(0) == DefaultVertexFormat.CHUNK_DATA_INSTANCED
+                && rejectedSource(pipeline, source, true) == null;
     }
 
     public static synchronized boolean trusted(RenderPipeline pipeline, ShaderSource source) {

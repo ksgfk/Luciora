@@ -1,5 +1,6 @@
 package dev.luciora.client;
 
+import net.fabricmc.loader.api.FabricLoader;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -65,7 +66,7 @@ public final class SceneResources {
         }
         initialized = true;
         try {
-            bindings = NativeBindings.load(NativePlatform.current()).orElse(null);
+            bindings = NativeBindings.load(NativePlatform.current(), FabricLoader.getInstance().getGameDir()).orElse(null);
             if (bindings == null) {
                 LucioraDiagnostics.info("Java scene extraction enabled");
                 return;

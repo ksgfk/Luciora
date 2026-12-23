@@ -4,6 +4,7 @@ import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 
 import com.sun.management.ThreadMXBean;
@@ -20,6 +21,19 @@ public final class BenchmarkCounters {
     private static final LongAdder MAIN_CPU = new LongAdder();
     private static final LongAdder WORKERS = new LongAdder();
     private static final LongAdder WORKER_FACES = new LongAdder();
+    private static final LongAdder STAGED = new LongAdder();
+    private static final LongAdder BYTES = new LongAdder();
+    private static final LongAdder POOLED = new LongAdder();
+    private static final LongAdder RESERVE = new LongAdder();
+    private static final LongAdder COPY = new LongAdder();
+    private static final LongAdder PUBLISH_WAIT = new LongAdder();
+    private static final LongAdder RELEASE = new LongAdder();
+    private static final LongAdder CLOSES = new LongAdder();
+    private static final AtomicLong LIVE = new AtomicLong();
+    private static final AtomicLong PEAK = new AtomicLong();
+    private static final AtomicLong POOL = new AtomicLong();
+    static long drainWait;
+    static long residentWrite;
     static long geometryUploads;
     private static long uploadNanos;
     private static long uploads;
@@ -65,6 +79,34 @@ public final class BenchmarkCounters {
         uploads++;
     }
 
+    static void staged(long bytes, long reserveNs, long copyNs, boolean pooled, long poolBytes) {
+        STAGED.increment();
+        BYTES.add(bytes);
+        RESERVE.add(reserveNs);
+        COPY.add(copyNs);
+        if (pooled) {
+            POOLED.increment();
+        }
+        PEAK.accumulateAndGet(LIVE.addAndGet(bytes), Math::max);
+        POOL.accumulateAndGet(poolBytes, Math::max);
+    }
+
+    static void lockWait(boolean drain, long ns) {
+        if (drain) {
+            drainWait += ns;
+        } else {
+            PUBLISH_WAIT.add(ns);
+        }
+    }
+
+    static void released(long bytes, long elapsedNs, boolean closedArena) {
+        LIVE.addAndGet(-bytes);
+        RELEASE.add(elapsedNs);
+        if (closedArena) {
+            CLOSES.increment();
+        }
+    }
+
     static long cpu() {
         return THREADS.getCurrentThreadCpuTime();
     }
@@ -82,12 +124,24 @@ public final class BenchmarkCounters {
     }
 
     record Snapshot(long sections, long faces, long workerSections, long workerFaces, long workerCpuNs, long mainMeshCpuNs,
-                    long uploadNs, long uploadCalls, long gcCount, long gcMs) {
+                    long uploadNs, long uploadCalls, long gcCount, long gcMs,
+                    long stageCount, long stageBytes, long stagePooled, long stageReserveNs, long stageCopyNs,
+                    long publishWaitNs, long drainWaitNs, long residentWriteNs, long stageReleaseNs,
+                    long arenaCloses, long stagePeakBytes, long stagePoolBytes, long stageLiveBytes) {
         Snapshot delta(Snapshot start) {
             return new Snapshot(sections - start.sections, faces - start.faces, workerSections - start.workerSections,
                     workerFaces - start.workerFaces, workerCpuNs - start.workerCpuNs, mainMeshCpuNs - start.mainMeshCpuNs,
-                    uploadNs - start.uploadNs, uploadCalls - start.uploadCalls, gcCount - start.gcCount, gcMs - start.gcMs);
+                    uploadNs - start.uploadNs, uploadCalls - start.uploadCalls, gcCount - start.gcCount, gcMs - start.gcMs,
+                    stageCount - start.stageCount, stageBytes - start.stageBytes, stagePooled - start.stagePooled,
+                    stageReserveNs - start.stageReserveNs, stageCopyNs - start.stageCopyNs, publishWaitNs - start.publishWaitNs,
+                    drainWaitNs - start.drainWaitNs, residentWriteNs - start.residentWriteNs, stageReleaseNs - start.stageReleaseNs,
+                    arenaCloses - start.arenaCloses, stagePeakBytes, stagePoolBytes, stageLiveBytes);
         }
+    }
+
+    static Snapshot startWindow() {
+        PEAK.set(LIVE.get());
+        return snapshot();
     }
 
     static Snapshot snapshot() {
@@ -98,6 +152,7 @@ public final class BenchmarkCounters {
             time += collector.getCollectionTime();
         }
         return new Snapshot(builds(), FACES.sum(), WORKERS.sum(), WORKER_FACES.sum(), WORKER_CPU.sum(), MAIN_CPU.sum(),
-                uploadNanos, uploads, count, time);
+                uploadNanos, uploads, count, time, STAGED.sum(), BYTES.sum(), POOLED.sum(), RESERVE.sum(), COPY.sum(),
+                PUBLISH_WAIT.sum(), drainWait, residentWrite, RELEASE.sum(), CLOSES.sum(), PEAK.get(), POOL.get(), LIVE.get());
     }
 }

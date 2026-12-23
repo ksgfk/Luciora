@@ -1,5 +1,6 @@
 #pragma once
 #include <luciora/world/visible_scene.h>
+#include <luciora/world/world_pipeline.h>
 
 #include <luciora/geometry/static_geometry_registry.h>
 #include <luciora/graph/frame_plan.h>
@@ -30,6 +31,7 @@ class FrameTapePlan {
 public:
     radray::gpu::SwapChainFormat OutputFormat{radray::gpu::SwapChainFormat::BT709_G22_8BIT};
     HdrPresentationParams Presentation{};
+    const WorldPipeline* Pipeline{};
     void Measure(luciora_gpu_frame_metrics& metrics) const;
     bool Replay(
         radray::RDGBuilder& graph,
@@ -89,12 +91,6 @@ protected:
         uint32_t PhysicalIndex{};
     };
 
-    struct Canvas {
-        luciora_gpu_texture* Mirror;
-        luciora_gpu_texture* Depth;
-        RasterPassPlan::LocalColor* Colors;
-        bool Resolve;
-    };
     struct CompositeUi {
         luciora_gpu_texture* Mirror;
         luciora_gpu_texture* Ui;
@@ -110,7 +106,7 @@ protected:
     };
 
     using TapeOp = FrameOp<Clear, Upload, Copy, Blit, Timestamp, WriteBuffer, CopyBuffer, TextureBuffer, RasterPassPlan, TiledRasterPlan,
-                           DataDrivenBlitPass, CompositeUi, Canvas>;
+                           DataDrivenBlitPass, CompositeUi>;
     static void MeasureCommands(std::span<const TapeOp> commands, luciora_gpu_frame_metrics& metrics);
 
     void ReplayTextureBuffer(
@@ -119,7 +115,7 @@ protected:
         const FrameReadbacks& readbacks,
         const TextureBuffer& op);
 
-    WorldRenderer* _world{};
+    CompiledWorldFrame _frame{};
     uint64_t _terrainIndexUpload{};
     std::span<const radray::byte> _instanceUploads;
     std::span<TapeOp> _commands;

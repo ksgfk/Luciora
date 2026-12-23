@@ -88,6 +88,23 @@ public final class NativeSceneSink implements AutoCloseable {
         }
     }
 
+    /** Same 52-byte descriptor in either the tightly packed scene ABI or a padded GPU record. */
+    public static void writeMaterial(MemorySegment data, long base, SurfaceMaterial material) {
+        data.set(JAVA_INT, base, MATERIAL_SIZE);
+        data.set(JAVA_INT, base + 4, material.archetype().ordinal());
+        data.set(JAVA_INT, base + 8, material.translucencyFamily().ordinal());
+        data.set(JAVA_INT, base + 12, material.windMode().ordinal());
+        data.set(JAVA_FLOAT, base + 16, material.roughness());
+        data.set(JAVA_FLOAT, base + 20, material.metallic());
+        data.set(JAVA_FLOAT, base + 24, material.reflectance());
+        data.set(JAVA_FLOAT, base + 28, material.emission());
+        data.set(JAVA_FLOAT, base + 32, material.porosity());
+        data.set(JAVA_FLOAT, base + 36, material.subsurface());
+        data.set(JAVA_FLOAT, base + 40, material.upwardNormalWeight());
+        data.set(JAVA_FLOAT, base + 44, material.windStrength());
+        data.set(JAVA_FLOAT, base + 48, material.reactiveWeight());
+    }
+
     public synchronized void setMaterialTable(List<SurfaceMaterial> materials) {
         int count = materials.size();
         if (count > 65535) {
@@ -97,19 +114,7 @@ public final class NativeSceneSink implements AutoCloseable {
             MemorySegment data = temporary.allocate((long) MATERIAL_SIZE * count, 4);
             long base = 0;
             for (var material : materials) {
-                data.set(JAVA_INT, base, MATERIAL_SIZE);
-                data.set(JAVA_INT, base + 4, material.archetype().ordinal());
-                data.set(JAVA_INT, base + 8, material.translucencyFamily().ordinal());
-                data.set(JAVA_INT, base + 12, material.windMode().ordinal());
-                data.set(JAVA_FLOAT, base + 16, material.roughness());
-                data.set(JAVA_FLOAT, base + 20, material.metallic());
-                data.set(JAVA_FLOAT, base + 24, material.reflectance());
-                data.set(JAVA_FLOAT, base + 28, material.emission());
-                data.set(JAVA_FLOAT, base + 32, material.porosity());
-                data.set(JAVA_FLOAT, base + 36, material.subsurface());
-                data.set(JAVA_FLOAT, base + 40, material.upwardNormalWeight());
-                data.set(JAVA_FLOAT, base + 44, material.windStrength());
-                data.set(JAVA_FLOAT, base + 48, material.reactiveWeight());
+                writeMaterial(data, base, material);
                 base += MATERIAL_SIZE;
             }
             check((int) bindings.setMaterialTable.invokeExact(live(), data, count));

@@ -18,6 +18,7 @@ class RasterPassPlan final {
 public:
     RasterPassPlan* ContinueDomain(std::pmr::memory_resource& memory, uint32_t domain) const;
     void Domain(uint32_t domain);
+    radray::Rect Area() const noexcept;
     bool AddManaged(std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, WorldRenderer& world, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner);
     struct LocalColor {
         radray::gpu::TextureDescriptor Descriptor;
@@ -45,7 +46,7 @@ public:
         std::span<const radray::byte> bytes,
         luciora_gpu_renderer* owner,
         const StaticGeometryRegistry& geometry,
-        uint64_t instanceBytes);
+        uint64_t instanceBytes, uint32_t capabilities);
     void Measure(luciora_gpu_frame_metrics& metrics) const;
     void WriteTimestamp(std::pmr::vector<RasterOp>& ops, uint32_t physicalIndex);
     void Finish(std::pmr::memory_resource& memory, const std::pmr::vector<RasterOp>& ops);
