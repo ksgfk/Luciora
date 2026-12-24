@@ -12,11 +12,22 @@ import dev.luciora.diagnostics.SceneTelemetry;
 
 /** One reusable, synchronous ABI packet. All offsets are bytes in luciora/bridge.h. */
 public final class SceneFrameWriter implements AutoCloseable {
-    static final int FRAME_SIZE = 472;
+    static final int FRAME_SIZE = 488;
     static final int VIEW_SIZE = 260;
     static final int TERRAIN_SIZE = 136;
     static final int SECTION_SIZE = 464;
     static final int LAYER_SIZE = 136;
+    public static final int EXTENSION_SIZE = 24;
+    public static final int ENVIRONMENT_SIZE = 288;
+    public static final int EXT_ENVIRONMENT = 1;
+    public static final int DIM_HAS_SKYLIGHT = 1;
+    public static final int DIM_OVERWORLD = 1 << 1;
+    public static final int DIM_NETHER = 1 << 2;
+    public static final int DIM_END = 1 << 3;
+    public static final int MEDIUM_AIR = 0;
+    public static final int MEDIUM_WATER = 1;
+    public static final int MEDIUM_LAVA = 2;
+    public static final int MEDIUM_POWDER_SNOW = 3;
     private static final int TERRAIN = FRAME_SIZE;
     private static final int SECTIONS = TERRAIN + TERRAIN_SIZE;
 
@@ -27,6 +38,9 @@ public final class SceneFrameWriter implements AutoCloseable {
     private int count;
     private int upserts;
     private long visible;
+    private long extOffset;
+    private long envOffset;
+    private boolean hasEnvironment;
     private long frame;
     private long faceCount;
     private long section;
@@ -69,12 +83,15 @@ public final class SceneFrameWriter implements AutoCloseable {
         }
         visible = SECTIONS + (long) maxSections * SECTION_SIZE;
         long removals = visible + maxSections * 4L;
-        reserve(removals + removedCount * 4L);
+        extOffset = (removals + removedCount * 4L + 7L) & ~7L;
+        envOffset = extOffset + EXTENSION_SIZE;
+        reserve(envOffset + ENVIRONMENT_SIZE);
         atlases = atlas;
         draws.reset();
         capacity = maxSections;
         count = 0;
         upserts = 0;
+        hasEnvironment = false;
         frame = frameIndex;
         faceCount = 0;
         section = 0;
@@ -135,6 +152,43 @@ public final class SceneFrameWriter implements AutoCloseable {
         MemorySegment.copy(fog, 0, data, JAVA_FLOAT, 252, 8);
         data.set(JAVA_FLOAT, 284, partialTick);
         data.set(JAVA_INT, 288, improvedTransparency ? 1 : 0);
+    }
+
+    public void environment(int dimensionFlags, float[] sunDir, float[] moonDir, float[] skyBaseColor,
+                            float celestialAngle, long dayTime, float rainLevel, float thunderLevel,
+                            int cameraMedium, float[] unjitteredProjection, float[] prevUnjitteredProjection,
+                            float[] prevViewRotation, float[] prevCameraDelta, float[] jitterNdc,
+                            boolean hasTemporalHistory) {
+        data.asSlice(envOffset, ENVIRONMENT_SIZE).fill((byte) 0);
+        data.set(JAVA_INT, envOffset, ENVIRONMENT_SIZE);
+        data.set(JAVA_INT, envOffset + 4, dimensionFlags);
+        MemorySegment.copy(sunDir, 0, data, JAVA_FLOAT, envOffset + 8, 3);
+        MemorySegment.copy(moonDir, 0, data, JAVA_FLOAT, envOffset + 20, 3);
+        MemorySegment.copy(skyBaseColor, 0, data, JAVA_FLOAT, envOffset + 32, 3);
+        data.set(JAVA_FLOAT, envOffset + 44, celestialAngle);
+        data.set(JAVA_LONG, envOffset + 48, dayTime);
+        data.set(JAVA_FLOAT, envOffset + 56, rainLevel);
+        data.set(JAVA_FLOAT, envOffset + 60, thunderLevel);
+        data.set(JAVA_INT, envOffset + 64, cameraMedium);
+        MemorySegment.copy(unjitteredProjection, 0, data, JAVA_FLOAT, envOffset + 68, 16);
+        MemorySegment.copy(prevUnjitteredProjection, 0, data, JAVA_FLOAT, envOffset + 132, 16);
+        MemorySegment.copy(prevViewRotation, 0, data, JAVA_FLOAT, envOffset + 196, 16);
+        MemorySegment.copy(prevCameraDelta, 0, data, JAVA_FLOAT, envOffset + 260, 3);
+        MemorySegment.copy(jitterNdc, 0, data, JAVA_FLOAT, envOffset + 272, 2);
+        data.set(JAVA_INT, envOffset + 280, hasTemporalHistory ? 1 : 0);
+        data.set(JAVA_INT, envOffset + 284, 0);
+        data.set(JAVA_INT, extOffset, EXT_ENVIRONMENT);
+        data.set(JAVA_INT, extOffset + 4, 0);
+        data.set(ADDRESS, extOffset + 8, data.asSlice(envOffset, ENVIRONMENT_SIZE));
+        data.set(JAVA_LONG, extOffset + 16, ENVIRONMENT_SIZE);
+        data.set(ADDRESS, 472, data.asSlice(extOffset, EXTENSION_SIZE));
+        data.set(JAVA_INT, 480, 1);
+        data.set(JAVA_INT, 484, 0);
+        hasEnvironment = true;
+    }
+
+    public MemorySegment environmentSegment() {
+        return hasEnvironment ? data.asSlice(envOffset, ENVIRONMENT_SIZE) : MemorySegment.NULL;
     }
 
     public long frame() {

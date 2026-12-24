@@ -88,7 +88,9 @@ private:
     std::optional<radray::gpu::DisplayDescriptor> _display;
     std::optional<radray::gpu::SwapChainFormat> _appliedFormat;
     luciora_gpu_hdr_mode _lastMode{LUCIORA_GPU_HDR_MODE_OFF};
-    const WorldPipeline* _worldPipeline{WorldPipeline::Find("luciora:vanilla")};
+    WorldPipeline* EnsurePipeline(std::string_view id);
+    radray::map<radray::string, radray::unique_ptr<WorldPipeline>, std::less<>> _worldPipelines;
+    WorldPipeline* _worldPipeline{};
     bool _worldHdr{};
     bool _revalidate{true};
     bool _poisoned{};

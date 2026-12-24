@@ -5,7 +5,10 @@ import java.nio.file.FileAlreadyExistsException;
 
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
+import com.mojang.blaze3d.systems.RenderSystem;
+import dev.luciora.client.config.PipelineConfigs;
 import dev.luciora.client.material.MaterialTable;
+import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.diagnostics.SceneTelemetry;
 import dev.luciora.client.material.MaterialTemplates;
 import net.fabricmc.api.ClientModInitializer;
@@ -35,10 +38,44 @@ public final class LucioraClientMod implements ClientModInitializer {
                         context.getSource().sendFeedback(Component.literal(WorldScene.status()));
                         return 1;
                     }))
+                    .then(ClientCommands.literal("pipeline")
+                        .then(ClientCommands.literal("reload").executes(context -> reloadPipelines(context.getSource())))
+                        .then(ClientCommands.literal("config")
+                            .then(ClientCommands.argument("json", StringArgumentType.greedyString())
+                                .executes(context -> configurePipeline(context.getSource(), StringArgumentType.getString(context, "json"))))))
                     .then(ClientCommands.literal("materials")
                     .then(ClientCommands.literal("reload").executes(context -> reload(context.getSource())))
                     .then(ClientCommands.literal("export").then(namespace))));
         });
+    }
+
+    private static int reloadPipelines(FabricClientCommandSource source) {
+        if (!(RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device)) {
+            source.sendError(Component.literal("Luciora GPU device is not active"));
+            return 0;
+        }
+        try {
+            device.reloadPipelineConfigs();
+            source.sendFeedback(Component.literal("Reloaded " + PipelineConfigs.FILE_NAME + " for " + device.worldPipeline()));
+            return 1;
+        } catch (IOException | RuntimeException failure) {
+            source.sendError(Component.literal("Pipeline config reload failed: " + failure.getMessage()));
+            return 0;
+        }
+    }
+
+    private static int configurePipeline(FabricClientCommandSource source, String json) {
+        if (!(RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device)) {
+            source.sendError(Component.literal("Luciora GPU device is not active"));
+            return 0;
+        }
+        String id = device.worldPipeline();
+        if (device.configureWorldPipeline(id, json, true)) {
+            source.sendFeedback(Component.literal("Configured pipeline " + id));
+            return 1;
+        }
+        source.sendError(Component.literal("Rejected pipeline configuration for " + id));
+        return 0;
     }
 
     private static int reload(FabricClientCommandSource source) {

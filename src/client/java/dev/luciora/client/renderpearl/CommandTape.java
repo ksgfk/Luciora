@@ -550,36 +550,54 @@ public final class CommandTape implements AutoCloseable {
         var updates = source.updates();
         var visible = source.visibleIds();
         var removed = source.removedIds();
-        int size = Math.toIntExact((384L + resources.size() * 16L + updates.byteSize()
-                + visible.byteSize() + removed.byteSize() + 7L) & ~7L);
+        var env = source.environmentSegment();
+        boolean hasEnv = env.byteSize() > 0;
+        // Envelope(40) + CoreView(8 + 336) + ResourceTable(8 + 16*N) + SectionDelta(8 + 16 + aligned(u+v+r)) + optional Environment(8 + 288)
+        long corePayload = 336L; // luciora_world_view_desc(260) + pad(4) + WorldFrameContext(72)
+        long resPayload = resources.size() * 16L;
+        long deltaPayload = 16L + updates.byteSize() + visible.byteSize() + removed.byteSize();
+        long deltaAligned = (deltaPayload + 7L) & ~7L;
+        long envChunk = hasEnv ? (8L + ((env.byteSize() + 7L) & ~7L)) : 0L;
+        int chunkCount = hasEnv ? 4 : 3;
+        int size = Math.toIntExact(40L + 8L + corePayload + 8L + resPayload + 8L + deltaAligned + envChunk);
+        long startPos = storage.commands.position();
         var entry = storage.commands.append(size);
         entry.set(JAVA_INT, 0, 26);
         entry.set(JAVA_INT, 4, size);
         entry.set(JAVA_LONG, 8, source.epoch());
-        entry.set(JAVA_INT, 16, resources.size());
-        entry.set(JAVA_INT, 20, Math.toIntExact(updates.byteSize()));
-        entry.set(JAVA_INT, 24, Math.toIntExact(visible.byteSize()));
-        entry.set(JAVA_INT, 28, Math.toIntExact(removed.byteSize()));
-        entry.asSlice(32, 260).copyFrom(source.worldView());
-        if (canvas != null) canvas.worldProjection(storage.commands.used - size + 36);
         // GameRenderer writes the same texture filtering choice into Globals.UseRgss for this frame.
-        entry.set(JAVA_INT, 292, depthViews | (rgss ? 256 : 0) | (ordered ? 512 : 0));
-        entry.set(JAVA_LONG, 296, worldTexture(PbrAtlases.blockTexture()));
-        entry.set(JAVA_LONG, 304, worldTexture(lightmap));
-        entry.set(JAVA_LONG, 312, worldTexture(PbrAtlases.normalTexture()));
-        entry.set(JAVA_LONG, 320, worldTexture(PbrAtlases.specularTexture()));
-        entry.set(JAVA_LONG, 328, worldTexture(PbrAtlases.lutTexture()));
+        entry.set(JAVA_INT, 16, depthViews | (rgss ? 256 : 0) | (ordered ? 512 : 0));
+        entry.set(JAVA_INT, 20, chunkCount);
+        entry.set(JAVA_LONG, 24, now);
+        entry.set(JAVA_LONG, 32, fade);
+
+        long offset = 40;
+        // Tag 1: CoreView
+        entry.set(JAVA_INT, offset, 1);
+        entry.set(JAVA_INT, offset + 4, Math.toIntExact(corePayload));
+        offset += 8;
+        entry.asSlice(offset, 260).copyFrom(source.worldView());
+        if (canvas != null) canvas.worldProjection(startPos + offset + 4);
+        entry.set(JAVA_INT, offset + 260, 0);
+        entry.set(JAVA_LONG, offset + 264, worldTexture(PbrAtlases.blockTexture()));
+        entry.set(JAVA_LONG, offset + 272, worldTexture(lightmap));
+        entry.set(JAVA_LONG, offset + 280, worldTexture(PbrAtlases.normalTexture()));
+        entry.set(JAVA_LONG, offset + 288, worldTexture(PbrAtlases.specularTexture()));
+        entry.set(JAVA_LONG, offset + 296, worldTexture(PbrAtlases.lutTexture()));
         retain(materials);
-        entry.set(JAVA_LONG, 336, materials.handle());
-        entry.set(JAVA_INT, 344, source.atlases().lutWidth());
-        entry.set(JAVA_INT, 348, source.atlases().lutHeight());
-        entry.set(JAVA_INT, 352, Math.toIntExact(materials.size() / GpuMaterialTable.STRIDE));
-        entry.set(JAVA_INT, 356, source.terrainFlags());
-        entry.set(JAVA_INT, 360, source.takeoverLevel());
-        entry.set(JAVA_INT, 364, 0);
-        entry.set(JAVA_LONG, 368, now);
-        entry.set(JAVA_LONG, 376, fade);
-        long offset = 384;
+        entry.set(JAVA_LONG, offset + 304, materials.handle());
+        entry.set(JAVA_INT, offset + 312, source.atlases().lutWidth());
+        entry.set(JAVA_INT, offset + 316, source.atlases().lutHeight());
+        entry.set(JAVA_INT, offset + 320, Math.toIntExact(materials.size() / GpuMaterialTable.STRIDE));
+        entry.set(JAVA_INT, offset + 324, source.terrainFlags());
+        entry.set(JAVA_INT, offset + 328, source.takeoverLevel());
+        entry.set(JAVA_INT, offset + 332, 0);
+        offset += corePayload;
+
+        // Tag 2: ResourceTable
+        entry.set(JAVA_INT, offset, 2);
+        entry.set(JAVA_INT, offset + 4, Math.toIntExact(resPayload));
+        offset += 8;
         for (int i = 0; i < resources.size(); ++i) {
             var buffer = (NativeBuffer) resources.get(i);
             retain(buffer);
@@ -587,10 +605,30 @@ public final class CommandTape implements AutoCloseable {
             entry.set(JAVA_LONG, offset + 8, buffer.handle());
             offset += 16;
         }
-        entry.asSlice(offset, updates.byteSize()).copyFrom(updates);
-        offset += updates.byteSize();
-        entry.asSlice(offset, visible.byteSize()).copyFrom(visible);
-        entry.asSlice(offset + visible.byteSize(), removed.byteSize()).copyFrom(removed);
+
+        // Tag 3: SectionDelta
+        entry.set(JAVA_INT, offset, 3);
+        entry.set(JAVA_INT, offset + 4, Math.toIntExact(deltaPayload));
+        offset += 8;
+        entry.set(JAVA_INT, offset, Math.toIntExact(updates.byteSize()));
+        entry.set(JAVA_INT, offset + 4, Math.toIntExact(visible.byteSize()));
+        entry.set(JAVA_INT, offset + 8, Math.toIntExact(removed.byteSize()));
+        entry.set(JAVA_INT, offset + 12, 0);
+        entry.asSlice(offset + 16, updates.byteSize()).copyFrom(updates);
+        entry.asSlice(offset + 16 + updates.byteSize(), visible.byteSize()).copyFrom(visible);
+        entry.asSlice(offset + 16 + updates.byteSize() + visible.byteSize(), removed.byteSize()).copyFrom(removed);
+        if (deltaAligned > deltaPayload) {
+            entry.asSlice(offset + deltaPayload, deltaAligned - deltaPayload).fill((byte) 0);
+        }
+        offset += deltaAligned;
+
+        // Tag 4: Environment (optional)
+        if (hasEnv) {
+            entry.set(JAVA_INT, offset, 4);
+            entry.set(JAVA_INT, offset + 4, Math.toIntExact(env.byteSize()));
+            offset += 8;
+            entry.asSlice(offset, env.byteSize()).copyFrom(env);
+        }
         managedWorld = true;
         managedLayers = 0;
     }
@@ -788,28 +826,38 @@ public final class CommandTape implements AutoCloseable {
             throw new IllegalStateException("Invalid draw pipeline");
         if (pushLength < 0 || pushLength > push.length)
             throw new IllegalArgumentException("Invalid push constant length");
+        long capOffset = -1;
         if (WorldScene.MANAGED) {
-            var mark = storage.commands.append(48);
-            mark.set(JAVA_INT, 0, 27);
-            mark.set(JAVA_INT, 4, 48);
-            mark.set(JAVA_INT, 8, WorldScene.drawDomain());
+            long markStart = storage.commands.position();
             int layer = pipeline.managedLayer(kind);
+            int semanticKind = layer != 0 ? 4
+                    : instanced ? ("entity".equals(pipeline.instancedMode) ? 1 : 2)
+                    : WorldScene.externalTerrain(kind) ? 3 : 0;
+            var mark = storage.commands.append(64);
+            mark.set(JAVA_INT, 0, 27);
+            mark.set(JAVA_INT, 4, 64);
+            mark.set(JAVA_INT, 8, WorldScene.drawDomain());
             mark.set(JAVA_INT, 12, layer != 0 && pipeline.extendedColor ? layer | 4 : layer);
             mark.set(JAVA_INT, 16, pipeline.atlasRoute);
             mark.set(JAVA_INT, 20, pipeline.lightRoute);
             mark.set(JAVA_INT, 24, WorldScene.drawCapabilities(instanced, layer != 0));
-            mark.set(JAVA_INT, 28, 0);
+            mark.set(JAVA_INT, 28, semanticKind | (pipeline.alphaMode << 8));
             mark.set(JAVA_INT, 32, pipeline.skyRoute);
             mark.set(JAVA_INT, 36, pipeline.cloudsRoute);
             mark.set(JAVA_INT, 40, pipeline.cloudsDepthRoute);
             mark.set(JAVA_INT, 44, pipeline.waterRoute);
+            mark.set(JAVA_FLOAT, 48, pipeline.alphaCutoff);
+            mark.set(JAVA_INT, 52, pipeline.overlayRoute);
+            mark.set(JAVA_INT, 56, 0);
+            mark.set(JAVA_INT, 60, 0);
+            capOffset = markStart + 24;
         }
         int size = (Math.addExact(64 + Math.multiplyExact(48, bindings), pushLength) + 7) & ~7;
         if (!pipeline.uiBlend) ui = null;
         if (kind == 3 && indirect != null && pipeline.hasZeroBaseVariant()) {
             storage.zeroBase.add(pipeline, indirect, storage.commands.position());
         }
-        if (canvas != null) canvas.draw(pipeline, storage.commands.position(), instanced,
+        if (canvas != null) canvas.draw(pipeline, storage.commands.position(), capOffset, instanced,
                 pipeline.managedLayer(kind) != 0);
         var entry = storage.commands.append(size);
         retain(pipeline);

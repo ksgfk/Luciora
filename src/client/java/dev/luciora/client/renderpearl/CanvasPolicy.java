@@ -25,6 +25,7 @@ final class CanvasPolicy {
     private final LongArrayList passes = new LongArrayList();
     private final ArrayList<LucioraPipeline> pipelines = new ArrayList<>();
     private final LongArrayList draws = new LongArrayList();
+    private final LongArrayList capOffsets = new LongArrayList();
     private final LongArrayList handles = new LongArrayList();
     private final LongArrayList descriptors = new LongArrayList();
     private boolean main;
@@ -132,7 +133,7 @@ final class CanvasPolicy {
         }
     }
 
-    void draw(LucioraPipeline pipeline, long offset, boolean instanced, boolean managed) {
+    void draw(LucioraPipeline pipeline, long offset, long capOffset, boolean instanced, boolean managed) {
         if (!main || reason != null) {
             return;
         }
@@ -147,6 +148,7 @@ final class CanvasPolicy {
             }
             pipelines.add(pipeline);
             draws.add(instanced ? -offset : offset);
+            capOffsets.add(capOffset);
             descriptors.add(WorldScene.opaqueDescriptor());
         }
     }
@@ -175,28 +177,32 @@ final class CanvasPolicy {
             }
         }
         if (reason == null) {
-            if (redirects != null) {
-                for (int i = 0; i < redirects.size(); i++) {
-                    long address = redirects.getLong(i);
-                    commands.set(JAVA_LONG, address, shiftedBuffer);
-                    commands.set(JAVA_LONG, address + 8, 0);
-                }
-                if (worldProjection >= 0) {
-                    commands.asSlice(worldProjection, 64).copyFrom(MemorySegment.ofArray(shiftedMatrix));
-                }
-            }
-            for (int i = 0; i < passes.size(); ++i) {
-                commands.set(JAVA_INT, passes.getLong(i), 28);
-            }
-            for (int i = 0; i < draws.size(); ++i) {
-                commands.set(JAVA_LONG, Math.abs(draws.getLong(i)) + 8, handles.getLong(i));
-                int flags = WorldScene.wrapped(descriptors.getLong(i));
-                if (WorldScene.MANAGED) {
-                    long address = Math.abs(draws.getLong(i)) - 8;
-                    commands.set(JAVA_INT, address, (commands.get(JAVA_INT, address) & ~Capabilities.DRAW_PASSTHROUGH) | flags);
-                }
-            }
+            applyPatches(commands);
         }
         WorldScene.canvas(reason, matched);
+    }
+
+    void applyPatches(MemorySegment commands) {
+        if (redirects != null) {
+            for (int i = 0; i < redirects.size(); i++) {
+                long address = redirects.getLong(i);
+                commands.set(JAVA_LONG, address, shiftedBuffer);
+                commands.set(JAVA_LONG, address + 8, 0);
+            }
+            if (worldProjection >= 0) {
+                commands.asSlice(worldProjection, 64).copyFrom(MemorySegment.ofArray(shiftedMatrix));
+            }
+        }
+        for (int i = 0; i < passes.size(); ++i) {
+            commands.set(JAVA_INT, passes.getLong(i), 28);
+        }
+        for (int i = 0; i < draws.size(); ++i) {
+            commands.set(JAVA_LONG, Math.abs(draws.getLong(i)) + 8, handles.getLong(i));
+            int flags = WorldScene.wrapped(descriptors.getLong(i));
+            long capOffset = capOffsets.getLong(i);
+            if (WorldScene.MANAGED && capOffset >= 0) {
+                commands.set(JAVA_INT, capOffset, (commands.get(JAVA_INT, capOffset) & ~Capabilities.DRAW_PASSTHROUGH) | flags);
+            }
+        }
     }
 }

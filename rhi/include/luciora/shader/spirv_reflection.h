@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <cstddef>
 #include <tuple>
@@ -29,6 +30,8 @@ struct Binding {
     std::optional<uint32_t> Attachment{};
     ImageShape Shape{};
     bool Comparison{}, Writable{}, UnsignedImage{};
+    Scalar Component{Scalar::Float};
+    uint32_t ElementStride{};
 };
 struct Vertex {
     uint32_t Location{}, Width{};
@@ -40,6 +43,7 @@ struct Reflection {
     std::map<uint32_t, Binding> Bindings;
     std::vector<Vertex> Vertices;
     bool Compute{};
+    std::array<uint32_t, 3> BlockSize{1, 1, 1};
 };
 using Words = std::span<const uint32_t>;
 struct Instruction {

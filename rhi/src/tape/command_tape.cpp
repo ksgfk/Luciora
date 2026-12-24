@@ -386,6 +386,9 @@ bool TapeCompiler::Compile(
                 *area = wire.Area;
                 hasViewport = true;
                 rasterOps.emplace_back(area);
+                if (phase == 1 && raster->IsClaimed()) {
+                    nodes.push_back({.Pass = raster, .CommandIndex = ops.size(), .ClaimedCanvas = true, .HasViewport = true, .Viewport = wire.Area});
+                }
                 break;
             }
             case Opcode::UploadTexture: {
@@ -459,10 +462,15 @@ bool TapeCompiler::Compile(
                 if (declared.reserved || declared.pool != wire.Pool || declared.slot != wire.Slot) return false;
                 auto* pool = ResolveHandle(owner, wire.Pool);
                 if (!pool || wire.Slot >= pool->Storage->Slots.size()) return false;
-                if (raster)
-                    raster->WriteTimestamp(rasterOps, uint32_t(timestampTargets.size()));
-                else
-                    append(Timestamp{uint32_t(timestampTargets.size())});
+                const uint32_t physicalIndex = uint32_t(timestampTargets.size());
+                if (raster) {
+                    raster->WriteTimestamp(rasterOps, physicalIndex);
+                    if (phase == 1 && raster->IsClaimed()) {
+                        nodes.push_back({.Pass = raster, .CommandIndex = ops.size(), .ClaimedCanvas = true, .TimestampIndex = physicalIndex});
+                    }
+                } else {
+                    append(Timestamp{physicalIndex});
+                }
                 timestampTargets.push_back({pool->Storage, wire.Slot});
                 break;
             }
@@ -550,7 +558,7 @@ bool TapeCompiler::Compile(
                 } marker{};
                 if (!Read(bytes, marker) || marker.Reserved || marker.Phase > 2) return false;
                 if (phase == 1) {
-                    if (canvas.Colors && marker.Phase != 2) return false;
+                    if (canvas.Claimable && marker.Phase != 2) return false;
                     _frame.End = ops.size();
                 }
                 if (marker.Phase == 1) {
@@ -571,7 +579,10 @@ bool TapeCompiler::Compile(
                 }
                 break;
             case Opcode::Domain:
-                if (!raster || !Read(bytes, mark) || mark.Domain > 4 || mark.Reserved || (mark.Capabilities & ~4095u) || mark.Layer == 4 || mark.Layer > 7) return false;
+                if (!raster || !Read(bytes, mark) || mark.Domain > 4 || mark.Reserved0 || mark.Reserved1 ||
+                    (mark.Capabilities & ~4095u) || mark.Layer == 4 || mark.Layer > 7 ||
+                    (mark.Semantic >> 16) != 0 || mark.Kind() > SemanticKind::ManagedTerrain ||
+                    mark.AlphaMode() > 2 || !std::isfinite(mark.AlphaCutoff)) return false;
                 if (!tiled && !rasterOps.empty() && !hasViewport) {
                     if (auto* next = raster->ContinueDomain(memory, mark.Domain, mark.Layer != 0)) {
                         raster->Finish(memory, rasterOps);
@@ -615,7 +626,9 @@ bool TapeCompiler::Compile(
                         }
                     }
                     _frame.DomainCapabilities[mark.Domain] |= flags;
-                    nodes.push_back({mark.Domain, flags, raster, managed, draw, linear, phase == 2});
+                    nodes.push_back({mark.Domain, flags, raster, managed, draw, ops.size(),
+                                     mark.Kind(), uint8_t(mark.AlphaMode()), uint8_t(managed ? (mark.Layer & 3u) : 0u),
+                                     linear, phase == 2, raster->IsClaimed(), mark.AlphaCutoff});
                 }
                 mark = {};
                 break;
@@ -655,22 +668,21 @@ bool TapeCompiler::Compile(
                 if (!ResolveHandle(owner, mirror) || !ResolveHandle(owner, depth) || mirror == depth ||
                     !(mirror->Flags & LUCIORA_GPU_TEXTURE_ATTACHMENT) || mirror->Desc.MipLevels != 1 ||
                     mirror->Desc.ArrayLayers != 1 || mirror->Desc.Format != radray::gpu::TextureFormat::RGBA8_UNORM) return false;
-                if (!canvas.Colors) {
-                    flushClears();
-                    auto colors = FrameArray<RasterPassPlan::LocalColor>(memory, 2);
-                    for (auto& color : colors) {
-                        color.Descriptor = {.Dim = radray::gpu::TextureDimension::Dim2D, .Width = mirror->Desc.Width, .Height = mirror->Desc.Height, .DepthOrArraySize = 1, .MipLevels = 1, .SampleCount = 1};
-                        color.Descriptor.Usage = radray::gpu::TextureUse::RenderTarget | radray::gpu::TextureUse::Resource;
-                    }
-                    colors[0].Descriptor.Format = radray::gpu::TextureFormat::RGBA16_FLOAT;
-                    colors[1].Descriptor.Format = radray::gpu::TextureFormat::R8_UNORM;
-                    canvas = {mirror, depth, colors.data(), ops.size()};
-                }
-                if (canvas.Mirror != mirror || canvas.Depth != depth) return false;
+                static constexpr std::array<radray::gpu::TextureFormat, 2> kLinearFormats{
+                    radray::gpu::TextureFormat::RGBA16_FLOAT,
+                    radray::gpu::TextureFormat::R8_UNORM};
                 hasViewport = false;
-                raster = RasterPassPlan::Decode(memory, bytes, owner, maxColors, "World.HdrSceneColor", canvas.Colors);
+                raster = RasterPassPlan::DecodeClaimed(memory, bytes, owner, maxColors, "World.CanvasClaimed", kLinearFormats);
                 if (!raster) return false;
-                flushClears(raster);
+                if (!canvas.Claimable) {
+                    flushClears(raster);
+                    canvas = {mirror, depth, ops.size(), mirror->Desc.Width, mirror->Desc.Height, true,
+                              raster->HasColorClear(), raster->HasDepthClear(),
+                              raster->ColorClearValue(), raster->DepthClearValue()};
+                } else {
+                    if (canvas.Mirror != mirror || canvas.Depth != depth) return false;
+                    flushClears();
+                }
                 break;
             }
             case Opcode::BeginPass:
@@ -702,7 +714,7 @@ bool TapeCompiler::Compile(
         return false;
     }
     if (world) _frame.Layers = world->Layers();
-    return !raster && !mark.Opcode && !(phase == 1 && canvas.Colors) && queries == batch.query_count &&
+    return !raster && !mark.Opcode && !(phase == 1 && canvas.Claimable) && queries == batch.query_count &&
            frame.Prepare(device) && timestamps.Prepare(device, _slot.GetQueue(), timestampTargets);
 }
 
@@ -817,8 +829,11 @@ bool FrameTapePlan::Replay(
         radray::RDGTextureHandle Display{}, Ui{};
     } output;
     auto invalidate = [&](const luciora_gpu_texture* target) { if (target == output.Mirror) output = {}; };
-    auto emit = [&](size_t first, size_t end) {
+    auto emitRange = [&](size_t first, size_t end, bool skipClaimed) {
         for (auto command : _commands.subspan(first, end - first)) {
+            if (skipClaimed) {
+                if (auto* raster = command.Get<RasterPassPlan>(); raster && raster->IsClaimed()) continue;
+            }
             if (auto* ui = command.Get<CompositeUi>()) {
                 const auto mirror = imports.Import(ui->Mirror);
                 const auto layer = imports.Import(ui->Ui);
@@ -921,9 +936,11 @@ bool FrameTapePlan::Replay(
         }
         return true;
     };
+    auto emit = [&](size_t first, size_t end) { return emitRange(first, end, false); };
+    auto emitSideEffects = [&](size_t first, size_t end) { return emitRange(first, end, true); };
     if (!emit(0, _frame.Begin)) return false;
     if (_frame.Begin != _frame.End) {
-        WorldGraph worldGraph{graph, imports, shaders, instanceBuffer, emit, {}};
+        WorldGraph worldGraph{graph, imports, shaders, instanceBuffer, emit, emitSideEffects, {}, &timestamps};
         if (!Pipeline->SetupGraph(worldGraph, _frame)) return false;
         if (worldGraph.Display.IsValid()) output = {_frame.Canvas.Mirror, worldGraph.Display, {}};
     }

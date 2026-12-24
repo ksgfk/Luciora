@@ -53,7 +53,7 @@ void Merge(RhiProgramData& d, const compiler::Reflection& reflection, Bytes code
         Kind kind = b.Kind == Resource::Uniform ? Kind::CBuffer : b.Kind == Resource::Texel ? Kind::TypedBuffer
                                                               : b.Kind == Resource::Raw     ? (b.Writable ? Kind::RWRawBuffer : Kind::RawBuffer)
                                                               : b.Kind == Resource::Sampler ? Kind::Sampler
-                                                                                            : Kind::Texture;
+                                                                                            : (b.Writable ? Kind::RWTexture : Kind::Texture);
         if (found != entries.end()) {
             Require(found->Name == b.Name.c_str() && found->Binding.Kind == kind && found->Binding.Count == b.Count && found->BufferByteSize == b.Bytes);
             found->Binding.Stages |= stage;
@@ -61,9 +61,9 @@ void Merge(RhiProgramData& d, const compiler::Reflection& reflection, Bytes code
         }
         gpu::BindingDescriptor binding{b.Slot, kind, b.Count, stage};
         if (d.D3D12) {
-            auto cls = kind == Kind::RWRawBuffer ? Register::UAV : kind == Kind::CBuffer ? Register::CBV
-                                                               : kind == Kind::Sampler   ? Register::Sampler
-                                                                                         : Register::SRV;
+            auto cls = (kind == Kind::RWRawBuffer || kind == Kind::RWTexture) ? Register::UAV : kind == Kind::CBuffer ? Register::CBV
+                                                                                              : kind == Kind::Sampler ? Register::Sampler
+                                                                                                                      : Register::SRV;
             binding.D3D12 = {{cls, b.Slot, b.Set}};
             if (b.Set == 3 && (b.Name == "LcDrawBases" || b.Name == "LcDrawParams")) d.UsesD3D12DrawBases = true;
         } else
@@ -246,6 +246,7 @@ bool CreateBuiltins(bool d3d, RhiPackage& output) try {
         if (shaders.empty() || shaders.back().Id != program.Id.c_str()) shaders.push_back({program.Id.c_str(), {}});
         RhiPass pass{program.Mode.c_str(), uint32_t(result.Families.size())};
         if (program.Mode == "luciora:ui_mirror") pass.RenderState = R"({"blend":"premultiplied","cull":"none","colorWriteMask":"rgba"})";
+        else if (program.RenderState != "{}") pass.RenderState = program.RenderState.c_str();
         shaders.back().Passes.push_back(std::move(pass));
         auto& family = result.Families.emplace_back();
         family.D3D12 = d3d;

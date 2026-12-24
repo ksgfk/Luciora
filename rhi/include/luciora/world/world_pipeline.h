@@ -8,6 +8,7 @@
 #include <string_view>
 #include <luciora/gpu.h>
 #include <luciora/pipeline/immediate_pass.h>
+#include <radray/memory.h>
 #include <radray/runtime/rdg.h>
 
 namespace luciora {
@@ -28,19 +29,37 @@ struct TranslucencyRequirements {
     bool RequiresMaterialFamilies{false};
 };
 
+// External boundary handed to WorldPipeline; all intermediate RDG targets belong to the pipeline.
 struct WorldCanvas {
     luciora_gpu_texture* Mirror{};
     luciora_gpu_texture* Depth{};
-    RasterPassPlan::LocalColor* Colors{};
     size_t First{};
+    uint32_t Width{};
+    uint32_t Height{};
+    bool Claimable{};
+    bool ClearColor{};
+    bool ClearDepth{};
+    radray::gpu::ColorClearValue ColorClearValue{};
+    float DepthClearValue{};
 };
 
 struct WorldNode {
-    uint32_t Domain, Capabilities;
-    RasterPassPlan* Pass;
-    ManagedTerrain* Terrain;
-    ImmediateDraw* Draw;
-    bool Linear, PostWorld;
+    uint32_t Domain{};
+    uint32_t Capabilities{};
+    RasterPassPlan* Pass{};
+    ManagedTerrain* Terrain{};
+    ImmediateDraw* Draw{};
+    size_t CommandIndex{};
+    SemanticKind Semantic{SemanticKind::None};
+    uint8_t AlphaMode{};
+    uint8_t ManagedLayer{};
+    bool Linear{};
+    bool PostWorld{};
+    bool ClaimedCanvas{};
+    float AlphaCutoff{};
+    bool HasViewport{};
+    radray::Rect Viewport{};
+    uint32_t TimestampIndex{UINT32_MAX};
 };
 
 // The slot owns all spans. Nodes retain draw order even when stages share one tiled pass.
@@ -53,6 +72,8 @@ struct CompiledWorldFrame {
     std::span<const InstanceBatch* const> Rigid, Particles;
     std::array<ManagedTerrain*, LUCIORA_LAYER_COUNT> Terrain{};
     std::span<const VisibleLayer> Layers;
+
+    constexpr bool HasClaimableCanvas() const noexcept { return Canvas.Claimable && Canvas.Mirror && Canvas.Depth; }
 };
 
 struct WorldGraph {
@@ -61,16 +82,20 @@ struct WorldGraph {
     RhiPipelineLibrary& Shaders;
     radray::RDGBufferHandle Instances;
     std::function<bool(size_t, size_t)> Emit;
+    std::function<bool(size_t, size_t)> EmitSideEffects;
     radray::RDGTextureHandle Display;
+    const FrameTimestamps* Timestamps{};
 };
 
 class WorldPipeline {
 public:
     virtual ~WorldPipeline() = default;
-    static const WorldPipeline* Find(std::string_view id) noexcept;
-    bool Configure(std::string_view json) const noexcept;
+    static radray::unique_ptr<WorldPipeline> Create(std::string_view id);
+    virtual bool Configure(std::string_view json);
+    virtual void OnActivate() noexcept;
+    virtual void OnDeactivate() noexcept;
     virtual TranslucencyRequirements Translucency() const noexcept;
     virtual CanvasMode Mode() const noexcept = 0;
-    virtual bool SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) const = 0;
+    virtual bool SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) = 0;
 };
 }  // namespace luciora

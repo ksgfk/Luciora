@@ -60,15 +60,16 @@ def terrain_flight(path):
     return result
 
 
-def check_terrain(sample, managed):
+def check_terrain(sample, managed, layered=True):
     """Compare totals over the window. A Java frame can retire zero or several GPU batches."""
     for layer in ('solid', 'cutout'):
-        for field in ('GpuNs', 'Indices', 'Records'):
+        for field in ('Indices', 'Records') + (('GpuNs',) if layered else ()):
             if not sample.get(layer + field + 'Mean', 0) > 0:
                 raise ValueError(f'Missing terrain {layer} {field}')
-    parts = sum(sample[name + 'GpuNsMean'] for name in ('solid', 'cutout', 'translucent', 'otherWorld'))
-    if not math.isclose(parts, sample['worldGpuNsMean']) or sample['otherWorldGpuNsMean'] < 0:
-        raise ValueError('Inconsistent world GPU timings')
+    if layered:
+        parts = sum(sample[name + 'GpuNsMean'] for name in ('solid', 'cutout', 'translucent', 'otherWorld'))
+        if not math.isclose(parts, sample['worldGpuNsMean']) or sample['otherWorldGpuNsMean'] < 0:
+            raise ValueError('Inconsistent world GPU timings')
     if managed and not math.isclose(sample['solidRecordsMean'] + sample['cutoutRecordsMean'] + sample.get('translucentRecordsMean', 0), sample['terrainRecordsMean']):
         raise ValueError('Managed terrain subdraw count mismatch')
 
@@ -178,7 +179,7 @@ def measure(args, spec, preset, run, source, mode):
         if backend and not sample['gpuBatchesMean']:
             raise RuntimeError(f'Missing {window} GPU timings in {session}')
         if pipeline and source == 'vanilla' and not config['improvedTransparency']:
-            check_terrain(sample, True)
+            check_terrain(sample, True, layered=pipeline == 'vanilla')
             if not 0 < sample['translucentMdiMean'] <= sample['translucentRecordsMean'] or not sample['translucentIndicesMean']:
                 raise RuntimeError(f'Incomplete {window} translucent terrain coverage in {session}')
         if backend and source == 'sodium':

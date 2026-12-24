@@ -56,6 +56,45 @@ bool ValidView(const luciora_world_view_desc& view) noexcept {
            Finite(view.inv_view_rotation) && Finite(view.fog_color) && Finite(view.fog_distances);
 }
 
+bool ValidDirectionOrZero(const float (&dir)[3]) noexcept {
+    if (!Finite(dir)) return false;
+    const double normSq = double(dir[0]) * dir[0] + double(dir[1]) * dir[1] + double(dir[2]) * dir[2];
+    return normSq == 0.0 || std::abs(std::sqrt(normSq) - 1.0) <= 0.02;
+}
+
+bool ValidEnvironment(const luciora_environment_desc& env) noexcept {
+    if (env.struct_size != sizeof(env) || env.reserved != 0 || (env.dimension_flags & ~0xfu) != 0 ||
+        env.camera_medium > LUCIORA_MEDIUM_POWDER_SNOW || env.has_temporal_history > 1) return false;
+    if (!ValidDirectionOrZero(env.sun_direction) || !ValidDirectionOrZero(env.moon_direction) ||
+        !Finite(env.sky_base_color) || !std::isfinite(env.celestial_angle) ||
+        !(env.rain_level >= 0.0f && env.rain_level <= 1.0f) ||
+        !(env.thunder_level >= 0.0f && env.thunder_level <= 1.0f) ||
+        !Finite(env.unjittered_projection) || !Finite(env.prev_unjittered_projection) ||
+        !Finite(env.prev_view_rotation) || !Finite(env.prev_camera_delta) || !Finite(env.jitter_ndc)) return false;
+    return true;
+}
+
+bool ValidExtensions(const luciora_scene_extension_desc* extensions, uint32_t count) noexcept {
+    if (!count) return true;
+    if (!extensions || reinterpret_cast<uintptr_t>(extensions) % alignof(luciora_scene_extension_desc) != 0) return false;
+    uint32_t seenMask = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto& ext = extensions[i];
+        if (ext.flags != 0 || !ext.data) return false;
+        switch (ext.tag) {
+            case LUCIORA_SCENE_EXT_ENVIRONMENT:
+                if ((seenMask & 1u) != 0 || ext.byte_size != sizeof(luciora_environment_desc) ||
+                    reinterpret_cast<uintptr_t>(ext.data) % alignof(luciora_environment_desc) != 0 ||
+                    !ValidEnvironment(*static_cast<const luciora_environment_desc*>(ext.data))) return false;
+                seenMask |= 1u;
+                break;
+            default:
+                return false;
+        }
+    }
+    return true;
+}
+
 constexpr uint32_t kMaxSectionId = 1u << 20;
 constexpr uint32_t kMaxMeshId = 1u << 20;
 
@@ -487,7 +526,8 @@ bool SceneSink::ValidateOpaque(ResourceCache& resources, const luciora_opaque_dr
 
 luciora_status SceneSink::Submit(const luciora_scene_frame_desc* frame) noexcept {
     if (!frame || reinterpret_cast<uintptr_t>(frame) % alignof(luciora_scene_frame_desc) || frame->struct_size != sizeof(*frame) ||
-        frame->flags & ~1u || frame->reserved || frame->view.struct_size != sizeof(frame->view)) return Reject("invalid frame header");
+        frame->flags & ~1u || frame->reserved || frame->extension_reserved || frame->view.struct_size != sizeof(frame->view)) return Reject("invalid frame header");
+    if (!ValidExtensions(frame->extensions, frame->extension_count)) return Reject("invalid scene extensions");
 #ifndef NDEBUG
     const bool strict = true;
 #else

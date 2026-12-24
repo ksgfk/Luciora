@@ -1,8 +1,10 @@
 #include <luciora/shader/xir_rhi_compiler.h>
-#include <luciora/shader/builtin_terrain_shaders.h>
 #include <luciora/shader/builtin_output_shaders.h>
-#include <luciora/shader/xir_spirv_emitter.h>
+#include <luciora/shader/builtin_terrain_shaders.h>
+#include <luciora/shader/modern_pipeline_shaders.h>
+#include <luciora/shader/dsl_rhi_intrinsics.h>
 #include <luciora/shader/xir_dxil_emitter.h>
+#include <luciora/shader/xir_spirv_emitter.h>
 #include <luisa/xir/passes/destructure_cfg.h>
 #include <luisa/xir/passes/inline.h>
 #include <luisa/xir/passes/mem2reg.h>
@@ -13,25 +15,18 @@
 #include <luisa/xir/passes/unused_callable_removal.h>
 #include <luisa/xir/translators/ast2xir.h>
 #include <luisa/xir/verifier.h>
+#include <array>
 #include <stdexcept>
 
 namespace luciora::compiler {
-std::vector<Builtin> CompileBuiltins(bool d3d) {
-    std::vector<Builtin> programs;
-    AddOutputShaders(programs, d3d);
-    AddTerrainShaders(programs, d3d);
-    return programs;
-}
-Stage CompileStage(const RasterStage& stage, bool d3d, const std::function<void(const Intrinsics&)>& shader) {
+namespace {
+Stage CompileModule(const NativeStageSpec& spec, bool d3d, const lc::Function& fn) {
     namespace xir = lc::xir;
-    for (auto& binding : stage.Resources) {
-        if (!ViewType(binding) || !binding.Count || binding.Set >= 4 ||
-            (binding.Writable && binding.Kind != Resource::Raw) ||
-            (binding.Attachment && (!stage.Pixel || d3d || binding.Kind != Resource::Texture)))
-            throw std::invalid_argument("Invalid resource for raster stage");
+    xir::AST2XIRConfig cfg{};
+    if (!spec.Compute) {
+        cfg.raster_stage = spec.Pixel ? xir::RasterStage::FRAGMENT : xir::RasterStage::VERTEX;
     }
-    lc::Kernel1D<> kernel = [&]() { shader(Intrinsics{}); };
-    auto module = xir::ast_to_xir_translate(kernel.function()->function(), {});
+    auto module = xir::ast_to_xir_translate(fn, cfg);
     auto* m = module.get();
     auto verify = [&]() {
         if (!m || !xir::xir_verify_module(m).succeeded()) throw std::runtime_error("XIR verification failed");
@@ -47,14 +42,57 @@ Stage CompileStage(const RasterStage& stage, bool d3d, const std::function<void(
     (void)xir::unused_callable_removal_pass_run_on_module(m);
     (void)xir::simplify_cfg_pass_run_on_module(m);
     verify();
-    if (d3d) return EmitDxil(stage, *m);
+
+    xir::FunctionDefinition* entry = nullptr;
+    const auto wanted = spec.Compute ? xir::DerivedFunctionTag::KERNEL : xir::DerivedFunctionTag::RASTER_STAGE;
+    for (auto* f : m->function_list()) {
+        if (f->derived_function_tag() == wanted) {
+            entry = static_cast<xir::FunctionDefinition*>(f);
+            break;
+        }
+    }
+    if (!entry) throw std::runtime_error("Translated XIR module missing expected entry function");
+    const auto resolved = ResolveStageInterface(spec, *entry, d3d);
+    if (d3d) return EmitDxil(resolved, *m);
     (void)xir::reg2mem_pass_run_on_module(m);
     (void)xir::restructure_cfg_pass_run_on_module(m);
     (void)xir::mem2reg_pass_run_on_module(m);
     verify();
     Stage result;
-    result.Spirv = EmitSpirv(stage, *m);
+    result.Spirv = EmitSpirv(resolved, *m);
     result.Interface = Module::Create(result.Spirv).Interface;
+    result.Interface.BlockSize = resolved.BlockSize;
     return result;
 }
+}  // namespace
+
+void RegisterPipelineShaders(std::vector<Builtin>& programs, bool d3d, std::span<const BuiltinRegistrar> registrars) {
+    for (auto registrar : registrars) registrar(programs, d3d);
+}
+
+std::vector<Builtin> CompileBuiltins(bool d3d) {
+    std::vector<Builtin> programs;
+    constexpr std::array<BuiltinRegistrar, 3> kRegistrars{
+        &AddOutputShaders,
+        &AddTerrainShaders,
+        &AddModernPipelineShaders,
+    };
+    RegisterPipelineShaders(programs, d3d, kRegistrars);
+    return programs;
+}
+
+Stage CompileComputeStage(const NativeStageSpec& spec, bool d3d, const lc::Function& kernel) {
+    NativeStageSpec copy = spec;
+    copy.Compute = true;
+    copy.Pixel = false;
+    copy.HasStageInput = false;
+    return CompileModule(copy, d3d, kernel);
+}
+
+Stage CompileRasterStage(const NativeStageSpec& spec, bool d3d, const lc::Function& stage) {
+    NativeStageSpec copy = spec;
+    copy.Compute = false;
+    return CompileModule(copy, d3d, stage);
+}
+
 }  // namespace luciora::compiler

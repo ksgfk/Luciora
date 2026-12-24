@@ -4,7 +4,15 @@
 #include <cstddef>
 #include <cstdio>
 
-static_assert(sizeof(luciora_abi_info) == 68 && offsetof(luciora_abi_info, rigid_vertex_size) == 64 && sizeof(luciora_quad_range) == 8);
+static_assert(sizeof(luciora_abi_info) == 76 && offsetof(luciora_abi_info, rigid_vertex_size) == 64 &&
+              offsetof(luciora_abi_info, extension_size) == 68 && offsetof(luciora_abi_info, environment_size) == 72 &&
+              sizeof(luciora_quad_range) == 8);
+static_assert(sizeof(luciora_scene_extension_desc) == 24 && offsetof(luciora_scene_extension_desc, data) == 8 &&
+              offsetof(luciora_scene_extension_desc, byte_size) == 16);
+static_assert(sizeof(luciora_environment_desc) == 288 && offsetof(luciora_environment_desc, day_time) == 48 &&
+              offsetof(luciora_environment_desc, unjittered_projection) == 68 &&
+              offsetof(luciora_environment_desc, prev_camera_delta) == 260 &&
+              offsetof(luciora_environment_desc, has_temporal_history) == 280);
 static_assert(sizeof(luciora_material_desc) == 52 && offsetof(luciora_material_desc, roughness) == 16 &&
               offsetof(luciora_material_desc, reactive_weight) == 48);
 static_assert(offsetof(luciora_scene_stats, material_count) == 144 && offsetof(luciora_scene_stats, tagged_rigid_instances) == 152);
@@ -19,7 +27,9 @@ static_assert(offsetof(luciora_semantic_draw_desc, geometry_kind) == 288 && offs
 static_assert(offsetof(luciora_scene_frame_desc, rigid_instances) == 432 && offsetof(luciora_scene_frame_desc, particle_instance_bytes) == 456);
 static_assert(offsetof(luciora_scene_stats, rigid_instance_quads) == 120);
 static_assert(sizeof(luciora_world_view_desc) == 260 && offsetof(luciora_world_view_desc, camera_block) == 196);
-static_assert(sizeof(luciora_scene_frame_desc) == 472 && offsetof(luciora_scene_frame_desc, view) == 32 && offsetof(luciora_scene_frame_desc, terrain) == 304);
+static_assert(sizeof(luciora_scene_frame_desc) == 488 && offsetof(luciora_scene_frame_desc, view) == 32 && offsetof(luciora_scene_frame_desc, terrain) == 304 &&
+              offsetof(luciora_scene_frame_desc, extensions) == 472 && offsetof(luciora_scene_frame_desc, extension_count) == 480 &&
+              offsetof(luciora_scene_frame_desc, extension_reserved) == 484);
 static_assert(sizeof(luciora_terrain_scene_desc) == 136 && offsetof(luciora_terrain_scene_desc, visible_section_ids) == 24);
 static_assert(offsetof(luciora_terrain_scene_desc, normal_atlas) == 40 && offsetof(luciora_terrain_scene_desc, specular_atlas) == 48);
 static_assert(offsetof(luciora_terrain_scene_desc, atlas_width) == 56 && offsetof(luciora_terrain_scene_desc, atlas_height) == 60);
@@ -79,7 +89,7 @@ luciora_status luciora_query_abi(luciora_abi_info* info) noexcept {
              sizeof(luciora_terrain_scene_desc), sizeof(luciora_terrain_section_desc), sizeof(luciora_terrain_layer_desc), sizeof(luciora_scene_stats),
              sizeof(luciora_buffer_slice), sizeof(luciora_semantic_draw_desc), sizeof(luciora_opaque_draw_desc), sizeof(luciora_opaque_binding_desc),
              sizeof(luciora_rigid_mesh_desc), sizeof(luciora_rigid_instance_desc), sizeof(luciora_particle_instance_desc), sizeof(luciora_material_desc),
-             sizeof(luciora_rigid_vertex_desc)};
+             sizeof(luciora_rigid_vertex_desc), sizeof(luciora_scene_extension_desc), sizeof(luciora_environment_desc)};
     return LUCIORA_STATUS_OK;
 }
 

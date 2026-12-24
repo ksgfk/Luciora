@@ -36,13 +36,13 @@ abstract class LevelRendererMixin {
     @Inject(method = "render", at = @At(value = "INVOKE",
             target = "Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder;execute(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder$Inspector;)V"))
     private void luciora$beforeGraph(CallbackInfo ci) {
-        WorldScene.extract(optionsRenderState, levelRenderState.renderWireframeTerrain);
+        WorldScene.extract(optionsRenderState, levelRenderState.renderWireframeTerrain, levelRenderState.skyRenderState);
     }
 
     @Inject(method = "extractSectionDrawGroups", require = 0, at = @At(value = "FIELD", ordinal = 0,
             target = "Lnet/minecraft/client/renderer/LevelRenderer;visibleSections:Lit/unimi/dsi/fastutil/objects/ObjectArrayList;"))
     private void luciora$world(CallbackInfoReturnable<Integer> ci) {
-        WorldScene.extract(optionsRenderState, levelRenderState.renderWireframeTerrain);
+        WorldScene.extract(optionsRenderState, levelRenderState.renderWireframeTerrain, levelRenderState.skyRenderState);
     }
 
     @Inject(method = "render", at = @At(value = "INVOKE",

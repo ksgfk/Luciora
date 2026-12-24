@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <luciora/platform.h>
 
-#define LUCIORA_ABI_VERSION 11u
+#define LUCIORA_ABI_VERSION 12u
 #define LUCIORA_BUCKET_COUNT 7u
 #define LUCIORA_LAYER_COUNT 3u
 
@@ -71,7 +71,51 @@ typedef struct luciora_abi_info {
     uint32_t particle_instance_size;
     uint32_t material_size;
     uint32_t rigid_vertex_size;
+    uint32_t extension_size;
+    uint32_t environment_size;
 } luciora_abi_info;
+
+LUCIORA_ENUM(luciora_scene_extension_tag){
+    LUCIORA_SCENE_EXT_ENVIRONMENT = 1u};
+
+LUCIORA_ENUM(luciora_camera_medium){
+    LUCIORA_MEDIUM_AIR = 0u,
+    LUCIORA_MEDIUM_WATER = 1u,
+    LUCIORA_MEDIUM_LAVA = 2u,
+    LUCIORA_MEDIUM_POWDER_SNOW = 3u};
+
+LUCIORA_ENUM(luciora_dimension_flags){
+    LUCIORA_DIM_HAS_SKYLIGHT = 1u << 0,
+    LUCIORA_DIM_OVERWORLD = 1u << 1,
+    LUCIORA_DIM_NETHER = 1u << 2,
+    LUCIORA_DIM_END = 1u << 3};
+
+typedef struct luciora_scene_extension_desc {
+    uint32_t tag;
+    uint32_t flags;
+    const void* data;
+    uint64_t byte_size;
+} luciora_scene_extension_desc;
+
+typedef struct luciora_environment_desc {
+    uint32_t struct_size;
+    uint32_t dimension_flags;
+    float sun_direction[3];   // World-space unit vector, or zero when absent.
+    float moon_direction[3];  // World-space unit vector, or zero when absent.
+    float sky_base_color[3];
+    float celestial_angle;
+    int64_t day_time;
+    float rain_level;
+    float thunder_level;
+    luciora_camera_medium camera_medium;
+    float unjittered_projection[16];
+    float prev_unjittered_projection[16];
+    float prev_view_rotation[16];
+    float prev_camera_delta[3];  // Previous camera minus current camera in world space.
+    float jitter_ndc[2];
+    uint32_t has_temporal_history;
+    uint32_t reserved;
+} luciora_environment_desc;
 
 typedef struct luciora_world_view_desc {
     uint32_t struct_size;
@@ -328,6 +372,9 @@ typedef struct luciora_scene_frame_desc {
     uint64_t particle_instance_bytes;
     uint32_t flags;
     uint32_t reserved;
+    const luciora_scene_extension_desc* extensions;
+    uint32_t extension_count;
+    uint32_t extension_reserved;
 } luciora_scene_frame_desc;
 
 typedef struct luciora_scene_stats {

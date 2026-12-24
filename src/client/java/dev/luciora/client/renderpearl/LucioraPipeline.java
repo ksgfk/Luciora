@@ -47,6 +47,9 @@ final class LucioraPipeline implements BackendRenderPipeline {
     final boolean extendedColor;
     final int atlasRoute;
     final int lightRoute;
+    final int overlayRoute;
+    final int alphaMode;
+    final float alphaCutoff;
     final int waterMaskUniform;
     final PrimitiveTopology topology;
     final boolean logicalTerrainIds;
@@ -77,12 +80,28 @@ final class LucioraPipeline implements BackendRenderPipeline {
         var shader = pipeline.getShaders().get(ShaderType.VERTEX).toString();
         boolean packed = shader.equals("minecraft:core/terrain") && pipeline.getLocation().getNamespace().equals("minecraft");
         atlasRoute = resourceRoute(baseIndices.getInt("Sampler0"));
+        overlayRoute = resourceRoute(baseIndices.getInt("Sampler1"));
         lightRoute = resourceRoute(baseIndices.getInt("Sampler2"));
         var colors = pipeline.getColorTargetStates();
         boolean terrain = packed && origin == ShaderOrigins.Kind.VANILLA && atlasRoute >= 0 && lightRoute >= 0
                 && pipeline.getDepthStencilState() != null && pipeline.getDepthStencilState().writeDepth()
                 && colors.size() == 1 && colors.getFirst() != null;
-        boolean cutout = pipeline.getShaderDefines().values().containsKey("ALPHA_CUTOUT") || shader.endsWith("_cutout");
+        String cutoutValue = pipeline.getShaderDefines().values().get("ALPHA_CUTOUT");
+        boolean cutout = cutoutValue != null || shader.endsWith("_cutout");
+        boolean blended = !colors.isEmpty() && colors.getFirst() != null && colors.getFirst().blendFunction().isPresent();
+        alphaMode = blended ? 2 : cutout ? 1 : 0;
+        float parsedCutoff = cutout ? 0.5f : blended ? 0.1f : 0.0f;
+        if (cutoutValue != null) {
+            try {
+                float value = Float.parseFloat(cutoutValue);
+                if (Float.isFinite(value)) {
+                    parsedCutoff = value;
+                }
+            } catch (NumberFormatException ignored) {
+                // Keep default cutoff when the shader define is symbolic or non-numeric.
+            }
+        }
+        alphaCutoff = parsedCutoff;
         extendedColor = pipeline.getShaderDefines().flags().contains("C_EXTENDED_TERRAIN_VERTEX_COLORS")
                 || pipeline.getShaderDefines().values().containsKey("C_EXTENDED_TERRAIN_VERTEX_COLORS");
         if (terrain && colors.getFirst().blendFunction().isEmpty()) {

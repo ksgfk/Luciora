@@ -15,8 +15,8 @@ import zipfile
 from dependencies import SOURCES, check_source, load_lock, sdk_dir
 from host_platform import HOST, PLATFORMS, add_toolchain_option, native_environment, run
 
-ABI_VERSION = 11
-ABI_INFO_SIZE = 68
+ABI_VERSION = 12
+ABI_INFO_SIZE = 76
 PACKAGE_HASHES = 'META-INF/luciora-native-hashes.json'
 
 
@@ -252,7 +252,7 @@ def rhi_payload(manifest, platform):
     if not isinstance(manifest, dict) or manifest.keys() != expected_keys:
         raise RuntimeError('Unexpected RHI manifest keys')
     check_distribution(manifest)
-    if (manifest['schemaVersion'] != 3 or manifest['abiVersion'] != 77 or manifest['abiInfoSize'] != 248
+    if (manifest['schemaVersion'] != 3 or manifest['abiVersion'] != 78 or manifest['abiInfoSize'] != 248
             or manifest['platform'] != platform or manifest['crt'] != host.crt('Release')
             or manifest['radrayDirty'] is not False
             or not isinstance(manifest['toolchain'], str) or not manifest['toolchain'].strip()

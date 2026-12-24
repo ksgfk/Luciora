@@ -583,7 +583,7 @@ final class NativeIntegrationTest {
 
     @Test
     void copiesValidTablesAndRejectsInvalidReplacements() {
-        assertEquals(68, NativeBindings.ABI_INFO_SIZE);
+        assertEquals(76, NativeBindings.ABI_INFO_SIZE);
         assertEquals(52, NativeSceneSink.MATERIAL_SIZE);
         assertEquals(168, NativeSceneSink.STATS_SIZE);
         assertEquals(1, sink.stats().materialCount());
@@ -624,15 +624,17 @@ final class NativeIntegrationTest {
     }
 
     @Test
-    void verifiesV11LayoutsGrowthAndMeshLifetime() {
-        assertEquals(11, NativeBindings.ABI_VERSION);
+    void verifiesV12LayoutsGrowthAndMeshLifetime() {
+        assertEquals(12, NativeBindings.ABI_VERSION);
         assertEquals(136, SceneFrameWriter.TERRAIN_SIZE);
         assertEquals(56, NativeSceneSink.MESH_SIZE);
         assertEquals(32, NativeSceneSink.RIGID_VERTEX_SIZE);
         assertEquals(192, DrawWriter.RIGID_SIZE);
         assertEquals(56, DrawWriter.PARTICLE_SIZE);
         assertEquals(336, DrawWriter.SEMANTIC_SIZE);
-        assertEquals(472, SceneFrameWriter.FRAME_SIZE);
+        assertEquals(488, SceneFrameWriter.FRAME_SIZE);
+        assertEquals(24, SceneFrameWriter.EXTENSION_SIZE);
+        assertEquals(288, SceneFrameWriter.ENVIRONMENT_SIZE);
         instances(1, 512);
         assertThrows(IllegalStateException.class, () -> sink.submit(writer));
         float[] box = {-1, -1, 0, 1, 1, 0};
@@ -657,6 +659,79 @@ final class NativeIntegrationTest {
         frame(2, 0, 0, 0);
         sink.submit(writer);
         assertEquals(new NativeSceneSink.QuadStats(0, 0, 0), sink.stats().quads());
+    }
+
+    @Test
+    void validatesEnvironmentExtensionPositiveAndNegativeCases() {
+        float[] id = new float[16];
+        id[0] = id[5] = id[10] = id[15] = 1.0F;
+        float[] sun = {0.0F, 1.0F, 0.0F};
+        float[] moon = {0.0F, -1.0F, 0.0F};
+        float[] sky = {0.5F, 0.7F, 1.0F};
+        float[] zero3 = new float[3];
+        float[] zero2 = new float[2];
+
+        frame(1, 0, 0, 0);
+        writer.environment(SceneFrameWriter.DIM_HAS_SKYLIGHT | SceneFrameWriter.DIM_OVERWORLD,
+                sun, moon, sky, 0.0F, 6000L, 0.25F, 0.1F, SceneFrameWriter.MEDIUM_WATER,
+                id, id, id, zero3, zero2, true);
+        sink.submit(writer);
+        assertEquals(1, sink.stats().accepted());
+        assertEquals(0, sink.stats().errors());
+
+        // NaN sun direction
+        frame(2, 0, 0, 0);
+        writer.environment(SceneFrameWriter.DIM_OVERWORLD,
+                new float[]{Float.NaN, 1.0F, 0.0F}, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, SceneFrameWriter.MEDIUM_AIR,
+                id, id, id, zero3, zero2, false);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+
+        // Non-unit sun direction
+        frame(2, 0, 0, 0);
+        writer.environment(SceneFrameWriter.DIM_OVERWORLD,
+                new float[]{0.0F, 5.0F, 0.0F}, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, SceneFrameWriter.MEDIUM_AIR,
+                id, id, id, zero3, zero2, false);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+
+        // Rain out of [0, 1]
+        frame(2, 0, 0, 0);
+        writer.environment(SceneFrameWriter.DIM_OVERWORLD,
+                sun, moon, sky, 0.0F, 6000L, 1.5F, 0.0F, SceneFrameWriter.MEDIUM_AIR,
+                id, id, id, zero3, zero2, false);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+
+        // Invalid camera medium enum
+        frame(2, 0, 0, 0);
+        writer.environment(SceneFrameWriter.DIM_OVERWORLD,
+                sun, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, 99,
+                id, id, id, zero3, zero2, false);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+
+        // Duplicate extension tag
+        frame(2, 0, 0, 0);
+        writer.environment(SceneFrameWriter.DIM_OVERWORLD,
+                sun, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, SceneFrameWriter.MEDIUM_AIR,
+                id, id, id, zero3, zero2, false);
+        try (Arena arena = Arena.ofConfined()) {
+            var extSlice = writer.packet().get(ADDRESS, 472).reinterpret(SceneFrameWriter.EXTENSION_SIZE);
+            var dup = arena.allocate(2L * SceneFrameWriter.EXTENSION_SIZE, 8);
+            dup.asSlice(0, SceneFrameWriter.EXTENSION_SIZE).copyFrom(extSlice);
+            dup.asSlice(SceneFrameWriter.EXTENSION_SIZE, SceneFrameWriter.EXTENSION_SIZE).copyFrom(extSlice);
+            writer.packet().set(ADDRESS, 472, dup);
+            writer.packet().set(JAVA_INT, 480, 2);
+            assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+        }
+
+        // Unknown extension tag
+        frame(2, 0, 0, 0);
+        writer.environment(SceneFrameWriter.DIM_OVERWORLD,
+                sun, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, SceneFrameWriter.MEDIUM_AIR,
+                id, id, id, zero3, zero2, false);
+        writer.packet().get(ADDRESS, 472).reinterpret(SceneFrameWriter.EXTENSION_SIZE).set(JAVA_INT, 0, 999);
+        assertThrows(IllegalStateException.class, () -> sink.submit(writer));
+
+        assertEquals(6, sink.stats().errors());
+        assertEquals(1, sink.stats().accepted());
     }
 
     @Test

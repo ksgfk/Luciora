@@ -317,6 +317,21 @@ public final class NativeRenderer implements AutoCloseable {
         }
     }
 
+    public boolean tryConfigureWorldRenderer(String id, String json) {
+        checkOpen();
+        if (id.indexOf('\0') >= 0 || json.indexOf('\0') >= 0) {
+            return false;
+        }
+        try (var arena = Arena.ofConfined()) {
+            int status = (int) bindings.configureWorldRenderer.invokeExact(handle, arena.allocateFrom(id), arena.allocateFrom(json));
+            return status == 0;
+        } catch (RuntimeException | Error failure) {
+            throw failure;
+        } catch (Throwable failure) {
+            throw new IllegalStateException("configure world renderer", failure);
+        }
+    }
+
     public String worldPipeline() {
         return worldPipeline;
     }

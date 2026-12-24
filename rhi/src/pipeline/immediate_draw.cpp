@@ -19,6 +19,24 @@ size_t ImmediateDraw::BindingCount() const noexcept {
     return _resources.size() + 1;
 }
 
+radray::GpuBuffer* ImmediateDraw::MeshPage() const noexcept { return _meshPage; }
+uint64_t ImmediateDraw::MeshOffset() const noexcept { return _meshOffset; }
+uint64_t ImmediateDraw::MeshBytes() const noexcept { return _meshBytes; }
+uint32_t ImmediateDraw::Kind() const noexcept { return _kind; }
+uint32_t ImmediateDraw::DrawCount() const noexcept { return _count; }
+uint32_t ImmediateDraw::InstanceCount() const noexcept { return _instances; }
+bool ImmediateDraw::IsParticle() const noexcept { return _particle; }
+bool ImmediateDraw::HasIndirect() const noexcept { return _hasIndirect; }
+
+const luciora_gpu_texture* ImmediateDraw::TextureHandleByRoute(uint32_t route) const noexcept {
+    for (size_t i = 0; i < _resources.size(); ++i) {
+        if (_resources[i].Kind != 5) continue;
+        const auto b = ReadBinding(_bindingBytes, i);
+        if (((b.Routing << 16) | b.Slot) == route) return _resources[i].Texture;
+    }
+    return nullptr;
+}
+
 bool ImmediateDraw::Decode(
     std::pmr::memory_resource& memory,
     std::span<const radray::byte> bytes,
@@ -116,6 +134,7 @@ bool ImmediateDraw::Decode(
     }
     if (hasInstances != (_meshPage != nullptr)) return false;
     if (((_kind == 1 || _kind == 3) && !hasIndex) || ((_kind == 2 || _kind == 3) && !hasIndirect)) return false;
+    _hasIndirect = hasIndirect;
     _push = FramePushConstants(memory, payload.subspan(draw.Bindings * sizeof(Binding), draw.Push), _pipeline->Program->PushBytes);
     return true;
 }

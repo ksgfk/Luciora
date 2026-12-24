@@ -93,6 +93,9 @@ bool Renderer::Create(
         std::move(staticGeometry),
         borrowed));
     if (!renderer->_buffers.Prewarm(device.GetDevice())) return false;
+    renderer->_worldPipeline = renderer->EnsurePipeline("luciora:vanilla");
+    if (!renderer->_worldPipeline) return false;
+    renderer->_worldPipeline->OnActivate();
     out = std::move(renderer);
     return true;
 }
@@ -331,15 +334,28 @@ radray::SurfaceAcquireResult Renderer::AcquireSurface(radray::SurfaceFrameReques
     return result;
 }
 
+WorldPipeline* Renderer::EnsurePipeline(std::string_view id) {
+    if (auto it = _worldPipelines.find(id); it != _worldPipelines.end()) return it->second.get();
+    auto created = WorldPipeline::Create(id);
+    if (!created) return nullptr;
+    auto* ptr = created.get();
+    _worldPipelines.emplace(radray::string(id), std::move(created));
+    return ptr;
+}
+
 bool Renderer::ConfigureWorldRenderer(std::string_view id, std::string_view json) {
-    const auto* pipeline = WorldPipeline::Find(id);
+    auto* pipeline = EnsurePipeline(id);
     return pipeline && pipeline->Configure(json);
 }
 
 bool Renderer::SetActiveWorldRenderer(std::string_view id, uint32_t& canvas, uint32_t& transparency) {
-    const auto* pipeline = WorldPipeline::Find(id);
+    auto* pipeline = EnsurePipeline(id);
     if (!pipeline) return false;
-    _worldPipeline = pipeline;
+    if (pipeline != _worldPipeline) {
+        if (_worldPipeline) _worldPipeline->OnDeactivate();
+        _worldPipeline = pipeline;
+        _worldPipeline->OnActivate();
+    }
     canvas = static_cast<uint32_t>(pipeline->Mode());
     transparency = static_cast<uint32_t>(pipeline->Translucency().Model);
     _revalidate = true;

@@ -13,7 +13,7 @@ RasterPassPlan* RasterPassPlan::Decode(
     std::pmr::memory_resource& memory,
     std::span<const radray::byte> record,
     luciora_gpu_renderer* owner,
-    uint32_t maxColors, std::string_view name, LocalColor* canvas) {
+    uint32_t maxColors, std::string_view name) {
     wire::Pass header{};
     if (!wire::ReadRasterHeader(record, header) || header.Colors > maxColors) return nullptr;
     radray::InlineVector<Target, 9> attachments;
@@ -22,23 +22,47 @@ RasterPassPlan* RasterPassPlan::Decode(
         std::memcpy(&attachment, record.data() + sizeof(header) + i * sizeof(attachment), sizeof(attachment));
         attachments.push_back({attachment.View, attachment.Clear, attachment.Value});
     }
-    if (canvas) {
-        if (header.Colors != 1 || header.Depth != 1 || maxColors < 2 || attachments[0].Clear > 1 ||
-            attachments[0].View.Mip || attachments[0].View.Layer || attachments[1].View.Mip || attachments[1].View.Layer) return nullptr;
-        auto value = attachments[0].Value;
-        if (attachments[0].Clear) {
-            for (uint32_t i = 0; i < 3; ++i) {
-                auto& v = value.Value[i];
-                v = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
-            }
-        }
-        const Target targets[] = {{.Clear = attachments[0].Clear, .Value = value, .Local = canvas},
-                                  {.Clear = attachments[0].Clear, .Local = canvas + 1}};
-        return Create(memory, owner, header.Area, targets, &attachments.back(), name);
-    }
     return Create(memory, owner, header.Area, {attachments.data(), header.Colors},
                   header.Depth ? &attachments.back() : nullptr, name);
 }
+
+RasterPassPlan* RasterPassPlan::DecodeClaimed(
+    std::pmr::memory_resource& memory,
+    std::span<const radray::byte> record,
+    luciora_gpu_renderer* owner,
+    uint32_t maxColors, std::string_view name,
+    std::span<const radray::gpu::TextureFormat> drawFormats) {
+    wire::Pass header{};
+    if (!wire::ReadRasterHeader(record, header) || header.Colors != 1 || header.Depth != 1 ||
+        drawFormats.size() > maxColors) return nullptr;
+    wire::Attachment color{};
+    wire::Attachment depth{};
+    std::memcpy(&color, record.data() + sizeof(header), sizeof(color));
+    std::memcpy(&depth, record.data() + sizeof(header) + sizeof(color), sizeof(depth));
+    if (color.Clear > 1 || color.View.Mip || color.View.Layer || depth.View.Mip || depth.View.Layer) return nullptr;
+    if (color.Clear) {
+        for (uint32_t i = 0; i < 3; ++i) {
+            auto& v = color.Value.Value[i];
+            v = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+        }
+    }
+    const Target colorTarget{color.View, color.Clear, color.Value};
+    const Target depthTarget{depth.View, depth.Clear, depth.Value};
+    auto* result = Create(memory, owner, header.Area, {&colorTarget, 1}, &depthTarget, name);
+    if (!result) return nullptr;
+    auto formats = FrameArray<radray::gpu::TextureFormat>(memory, drawFormats.size());
+    std::copy(drawFormats.begin(), drawFormats.end(), formats.begin());
+    result->_targets.Formats = formats;
+    result->_claimed = true;
+    return result;
+}
+
+void RasterPassPlan::SetClaimed(bool claimed) noexcept { _claimed = claimed; }
+bool RasterPassPlan::IsClaimed() const noexcept { return _claimed; }
+bool RasterPassPlan::HasColorClear() const noexcept { return !_colors.empty() && _colors[0].Clear; }
+radray::gpu::ColorClearValue RasterPassPlan::ColorClearValue() const noexcept { return _colors.empty() ? radray::gpu::ColorClearValue{} : _colors[0].Value; }
+bool RasterPassPlan::HasDepthClear() const noexcept { return _depth.Clear; }
+float RasterPassPlan::DepthClearValue() const noexcept { return _depth.Value.Value[0]; }
 
 RasterPassPlan* RasterPassPlan::Create(
     std::pmr::memory_resource& memory, luciora_gpu_renderer* owner, radray::Rect area,
@@ -145,6 +169,7 @@ RasterPassPlan* RasterPassPlan::ContinueDomain(std::pmr::memory_resource& memory
     for (auto& a : next->_colors) a.Clear = false;
     next->_depth = _depth;
     next->_depth.Clear = false;
+    next->_claimed = _claimed;
     return next;
 }
 
@@ -175,7 +200,7 @@ void RasterPassPlan::WriteTimestamp(std::pmr::vector<RasterOp>& ops, uint32_t ph
 
 void RasterPassPlan::Finish(std::pmr::memory_resource& memory, const std::pmr::vector<RasterOp>& ops) {
     _commands = FreezeFrameArray(memory, ops);
-    if (ops.size() > 1) {
+    if (!_claimed && ops.size() > 1) {
         ImmediateDraw* table[64]{};
         for (const auto& command : _commands)
             if (auto* draw = command.Get<ImmediateDraw>()) draw->ReuseBindings(table);

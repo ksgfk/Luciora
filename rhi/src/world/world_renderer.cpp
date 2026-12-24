@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 
 namespace luciora {
@@ -15,6 +16,29 @@ namespace {
 using Clock = std::chrono::steady_clock;
 uint64_t Elapsed(Clock::time_point start) {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+}
+template <size_t N>
+bool FiniteArray(const float (&values)[N]) noexcept {
+    for (float v : values) {
+        if (!std::isfinite(v)) return false;
+    }
+    return true;
+}
+bool ValidDirectionOrZero(const float (&dir)[3]) noexcept {
+    if (!FiniteArray(dir)) return false;
+    const double normSq = double(dir[0]) * dir[0] + double(dir[1]) * dir[1] + double(dir[2]) * dir[2];
+    return normSq == 0.0 || std::abs(std::sqrt(normSq) - 1.0) <= 0.02;
+}
+bool ValidEnvironment(const luciora_environment_desc& env) noexcept {
+    return env.struct_size == sizeof(env) && env.reserved == 0 && (env.dimension_flags & ~0xfu) == 0 &&
+           env.camera_medium <= LUCIORA_MEDIUM_POWDER_SNOW && env.has_temporal_history <= 1 &&
+           ValidDirectionOrZero(env.sun_direction) && ValidDirectionOrZero(env.moon_direction) &&
+           FiniteArray(env.sky_base_color) && std::isfinite(env.celestial_angle) &&
+           (env.rain_level >= 0.0f && env.rain_level <= 1.0f) &&
+           (env.thunder_level >= 0.0f && env.thunder_level <= 1.0f) &&
+           FiniteArray(env.unjittered_projection) && FiniteArray(env.prev_unjittered_projection) &&
+           FiniteArray(env.prev_view_rotation) && FiniteArray(env.prev_camera_delta) &&
+           FiniteArray(env.jitter_ndc);
 }
 template <class T>
 std::span<T> Scratch(std::pmr::memory_resource& memory, size_t count) {
@@ -49,6 +73,8 @@ bool WorldFrameContext::Resolve(luciora_gpu_renderer* owner) {
 
 const WorldFrameContext& WorldRenderer::Context() const noexcept { return _context; }
 const luciora_world_view_desc& WorldRenderer::View() const noexcept { return _view; }
+const luciora_environment_desc& WorldRenderer::Environment() const noexcept { return _environment; }
+bool WorldRenderer::HasEnvironment() const noexcept { return _hasEnvironment; }
 std::span<const VisibleLayer> WorldRenderer::Layers() const noexcept { return _layers; }
 uint32_t WorldRenderer::DepthViews() const noexcept { return _views; }
 bool WorldRenderer::Ordered() const noexcept { return _ordered; }
@@ -63,58 +89,119 @@ radray::RDGBufferHandle WorldRenderer::Indices() const noexcept { return _indice
 
 bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, VisibleScene& scene, luciora_gpu_renderer* owner, RhiPipelineLibrary& shaders) {
     RADRAY_PROFILE_SCOPE_N("Luciora.WorldRenderer.Capture");
-    struct Header {
-        uint32_t Opcode, Size;
+    enum class SceneTag : uint32_t {
+        CoreView = 1,
+        ResourceTable = 2,
+        SectionDelta = 3,
+        Environment = 4
+    };
+    struct Envelope {
+        uint32_t Opcode, TotalSize;
         uint64_t Epoch;
-        uint32_t Resources, Updated, Visible, Removed;
-        luciora_world_view_desc View;
-        uint32_t Options;
-        WorldFrameContext Context;
+        uint32_t Options, ChunkCount;
         int64_t Now, Fade;
-    } header{};
-    static_assert(sizeof(Header) == 384 && sizeof(Resource) == 16);
-    if (bytes.size() < sizeof(header)) return false;
-    std::memcpy(&header, bytes.data(), sizeof(header));
-    const uint64_t extent = sizeof(header) + uint64_t(header.Resources) * sizeof(Resource) + header.Updated + header.Visible + header.Removed;
-    if (((extent + 7) & ~uint64_t(7)) != bytes.size() || header.Updated % sizeof(luciora_terrain_section_desc) || header.Visible % 4 || header.Removed % 4 ||
-        (header.Options & 255) > 4 || (header.Options & ~1023u)) return false;
-    _context = header.Context;
-    if (!_context.Resolve(owner)) {
-        RADRAY_ERR_LOG("Invalid world atlas, material table or takeover descriptor");
-        return false;
-    }
-    _views = header.Options & 255;
-    _now = header.Now;
-    _fade = header.Fade;
-    _rgss = (header.Options & 256u) != 0;
-    _ordered = (header.Options & 512u) != 0;
-    if (_ordered && _context.Takeover != LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT) return false;
+    } envelope{};
+    struct ChunkHeader {
+        uint32_t Tag, PayloadBytes;
+    };
+    static_assert(sizeof(Envelope) == 40 && sizeof(ChunkHeader) == 8 && sizeof(Resource) == 16);
+    if (bytes.size() < sizeof(envelope)) return false;
+    std::memcpy(&envelope, bytes.data(), sizeof(envelope));
+    if (envelope.TotalSize != bytes.size() || (bytes.size() % 8) != 0 ||
+        (envelope.Options & 255) > 4 || (envelope.Options & ~1023u)) return false;
+    _views = envelope.Options & 255;
+    _now = envelope.Now;
+    _fade = envelope.Fade;
+    _rgss = (envelope.Options & 256u) != 0;
+    _ordered = (envelope.Options & 512u) != 0;
     _shaders = &shaders;
-    _view = header.View;
-    bytes = bytes.subspan(sizeof(header));
-    auto resources = FrameArray<Resource>(memory, header.Resources);
-    for (auto& r : resources) {
-        std::memcpy(&r, bytes.data(), sizeof(r));
-        bytes = bytes.subspan(sizeof(r));
-        r.Buffer = ResolveHandle(owner, r.Buffer);
-        if (!r.Id || !r.Buffer || !r.Buffer->Gpu || IsReadbackBuffer(*r.Buffer)) return false;
-    }
-    _resources = resources;
-    _resourceSlots = FrameArray<uint32_t>(memory, std::bit_ceil(2 * resources.size() + 1));
-    const size_t mask = _resourceSlots.size() - 1;
-    for (uint32_t i = 0; i < resources.size(); ++i) {
-        size_t slot = resources[i].Id & mask;
-        while (_resourceSlots[slot]) {
-            if (resources[_resourceSlots[slot] - 1].Id == resources[i].Id) return false;
-            slot = (slot + 1) & mask;
+    _hasEnvironment = false;
+    _environment = {};
+
+    bytes = bytes.subspan(sizeof(envelope));
+    bool hasCore = false;
+    bool hasResources = false;
+    bool hasDelta = false;
+    std::span<const radray::byte> deltaPayload;
+    for (uint32_t i = 0; i < envelope.ChunkCount; ++i) {
+        if (bytes.size() < sizeof(ChunkHeader)) return false;
+        ChunkHeader chunk{};
+        std::memcpy(&chunk, bytes.data(), sizeof(chunk));
+        bytes = bytes.subspan(sizeof(chunk));
+        const uint64_t aligned = (uint64_t(chunk.PayloadBytes) + 7u) & ~uint64_t(7u);
+        if (aligned > bytes.size()) return false;
+        const auto payload = bytes.first(chunk.PayloadBytes);
+        bytes = bytes.subspan(size_t(aligned));
+        switch (SceneTag(chunk.Tag)) {
+            case SceneTag::CoreView: {
+                if (hasCore || payload.size() != 336) return false;
+                std::memcpy(&_view, payload.data(), sizeof(_view));
+                std::memcpy(&_context, payload.data() + 264, sizeof(_context));
+                if (!_context.Resolve(owner)) {
+                    RADRAY_ERR_LOG("Invalid world atlas, material table or takeover descriptor");
+                    return false;
+                }
+                if (_ordered && _context.Takeover != LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT) return false;
+                hasCore = true;
+                break;
+            }
+            case SceneTag::ResourceTable: {
+                if (hasResources || payload.size() % sizeof(Resource) != 0) return false;
+                const size_t count = payload.size() / sizeof(Resource);
+                auto resources = FrameArray<Resource>(memory, count);
+                for (size_t rIdx = 0; rIdx < count; ++rIdx) {
+                    auto& r = resources[rIdx];
+                    std::memcpy(&r, payload.data() + rIdx * sizeof(Resource), sizeof(r));
+                    r.Buffer = ResolveHandle(owner, r.Buffer);
+                    if (!r.Id || !r.Buffer || !r.Buffer->Gpu || IsReadbackBuffer(*r.Buffer)) return false;
+                }
+                _resources = resources;
+                _resourceSlots = FrameArray<uint32_t>(memory, std::bit_ceil(2 * resources.size() + 1));
+                const size_t mask = _resourceSlots.size() - 1;
+                for (uint32_t rIdx = 0; rIdx < resources.size(); ++rIdx) {
+                    size_t slot = resources[rIdx].Id & mask;
+                    while (_resourceSlots[slot]) {
+                        if (resources[_resourceSlots[slot] - 1].Id == resources[rIdx].Id) return false;
+                        slot = (slot + 1) & mask;
+                    }
+                    _resourceSlots[slot] = rIdx + 1;
+                }
+                hasResources = true;
+                break;
+            }
+            case SceneTag::SectionDelta: {
+                if (hasDelta || payload.size() < 16) return false;
+                deltaPayload = payload;
+                hasDelta = true;
+                break;
+            }
+            case SceneTag::Environment: {
+                if (_hasEnvironment || payload.size() != sizeof(_environment)) return false;
+                std::memcpy(&_environment, payload.data(), sizeof(_environment));
+                if (!ValidEnvironment(_environment)) return false;
+                _hasEnvironment = true;
+                break;
+            }
+            default:
+                RADRAY_ERR_LOG("Unknown Scene TLV chunk tag {}", chunk.Tag);
+                return false;
         }
-        _resourceSlots[slot] = i + 1;
     }
-    auto updates = std::span{reinterpret_cast<const luciora_terrain_section_desc*>(bytes.data()), header.Updated / sizeof(luciora_terrain_section_desc)};
-    bytes = bytes.subspan(header.Updated);
-    auto visible = std::span{reinterpret_cast<const uint32_t*>(bytes.data()), header.Visible / 4};
-    auto removed = std::span{reinterpret_cast<const uint32_t*>(bytes.data() + header.Visible), header.Removed / 4};
-    if (!scene.Apply(header.Epoch, _view, removed, updates, visible)) {
+    if (!bytes.empty() || !hasCore || !hasResources || !hasDelta) return false;
+    uint32_t updatedBytes{}, visibleBytes{}, removedBytes{}, deltaReserved{};
+    std::memcpy(&updatedBytes, deltaPayload.data(), 4);
+    std::memcpy(&visibleBytes, deltaPayload.data() + 4, 4);
+    std::memcpy(&removedBytes, deltaPayload.data() + 8, 4);
+    std::memcpy(&deltaReserved, deltaPayload.data() + 12, 4);
+    if (deltaReserved || 16ull + updatedBytes + visibleBytes + removedBytes != deltaPayload.size() ||
+        updatedBytes % sizeof(luciora_terrain_section_desc) || visibleBytes % 4 || removedBytes % 4) return false;
+    const auto* cursor = deltaPayload.data() + 16;
+    auto updates = std::span{reinterpret_cast<const luciora_terrain_section_desc*>(cursor), updatedBytes / sizeof(luciora_terrain_section_desc)};
+    cursor += updatedBytes;
+    auto visible = std::span{reinterpret_cast<const uint32_t*>(cursor), visibleBytes / 4};
+    cursor += visibleBytes;
+    auto removed = std::span{reinterpret_cast<const uint32_t*>(cursor), removedBytes / 4};
+    if (!scene.Apply(envelope.Epoch, _view, removed, updates, visible)) {
         RADRAY_ERR_LOG("Invalid world delta ({} sections, {} visible, {} removed)", updates.size(), visible.size(), removed.size());
         return false;
     }
@@ -134,11 +221,8 @@ uint32_t WorldRenderer::ResourceIndex(uint64_t id) const noexcept {
 
 bool WorldRenderer::Terrain(std::pmr::memory_resource& memory, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner, const RasterPassTargets& targets, radray::Rect area, ManagedTerrain*& result) {
     const auto layer = (mark.Layer & 3u) - 1;
-    if (layer == LUCIORA_TRANSLUCENT && (!_ordered || targets.Stage ||
-                                         (targets.Formats.size() == 1 && targets.Formats[0] != radray::gpu::TextureFormat::RGBA8_UNORM))) return false;
-    if (layer >= LUCIORA_LAYER_COUNT || (targets.Formats.size() != 1 &&
-                                         !(targets.Formats.size() == 2 && targets.Formats[0] == radray::gpu::TextureFormat::RGBA16_FLOAT &&
-                                           targets.Formats[1] == radray::gpu::TextureFormat::R8_UNORM))) return false;
+    if (layer >= LUCIORA_LAYER_COUNT) return false;
+    if (layer == LUCIORA_TRANSLUCENT && (!_ordered || targets.Stage)) return false;
     if (_drawn & (1u << layer)) return layer != LUCIORA_TRANSLUCENT;
     wire::Draw draw{};
     if (!wire::ReadRasterHeader(bytes, draw) || draw.Kind != 3 || !draw.Count) return false;
@@ -187,6 +271,7 @@ bool WorldRenderer::Terrain(std::pmr::memory_resource& memory, const WorldDraw& 
 bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& world, uint32_t layer) {
     RADRAY_PROFILE_SCOPE_N("Luciora.WorldRenderer.Pack");
     _world = &world;
+    _layer = layer;
     const auto start = Clock::now();
     const auto& view = world._view;
     std::copy_n(view.projection, 16, _params.Projection);
@@ -373,6 +458,8 @@ void ManagedTerrain::Measure(luciora_gpu_frame_metrics& metrics) const {
 }
 
 void ManagedTerrain::Upload(radray::RDGBuilder& graph) {
+    if (_uploaded) return;
+    _uploaded = true;
     _constants = FrameConstantBuffer(graph, std::as_bytes(std::span{&_params, 1}));
     _arguments = graph.CreateDynamicBuffer({.MaxSize = _args.size_bytes(), .Usage = radray::gpu::BufferUse::Indirect},
                                            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_args)));
@@ -486,16 +573,45 @@ bool ManagedTerrain::Depth(radray::RDGBuilder& graph, uint32_t view) {
     return true;
 }
 
-bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) noexcept try {
+void ManagedTerrain::SetTargetFormats(const RasterPassTargets& targets, radray::Rect area) noexcept {
+    _targets = &targets;
+    _area = area;
+}
+
+bool ManagedTerrain::IsCutout() const noexcept { return _cutout; }
+bool ManagedTerrain::IsTranslucent() const noexcept { return _translucent; }
+uint32_t ManagedTerrain::Layer() const noexcept { return _layer; }
+
+bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) noexcept {
+    return PrepareInto(ctx, *_targets, depth, _prepared, nullptr, {});
+}
+
+bool ManagedTerrain::PrepareWithTargets(radray::RDGPrepareContext& ctx, const RasterPassTargets& targets,
+                                        radray::gpu::TextureFormat depth, const SrpMaterialPass* shaderOverride,
+                                        std::span<const TerrainExtraBinding> extraBindings) noexcept {
+    return PrepareInto(ctx, targets, depth, _prepared, shaderOverride, extraBindings);
+}
+
+bool ManagedTerrain::PrepareInto(radray::RDGPrepareContext& ctx, const RasterPassTargets& targets,
+                                 radray::gpu::TextureFormat depth, PreparedTerrainDraw& out,
+                                 const SrpMaterialPass* shaderOverride,
+                                 std::span<const TerrainExtraBinding> extraBindings) const noexcept try {
+    using radray::gpu::BindingKind;
     using radray::gpu::VertexFormat;
     using radray::gpu::VertexStepMode;
+    out = {};
     auto& library = *_world->_shaders;
-    auto* builtin = library.Builtin("luciora:terrain");
-    const bool hdr = _targets->Formats.size() == 2;
-    const auto name = _depth ? "luciora:packed_depth" : _translucent ? (hdr ? "luciora:packed_translucent_hdr" : "luciora:packed_translucent")
-                                                    : _cutout        ? (hdr ? "luciora:packed_cutout_hdr" : "luciora:packed_cutout")
-                                                                     : (hdr ? "luciora:packed_hdr" : "luciora:packed");
-    const auto* pass = builtin ? builtin->Find(name, 0) : nullptr;
+    const SrpMaterialPass* pass = shaderOverride;
+    const char* name = "override";
+    const bool depthOnly = _depth || targets.Formats.empty();
+    if (!pass) {
+        auto* builtin = library.Builtin("luciora:terrain");
+        const bool hdr = targets.Formats.size() == 2;
+        name = depthOnly ? "luciora:packed_depth" : _translucent ? (hdr ? "luciora:packed_translucent_hdr" : "luciora:packed_translucent")
+                                                 : _cutout        ? (hdr ? "luciora:packed_cutout_hdr" : "luciora:packed_cutout")
+                                                                  : (hdr ? "luciora:packed_hdr" : "luciora:packed");
+        pass = builtin ? builtin->Find(name, 0) : nullptr;
+    }
     if (!pass) return false;
     static const bool announced = []() {
         RADRAY_INFO_LOG("Luciora WorldRenderer active");
@@ -510,9 +626,10 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
     key.Variant = 0;
     key.Primitive.FaceClockwise = radray::gpu::FrontFace::CW;
     key.Primitive.Cull = radray::gpu::CullMode::Back;
-    if (!_depth)
-        for (auto format : _targets->Formats) key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(format));
-    if (_translucent) {
+    if (!depthOnly) {
+        for (auto format : targets.Formats) key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(format));
+    }
+    if (_translucent && !key.ColorTargets.empty()) {
         using radray::gpu::BlendFactor;
         using radray::gpu::BlendOperation;
         key.ColorTargets[0].Blend = radray::gpu::BlendState{
@@ -528,79 +645,184 @@ bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Textur
         key.VertexAttributes.push_back({binding, offset, "TEXCOORD", location, format});
     };
     attr(kSlot, 0, 0, VertexFormat::SINT32X3);
-    if (!_depth) attr(kSlot, 12, 1, VertexFormat::FLOAT32);
+    if (!depthOnly) attr(kSlot, 12, 1, VertexFormat::FLOAT32);
     attr(kSlot, 16, 2, VertexFormat::UINT32X2);
-    _pso = library.Graphics(key, _depth ? nullptr : _targets->Stage).Get();
-    if (!_pso) {
+    out.Pso = library.Graphics(key, _depth ? nullptr : targets.Stage).Get();
+    if (!out.Pso) {
         RADRAY_ERR_LOG("World PSO {} rejected, {} vertex attributes", name, key.VertexAttributes.size());
         return false;
     }
-    _instanceView = {kSlot, FrameVertexView(ctx.ResolveBuffer(_instances))};
-    if (!_translucent) _indexView = FrameIndexView(ctx.ResolveBuffer(_world->_indices));
-    _indirect = ctx.ResolveBuffer(_arguments);
+    out.InstanceView = {kSlot, FrameVertexView(ctx.ResolveBuffer(_instances))};
+    if (!_translucent) out.IndexView = FrameIndexView(ctx.ResolveBuffer(_world->_indices));
+    out.Indirect = ctx.ResolveBuffer(_arguments);
+
     const auto& asset = *pass->Shader;
-    auto id = [&](const char* binding) { return asset.FindBinding(binding)->Reference.BindingId; };
-    auto globals = layout->GetGroupLayout(0).Release();
-    auto raw = layout->GetGroupLayout(1).Release();
-    if (!globals || !raw) return false;
-    FrameParameterBindings groups(ctx.GetSlot());
-    auto& frame = groups.Group(0);
-    frame.push_back(FrameConstantBinding(id("View"), ctx.ResolveBuffer(_constants)));
-    if (!_depth) {
-        auto image = [&](const Image& input, const char* texture, const char* sampler) {
-            const auto& b = input.Binding;
-            auto* view = GetSamplingView(ctx, *input.Texture, input.Handle, b.Sampling);
+    const auto* iface = asset.GetVariantInterface(0);
+    if (!iface) return false;
+    const auto findExtra = [&](std::string_view bindingName) -> const TerrainExtraBinding* {
+        for (const auto& extra : extraBindings) {
+            if (extra.Name == bindingName) return &extra;
+        }
+        return nullptr;
+    };
+    auto bindImageView = [&](std::pmr::vector<radray::TransientParameterBinding>& group, uint32_t bindingId, const Image& input, bool asSampler) {
+        if (!input.Texture) return false;
+        const auto& b = input.Binding;
+        if (asSampler) {
             auto* state = GetTextureSampler(ctx.GetSlot().GetDevice(), b.Format & 63u, b.Sampling);
-            if (!view || !state) return false;
-            frame.push_back({id(texture), 0, view});
-            frame.push_back({id(sampler), 0, state});
-            return true;
-        };
-        if (!image(_atlas, "Atlas", "AtlasSampler") || !image(_light, "Lightmap", "LightSampler")) return false;
-        constexpr const char* kNames[] = {"Sky", "Clouds", "CloudsDepth", "WaterMask"};
-        for (size_t i = 0; i < _background.size(); ++i) {
-            const auto& input = _background[i].Texture ? _background[i] : _atlas;
-            auto* view = GetSamplingView(ctx, *input.Texture, input.Handle, input.Binding.Sampling);
+            if (!state) return false;
+            group.push_back({bindingId, 0, state});
+        } else {
+            auto* view = GetSamplingView(ctx, *input.Texture, input.Handle, b.Sampling);
             if (!view) return false;
-            frame.push_back({id(kNames[i]), 0, view});
+            group.push_back({bindingId, 0, view});
+        }
+        return true;
+    };
+
+    uint32_t heapGroup = UINT32_MAX;
+    uint32_t heapSlot = UINT32_MAX;
+    FrameParameterBindings groups(ctx.GetSlot());
+    for (const auto& descGroup : asset.GetLayoutDesc().Groups) {
+        const uint32_t groupSlot = descGroup.GroupSlot;
+        if (groupSlot >= out.ViewSets.size()) return false;
+        auto& bindingsOut = groups.Group(groupSlot);
+        for (const auto& entry : descGroup.Bindings) {
+            const RhiBindingRef ref{groupSlot, entry.Binding.BindingId};
+            if (std::ranges::find(iface->ActiveBindings, ref) == iface->ActiveBindings.end()) continue;
+            const std::string_view bindingName{entry.Name.data(), entry.Name.size()};
+            const auto kind = entry.Binding.Kind;
+            const uint32_t id = entry.Binding.BindingId;
+
+            if (bindingName == "Heap") {
+                if (kind != BindingKind::RawBuffer || heapGroup != UINT32_MAX) return false;
+                heapGroup = groupSlot;
+                heapSlot = id;
+                continue;
+            }
+            if (const auto* extra = findExtra(bindingName)) {
+                if (extra->Sampler) {
+                    if (kind != BindingKind::Sampler) return false;
+                    bindingsOut.push_back({id, 0, extra->Sampler});
+                } else if (extra->Buffer.IsValid()) {
+                    auto slice = ctx.ResolveBuffer(extra->Buffer);
+                    if (!slice.Buffer || slice.Size < entry.BufferByteSize) return false;
+                    if (kind == BindingKind::CBuffer) {
+                        bindingsOut.push_back(FrameConstantBinding(id, slice));
+                    } else if (kind == BindingKind::TypedBuffer || kind == BindingKind::RWTypedBuffer) {
+                        bindingsOut.push_back({id, 0, radray::gpu::ShaderTexelBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, extra->View.Format}});
+                    } else if (kind == BindingKind::RawBuffer || kind == BindingKind::RWRawBuffer || kind == BindingKind::RWStructuredBuffer) {
+                        bindingsOut.push_back({id, 0, radray::gpu::ShaderBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size}, extra->Stride}});
+                    } else {
+                        return false;
+                    }
+                } else if (extra->Texture.IsValid()) {
+                    if (kind != BindingKind::Texture && kind != BindingKind::RWTexture) return false;
+                    auto viewDesc = extra->View;
+                    if (kind == BindingKind::RWTexture) viewDesc.Usage = radray::gpu::TextureViewUsage::UnorderedAccess;
+                    auto view = ctx.ResolveView(extra->Texture, viewDesc);
+                    if (!view) return false;
+                    bindingsOut.push_back({id, 0, view.Get()});
+                } else {
+                    return false;
+                }
+                continue;
+            }
+            if (bindingName == "View" && kind == BindingKind::CBuffer) {
+                bindingsOut.push_back(FrameConstantBinding(id, ctx.ResolveBuffer(_constants)));
+            } else if (bindingName == "Atlas" && kind == BindingKind::Texture) {
+                if (!bindImageView(bindingsOut, id, _atlas, false)) return false;
+            } else if (bindingName == "AtlasSampler" && kind == BindingKind::Sampler) {
+                if (!bindImageView(bindingsOut, id, _atlas, true)) return false;
+            } else if (bindingName == "Lightmap" && kind == BindingKind::Texture) {
+                if (!bindImageView(bindingsOut, id, _light, false)) return false;
+            } else if (bindingName == "LightSampler" && kind == BindingKind::Sampler) {
+                if (!bindImageView(bindingsOut, id, _light, true)) return false;
+            } else if (bindingName == "Sky" && kind == BindingKind::Texture) {
+                if (!bindImageView(bindingsOut, id, _background[0].Texture ? _background[0] : _atlas, false)) return false;
+            } else if (bindingName == "Clouds" && kind == BindingKind::Texture) {
+                if (!bindImageView(bindingsOut, id, _background[1].Texture ? _background[1] : _atlas, false)) return false;
+            } else if (bindingName == "CloudsDepth" && kind == BindingKind::Texture) {
+                if (!bindImageView(bindingsOut, id, _background[2].Texture ? _background[2] : _atlas, false)) return false;
+            } else if (bindingName == "WaterMask" && kind == BindingKind::Texture) {
+                if (!bindImageView(bindingsOut, id, _background[3].Texture ? _background[3] : _atlas, false)) return false;
+            } else {
+                RADRAY_ERR_LOG("ManagedTerrain: unsatisfied active binding '{}' for shader {}", bindingName, name);
+                return false;
+            }
         }
     }
-    EnsureOrderedBindings(frame);
-    _view = ctx.GetSlot().AcquireParameterSet(globals, frame).Get();
-    if (!_view) return false;
-    auto& data = groups.Group(1);
-    for (auto& batch : _batches) {
-        if (_translucent) {
-            const auto index = ctx.ResolveBuffer(batch.Indices);
-            if (index.Offset > UINT32_MAX) return false;
-            batch.IndexView = {index.Buffer.Get(), uint32_t(index.Offset), batch.IndexStride};
+
+    for (uint32_t g = 0; g < out.ViewSets.size(); ++g) {
+        if (g == heapGroup) continue;
+        auto& group = groups.Group(g);
+        if (group.empty()) continue;
+        auto groupLayout = layout->GetGroupLayout(g).Release();
+        if (!groupLayout) return false;
+        EnsureOrderedBindings(group);
+        out.ViewSets[g] = ctx.GetSlot().AcquireParameterSet(groupLayout, group).Get();
+        if (!out.ViewSets[g]) return false;
+    }
+
+    out.HeapGroup = heapGroup;
+    auto& memory = ctx.GetSlot().GetMemoryResource();
+    if (heapGroup != UINT32_MAX) {
+        auto heapLayout = layout->GetGroupLayout(heapGroup).Release();
+        if (!heapLayout) return false;
+        out.BatchSets = FrameArray<radray::gpu::ShaderParameterSet*>(memory, _batches.size());
+        const auto& baseHeapBindings = groups.Group(heapGroup);
+        std::pmr::vector<radray::TransientParameterBinding> batchBindings(&memory);
+        for (size_t i = 0; i < _batches.size(); ++i) {
+            auto slice = ctx.ResolveBuffer(_batches[i].Data);
+            batchBindings.assign(baseHeapBindings.begin(), baseHeapBindings.end());
+            batchBindings.push_back({heapSlot, 0, radray::gpu::ShaderBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size & ~uint64_t(3)}, 0}});
+            EnsureOrderedBindings(batchBindings);
+            out.BatchSets[i] = ctx.GetSlot().AcquireParameterSet(heapLayout, batchBindings).Get();
+            if (!out.BatchSets[i]) return false;
         }
-        auto slice = ctx.ResolveBuffer(batch.Data);
-        data.clear();
-        data.push_back({id("Heap"), 0, radray::gpu::ShaderBufferBinding{slice.Buffer.Get(), {slice.Offset, slice.Size & ~uint64_t(3)}, 0}});
-        batch.Set = ctx.GetSlot().AcquireParameterSet(raw, data).Get();
-        if (!batch.Set) return false;
+    }
+    if (_translucent) {
+        out.BatchIndices = FrameArray<radray::gpu::IndexBufferView>(memory, _batches.size());
+        for (size_t i = 0; i < _batches.size(); ++i) {
+            const auto index = ctx.ResolveBuffer(_batches[i].Indices);
+            if (index.Offset > UINT32_MAX) return false;
+            out.BatchIndices[i] = {index.Buffer.Get(), uint32_t(index.Offset), _batches[i].IndexStride};
+        }
     }
     return true;
 } catch (...) {
-    AbortUnexpectedException("ManagedTerrain::Prepare");
+    AbortUnexpectedException("ManagedTerrain::PrepareInto");
+}
+
+bool ManagedTerrain::RecordWithPass(radray::gpu::GraphicsCommandEncoder& enc, const SrpMaterialPass* shaderOverride) const noexcept {
+    (void)shaderOverride;
+    return RecordPrepared(enc, _prepared);
 }
 
 bool ManagedTerrain::Record(radray::gpu::GraphicsCommandEncoder& enc) const noexcept {
+    return RecordPrepared(enc, _prepared);
+}
+
+bool ManagedTerrain::RecordPrepared(radray::gpu::GraphicsCommandEncoder& enc, const PreparedTerrainDraw& prepared) const noexcept {
     const auto start = Clock::now();
-    enc.BindGraphicsPipelineState(_pso);
-    enc.BindShaderParameterSet(0, _view);
-    if (!_translucent) enc.BindIndexBuffer(_indexView);
-    enc.BindVertexBuffers({&_instanceView, 1});
-    radray::gpu::ShaderParameterSet* boundSet = nullptr;
-    for (const auto& batch : _batches) {
-        if (!batch.Count) continue;
-        if (boundSet != batch.Set) {
-            boundSet = batch.Set;
-            enc.BindShaderParameterSet(1, boundSet);
+    enc.BindGraphicsPipelineState(prepared.Pso);
+    for (uint32_t g = 0; g < prepared.ViewSets.size(); ++g) {
+        if (g != prepared.HeapGroup && prepared.ViewSets[g]) {
+            enc.BindShaderParameterSet(g, prepared.ViewSets[g]);
         }
-        if (_translucent) enc.BindIndexBuffer(batch.IndexView);
-        enc.DrawIndexedIndirect(_indirect.Buffer.Get(), _indirect.Offset + uint64_t(batch.First) * sizeof(TerrainArgument), batch.Count);
+    }
+    if (!_translucent) enc.BindIndexBuffer(prepared.IndexView);
+    enc.BindVertexBuffers({&prepared.InstanceView, 1});
+    radray::gpu::ShaderParameterSet* boundSet = nullptr;
+    for (size_t i = 0; i < _batches.size(); ++i) {
+        const auto& batch = _batches[i];
+        if (!batch.Count) continue;
+        if (prepared.HeapGroup != UINT32_MAX && boundSet != prepared.BatchSets[i]) {
+            boundSet = prepared.BatchSets[i];
+            enc.BindShaderParameterSet(prepared.HeapGroup, boundSet);
+        }
+        if (_translucent) enc.BindIndexBuffer(prepared.BatchIndices[i]);
+        enc.DrawIndexedIndirect(prepared.Indirect.Buffer.Get(), prepared.Indirect.Offset + uint64_t(batch.First) * sizeof(TerrainArgument), batch.Count);
     }
     _recordNs = Elapsed(start);
     return enc.IsValid();

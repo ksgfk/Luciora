@@ -32,6 +32,9 @@ import net.minecraft.client.TextureFilteringMethod;
 import net.minecraft.client.renderer.state.OptionsRenderState;
 import net.minecraft.util.Util;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.SkyRenderState;
+import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.material.FogType;
 import org.joml.Matrix4f;
 
 public final class WorldScene {
@@ -112,6 +115,10 @@ public final class WorldScene {
         return active && MANAGED && !wireframe && !TerrainGate.external() && DrawCapture.terrain();
     }
 
+    public static boolean externalTerrain(int kind) {
+        return active && TerrainGate.external() && kind == 3 && DrawCapture.terrain();
+    }
+
     public static void reload() {
         terrainLayers = previousLayers = 0;
         ordered = false;
@@ -188,6 +195,18 @@ public final class WorldScene {
     private static boolean ready;
     private static int warmup;
     private static long frame;
+    private static boolean hasPrevTemporal;
+    private static double prevCamX;
+    private static double prevCamY;
+    private static double prevCamZ;
+    private static final float[] PREV_PROJECTION = new float[16];
+    private static final float[] PREV_VIEW_ROTATION = new float[16];
+    private static final float[] UNJITTERED_PROJECTION = new float[16];
+    private static final float[] SUN_DIR = new float[3];
+    private static final float[] MOON_DIR = new float[3];
+    private static final float[] SKY_BASE_COLOR = new float[3];
+    private static final float[] PREV_CAM_DELTA = new float[3];
+    private static final float[] JITTER_NDC = new float[2];
 
     private WorldScene() {
     }
@@ -205,6 +224,9 @@ public final class WorldScene {
         ModelCapture.reset();
         ready = false;
         warmup = 0;
+        hasPrevTemporal = false;
+        JITTER_NDC[0] = 0.0F;
+        JITTER_NDC[1] = 0.0F;
     }
 
     /** Observe the exact matrix uploaded by GameRenderer, including bobbing and screen effects. */
@@ -285,6 +307,86 @@ public final class WorldScene {
     }
 
     public static void extract(OptionsRenderState options, boolean wireframeTerrain) {
+        extract(options, wireframeTerrain, null);
+    }
+
+    private static void extractEnvironment(Minecraft client, CameraRenderState camera, SkyRenderState sky) {
+        var level = client.level;
+        int dimFlags = 0;
+        float rain = 0.0F;
+        float thunder = 0.0F;
+        long dayTime = 0L;
+        if (level != null) {
+            var dim = level.dimensionType();
+            if (dim.hasSkyLight()) {
+                dimFlags |= SceneFrameWriter.DIM_HAS_SKYLIGHT;
+            }
+            if (dim.skybox() == DimensionType.Skybox.OVERWORLD) {
+                dimFlags |= SceneFrameWriter.DIM_OVERWORLD;
+            } else if (dim.skybox() == DimensionType.Skybox.END) {
+                dimFlags |= SceneFrameWriter.DIM_END;
+            } else if (dim.hasCeiling()) {
+                dimFlags |= SceneFrameWriter.DIM_NETHER;
+            }
+            rain = Math.clamp(level.getRainLevel(camera.cameraEntityPartialTicks), 0.0F, 1.0F);
+            thunder = Math.clamp(level.getThunderLevel(camera.cameraEntityPartialTicks), 0.0F, 1.0F);
+            var clock = dim.defaultClock();
+            dayTime = clock.map(holder -> {
+                var instance = level.clockManager().getInstance(holder);
+                return instance != null ? instance.totalTicks() : level.getLevelData().getGameTime();
+            }).orElseGet(() -> level.getLevelData().getGameTime());
+        }
+        float celestial = 0.0F;
+        if (sky != null && sky.skybox == DimensionType.Skybox.OVERWORLD) {
+            celestial = sky.sunAngle;
+            SUN_DIR[0] = (float) -Math.sin(sky.sunAngle);
+            SUN_DIR[1] = (float) Math.cos(sky.sunAngle);
+            SUN_DIR[2] = 0.0F;
+            MOON_DIR[0] = (float) -Math.sin(sky.moonAngle);
+            MOON_DIR[1] = (float) Math.cos(sky.moonAngle);
+            MOON_DIR[2] = 0.0F;
+        } else {
+            SUN_DIR[0] = SUN_DIR[1] = SUN_DIR[2] = 0.0F;
+            MOON_DIR[0] = MOON_DIR[1] = MOON_DIR[2] = 0.0F;
+        }
+        if (sky != null && sky.skyColor != null) {
+            SKY_BASE_COLOR[0] = sky.skyColor.x();
+            SKY_BASE_COLOR[1] = sky.skyColor.y();
+            SKY_BASE_COLOR[2] = sky.skyColor.z();
+        } else {
+            SKY_BASE_COLOR[0] = FOG[0];
+            SKY_BASE_COLOR[1] = FOG[1];
+            SKY_BASE_COLOR[2] = FOG[2];
+        }
+        int medium = camera.fogType == FogType.WATER ? SceneFrameWriter.MEDIUM_WATER
+                : camera.fogType == FogType.LAVA ? SceneFrameWriter.MEDIUM_LAVA
+                : camera.fogType == FogType.POWDER_SNOW ? SceneFrameWriter.MEDIUM_POWDER_SNOW
+                : SceneFrameWriter.MEDIUM_AIR;
+        System.arraycopy(MATRICES, 0, UNJITTERED_PROJECTION, 0, 16);
+        double dx = prevCamX - camera.pos.x;
+        double dy = prevCamY - camera.pos.y;
+        double dz = prevCamZ - camera.pos.z;
+        boolean temporal = hasPrevTemporal && (dx * dx + dy * dy + dz * dz) < 1024.0;
+        if (temporal) {
+            PREV_CAM_DELTA[0] = (float) dx;
+            PREV_CAM_DELTA[1] = (float) dy;
+            PREV_CAM_DELTA[2] = (float) dz;
+        } else {
+            PREV_CAM_DELTA[0] = PREV_CAM_DELTA[1] = PREV_CAM_DELTA[2] = 0.0F;
+            System.arraycopy(UNJITTERED_PROJECTION, 0, PREV_PROJECTION, 0, 16);
+            System.arraycopy(MATRICES, 16, PREV_VIEW_ROTATION, 0, 16);
+        }
+        WRITER.environment(dimFlags, SUN_DIR, MOON_DIR, SKY_BASE_COLOR, celestial, dayTime, rain, thunder,
+                medium, UNJITTERED_PROJECTION, PREV_PROJECTION, PREV_VIEW_ROTATION, PREV_CAM_DELTA, JITTER_NDC, temporal);
+        System.arraycopy(UNJITTERED_PROJECTION, 0, PREV_PROJECTION, 0, 16);
+        System.arraycopy(MATRICES, 16, PREV_VIEW_ROTATION, 0, 16);
+        prevCamX = camera.pos.x;
+        prevCamY = camera.pos.y;
+        prevCamZ = camera.pos.z;
+        hasPrevTemporal = true;
+    }
+
+    public static void extract(OptionsRenderState options, boolean wireframeTerrain, SkyRenderState sky) {
         if (pending == null) {
             return;
         }
@@ -325,12 +427,18 @@ public final class WorldScene {
         if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
             device.phase(LucioraGpuDevice.Phase.WORLD);
             var main = game.mainRenderTarget();
-            device.canvas(main.getColorTexture(), main.getDepthTexture(), worldProjection, MATRICES, game.useImprovedTransparency());
+            // Compute current-frame jitter before encoding the environment TLV chunk so jitter_ndc matches the projection matrix.
+            device.canvas(main.getColorTexture(), main.getDepthTexture(), worldProjection, MATRICES, game.useImprovedTransparency(), JITTER_NDC);
+            extractEnvironment(client, camera, sky);
             if (MANAGED) {
                 device.currentBatch().world(WRITER, SceneResources.TERRAIN_BUFFERS, SceneTelemetry.depthViews(),
                         game.lightmap().texture(), device.materialTable(), Util.getMillis(), Util.toMillis(options.chunkSectionFadeInTime),
                         options.textureFiltering == TextureFilteringMethod.RGSS, ordered);
             }
+        } else {
+            JITTER_NDC[0] = 0.0F;
+            JITTER_NDC[1] = 0.0F;
+            extractEnvironment(client, camera, sky);
         }
         if (report) {
             report = false;

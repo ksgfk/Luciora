@@ -38,6 +38,15 @@ public:
     void Declare(Builder& pass) const;
     bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth);
     size_t BindingCount() const noexcept;
+    radray::GpuBuffer* MeshPage() const noexcept;
+    uint64_t MeshOffset() const noexcept;
+    uint64_t MeshBytes() const noexcept;
+    uint32_t Kind() const noexcept;
+    uint32_t DrawCount() const noexcept;
+    uint32_t InstanceCount() const noexcept;
+    bool IsParticle() const noexcept;
+    bool HasIndirect() const noexcept;
+    const luciora_gpu_texture* TextureHandleByRoute(uint32_t route) const noexcept;
     bool Record(radray::gpu::GraphicsCommandEncoder& enc, ImmediatePassStateCache& cache) const noexcept;
 
 private:
@@ -61,6 +70,7 @@ private:
     const ImmediateDraw* _preparedBy{};
     InstanceBatch* _batch{};
     bool _particle{};
+    bool _hasIndirect{};
     radray::GpuBuffer* _meshPage{};
     uint64_t _meshOffset{}, _meshBytes{};
     uint64_t _argumentOffset{};

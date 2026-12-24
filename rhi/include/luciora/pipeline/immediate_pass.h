@@ -28,7 +28,19 @@ public:
         std::pmr::memory_resource& memory,
         std::span<const radray::byte> record,
         luciora_gpu_renderer* owner,
-        uint32_t maxColors, std::string_view name, LocalColor* canvas = nullptr);
+        uint32_t maxColors, std::string_view name);
+    static RasterPassPlan* DecodeClaimed(
+        std::pmr::memory_resource& memory,
+        std::span<const radray::byte> record,
+        luciora_gpu_renderer* owner,
+        uint32_t maxColors, std::string_view name,
+        std::span<const radray::gpu::TextureFormat> drawFormats);
+    void SetClaimed(bool claimed) noexcept;
+    bool IsClaimed() const noexcept;
+    bool HasColorClear() const noexcept;
+    radray::gpu::ColorClearValue ColorClearValue() const noexcept;
+    bool HasDepthClear() const noexcept;
+    float DepthClearValue() const noexcept;
     struct Target {
         wire::Target View{};
         uint32_t Clear{};
@@ -88,6 +100,7 @@ private:
     std::span<RasterOp> _commands;
     bool _containsTimestamp{};
     bool _terrain{};
+    bool _claimed{};
 };
 
 class TiledRasterPlan final {

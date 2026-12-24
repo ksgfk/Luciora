@@ -17,7 +17,9 @@ import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
+import dev.luciora.bridge.Capabilities;
 import dev.luciora.client.WorldScene;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 import org.junit.jupiter.api.Test;
 
 final class CanvasPolicyTest {
@@ -89,5 +91,47 @@ final class CanvasPolicyTest {
         assertTrue(CanvasPolicy.blend(BlendFunction.ADDITIVE));
         assertTrue(CanvasPolicy.blend(BlendFunction.TRANSLUCENT));
         assertFalse(CanvasPolicy.blend(BlendFunction.INVERT));
+    }
+
+    @Test
+    void patchesExplicitCapabilityOffsetNotMagicDrawOffset() {
+        var color = attachment(GpuFormat.RGBA8_UNORM);
+        var depth = attachment(GpuFormat.D32_FLOAT);
+        var layout = RenderPassLayout.simple("world", GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
+        var pass = new RenderPassDescriptor(() -> "world", layout, List.of(color, depth), null);
+        var projection = new GpuBufferSlice(null, 0, 64);
+        boolean previousManaged = WorldScene.MANAGED;
+        try (var commands = new CommandTape.Stream(256)) {
+            long passOffset = commands.reserve(8);
+            long markOffset = commands.reserve(64);
+            long capOffset = markOffset + 24;
+            long drawOffset = commands.reserve(64);
+            commands.contents().set(JAVA_INT, capOffset, Capabilities.DRAW_PASSTHROUGH);
+            commands.contents().set(JAVA_INT, drawOffset - 8, 0x12345678);
+            var canvas = new CanvasPolicy(color.textureView().texture(), depth.textureView().texture(), projection);
+            canvas.begin(pass, passOffset, false);
+            var field = CanvasPolicy.class.getDeclaredField("draws");
+            var capField = CanvasPolicy.class.getDeclaredField("capOffsets");
+            var descField = CanvasPolicy.class.getDeclaredField("descriptors");
+            var handleField = CanvasPolicy.class.getDeclaredField("handles");
+            field.setAccessible(true);
+            capField.setAccessible(true);
+            descField.setAccessible(true);
+            handleField.setAccessible(true);
+            ((LongArrayList) field.get(canvas)).add(drawOffset);
+            ((LongArrayList) capField.get(canvas)).add(capOffset);
+            ((LongArrayList) descField.get(canvas)).add(-1L);
+            ((LongArrayList) handleField.get(canvas)).add(99L);
+            canvas.applyPatches(commands.contents());
+            assertEquals(99L, commands.contents().get(JAVA_LONG, drawOffset + 8));
+            assertEquals(0x12345678, commands.contents().get(JAVA_INT, drawOffset - 8));
+            if (previousManaged) {
+                assertEquals(Capabilities.SAFE_CANVAS_WRAP, commands.contents().get(JAVA_INT, capOffset));
+            }
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        } finally {
+            WorldScene.canvasMode(false);
+        }
     }
 }

@@ -117,6 +117,12 @@ class BenchmarkTest(unittest.TestCase):
         for field in ('solidGpuNsMean', 'cutoutIndicesMean', 'solidRecordsMean', 'worldGpuNsMean', 'terrainRecordsMean'):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 check_terrain(dict(sample, **{field: 0}), True)
+        modern = dict(sample, solidGpuNsMean=0, cutoutGpuNsMean=0, translucentGpuNsMean=0, otherWorldGpuNsMean=50, worldGpuNsMean=50)
+        check_terrain(modern, True, layered=False)
+        with self.assertRaises(ValueError):
+            check_terrain(modern, True)
+        with self.assertRaises(ValueError):
+            check_terrain(dict(modern, cutoutRecordsMean=0), True, layered=False)
 
     def test_mount_uses_original_and_unlinks_on_failure(self):
         with tempfile.TemporaryDirectory() as directory:

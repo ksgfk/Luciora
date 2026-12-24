@@ -38,6 +38,7 @@ add_library(luciora_compiler STATIC
     src/shader/dsl_rhi_intrinsics.cpp
     src/shader/builtin_output_shaders.cpp
     src/shader/builtin_terrain_shaders.cpp
+    src/shader/modern_pipeline_shaders.cpp
     src/shader/xir_rhi_compiler.cpp
     src/shader/xir_spirv_emitter.cpp
     src/shader/xir_dxil_emitter.cpp
@@ -83,6 +84,8 @@ add_library(luciora_world STATIC
     src/world/visible_scene.cpp
     src/world/world_renderer.cpp
     src/world/world_pipeline.cpp
+    src/world/vanilla_world_pipeline.cpp
+    src/world/modern_world_pipeline.cpp
     src/world/rigid_depth.cpp
     src/pipeline/immediate_draw.cpp
     src/tape/output_pass.cpp
