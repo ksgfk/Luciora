@@ -38,8 +38,12 @@ Float Encode(Real channel) {
     return lc::select(y, -y, channel < 0.f);
 }
 
-Float4 OutputShade(const lc::Var<ScreenFragIn>& in, const lc::Var<lc::Image<float>>& scene,
-                   const lc::Var<OutputParameters>& params, bool layers, const lc::Var<lc::Image<float>>& ui) {
+Float4 OutputShade(const lc::Var<ScreenFragIn>& in,
+                   const RhiImage2D<float>& scene,
+                   const RhiUniform<OutputParameters>& paramsHandle,
+                   bool layers,
+                   const RhiImage2D<float>& ui) {
+    auto params = paramsHandle.Load();
     auto px = lc::cast<int32_t>(in.position.x);
     auto py = lc::cast<int32_t>(in.position.y);
     auto scale = [](lc::Expr<int32_t> p, lc::Expr<int32_t> src, lc::Expr<int32_t> dst) {
@@ -51,7 +55,7 @@ Float4 OutputShade(const lc::Var<ScreenFragIn>& in, const lc::Var<lc::Image<floa
     auto height = lc::select(params.FlipHeight, params.SrcHeight, params.SrcHeight > 0);
     y = lc::select(y, height - 1 - y, params.FlipHeight > 0);
 
-    auto pixel = scene.read(lc::make_uint2(lc::cast<uint32_t>(x), lc::cast<uint32_t>(y)));
+    auto pixel = scene.Read(lc::make_uint2(lc::cast<uint32_t>(x), lc::cast<uint32_t>(y)));
     auto bypass = (params.Encoding == 0) & (params.LinearSource == 0);
     std::array<Float, 3> src{pixel.x, pixel.y, pixel.z};
     std::array<Float, 3> light;
@@ -59,7 +63,7 @@ Float4 OutputShade(const lc::Var<ScreenFragIn>& in, const lc::Var<lc::Image<floa
     Float norm = 0.f;
     std::array<Float, 4> overlay{0.f, 0.f, 0.f, 0.f};
     if (layers) {
-        auto top = ui.read(lc::make_uint2(lc::cast<uint32_t>(x), lc::cast<uint32_t>(y)));
+        auto top = ui.Read(lc::make_uint2(lc::cast<uint32_t>(x), lc::cast<uint32_t>(y)));
         overlay = {top.x, top.y, top.z, top.w};
         coverage = overlay[3];
         norm = lc::max(lc::max(overlay[0], overlay[1]), lc::max(overlay[2], coverage));
@@ -95,72 +99,44 @@ void AddOutputShaders(std::vector<Builtin>& result, bool d3d) {
     lc::RasterStageKernel<luisa::float4(ScreenVertexIn)> screenVs = [](lc::Var<ScreenVertexIn> in) {
         return lc::make_float4(lc::select(-1.f, 3.f, in.vertex_id == 1u), lc::select(-1.f, 3.f, in.vertex_id == 2u), 0.f, 1.f);
     };
-    auto vs = CompileRaster({.Pixel = false, .PreciseMath = true, .HasStageInput = true, .Bindings = {}, .ExtraResources = {}}, d3d, screenVs);
 
-    lc::RasterStageKernel<luisa::float4(ScreenFragIn, lc::Image<float>, lc::Image<float>, lc::Image<float>,
-                                         lc::Image<float>, lc::Image<float>, lc::ByteBuffer, lc::Image<uint32_t>)>
-        worldCanvas = [](lc::Var<ScreenFragIn> in, const lc::Var<lc::Image<float>>& scene,
-                         const lc::Var<lc::Image<float>>&, const lc::Var<lc::Image<float>>&,
-                         const lc::Var<lc::Image<float>>&, const lc::Var<lc::Image<float>>&,
-                         const lc::Var<lc::ByteBuffer>&, const lc::Var<lc::Image<uint32_t>>&) {
-            auto pixel = scene.read(lc::make_uint2(lc::cast<uint32_t>(in.position.x), lc::cast<uint32_t>(in.position.y)));
-            return lc::make_float4(Decode(pixel.x), Decode(pixel.y), Decode(pixel.z), 1.f);
-        };
-    NativeStageSpec canvasSpec{
-        .Pixel = true,
-        .Bindings = {
-            {2, 0, "SceneColor"},
-            {2, 1, "BlockAtlas"},
-            {2, 2, "Lightmap"},
-            {2, 3, "NormalAtlas"},
-            {2, 4, "SpecularAtlas"},
-            {2, 5, "Materials"},
-            {2, 6, "MaterialLut"},
-        },
-        .ExtraResources = {},
-    };
-    result.push_back({"luciora:output", "luciora:world_canvas", vs, CompileRaster(canvasSpec, d3d, worldCanvas)});
+    const RhiImage2D<float> scene{2, 0, "SceneColor"};
+    const RhiImage2D<float> blockAtlas{2, 1, "BlockAtlas"};
+    const RhiImage2D<float> lightmap{2, 2, "Lightmap"};
+    const RhiImage2D<float> normalAtlas{2, 3, "NormalAtlas"};
+    const RhiImage2D<float> specularAtlas{2, 4, "SpecularAtlas"};
+    const RhiByteBuffer materials{2, 5, "Materials"};
+    const RhiImage2D<uint32_t> materialLut{2, 6, "MaterialLut"};
 
-    lc::RasterStageKernel<luisa::float4(ScreenFragIn, lc::Image<float>, OutputParameters)> immediatePs =
-        [](lc::Var<ScreenFragIn> in, const lc::Var<lc::Image<float>>& scene, lc::Var<OutputParameters> params) {
-            return OutputShade(in, scene, params, false, scene);
-        };
-    NativeStageSpec immediateSpec{
-        .Pixel = true,
-        .Bindings = {
-            {2, 0, "SceneColor"},
-            {2, 1, "OutputParameters"},
-        },
-        .ExtraResources = {},
+    lc::RasterStageKernel<luisa::float4(ScreenFragIn)> worldCanvas = [&](lc::Var<ScreenFragIn> in) {
+        auto pixel = scene.Read(lc::make_uint2(lc::cast<uint32_t>(in.position.x), lc::cast<uint32_t>(in.position.y)));
+        return lc::make_float4(Decode(pixel.x), Decode(pixel.y), Decode(pixel.z), 1.f);
     };
-    result.push_back({"luciora:output", "luciora:immediate", vs, CompileRaster(immediateSpec, d3d, immediatePs)});
+    RhiStageOptions canvasPsOpts{};
+    canvasPsOpts.Reserve(blockAtlas).Reserve(lightmap).Reserve(normalAtlas).Reserve(specularAtlas).Reserve(materials).Reserve(materialLut);
+    auto canvasProg = CompileRasterProgram(d3d, screenVs, worldCanvas, {}, canvasPsOpts);
+    result.push_back({"luciora:output", "luciora:world_canvas", std::move(canvasProg.Vertex), std::move(canvasProg.Pixel)});
 
-    lc::RasterStageKernel<luisa::float4(ScreenFragIn, lc::Image<float>, OutputParameters, lc::Image<float>)> layeredPs =
-        [](lc::Var<ScreenFragIn> in, const lc::Var<lc::Image<float>>& scene, lc::Var<OutputParameters> params, const lc::Var<lc::Image<float>>& ui) {
-            return OutputShade(in, scene, params, true, ui);
-        };
-    NativeStageSpec layeredSpec{
-        .Pixel = true,
-        .Bindings = {
-            {2, 0, "SceneColor"},
-            {2, 1, "OutputParameters"},
-            {2, 2, "UiLayer"},
-        },
-        .ExtraResources = {},
-    };
-    result.push_back({"luciora:output", "luciora:hdr_layers", vs, CompileRaster(layeredSpec, d3d, layeredPs)});
+    const RhiUniform<OutputParameters> outputParams{2, 1, "OutputParameters"};
+    const RhiImage2D<float> uiLayer{2, 2, "UiLayer"};
+    const RhiImage2D<float> uiMirror{2, 0, "UiLayer"};
 
-    lc::RasterStageKernel<luisa::float4(ScreenFragIn, lc::Image<float>)> mirrorPs =
-        [](lc::Var<ScreenFragIn> in, const lc::Var<lc::Image<float>>& ui) {
-            return ui.read(lc::make_uint2(lc::cast<uint32_t>(in.position.x), lc::cast<uint32_t>(in.position.y)));
-        };
-    NativeStageSpec mirrorSpec{
-        .Pixel = true,
-        .Bindings = {
-            {2, 0, "UiLayer"},
-        },
-        .ExtraResources = {},
+    lc::RasterStageKernel<luisa::float4(ScreenFragIn)> immediatePs = [&](lc::Var<ScreenFragIn> in) {
+        return OutputShade(in, scene, outputParams, false, uiLayer);
     };
-    result.push_back({"luciora:output", "luciora:ui_mirror", vs, CompileRaster(mirrorSpec, d3d, mirrorPs)});
+    auto immediateProg = CompileRasterProgram(d3d, screenVs, immediatePs);
+    result.push_back({"luciora:output", "luciora:immediate", std::move(immediateProg.Vertex), std::move(immediateProg.Pixel)});
+
+    lc::RasterStageKernel<luisa::float4(ScreenFragIn)> layeredPs = [&](lc::Var<ScreenFragIn> in) {
+        return OutputShade(in, scene, outputParams, true, uiLayer);
+    };
+    auto layeredProg = CompileRasterProgram(d3d, screenVs, layeredPs);
+    result.push_back({"luciora:output", "luciora:hdr_layers", std::move(layeredProg.Vertex), std::move(layeredProg.Pixel)});
+
+    lc::RasterStageKernel<luisa::float4(ScreenFragIn)> mirrorPs = [&](lc::Var<ScreenFragIn> in) {
+        return uiMirror.Read(lc::make_uint2(lc::cast<uint32_t>(in.position.x), lc::cast<uint32_t>(in.position.y)));
+    };
+    auto mirrorProg = CompileRasterProgram(d3d, screenVs, mirrorPs);
+    result.push_back({"luciora:output", "luciora:ui_mirror", std::move(mirrorProg.Vertex), std::move(mirrorProg.Pixel)});
 }
 }  // namespace luciora::compiler

@@ -81,11 +81,6 @@ Four Transform(const lc::Var<TerrainParameters>& params, bool projection, const 
     return out;
 }
 
-Float4 LinearToSrgbInput(Real value) {
-    (void)value;
-    return lc::make_float4(0.f);
-}
-
 Float SrgbToLinear(Real value) {
     return lc::select(lc::pow((lc::max(value, 0.f) + 0.055f) / 1.055f, 2.4f), value / 12.92f, value <= 0.04045f);
 }
@@ -98,24 +93,23 @@ Float4 UnpackWord4(Word word) {
     return lc::make_float4(UnpackByte(word, 0), UnpackByte(word, 1), UnpackByte(word, 2), UnpackByte(word, 3));
 }
 
-Float WordAt(lc::Expr<luisa::uint4> vec, uint32_t k) {
-    return lc::as<float>(k == 0 ? vec.x : k == 1 ? vec.y : k == 2 ? vec.z : vec.w);
-}
-
-UInt UintAt(lc::Expr<luisa::uint4> vec, uint32_t k) {
-    return k == 0 ? vec.x : k == 1 ? vec.y : k == 2 ? vec.z : vec.w;
-}
-
-lc::Var<TerrainVarying> ShadeTerrainVertex(lc::Expr<luisa::int3> origin, Real visibility, lc::Expr<luisa::uint2> offsets,
-                                          Word vertexId, const lc::Var<TerrainParameters>& params, const lc::Var<lc::ByteBuffer>& heap,
-                                          SampledTexture2D lightmap, SamplerHandle lightSampler, bool d3d) {
+lc::Var<TerrainVarying> ShadeTerrainVertex(lc::Expr<luisa::int3> origin,
+                                           Real visibility,
+                                           lc::Expr<luisa::uint2> offsets,
+                                           Word vertexId,
+                                           const RhiUniform<TerrainParameters>& view,
+                                           const RhiByteBuffer& heap,
+                                           const RhiSampledTexture2D& lightmap,
+                                           const RhiSampler& lightSampler,
+                                           bool d3d) {
+    auto params = view.Load();
     auto corner = vertexId & 3u;
     auto face = offsets.x * 16u + (vertexId >> 2u) * 32u;
-    auto a = heap.read<luisa::uint4>(face);
-    auto b = heap.read<luisa::uint4>(face + 16u);
+    auto a = heap.Read<luisa::uint4>(face);
+    auto b = heap.Read<luisa::uint4>(face + 16u);
     auto address = offsets.y * 16u + b.y * 128u + corner * 32u;
-    auto p = heap.read<luisa::uint4>(address);
-    auto t = heap.read<luisa::uint4>(address + 16u);
+    auto p = heap.Read<luisa::uint4>(address);
+    auto t = heap.Read<luisa::uint4>(address + 16u);
 
     Four pos;
     pos[0] = (UnpackByte(a.x, 0) - 7.f) / 15.f + lc::as<float>(p.x);
@@ -160,11 +154,17 @@ lc::Var<TerrainVarying> ShadeTerrainVertex(lc::Expr<luisa::int3> origin, Real vi
     return out;
 }
 
-Float4 ShadeTerrainPixel(const lc::Var<TerrainVarying>& in, const lc::Var<TerrainParameters>& params,
-                         SampledTexture2D atlas, SamplerHandle atlasSampler,
-                         const lc::Var<lc::Image<float>>& sky, const lc::Var<lc::Image<float>>& clouds,
-                         const lc::Var<lc::Image<float>>& cloudsDepth, const lc::Var<lc::Image<float>>& waterMask,
-                         bool cutout, bool linear) {
+Float4 ShadeTerrainPixel(const lc::Var<TerrainVarying>& in,
+                         const RhiUniform<TerrainParameters>& view,
+                         const RhiSampledTexture2D& atlas,
+                         const RhiSampler& atlasSampler,
+                         const RhiImage2D<float>& sky,
+                         const RhiImage2D<float>& clouds,
+                         const RhiImage2D<float>& cloudsDepth,
+                         const RhiImage2D<float>& waterMask,
+                         bool cutout,
+                         bool linear) {
+    auto params = view.Load();
     auto pixel = lc::make_float2(params.Pixel[0], params.Pixel[1]);
     auto dx = lc::ddx(in.uv);
     auto dy = lc::ddy(in.uv);
@@ -207,7 +207,7 @@ Float4 ShadeTerrainPixel(const lc::Var<TerrainVarying>& in, const lc::Var<Terrai
     auto py = lc::cast<uint32_t>(in.position.y);
     auto pz = in.position.z;
     lc::if_((features & 8u) != 0u, [&] {
-        lc::if_(pz <= waterMask.read(lc::make_uint2(px, py)).x, [&] { lc::raster_discard(); });
+        lc::if_(pz <= waterMask.Read(lc::make_uint2(px, py)).x, [&] { lc::raster_discard(); });
     });
 
     auto fogValue = lc::max(fog0, fog1);
@@ -215,11 +215,11 @@ Float4 ShadeTerrainPixel(const lc::Var<TerrainVarying>& in, const lc::Var<Terrai
     auto fogColor = lc::make_float3(params.Color[0], params.Color[1], params.Color[2]);
     Float3 background = fogColor;
     lc::if_(((features & 1u) != 0u) & ((backgroundFog > 0.f) | (in.visibility < 1.f)), [&] {
-        background = sky.read(lc::make_uint2(px, py)).xyz();
+        background = sky.Read(lc::make_uint2(px, py)).xyz();
         lc::if_((features & 6u) == 6u, [&] {
-            auto cloud = clouds.read(lc::make_uint2(px, py));
+            auto cloud = clouds.Read(lc::make_uint2(px, py));
             auto alpha = cloud.w;
-            auto depth = cloudsDepth.read(lc::make_uint2(px, py)).x;
+            auto depth = cloudsDepth.Read(lc::make_uint2(px, py)).x;
             auto behind = lc::select(0.f, alpha, pz >= depth);
             auto straight = cloud.xyz() / lc::select(1.f, alpha, alpha > 0.f);
             background = lc::lerp(background, straight, behind);
@@ -236,115 +236,83 @@ Float4 ShadeTerrainPixel(const lc::Var<TerrainVarying>& in, const lc::Var<Terrai
 }  // namespace
 
 void AddTerrainShaders(std::vector<Builtin>& result, bool d3d) {
-    (void)&LinearToSrgbInput;
-    (void)&WordAt;
-    (void)&UintAt;
-    const SampledTexture2D atlas{{0, 1}};
-    const SamplerHandle atlasSampler{{0, 2}};
-    const SampledTexture2D lightmap{{0, 3}};
-    const SamplerHandle lightSampler{{0, 4}};
+    const RhiUniform<TerrainParameters> view{0, 0, "View"};
+    const RhiSampledTexture2D atlas{0, 1, "Atlas"};
+    const RhiSampler atlasSampler{0, 2, "AtlasSampler"};
+    const RhiSampledTexture2D lightmap{0, 3, "Lightmap"};
+    const RhiSampler lightSampler{0, 4, "LightSampler"};
+    const RhiImage2D<float> sky{0, 5, "Sky"};
+    const RhiImage2D<float> clouds{0, 6, "Clouds"};
+    const RhiImage2D<float> cloudsDepth{0, 7, "CloudsDepth"};
+    const RhiImage2D<float> waterMask{0, 8, "WaterMask"};
+    const RhiByteBuffer heap{1, 0, "Heap"};
 
-    const NativeStageSpec pixelSpec{
-        .Pixel = true,
-        .Bindings = {
-            {0, 0, "View"},
-            {0, 5, "Sky"},
-            {0, 6, "Clouds"},
-            {0, 7, "CloudsDepth"},
-            {0, 8, "WaterMask"},
-        },
-        .ExtraResources = {
-            atlas.Bind("Atlas"),
-            atlasSampler.Bind("AtlasSampler"),
-        },
+    lc::RasterStageKernel<void()> emptyPs = []() {};
+
+    lc::RasterStageKernel<luisa::float4(RigidDepthVertexIn)> rigidVs = [&](lc::Var<RigidDepthVertexIn> in) {
+        auto params = view.Load();
+        Four pos;
+        pos[0] = in.col3.x + in.col0.x * in.position.x + in.col1.x * in.position.y + in.col2.x * in.position.z;
+        pos[1] = in.col3.y + in.col0.y * in.position.x + in.col1.y * in.position.y + in.col2.y * in.position.z;
+        pos[2] = in.col3.z + in.col0.z * in.position.x + in.col1.z * in.position.y + in.col2.z * in.position.z;
+        pos[3] = in.col3.w + in.col0.w * in.position.x + in.col1.w * in.position.y + in.col2.w * in.position.z;
+        auto clip = Transform(params, true, Transform(params, false, pos));
+        if (d3d) clip[1] = -clip[1];
+        return lc::make_float4(clip[0], clip[1], clip[2], clip[3]);
+    };
+    auto rigidProg = CompileRasterProgram(d3d, rigidVs, emptyPs);
+    result.push_back({"luciora:terrain", "luciora:rigid_depth", std::move(rigidProg.Vertex), std::move(rigidProg.Pixel)});
+
+    lc::RasterStageKernel<luisa::float4(TerrainDepthVertexIn)> terrainDepthVs = [&](lc::Var<TerrainDepthVertexIn> in) {
+        auto params = view.Load();
+        auto corner = in.vertex_id & 3u;
+        auto face = in.offsets.x * 16u + (in.vertex_id >> 2u) * 32u;
+        auto a = heap.Read<luisa::uint4>(face);
+        auto b = heap.Read<luisa::uint4>(face + 16u);
+        auto address = in.offsets.y * 16u + b.y * 128u + corner * 32u;
+        auto p = heap.Read<luisa::uint4>(address);
+        Four pos;
+        pos[0] = (UnpackByte(a.x, 0) - 7.f) / 15.f + lc::as<float>(p.x) + lc::cast<float>(in.origin.x - params.Camera[0]) - params.Fraction[0];
+        pos[1] = (UnpackByte(a.x, 1) - 7.f) / 15.f + lc::as<float>(p.y) + lc::cast<float>(in.origin.y - params.Camera[1]) - params.Fraction[1];
+        pos[2] = (UnpackByte(a.x, 2) - 7.f) / 15.f + lc::as<float>(p.z) + lc::cast<float>(in.origin.z - params.Camera[2]) - params.Fraction[2];
+        pos[3] = 1.f;
+        auto clip = Transform(params, true, Transform(params, false, pos));
+        if (d3d) clip[1] = -clip[1];
+        return lc::make_float4(clip[0], clip[1], clip[2], clip[3]);
+    };
+    auto depthProg = CompileRasterProgram(d3d, terrainDepthVs, emptyPs);
+    result.push_back({"luciora:terrain", "luciora:packed_depth", std::move(depthProg.Vertex), std::move(depthProg.Pixel)});
+
+    lc::RasterStageKernel<TerrainVarying(TerrainVertexIn)> terrainVs = [&](lc::Var<TerrainVertexIn> in) {
+        return ShadeTerrainVertex(in.origin, in.visibility, in.offsets, in.vertex_id, view, heap, lightmap, lightSampler, d3d);
     };
 
     auto makeLdrPixel = [&](bool cutout) {
-        lc::RasterStageKernel<luisa::float4(TerrainVarying, TerrainParameters, lc::Image<float>, lc::Image<float>, lc::Image<float>, lc::Image<float>)> ps =
-            [&](lc::Var<TerrainVarying> in, lc::Var<TerrainParameters> params, const lc::Var<lc::Image<float>>& sky,
-                const lc::Var<lc::Image<float>>& clouds, const lc::Var<lc::Image<float>>& cloudsDepth, const lc::Var<lc::Image<float>>& waterMask) {
-                return ShadeTerrainPixel(in, params, atlas, atlasSampler, sky, clouds, cloudsDepth, waterMask, cutout, false);
-            };
-        return CompileRaster(pixelSpec, d3d, ps);
+        lc::RasterStageKernel<luisa::float4(TerrainVarying)> ps = [&](lc::Var<TerrainVarying> in) {
+            return ShadeTerrainPixel(in, view, atlas, atlasSampler, sky, clouds, cloudsDepth, waterMask, cutout, false);
+        };
+        return CompileRasterProgram(d3d, terrainVs, ps);
     };
 
     auto makeHdrPixel = [&](bool cutout) {
-        lc::RasterStageKernel<TerrainHdrOut(TerrainVarying, TerrainParameters, lc::Image<float>, lc::Image<float>, lc::Image<float>, lc::Image<float>)> ps =
-            [&](lc::Var<TerrainVarying> in, lc::Var<TerrainParameters> params, const lc::Var<lc::Image<float>>& sky,
-                const lc::Var<lc::Image<float>>& clouds, const lc::Var<lc::Image<float>>& cloudsDepth, const lc::Var<lc::Image<float>>& waterMask) {
-                lc::Var<TerrainHdrOut> out;
-                out.color = ShadeTerrainPixel(in, params, atlas, atlasSampler, sky, clouds, cloudsDepth, waterMask, cutout, true);
-                out.reactive = cutout ? 1.f : 0.f;
-                return out;
-            };
-        return CompileRaster(pixelSpec, d3d, ps);
+        lc::RasterStageKernel<TerrainHdrOut(TerrainVarying)> ps = [&](lc::Var<TerrainVarying> in) {
+            lc::Var<TerrainHdrOut> out;
+            out.color = ShadeTerrainPixel(in, view, atlas, atlasSampler, sky, clouds, cloudsDepth, waterMask, cutout, true);
+            out.reactive = cutout ? 1.f : 0.f;
+            return out;
+        };
+        return CompileRasterProgram(d3d, terrainVs, ps);
     };
 
-    lc::RasterStageKernel<void()> emptyPs = []() {};
-    const Stage depthPs = CompileRaster({.Pixel = true, .HasStageInput = false, .Bindings = {}, .ExtraResources = {}}, d3d, emptyPs);
-    const Stage solidPs = makeLdrPixel(false);
-    const Stage cutoutPs = makeLdrPixel(true);
-    const Stage solidHdrPs = makeHdrPixel(false);
-    const Stage cutoutHdrPs = makeHdrPixel(true);
-
-    lc::RasterStageKernel<luisa::float4(RigidDepthVertexIn, TerrainParameters)> rigidVs =
-        [d3d](lc::Var<RigidDepthVertexIn> in, lc::Var<TerrainParameters> params) {
-            Four pos;
-            pos[0] = in.col3.x + in.col0.x * in.position.x + in.col1.x * in.position.y + in.col2.x * in.position.z;
-            pos[1] = in.col3.y + in.col0.y * in.position.x + in.col1.y * in.position.y + in.col2.y * in.position.z;
-            pos[2] = in.col3.z + in.col0.z * in.position.x + in.col1.z * in.position.y + in.col2.z * in.position.z;
-            pos[3] = in.col3.w + in.col0.w * in.position.x + in.col1.w * in.position.y + in.col2.w * in.position.z;
-            auto clip = Transform(params, true, Transform(params, false, pos));
-            if (d3d) clip[1] = -clip[1];
-            return lc::make_float4(clip[0], clip[1], clip[2], clip[3]);
-        };
-    result.push_back({"luciora:terrain", "luciora:rigid_depth",
-                      CompileRaster({.Pixel = false, .PreciseMath = true, .Bindings = {{0, 0, "View"}}, .ExtraResources = {}}, d3d, rigidVs),
-                      depthPs});
-
-    lc::RasterStageKernel<luisa::float4(TerrainDepthVertexIn, TerrainParameters, lc::ByteBuffer)> terrainDepthVs =
-        [d3d](lc::Var<TerrainDepthVertexIn> in, lc::Var<TerrainParameters> params, const lc::Var<lc::ByteBuffer>& heap) {
-            auto corner = in.vertex_id & 3u;
-            auto face = in.offsets.x * 16u + (in.vertex_id >> 2u) * 32u;
-            auto a = heap.read<luisa::uint4>(face);
-            auto b = heap.read<luisa::uint4>(face + 16u);
-            auto address = in.offsets.y * 16u + b.y * 128u + corner * 32u;
-            auto p = heap.read<luisa::uint4>(address);
-            Four pos;
-            pos[0] = (UnpackByte(a.x, 0) - 7.f) / 15.f + lc::as<float>(p.x) + lc::cast<float>(in.origin.x - params.Camera[0]) - params.Fraction[0];
-            pos[1] = (UnpackByte(a.x, 1) - 7.f) / 15.f + lc::as<float>(p.y) + lc::cast<float>(in.origin.y - params.Camera[1]) - params.Fraction[1];
-            pos[2] = (UnpackByte(a.x, 2) - 7.f) / 15.f + lc::as<float>(p.z) + lc::cast<float>(in.origin.z - params.Camera[2]) - params.Fraction[2];
-            pos[3] = 1.f;
-            auto clip = Transform(params, true, Transform(params, false, pos));
-            if (d3d) clip[1] = -clip[1];
-            return lc::make_float4(clip[0], clip[1], clip[2], clip[3]);
-        };
-    result.push_back({"luciora:terrain", "luciora:packed_depth",
-                      CompileRaster({.Pixel = false, .PreciseMath = true, .Bindings = {{0, 0, "View"}, {1, 0, "Heap"}}, .ExtraResources = {}}, d3d, terrainDepthVs),
-                      depthPs});
-
-    lc::RasterStageKernel<TerrainVarying(TerrainVertexIn, TerrainParameters, lc::ByteBuffer)> terrainVs =
-        [&](lc::Var<TerrainVertexIn> in, lc::Var<TerrainParameters> params, const lc::Var<lc::ByteBuffer>& heap) {
-            return ShadeTerrainVertex(in.origin, in.visibility, in.offsets, in.vertex_id, params, heap, lightmap, lightSampler, d3d);
-        };
-    const NativeStageSpec terrainVsSpec{
-        .Pixel = false,
-        .PreciseMath = true,
-        .Bindings = {
-            {0, 0, "View"},
-            {1, 0, "Heap"},
-        },
-        .ExtraResources = {
-            lightmap.Bind("Lightmap"),
-            lightSampler.Bind("LightSampler"),
-        },
-    };
-    const Stage vs = CompileRaster(terrainVsSpec, d3d, terrainVs);
-    result.push_back({"luciora:terrain", "luciora:packed", vs, solidPs});
-    result.push_back({"luciora:terrain", "luciora:packed_cutout", vs, cutoutPs});
-    result.push_back({"luciora:terrain", "luciora:packed_hdr", vs, solidHdrPs});
-    result.push_back({"luciora:terrain", "luciora:packed_cutout_hdr", vs, cutoutHdrPs});
-    result.push_back({"luciora:terrain", "luciora:packed_translucent", vs, cutoutPs});
-    result.push_back({"luciora:terrain", "luciora:packed_translucent_hdr", vs, cutoutHdrPs});
+    auto solid = makeLdrPixel(false);
+    auto cutout = makeLdrPixel(true);
+    auto solidHdr = makeHdrPixel(false);
+    auto cutoutHdr = makeHdrPixel(true);
+    result.push_back({"luciora:terrain", "luciora:packed", solid.Vertex, solid.Pixel});
+    result.push_back({"luciora:terrain", "luciora:packed_cutout", cutout.Vertex, cutout.Pixel});
+    result.push_back({"luciora:terrain", "luciora:packed_hdr", solidHdr.Vertex, solidHdr.Pixel});
+    result.push_back({"luciora:terrain", "luciora:packed_cutout_hdr", cutoutHdr.Vertex, cutoutHdr.Pixel});
+    result.push_back({"luciora:terrain", "luciora:packed_translucent", cutout.Vertex, cutout.Pixel});
+    result.push_back({"luciora:terrain", "luciora:packed_translucent_hdr", cutoutHdr.Vertex, cutoutHdr.Pixel});
 }
 }  // namespace luciora::compiler

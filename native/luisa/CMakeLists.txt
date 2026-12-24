@@ -22,9 +22,31 @@ set(SPIRV_WERROR OFF CACHE BOOL "" FORCE)
 set(SKIP_SPIRV_TOOLS_INSTALL ON CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF)
 add_subdirectory("${ext}/SPIRV-Tools" spv EXCLUDE_FROM_ALL)
+# Luisa only configures common/spirv when its Vulkan backend is enabled.
+add_subdirectory("${LUISA_SOURCE_DIR}/src/backends/common/spirv" lc_spirv EXCLUDE_FROM_ALL)
+# Route bundled fmt/spdlog calls in exported static codegen archives to the
+# host's compiled fmt/spdlog so they do not collide with RadRay in luciora-runtime.
+if(TARGET spdlog_header_only)
+    get_target_property(_spdlog_defs spdlog_header_only INTERFACE_COMPILE_DEFINITIONS)
+    if(_spdlog_defs)
+        list(REMOVE_ITEM _spdlog_defs "FMT_HEADER_ONLY=1" "FMT_HEADER_ONLY")
+        list(APPEND _spdlog_defs
+            "$<$<NOT:$<BOOL:$<TARGET_PROPERTY:LUCIORA_EXTERNAL_FMT>>>:FMT_HEADER_ONLY=1>"
+            "$<$<BOOL:$<TARGET_PROPERTY:LUCIORA_EXTERNAL_FMT>>:SPDLOG_COMPILED_LIB=1>")
+        set_target_properties(spdlog_header_only PROPERTIES INTERFACE_COMPILE_DEFINITIONS "${_spdlog_defs}")
+    endif()
+endif()
+set_target_properties(
+    luisa-compute-shader-abi
+    luisa-compute-shader-cost
+    luisa-compute-dxil-codegen
+    luisa-compute-spirv
+    PROPERTIES LUCIORA_EXTERNAL_FMT ON)
 set(shared luisa-compute-core luisa-compute-ast luisa-compute-runtime luisa-compute-dsl
            luisa-compute-xir luisa-compute-ext-dxil-builder)
-set(archives glslang SPIRV-Tools-static SPIRV-Tools-opt)
+set(archives glslang SPIRV-Tools-static SPIRV-Tools-opt
+             luisa-compute-shader-abi luisa-compute-shader-cost
+             luisa-compute-dxil-codegen luisa-compute-spirv)
 if(MSVC)
     foreach(target SPIRV-Tools-static SPIRV-Tools-opt)
         target_compile_options(${target} PRIVATE /WX-)
@@ -59,6 +81,19 @@ string(CONFIGURE "${interfaces}" interfaces @ONLY)
 file(GENERATE OUTPUT "${config}" CONTENT "${content}${interfaces}")
 install(FILES "${config}" DESTINATION ${package})
 install(DIRECTORY "${LUISA_SOURCE_DIR}/include/luisa" DESTINATION include)
+set(codegen_root "${LUISA_SOURCE_DIR}/src/backends/common")
+foreach(rel_dir dxil/dxil_codegen spirv/spirv_codegen xir shader_abi shader_cost)
+    install(DIRECTORY "${codegen_root}/${rel_dir}/" DESTINATION "include/luisa_codegen/${rel_dir}" FILES_MATCHING
+            PATTERN "*.h" PATTERN "*.hpp" PATTERN "*.inl")
+endforeach()
+install(FILES
+    "${codegen_root}/argument_block_layout.h"
+    "${codegen_root}/storage_buffer_metadata.h"
+    "${codegen_root}/raster_pipeline_state.h"
+    "${codegen_root}/bindless_update_contract.h"
+    "${codegen_root}/indirect_dispatch_layout.h"
+    "${codegen_root}/indirect_dispatch_layout.def"
+    DESTINATION include/luisa_codegen)
 foreach(path BTree/include spdlog/include magic_enum/include EASTL/include EASTL/packages/EABase/include/Common
         reproc/reproc/include reproc/reproc++/include marl/include half/include stb stb/compat yyjson/src
         dxil_builder/include spirv-headers/include SPIRV-Tools/include)

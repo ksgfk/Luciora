@@ -1,6 +1,6 @@
 #pragma once
-#include <luciora/shader/dsl_rhi_intrinsics.h>
+#include <luciora/shader/rhi_shader_abi.h>
 #include <luisa/xir/module.h>
 namespace luciora::compiler {
-Stage EmitDxil(const ResolvedStage& desc, lc::xir::Module& module);
+Stage EmitDxil(const RhiStageAbiPlan& stage, luisa::compute::xir::Module& module);
 }  // namespace luciora::compiler

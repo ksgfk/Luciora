@@ -1,7 +1,10 @@
 #include <luciora/shader/dsl_rhi_intrinsics.h>
 #include <algorithm>
-#include <cstring>
+#include <map>
+#include <mutex>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 
 namespace luciora::compiler {
 namespace {
@@ -9,117 +12,478 @@ constexpr uint32_t AlignUp(uint32_t value, uint32_t align) {
     return align <= 1 ? value : ((value + align - 1) / align) * align;
 }
 
-Interpolation ParseInterpolation(const lc::Attribute& attr) {
-    lc::RasterInterpolation mode{};
-    if (!lc::parse_raster_interpolation(attr, mode)) return Interpolation::Linear;
-    switch (mode) {
-        case lc::RasterInterpolation::FLAT: return Interpolation::Constant;
-        case lc::RasterInterpolation::CENTER_NO_PERSPECTIVE:
-        case lc::RasterInterpolation::CENTROID_NO_PERSPECTIVE:
-        case lc::RasterInterpolation::SAMPLE_NO_PERSPECTIVE: return Interpolation::LinearNoperspective;
-        default: return Interpolation::Linear;
+using BindingKeyTuple = std::tuple<
+    std::string,
+    uint32_t,
+    uint32_t,
+    uint32_t,
+    uint32_t,
+    uint32_t,
+    bool,
+    uint32_t,
+    uint32_t,
+    bool,
+    bool,
+    bool,
+    uint32_t,
+    uint32_t>;
+
+BindingKeyTuple MakeTuple(const Binding& b) {
+    return {
+        b.Name,
+        uint32_t(b.Kind),
+        b.Set,
+        b.Slot,
+        b.Count,
+        b.Bytes,
+        b.Attachment.has_value(),
+        b.Attachment.value_or(0u),
+        uint32_t(b.Shape),
+        b.Comparison,
+        b.Writable,
+        b.UnsignedImage,
+        uint32_t(b.Component),
+        b.ElementStride,
+    };
+}
+
+struct BindingRegistry {
+    std::mutex Mutex;
+    std::map<BindingKeyTuple, uint64_t> ByDesc;
+    std::map<uint64_t, Binding> ByToken;
+    uint64_t NextToken{0x4C55434900000001ull};
+};
+
+BindingRegistry& Registry() {
+    static BindingRegistry registry;
+    return registry;
+}
+
+const lc::Type* ScalarAstType(Scalar s) {
+    switch (s) {
+        case Scalar::Float: return lc::Type::of<float>();
+        case Scalar::Signed: return lc::Type::of<int32_t>();
+        case Scalar::Unsigned: return lc::Type::of<uint32_t>();
+        case Scalar::Boolean: return lc::Type::of<bool>();
     }
+    throw std::invalid_argument("Unsupported RHI scalar type");
 }
 
-uint32_t ParseSemanticLocation(std::string_view value, uint32_t fallback) {
-    if (value == "SV_Position") return Position;
-    if (value == "SV_VertexID") return VertexIndex;
-    if (value == "SV_InstanceID") return InstanceIndex;
-    if (value == "SV_IsFrontFace") return FrontFacing;
-    if (value == "FragCoord") return FragCoord;
-    if (value.starts_with("TEXCOORD")) {
-        uint32_t loc = 0;
-        for (char c : value.substr(8)) {
-            if (c < '0' || c > '9') return fallback;
-            loc = loc * 10 + uint32_t(c - '0');
-        }
-        return loc;
+const char* ComponentSuffix(Scalar s) {
+    switch (s) {
+        case Scalar::Float: return "";
+        case Scalar::Signed: return "_i";
+        case Scalar::Unsigned: return "_u";
+        case Scalar::Boolean: return "_b";
     }
-    if (value.starts_with("SV_Target")) {
-        uint32_t loc = 0;
-        for (char c : value.substr(9)) {
-            if (c < '0' || c > '9') return fallback;
-            loc = loc * 10 + uint32_t(c - '0');
-        }
-        return loc;
+    return "";
+}
+
+lc::detail::FunctionBuilder* ActiveBuilder() {
+    auto* fb = lc::detail::FunctionBuilder::current();
+    if (!fb) throw std::logic_error("RHI resource handle accessed outside shader definition");
+    return fb;
+}
+
+luisa::shared_ptr<const lc::ExternalFunction> GetExternal(
+    const std::string& name,
+    const lc::Type* retType,
+    std::initializer_list<const lc::Type*> argTypes) {
+    static std::mutex mutex;
+    static std::map<std::string, luisa::shared_ptr<const lc::ExternalFunction>> cache;
+    std::lock_guard lock(mutex);
+    if (auto it = cache.find(name); it != cache.end()) return it->second;
+    luisa::vector<const lc::Type*> types;
+    luisa::vector<lc::Usage> usages;
+    types.reserve(argTypes.size());
+    usages.reserve(argTypes.size());
+    for (const auto* t : argTypes) {
+        types.emplace_back(t);
+        usages.emplace_back(lc::Usage::READ);
     }
-    return fallback;
+    auto fn = luisa::make_shared<lc::ExternalFunction>(
+        luisa::string{name.c_str(), name.size()},
+        retType,
+        std::move(types),
+        std::move(usages));
+    cache.emplace(name, fn);
+    return fn;
 }
 
-const lc::ExternalCallable<luisa::float4(uint32_t, uint32_t, uint32_t, uint32_t, float, float)>& Sample2DCall() {
-    static const lc::ExternalCallable<luisa::float4(uint32_t, uint32_t, uint32_t, uint32_t, float, float)> call{"luciora_sample2d"};
-    return call;
+const lc::Expression* CallExternal(
+    const lc::Type* retType,
+    luisa::shared_ptr<const lc::ExternalFunction> fn,
+    std::initializer_list<const lc::Expression*> args) {
+    luisa::vector<const lc::Expression*> list;
+    list.reserve(args.size());
+    for (const auto* arg : args) list.emplace_back(arg);
+    return ActiveBuilder()->call(retType, std::move(fn), list);
 }
 
-const lc::ExternalCallable<luisa::float4(uint32_t, uint32_t, uint32_t, uint32_t, float, float, float)>& SampleLevel2DCall() {
-    static const lc::ExternalCallable<luisa::float4(uint32_t, uint32_t, uint32_t, uint32_t, float, float, float)> call{"luciora_sample2d_level"};
-    return call;
+const lc::RefExpr* BindBuffer(uint64_t token, const lc::Type* elemType, uint32_t sizeBytes) {
+    return ActiveBuilder()->buffer_binding(lc::Type::buffer(elemType), token, 0u, sizeBytes);
 }
 
-const lc::ExternalCallable<luisa::float4(uint32_t, uint32_t, uint32_t, uint32_t, float, float, float, float, float, float)>& SampleGrad2DCall() {
-    static const lc::ExternalCallable<luisa::float4(uint32_t, uint32_t, uint32_t, uint32_t, float, float, float, float, float, float)> call{"luciora_sample2d_grad"};
-    return call;
+const lc::RefExpr* BindByteBuffer(uint64_t token) {
+    return ActiveBuilder()->buffer_binding(lc::Type::buffer(nullptr), token, 0u, 0u);
 }
 
-const lc::ExternalCallable<float(uint32_t, uint32_t, uint32_t, uint32_t, float, float, float, float)>& SampleCmp2DArrayCall() {
-    static const lc::ExternalCallable<float(uint32_t, uint32_t, uint32_t, uint32_t, float, float, float, float)> call{"luciora_sample2d_cmp"};
-    return call;
+const lc::RefExpr* BindTexture2D(uint64_t token, const lc::Type* elemType) {
+    return ActiveBuilder()->texture_binding(lc::Type::texture(elemType, 2u), token, 0u);
 }
 
-const lc::ExternalCallable<luisa::float4(uint32_t, uint32_t, int32_t)>& LoadTexelCall() {
-    static const lc::ExternalCallable<luisa::float4(uint32_t, uint32_t, int32_t)> call{"luciora_load_texel"};
-    return call;
-}
-
-const lc::ExternalCallable<luisa::float4(uint32_t, uint32_t)>& LoadSubpassCall() {
-    static const lc::ExternalCallable<luisa::float4(uint32_t, uint32_t)> call{"luciora_load_subpass"};
-    return call;
+const lc::RefExpr* BindSampler(uint64_t token) {
+    return ActiveBuilder()->buffer_binding(lc::Type::buffer(lc::Type::of<uint32_t>()), token, 0u, 4u);
 }
 
 }  // namespace
 
-Binding SamplerHandle::Bind(std::string name, bool comparison, uint32_t count) const {
-    return Binding{.Name = std::move(name), .Kind = Resource::Sampler, .Set = Key.Set, .Slot = Key.Slot, .Count = count, .Comparison = comparison};
+namespace detail {
+
+const lc::Expression* UniformReadExpr(uint64_t token, const lc::Type* elemType, uint32_t bytes) {
+    auto* fb = ActiveBuilder();
+    const auto* ref = BindBuffer(token, elemType, bytes);
+    const auto* zero = fb->literal(lc::Type::of<uint32_t>(), uint32_t{0u});
+    return fb->call(elemType, lc::CallOp::BUFFER_READ, {ref, zero});
 }
 
-Binding SampledTexture2D::Bind(std::string name, uint32_t count) const {
-    return Binding{.Name = std::move(name), .Kind = Resource::Texture, .Set = Key.Set, .Slot = Key.Slot, .Count = count, .Shape = ImageShape::Plane};
+const lc::Expression* ByteBufferReadExpr(uint64_t token, const lc::Expression* byteOffset, const lc::Type* elemType, bool isVolatile) {
+    auto* fb = ActiveBuilder();
+    const auto* ref = BindByteBuffer(token);
+    const auto op = isVolatile ? lc::CallOp::BYTE_BUFFER_VOLATILE_READ : lc::CallOp::BYTE_BUFFER_READ;
+    return fb->call(elemType, op, {ref, byteOffset});
 }
 
-lc::Var<lc::float4> SampledTexture2D::Sample(SamplerHandle sampler, lc::Expr<lc::float2> uv) const {
-    return Sample2DCall()(Key.Set, Key.Slot, sampler.Key.Set, sampler.Key.Slot, uv.x, uv.y);
+void ByteBufferWriteExpr(uint64_t token, const lc::Expression* byteOffset, const lc::Expression* value, bool isVolatile) {
+    auto* fb = ActiveBuilder();
+    const auto* ref = BindByteBuffer(token);
+    const auto op = isVolatile ? lc::CallOp::BYTE_BUFFER_VOLATILE_WRITE : lc::CallOp::BYTE_BUFFER_WRITE;
+    fb->call(op, {ref, byteOffset, value});
 }
 
-lc::Var<lc::float4> SampledTexture2D::SampleLevel(SamplerHandle sampler, lc::Expr<lc::float2> uv, Real lod) const {
-    return SampleLevel2DCall()(Key.Set, Key.Slot, sampler.Key.Set, sampler.Key.Slot, uv.x, uv.y, lod);
+const lc::Expression* ByteBufferSizeExpr(uint64_t token) {
+    auto* fb = ActiveBuilder();
+    const auto* ref = BindByteBuffer(token);
+    return fb->call(lc::Type::of<uint32_t>(), lc::CallOp::BYTE_BUFFER_SIZE, {ref});
 }
 
-lc::Var<lc::float4> SampledTexture2D::SampleGrad(SamplerHandle sampler, lc::Expr<lc::float2> uv, lc::Expr<lc::float2> ddx, lc::Expr<lc::float2> ddy) const {
-    return SampleGrad2DCall()(Key.Set, Key.Slot, sampler.Key.Set, sampler.Key.Slot, uv.x, uv.y, ddx.x, ddx.y, ddy.x, ddy.y);
+const lc::Expression* StructuredBufferReadExpr(uint64_t token, const lc::Type* elemType, const lc::Expression* index, bool isVolatile) {
+    auto* fb = ActiveBuilder();
+    const auto* ref = BindBuffer(token, elemType, 0u);
+    const auto op = isVolatile ? lc::CallOp::BUFFER_VOLATILE_READ : lc::CallOp::BUFFER_READ;
+    return fb->call(elemType, op, {ref, index});
 }
 
-Binding SampledTexture2DArray::Bind(std::string name, bool comparison, uint32_t count) const {
-    return Binding{.Name = std::move(name), .Kind = Resource::Texture, .Set = Key.Set, .Slot = Key.Slot, .Count = count, .Shape = ImageShape::Array, .Comparison = comparison};
+void StructuredBufferWriteExpr(uint64_t token, const lc::Type* elemType, const lc::Expression* index, const lc::Expression* value, bool isVolatile) {
+    auto* fb = ActiveBuilder();
+    const auto* ref = BindBuffer(token, elemType, 0u);
+    const auto op = isVolatile ? lc::CallOp::BUFFER_VOLATILE_WRITE : lc::CallOp::BUFFER_WRITE;
+    fb->call(op, {ref, index, value});
 }
 
-Float SampledTexture2DArray::SampleCmp(SamplerHandle sampler, lc::Expr<lc::float2> uv, Real layer, Real compareValue) const {
-    return SampleCmp2DArrayCall()(Key.Set, Key.Slot, sampler.Key.Set, sampler.Key.Slot, uv.x, uv.y, layer, compareValue);
+const lc::Expression* StructuredBufferSizeExpr(uint64_t token, const lc::Type* elemType) {
+    auto* fb = ActiveBuilder();
+    const auto* ref = BindBuffer(token, elemType, 0u);
+    return fb->call(lc::Type::of<uint32_t>(), lc::CallOp::BUFFER_SIZE, {ref});
 }
 
-Binding TexelBufferHandle::Bind(std::string name, Scalar component, uint32_t count) const {
-    return Binding{.Name = std::move(name), .Kind = Resource::Texel, .Set = Key.Set, .Slot = Key.Slot, .Count = count, .UnsignedImage = component == Scalar::Unsigned, .Component = component};
+const lc::Expression* StructuredBufferAtomicExpr(uint64_t token, const lc::Type* elemType, lc::CallOp op,
+                                                 const lc::Expression* index, std::span<const lc::Expression* const> operands) {
+    auto* fb = ActiveBuilder();
+    const auto* ref = BindBuffer(token, elemType, 0u);
+    luisa::vector<const lc::Expression*> args;
+    args.reserve(2u + operands.size());
+    args.emplace_back(ref);
+    args.emplace_back(index);
+    for (const auto* operand : operands) args.emplace_back(operand);
+    return fb->call(elemType, op, args);
 }
 
-lc::Var<lc::float4> TexelBufferHandle::Load(lc::Expr<int32_t> index) const {
-    return LoadTexelCall()(Key.Set, Key.Slot, index);
+const lc::Expression* Image2DReadExpr(uint64_t token, const lc::Type* elemType, const lc::Expression* coord) {
+    auto* fb = ActiveBuilder();
+    const auto* ref = BindTexture2D(token, elemType);
+    return fb->call(lc::Type::vector(elemType, 4u), lc::CallOp::TEXTURE_READ, {ref, coord});
 }
 
-Binding SubpassInputHandle::Bind(std::string name, uint32_t attachmentIndex) const {
-    return Binding{.Name = std::move(name), .Kind = Resource::Texture, .Set = Key.Set, .Slot = Key.Slot, .Count = 1, .Attachment = attachmentIndex};
+void Image2DWriteExpr(uint64_t token, const lc::Type* elemType, const lc::Expression* coord, const lc::Expression* value) {
+    auto* fb = ActiveBuilder();
+    const auto* ref = BindTexture2D(token, elemType);
+    fb->call(lc::CallOp::TEXTURE_WRITE, {ref, coord, value});
 }
 
-lc::Var<lc::float4> SubpassInputHandle::Load() const {
-    return LoadSubpassCall()(Key.Set, Key.Slot);
+const lc::Expression* Image2DSizeExpr(uint64_t token, const lc::Type* elemType) {
+    auto* fb = ActiveBuilder();
+    const auto* ref = BindTexture2D(token, elemType);
+    return fb->call(lc::Type::of<lc::uint2>(), lc::CallOp::TEXTURE_SIZE, {ref});
+}
+
+const lc::Expression* Sample2DExpr(uint64_t texToken, Scalar texComp, uint64_t smpToken, const lc::Expression* u, const lc::Expression* v) {
+    const auto* scalar = ScalarAstType(texComp);
+    const auto* texType = lc::Type::texture(scalar, 2u);
+    const auto* smpType = lc::Type::buffer(lc::Type::of<uint32_t>());
+    const auto* retType = lc::Type::of<lc::float4>();
+    auto fn = GetExternal(std::string{"luciora_sample2d"} + ComponentSuffix(texComp), retType,
+                          {texType, smpType, lc::Type::of<float>(), lc::Type::of<float>()});
+    const auto* texRef = BindTexture2D(texToken, scalar);
+    const auto* smpRef = BindSampler(smpToken);
+    return CallExternal(retType, std::move(fn), {texRef, smpRef, u, v});
+}
+
+const lc::Expression* Sample2DLevelExpr(uint64_t texToken, Scalar texComp, uint64_t smpToken, const lc::Expression* u, const lc::Expression* v, const lc::Expression* lod) {
+    const auto* scalar = ScalarAstType(texComp);
+    const auto* texType = lc::Type::texture(scalar, 2u);
+    const auto* smpType = lc::Type::buffer(lc::Type::of<uint32_t>());
+    const auto* retType = lc::Type::of<lc::float4>();
+    auto fn = GetExternal(std::string{"luciora_sample2d_level"} + ComponentSuffix(texComp), retType,
+                          {texType, smpType, lc::Type::of<float>(), lc::Type::of<float>(), lc::Type::of<float>()});
+    const auto* texRef = BindTexture2D(texToken, scalar);
+    const auto* smpRef = BindSampler(smpToken);
+    return CallExternal(retType, std::move(fn), {texRef, smpRef, u, v, lod});
+}
+
+const lc::Expression* Sample2DGradExpr(uint64_t texToken, Scalar texComp, uint64_t smpToken, const lc::Expression* u, const lc::Expression* v,
+                                       const lc::Expression* ddxX, const lc::Expression* ddxY, const lc::Expression* ddyX, const lc::Expression* ddyY) {
+    const auto* scalar = ScalarAstType(texComp);
+    const auto* texType = lc::Type::texture(scalar, 2u);
+    const auto* smpType = lc::Type::buffer(lc::Type::of<uint32_t>());
+    const auto* retType = lc::Type::of<lc::float4>();
+    const auto* f = lc::Type::of<float>();
+    auto fn = GetExternal(std::string{"luciora_sample2d_grad"} + ComponentSuffix(texComp), retType,
+                          {texType, smpType, f, f, f, f, f, f});
+    const auto* texRef = BindTexture2D(texToken, scalar);
+    const auto* smpRef = BindSampler(smpToken);
+    return CallExternal(retType, std::move(fn), {texRef, smpRef, u, v, ddxX, ddxY, ddyX, ddyY});
+}
+
+const lc::Expression* Sample2DCmpExpr(uint64_t texToken, Scalar texComp, uint64_t smpToken, const lc::Expression* u, const lc::Expression* v,
+                                      const lc::Expression* layer, const lc::Expression* compareValue) {
+    const auto* scalar = ScalarAstType(texComp);
+    const auto* texType = lc::Type::texture(scalar, 2u);
+    const auto* smpType = lc::Type::buffer(lc::Type::of<uint32_t>());
+    const auto* f = lc::Type::of<float>();
+    auto fn = GetExternal(std::string{"luciora_sample2d_cmp"} + ComponentSuffix(texComp), f,
+                          {texType, smpType, f, f, f, f});
+    const auto* texRef = BindTexture2D(texToken, scalar);
+    const auto* smpRef = BindSampler(smpToken);
+    return CallExternal(f, std::move(fn), {texRef, smpRef, u, v, layer, compareValue});
+}
+
+const lc::Expression* SampleCubeExpr(uint64_t texToken, Scalar texComp, uint64_t smpToken, const lc::Expression* dx, const lc::Expression* dy, const lc::Expression* dz) {
+    const auto* scalar = ScalarAstType(texComp);
+    const auto* texType = lc::Type::texture(scalar, 2u);
+    const auto* smpType = lc::Type::buffer(lc::Type::of<uint32_t>());
+    const auto* retType = lc::Type::of<lc::float4>();
+    const auto* f = lc::Type::of<float>();
+    auto fn = GetExternal(std::string{"luciora_samplecube"} + ComponentSuffix(texComp), retType,
+                          {texType, smpType, f, f, f});
+    const auto* texRef = BindTexture2D(texToken, scalar);
+    const auto* smpRef = BindSampler(smpToken);
+    return CallExternal(retType, std::move(fn), {texRef, smpRef, dx, dy, dz});
+}
+
+const lc::Expression* SampleCubeLevelExpr(uint64_t texToken, Scalar texComp, uint64_t smpToken, const lc::Expression* dx, const lc::Expression* dy, const lc::Expression* dz,
+                                          const lc::Expression* lod) {
+    const auto* scalar = ScalarAstType(texComp);
+    const auto* texType = lc::Type::texture(scalar, 2u);
+    const auto* smpType = lc::Type::buffer(lc::Type::of<uint32_t>());
+    const auto* retType = lc::Type::of<lc::float4>();
+    const auto* f = lc::Type::of<float>();
+    auto fn = GetExternal(std::string{"luciora_samplecube_level"} + ComponentSuffix(texComp), retType,
+                          {texType, smpType, f, f, f, f});
+    const auto* texRef = BindTexture2D(texToken, scalar);
+    const auto* smpRef = BindSampler(smpToken);
+    return CallExternal(retType, std::move(fn), {texRef, smpRef, dx, dy, dz, lod});
+}
+
+const lc::Expression* LoadTexelExpr(uint64_t token, Scalar component, const lc::Expression* index) {
+    const auto* scalar = ScalarAstType(component);
+    const auto* bufType = lc::Type::buffer(scalar);
+    const auto* retType = lc::Type::of<lc::float4>();
+    auto fn = GetExternal(std::string{"luciora_load_texel"} + ComponentSuffix(component), retType,
+                          {bufType, lc::Type::of<int32_t>()});
+    const auto* bufRef = BindBuffer(token, scalar, 0u);
+    return CallExternal(retType, std::move(fn), {bufRef, index});
+}
+
+const lc::Expression* LoadSubpassExpr(uint64_t token, Scalar component) {
+    const auto* scalar = ScalarAstType(component);
+    const auto* texType = lc::Type::texture(scalar, 2u);
+    const auto* retType = lc::Type::of<lc::float4>();
+    auto fn = GetExternal(std::string{"luciora_load_subpass"} + ComponentSuffix(component), retType,
+                          {texType});
+    const auto* texRef = BindTexture2D(token, scalar);
+    return CallExternal(retType, std::move(fn), {texRef});
+}
+
+}  // namespace detail
+
+uint64_t RegisterRhiBinding(const Binding& binding) {
+    if (!ViewType(binding) || binding.Name.empty() || binding.Count != 1u || binding.Set >= 4 ||
+        (binding.Writable && binding.Kind != Resource::Raw && binding.Kind != Resource::Texture) ||
+        (binding.Attachment && binding.Kind != Resource::Texture)) {
+        throw std::invalid_argument("Invalid RHI resource handle descriptor: " + binding.Name);
+    }
+    auto& registry = Registry();
+    std::lock_guard lock(registry.Mutex);
+    const auto key = MakeTuple(binding);
+    if (auto it = registry.ByDesc.find(key); it != registry.ByDesc.end()) return it->second;
+    const uint64_t token = registry.NextToken++;
+    registry.ByDesc.emplace(key, token);
+    registry.ByToken.emplace(token, binding);
+    return token;
+}
+
+std::optional<Binding> LookupRhiBinding(uint64_t token) {
+    auto& registry = Registry();
+    std::lock_guard lock(registry.Mutex);
+    if (auto it = registry.ByToken.find(token); it != registry.ByToken.end()) return it->second;
+    return std::nullopt;
+}
+
+const Binding& RhiResourceHandle::GetBinding() const noexcept { return Desc; }
+
+BindingKey RhiResourceHandle::Key() const noexcept { return {Set, Slot}; }
+
+RhiResourceHandle::RhiResourceHandle(Binding desc)
+    : Set(desc.Set), Slot(desc.Slot), Name(desc.Name), Desc(std::move(desc)), Token(RegisterRhiBinding(Desc)) {}
+
+RhiStageOptions& RhiStageOptions::Reserve(const RhiResourceHandle& handle) {
+    ReservedBindings.push_back(handle.GetBinding());
+    return *this;
+}
+
+RhiByteBuffer::RhiByteBuffer(uint32_t set, uint32_t slot, std::string name)
+    : RhiResourceHandle(Binding{
+          .Name = std::move(name),
+          .Kind = Resource::Raw,
+          .Set = set,
+          .Slot = slot,
+          .Count = 1,
+          .Writable = false,
+          .ElementStride = 0}) {}
+
+UInt RhiByteBuffer::SizeBytes() const {
+    return lc::def<uint32_t>(detail::ByteBufferSizeExpr(Token));
+}
+
+RhiRWByteBuffer::RhiRWByteBuffer(uint32_t set, uint32_t slot, std::string name)
+    : RhiResourceHandle(Binding{
+          .Name = std::move(name),
+          .Kind = Resource::Raw,
+          .Set = set,
+          .Slot = slot,
+          .Count = 1,
+          .Writable = true,
+          .ElementStride = 0}) {}
+
+UInt RhiRWByteBuffer::SizeBytes() const {
+    return lc::def<uint32_t>(detail::ByteBufferSizeExpr(Token));
+}
+
+RhiTexelBuffer::RhiTexelBuffer(uint32_t set, uint32_t slot, std::string name, Scalar component)
+    : RhiResourceHandle(Binding{
+          .Name = std::move(name),
+          .Kind = Resource::Texel,
+          .Set = set,
+          .Slot = slot,
+          .Count = 1,
+          .UnsignedImage = component == Scalar::Unsigned,
+          .Component = component}) {}
+
+Float4 RhiTexelBuffer::Load(lc::Expr<int32_t> index) const {
+    return lc::def<lc::float4>(detail::LoadTexelExpr(Token, Desc.Component, index.expression()));
+}
+
+RhiSampler::RhiSampler(uint32_t set, uint32_t slot, std::string name)
+    : RhiResourceHandle(Binding{
+          .Name = std::move(name),
+          .Kind = Resource::Sampler,
+          .Set = set,
+          .Slot = slot,
+          .Count = 1,
+          .Comparison = false}) {}
+
+RhiComparisonSampler::RhiComparisonSampler(uint32_t set, uint32_t slot, std::string name)
+    : RhiResourceHandle(Binding{
+          .Name = std::move(name),
+          .Kind = Resource::Sampler,
+          .Set = set,
+          .Slot = slot,
+          .Count = 1,
+          .Comparison = true}) {}
+
+RhiSampledTexture2D::RhiSampledTexture2D(uint32_t set, uint32_t slot, std::string name, Scalar component)
+    : RhiResourceHandle(Binding{
+          .Name = std::move(name),
+          .Kind = Resource::Texture,
+          .Set = set,
+          .Slot = slot,
+          .Count = 1,
+          .Shape = ImageShape::Plane,
+          .UnsignedImage = component == Scalar::Unsigned,
+          .Component = component}) {}
+
+Float4 RhiSampledTexture2D::Sample(const RhiSampler& sampler, lc::Expr<lc::float2> uv) const {
+    return lc::def<lc::float4>(detail::Sample2DExpr(Token, Desc.Component, sampler.Token, uv.x.expression(), uv.y.expression()));
+}
+
+Float4 RhiSampledTexture2D::SampleLevel(const RhiSampler& sampler, lc::Expr<lc::float2> uv, Real lod) const {
+    return lc::def<lc::float4>(detail::Sample2DLevelExpr(Token, Desc.Component, sampler.Token, uv.x.expression(), uv.y.expression(), lod.expression()));
+}
+
+Float4 RhiSampledTexture2D::SampleGrad(const RhiSampler& sampler, lc::Expr<lc::float2> uv, lc::Expr<lc::float2> ddx, lc::Expr<lc::float2> ddy) const {
+    return lc::def<lc::float4>(detail::Sample2DGradExpr(Token, Desc.Component, sampler.Token, uv.x.expression(), uv.y.expression(),
+                                                        ddx.x.expression(), ddx.y.expression(), ddy.x.expression(), ddy.y.expression()));
+}
+
+RhiSampledTexture2DArray::RhiSampledTexture2DArray(uint32_t set, uint32_t slot, std::string name, bool comparison, Scalar component)
+    : RhiResourceHandle(Binding{
+          .Name = std::move(name),
+          .Kind = Resource::Texture,
+          .Set = set,
+          .Slot = slot,
+          .Count = 1,
+          .Shape = ImageShape::Array,
+          .Comparison = comparison,
+          .UnsignedImage = component == Scalar::Unsigned,
+          .Component = component}) {}
+
+Float RhiSampledTexture2DArray::SampleCmp(const RhiComparisonSampler& sampler, lc::Expr<lc::float2> uv, Real layer, Real compareValue) const {
+    return lc::def<float>(detail::Sample2DCmpExpr(Token, Desc.Component, sampler.Token, uv.x.expression(), uv.y.expression(), layer.expression(), compareValue.expression()));
+}
+
+RhiSampledTextureCube::RhiSampledTextureCube(uint32_t set, uint32_t slot, std::string name, Scalar component)
+    : RhiResourceHandle(Binding{
+          .Name = std::move(name),
+          .Kind = Resource::Texture,
+          .Set = set,
+          .Slot = slot,
+          .Count = 1,
+          .Shape = ImageShape::Cube,
+          .UnsignedImage = component == Scalar::Unsigned,
+          .Component = component}) {}
+
+Float4 RhiSampledTextureCube::Sample(const RhiSampler& sampler, lc::Expr<lc::float3> dir) const {
+    return lc::def<lc::float4>(detail::SampleCubeExpr(Token, Desc.Component, sampler.Token, dir.x.expression(), dir.y.expression(), dir.z.expression()));
+}
+
+Float4 RhiSampledTextureCube::SampleLevel(const RhiSampler& sampler, lc::Expr<lc::float3> dir, Real lod) const {
+    return lc::def<lc::float4>(detail::SampleCubeLevelExpr(Token, Desc.Component, sampler.Token, dir.x.expression(), dir.y.expression(), dir.z.expression(), lod.expression()));
+}
+
+RhiSubpassInput::RhiSubpassInput(uint32_t set, uint32_t slot, std::string name, uint32_t attachmentIndex, Scalar component)
+    : RhiResourceHandle(Binding{
+          .Name = std::move(name),
+          .Kind = Resource::Texture,
+          .Set = set,
+          .Slot = slot,
+          .Count = 1,
+          .Attachment = attachmentIndex,
+          .UnsignedImage = component == Scalar::Unsigned,
+          .Component = component}) {}
+
+Float4 RhiSubpassInput::Load() const {
+    return lc::def<lc::float4>(detail::LoadSubpassExpr(Token, Desc.Component));
 }
 
 lc::Attribute SemanticAttribute(const char* name) {
@@ -219,176 +583,10 @@ uint32_t TypeWidth(const lc::Type* type) {
     throw std::invalid_argument("Unsupported varying or attribute width");
 }
 
-ResolvedStage ResolveStageInterface(const NativeStageSpec& spec, const lc::xir::FunctionDefinition& entry, bool d3d) {
-    ResolvedStage stage{};
-    stage.Compute = spec.Compute;
-    stage.Pixel = spec.Pixel;
-    stage.PreciseMath = spec.PreciseMath && !spec.Pixel && !spec.Compute;
-    if (spec.Compute) {
-        if (entry.derived_function_tag() != lc::xir::DerivedFunctionTag::KERNEL) {
-            throw std::invalid_argument("Compute stage requires KernelFunction");
-        }
-        const auto size = static_cast<const lc::xir::KernelFunction&>(entry).block_size();
-        stage.BlockSize = {size.x, size.y, size.z};
-    } else if (entry.derived_function_tag() != lc::xir::DerivedFunctionTag::RASTER_STAGE) {
-        throw std::invalid_argument("Raster stage requires RasterStageFunction");
-    }
-
-    auto registerBinding = [&](const Binding& binding) -> uint32_t {
-        if (!ViewType(binding) || !binding.Count || binding.Set >= 4 ||
-            (binding.Writable && binding.Kind != Resource::Raw && binding.Kind != Resource::Texture) ||
-            (binding.Attachment && (!stage.Pixel || d3d || binding.Kind != Resource::Texture))) {
-            throw std::invalid_argument("Invalid resource binding: " + binding.Name);
-        }
-        const BindingKey key{binding.Set, binding.Slot};
-        if (stage.ExtBindings.contains(key)) {
-            throw std::invalid_argument("Duplicate (Set, Slot) binding: " + binding.Name);
-        }
-        const uint32_t index = uint32_t(stage.Resources.size());
-        stage.Resources.push_back(binding);
-        stage.ExtBindings.emplace(key, index);
-        return index;
-    };
-
-    for (const auto& extra : spec.ExtraResources) {
-        (void)registerBinding(extra);
-    }
-
-    std::vector<const lc::xir::Argument*> args;
-    for (const auto* arg : entry.arguments()) args.push_back(arg);
-
-    size_t paramStart = 0;
-    if (!spec.Compute && spec.HasStageInput) {
-        if (args.empty() || !args[0]->is_value()) {
-            throw std::invalid_argument("Raster stage missing value stage input parameter");
-        }
-        stage.StageInputArg = args[0];
-        paramStart = 1;
-        const auto* inputType = args[0]->type();
-        if (!inputType->is_structure()) {
-            throw std::invalid_argument("Raster stage input must be a LUISA_STRUCT");
-        }
-        const auto members = inputType->members();
-        const auto attrs = inputType->member_attributes();
-        uint32_t nextLoc = 0;
-        for (size_t i = 0; i < members.size(); ++i) {
-            const auto* member = members[i];
-            uint32_t loc = UINT32_MAX;
-            Interpolation mode = Interpolation::Linear;
-            if (i < attrs.size()) {
-                const auto& attr = attrs[i];
-                if (attr.key == "position") {
-                    loc = spec.Pixel ? FragCoord : Position;
-                    mode = Interpolation::LinearNoperspective;
-                } else if (attr.key == "semantic") {
-                    loc = ParseSemanticLocation(std::string_view{attr.value.data(), attr.value.size()}, UINT32_MAX);
-                    if (spec.Pixel && loc == Position) loc = FragCoord;
-                    if (loc == FragCoord || loc == Position) mode = Interpolation::LinearNoperspective;
-                } else if (attr.key == lc::raster_interpolation_attribute_key) {
-                    mode = ParseInterpolation(attr);
-                }
-            }
-            if (loc == UINT32_MAX) {
-                if (spec.Pixel && i == 0 && member->is_float32_vector() && member->dimension() == 4) {
-                    loc = FragCoord;
-                    mode = Interpolation::LinearNoperspective;
-                } else {
-                    loc = nextLoc++;
-                }
-            }
-            const auto comp = TypeScalar(member);
-            if (spec.Pixel && comp != Scalar::Float) mode = Interpolation::Constant;
-            stage.Inputs.push_back({loc, TypeWidth(member), comp, mode});
-            stage.InputMemberToLocation.emplace(uint32_t(i), loc);
-        }
-    }
-
-    if (!spec.Compute && entry.type()) {
-        const auto* retType = entry.type();
-        if (retType->is_vector() && retType->is_float32_vector() && retType->dimension() == 4) {
-            const uint32_t loc = spec.Pixel ? 0u : Position;
-            stage.Outputs.push_back({loc, 4u, Scalar::Float, Interpolation::Linear});
-            stage.OutputMemberToLocation.emplace(0u, loc);
-        } else if (retType->is_structure()) {
-            const auto members = retType->members();
-            const auto attrs = retType->member_attributes();
-            uint32_t nextLoc = 0;
-            for (size_t i = 0; i < members.size(); ++i) {
-                const auto* member = members[i];
-                uint32_t loc = UINT32_MAX;
-                Interpolation mode = Interpolation::Linear;
-                if (i < attrs.size()) {
-                    const auto& attr = attrs[i];
-                    if (attr.key == "position") {
-                        loc = Position;
-                        mode = Interpolation::LinearNoperspective;
-                    } else if (attr.key == "semantic") {
-                        loc = ParseSemanticLocation(std::string_view{attr.value.data(), attr.value.size()}, UINT32_MAX);
-                    } else if (attr.key == lc::raster_interpolation_attribute_key) {
-                        mode = ParseInterpolation(attr);
-                    }
-                }
-                if (loc == UINT32_MAX) {
-                    if (!spec.Pixel && i == 0 && member->is_float32_vector() && member->dimension() == 4) {
-                        loc = Position;
-                        mode = Interpolation::LinearNoperspective;
-                    } else {
-                        loc = nextLoc++;
-                    }
-                }
-                stage.Outputs.push_back({loc, TypeWidth(member), TypeScalar(member), mode});
-                stage.OutputMemberToLocation.emplace(uint32_t(i), loc);
-            }
-        } else {
-            throw std::invalid_argument("Unsupported raster stage return type");
-        }
-    }
-
-    const size_t paramCount = args.size() - paramStart;
-    if (paramCount != spec.Bindings.size()) {
-        throw std::invalid_argument("Stage binding count mismatch: expected " + std::to_string(paramCount) +
-                                    ", got " + std::to_string(spec.Bindings.size()));
-    }
-    for (size_t i = 0; i < paramCount; ++i) {
-        const auto* arg = args[paramStart + i];
-        const auto& desc = spec.Bindings[i];
-        Binding binding{};
-        binding.Name = desc.Name;
-        binding.Set = desc.Set;
-        binding.Slot = desc.Slot;
-        binding.Count = desc.Count;
-        binding.Writable = desc.Writable;
-        const auto* type = arg->type();
-        if (arg->is_value()) {
-            const uint32_t bytes = AlignUp(LayoutTypeSize(type), 16);
-            if (!bytes) throw std::invalid_argument("Empty constant block: " + desc.Name);
-            binding.Kind = desc.PushConstant ? Resource::Push : Resource::Uniform;
-            binding.Bytes = bytes;
-        } else if (arg->is_resource()) {
-            if (type->is_buffer()) {
-                binding.Kind = Resource::Raw;
-                const auto* elem = type->element();
-                if (!elem || elem->is_custom() || elem->is_uint8() || elem->is_int8()) {
-                    binding.ElementStride = 0;
-                } else {
-                    binding.ElementStride = LayoutTypeSize(elem);
-                }
-            } else if (type->is_texture()) {
-                if (type->dimension() != 2) throw std::invalid_argument("Only 2D textures are currently supported in native XIR bindings");
-                binding.Kind = Resource::Texture;
-                binding.Shape = ImageShape::Plane;
-                binding.Component = TypeScalar(type->element());
-                binding.UnsignedImage = binding.Component == Scalar::Unsigned;
-            } else {
-                throw std::invalid_argument("Unsupported native resource parameter: " + desc.Name);
-            }
-        } else {
-            throw std::invalid_argument("Unsupported reference parameter in stage entry: " + desc.Name);
-        }
-        const uint32_t resourceIndex = registerBinding(binding);
-        stage.ArgBindings.emplace(arg, resourceIndex);
-    }
-    return stage;
+uint32_t AlignedConstantBytes(const lc::Type* type) {
+    const uint32_t bytes = AlignUp(LayoutTypeSize(type), 16u);
+    if (!bytes) throw std::invalid_argument("Constant block cannot be empty");
+    return bytes;
 }
 
 }  // namespace luciora::compiler

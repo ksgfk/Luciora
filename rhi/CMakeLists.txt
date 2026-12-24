@@ -36,6 +36,7 @@ target_link_libraries(luciora_rhi_headers INTERFACE luciora_headers)
 # Keep Luisa's EASTL, spdlog and bundled fmt definitions private.
 add_library(luciora_compiler STATIC
     src/shader/dsl_rhi_intrinsics.cpp
+    src/shader/rhi_shader_abi.cpp
     src/shader/builtin_output_shaders.cpp
     src/shader/builtin_terrain_shaders.cpp
     src/shader/modern_pipeline_shaders.cpp
@@ -46,7 +47,8 @@ add_library(luciora_compiler STATIC
     src/shader/spirv_dxil_translator.cpp)
 target_compile_features(luciora_compiler PUBLIC cxx_std_20)
 target_link_libraries(luciora_compiler PUBLIC luciora_rhi_headers PRIVATE LuisaCompiler::luisa-compute-dsl LuisaCompiler::luisa-compute-xir
-    LuisaCompiler::luisa-compute-ext-dxil-builder LuisaCompiler::glslang LuisaCompiler::SPIRV-Tools-opt)
+    LuisaCompiler::luisa-compute-ext-dxil-builder LuisaCompiler::luisa-compute-dxil-codegen LuisaCompiler::luisa-compute-spirv
+    LuisaCompiler::glslang LuisaCompiler::SPIRV-Tools-opt fmt::fmt spdlog::spdlog)
 target_compile_options(luciora_compiler PRIVATE ${luciora_warnings})
 
 add_library(luciora_base STATIC

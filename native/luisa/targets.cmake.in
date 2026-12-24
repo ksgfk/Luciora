@@ -21,4 +21,16 @@ target_link_libraries(LuisaCompiler::glslang INTERFACE LuisaCompiler::luisa-comp
 target_compile_definitions(LuisaCompiler::glslang INTERFACE LUISA_VSTL)
 add_library(LuisaCompiler::SPIRV-Tools ALIAS LuisaCompiler::SPIRV-Tools-static)
 target_link_libraries(LuisaCompiler::SPIRV-Tools-opt INTERFACE LuisaCompiler::SPIRV-Tools-static)
+target_link_libraries(LuisaCompiler::luisa-compute-shader-abi INTERFACE
+    LuisaCompiler::luisa-compute-runtime LuisaCompiler::luisa-compute-core fmt::fmt spdlog::spdlog)
+target_link_libraries(LuisaCompiler::luisa-compute-shader-cost INTERFACE
+    LuisaCompiler::luisa-compute-runtime LuisaCompiler::luisa-compute-core LuisaCompiler::luisa-compute-xir fmt::fmt spdlog::spdlog)
+target_link_libraries(LuisaCompiler::luisa-compute-dxil-codegen INTERFACE
+    LuisaCompiler::luisa-compute-ext-dxil-builder LuisaCompiler::luisa-compute-runtime
+    LuisaCompiler::luisa-compute-xir LuisaCompiler::luisa-compute-shader-abi LuisaCompiler::luisa-compute-shader-cost
+    fmt::fmt spdlog::spdlog)
+target_link_libraries(LuisaCompiler::luisa-compute-spirv INTERFACE
+    LuisaCompiler::luisa-compute-runtime LuisaCompiler::luisa-compute-xir
+    LuisaCompiler::luisa-compute-shader-abi LuisaCompiler::luisa-compute-shader-cost
+    LuisaCompiler::glslang LuisaCompiler::SPIRV-Tools-opt fmt::fmt spdlog::spdlog)
 unset(_sdk)
