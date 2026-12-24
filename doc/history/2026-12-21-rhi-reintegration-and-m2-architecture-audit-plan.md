@@ -102,7 +102,7 @@
 1. **构建与工程隔离**：将 `external/RadRay` 与锁文件对齐至 `d6cef48ac9d4fe59ff577d548dba54609be3bd57`（直接受益于 D3D12 ReBAR `D3D12_HEAP_TYPE_GPU_UPLOAD` 动态映射页 `read -> HostWrite -> read` 屏障折叠优化，降低 `MappableRingBuffer` / `DynamicTransforms` 轮转屏障开销）；遵循 `AGENTS.md` 与 `external/RadRay/AGENTS.md` 三阶段手工分离原则（依赖恢复、RadRay 构建安装、主工程接入分离，构建绝不自动联网），保持 Native 仅 `Debug`、`Release` 与 `-Pluciora.build.profiler=true` 变体，宿主在加载器锁外管理 Profiler 与 Worker 生命周期。
 2. **`LucioraGpuDevice` 与原生句柄合一**：实现 RenderPearl `GpuBackend`（D3D12 + Vulkan，Windows + Linux），使所有游戏缓冲/纹理直接驻留 RadRay 设备并按 3.4 节规则对设备端几何/标签缓冲开放 `ByteAddressBuffer` 能力；引导 Sodium 进入 `DrawBackend.VK_INDIRECT`。
 3. **单一反射真源、SPIR-V IL 转译与原生 `TiledPass` 胶带**：
-   - C++ 独占 `.lcsp` Schema 12 反射查询（参照 [2026-12-13 计划](2026-12-13-rdg-tiled-pass-and-pipeline-architecture-plan.md) D2/D3），不在 Java/Python 维护重复二进制解析器；
+   - C++ 独占 `.lcsp` Schema 12 反射查询（参照 [2026-12-13 计划](archive/2026-12-13-rdg-tiled-pass-and-pipeline-architecture-plan.md) D2/D3），不在 Java/Python 维护重复二进制解析器；
    - 保留 RenderPearl `RenderPassLayout` 多 Subpass 拓扑映射至 `RDGBuilder::AddTiledPass`（配对 `PixelLocalVariant`），单 Subpass 无 Input 走 `AddRasterPass` 保留 UI 自动合并；
    - 此时阶段 ② `World` **仅做 `CommandTape` 原样透传重放**，不启用自定义世界几何替换。
 4. **M1 验收与第一次性能隔离门禁**：
