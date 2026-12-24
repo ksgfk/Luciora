@@ -1,12 +1,15 @@
 #pragma once
-#include <array>
-#include <luciora/shader/builtin_terrain_shaders.h>
 
-#include <luciora/platform.h>
-#include <luciora/world/visible_scene.h>
-#include <luciora/pipeline/raster_records.h>
-#include <luciora/shader/immediate_pipeline.h>
+#include <array>
+#include <functional>
+
 #include <luciora/graph/resource_uploads.h>
+#include <luciora/pipeline/luisa_pass.h>
+#include <luciora/pipeline/raster_records.h>
+#include <luciora/platform.h>
+#include <luciora/shader/builtin_terrain_shaders.h>
+#include <luciora/shader/immediate_pipeline.h>
+#include <luciora/world/visible_scene.h>
 
 namespace luciora {
 enum class SemanticKind : uint32_t {
@@ -37,21 +40,14 @@ struct WorldFrameContext {
 };
 static_assert(sizeof(WorldFrameContext) == 72);
 
+class LuisaShaderRuntime;
 class WorldRenderer;
-class SrpMaterialPass;
-struct TerrainExtraBinding {
-    std::string_view Name;
-    radray::RDGTextureHandle Texture{};
-    radray::RDGBufferHandle Buffer{};
-    radray::gpu::Sampler* Sampler{};
-    radray::RDGTextureViewDescriptor View{};
-    uint32_t Stride{};
-};
 
 struct PreparedTerrainDraw {
     radray::gpu::GraphicsPipelineState* Pso{};
-    radray::array<radray::gpu::ShaderParameterSet*, kRasterBindingGroups> ViewSets{};
-    uint32_t HeapGroup{UINT32_MAX};
+    radray::gpu::ShaderParameterSet* SamplerSet{};
+    bool HasPushConstants{};
+    std::array<uint32_t, 4> PushConstants{};
     radray::gpu::VertexBufferBinding InstanceView{};
     radray::gpu::IndexBufferView IndexView{};
     radray::RDGBufferSlice Indirect{};
@@ -61,27 +57,6 @@ struct PreparedTerrainDraw {
 
 class ManagedTerrain final {
 public:
-    void Import(radray::RDGBuilder& graph, FrameTextureImports& imports);
-    template <class Builder>
-    void Declare(Builder& pass) const;
-    bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) noexcept;
-    bool PrepareWithTargets(radray::RDGPrepareContext& ctx, const RasterPassTargets& targets, radray::gpu::TextureFormat depth,
-                            const SrpMaterialPass* shaderOverride = nullptr,
-                            std::span<const TerrainExtraBinding> extraBindings = {}) noexcept;
-    bool PrepareInto(radray::RDGPrepareContext& ctx, const RasterPassTargets& targets, radray::gpu::TextureFormat depth,
-                     PreparedTerrainDraw& out, const SrpMaterialPass* shaderOverride = nullptr,
-                     std::span<const TerrainExtraBinding> extraBindings = {}) const noexcept;
-    bool Record(radray::gpu::GraphicsCommandEncoder& enc) const noexcept;
-    bool RecordWithPass(radray::gpu::GraphicsCommandEncoder& enc, const SrpMaterialPass* shaderOverride = nullptr) const noexcept;
-    bool RecordPrepared(radray::gpu::GraphicsCommandEncoder& enc, const PreparedTerrainDraw& prepared) const noexcept;
-    void SetTargetFormats(const RasterPassTargets& targets, radray::Rect area) noexcept;
-    bool IsCutout() const noexcept;
-    bool IsTranslucent() const noexcept;
-    uint32_t Layer() const noexcept;
-    void Measure(luciora_gpu_frame_metrics& metrics) const;
-
-private:
-    friend class WorldRenderer;
     using Parameters = compiler::TerrainParameters;
     struct Image {
         luciora_gpu_texture* Texture{};
@@ -96,6 +71,45 @@ private:
         uint32_t First{}, Count{}, Start{}, Items{};
         radray::RDGBufferHandle Data;
     };
+    using BindPageFn = std::function<radray::gpu::ShaderParameterSet*(size_t pageIndex, radray::RDGBufferHandle heapBuffer)>;
+
+    static void MakeVertexInput(
+        bool depthOnly,
+        radray::vector<radray::gpu::VertexBufferLayout>& layouts,
+        radray::vector<radray::gpu::VertexAttribute>& attributes);
+
+    void Import(radray::RDGBuilder& graph, FrameTextureImports& imports);
+    template <class Builder>
+    void Declare(Builder& pass) const;
+    bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) noexcept;
+    bool PrepareInto(radray::RDGPrepareContext& ctx, const RasterPassTargets& targets,
+                     radray::gpu::TextureFormat depth, PreparedTerrainDraw& out) const noexcept;
+    bool PrepareCustom(radray::RDGPrepareContext& ctx,
+                       radray::gpu::GraphicsPipelineState* pso,
+                       radray::gpu::ShaderParameterSet* samplerSet,
+                       bool hasPushConstants,
+                       std::array<uint32_t, 4> pushConstants,
+                       const BindPageFn& bindPage,
+                       PreparedTerrainDraw& out) const noexcept;
+    bool Record(radray::gpu::GraphicsCommandEncoder& enc) const noexcept;
+    bool RecordPrepared(radray::gpu::GraphicsCommandEncoder& enc, const PreparedTerrainDraw& prepared) const noexcept;
+    void SetTargetFormats(const RasterPassTargets& targets, radray::Rect area) noexcept;
+
+    [[nodiscard]] const Parameters& GetParameters() const noexcept;
+    [[nodiscard]] radray::RDGBufferHandle InstancesBuffer() const noexcept;
+    [[nodiscard]] radray::RDGBufferHandle SharedQuadIndices() const noexcept;
+    [[nodiscard]] radray::RDGBufferHandle IndirectBuffer() const noexcept;
+    [[nodiscard]] const Image& Atlas() const noexcept;
+    [[nodiscard]] const Image& Lightmap() const noexcept;
+    [[nodiscard]] const Image& Background(size_t index) const noexcept;
+    [[nodiscard]] std::span<const Batch> Batches() const noexcept;
+    [[nodiscard]] bool IsCutout() const noexcept;
+    [[nodiscard]] bool IsTranslucent() const noexcept;
+    [[nodiscard]] uint32_t Layer() const noexcept;
+    void Measure(luciora_gpu_frame_metrics& metrics) const;
+
+private:
+    friend class WorldRenderer;
     struct Range {
         uint32_t First, Count;
     };
@@ -105,7 +119,7 @@ private:
     std::span<FrustumBlock> _bounds;
     bool Create(std::pmr::memory_resource& memory, WorldRenderer& world, uint32_t layer);
     void Cull(std::pmr::memory_resource& memory, const ManagedTerrain& source, uint32_t rotation);
-    void Upload(radray::RDGBuilder& graph);
+    bool Upload(radray::RDGBuilder& graph);
     bool Depth(radray::RDGBuilder& graph, uint32_t view);
     WorldRenderer* _world{};
     Parameters _params{};
@@ -116,7 +130,8 @@ private:
     std::span<TerrainArgument> _args;
     uint32_t _layer{};
     bool _depth{}, _cutout{}, _translucent{}, _uploaded{};
-    radray::RDGBufferHandle _instances, _arguments, _constants;
+    radray::RDGBufferHandle _instances, _arguments;
+    LuisaGlobalAllocation _globals{};
     PreparedTerrainDraw _prepared{};
     radray::Rect _area{};
     const RasterPassTargets* _targets{};
@@ -136,7 +151,7 @@ public:
     void RequireQuads(uint32_t count) noexcept;
     radray::RDGBufferHandle Indices() const noexcept;
     radray::RDGTextureHandle DepthTarget(radray::RDGBuilder& graph, uint32_t view, uint32_t width, uint32_t height);
-    bool Capture(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, VisibleScene& scene, luciora_gpu_renderer* owner, RhiPipelineLibrary& shaders);
+    bool Capture(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, VisibleScene& scene, luciora_gpu_renderer* owner, LuisaShaderRuntime& luisa);
     bool Terrain(std::pmr::memory_resource& memory, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner, const RasterPassTargets& targets, radray::Rect area, ManagedTerrain*& result);
     bool SetupGraph(radray::RDGBuilder& graph, ManagedTerrain& terrain);
     bool ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device& device, radray::IntrusivePtr<radray::GpuBuffer>& resident, uint64_t& uploaded);
@@ -156,7 +171,7 @@ private:
     bool _hasEnvironment{};
     WorldFrameContext _context{};
     radray::RDGTextureHandle _depthTargets[4]{};
-    RhiPipelineLibrary* _shaders{};
+    LuisaShaderRuntime* _luisa{};
     radray::RDGBufferHandle _indices;
     uint32_t _maxQuads{};
     int64_t _now{}, _fade{};

@@ -69,7 +69,7 @@ radray::DeviceContext& Renderer::Runtime() noexcept {
 
 bool Renderer::Create(
     radray::DeviceContext& device,
-    const radray::shared_ptr<ProgramSource>& defaults,
+    std::string_view cacheDir,
     uint32_t flags,
     radray::unique_ptr<Renderer>& out) {
     RADRAY_PROFILE_SCOPE_N("Luciora.Renderer.Create");
@@ -83,7 +83,7 @@ bool Renderer::Create(
     radray::unique_ptr<StaticGeometryRegistry> staticGeometry;
     if (!StaticGeometryRegistry::Create(device.GetDevice(), staticGeometry)) return false;
     radray::unique_ptr<ModularFramePipeline> pipeline;
-    if (!ModularFramePipeline::Create(device, defaults, pipeline)) return false;
+    if (!ModularFramePipeline::Create(device, cacheDir, pipeline)) return false;
     auto* borrowed = pipeline.get();
     auto scheduler = radray::FrameScheduler::Create(device, std::move(pipeline), 2).Release();
     if (!scheduler) return false;

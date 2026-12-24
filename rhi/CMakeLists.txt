@@ -35,17 +35,15 @@ target_link_libraries(luciora_rhi_headers INTERFACE luciora_headers)
 
 # Keep Luisa's EASTL, spdlog and bundled fmt definitions private.
 add_library(luciora_compiler STATIC
-    src/shader/dsl_rhi_intrinsics.cpp
-    src/shader/rhi_shader_abi.cpp
+    src/shader/luisa_compiler.cpp
+    src/shader/luisa_dsl_compile.cpp
     src/shader/builtin_output_shaders.cpp
     src/shader/builtin_terrain_shaders.cpp
     src/shader/modern_pipeline_shaders.cpp
-    src/shader/xir_rhi_compiler.cpp
-    src/shader/xir_spirv_emitter.cpp
-    src/shader/xir_dxil_emitter.cpp
     src/shader/spirv_reflection.cpp
     src/shader/spirv_dxil_translator.cpp)
 target_compile_features(luciora_compiler PUBLIC cxx_std_20)
+target_include_directories(luciora_compiler PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(luciora_compiler PUBLIC luciora_rhi_headers PRIVATE LuisaCompiler::luisa-compute-dsl LuisaCompiler::luisa-compute-xir
     LuisaCompiler::luisa-compute-ext-dxil-builder LuisaCompiler::luisa-compute-dxil-codegen LuisaCompiler::luisa-compute-spirv
     LuisaCompiler::glslang LuisaCompiler::SPIRV-Tools-opt fmt::fmt spdlog::spdlog)
@@ -71,6 +69,7 @@ add_library(luciora_graph STATIC
 target_link_libraries(luciora_graph PUBLIC luciora_base)
 add_library(luciora_shader STATIC
     src/shader/immediate_pipeline.cpp
+    src/shader/luisa_program.cpp
     src/shader/pass_state.cpp
     src/shader/rhi_program.cpp
     src/shader/render_program.cpp
@@ -83,6 +82,7 @@ add_library(luciora_world STATIC
     src/geometry/static_geometry_registry.cpp
     src/pipeline/data_driven_blit_pass.cpp
     src/pipeline/kernel_pass.cpp
+    src/pipeline/luisa_pass.cpp
     src/world/visible_scene.cpp
     src/world/world_renderer.cpp
     src/world/world_pipeline.cpp
@@ -146,11 +146,12 @@ target_link_libraries(luciora_visible_scene PRIVATE luciora_rhi_headers)
 target_compile_options(luciora_visible_scene PRIVATE ${luciora_warnings})
 add_test(NAME gpu.visible_scene COMMAND luciora_visible_scene)
 
-foreach(test xir_rhi spirv_dxil)
+foreach(test luisa_rhi spirv_dxil)
     add_executable(luciora_${test} tests/${test}.cpp)
     target_link_libraries(luciora_${test} PRIVATE luciora_compiler LuisaCompiler::SPIRV-Tools)
-    if(test STREQUAL "xir_rhi")
-        target_link_libraries(luciora_xir_rhi PRIVATE LuisaCompiler::luisa-compute-dsl)
+    if(test STREQUAL "luisa_rhi")
+        target_include_directories(luciora_luisa_rhi PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/shader")
+        target_link_libraries(luciora_luisa_rhi PRIVATE LuisaCompiler::luisa-compute-dsl)
     endif()
     target_compile_options(luciora_${test} PRIVATE ${luciora_warnings})
     add_test(NAME gpu.${test} COMMAND luciora_${test})

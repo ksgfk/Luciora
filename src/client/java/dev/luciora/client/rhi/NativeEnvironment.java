@@ -1,5 +1,6 @@
 package dev.luciora.client.rhi;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -105,22 +106,30 @@ public final class NativeEnvironment implements AutoCloseable {
     }
 
     public NativeRuntime createRuntime() {
-        return createRuntime(library.bindings(), null);
+        return createRuntime(library.bindings(), null, null);
+    }
+
+    public NativeRuntime createRuntime(Path cacheDir) {
+        return createRuntime(library.bindings(), null, cacheDir);
     }
 
     public NativeRuntime createRuntime(NativeSurface compatibleSurface) {
-        return createRuntime(library.bindings(), compatibleSurface);
+        return createRuntime(library.bindings(), compatibleSurface, null);
+    }
+
+    public NativeRuntime createRuntime(NativeSurface compatibleSurface, Path cacheDir) {
+        return createRuntime(library.bindings(), compatibleSurface, cacheDir);
     }
 
     NativeRuntime createRuntime(NativeBindings bindings) {
-        return createRuntime(bindings, null);
+        return createRuntime(bindings, null, null);
     }
 
-    private NativeRuntime createRuntime(NativeBindings bindings, NativeSurface surface) {
+    private NativeRuntime createRuntime(NativeBindings bindings, NativeSurface surface, Path cacheDir) {
         checkOpen();
         if (runtime != null)
             throw new IllegalStateException("Native environment already has a runtime");
-        runtime = new NativeRuntime(this, bindings, surface, logger);
+        runtime = new NativeRuntime(this, bindings, surface, cacheDir, logger);
         return runtime;
     }
 

@@ -45,13 +45,13 @@ python -B tools/dependencies.py install --config Release
 .\gradlew.bat --offline rhiBuildRelease
 ```
 
-1. `restore` 将源码恢复到 `external/RadRay` 和 `external/LuisaCompute`，包括 RadRay 所需的第三方源码和 Luisa 的递归子模块。只有这一步可能联网。在 `local.properties` 设置 `luisaSourceDir` 后，脚本从该路径的本地 Git 仓库和子模块复制锁定提交，保留原工作树的分支与改动。本地仓库须已有这些提交。未设置时从锁文件指定的仓库拉取。
-2. `install` 从 `external/` 离线构建并安装两个 SDK。前两步都支持 `--only radray` 或 `--only luisa`。切换 Debug 配置只需重新安装对应的 SDK 并执行 `rhiBuildDebug`。
+1. `restore` 核验或恢复 RadRay 与 LuisaCompute 源码、Luisa 递归子模块以及 RadRay 第三方源码。只有这一步可能联网。在 `local.properties` 设置 `luisaSourceDir` 和/或 `radraySourceDir` 后，构建与脚本直接原地使用对应本机 Git 仓库（并复用本机 RadRay 的 `SDKs/` 预编译包），不再复制到 `external/`，但要求本机仓库工作树干净且精确位于锁文件固定提交与子模块；未设置时才回退至 `external/LuisaCompute` 和 `external/RadRay`。
+2. `install` 离线构建并安装两个 SDK 到 Luciora 自身的 `build/rhi/<triplet>/<variant>/`（不污染源码树）。前两步都支持 `--only radray` 或 `--only luisa`。切换 Debug 配置只需重新安装对应的 SDK 并执行 `rhiBuildDebug`。
 3. `rhiBuildRelease` 也可用 `python -B tools/native.py build-rhi --config Release` 执行。它构建两个库，运行四项 CTest，并将后端、伴生库、许可证和清单放入 `build/rhi/windows-x64-clangcl/Release/host/bin`，供启动和打包使用。
 
 开发时用 JVM 参数 `-Dluciora.rhi=d3d12` 或 `-Dluciora.rhi=vulkan` 选择后端，将 `luciora.rhi.dir` 设为对应 `host/bin` 的绝对路径。
 
-内置输出与地形着色器从 Luisa DSL 生成 XIR，分别发射 DXIL 和 SPIR-V。游戏及模组的 GLSL 先经 shaderc 和 Java 的 SPIR-V 改写，再按后端转换或反射。缓存位于游戏目录的 `.luciora/shader-cache/v8/`。LPC8 容器保存各阶段入口、顶点输入、绑定和推送常量反射。编译时验证字节码，加载时检查容器结构与边界。
+内置输出、受管地形与现代管线着色器直接使用上游 LuisaCompute 原生代码生成（`luisa-compute-dxil-codegen` / `luisa-compute-spirv`），按强类型签名懒编译并将原生字节码缓存于游戏目录的 `.luciora/shader-cache/luisa/`。游戏及模组的外部 GLSL 先经 shaderc 和 Java 的 SPIR-V 改写，再按后端转换或反射，缓存位于 `.luciora/shader-cache/v8/`。LPC8 容器保存各阶段入口、顶点输入、绑定和推送常量反射。编译时验证字节码，加载时检查容器结构与边界。
 
 ## 启动配置
 
@@ -71,9 +71,9 @@ python -B tools/dependencies.py install --config Release
 
 ## 场景契约
 
-[场景 ABI v11](native/include/luciora/bridge.h) 与 [GPU ABI 77](rhi/include/luciora/gpu.h) 分别管理场景校验和设备提交。资源 ID 为单调分配的 64 位非零整数，容量在注册后固定。区段更新时核对范围，每帧复查存活。索引重排期间保留顶点与区段 ID，顶点释放时移除对应层。拒帧保留前一成功帧，查询立即反映累计错误。每个世界纪元从空表开始。
+[场景 ABI v12](native/include/luciora/bridge.h) 与 [GPU ABI 79](rhi/include/luciora/gpu.h) 分别管理场景校验和设备提交。资源 ID 为单调分配的 64 位非零整数，容量在注册后固定。区段更新时核对范围，每帧复查存活。索引重排期间保留顶点与区段 ID，顶点释放时移除对应层。拒帧保留前一成功帧，查询立即反映累计错误。每个世界纪元从空表开始。
 
-帧、地形、区段、层描述符分别占 472、136、464、136 字节。原版面头携带材质、PBR 标志和四角 AO。SOLID 和 CUTOUT 按 +X、−X、+Y、−Y、+Z、−Z、其他七个方向分桶，半透明层保留原版排序索引。世界结束后提交地形上传，手持域结束后提交场景。
+帧、地形、区段、层描述符分别占 488、136、464、136 字节。原版面头携带材质、PBR 标志和四角 AO。SOLID 和 CUTOUT 按 +X、−X、+Y、−Y、+Z、−Z、其他七个方向分桶，半透明层保留原版排序索引。世界结束后提交地形上传，手持域结束后提交场景。
 
 | 接管级别 | 准入和行为 |
 | --- | --- |

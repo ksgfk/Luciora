@@ -1,5 +1,5 @@
 #pragma once
-#include <luciora/shader/xir_rhi_compiler.h>
+#include <luciora/shader/spirv_reflection.h>
 #include <radray/gpu/types.h>
 #include <radray/hash.h>
 #include <radray/types.h>
@@ -80,7 +80,6 @@ struct ProgramInput {
 };
 bool CompileProgram(std::string_view id, bool d3d, std::span<const ProgramInput> inputs, radray::vector<radray::byte>& bytes);
 bool ReadProgram(std::span<const radray::byte> bytes, RhiPackage& output);
-bool CreateBuiltins(bool d3d, RhiPackage& output);
 
 class RhiShaderProgram final {
 public:

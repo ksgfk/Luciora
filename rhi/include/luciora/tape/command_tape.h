@@ -24,6 +24,7 @@
 #include <luciora/graph/timestamp_queries.h>
 
 namespace luciora {
+class LuisaShaderRuntime;
 class OutputPassResources;
 class RhiPipelineLibrary;
 
@@ -37,6 +38,7 @@ public:
         radray::RDGBuilder& graph,
         FrameTextureImports& imports,
         RhiPipelineLibrary& shaders,
+        LuisaShaderRuntime& luisa,
         const FrameTimestamps& timestamps,
         const FrameReadbacks& readbacks,
         radray::RDGTextureHandle backBuffer,
@@ -133,6 +135,7 @@ public:
         const luciora_gpu_batch_desc& batch,
         luciora_gpu_renderer* owner,
         RhiPipelineLibrary& shaders,
+        LuisaShaderRuntime& luisa,
         const StaticGeometryRegistry& staticGeometry,
         VisibleScene& terrain,
         FrameReadbacks& frame,

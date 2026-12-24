@@ -5,7 +5,7 @@
 namespace luciora {
 class RendererFrontend final {
 public:
-    RendererFrontend(luciora_gpu_renderer* owner, RenderChannel& session, Renderer& renderer, const radray::shared_ptr<ProgramSource>& defaults);
+    RendererFrontend(luciora_gpu_renderer* owner, RenderChannel& session, Renderer& renderer);
     bool Submit(const luciora_gpu_batch_desc& desc, luciora_gpu_submit_result& out);
 
     SubmissionTracker Progress;

@@ -10,6 +10,7 @@ import dev.luciora.client.rhi.NativeRuntime;
 import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.client.config.LucioraConfig;
 import java.io.IOException;
+import java.nio.file.Path;
 import net.fabricmc.loader.api.FabricLoader;
 import org.lwjgl.sdl.SDLError;
 import org.lwjgl.sdl.SDLVideo;
@@ -52,23 +53,25 @@ public final class LucioraGpuBackend implements GpuBackend {
 
     @Override
     public GpuDevice createDevice(String applicationName, int applicationVersion, GpuDebugOptions options) {
+        Path gameDir = FabricLoader.getInstance().getGameDir();
+        Path cacheDir = gameDir.resolve(".luciora").resolve("shader-cache").resolve("luisa");
         NativeRuntime runtime;
         if (backend == NativeEnvironment.Backend.VULKAN) {
             long window = SDLVideo.SDL_CreateWindow("", 1, 1, SDLVideo.SDL_WINDOW_HIDDEN);
             if (window == 0)
                 throw new IllegalStateException("Cannot create Vulkan probe window: " + SDLError.SDL_GetError());
             try {
-                runtime = environment.createRuntime(SdlNativeSurface.resolve(window, () -> false).nativeSurface());
+                runtime = environment.createRuntime(SdlNativeSurface.resolve(window, () -> false).nativeSurface(), cacheDir);
             } finally {
                 SDLVideo.SDL_DestroyWindow(window);
             }
         } else {
-            runtime = environment.createRuntime();
+            runtime = environment.createRuntime(cacheDir);
         }
         try {
             var renderer = runtime.createRenderer(NativeRenderer.SubmissionMode.AUTO);
             try {
-                return new LucioraGpuDevice(runtime, renderer, options.useLabels(), FabricLoader.getInstance().getGameDir(), config);
+                return new LucioraGpuDevice(runtime, renderer, options.useLabels(), gameDir, config);
             } catch (RuntimeException | Error failure) {
                 renderer.close();
                 throw failure;

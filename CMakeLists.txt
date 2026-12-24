@@ -42,7 +42,7 @@ endif()
 function(luciora_build_id variant)
     set(identity "${LUCIORA_PLATFORM}" "${CMAKE_BUILD_TYPE}" "${LUCIORA_TOOLCHAIN}" "${LUCIORA_CRT}"
         "${LUCIORA_PROFILER_JSON}" "${CMAKE_CXX_FLAGS}" "${CMAKE_CXX_FLAGS_DEBUG}" "${CMAKE_CXX_FLAGS_RELEASE}" "${variant}")
-    file(GLOB_RECURSE inputs CONFIGURE_DEPENDS include/*.h src/*.cpp cmake/*)
+    file(GLOB_RECURSE inputs CONFIGURE_DEPENDS include/*.h src/*.h src/*.cpp cmake/*)
     list(APPEND inputs "${PROJECT_SOURCE_DIR}/CMakeLists.txt" "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt" ${ARGN})
     list(SORT inputs)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${inputs})

@@ -20,12 +20,18 @@ uint64_t ModularFramePipeline::GraphStartNs() const noexcept { return _graphStar
 
 ModularFramePipeline::ModularFramePipeline(
     radray::DeviceContext& device,
-    radray::unique_ptr<RhiPipelineLibrary> shaders)
+    radray::unique_ptr<RhiPipelineLibrary> shaders,
+    radray::unique_ptr<LuisaShaderRuntime> luisa)
     : RenderGraphFramePipeline(device, 2, 8u << 20),
-      _shaders(std::move(shaders)) {}
+      _shaders(std::move(shaders)),
+      _luisa(std::move(luisa)) {}
 
 RhiPipelineLibrary& ModularFramePipeline::ShaderLibrary() noexcept {
     return *_shaders;
+}
+
+LuisaShaderRuntime& ModularFramePipeline::LuisaRuntime() noexcept {
+    return *_luisa;
 }
 
 TapeCompiler& ModularFramePipeline::BeginTape(radray::FrameSlot& slot) {
@@ -74,6 +80,7 @@ bool ModularFramePipeline::CompileTape(
         batch,
         owner,
         *_shaders,
+        *_luisa,
         meshes,
         terrain,
         resources.Readbacks,
@@ -91,20 +98,18 @@ uint64_t ModularFramePipeline::SampleFence() const noexcept {
 
 bool ModularFramePipeline::Create(
     radray::DeviceContext& device,
-    const radray::shared_ptr<ProgramSource>& defaults,
+    std::string_view cacheDir,
     radray::unique_ptr<ModularFramePipeline>& out) {
     RADRAY_PROFILE_SCOPE_N("Luciora.Pipeline.Create");
     if (out) RADRAY_ABORT("Frame pipeline output occupied");
     auto library = radray::make_unique<RhiPipelineLibrary>(device);
-    if (!library->LoadDefaults(defaults)) return false;
-    const auto* output = library->Builtin("luciora:output");
-    const auto* pass = output ? output->Find("luciora:immediate", 0) : nullptr;
-    if (!pass || !OutputPassResources::Accepts(pass->Shader->GetFamilyDesc(), true)) {
-        RADRAY_ERR_LOG("Default SRP pack lacks a usable output interface");
+    auto luisa = LuisaShaderRuntime::Create(device, cacheDir);
+    if (!luisa) {
+        RADRAY_ERR_LOG("Failed creating Luisa shader runtime");
         return false;
     }
     out = radray::unique_ptr<ModularFramePipeline>(new ModularFramePipeline(
-        device, std::move(library)));
+        device, std::move(library), std::move(luisa)));
     return true;
 }
 
@@ -146,7 +151,7 @@ void ModularFramePipeline::SetupGraph(radray::RDGBuilder& graph, radray::FrameSl
     FrameTextureImports imports{graph, slot, limits};
     _pending->Resources.AddUploads(graph, imports, _pending->Shadows);
     const auto backBuffer = _surface->HasImage() ? _surface->ImportToGraph(graph) : radray::RDGTextureHandle{};
-    _recorded = _tape->Replay(graph, imports, *_shaders, resources.Timestamps, resources.Readbacks, backBuffer, _terrainIndices);
+    _recorded = _tape->Replay(graph, imports, *_shaders, *_luisa, resources.Timestamps, resources.Readbacks, backBuffer, _terrainIndices);
     resources.Timestamps.Resolve(graph);
 }
 

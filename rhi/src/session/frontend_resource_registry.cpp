@@ -19,10 +19,8 @@ uint64_t NextMaterialHandle() {
 }
 }  // namespace
 
-FrontendResourceRegistry::FrontendResourceRegistry(luciora_gpu_renderer* owner, Renderer& renderer, SubmissionTracker& progress, const radray::shared_ptr<ProgramSource>& defaults)
-    : _owner(owner), _renderer(renderer), _progress(progress), _defaults(defaults) {
-    if (defaults) _packSources.push_back(defaults);
-}
+FrontendResourceRegistry::FrontendResourceRegistry(luciora_gpu_renderer* owner, Renderer& renderer, SubmissionTracker& progress)
+    : _owner(owner), _renderer(renderer), _progress(progress) {}
 
 PendingResourceOps& FrontendResourceRegistry::Pending() noexcept { return _pending; }
 
@@ -51,7 +49,7 @@ radray::shared_ptr<ProgramSource> FrontendResourceRegistry::DecodePack(const luc
         source->Digest = digest;
         _packSources.push_back(source);
     }
-    if (registration && source != _defaults) {
+    if (registration) {
         recent.Bytes.assign(bytes.begin(), bytes.end());
         recent.Source = source;
     }
@@ -62,10 +60,6 @@ bool FrontendResourceRegistry::ReplaceShaderPacks(std::span<const luciora_gpu_pr
     if (!_progress.Open()) return false;
     radray::vector<radray::shared_ptr<ProgramSource>> packs;
     decltype(_shaderIds) ids;
-    if (_defaults) {
-        packs.push_back(_defaults);
-        for (const auto& shader : _defaults->Pack.Shaders) ids.insert(shader.Id);
-    }
     for (auto blob : blobs) {
         auto source = DecodePack(blob, false);
         if (!source) return false;
@@ -212,7 +206,7 @@ bool FrontendResourceRegistry::RegisterPipeline(const luciora_gpu_pipeline_desc&
         if (originalHandle) {
             if (desc.program_data || desc.program_size || !_materialHandles.contains(originalHandle)) return false;
         } else {
-            pack = !desc.program_data && !desc.program_size ? _defaults : DecodePack({desc.program_data, desc.program_size}, true);
+            pack = DecodePack({desc.program_data, desc.program_size}, true);
             if (!pack || !desc.program || !material.light_mode || !material.variant) {
                 RADRAY_ERR_LOG("Missing shader pack or pass name");
                 return false;

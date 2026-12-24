@@ -53,7 +53,7 @@ class NativeStageTest(unittest.TestCase):
             def entry(name):
                 return dict(path=name, size=1, sha256='e' * 64)
 
-            manifest = dict(schemaVersion=3, abiVersion=78, abiInfoSize=248, platform=platform,
+            manifest = dict(schemaVersion=3, abiVersion=79, abiInfoSize=248, platform=platform,
                             crt=host.crt('Release'), buildId='c' * 64, radrayDirty=False,
                             radrayCommit='a' * 40, luisaCommit='b' * 40, profilerEnabled=False,
                             configuration='Release', toolchain='Clang-22.1.3',
@@ -159,7 +159,7 @@ class NativeStageTest(unittest.TestCase):
             (licenses / 'RadRay.txt').write_text('MIT\n', encoding='utf-8')
             pins = load_lock(root)
             rhi_manifest = {
-                'schemaVersion': 3, 'abiVersion': 78, 'abiInfoSize': 248, 'platform': HOST.id,
+                'schemaVersion': 3, 'abiVersion': 79, 'abiInfoSize': 248, 'platform': HOST.id,
                 'crt': HOST.crt('Release'), 'buildId': 'c' * 64, 'radrayDirty': False,
                 'radrayCommit': pins['radray']['commit'],
                 'luisaCommit': pins['luisa']['commit'],

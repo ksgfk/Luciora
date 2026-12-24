@@ -6,9 +6,11 @@
 #include <utility>
 
 #include <radray/logger.h>
-#include <radray/inline_vector.h>
 #include <luciora/graph/frame_upload.h>
 #include <luciora/pipeline/kernel_pass.h>
+#include <luciora/pipeline/luisa_pass.h>
+#include <luciora/shader/builtin_output_shaders.h>
+#include <luciora/shader/luisa_program.h>
 #include <luciora/shader/rhi_pipeline_library.h>
 
 namespace luciora {
@@ -18,15 +20,21 @@ bool OutputPassResources::Accepts(const RhiProgramData& family, bool requireScal
         for (auto& entry : group.Bindings) {
             if (entry.Binding.Count != 1) return false;
             if (entry.Name == "SceneColor" && entry.Binding.Kind == radray::gpu::BindingKind::Texture) scene = true;
-            if (entry.Name == "OutputParameters" && entry.Binding.Kind == radray::gpu::BindingKind::CBuffer && entry.BufferByteSize >= (requireScaling ? 32u : 16u)) parameters = true;
+            if (entry.Name == "OutputParameters" && entry.Binding.Kind == radray::gpu::BindingKind::CBuffer &&
+                entry.BufferByteSize >= (requireScaling ? 32u : 16u)) {
+                parameters = true;
+            }
         }
-    return scene && parameters && family.Interface.VertexInputs.empty() && family.Interface.ActiveBindings.size() == 2 && family.Interface.ActivePushConstants.empty();
+    return scene && parameters && family.Interface.VertexInputs.empty() &&
+           family.Interface.ActiveBindings.size() == 2 && family.Interface.ActivePushConstants.empty();
 }
 
 namespace {
-enum class DisplayEncoding : uint32_t { Sdr,
-                                        ScRgb,
-                                        Hdr10 };
+enum class DisplayEncoding : uint32_t {
+    Sdr = 0,
+    ScRgb = 1,
+    Hdr10 = 2,
+};
 
 struct DisplayTransfer {
     bool LinearSource{};
@@ -35,26 +43,37 @@ struct DisplayTransfer {
     radray::RDGTextureHandle Ui;
 };
 
-struct OutputKernel {
+struct ExternalOutputKernel {
     RhiPipelineLibrary& Library;
     const SrpMaterialPass& Material;
     uint32_t Variant;
     const RhiPipelineLibrary::FullscreenPass& Layout;
 };
 
-OutputKernel ResolveOutput(RhiPipelineLibrary& library, const SrpMaterialPass& pass, radray::gpu::TextureFormat format) {
+ExternalOutputKernel ResolveExternalOutput(RhiPipelineLibrary& library, const SrpMaterialPass& pass, radray::gpu::TextureFormat format) {
     const auto variant = pass.FindVariant("Default");
     const auto* cached = variant ? library.Fullscreen(pass, *variant, format) : nullptr;
-    if (!cached || !cached->OutputGroup) RADRAY_ABORT("Invalid fullscreen output pipeline");
+    if (!cached || !cached->OutputGroup) RADRAY_ABORT("Invalid fullscreen external output pipeline");
     return {library, pass, *variant, *cached};
 }
 
-void DrawOutput(radray::RDGBuilder& graph, const OutputKernel& pass,
-                radray::RDGTextureHandle source, radray::RDGTextureHandle destination, uint32_t width, uint32_t height,
-                uint32_t sourceMip, bool flip, bool sizes, DisplayTransfer transfer = {}) {
+void DrawExternalOutput(radray::RDGBuilder& graph, const ExternalOutputKernel& pass,
+                        radray::RDGTextureHandle source, radray::RDGTextureHandle destination,
+                        uint32_t width, uint32_t height, uint32_t sourceMip, bool flip, bool sizes) {
     const auto target = *graph.GetTextureDescriptor(destination);
-    const radray::array<uint32_t, 12> words{flip ? target.Height : 0, uint32_t(transfer.LinearSource), uint32_t(transfer.Encoding), std::bit_cast<uint32_t>(transfer.PaperScale),
-                                            sizes ? width : 0, sizes ? height : 0, sizes ? target.Width : 0, sizes ? target.Height : 0, std::bit_cast<uint32_t>(transfer.UiScale)};
+    const radray::array<uint32_t, 12> words{
+        flip ? target.Height : 0u,
+        0u,
+        0u,
+        std::bit_cast<uint32_t>(1.0f),
+        sizes ? width : 0u,
+        sizes ? height : 0u,
+        sizes ? target.Width : 0u,
+        sizes ? target.Height : 0u,
+        std::bit_cast<uint32_t>(1.0f),
+        0u,
+        0u,
+        0u};
     const auto alignment = pass.Layout.UniformAlignment;
     const auto bytes = std::max<uint64_t>(sizeof(words), pass.Layout.OutputBytes);
     const auto size = bytes + (alignment - bytes % alignment) % alignment;
@@ -69,33 +88,77 @@ void DrawOutput(radray::RDGBuilder& graph, const OutputKernel& pass,
                 return true;
             }));
     const radray::array inputs{
-        KernelPass::Binding{.Name = "SceneColor", .Texture = source, .View = {.Dim = radray::gpu::TextureDimension::Dim2D, .Range = {0, 1, sourceMip, 1, radray::gpu::TextureAspect::Color}}},
-        KernelPass::Binding{.Name = "OutputParameters", .Buffer = constants},
-        KernelPass::Binding{.Name = "UiLayer", .Texture = transfer.Ui}};
+        KernelPass::Binding{
+            .Name = "SceneColor",
+            .Texture = source,
+            .View = {.Dim = radray::gpu::TextureDimension::Dim2D,
+                     .Range = {0, 1, sourceMip, 1, radray::gpu::TextureAspect::Color}}},
+        KernelPass::Binding{.Name = "OutputParameters", .Buffer = constants}};
     auto kernel = KernelPass::Create(pass.Library, pass.Material, pass.Variant, inputs);
     const KernelPass::Target color{.Texture = destination, .Load = radray::gpu::LoadAction::DontCare};
-    if (!kernel || !std::move(*kernel).AddFullscreenRaster(graph, "Output.Present", {0, 0, target.Width, target.Height}, {&color, 1}))
-        RADRAY_ABORT("Cannot record output kernel");
+    if (!kernel || !std::move(*kernel).AddFullscreenRaster(graph, "Output.Present", {0, 0, target.Width, target.Height}, {&color, 1})) {
+        RADRAY_ABORT("Cannot record external output kernel");
+    }
+}
+
+bool DrawLuisaOutput(radray::RDGBuilder& graph,
+                     LuisaShaderRuntime& luisa,
+                     radray::RDGTextureHandle source,
+                     radray::RDGTextureHandle destination,
+                     uint32_t width,
+                     uint32_t height,
+                     uint32_t sourceMip,
+                     bool flip,
+                     bool sizes,
+                     DisplayTransfer transfer = {}) {
+    const auto target = *graph.GetTextureDescriptor(destination);
+    compiler::OutputParameters params{};
+    params.FlipHeight = flip ? static_cast<int32_t>(target.Height) : 0;
+    params.LinearSource = transfer.LinearSource ? 1 : 0;
+    params.Encoding = static_cast<int32_t>(transfer.Encoding);
+    params.PaperScale = transfer.PaperScale;
+    params.SrcWidth = sizes ? static_cast<int32_t>(width) : 0;
+    params.SrcHeight = sizes ? static_cast<int32_t>(height) : 0;
+    params.DstWidth = sizes ? static_cast<int32_t>(target.Width) : 0;
+    params.DstHeight = sizes ? static_cast<int32_t>(target.Height) : 0;
+    params.UiScale = transfer.UiScale;
+
+    const LuisaTextureInput sceneInput{
+        .Texture = source,
+        .View = {.Dim = radray::gpu::TextureDimension::Dim2D,
+                 .Range = {0, 1, sourceMip, 1, radray::gpu::TextureAspect::Color},
+                 .Usage = radray::gpu::TextureViewUsage::Resource}};
+    const LuisaTarget color{.Texture = destination, .Load = radray::gpu::LoadAction::DontCare};
+    const radray::Rect area{0, 0, target.Width, target.Height};
+
+    if (transfer.Ui.IsValid()) {
+        auto program = luisa.Acquire(compiler::LayeredHdrOutputShaderDesc());
+        if (!program) return false;
+        const LuisaTextureInput uiInput{.Texture = transfer.Ui};
+        return AddLuisaFullscreenPass(graph, "Output.Present", BindLuisaArgs(program, params, sceneInput, uiInput),
+                                      area, {&color, 1});
+    }
+    auto program = luisa.Acquire(compiler::ImmediateOutputShaderDesc());
+    if (!program) return false;
+    return AddLuisaFullscreenPass(graph, "Output.Present", BindLuisaArgs(program, params, sceneInput),
+                                  area, {&color, 1});
 }
 }  // namespace
 
-bool OutputPassResources::TransferCanvas(radray::RDGBuilder& graph, RhiPipelineLibrary& shaders, radray::RDGTextureHandle source,
-                                         radray::RDGTextureHandle destination, bool linearSource) {
-    const auto* builtin = shaders.Builtin("luciora:output");
-    const auto* transfer = builtin ? builtin->Find("luciora:immediate", 0) : nullptr;
-    if (!transfer) return false;
+bool OutputPassResources::TransferCanvas(radray::RDGBuilder& graph, LuisaShaderRuntime& luisa,
+                                         radray::RDGTextureHandle source, radray::RDGTextureHandle destination,
+                                         bool linearSource) {
     const auto target = *graph.GetTextureDescriptor(destination);
-    DrawOutput(graph, ResolveOutput(shaders, *transfer, target.Format), source, destination, target.Width, target.Height,
-               0, false, true, {.LinearSource = linearSource, .Encoding = linearSource ? DisplayEncoding::Sdr : DisplayEncoding::ScRgb, .Ui = {}});
-    return true;
+    return DrawLuisaOutput(
+        graph, luisa, source, destination, target.Width, target.Height, 0, false, true,
+        {.LinearSource = linearSource,
+         .Encoding = linearSource ? DisplayEncoding::Sdr : DisplayEncoding::ScRgb,
+         .Ui = {}});
 }
 
-bool OutputPassResources::CompositeUi(radray::RDGBuilder& graph, RhiPipelineLibrary& shaders, radray::RDGTextureHandle mirror,
-                                      radray::RDGTextureHandle ui, radray::RDGTextureHandle& display, bool hdr) {
-    const auto* builtin = shaders.Builtin("luciora:output");
-    const auto* material = builtin ? builtin->Find("luciora:ui_mirror", 0) : nullptr;
-    const auto* transfer = builtin ? builtin->Find("luciora:immediate", 0) : nullptr;
-    if (!material || !transfer) return false;
+bool OutputPassResources::CompositeUi(radray::RDGBuilder& graph, LuisaShaderRuntime& luisa,
+                                      radray::RDGTextureHandle mirror, radray::RDGTextureHandle ui,
+                                      radray::RDGTextureHandle& display, bool hdr) {
     const auto target = *graph.GetTextureDescriptor(mirror);
     // An SDR post chain may have replaced the scene. Preserve its result before adding GUI to the screenshot mirror.
     if (hdr && !display.IsValid()) {
@@ -103,81 +166,109 @@ bool OutputPassResources::CompositeUi(radray::RDGBuilder& graph, RhiPipelineLibr
         desc.Format = radray::gpu::TextureFormat::RGBA16_FLOAT;
         desc.Usage = radray::gpu::TextureUse::RenderTarget | radray::gpu::TextureUse::Resource;
         display = graph.CreateTexture(desc);
-        DrawOutput(graph, ResolveOutput(shaders, *transfer, desc.Format), mirror, display, target.Width, target.Height,
-                   0, false, true, {.Encoding = DisplayEncoding::ScRgb, .Ui = {}});
+        if (!DrawLuisaOutput(graph, luisa, mirror, display, target.Width, target.Height, 0, false, true,
+                             {.Encoding = DisplayEncoding::ScRgb, .Ui = {}})) {
+            return false;
+        }
     }
-    const KernelPass::Binding texture{.Name = "UiLayer", .Texture = ui};
-    const KernelPass::Target color{.Texture = mirror};
-    auto kernel = KernelPass::Create(shaders, *material, 0, {&texture, 1});
-    return kernel && std::move(*kernel).AddFullscreenRaster(graph, "Output.UiMirror", {0, 0, target.Width, target.Height}, {&color, 1});
+    auto program = luisa.Acquire(compiler::UiMirrorShaderDesc());
+    if (!program) return false;
+    const LuisaTextureInput uiInput{.Texture = ui};
+    using radray::gpu::BlendFactor;
+    using radray::gpu::BlendOperation;
+    const LuisaTarget color{
+        .Texture = mirror,
+        .Load = radray::gpu::LoadAction::Load,
+        .Store = radray::gpu::StoreAction::Store,
+        .Blend = radray::gpu::BlendState{
+            {BlendFactor::One, BlendFactor::OneMinusSrcAlpha, BlendOperation::Add},
+            {BlendFactor::One, BlendFactor::OneMinusSrcAlpha, BlendOperation::Add}}};
+    return AddLuisaFullscreenPass(
+        graph, "Output.UiMirror", BindLuisaArgs(program, uiInput),
+        {0, 0, target.Width, target.Height}, {&color, 1});
 }
 
 void OutputPassResources::AddPass(
     radray::RDGBuilder& graph,
     RhiPipelineLibrary& shaders,
+    LuisaShaderRuntime& luisa,
     radray::RDGTextureHandle source,
     radray::RDGTextureHandle destination,
     uint32_t width,
     uint32_t height,
     uint32_t sourceMip,
-    bool flip, radray::gpu::SwapChainFormat format, HdrPresentationParams params,
-    radray::RDGTextureHandle world, radray::RDGTextureHandle ui) {
-    const auto* builtin = shaders.Builtin("luciora:output");
-    const auto* fallback = builtin ? builtin->Find("luciora:immediate", 0) : nullptr;
-    const auto* pass = shaders.Find("luciora:output", "luciora:immediate");
-    if (!pass) pass = fallback;
-    if (!fallback) RADRAY_ABORT("Missing built-in output shader");
+    bool flip,
+    radray::gpu::SwapChainFormat format,
+    HdrPresentationParams params,
+    radray::RDGTextureHandle world,
+    radray::RDGTextureHandle ui) {
+    const auto* customPass = shaders.Find("luciora:output", "luciora:immediate");
     const auto target = *graph.GetTextureDescriptor(destination);
-    using radray::gpu::TextureFormat;
     using radray::gpu::SwapChainFormat;
+    using radray::gpu::TextureFormat;
     const bool layered = world.IsValid() && format != SwapChainFormat::BT709_G22_8BIT;
     auto encoding = DisplayEncoding::Sdr;
     if (format == SwapChainFormat::BT709_G10_16BIT) encoding = DisplayEncoding::ScRgb;
     if (format == SwapChainFormat::BT2020_G2084_10BIT) encoding = DisplayEncoding::Hdr10;
-    DisplayTransfer transfer{.LinearSource = layered,
-                             .Encoding = encoding,
-                             .PaperScale = layered ? params.PaperWhiteScale : params.UiWhiteScale,
-                             .UiScale = params.UiWhiteScale,
-                             .Ui = layered ? ui : radray::RDGTextureHandle{}};
-    const auto* composite = transfer.Ui.IsValid() ? builtin->Find("luciora:hdr_layers", 0) : fallback;
-    if (!composite) RADRAY_ABORT("Missing built-in HDR composition pass");
+    DisplayTransfer transfer{
+        .LinearSource = layered,
+        .Encoding = encoding,
+        .PaperScale = layered ? params.PaperWhiteScale : params.UiWhiteScale,
+        .UiScale = params.UiWhiteScale,
+        .Ui = layered ? ui : radray::RDGTextureHandle{}};
     if (layered) {
         source = world;
         sourceMip = 0;
     }
-    if (pass != fallback) {
+    if (customPass) {
         const bool needsConversion = transfer.Encoding != DisplayEncoding::Sdr;
         const auto intermediateFormat = needsConversion ? TextureFormat::RGBA16_FLOAT : target.Format;
         if (layered) {
             // Supply the custom pack with display-encoded values, including highlights above one.
-            auto composed = graph.CreateTexture({.Dim = radray::gpu::TextureDimension::Dim2D, .Width = width, .Height = height, .DepthOrArraySize = 1, .MipLevels = 1, .SampleCount = 1, .Format = intermediateFormat, .Usage = radray::gpu::TextureUse::RenderTarget | radray::gpu::TextureUse::Resource});
+            auto composed = graph.CreateTexture({.Dim = radray::gpu::TextureDimension::Dim2D,
+                                                 .Width = width,
+                                                 .Height = height,
+                                                 .DepthOrArraySize = 1,
+                                                 .MipLevels = 1,
+                                                 .SampleCount = 1,
+                                                 .Format = intermediateFormat,
+                                                 .Usage = radray::gpu::TextureUse::RenderTarget | radray::gpu::TextureUse::Resource});
             auto pre = transfer;
             pre.Encoding = DisplayEncoding::Sdr;
             pre.UiScale /= pre.PaperScale;
             pre.PaperScale = 1;
-            DrawOutput(graph, ResolveOutput(shaders, *composite, intermediateFormat), source, composed, width, height, 0, false, true, pre);
+            if (!DrawLuisaOutput(graph, luisa, source, composed, width, height, 0, false, true, pre)) {
+                RADRAY_ABORT("Cannot record built-in HDR pre-composition pass");
+            }
             source = composed;
             transfer.LinearSource = false;
             transfer.Ui = {};
-            composite = fallback;
         }
-        const auto& custom = ResolveOutput(shaders, *pass, intermediateFormat);
+        const auto custom = ResolveExternalOutput(shaders, *customPass, intermediateFormat);
         if (!needsConversion && (custom.Layout.OutputSizes || (width == target.Width && height == target.Height))) {
-            DrawOutput(graph, custom, source, destination, width, height, sourceMip, flip, custom.Layout.OutputSizes);
+            DrawExternalOutput(graph, custom, source, destination, width, height, sourceMip, flip, custom.Layout.OutputSizes);
             return;
         }
         // Legacy packs operate on scene values. Apply display encoding once, after their pass.
         const auto outWidth = custom.Layout.OutputSizes ? target.Width : width;
         const auto outHeight = custom.Layout.OutputSizes ? target.Height : height;
-        auto intermediate = graph.CreateTexture({.Dim = radray::gpu::TextureDimension::Dim2D, .Width = outWidth, .Height = outHeight, .DepthOrArraySize = 1, .MipLevels = 1, .SampleCount = 1, .Format = intermediateFormat, .Usage = radray::gpu::TextureUse::RenderTarget | radray::gpu::TextureUse::Resource});
-        DrawOutput(graph, custom, source, intermediate, width, height, sourceMip, flip, custom.Layout.OutputSizes);
+        auto intermediate = graph.CreateTexture({.Dim = radray::gpu::TextureDimension::Dim2D,
+                                                 .Width = outWidth,
+                                                 .Height = outHeight,
+                                                 .DepthOrArraySize = 1,
+                                                 .MipLevels = 1,
+                                                 .SampleCount = 1,
+                                                 .Format = intermediateFormat,
+                                                 .Usage = radray::gpu::TextureUse::RenderTarget | radray::gpu::TextureUse::Resource});
+        DrawExternalOutput(graph, custom, source, intermediate, width, height, sourceMip, flip, custom.Layout.OutputSizes);
         width = outWidth;
         height = outHeight;
         source = intermediate;
         sourceMip = 0;
         flip = false;
     }
-    const auto& output = ResolveOutput(shaders, *composite, target.Format);
-    DrawOutput(graph, output, source, destination, width, height, sourceMip, flip, true, transfer);
+    if (!DrawLuisaOutput(graph, luisa, source, destination, width, height, sourceMip, flip, true, transfer)) {
+        RADRAY_ABORT("Cannot record built-in Luisa output pass");
+    }
 }
 }  // namespace luciora

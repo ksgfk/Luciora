@@ -37,6 +37,7 @@ struct luciora_gpu_runtime {
     } Runtime;
     luciora_gpu_renderer* Renderer{};
     luciora_gpu_device_info Info{};
+    radray::string CacheDir;
 };
 
 #ifndef RADRAY_ENABLE_MIMALLOC
@@ -69,8 +70,9 @@ static_assert(sizeof(luciora_gpu_pipeline_desc) == 96 && offsetof(luciora_gpu_pi
 static_assert(sizeof(luciora_gpu_env_desc) == 12);
 static_assert(sizeof(luciora_gpu_program_desc) == 48 && offsetof(luciora_gpu_program_desc, output) == 32);
 static_assert(sizeof(luciora_gpu_program_bytes) == 16);
-static_assert(sizeof(luciora_gpu_runtime_desc) == 32);
+static_assert(sizeof(luciora_gpu_runtime_desc) == 40);
 static_assert(alignof(luciora_gpu_runtime_desc) == 8);
+static_assert(offsetof(luciora_gpu_runtime_desc, cache_dir) == 32);
 static_assert(!std::is_default_constructible_v<radray::DeviceContext>);
 static_assert(!std::is_default_constructible_v<radray::Environment>);
 static_assert(sizeof(luciora_gpu_surface_handle) == 24 && offsetof(luciora_gpu_surface_handle, display) == 8 && offsetof(luciora_gpu_surface_handle, window) == 16);
@@ -107,7 +109,6 @@ radray::unique_ptr<radray::Environment> environment;
 std::mutex reflectionMutex;
 radray::vector<radray::byte> reflectionBytes;
 luciora::RhiPackage reflectionPack;
-luciora::RhiPackage builtinPacks[2];
 
 luciora_gpu_runtime* activeRuntime = nullptr;
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables,fuchsia-statically-constructed-objects)
@@ -270,12 +271,12 @@ luciora_status luciora_gpu_query_shader_interface(luciora_gpu_shader_interface_q
             return false;
         }
         std::lock_guard lock(reflectionMutex);
-        const bool builtin = !q->program_data && !q->program_size;
-        auto& pack = builtin ? builtinPacks[q->backend == LUCIORA_GPU_BACKEND_D3D12 ? 1 : 0] : reflectionPack;
-        if (builtin) {
-            if (pack.Families.empty() && !luciora::CreateBuiltins(q->backend == LUCIORA_GPU_BACKEND_D3D12, pack)) return false;
-        } else if (!ReflectPack(q->program_data, q->program_size))
+        if (!q->program_data || !q->program_size) {
+            RADRAY_ERR_LOG("Shader interface query requires non-empty program_data");
             return false;
+        }
+        if (!ReflectPack(q->program_data, q->program_size)) return false;
+        auto& pack = reflectionPack;
         q->flags = q->stage_mask = q->vertex_count = q->binding_count = q->push_count = q->name_bytes = 0;
         q->pixel_local_offset = q->pixel_local_word_count = 0;
         const bool dx = q->backend == LUCIORA_GPU_BACKEND_D3D12;
@@ -407,7 +408,6 @@ luciora_status luciora_gpu_destroy_env(void) noexcept {
             std::lock_guard guard(reflectionMutex);
             reflectionBytes = {};
             reflectionPack = {};
-            for (auto& pack : builtinPacks) pack = {};
         }
         session->Barrier([] {
             RADRAY_PROFILE_SCOPE_N("Luciora.Environment.Destroy");
@@ -433,12 +433,29 @@ luciora_status luciora_gpu_create_runtime(const luciora_gpu_runtime_desc* desc, 
             return false;
         }
         if (desc->struct_size != sizeof(luciora_gpu_runtime_desc)) {
-            RADRAY_ERR_LOG("Invalid luciora_gpu_runtime_desc struct_size {}; expected 32 bytes", desc->struct_size);
+            RADRAY_ERR_LOG("Invalid luciora_gpu_runtime_desc struct_size {}; expected {} bytes", desc->struct_size, sizeof(luciora_gpu_runtime_desc));
             return false;
         }
         if (desc->reserved) {
             RADRAY_ERR_LOG("Invalid runtime reserved field: {}", desc->reserved);
             return false;
+        }
+        radray::string cacheDir;
+        if (desc->cache_dir) {
+            constexpr size_t kMaxCachePath = 4096;
+            const size_t len = ::strnlen(desc->cache_dir, kMaxCachePath + 1);
+            if (len > kMaxCachePath) {
+                RADRAY_ERR_LOG("luciora_gpu_create_runtime: cache_dir exceeds {} bytes", kMaxCachePath);
+                return false;
+            }
+            for (size_t i = 0; i < len; ++i) {
+                const auto ch = static_cast<unsigned char>(desc->cache_dir[i]);
+                if (ch < 0x20u || ch == 0x7fu) {
+                    RADRAY_ERR_LOG("luciora_gpu_create_runtime: cache_dir contains control character 0x{:02x}", ch);
+                    return false;
+                }
+            }
+            cacheDir.assign(desc->cache_dir, len);
         }
         if (!environment) {
             RADRAY_ERR_LOG("Native environment is not initialized on this thread");
@@ -455,7 +472,7 @@ luciora_status luciora_gpu_create_runtime(const luciora_gpu_runtime_desc* desc, 
         if (!runtime) return false;
         auto& device = runtime->GetDevice();
         auto& queue = runtime->GetQueue();
-        auto owned = radray::unique_ptr<luciora_gpu_runtime>(new luciora_gpu_runtime{{std::move(runtime), device, queue}});
+        auto owned = radray::unique_ptr<luciora_gpu_runtime>(new luciora_gpu_runtime{{std::move(runtime), device, queue}, nullptr, {}, std::move(cacheDir)});
         luciora::QueryDeviceInfo(owned->Runtime.Device, owned->Runtime.Queue, owned->Info);
         *out_runtime = owned.release();
         activeRuntime = *out_runtime;
@@ -491,12 +508,11 @@ luciora_status luciora_gpu_create_renderer(luciora_gpu_runtime* runtime, const l
             return false;
         }
         auto owned = radray::unique_ptr<luciora_gpu_renderer>(new luciora_gpu_renderer{runtime, {}, {}});
-        auto defaults = radray::make_shared<luciora::ProgramSource>();
-        if (!luciora::CreateBuiltins(runtime->Runtime.Context->GetDevice().GetBackend() == radray::gpu::GpuBackend::D3D12, defaults->Pack)) return false;
-        if (!luciora::Renderer::Create(*runtime->Runtime.Context, defaults, desc->flags, owned->Renderer)) return false;
-        if (runtime->Info.backend == LUCIORA_GPU_BACKEND_VULKAN && owned->Renderer->Pipeline().ShaderLibrary().SupportsWireframe())
+        const std::string_view cacheDir{runtime->CacheDir.data(), runtime->CacheDir.size()};
+        if (!luciora::Renderer::Create(*runtime->Runtime.Context, cacheDir, desc->flags, owned->Renderer)) return false;
+        if (runtime->Info.backend == LUCIORA_GPU_BACKEND_VULKAN && owned->Renderer->Pipeline().LuisaRuntime().SupportsWireframe())
             runtime->Info.flags |= LUCIORA_GPU_DEVICE_WIREFRAME;
-        owned->Frames = radray::make_unique<luciora::RendererFrontend>(owned.get(), *session, *owned->Renderer, defaults);
+        owned->Frames = radray::make_unique<luciora::RendererFrontend>(owned.get(), *session, *owned->Renderer);
         if (!owned->Frames->Resources.ReplaceShaderPacks({})) return false;
         runtime->Renderer = owned.release();
         *output = runtime->Renderer;

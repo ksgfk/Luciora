@@ -1,6 +1,11 @@
 #pragma once
-#include <luciora/shader/xir_rhi_compiler.h>
+
+#include <luciora/shader/luisa_compiler.h>
+
+#include <cstdint>
+
 namespace luciora::compiler {
+
 struct OutputParameters {
     int32_t FlipHeight;
     int32_t LinearSource;
@@ -14,5 +19,13 @@ struct OutputParameters {
     uint32_t Pad[3];
 };
 static_assert(sizeof(OutputParameters) == 48);
-void AddOutputShaders(std::vector<Builtin>& result, bool d3d);
+
+using ImmediateOutputSignature = LuisaRasterSignature<OutputParameters, LuisaImage2DTag<float>>;
+using LayeredHdrOutputSignature = LuisaRasterSignature<OutputParameters, LuisaImage2DTag<float>, LuisaImage2DTag<float>>;
+using UiMirrorSignature = LuisaRasterSignature<LuisaImage2DTag<float>>;
+
+[[nodiscard]] LuisaRasterShaderDesc<ImmediateOutputSignature> ImmediateOutputShaderDesc() noexcept;
+[[nodiscard]] LuisaRasterShaderDesc<LayeredHdrOutputSignature> LayeredHdrOutputShaderDesc() noexcept;
+[[nodiscard]] LuisaRasterShaderDesc<UiMirrorSignature> UiMirrorShaderDesc() noexcept;
+
 }  // namespace luciora::compiler

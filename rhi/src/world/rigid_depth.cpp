@@ -1,9 +1,14 @@
 #include <luciora/world/rigid_depth.h>
-#include <luciora/world/world_pipeline.h>
-#include <luciora/geometry/static_geometry_registry.h>
-#include <luciora/shader/rhi_pipeline_library.h>
+
 #include <luciora/abi/exception.h>
+#include <luciora/geometry/static_geometry_registry.h>
+#include <luciora/pipeline/luisa_pass.h>
+#include <luciora/shader/builtin_terrain_shaders.h>
+#include <luciora/shader/luisa_program.h>
+#include <luciora/world/world_pipeline.h>
+
 #include <radray/logger.h>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -17,18 +22,20 @@ struct DepthBatch {
 };
 
 struct RigidDepth {
-    RhiPipelineLibrary* Library;
+    LuisaRasterProgram<compiler::RigidDepthSignature> Program;
+    LuisaBoundArgs BoundArgs;
+    LuisaGlobalAllocation Globals;
     radray::Rect Area;
     std::span<DepthBatch> Draws;
-    radray::RDGBufferHandle Instances, Indices, View;
+    radray::RDGBufferHandle Instances, Indices;
     radray::gpu::GraphicsPipelineState* Pipeline{};
-    radray::gpu::ShaderParameterSet* Parameters{};
+    LuisaPreparedBinding Prepared{};
     radray::gpu::IndexBufferView IndexView{};
 };
 
 void Declare(radray::RDGRasterPassBuilder& pass, RigidDepth& data) {
     using radray::gpu::BufferSyncState;
-    pass.ReadBuffer(data.View, BufferSyncState::CBuffer());
+    DeclareLuisaRasterResources(pass, data.BoundArgs, data.Globals);
     pass.ReadBuffer(data.Instances, BufferSyncState::Vertex());
     pass.ReadBuffer(data.Indices, BufferSyncState::Index());
     for (auto& draw : data.Draws) pass.ReadBuffer(draw.Page, BufferSyncState::Vertex());
@@ -37,31 +44,26 @@ void Declare(radray::RDGRasterPassBuilder& pass, RigidDepth& data) {
 bool Prepare(RigidDepth& data, radray::RDGPrepareContext& ctx) noexcept try {
     using radray::gpu::VertexFormat;
     using radray::gpu::VertexStepMode;
-    auto* builtin = data.Library->Builtin("luciora:terrain");
-    const auto* shader = builtin ? builtin->Find("luciora:rigid_depth", 0) : nullptr;
-    if (!shader) return false;
-    auto layout = data.Library->Layout(*shader, 0).Release();
-    if (!layout) return false;
-    RhiGraphicsKey key{};
-    key.Shader = shader->Shader.get();
-    key.ExplicitLayout = layout;
+    LuisaGraphicsKey key{};
     key.Primitive.Cull = radray::gpu::CullMode::None;
-    key.DepthStencil = radray::gpu::DepthStencilState{.Format = radray::gpu::TextureFormat::D32_FLOAT,
-                                                      .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
+    key.DepthStencil = radray::gpu::DepthStencilState{
+        .Format = radray::gpu::TextureFormat::D32_FLOAT,
+        .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
     key.DepthStencil->DepthTestEnable = key.DepthStencil->DepthWriteEnable = true;
-    key.VertexLayouts.push_back({0, StaticGeometryRegistry::kModelVertexStride, VertexStepMode::Vertex});
-    key.VertexLayouts.push_back({1, sizeof(luciora_rigid_instance_desc), VertexStepMode::Instance});
-    key.VertexAttributes.push_back({0, 0, "TEXCOORD", 0, VertexFormat::FLOAT32X3});
-    for (uint32_t col = 0; col < 4; ++col) {
-        key.VertexAttributes.push_back({1, uint32_t(offsetof(luciora_rigid_instance_desc, world_rel_matrix)) + 16 * col, "TEXCOORD", 1 + col, VertexFormat::FLOAT32X4});
+    key.VertexLayouts.push_back({0u, StaticGeometryRegistry::kModelVertexStride, VertexStepMode::Vertex});
+    key.VertexLayouts.push_back({1u, sizeof(luciora_rigid_instance_desc), VertexStepMode::Instance});
+    key.VertexAttributes.push_back({0u, 0u, "ATTR", 0u, VertexFormat::FLOAT32X3, 0u});
+    for (uint32_t col = 0; col < 4u; ++col) {
+        key.VertexAttributes.push_back({1u,
+                                        uint32_t(offsetof(luciora_rigid_instance_desc, world_rel_matrix)) + 16u * col,
+                                        "ATTR",
+                                        1u + col,
+                                        VertexFormat::FLOAT32X4,
+                                        1u + col});
     }
-    data.Pipeline = data.Library->Graphics(key, nullptr).Get();
-    auto group = layout->GetGroupLayout(0).Release();
-    auto binding = shader->Shader->FindBinding("View");
-    if (!group || !binding || !data.Pipeline) return false;
-    auto view = FrameConstantBinding(binding->Reference.BindingId, ctx.ResolveBuffer(data.View));
-    data.Parameters = ctx.GetSlot().AcquireParameterSet(group, {&view, 1}).Get();
-    if (!data.Parameters) return false;
+    data.Pipeline = data.Program.Graphics(key);
+    if (!data.Pipeline) return false;
+    if (!PrepareLuisaBinding(ctx, data.BoundArgs, data.Globals, 0u, data.Prepared)) return false;
     data.IndexView = FrameIndexView(ctx.ResolveBuffer(data.Indices));
     for (auto& draw : data.Draws) {
         auto page = ctx.ResolveBuffer(draw.Page);
@@ -70,8 +72,8 @@ bool Prepare(RigidDepth& data, radray::RDGPrepareContext& ctx) noexcept try {
         page.Size = draw.Batch->MeshBytes;
         instances.Offset += draw.Batch->InstanceOffset;
         instances.Size = draw.Batch->InstanceBytes;
-        draw.Streams[0] = {0, FrameVertexView(page)};
-        draw.Streams[1] = {1, FrameVertexView(instances)};
+        draw.Streams[0] = {0u, FrameVertexView(page)};
+        draw.Streams[1] = {1u, FrameVertexView(instances)};
     }
     return true;
 } catch (...) {
@@ -80,11 +82,11 @@ bool Prepare(RigidDepth& data, radray::RDGPrepareContext& ctx) noexcept try {
 
 bool Record(const RigidDepth& data, radray::RDGRasterPassContext& ctx) noexcept {
     auto& encoder = ctx.GetEncoder();
-    auto area = data.Area;
+    const auto area = data.Area;
     encoder.SetViewport({float(area.X), float(area.Y), float(area.Width), float(area.Height), 0, 1});
     encoder.SetScissor(area);
     encoder.BindGraphicsPipelineState(data.Pipeline);
-    encoder.BindShaderParameterSet(0, data.Parameters);
+    if (!BindPreparedLuisa(encoder, data.Prepared)) return false;
     encoder.BindIndexBuffer(data.IndexView);
     for (const auto& draw : data.Draws) {
         encoder.BindVertexBuffers(draw.Streams);
@@ -103,6 +105,9 @@ bool AddRigidDepth(WorldGraph& graph, const CompiledWorldFrame& frame) {
     auto& scene = *frame.Scene;
     auto& memory = graph.Imports.Slot().GetMemoryResource();
     auto& builder = graph.Graph;
+    auto program = graph.Luisa.Acquire(compiler::RigidDepthShaderDesc());
+    if (!program) return false;
+
     radray::Rect area{};
     for (const auto& node : frame.Nodes) {
         if (node.Domain == LUCIORA_WORLD_LIT && node.Draw && node.Draw->Instances()) {
@@ -121,15 +126,20 @@ bool AddRigidDepth(WorldGraph& graph, const CompiledWorldFrame& frame) {
         }
         if (!count) return true;
         const auto view = DepthView(scene.View(), eye);
-        auto& params = FrameArray<compiler::TerrainParameters>(memory, 1).front();
+        compiler::TerrainParameters params{};
         std::copy_n(view.projection, 16, params.Projection);
         std::copy_n(view.view_rotation, 16, params.Rotation);
-        auto constant = FrameConstantBuffer(builder, std::as_bytes(std::span{&params, 1}));
+        auto boundArgs = BindLuisaArgs(program, params);
+        const auto globals = AllocateLuisaGlobalBuffer(builder, *program.Object(), 1u);
         auto depth = scene.DepthTarget(builder, eye, area.X + area.Width, area.Y + area.Height);
         const auto desc = *builder.GetTextureDescriptor(depth);
-        auto pass = builder.AddRasterPass("Depth.Rigid", RigidDepth{&graph.Shaders, {0, 0, desc.Width, desc.Height}, draws.first(count), graph.Instances, scene.Indices(), constant}, Declare, Record, Prepare);
+        auto pass = builder.AddRasterPass(
+            "Depth.Rigid",
+            RigidDepth{program, std::move(boundArgs), globals, {0, 0, desc.Width, desc.Height}, draws.first(count), graph.Instances, scene.Indices()},
+            Declare, Record, Prepare);
         pass.SetRenderArea({0, 0, desc.Width, desc.Height});
-        pass.SetDepthStencil(depth, radray::gpu::TextureSyncState::DepthStencilWrite(), radray::gpu::LoadAction::Load, radray::gpu::StoreAction::Store,
+        pass.SetDepthStencil(depth, radray::gpu::TextureSyncState::DepthStencilWrite(),
+                             radray::gpu::LoadAction::Load, radray::gpu::StoreAction::Store,
                              radray::gpu::LoadAction::DontCare, radray::gpu::StoreAction::Discard, {0, 0});
     }
     return true;

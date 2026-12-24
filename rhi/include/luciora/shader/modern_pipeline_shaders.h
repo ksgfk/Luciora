@@ -1,6 +1,11 @@
 #pragma once
-#include <luciora/shader/xir_rhi_compiler.h>
+
+#include <luciora/shader/luisa_compiler.h>
+
+#include <cstdint>
+
 namespace luciora::compiler {
+
 struct ModernResolveParams {
     float ExposureScale;
     uint32_t TonemapMode;
@@ -12,5 +17,21 @@ struct ModernResolveParams {
     uint32_t Pad;
 };
 static_assert(sizeof(ModernResolveParams) == 48);
-void AddModernPipelineShaders(std::vector<Builtin>& result, bool d3d);
+
+using WorldCanvasSignature = LuisaRasterSignature<LuisaImage2DTag<float>>;
+using ModernDepthProbeSignature = LuisaRasterSignature<LuisaImage2DTag<float>>;
+using ModernResolveSignature = LuisaRasterSignature<
+    ModernResolveParams,
+    LuisaImage2DTag<float>,
+    LuisaImage2DTag<float>,
+    LuisaImage2DTag<float>,
+    LuisaImage2DTag<float>,
+    LuisaImage2DTag<float>,
+    LuisaImage2DTag<float>,
+    LuisaImage2DTag<uint32_t>>;
+
+[[nodiscard]] LuisaRasterShaderDesc<WorldCanvasSignature> WorldCanvasShaderDesc() noexcept;
+[[nodiscard]] LuisaRasterShaderDesc<ModernDepthProbeSignature> ModernDepthProbeShaderDesc() noexcept;
+[[nodiscard]] LuisaRasterShaderDesc<ModernResolveSignature> ModernResolveShaderDesc() noexcept;
+
 }  // namespace luciora::compiler

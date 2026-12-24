@@ -12,7 +12,7 @@ import sys
 import tempfile
 import zipfile
 
-from dependencies import SOURCES, check_source, load_lock, sdk_dir
+from dependencies import check_source, load_lock, resolve_source_dir, sdk_dir
 from host_platform import HOST, PLATFORMS, add_toolchain_option, native_environment, run
 
 ABI_VERSION = 12
@@ -48,14 +48,17 @@ def native_build_dir(root, args, *, rhi):
 
 def configure_native(root, args, environment, *, rhi):
     binary = native_build_dir(root, args, rhi=rhi)
-    run(['cmake', '--preset', HOST.preset(args.toolchain, args.config), '-B', str(binary),
-         '-DLUCIORA_BUILD_RHI=' + ('ON' if rhi else 'OFF'),
-         '-DLUCIORA_ENABLE_PROFILER=' + ('ON' if args.profiler else 'OFF')], root, environment)
+    command = ['cmake', '--preset', HOST.preset(args.toolchain, args.config), '-B', str(binary),
+               '-DLUCIORA_BUILD_RHI=' + ('ON' if rhi else 'OFF'),
+               '-DLUCIORA_ENABLE_PROFILER=' + ('ON' if args.profiler else 'OFF')]
+    if rhi:
+        command.append('-DLUCIORA_RADRAY_SOURCE_DIR=' + resolve_source_dir(root, 'radray').as_posix())
+    run(command, root, environment)
     return binary
 
 
 def build_runtime(root, args, env):
-    radray = root / 'external' / SOURCES['radray']
+    radray = resolve_source_dir(root, 'radray')
     check_source(radray, load_lock(root)['radray']['commit'])
     base = sdk_dir(root, args)
     binary = configure_native(root, args, env, rhi=True)
@@ -252,7 +255,7 @@ def rhi_payload(manifest, platform):
     if not isinstance(manifest, dict) or manifest.keys() != expected_keys:
         raise RuntimeError('Unexpected RHI manifest keys')
     check_distribution(manifest)
-    if (manifest['schemaVersion'] != 3 or manifest['abiVersion'] != 78 or manifest['abiInfoSize'] != 248
+    if (manifest['schemaVersion'] != 3 or manifest['abiVersion'] != 79 or manifest['abiInfoSize'] != 248
             or manifest['platform'] != platform or manifest['crt'] != host.crt('Release')
             or manifest['radrayDirty'] is not False
             or not isinstance(manifest['toolchain'], str) or not manifest['toolchain'].strip()

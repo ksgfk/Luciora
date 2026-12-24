@@ -1,4 +1,6 @@
 #pragma once
+#include <luciora/shader/luisa_program.h>
+#include <luciora/shader/modern_pipeline_shaders.h>
 #include <luciora/world/world_pipeline.h>
 #include <cstdint>
 
@@ -28,8 +30,13 @@ public:
     bool SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) override;
 
 private:
+    bool EnsurePrograms(LuisaShaderRuntime& luisa);
+
     float _exposureEv{0.0f};
     TonemapMode _tonemap{TonemapMode::Neutral};
     DebugView _debugView{DebugView::None};
+    LuisaRasterProgram<compiler::WorldCanvasSignature> _canvasProgram;
+    LuisaRasterProgram<compiler::ModernDepthProbeSignature> _depthProbeProgram;
+    LuisaRasterProgram<compiler::ModernResolveSignature> _resolveProgram;
 };
 }  // namespace luciora

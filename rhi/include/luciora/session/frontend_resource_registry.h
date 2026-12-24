@@ -4,7 +4,7 @@
 namespace luciora {
 class FrontendResourceRegistry final {
 public:
-    FrontendResourceRegistry(luciora_gpu_renderer* owner, Renderer& renderer, SubmissionTracker& progress, const radray::shared_ptr<ProgramSource>& defaults);
+    FrontendResourceRegistry(luciora_gpu_renderer* owner, Renderer& renderer, SubmissionTracker& progress);
     PendingResourceOps& Pending() noexcept;
     bool CreateQueryPool(uint32_t count, luciora_gpu_query_pool*& out);
     bool CreateTexture(const luciora_gpu_texture_desc& desc, luciora_gpu_texture*& out);
@@ -27,7 +27,6 @@ private:
     luciora_gpu_renderer* _owner;
     Renderer& _renderer;
     SubmissionTracker& _progress;
-    radray::shared_ptr<ProgramSource> _defaults;
     radray::shared_ptr<ProgramSource> DecodePack(const luciora_gpu_program_bytes& blob, bool registration);
     PendingResourceOps _pending;
     uint64_t _shaderGeneration{};

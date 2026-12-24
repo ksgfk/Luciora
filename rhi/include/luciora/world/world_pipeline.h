@@ -12,6 +12,7 @@
 #include <radray/runtime/rdg.h>
 
 namespace luciora {
+class LuisaShaderRuntime;
 enum class CanvasMode : uint32_t {
     LdrPassthrough = LUCIORA_GPU_CANVAS_LDR,
     LinearHdrReactive = LUCIORA_GPU_CANVAS_LINEAR_REACTIVE
@@ -80,6 +81,7 @@ struct WorldGraph {
     radray::RDGBuilder& Graph;
     FrameTextureImports& Imports;
     RhiPipelineLibrary& Shaders;
+    LuisaShaderRuntime& Luisa;
     radray::RDGBufferHandle Instances;
     std::function<bool(size_t, size_t)> Emit;
     std::function<bool(size_t, size_t)> EmitSideEffects;

@@ -1,0 +1,639 @@
+#include "luisa_rhi.h"
+
+#include <luciora/shader/builtin_output_shaders.h>
+#include <luciora/shader/builtin_terrain_shaders.h>
+#include <luciora/shader/luisa_compiler.h>
+#include <luciora/shader/modern_pipeline_shaders.h>
+#include <luciora/shader/spirv_dxil_translator.h>
+#include <luciora/shader/spirv_reflection.h>
+
+#include "luisa_dsl_compile.h"
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace luciora::test {
+namespace {
+
+struct TestVertexIn {
+    luisa::float3 Position;
+    uint32_t VertexId;
+    [[nodiscard]] static auto luisa_compute_member_attributes() noexcept {
+        return std::array{luisa::compute::Attribute{"position", ""},
+                          luisa::compute::Attribute{"vertex_id", ""}};
+    }
+};
+
+struct LayoutBlockA {
+    float Scale;
+    uint32_t Mode;
+};
+
+struct LayoutBlockB {
+    luisa::float4 Tint;
+    uint32_t Flags;
+    uint32_t Pad[3];
+};
+
+struct ComputeParams {
+    uint32_t Width;
+    uint32_t Height;
+    uint32_t Mode;
+    uint32_t Bias;
+};
+
+}  // namespace
+}  // namespace luciora::test
+
+LUISA_STRUCT(luciora::test::TestVertexIn, Position, VertexId){};
+LUISA_STRUCT(luciora::test::LayoutBlockA, Scale, Mode){};
+LUISA_STRUCT(luciora::test::LayoutBlockB, Tint, Flags, Pad){};
+LUISA_STRUCT(luciora::test::ComputeParams, Width, Height, Mode, Bias){};
+
+namespace luciora::test {
+namespace {
+
+namespace lc = luisa::compute;
+namespace comp = luciora::compiler;
+
+bool Require(bool cond, const char* label) {
+    if (cond) return true;
+    std::cerr << "FAIL: " << label << '\n';
+    return false;
+}
+
+comp::LuisaTargetConfig MakeD3D12Target() noexcept {
+    comp::LuisaTargetConfig cfg{};
+    cfg.D3D12 = true;
+    cfg.MaxShaderModel = 0x66u;
+    cfg.MinWaveLanes = 32u;
+    cfg.MaxWaveLanes = 32u;
+    cfg.SamplerAnisotropy = true;
+    cfg.ShaderDemoteToHelperInvocation = true;
+    cfg.ShaderFloat16 = true;
+    cfg.ShaderInt16 = true;
+    cfg.ShaderInt64 = true;
+    cfg.StorageBuffer16BitAccess = true;
+    cfg.ShaderBufferInt64Atomics = true;
+    cfg.ShaderSharedInt64Atomics = true;
+    cfg.SubgroupBasic = true;
+    cfg.SubgroupVote = true;
+    cfg.SubgroupArithmetic = true;
+    cfg.SubgroupBallot = true;
+    cfg.SubgroupShuffle = true;
+    cfg.DescriptorIndexing = true;
+    cfg.WaveOps = true;
+    cfg.VertexStoresAndAtomics = true;
+    cfg.FragmentStoresAndAtomics = true;
+    cfg.StorageImageWriteWithoutFormat = true;
+    return cfg;
+}
+
+comp::LuisaTargetConfig MakeVulkanTarget() noexcept {
+    comp::LuisaTargetConfig cfg{};
+    cfg.D3D12 = false;
+    cfg.MaxShaderModel = 0u;
+    cfg.MinWaveLanes = 32u;
+    cfg.MaxWaveLanes = 32u;
+    cfg.SamplerAnisotropy = true;
+    cfg.ShaderDemoteToHelperInvocation = true;
+    cfg.ShaderFloat16 = true;
+    cfg.ShaderInt16 = true;
+    cfg.ShaderInt8 = true;
+    cfg.ShaderInt64 = true;
+    cfg.StorageBuffer16BitAccess = true;
+    cfg.StorageBuffer8BitAccess = true;
+    cfg.ShaderBufferInt64Atomics = true;
+    cfg.ShaderSharedInt64Atomics = true;
+    cfg.SubgroupBasic = true;
+    cfg.SubgroupVote = true;
+    cfg.SubgroupArithmetic = true;
+    cfg.SubgroupBallot = true;
+    cfg.SubgroupShuffle = true;
+    cfg.DescriptorIndexing = true;
+    cfg.WaveOps = true;
+    cfg.VertexStoresAndAtomics = true;
+    cfg.FragmentStoresAndAtomics = true;
+    cfg.StorageImageWriteWithoutFormat = true;
+    return cfg;
+}
+
+bool ValidateBytecode(const comp::LuisaCompiledArtifact& artifact, std::string_view id) {
+    auto checkBlob = [&](std::span<const std::byte> bytes, const char* stage) -> bool {
+        if (bytes.empty()) {
+            std::cerr << "FAIL: empty " << stage << " bytecode for " << id << '\n';
+            return false;
+        }
+        if (artifact.D3D12) {
+            if (!comp::ValidateDxil(bytes)) {
+                std::cerr << "FAIL: DXIL validation failed for " << id << " (" << stage << ")\n";
+                return false;
+            }
+            return true;
+        }
+        if ((bytes.size() % 4u) != 0u) {
+            std::cerr << "FAIL: unaligned SPIR-V for " << id << " (" << stage << ")\n";
+            return false;
+        }
+        std::vector<uint32_t> words(bytes.size() / 4u);
+        std::memcpy(words.data(), bytes.data(), bytes.size());
+        if (!comp::ValidateSpirv(words)) {
+            std::cerr << "FAIL: SPIR-V validation failed for " << id << " (" << stage << ")\n";
+            return false;
+        }
+        return true;
+    };
+    if (!checkBlob(artifact.PrimaryCode, artifact.Kind == comp::LuisaArtifactKind::Compute ? "CS" : "VS")) {
+        return false;
+    }
+    if (artifact.Kind == comp::LuisaArtifactKind::Raster && !checkBlob(artifact.SecondaryCode, "PS")) {
+        return false;
+    }
+    return true;
+}
+
+bool TestAllBuiltinShaders() {
+    struct Entry {
+        std::string_view Id;
+        comp::LuisaCompileFn Compile;
+        uint8_t ExpectedColors;
+    };
+    const std::array<Entry, 14> shaders{{
+        {comp::ImmediateOutputShaderDesc().Id, comp::ImmediateOutputShaderDesc().Compile, 1u},
+        {comp::LayeredHdrOutputShaderDesc().Id, comp::LayeredHdrOutputShaderDesc().Compile, 1u},
+        {comp::UiMirrorShaderDesc().Id, comp::UiMirrorShaderDesc().Compile, 1u},
+        {comp::RigidDepthShaderDesc().Id, comp::RigidDepthShaderDesc().Compile, 0u},
+        {comp::TerrainDepthShaderDesc().Id, comp::TerrainDepthShaderDesc().Compile, 0u},
+        {comp::TerrainSolidShaderDesc().Id, comp::TerrainSolidShaderDesc().Compile, 1u},
+        {comp::TerrainCutoutShaderDesc().Id, comp::TerrainCutoutShaderDesc().Compile, 1u},
+        {comp::TerrainSolidHdrShaderDesc().Id, comp::TerrainSolidHdrShaderDesc().Compile, 2u},
+        {comp::TerrainCutoutHdrShaderDesc().Id, comp::TerrainCutoutHdrShaderDesc().Compile, 2u},
+        {comp::TerrainTranslucentShaderDesc().Id, comp::TerrainTranslucentShaderDesc().Compile, 1u},
+        {comp::TerrainTranslucentHdrShaderDesc().Id, comp::TerrainTranslucentHdrShaderDesc().Compile, 2u},
+        {comp::WorldCanvasShaderDesc().Id, comp::WorldCanvasShaderDesc().Compile, 1u},
+        {comp::ModernDepthProbeShaderDesc().Id, comp::ModernDepthProbeShaderDesc().Compile, 1u},
+        {comp::ModernResolveShaderDesc().Id, comp::ModernResolveShaderDesc().Compile, 1u},
+    }};
+
+    const std::array targets{MakeD3D12Target(), MakeVulkanTarget()};
+    for (const auto& target : targets) {
+        for (const auto& shader : shaders) {
+            comp::LuisaCompiledArtifact artifact{};
+            std::string error;
+            if (!shader.Compile(target, artifact, error)) {
+                std::cerr << "FAIL: compile " << shader.Id << " (" << (target.D3D12 ? "D3D12" : "Vulkan")
+                          << "): " << error << '\n';
+                return false;
+            }
+            std::string layoutErr;
+            if (!artifact.ValidateLayout(&layoutErr)) {
+                std::cerr << "FAIL: layout " << shader.Id << ": " << layoutErr << '\n';
+                return false;
+            }
+            if (artifact.ColorCount != shader.ExpectedColors) {
+                std::cerr << "FAIL: color count mismatch for " << shader.Id << '\n';
+                return false;
+            }
+            if (!ValidateBytecode(artifact, shader.Id)) return false;
+        }
+    }
+    return true;
+}
+
+bool TestGlobalAndTrailerLayout() {
+    using LayoutSig = comp::LuisaRasterSignature<
+        LayoutBlockA,
+        comp::LuisaByteBufferTag,
+        comp::LuisaBufferTag<uint32_t>,
+        LayoutBlockB,
+        comp::LuisaImage2DTag<float>,
+        comp::LuisaImage2DTag<uint32_t>>;
+
+    lc::RasterStageKernel<luisa::float4(TestVertexIn, LayoutBlockA, lc::ByteBuffer, lc::Buffer<uint32_t>)> vs =
+        [](const lc::Var<TestVertexIn>& in, const lc::Var<LayoutBlockA>& a,
+           lc::ByteBufferVar raw, lc::BufferVar<uint32_t> typed) {
+            auto w0 = raw.read<uint32_t>(in.VertexId * 4u);
+            auto w1 = typed.read(in.VertexId);
+            auto scale = a.Scale + lc::cast<float>((w0 + w1 + a.Mode) & 7u) * 0.01f;
+            return lc::make_float4(in.Position * scale, 1.f);
+        };
+    lc::RasterStageKernel<luisa::float4(luisa::float4, LayoutBlockB, lc::Image<float>, lc::Image<uint32_t>)> ps =
+        [](const lc::Var<luisa::float4>& pos, const lc::Var<LayoutBlockB>& b,
+           lc::ImageVar<float> colorTex, lc::ImageVar<uint32_t> idTex) {
+            auto uv = pos.xy() * 0.01f;
+            auto dx = lc::ddx(uv);
+            auto dy = lc::ddy(uv);
+            auto sampled = colorTex.sample(uv, dx, dy, lc::SamplerFilter::LINEAR_LINEAR, lc::SamplerAddress::EDGE);
+            auto sz = idTex.size();
+            auto coord = lc::make_uint2(lc::cast<uint32_t>(pos.x) % lc::max(sz.x, 1u),
+                                        lc::cast<uint32_t>(pos.y) % lc::max(sz.y, 1u));
+            auto mat = idTex.read(coord).x;
+            return sampled * b.Tint + lc::make_float4(lc::cast<float>(mat & 255u) / 255.f, 0.f, 0.f, 0.f);
+        };
+
+    // Vulkan SPIR-V layout check.
+    {
+        comp::LuisaCompiledArtifact spv{};
+        std::string err;
+        if (!Require(comp::detail::CompileLuisaRasterKernel<LayoutSig>(MakeVulkanTarget(), vs, ps, spv, err),
+                     "SPIR-V multi-param raster compile")) {
+            std::cerr << err << '\n';
+            return false;
+        }
+        if (!ValidateBytecode(spv, "test.layout.spirv")) return false;
+        if (!Require(spv.Params.size() == 6u, "SPIR-V param count")) return false;
+        if (!Require(spv.Params[0].GlobalByteOffset == 0u && spv.Params[0].ByteSize == sizeof(LayoutBlockA),
+                     "SPIR-V LayoutBlockA offset")) return false;
+        if (!Require(spv.Params[3].GlobalByteOffset == 16u && spv.Params[3].ByteSize == sizeof(LayoutBlockB),
+                     "SPIR-V LayoutBlockB aligned offset")) return false;
+        if (!Require(spv.MetadataCount == 4u, "SPIR-V 4 metadata trailers")) return false;
+        if (!Require(spv.TrailerOffsetBytes == 48u, "SPIR-V trailer offset")) return false;
+        if (!Require(spv.GlobalBlockBytes == 48u + 4u * 32u, "SPIR-V total _Global bytes")) return false;
+        if (!Require(spv.GlobalIsRawBuffer, "SPIR-V _Global is RawBuffer")) return false;
+        if (!Require(spv.Params[1].TrailerIndex == 0u && spv.Params[2].TrailerIndex == 1u &&
+                         spv.Params[4].TrailerIndex == 2u && spv.Params[5].TrailerIndex == 3u,
+                     "SPIR-V sequential trailer indices")) return false;
+    }
+
+    // D3D12 DXIL layout check (SampleGrad triggers validation trailer).
+    {
+        comp::LuisaCompiledArtifact dxil{};
+        std::string err;
+        if (!Require(comp::detail::CompileLuisaRasterKernel<LayoutSig>(MakeD3D12Target(), vs, ps, dxil, err),
+                     "DXIL multi-param raster compile")) {
+            std::cerr << err << '\n';
+            return false;
+        }
+        if (!ValidateBytecode(dxil, "test.layout.dxil")) return false;
+        if (!Require(dxil.Params.size() == 6u, "DXIL param count")) return false;
+        if (!Require(dxil.Params[0].GlobalByteOffset == 0u, "DXIL LayoutBlockA offset")) return false;
+        if (!Require(dxil.Params[3].GlobalByteOffset == 16u, "DXIL LayoutBlockB offset")) return false;
+        if (!Require(dxil.ValidationWordCount == 4u, "DXIL SampleGrad triggers 4 validation words")) return false;
+        if (!Require(dxil.TrailerOffsetBytes == 48u, "DXIL trailer offset")) return false;
+        if (!Require(dxil.GlobalBlockBytes == 48u + 4u * 4u, "DXIL total _Global bytes")) return false;
+        if (!Require(dxil.GlobalIsRawBuffer, "DXIL raster _Global is RawBuffer")) return false;
+        if (!Require(dxil.Params[1].TrailerIndex == 0u && dxil.Params[2].TrailerIndex == 1u &&
+                         dxil.Params[4].TrailerIndex == 2u && dxil.Params[5].TrailerIndex == 3u,
+                     "DXIL sequential trailer indices")) return false;
+    }
+
+    // Negative check: shader writes to buffer declared read-only in signature.
+    {
+        using BadSig = comp::LuisaComputeSignature<comp::LuisaBufferTag<uint32_t>>;
+        lc::Kernel1D badKernel = [](lc::BufferVar<uint32_t> buf) {
+            lc::set_block_size(64u);
+            buf.write(lc::dispatch_id().x, 42u);
+        };
+        comp::LuisaCompiledArtifact bad{};
+        std::string err;
+        if (!Require(!comp::detail::CompileLuisaComputeKernel<BadSig>(MakeVulkanTarget(), badKernel, bad, err),
+                     "read-only buffer write rejected")) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool TestComputeAdvancedPrimitives() {
+    using AdvancedSig = comp::LuisaComputeSignature<
+        ComputeParams,
+        comp::LuisaBufferTag<uint32_t>,
+        comp::LuisaRWBufferTag<uint32_t>,
+        comp::LuisaImage2DTag<float>,
+        comp::LuisaRWImage2DTag<float>>;
+
+    lc::Callable mixHash = [](const lc::UInt& a, const lc::UInt& b) noexcept {
+        lc::UInt acc = a ^ (b * 2654435761u);
+        for (const auto& step : lc::dynamic_range(3u)) {
+            acc = ((acc << 5u) ^ (acc >> 3u)) + step + b;
+        }
+        return acc;
+    };
+
+    lc::Kernel2D kernel = [&](const lc::Var<ComputeParams>& params,
+                              lc::BufferVar<uint32_t> inputBuf,
+                              lc::BufferVar<uint32_t> atomicOut,
+                              lc::ImageVar<float> srcImg,
+                              lc::ImageVar<float> dstImg) {
+        lc::set_block_size(8u, 8u, 1u);
+        lc::Shared<uint32_t> tile{64u};
+        auto tid = lc::thread_id();
+        auto linearLocal = tid.y * 8u + tid.x;
+        auto gid = lc::dispatch_id().xy();
+        auto seed = inputBuf.read(linearLocal) + params.Bias;
+
+        lc::UInt transformed = 0u;
+        lc::switch_(params.Mode)
+            .case_(0u, [&] {
+                transformed = mixHash(seed, gid.x);
+            })
+            .case_(1u, [&] {
+                lc::UInt sum = seed;
+                for (const auto& outer : lc::dynamic_range(2u)) {
+                    for (const auto& inner : lc::dynamic_range(2u)) {
+                        sum += mixHash(outer, inner);
+                    }
+                }
+                transformed = sum;
+            })
+            .default_([&] {
+                transformed = seed ^ 0xa5a55a5au;
+            });
+
+        tile[linearLocal] = transformed;
+        lc::sync_block();
+
+        auto partner = tile[linearLocal ^ 1u];
+        auto prev = atomicOut.atomic(0u).fetch_add(partner & 15u);
+        lc::if_((gid.x < params.Width) & (gid.y < params.Height), [&] {
+            auto px = srcImg.read(gid);
+            auto scale = lc::cast<float>((prev + partner) & 255u) / 255.f;
+            dstImg.write(gid, lc::make_float4(px.x * scale, px.y, px.z, 1.f));
+        });
+    };
+
+    for (const auto& target : {MakeD3D12Target(), MakeVulkanTarget()}) {
+        comp::LuisaCompiledArtifact artifact{};
+        std::string err;
+        if (!comp::detail::CompileLuisaComputeKernel<AdvancedSig>(target, kernel, artifact, err)) {
+            std::cerr << "FAIL: compute compile (" << (target.D3D12 ? "D3D12" : "Vulkan") << "): " << err << '\n';
+            return false;
+        }
+        if (!ValidateBytecode(artifact, target.D3D12 ? "test.compute.dxil" : "test.compute.spirv")) return false;
+        if (!Require(artifact.Kind == comp::LuisaArtifactKind::Compute, "compute artifact kind")) return false;
+        if (!Require(artifact.BlockSize == std::array<uint32_t, 3>{8u, 8u, 1u}, "compute block size 8x8x1")) {
+            return false;
+        }
+        if (target.D3D12) {
+            if (!Require(!artifact.GlobalIsRawBuffer, "DXIL compute _Global is StructuredBuffer")) return false;
+            if (!Require(artifact.PushConstantBytes == 16u, "DXIL compute push constants 16B")) return false;
+        } else {
+            if (!Require(artifact.GlobalIsRawBuffer, "SPIR-V compute _Global is RawBuffer")) return false;
+            if (!Require(artifact.MetadataCount == 4u, "SPIR-V compute 4 metadata trailers")) return false;
+            if (!Require(artifact.PushConstantBytes == 32u + 4u * 4u, "SPIR-V compute V2 push bias size")) return false;
+            if (!Require(artifact.PushBiasWordOffset == 32u && artifact.PushBiasWordCount == 4u,
+                         "SPIR-V compute V2 push bias layout")) return false;
+        }
+    }
+    return true;
+}
+
+bool TestDiskCacheRoundTripAndTampering() {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto tempDir = std::filesystem::temp_directory_path() / ("luciora_luisa_cache_" + std::to_string(stamp));
+    struct Cleanup {
+        std::filesystem::path Dir;
+        ~Cleanup() noexcept {
+            try {
+                std::error_code ec;
+                std::filesystem::remove_all(Dir, ec);
+            } catch (...) {
+                std::fputs("WARN: temp cache directory cleanup failed\n", stderr);
+            }
+        }
+    } cleanup{tempDir};
+
+    const auto u8Dir = tempDir.u8string();
+    const std::string cacheDir(reinterpret_cast<const char*>(u8Dir.data()), u8Dir.size());
+
+    const auto target = MakeVulkanTarget();
+    const auto desc = comp::TerrainCutoutShaderDesc();
+    const auto key = comp::ComputeLuisaCacheKey(desc.Id, target);
+
+    comp::LuisaCompiledArtifact compiled{};
+    std::string err;
+    if (!Require(desc.Compile(target, compiled, err), "compile shader for cache test")) return false;
+
+    comp::LuisaCompiledArtifact loaded{};
+    if (!Require(!comp::LoadLuisaArtifactFromDisk(cacheDir, key, loaded, &err), "cold cache miss")) return false;
+    if (!Require(comp::SaveLuisaArtifactToDisk(cacheDir, key, compiled, &err), "save artifact to disk")) return false;
+    if (!Require(comp::LoadLuisaArtifactFromDisk(cacheDir, key, loaded, &err), "warm cache hit")) return false;
+    if (!Require(loaded == compiled, "deserialized artifact byte-identical")) return false;
+
+    // Different policy hash must produce a distinct cache key and miss.
+    auto alteredTarget = target;
+    alteredTarget.SamplerAnisotropy = !alteredTarget.SamplerAnisotropy;
+    const auto alteredKey = comp::ComputeLuisaCacheKey(desc.Id, alteredTarget);
+    if (!Require(alteredKey != key, "policy change invalidates cache key")) return false;
+    if (!Require(!comp::LoadLuisaArtifactFromDisk(cacheDir, alteredKey, loaded, &err),
+                 "altered policy key misses cache")) return false;
+
+    // Tamper tests directly on serialized container.
+    std::vector<std::byte> wire;
+    if (!Require(comp::SerializeLuisaArtifact(key, compiled, wire), "serialize artifact")) return false;
+
+    // 1. Corrupt magic.
+    {
+        auto badMagic = wire;
+        badMagic[0] ^= std::byte{0xff};
+        if (!Require(!comp::DeserializeLuisaArtifact(badMagic, key, loaded, &err), "corrupt magic rejected")) {
+            return false;
+        }
+    }
+    // 2. Bit-flip payload (SHA-256 mismatch).
+    {
+        auto badPayload = wire;
+        badPayload[badPayload.size() - 1u] ^= std::byte{0x01};
+        if (!Require(!comp::DeserializeLuisaArtifact(badPayload, key, loaded, &err), "corrupt payload rejected")) {
+            return false;
+        }
+    }
+    // 3. Truncated file on disk.
+    {
+        const auto filePath = tempDir / (comp::FormatLuisaCacheKeyHex(key) + ".lcsa");
+        std::ofstream trunc(filePath, std::ios::binary | std::ios::trunc);
+        trunc.write(reinterpret_cast<const char*>(wire.data()), 40);
+        trunc.close();
+        if (!Require(!comp::LoadLuisaArtifactFromDisk(cacheDir, key, loaded, &err), "truncated disk cache rejected")) {
+            return false;
+        }
+        // Re-save cleanly over corrupted file.
+        if (!Require(comp::SaveLuisaArtifactToDisk(cacheDir, key, compiled, &err), "overwrite corrupted cache")) {
+            return false;
+        }
+        if (!Require(comp::LoadLuisaArtifactFromDisk(cacheDir, key, loaded, &err) && loaded == compiled,
+                     "recovered cache hit")) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool TestSamplerHeapSlotOrder() {
+    constexpr std::array kAddresses{
+        std::pair{lc::SamplerAddress::EDGE, comp::LuisaSamplerAddress::Edge},
+        std::pair{lc::SamplerAddress::REPEAT, comp::LuisaSamplerAddress::Repeat},
+        std::pair{lc::SamplerAddress::MIRROR, comp::LuisaSamplerAddress::Mirror},
+        std::pair{lc::SamplerAddress::ZERO, comp::LuisaSamplerAddress::Zero},
+    };
+    constexpr std::array kFilters{
+        std::pair{lc::SamplerFilter::POINT, comp::LuisaSamplerFilter::Point},
+        std::pair{lc::SamplerFilter::LINEAR_POINT, comp::LuisaSamplerFilter::LinearPoint},
+        std::pair{lc::SamplerFilter::LINEAR_LINEAR, comp::LuisaSamplerFilter::LinearLinear},
+        std::pair{lc::SamplerFilter::ANISOTROPIC, comp::LuisaSamplerFilter::Anisotropic},
+    };
+    for (const auto& [lcAddr, expAddr] : kAddresses) {
+        for (const auto& [lcFilter, expFilter] : kFilters) {
+            const uint32_t slot = static_cast<uint32_t>(lcAddr) * 4u + static_cast<uint32_t>(lcFilter);
+            const auto decoded = comp::DecodeLuisaSamplerHeapSlot(slot);
+            if (!Require(decoded.Address == expAddr && decoded.Filter == expFilter,
+                         "address-major filter-minor sampler heap slot decode")) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool TestTerrainFilterVariantsAndNoAnisoFallback() {
+    auto vkNoAniso = MakeVulkanTarget();
+    vkNoAniso.SamplerAnisotropy = false;
+    auto dxNoAniso = MakeD3D12Target();
+    dxNoAniso.SamplerAnisotropy = false;
+
+    for (uint32_t mode = 0u; mode < 4u; ++mode) {
+        const auto desc = comp::TerrainCutoutShaderDesc(mode);
+        for (const auto& target : {MakeVulkanTarget(), vkNoAniso, dxNoAniso}) {
+            comp::LuisaCompiledArtifact artifact{};
+            std::string err;
+            if (!desc.Compile(target, artifact, err)) {
+                std::cerr << "FAIL: terrain filterMode=" << mode << " aniso=" << target.SamplerAnisotropy
+                          << " (" << (target.D3D12 ? "D3D12" : "Vulkan") << "): " << err << '\n';
+                return false;
+            }
+            if (!ValidateBytecode(artifact, desc.Id)) return false;
+        }
+    }
+    return true;
+}
+
+bool TestBufferBindingRangePlanning() {
+    comp::LuisaBufferRangePlan plan{};
+    std::string err;
+
+    // Vulkan typed 24-byte struct with 16-byte storage alignment -> lcm(16, 24) = 48.
+    // RawOffset = 24 -> alignedOffset = 0, biasBytes = 24 (exact 1 element!), boundSize = 72.
+    {
+        const comp::LuisaBufferRangeRequest req{
+            .D3D12 = false,
+            .RawOffset = 24u,
+            .LogicalSize = 48u,
+            .TotalBufferBytes = 128u,
+            .ElementStride = 24u,
+            .D3D12StructStride = 0u,
+            .StorageOffsetAlignment = 16u,
+            .MaxStorageBufferRange = 128u * 1024u * 1024u};
+        if (!Require(comp::PlanLuisaBufferBindingRange(req, plan, &err), "Vulkan 24B typed subslice succeeds")) {
+            return false;
+        }
+        if (!Require(plan.BoundOffset == 0u && plan.BiasBytes == 24u && plan.BoundSize == 72u &&
+                         (plan.BiasBytes % 24u) == 0u,
+                     "Vulkan 24B subslice uses lcm(16,24)=48 alignment")) {
+            return false;
+        }
+    }
+    // Vulkan typed 12-byte struct at offset 60 with 16B storageAlign -> lcm(16, 12) = 48.
+    // alignedOffset = 48, biasBytes = 12 (exact 1 element!), boundSize = 36.
+    {
+        const comp::LuisaBufferRangeRequest req{
+            .D3D12 = false,
+            .RawOffset = 60u,
+            .LogicalSize = 24u,
+            .TotalBufferBytes = 128u,
+            .ElementStride = 12u,
+            .StorageOffsetAlignment = 16u,
+            .MaxStorageBufferRange = 4096u};
+        if (!Require(comp::PlanLuisaBufferBindingRange(req, plan, &err), "Vulkan 12B typed subslice succeeds")) {
+            return false;
+        }
+        if (!Require(plan.BoundOffset == 48u && plan.BiasBytes == 12u && plan.BoundSize == 36u,
+                     "Vulkan 12B subslice uses lcm(16,12)=48 alignment")) {
+            return false;
+        }
+    }
+    // Vulkan unaligned typed offset / size / MaxStorageBufferRange / empty rejected.
+    {
+        const comp::LuisaBufferRangeRequest badOffset{
+            .D3D12 = false, .RawOffset = 16u, .LogicalSize = 24u, .TotalBufferBytes = 128u, .ElementStride = 24u, .StorageOffsetAlignment = 16u};
+        if (!Require(!comp::PlanLuisaBufferBindingRange(badOffset, plan, &err), "Vulkan unaligned typed offset rejected")) {
+            return false;
+        }
+        const comp::LuisaBufferRangeRequest badSize{
+            .D3D12 = false, .RawOffset = 0u, .LogicalSize = 20u, .TotalBufferBytes = 128u, .ElementStride = 24u, .StorageOffsetAlignment = 16u};
+        if (!Require(!comp::PlanLuisaBufferBindingRange(badSize, plan, &err), "Vulkan unaligned typed size rejected")) {
+            return false;
+        }
+        const comp::LuisaBufferRangeRequest overLimit{
+            .D3D12 = false, .RawOffset = 0u, .LogicalSize = 256u, .TotalBufferBytes = 256u, .ElementStride = 16u, .StorageOffsetAlignment = 16u, .MaxStorageBufferRange = 128u};
+        if (!Require(!comp::PlanLuisaBufferBindingRange(overLimit, plan, &err), "Vulkan over MaxStorageBufferRange rejected")) {
+            return false;
+        }
+    }
+    // D3D12 structured & raw buffer offset/size alignment and empty rejection.
+    {
+        const comp::LuisaBufferRangeRequest goodStruct{
+            .D3D12 = true, .RawOffset = 48u, .LogicalSize = 72u, .TotalBufferBytes = 256u, .ElementStride = 24u, .D3D12StructStride = 24u};
+        if (!Require(comp::PlanLuisaBufferBindingRange(goodStruct, plan, &err) &&
+                         plan.BoundOffset == 48u && plan.BoundSize == 72u && plan.D3D12Stride == 24u,
+                     "D3D12 aligned structured slice succeeds")) {
+            return false;
+        }
+        const comp::LuisaBufferRangeRequest badStructOffset{
+            .D3D12 = true, .RawOffset = 16u, .LogicalSize = 24u, .TotalBufferBytes = 256u, .ElementStride = 24u, .D3D12StructStride = 24u};
+        if (!Require(!comp::PlanLuisaBufferBindingRange(badStructOffset, plan, &err),
+                     "D3D12 unaligned structured offset rejected")) {
+            return false;
+        }
+        const comp::LuisaBufferRangeRequest badRawOffset{
+            .D3D12 = true, .RawOffset = 2u, .LogicalSize = 16u, .TotalBufferBytes = 256u, .ElementStride = 0u, .D3D12StructStride = 0u};
+        if (!Require(!comp::PlanLuisaBufferBindingRange(badRawOffset, plan, &err),
+                     "D3D12 unaligned raw offset rejected")) {
+            return false;
+        }
+        const comp::LuisaBufferRangeRequest emptySlice{
+            .D3D12 = true, .RawOffset = 0u, .LogicalSize = 0u, .TotalBufferBytes = 256u, .ElementStride = 0u, .D3D12StructStride = 0u};
+        if (!Require(!comp::PlanLuisaBufferBindingRange(emptySlice, plan, &err),
+                     "D3D12 empty slice rejected")) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+int RunLuisaRhiTests() {
+    if (!TestSamplerHeapSlotOrder()) return 1;
+    if (!TestBufferBindingRangePlanning()) return 1;
+    if (!TestAllBuiltinShaders()) return 1;
+    if (!TestTerrainFilterVariantsAndNoAnisoFallback()) return 1;
+    if (!TestGlobalAndTrailerLayout()) return 1;
+    if (!TestComputeAdvancedPrimitives()) return 1;
+    if (!TestDiskCacheRoundTripAndTampering()) return 1;
+    std::cout << "gpu.luisa_rhi: all checks passed\n";
+    return 0;
+}
+
+}  // namespace luciora::test
+
+int main() {
+    try {
+        return luciora::test::RunLuisaRhiTests();
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "FAIL: uncaught exception: %s\n", e.what());
+        return 1;
+    } catch (...) {
+        std::fputs("FAIL: unknown uncaught exception\n", stderr);
+        return 1;
+    }
+}

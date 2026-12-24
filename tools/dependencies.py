@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ from host_platform import HOST, add_toolchain_option, compiler_console, file_loc
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {'radray': 'RadRay', 'luisa': 'LuisaCompute'}
+LOCAL_SOURCE_KEYS = {'radray': 'radraySourceDir', 'luisa': 'luisaSourceDir'}
 
 
 def load_lock(root):
@@ -29,14 +31,22 @@ def load_lock(root):
     return entries
 
 
-def luisa_seed(root):
+def local_source_dir(root, name):
+    property_key = LOCAL_SOURCE_KEYS[name]
     properties = root / 'local.properties'
     if properties.is_file():
         for line in properties.read_text(encoding='utf-8-sig').splitlines():
-            key, _, value = line.partition('=')
-            if key.strip() == 'luisaSourceDir' and value.strip():
+            stripped = line.strip()
+            if not stripped or stripped.startswith('#'):
+                continue
+            key, sep, value = line.partition('=')
+            if sep and key.strip() == property_key and value.strip():
                 return (root / value.strip()).resolve()
     return None
+
+
+def resolve_source_dir(root, name):
+    return local_source_dir(root, name) or (root / 'external' / SOURCES[name])
 
 
 def git(source, *args):
@@ -128,17 +138,40 @@ def radray_packages(source, profiler):
 
 
 def restore(root, name, entry, profiler):
-    source = root / 'external' / SOURCES[name]
-    seed = luisa_seed(root) if name == 'luisa' else None
-    print(f"Restoring {source} at {entry['commit']} from {seed or entry['repository']}", flush=True)
-    restore_source(source, entry, seed)
+    local = local_source_dir(root, name)
+    if local is not None:
+        source = local
+        print(f"Using local {source} in-place at {entry['commit']}", flush=True)
+        check_source(source, entry['commit'])
+    else:
+        source = root / 'external' / SOURCES[name]
+        print(f"Restoring {source} at {entry['commit']} from {entry['repository']}", flush=True)
+        restore_source(source, entry)
     if name == 'radray':
         subprocess.run([sys.executable, '-B', 'tools/fetch_third_party.py', 'restore',
                         '--only', radray_packages(source, profiler)], cwd=source, check=True)
 
 
+def cache_matches(binary, project, luisa_source=None):
+    cache = binary / 'CMakeCache.txt'
+    if not cache.is_file():
+        return True
+    home = None
+    luisa = None
+    for line in cache.read_text(encoding='utf-8', errors='ignore').splitlines():
+        if line.startswith('CMAKE_HOME_DIRECTORY:'):
+            home = Path(line.partition('=')[2]).resolve()
+        elif line.startswith('LUISA_SOURCE_DIR:'):
+            luisa = Path(line.partition('=')[2]).resolve()
+    if home != project.resolve():
+        return False
+    if luisa_source is not None and luisa != luisa_source.resolve():
+        return False
+    return True
+
+
 def install(root, name, entry, args, env):
-    source = root / 'external' / SOURCES[name]
+    source = resolve_source_dir(root, name)
     revision = entry['commit']
     base = sdk_dir(root, args)
     options = HOST.cmake_compilers(args.toolchain, args.config)
@@ -163,6 +196,9 @@ def install(root, name, entry, args, env):
                     'BUILD_SHADER_TOOLS', 'BUILD_COMPILE_COMMANDS', 'BUILD_SHADER_REFLECTOR_TOOLS',
                     'ENABLE_ZLIB', 'ENABLE_LIBJPEG', 'ENABLE_AUTO_OPTIMIZATION', 'ENABLE_XCB'):
             options['RADRAY_' + key] = 'OFF'
+    if not cache_matches(binary, project, source if name == 'luisa' else None):
+        print(f'Resetting stale CMake build cache {binary}', flush=True)
+        shutil.rmtree(binary)
     run(['cmake', '-G', 'Ninja', '-S', str(project), '-B', str(binary),
          *[f'-D{k}={v}' for k, v in options.items()]], root, env)
     run(['cmake', '--build', str(binary), '--parallel', str(args.parallel)], root, env)
@@ -199,7 +235,7 @@ def main(argv=None):
                 restore(ROOT, name, entries[name], args.profiler)
         else:
             for name in names:
-                check_source(ROOT / 'external' / SOURCES[name], entries[name]['commit'])
+                check_source(resolve_source_dir(ROOT, name), entries[name]['commit'])
             env = native_environment(args.toolchain)
             for name in names:
                 install(ROOT, name, entries[name], args, env)

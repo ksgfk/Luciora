@@ -93,9 +93,6 @@ class RhiPipelineLibrary final {
 public:
     explicit RhiPipelineLibrary(radray::DeviceContext& device);
     const MaterialArchetype* Material(uint64_t handle) const noexcept;
-    bool SupportsWireframe();
-    bool LoadDefaults(const radray::shared_ptr<ProgramSource>& source);
-    const MaterialArchetype* Builtin(std::string_view shader) const noexcept;
     struct FullscreenPass {
         radray::shared_ptr<RhiPipelineLayout> Layout;
         radray::gpu::GraphicsPipelineState* Pipeline{};
@@ -149,8 +146,6 @@ private:
     radray::map<std::tuple<const RhiShaderProgram*, uint32_t, radray::gpu::TextureFormat, radray::gpu::TextureFormat, radray::string, uint64_t>, FullscreenPass> _fullscreen;
     // Material aliases own the source. Packs stay here until all aliases and queued mounts expire.
     radray::vector<radray::shared_ptr<const CompiledPack>> _packs;
-    radray::shared_ptr<ProgramSource> _defaultSource;
-    radray::shared_ptr<const CompiledPack> _defaults;
     radray::map<radray::string, radray::shared_ptr<const MaterialArchetype>, std::less<>> _materials;
     radray::unordered_map<uint64_t, radray::shared_ptr<const MaterialArchetype>> _registered;
 };

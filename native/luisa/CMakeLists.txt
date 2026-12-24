@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.26)
 project(LuisaCompiler LANGUAGES C CXX)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(FETCHCONTENT_FULLY_DISCONNECTED ON)
-foreach(feature DX VULKAN CUDA METAL METAL4 HIP FALLBACK GUI CLANG_CXX REMOTE SIMD)
+foreach(feature DX VULKAN CUDA METAL METAL4 HIP FALLBACK GUI CLANG_CXX REMOTE SIMD TRACY)
     set(LUISA_COMPUTE_ENABLE_${feature} OFF CACHE BOOL "" FORCE)
 endforeach()
 set(LUISA_COMPUTE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -82,18 +82,41 @@ file(GENERATE OUTPUT "${config}" CONTENT "${content}${interfaces}")
 install(FILES "${config}" DESTINATION ${package})
 install(DIRECTORY "${LUISA_SOURCE_DIR}/include/luisa" DESTINATION include)
 set(codegen_root "${LUISA_SOURCE_DIR}/src/backends/common")
-foreach(rel_dir dxil/dxil_codegen spirv/spirv_codegen xir shader_abi shader_cost)
-    install(DIRECTORY "${codegen_root}/${rel_dir}/" DESTINATION "include/luisa_codegen/${rel_dir}" FILES_MATCHING
-            PATTERN "*.h" PATTERN "*.hpp" PATTERN "*.inl")
+set(codegen_headers
+    dxil/dxil_codegen/entry.h
+    dxil/dxil_codegen/layout.h
+    dxil/dxil_codegen/raster.h
+    dxil/dxil_codegen/resource_plan.h
+    dxil/dxil_codegen/target.h
+    spirv/spirv_codegen/aggregate_index.h
+    spirv/spirv_codegen/argument_usage.h
+    spirv/spirv_codegen/atomic_buffer_plan.h
+    spirv/spirv_codegen/bindless_usage.h
+    spirv/spirv_codegen/control_flow_optimization.h
+    spirv/spirv_codegen/control_flow_plan.h
+    spirv/spirv_codegen/entry.h
+    spirv/spirv_codegen/kernel_argument_layout.h
+    spirv/spirv_codegen/kernel_argument_role.h
+    spirv/spirv_codegen/property.h
+    spirv/spirv_codegen/raster.h
+    spirv/spirv_codegen/runtime_target_plan.h
+    spirv/spirv_codegen/target_feature_mask.h
+    spirv/spirv_codegen/target_features.h
+    shader_abi/raster_plan.h
+    shader_abi/shader_property.h
+    shader_abi/type_md5.h
+    shader_cost/shader_cost_types.h
+    xir/raster_stage.h
+    argument_block_layout.h
+    storage_buffer_metadata.h)
+foreach(rel_header IN LISTS codegen_headers)
+    get_filename_component(rel_dir "${rel_header}" DIRECTORY)
+    if(rel_dir)
+        install(FILES "${codegen_root}/${rel_header}" DESTINATION "include/luisa_codegen/${rel_dir}")
+    else()
+        install(FILES "${codegen_root}/${rel_header}" DESTINATION "include/luisa_codegen")
+    endif()
 endforeach()
-install(FILES
-    "${codegen_root}/argument_block_layout.h"
-    "${codegen_root}/storage_buffer_metadata.h"
-    "${codegen_root}/raster_pipeline_state.h"
-    "${codegen_root}/bindless_update_contract.h"
-    "${codegen_root}/indirect_dispatch_layout.h"
-    "${codegen_root}/indirect_dispatch_layout.def"
-    DESTINATION include/luisa_codegen)
 foreach(path BTree/include spdlog/include magic_enum/include EASTL/include EASTL/packages/EABase/include/Common
         reproc/reproc/include reproc/reproc++/include marl/include half/include stb stb/compat yyjson/src
         dxil_builder/include spirv-headers/include SPIRV-Tools/include)

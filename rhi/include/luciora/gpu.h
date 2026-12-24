@@ -5,7 +5,7 @@
 #include <luciora/platform.h>
 #include <luciora/bridge.h>
 
-#define LUCIORA_GPU_ABI_VERSION 78u
+#define LUCIORA_GPU_ABI_VERSION 79u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -198,6 +198,7 @@ typedef struct luciora_gpu_surface_state {
 typedef struct luciora_gpu_runtime_desc {
     uint32_t struct_size, reserved;
     luciora_gpu_surface_handle compatible_surface;
+    const char* cache_dir;  // Optional UTF-8 path borrowed during create_runtime; NULL disables disk cache.
 } luciora_gpu_runtime_desc;
 
 typedef struct luciora_gpu_device_info {

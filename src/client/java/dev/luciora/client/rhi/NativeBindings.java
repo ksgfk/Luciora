@@ -10,6 +10,7 @@ import java.lang.foreign.StructLayout;
 import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.function.BiFunction;
 final class NativeBindings {
@@ -157,12 +158,14 @@ final class NativeBindings {
         }
     }
 
-    MemorySegment createRuntime(NativeSurface surface) {
+    MemorySegment createRuntime(NativeSurface surface, Path cacheDir) {
         try (Arena scratch = Arena.ofConfined()) {
-            var desc = scratch.allocate(32, 8);
-            desc.set(ValueLayout.JAVA_INT, 0, 32);
+            var desc = scratch.allocate(40, 8);
+            desc.set(ValueLayout.JAVA_INT, 0, 40);
             if (surface != null)
                 surface.write(desc.asSlice(8, 24));
+            if (cacheDir != null)
+                desc.set(ValueLayout.ADDRESS, 32, scratch.allocateFrom(cacheDir.toAbsolutePath().normalize().toString()));
             MemorySegment output = scratch.allocate(ValueLayout.ADDRESS);
             int status = (int)create.invokeExact(desc, output);
             checkStatus("luciora_gpu_create_runtime", status);

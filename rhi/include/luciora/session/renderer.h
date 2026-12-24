@@ -37,7 +37,7 @@ public:
     ~Renderer() noexcept;
     static bool Create(
         radray::DeviceContext& device,
-        const radray::shared_ptr<ProgramSource>& defaults,
+        std::string_view cacheDir,
         uint32_t flags,
         radray::unique_ptr<Renderer>& out);
     ModularFramePipeline& Pipeline() noexcept;

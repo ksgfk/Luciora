@@ -215,6 +215,7 @@ bool TapeCompiler::Compile(
     const luciora_gpu_batch_desc& batch,
     luciora_gpu_renderer* owner,
     RhiPipelineLibrary& shaders,
+    LuisaShaderRuntime& luisa,
     const StaticGeometryRegistry& staticGeometry,
     VisibleScene& terrain,
     FrameReadbacks& frame,
@@ -572,7 +573,7 @@ bool TapeCompiler::Compile(
             case Opcode::Scene:
                 if (world || phase != 1 || raster) return false;
                 world = FrameArray<WorldRenderer>(memory, 1).data();
-                if (!world->Capture(memory, bytes, terrain, owner, shaders)) return false;
+                if (!world->Capture(memory, bytes, terrain, owner, luisa)) return false;
                 if (world->Ordered() && Pipeline->Translucency().Model != TransparencyModel::VanillaOrdered) {
                     RADRAY_ERR_LOG("World pipeline rejected ordered terrain");
                     return false;
@@ -798,6 +799,7 @@ bool FrameTapePlan::Replay(
     radray::RDGBuilder& graph,
     FrameTextureImports& imports,
     RhiPipelineLibrary& shaders,
+    LuisaShaderRuntime& luisa,
     const FrameTimestamps& timestamps,
     const FrameReadbacks& readbacks,
     radray::RDGTextureHandle backBuffer,
@@ -838,7 +840,7 @@ bool FrameTapePlan::Replay(
                 const auto mirror = imports.Import(ui->Mirror);
                 const auto layer = imports.Import(ui->Ui);
                 if (output.Mirror != ui->Mirror || output.Ui.IsValid()) output = {ui->Mirror};
-                if (!OutputPassResources::CompositeUi(graph, shaders, mirror, layer, output.Display, ui->Mirror == presented)) return false;
+                if (!OutputPassResources::CompositeUi(graph, luisa, mirror, layer, output.Display, ui->Mirror == presented)) return false;
                 output.Ui = layer;
                 graph.MarkOutput(mirror);
             } else if (auto* clear = command.Get<Clear>()) {
@@ -904,7 +906,7 @@ bool FrameTapePlan::Replay(
                     const auto& r = blit->Source.Area;
                     const auto source = imports.Import(blit->Source.Texture);
                     const bool useLayers = output.Mirror == presented && blit->Source.Texture == presented && !r.MipLevel;
-                    OutputPassResources::AddPass(graph, shaders, source, backBuffer, r.Width, r.Height, r.MipLevel, true, OutputFormat, Presentation,
+                    OutputPassResources::AddPass(graph, shaders, luisa, source, backBuffer, r.Width, r.Height, r.MipLevel, true, OutputFormat, Presentation,
                                                  useLayers ? output.Display : radray::RDGTextureHandle{}, useLayers ? output.Ui : radray::RDGTextureHandle{});
                 }
             } else {
@@ -940,7 +942,7 @@ bool FrameTapePlan::Replay(
     auto emitSideEffects = [&](size_t first, size_t end) { return emitRange(first, end, true); };
     if (!emit(0, _frame.Begin)) return false;
     if (_frame.Begin != _frame.End) {
-        WorldGraph worldGraph{graph, imports, shaders, instanceBuffer, emit, emitSideEffects, {}, &timestamps};
+        WorldGraph worldGraph{graph, imports, shaders, luisa, instanceBuffer, emit, emitSideEffects, {}, &timestamps};
         if (!Pipeline->SetupGraph(worldGraph, _frame)) return false;
         if (worldGraph.Display.IsValid()) output = {_frame.Canvas.Mirror, worldGraph.Display, {}};
     }

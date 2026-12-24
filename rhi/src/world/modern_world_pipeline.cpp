@@ -11,9 +11,8 @@
 
 #include <luciora/graph/frame_upload.h>
 #include <luciora/pipeline/immediate_draw.h>
-#include <luciora/pipeline/kernel_pass.h>
+#include <luciora/pipeline/luisa_pass.h>
 #include <luciora/pipeline/raster_records.h>
-#include <luciora/shader/modern_pipeline_shaders.h>
 #include <luciora/tape/output_pass.h>
 #include <luciora/world/rigid_depth.h>
 
@@ -62,36 +61,6 @@ radray::RDGTextureHandle Companion(WorldGraph& graph, const luciora_gpu_texture*
         });
     graph.Graph.UploadTexture(handle, {0, 0, 0, 0, 1, 1}, std::move(upload));
     return handle;
-}
-
-radray::RDGBufferHandle FallbackMaterials(WorldGraph& graph) {
-    static constexpr std::array<radray::byte, 64> kZero{};
-    return graph.Graph.CreateDynamicBuffer(
-        {.MaxSize = kZero.size(), .Usage = radray::gpu::BufferUse::Resource},
-        radray::RDGUploadSource::BorrowedBytes(kZero));
-}
-
-bool DecodeCanvas(WorldGraph& graph, const WorldFrameContext& context, radray::RDGTextureHandle mirror, radray::RDGTextureHandle hdr) {
-    auto* builtin = graph.Shaders.Builtin("luciora:output");
-    const auto* pass = builtin ? builtin->Find("luciora:world_canvas", 0) : nullptr;
-    if (!pass) return false;
-    const auto target = *graph.Graph.GetTextureDescriptor(hdr);
-    using Input = KernelPass::Binding;
-    const std::array bindings{
-        Input{.Name = "SceneColor", .Texture = mirror},
-        Input{.Name = "BlockAtlas", .Texture = graph.Imports.Import(context.Block)},
-        Input{.Name = "Lightmap", .Texture = graph.Imports.Import(context.Lightmap)},
-        Input{.Name = "NormalAtlas", .Texture = Companion(graph, context.Normal, 0xffff8080u)},
-        Input{.Name = "SpecularAtlas", .Texture = Companion(graph, context.Specular, 0x000a00d9u)},
-        Input{.Name = "MaterialLut", .Texture = Companion(graph, context.Lut, 0, true)},
-        Input{.Name = "Materials", .Buffer = ImportBuffer(*context.Materials, graph.Graph)}};
-    auto kernel = KernelPass::Create(graph.Shaders, *pass, 0, bindings);
-    const KernelPass::Target output{.Texture = hdr, .Load = radray::gpu::LoadAction::DontCare};
-    if (!kernel || !std::move(*kernel).AddFullscreenRaster(graph.Graph, "World.Canvas", {0, 0, target.Width, target.Height}, {&output, 1})) {
-        RADRAY_ERR_LOG("World material or atlas binding failed");
-        return false;
-    }
-    return true;
 }
 
 bool IsTranslucentBoundary(const WorldNode& node) noexcept {
@@ -220,6 +189,13 @@ radray::Rect AddGeometryPass(
 }
 }  // namespace
 
+bool ModernWorldPipeline::EnsurePrograms(LuisaShaderRuntime& luisa) {
+    if (!_canvasProgram) _canvasProgram = luisa.Acquire(compiler::WorldCanvasShaderDesc());
+    if (!_depthProbeProgram) _depthProbeProgram = luisa.Acquire(compiler::ModernDepthProbeShaderDesc());
+    if (!_resolveProgram) _resolveProgram = luisa.Acquire(compiler::ModernResolveShaderDesc());
+    return bool(_canvasProgram) && bool(_depthProbeProgram) && bool(_resolveProgram);
+}
+
 bool ModernWorldPipeline::Configure(std::string_view json) {
     if (json.empty()) return false;
     radray::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(yyjson_read(json.data(), json.size(), 0), yyjson_doc_free);
@@ -282,6 +258,10 @@ bool ModernWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame
     }
     if (frame.Scene && frame.Scene->DepthViews() && !frame.Rigid.empty() && !AddRigidDepth(graph, frame)) return false;
     if (!frame.HasClaimableCanvas()) return graph.Emit(frame.Begin, frame.End);
+    if (!EnsurePrograms(graph.Luisa)) {
+        RADRAY_ERR_LOG("Failed acquiring luciora:modern Luisa programs");
+        return false;
+    }
 
     const auto& canvas = frame.Canvas;
     const radray::Rect area{0, 0, canvas.Width, canvas.Height};
@@ -310,9 +290,12 @@ bool ModernWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame
     bool ready = true;
     if (canvas.ClearColor) {
         graph.Graph.AddClearColor(hdrColor, canvas.ColorClearValue, radray::RDGAttachmentSlice{0, 0, 1});
+    } else if (frame.Scene) {
+        const LuisaTextureInput sceneInput{.Texture = mirror};
+        const LuisaTarget outputTarget{.Texture = hdrColor, .Load = radray::gpu::LoadAction::DontCare};
+        ready = AddLuisaFullscreenPass(graph.Graph, "World.Canvas", BindLuisaArgs(_canvasProgram, sceneInput), area, {&outputTarget, 1});
     } else {
-        ready = frame.Scene ? DecodeCanvas(graph, frame.Scene->Context(), mirror, hdrColor)
-                            : OutputPassResources::TransferCanvas(graph.Graph, graph.Shaders, mirror, hdrColor, false);
+        ready = OutputPassResources::TransferCanvas(graph.Graph, graph.Luisa, mirror, hdrColor, false);
     }
     if (!ready) return false;
 
@@ -348,20 +331,13 @@ bool ModernWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame
     }
 
     // Pass 2: sample MainDepth as SRV between opaque and translucent geometry.
-    auto* modernBuiltin = graph.Shaders.Builtin("luciora:modern");
-    const auto* probeShader = modernBuiltin ? modernBuiltin->Find("luciora:modern_depth_probe", 0) : nullptr;
-    const auto* resolveShader = modernBuiltin ? modernBuiltin->Find("luciora:modern_resolve", 0) : nullptr;
-    if (!probeShader || !resolveShader) {
-        RADRAY_ERR_LOG("Missing luciora:modern builtin shaders");
-        return false;
-    }
     const radray::RDGTextureViewDescriptor depthSrv{
         .Dim = TextureDimension::Dim2D,
-        .Range = {0, 1, 0, 1, radray::gpu::TextureAspect::Depth}};
-    const KernelPass::Binding probeInput{.Name = "MainDepth", .Texture = mainDepth, .View = depthSrv};
-    const KernelPass::Target probeTarget{.Texture = depthProbe, .Load = radray::gpu::LoadAction::DontCare};
-    auto probeKernel = KernelPass::Create(graph.Shaders, *probeShader, 0, {&probeInput, 1});
-    if (!probeKernel || !std::move(*probeKernel).AddFullscreenRaster(graph.Graph, "Modern.MidDepthProbe", area, {&probeTarget, 1})) {
+        .Range = {0, 1, 0, 1, radray::gpu::TextureAspect::Depth},
+        .Usage = radray::gpu::TextureViewUsage::Resource};
+    const LuisaTextureInput probeInput{.Texture = mainDepth, .View = depthSrv};
+    const LuisaTarget probeTarget{.Texture = depthProbe, .Load = radray::gpu::LoadAction::DontCare};
+    if (!AddLuisaFullscreenPass(graph.Graph, "Modern.MidDepthProbe", BindLuisaArgs(_depthProbeProgram, probeInput), area, {&probeTarget, 1})) {
         RADRAY_ERR_LOG("Failed to build Modern.MidDepthProbe pass");
         return false;
     }
@@ -372,8 +348,7 @@ bool ModernWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame
     }
 
     // Pass 4: exposure + tonemap / AOV resolve back into the external mirror.
-    auto& params = FrameArray<compiler::ModernResolveParams>(graph.Imports.Slot().GetMemoryResource(), 1).front();
-    params = {};
+    compiler::ModernResolveParams params{};
     params.ExposureScale = std::exp2(_exposureEv);
     params.TonemapMode = static_cast<uint32_t>(_tonemap);
     params.DebugView = static_cast<uint32_t>(_debugView);
@@ -388,37 +363,33 @@ bool ModernWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame
         params.RainLevel = env.rain_level;
         std::copy_n(env.sky_base_color, 3, params.SkyColor);
     }
-    const auto paramsBuffer = FrameConstantBuffer(graph.Graph, std::as_bytes(std::span{&params, 1}));
-    const radray::RDGTextureHandle blockAtlas = frame.Scene ? graph.Imports.Import(frame.Scene->Context().Block) : Companion(graph, nullptr, 0xffffffffu);
-    const radray::RDGTextureHandle lightmap = frame.Scene ? graph.Imports.Import(frame.Scene->Context().Lightmap) : Companion(graph, nullptr, 0xffffffffu);
+
     const radray::RDGTextureHandle normalAtlas = frame.Scene ? Companion(graph, frame.Scene->Context().Normal, 0xffff8080u) : Companion(graph, nullptr, 0xffff8080u);
     const radray::RDGTextureHandle specularAtlas = frame.Scene ? Companion(graph, frame.Scene->Context().Specular, 0x000a00d9u) : Companion(graph, nullptr, 0x000a00d9u);
     const radray::RDGTextureHandle materialLut = frame.Scene ? Companion(graph, frame.Scene->Context().Lut, 0, true) : Companion(graph, nullptr, 0, true);
-    const radray::RDGBufferHandle materials = frame.Scene ? ImportBuffer(*frame.Scene->Context().Materials, graph.Graph) : FallbackMaterials(graph);
 
-    using Input = KernelPass::Binding;
-    const std::array resolveBindings{
-        Input{.Name = "HdrSceneColor", .Texture = hdrColor},
-        Input{.Name = "ReactiveMask", .Texture = reactive},
-        Input{.Name = "DepthProbe", .Texture = depthProbe},
-        Input{.Name = "MainDepth", .Texture = mainDepth, .View = depthSrv},
-        Input{.Name = "BlockAtlas", .Texture = blockAtlas},
-        Input{.Name = "Lightmap", .Texture = lightmap},
-        Input{.Name = "NormalAtlas", .Texture = normalAtlas},
-        Input{.Name = "SpecularAtlas", .Texture = specularAtlas},
-        Input{.Name = "Materials", .Buffer = materials},
-        Input{.Name = "MaterialLut", .Texture = materialLut},
-        Input{.Name = "ModernParams", .Buffer = paramsBuffer}};
-    const KernelPass::Target resolveTarget{.Texture = mirror, .Load = radray::gpu::LoadAction::DontCare};
-    auto resolveKernel = KernelPass::Create(graph.Shaders, *resolveShader, 0, resolveBindings);
-    if (!resolveKernel || !std::move(*resolveKernel).AddFullscreenRaster(graph.Graph, "Modern.Resolve", area, {&resolveTarget, 1})) {
+    const LuisaTarget resolveTarget{.Texture = mirror, .Load = radray::gpu::LoadAction::DontCare};
+    if (!AddLuisaFullscreenPass(
+            graph.Graph,
+            "Modern.Resolve",
+            BindLuisaArgs(
+                _resolveProgram,
+                params,
+                LuisaTextureInput{.Texture = hdrColor},
+                LuisaTextureInput{.Texture = reactive},
+                LuisaTextureInput{.Texture = depthProbe},
+                LuisaTextureInput{.Texture = mainDepth, .View = depthSrv},
+                LuisaTextureInput{.Texture = normalAtlas},
+                LuisaTextureInput{.Texture = specularAtlas},
+                LuisaTextureInput{.Texture = materialLut}),
+            area,
+            {&resolveTarget, 1})) {
         RADRAY_ERR_LOG("Failed to build Modern.Resolve pass");
         return false;
     }
 
     graph.Graph.MarkOutput(mirror);
     if (canvas.Depth->Texture) graph.Graph.MarkOutput(mainDepth);
-    // Modern.Resolve currently writes exposure/tonemap/debugView only into mirror.
     graph.Display = {};
     return afterLastClaimed == frame.End || graph.Emit(afterLastClaimed, frame.End);
 }

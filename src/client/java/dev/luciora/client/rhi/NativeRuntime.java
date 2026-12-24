@@ -2,6 +2,7 @@ package dev.luciora.client.rhi;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.nio.file.Path;
 import java.util.Objects;
 import org.slf4j.Logger;
 /** Owns a device session; the parent environment must outlive it. */
@@ -13,12 +14,12 @@ public final class NativeRuntime implements AutoCloseable {
     private boolean closed;
     private NativeRenderer renderer;
 
-    NativeRuntime(NativeEnvironment environment, NativeBindings bindings, NativeSurface surface, Logger logger) {
+    NativeRuntime(NativeEnvironment environment, NativeBindings bindings, NativeSurface surface, Path cacheDir, Logger logger) {
         this.environment = environment;
         this.bindings = bindings;
         this.logger = logger;
         try {
-            handle = bindings.createRuntime(surface);
+            handle = bindings.createRuntime(surface, cacheDir);
             logger.info("Luciora runtime created: owner={}", Thread.currentThread().getName());
         } catch (RuntimeException | Error failure) {
             if (!handle.equals(MemorySegment.NULL))

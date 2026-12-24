@@ -62,7 +62,7 @@ void Merge(RhiProgramData& d, const compiler::Reflection& reflection, Bytes code
         gpu::BindingDescriptor binding{b.Slot, kind, b.Count, stage};
         if (d.D3D12) {
             auto cls = (kind == Kind::RWRawBuffer || kind == Kind::RWTexture) ? Register::UAV : kind == Kind::CBuffer ? Register::CBV
-                                                                                              : kind == Kind::Sampler ? Register::Sampler
+                                                                                            : kind == Kind::Sampler   ? Register::Sampler
                                                                                                                       : Register::SRV;
             binding.D3D12 = {{cls, b.Slot, b.Set}};
             if (b.Set == 3 && (b.Name == "LcDrawBases" || b.Name == "LcDrawParams")) d.UsesD3D12DrawBases = true;
@@ -236,27 +236,6 @@ bool ReadProgram(Bytes bytes, RhiPackage& output) try {
     return true;
 } catch (const std::exception& e) {
     RADRAY_ERR_LOG("Cannot load RHI program: {}", e.what());
-    return false;
-}
-
-bool CreateBuiltins(bool d3d, RhiPackage& output) try {
-    RhiPackage result;
-    for (auto& program : compiler::CompileBuiltins(d3d)) {
-        auto& shaders = result.Shaders;
-        if (shaders.empty() || shaders.back().Id != program.Id.c_str()) shaders.push_back({program.Id.c_str(), {}});
-        RhiPass pass{program.Mode.c_str(), uint32_t(result.Families.size())};
-        if (program.Mode == "luciora:ui_mirror") pass.RenderState = R"({"blend":"premultiplied","cull":"none","colorWriteMask":"rgba"})";
-        else if (program.RenderState != "{}") pass.RenderState = program.RenderState.c_str();
-        shaders.back().Passes.push_back(std::move(pass));
-        auto& family = result.Families.emplace_back();
-        family.D3D12 = d3d;
-        for (auto* stage : {&program.Vertex, &program.Pixel})
-            if (!stage->Spirv.empty() || !stage->Dxil.empty()) Merge(family, stage->Interface, d3d ? Bytes{stage->Dxil} : std::as_bytes(std::span{stage->Spirv}), 0);
-    }
-    output = std::move(result);
-    return true;
-} catch (const std::exception& e) {
-    RADRAY_ERR_LOG("Builtin shader compilation failed: {}", e.what());
     return false;
 }
 
