@@ -3,10 +3,12 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from dependencies import check_source, git, load_lock, local_source_dir, resolve_source_dir, restore, restore_source
+from dependencies import (check_source, default_lto_enabled, git, load_lock, local_source_dir,
+                          resolve_lto, resolve_source_dir, restore, restore_source, sdk_dir)
 
 
 class DependencyTest(unittest.TestCase):
@@ -113,3 +115,18 @@ class DependencyTest(unittest.TestCase):
             (target / 'file.txt').write_text('first', encoding='utf-8')
             restore_source(target, {**entry, 'commit': latest}, seed)
             self.assertEqual(git(target / 'src/ext/library', 'rev-parse', 'HEAD'), new_module)
+
+    def test_sdk_dir_routes_lto_and_nolto_variants(self):
+        root = Path(__file__).resolve().parents[2]
+        self.assertTrue(default_lto_enabled(root))
+        default_release = SimpleNamespace(config='Release', profiler=False, toolchain='clang-cl')
+        self.assertTrue(resolve_lto(root, default_release))
+        self.assertEqual(sdk_dir(root, default_release).name, 'Release')
+        nolto_release = SimpleNamespace(config='Release', profiler=False, toolchain='clang-cl', lto=False)
+        self.assertFalse(resolve_lto(root, nolto_release))
+        self.assertEqual(sdk_dir(root, nolto_release).name, 'Release-nolto')
+        prof_nolto = SimpleNamespace(config='Release', profiler=True, toolchain='clang-cl', lto=False)
+        self.assertEqual(sdk_dir(root, prof_nolto).name, 'Release-profiler-nolto')
+        debug_lto = SimpleNamespace(config='Debug', profiler=False, toolchain='clang-cl', lto=True)
+        self.assertFalse(resolve_lto(root, debug_lto))
+        self.assertEqual(sdk_dir(root, debug_lto).name, 'Debug')

@@ -114,8 +114,25 @@ def restore_source(source, entry, seed=None):
             target.rename(source)
 
 
+def default_lto_enabled(root):
+    text = (root / 'native/cmake/lto.cmake').read_text(encoding='utf-8')
+    match = re.search(r'option\(\s*LUCIORA_ENABLE_LTO\s+"[^"]*"\s+(ON|OFF)\s*\)', text)
+    if not match:
+        raise ValueError('Cannot determine default LUCIORA_ENABLE_LTO from native/cmake/lto.cmake')
+    return match.group(1) == 'ON'
+
+
+def resolve_lto(root, args):
+    if args.config != 'Release':
+        return False
+    override = getattr(args, 'lto', None)
+    return default_lto_enabled(root) if override is None else bool(override)
+
+
 def sdk_dir(root, args):
     variant = args.config + ('-profiler' if args.profiler else '')
+    if args.config == 'Release' and not resolve_lto(root, args):
+        variant += '-nolto'
     return root / 'build/rhi' / HOST.triplet(args.toolchain) / variant
 
 
@@ -165,17 +182,25 @@ def cache_matches(binary, project, luisa_source=None):
 def install(root, name, entry, args, env):
     source = resolve_source_dir(root, name)
     revision = entry['commit']
+    lto = resolve_lto(root, args)
+    lto_cmake = 'ON' if lto else 'OFF'
     base = sdk_dir(root, args)
     options = HOST.cmake_compilers(args.toolchain, args.config)
     if name == 'luisa':
-        project = root / 'native/luisa'
+        project = root / 'native/cmake/luisa'
         binary = base / 'luisa'
         options.update(CMAKE_INSTALL_PREFIX=base / ('luisa-' + revision),
-                       LUISA_SOURCE_DIR=source.as_posix(), LUISA_REVISION=revision)
+                       LUISA_SOURCE_DIR=source.as_posix(), LUISA_REVISION=revision,
+                       LUCIORA_ENABLE_LTO=lto_cmake)
     else:
         triplet = HOST.triplet(args.toolchain)
+        deps_build = base / 'deps-build'
+        deps_install = base / 'deps'
         command = [sys.executable, '-B', 'tools/build_third_party.py', 'build', '--triplet', triplet,
-                   '--config', args.config, '--parallel', str(args.parallel), '--only', radray_packages(source, args.profiler)]
+                   '--config', args.config, '--parallel', str(args.parallel),
+                   '--lto', 'on' if lto else 'off',
+                   '--build-root', str(deps_build), '--install-root', str(deps_install),
+                   '--only', radray_packages(source, args.profiler)]
         if args.clean:
             command.append('--clean')
         subprocess.run(command, check=True, cwd=source, env=env, stdout=sys.stdout, stderr=sys.stderr, **compiler_console())
@@ -183,10 +208,13 @@ def install(root, name, entry, args, env):
         binary = base / 'gpu'
         options.update(CMAKE_INSTALL_PREFIX=base / ('gpu-' + revision), CMAKE_POSITION_INDEPENDENT_CODE='ON',
                        CMAKE_EXPORT_COMPILE_COMMANDS='ON', RADRAY_DEPENDENCY_TRIPLET=triplet,
-                       RADRAY_INSTALL='ON', RADRAY_ENABLE_PROFILER='ON' if args.profiler else 'OFF')
+                       RADRAY_DEPENDENCY_ROOT=deps_install.as_posix(),
+                       RADRAY_INSTALL='ON', RADRAY_ENABLE_PROFILER='ON' if args.profiler else 'OFF',
+                       RADRAY_ENABLE_LTO=lto_cmake,
+                       RADRAY_ENABLE_AUTO_OPTIMIZATION='OFF')
         for key in ('BUILD_SHADER', 'BUILD_TESTS', 'BUILD_BENCHMARKS', 'BUILD_EXAMPLES', 'BUILD_WINDOW',
                     'BUILD_SHADER_TOOLS', 'BUILD_COMPILE_COMMANDS', 'BUILD_SHADER_REFLECTOR_TOOLS',
-                    'ENABLE_ZLIB', 'ENABLE_LIBJPEG', 'ENABLE_AUTO_OPTIMIZATION', 'ENABLE_XCB'):
+                    'ENABLE_ZLIB', 'ENABLE_LIBJPEG', 'ENABLE_XCB'):
             options['RADRAY_' + key] = 'OFF'
     if not cache_matches(binary, project, source if name == 'luisa' else None):
         print(f'Resetting stale CMake build cache {binary}', flush=True)
@@ -196,10 +224,6 @@ def install(root, name, entry, args, env):
     run(['cmake', '--build', str(binary), '--parallel', str(args.parallel)], root, env)
     check_source(source, revision)
     run(['cmake', '--install', str(binary)], root, env)
-    if name == 'radray':
-        # The GPU package requires the shaderlib directory even without the shader component.
-        for header in (options['CMAKE_INSTALL_PREFIX'] / 'share/RadRay/shaderlib').rglob('*.hlsli'):
-            header.unlink()
 
 
 def main(argv=None):
@@ -213,6 +237,11 @@ def main(argv=None):
     build.add_argument('--config', choices=('Debug', 'Release'), required=True)
     build.add_argument('--parallel', type=int, default=default_parallel(ROOT))
     build.add_argument('--clean', action='store_true', help='Rebuild the selected RadRay third-party packages')
+    lto_group = build.add_mutually_exclusive_group()
+    lto_group.add_argument('--lto', dest='lto', action='store_const', const=True, default=None,
+                           help='Force Release Full LTO on (default follows native/cmake/lto.cmake)')
+    lto_group.add_argument('--no-lto', dest='lto', action='store_const', const=False,
+                           help='Disable Release Full LTO and install under Release[-profiler]-nolto')
     add_toolchain_option(build, ROOT)
     args = parser.parse_args(argv)
     if args.step == 'install' and args.parallel < 1:

@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import time
 
+import zipfile
+
 from benchmark import ROOT, SOURCES, launch, sample, vanilla_modules
 from host_platform import HOST, file_lock
 from native import read_json, verify_package, verify_snapshot, current_snapshot
@@ -46,7 +48,12 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
             raise RuntimeError('Unexpected native override in packaged run')
         props.append('-Dluciora.harness.packaged=true')
     elif gpu:
-        props.extend(['-Dluciora.world.pipeline=luciora:' + spec['pipeline'], '-Dluciora.rhi=' + backend, '-Dluciora.rhi.dir=' + str(stage), '-Dluciora.rhi.validation=true',
+        # Override the stage dir so a single -Dluciora.native.dir selects the runtime-enabled snapshot.
+        args = [arg for arg in args if not arg.startswith('-Dluciora.native.dir=')]
+        props.extend(['-Dluciora.native.dir=' + str(stage),
+                      '-Dluciora.world.pipeline=luciora:' + spec['pipeline'],
+                      '-Dluciora.rhi=' + backend,
+                      '-Dluciora.rhi.validation=true',
                       '-Dluciora.world.managed=' + str(managed).lower()])
     log = directory / f'{source}-{mode}-{oit}.log'
     print(log, flush=True)
@@ -61,7 +68,8 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
         root = GAME / '.luciora/natives'
         if 'Native scene validation enabled' not in text or 'Scene probe complete scene' not in text:
             raise RuntimeError(f'Missing packaged scene validation: {log}')
-        for name in (HOST.runtime_library_name, *HOST.compiler_companions):
+        package_manifest = spec['packageRuntime']
+        for name in (package_manifest['library']['path'], *(entry['path'] for entry in package_manifest['companions'])):
             if not any(root.rglob(name)):
                 raise RuntimeError(f'Missing extracted runtime dependency {name}')
     if gpu and 'pipeline=luciora:' + spec['pipeline'] not in text:
@@ -151,10 +159,28 @@ def main():
             parser.error('Use --managed --source vanilla for the translucency probe without conflict or PBR fixtures')
         spec['translucency'] = True
     spec['pipeline'] = opts.pipeline
+    stage = opts.stage.resolve() if opts.stage else None
+    stage_snapshot = None
+    stage_runtime = None
+    if stage:
+        stage_snapshot = current_snapshot(stage)
+        stage_manifest = verify_snapshot(stage_snapshot)
+        stage_runtime = stage_manifest['components'].get('runtime')
+        if opts.backend != 'mojang' and stage_runtime is None:
+            raise RuntimeError(f'Native stage does not contain components.runtime: {stage}')
     scene = None
     if opts.package:
         spec['packaged'] = True
-        spec['mods']['luciora'] = [str(opts.package.resolve(strict=True))]
+        package_path = opts.package.resolve(strict=True)
+        spec['mods']['luciora'] = [str(package_path)]
+        with zipfile.ZipFile(package_path) as archive:
+            packaged_manifest = json.loads(archive.read(f'natives/{HOST.id}/native-manifest.json'))
+        if 'runtime' not in packaged_manifest['components']:
+            raise RuntimeError(f'Packaged JAR does not contain components.runtime for {HOST.id}')
+        spec['packageRuntime'] = packaged_manifest['components']['runtime']
+    elif stage:
+        spec['nativeStageDirs']['Release'] = str(stage)
+        scene = stage_snapshot
     else:
         spec['nativeStageDirs']['Release'] = spec['nativeStageDirs']['Debug']
         scene = current_snapshot(Path(spec['nativeStageDirs']['Debug']))
@@ -168,12 +194,11 @@ def main():
     if GAME.parent != (ROOT / 'runs').resolve() or not re.fullmatch('scene[-a-z0-9]*', opts.fixture):
         parser.error('Expected a dedicated scene probe directory')
     GAME.mkdir(exist_ok=not opts.package, parents=True)
-    stage = opts.stage.resolve() if opts.stage else None
     identity = dict(classes=classes_digest(spec, opts.source), pipeline=opts.pipeline, fixture=str(GAME), backend=opts.backend, managed=opts.managed,
                     scene=str(scene) if scene else 'packaged',
-                    rhi=read_json(stage / 'native-manifest.json')['buildId'] if stage else None)
-    if stage:
-        identity['luisaCommit'] = read_json(stage / 'native-manifest.json')['luisaCommit']
+                    rhi=stage_runtime['buildId'] if stage_runtime else None)
+    if stage_runtime:
+        identity['luisaCommit'] = stage_runtime['dependencies']['luisa']['commit']
     if opts.translucency:
         identity['translucency'] = True
     if opts.conflict:

@@ -10,7 +10,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from dependencies import load_lock
 from host_platform import HOST, PLATFORMS
-from native import check_manifest, digest, license_bytes, package_mod, rhi_payload, verify_package, write_json
+from native import _can_preserve_runtime, check_manifest, digest, license_bytes, package_mod, verify_package, write_json
 
 
 class NativeStageTest(unittest.TestCase):
@@ -36,63 +36,89 @@ class NativeStageTest(unittest.TestCase):
             attachment.write_bytes(b'\x00\r\n')
             self.assertEqual(license_bytes(attachment), b'\x00\r\n')
 
-    def manifest(self, platform):
-        def entry(name):
-            return {'path': name, 'size': 64, 'sha256': 'a' * 64}
+    @staticmethod
+    def entry(name):
+        return {'path': name, 'size': 64, 'sha256': 'a' * 64}
 
+    def manifest(self, platform, *, configuration='Debug', with_runtime=False, radray_commit='a' * 40, luisa_commit='b' * 40):
+        licenses = [self.entry('licenses/LICENSE')]
+        components = {
+            'scene': {
+                'abiVersion': 12, 'abiInfoSize': 76, 'buildId': 'a' * 64,
+                'library': self.entry(platform.scene_library_name),
+                'companions': [], 'systemDependencies': [],
+            }
+        }
+        if with_runtime:
+            licenses.append(self.entry('licenses/rhi/RadRay.txt'))
+            companions = [
+                platform.shared_library_name('luisa-core'),
+                platform.luisa_adapter_library_name,
+            ]
+            components['runtime'] = {
+                'abiVersion': 80, 'abiInfoSize': 248, 'buildId': 'c' * 64,
+                'library': self.entry(platform.runtime_library_name),
+                'companions': [self.entry(name) for name in companions],
+                'systemDependencies': [],
+                'dependencies': {
+                    'radray': {'commit': radray_commit, 'dirty': False},
+                    'luisa': {'commit': luisa_commit},
+                },
+            }
         return {
-            'schemaVersion': 4, 'abiVersion': 12, 'abiInfoSize': 76, 'platform': platform.id,
-            'configuration': 'Debug', 'crt': platform.crt('Debug'), 'toolchain': 'Clang-22',
-            'profilerEnabled': False, 'buildId': 'a' * 64,
-            'files': [entry(platform.scene_library_name)],
-            'licenses': [entry('licenses/LICENSE')],
+            'schemaVersion': 6,
+            'platform': platform.id,
+            'configuration': configuration,
+            'crt': platform.crt(configuration),
+            'toolchain': 'Clang-22.1.3',
+            'profilerEnabled': False,
+            'licenses': licenses,
+            'components': components,
         }
 
-    def test_rhi_manifest_requires_the_exact_release_compiler_set(self):
-        for platform, host in PLATFORMS.items():
-            def entry(name):
-                return dict(path=name, size=1, sha256='e' * 64)
-
-            manifest = dict(schemaVersion=3, abiVersion=80, abiInfoSize=248, platform=platform,
-                            crt=host.crt('Release'), buildId='c' * 64, radrayDirty=False,
-                            radrayCommit='a' * 40, luisaCommit='b' * 40, profilerEnabled=False,
-                            configuration='Release', toolchain='Clang-22.1.3',
-                            files=[entry(host.runtime_library_name)],
-                            companions=[entry(name) for name in host.compiler_companions])
-            self.assertEqual(len(rhi_payload(manifest, platform)), 8)
-            for changes in (dict(abiVersion=73), dict(radrayDirty=True), dict(luisaCommit=''),
-                            dict(profilerEnabled=True), dict(configuration='Debug'),
-                            dict(toolchain=''), dict(auditControl='no-tag-load'), dict(extra=1),
-                            dict(companions=manifest['companions'][:-1]),
-                            dict(companions=[entry('../other'), *manifest['companions'][1:]])):
-                with self.subTest(platform=platform, changes=changes), self.assertRaises(RuntimeError):
-                    rhi_payload({**manifest, **changes}, platform)
-            without_toolchain = {k: v for k, v in manifest.items() if k != 'toolchain'}
-            with self.subTest(platform=platform, missing='toolchain'), self.assertRaises(RuntimeError):
-                rhi_payload(without_toolchain, platform)
-
-    def test_scene_manifests(self):
+    def test_schema_v6_manifests(self):
         for platform in PLATFORMS.values():
-            with self.subTest(platform=platform.id):
+            with self.subTest(platform=platform.id, mode='scene'):
                 check_manifest(self.manifest(platform))
+            with self.subTest(platform=platform.id, mode='full'):
+                check_manifest(self.manifest(platform, configuration='Release', with_runtime=True),
+                               require_distribution=True)
 
-    def test_rejects_wrong_abi_and_missing_components(self):
+    def test_rejects_wrong_abi_and_invalid_components(self):
         for platform in PLATFORMS.values():
-            for key, value in (('abiVersion', 8), ('abiVersion', True), ('abiInfoSize', 248),
-                               ('crt', 'static'), ('buildId', 'x'), ('files', []),
-                               ('extra', []), ('licenses', []), ('profilerEnabled', 'false')):
-                with self.subTest(platform=platform.id, key=key, value=value), self.assertRaises(RuntimeError):
+            for key, value in (('schemaVersion', 5), ('crt', 'static'), ('profilerEnabled', 'false'), ('extra', 1)):
+                with self.subTest(platform=platform.id, key=key), self.assertRaises(RuntimeError):
                     check_manifest({**self.manifest(platform), key: value})
 
-    def test_rejects_invalid_file_records(self):
-        for platform in PLATFORMS.values():
-            for group, field, value in (('files', 'path', 'other.dll'), ('files', 'path', 'other.so'),
-                                        ('files', 'sha256', 'g' * 64), ('files', 'size', 0),
-                                        ('licenses', 'path', 'licenses/../other'), ('licenses', 'sha256', None)):
-                manifest = self.manifest(platform)
-                manifest[group][0][field] = value
-                with self.subTest(group=group, field=field, value=value), self.assertRaises(RuntimeError):
-                    check_manifest(manifest)
+            bad_scene = self.manifest(platform)
+            bad_scene['components']['scene']['abiVersion'] = 8
+            with self.subTest(platform=platform.id, case='scene-abi'), self.assertRaises(RuntimeError):
+                check_manifest(bad_scene)
+
+            bad_scene = self.manifest(platform)
+            bad_scene['components']['scene']['companions'] = [self.entry(platform.shared_library_name('extra'))]
+            with self.subTest(platform=platform.id, case='scene-companions'), self.assertRaises(RuntimeError):
+                check_manifest(bad_scene)
+
+            bad_rt = self.manifest(platform, configuration='Release', with_runtime=True)
+            bad_rt['components']['runtime']['dependencies']['radray']['dirty'] = True
+            with self.subTest(platform=platform.id, case='dirty-radray'), self.assertRaises(RuntimeError):
+                check_manifest(bad_rt, require_distribution=True)
+
+            bad_rt = self.manifest(platform, configuration='Release', with_runtime=True)
+            bad_rt['components']['runtime']['companions'].reverse()
+            with self.subTest(platform=platform.id, case='companion-order'), self.assertRaises(RuntimeError):
+                check_manifest(bad_rt)
+
+            bad_rt = self.manifest(platform, configuration='Release', with_runtime=True)
+            bad_rt['components']['runtime']['companions'][0]['path'] = '../evil' + platform.shared_suffix
+            with self.subTest(platform=platform.id, case='companion-traversal'), self.assertRaises(RuntimeError):
+                check_manifest(bad_rt)
+
+            bad_rt = self.manifest(platform, configuration='Release', with_runtime=True)
+            bad_rt['licenses'] = [self.entry('licenses/LICENSE')]
+            with self.subTest(platform=platform.id, case='missing-rhi-license'), self.assertRaises(RuntimeError):
+                check_manifest(bad_rt)
 
     def test_rejects_duplicate_or_missing_licenses(self):
         for platform in PLATFORMS.values():
@@ -104,101 +130,146 @@ class NativeStageTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 check_manifest(manifest)
 
+    def _stage_snapshot(self, stage, manifest):
+        snapshot = stage / 'payload'
+        if snapshot.exists():
+            for child in sorted(snapshot.rglob('*'), reverse=True):
+                child.unlink() if child.is_file() else child.rmdir()
+        snapshot.mkdir(parents=True, exist_ok=True)
+        entries = list(manifest['licenses'])
+        for comp in manifest['components'].values():
+            entries.extend(comp['companions'])
+            entries.append(comp['library'])
+        for entry in entries:
+            path = snapshot / entry['path']
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = entry['path'].encode()
+            path.write_bytes(data)
+            entry.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+        write_json(snapshot / 'native-manifest.json', manifest)
+        content = digest(snapshot / 'native-manifest.json')
+        destination = stage / content
+        if not destination.exists():
+            snapshot.rename(destination)
+        else:
+            for child in sorted(snapshot.rglob('*'), reverse=True):
+                child.unlink() if child.is_file() else child.rmdir()
+            snapshot.rmdir()
+        write_json(stage / 'current.json', {'schemaVersion': 1, 'contentId': content})
+        return destination
+
     def test_packaged_metadata_and_payload_hashes(self):
         root = Path(__file__).resolve().parents[2]
+        pins = load_lock(root)
         with tempfile.TemporaryDirectory() as directory:
-            stage = Path(directory)
-            snapshot = stage / 'payload'
-            snapshot.mkdir()
-            manifest = self.manifest(HOST)
-            manifest.update(configuration='Release', crt=HOST.crt('Release'))
-            for group in ('files', 'licenses'):
-                for entry in manifest[group]:
-                    path = snapshot / entry['path']
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    data = entry['path'].encode()
-                    path.write_bytes(data)
-                    entry.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
-            write_json(snapshot / 'native-manifest.json', manifest)
-            content = digest(snapshot / 'native-manifest.json')
-            snapshot.rename(stage / content)
-            write_json(stage / 'current.json', {'schemaVersion': 1, 'contentId': content})
+            stage = Path(directory) / 'scene-stage'
+            stage.mkdir()
+            manifest = self.manifest(HOST, configuration='Release')
+            self._stage_snapshot(stage, manifest)
 
             client = 'dev.luciora.client.LucioraClientMod'
             mod = {'schemaVersion': 1, 'id': 'luciora', 'environment': 'client', 'version': '1',
                    'entrypoints': {'client': [client]}}
-            with zipfile.ZipFile(stage / 'input.jar', 'w') as archive:
+            input_jar = Path(directory) / 'input.jar'
+            output_jar = Path(directory) / 'output.jar'
+            with zipfile.ZipFile(input_jar, 'w') as archive:
                 archive.writestr(client.replace('.', '/') + '.class', b'fixture')
                 archive.writestr('fabric.mod.json', json.dumps(mod))
-            package_mod(root, HOST.toolchains[0], stage / 'input.jar', stage / 'output.jar', [stage])
-            with zipfile.ZipFile(stage / 'output.jar') as archive:
+            package_mod(root, HOST.toolchains[0], input_jar, output_jar, [stage])
+            with zipfile.ZipFile(output_jar) as archive:
                 files = {name: archive.read(name) for name in archive.namelist()}
             for extra in ('net/caffeinemc/mods/sodium/Stub.class', 'assets/sodium/shaders/test', 'META-INF/jars/sodium.jar'):
+                bundled = Path(directory) / 'bundled.jar'
                 with self.subTest(extra=extra):
-                    with zipfile.ZipFile(stage / 'bundled.jar', 'w') as archive:
+                    with zipfile.ZipFile(bundled, 'w') as archive:
                         for path, contents in files.items():
                             archive.writestr(path, contents)
                         archive.writestr(extra, b'fixture')
                     with self.assertRaisesRegex(RuntimeError, 'bundled'):
-                        verify_package(stage / 'bundled.jar')
+                        verify_package(bundled)
             prefix = f'natives/{HOST.id}/'
             for name in ('fabric.mod.json', prefix + 'native-manifest.json', prefix + HOST.scene_library_name,
                          'META-INF/licenses/luciora-native/LICENSE'):
+                changed_jar = Path(directory) / 'changed.jar'
                 with self.subTest(file=name):
                     data = files[name]
                     changed = data + b' ' if name.endswith('.json') else b'x' * len(data)
-                    with zipfile.ZipFile(stage / 'changed.jar', 'w') as archive:
+                    with zipfile.ZipFile(changed_jar, 'w') as archive:
                         for path, contents in files.items():
                             archive.writestr(path, changed if name == path else contents)
                     with self.assertRaisesRegex(RuntimeError, 'mismatch'):
-                        verify_package(stage / 'changed.jar')
+                        verify_package(changed_jar)
 
-            rhi_stage = stage / 'rhi-stage'
-            licenses = rhi_stage / 'licenses'
-            licenses.mkdir(parents=True)
-            (licenses / 'RadRay.txt').write_text('MIT\n', encoding='utf-8')
-            pins = load_lock(root)
-            rhi_manifest = {
-                'schemaVersion': 3, 'abiVersion': 80, 'abiInfoSize': 248, 'platform': HOST.id,
-                'crt': HOST.crt('Release'), 'buildId': 'c' * 64, 'radrayDirty': False,
-                'radrayCommit': pins['radray']['commit'],
-                'luisaCommit': pins['luisa']['commit'],
-                'profilerEnabled': False, 'configuration': 'Release', 'toolchain': 'Clang-22.1.3',
-                'files': [], 'companions': [],
-            }
-            for group, names in (('files', (HOST.runtime_library_name,)), ('companions', HOST.compiler_companions)):
-                for name in names:
-                    data = name.encode()
-                    (rhi_stage / name).write_bytes(data)
-                    rhi_manifest[group].append({'path': name, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
-            for name in pins:
-                wrong = {**rhi_manifest, name + 'Commit': '0' * 40}
-                write_json(rhi_stage / 'native-manifest.json', wrong)
-                with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, f'Unexpected {name} revision'):
-                    package_mod(root, HOST.toolchains[0], stage / 'input.jar', stage / 'full.jar', [stage], rhi_stage)
-            write_json(rhi_stage / 'native-manifest.json', rhi_manifest)
-            package_mod(root, HOST.toolchains[0], stage / 'input.jar', stage / 'full.jar', [stage], rhi_stage)
-            with zipfile.ZipFile(stage / 'full.jar') as archive:
+            full_stage = Path(directory) / 'full-stage'
+            full_stage.mkdir()
+            for dep in pins:
+                bad = self.manifest(
+                    HOST, configuration='Release', with_runtime=True,
+                    radray_commit='0' * 40 if dep == 'radray' else pins['radray']['commit'],
+                    luisa_commit='0' * 40 if dep == 'luisa' else pins['luisa']['commit'],
+                )
+                self._stage_snapshot(full_stage, bad)
+                with self.subTest(dep=dep), self.assertRaisesRegex(RuntimeError, f'Unexpected {dep} revision'):
+                    package_mod(root, HOST.toolchains[0], input_jar, Path(directory) / 'full.jar', [full_stage])
+
+            full_manifest = self.manifest(
+                HOST, configuration='Release', with_runtime=True,
+                radray_commit=pins['radray']['commit'], luisa_commit=pins['luisa']['commit'],
+            )
+            self._stage_snapshot(full_stage, full_manifest)
+            full_jar = Path(directory) / 'full.jar'
+            package_mod(root, HOST.toolchains[0], input_jar, full_jar, [full_stage])
+            with zipfile.ZipFile(full_jar) as archive:
                 full_files = {name: archive.read(name) for name in archive.namelist()}
             self.assertFalse(any(name.startswith('rhi/') for name in full_files))
             for name in (prefix + 'native-manifest.json', prefix + HOST.scene_library_name,
                          prefix + HOST.runtime_library_name,
-                         *(prefix + lib for lib in HOST.compiler_companions)):
+                         *(prefix + entry['path'] for entry in full_manifest['components']['runtime']['companions']),
+                         'META-INF/licenses/luciora-native/rhi/RadRay.txt'):
                 self.assertIn(name, full_files)
-            self.assertNotIn(prefix + 'scene-manifest.json', full_files)
-            self.assertNotIn(prefix + 'runtime-manifest.json', full_files)
-            for name in (prefix + 'native-manifest.json', prefix + HOST.runtime_library_name):
+            for name in (prefix + 'native-manifest.json', prefix + HOST.runtime_library_name,
+                         'META-INF/licenses/luciora-native/rhi/RadRay.txt'):
+                changed_full = Path(directory) / 'changed-full.jar'
                 with self.subTest(full_file=name):
                     data = full_files[name]
                     changed = data + b' ' if name.endswith('.json') else b'x' * len(data)
-                    with zipfile.ZipFile(stage / 'changed-full.jar', 'w') as archive:
+                    with zipfile.ZipFile(changed_full, 'w') as archive:
                         for path, contents in full_files.items():
                             archive.writestr(path, changed if name == path else contents)
                     with self.assertRaisesRegex(RuntimeError, 'mismatch'):
-                        verify_package(stage / 'changed-full.jar')
-            with zipfile.ZipFile(stage / 'legacy-rhi.jar', 'w') as archive:
+                        verify_package(changed_full)
+            legacy = Path(directory) / 'legacy-rhi.jar'
+            with zipfile.ZipFile(legacy, 'w') as archive:
                 for path, contents in full_files.items():
                     archive.writestr(path, contents)
                 archive.writestr(f'rhi/{HOST.id}/legacy.dll', b'fixture')
             with self.assertRaisesRegex(RuntimeError, 'Unlisted'):
-                verify_package(stage / 'legacy-rhi.jar')
+                verify_package(legacy)
+
+    def test_can_preserve_runtime_checks_scene_and_license(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory) / 'stage'
+            stage.mkdir()
+            manifest = self.manifest(HOST, configuration='Release', with_runtime=True)
+            snapshot = self._stage_snapshot(stage, manifest)
+            scene_meta = {
+                'abiVersion': manifest['components']['scene']['abiVersion'],
+                'abiInfoSize': manifest['components']['scene']['abiInfoSize'],
+                'buildId': manifest['components']['scene']['buildId'],
+            }
+            metadata = {
+                'platform': manifest['platform'],
+                'configuration': manifest['configuration'],
+                'crt': manifest['crt'],
+                'toolchain': manifest['toolchain'],
+                'profilerEnabled': manifest['profilerEnabled'],
+            }
+            self.assertEqual(_can_preserve_runtime(stage, scene_meta, metadata, b'licenses/LICENSE'), (snapshot, None))
+            self.assertEqual(
+                _can_preserve_runtime(stage, scene_meta, metadata, b'changed license'),
+                (None, 'LICENSE changed'),
+            )
+            self.assertEqual(
+                _can_preserve_runtime(stage, {**scene_meta, 'buildId': 'f' * 64}, metadata, b'licenses/LICENSE'),
+                (None, 'scene component changed'),
+            )

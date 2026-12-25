@@ -410,18 +410,18 @@ typedef struct luciora_scene_stats {
 // Initialize the leading size on every descriptor, including outputs. Serialize calls per sink.
 // Descriptors and arrays are borrowed only for the duration of submission, never GPU memory.
 // Use fresh increasing nonzero IDs. Texture capacity must be zero.
-LUCIORA_API uint32_t luciora_get_abi_version(void) LUCIORA_NOEXCEPT;
-LUCIORA_API luciora_status luciora_query_abi(luciora_abi_info* info) LUCIORA_NOEXCEPT;
-LUCIORA_API luciora_status luciora_create_scene_sink(luciora_scene_sink** out_sink) LUCIORA_NOEXCEPT;
-LUCIORA_API void luciora_destroy_scene_sink(luciora_scene_sink* sink) LUCIORA_NOEXCEPT;
-LUCIORA_API luciora_status luciora_register_resource(luciora_scene_sink* sink, luciora_resource_id id, luciora_resource_kind kind, uint64_t capacity) LUCIORA_NOEXCEPT;
-LUCIORA_API luciora_status luciora_unregister_resource(luciora_scene_sink* sink, luciora_resource_id id) LUCIORA_NOEXCEPT;
+LUCIORA_SCENE_API uint32_t luciora_get_abi_version(void) LUCIORA_NOEXCEPT;
+LUCIORA_SCENE_API luciora_status luciora_query_abi(luciora_abi_info* info) LUCIORA_NOEXCEPT;
+LUCIORA_SCENE_API luciora_status luciora_create_scene_sink(luciora_scene_sink** out_sink) LUCIORA_NOEXCEPT;
+LUCIORA_SCENE_API void luciora_destroy_scene_sink(luciora_scene_sink* sink) LUCIORA_NOEXCEPT;
+LUCIORA_SCENE_API luciora_status luciora_register_resource(luciora_scene_sink* sink, luciora_resource_id id, luciora_resource_kind kind, uint64_t capacity) LUCIORA_NOEXCEPT;
+LUCIORA_SCENE_API luciora_status luciora_unregister_resource(luciora_scene_sink* sink, luciora_resource_id id) LUCIORA_NOEXCEPT;
 // Atomically replace the initial default-only table. Copies 1..65535 entries, with DEFAULT at index zero.
-LUCIORA_API luciora_status luciora_set_material_table(luciora_scene_sink* sink, const luciora_material_desc* materials, uint32_t count) LUCIORA_NOEXCEPT;
-LUCIORA_API luciora_status luciora_upsert_rigid_mesh(luciora_scene_sink* sink, const luciora_rigid_mesh_desc* mesh) LUCIORA_NOEXCEPT;
-LUCIORA_API luciora_status luciora_remove_rigid_mesh(luciora_scene_sink* sink, uint32_t mesh_id) LUCIORA_NOEXCEPT;
-LUCIORA_API luciora_status luciora_submit_scene_frame(luciora_scene_sink* sink, const luciora_scene_frame_desc* frame) LUCIORA_NOEXCEPT;
-LUCIORA_API luciora_status luciora_query_scene_stats(const luciora_scene_sink* sink, luciora_scene_stats* stats) LUCIORA_NOEXCEPT;
+LUCIORA_SCENE_API luciora_status luciora_set_material_table(luciora_scene_sink* sink, const luciora_material_desc* materials, uint32_t count) LUCIORA_NOEXCEPT;
+LUCIORA_SCENE_API luciora_status luciora_upsert_rigid_mesh(luciora_scene_sink* sink, const luciora_rigid_mesh_desc* mesh) LUCIORA_NOEXCEPT;
+LUCIORA_SCENE_API luciora_status luciora_remove_rigid_mesh(luciora_scene_sink* sink, uint32_t mesh_id) LUCIORA_NOEXCEPT;
+LUCIORA_SCENE_API luciora_status luciora_submit_scene_frame(luciora_scene_sink* sink, const luciora_scene_frame_desc* frame) LUCIORA_NOEXCEPT;
+LUCIORA_SCENE_API luciora_status luciora_query_scene_stats(const luciora_scene_sink* sink, luciora_scene_stats* stats) LUCIORA_NOEXCEPT;
 
 #ifdef __cplusplus
 }

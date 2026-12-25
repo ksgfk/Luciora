@@ -1,22 +1,24 @@
 package dev.luciora.bridge;
 
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Locale;
-import java.util.stream.Stream;
 
 public enum NativePlatform {
-    WINDOWS("windows-x86_64", "luciora-scene.dll", "luciora-runtime.dll"),
-    LINUX("linux-x86_64", "libluciora-scene.so", "libluciora-runtime.so");
+    WINDOWS("windows-x86_64", "luciora-scene.dll", "luciora-runtime.dll", "luciora-luisa-rt-adapter.dll", ".dll"),
+    LINUX("linux-x86_64", "libluciora-scene.so", "libluciora-runtime.so", "libluciora-luisa-rt-adapter.so", ".so");
 
     final String id;
     final String library;
     final String runtimeLibrary;
+    final String luisaAdapterLibrary;
+    final String sharedSuffix;
 
-    NativePlatform(String id, String library, String runtimeLibrary) {
+    NativePlatform(String id, String library, String runtimeLibrary, String luisaAdapterLibrary, String sharedSuffix) {
         this.id = id;
         this.library = library;
         this.runtimeLibrary = runtimeLibrary;
+        this.luisaAdapterLibrary = luisaAdapterLibrary;
+        this.sharedSuffix = sharedSuffix;
     }
 
     public static NativePlatform current() {
@@ -48,17 +50,20 @@ public enum NativePlatform {
         return id;
     }
 
+    public String sceneLibrary() {
+        return library;
+    }
+
     public String runtimeLibrary() {
         return runtimeLibrary;
     }
 
-    public List<String> compilerLibraries() {
-        // Load the Luisa core shared libraries before the adapter that links against them.
-        String adapter = this == WINDOWS ? "luciora-luisa-rt-adapter.dll" : "libluciora-luisa-rt-adapter.so";
-        return Stream.concat(
-                Stream.of("core", "ast", "runtime", "dsl", "xir", "ext-dxil-builder")
-                        .map(name -> this == WINDOWS ? "luisa-" + name + ".dll" : "libluisa-" + name + ".so"),
-                Stream.of(adapter)).toList();
+    public String luisaAdapterLibrary() {
+        return luisaAdapterLibrary;
+    }
+
+    public String sharedSuffix() {
+        return sharedSuffix;
     }
 
     public static String hostDescription() {
@@ -66,9 +71,11 @@ public enum NativePlatform {
     }
 
     public static NativePlatform fromId(String id) {
-        for (var platform : values())
-            if (platform.id.equals(id))
+        for (var platform : values()) {
+            if (platform.id.equals(id)) {
                 return platform;
+            }
+        }
         throw new IllegalArgumentException("Unsupported native platform " + id);
     }
 
@@ -86,11 +93,13 @@ public enum NativePlatform {
 
     public String libraryLookupPath(Path path) {
         String absolute = path.toAbsolutePath().normalize().toString();
-        if (this == LINUX)
+        if (this == LINUX) {
             return absolute;
+        }
         // The Path overload resolves toRealPath and strips the prefix before LoadLibrary.
-        if (absolute.startsWith("\\\\?\\"))
+        if (absolute.startsWith("\\\\?\\")) {
             return absolute;
+        }
         return absolute.startsWith("\\\\") ? "\\\\?\\UNC\\" + absolute.substring(2) : "\\\\?\\" + absolute;
     }
 }

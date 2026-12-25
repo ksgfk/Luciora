@@ -15,11 +15,11 @@ import java.nio.file.Path;
 import java.util.Optional;
 
 public final class NativeBindings implements AutoCloseable {
-    static final int ABI_VERSION = 12;
-    static final int ABI_INFO_SIZE = 76;
+    static final int ABI_VERSION = NativeManifest.SCENE_ABI_VERSION;
+    static final int ABI_INFO_SIZE = NativeManifest.SCENE_ABI_INFO_SIZE;
     static final int OK = 0;
 
-    private final NativeLibraryLocator payload;
+    private final NativeLibraryLocator.Payload payload;
     private final Arena library;
     final MethodHandle getAbiVersion;
     final MethodHandle queryAbi;
@@ -39,11 +39,11 @@ public final class NativeBindings implements AutoCloseable {
     }
 
     public static Optional<NativeBindings> load(NativePlatform platform, Path gameDirectory) throws IOException {
-        var located = NativeLibraryLocator.locate(platform, System.getProperty("luciora.native.dir"), gameDirectory, NativeBindings.class.getClassLoader());
+        var located = NativeLibraryLocator.locateScene(platform, System.getProperty("luciora.native.dir"), gameDirectory, NativeBindings.class.getClassLoader());
         if (located.isEmpty()) {
             return Optional.empty();
         }
-        NativeLibraryLocator payload = located.get();
+        NativeLibraryLocator.Payload payload = located.get();
         Arena library = Arena.ofShared();
         try {
             return Optional.of(new NativeBindings(payload, library));
@@ -54,10 +54,10 @@ public final class NativeBindings implements AutoCloseable {
         }
     }
 
-    private NativeBindings(NativeLibraryLocator payload, Arena library) {
+    private NativeBindings(NativeLibraryLocator.Payload payload, Arena library) {
         this.payload = payload;
         this.library = library;
-        SymbolLookup symbols = SymbolLookup.libraryLookup(payload.library(), library);
+        SymbolLookup symbols = payload.loadLibrary(library);
         getAbiVersion = bind(symbols, "luciora_get_abi_version", FunctionDescriptor.of(JAVA_INT));
         queryAbi = bind(symbols, "luciora_query_abi", FunctionDescriptor.of(JAVA_INT, ADDRESS));
         verifyAbi();

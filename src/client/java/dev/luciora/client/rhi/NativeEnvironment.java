@@ -1,5 +1,8 @@
 package dev.luciora.client.rhi;
 
+import dev.luciora.bridge.NativeLibraryLocator;
+import dev.luciora.bridge.NativeManifest;
+
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;

@@ -20,9 +20,11 @@ def nativeToolchain = localConfig('lucioraNativeToolchain', hostToolchains.first
 if (!(nativeToolchain in hostToolchains)) {
     throw new GradleException("Unsupported native toolchain $nativeToolchain. Expected one of $hostToolchains")
 }
+def buildProfiler = providers.gradleProperty('luciora.build.profiler').getOrElse('false').toBoolean()
 ext.lucioraNativeToolchain = nativeToolchain
 ext.lucioraNativeStageDir = { String configuration ->
-    layout.buildDirectory.dir("native/stage/$nativePlatformId/${nativeToolchain}/${configuration}").get().asFile.absolutePath
+    def variant = configuration + (buildProfiler ? '-profiler' : '')
+    layout.buildDirectory.dir("native/stage/$nativePlatformId/${nativeToolchain}/${variant}").get().asFile.absolutePath
 }
 def lucioraSystemProps = providers.systemPropertiesPrefixedBy('luciora.').get()
 

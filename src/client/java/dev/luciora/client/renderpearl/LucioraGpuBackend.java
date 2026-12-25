@@ -4,9 +4,10 @@ import com.mojang.renderpearl.api.device.BackendCreationException;
 import com.mojang.renderpearl.api.device.GpuBackend;
 import com.mojang.renderpearl.api.device.GpuDebugOptions;
 import com.mojang.renderpearl.api.device.GpuDevice;
+import dev.luciora.bridge.NativeLibraryLocator;
+import dev.luciora.bridge.NativePlatform;
 import dev.luciora.client.config.LucioraConfig;
 import dev.luciora.client.rhi.NativeEnvironment;
-import dev.luciora.client.rhi.NativeLibraryLocator;
 import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.client.rhi.NativeRuntime;
 
@@ -38,7 +39,11 @@ public final class LucioraGpuBackend implements GpuBackend {
         var gameDir = loader.getGameDir();
         try {
             config = LucioraConfig.current();
-            var payload = new NativeLibraryLocator(gameDir, loader.getModContainer("luciora").orElseThrow()).locate().orElseThrow();
+            var payload = NativeLibraryLocator.locateRuntime(
+                    NativePlatform.current(),
+                    System.getProperty("luciora.native.dir"),
+                    gameDir,
+                    LucioraGpuBackend.class.getClassLoader()).orElseThrow();
             environment = new NativeEnvironment(payload, backend, config.rhiValidation(), config.singleThread(), LoggerFactory.getLogger("luciora"));
         } catch (IOException | RuntimeException failure) {
             config = null;

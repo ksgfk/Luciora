@@ -1,6 +1,7 @@
 package dev.luciora.client.rhi;
 
-import dev.luciora.bridge.NativePlatform;
+import dev.luciora.bridge.NativeLibraryLocator;
+import dev.luciora.bridge.NativeManifest;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -85,8 +86,8 @@ final class NativeBindings {
     private int requireCurrentVersion() {
         try {
             int abi = (int) version.invokeExact();
-            if (abi != NativeManifest.ABI_VERSION)
-                throw new IllegalStateException("Native ABI version mismatch: " + abi + "; required " + NativeManifest.ABI_VERSION);
+            if (abi != NativeManifest.GPU_ABI_VERSION)
+                throw new IllegalStateException("Native ABI version mismatch: " + abi + "; required " + NativeManifest.GPU_ABI_VERSION);
             return abi;
         } catch (RuntimeException | Error failure) {
             throw failure;
@@ -95,8 +96,11 @@ final class NativeBindings {
         }
     }
 
-    int inspect(NativeManifest expected) {
+    int inspect(NativeLibraryLocator.Payload payload) {
         try (Arena scratch = Arena.ofConfined()) {
+            NativeManifest manifest = payload.manifest();
+            NativeManifest.Component expected = payload.component();
+            NativeManifest.RuntimeDependencies deps = expected.dependencies();
             int abi = requireCurrentVersion();
             if (abi != expected.abiVersion()) {
                 throw new IllegalStateException("Native ABI version mismatch: " + abi);
@@ -105,8 +109,8 @@ final class NativeBindings {
             int status = (int) query.invokeExact(info, (int) abiLayout.byteSize());
             checkStatus("luciora_gpu_query_abi", status);
             shaderToolchain = info.get(ValueLayout.JAVA_LONG, 16);
-            int flags = NativePlatform.fromId(expected.platform()).expectedAbiFlags(expected.radrayDirty());
-            if (number(info, "struct_size") != expected.abiInfoSize() || number(info, "abi_version") != abi || number(info, "pointer_size") != ValueLayout.ADDRESS.byteSize() || number(info, "flags") != flags || !text(info, "build_id").equals(expected.buildId()) || !text(info, "radray_commit").equals(expected.radrayCommit()) || !text(info, "configuration").equals(expected.configuration()) || !text(info, "platform").equals(expected.platform()) || !text(info, "toolchain").equals(expected.toolchain())) {
+            int flags = manifest.platform().expectedAbiFlags(deps.radray().dirty());
+            if (number(info, "struct_size") != expected.abiInfoSize() || number(info, "abi_version") != abi || number(info, "pointer_size") != ValueLayout.ADDRESS.byteSize() || number(info, "flags") != flags || !text(info, "build_id").equals(expected.buildId()) || !text(info, "radray_commit").equals(deps.radray().commit()) || !text(info, "configuration").equals(manifest.configuration()) || !text(info, "platform").equals(manifest.platform().id()) || !text(info, "toolchain").equals(manifest.toolchain())) {
                 throw new IllegalStateException("Loaded library build identity/layout does not match native-manifest.json");
             }
             return abi;

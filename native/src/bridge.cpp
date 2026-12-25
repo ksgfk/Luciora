@@ -1,5 +1,5 @@
 #include <luciora/bridge.h>
-#include <luciora/scene/scene_sink.h>
+#include "scene/scene_sink.h"
 
 #include <cstddef>
 #include <cstdio>

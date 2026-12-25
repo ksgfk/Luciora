@@ -94,12 +94,12 @@ final class ShaderProgramCache {
 
     private String key(RenderPipeline pipeline, String vertex, String fragment, GlslInputs inputs, boolean trusted, boolean zeroBase) {
         var digest = sha256();
-        var manifest = environment.manifest();
+        var runtime = environment.manifest().runtime();
         var fields = new TreeMap<String, String>();
         fields.put("policy", "spirv-il-v12;shaderc-vulkan1.2-debug-performance-auto-bind;luisa-sm65");
         fields.put("backend", environment.backend().propertyValue());
-        fields.put("luisa", manifest.luisaCommit());
-        manifest.companions().forEach(file -> fields.put(file.path(), file.sha256()));
+        fields.put("luisa", runtime.dependencies().luisaCommit());
+        runtime.companions().forEach(file -> fields.put(file.path(), file.sha256()));
         fields.put("instances", String.valueOf(InstanceShader.mode(pipeline)));
         fields.put("zeroBase", Boolean.toString(zeroBase));
         fields.put("trustedPipeline", Boolean.toString(trusted));
@@ -107,7 +107,7 @@ final class ShaderProgramCache {
         if (pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS)
             fields.put("pointLayout", GlslTranslator.pointLayout(pipeline).toString());
         fields.put("toolchain", Long.toHexString(environment.shaderToolchain()));
-        fields.put("library", manifest.library().sha256());
+        fields.put("library", runtime.library().sha256());
         fields.put("lwjgl", Version.getVersion());
         fields.putAll(GLSL_LIBRARIES.get());
         try (var stack = MemoryStack.stackPush()) {

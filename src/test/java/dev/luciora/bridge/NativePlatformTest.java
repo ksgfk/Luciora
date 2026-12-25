@@ -1,7 +1,11 @@
 package dev.luciora.bridge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Path;
 
 import org.junit.jupiter.api.Test;
 
@@ -30,5 +34,14 @@ final class NativePlatformTest {
         assertThrows(UnsupportedOperationException.class, () -> NativePlatform.detect("Linux", "arm64"));
         assertThrows(UnsupportedOperationException.class, () -> NativePlatform.detect("Darwin", "amd64"));
         assertThrows(UnsupportedOperationException.class, () -> NativePlatform.detect("Windows 11", "x86"));
+    }
+
+    @Test
+    void formatsLibraryLookupPathsForPlatform() {
+        Path sample = Path.of("deep", "luciora-scene.dll");
+        String windows = NativePlatform.WINDOWS.libraryLookupPath(sample);
+        assertTrue(windows.startsWith("\\\\?\\"));
+        String linux = NativePlatform.LINUX.libraryLookupPath(sample);
+        assertFalse(linux.startsWith("\\\\?\\"));
     }
 }

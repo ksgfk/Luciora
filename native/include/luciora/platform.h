@@ -19,10 +19,15 @@
 #endif
 
 #if defined(LUCIORA_PLATFORM_WINDOWS)
-#if defined(LUCIORA_RUNTIME_EXPORTS)
-#define LUCIORA_API __declspec(dllexport)
+#if defined(LUCIORA_SCENE_EXPORTS)
+#define LUCIORA_SCENE_API __declspec(dllexport)
 #else
-#define LUCIORA_API __declspec(dllimport)
+#define LUCIORA_SCENE_API __declspec(dllimport)
+#endif
+#if defined(LUCIORA_GPU_EXPORTS)
+#define LUCIORA_GPU_API __declspec(dllexport)
+#else
+#define LUCIORA_GPU_API __declspec(dllimport)
 #endif
 #if defined(LUCIORA_LUISA_ADAPTER_EXPORTS)
 #define LUCIORA_LUISA_ADAPTER_API __declspec(dllexport)
@@ -43,6 +48,7 @@ static_assert(_ITERATOR_DEBUG_LEVEL == 0, "Release requires the /MD release CRT"
 #endif
 #endif
 #else
-#define LUCIORA_API __attribute__((visibility("default")))
+#define LUCIORA_SCENE_API __attribute__((visibility("default")))
+#define LUCIORA_GPU_API __attribute__((visibility("default")))
 #define LUCIORA_LUISA_ADAPTER_API __attribute__((visibility("default")))
 #endif

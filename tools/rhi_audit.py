@@ -118,15 +118,21 @@ def measure(args, spec, preset, run, source, mode):
     flags = ['-Dluciora.harness.timings=true']
     identity = dict(config=config, mode=mode, jfr=args.jfr, profiler=bool(args.capture and backend),
                     depth=args.depth, classes=spec['classDigest'])
+    local_spec = spec
     if backend:
-        stage = args.stage.resolve()
-        manifest = read_json(stage / 'native-manifest.json')
+        stage_root = args.stage.resolve()
+        snapshot = current_snapshot(stage_root)
+        manifest = verify_snapshot(snapshot)
         if manifest['configuration'] != 'Release' or manifest['profilerEnabled'] != bool(args.capture):
             raise ValueError('Expected a Release stage with profiling matched to --capture')
-        identity.update(rhiBuildId=manifest['buildId'], revision=manifest['radrayCommit'],
-                        luisaCommit=manifest.get('luisaCommit'))
-        flags.extend(['-Dluciora.rhi=' + backend, '-Dluciora.rhi.dir=' + str(stage),
-                      '-Dluciora.world.managed=' + str(managed).lower()])
+        runtime = manifest['components'].get('runtime')
+        if runtime is None:
+            raise ValueError('Expected a native stage containing components.runtime')
+        identity.update(rhiBuildId=runtime['buildId'],
+                        revision=runtime['dependencies']['radray']['commit'],
+                        luisaCommit=runtime['dependencies']['luisa']['commit'])
+        local_spec = dict(spec, nativeStageDirs={**spec['nativeStageDirs'], 'Release': str(stage_root)})
+        flags.extend(['-Dluciora.rhi=' + backend, '-Dluciora.world.managed=' + str(managed).lower()])
     if pipeline:
         flags.append('-Dluciora.world.pipeline=luciora:' + pipeline)
     if args.exclusive or (pipeline and source == 'vanilla'):
@@ -147,7 +153,7 @@ def measure(args, spec, preset, run, source, mode):
     session.mkdir()
     write_json(session / 'identity.json', identity)
     print(session, flush=True)
-    local = dict(spec, commonJvmArgs=[*spec['commonJvmArgs'], *flags])
+    local = dict(local_spec, commonJvmArgs=[*local_spec['commonJvmArgs'], *flags])
     with capture(args.capture if backend else None, session):
         result = run_one(local, config, session, args.timeout, trace=True)
     log = (session / 'client.log').read_text(encoding='utf-8', errors='replace')
@@ -248,19 +254,26 @@ def main():
                 if file.is_file():
                     digest.update(file.read_bytes())
     spec['classDigest'] = digest.hexdigest()
-    stage = current_snapshot(Path(spec['nativeStageDirs']['Release']))
+    stage_root = args.stage.resolve()
+    stage = current_snapshot(stage_root)
     manifest = verify_snapshot(stage)
-    check_distribution(manifest)
+    if args.capture:
+        if manifest['configuration'] != 'Release' or manifest['profilerEnabled'] is not True:
+            raise ValueError('Expected a Release stage with profiling matched to --capture')
+    else:
+        check_distribution(manifest)
+    if any('-' in m for m in args.modes) and 'runtime' not in manifest['components']:
+        raise ValueError('Expected a native stage containing components.runtime')
     preset = read_json(args.preset)
     if not preset.get('commands') or len(preset.get('route', [])) < 2:
         raise ValueError('Expected fixed weather/time commands and a route')
     preset['save'] = str((ROOT / preset['save']).resolve(strict=True))
     if args.rebuild_only:
         preset['rebuildOnly'] = True
-    preset['nativeBuildId'] = manifest['buildId']
+    preset['nativeBuildId'] = manifest['components']['scene']['buildId']
     runs = []
     for run, source, mode in matrix(args.rounds, [args.source] if args.source else SOURCES, args.modes):
-        if current_snapshot(Path(spec['nativeStageDirs']['Release'])) != stage:
+        if current_snapshot(stage_root) != stage:
             raise RuntimeError('Native stage changed during the benchmark')
         runs.append((source, mode, measure(args, spec, preset, run, source, mode)))
         write_json(root / 'audit.json', {f'{s}-{m}': value for (s, m), value in aggregate(runs).items()})

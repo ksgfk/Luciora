@@ -23,11 +23,22 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-public record NativeManifest(Entry library, List<Entry> licenses) {
+public record NativeManifest(NativePlatform platform, String configuration, String crt, String toolchain,
+                             boolean profilerEnabled, List<Entry> licenses, Component scene, Component runtime) {
+    public static final int SCHEMA_VERSION = 6;
+    public static final int SCENE_ABI_VERSION = 12;
+    public static final int SCENE_ABI_INFO_SIZE = 76;
+    public static final int GPU_ABI_VERSION = 80;
+    public static final int GPU_ABI_INFO_SIZE = 248;
+
     private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
     private static final Pattern HASH = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern COMMIT = Pattern.compile("[0-9a-f]{40}");
     private static final Pattern FILE = Pattern.compile("[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*");
+    private static final Pattern RHI_LICENSE = Pattern.compile("licenses/rhi/[A-Za-z0-9_.-]+\\.txt");
+    private static final Set<String> TOP_FIELDS = Set.of("schemaVersion", "platform", "configuration", "crt", "toolchain", "profilerEnabled", "licenses", "components");
+    private static final Set<String> SCENE_FIELDS = Set.of("abiVersion", "abiInfoSize", "buildId", "library", "companions", "systemDependencies");
+    private static final Set<String> RUNTIME_FIELDS = Set.of("abiVersion", "abiInfoSize", "buildId", "library", "companions", "systemDependencies", "dependencies");
 
     public record Entry(String path, long size, String sha256) {
         public void verify(InputStream input) throws IOException {
@@ -37,6 +48,33 @@ public record NativeManifest(Entry library, List<Entry> licenses) {
                 throw new IOException("Native payload mismatch for " + path);
             }
         }
+    }
+
+    public record DependencyPin(String commit, boolean dirty) {}
+
+    public record RuntimeDependencies(DependencyPin radray, String luisaCommit) {}
+
+    public record Component(int abiVersion, int abiInfoSize, String buildId, Entry library,
+                            List<Entry> companions, List<String> systemDependencies,
+                            RuntimeDependencies dependencies) {
+        public List<Entry> payloadFiles() {
+            List<Entry> files = new ArrayList<>(companions.size() + 1);
+            files.addAll(companions);
+            files.add(library);
+            return List.copyOf(files);
+        }
+    }
+
+    public boolean hasRuntime() {
+        return runtime != null;
+    }
+
+    public List<Entry> allBinaryEntries() {
+        List<Entry> files = new ArrayList<>(scene.payloadFiles());
+        if (runtime != null) {
+            files.addAll(runtime.payloadFiles());
+        }
+        return List.copyOf(files);
     }
 
     public static String contentId(byte[] pointer) {
@@ -61,45 +99,86 @@ public record NativeManifest(Entry library, List<Entry> licenses) {
         return json;
     }
 
-    private static final Set<String> PACKAGED_FIELDS = Set.of("schemaVersion", "platform", "configuration", "crt", "profilerEnabled", "scene", "runtime");
-    private static final Set<String> SCENE_FIELDS = Set.of("schemaVersion", "platform", "abiVersion", "abiInfoSize", "configuration", "crt", "buildId", "toolchain", "profilerEnabled", "files", "licenses", "systemDependencies");
-
-    public static JsonObject parsePackagedWrapper(byte[] bytes, String expectedHash, NativePlatform platform) {
+    public static NativeManifest parse(byte[] bytes, String expectedHash, NativePlatform platform, boolean requireDistribution) {
         require(sha256(bytes).equals(expectedHash), "manifest SHA-256");
         JsonObject json = parseObject(bytes);
-        require(requireNumber(json, "schemaVersion") == 5 && requireString(json, "platform").equals(platform.id), "platform or schema");
-        require(requireString(json, "configuration").equals("Release") && requireString(json, "crt").equals(platform.crt("Release")) && !requireBoolean(json, "profilerEnabled"), "distribution build");
-        requireAllowedKeys(json, PACKAGED_FIELDS);
-        require(json.has("scene") && json.get("scene").isJsonObject(), "scene");
-        require(!json.has("runtime") || json.get("runtime").isJsonObject(), "runtime");
-        return json;
-    }
-
-    static NativeManifest parse(byte[] bytes, String expectedHash, NativePlatform platform, boolean packaged) {
-        if (!packaged) {
-            require(sha256(bytes).equals(expectedHash), "manifest SHA-256");
-            return parseScene(parseObject(bytes), platform, false);
-        }
-        return parseScene(parsePackagedWrapper(bytes, expectedHash, platform).getAsJsonObject("scene"), platform, true);
-    }
-
-    private static NativeManifest parseScene(JsonObject json, NativePlatform platform, boolean packaged) {
-        require(requireNumber(json, "schemaVersion") == 4 && requireString(json, "platform").equals(platform.id), "platform or schema");
-        require(requireNumber(json, "abiVersion") == NativeBindings.ABI_VERSION && requireNumber(json, "abiInfoSize") == NativeBindings.ABI_INFO_SIZE, "ABI");
+        requireAllowedKeys(json, TOP_FIELDS);
+        require(requireNumber(json, "schemaVersion") == SCHEMA_VERSION, "schemaVersion");
+        String platformId = requireString(json, "platform");
+        require(platformId.equals(platform.id), "platform");
         String configuration = requireString(json, "configuration");
         require((configuration.equals("Debug") || configuration.equals("Release")) && requireString(json, "crt").equals(platform.crt(configuration)), "configuration or CRT");
-        requireHash(requireString(json, "buildId"), "buildId");
-        require(!requireString(json, "toolchain").isBlank(), "build identity");
-        requireAllowedKeys(json, SCENE_FIELDS);
+        String toolchain = requireString(json, "toolchain");
+        require(!toolchain.isBlank(), "toolchain");
         boolean profiler = requireBoolean(json, "profilerEnabled");
-        require(!packaged || (configuration.equals("Release") && !profiler), "distribution build");
+        require(!requireDistribution || (configuration.equals("Release") && !profiler), "distribution build");
 
         Set<String> seen = new HashSet<>();
-        List<Entry> files = parseEntries(json, "files", seen);
         List<Entry> licenses = parseEntries(json, "licenses", seen);
-        require(files.size() == 1 && files.getFirst().path.equals(platform.library), "scene library");
-        require(licenses.size() == 1 && licenses.getFirst().path.equals("licenses/LICENSE"), "licenses");
-        return new NativeManifest(files.getFirst(), licenses);
+        require(!licenses.isEmpty() && licenses.stream().anyMatch(entry -> entry.path.equals("licenses/LICENSE")), "licenses");
+
+        require(json.has("components") && json.get("components").isJsonObject(), "components");
+        JsonObject components = json.getAsJsonObject("components");
+        require(components.has("scene") && components.get("scene").isJsonObject(), "components.scene");
+        requireAllowedKeys(components, Set.of("scene", "runtime"));
+
+        Component scene = parseScene(components.getAsJsonObject("scene"), platform, seen);
+        Component runtime = null;
+        if (components.has("runtime")) {
+            require(components.get("runtime").isJsonObject(), "components.runtime");
+            runtime = parseRuntime(components.getAsJsonObject("runtime"), platform, seen, requireDistribution);
+            require(licenses.stream().anyMatch(entry -> RHI_LICENSE.matcher(entry.path).matches()), "runtime licenses");
+        }
+        return new NativeManifest(platform, configuration, platform.crt(configuration), toolchain, profiler, licenses, scene, runtime);
+    }
+
+    private static Component parseScene(JsonObject json, NativePlatform platform, Set<String> seen) {
+        requireAllowedKeys(json, SCENE_FIELDS);
+        require(requireNumber(json, "abiVersion") == SCENE_ABI_VERSION && requireNumber(json, "abiInfoSize") == SCENE_ABI_INFO_SIZE, "scene ABI");
+        String buildId = requireHash(requireString(json, "buildId"), "scene.buildId");
+        Entry library = parseEntry(requireObject(json, "library"), "scene.library", seen);
+        require(library.path.equals(platform.library), "scene library");
+        List<Entry> companions = parseEntries(json, "companions", seen);
+        require(companions.isEmpty(), "scene companions");
+        List<String> systemDependencies = parseStringList(json, "systemDependencies");
+        return new Component(SCENE_ABI_VERSION, SCENE_ABI_INFO_SIZE, buildId, library, companions, systemDependencies, null);
+    }
+
+    private static Component parseRuntime(JsonObject json, NativePlatform platform, Set<String> seen, boolean requireDistribution) {
+        requireAllowedKeys(json, RUNTIME_FIELDS);
+        require(requireNumber(json, "abiVersion") == GPU_ABI_VERSION && requireNumber(json, "abiInfoSize") == GPU_ABI_INFO_SIZE, "runtime ABI");
+        String buildId = requireHash(requireString(json, "buildId"), "runtime.buildId");
+        Entry library = parseEntry(requireObject(json, "library"), "runtime.library", seen);
+        require(library.path.equals(platform.runtimeLibrary), "runtime library");
+        List<Entry> companions = parseEntries(json, "companions", seen);
+        require(!companions.isEmpty(), "runtime companions");
+        for (Entry companion : companions) {
+            require(!companion.path.contains("/") && companion.path.endsWith(platform.sharedSuffix), "runtime companion " + companion.path);
+        }
+        require(companions.getLast().path.equals(platform.luisaAdapterLibrary), "runtime adapter companion");
+        List<String> systemDependencies = parseStringList(json, "systemDependencies");
+        JsonObject deps = requireObject(json, "dependencies");
+        requireAllowedKeys(deps, Set.of("radray", "luisa"));
+        JsonObject radray = requireObject(deps, "radray");
+        requireAllowedKeys(radray, Set.of("commit", "dirty"));
+        String radrayCommit = requireCommit(requireString(radray, "commit"), "radray.commit");
+        boolean radrayDirty = requireBoolean(radray, "dirty");
+        require(!requireDistribution || !radrayDirty, "dirty radray build");
+        JsonObject luisa = requireObject(deps, "luisa");
+        requireAllowedKeys(luisa, Set.of("commit"));
+        String luisaCommit = requireCommit(requireString(luisa, "commit"), "luisa.commit");
+        return new Component(GPU_ABI_VERSION, GPU_ABI_INFO_SIZE, buildId, library, companions, systemDependencies,
+                new RuntimeDependencies(new DependencyPin(radrayCommit, radrayDirty), luisaCommit));
+    }
+
+    private static Entry parseEntry(JsonObject file, String field, Set<String> seen) {
+        requireAllowedKeys(file, Set.of("path", "size", "sha256"));
+        String path = requireString(file, "path");
+        long size = requireNumber(file, "size");
+        String hash = requireHash(requireString(file, "sha256"), "file metadata " + path);
+        require(FILE.matcher(path).matches() && !path.startsWith(".") && !path.contains("/.") && seen.add(path.toLowerCase(Locale.ROOT)), field + " " + path);
+        require(size > 0 && size <= (1L << 30), field + " " + path);
+        return new Entry(path, size, hash);
     }
 
     public static List<Entry> parseEntries(JsonObject json, String group, Set<String> seen) {
@@ -107,16 +186,26 @@ public record NativeManifest(Entry library, List<Entry> licenses) {
         List<Entry> result = new ArrayList<>();
         for (JsonElement element : json.getAsJsonArray(group)) {
             require(element.isJsonObject(), group);
-            JsonObject file = element.getAsJsonObject();
-            requireAllowedKeys(file, Set.of("path", "size", "sha256"));
-            String path = requireString(file, "path");
-            long size = requireNumber(file, "size");
-            String hash = requireHash(requireString(file, "sha256"), "file metadata " + path);
-            require(FILE.matcher(path).matches() && !path.startsWith(".") && !path.contains("/.") && seen.add(path.toLowerCase(Locale.ROOT)), "file path " + path);
-            require(size > 0 && size <= (1L << 30), "file metadata " + path);
-            result.add(new Entry(path, size, hash));
+            result.add(parseEntry(element.getAsJsonObject(), group, seen));
         }
         return List.copyOf(result);
+    }
+
+    private static List<String> parseStringList(JsonObject json, String group) {
+        require(json.has(group) && json.get(group).isJsonArray(), group);
+        List<String> result = new ArrayList<>();
+        for (JsonElement element : json.getAsJsonArray(group)) {
+            require(element.isJsonPrimitive() && element.getAsJsonPrimitive().isString(), group);
+            String value = element.getAsString();
+            require(!value.isBlank(), group);
+            result.add(value);
+        }
+        return List.copyOf(result);
+    }
+
+    private static JsonObject requireObject(JsonObject json, String key) {
+        require(json.has(key) && json.get(key).isJsonObject(), key);
+        return json.getAsJsonObject(key);
     }
 
     public static JsonObject parseObject(byte[] bytes) {

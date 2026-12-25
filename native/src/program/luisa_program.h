@@ -1,0 +1,180 @@
+#pragma once
+
+#include "shader/luisa_compiler.h"
+
+#include <radray/gpu/tiled_pass.h>
+#include <radray/gpu/types.h>
+#include <radray/runtime/gpu_device.h>
+#include <radray/runtime/gpu_resource.h>
+#include <radray/types.h>
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string_view>
+#include <utility>
+
+namespace luciora {
+
+struct LuisaGraphicsKey {
+    radray::gpu::PrimitiveState Primitive{radray::gpu::PrimitiveState::Default()};
+    std::optional<radray::gpu::DepthStencilState> DepthStencil{};
+    radray::gpu::MultiSampleState MultiSample{radray::gpu::MultiSampleState::Default()};
+    radray::vector<radray::gpu::ColorTargetState> ColorTargets;
+    radray::vector<radray::gpu::VertexBufferLayout> VertexLayouts;
+    radray::vector<radray::gpu::VertexAttribute> VertexAttributes;
+    const radray::gpu::TiledPassLayout* TiledLayout{nullptr};
+    uint32_t TiledStageIndex{0};
+
+    friend bool operator==(const LuisaGraphicsKey&, const LuisaGraphicsKey&) = default;
+};
+
+class LuisaShaderRuntime;
+
+class LuisaProgramObject final {
+public:
+    static radray::unique_ptr<LuisaProgramObject> Create(
+        LuisaShaderRuntime& runtime,
+        std::string_view id,
+        compiler::LuisaCompiledArtifact artifact);
+
+    LuisaProgramObject(const LuisaProgramObject&) = delete;
+    LuisaProgramObject& operator=(const LuisaProgramObject&) = delete;
+
+    [[nodiscard]] const compiler::LuisaCompiledArtifact& Artifact() const noexcept;
+    [[nodiscard]] radray::gpu::PipelineLayout* Layout() const noexcept;
+    [[nodiscard]] const radray::shared_ptr<radray::gpu::BindingGroupLayout>& Group0Layout() const noexcept;
+    [[nodiscard]] radray::GpuBuffer* ConstantUbo() const noexcept;
+    [[nodiscard]] uint64_t GlobalSliceAlignment() const noexcept;
+    [[nodiscard]] uint64_t GlobalSliceStride() const noexcept;
+    [[nodiscard]] LuisaShaderRuntime& Runtime() const noexcept;
+    [[nodiscard]] radray::gpu::GraphicsPipelineState* Graphics(const LuisaGraphicsKey& key);
+    [[nodiscard]] radray::gpu::ComputePipelineState* Compute();
+
+private:
+    LuisaProgramObject(
+        LuisaShaderRuntime& runtime,
+        radray::string id,
+        compiler::LuisaCompiledArtifact artifact,
+        radray::unique_ptr<radray::gpu::Shader> primary,
+        radray::unique_ptr<radray::gpu::Shader> secondary,
+        radray::IntrusivePtr<radray::GpuBuffer> constantUbo,
+        radray::shared_ptr<radray::gpu::BindingGroupLayout> group0Layout,
+        radray::unique_ptr<radray::gpu::PipelineLayout> pipelineLayout,
+        uint64_t globalAlignment,
+        uint64_t globalStride);
+
+    LuisaShaderRuntime& _runtime;
+    radray::string _id;
+    compiler::LuisaCompiledArtifact _artifact;
+    radray::unique_ptr<radray::gpu::Shader> _primary;
+    radray::unique_ptr<radray::gpu::Shader> _secondary;
+    radray::IntrusivePtr<radray::GpuBuffer> _constantUbo;
+    radray::shared_ptr<radray::gpu::BindingGroupLayout> _group0Layout;
+    radray::unique_ptr<radray::gpu::PipelineLayout> _pipelineLayout;
+    uint64_t _globalAlignment{16};
+    uint64_t _globalStride{0};
+    radray::vector<std::pair<LuisaGraphicsKey, radray::unique_ptr<radray::gpu::GraphicsPipelineState>>> _graphics;
+    radray::unique_ptr<radray::gpu::ComputePipelineState> _compute;
+};
+
+template <class Sig>
+class LuisaRasterProgram final {
+public:
+    using Signature = Sig;
+
+    LuisaRasterProgram() noexcept = default;
+    explicit LuisaRasterProgram(LuisaProgramObject* object) noexcept : _object(object) {}
+
+    [[nodiscard]] explicit operator bool() const noexcept { return _object != nullptr; }
+    [[nodiscard]] LuisaProgramObject* Object() const noexcept { return _object; }
+    [[nodiscard]] const compiler::LuisaCompiledArtifact& Artifact() const noexcept { return _object->Artifact(); }
+    [[nodiscard]] radray::gpu::GraphicsPipelineState* Graphics(const LuisaGraphicsKey& key) const {
+        return _object ? _object->Graphics(key) : nullptr;
+    }
+
+private:
+    LuisaProgramObject* _object{nullptr};
+};
+
+template <class Sig>
+class LuisaComputeProgram final {
+public:
+    using Signature = Sig;
+
+    LuisaComputeProgram() noexcept = default;
+    explicit LuisaComputeProgram(LuisaProgramObject* object) noexcept : _object(object) {}
+
+    [[nodiscard]] explicit operator bool() const noexcept { return _object != nullptr; }
+    [[nodiscard]] LuisaProgramObject* Object() const noexcept { return _object; }
+    [[nodiscard]] const compiler::LuisaCompiledArtifact& Artifact() const noexcept { return _object->Artifact(); }
+    [[nodiscard]] radray::gpu::ComputePipelineState* Compute() const {
+        return _object ? _object->Compute() : nullptr;
+    }
+
+private:
+    LuisaProgramObject* _object{nullptr};
+};
+
+class LuisaShaderRuntime final {
+public:
+    static radray::unique_ptr<LuisaShaderRuntime> Create(
+        radray::DeviceContext& device,
+        std::string_view cacheDir = {});
+
+    LuisaShaderRuntime(const LuisaShaderRuntime&) = delete;
+    LuisaShaderRuntime& operator=(const LuisaShaderRuntime&) = delete;
+
+    [[nodiscard]] radray::gpu::Device& Device() const noexcept;
+    [[nodiscard]] radray::gpu::PipelineCache* PipelineCache() const noexcept;
+    [[nodiscard]] const compiler::LuisaTargetConfig& TargetConfig() const noexcept;
+    [[nodiscard]] radray::gpu::BindingGroupLayout* SamplerGroupLayout(bool compute) const noexcept;
+    [[nodiscard]] radray::gpu::ShaderParameterSet* SamplerSet(bool compute, uint32_t requestedAnisotropy);
+    [[nodiscard]] LuisaProgramObject* AcquireProgram(
+        std::string_view id,
+        compiler::LuisaCompileFn compile,
+        bool compute);
+
+    template <class Sig>
+    [[nodiscard]] LuisaRasterProgram<Sig> Acquire(const compiler::LuisaRasterShaderDesc<Sig>& desc) {
+        return LuisaRasterProgram<Sig>{AcquireProgram(desc.Id, desc.Compile, false)};
+    }
+
+    template <class Sig>
+    [[nodiscard]] LuisaComputeProgram<Sig> Acquire(const compiler::LuisaComputeShaderDesc<Sig>& desc) {
+        return LuisaComputeProgram<Sig>{AcquireProgram(desc.Id, desc.Compile, true)};
+    }
+
+    [[nodiscard]] bool SupportsWireframe();
+    [[nodiscard]] uint64_t DiskCacheHits() const noexcept;
+    [[nodiscard]] uint64_t DiskCacheMisses() const noexcept;
+
+private:
+    static constexpr size_t kAnisoTierCount = 5u;
+    struct SamplerTier {
+        radray::unique_ptr<radray::gpu::ShaderParameterSet> Graphics;
+        radray::unique_ptr<radray::gpu::ShaderParameterSet> Compute;
+    };
+
+    LuisaShaderRuntime(
+        radray::DeviceContext& device,
+        radray::string cacheDir,
+        compiler::LuisaTargetConfig target,
+        radray::unique_ptr<radray::gpu::BindingGroupLayout> graphicsSamplerLayout,
+        radray::unique_ptr<radray::gpu::BindingGroupLayout> computeSamplerLayout);
+
+    radray::gpu::ShaderParameterSet* BuildSamplerSet(bool compute, size_t tierIndex);
+
+    radray::gpu::Device& _device;
+    radray::gpu::PipelineCache* _pipelineCache{nullptr};
+    radray::string _cacheDir;
+    compiler::LuisaTargetConfig _target;
+    radray::unique_ptr<radray::gpu::BindingGroupLayout> _graphicsSamplerLayout;
+    radray::unique_ptr<radray::gpu::BindingGroupLayout> _computeSamplerLayout;
+    std::array<SamplerTier, kAnisoTierCount> _samplerTiers{};
+    radray::unordered_map<radray::string, radray::unique_ptr<LuisaProgramObject>> _programs;
+    uint64_t _diskHits{0};
+    uint64_t _diskMisses{0};
+};
+
+}  // namespace luciora

@@ -23,160 +23,275 @@ import org.junit.jupiter.api.io.TempDir;
 
 final class NativeManifestTest {
     private static final NativePlatform PLATFORM = NativePlatform.current();
-    private static final List<String> LICENSES = List.of("licenses/LICENSE");
 
     @TempDir
     Path root;
-    private JsonObject manifest;
-    private Path snapshot;
+    private Path stage;
+    private JsonObject sceneManifest;
+    private Path sceneSnapshot;
 
     @BeforeEach
     void stageFixture() throws IOException {
-        manifest = new JsonObject();
-        manifest.addProperty("schemaVersion", 4);
-        manifest.addProperty("abiVersion", 12);
-        manifest.addProperty("abiInfoSize", 76);
-        manifest.addProperty("platform", PLATFORM.id);
-        manifest.addProperty("configuration", "Release");
-        manifest.addProperty("crt", PLATFORM.crt("Release"));
-        manifest.addProperty("profilerEnabled", false);
-        manifest.addProperty("buildId", "a".repeat(64));
-        manifest.addProperty("toolchain", "Clang");
-        manifest.add("files", entries(List.of(PLATFORM.library)));
-        manifest.add("licenses", entries(LICENSES));
-        byte[] data = bytes(manifest);
-        String id = NativeManifest.sha256(data);
-        snapshot = Files.createDirectory(root.resolve(id));
-        Files.write(snapshot.resolve("native-manifest.json"), data);
-        Files.writeString(root.resolve("current.json"), "{\"schemaVersion\":1,\"contentId\":\"" + id + "\"}");
-        for (String group : List.of("files", "licenses")) {
-            for (var file : manifest.getAsJsonArray(group)) {
-                String path = file.getAsJsonObject().get("path").getAsString();
-                Path target = snapshot.resolve(path);
-                Files.createDirectories(target.getParent());
-                Files.writeString(target, path);
-            }
-        }
+        stage = Files.createDirectory(root.resolve("stage"));
+        sceneManifest = buildManifest("Release", false, false);
+        sceneSnapshot = writeSnapshot(stage, sceneManifest);
+    }
+
+    private static JsonObject entry(String path) {
+        byte[] data = path.getBytes(StandardCharsets.UTF_8);
+        JsonObject object = new JsonObject();
+        object.addProperty("path", path);
+        object.addProperty("size", data.length);
+        object.addProperty("sha256", NativeManifest.sha256(data));
+        return object;
     }
 
     private static JsonArray entries(List<String> paths) {
-        JsonArray entries = new JsonArray();
+        JsonArray array = new JsonArray();
         for (String path : paths) {
-            byte[] data = path.getBytes(StandardCharsets.UTF_8);
-            JsonObject entry = new JsonObject();
-            entry.addProperty("path", path);
-            entry.addProperty("size", data.length);
-            entry.addProperty("sha256", NativeManifest.sha256(data));
-            entries.add(entry);
+            array.add(entry(path));
         }
-        return entries;
+        return array;
+    }
+
+    private static JsonObject buildManifest(String configuration, boolean profiler, boolean withRuntime) {
+        JsonObject root = new JsonObject();
+        root.addProperty("schemaVersion", NativeManifest.SCHEMA_VERSION);
+        root.addProperty("platform", PLATFORM.id);
+        root.addProperty("configuration", configuration);
+        root.addProperty("crt", PLATFORM.crt(configuration));
+        root.addProperty("toolchain", "Clang-22.1.3");
+        root.addProperty("profilerEnabled", profiler);
+        List<String> licensePaths = withRuntime ? List.of("licenses/LICENSE", "licenses/rhi/RadRay.txt") : List.of("licenses/LICENSE");
+        root.add("licenses", entries(licensePaths));
+
+        JsonObject components = new JsonObject();
+        JsonObject scene = new JsonObject();
+        scene.addProperty("abiVersion", NativeManifest.SCENE_ABI_VERSION);
+        scene.addProperty("abiInfoSize", NativeManifest.SCENE_ABI_INFO_SIZE);
+        scene.addProperty("buildId", "a".repeat(64));
+        scene.add("library", entry(PLATFORM.library));
+        scene.add("companions", new JsonArray());
+        scene.add("systemDependencies", new JsonArray());
+        components.add("scene", scene);
+
+        if (withRuntime) {
+            JsonObject runtime = new JsonObject();
+            runtime.addProperty("abiVersion", NativeManifest.GPU_ABI_VERSION);
+            runtime.addProperty("abiInfoSize", NativeManifest.GPU_ABI_INFO_SIZE);
+            runtime.addProperty("buildId", "c".repeat(64));
+            runtime.add("library", entry(PLATFORM.runtimeLibrary));
+            String coreCompanion = "luisa-core" + PLATFORM.sharedSuffix;
+            runtime.add("companions", entries(List.of(coreCompanion, PLATFORM.luisaAdapterLibrary)));
+            runtime.add("systemDependencies", new JsonArray());
+            JsonObject deps = new JsonObject();
+            JsonObject radray = new JsonObject();
+            radray.addProperty("commit", "b".repeat(40));
+            radray.addProperty("dirty", false);
+            deps.add("radray", radray);
+            JsonObject luisa = new JsonObject();
+            luisa.addProperty("commit", "d".repeat(40));
+            deps.add("luisa", luisa);
+            runtime.add("dependencies", deps);
+            components.add("runtime", runtime);
+        }
+        root.add("components", components);
+        return root;
+    }
+
+    private static Path writeSnapshot(Path stageRoot, JsonObject manifest) throws IOException {
+        byte[] data = bytes(manifest);
+        String id = NativeManifest.sha256(data);
+        Path snapshot = Files.createDirectory(stageRoot.resolve(id));
+        Files.write(snapshot.resolve(NativeLibraryLocator.MANIFEST), data);
+        Files.writeString(stageRoot.resolve("current.json"), "{\"schemaVersion\":1,\"contentId\":\"" + id + "\"}");
+        for (var element : manifest.getAsJsonArray("licenses")) {
+            writePayloadFile(snapshot, element.getAsJsonObject().get("path").getAsString());
+        }
+        JsonObject components = manifest.getAsJsonObject("components");
+        for (String name : components.keySet()) {
+            JsonObject component = components.getAsJsonObject(name);
+            writePayloadFile(snapshot, component.getAsJsonObject("library").get("path").getAsString());
+            for (var companion : component.getAsJsonArray("companions")) {
+                writePayloadFile(snapshot, companion.getAsJsonObject().get("path").getAsString());
+            }
+        }
+        return snapshot;
+    }
+
+    private static void writePayloadFile(Path directory, String relative) throws IOException {
+        Path target = directory.resolve(relative);
+        Files.createDirectories(target.getParent());
+        Files.writeString(target, relative);
     }
 
     private static byte[] bytes(JsonObject object) {
         return object.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    private static void parse(JsonObject object) {
+    private static void parse(JsonObject object, boolean requireDistribution) {
         byte[] data = bytes(object);
-        NativeManifest.parse(data, NativeManifest.sha256(data), PLATFORM, false);
+        NativeManifest.parse(data, NativeManifest.sha256(data), PLATFORM, requireDistribution);
     }
 
-    private static JsonObject packaged(JsonObject scene) {
-        JsonObject wrapper = new JsonObject();
-        wrapper.addProperty("schemaVersion", 5);
-        wrapper.addProperty("platform", PLATFORM.id);
-        wrapper.addProperty("configuration", "Release");
-        wrapper.addProperty("crt", PLATFORM.crt("Release"));
-        wrapper.addProperty("profilerEnabled", false);
-        wrapper.add("scene", scene);
-        return wrapper;
-    }
-
-    private NativeLibraryLocator locate() throws IOException {
-        return NativeLibraryLocator.locate(PLATFORM, root.toString(), getClass().getClassLoader()).orElseThrow();
+    private NativeLibraryLocator.Payload locateScene() throws IOException {
+        return NativeLibraryLocator.locateScene(PLATFORM, stage.toString(), null, getClass().getClassLoader()).orElseThrow();
     }
 
     @Test
-    void acceptsVerifiedStageAndLeavesItIntact() throws IOException {
-        try (NativeLibraryLocator payload = locate()) {
-            assertEquals(snapshot.resolve(PLATFORM.library).toRealPath(), payload.library());
+    void acceptsVerifiedSceneAndRuntimeStagesInPlace() throws IOException {
+        try (var payload = locateScene()) {
+            assertEquals(sceneSnapshot.resolve(PLATFORM.library).toRealPath(), payload.library());
+            assertTrue(payload.companions().isEmpty());
+            assertFalse(payload.temporary());
         }
-        assertTrue(Files.exists(snapshot.resolve(PLATFORM.library)));
+        assertTrue(Files.exists(sceneSnapshot.resolve(PLATFORM.library)));
+        assertTrue(NativeLibraryLocator.locateRuntime(PLATFORM, stage.toString(), null, getClass().getClassLoader()).isEmpty());
+        assertFalse(NativeLibraryLocator.checkRuntime(PLATFORM, stage.toString(), getClass().getClassLoader()).available());
+
+        Path fullStage = Files.createDirectory(root.resolve("full-stage"));
+        JsonObject fullManifest = buildManifest("Release", false, true);
+        Path fullSnapshot = writeSnapshot(fullStage, fullManifest);
+        assertTrue(NativeLibraryLocator.checkRuntime(PLATFORM, fullStage.toString(), getClass().getClassLoader()).available());
+        try (var payload = NativeLibraryLocator.locateRuntime(PLATFORM, fullStage.toString(), null, getClass().getClassLoader()).orElseThrow()) {
+            assertEquals(fullSnapshot.resolve(PLATFORM.runtimeLibrary).toRealPath(), payload.library());
+            assertEquals(2, payload.companions().size());
+            assertEquals(PLATFORM.luisaAdapterLibrary, payload.companions().getLast().getFileName().toString());
+            assertFalse(payload.temporary());
+        }
     }
 
     @Test
     void rejectsEqualLengthTamperingBeforeLoading() throws IOException {
-        for (String path : List.of(PLATFORM.library, LICENSES.getLast())) {
-            Path target = snapshot.resolve(path);
+        for (String path : List.of(PLATFORM.library, "licenses/LICENSE")) {
+            Path target = sceneSnapshot.resolve(path);
             Files.writeString(target, "x".repeat(path.length()));
-            assertThrows(IOException.class, this::locate);
+            assertThrows(IOException.class, this::locateScene);
             Files.writeString(target, path);
         }
     }
 
     @Test
     void checksPointerIdentityAndPaths() throws IOException {
-        Files.writeString(snapshot.resolve("native-manifest.json"), manifest + " ");
-        assertThrows(IllegalArgumentException.class, this::locate);
-        Files.writeString(root.resolve("current.json"), "{\"schemaVersion\":1,\"contentId\":\"../bad\"}");
-        assertThrows(IllegalArgumentException.class, this::locate);
+        Files.writeString(sceneSnapshot.resolve(NativeLibraryLocator.MANIFEST), sceneManifest + " ");
+        assertThrows(IllegalArgumentException.class, this::locateScene);
+        Files.writeString(stage.resolve("current.json"), "{\"schemaVersion\":1,\"contentId\":\"../bad\"}");
+        assertThrows(IllegalArgumentException.class, this::locateScene);
         for (String path : List.of("../bad", "licenses/../bad", "licenses/./bad", "licenses/absolute:bad", "licenses/other\\bad", "licenses/license")) {
-            JsonObject invalid = manifest.deepCopy();
-            invalid.getAsJsonArray("licenses").add(entries(List.of(path)).get(0));
-            assertThrows(IllegalArgumentException.class, () -> parse(invalid));
+            JsonObject invalid = sceneManifest.deepCopy();
+            invalid.getAsJsonArray("licenses").add(entry(path));
+            assertThrows(IllegalArgumentException.class, () -> parse(invalid, false));
         }
     }
 
     @Test
     void rejectsAbiDriftAndUnsafeDistribution() {
-        for (String key : List.of("abiVersion", "abiInfoSize", "schemaVersion")) {
-            JsonObject invalid = manifest.deepCopy();
-            invalid.addProperty(key, 99);
-            assertThrows(IllegalArgumentException.class, () -> parse(invalid));
-        }
-        JsonObject legacy = manifest.deepCopy();
-        legacy.addProperty("abiVersion", 8);
-        assertThrows(IllegalArgumentException.class, () -> parse(legacy));
-        JsonObject instrumented = manifest.deepCopy();
-        instrumented.addProperty("profilerEnabled", true);
-        byte[] instrumentedBytes = bytes(packaged(instrumented));
-        assertThrows(IllegalArgumentException.class, () -> NativeManifest.parse(instrumentedBytes, NativeManifest.sha256(instrumentedBytes), PLATFORM, true));
-        JsonObject extra = manifest.deepCopy();
-        extra.add("additionalLibraries", new JsonArray());
-        assertThrows(IllegalArgumentException.class, () -> parse(extra));
-        JsonObject extraWrapper = packaged(manifest);
-        extraWrapper.add("extra", new JsonArray());
-        byte[] extraWrapperBytes = bytes(extraWrapper);
-        assertThrows(IllegalArgumentException.class, () -> NativeManifest.parse(extraWrapperBytes, NativeManifest.sha256(extraWrapperBytes), PLATFORM, true));
-        manifest.getAsJsonArray("licenses").remove(0);
-        assertThrows(IllegalArgumentException.class, () -> parse(manifest));
+        JsonObject badSchema = sceneManifest.deepCopy();
+        badSchema.addProperty("schemaVersion", 5);
+        assertThrows(IllegalArgumentException.class, () -> parse(badSchema, false));
+
+        JsonObject badSceneAbi = sceneManifest.deepCopy();
+        badSceneAbi.getAsJsonObject("components").getAsJsonObject("scene").addProperty("abiVersion", 8);
+        assertThrows(IllegalArgumentException.class, () -> parse(badSceneAbi, false));
+
+        JsonObject instrumented = buildManifest("Release", true, false);
+        assertThrows(IllegalArgumentException.class, () -> parse(instrumented, true));
+
+        JsonObject extra = sceneManifest.deepCopy();
+        extra.add("unexpected", new JsonArray());
+        assertThrows(IllegalArgumentException.class, () -> parse(extra, false));
+
+        JsonObject full = buildManifest("Release", false, true);
+        parse(full, true);
+
+        JsonObject dirtyRadray = full.deepCopy();
+        dirtyRadray.getAsJsonObject("components").getAsJsonObject("runtime").getAsJsonObject("dependencies").getAsJsonObject("radray").addProperty("dirty", true);
+        assertThrows(IllegalArgumentException.class, () -> parse(dirtyRadray, true));
+
+        JsonObject badOrder = full.deepCopy();
+        JsonArray companions = badOrder.getAsJsonObject("components").getAsJsonObject("runtime").getAsJsonArray("companions");
+        var first = companions.get(0);
+        var last = companions.get(1);
+        JsonArray swapped = new JsonArray();
+        swapped.add(last);
+        swapped.add(first);
+        badOrder.getAsJsonObject("components").getAsJsonObject("runtime").add("companions", swapped);
+        assertThrows(IllegalArgumentException.class, () -> parse(badOrder, false));
+
+        JsonObject noRhiLicense = full.deepCopy();
+        noRhiLicense.add("licenses", entries(List.of("licenses/LICENSE")));
+        assertThrows(IllegalArgumentException.class, () -> parse(noRhiLicense, false));
+
+        JsonObject noLicenses = sceneManifest.deepCopy();
+        noLicenses.getAsJsonArray("licenses").remove(0);
+        assertThrows(IllegalArgumentException.class, () -> parse(noLicenses, false));
     }
 
     @Test
-    void extractsOnlyVerifiedPackagedLibrariesAndRemovesTemporaryFiles() throws IOException {
-        try (URLClassLoader loader = new URLClassLoader(new URL[]{root.toUri().toURL()}, null)) {
-            assertTrue(NativeLibraryLocator.locate(PLATFORM, null, loader).isEmpty());
+    void extractsPackagedPayloadsToTempOrContentAddressedCache() throws IOException {
+        Path jarRoot = Files.createDirectory(root.resolve("jar"));
+        try (URLClassLoader loader = new URLClassLoader(new URL[]{jarRoot.toUri().toURL()}, null)) {
+            assertTrue(NativeLibraryLocator.locateScene(PLATFORM, null, null, loader).isEmpty());
+            JsonObject full = buildManifest("Release", false, true);
+            byte[] manifestBytes = bytes(full);
             String prefix = "natives/" + PLATFORM.id + "/";
-            String name = prefix + "native-manifest.json";
-            JsonObject wrapper = packaged(manifest);
-            byte[] wrapperBytes = bytes(wrapper);
-            Files.createDirectories(root.resolve(prefix));
-            Files.copy(snapshot.resolve(PLATFORM.library), root.resolve(prefix + PLATFORM.library));
-            Files.write(root.resolve(name), wrapperBytes);
-            Files.createDirectories(root.resolve("META-INF/licenses"));
-            Files.move(snapshot.resolve("licenses"), root.resolve("META-INF/licenses/luciora-native"));
+            String manifestName = prefix + NativeLibraryLocator.MANIFEST;
+            Files.createDirectories(jarRoot.resolve(prefix));
+            Files.write(jarRoot.resolve(manifestName), manifestBytes);
             JsonObject hashes = new JsonObject();
-            hashes.addProperty(name, NativeManifest.sha256(wrapperBytes));
-            Files.write(root.resolve("META-INF/luciora-native-hashes.json"), bytes(hashes));
-            Path extracted;
-            try (var payload = NativeLibraryLocator.locate(PLATFORM, "", root, loader).orElseThrow()) {
-                extracted = payload.library();
-                assertTrue(extracted.startsWith(root.resolve(".luciora/natives").resolve(PLATFORM.id).toRealPath()));
-                assertArrayEquals(Files.readAllBytes(snapshot.resolve(PLATFORM.library)), Files.readAllBytes(extracted));
+            hashes.addProperty(manifestName, NativeManifest.sha256(manifestBytes));
+
+            for (var element : full.getAsJsonArray("licenses")) {
+                String path = element.getAsJsonObject().get("path").getAsString();
+                String resource = "META-INF/licenses/luciora-native/" + path.substring("licenses/".length());
+                Path file = jarRoot.resolve(resource);
+                Files.createDirectories(file.getParent());
+                Files.writeString(file, path);
+                if (path.startsWith("licenses/rhi/")) {
+                    hashes.addProperty(resource, element.getAsJsonObject().get("sha256").getAsString());
+                }
             }
-            assertFalse(Files.exists(extracted.getParent()));
-            Files.writeString(root.resolve(prefix + PLATFORM.library), "x".repeat(PLATFORM.library.length()));
-            assertThrows(IOException.class, () -> NativeLibraryLocator.locate(PLATFORM, null, loader));
+            for (String name : List.of("scene", "runtime")) {
+                JsonObject component = full.getAsJsonObject("components").getAsJsonObject(name);
+                writePayloadFile(jarRoot.resolve(prefix), component.getAsJsonObject("library").get("path").getAsString());
+                for (var companion : component.getAsJsonArray("companions")) {
+                    writePayloadFile(jarRoot.resolve(prefix), companion.getAsJsonObject().get("path").getAsString());
+                }
+            }
+            Files.write(jarRoot.resolve(NativeLibraryLocator.HASHES), bytes(hashes));
+
+            Path tempExtracted;
+            try (var payload = NativeLibraryLocator.locateScene(PLATFORM, "", null, loader).orElseThrow()) {
+                assertTrue(payload.temporary());
+                tempExtracted = payload.library();
+                assertArrayEquals(PLATFORM.library.getBytes(StandardCharsets.UTF_8), Files.readAllBytes(tempExtracted));
+            }
+            assertFalse(Files.exists(tempExtracted.getParent()));
+
+            Path gameDir = Files.createDirectory(root.resolve("game"));
+            Path cachedScene;
+            Path cachedRuntime;
+            try (var scenePayload = NativeLibraryLocator.locateScene(PLATFORM, null, gameDir, loader).orElseThrow()) {
+                assertFalse(scenePayload.temporary());
+                cachedScene = scenePayload.library();
+                assertTrue(cachedScene.startsWith(gameDir.resolve(".luciora/natives").resolve(PLATFORM.id).toAbsolutePath().normalize()));
+            }
+            try (var runtimePayload = NativeLibraryLocator.locateRuntime(PLATFORM, null, gameDir, loader).orElseThrow()) {
+                assertFalse(runtimePayload.temporary());
+                cachedRuntime = runtimePayload.library();
+                assertEquals(cachedScene.getParent(), cachedRuntime.getParent());
+                assertEquals(2, runtimePayload.companions().size());
+            }
+            assertTrue(Files.exists(cachedScene));
+            assertTrue(Files.exists(cachedRuntime));
+
+            Path cachedCompanion = cachedRuntime.getParent().resolve("luisa-core" + PLATFORM.sharedSuffix);
+            String original = Files.readString(cachedCompanion);
+            Files.writeString(cachedCompanion, "X".repeat(original.length()));
+            assertThrows(IOException.class, () -> NativeLibraryLocator.locateRuntime(PLATFORM, null, gameDir, loader));
+
+            Files.writeString(jarRoot.resolve(prefix + PLATFORM.library), "x".repeat(PLATFORM.library.length()));
+            assertThrows(IOException.class, () -> NativeLibraryLocator.locateScene(PLATFORM, null, null, loader));
         }
     }
 }

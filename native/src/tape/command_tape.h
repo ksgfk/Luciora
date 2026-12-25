@@ -1,0 +1,152 @@
+#pragma once
+#include "core/visible_scene.h"
+#include "world/world_pipeline.h"
+
+#include "geometry/static_geometry_registry.h"
+#include "graph/frame_plan.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory_resource>
+#include <optional>
+#include <span>
+#include <type_traits>
+
+#include <radray/memory.h>
+#include <radray/runtime/rdg.h>
+#include <luciora/gpu.h>
+#include "tape/output_pass.h"
+#include "graph/frame_readbacks.h"
+#include "pipeline/immediate_pass.h"
+#include "graph/resource_uploads.h"
+#include "graph/timestamp_queries.h"
+
+namespace luciora {
+class LuisaShaderRuntime;
+class OutputPassResources;
+
+class FrameTapePlan {
+public:
+    radray::gpu::SwapChainFormat OutputFormat{radray::gpu::SwapChainFormat::BT709_G22_8BIT};
+    HdrPresentationParams Presentation{};
+    WorldPipeline* Pipeline{};
+    void Measure(luciora_gpu_frame_metrics& metrics) const;
+    bool Replay(
+        radray::RDGBuilder& graph,
+        FrameTextureImports& imports,
+        LuisaShaderRuntime& luisa,
+        const FrameTimestamps& timestamps,
+        const FrameReadbacks& readbacks,
+        radray::RDGTextureHandle backBuffer,
+        radray::IntrusivePtr<radray::GpuBuffer>& terrainIndices);
+
+protected:
+    struct Region {
+        const luciora_gpu_texture* Texture{};
+        radray::gpu::TextureRegion2D Area{};
+        bool Full{};
+    };
+
+    struct Clear {
+        Region Target;
+        radray::gpu::ColorClearValue Value{};
+        bool Stencil{};
+    };
+
+    struct Upload {
+        Region Target;
+        std::span<const radray::byte> Pixels;
+        uint32_t Pitch{};
+    };
+
+    struct WriteBuffer {
+        luciora_gpu_buffer* Target{};
+        uint64_t Offset{};
+        std::span<const radray::byte> Borrowed;
+    };
+
+    struct CopyBuffer {
+        luciora_gpu_buffer* Source{};
+        luciora_gpu_buffer* Destination{};
+        uint64_t SrcOffset{};
+        uint64_t DstOffset{};
+        uint64_t Size{};
+        uint64_t StagingOffset{};
+    };
+
+    struct TextureBuffer {
+        Region Image;
+        luciora_gpu_buffer* Buffer{};
+        uint64_t Offset{};
+        uint64_t Pitch{};
+        uint64_t StagingOffset{};
+        uint32_t AlignedPitch{};
+        bool ToImage{};
+        bool Direct{};
+    };
+
+    struct Timestamp {
+        uint32_t PhysicalIndex{};
+    };
+
+    struct CompositeUi {
+        luciora_gpu_texture* Mirror;
+        luciora_gpu_texture* Ui;
+    };
+
+    struct Blit {
+        Region Source;
+    };
+
+    struct Copy {
+        Region Source;
+        Region Destination;
+    };
+
+    using TapeOp = FrameOp<Clear, Upload, Copy, Blit, Timestamp, WriteBuffer, CopyBuffer, TextureBuffer, RasterPassPlan, TiledRasterPlan,
+                           CompositeUi>;
+    static void MeasureCommands(std::span<const TapeOp> commands, luciora_gpu_frame_metrics& metrics);
+
+    void ReplayTextureBuffer(
+        radray::RDGBuilder& graph,
+        FrameTextureImports& imports,
+        const FrameReadbacks& readbacks,
+        const TextureBuffer& op);
+
+    CompiledWorldFrame _frame{};
+    uint64_t _terrainIndexUpload{};
+    std::span<const radray::byte> _instanceUploads;
+    std::span<TapeOp> _commands;
+};
+static_assert(std::is_trivially_destructible_v<FrameTapePlan> && std::is_trivially_destructible_v<RasterPassPlan>);
+
+class TapeCompiler final : public FrameTapePlan {
+public:
+    explicit TapeCompiler(radray::FrameSlot& slot);
+    ~TapeCompiler() noexcept;
+    TapeCompiler(const TapeCompiler&) = delete;
+    TapeCompiler& operator=(const TapeCompiler&) = delete;
+    void Reset();
+    bool Compile(
+        const luciora_gpu_batch_desc& batch,
+        luciora_gpu_renderer* owner,
+        LuisaShaderRuntime& luisa,
+        const StaticGeometryRegistry& staticGeometry,
+        VisibleScene& terrain,
+        FrameReadbacks& frame,
+        FrameTimestamps& timestamps);
+    bool HasBlit() const noexcept;
+    bool HasOffscreenCommands() const noexcept;
+
+private:
+    radray::FrameSlot& _slot;
+    bool _hasBlit{};
+    bool _hasOffscreenCommands{};
+    radray::HeapMemoryResource _recordsHeap;
+    CountingUpstream _recordsUpstream;
+    size_t _recordsCapacity{128 * 1024};
+    void* _recordsBuffer{};
+    std::optional<std::pmr::monotonic_buffer_resource> _records;
+};
+}  // namespace luciora

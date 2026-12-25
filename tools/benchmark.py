@@ -301,7 +301,7 @@ def main():
             or min(preset['steadySeconds'], preset['flightSeconds']) <= 0):
         raise ValueError('Expected world commands, a non-degenerate route and positive sampling durations')
     preset['save'] = str((ROOT / preset['save']).resolve(strict=True))
-    preset['nativeBuildId'] = manifest['buildId']
+    preset['nativeBuildId'] = manifest['components']['scene']['buildId']
     directory.mkdir(parents=True, exist_ok=True)
     runs = []
     for number, source, mode in matrix(args.rounds, [args.source] if args.source else SOURCES, [args.mode] if args.mode else MODES):

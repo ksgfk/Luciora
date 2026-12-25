@@ -1,11 +1,15 @@
 package dev.luciora.bridge;
 
+import com.google.gson.JsonObject;
+import dev.luciora.bridge.NativeManifest.Component;
 import dev.luciora.bridge.NativeManifest.Entry;
 
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.foreign.Arena;
+import java.lang.foreign.SymbolLookup;
 import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -13,27 +17,105 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
-public record NativeLibraryLocator(Path library, boolean temporary) implements AutoCloseable {
+public final class NativeLibraryLocator {
     public static final String MANIFEST = "native-manifest.json";
     public static final String HASHES = "META-INF/luciora-native-hashes.json";
+    private static final String RHI_LICENSE_PREFIX = "META-INF/licenses/luciora-native/rhi/";
 
-    static Optional<NativeLibraryLocator> locate(NativePlatform platform, String directory, ClassLoader loader) throws IOException {
-        return locate(platform, directory, null, loader);
+    public record Payload(Path library, List<Path> companions, NativeManifest manifest, Component component,
+                          String source, boolean temporary) implements AutoCloseable {
+        public SymbolLookup loadLibrary(Arena arena) {
+            NativePlatform platform = manifest.platform();
+            for (Path companion : companions) {
+                SymbolLookup.libraryLookup(platform.libraryLookupPath(companion), arena);
+            }
+            return SymbolLookup.libraryLookup(platform.libraryLookupPath(library), arena);
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (!temporary) {
+                return;
+            }
+            for (Path companion : companions) {
+                Files.deleteIfExists(companion);
+            }
+            Files.deleteIfExists(library);
+            Path parent = library.getParent();
+            Files.deleteIfExists(parent.resolve(MANIFEST));
+            Files.deleteIfExists(parent);
+        }
     }
 
-    static Optional<NativeLibraryLocator> locate(NativePlatform platform, String directory, Path gameDirectory, ClassLoader loader) throws IOException {
+    public record Availability(boolean available, String description) {}
+
+    private NativeLibraryLocator() {}
+
+    public static Optional<Payload> locateScene(NativePlatform platform, String directory, Path gameDirectory, ClassLoader loader) throws IOException {
+        return locate(platform, directory, gameDirectory, loader, false);
+    }
+
+    public static Optional<Payload> locateRuntime(NativePlatform platform, String directory, Path gameDirectory, ClassLoader loader) throws IOException {
+        return locate(platform, directory, gameDirectory, loader, true);
+    }
+
+    public static Availability checkRuntime(NativePlatform platform, String directory, ClassLoader loader) {
+        String host = NativePlatform.hostDescription();
+        try {
+            if (directory != null && !directory.isBlank()) {
+                Path snapshot = resolveStageSnapshot(Path.of(directory));
+                NativeManifest manifest = NativeManifest.parse(readSmallFile(snapshot.resolve(MANIFEST)), snapshot.getFileName().toString(), platform, false);
+                if (!manifest.hasRuntime()) {
+                    return new Availability(false, host + ": staged native snapshot has no runtime component");
+                }
+                for (Entry entry : manifest.runtime().payloadFiles()) {
+                    verifyFile(snapshot, entry);
+                }
+                return new Availability(true, host);
+            }
+            String prefix = "natives/" + platform.id + "/";
+            String manifestName = prefix + MANIFEST;
+            if (loader.getResource(manifestName) == null) {
+                return new Availability(false, host + ": no bundled " + platform.id + " native payload");
+            }
+            JsonObject hashes = NativeManifest.packagedHashes(read(loader, HASHES));
+            String expectedHash = NativeManifest.requireHash(NativeManifest.requireString(hashes, manifestName), manifestName);
+            NativeManifest manifest = NativeManifest.parse(read(loader, manifestName), expectedHash, platform, true);
+            if (!manifest.hasRuntime()) {
+                return new Availability(false, host + ": bundled " + platform.id + " payload has no runtime component");
+            }
+            verifyPackagedLicenses(loader, manifest, hashes);
+            return new Availability(true, host);
+        } catch (IOException | RuntimeException failure) {
+            return new Availability(false, host + ": " + failure.getMessage());
+        }
+    }
+
+    private static Optional<Payload> locate(NativePlatform platform, String directory, Path gameDirectory, ClassLoader loader, boolean wantRuntime) throws IOException {
         if (directory != null && !directory.isBlank()) {
             Path root = Path.of(directory).toRealPath();
             Path snapshot = resolveStageSnapshot(root);
             String id = snapshot.getFileName().toString();
             NativeManifest manifest = NativeManifest.parse(readSmallFile(snapshot.resolve(MANIFEST)), id, platform, false);
+            Component component = selectComponent(manifest, wantRuntime);
+            if (component == null) {
+                return Optional.empty();
+            }
             for (Entry license : manifest.licenses()) {
                 verifyFile(snapshot, license);
             }
-            return Optional.of(new NativeLibraryLocator(verifyFile(snapshot, manifest.library()), false));
+            List<Path> companions = new ArrayList<>(component.companions().size());
+            for (Entry companion : component.companions()) {
+                companions.add(verifyFile(snapshot, companion));
+            }
+            Path library = verifyFile(snapshot, component.library());
+            return Optional.of(new Payload(library, List.copyOf(companions), manifest, component, "development stage " + root, false));
         }
 
         String prefix = "natives/" + platform.id + "/";
@@ -41,30 +123,68 @@ public record NativeLibraryLocator(Path library, boolean temporary) implements A
         if (loader.getResource(name) == null) {
             return Optional.empty();
         }
-        String hash = NativeManifest.packagedHash(read(loader, HASHES), name);
-        NativeManifest manifest = NativeManifest.parse(read(loader, name), hash, platform, true);
+        JsonObject hashes = NativeManifest.packagedHashes(read(loader, HASHES));
+        String hash = NativeManifest.requireHash(NativeManifest.requireString(hashes, name), name);
+        byte[] manifestBytes = read(loader, name);
+        NativeManifest manifest = NativeManifest.parse(manifestBytes, hash, platform, true);
+        Component component = selectComponent(manifest, wantRuntime);
+        if (component == null) {
+            return Optional.empty();
+        }
+        verifyPackagedLicenses(loader, manifest, hashes);
+
+        if (gameDirectory == null) {
+            Path temp = Files.createTempDirectory("luciora-").toRealPath();
+            List<Path> companions = new ArrayList<>(component.companions().size());
+            Path library = temp.resolve(component.library().path());
+            for (Entry companion : component.companions()) {
+                companions.add(temp.resolve(companion.path()));
+            }
+            Payload payload = new Payload(library, List.copyOf(companions), manifest, component, "Luciora mod JAR", true);
+            try {
+                for (Entry entry : component.payloadFiles()) {
+                    extract(loader, prefix, temp, entry);
+                }
+                return Optional.of(payload);
+            } catch (IOException | RuntimeException | Error failure) {
+                payload.close();
+                throw failure;
+            }
+        }
+
+        Path destination = extractCached(gameDirectory, platform.id, loader, prefix, manifest.allBinaryEntries(), manifestBytes);
+        List<Path> companions = new ArrayList<>(component.companions().size());
+        for (Entry companion : component.companions()) {
+            companions.add(destination.resolve(companion.path()));
+        }
+        return Optional.of(new Payload(destination.resolve(component.library().path()), List.copyOf(companions), manifest, component, "Luciora mod JAR", false));
+    }
+
+    private static Component selectComponent(NativeManifest manifest, boolean wantRuntime) {
+        return wantRuntime ? manifest.runtime() : manifest.scene();
+    }
+
+    private static void verifyPackagedLicenses(ClassLoader loader, NativeManifest manifest, JsonObject hashes) throws IOException {
+        Set<String> declaredRhi = new HashSet<>();
         for (Entry license : manifest.licenses()) {
             String resource = "META-INF/licenses/luciora-native/" + license.path().substring("licenses/".length());
+            if (resource.startsWith(RHI_LICENSE_PREFIX)) {
+                String expected = NativeManifest.requireHash(NativeManifest.requireString(hashes, resource), resource);
+                if (!expected.equals(license.sha256())) {
+                    throw new IOException("Packaged license hash mismatch: " + resource);
+                }
+                declaredRhi.add(resource);
+            }
             try (InputStream input = open(loader, resource)) {
                 license.verify(input);
             }
         }
-        Path temp;
-        if (gameDirectory == null) {
-            temp = Files.createTempDirectory("luciora-").toRealPath();
-        } else {
-            Path root = gameDirectory.resolve(".luciora/natives").resolve(platform.id);
-            Files.createDirectories(root);
-            // Each scene library is owned by one FFM arena and removed after unloading.
-            temp = Files.createTempDirectory(root, "scene-").toRealPath();
-        }
-        NativeLibraryLocator payload = new NativeLibraryLocator(temp.resolve(platform.library), true);
-        try {
-            extract(loader, prefix, temp, manifest.library());
-            return Optional.of(payload);
-        } catch (IOException | RuntimeException | Error failure) {
-            payload.close();
-            throw failure;
+        if (manifest.hasRuntime()) {
+            for (var entry : hashes.entrySet()) {
+                if (entry.getKey().startsWith(RHI_LICENSE_PREFIX) && !declaredRhi.contains(entry.getKey())) {
+                    throw new IOException("Unlisted packaged RHI license: " + entry.getKey());
+                }
+            }
         }
     }
 
@@ -93,7 +213,7 @@ public record NativeLibraryLocator(Path library, boolean temporary) implements A
         return file;
     }
 
-    public static Path extractCached(Path gameDirectory, String platformId, Path sourceDirectory, List<Entry> files, byte[] manifestBytes) throws IOException {
+    private static Path extractCached(Path gameDirectory, String platformId, ClassLoader loader, String prefix, List<Entry> files, byte[] manifestBytes) throws IOException {
         String content = NativeManifest.sha256(manifestBytes);
         Path cacheRoot = gameDirectory.resolve(".luciora/natives").resolve(platformId).toAbsolutePath().normalize();
         Files.createDirectories(cacheRoot);
@@ -106,7 +226,7 @@ public record NativeLibraryLocator(Path library, boolean temporary) implements A
                 Path temporary = Files.createTempDirectory(cacheRoot, ".extract-");
                 try {
                     for (Entry entry : files) {
-                        copyBounded(sourceDirectory.resolve(entry.path()), temporary.resolve(entry.path()), entry);
+                        extractBounded(loader, prefix + entry.path(), temporary.resolve(entry.path()), entry);
                     }
                     Files.write(temporary.resolve(MANIFEST), manifestBytes, StandardOpenOption.CREATE_NEW);
                     verifyCache(temporary, files, content);
@@ -144,20 +264,20 @@ public record NativeLibraryLocator(Path library, boolean temporary) implements A
         }
     }
 
-    private static void copyBounded(Path source, Path destination, Entry entry) throws IOException {
-        try (InputStream input = Files.newInputStream(source); OutputStream output = Files.newOutputStream(destination, StandardOpenOption.CREATE_NEW)) {
+    private static void extractBounded(ClassLoader loader, String resource, Path destination, Entry entry) throws IOException {
+        try (InputStream input = open(loader, resource); OutputStream output = Files.newOutputStream(destination, StandardOpenOption.CREATE_NEW)) {
             byte[] buffer = new byte[64 * 1024];
             long count = 0;
             int read;
             while ((read = input.read(buffer)) != -1) {
                 count += read;
                 if (count > entry.size()) {
-                    throw new IOException("Native library is larger than its manifest: " + source);
+                    throw new IOException("Native library is larger than its manifest: " + resource);
                 }
                 output.write(buffer, 0, read);
             }
             if (count != entry.size()) {
-                throw new IOException("Native library size mismatch: " + source);
+                throw new IOException("Native library size mismatch: " + resource);
             }
         }
     }
@@ -196,13 +316,5 @@ public record NativeLibraryLocator(Path library, boolean temporary) implements A
             throw new IOException("Missing native resource " + name);
         }
         return input;
-    }
-
-    @Override
-    public void close() throws IOException {
-        if (temporary) {
-            Files.deleteIfExists(library);
-            Files.deleteIfExists(library.getParent());
-        }
     }
 }

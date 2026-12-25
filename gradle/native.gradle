@@ -253,8 +253,13 @@ tasks.register('writeLaunchSpec', WriteLaunchSpecTask) {
 
 // SDK restoration and installation stay independent of the main build.
 ['Debug', 'Release'].each { configuration ->
-    registerNative("rhiBuild${configuration}", 'build-rhi', configuration).configure {
+    def rhiTask = registerNative("rhiBuild${configuration}", 'build-rhi', configuration)
+    rhiTask.configure {
         description = "Build both Luciora libraries, run CTest and stage the ${configuration} RenderPearl backend"
+    }
+    tasks.named("nativeStage${configuration}").configure {
+        // When both tasks run together, nativeStage* preserves the full verified snapshot instead of downgrading it.
+        mustRunAfter rhiTask
     }
 }
 

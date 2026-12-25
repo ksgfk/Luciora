@@ -1,0 +1,9 @@
+{
+    global:
+        _ZN7luciora*;
+        _ZNK7luciora*;
+        _ZTIN7luciora*;
+        _ZTSN7luciora*;
+        _ZTVN7luciora*;
+    local: *;
+};

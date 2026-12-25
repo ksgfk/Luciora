@@ -35,11 +35,8 @@ class HostPlatform:
         return self.shared_library_name('luciora-luisa-rt-adapter')
 
     @property
-    def compiler_companions(self):
-        # Load the Luisa core shared libraries before the adapter that links against them.
-        return (*(self.shared_library_name('luisa-' + name) for name in
-                  ('core', 'ast', 'runtime', 'dsl', 'xir', 'ext-dxil-builder')),
-                self.luisa_adapter_library_name)
+    def shared_suffix(self):
+        return '.dll' if self.windows else '.so'
 
     def crt(self, config):
         if self.windows:
@@ -143,32 +140,37 @@ def inspect_exports(library, environment):
     return actual
 
 
-def classify_shared_dependencies(library, environment, config):
+def classify_shared_dependencies(library, environment, config, *, allowed_local=(), allowed_system=()):
+    local_set = {name.lower() for name in allowed_local}
+    extra_system = {name.lower() for name in allowed_system}
     if not HOST.windows:
         dynamic = run(['readelf', '-d', str(library)], library.parent, environment, True).stdout
         names = sorted(set(re.findall(r'\(NEEDED\).*?\[([^\]]+)\]', dynamic)))
         base = {'libc.so.6', 'libm.so.6', 'libdl.so.2', 'libpthread.so.0', 'librt.so.1',
                 'libgcc_s.so.1', 'libatomic.so.1', 'libstdc++.so.6', 'ld-linux-x86-64.so.2'}
-        if not names or set(names) - base:
-            raise RuntimeError(f'Unclassified ELF dependencies in {library}: {set(names) - base}')
+        allowed = base | extra_system | {name for name in allowed_local}
+        if not names or set(names) - allowed:
+            raise RuntimeError(f'Unclassified ELF dependencies in {library}: {sorted(set(names) - allowed)}')
         return names
     text = run(['dumpbin', '/nologo', '/dependents', str(library)], library.parent, environment, True).stdout
     names = sorted(set(re.findall(r'^\s*([\w.-]+\.dll)\s*$', text, re.MULTILINE | re.IGNORECASE)))
     if not names:
         raise RuntimeError('dumpbin returned no DLL dependencies; cannot classify the payload.')
-    system = {'kernel32.dll', 'kernelbase.dll', 'ntdll.dll'}
+    system = {'kernel32.dll', 'kernelbase.dll', 'ntdll.dll'} | extra_system
     release_crt = {'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',
                    'msvcp140_atomic_wait.dll', 'ucrtbase.dll'}
     debug_crt = {'vcruntime140d.dll', 'vcruntime140_1d.dll', 'msvcp140d.dll', 'msvcp140_1d.dll', 'msvcp140_2d.dll',
                  'msvcp140d_atomic_wait.dll', 'ucrtbased.dll'}
     for name in names:
         lower = name.lower()
+        if lower in local_set:
+            continue
         if lower in release_crt or lower.startswith('api-ms-win-crt-') or (config == 'Debug' and lower in debug_crt):
             continue
         if lower.startswith(('vcruntime', 'msvcp', 'ucrtbase')):
             raise RuntimeError(f'{library.name} imports an unsupported {config} CRT: {name}')
         if lower not in system and not lower.startswith(('api-ms-win-', 'ext-ms-win-')):
-            raise RuntimeError(f'Unclassified DLL dependency {name}. Add an explicit packaging rule before distribution.')
+            raise RuntimeError(f'Unclassified DLL dependency {name} in {library.name}. Add an explicit packaging rule before distribution.')
     return names
 
 
