@@ -4,13 +4,15 @@ import com.mojang.renderpearl.api.device.BackendCreationException;
 import com.mojang.renderpearl.api.device.GpuBackend;
 import com.mojang.renderpearl.api.device.GpuDebugOptions;
 import com.mojang.renderpearl.api.device.GpuDevice;
+import dev.luciora.client.config.LucioraConfig;
 import dev.luciora.client.rhi.NativeEnvironment;
 import dev.luciora.client.rhi.NativeLibraryLocator;
-import dev.luciora.client.rhi.NativeRuntime;
 import dev.luciora.client.rhi.NativeRenderer;
-import dev.luciora.client.config.LucioraConfig;
+import dev.luciora.client.rhi.NativeRuntime;
+
 import java.io.IOException;
 import java.nio.file.Path;
+
 import net.fabricmc.loader.api.FabricLoader;
 import org.lwjgl.sdl.SDLError;
 import org.lwjgl.sdl.SDLVideo;

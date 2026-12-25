@@ -1,6 +1,8 @@
 package dev.luciora.client.material;
 
-/** Pixels use NativeImage's ABGR integers (RGBA bytes, least significant channel first). */
+/**
+ * Pixels use NativeImage's ABGR integers (RGBA bytes, least significant channel first).
+ */
 enum PbrMap {
     NORMAL("_n.png", 1, rgba(128, 128, 255, 255)),
     SPECULAR("_s.png", 2, rgba(217, 0, 10, 0));
@@ -59,7 +61,9 @@ enum PbrMap {
         return rgba(255 - r, g < 230 ? 0 : 255, reflectance, a == 255 ? 0 : (a * 255 + 127) / 254);
     }
 
-    /** Area reduction, or a one-texel footprint (bilinear reconstruction) on magnified axes. */
+    /**
+     * Area reduction, or a one-texel footprint (bilinear reconstruction) on magnified axes.
+     */
     int[] resize(int[] pixels, int width, int height, int targetWidth, int targetHeight) {
         if (width == targetWidth && height == targetHeight) {
             return pixels;
@@ -139,8 +143,7 @@ enum PbrMap {
         int finish() {
             int blue = (int) Math.round(b / weight);
             int alpha = (int) Math.round(a / weight);
-            int result = PbrMap.this == NORMAL ? normal(r, g, z, blue, alpha)
-                    : rgba((int) Math.round(Math.sqrt(r / weight)), (int) Math.round(g / weight), blue, alpha);
+            int result = PbrMap.this == NORMAL ? normal(r, g, z, blue, alpha) : rgba((int) Math.round(Math.sqrt(r / weight)), (int) Math.round(g / weight), blue, alpha);
             r = g = z = b = a = weight = 0;
             return result;
         }

@@ -1,5 +1,7 @@
 package dev.luciora.client.mixin;
 
+import dev.luciora.client.terrain.TerrainGate;
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -10,7 +12,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 
-import dev.luciora.client.terrain.TerrainGate;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
@@ -28,15 +29,16 @@ import org.spongepowered.asm.mixin.transformer.meta.MixinMerged;
 import org.spongepowered.asm.service.MixinService;
 import org.spongepowered.asm.util.Annotations;
 
-/** MixinExtras can finish wrapping after postApply. Inspect the completed nodes before the first upload epoch. */
+/**
+ * MixinExtras can finish wrapping after postApply. Inspect the completed nodes before the first upload epoch.
+ */
 final class TerrainContract {
     private static final String LEVEL = "net.minecraft.client.renderer.LevelRenderer";
     private static final String COMPILER = "net.minecraft.client.renderer.chunk.SectionCompiler";
     private static final String BUILDER = "com.mojang.blaze3d.vertex.SectionBufferBuilder";
     private static final String SECTIONS = "net/minecraft/client/renderer/chunk/ChunkSectionsToRender";
     private static final String CALLBACK = "org/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable";
-    private static final Set<String> CORE = Set.of("extractSectionDrawGroups", "prepareChunkRenders",
-            "prepareChunkRendersIndirect", "renderSectionLayer", "compileSections", "clearVisibleSections");
+    private static final Set<String> CORE = Set.of("extractSectionDrawGroups", "prepareChunkRenders", "prepareChunkRendersIndirect", "renderSectionLayer", "compileSections", "clearVisibleSections");
 
     private ClassNode original;
     private final Map<String, ClassNode> builders = new HashMap<>();
@@ -135,47 +137,27 @@ final class TerrainContract {
     }
 
     // Only a non-cancellable tail callback publishing the original result through a trivial final-class setter.
-    private static boolean publication(MethodNode handler, List<AbstractInsnNode> body, int i)
-            throws ClassNotFoundException, IOException {
-        if (!matches(body, i - 11, Opcodes.DUP, Opcodes.ASTORE, Opcodes.NEW, Opcodes.DUP, Opcodes.LDC,
-                Opcodes.ICONST_0, Opcodes.ALOAD, Opcodes.INVOKESPECIAL, Opcodes.ASTORE,
-                Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.INVOKEVIRTUAL, Opcodes.ARETURN)
-                || !((TypeInsnNode) body.get(i - 9)).desc.equals(CALLBACK)
-                || ((VarInsnNode) body.get(i - 10)).var != ((VarInsnNode) body.get(i - 5)).var
-                || ((VarInsnNode) body.get(i - 3)).var != ((VarInsnNode) body.get(i - 1)).var
-                || ((VarInsnNode) body.get(i - 2)).var != 0
-                || !((MethodInsnNode) body.get(i - 4)).owner.equals(CALLBACK)
-                || !((MethodInsnNode) body.get(i - 4)).name.equals("<init>")
-                || !((MethodInsnNode) body.get(i - 4)).desc.equals("(Ljava/lang/String;ZLjava/lang/Object;)V")
-                || !handler.desc.equals("(L" + CALLBACK + ";)V") || !handler.tryCatchBlocks.isEmpty()) {
+    private static boolean publication(MethodNode handler, List<AbstractInsnNode> body, int i) throws ClassNotFoundException, IOException {
+        if (!matches(body, i - 11, Opcodes.DUP, Opcodes.ASTORE, Opcodes.NEW, Opcodes.DUP, Opcodes.LDC, Opcodes.ICONST_0, Opcodes.ALOAD, Opcodes.INVOKESPECIAL, Opcodes.ASTORE, Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.INVOKEVIRTUAL, Opcodes.ARETURN) || !((TypeInsnNode) body.get(i - 9)).desc.equals(CALLBACK) || ((VarInsnNode) body.get(i - 10)).var != ((VarInsnNode) body.get(i - 5)).var || ((VarInsnNode) body.get(i - 3)).var != ((VarInsnNode) body.get(i - 1)).var || ((VarInsnNode) body.get(i - 2)).var != 0 || !((MethodInsnNode) body.get(i - 4)).owner.equals(CALLBACK) || !((MethodInsnNode) body.get(i - 4)).name.equals("<init>") || !((MethodInsnNode) body.get(i - 4)).desc.equals("(Ljava/lang/String;ZLjava/lang/Object;)V") || !handler.desc.equals("(L" + CALLBACK + ";)V") || !handler.tryCatchBlocks.isEmpty()) {
             return false;
         }
         var ops = code(handler);
-        if (ops.size() != 7 || !matches(ops, 0, Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.ALOAD,
-                Opcodes.INVOKEVIRTUAL, Opcodes.CHECKCAST, Opcodes.INVOKEVIRTUAL, Opcodes.RETURN)) {
+        if (ops.size() != 7 || !matches(ops, 0, Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.ALOAD, Opcodes.INVOKEVIRTUAL, Opcodes.CHECKCAST, Opcodes.INVOKEVIRTUAL, Opcodes.RETURN)) {
             return false;
         }
         var get = (MethodInsnNode) ops.get(3);
         var set = (MethodInsnNode) ops.get(5);
-        if (((VarInsnNode) ops.get(0)).var != 0 || ((VarInsnNode) ops.get(2)).var != 1
-                || !get.desc.equals("()Ljava/lang/Object;") || !get.owner.equals(CALLBACK) || !get.name.equals("getReturnValue")
-                || !((TypeInsnNode) ops.get(4)).desc.equals(SECTIONS)
-                || !set.desc.equals("(L" + SECTIONS + ";)V")
-                || !((FieldInsnNode) ops.get(1)).desc.equals("L" + set.owner + ";")) {
+        if (((VarInsnNode) ops.get(0)).var != 0 || ((VarInsnNode) ops.get(2)).var != 1 || !get.desc.equals("()Ljava/lang/Object;") || !get.owner.equals(CALLBACK) || !get.name.equals("getReturnValue") || !((TypeInsnNode) ops.get(4)).desc.equals(SECTIONS) || !set.desc.equals("(L" + SECTIONS + ";)V") || !((FieldInsnNode) ops.get(1)).desc.equals("L" + set.owner + ";")) {
             return false;
         }
         String target = set.owner.replace('/', '.');
         var context = MixinService.getService().getBytecodeProvider().getClassNode(target, false);
         var setter = method(context, set.name, set.desc);
-        if ((context.access & Opcodes.ACC_FINAL) == 0 || setter == null || !setter.tryCatchBlocks.isEmpty()
-                || !Mixins.getMixinsForClass(target).isEmpty()) {
+        if ((context.access & Opcodes.ACC_FINAL) == 0 || setter == null || !setter.tryCatchBlocks.isEmpty() || !Mixins.getMixinsForClass(target).isEmpty()) {
             return false;
         }
         var store = code(setter);
-        return store.size() == 4 && matches(store, 0, Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.PUTFIELD, Opcodes.RETURN)
-                && ((VarInsnNode) store.get(0)).var == 0 && ((VarInsnNode) store.get(1)).var == 1
-                && ((FieldInsnNode) store.get(2)).owner.equals(set.owner)
-                && ((FieldInsnNode) store.get(2)).desc.equals("L" + SECTIONS + ";");
+        return store.size() == 4 && matches(store, 0, Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.PUTFIELD, Opcodes.RETURN) && ((VarInsnNode) store.get(0)).var == 0 && ((VarInsnNode) store.get(1)).var == 1 && ((FieldInsnNode) store.get(2)).owner.equals(set.owner) && ((FieldInsnNode) store.get(2)).desc.equals("L" + SECTIONS + ";");
     }
 
     // Emit only executable instructions and exception regions. Fresh labels avoid mutating Mixin's ClassNode.
@@ -190,8 +172,7 @@ final class TerrainContract {
             }
         }
         for (var block : method.tryCatchBlocks) {
-            out.visitTryCatchBlock(labels.get(block.start).getLabel(), labels.get(block.end).getLabel(),
-                    labels.get(block.handler).getLabel(), block.type);
+            out.visitTryCatchBlock(labels.get(block.start).getLabel(), labels.get(block.end).getLabel(), labels.get(block.handler).getLabel(), block.type);
         }
         for (var op : method.instructions) {
             var normalized = edits.getOrDefault(op, op);
@@ -218,8 +199,7 @@ final class TerrainContract {
             var edits = new HashMap<AbstractInsnNode, AbstractInsnNode>();
             var ops = code(actual);
             for (int i = 0; i < ops.size(); i++) {
-                if (!(ops.get(i) instanceof MethodInsnNode call) || !call.owner.equals(node.name)
-                        || method(source, call.name, call.desc) != null) {
+                if (!(ops.get(i) instanceof MethodInsnNode call) || !call.owner.equals(node.name) || method(source, call.name, call.desc) != null) {
                     continue;
                 }
                 var handler = method(node, call.name, call.desc);
@@ -267,10 +247,7 @@ final class TerrainContract {
     private static boolean compilerExtension(ClassNode node, MethodNode method, List<MethodInsnNode> calls) {
         var ops = code(method);
         if (calls.size() == 1 && method.name.contains("$lambda$")) {
-            return ops.size() == 6 && matches(ops, 0, Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.ALOAD,
-                    Opcodes.INVOKEVIRTUAL, Opcodes.ARETURN) && invokes(calls.getFirst(), node.name, "getOrBeginLayer",
-                    "(Ljava/util/Map;Lnet/minecraft/client/renderer/SectionBufferBuilderPack;L" + LAYER + ";)L"
-                            + BUILDER.replace('.', '/') + ";");
+            return ops.size() == 6 && matches(ops, 0, Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.INVOKEVIRTUAL, Opcodes.ARETURN) && invokes(calls.getFirst(), node.name, "getOrBeginLayer", "(Ljava/util/Map;Lnet/minecraft/client/renderer/SectionBufferBuilderPack;L" + LAYER + ";)L" + BUILDER.replace('.', '/') + ";");
         }
         if (calls.size() != 2 || !method.tryCatchBlocks.isEmpty()) {
             return false;
@@ -279,20 +256,12 @@ final class TerrainContract {
         var last = calls.getLast();
         // A tessellator receives only a layer supplier, block data and the local rendering state.
         if (method.name.startsWith("handler$")) {
-            return ops.size() == 15 && matches(ops, 0, Opcodes.ALOAD, Opcodes.NEW, Opcodes.DUP, Opcodes.ALOAD,
-                    Opcodes.GETFIELD, Opcodes.ICONST_1, Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.ALOAD, Opcodes.ALOAD,
-                    Opcodes.ALOAD, Opcodes.INVOKEDYNAMIC, Opcodes.INVOKESPECIAL, Opcodes.INVOKEINTERFACE, Opcodes.RETURN)
-                    && first.owner.equals(((TypeInsnNode) ops.get(1)).desc) && first.name.equals("<init>")
-                    && invokes(last, LOCAL, "set", "(Ljava/lang/Object;)V");
+            return ops.size() == 15 && matches(ops, 0, Opcodes.ALOAD, Opcodes.NEW, Opcodes.DUP, Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.ICONST_1, Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.INVOKEDYNAMIC, Opcodes.INVOKESPECIAL, Opcodes.INVOKEINTERFACE, Opcodes.RETURN) && first.owner.equals(((TypeInsnNode) ops.get(1)).desc) && first.name.equals("<init>") && invokes(last, LOCAL, "set", "(Ljava/lang/Object;)V");
         }
-        return method.name.startsWith("redirect$") && ops.size() == 13
-                && matches(ops, 0, Opcodes.ALOAD, Opcodes.INVOKEINTERFACE, Opcodes.CHECKCAST,
-                        Opcodes.FLOAD, Opcodes.FLOAD, Opcodes.FLOAD, Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.ALOAD,
-                        Opcodes.ALOAD, Opcodes.LLOAD, Opcodes.INVOKEVIRTUAL, Opcodes.RETURN)
-                && invokes(first, LOCAL, "get", "()Ljava/lang/Object;")
-                && invokes(last, ((TypeInsnNode) ops.get(2)).desc, "tesselateBlock",
-                        "(FFFLnet/minecraft/client/renderer/block/BlockAndTintGetter;Lnet/minecraft/core/BlockPos;"
-                        + "Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/client/renderer/block/dispatch/BlockStateModel;J)V");
+        return method.name.startsWith("redirect$") && ops.size() == 13 && matches(ops, 0, Opcodes.ALOAD, Opcodes.INVOKEINTERFACE, Opcodes.CHECKCAST, Opcodes.FLOAD, Opcodes.FLOAD, Opcodes.FLOAD, Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.ALOAD, Opcodes.LLOAD, Opcodes.INVOKEVIRTUAL, Opcodes.RETURN) && invokes(first, LOCAL, "get", "()Ljava/lang/Object;") &&
+            invokes(last, ((TypeInsnNode) ops.get(2)).desc, "tesselateBlock",
+                "(FFFLnet/minecraft/client/renderer/block/BlockAndTintGetter;Lnet/minecraft/core/BlockPos;"
+                    + "Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/client/renderer/block/dispatch/BlockStateModel;J)V");
     }
 
     private static boolean tail(MethodNode method, List<MethodInsnNode> calls) {
@@ -301,21 +270,9 @@ final class TerrainContract {
             return false;
         }
         if (calls.size() == 2) {
-            return ops.size() == 8 && matches(ops, 0, Opcodes.LLOAD, Opcodes.LDC, Opcodes.LADD, Opcodes.ILOAD,
-                    Opcodes.INVOKESTATIC, Opcodes.I2B, Opcodes.INVOKESTATIC, Opcodes.RETURN)
-                    && Long.valueOf(4).equals(((LdcInsnNode) ops.get(1)).cst)
-                    && invokes(calls.getFirst(), "net/minecraft/util/ARGB", "alpha", "(I)I")
-                    && invokes(calls.getLast(), MEMORY, "memPutByte", "(JB)V");
+            return ops.size() == 8 && matches(ops, 0, Opcodes.LLOAD, Opcodes.LDC, Opcodes.LADD, Opcodes.ILOAD, Opcodes.INVOKESTATIC, Opcodes.I2B, Opcodes.INVOKESTATIC, Opcodes.RETURN) && Long.valueOf(4).equals(((LdcInsnNode) ops.get(1)).cst) && invokes(calls.getFirst(), "net/minecraft/util/ARGB", "alpha", "(I)I") && invokes(calls.getLast(), MEMORY, "memPutByte", "(JB)V");
         }
-        return calls.size() == 4 && ops.size() == 23 && matches(ops, 0, Opcodes.ALOAD, Opcodes.GETFIELD,
-                Opcodes.IFLE, Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.INVOKEVIRTUAL,
-                Opcodes.IMUL, Opcodes.ISTORE, Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.ILOAD, Opcodes.INVOKEVIRTUAL,
-                Opcodes.LSTORE, Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.INVOKESTATIC, Opcodes.LLOAD, Opcodes.ILOAD,
-                Opcodes.I2L, Opcodes.INVOKESTATIC, Opcodes.RETURN)
-                && invokes(calls.get(0), LAYER, "vertexBufferBakedFaceSize", "()I")
-                && invokes(calls.get(1), BUFFER, "reserve", "(I)J")
-                && invokes(calls.get(2), MEMORY, "memAddress", "(Ljava/nio/ByteBuffer;)J")
-                && invokes(calls.get(3), MEMORY, "memCopy", "(JJJ)V");
+        return calls.size() == 4 && ops.size() == 23 && matches(ops, 0, Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.IFLE, Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.INVOKEVIRTUAL, Opcodes.IMUL, Opcodes.ISTORE, Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.ILOAD, Opcodes.INVOKEVIRTUAL, Opcodes.LSTORE, Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.INVOKESTATIC, Opcodes.LLOAD, Opcodes.ILOAD, Opcodes.I2L, Opcodes.INVOKESTATIC, Opcodes.RETURN) && invokes(calls.get(0), LAYER, "vertexBufferBakedFaceSize", "()I") && invokes(calls.get(1), BUFFER, "reserve", "(I)J") && invokes(calls.get(2), MEMORY, "memAddress", "(Ljava/nio/ByteBuffer;)J") && invokes(calls.get(3), MEMORY, "memCopy", "(JJJ)V");
     }
 
     static void verifyBuilder(ClassNode source, ClassNode node, boolean compiler, Consumer<String> veto) {
@@ -334,10 +291,7 @@ final class TerrainContract {
                 if (op instanceof MethodInsnNode call) {
                     calls.add(call);
                 }
-                if (extension && op instanceof FieldInsnNode field && (op.getOpcode() == Opcodes.PUTSTATIC
-                        || op.getOpcode() == Opcodes.PUTFIELD && (!field.owner.equals(node.name)
-                        || source.fields.stream().anyMatch(f -> f.name.equals(field.name) && !f.name.equals("vertices")
-                        && !f.name.equals("bakedQuadCount"))))) {
+                if (extension && op instanceof FieldInsnNode field && (op.getOpcode() == Opcodes.PUTSTATIC || op.getOpcode() == Opcodes.PUTFIELD && (!field.owner.equals(node.name) || source.fields.stream().anyMatch(f -> f.name.equals(field.name) && !f.name.equals("vertices") && !f.name.equals("bakedQuadCount"))))) {
                     veto.accept(node.name + "." + method.name + " writes " + field.name);
                 }
             }
@@ -356,18 +310,14 @@ final class TerrainContract {
                         }
                     }
                 }
-                if (reserve <= 0 || init != reserve + 1 || !invokes(calls.get(reserve - 1), LAYER, "vertexBufferFaceSize", "()I")
-                        || calls.stream().filter(c -> invokes(c, BUFFER, "reserve", "(I)J")).count() != 1) {
+                if (reserve <= 0 || init != reserve + 1 || !invokes(calls.get(reserve - 1), LAYER, "vertexBufferFaceSize", "()I") || calls.stream().filter(c -> invokes(c, BUFFER, "reserve", "(I)J")).count() != 1) {
                     veto.accept(node.name + ".addQuad untracked face writer " + method.desc);
                 }
             }
             if (!extension) {
                 continue;
             }
-            boolean compatible = compiler ? compilerExtension(node, method, calls)
-                    : method.name.startsWith("handler$") ? tail(method, calls)
-                    : Set.of("addQuad", "getOrRegisterBakedQuad", "ensureBakedQuadDataCapacity", "nextBakedQuadIndex").contains(method.name)
-                    && (method.name.equals("getOrRegisterBakedQuad") || method(source, method.name, method.desc) == null);
+            boolean compatible = compiler ? compilerExtension(node, method, calls) : method.name.startsWith("handler$") ? tail(method, calls) : Set.of("addQuad", "getOrRegisterBakedQuad", "ensureBakedQuadDataCapacity", "nextBakedQuadIndex").contains(method.name) && (method.name.equals("getOrRegisterBakedQuad") || method(source, method.name, method.desc) == null);
             if (!compatible) {
                 veto.accept(node.name + " modified by " + method.name);
             }

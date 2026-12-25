@@ -245,7 +245,7 @@ bool ModernWorldPipeline::Configure(std::string_view json) {
 }
 
 TranslucencyRequirements ModernWorldPipeline::Translucency() const noexcept {
-    return {TransparencyModel::VanillaOrdered, true, false};
+    return {TransparencyModel::VanillaOrdered};
 }
 
 CanvasMode ModernWorldPipeline::Mode() const noexcept {

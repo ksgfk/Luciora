@@ -1,18 +1,15 @@
 package dev.luciora.client.world;
 
+import dev.luciora.client.SceneResources;
 import java.util.IdentityHashMap;
 import java.util.List;
-
-import dev.luciora.client.SceneResources;
 import net.minecraft.client.model.geom.ModelPart;
 
 /** Static topology belongs to one model set. IDs never alias a retired part. */
 final class RigidMeshes {
-    record Mesh(int id, int quads, float[] local) {
-    }
+    record Mesh(int id, int quads, float[] local) {}
 
-    record Geometry(Mesh mesh, float[] vertices) {
-    }
+    record Geometry(Mesh mesh, float[] vertices) {}
 
     private final IdentityHashMap<ModelPart, Mesh> meshes = new IdentityHashMap<>();
     private int sequence;
@@ -53,8 +50,7 @@ final class RigidMeshes {
         for (var cube : cubes) {
             for (var polygon : cube.polygons) {
                 var normal = polygon.normal();
-                if (polygon.vertices().length != 4 || !normal.isFinite()
-                        || normal.x() == 0 && normal.y() == 0 && normal.z() == 0) {
+                if (polygon.vertices().length != 4 || !normal.isFinite() || normal.x() == 0 && normal.y() == 0 && normal.z() == 0) {
                     return null;
                 }
                 for (var v : polygon.vertices()) {

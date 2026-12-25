@@ -1,5 +1,14 @@
 package dev.luciora.harness.mixin;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.Strictness;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 
@@ -9,7 +18,27 @@ import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 public final class TerrainPlugin implements IMixinConfigPlugin {
+    private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
     private final boolean sodium = FabricLoader.getInstance().isModLoaded("sodium");
+    private final boolean nativeRhiBackend = isNativeRhiBackend();
+
+    private static boolean isNativeRhiBackend() {
+        String backend = System.getProperty("luciora.rhi");
+        if (backend == null) {
+            Path config = FabricLoader.getInstance().getConfigDir().resolve("luciora.json");
+            if (Files.isRegularFile(config)) {
+                try (var reader = Files.newBufferedReader(config)) {
+                    JsonObject root = JSON.fromJson(reader, JsonObject.class);
+                    if (root != null && root.has("backend") && root.get("backend").isJsonPrimitive() && root.getAsJsonPrimitive("backend").isString()) {
+                        backend = root.get("backend").getAsString();
+                    }
+                } catch (IOException | JsonParseException ignored) {
+                    return false;
+                }
+            }
+        }
+        return "d3d12".equals(backend) || "vulkan".equals(backend);
+    }
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
@@ -22,21 +51,17 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
             return conflict.equals("level-hook");
         }
         boolean scene = Boolean.getBoolean("luciora.harness.scene");
-        if ((name.equals("SodiumBenchmarkTerrainMixin") || name.equals("SodiumBenchmarkIndirectMixin"))
-                && (!Boolean.getBoolean("luciora.harness.timings") || System.getProperty("luciora.rhi") == null)) {
+        if ((name.equals("SodiumBenchmarkTerrainMixin") || name.equals("SodiumBenchmarkIndirectMixin")) && (!Boolean.getBoolean("luciora.harness.timings") || !nativeRhiBackend)) {
             return false;
         }
-        if ((name.equals("ModelBenchmarkMixin") || name.equals("EntityBenchmarkMixin"))
-                && !Boolean.getBoolean("luciora.harness.timings")) {
+        if ((name.equals("ModelBenchmarkMixin") || name.equals("EntityBenchmarkMixin")) && !Boolean.getBoolean("luciora.harness.timings")) {
             return false;
         }
-        if (Boolean.getBoolean("luciora.harness.exclusive") && (name.equals("SectionAuditMixin")
-                || name.equals("VanillaBenchmarkUploadMixin") || name.equals("VanillaBenchmarkResidentMixin"))) {
+        if (Boolean.getBoolean("luciora.harness.exclusive") && (name.equals("SectionAuditMixin") || name.equals("VanillaBenchmarkUploadMixin") || name.equals("VanillaBenchmarkResidentMixin"))) {
             return false;
         }
         if (name.contains("Benchmark")) {
-            return !scene && System.getProperty("luciora.harness.benchmark") != null
-                    && (!name.startsWith("Sodium") || sodium) && (!name.startsWith("Vanilla") || !sodium);
+            return !scene && System.getProperty("luciora.harness.benchmark") != null && (!name.startsWith("Sodium") || sodium) && (!name.startsWith("Vanilla") || !sodium);
         }
         if (!scene) {
             return false;

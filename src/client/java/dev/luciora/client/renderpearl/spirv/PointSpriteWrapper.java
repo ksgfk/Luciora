@@ -172,10 +172,7 @@ final class PointSpriteWrapper {
             if (m.decoration(id, -1, SpvDecorationLocation, -1) < 0)
                 continue;
             String name = m.name(id);
-            var a = attributes.stream()
-                        .filter(attr -> attr.name().equals(name))
-                        .findFirst()
-                        .orElseThrow(() -> SpirvModule.invalid("missing vertex attribute " + name));
+            var a = attributes.stream().filter(attr -> attr.name().equals(name)).findFirst().orElseThrow(() -> SpirvModule.invalid("missing vertex attribute " + name));
             int type = m.pointee(id);
             if (a.slot() < 0 || a.slot() >= 16 || a.components() < (m.def(type).op() == SpvOpTypeVector ? m.def(type).get(2) : 1))
                 throw SpirvModule.invalid("invalid point vertex layout");
@@ -188,8 +185,7 @@ final class PointSpriteWrapper {
     }
     void after(int coord) {
         int right = op(SpvOpLogicalAnd, e.bool, op(SpvOpUGreaterThanEqual, e.bool, corner, u(1)), op(SpvOpULessThanEqual, e.bool, corner, u(3)));
-        int bottom =
-            op(SpvOpLogicalAnd, e.bool, op(SpvOpUGreaterThanEqual, e.bool, corner, u(2)), op(SpvOpULessThanEqual, e.bool, corner, u(4)));
+        int bottom = op(SpvOpLogicalAnd, e.bool, op(SpvOpUGreaterThanEqual, e.bool, corner, u(2)), op(SpvOpULessThanEqual, e.bool, corner, u(4)));
         if (coord != 0) {
             int x = op(SpvOpSelect, e.fp, right, e.f(1), e.f(0));
             int y = op(SpvOpSelect, e.fp, bottom, e.f(1), e.f(0));
@@ -202,8 +198,7 @@ final class PointSpriteWrapper {
         for (int i = 0; i < 2; i++) {
             int sign = op(SpvOpSelect, e.fp, i == 0 ? right : bottom, e.f(1), e.f(-1));
             int delta = op(SpvOpFMul, e.fp, op(SpvOpFMul, e.fp, sign, size), op(SpvOpBitcast, e.fp, e.param(2 + i)));
-            int shifted = op(SpvOpFAdd, e.fp, op(SpvOpCompositeExtract, e.fp, clip, i),
-                             op(SpvOpFMul, e.fp, delta, op(SpvOpCompositeExtract, e.fp, clip, 3)));
+            int shifted = op(SpvOpFAdd, e.fp, op(SpvOpCompositeExtract, e.fp, clip, i), op(SpvOpFMul, e.fp, delta, op(SpvOpCompositeExtract, e.fp, clip, 3)));
             clip = op(SpvOpCompositeInsert, m.pointee(position), shifted, clip, i);
         }
         e.store(position, clip);

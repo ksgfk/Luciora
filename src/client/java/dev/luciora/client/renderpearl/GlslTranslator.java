@@ -5,13 +5,11 @@ import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
-import dev.luciora.client.rhi.NativeEnvironment;
-import dev.luciora.client.rhi.NativeProgram;
-import dev.luciora.client.rhi.ProgramInterface;
 import dev.luciora.client.renderpearl.ShaderVariantRoutes.Uniform;
 import dev.luciora.client.renderpearl.spirv.SpirvPipelineTransformer;
+import dev.luciora.client.rhi.NativeEnvironment;
+import dev.luciora.client.rhi.NativeProgram;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -20,33 +18,19 @@ import org.lwjgl.util.shaderc.Shaderc;
 final class GlslTranslator {
     static final String MODE = "luciora:immediate";
     static final String COMPAT_MODE = "luciora:vanilla_compat";
-    static final long RESIDENT_MASK = 1;
+    static final long INSTANCED_MASK = 1;
     static final String VARIANT = "Default";
-    static final String LOGICAL_DRAW = "LcTerrainDraw";
-    record Interface(Map<Integer, String> attributes, Map<String, Uniform> uniforms, boolean vertexBase, boolean instanceBase, int pushBytes, boolean resident, Map<Integer, String> residentAttributes, Map<String, Uniform> residentUniforms) {
+    record Interface(Map<Integer, String> attributes, Map<String, Uniform> uniforms, int pushBytes, boolean instanced, Map<Integer, String> instancedAttributes, Map<String, Uniform> instancedUniforms) {
         LucioraPrograms.Program program(String shader, NativeProgram pack, NativeEnvironment.Backend backend, String mode, long mask) {
             var iface = pack.shaderInterface(shader, mode, mask, VARIANT, backend);
-            var names = attributes;
-            var resources = uniforms;
-            if (mask == RESIDENT_MASK && COMPAT_MODE.equals(mode)) {
-                names = residentAttributes;
-                resources = residentUniforms;
-                var bindings = iface.bindings().stream().filter(b -> !b.name().equals("LcTerrainParams") && !b.name().equals("LcOriginalQuads") && !b.name().equals("LcPackedTerrain")).toList();
-                iface = new ProgramInterface(iface.stages(), iface.vertices(), bindings, iface.constants(), iface.d3d12DrawBases());
-                if (vertexBase || instanceBase) {
-                    names = new HashMap<>(names);
-                    if (names.put(6, LOGICAL_DRAW) != null)
-                        throw new IllegalArgumentException("Unexpected multidraw vertex location 6");
-                }
-            }
-            var routes = ShaderVariantRoutes.resolve(iface, names, resources);
+            boolean companion = mask == INSTANCED_MASK && COMPAT_MODE.equals(mode);
+            var routes = ShaderVariantRoutes.resolve(iface, companion ? instancedAttributes : attributes, companion ? instancedUniforms : uniforms);
             if (routes.pushBytes() > 0 && (pushBytes <= 0 || pushBytes > routes.pushBytes()))
                 throw new IllegalArgumentException("Incompatible GLSL push constant size");
-            return new LucioraPrograms.Program(VARIANT, routes.inputs(), routes.resources(), routes.pushBytes() == 0 ? 0 : pushBytes, null,
-                                               new LucioraPrograms.MaterialPass(shader, mode, mask));
+            return new LucioraPrograms.Program(VARIANT, routes.inputs(), routes.resources(), routes.pushBytes() == 0 ? 0 : pushBytes, new LucioraPrograms.MaterialPass(shader, mode, mask));
         }
     }
-    record Result(SpirvPipelineTransformer.Program ordinary, SpirvPipelineTransformer.Program resident, Interface hints) {}
+    record Result(SpirvPipelineTransformer.Program ordinary, SpirvPipelineTransformer.Program companion, Interface hints) {}
 
     static List<SpirvPipelineTransformer.Attribute> pointLayout(RenderPipeline pipeline) {
         var result = new ArrayList<SpirvPipelineTransformer.Attribute>();
@@ -59,10 +43,7 @@ final class GlslTranslator {
                 var gpu = element.format();
                 String component = gpu.componentType().name();
                 int separator = component.lastIndexOf('_');
-                result.add(new SpirvPipelineTransformer.Attribute(element.name(), slot, format.getVertexSize(), format.getStepRate() != 0,
-                                                                  element.offset(),
-                                                                  separator < 0 ? component : component.substring(0, separator),
-                                                                  gpu.blockSize() * 8 / gpu.componentCount(), gpu.componentCount()));
+                result.add(new SpirvPipelineTransformer.Attribute(element.name(), slot, format.getVertexSize(), format.getStepRate() != 0, element.offset(), separator < 0 ? component : component.substring(0, separator), gpu.blockSize() * 8 / gpu.componentCount(), gpu.componentCount()));
             }
         }
         return List.copyOf(result);
@@ -78,18 +59,13 @@ final class GlslTranslator {
                 texels.put(u.name(), u.gpuFormat().name());
         boolean points = pipeline.getPrimitiveTopology() == PrimitiveTopology.POINTS;
         var layout = points ? pointLayout(pipeline) : List.<SpirvPipelineTransformer.Attribute>of();
-        boolean vanillaTerrain = zeroBase && pipeline.getShaders().get(ShaderType.VERTEX).toString().equals("minecraft:core/terrain")
-                && pipeline.getLocation().getNamespace().equals("minecraft");
-        var main = SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, false, vanillaTerrain);
+        boolean vanillaTerrain = zeroBase && pipeline.getShaders().get(ShaderType.VERTEX).toString().equals("minecraft:core/terrain") && pipeline.getLocation().getNamespace().equals("minecraft");
+        var main = SpirvPipelineTransformer.transform(vs, fs, texels, layout, points, vanillaTerrain);
         var mode = trusted ? InstanceShader.mode(pipeline) : null;
         String adapted = mode == null ? null : InstanceShader.adapt(inputs.vertex(), mode);
-        boolean resident = adapted != null;
-        var companion = adapted != null ? SpirvPipelineTransformer.transform(compile(adapted, "instances", true),
-                fs, texels, layout, false, false, false) : null;
-        return new Result(main, companion,
-            new Interface(new TreeMap<>(main.attributes()), uniforms(main, indices), resident && companion.vertexIndex(),
-                          resident && companion.instanceIndex(), main.pushBytes(), resident,
-                          resident ? new TreeMap<>(companion.attributes()) : Map.of(), resident ? uniforms(companion, indices) : Map.of()));
+        boolean instanced = adapted != null;
+        var companion = adapted != null ? SpirvPipelineTransformer.transform(compile(adapted, "instances", true), fs, texels, layout, false, false) : null;
+        return new Result(main, companion, new Interface(new TreeMap<>(main.attributes()), uniforms(main, indices), main.pushBytes(), instanced, instanced ? new TreeMap<>(companion.attributes()) : Map.of(), instanced ? uniforms(companion, indices) : Map.of()));
     }
 
     private static Map<String, Uniform> uniforms(SpirvPipelineTransformer.Program program, Map<String, Integer> indices) {
@@ -106,8 +82,7 @@ final class GlslTranslator {
             Shaderc.shaderc_compile_options_set_auto_bind_uniforms(options, true);
             Shaderc.shaderc_compile_options_set_generate_debug_info(options);
             Shaderc.shaderc_compile_options_set_optimization_level(options, Shaderc.shaderc_optimization_level_performance);
-            result = Shaderc.shaderc_compile_into_spv(compiler, text, vertex ? Shaderc.shaderc_vertex_shader : Shaderc.shaderc_fragment_shader,
-                                                      name, "main", options);
+            result = Shaderc.shaderc_compile_into_spv(compiler, text, vertex ? Shaderc.shaderc_vertex_shader : Shaderc.shaderc_fragment_shader, name, "main", options);
             var buffer = GlslInputs.resultBytes(result);
             var bytes = new byte[buffer.remaining()];
             buffer.get(bytes);

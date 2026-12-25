@@ -1,18 +1,29 @@
 package dev.luciora.client.rhi;
 
-import dev.luciora.bridge.NativePlatform;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import java.nio.charset.StandardCharsets;
-import java.util.List;
-import java.util.ArrayList;
+import dev.luciora.bridge.NativePlatform;
 
-public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, String radrayCommit,
-                             boolean radrayDirty, String configuration, String platform,
-                             String toolchain, String crt, FileEntry library, String luisaCommit, List<FileEntry> companions) {
-    public static final int ABI_VERSION = 79;
-    public record FileEntry(String path, long size, String sha256) {}
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, String radrayCommit, boolean radrayDirty,
+                             String configuration, String platform, String toolchain, String crt, FileEntry library,
+                             String luisaCommit, List<FileEntry> companions) {
+    public static final int ABI_VERSION = 80;
+    public static final int ABI_INFO_SIZE = 248;
+    private static final Set<String> RUNTIME_FIELDS = Set.of("schemaVersion", "platform", "abiVersion", "abiInfoSize", "buildId", "radrayCommit", "luisaCommit", "radrayDirty", "configuration", "crt", "profilerEnabled", "toolchain", "files", "companions");
+
+    public record FileEntry(String path, long size, String sha256) {
+        dev.luciora.bridge.NativeManifest.Entry toBridgeEntry() {
+            return new dev.luciora.bridge.NativeManifest.Entry(path, size, sha256);
+        }
+
+        static FileEntry fromBridgeEntry(dev.luciora.bridge.NativeManifest.Entry entry) {
+            return new FileEntry(entry.path(), entry.size(), entry.sha256());
+        }
+    }
 
     List<FileEntry> payloadFiles() {
         var files = new ArrayList<>(companions);
@@ -20,44 +31,46 @@ public record NativeManifest(int abiVersion, int abiInfoSize, String buildId, St
         return List.copyOf(files);
     }
 
-    public static NativeManifest parse(byte[] bytes) {
-        JsonObject object = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
-        if (object.get("schemaVersion").getAsInt() != 3 || object.get("abiVersion").getAsInt() != ABI_VERSION || object.get("abiInfoSize").getAsInt() != 248) {
-            throw new IllegalArgumentException("Unsupported Luciora native manifest schema, ABI or CRT");
+    List<dev.luciora.bridge.NativeManifest.Entry> bridgePayloadFiles() {
+        var files = new ArrayList<dev.luciora.bridge.NativeManifest.Entry>(companions.size() + 1);
+        for (var entry : companions) {
+            files.add(entry.toBridgeEntry());
         }
-        String platform = object.get("platform").getAsString();
-        NativePlatform target = NativePlatform.fromId(platform);
-        String configuration = object.get("configuration").getAsString();
-        String crt = object.get("crt").getAsString();
-        String buildId = object.get("buildId").getAsString();
-        String commit = object.get("radrayCommit").getAsString();
-        String toolchain = object.get("toolchain").getAsString();
-        if (!target.validCrt(configuration, crt) || !buildId.matches("[0-9a-f]{64}") || !commit.matches("[0-9a-f]{40}") || toolchain.isBlank() || !object.get("radrayDirty").getAsJsonPrimitive().isBoolean()) {
-            throw new IllegalArgumentException("Invalid Luciora native build identity");
-        }
-        String luisa = object.get("luisaCommit").getAsString();
-        if (!luisa.matches("[0-9a-f]{40}"))
-            throw new IllegalArgumentException("Invalid Luisa compiler revision");
-        var names = target.compilerLibraries();
-        var companions = new ArrayList<FileEntry>();
-        for (int i = 0; i < names.size(); i++)
-            companions.add(readFile(object, "companions", i, names.size(), names.get(i)));
-        return new NativeManifest(ABI_VERSION, 248, buildId, commit, object.get("radrayDirty").getAsBoolean(),
-                                  configuration, platform, toolchain, crt,
-                                  readFile(object, "files", 0, 1, target.runtimeLibrary()),
-                                  luisa, List.copyOf(companions));
+        files.add(library.toBridgeEntry());
+        return List.copyOf(files);
     }
 
-    private static FileEntry readFile(JsonObject object, String listName, int index, int count, String expectedName) {
-        JsonArray files = object.getAsJsonArray(listName);
-        if (files == null || files.size() != count)
-            throw new IllegalArgumentException("Unsupported native payload list: " + listName);
-        JsonObject file = files.get(index).getAsJsonObject();
-        FileEntry library = new FileEntry(file.get("path").getAsString(), file.get("size").getAsLong(),
-                                          file.get("sha256").getAsString());
-        if (!library.path().equals(expectedName) || library.size() <= 0 || library.size() > 1024L * 1024 * 1024 || !library.sha256().matches("[0-9a-f]{64}")) {
-            throw new IllegalArgumentException("Invalid Luciora native library entry");
+    public static NativeManifest parse(byte[] bytes) {
+        return parse(dev.luciora.bridge.NativeManifest.parseObject(bytes));
+    }
+
+    static NativeManifest parse(JsonObject object) {
+        dev.luciora.bridge.NativeManifest.requireAllowedKeys(object, RUNTIME_FIELDS);
+        dev.luciora.bridge.NativeManifest.require(dev.luciora.bridge.NativeManifest.requireNumber(object, "schemaVersion") == 3 && dev.luciora.bridge.NativeManifest.requireNumber(object, "abiVersion") == ABI_VERSION && dev.luciora.bridge.NativeManifest.requireNumber(object, "abiInfoSize") == ABI_INFO_SIZE, "runtime schema or ABI");
+        String platform = dev.luciora.bridge.NativeManifest.requireString(object, "platform");
+        NativePlatform target = NativePlatform.fromId(platform);
+        String configuration = dev.luciora.bridge.NativeManifest.requireString(object, "configuration");
+        String crt = dev.luciora.bridge.NativeManifest.requireString(object, "crt");
+        String buildId = dev.luciora.bridge.NativeManifest.requireHash(dev.luciora.bridge.NativeManifest.requireString(object, "buildId"), "buildId");
+        String commit = dev.luciora.bridge.NativeManifest.requireCommit(dev.luciora.bridge.NativeManifest.requireString(object, "radrayCommit"), "radrayCommit");
+        String luisa = dev.luciora.bridge.NativeManifest.requireCommit(dev.luciora.bridge.NativeManifest.requireString(object, "luisaCommit"), "luisaCommit");
+        String toolchain = dev.luciora.bridge.NativeManifest.requireString(object, "toolchain");
+        boolean dirty = dev.luciora.bridge.NativeManifest.requireBoolean(object, "radrayDirty");
+        dev.luciora.bridge.NativeManifest.requireBoolean(object, "profilerEnabled");
+        dev.luciora.bridge.NativeManifest.require(target.validCrt(configuration, crt) && !toolchain.isBlank(), "runtime build identity");
+
+        Set<String> seen = new HashSet<>();
+        var files = dev.luciora.bridge.NativeManifest.parseEntries(object, "files", seen);
+        var rawCompanions = dev.luciora.bridge.NativeManifest.parseEntries(object, "companions", seen);
+        dev.luciora.bridge.NativeManifest.require(files.size() == 1 && files.getFirst().path().equals(target.runtimeLibrary()), "runtime library");
+        var expectedNames = target.compilerLibraries();
+        dev.luciora.bridge.NativeManifest.require(rawCompanions.size() == expectedNames.size(), "runtime companions");
+        var companions = new ArrayList<FileEntry>(rawCompanions.size());
+        for (int i = 0; i < expectedNames.size(); i++) {
+            var entry = rawCompanions.get(i);
+            dev.luciora.bridge.NativeManifest.require(entry.path().equals(expectedNames.get(i)), "runtime companion " + i);
+            companions.add(FileEntry.fromBridgeEntry(entry));
         }
-        return library;
+        return new NativeManifest(ABI_VERSION, ABI_INFO_SIZE, buildId, commit, dirty, configuration, platform, toolchain, crt, FileEntry.fromBridgeEntry(files.getFirst()), luisa, List.copyOf(companions));
     }
 }

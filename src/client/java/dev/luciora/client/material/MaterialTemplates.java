@@ -1,5 +1,11 @@
 package dev.luciora.client.material;
 
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import dev.luciora.client.material.MaterialRules.Kind;
+import dev.luciora.diagnostics.SurfaceMaterial;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,11 +17,6 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
 
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
-import dev.luciora.client.material.MaterialRules.Kind;
-import dev.luciora.diagnostics.SurfaceMaterial;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
@@ -24,7 +25,9 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
 
-/** Generate editable layer-four rules from registry defaults, independent of the active overrides. */
+/**
+ * Generate editable layer-four rules from registry defaults, independent of the active overrides.
+ */
 public final class MaterialTemplates {
     public record Export(Path relativePath, int rules) {
     }
@@ -40,8 +43,7 @@ public final class MaterialTemplates {
 
     public static Set<String> namespaces() {
         var names = new TreeSet<String>();
-        for (Registry<?> registry : List.of(BuiltInRegistries.BLOCK, BuiltInRegistries.FLUID,
-                BuiltInRegistries.ITEM, BuiltInRegistries.ENTITY_TYPE)) {
+        for (Registry<?> registry : List.of(BuiltInRegistries.BLOCK, BuiltInRegistries.FLUID, BuiltInRegistries.ITEM, BuiltInRegistries.ENTITY_TYPE)) {
             registry.keySet().forEach(id -> names.add(id.getNamespace()));
         }
         return names;
@@ -53,11 +55,9 @@ public final class MaterialTemplates {
         }
         JsonArray rules = new JsonArray();
         collect(rules, namespace, Kind.BLOCKS, BuiltInRegistries.BLOCK, MaterialTemplates::block);
-        collect(rules, namespace, Kind.FLUIDS, BuiltInRegistries.FLUID, fluid ->
-                new Recommendation(MaterialDefaults.fluid(fluid.defaultFluidState()), "fog=" + fluid.getFogType()));
+        collect(rules, namespace, Kind.FLUIDS, BuiltInRegistries.FLUID, fluid -> new Recommendation(MaterialDefaults.fluid(fluid.defaultFluidState()), "fog=" + fluid.getFogType()));
         collect(rules, namespace, Kind.ITEMS, BuiltInRegistries.ITEM, MaterialTemplates::item);
-        collect(rules, namespace, Kind.ENTITIES, BuiltInRegistries.ENTITY_TYPE, type ->
-                new Recommendation(SurfaceMaterial.DEFAULT, "category=" + type.getCategory().getName()));
+        collect(rules, namespace, Kind.ENTITIES, BuiltInRegistries.ENTITY_TYPE, type -> new Recommendation(SurfaceMaterial.DEFAULT, "category=" + type.getCategory().getName()));
         if (rules.isEmpty()) {
             throw new IllegalArgumentException("No exportable registry entries for " + namespace);
         }
@@ -85,15 +85,13 @@ public final class MaterialTemplates {
             return null;
         }
         // Component data is only bound after the initial registry bootstrap.
-        String hint = BuiltInRegistries.ITEM.wrapAsHolder(item).areComponentsBound()
-                ? "max_stack=" + item.getDefaultMaxStackSize() : "non-block item";
+        String hint = BuiltInRegistries.ITEM.wrapAsHolder(item).areComponentsBound() ? "max_stack=" + item.getDefaultMaxStackSize() : "non-block item";
         return new Recommendation(SurfaceMaterial.DEFAULT, hint);
     }
 
     private static Recommendation block(Block block) {
         var state = block.defaultBlockState();
-        boolean dynamic = block.getStateDefinition().getPossibleStates().stream()
-                .anyMatch(other -> other.getLightEmission() != state.getLightEmission());
+        boolean dynamic = block.getStateDefinition().getPossibleStates().stream().anyMatch(other -> other.getLightEmission() != state.getLightEmission());
         String sound = state.getSounds().map(key -> key.identifier().toString()).orElse("none");
         StringBuilder hint = new StringBuilder("sound=").append(sound).append(", light=").append(state.getLightEmission());
         if (dynamic) {
@@ -110,8 +108,7 @@ public final class MaterialTemplates {
         return new Recommendation(MaterialDefaults.block(state), hint.toString(), dynamic);
     }
 
-    private static <T> void collect(JsonArray rules, String namespace, Kind kind, Registry<T> registry,
-                                    Function<T, Recommendation> recommend) {
+    private static <T> void collect(JsonArray rules, String namespace, Kind kind, Registry<T> registry, Function<T, Recommendation> recommend) {
         var groups = new LinkedHashMap<Recommendation, JsonArray>();
         registry.keySet().stream().filter(id -> id.getNamespace().equals(namespace)).sorted().forEach(id -> {
             var recommendation = recommend.apply(registry.getValue(id));

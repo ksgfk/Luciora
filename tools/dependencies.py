@@ -9,7 +9,8 @@ import subprocess
 import sys
 import tempfile
 
-from host_platform import HOST, add_toolchain_option, compiler_console, file_lock, native_environment, run
+from host_platform import (HOST, add_toolchain_option, compiler_console, default_parallel,
+                           file_lock, local_property, native_environment, run)
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {'radray': 'RadRay', 'luisa': 'LuisaCompute'}
@@ -32,17 +33,8 @@ def load_lock(root):
 
 
 def local_source_dir(root, name):
-    property_key = LOCAL_SOURCE_KEYS[name]
-    properties = root / 'local.properties'
-    if properties.is_file():
-        for line in properties.read_text(encoding='utf-8-sig').splitlines():
-            stripped = line.strip()
-            if not stripped or stripped.startswith('#'):
-                continue
-            key, sep, value = line.partition('=')
-            if sep and key.strip() == property_key and value.strip():
-                return (root / value.strip()).resolve()
-    return None
+    value = local_property(root, LOCAL_SOURCE_KEYS[name])
+    return (root / value).resolve() if value else None
 
 
 def resolve_source_dir(root, name):
@@ -219,9 +211,9 @@ def main(argv=None):
         step.add_argument('--only', choices=SOURCES, help='Limit the operation to one dependency')
         step.add_argument('--profiler', action='store_true', help='Include profiler dependencies')
     build.add_argument('--config', choices=('Debug', 'Release'), required=True)
-    build.add_argument('--parallel', type=int, default=8)
+    build.add_argument('--parallel', type=int, default=default_parallel(ROOT))
     build.add_argument('--clean', action='store_true', help='Rebuild the selected RadRay third-party packages')
-    add_toolchain_option(build)
+    add_toolchain_option(build, ROOT)
     args = parser.parse_args(argv)
     if args.step == 'install' and args.parallel < 1:
         parser.error('--parallel must be positive')

@@ -1,10 +1,9 @@
 package dev.luciora.client.world;
 
-import java.util.Arrays;
-
 import dev.luciora.bridge.DrawWriter;
 import dev.luciora.bridge.DrawWriter.Slice;
 import dev.luciora.bridge.DrawWriter.Surface;
+import java.util.Arrays;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import org.joml.Matrix4f;
@@ -74,10 +73,8 @@ final class RigidBatch {
         }
     }
 
-    void append(int start, int end, long owner, ModelPart part, RigidMeshes.Mesh mesh, Matrix4fc matrix,
-                int color, int overlay, int light, TextureAtlasSprite sprite) {
-        if (start < 0 || start % 4 != 0 || end - start != mesh.quads() * 4L || !matrix.isFinite()
-                || size != 0 && start < ends[size - 1]) {
+    void append(int start, int end, long owner, ModelPart part, RigidMeshes.Mesh mesh, Matrix4fc matrix, int color, int overlay, int light, TextureAtlasSprite sprite) {
+        if (start < 0 || start % 4 != 0 || end - start != mesh.quads() * 4L || !matrix.isFinite() || size != 0 && start < ends[size - 1]) {
             return;
         }
         if (size == parts.length) {
@@ -125,8 +122,7 @@ final class RigidBatch {
                 if (mark < marks) {
                     limit = Math.min(limit, markStarts[mark + 1]);
                 }
-                writer.vertices(surface, reactions[mark] ? DrawPolicy.REACTIVE : fallback, vertex, index, stride,
-                        cursor, limit - cursor, materials[mark]);
+                writer.vertices(surface, reactions[mark] ? DrawPolicy.REACTIVE : fallback, vertex, index, stride, cursor, limit - cursor, materials[mark]);
                 cursor = limit;
                 packets++;
                 continue;
@@ -148,12 +144,10 @@ final class RigidBatch {
                 } else {
                     Bounds.include(batch, bounds);
                 }
-                writer.rigid(meshes[i].id(), materials[mark], colors[i], overlays[i], lights[i], previous != null,
-                        pose, previous == null ? pose : previous, bounds, uvs, i * 4);
+                writer.rigid(meshes[i].id(), materials[mark], colors[i], overlays[i], lights[i], previous != null, pose, previous == null ? pose : previous, bounds, uvs, i * 4);
                 cursor = ends[i++];
             } while (i < size && starts[i] == cursor);
-            writer.instances(surface, reactive ? DrawPolicy.REACTIVE : stable ? DrawPolicy.STABLE : fallback, index, stride,
-                    starts[begin], DrawWriter.RIGID_INSTANCES, i - begin, batch);
+            writer.instances(surface, reactive ? DrawPolicy.REACTIVE : stable ? DrawPolicy.STABLE : fallback, index, stride, starts[begin], DrawWriter.RIGID_INSTANCES, i - begin, batch);
             packets++;
         }
         return packets;

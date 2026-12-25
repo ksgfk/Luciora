@@ -59,8 +59,7 @@ final class RawBlockLoadLowerer {
         return stride(m.decoration(type, member, kind, -1));
     }
     private Layout layout(int type, int member) {
-        return new Layout(stride(m.decoration(type, member, SpvDecorationMatrixStride, 0)),
-                          m.decoration(type, member, SpvDecorationRowMajor, 0) != 0, 1);
+        return new Layout(stride(m.decoration(type, member, SpvDecorationMatrixStride, 0)), m.decoration(type, member, SpvDecorationRowMajor, 0) != 0, 1);
     }
     private int size(int type, Layout layout) {
         var t = m.def(type);
@@ -181,16 +180,12 @@ final class RawBlockLoadLowerer {
                 default -> throw SpirvModule.invalid("unexpected indexed block type");
             };
             var idx = m.def(subscript);
-            int unsigned = idx.op() == SpvOpConstant ? m.u32(idx.get(2))
-                           : idx.get(0) == m.uint()  ? subscript
-                                                     : m.emit(body, SpvOpBitcast, m.uint(), subscript);
+            int unsigned = idx.op() == SpvOpConstant ? m.u32(idx.get(2)) : idx.get(0) == m.uint() ? subscript : m.emit(body, SpvOpBitcast, m.uint(), subscript);
             delta = calc(SpvOpIMul, unsigned, step);
         }
         var d = m.def(delta);
         var b = m.def(base.word);
-        int word = d.op() == SpvOpConstant   ? calc(SpvOpIAdd, base.word, d.get(2))
-                   : b.op() == SpvOpConstant ? calc(SpvOpIAdd, delta, b.get(2))
-                                             : m.emit(body, SpvOpIAdd, m.uint(), base.word, delta);
+        int word = d.op() == SpvOpConstant ? calc(SpvOpIAdd, base.word, d.get(2)) : b.op() == SpvOpConstant ? calc(SpvOpIAdd, delta, b.get(2)) : m.emit(body, SpvOpIAdd, m.uint(), base.word, delta);
         return new Address(base.block, base.storage, type, word, next);
     }
     private int load(Address addr) {

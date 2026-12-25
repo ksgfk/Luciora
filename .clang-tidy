@@ -107,8 +107,8 @@ Checks: >
   readability-uniqueptr-delete-release
 
 WarningsAsErrors: ''
-HeaderFilterRegex: '(native|rhi)[/\\](include|src|tests|tools)[/\\].*\.(h|hpp)$'
-ExcludeHeaderFilterRegex: '(^|[/\\])bridge\.h$'
+HeaderFilterRegex: '(native|rhi)[/\\](include|src|tests)[/\\].*\.h$'
+ExcludeHeaderFilterRegex: '(^|[/\\])(bridge|gpu)\.h$'
 FormatStyle: file
 
 CheckOptions:

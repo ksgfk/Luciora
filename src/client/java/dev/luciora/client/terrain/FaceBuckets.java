@@ -7,7 +7,9 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
 
-/** Matches terrain.vsh. Only the face prefix is mutable after the builder has finished. */
+/**
+ * Matches terrain.vsh. Only the face prefix is mutable after the builder has finished.
+ */
 public final class FaceBuckets {
     private static final int HEADER = 32;
     private static final int BAKED = 128;
@@ -17,7 +19,9 @@ public final class FaceBuckets {
     private FaceBuckets() {
     }
 
-    /** The builder owns a freshly reserved, writable 32-byte face at this address. */
+    /**
+     * The builder owns a freshly reserved, writable 32-byte face at this address.
+     */
     public static long initialize(long header) {
         return initialize(header, 0, 0xFFFF_FFFF);
     }
@@ -36,7 +40,9 @@ public final class FaceBuckets {
         return bounds;
     }
 
-    /** Returns seven (start, count) pairs. Translucent layers keep their original draw order. */
+    /**
+     * Returns seven (start, count) pairs. Translucent layers keep their original draw order.
+     */
     public static int[] analyze(ByteBuffer buffer, int faces, boolean solid, float[] bounds) {
         ByteBuffer data = buffer.slice().order(ByteOrder.nativeOrder());
         int dictionary = Math.multiplyExact(faces, HEADER);

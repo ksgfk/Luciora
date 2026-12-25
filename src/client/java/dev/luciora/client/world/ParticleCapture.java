@@ -1,10 +1,12 @@
 package dev.luciora.client.world;
 
-import java.util.Arrays;
-
 import dev.luciora.bridge.DrawWriter;
 
-/** Borrow layer storage until the corresponding draw. A layer may be appended in multiple submissions. */
+import java.util.Arrays;
+
+/**
+ * Borrow layer storage until the corresponding draw. A layer may be appended in multiple submissions.
+ */
 final class ParticleCapture {
     private float[][] data = new float[4][];
     private int[][] metadata = new int[4][];

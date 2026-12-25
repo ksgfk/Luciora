@@ -1,12 +1,14 @@
 package dev.luciora.client.terrain;
 
-import java.util.Arrays;
-import java.util.concurrent.ConcurrentLinkedQueue;
-
 import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.bridge.SceneFrameWriter.Atlases;
 
-/** IDs are local to one world. Only the render thread allocates, reuses or publishes them. */
+import java.util.Arrays;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
+/**
+ * IDs are local to one world. Only the render thread allocates, reuses or publishes them.
+ */
 public final class TerrainResidency {
     public static final TerrainResidency WORLD = new TerrainResidency();
 
@@ -35,7 +37,7 @@ public final class TerrainResidency {
 
     public void begin(SceneFrameWriter writer, long frame, int capacity, Atlases atlas, long lightmap) {
         owner = Thread.currentThread();
-        for (Release release; (release = pending.poll()) != null;) {
+        for (Release release; (release = pending.poll()) != null; ) {
             release(release.epoch(), release.id());
         }
         writer.begin(frame, epoch, capacity, atlas, lightmap, removed, removals);

@@ -1,14 +1,15 @@
 package dev.luciora.client.terrain;
 
-import java.util.List;
-
-import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection;
 import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
 import dev.luciora.client.SceneResources;
 import dev.luciora.client.mixin.terrain.RenderSectionAccessor;
+
+import java.util.List;
+
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection;
 
 public final class VanillaTerrainAdapter implements TerrainSource {
     private static final ChunkSectionLayer[] LAYERS = ChunkSectionLayer.values();
@@ -24,7 +25,9 @@ public final class VanillaTerrainAdapter implements TerrainSource {
         return scene == null ? renderer.visibleSections().size() : scene.capacity();
     }
 
-    /** Called under the dispatcher lock before either vanilla draw path. */
+    /**
+     * Called under the dispatcher lock before either vanilla draw path.
+     */
     @Override
     public void extract(LevelRenderer renderer, SceneFrameWriter writer) {
         var scene = GpuWorldScene.current();
@@ -73,8 +76,7 @@ public final class VanillaTerrainAdapter implements TerrainSource {
             }
             var info = resident.layer();
             var slice = resident.slice();
-            writer.layer(layer.ordinal(), resident.vertexId(), slice.vertexBufferOffset(), info.bytes(),
-                    resident.indexId(), slice.indexBufferOffset(), resident.indexBytes(), info.faces(), resident.indices(), info.ranges());
+            writer.layer(layer.ordinal(), resident.vertexId(), slice.vertexBufferOffset(), info.bytes(), resident.indexId(), slice.indexBufferOffset(), resident.indexBytes(), info.faces(), resident.indices(), info.ranges());
         }
     }
 

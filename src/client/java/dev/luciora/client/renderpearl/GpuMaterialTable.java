@@ -1,15 +1,17 @@
 package dev.luciora.client.renderpearl;
 
-import java.lang.foreign.Arena;
-import java.util.List;
-
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import dev.luciora.bridge.NativeSceneSink;
 import dev.luciora.client.rhi.NativeBuffer;
 import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.diagnostics.SurfaceMaterial;
 
-/** Immutable device allocation. Tapes retain each version and the native buffer pool retires it by fence. */
+import java.lang.foreign.Arena;
+import java.util.List;
+
+/**
+ * Immutable device allocation. Tapes retain each version and the native buffer pool retires it by fence.
+ */
 final class GpuMaterialTable implements AutoCloseable {
     static final int STRIDE = 64;
     private NativeBuffer buffer;

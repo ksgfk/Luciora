@@ -4,6 +4,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 import com.mojang.renderpearl.api.commands.GpuQueryPool;
 import dev.luciora.client.rhi.NativeRenderer;
+
 import java.lang.foreign.Arena;
 import java.util.Arrays;
 import java.util.Objects;
@@ -24,31 +25,39 @@ public final class LucioraQueryPool implements GpuQueryPool {
         latest = new BatchSubmission[count];
         handle = renderer.createQueryPool(count);
     }
+
     long handle() {
         return handle;
     }
+
     @Override
     public int size() {
         return latest.length;
     }
+
     void validateWrite(NativeRenderer owner, int index) {
         if (closed || owner != renderer || index < 0 || index >= size())
             throw new IllegalStateException("Invalid timestamp query slot");
     }
+
     void retainRecording() {
         ++recordingReferences;
     }
+
     void releaseRecording() {
         if (--recordingReferences == 0 && closed)
             renderer.destroyQueryPool(handle);
     }
+
     void written(int index, BatchSubmission batch) {
         latest[index] = batch;
     }
+
     @Override
     public OptionalLong getValue(int index) {
         return getValues(index, 1)[0];
     }
+
     @Override
     public OptionalLong[] getValues(int index, int count) {
         if (closed)
@@ -77,6 +86,7 @@ public final class LucioraQueryPool implements GpuQueryPool {
             }
         return result;
     }
+
     @Override
     public void close() {
         if (closed)

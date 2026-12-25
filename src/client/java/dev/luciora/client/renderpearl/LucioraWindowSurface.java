@@ -143,8 +143,7 @@ final class LucioraWindowSurface implements GpuSurface, GpuSurfaceBackend {
     public void blitFromTexture(CommandEncoderBackend encoder, GpuTextureView view) {
         if (!acquired || blitted)
             throw new IllegalStateException("Window image is unavailable or already blitted");
-        if (encoder != device.encoder || view.isClosed() || !(view.texture() instanceof NativeTexture texture) ||
-            !texture.getFormat().hasColorAspect() || texture.getDepthOrLayers() != 1 || (texture.usage() & GpuTexture.USAGE_COPY_SRC) == 0)
+        if (encoder != device.encoder || view.isClosed() || !(view.texture() instanceof NativeTexture texture) || !texture.getFormat().hasColorAspect() || texture.getDepthOrLayers() != 1 || (texture.usage() & GpuTexture.USAGE_COPY_SRC) == 0)
             throw new IllegalArgumentException("Invalid surface blit source");
         device.encoder.tape().blitToSurface(texture, view.baseMipLevel(), state, this::onBlitEnqueued);
         blitted = true;
@@ -178,8 +177,7 @@ final class LucioraWindowSurface implements GpuSurface, GpuSurfaceBackend {
     void onWindowEvent(long handle, int type) {
         if (window.matchesWindow(handle) && (type == SDLEvents.SDL_EVENT_WINDOW_HDR_STATE_CHANGED || type == SDLEvents.SDL_EVENT_WINDOW_DISPLAY_CHANGED))
             displayChanged = true;
-        if (type == SDLEvents.SDL_EVENT_WINDOW_HIDDEN || type == SDLEvents.SDL_EVENT_WINDOW_SHOWN ||
-            type == SDLEvents.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
+        if (type == SDLEvents.SDL_EVENT_WINDOW_HIDDEN || type == SDLEvents.SDL_EVENT_WINDOW_SHOWN || type == SDLEvents.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
             windowModeChanging(handle);
     }
 

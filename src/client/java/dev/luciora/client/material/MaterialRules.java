@@ -1,5 +1,10 @@
 package dev.luciora.client.material;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import dev.luciora.diagnostics.LucioraDiagnostics;
+import dev.luciora.diagnostics.SurfaceMaterial;
+
 import java.io.IOException;
 import java.io.Reader;
 import java.nio.file.Files;
@@ -13,21 +18,17 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import dev.luciora.diagnostics.LucioraDiagnostics;
-import dev.luciora.diagnostics.SurfaceMaterial;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.PackResources;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
 
-/** Merge individual fields before applying them to a state-specific heuristic. */
+/**
+ * Merge individual fields before applying them to a state-specific heuristic.
+ */
 final class MaterialRules {
-    enum Kind {
-        BLOCKS, FLUIDS, ITEMS, ENTITIES, EQUIPMENT
-    }
+    enum Kind {BLOCKS, FLUIDS, ITEMS, ENTITIES, EQUIPMENT}
 
     private record Asset(Identifier name, Resource resource, int priority) {
     }
@@ -76,12 +77,11 @@ final class MaterialRules {
         Map<PackResources, Integer> order = new IdentityHashMap<>();
         resources.listPacks().forEachOrdered(pack -> order.put(pack, order.size()));
         List<Asset> files = new ArrayList<>();
-        resources.listResourceStacks("luciora/materials", id -> id.getPath().endsWith(".json"))
-                .forEach((name, stack) -> {
-                    for (Resource resource : stack) {
-                        files.add(new Asset(name, resource, order.getOrDefault(resource.source(), -1)));
-                    }
-                });
+        resources.listResourceStacks("luciora/materials", id -> id.getPath().endsWith(".json")).forEach((name, stack) -> {
+            for (Resource resource : stack) {
+                files.add(new Asset(name, resource, order.getOrDefault(resource.source(), -1)));
+            }
+        });
         files.sort(Comparator.comparingInt(Asset::priority).thenComparing(Asset::name));
         for (var file : files) {
             try (var reader = file.resource.openAsReader()) {
@@ -120,7 +120,9 @@ final class MaterialRules {
             for (String key : fields.keySet()) {
                 switch (key) {
                     case "archetype", "translucency_family", "wind_mode", "roughness", "metallic", "reflectance",
-                            "emission", "porosity", "subsurface", "upward_normal_weight", "wind_strength", "reactive_weight" -> { }
+                         "emission", "porosity", "subsurface", "upward_normal_weight", "wind_strength",
+                         "reactive_weight" -> {
+                    }
                     default -> throw new IllegalArgumentException("Unknown material field " + key);
                 }
             }
@@ -139,13 +141,7 @@ final class MaterialRules {
     }
 
     private static SurfaceMaterial apply(JsonObject fields, SurfaceMaterial base) {
-        return new SurfaceMaterial(choice(fields, "archetype", base.archetype()),
-                choice(fields, "translucency_family", base.translucencyFamily()), choice(fields, "wind_mode", base.windMode()),
-                number(fields, "roughness", base.roughness()), number(fields, "metallic", base.metallic()),
-                number(fields, "reflectance", base.reflectance()), number(fields, "emission", base.emission()),
-                number(fields, "porosity", base.porosity()), number(fields, "subsurface", base.subsurface()),
-                number(fields, "upward_normal_weight", base.upwardNormalWeight()), number(fields, "wind_strength", base.windStrength()),
-                number(fields, "reactive_weight", base.reactiveWeight()));
+        return new SurfaceMaterial(choice(fields, "archetype", base.archetype()), choice(fields, "translucency_family", base.translucencyFamily()), choice(fields, "wind_mode", base.windMode()), number(fields, "roughness", base.roughness()), number(fields, "metallic", base.metallic()), number(fields, "reflectance", base.reflectance()), number(fields, "emission", base.emission()), number(fields, "porosity", base.porosity()), number(fields, "subsurface", base.subsurface()), number(fields, "upward_normal_weight", base.upwardNormalWeight()), number(fields, "wind_strength", base.windStrength()), number(fields, "reactive_weight", base.reactiveWeight()));
     }
 
     private static <T extends Enum<T>> T choice(JsonObject fields, String key, T fallback) {
@@ -158,8 +154,7 @@ final class MaterialRules {
         }
         var field = fields.getAsJsonPrimitive(key);
         float value = field.getAsFloat();
-        if (!field.isNumber() || !Float.isFinite(value) || value < 0 ||
-                value > 1 && !key.equals("emission") && !key.equals("wind_strength")) {
+        if (!field.isNumber() || !Float.isFinite(value) || value < 0 || value > 1 && !key.equals("emission") && !key.equals("wind_strength")) {
             throw new IllegalArgumentException("Invalid material " + key + " = " + field);
         }
         return value;

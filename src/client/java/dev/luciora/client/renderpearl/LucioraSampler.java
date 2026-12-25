@@ -3,8 +3,8 @@ package dev.luciora.client.renderpearl;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
-import java.util.OptionalDouble;
 import dev.luciora.client.SceneResources;
+import java.util.OptionalDouble;
 
 public final class LucioraSampler implements GpuSampler, SceneResources.Sampler {
     private final long id = SceneResources.nextSamplerId();
@@ -13,7 +13,6 @@ public final class LucioraSampler implements GpuSampler, SceneResources.Sampler 
     public long luciora$samplerId() {
         return id;
     }
-
 
     private final AddressMode u, v;
     private final FilterMode min, mag;
@@ -29,9 +28,7 @@ public final class LucioraSampler implements GpuSampler, SceneResources.Sampler 
         this.lod = lod;
     }
     static int flags(GpuSampler sampler) {
-        return (sampler.getAddressModeU() == AddressMode.REPEAT ? 1 : 0) | (sampler.getAddressModeV() == AddressMode.REPEAT ? 2 : 0) |
-            (sampler.getMinFilter() == FilterMode.LINEAR ? 4 : 0) | (sampler.getMagFilter() == FilterMode.LINEAR ? 8 : 0) |
-            (sampler.getMaxLod().orElse(1000) > 0.25 ? 16 : 32);
+        return (sampler.getAddressModeU() == AddressMode.REPEAT ? 1 : 0) | (sampler.getAddressModeV() == AddressMode.REPEAT ? 2 : 0) | (sampler.getMinFilter() == FilterMode.LINEAR ? 4 : 0) | (sampler.getMagFilter() == FilterMode.LINEAR ? 8 : 0) | (sampler.getMaxLod().orElse(1000) > 0.25 ? 16 : 32);
     }
     @Override
     public AddressMode getAddressModeU() {

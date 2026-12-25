@@ -7,13 +7,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
-import java.util.BitSet;
-import java.util.concurrent.Phaser;
-
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.client.SceneResources;
+
+import java.util.BitSet;
+import java.util.concurrent.Phaser;
+
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSectionBufferSlice;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,14 +25,44 @@ final class SectionGeometryTest {
         private long frame;
         private long id;
 
-        @Override public long luciora$id() { return id; }
-        @Override public void luciora$id(long value) { id = value; }
-        @Override public long luciora$seenFrame() { return frame; }
-        @Override public void luciora$seenFrame(long value) { frame = value; }
-        @Override public long size() { return 4096; }
-        @Override public int usage() { return 0; }
-        @Override public boolean isClosed() { return false; }
-        @Override public void close() { }
+        @Override
+        public long luciora$id() {
+            return id;
+        }
+
+        @Override
+        public void luciora$id(long value) {
+            id = value;
+        }
+
+        @Override
+        public long luciora$seenFrame() {
+            return frame;
+        }
+
+        @Override
+        public void luciora$seenFrame(long value) {
+            frame = value;
+        }
+
+        @Override
+        public long size() {
+            return 4096;
+        }
+
+        @Override
+        public int usage() {
+            return 0;
+        }
+
+        @Override
+        public boolean isClosed() {
+            return false;
+        }
+
+        @Override
+        public void close() {
+        }
 
         @Override
         public GpuBufferSlice.MappedView map(long offset, long length, boolean read, boolean write) {
@@ -47,8 +78,7 @@ final class SectionGeometryTest {
     private final SectionGeometry geometry = new SectionGeometry();
 
     private static SectionGeometry.Resident resident(Buffer vertex, Buffer index, long offset) {
-        return new SectionGeometry.Resident(new SectionGeometry.Layer(160, 1, new int[14]),
-                new RenderSectionBufferSlice(vertex, 16, index, offset), 1, index == null ? 0 : 2, index == null ? 0 : 12, 6);
+        return new SectionGeometry.Resident(new SectionGeometry.Layer(160, 1, new int[14]), new RenderSectionBufferSlice(vertex, 16, index, offset), 1, index == null ? 0 : 2, index == null ? 0 : 12, 6);
     }
 
     @BeforeEach

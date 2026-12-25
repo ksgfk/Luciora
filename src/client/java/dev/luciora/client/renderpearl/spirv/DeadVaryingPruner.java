@@ -18,6 +18,7 @@ import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClas
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassPrivate;
 
 import dev.luciora.client.renderpearl.spirv.SpirvModule.Inst;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -40,6 +41,7 @@ final class DeadVaryingPruner {
                 privatize(vs, id);
         }
     }
+
     private static int locations(SpirvModule m, int type) {
         var t = m.def(type);
         return switch (t.op()) {
@@ -50,11 +52,13 @@ final class DeadVaryingPruner {
             default -> 1;
         };
     }
+
     private static void slots(SpirvModule m, int id, Set<Long> occupied) {
         int location = m.decoration(id, -1, SpvDecorationLocation, -1);
         if (location >= 0)
             occupy(m, m.pointee(id), location, m.decoration(id, -1, SpvDecorationComponent, 0), occupied);
     }
+
     private static void occupy(SpirvModule m, int type, int location, int component, Set<Long> occupied) {
         var t = m.def(type);
         if (t.op() == SpvOpTypeMatrix || t.op() == SpvOpTypeArray) {
@@ -69,14 +73,16 @@ final class DeadVaryingPruner {
         } else {
             int width = t.op() == SpvOpTypeVector ? t.get(2) * Math.max(1, m.def(t.get(1)).get(1) / 32) : Math.max(1, t.get(1) / 32);
             for (int i = 0; i < width; i++)
-                occupied.add((long)location * 4 + component + i);
+                occupied.add((long) location * 4 + component + i);
         }
     }
+
     static void privatize(SpirvModule m, int id) {
         changeStorage(m, id, SpvStorageClassPrivate);
         for (var d : m.decorations(id, -1))
             m.undecorate(id, d.get(1));
     }
+
     static int freeLocation(SpirvModule vs, SpirvModule fs) {
         Set<Long> used = new HashSet<>();
         for (int id : vs.globals(SpvStorageClassOutput))
@@ -88,6 +94,7 @@ final class DeadVaryingPruner {
             location++;
         return location;
     }
+
     static void changeStorage(SpirvModule m, int id, int storage) {
         m.retypeVariable(id, storage, m.pointee(id));
         var pointers = new HashSet<Integer>();
@@ -98,6 +105,7 @@ final class DeadVaryingPruner {
                 pointers.add(i.get(1));
             }
     }
+
     private static void splitBlocks(SpirvModule m, int storage) {
         for (int id : m.globals(storage)) {
             int type = m.pointee(id);
@@ -134,8 +142,7 @@ final class DeadVaryingPruner {
                                 alias.put(a[1], member);
                                 m.forgetResult(a[1]);
                             } else
-                                body.add(
-                                    new Inst(inst.op(), SpirvModule.concat(new int[] {a[0], a[1], member}, Arrays.copyOfRange(a, 4, a.length))));
+                                body.add(new Inst(inst.op(), SpirvModule.concat(new int[]{a[0], a[1], member}, Arrays.copyOfRange(a, 4, a.length))));
                             continue;
                         }
                     }
@@ -147,7 +154,7 @@ final class DeadVaryingPruner {
                                 used.add(members[j]);
                                 fields[j] = m.emit(body, SpvOpLoad, t.get(j + 1), members[j]);
                             }
-                            body.add(new Inst(SpvOpCompositeConstruct, SpirvModule.concat(new int[] {type, a[1]}, fields)));
+                            body.add(new Inst(SpvOpCompositeConstruct, SpirvModule.concat(new int[]{type, a[1]}, fields)));
                             continue;
                         }
                     }

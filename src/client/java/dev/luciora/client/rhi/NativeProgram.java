@@ -6,18 +6,18 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.ref.Reference;
-import java.nio.charset.StandardCharsets;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-/** Immutable, shared CPU asset. Native entry points borrow its storage for the duration of each call. */
+
+/**
+ * Immutable, shared CPU asset. Native entry points borrow its storage for the duration of each call.
+ */
 public final class NativeProgram {
-    public record Stages(byte[] vertex, byte[] pixel, byte[] local) {}
+    public record Stages(byte[] vertex, byte[] pixel, byte[] local) {
+    }
 
     public static final int MAX_SIZE = 64 << 20;
-    private volatile Set<String> ids;
     private final MemorySegment bytes;
     private final ConcurrentMap<ProgramInterface.Key, ProgramInterface.Reflection> interfaces = new ConcurrentHashMap<>();
 
@@ -57,7 +57,7 @@ public final class NativeProgram {
             var stages = arena.allocate(48L * pairs.size(), 8);
             int offset = 0;
             for (var pair : pairs) {
-                for (byte[] code : new byte[][] {pair.vertex(), pair.pixel(), pair.local()}) {
+                for (byte[] code : new byte[][]{pair.vertex(), pair.pixel(), pair.local()}) {
                     if (code != null) {
                         stages.set(ValueLayout.ADDRESS, offset, arena.allocateFrom(ValueLayout.JAVA_BYTE, code));
                         stages.set(ValueLayout.JAVA_LONG, offset + 8, code.length);
@@ -71,7 +71,7 @@ public final class NativeProgram {
             desc.set(ValueLayout.ADDRESS, 8, arena.allocateFrom(id));
             desc.set(ValueLayout.ADDRESS, 16, stages);
             desc.set(ValueLayout.JAVA_INT, 24, pairs.size());
-            NativeBindings.checkStatus("luciora_gpu_compile_program", (int)api.compileProgram.invokeExact(desc));
+            NativeBindings.checkStatus("luciora_gpu_compile_program", (int) api.compileProgram.invokeExact(desc));
             var output = desc.asSlice(32, 16);
             try {
                 long size = output.get(ValueLayout.JAVA_LONG, 8);
@@ -85,36 +85,6 @@ public final class NativeProgram {
             throw failure;
         } catch (Throwable failure) {
             throw new IllegalStateException("Cannot compile " + id, failure);
-        }
-    }
-
-    public Set<String> shaderIds() {
-        if (ids == null)
-            ids = NativeEnvironment.reflect(this::inspect);
-        return ids;
-    }
-
-    private Set<String> inspect(NativeBindings api) {
-        try (Arena arena = Arena.ofConfined()) {
-            var data = borrow(arena);
-            var size = arena.allocate(ValueLayout.JAVA_INT);
-            var count = arena.allocate(ValueLayout.JAVA_INT);
-            if ((int)api.inspectProgram.invokeExact(data, data.byteSize(), MemorySegment.NULL, 0, size, count) != 0)
-                throw new IllegalArgumentException("Invalid shader pack");
-            int length = size.get(ValueLayout.JAVA_INT, 0);
-            var names = arena.allocate(length);
-            NativeBindings.checkStatus("luciora_gpu_inspect_program", (int)api.inspectProgram.invokeExact(data, data.byteSize(), names, length, size, count));
-            var result = new HashSet<String>();
-            for (int i = 0, offset = 0; i < count.get(ValueLayout.JAVA_INT, 0); ++i) {
-                String name = names.getString(offset);
-                result.add(name);
-                offset += name.getBytes(StandardCharsets.UTF_8).length + 1;
-            }
-            return Set.copyOf(result);
-        } catch (RuntimeException | Error e) {
-            throw e;
-        } catch (Throwable e) {
-            throw new IllegalStateException("Cannot inspect shader pack", e);
         }
     }
 

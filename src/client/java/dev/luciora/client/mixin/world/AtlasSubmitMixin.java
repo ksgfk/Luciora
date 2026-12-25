@@ -12,9 +12,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Pseudo
-@Mixin(value = {ItemFeatureRenderer.Submit.class, BlockModelFeatureRenderer.Submit.class},
-        targets = {"net.fabricmc.fabric.api.client.renderer.v1.render.submit.ExtendedItemSubmit",
-                "net.fabricmc.fabric.api.client.renderer.v1.render.submit.ExtendedBlockModelSubmit"})
+@Mixin(value = {ItemFeatureRenderer.Submit.class, BlockModelFeatureRenderer.Submit.class}, targets = {"net.fabricmc.fabric.api.client.renderer.v1.render.submit.ExtendedItemSubmit", "net.fabricmc.fabric.api.client.renderer.v1.render.submit.ExtendedBlockModelSubmit"})
 abstract class AtlasSubmitMixin {
     // Fabric can supply its own submit overloads. Each record carries the original copied pose through sorting.
     @Inject(method = "<init>", at = @At("RETURN"))

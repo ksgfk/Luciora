@@ -19,13 +19,8 @@ import org.spongepowered.asm.mixin.Mixin;
 @Mixin(DefaultChunkRenderer.class)
 abstract class SodiumBenchmarkTerrainMixin {
     @WrapMethod(method = "render")
-    private void lucioraHarness$terrain(ChunkRenderMatrices matrices, ChunkRenderListIterable lists, TerrainRenderPass layer,
-                                        CameraTransform camera, FogParameters fog, boolean sorting, RenderPass pass,
-                                        GpuBufferSlice projection, GpuBuffer transforms, OitStage stage, boolean wireframe,
-                                        Operation<Void> original) {
-        int bucket = layer == DefaultTerrainRenderPasses.SOLID ? TerrainTimings.SOLID
-                : layer == DefaultTerrainRenderPasses.CUTOUT ? TerrainTimings.CUTOUT
-                : layer == DefaultTerrainRenderPasses.TRANSLUCENT ? TerrainTimings.TRANSLUCENT : -1;
+    private void lucioraHarness$terrain(ChunkRenderMatrices matrices, ChunkRenderListIterable lists, TerrainRenderPass layer, CameraTransform camera, FogParameters fog, boolean sorting, RenderPass pass, GpuBufferSlice projection, GpuBuffer transforms, OitStage stage, boolean wireframe, Operation<Void> original) {
+        int bucket = layer == DefaultTerrainRenderPasses.SOLID ? TerrainTimings.SOLID : layer == DefaultTerrainRenderPasses.CUTOUT ? TerrainTimings.CUTOUT : layer == DefaultTerrainRenderPasses.TRANSLUCENT ? TerrainTimings.TRANSLUCENT : -1;
         if (bucket >= 0) {
             TerrainTimings.begin(pass, bucket);
         }

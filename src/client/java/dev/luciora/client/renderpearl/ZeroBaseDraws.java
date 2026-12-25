@@ -3,13 +3,15 @@ package dev.luciora.client.renderpearl;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
-import java.lang.foreign.MemorySegment;
-import java.util.Arrays;
-
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import dev.luciora.client.rhi.NativeBuffer;
 
-/** Keep the general pipeline until canvas selection and all host writes have finished. */
+import java.lang.foreign.MemorySegment;
+import java.util.Arrays;
+
+/**
+ * Keep the general pipeline until canvas selection and all host writes have finished.
+ */
 final class ZeroBaseDraws {
     private LucioraPipeline[] pipelines = new LucioraPipeline[0];
     private GpuBufferSlice[] arguments = new GpuBufferSlice[0];
@@ -58,8 +60,7 @@ final class ZeroBaseDraws {
         for (int i = 0; i < size; i++) {
             long draw = offsets[i];
             var slice = arguments[i];
-            if (slice.buffer() instanceof NativeBuffer buffer
-                    && buffer.zeroBaseIndexed(slice.offset(), slice.length(), commands.get(JAVA_INT, draw + 20))) {
+            if (slice.buffer() instanceof NativeBuffer buffer && buffer.zeroBaseIndexed(slice.offset(), slice.length(), commands.get(JAVA_INT, draw + 20))) {
                 long original = commands.get(JAVA_LONG, draw + 8);
                 commands.set(JAVA_LONG, draw + 8, pipelines[i].zeroBaseHandle(original));
             }

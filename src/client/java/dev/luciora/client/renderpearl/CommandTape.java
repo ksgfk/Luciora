@@ -1,23 +1,22 @@
 package dev.luciora.client.renderpearl;
 
-import dev.luciora.client.material.PbrAtlases;
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.GpuFence;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
-import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.api.textures.GpuTexture;
-import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.client.SceneResources;
 import dev.luciora.client.WorldScene;
+import dev.luciora.client.material.PbrAtlases;
 import dev.luciora.client.rhi.NativeBuffer;
-import dev.luciora.client.rhi.NativeMaterial;
 import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.client.rhi.NativeTexture;
 import dev.luciora.diagnostics.LucioraTelemetry;
@@ -25,10 +24,7 @@ import dev.luciora.diagnostics.LucioraTelemetry.TapeRecycle;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
-import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
@@ -37,9 +33,7 @@ public final class CommandTape implements AutoCloseable {
     public record Region(NativeTexture texture, int mip, int layer, int x, int y, int width, int height) {
         private void validate(NativeRenderer renderer) {
             texture.checkRecordingOwner(renderer);
-            if (mip < 0 || mip >= texture.mipLevels() || layer < 0 || layer >= texture.arrayLayers() || x < 0 || y < 0 ||
-                width <= 0 || height <= 0 || (long)x + width > Math.max(1, texture.width() >> mip) ||
-                (long)y + height > Math.max(1, texture.height() >> mip))
+            if (mip < 0 || mip >= texture.mipLevels() || layer < 0 || layer >= texture.arrayLayers() || x < 0 || y < 0 || width <= 0 || height <= 0 || (long)x + width > Math.max(1, texture.width() >> mip) || (long)y + height > Math.max(1, texture.height() >> mip))
                 throw new IllegalArgumentException("Invalid texture region");
         }
         private boolean full() {
@@ -76,7 +70,6 @@ public final class CommandTape implements AutoCloseable {
         final Stream queryWrites = new Stream(128);
 
         final ObjectArrayList<NativeTexture> references = new ObjectArrayList<>();
-        final ObjectArrayList<NativeMaterial> materials = new ObjectArrayList<>();
         final ObjectArrayList<NativeBuffer> bufferReferences = new ObjectArrayList<>();
         final ObjectArrayList<LucioraQueryPool> queryReferences = new ObjectArrayList<>();
         final ObjectArrayList<LucioraPipeline> pipelines = new ObjectArrayList<>();
@@ -102,8 +95,7 @@ public final class CommandTape implements AutoCloseable {
                 return TapeRecycle.BYTES;
             }
             // Count the two retained reference arrays after reset, independent of the peak draw count.
-            long slots = (long)capacity(references) + capacity(materials) + capacity(bufferReferences) + capacity(queryReferences)
-                    + capacity(pipelines) + capacity(rollbacks) + Math.min(zeroBase.capacity(), 2 * MAX_IDLE_ZERO_BASE);
+            long slots = (long)capacity(references) + capacity(bufferReferences) + capacity(queryReferences) + capacity(pipelines) + capacity(rollbacks) + Math.min(zeroBase.capacity(), 2 * MAX_IDLE_ZERO_BASE);
             if (slots + callbacks.submitted.size() + callbacks.completed.size() + callbacks.recyclers.size() > MAX_IDLE_REFERENCES) {
                 close();
                 return TapeRecycle.REFERENCES;
@@ -118,7 +110,6 @@ public final class CommandTape implements AutoCloseable {
             queryWrites.reset();
             instances.reset();
             references.clear();
-            materials.clear();
             queryReferences.clear();
             bufferReferences.clear();
             pipelines.clear();
@@ -250,7 +241,8 @@ public final class CommandTape implements AutoCloseable {
     }
 
     void uniform(GpuBufferSlice slot, MemorySegment entry, long at) {
-        if (canvas != null) canvas.uniform(slot, entry.address() + at - storage.commands.storage.address());
+        if (canvas != null)
+            canvas.uniform(slot, entry.address() + at - storage.commands.storage.address());
     }
     private int managedLayers;
     private NativeRenderer.SurfaceState surface;
@@ -286,7 +278,8 @@ public final class CommandTape implements AutoCloseable {
             throw new IllegalArgumentException("Invalid clear attachment");
     }
     public void clearColor(Region target, float red, float green, float blue, float alpha) {
-        if (canvas != null) canvas.hazard(target.texture, "main clear");
+        if (canvas != null)
+            canvas.hazard(target.texture, "main clear");
         validateAttachment(target, false);
         var entry = command(1, 56, target);
         entry.set(JAVA_FLOAT, 40, red);
@@ -350,96 +343,16 @@ public final class CommandTape implements AutoCloseable {
         checkRecording();
         source.validate(renderer);
         destination.validate(renderer);
-        if (source.texture.format() != destination.texture.format() || (source.texture.flags() & NativeTexture.READBACK) == 0 ||
-            source.width != destination.width || source.height != destination.height)
+        if (source.texture.format() != destination.texture.format() || (source.texture.flags() & NativeTexture.READBACK) == 0 || source.width != destination.width || source.height != destination.height)
             throw new IllegalArgumentException("Invalid texture copy");
         if (source.texture.format().gpu().hasStencilAspect() || (source.depth() && !(source.full() && destination.full())))
             throw new UnsupportedOperationException("Partial depth texture copy");
-        if (source.texture == destination.texture && source.mip == destination.mip && source.layer == destination.layer &&
-            source.x < destination.x + destination.width && destination.x < source.x + source.width &&
-            source.y < destination.y + destination.height && destination.y < source.y + source.height)
+        if (source.texture == destination.texture && source.mip == destination.mip && source.layer == destination.layer && source.x < destination.x + destination.width && destination.x < source.x + source.width && source.y < destination.y + destination.height && destination.y < source.y + source.height)
             throw new IllegalArgumentException("Overlapping texture copy");
         var entry = command(5, 72, source);
         retain(destination.texture);
         destination.write(entry, 40);
     }
-    public record BlitTexture(String name, NativeTexture texture) {}
-    public record BlitConstants(String name, byte[] bytes) {}
-
-    /** Draws a mounted fullscreen material into mip zero. Each constant block is copied at recording time. */
-    public void blitMaterial(NativeTexture destination, String shader, String lightMode, long keywordMask, String variant,
-                             List<BlitTexture> textures, List<BlitConstants> constants) {
-        writeMaterialBlit(destination, blitName(shader), null, lightMode, keywordMask, variant, textures, constants);
-    }
-
-    public void blitMaterial(NativeTexture destination, NativeMaterial material, String lightMode, long keywordMask, String variant,
-                             List<BlitTexture> textures, List<BlitConstants> constants) {
-        writeMaterialBlit(destination, null, Objects.requireNonNull(material), lightMode, keywordMask, variant, textures, constants);
-    }
-
-    private void writeMaterialBlit(NativeTexture destination, byte[] shader, NativeMaterial material, String lightMode, long keywordMask, String variant,
-                                   List<BlitTexture> textures, List<BlitConstants> constants) {
-        checkRecording();
-        long handle = material == null ? 0 : material.recordingHandle(renderer);
-        destination.checkRecordingOwner(renderer);
-        if (rasterOpen || destination.arrayLayers() != 1 || (destination.flags() & NativeTexture.ATTACHMENT) == 0 ||
-            !destination.format().supportsFloatBlit())
-            throw new IllegalArgumentException("Invalid fullscreen material destination");
-        int count = Math.addExact(textures.size(), constants.size());
-        byte[][] names = new byte[Math.addExact(2, count)][];
-        names[0] = blitName(lightMode);
-        names[1] = blitName(variant);
-        var inputs = new HashSet<String>();
-        long size = 32L + (shader == null ? 8L : 4L + shader.length) + 8L * textures.size() + 4L * constants.size();
-        int next = 2;
-        for (var input : textures) {
-            var texture = input.texture();
-            texture.checkRecordingOwner(renderer);
-            if (texture == destination || texture.arrayLayers() != 1 || texture.format().gpu().hasDepthAspect() || !inputs.add(input.name()))
-                throw new IllegalArgumentException("Invalid fullscreen texture " + input.name());
-            names[next++] = blitName(input.name());
-        }
-        for (var input : constants) {
-            if (input.bytes().length == 0 || input.bytes().length > 65536 || !inputs.add(input.name()))
-                throw new IllegalArgumentException("Invalid fullscreen constant block " + input.name());
-            names[next++] = blitName(input.name());
-            size += input.bytes().length;
-        }
-        for (var name : names)
-            size += 4L + name.length;
-        int aligned = Math.toIntExact((size + 7) & ~7L);
-        var wire = storage.commands.append(aligned).asByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
-        retain(destination);
-        wire.putInt(material == null ? 17 : 18).putInt(aligned).putLong(destination.handle()).putLong(keywordMask).putInt(textures.size()).putInt(constants.size());
-        if (material != null) {
-            if (material.retainRecording(tapeId))
-                storage.materials.add(material);
-            wire.putLong(handle);
-        } else {
-            wire.putInt(shader.length).put(shader);
-        }
-        for (int i = 0; i < 2; ++i)
-            wire.putInt(names[i].length).put(names[i]);
-        next = 2;
-        for (var input : textures) {
-            retain(input.texture());
-            byte[] name = names[next++];
-            wire.putInt(name.length).put(name).putLong(input.texture().handle());
-        }
-        for (var input : constants) {
-            byte[] name = names[next++];
-            wire.putInt(name.length).put(name).putInt(input.bytes().length).put(input.bytes());
-        }
-        while (wire.hasRemaining())
-            wire.put((byte)0);
-    }
-
-    private static byte[] blitName(String name) {
-        if (name.isEmpty() || name.indexOf('\0') >= 0)
-            throw new IllegalArgumentException("Invalid fullscreen material name");
-        return name.getBytes(StandardCharsets.UTF_8);
-    }
-
     public void blitToSurface(NativeTexture source, int baseMip, NativeRenderer.SurfaceState target) {
         blitToSurface(source, baseMip, target, null);
     }
@@ -447,8 +360,7 @@ public final class CommandTape implements AutoCloseable {
         checkRecording();
         Objects.requireNonNull(target);
         source.checkRecordingOwner(renderer);
-        if (surfaceCommandOffset >= 0 || baseMip < 0 || baseMip >= source.mipLevels() || source.arrayLayers() != 1 ||
-            !source.format().supportsFloatBlit() || (source.flags() & NativeTexture.READBACK) == 0)
+        if (surfaceCommandOffset >= 0 || baseMip < 0 || baseMip >= source.mipLevels() || source.arrayLayers() != 1 || !source.format().supportsFloatBlit() || (source.flags() & NativeTexture.READBACK) == 0)
             throw new IllegalArgumentException("Invalid surface blit");
         surfaceCommandOffset = storage.commands.position();
         var entry = storage.commands.append(24);
@@ -478,8 +390,7 @@ public final class CommandTape implements AutoCloseable {
     }
     static void validatePass(RenderPassDescriptor desc) {
         var area = desc.renderArea();
-        if (area.x() < 0 || area.y() < 0 || area.width() <= 0 || area.height() <= 0 ||
-            (long)area.x() + area.width() > Integer.MAX_VALUE || (long)area.y() + area.height() > Integer.MAX_VALUE)
+        if (area.x() < 0 || area.y() < 0 || area.width() <= 0 || area.height() <= 0 || (long)area.x() + area.width() > Integer.MAX_VALUE || (long)area.y() + area.height() > Integer.MAX_VALUE)
             throw new IllegalArgumentException("Invalid render area");
         var attachments = desc.attachments();
         if (attachments.isEmpty() || attachments.size() != desc.layout().attachmentFormats().size())
@@ -493,16 +404,12 @@ public final class CommandTape implements AutoCloseable {
             for (int j = 0; j < i; ++j)
                 if (attachments.get(j).textureView().texture() == image)
                     throw new IllegalArgumentException("Duplicate render pass attachment");
-            if (format.hasDepthAspect() && attachment.clearValue() != null &&
-                !(attachment.clearValue().depth() >= 0 && attachment.clearValue().depth() <= 1))
+            if (format.hasDepthAspect() && attachment.clearValue() != null && !(attachment.clearValue().depth() >= 0 && attachment.clearValue().depth() <= 1))
                 throw new IllegalArgumentException("Invalid depth clear value");
         }
     }
-    private static NativeTexture validateAttachmentView(GpuTextureView view,
-                                                        RenderPass.RenderArea area, boolean depth) {
-        if (view.isClosed() || !(view.texture() instanceof NativeTexture image) ||
-            (image.flags() & NativeTexture.ATTACHMENT) == 0 || depth != image.getFormat().hasDepthAspect() ||
-            (long)area.x() + area.width() > view.getWidth(0) || (long)area.y() + area.height() > view.getHeight(0))
+    private static NativeTexture validateAttachmentView(GpuTextureView view, RenderPass.RenderArea area, boolean depth) {
+        if (view.isClosed() || !(view.texture() instanceof NativeTexture image) || (image.flags() & NativeTexture.ATTACHMENT) == 0 || depth != image.getFormat().hasDepthAspect() || (long)area.x() + area.width() > view.getWidth(0) || (long)area.y() + area.height() > view.getHeight(0))
             throw new IllegalArgumentException("Invalid render pass attachment");
         return image;
     }
@@ -538,14 +445,13 @@ public final class CommandTape implements AutoCloseable {
         if (texture == null) {
             return 0;
         }
-        var image = (NativeTexture) texture;
+        var image = (NativeTexture)texture;
         image.checkRecordingOwner(renderer);
         retain(image);
         return image.handle();
     }
 
-    public void world(SceneFrameWriter source, List<GpuBuffer> resources, int depthViews,
-                      GpuTexture lightmap, NativeBuffer materials, long now, long fade, boolean rgss, boolean ordered) {
+    public void world(SceneFrameWriter source, List<GpuBuffer> resources, int depthViews, GpuTexture lightmap, NativeBuffer materials, long now, long fade, boolean rgss, boolean ordered) {
         checkRecording();
         var updates = source.updates();
         var visible = source.visibleIds();
@@ -577,7 +483,8 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, offset + 4, Math.toIntExact(corePayload));
         offset += 8;
         entry.asSlice(offset, 260).copyFrom(source.worldView());
-        if (canvas != null) canvas.worldProjection(startPos + offset + 4);
+        if (canvas != null)
+            canvas.worldProjection(startPos + offset + 4);
         entry.set(JAVA_INT, offset + 260, 0);
         entry.set(JAVA_LONG, offset + 264, worldTexture(PbrAtlases.blockTexture()));
         entry.set(JAVA_LONG, offset + 272, worldTexture(lightmap));
@@ -599,7 +506,7 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, offset + 4, Math.toIntExact(resPayload));
         offset += 8;
         for (int i = 0; i < resources.size(); ++i) {
-            var buffer = (NativeBuffer) resources.get(i);
+            var buffer = (NativeBuffer)resources.get(i);
             retain(buffer);
             entry.set(JAVA_LONG, offset, SceneResources.id(buffer));
             entry.set(JAVA_LONG, offset + 8, buffer.handle());
@@ -618,7 +525,7 @@ public final class CommandTape implements AutoCloseable {
         entry.asSlice(offset + 16 + updates.byteSize(), visible.byteSize()).copyFrom(visible);
         entry.asSlice(offset + 16 + updates.byteSize() + visible.byteSize(), removed.byteSize()).copyFrom(removed);
         if (deltaAligned > deltaPayload) {
-            entry.asSlice(offset + deltaPayload, deltaAligned - deltaPayload).fill((byte) 0);
+            entry.asSlice(offset + deltaPayload, deltaAligned - deltaPayload).fill((byte)0);
         }
         offset += deltaAligned;
 
@@ -659,7 +566,8 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, 0, 25);
         entry.set(JAVA_INT, 4, 16);
         entry.set(JAVA_INT, 8, phase);
-        if (phase != 1) managedWorld = false;
+        if (phase != 1)
+            managedWorld = false;
         entry.set(JAVA_INT, 12, 0);
     }
 
@@ -673,14 +581,14 @@ public final class CommandTape implements AutoCloseable {
             ((NativeTexture)a.textureView().texture()).checkViewOwner(renderer);
         long layout = renderer.passLayout(desc.layout());
         tiled = layout != 0;
-        if (canvas != null) canvas.begin(desc, storage.commands.position(), tiled);
+        if (canvas != null)
+            canvas.begin(desc, storage.commands.position(), tiled);
         if (!tiled && LucioraGpuDevice.UI_LAYER.isBound()) {
             var layer = LucioraGpuDevice.UI_LAYER.get();
             var colors = desc.layout().subpass(0).colorAttachments();
             if (colors.size() == 1 && colors.getByte(0) >= 0) {
                 var a = desc.attachments().get(colors.getByte(0));
-                if (a.textureView().texture() == layer.mirror().texture() && a.textureView().baseMipLevel() == 0
-                        && a.load() && a.store() && a.clearValue() == null) {
+                if (a.textureView().texture() == layer.mirror().texture() && a.textureView().baseMipLevel() == 0 && a.load() && a.store() && a.clearValue() == null) {
                     ui = layer;
                     uiAttachment = storage.commands.position() + 32;
                 }
@@ -699,7 +607,8 @@ public final class CommandTape implements AutoCloseable {
 
     void discardDrawGroup(long checkpoint) {
         storage.zeroBase.discard(checkpoint);
-        if (canvas != null) canvas.discardDrawGroup();
+        if (canvas != null)
+            canvas.discardDrawGroup();
         storage.commands.truncate(checkpoint);
     }
 
@@ -806,9 +715,9 @@ public final class CommandTape implements AutoCloseable {
         // Inversion and all other destination-dependent blends keep the entire original pass.
         if (ui != null) {
             var attachment = storage.commands.slice(uiAttachment, 40);
-            attachment.set(JAVA_LONG, 0, ((NativeTexture) ui.target().texture()).viewHandle());
+            attachment.set(JAVA_LONG, 0, ((NativeTexture)ui.target().texture()).viewHandle());
             attachment.set(JAVA_INT, 16, 1);
-            attachment.asSlice(24, 16).fill((byte) 0);
+            attachment.asSlice(24, 16).fill((byte)0);
             compositeUi(ui);
             ui = null;
         }
@@ -819,8 +728,7 @@ public final class CommandTape implements AutoCloseable {
         return offset;
     }
 
-    MemorySegment beginDraw(LucioraPipeline pipeline, boolean instanced, int kind, int count, int instances, int first, int firstInstance, int baseVertex,
-                            int x, int y, int width, int height, int bindings, byte[] push, int pushLength, GpuBufferSlice indirect) {
+    MemorySegment beginDraw(LucioraPipeline pipeline, boolean instanced, int kind, int count, int instances, int first, int firstInstance, int baseVertex, int x, int y, int width, int height, int bindings, byte[] push, int pushLength, GpuBufferSlice indirect) {
         checkRecording();
         if (!rasterOpen || pipeline.owner != renderer || pipeline.isClosed())
             throw new IllegalStateException("Invalid draw pipeline");
@@ -830,9 +738,7 @@ public final class CommandTape implements AutoCloseable {
         if (WorldScene.MANAGED) {
             long markStart = storage.commands.position();
             int layer = pipeline.managedLayer(kind);
-            int semanticKind = layer != 0 ? 4
-                    : instanced ? ("entity".equals(pipeline.instancedMode) ? 1 : 2)
-                    : WorldScene.externalTerrain(kind) ? 3 : 0;
+            int semanticKind = layer != 0 ? 4 : instanced ? ("entity".equals(pipeline.instancedMode) ? 1 : 2) : WorldScene.externalTerrain(kind) ? 3 : 0;
             var mark = storage.commands.append(64);
             mark.set(JAVA_INT, 0, 27);
             mark.set(JAVA_INT, 4, 64);
@@ -853,12 +759,13 @@ public final class CommandTape implements AutoCloseable {
             capOffset = markStart + 24;
         }
         int size = (Math.addExact(64 + Math.multiplyExact(48, bindings), pushLength) + 7) & ~7;
-        if (!pipeline.uiBlend) ui = null;
+        if (!pipeline.uiBlend)
+            ui = null;
         if (kind == 3 && indirect != null && pipeline.hasZeroBaseVariant()) {
             storage.zeroBase.add(pipeline, indirect, storage.commands.position());
         }
-        if (canvas != null) canvas.draw(pipeline, storage.commands.position(), capOffset, instanced,
-                pipeline.managedLayer(kind) != 0);
+        if (canvas != null)
+            canvas.draw(pipeline, storage.commands.position(), capOffset, instanced, pipeline.managedLayer(kind) != 0);
         var entry = storage.commands.append(size);
         retain(pipeline);
         entry.set(JAVA_INT, 0, 14);
@@ -884,8 +791,10 @@ public final class CommandTape implements AutoCloseable {
         buffer.checkRange(renderer, offset, length, uses);
     }
     void validateTexture(NativeTexture image) {
-        if (ui != null && image == ui.mirror().texture()) ui = null;
-        if (canvas != null) canvas.hazard(image, "main texture sampled");
+        if (ui != null && image == ui.mirror().texture())
+            ui = null;
+        if (canvas != null)
+            canvas.hazard(image, "main texture sampled");
         image.checkViewOwner(renderer);
     }
     void retain(NativeTexture image) {
@@ -961,7 +870,8 @@ public final class CommandTape implements AutoCloseable {
             onCompleted(callback);
     }
     private void transferTextureBuffer(NativeBuffer buffer, long offset, int pitch, Region image, boolean toImage) {
-        if (canvas != null) canvas.hazard(image.texture, "main readback or transfer");
+        if (canvas != null)
+            canvas.hazard(image.texture, "main readback or transfer");
         checkRecording();
         image.validate(renderer);
         if (image.texture.format().gpu().hasStencilAspect() || (image.depth() && (toImage || !image.full())))
@@ -1054,8 +964,6 @@ public final class CommandTape implements AutoCloseable {
         surface = null;
         for (int i = 0; i < owned.references.size(); ++i)
             owned.references.get(i).releaseRecording();
-        for (int i = 0; i < owned.materials.size(); ++i)
-            owned.materials.get(i).releaseRecording();
         for (int i = 0; i < owned.queryReferences.size(); ++i)
             owned.queryReferences.get(i).releaseRecording();
         for (int i = 0; i < owned.bufferReferences.size(); ++i)
@@ -1072,7 +980,8 @@ public final class CommandTape implements AutoCloseable {
             else {
                 var result = owned.recycle(freeStorage);
                 var listener = LucioraTelemetry.listener();
-                if (listener != null) listener.onTapeRecycle(result);
+                if (listener != null)
+                    listener.onTapeRecycle(result);
             }
         }
     }

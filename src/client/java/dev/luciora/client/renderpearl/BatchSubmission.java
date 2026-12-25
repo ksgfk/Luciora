@@ -2,15 +2,15 @@ package dev.luciora.client.renderpearl;
 
 import com.mojang.renderpearl.api.commands.GpuFence;
 
-/** A fence follows the specific recording batch from which it was created. */
+/**
+ * A fence follows the specific recording batch from which it was created.
+ */
 final class BatchSubmission {
     interface Waiter {
         boolean awaitAndPublish(long sequence, long timeoutNs);
     }
 
-    private enum State { RECORDING,
-                         ENQUEUED,
-                         FAILED }
+    private enum State {RECORDING, ENQUEUED, FAILED}
 
     private final Waiter waiter;
     private State state = State.RECORDING;

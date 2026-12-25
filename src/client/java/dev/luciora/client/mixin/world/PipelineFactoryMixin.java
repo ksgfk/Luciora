@@ -25,21 +25,18 @@ abstract class PipelineFactoryMixin {
 
     @Inject(method = "block", at = @At("RETURN"))
     private static void luciora$block(RenderPipelines.BlockParameters params, CallbackInfoReturnable<RenderPipeline> result) {
-        Pipelines.factory(result.getReturnValue(), BlockRenderPipelineVariant.values().stream().anyMatch(v -> v == params.variant()),
-                params.variant().supportsOit(), false, true);
+        Pipelines.factory(result.getReturnValue(), BlockRenderPipelineVariant.values().stream().anyMatch(v -> v == params.variant()), params.variant().supportsOit(), false, true);
     }
 
     @Inject(method = "item", at = @At("RETURN"))
     private static void luciora$item(RenderPipelines.ItemParameters params, CallbackInfoReturnable<RenderPipeline> result) {
-        Pipelines.factory(result.getReturnValue(), ItemRenderPipelineVariant.values().stream().anyMatch(v -> v == params.variant()),
-                params.variant().supportsOit(), true, true);
+        Pipelines.factory(result.getReturnValue(), ItemRenderPipelineVariant.values().stream().anyMatch(v -> v == params.variant()), params.variant().supportsOit(), true, true);
     }
 
     @Inject(method = "particle", at = @At("RETURN"))
     private static void luciora$particle(RenderPipelines.ParticleParameters params, CallbackInfoReturnable<RenderPipeline> result) {
         var variant = params.variant();
-        Pipelines.factory(result.getReturnValue(), variant == ParticleRenderPipelineVariant.OPAQUE
-                || variant == ParticleRenderPipelineVariant.TRANSLUCENT, variant.supportsOit(), false, true);
+        Pipelines.factory(result.getReturnValue(), variant == ParticleRenderPipelineVariant.OPAQUE || variant == ParticleRenderPipelineVariant.TRANSLUCENT, variant.supportsOit(), false, true);
     }
 
     @Inject(method = "entityShadow", at = @At("RETURN"))
@@ -47,8 +44,7 @@ abstract class PipelineFactoryMixin {
         Pipelines.factory(result.getReturnValue(), true, true, false, false);
     }
 
-    @Inject(method = {"beaconBeam", "crumbling", "text", "additiveVisualEffect", "lines", "debugPrimitive",
-            "worldBorder", "blitClouds"}, at = @At("RETURN"))
+    @Inject(method = {"beaconBeam", "crumbling", "text", "additiveVisualEffect", "lines", "debugPrimitive", "worldBorder", "blitClouds"}, at = @At("RETURN"))
     private static void luciora$effect(CallbackInfoReturnable<RenderPipeline> result) {
         Pipelines.factory(result.getReturnValue(), false, true, false, false);
     }

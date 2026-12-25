@@ -92,17 +92,11 @@ final class ResourceBindingRewriter {
             case SpvOpTypeStruct -> {
                 var s = new StringBuilder("{");
                 for (int j = 1; j < t.a().length; j++) {
-                    s.append(m.decoration(id, j - 1, SpvDecorationOffset, -1))
-                        .append('/')
-                        .append(m.decoration(id, j - 1, SpvDecorationMatrixStride, 0))
-                        .append('/')
-                        .append(m.decoration(id, j - 1, SpvDecorationRowMajor, 0))
-                        .append(signature(m, t.get(j)));
+                    s.append(m.decoration(id, j - 1, SpvDecorationOffset, -1)).append('/').append(m.decoration(id, j - 1, SpvDecorationMatrixStride, 0)).append('/').append(m.decoration(id, j - 1, SpvDecorationRowMajor, 0)).append(signature(m, t.get(j)));
                 }
                 yield s.append('}').toString();
             }
-            case SpvOpTypeArray ->
-                "a" + m.def(t.get(2)).get(2) + "/" + m.decoration(id, -1, SpvDecorationArrayStride, 0) + signature(m, t.get(1));
+            case SpvOpTypeArray -> "a" + m.def(t.get(2)).get(2) + "/" + m.decoration(id, -1, SpvDecorationArrayStride, 0) + signature(m, t.get(1));
             case SpvOpTypeVector, SpvOpTypeMatrix -> t.op() + "x" + t.get(2) + signature(m, t.get(1));
             default -> t.op() + Arrays.toString(Arrays.copyOfRange(t.a(), 1, t.a().length));
         };
@@ -124,8 +118,7 @@ final class ResourceBindingRewriter {
                 throw SpirvModule.invalid("expected a combined image sampler");
             var image = m.def(sampled.get(1));
             var scalar = m.def(image.get(1));
-            String prefix = scalar.op() == SpvOpTypeFloat ? "" : scalar.get(2) == 0 ? "u"
-                                                                                    : "i";
+            String prefix = scalar.op() == SpvOpTypeFloat ? "" : scalar.get(2) == 0 ? "u" : "i";
             String dim = switch (image.get(2)) {
                 case SpvDimBuffer -> "Buffer";
                 case SpvDim2D -> "2D";
@@ -152,8 +145,7 @@ final class ResourceBindingRewriter {
         resources.put(name, value);
     }
     private static int imageFormat(String prefix, String format) {
-        String scalar = format.endsWith("_UINT") ? "u" : format.endsWith("_SINT") ? "i"
-                                                                                  : "";
+        String scalar = format.endsWith("_UINT") ? "u" : format.endsWith("_SINT") ? "i" : "";
         if (!scalar.equals(prefix))
             throw SpirvModule.invalid("incompatible texel format " + format);
         return switch (format) {

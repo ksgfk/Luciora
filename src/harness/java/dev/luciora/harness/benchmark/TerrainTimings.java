@@ -5,7 +5,9 @@ import com.mojang.renderpearl.api.commands.GpuQueryPool;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import org.lwjgl.vulkan.VkDrawIndexedIndirectCommand;
 
-/** Render-thread timestamps. Keep the queries and indirect counts together until the same batch retires. */
+/**
+ * Render-thread timestamps. Keep the queries and indirect counts together until the same batch retires.
+ */
 public final class TerrainTimings {
     public static final int SOLID = 0;
     public static final int CUTOUT = 1;

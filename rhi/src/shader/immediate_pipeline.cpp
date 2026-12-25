@@ -50,8 +50,6 @@ bool ImmediatePipeline::ResolveProgram() {
     auto layout = _library->Layout(*pass, *variant, _pixelLocal).Release();
     if (!layout) return false;
     auto program = radray::make_unique<RasterProgram>();
-    _state = &pass->State;
-    program->DiffuseTextures.assign(_state->SrgbTextures.begin(), _state->SrgbTextures.end());
     auto drawBases = asset->FindBinding("LcDrawParams");
     const bool extended = bool(drawBases);
     if (!drawBases) drawBases = asset->FindBinding("LcDrawBases");
@@ -116,7 +114,6 @@ bool ImmediatePipeline::ResolveProgram() {
 }
 
 bool ImmediatePipeline::Accepts(const RasterPassTargets& targets) const noexcept {
-    if (_state && !_state->Accepts(targets.Formats.size())) return false;
     return std::ranges::equal(targets.Formats, State.Colors, {}, {}, &radray::gpu::ColorTargetState::Format);
 }
 
@@ -136,7 +133,6 @@ radray::gpu::GraphicsPipelineState* ImmediatePipeline::Resolve(
     _materialKey.ColorTargets = State.Colors;
     _materialKey.Primitive = State.Primitive;
     _materialKey.DepthStencil = depth;
-    if (_state && !_state->Apply(_materialKey.Primitive, _materialKey.DepthStencil, _materialKey.ColorTargets)) return nullptr;
     auto* state = _library->Graphics(_materialKey, targets.Stage).Get();
     if (!state) {
         RADRAY_ERR_LOG("Cannot create material {} graphics pipeline for {} variant {}", _material, _mode, _variant);
@@ -153,7 +149,8 @@ radray::gpu::GraphicsPipelineState* ImmediatePipeline::Resolve(
 radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
     radray::gpu::Device& device,
     const luciora_gpu_pipeline_desc& desc,
-    RhiPipelineLibrary& library) {
+    RhiPipelineLibrary& library,
+    uint64_t materialHandle) {
     if (desc.struct_size != sizeof(desc) || !desc.program || !desc.words || desc.word_count < 9) return {};
     const auto* w = desc.words;
     const uint32_t topology = w[0];
@@ -171,10 +168,10 @@ radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
     const auto slope = std::bit_cast<float>(w[5]);
     if (!std::isfinite(bias) || double(bias) < INT32_MIN || double(bias) > INT32_MAX || !std::isfinite(slope)) return {};
     auto item = radray::make_unique<ImmediatePipeline>();
-    if (!desc.material || !desc.light_mode || !*desc.light_mode || !desc.variant || !*desc.variant || desc.program_size) return {};
+    if (!materialHandle || !desc.light_mode || !*desc.light_mode || !desc.variant || !*desc.variant) return {};
     item->_library = &library;
     if (desc.pass_layout) item->_compatible = radray::gpu::TiledStageTarget{desc.pass_layout->Impl->Compatible(), desc.subpass_index};
-    item->_material = desc.material;
+    item->_material = materialHandle;
     item->_mode = desc.light_mode;
     item->_variant = desc.variant;
     item->_mask = desc.keyword_mask;

@@ -5,8 +5,7 @@ final class Bounds {
     }
 
     static float[] empty() {
-        return new float[]{Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY,
-                Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
+        return new float[]{Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
     }
 
     static void include(float[] bounds, float[] other) {
@@ -25,7 +24,9 @@ final class Bounds {
         return true;
     }
 
-    /** Arvo's affine interval transform. Reflections and nonuniform scales are allowed. */
+    /**
+     * Arvo's affine interval transform. Reflections and nonuniform scales are allowed.
+     */
     static void transform(float[] local, float[] matrix, float[] result) {
         for (int row = 0; row < 3; row++) {
             float low = matrix[12 + row];

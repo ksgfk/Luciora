@@ -10,11 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.Arrays;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
@@ -23,6 +18,12 @@ import dev.luciora.bridge.DrawWriter;
 import dev.luciora.bridge.DrawWriter.Material;
 import dev.luciora.bridge.DrawWriter.Slice;
 import dev.luciora.bridge.DrawWriter.Surface;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.SpriteCoordinateExpander;
 import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
@@ -36,8 +37,7 @@ import org.junit.jupiter.api.Test;
 final class RigidMeshesTest {
     private final ModelPart part = new ModelPart(List.of(), Map.of());
     private final RigidMeshes.Mesh mesh = new RigidMeshes.Mesh(1, 2, new float[]{-1, 0, 0, 2, 1, 1});
-    private final Surface surface = new Surface(0, new Material(0, 2, 0, 0, 36), 1, 0, 0, 0,
-            new Matrix4f().get(new float[36]), 0);
+    private final Surface surface = new Surface(0, new Material(0, 2, 0, 0, 36), 1, 0, 0, 0, new Matrix4f().get(new float[36]), 0);
 
     @Test
     void measuresInflatedMirroredFacesOnceAndRetiresTheModelSet() {
@@ -70,8 +70,7 @@ final class RigidMeshesTest {
             for (var face : source.polygons) {
                 for (var v : face.vertices()) {
                     var n = face.normal();
-                    assertArrayEquals(new float[]{v.worldX(), v.worldY(), v.worldZ(), n.x(), n.y(), n.z(), v.u(), v.v()},
-                            Arrays.copyOfRange(data, i, i + 8));
+                    assertArrayEquals(new float[]{v.worldX(), v.worldY(), v.worldZ(), n.x(), n.y(), n.z(), v.u(), v.v()}, Arrays.copyOfRange(data, i, i + 8));
                     i += 8;
                 }
             }
@@ -90,10 +89,8 @@ final class RigidMeshesTest {
 
     @Test
     void preservesAtlasAndDirectUvsAroundAnUnknownMappingSlice() {
-        try (var bytes = new ByteBufferBuilder(256);
-             var sprite = new TextureAtlasSprite(MissingTextureAtlasSprite.getLocation(), MissingTextureAtlasSprite.create(),
-                     128, 64, 15, 31, 1) { };
-             var writer = new DrawWriter()) {
+        try (var bytes = new ByteBufferBuilder(256); var sprite = new TextureAtlasSprite(MissingTextureAtlasSprite.getLocation(), MissingTextureAtlasSprite.create(), 128, 64, 15, 31, 1) {
+        }; var writer = new DrawWriter()) {
             var builder = new BufferBuilder(bytes, PrimitiveTopology.QUADS, DefaultVertexFormat.ENTITY);
             var atlas = new SpriteCoordinateExpander(builder, sprite);
             var unknown = new SpriteCoordinateExpander(builder, new UvMapping() {
@@ -136,8 +133,7 @@ final class RigidMeshesTest {
         Vector3f low = new Vector3f(Float.POSITIVE_INFINITY);
         Vector3f high = new Vector3f(Float.NEGATIVE_INFINITY);
         for (int mask = 0; mask < 8; mask++) {
-            Vector3f corner = new Vector3f(local[(mask & 1) == 0 ? 0 : 3], local[(mask & 2) == 0 ? 1 : 4],
-                    local[(mask & 4) == 0 ? 2 : 5]).mulPosition(transform);
+            Vector3f corner = new Vector3f(local[(mask & 1) == 0 ? 0 : 3], local[(mask & 2) == 0 ? 1 : 4], local[(mask & 4) == 0 ? 2 : 5]).mulPosition(transform);
             low.min(corner);
             high.max(corner);
         }

@@ -94,8 +94,7 @@ final class FaceBucketsTest {
         assertEquals(-1, data.mismatch(ByteBuffer.wrap(before)));
         data.putInt(PREFIX - 12, Integer.MAX_VALUE);
         data.get(0, before);
-        assertThrows(IllegalArgumentException.class, () ->
-                FaceBuckets.analyze(data, REFS.length, true, FaceBuckets.emptyBounds()));
+        assertThrows(IllegalArgumentException.class, () -> FaceBuckets.analyze(data, REFS.length, true, FaceBuckets.emptyBounds()));
         assertEquals(-1, data.mismatch(ByteBuffer.wrap(before)));
     }
 

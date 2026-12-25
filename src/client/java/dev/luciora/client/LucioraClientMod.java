@@ -1,16 +1,17 @@
 package dev.luciora.client;
 
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.context.CommandContext;
+import dev.luciora.client.config.PipelineConfigs;
+import dev.luciora.client.material.MaterialTable;
+import dev.luciora.client.material.MaterialTemplates;
+import dev.luciora.client.renderpearl.LucioraGpuDevice;
+import dev.luciora.diagnostics.SceneTelemetry;
+
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 
-import com.mojang.brigadier.arguments.StringArgumentType;
-import com.mojang.brigadier.context.CommandContext;
-import com.mojang.blaze3d.systems.RenderSystem;
-import dev.luciora.client.config.PipelineConfigs;
-import dev.luciora.client.material.MaterialTable;
-import dev.luciora.client.renderpearl.LucioraGpuDevice;
-import dev.luciora.diagnostics.SceneTelemetry;
-import dev.luciora.client.material.MaterialTemplates;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
@@ -26,26 +27,19 @@ public final class LucioraClientMod implements ClientModInitializer {
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> SceneResources.stop());
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, _) -> {
             var namespace = ClientCommands.argument("namespace", StringArgumentType.word())
-                    .suggests((_, builder) -> {
-                        MaterialTemplates.namespaces().stream().filter(name -> name.startsWith(builder.getRemainingLowerCase()))
-                                .forEach(builder::suggest);
-                        return builder.buildFuture();
-                    })
-                    .executes(context -> export(context, false))
-                    .then(ClientCommands.literal("overwrite").executes(context -> export(context, true)));
+                .suggests((_, builder) -> {
+                    MaterialTemplates.namespaces().stream().filter(name -> name.startsWith(builder.getRemainingLowerCase())).forEach(builder::suggest);
+                    return builder.buildFuture();
+                })
+                .executes(context -> export(context, false))
+                .then(ClientCommands.literal("overwrite").executes(context -> export(context, true)));
             dispatcher.register(ClientCommands.literal("luciora")
-                    .then(ClientCommands.literal("status").executes(context -> {
-                        context.getSource().sendFeedback(Component.literal(WorldScene.status()));
-                        return 1;
-                    }))
-                    .then(ClientCommands.literal("pipeline")
-                        .then(ClientCommands.literal("reload").executes(context -> reloadPipelines(context.getSource())))
-                        .then(ClientCommands.literal("config")
-                            .then(ClientCommands.argument("json", StringArgumentType.greedyString())
-                                .executes(context -> configurePipeline(context.getSource(), StringArgumentType.getString(context, "json"))))))
-                    .then(ClientCommands.literal("materials")
-                    .then(ClientCommands.literal("reload").executes(context -> reload(context.getSource())))
-                    .then(ClientCommands.literal("export").then(namespace))));
+                .then(ClientCommands.literal("status").executes(context -> {
+                    context.getSource().sendFeedback(Component.literal(WorldScene.status()));
+                    return 1;
+                }))
+                .then(ClientCommands.literal("pipeline").then(ClientCommands.literal("reload").executes(context -> reloadPipelines(context.getSource()))).then(ClientCommands.literal("config").then(ClientCommands.argument("json", StringArgumentType.greedyString()).executes(context -> configurePipeline(context.getSource(), StringArgumentType.getString(context, "json"))))))
+                .then(ClientCommands.literal("materials").then(ClientCommands.literal("reload").executes(context -> reload(context.getSource()))).then(ClientCommands.literal("export").then(namespace))));
         });
     }
 
@@ -81,8 +75,7 @@ public final class LucioraClientMod implements ClientModInitializer {
     private static int reload(FabricClientCommandSource source) {
         try {
             boolean refresh = MaterialTable.reloadAndRefresh(source.getClient());
-            source.sendFeedback(Component.translatable(refresh ? "luciora.materials.refresh" : "luciora.materials.reload",
-                    MaterialTable.current().entries().size()));
+            source.sendFeedback(Component.translatable(refresh ? "luciora.materials.refresh" : "luciora.materials.reload", MaterialTable.current().entries().size()));
             return 1;
         } catch (RuntimeException failure) {
             source.sendError(Component.translatable("luciora.materials.failed", failure.getMessage()));

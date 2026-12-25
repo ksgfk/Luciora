@@ -1,5 +1,12 @@
 package dev.luciora.client.config;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.Strictness;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -7,15 +14,11 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParseException;
-import com.google.gson.Strictness;
 import org.slf4j.LoggerFactory;
 
-/** Per-pipeline JSON passthrough table read from config/luciora-pipelines.json. */
+/**
+ * Per-pipeline JSON passthrough table read from config/luciora-pipelines.json.
+ */
 public final class PipelineConfigs {
     public static final String FILE_NAME = "luciora-pipelines.json";
     private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
@@ -70,7 +73,9 @@ public final class PipelineConfigs {
         return entries;
     }
 
-    /** Merge a JSON patch onto baseJson (an empty patch "{}" resets to "{}"). Throws on invalid JSON shapes. */
+    /**
+     * Merge a JSON patch onto baseJson (an empty patch "{}" resets to "{}"). Throws on invalid JSON shapes.
+     */
     public static String mergeJson(String baseJson, String patchJson) {
         JsonElement patchElement = JSON.fromJson(patchJson, JsonElement.class);
         if (patchElement == null || !patchElement.isJsonObject()) {

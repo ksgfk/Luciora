@@ -1,27 +1,30 @@
 package dev.luciora.client.material;
 
-import dev.luciora.client.config.LucioraConfig;
-import java.io.IOException;
-import java.util.IdentityHashMap;
-
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.luciora.bridge.SceneFrameWriter.Atlases;
 import dev.luciora.client.SceneResources;
+import dev.luciora.client.config.LucioraConfig;
 import dev.luciora.diagnostics.LucioraDiagnostics;
+
+import java.io.IOException;
+import java.util.IdentityHashMap;
+
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.QuadView;
-import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.fabric.api.client.renderer.v1.sprite.SpriteFinder;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.texture.SpriteLoader;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.texture.atlas.SpriteResourceLoader;
 import net.minecraft.client.renderer.texture.atlas.SpriteSource;
-import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.resources.ResourceManager;
 
-/** Publish the new sprite identities and the corresponding atlas handles together after all uploads. */
+/**
+ * Publish the new sprite identities and the corresponding atlas handles together after all uploads.
+ */
 public final class PbrAtlases {
     private static volatile PbrAtlases current;
     private final IdentityHashMap<TextureAtlasSprite, Integer> flags = new IdentityHashMap<>();
@@ -37,8 +40,7 @@ public final class PbrAtlases {
         materials = new AtlasMaterialLut(layout.regions().values(), block.getWidth(0), block.getHeight(0));
         try {
             boolean oldPbr = "oldpbr".equalsIgnoreCase(LucioraConfig.current().pbrFormat());
-            var files = resources.listResources("textures", id -> id.getPath().endsWith(PbrMap.NORMAL.suffix)
-                    || id.getPath().endsWith(PbrMap.SPECULAR.suffix));
+            var files = resources.listResources("textures", id -> id.getPath().endsWith(PbrMap.NORMAL.suffix) || id.getPath().endsWith(PbrMap.SPECULAR.suffix));
             for (var entry : files.entrySet()) {
                 Identifier file = entry.getKey();
                 PbrMap map = file.getPath().endsWith(PbrMap.NORMAL.suffix) ? PbrMap.NORMAL : PbrMap.SPECULAR;
@@ -49,8 +51,7 @@ public final class PbrAtlases {
                 }
                 PbrSprite sprite;
                 try {
-                    sprite = PbrSprite.load(entry.getValue(), map, oldPbr, base.contents().width(),
-                            base.contents().height(), block.getMipLevels());
+                    sprite = PbrSprite.load(entry.getValue(), map, oldPbr, base.contents().width(), base.contents().height(), block.getMipLevels());
                 } catch (IOException | RuntimeException invalid) {
                     LucioraDiagnostics.warn("Ignoring invalid PBR texture " + file, invalid);
                     continue;
@@ -68,10 +69,8 @@ public final class PbrAtlases {
                 }
                 flags.merge(base, map.flag, (a, b) -> a | b);
             }
-            finder = flags.isEmpty() ? null : FabricLoader.getInstance().isModLoaded("fabric-renderer-api-v1")
-                    ? layout.spriteFinder() : layout;
-            descriptor = new Atlases(SceneResources.id(block), normal == null ? 0 : normal.id(),
-                    specular == null ? 0 : specular.id(), block.getWidth(0), block.getHeight(0), block.getMipLevels());
+            finder = flags.isEmpty() ? null : FabricLoader.getInstance().isModLoaded("fabric-renderer-api-v1") ? layout.spriteFinder() : layout;
+            descriptor = new Atlases(SceneResources.id(block), normal == null ? 0 : normal.id(), specular == null ? 0 : specular.id(), block.getWidth(0), block.getHeight(0), block.getMipLevels());
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;
@@ -83,12 +82,13 @@ public final class PbrAtlases {
         return id.withPath(path.substring(0, path.length() - 2));
     }
 
-    /** Directory sources also enumerate companions. Keep them out of the ordinary color mip generator. */
+    /**
+     * Directory sources also enumerate companions. Keep them out of the ordinary color mip generator.
+     */
     public static SpriteResourceLoader colors(SpriteResourceLoader original, ResourceManager resources) {
         return (id, resource) -> {
             String path = id.getPath();
-            if ((path.endsWith("_n") || path.endsWith("_s"))
-                    && resources.getResource(SpriteSource.TEXTURE_ID_CONVERTER.idToFile(baseId(id))).isPresent()) {
+            if ((path.endsWith("_n") || path.endsWith("_s")) && resources.getResource(SpriteSource.TEXTURE_ID_CONVERTER.idToFile(baseId(id))).isPresent()) {
                 return null;
             }
             return original.loadSprite(id, resource);
@@ -126,7 +126,9 @@ public final class PbrAtlases {
         return current.descriptor;
     }
 
-    /** Section workers only hold immutable lookup data from their generation. */
+    /**
+     * Section workers only hold immutable lookup data from their generation.
+     */
     public static PbrAtlases active() {
         PbrAtlases atlas = current;
         return atlas != null && atlas.finder != null ? atlas : null;

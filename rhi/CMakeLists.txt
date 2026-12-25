@@ -33,21 +33,39 @@ add_library(luciora_rhi_headers INTERFACE)
 target_include_directories(luciora_rhi_headers INTERFACE include)
 target_link_libraries(luciora_rhi_headers INTERFACE luciora_headers)
 
-# Keep Luisa's EASTL, spdlog and bundled fmt definitions private.
-add_library(luciora_compiler STATIC
+# Pure C++20 helpers shared by compiler and runtime without pulling RadRay or Luisa into either side.
+add_library(luciora_common STATIC
+    src/abi/sha256.cpp
+    src/platform/filesystem.cpp)
+target_compile_features(luciora_common PUBLIC cxx_std_20)
+target_link_libraries(luciora_common PUBLIC luciora_rhi_headers)
+target_compile_options(luciora_common PRIVATE ${luciora_warnings})
+
+# Keep Luisa's EASTL, spdlog and bundled fmt definitions private inside a dedicated adapter DLL.
+add_library(luciora-luisa-rt-adapter SHARED
     src/shader/luisa_compiler.cpp
     src/shader/luisa_dsl_compile.cpp
+    src/shader/builtin_shader_common.cpp
     src/shader/builtin_output_shaders.cpp
     src/shader/builtin_terrain_shaders.cpp
     src/shader/modern_pipeline_shaders.cpp
     src/shader/spirv_reflection.cpp
     src/shader/spirv_dxil_translator.cpp)
-target_compile_features(luciora_compiler PUBLIC cxx_std_20)
-target_include_directories(luciora_compiler PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(luciora_compiler PUBLIC luciora_rhi_headers PRIVATE LuisaCompiler::luisa-compute-dsl LuisaCompiler::luisa-compute-xir
+target_compile_features(luciora-luisa-rt-adapter PUBLIC cxx_std_20)
+target_compile_definitions(luciora-luisa-rt-adapter PRIVATE LUCIORA_LUISA_ADAPTER_EXPORTS)
+target_include_directories(luciora-luisa-rt-adapter PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(luciora-luisa-rt-adapter PUBLIC luciora_rhi_headers PRIVATE luciora_common LuisaCompiler::luisa-compute-dsl LuisaCompiler::luisa-compute-xir
     LuisaCompiler::luisa-compute-ext-dxil-builder LuisaCompiler::luisa-compute-dxil-codegen LuisaCompiler::luisa-compute-spirv
-    LuisaCompiler::glslang LuisaCompiler::SPIRV-Tools-opt fmt::fmt spdlog::spdlog)
-target_compile_options(luciora_compiler PRIVATE ${luciora_warnings})
+    LuisaCompiler::SPIRV-Tools-opt)
+target_compile_options(luciora-luisa-rt-adapter PRIVATE ${luciora_warnings}
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wno-dollar-in-identifier-extension>)
+set_target_properties(luciora-luisa-rt-adapter PROPERTIES
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lib"
+    PDB_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+if(NOT WIN32)
+    set_target_properties(luciora-luisa-rt-adapter PROPERTIES
+        BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN" CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+endif()
 
 add_library(luciora_base STATIC
     src/abi/device_info.cpp
@@ -56,7 +74,7 @@ add_library(luciora_base STATIC
     src/platform/native_surface.cpp
     src/platform/thread_sync.cpp
 )
-target_link_libraries(luciora_base PUBLIC luciora_rhi_headers RadRay::runtime RadRay::gpu)
+target_link_libraries(luciora_base PUBLIC luciora_rhi_headers luciora_common RadRay::runtime RadRay::gpu)
 add_library(luciora_graph STATIC
     src/graph/buffer_pool.cpp
     src/graph/frame_readbacks.cpp
@@ -70,18 +88,15 @@ target_link_libraries(luciora_graph PUBLIC luciora_base)
 add_library(luciora_shader STATIC
     src/shader/immediate_pipeline.cpp
     src/shader/luisa_program.cpp
-    src/shader/pass_state.cpp
     src/shader/rhi_program.cpp
     src/shader/render_program.cpp
     src/shader/rhi_pipeline_library.cpp
 )
-target_link_libraries(luciora_shader PUBLIC luciora_graph PRIVATE luciora_compiler)
+target_link_libraries(luciora_shader PUBLIC luciora_graph PRIVATE luciora-luisa-rt-adapter)
 add_library(luciora_world STATIC
     src/geometry/geometry_pool.cpp
     src/geometry/quad_indices.cpp
     src/geometry/static_geometry_registry.cpp
-    src/pipeline/data_driven_blit_pass.cpp
-    src/pipeline/kernel_pass.cpp
     src/pipeline/luisa_pass.cpp
     src/world/visible_scene.cpp
     src/world/world_renderer.cpp
@@ -111,7 +126,6 @@ add_library(luciora_session STATIC
 )
 target_link_libraries(luciora_session PUBLIC luciora_tape)
 target_link_libraries(luciora_base PRIVATE ${platform_libraries})
-target_link_libraries(luciora_shader PRIVATE yyjson::yyjson)
 foreach(layer base graph shader world tape session)
     target_compile_features(luciora_${layer} PUBLIC cxx_std_20)
     target_include_directories(luciora_${layer} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -148,11 +162,14 @@ add_test(NAME gpu.visible_scene COMMAND luciora_visible_scene)
 
 foreach(test luisa_rhi spirv_dxil)
     add_executable(luciora_${test} tests/${test}.cpp)
-    target_link_libraries(luciora_${test} PRIVATE luciora_compiler LuisaCompiler::SPIRV-Tools)
+    target_link_libraries(luciora_${test} PRIVATE luciora-luisa-rt-adapter LuisaCompiler::SPIRV-Tools)
     if(test STREQUAL "luisa_rhi")
         target_include_directories(luciora_luisa_rhi PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/shader")
         target_link_libraries(luciora_luisa_rhi PRIVATE LuisaCompiler::luisa-compute-dsl)
+        target_compile_options(luciora_luisa_rhi PRIVATE ${luciora_warnings}
+            $<$<CXX_COMPILER_ID:GNU,Clang>:-Wno-dollar-in-identifier-extension>)
+    else()
+        target_compile_options(luciora_${test} PRIVATE ${luciora_warnings})
     endif()
-    target_compile_options(luciora_${test} PRIVATE ${luciora_warnings})
     add_test(NAME gpu.${test} COMMAND luciora_${test})
 endforeach()

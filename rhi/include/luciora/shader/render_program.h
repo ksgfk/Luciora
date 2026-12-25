@@ -31,7 +31,6 @@ public:
     uint32_t DrawBasesSlot{};
     radray::array<radray::vector<uint32_t>, kRasterBindingGroups> Required;
     radray::array<uint64_t, kRasterBindingGroups> RequiredMask{};
-    radray::InlineVector<RhiBindingRef, 4> DiffuseTextures;
     bool HasHighBindings{};
 
     bool BindPixelLocal(FrameParameterBindings& groups, radray::RDGPrepareContext& ctx, uint16_t slot, uint32_t routing, uint32_t input) const;

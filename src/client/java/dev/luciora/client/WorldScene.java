@@ -1,38 +1,37 @@
 package dev.luciora.client;
 
-import dev.luciora.client.config.LucioraConfig;
-import java.lang.foreign.MemorySegment;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.util.Arrays;
-
-import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.ShaderSource;
-import dev.luciora.client.world.Pipelines;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import dev.luciora.bridge.Capabilities;
+import dev.luciora.bridge.SceneFrameWriter;
+import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
+import dev.luciora.client.config.LucioraConfig;
+import dev.luciora.client.material.PbrAtlases;
 import dev.luciora.client.renderpearl.CommandTape;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.rhi.NativeRenderer.TransparencyModel;
-import dev.luciora.bridge.Capabilities;
-import dev.luciora.bridge.SceneFrameWriter;
-import dev.luciora.client.terrain.TerrainGate;
 import dev.luciora.client.terrain.GpuWorldScene;
-import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
-import dev.luciora.client.material.PbrAtlases;
+import dev.luciora.client.terrain.TerrainGate;
 import dev.luciora.client.terrain.TerrainResidency;
 import dev.luciora.client.terrain.TerrainSource;
 import dev.luciora.client.world.DrawCapture;
 import dev.luciora.client.world.DrawPolicy;
 import dev.luciora.client.world.ModelCapture;
+import dev.luciora.client.world.Pipelines;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 import dev.luciora.diagnostics.SceneTelemetry;
+import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Arrays;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.TextureFilteringMethod;
 import net.minecraft.client.renderer.state.OptionsRenderState;
-import net.minecraft.util.Util;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.SkyRenderState;
+import net.minecraft.util.Util;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.material.FogType;
 import org.joml.Matrix4f;
@@ -72,9 +71,9 @@ public final class WorldScene {
             packed.putFloat(vertices[i]).putFloat(vertices[i + 1]).putFloat(vertices[i + 2]);
             packed.putFloat(vertices[i + 6]).putFloat(vertices[i + 7]);
             for (int axis = 3; axis < 6; ++axis) {
-                packed.put((byte) (Math.clamp(vertices[i + axis], -1.0F, 1.0F) * 127.0F));
+                packed.put((byte)(Math.clamp(vertices[i + axis], -1.0F, 1.0F) * 127.0F));
             }
-            packed.put((byte) 0);
+            packed.put((byte)0);
         }
         device.nativeRenderer().upsertModelMesh(id + 16, packed.array(), 4 * quads, 6 * quads);
         meshIndices[id] = 6 * quads;
@@ -171,11 +170,7 @@ public final class WorldScene {
 
     public static String status() {
         int level = GpuWorldScene.current() != null ? 3 : MANAGED && TerrainGate.allowElision() && previousLayers != 0 ? 2 : 1;
-        return "backend=" + LucioraConfig.current().backend() + " pipeline=" + pipeline() + " terrain=" + TERRAIN.getClass().getSimpleName()
-                + " L" + level + " capabilities=0x" + Integer.toHexString(capabilities)
-                + " lit=" + domain(DrawPolicy.LIT) + " vfx=" + domain(DrawPolicy.VFX)
-                + " ui=" + domain(DrawPolicy.UI) + " hand=" + domain(DrawPolicy.VIEW_MODEL)
-                + " " + LucioraGpuDevice.registrationStats() + " canvas=" + canvas + " " + ModelCapture.bakeStats() + " veto=" + TerrainGate.evidence();
+        return "backend=" + LucioraConfig.current().backend() + " pipeline=" + pipeline() + " terrain=" + TERRAIN.getClass().getSimpleName() + " L" + level + " capabilities=0x" + Integer.toHexString(capabilities) + " lit=" + domain(DrawPolicy.LIT) + " vfx=" + domain(DrawPolicy.VFX) + " ui=" + domain(DrawPolicy.UI) + " hand=" + domain(DrawPolicy.VIEW_MODEL) + " " + LucioraGpuDevice.registrationStats() + " canvas=" + canvas + " " + ModelCapture.bakeStats() + " veto=" + TerrainGate.evidence();
     }
 
     public static void terrainLayer(int layer) {
@@ -208,8 +203,7 @@ public final class WorldScene {
     private static final float[] PREV_CAM_DELTA = new float[3];
     private static final float[] JITTER_NDC = new float[2];
 
-    private WorldScene() {
-    }
+    private WorldScene() {}
 
     public static void postWorld() {
         if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
@@ -283,7 +277,7 @@ public final class WorldScene {
     }
 
     private static float fraction(double coordinate, int block) {
-        return Math.min((float) (coordinate - block), Math.nextDown(1.0F));
+        return Math.min((float)(coordinate - block), Math.nextDown(1.0F));
     }
 
     private static void view(CameraRenderState camera, boolean improved) {
@@ -298,12 +292,11 @@ public final class WorldScene {
         FOG[5] = fog.environmentalEnd;
         FOG[6] = fog.renderDistanceStart;
         FOG[7] = fog.renderDistanceEnd;
-        int x = (int) Math.floor(camera.pos.x);
-        int y = (int) Math.floor(camera.pos.y);
-        int z = (int) Math.floor(camera.pos.z);
+        int x = (int)Math.floor(camera.pos.x);
+        int y = (int)Math.floor(camera.pos.y);
+        int z = (int)Math.floor(camera.pos.z);
         ModelCapture.camera(x, y, z, camera.pos.x - x, camera.pos.y - y, camera.pos.z - z);
-        WRITER.view(MATRICES, x, y, z, fraction(camera.pos.x, x), fraction(camera.pos.y, y),
-                fraction(camera.pos.z, z), FOG, camera.cameraEntityPartialTicks, improved);
+        WRITER.view(MATRICES, x, y, z, fraction(camera.pos.x, x), fraction(camera.pos.y, y), fraction(camera.pos.z, z), FOG, camera.cameraEntityPartialTicks, improved);
     }
 
     public static void extract(OptionsRenderState options, boolean wireframeTerrain) {
@@ -331,19 +324,21 @@ public final class WorldScene {
             rain = Math.clamp(level.getRainLevel(camera.cameraEntityPartialTicks), 0.0F, 1.0F);
             thunder = Math.clamp(level.getThunderLevel(camera.cameraEntityPartialTicks), 0.0F, 1.0F);
             var clock = dim.defaultClock();
-            dayTime = clock.map(holder -> {
-                var instance = level.clockManager().getInstance(holder);
-                return instance != null ? instance.totalTicks() : level.getLevelData().getGameTime();
-            }).orElseGet(() -> level.getLevelData().getGameTime());
+            dayTime = clock
+                          .map(holder -> {
+                              var instance = level.clockManager().getInstance(holder);
+                              return instance != null ? instance.totalTicks() : level.getLevelData().getGameTime();
+                          })
+                          .orElseGet(() -> level.getLevelData().getGameTime());
         }
         float celestial = 0.0F;
         if (sky != null && sky.skybox == DimensionType.Skybox.OVERWORLD) {
             celestial = sky.sunAngle;
-            SUN_DIR[0] = (float) -Math.sin(sky.sunAngle);
-            SUN_DIR[1] = (float) Math.cos(sky.sunAngle);
+            SUN_DIR[0] = (float)-Math.sin(sky.sunAngle);
+            SUN_DIR[1] = (float)Math.cos(sky.sunAngle);
             SUN_DIR[2] = 0.0F;
-            MOON_DIR[0] = (float) -Math.sin(sky.moonAngle);
-            MOON_DIR[1] = (float) Math.cos(sky.moonAngle);
+            MOON_DIR[0] = (float)-Math.sin(sky.moonAngle);
+            MOON_DIR[1] = (float)Math.cos(sky.moonAngle);
             MOON_DIR[2] = 0.0F;
         } else {
             SUN_DIR[0] = SUN_DIR[1] = SUN_DIR[2] = 0.0F;
@@ -358,26 +353,22 @@ public final class WorldScene {
             SKY_BASE_COLOR[1] = FOG[1];
             SKY_BASE_COLOR[2] = FOG[2];
         }
-        int medium = camera.fogType == FogType.WATER ? SceneFrameWriter.MEDIUM_WATER
-                : camera.fogType == FogType.LAVA ? SceneFrameWriter.MEDIUM_LAVA
-                : camera.fogType == FogType.POWDER_SNOW ? SceneFrameWriter.MEDIUM_POWDER_SNOW
-                : SceneFrameWriter.MEDIUM_AIR;
+        int medium = camera.fogType == FogType.WATER ? SceneFrameWriter.MEDIUM_WATER : camera.fogType == FogType.LAVA ? SceneFrameWriter.MEDIUM_LAVA : camera.fogType == FogType.POWDER_SNOW ? SceneFrameWriter.MEDIUM_POWDER_SNOW : SceneFrameWriter.MEDIUM_AIR;
         System.arraycopy(MATRICES, 0, UNJITTERED_PROJECTION, 0, 16);
         double dx = prevCamX - camera.pos.x;
         double dy = prevCamY - camera.pos.y;
         double dz = prevCamZ - camera.pos.z;
         boolean temporal = hasPrevTemporal && (dx * dx + dy * dy + dz * dz) < 1024.0;
         if (temporal) {
-            PREV_CAM_DELTA[0] = (float) dx;
-            PREV_CAM_DELTA[1] = (float) dy;
-            PREV_CAM_DELTA[2] = (float) dz;
+            PREV_CAM_DELTA[0] = (float)dx;
+            PREV_CAM_DELTA[1] = (float)dy;
+            PREV_CAM_DELTA[2] = (float)dz;
         } else {
             PREV_CAM_DELTA[0] = PREV_CAM_DELTA[1] = PREV_CAM_DELTA[2] = 0.0F;
             System.arraycopy(UNJITTERED_PROJECTION, 0, PREV_PROJECTION, 0, 16);
             System.arraycopy(MATRICES, 16, PREV_VIEW_ROTATION, 0, 16);
         }
-        WRITER.environment(dimFlags, SUN_DIR, MOON_DIR, SKY_BASE_COLOR, celestial, dayTime, rain, thunder,
-                medium, UNJITTERED_PROJECTION, PREV_PROJECTION, PREV_VIEW_ROTATION, PREV_CAM_DELTA, JITTER_NDC, temporal);
+        WRITER.environment(dimFlags, SUN_DIR, MOON_DIR, SKY_BASE_COLOR, celestial, dayTime, rain, thunder, medium, UNJITTERED_PROJECTION, PREV_PROJECTION, PREV_VIEW_ROTATION, PREV_CAM_DELTA, JITTER_NDC, temporal);
         System.arraycopy(UNJITTERED_PROJECTION, 0, PREV_PROJECTION, 0, 16);
         System.arraycopy(MATRICES, 16, PREV_VIEW_ROTATION, 0, 16);
         prevCamX = camera.pos.x;
@@ -406,34 +397,25 @@ public final class WorldScene {
         }
         boolean improved = game.useImprovedTransparency();
         wireframe = wireframeTerrain;
-        ordered = MANAGED && GpuWorldScene.current() != null && TerrainGate.allowElision()
-                && !improved && !wireframe && RenderSystem.tryGetDevice() instanceof LucioraGpuDevice backend
-                && backend.nativeRenderer().worldTransparencyModel() == TransparencyModel.VANILLA_ORDERED
-                && Pipelines.orderedTerrain(options.improvedFog) && TerrainGate.allowElision();
+        ordered = MANAGED && GpuWorldScene.current() != null && TerrainGate.allowElision() && !improved && !wireframe && RenderSystem.tryGetDevice() instanceof LucioraGpuDevice backend && backend.nativeRenderer().worldTransparencyModel() == TransparencyModel.VANILLA_ORDERED && Pipelines.orderedTerrain(options.improvedFog) && TerrainGate.allowElision();
         view(camera, improved);
         TERRAIN.extract(renderer, WRITER);
         SceneResources.GUARD.extracted();
         previousLayers = TerrainGate.allowElision() ? terrainLayers : 0;
-        int flags = TerrainGate.external() ? Capabilities.DRAW_PASSTHROUGH
-                : Capabilities.EXACT_PRIMITIVE_MATERIAL | Capabilities.PURE_VOXEL_AO
-                | (Pipelines.terrainVertex() ? Capabilities.VERTEX_POSITION_KNOWN : 0)
-                | (Pipelines.terrainShader() && previousLayers != 0 ? Capabilities.SHADER_REPLACEABLE : 0);
+        int flags = TerrainGate.external() ? Capabilities.DRAW_PASSTHROUGH : Capabilities.EXACT_PRIMITIVE_MATERIAL | Capabilities.PURE_VOXEL_AO | (Pipelines.terrainVertex() ? Capabilities.VERTEX_POSITION_KNOWN : 0) | (Pipelines.terrainShader() && previousLayers != 0 ? Capabilities.SHADER_REPLACEABLE : 0);
         if (GpuWorldScene.current() != null) {
             flags |= Capabilities.RESIDENT_360_SCENE;
         }
         capabilities = flags | WRITER.atlases().capabilities();
-        WRITER.terrainCapabilities(flags, GpuWorldScene.current() != null ? Capabilities.L3_EXCLUSIVE_RESIDENT
-                : MANAGED && previousLayers != 0 ? Capabilities.L2_PREP_ELISION : Capabilities.L1_PER_DRAW);
+        WRITER.terrainCapabilities(flags, GpuWorldScene.current() != null ? Capabilities.L3_EXCLUSIVE_RESIDENT : MANAGED && previousLayers != 0 ? Capabilities.L2_PREP_ELISION : Capabilities.L1_PER_DRAW);
         if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
             device.phase(LucioraGpuDevice.Phase.WORLD);
             var main = game.mainRenderTarget();
             // Compute current-frame jitter before encoding the environment TLV chunk so jitter_ndc matches the projection matrix.
-            device.canvas(main.getColorTexture(), main.getDepthTexture(), worldProjection, MATRICES, game.useImprovedTransparency(), JITTER_NDC);
+            device.canvas(main.getColorTexture(), main.getDepthTexture(), worldProjection, MATRICES, improved, JITTER_NDC);
             extractEnvironment(client, camera, sky);
             if (MANAGED) {
-                device.currentBatch().world(WRITER, SceneResources.TERRAIN_BUFFERS, SceneTelemetry.depthViews(),
-                        game.lightmap().texture(), device.materialTable(), Util.getMillis(), Util.toMillis(options.chunkSectionFadeInTime),
-                        options.textureFiltering == TextureFilteringMethod.RGSS, ordered);
+                device.currentBatch().world(WRITER, SceneResources.TERRAIN_BUFFERS, SceneTelemetry.depthViews(), game.lightmap().texture(), device.materialTable(), Util.getMillis(), Util.toMillis(options.chunkSectionFadeInTime), options.textureFiltering == TextureFilteringMethod.RGSS, ordered);
             }
         } else {
             JITTER_NDC[0] = 0.0F;

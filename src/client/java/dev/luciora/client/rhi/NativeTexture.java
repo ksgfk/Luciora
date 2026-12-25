@@ -4,13 +4,17 @@ import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
-import dev.luciora.client.SceneResources;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.textures.GpuTexture;
+import dev.luciora.client.SceneResources;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.util.Objects;
-/** Renderer-owned texture. Upload copies caller bytes before returning; IDs are never reused. */
+
+/**
+ * Renderer-owned texture. Upload copies caller bytes before returning; IDs are never reused.
+ */
 public final class NativeTexture implements GpuTexture, SceneResources.Tracked {
     public enum Format {
         RGBA8(GpuFormat.RGBA8_UNORM),
@@ -58,27 +62,31 @@ public final class NativeTexture implements GpuTexture, SceneResources.Tracked {
         D16_UNORM(GpuFormat.D16_UNORM);
         private final GpuFormat gpu;
         private final char sampleType;
+
         public char sampleType() {
             return sampleType;
         }
+
         Format(GpuFormat gpu) {
-            sampleType = !gpu.hasColorAspect() ? 's' : gpu.name().endsWith("_SINT") ? 'i'
-                                                   : gpu.name().endsWith("_UINT")   ? 'u'
-                                                                                    : 's';
+            sampleType = !gpu.hasColorAspect() ? 's' : gpu.name().endsWith("_SINT") ? 'i' : gpu.name().endsWith("_UINT") ? 'u' : 's';
             this.gpu = gpu;
         }
+
         public GpuFormat gpu() {
             return gpu;
         }
+
         public int bytesPerPixel() {
             return gpu.blockSize();
         }
+
         public static Format from(GpuFormat gpu) {
             for (var format : values())
                 if (format.gpu == gpu)
                     return format;
             throw new UnsupportedOperationException("Unsupported texture format " + gpu);
         }
+
         public boolean supportsFloatBlit() {
             if (!gpu.hasColorAspect() || gpu == GpuFormat.RGB10A2_UINT)
                 return false;
@@ -88,6 +96,7 @@ public final class NativeTexture implements GpuTexture, SceneResources.Tracked {
             };
         }
     }
+
     public static final int CUBE = 1, ATTACHMENT = 2, READBACK = 4;
     private final NativeRenderer owner;
     private final long handle;
@@ -99,11 +108,29 @@ public final class NativeTexture implements GpuTexture, SceneResources.Tracked {
     private final int usage;
     private volatile long sceneId;
     private long seenFrame;
-    @Override public long luciora$id() { return sceneId; }
-    @Override public void luciora$id(long id) { sceneId = id; }
-    @Override public long luciora$seenFrame() { return seenFrame; }
-    @Override public void luciora$seenFrame(long frame) { seenFrame = frame; }
+
+    @Override
+    public long luciora$id() {
+        return sceneId;
+    }
+
+    @Override
+    public void luciora$id(long id) {
+        sceneId = id;
+    }
+
+    @Override
+    public long luciora$seenFrame() {
+        return seenFrame;
+    }
+
+    @Override
+    public void luciora$seenFrame(long frame) {
+        seenFrame = frame;
+    }
+
     private boolean closed;
+
     NativeTexture(NativeRenderer owner, long handle, int width, int height, int mips, int layers, Format format, int flags, int usage, String label) {
         this.owner = owner;
         this.handle = handle;
@@ -117,59 +144,73 @@ public final class NativeTexture implements GpuTexture, SceneResources.Tracked {
         this.label = label;
         SceneResources.created(this, false);
     }
+
     @Override
     public String getLabel() {
         return label;
     }
+
     @Override
     public int usage() {
         return usage;
     }
+
     @Override
     public boolean isClosed() {
         return closed;
     }
+
     @Override
     public GpuFormat getFormat() {
         return format.gpu();
     }
+
     @Override
     public int getWidth(int mip) {
         Objects.checkIndex(mip, mips);
         return Math.max(1, width >> mip);
     }
+
     @Override
     public int getHeight(int mip) {
         Objects.checkIndex(mip, mips);
         return Math.max(1, height >> mip);
     }
+
     @Override
     public int getDepthOrLayers() {
         return layers;
     }
+
     @Override
     public int getMipLevels() {
         return mips;
     }
+
     public int flags() {
         return flags;
     }
+
     public void checkRecordingOwner(NativeRenderer renderer) {
         checkOpen();
         if (owner != renderer)
             throw new IllegalArgumentException("Texture belongs to a different renderer");
     }
+
     public long lastRetainedTapeId() {
         return lastRetainedTapeId;
     }
+
     public void setLastRetainedTapeId(long tapeId) {
         lastRetainedTapeId = tapeId;
     }
+
     // A view may outlive the texture object. Closing the last view cannot release a recorded command.
     public void retainView() {
         checkOpen();
         viewReferences = Math.incrementExact(viewReferences);
     }
+
     public void releaseView() {
         owner.checkThread();
         if (viewReferences <= 0)
@@ -177,17 +218,20 @@ public final class NativeTexture implements GpuTexture, SceneResources.Tracked {
         --viewReferences;
         destroyIfUnused();
     }
+
     public void checkViewOwner(NativeRenderer renderer) {
         viewHandle();
         if (owner != renderer)
             throw new IllegalArgumentException("Texture belongs to a different renderer");
     }
+
     public long viewHandle() {
         owner.checkOpen();
         if (viewReferences == 0)
             throw new IllegalStateException("Texture has no live view");
         return handle;
     }
+
     public void retainRecording() {
         if (viewReferences == 0)
             checkOpen();
@@ -195,6 +239,7 @@ public final class NativeTexture implements GpuTexture, SceneResources.Tracked {
             owner.checkOpen();
         recordingReferences = Math.incrementExact(recordingReferences);
     }
+
     public void releaseRecording() {
         owner.checkThread();
         if (recordingReferences <= 0)
@@ -202,34 +247,43 @@ public final class NativeTexture implements GpuTexture, SceneResources.Tracked {
         --recordingReferences;
         destroyIfUnused();
     }
+
     private void destroyIfUnused() {
         if (closed && recordingReferences == 0 && viewReferences == 0 && !owner.isClosed()) {
             SceneResources.closed(this);
             owner.destroyTexture(handle);
         }
     }
+
     public long handle() {
         checkOpen();
         return handle;
     }
+
     public int width() {
         return width;
     }
+
     public int height() {
         return height;
     }
+
     public int mipLevels() {
         return mips;
     }
+
     public int arrayLayers() {
         return layers;
     }
+
     public Format format() {
         return format;
     }
+
     public void upload(int mip, int x, int y, int width, int height, int rowPitch, MemorySegment pixels) {
         uploadLayer(mip, 0, x, y, width, height, rowPitch, pixels);
     }
+
     public void uploadLayer(int mip, int layer, int x, int y, int width, int height, int rowPitch, MemorySegment pixels) {
         checkOpen();
         try (var arena = Arena.ofConfined()) {
@@ -253,14 +307,17 @@ public final class NativeTexture implements GpuTexture, SceneResources.Tracked {
             owner.uploadTexture(desc);
         }
     }
+
     public void upload(int mip, int x, int y, int width, int height, byte[] pixels) {
         upload(mip, x, y, width, height, Math.multiplyExact(width, format.bytesPerPixel()), MemorySegment.ofArray(pixels));
     }
+
     private void checkOpen() {
         owner.checkOpen();
         if (closed)
             throw new IllegalStateException("Texture is closed");
     }
+
     @Override
     public void close() {
         owner.checkThread();

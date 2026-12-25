@@ -8,8 +8,10 @@ import org.spongepowered.asm.mixin.Unique;
 
 @Mixin({EntityRenderState.class, BlockEntityRenderState.class})
 abstract class RenderOwnerMixin implements ModelCapture.Owner {
-    @Unique private long luciora$key;
-    @Unique private int luciora$material;
+    @Unique
+    private long luciora$key;
+    @Unique
+    private int luciora$material;
 
     @Override
     public long luciora$owner() {

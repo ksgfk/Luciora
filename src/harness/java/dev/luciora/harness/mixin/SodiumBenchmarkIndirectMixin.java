@@ -12,7 +12,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(VKIndirectDrawBatch.class)
 abstract class SodiumBenchmarkIndirectMixin extends MultiDrawBatch {
-    @Shadow @Final private long pCommands;
+    @Shadow
+    @Final
+    private long pCommands;
 
     @Inject(method = "draw", at = @At("RETURN"), require = 1)
     private void lucioraHarness$drawn(CallbackInfo ci) {

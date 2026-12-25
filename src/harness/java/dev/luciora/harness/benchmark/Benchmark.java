@@ -1,13 +1,14 @@
 package dev.luciora.harness.benchmark;
 
+import com.google.gson.Gson;
+import dev.luciora.harness.benchmark.BenchmarkCounters.Snapshot;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
-import com.google.gson.Gson;
-import dev.luciora.harness.benchmark.BenchmarkCounters.Snapshot;
 import jdk.jfr.Event;
 import jdk.jfr.Name;
 import jdk.jfr.StackTrace;
@@ -20,7 +21,9 @@ import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Driven once per main loop. All measured frames include presentation and client ticks. */
+/**
+ * Driven once per main loop. All measured frames include presentation and client ticks.
+ */
 public final class Benchmark {
     private static final Logger LOGGER = LoggerFactory.getLogger("LucioraBenchmark");
     private static final long SECOND = 1_000_000_000L;
@@ -91,14 +94,15 @@ public final class Benchmark {
         entityCalls++;
     }
 
-    private enum Phase { OPEN, JOIN, COMMANDS, LOAD, REBUILD, STEADY, FLIGHT, DONE }
+    private enum Phase {OPEN, JOIN, COMMANDS, LOAD, REBUILD, STEADY, FLIGHT, DONE}
 
     private record Config(String save, String source, String mode, int distance, int simulation, int width, int height,
                           boolean improvedTransparency, List<String> commands, double[][] route, float yaw, float pitch,
                           int steadySeconds, int flightSeconds, boolean rebuildOnly) {
     }
 
-    private record Results(int chunks, double rebuildWallMs, double confirmationMs, Snapshot rebuild, Snapshot steady, Snapshot flight) {
+    private record Results(int chunks, double rebuildWallMs, double confirmationMs, Snapshot rebuild, Snapshot steady,
+                           Snapshot flight) {
     }
 
     private final Config config;
@@ -137,8 +141,7 @@ public final class Benchmark {
         var loader = FabricLoader.getInstance();
         production = loader.isModLoaded("luciora");
         boolean nativeMode = System.getProperty("luciora.native.dir") != null;
-        if (production != !config.mode.equals("reference") || nativeMode != config.mode.equals("luciora-native")
-                || loader.isModLoaded("sodium") != config.source.equals("sodium")) {
+        if (production != !config.mode.equals("reference") || nativeMode != config.mode.equals("luciora-native") || loader.isModLoaded("sodium") != config.source.equals("sodium")) {
             throw new IllegalStateException("Incorrect benchmark classpath");
         }
         if (production) {
@@ -173,8 +176,7 @@ public final class Benchmark {
             return;
         }
         if (phase.ordinal() <= Phase.REBUILD.ordinal() && now >= nextLog) {
-            LOGGER.info("phase={} screen={} chunks={} builds={} steadyRetries={}", phase, client.gui.screen(), chunks,
-                    BenchmarkCounters.builds(), retries);
+            LOGGER.info("phase={} screen={} chunks={} builds={} steadyRetries={}", phase, client.gui.screen(), chunks, BenchmarkCounters.builds(), retries);
             nextLog = now + 5 * SECOND;
         }
         if (phase == Phase.OPEN) {
@@ -212,8 +214,7 @@ public final class Benchmark {
             return;
         }
         if (phase == Phase.COMMANDS) {
-            if (!configured || !player.isSpectator() || player.position().distanceTo(points[0]) > 0.1
-                    || client.level.isRaining() || client.level.getOverworldClockTime() != 6000) {
+            if (!configured || !player.isSpectator() || player.position().distanceTo(points[0]) > 0.1 || client.level.isRaining() || client.level.getOverworldClockTime() != 6000) {
                 return;
             }
             var rules = server.getGameRules();
@@ -228,8 +229,7 @@ public final class Benchmark {
             pose(client, points[0]);
             int loaded = client.level.getChunkSource().getLoadedChunksCount();
             long builds = BenchmarkCounters.builds();
-            if (chunks != loaded || builds != previousBuilds || previousUploads != BenchmarkCounters.geometryUploads
-                    || !BenchmarkCounters.idle() || !client.levelRenderer.hasRenderedAllSections()) {
+            if (chunks != loaded || builds != previousBuilds || previousUploads != BenchmarkCounters.geometryUploads || !BenchmarkCounters.idle() || !client.levelRenderer.hasRenderedAllSections()) {
                 burst = null;
                 previousUploads = BenchmarkCounters.geometryUploads;
                 lastChange = now;
@@ -271,8 +271,7 @@ public final class Benchmark {
             }
             return;
         }
-        if (production && (extract <= 0 || submit <= 0
-                || (config.source.equals("sodium") ? sections != 0 || heaps != 0 || faces != 0 : sections == 0))) {
+        if (production && (extract <= 0 || submit <= 0 || (config.source.equals("sodium") ? sections != 0 || heaps != 0 || faces != 0 : sections == 0))) {
             throw new IllegalStateException("Missing extraction or submission");
         }
         if (phase == Phase.STEADY) {
@@ -305,8 +304,8 @@ public final class Benchmark {
             phase = Phase.DONE;
             TerrainTimings.close();
             Files.writeString(directory.resolve("windows.csv"), "phase,startMs,endMs\n"
-                    + "steady," + steady.startMs + "," + flight.startMs + "\n"
-                    + "flight," + flight.startMs + "," + System.currentTimeMillis() + "\n");
+                + "steady," + steady.startMs + "," + flight.startMs + "\n"
+                + "flight," + flight.startMs + "," + System.currentTimeMillis() + "\n");
             steady.write(directory.resolve("steady.csv"));
             flight.write(directory.resolve("flight.csv"));
             Files.writeString(directory.resolve("measurements.json"), new Gson().toJson(result));
@@ -318,11 +317,7 @@ public final class Benchmark {
     private void verifyOptions(Minecraft client) {
         var options = client.options;
         var window = client.getWindow();
-        if (window.getWidth() != config.width || window.getHeight() != config.height
-                || options.renderDistance().get() != config.distance || options.simulationDistance().get() != config.simulation
-                || options.enableVsync().get() || options.framerateLimit().get() != 260 || options.pauseOnLostFocus
-                || options.inactivityFpsLimit().get() != InactivityFpsLimit.MINIMIZED
-                || options.improvedTransparency().get() != config.improvedTransparency) {
+        if (window.getWidth() != config.width || window.getHeight() != config.height || options.renderDistance().get() != config.distance || options.simulationDistance().get() != config.simulation || options.enableVsync().get() || options.framerateLimit().get() != 260 || options.pauseOnLostFocus || options.inactivityFpsLimit().get() != InactivityFpsLimit.MINIMIZED || options.improvedTransparency().get() != config.improvedTransparency) {
             throw new IllegalStateException("Unexpected options or framebuffer " + window.getWidth() + "x" + window.getHeight());
         }
     }
@@ -354,7 +349,9 @@ public final class Benchmark {
         frames.reset(started);
     }
 
-    /** Store primitive samples only. Defer CSV formatting and disk I/O until after both windows. */
+    /**
+     * Store primitive samples only. Defer CSV formatting and disk I/O until after both windows.
+     */
     private static final class Frames {
         private static final int STRIDE = 61;
         private final long[] samples = new long[STRIDE * 100_000];
@@ -460,13 +457,13 @@ public final class Benchmark {
         void write(Path path) throws IOException {
             try (var out = Files.newBufferedWriter(path)) {
                 out.write("frameNs,allocatedBytes,extractNs,submitNs,heaps,sections,faces,builds,"
-                        + "mainCpuNs,rigidQuads,particleQuads,fallbackQuads,opaqueDraws,compileNs,compileCalls,entitiesNs,entityCalls,"
-                        + "syncNs,enqueueNs,gpuBatches,gpuNs,waitNs,prepareNs,rdgNs,presentNs,stagingCapacity,dynamicCapacity,"
-                        + "drawCalls,bindCalls,worldGpuNs,solidGpuNs,cutoutGpuNs,translucentGpuNs,otherWorldGpuNs,"
-                        + "solidIndices,cutoutIndices,solidRecords,cutoutRecords,depthGpuNs,"
-                        + "terrainMdi,terrainRecords,terrainUpload,terrainPlanNs,terrainRecordNs,depthPlanNs,depthRecordNs,depthCalls,depthRecords,gpuRigidQuads,gpuParticleQuads,"
-                        + "nonMdiDraws,tapePooled,tapeFull,tapeBytesRejected,tapeRefsRejected,translucentIndices,translucentRecords,translucentMdi,"
-                        + "translucentIndexBytes,translucentOrderBytes,translucentUploadNs\n");
+                    + "mainCpuNs,rigidQuads,particleQuads,fallbackQuads,opaqueDraws,compileNs,compileCalls,entitiesNs,entityCalls,"
+                    + "syncNs,enqueueNs,gpuBatches,gpuNs,waitNs,prepareNs,rdgNs,presentNs,stagingCapacity,dynamicCapacity,"
+                    + "drawCalls,bindCalls,worldGpuNs,solidGpuNs,cutoutGpuNs,translucentGpuNs,otherWorldGpuNs,"
+                    + "solidIndices,cutoutIndices,solidRecords,cutoutRecords,depthGpuNs,"
+                    + "terrainMdi,terrainRecords,terrainUpload,terrainPlanNs,terrainRecordNs,depthPlanNs,depthRecordNs,depthCalls,depthRecords,gpuRigidQuads,gpuParticleQuads,"
+                    + "nonMdiDraws,tapePooled,tapeFull,tapeBytesRejected,tapeRefsRejected,translucentIndices,translucentRecords,translucentMdi,"
+                    + "translucentIndexBytes,translucentOrderBytes,translucentUploadNs\n");
                 for (int i = 0; i < cursor; i++) {
                     out.write(Long.toString(samples[i]));
                     out.write(i % STRIDE == STRIDE - 1 ? '\n' : ',');

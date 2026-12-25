@@ -109,8 +109,7 @@ public final class SpirvModule {
             words.get(args);
             int op = first & 0xffff;
             var inst = new Inst(op, args);
-            if (op == SpvOpLine || op == SpvOpNoLine || op == SpvOpSource || op == SpvOpSourceContinued || op == SpvOpSourceExtension ||
-                op == SpvOpModuleProcessed)
+            if (op == SpvOpLine || op == SpvOpNoLine || op == SpvOpSource || op == SpvOpSourceContinued || op == SpvOpSourceExtension || op == SpvOpModuleProcessed)
                 continue;
             functions |= op == SpvOpFunction;
             if (functions) {

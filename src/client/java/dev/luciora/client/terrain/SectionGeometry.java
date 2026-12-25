@@ -1,23 +1,26 @@
 package dev.luciora.client.terrain;
 
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import dev.luciora.client.SceneResources;
+
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 
-import com.mojang.renderpearl.api.buffers.GpuBuffer;
-import dev.luciora.client.SceneResources;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSectionBufferSlice;
 
-/** The dispatcher lock protects extraction. The mesh monitor serializes allocation changes and close. */
+/**
+ * The dispatcher lock protects extraction. The mesh monitor serializes allocation changes and close.
+ */
 public final class SectionGeometry {
     public record Layer(int bytes, int faces, int[] ranges) {
     }
 
-    public record Resident(Layer layer, RenderSectionBufferSlice slice, long vertexId, long indexId,
-                           long indexBytes, int indices) {
+    public record Resident(Layer layer, RenderSectionBufferSlice slice, long vertexId, long indexId, long indexBytes,
+                           int indices) {
     }
 
     public interface Carrier {
@@ -130,13 +133,14 @@ public final class SectionGeometry {
         results.renderedLayers.forEach((layer, mesh) -> {
             ByteBuffer data = mesh.vertexBuffer();
             int faces = mesh.drawState().vertexCount() / 4;
-            geometry.layers[layer.ordinal()] = new Layer(data.remaining(), faces,
-                    FaceBuckets.analyze(data, faces, layer != ChunkSectionLayer.TRANSLUCENT, geometry.bounds));
+            geometry.layers[layer.ordinal()] = new Layer(data.remaining(), faces, FaceBuckets.analyze(data, faces, layer != ChunkSectionLayer.TRANSLUCENT, geometry.bounds));
         });
         return geometry;
     }
 
-    /** Either upload can finish first. A resort may replace only the index allocation. */
+    /**
+     * Either upload can finish first. A resort may replace only the index allocation.
+     */
     public static void uploaded(SectionRenderDispatcher dispatcher, CompiledSectionMesh mesh, ChunkSectionLayer layer) {
         if (GpuWorldScene.current() == null) {
             uploaded(mesh, layer, dispatcher.getRenderSectionSlice(mesh, layer));
@@ -151,8 +155,7 @@ public final class SectionGeometry {
         }
         long indexId = draw.hasCustomIndexBuffer() ? SceneResources.id(slice.indexBuffer()) : 0;
         long indexBytes = draw.hasCustomIndexBuffer() ? (long) draw.indexCount() * draw.indexType().bytes : 0;
-        geometry.uploaded(layer, new Resident(geometry.layers[layer.ordinal()], slice,
-                SceneResources.id(slice.vertexBuffer()), indexId, indexBytes, draw.indexCount()));
+        geometry.uploaded(layer, new Resident(geometry.layers[layer.ordinal()], slice, SceneResources.id(slice.vertexBuffer()), indexId, indexBytes, draw.indexCount()));
     }
 
     synchronized void uploaded(ChunkSectionLayer layer, Resident resident) {

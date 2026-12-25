@@ -22,15 +22,13 @@ abstract class SectionBufferBuilderMixin {
         }
     }
 
-    @ModifyExpressionValue(method = "addQuad(Lnet/minecraft/client/resources/model/geometry/BakedQuad;FFFIIJ)V",
-            at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/ByteBufferBuilder;reserve(I)J"))
+    @ModifyExpressionValue(method = "addQuad(Lnet/minecraft/client/resources/model/geometry/BakedQuad;FFFIIJ)V", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/ByteBufferBuilder;reserve(I)J"))
     private long luciora$initialize(long pointer, BakedQuad quad, float x, float y, float z, int color, int brightness, long light) {
         return TerrainMaterials.face(pointer, brightness, quad);
     }
 
     // Indigo adds a second private writer when it is the active Fabric renderer.
-    @ModifyExpressionValue(method = "addQuad(Lnet/fabricmc/fabric/api/client/renderer/v1/mesh/QuadView;FFFIIJ)V",
-            at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/ByteBufferBuilder;reserve(I)J"), require = 0)
+    @ModifyExpressionValue(method = "addQuad(Lnet/fabricmc/fabric/api/client/renderer/v1/mesh/QuadView;FFFIIJ)V", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/ByteBufferBuilder;reserve(I)J"), require = 0)
     private long luciora$fabric(long pointer, QuadView quad, float x, float y, float z, int color, int brightness, long light) {
         return TerrainMaterials.face(pointer, brightness, quad);
     }

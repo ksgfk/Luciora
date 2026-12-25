@@ -1,10 +1,5 @@
 package dev.luciora.client.mixin.backend;
 
-import java.nio.ByteBuffer;
-import java.nio.IntBuffer;
-import java.util.Arrays;
-import java.util.HashMap;
-
 import com.llamalad7.mixinextras.sugar.Local;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
@@ -13,6 +8,12 @@ import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.frontend.FrontendRenderPass;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.luciora.client.world.DrawCapture;
+
+import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
+import java.util.Arrays;
+import java.util.HashMap;
+
 import org.lwjgl.PointerBuffer;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -24,14 +25,25 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(FrontendRenderPass.class)
 abstract class RenderPassMixin {
-    @Shadow public FrontendRenderPipeline boundPipeline;
-    @Shadow @Final public GpuBufferSlice[] vertexBuffers;
-    @Shadow protected GpuBuffer indexBuffer;
-    @Shadow @Final protected HashMap<String, Object> uniforms;
-    @Shadow @Final private RenderPass.RenderArea renderArea;
-    @Unique private int luciora$stride;
-    @Unique private int[] luciora$rect;
-    @Unique private byte[] luciora$constants;
+    @Shadow
+    public FrontendRenderPipeline boundPipeline;
+    @Shadow
+    @Final
+    public GpuBufferSlice[] vertexBuffers;
+    @Shadow
+    protected GpuBuffer indexBuffer;
+    @Shadow
+    @Final
+    protected HashMap<String, Object> uniforms;
+    @Shadow
+    @Final
+    private RenderPass.RenderArea renderArea;
+    @Unique
+    private int luciora$stride;
+    @Unique
+    private int[] luciora$rect;
+    @Unique
+    private byte[] luciora$constants;
 
     @Unique
     private int[] luciora$rectangles() {
@@ -83,41 +95,34 @@ abstract class RenderPassMixin {
     }
 
     @Unique
-    private void luciora$draw(boolean indexed, int count, int instances, int first, int base, int firstInstance,
-                              int draws, GpuBufferSlice indirect) {
+    private void luciora$draw(boolean indexed, int count, int instances, int first, int base, int firstInstance, int draws, GpuBufferSlice indirect) {
         if (DrawCapture.active()) {
-            DrawCapture.observe(boundPipeline, uniforms, vertexBuffers, indexBuffer, luciora$stride, renderArea, luciora$rect,
-                    luciora$constants, indexed, count, instances, first, base, firstInstance, draws, indirect);
+            DrawCapture.observe(boundPipeline, uniforms, vertexBuffers, indexBuffer, luciora$stride, renderArea, luciora$rect, luciora$constants, indexed, count, instances, first, base, firstInstance, draws, indirect);
         }
     }
 
-    @Inject(method = "draw", at = @At(value = "INVOKE",
-            target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;draw(IIII)V"))
+    @Inject(method = "draw", at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;draw(IIII)V"))
     private void luciora$direct(int count, int instances, int first, int firstInstance, CallbackInfo ci) {
         luciora$draw(false, count, instances, first, 0, firstInstance, 1, null);
     }
 
-    @Inject(method = "drawIndexed", at = @At(value = "INVOKE",
-            target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;drawIndexed(IIIII)V"))
+    @Inject(method = "drawIndexed", at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;drawIndexed(IIIII)V"))
     private void luciora$indexed(int count, int instances, int first, int base, int firstInstance, CallbackInfo ci) {
         luciora$draw(true, count, instances, first, base, firstInstance, 1, null);
     }
 
     // Observe each command after its per-draw uniform uploader has run.
-    @Inject(method = "drawMultipleIndexed", at = @At(value = "INVOKE",
-            target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;drawIndexed(IIIII)V"))
+    @Inject(method = "drawMultipleIndexed", at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;drawIndexed(IIIII)V"))
     private void luciora$multiple(CallbackInfo ci, @Local RenderPass.Draw<?> draw) {
         luciora$draw(true, draw.indexCount(), 1, draw.firstIndex(), draw.baseVertex(), 0, 1, null);
     }
 
-    @Inject(method = "drawIndexedIndirect", at = @At(value = "INVOKE",
-            target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;drawIndexedIndirect(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;I)V"))
+    @Inject(method = "drawIndexedIndirect", at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;drawIndexedIndirect(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;I)V"))
     private void luciora$indexedIndirect(GpuBufferSlice commands, int count, CallbackInfo ci) {
         luciora$draw(true, 0, 0, 0, 0, 0, count, commands);
     }
 
-    @Inject(method = "drawIndirect", at = @At(value = "INVOKE",
-            target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;drawIndirect(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;I)V"))
+    @Inject(method = "drawIndirect", at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/backend/api/RenderPassBackend;drawIndirect(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;I)V"))
     private void luciora$indirect(GpuBufferSlice commands, int count, CallbackInfo ci) {
         luciora$draw(false, 0, 0, 0, 0, 0, count, commands);
     }

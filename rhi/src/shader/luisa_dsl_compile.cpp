@@ -13,12 +13,20 @@
 #include <luisa_codegen/storage_buffer_metadata.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <string>
 #include <vector>
 
 namespace luciora::compiler::detail {
 namespace {
+
+static_assert(sizeof(LuisaSpirvBufferMetadata) == sizeof(lc::StorageBufferMetadata));
+static_assert(alignof(LuisaSpirvBufferMetadata) == alignof(lc::StorageBufferMetadata));
+static_assert(offsetof(LuisaSpirvBufferMetadata, DescriptorBiasBytes) == offsetof(lc::StorageBufferMetadata, descriptor_bias_bytes));
+static_assert(offsetof(LuisaSpirvBufferMetadata, LogicalSizeBytes) == offsetof(lc::StorageBufferMetadata, logical_size_bytes));
+static_assert(offsetof(LuisaSpirvBufferMetadata, DeviceAddress) == offsetof(lc::StorageBufferMetadata, device_address));
+static_assert(offsetof(LuisaSpirvBufferMetadata, TypedDescriptorIndex) == offsetof(lc::StorageBufferMetadata, typed_descriptor_index));
 
 uint32_t NormalizeWaveLaneCount(uint32_t raw, uint32_t fallback) noexcept {
     if (raw == 0u) return fallback;
@@ -102,10 +110,10 @@ bool HasUsage(luisa::compute::Usage usage, luisa::compute::Usage flag) noexcept 
     return (luisa::to_underlying(usage) & luisa::to_underlying(flag)) != 0u;
 }
 
-uint8_t VertexScalarKind(const luisa::compute::Type* element) noexcept {
-    if (element->is_int32()) return 1u;
-    if (element->is_uint32()) return 2u;
-    return 0u;
+LuisaChannelKind VertexScalarKind(const luisa::compute::Type* element) noexcept {
+    if (element->is_int32()) return LuisaChannelKind::Int;
+    if (element->is_uint32()) return LuisaChannelKind::Uint;
+    return LuisaChannelKind::Float;
 }
 
 bool PopulateRasterInterface(const lc::raster::Plan& plan, LuisaCompiledArtifact& out, std::string& error) {
@@ -698,7 +706,12 @@ bool CompileLuisaComputeFunction(const LuisaTargetConfig& target,
         const auto compiled = lc::spirv::SpirvCodegenEntry::compile_spirv(
             kernel, option, spvTarget, false, false);
         if (compiled.spv_bin.empty()) {
-            error = "upstream SPIR-V compute compilation failed";
+            const auto block = kernel.block_size();
+            error = "upstream SPIR-V compute compilation failed (block=" +
+                    std::to_string(block.x) + "x" + std::to_string(block.y) + "x" + std::to_string(block.z) +
+                    ", args=" + std::to_string(kernel.arguments().size()) +
+                    ", properties=" + std::to_string(compiled.properties.size()) +
+                    "; see Luisa logger for upstream diagnostics)";
             return false;
         }
         const auto args = kernel.arguments();

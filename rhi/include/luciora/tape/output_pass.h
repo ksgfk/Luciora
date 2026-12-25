@@ -4,7 +4,6 @@
 
 #include <radray/gpu/swap_chain.h>
 #include <radray/runtime/rdg.h>
-#include <luciora/shader/rhi_program.h>
 
 namespace luciora {
 struct HdrPresentationParams {
@@ -12,7 +11,6 @@ struct HdrPresentationParams {
 };
 
 class LuisaShaderRuntime;
-class RhiPipelineLibrary;
 
 class OutputPassResources final {
 public:
@@ -20,10 +18,8 @@ public:
                                radray::RDGTextureHandle destination, bool linearSource);
     static bool CompositeUi(radray::RDGBuilder& graph, LuisaShaderRuntime& luisa, radray::RDGTextureHandle mirror,
                             radray::RDGTextureHandle ui, radray::RDGTextureHandle& display, bool hdr);
-    static bool Accepts(const RhiProgramData& family, bool requireScaling = false);
     static void AddPass(
         radray::RDGBuilder& graph,
-        RhiPipelineLibrary& shaders,
         LuisaShaderRuntime& luisa,
         radray::RDGTextureHandle source,
         radray::RDGTextureHandle destination,

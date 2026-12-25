@@ -21,8 +21,7 @@ abstract class ItemStateMixin implements ModelCapture.ItemState {
     }
 
     @WrapMethod(method = "submit")
-    private void luciora$submit(PoseStack pose, SubmitNodeCollector collector, int light, int overlay, int outline,
-                                Operation<Void> original) {
+    private void luciora$submit(PoseStack pose, SubmitNodeCollector collector, int light, int overlay, int outline, Operation<Void> original) {
         ModelCapture.pushMaterial(luciora$item == null ? 0 : MaterialTable.current().forItem(luciora$item));
         try {
             original.call(pose, collector, light, overlay, outline);

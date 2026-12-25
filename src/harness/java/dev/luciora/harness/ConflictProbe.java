@@ -1,9 +1,5 @@
 package dev.luciora.harness;
 
-import java.util.ArrayList;
-import java.util.IdentityHashMap;
-import java.util.List;
-
 import com.mojang.blaze3d.pipeline.PipelineCache;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -18,6 +14,11 @@ import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.luciora.diagnostics.SceneTelemetry;
+
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+
 import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
 import net.fabricmc.fabric.api.resource.v1.pack.PackActivationType;
 import net.fabricmc.loader.api.FabricLoader;
@@ -28,7 +29,9 @@ import net.minecraft.resources.Identifier;
 import org.joml.Vector4f;
 import org.slf4j.LoggerFactory;
 
-/** Deliberate foreign pipeline identities exist only in the integration fixture. */
+/**
+ * Deliberate foreign pipeline identities exist only in the integration fixture.
+ */
 public final class ConflictProbe {
     private static final String CASE = System.getProperty("luciora.harness.conflict", "");
     private static final IdentityHashMap<RenderPipeline, RenderPipeline> COPIES = new IdentityHashMap<>();
@@ -46,21 +49,14 @@ public final class ConflictProbe {
     }
 
     static void install() {
-        if ((override() || CASE.equals("reload")) && !ResourceLoader.registerBuiltinPack(
-                Identifier.parse("luciora-harness:foreign"), FabricLoader.getInstance().getModContainer("luciora-harness").orElseThrow(),
-                override() ? PackActivationType.ALWAYS_ENABLED : PackActivationType.NORMAL)) {
+        if ((override() || CASE.equals("reload")) && !ResourceLoader.registerBuiltinPack(Identifier.parse("luciora-harness:foreign"), FabricLoader.getInstance().getModContainer("luciora-harness").orElseThrow(), override() ? PackActivationType.ALWAYS_ENABLED : PackActivationType.NORMAL)) {
             throw new IllegalStateException("Missing terrain conflict pack");
         }
     }
 
     private static final class Foreign extends RenderPipeline {
         Foreign(RenderPipeline source) {
-            super(Identifier.parse("luciora-harness:foreign/" + CASE + "/" + source.getLocation().getPath()),
-                    source.getShaders(), source.getShaderDefines(), groups(source),
-                    CASE.equals("blend") ? new ColorTargetState[]{new ColorTargetState(BlendFunction.INVERT)}
-                            : source.getColorTargetStates().toArray(ColorTargetState[]::new),
-                    source.getDepthStencilState(), source.getPolygonMode(), source.isCull(), formats(source),
-                    source.getPrimitiveTopology(), source.pushConstantSize());
+            super(Identifier.parse("luciora-harness:foreign/" + CASE + "/" + source.getLocation().getPath()), source.getShaders(), source.getShaderDefines(), groups(source), CASE.equals("blend") ? new ColorTargetState[]{new ColorTargetState(BlendFunction.INVERT)} : source.getColorTargetStates().toArray(ColorTargetState[]::new), source.getDepthStencilState(), source.getPolygonMode(), source.isCull(), formats(source), source.getPrimitiveTopology(), source.pushConstantSize());
         }
 
         private static List<BindGroupLayout> groups(RenderPipeline source) {
@@ -97,8 +93,7 @@ public final class ConflictProbe {
             return key;
         }
         var source = key.pipeline();
-        if (source instanceof Foreign || !source.getShaders().get(ShaderType.VERTEX).getPath().equals("core/terrain")
-                || source.getColorTargetStates().size() != 1 || source.getColorTargetStates().getFirst().blendFunction().isPresent()) {
+        if (source instanceof Foreign || !source.getShaders().get(ShaderType.VERTEX).getPath().equals("core/terrain") || source.getColorTargetStates().size() != 1 || source.getColorTargetStates().getFirst().blendFunction().isPresent()) {
             return key;
         }
         var copy = COPIES.computeIfAbsent(source, Foreign::new);
@@ -150,9 +145,7 @@ public final class ConflictProbe {
 
     private static void offscreen() {
         var device = RenderSystem.getDevice();
-        try (var texture = device.createTexture("Probe.RTT", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC | GpuTexture.USAGE_COPY_DST,
-                     GpuFormat.R8_UNORM, 8, 8, 1, 1);
-             var buffer = device.createBuffer(() -> "Probe.Readback", GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 64)) {
+        try (var texture = device.createTexture("Probe.RTT", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC | GpuTexture.USAGE_COPY_DST, GpuFormat.R8_UNORM, 8, 8, 1, 1); var buffer = device.createBuffer(() -> "Probe.Readback", GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, 64)) {
             var encoder = device.createCommandEncoder();
             encoder.clearColorTexture(texture, new Vector4f(204F / 255F, 0, 0, 1));
             encoder.copyTextureToBuffer(texture, buffer, 0, 0);
@@ -212,8 +205,8 @@ public final class ConflictProbe {
                 case "rtt" -> changed;
                 case "reload" -> changed && status.contains("terrain.fsh") && status.contains(" L1 ");
                 case "hook" -> status.contains("SectionRenderDispatcher") && status.contains(" L1 ");
-                case "level-hook" -> status.contains("LevelRenderer.extractSectionDrawGroups")
-                        && status.contains("lucioraHarness$conflict") && status.contains(" L1 ");
+                case "level-hook" ->
+                    status.contains("LevelRenderer.extractSectionDrawGroups") && status.contains("lucioraHarness$conflict") && status.contains(" L1 ");
                 default -> false;
             };
             if (!ok) {

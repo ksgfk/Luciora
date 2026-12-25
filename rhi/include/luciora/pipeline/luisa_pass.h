@@ -31,7 +31,7 @@ struct LuisaTextureInput {
         .Range = radray::gpu::SubresourceRange::AllSub(),
         .Usage = radray::gpu::TextureViewUsage::Resource};
     uint32_t MaxAnisotropy{1};
-    radray::gpu::TextureView* ExplicitView{nullptr};
+    radray::gpu::TextureView* ExplicitReadView{nullptr};
 };
 
 struct LuisaGlobalAllocation {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <luciora/platform.h>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -13,7 +15,7 @@ namespace luciora::compiler {
 
 inline constexpr uint32_t kLuisaInvalidIndex = UINT32_MAX;
 inline constexpr uint32_t kLuisaCacheMagic = 0x3141534Cu;
-inline constexpr uint32_t kLuisaCacheFormatVersion = 1u;
+inline constexpr uint32_t kLuisaCacheFormatVersion = 2u;
 
 struct LuisaTargetConfig {
     bool D3D12{false};
@@ -41,7 +43,7 @@ struct LuisaTargetConfig {
     bool FragmentStoresAndAtomics{false};
     bool StorageImageWriteWithoutFormat{false};
 
-    [[nodiscard]] uint64_t PolicyHash() const noexcept;
+    [[nodiscard]] LUCIORA_LUISA_ADAPTER_API uint64_t PolicyHash() const noexcept;
     friend bool operator==(const LuisaTargetConfig&, const LuisaTargetConfig&) = default;
 };
 
@@ -224,12 +226,22 @@ struct LuisaParamPlacement {
     bool ShaderReads{false};
     bool ShaderWrites{false};
 
+    [[nodiscard]] LUCIORA_LUISA_ADAPTER_API bool CanUseExplicitReadView() const noexcept;
     friend bool operator==(const LuisaParamPlacement&, const LuisaParamPlacement&) = default;
 };
 
+struct LuisaSpirvBufferMetadata {
+    uint64_t DescriptorBiasBytes{0};
+    uint64_t LogicalSizeBytes{0};
+    uint64_t DeviceAddress{0};
+    uint64_t TypedDescriptorIndex{0};
+};
+static_assert(sizeof(LuisaSpirvBufferMetadata) == 32u &&
+              alignof(LuisaSpirvBufferMetadata) == alignof(uint64_t));
+
 struct LuisaVertexInputAttr {
     uint32_t Location{0};
-    uint8_t ComponentKind{0};
+    LuisaChannelKind ComponentKind{LuisaChannelKind::Float};
     uint8_t ComponentCount{0};
 
     friend bool operator==(const LuisaVertexInputAttr&, const LuisaVertexInputAttr&) = default;
@@ -259,7 +271,10 @@ struct LuisaCompiledArtifact {
     std::vector<std::byte> SecondaryCode;
     std::vector<std::byte> ConstantUboData;
 
-    [[nodiscard]] bool ValidateLayout(std::string* error = nullptr) const;
+    [[nodiscard]] LUCIORA_LUISA_ADAPTER_API bool ValidateLayout(std::string* error = nullptr) const;
+    [[nodiscard]] LUCIORA_LUISA_ADAPTER_API bool ValidateRasterInterface(std::span<const uint8_t> colorClasses,
+                                                                         std::span<const LuisaVertexInputAttr> vertexAttrs,
+                                                                         std::string* error = nullptr) const;
     friend bool operator==(const LuisaCompiledArtifact&, const LuisaCompiledArtifact&) = default;
 };
 
@@ -304,7 +319,7 @@ struct LuisaSamplerHeapSlot {
     friend bool operator==(const LuisaSamplerHeapSlot&, const LuisaSamplerHeapSlot&) = default;
 };
 
-[[nodiscard]] LuisaSamplerHeapSlot DecodeLuisaSamplerHeapSlot(uint32_t slot) noexcept;
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaSamplerHeapSlot DecodeLuisaSamplerHeapSlot(uint32_t slot) noexcept;
 
 struct LuisaBufferRangeRequest {
     bool D3D12{false};
@@ -325,29 +340,29 @@ struct LuisaBufferRangePlan {
     uint32_t D3D12Stride{0};
 };
 
-[[nodiscard]] bool PlanLuisaBufferBindingRange(
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API bool PlanLuisaBufferBindingRange(
     const LuisaBufferRangeRequest& request,
     LuisaBufferRangePlan& out,
     std::string* error = nullptr);
 
-[[nodiscard]] LuisaCacheKey ComputeLuisaCacheKey(std::string_view shaderId,
-                                                 const LuisaTargetConfig& target,
-                                                 uint64_t extraSalt = 0);
-[[nodiscard]] std::string FormatLuisaCacheKeyHex(const LuisaCacheKey& key);
-[[nodiscard]] bool SerializeLuisaArtifact(const LuisaCacheKey& key,
-                                          const LuisaCompiledArtifact& artifact,
-                                          std::vector<std::byte>& bytes);
-[[nodiscard]] bool DeserializeLuisaArtifact(std::span<const std::byte> bytes,
-                                            const LuisaCacheKey& expectedKey,
-                                            LuisaCompiledArtifact& out,
-                                            std::string* error = nullptr);
-[[nodiscard]] bool LoadLuisaArtifactFromDisk(std::string_view cacheDir,
-                                             const LuisaCacheKey& key,
-                                             LuisaCompiledArtifact& out,
-                                             std::string* error = nullptr);
-[[nodiscard]] bool SaveLuisaArtifactToDisk(std::string_view cacheDir,
-                                           const LuisaCacheKey& key,
-                                           const LuisaCompiledArtifact& artifact,
-                                           std::string* error = nullptr);
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaCacheKey ComputeLuisaCacheKey(std::string_view shaderId,
+                                                                           const LuisaTargetConfig& target,
+                                                                           uint64_t extraSalt = 0);
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API std::string FormatLuisaCacheKeyHex(const LuisaCacheKey& key);
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API bool SerializeLuisaArtifact(const LuisaCacheKey& key,
+                                                                    const LuisaCompiledArtifact& artifact,
+                                                                    std::vector<std::byte>& bytes);
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API bool DeserializeLuisaArtifact(std::span<const std::byte> bytes,
+                                                                      const LuisaCacheKey& expectedKey,
+                                                                      LuisaCompiledArtifact& out,
+                                                                      std::string* error = nullptr);
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API bool LoadLuisaArtifactFromDisk(std::string_view cacheDir,
+                                                                       const LuisaCacheKey& key,
+                                                                       LuisaCompiledArtifact& out,
+                                                                       std::string* error = nullptr);
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API bool SaveLuisaArtifactToDisk(std::string_view cacheDir,
+                                                                     const LuisaCacheKey& key,
+                                                                     const LuisaCompiledArtifact& artifact,
+                                                                     std::string* error = nullptr);
 
 }  // namespace luciora::compiler

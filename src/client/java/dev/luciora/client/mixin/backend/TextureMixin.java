@@ -11,8 +11,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(targets = {"com.mojang.renderpearl.backend.opengl.GlTexture", "com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture"})
 abstract class TextureMixin implements SceneResources.Tracked {
-    @Unique private volatile long luciora$id;
-    @Unique private long luciora$seenFrame;
+    @Unique
+    private volatile long luciora$id;
+    @Unique
+    private long luciora$seenFrame;
 
     @Override
     public long luciora$id() {
@@ -34,7 +36,8 @@ abstract class TextureMixin implements SceneResources.Tracked {
         luciora$seenFrame = frame;
     }
 
-    @Shadow(remap = false) private int views;
+    @Shadow(remap = false)
+    private int views;
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void luciora$created(CallbackInfo ci) {

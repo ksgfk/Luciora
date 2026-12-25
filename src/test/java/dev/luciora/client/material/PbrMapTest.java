@@ -54,10 +54,8 @@ final class PbrMapTest {
                 assertEquals(rgba(213, 128, 71, 8), pixel);
             }
         }
-        int[] up = new PbrSprite(SPECULAR, false, new int[]{sheet[0], sheet[1]}, 2, 1,
-                Optional.empty(), 4, 1, 1).first()[0];
-        assertArrayEquals(new int[]{rgba(213, 255, 131, 0), rgba(213, 191, 101, 4),
-                rgba(213, 64, 40, 12), rgba(213, 0, 10, 16)}, up);
+        int[] up = new PbrSprite(SPECULAR, false, new int[]{sheet[0], sheet[1]}, 2, 1, Optional.empty(), 4, 1, 1).first()[0];
+        assertArrayEquals(new int[]{rgba(213, 255, 131, 0), rgba(213, 191, 101, 4), rgba(213, 64, 40, 12), rgba(213, 0, 10, 16)}, up);
     }
 
     @Test
@@ -68,8 +66,7 @@ final class PbrMapTest {
         assertEquals(rgba(128, 128, 40, 96), NORMAL.mipmaps(new int[]{left, right, right, left}, 2, 2, 2)[1][0]);
         int horizontal = rgba(255, 128, 0, 32);
         assertEquals(rgba(218, 128, 128, 144), NORMAL.resize(new int[]{horizontal, NORMAL.fill}, 2, 1, 1, 1)[0]);
-        assertEquals(rgba(128, 128, 0, 32),
-                NORMAL.resize(new int[]{horizontal, rgba(0, 128, 0, 32)}, 2, 1, 1, 1)[0]);
+        assertEquals(rgba(128, 128, 0, 32), NORMAL.resize(new int[]{horizontal, rgba(0, 128, 0, 32)}, 2, 1, 1, 1)[0]);
         assertEquals(rgba(218, 218, 31, 9), NORMAL.transcode(rgba(255, 255, 31, 9), false));
     }
 

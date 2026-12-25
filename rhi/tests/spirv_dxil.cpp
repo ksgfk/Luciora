@@ -5,7 +5,9 @@
 #include <exception>
 #include <fstream>
 
-int main(int argc, char** argv) try {
+namespace luciora::test {
+
+int RunSpirvDxilTests(int argc, char** argv) try {
     namespace compiler = luciora::compiler;
     spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_2);
     std::vector<uint32_t> words;
@@ -183,4 +185,10 @@ OpFunctionEnd
 } catch (const std::exception& failure) {
     std::fprintf(stderr, "%s\n", failure.what());
     return 12;
+}
+
+}  // namespace luciora::test
+
+int main(int argc, char** argv) {
+    return luciora::test::RunSpirvDxilTests(argc, argv);
 }

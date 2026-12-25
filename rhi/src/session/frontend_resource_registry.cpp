@@ -7,6 +7,7 @@
 #include <radray/hash.h>
 #include <radray/logger.h>
 #include <radray/profiler.h>
+#include <luciora/abi/sha256.h>
 #include <luciora/tape/output_pass.h>
 
 namespace luciora {
@@ -35,7 +36,7 @@ radray::shared_ptr<ProgramSource> FrontendResourceRegistry::DecodePack(const luc
         return source;
 
     std::erase_if(_packSources, [](const auto& source) { return source.expired(); });
-    const auto digest = PackDigest(bytes);
+    const auto digest = Sha256(std::as_bytes(bytes));
     radray::shared_ptr<ProgramSource> source;
     for (const auto& weak : _packSources) {
         if (auto candidate = weak.lock(); candidate && candidate->Digest == digest) {
@@ -54,64 +55,6 @@ radray::shared_ptr<ProgramSource> FrontendResourceRegistry::DecodePack(const luc
         recent.Source = source;
     }
     return source;
-}
-
-bool FrontendResourceRegistry::ReplaceShaderPacks(std::span<const luciora_gpu_program_bytes> blobs) {
-    if (!_progress.Open()) return false;
-    radray::vector<radray::shared_ptr<ProgramSource>> packs;
-    decltype(_shaderIds) ids;
-    for (auto blob : blobs) {
-        auto source = DecodePack(blob, false);
-        if (!source) return false;
-        packs.push_back(source);
-        for (const auto& shader : source->Pack.Shaders) {
-            if (shader.Id == "luciora:output") {
-                for (const auto& pass : shader.Passes) {
-                    if (pass.LightMode == "luciora:immediate" && pass.KeywordMask == 0 &&
-                        !OutputPassResources::Accepts(source->Pack.Families[pass.Family])) {
-                        RADRAY_ERR_LOG("Mounted luciora:output does not match the fullscreen output interface");
-                        return false;
-                    }
-                }
-            }
-            if (!ids.insert(shader.Id).second) {
-                RADRAY_ERR_LOG("Duplicate mounted shader {}", shader.Id);
-                return false;
-            }
-        }
-    }
-    _registrationPack = {};
-    auto& changes = _pending.MaterialChanges;
-    // This barrier orders pending registrations before the mount, even without a frame between them.
-    auto& pipeline = _renderer.Pipeline();
-    changes.emplace_back(MountShaderPacks{_shaderGeneration + 1, std::move(packs)});
-    const bool mounted = pipeline.ShaderLibrary().Publish(changes);
-    changes.clear();
-    if (!mounted) return false;
-    ++_shaderGeneration;
-    _shaderIds.swap(ids);
-    return true;
-}
-
-bool FrontendResourceRegistry::RegisterMaterial(std::string_view shader, uint64_t& handle) {
-    if (!_progress.Open() || !_shaderIds.contains(shader)) {
-        RADRAY_ERR_LOG("Cannot register unmounted material {}", shader);
-        return false;
-    }
-    const uint64_t id = NextMaterialHandle();
-    _pending.MaterialChanges.emplace_back(luciora::RegisterMaterial{id, _shaderGeneration, radray::string(shader)});
-    _materialHandles.insert(id);
-    handle = id;
-    return true;
-}
-
-bool FrontendResourceRegistry::RemoveMaterial(uint64_t handle) {
-    if (!_materialHandles.erase(handle)) {
-        RADRAY_ERR_LOG("Material handle does not belong to this renderer or has already been released");
-        return false;
-    }
-    _pending.MaterialChanges.emplace_back(ReleaseMaterial{handle});
-    return true;
 }
 
 void FrontendResourceRegistry::RemoveModelMesh(int32_t id) {
@@ -194,59 +137,50 @@ bool FrontendResourceRegistry::RegisterPipeline(const luciora_gpu_pipeline_desc&
         return false;
     }
     if (bool(desc.pixel_local_words) != bool(desc.pixel_local_word_count) || desc.pixel_local_word_count > kProgramMaxSize / sizeof(uint32_t) ||
-        (desc.pixel_local_words && (!desc.pass_layout || desc.material))) {
+        (desc.pixel_local_words && !desc.pass_layout)) {
         RADRAY_ERR_LOG("Invalid SPIR-V fragment descriptor for a tiled pipeline");
         return false;
     }
     auto material = desc;
-    radray::shared_ptr<ProgramSource> pack;
-    uint64_t originalHandle;
-    {
-        originalHandle = material.material;
-        if (originalHandle) {
-            if (desc.program_data || desc.program_size || !_materialHandles.contains(originalHandle)) return false;
-        } else {
-            pack = DecodePack({desc.program_data, desc.program_size}, true);
-            if (!pack || !desc.program || !material.light_mode || !material.variant) {
-                RADRAY_ERR_LOG("Missing shader pack or pass name");
-                return false;
-            }
-            const auto shader = std::ranges::find(pack->Pack.Shaders, std::string_view(desc.program), &RhiMaterial::Id);
-            if (shader == pack->Pack.Shaders.end()) {
-                RADRAY_ERR_LOG("Shader missing from pack");
-                return false;
-            }
-            const auto pass = std::ranges::find_if(shader->Passes, [&](const auto& p) {
-                return p.LightMode == material.light_mode && p.KeywordMask == material.keyword_mask;
-            });
-            if (pass == shader->Passes.end()) {
-                RADRAY_ERR_LOG("Unknown pass or keyword mask");
-                return false;
-            }
-            if (std::string_view(material.variant) != "Default") {
-                RADRAY_ERR_LOG("Unknown variant");
-                return false;
-            }
-            if (desc.pixel_local_words) {
-                const auto* stage = pack->Pack.PixelLocalFragment(*pass, 0);
-                if (!stage) {
-                    RADRAY_ERR_LOG("Shader pass has no paired pixel-local stage");
-                    return false;
-                }
-                const auto size = size_t(desc.pixel_local_word_count) * sizeof(uint32_t);
-                if (stage->ByteSize != size || radray::HashData128(desc.pixel_local_words, size) != stage->Digest) {
-                    RADRAY_ERR_LOG("Pixel-local SPIR-V does not match the registered shader pass");
-                    return false;
-                }
-                material.pixel_local_words = nullptr;
-                material.pixel_local_word_count = 0;
-            }
-            material.program_data = nullptr;
-            material.program_size = 0;
-        }
-        material.material = NextMaterialHandle();
+    auto pack = DecodePack({desc.program_data, desc.program_size}, true);
+    if (!pack || !desc.program || !material.light_mode || !material.variant) {
+        RADRAY_ERR_LOG("Missing shader pack or pass name");
+        return false;
     }
-    auto impl = ImmediatePipeline::Create(runtime.GetDevice(), material, _renderer.Pipeline().ShaderLibrary());
+    const auto shader = std::ranges::find(pack->Pack.Shaders, std::string_view(desc.program), &RhiMaterial::Id);
+    if (shader == pack->Pack.Shaders.end()) {
+        RADRAY_ERR_LOG("Shader missing from pack");
+        return false;
+    }
+    const auto pass = std::ranges::find_if(shader->Passes, [&](const auto& p) {
+        return p.LightMode == material.light_mode && p.KeywordMask == material.keyword_mask;
+    });
+    if (pass == shader->Passes.end()) {
+        RADRAY_ERR_LOG("Unknown pass or keyword mask");
+        return false;
+    }
+    if (std::string_view(material.variant) != "Default") {
+        RADRAY_ERR_LOG("Unknown variant");
+        return false;
+    }
+    if (desc.pixel_local_words) {
+        const auto* stage = pack->Pack.PixelLocalFragment(*pass, 0);
+        if (!stage) {
+            RADRAY_ERR_LOG("Shader pass has no paired pixel-local stage");
+            return false;
+        }
+        const auto size = size_t(desc.pixel_local_word_count) * sizeof(uint32_t);
+        if (stage->ByteSize != size || radray::HashData128(desc.pixel_local_words, size) != stage->Digest) {
+            RADRAY_ERR_LOG("Pixel-local SPIR-V does not match the registered shader pass");
+            return false;
+        }
+        material.pixel_local_words = nullptr;
+        material.pixel_local_word_count = 0;
+    }
+    material.program_data = nullptr;
+    material.program_size = 0;
+    const uint64_t handle = NextMaterialHandle();
+    auto impl = ImmediatePipeline::Create(runtime.GetDevice(), material, _renderer.Pipeline().ShaderLibrary(), handle);
     if (!impl) {
         RADRAY_ERR_LOG("Invalid RenderPearl pipeline {} variant {} with {} descriptor words",
                        desc.program, desc.variant, desc.word_count);
@@ -254,13 +188,8 @@ bool FrontendResourceRegistry::RegisterPipeline(const luciora_gpu_pipeline_desc&
         return false;
     }
     auto pipeline = radray::make_unique<luciora_gpu_pipeline>();
-    if (pack) {
-        _pending.MaterialChanges.emplace_back(RegisterPackMaterial{material.material, std::move(pack), desc.program});
-        pipeline->MaterialHandle = material.material;
-    } else if (originalHandle) {
-        _pending.MaterialChanges.emplace_back(RetainMaterial{material.material, originalHandle});
-        pipeline->MaterialHandle = material.material;
-    }
+    _pending.MaterialChanges.emplace_back(RegisterPackMaterial{handle, std::move(pack), desc.program});
+    pipeline->MaterialHandle = handle;
     if (desc.pass_layout) _pending.Warmup.push_back(impl.get());
     pipeline->Impl = std::move(impl);
     out = _pipelines.Insert(_owner, std::move(pipeline));

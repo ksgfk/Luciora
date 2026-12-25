@@ -1,9 +1,7 @@
 package dev.luciora.client.renderpearl;
 
-import dev.luciora.diagnostics.SurfaceMaterial;
+import com.google.gson.JsonParseException;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
-import dev.luciora.client.rhi.NativeBuffer;
-import dev.luciora.client.WorldScene;
 import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
@@ -29,60 +27,37 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder;
 import com.mojang.renderpearl.frontend.FrontendGpuDevice;
 import com.mojang.renderpearl.util.ShaderCompileException;
+import dev.luciora.client.WorldScene;
+import dev.luciora.client.config.LucioraConfig;
+import dev.luciora.client.config.PipelineConfigs;
+import dev.luciora.client.rhi.NativeBuffer;
 import dev.luciora.client.rhi.NativeEnvironment;
 import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.client.rhi.NativeRuntime;
-import dev.luciora.client.rhi.NativeProgram;
-import dev.luciora.client.config.LucioraConfig;
-import dev.luciora.client.config.PipelineConfigs;
 import dev.luciora.diagnostics.SceneTelemetry;
+import dev.luciora.diagnostics.SurfaceMaterial;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+
 import org.slf4j.LoggerFactory;
+
 public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTelemetry.PipelineControl {
     private final LucioraGpuDeviceBackend backend;
     private final FrontendGpuDevice frontend;
     private final LucioraPrograms programs;
-    private final ShaderPackResources shaderPacks;
     private final Path gameDirectory;
     private PipelineConfigs pipelineConfigs;
     private final Map<String, String> activePipelineConfigs = new HashMap<>();
-    private volatile ShaderPackReloader.Snapshot activePacks;
-
-    ShaderPackResources shaderPacks() {
-        return shaderPacks;
-    }
-
-    public void replaceShaderPacks(List<NativeProgram> packs) {
-        replaceShaderPacks(ShaderPackReloader.Snapshot.of(packs));
-    }
-
-    void publishShaderReload(ShaderOrigins.Reload reload) {
-        replaceShaderPacks(reload.packs());
-        compiledPipelines = reload.pipelines();
-        PipelineConfigs reloaded = PipelineConfigs.loadOrEmpty(gameDirectory);
-        String active = backend.renderer.worldPipeline();
-        String json = reloaded.jsonFor(active);
-        if (backend.renderer.tryConfigureWorldRenderer(active, json)) {
-            pipelineConfigs = reloaded;
-            activePipelineConfigs.clear();
-            activePipelineConfigs.put(active, json);
-        } else {
-            LoggerFactory.getLogger("luciora").warn("Pipeline {} rejected reloaded config {}; retaining active state", active, json);
-        }
-    }
 
     public void reloadPipelineConfigs() throws IOException {
         encoder.submit();
@@ -95,6 +70,14 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
         pipelineConfigs = reloaded;
         activePipelineConfigs.clear();
         activePipelineConfigs.put(active, json);
+    }
+
+    public void tryReloadPipelineConfigs() {
+        try {
+            reloadPipelineConfigs();
+        } catch (IOException | JsonParseException | IllegalArgumentException failure) {
+            LoggerFactory.getLogger("luciora").warn("Cannot reload config/{}: {}; keeping active configuration", PipelineConfigs.FILE_NAME, failure.getMessage());
+        }
     }
 
     public boolean configureWorldPipeline(String id, String json) {
@@ -131,15 +114,11 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
         activePipelineConfigs.put(id, "{}");
     }
 
-    private void replaceShaderPacks(ShaderPackReloader.Snapshot next) {
-        // Freeze draws that still reference the current materials before staging the next generation.
-        encoder.submit();
-        backend.renderer.replaceShaderPacks(next.packs());
-        activePacks = next;
+    private final FrontendCommandEncoder encoder;
+
+    record UiLayer(GpuTextureView mirror, GpuTextureView target) {
     }
 
-    private final FrontendCommandEncoder encoder;
-    record UiLayer(GpuTextureView mirror, GpuTextureView target) {}
     static final ScopedValue<UiLayer> UI_LAYER = ScopedValue.newInstance();
     private GpuTextureView uiTarget;
     private NativeBuffer shiftedProjection;
@@ -156,7 +135,9 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
     private float jitterX;
     private float jitterY;
 
-    /** Request a subpixel offset for the next world canvas. A rejected canvas consumes the request unchanged. */
+    /**
+     * Request a subpixel offset for the next world canvas. A rejected canvas consumes the request unchanged.
+     */
     public void jitter(float pixelsX, float pixelsY) {
         if (!(Math.abs(pixelsX) <= 0.5f && Math.abs(pixelsY) <= 0.5f)) {
             throw new IllegalArgumentException("Jitter outside the pixel");
@@ -184,8 +165,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
         canvas(color, depth, projection, matrices, tiled, null);
     }
 
-    public void canvas(GpuTexture color, GpuTexture depth, GpuBufferSlice projection, float[] matrices, boolean tiled,
-                       float[] outJitterNdc) {
+    public void canvas(GpuTexture color, GpuTexture depth, GpuBufferSlice projection, float[] matrices, boolean tiled, float[] outJitterNdc) {
         if (!backend.renderer.linearCanvas() || tiled) {
             jitterX = jitterY = 0;
             if (outJitterNdc != null) {
@@ -212,8 +192,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
         }
         if (projection != null && projection.length() == 64 && (x != 0 || y != 0)) {
             if (shiftedProjection == null) {
-                shiftedProjection = (NativeBuffer) createBuffer(() -> "Luciora.Jitter",
-                        GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, 64);
+                shiftedProjection = (NativeBuffer) createBuffer(() -> "Luciora.Jitter", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, 64);
             }
             tape.jitter(shiftedProjection, CanvasPolicy.shift(matrices, ndcX, ndcY));
         }
@@ -229,8 +208,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
         int h = mirror.getHeight(0);
         if (uiTarget == null || uiTarget.texture().getWidth(0) != w || uiTarget.texture().getHeight(0) != h) {
             releaseUi();
-            var image = createTexture("Luciora.UiLayer", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING,
-                    GpuFormat.RGBA8_UNORM, w, h, 1, 1);
+            var image = createTexture("Luciora.UiLayer", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
             try {
                 uiTarget = createTextureView(image);
             } catch (RuntimeException | Error failure) {
@@ -250,8 +228,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
         }
     }
 
-    private IdentityHashMap<RenderPipeline, Set<LucioraPipeline>> compiledPipelines = new IdentityHashMap<>();
-    public enum Phase { PRE_WORLD, WORLD, POST_WORLD }
+    public enum Phase {PRE_WORLD, WORLD, POST_WORLD}
 
     public void phase(Phase phase) {
         backend.encoder.phase(phase.ordinal());
@@ -268,26 +245,26 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
     public NativeRenderer nativeRenderer() {
         return backend.renderer;
     }
+
     public NativeEnvironment.Backend backend() {
         return backend.runtime.backend();
     }
+
     public LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug) {
         this(runtime, renderer, debug, Path.of("."));
     }
+
     public LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory) {
         this(runtime, renderer, debug, gameDirectory, LucioraConfig.current());
     }
 
-    LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory,
-                     LucioraConfig config) {
+    LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory, LucioraConfig config) {
         this.gameDirectory = gameDirectory;
         this.pipelineConfigs = PipelineConfigs.loadOrEmpty(gameDirectory);
         applyPipelineConfig(renderer, config.worldPipeline());
         renderer.setActiveWorldRenderer(config.worldPipeline());
         WorldScene.canvasMode(renderer.linearCanvas());
-        activePacks = ShaderPackReloader.Snapshot.of(List.of());
-        programs = new LucioraPrograms(gameDirectory, runtime.environment(), activePacks);
-        shaderPacks = new ShaderPackResources();
+        programs = new LucioraPrograms(gameDirectory, runtime.environment());
         backend = new LucioraGpuDeviceBackend(runtime, renderer, debug, config);
         frontend = new FrontendGpuDevice(backend, new GpuDebugOptions(0, false, debug, false, false, debug));
         encoder = new FrontendCommandEncoder(null, frontend, backend.encoder) {
@@ -296,6 +273,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
                 CommandTape.validatePass(descriptor);
                 return super.createRenderPass(descriptor);
             }
+
             @Override
             public void submit() {
                 if (isInRenderPass())
@@ -304,10 +282,12 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
             }
         };
     }
+
     @Override
     public CommandEncoder createCommandEncoder() {
         return encoder;
     }
+
     @Override
     public GpuSurface createSurface(long window, BooleanSupplier iconified, boolean dxgi) {
         return backend.createSurface(window, iconified, dxgi);
@@ -321,20 +301,25 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
     public boolean supportsLowLatency() {
         return backend.supportsLowLatency;
     }
+
     public void paceBeforeInput() {
         paceBeforeInput(0, false);
     }
+
     public void paceBeforeInput(int fps, boolean throttled) {
         markLatency(NativeRenderer.LatencyMarker.SIMULATION_END);
         if (backend.activeSurface != null)
             backend.activeSurface.paceBeforeInput(fps, throttled);
     }
+
     public boolean reflexSlept() {
         return backend.activeSurface != null && backend.activeSurface.reflexSlept();
     }
+
     public void markLatency(NativeRenderer.LatencyMarker marker) {
         backend.renderer.markLatency(marker);
     }
+
     public void beforeWindowModeChange(long window) {
         if (backend.activeSurface != null)
             backend.activeSurface.windowModeChanging(window);
@@ -344,62 +329,74 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
         if (backend.activeSurface != null)
             backend.activeSurface.onWindowEvent(window, type);
     }
+
     @Override
     public GpuSampler createSampler(AddressMode u, AddressMode v, FilterMode min, FilterMode mag, int anisotropy, OptionalDouble maxLod) {
         return backend.createSampler(u, v, min, mag, anisotropy, maxLod);
     }
+
     @Override
     public GpuTexture createTexture(Supplier<String> label, int usage, GpuFormat format, int w, int h, int layers, int mips) {
         return createTexture(label == null ? null : label.get(), usage, format, w, h, layers, mips);
     }
+
     @Override
     public GpuTexture createTexture(String label, int usage, GpuFormat format, int w, int h, int layers, int mips) {
         return frontend.createTexture(label, usage, format, w, h, layers, mips);
     }
+
     @Override
     public GpuTextureView createTextureView(GpuTexture texture) {
         return createTextureView(texture, 0, texture.getMipLevels());
     }
+
     @Override
     public GpuTextureView createTextureView(GpuTexture texture, int base, int count) {
         return backend.createTextureView(texture, base, count);
     }
+
     public static String registrationStats() {
         return LucioraPipeline.registrationStats();
     }
 
     public GpuBuffer createFenceRotatedBuffer(int usage, long size, NativeBuffer.WriteSource source) {
         // Validate D3D12 indirect arguments in the CPU shadow without reading a write-combined upload heap.
-        if (source == NativeBuffer.WriteSource.MAPPABLE_RING && usage == (GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_INDIRECT_PARAMETERS)
-                && backend() == NativeEnvironment.Backend.D3D12 && WorldScene.usesPackedTerrain()) {
+        if (source == NativeBuffer.WriteSource.MAPPABLE_RING && usage == (GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_INDIRECT_PARAMETERS) && backend() == NativeEnvironment.Backend.D3D12 && WorldScene.usesPackedTerrain()) {
             return backend.renderer.createBuffer(usage, size, null, backend.encoder::writeStaging);
         }
         return backend.renderer.createFenceRotatedBuffer(usage, size, backend.encoder::writeStaging, source);
     }
+
     @Override
     public GpuBuffer createBuffer(Supplier<String> label, int usage, long size) {
         return backend.createBuffer(label, usage, size);
     }
+
     @Override
     public GpuBuffer createBuffer(Supplier<String> label, int usage, ByteBuffer data) {
         return backend.createBuffer(label, usage, data);
     }
+
     @Override
     public List<String> getLastDebugMessages() {
         return backend.getLastDebugMessages();
     }
+
     @Override
     public boolean isDebuggingEnabled() {
         return backend.isDebuggingEnabled();
     }
+
     @Override
     public DeviceInfo getDeviceInfo() {
         return backend.info;
     }
+
     @Override
     public GpuQueryPool createTimestampQueryPool(int size) {
         return backend.createTimestampQueryPool(size);
     }
+
     @Override
     public SpvModule createSpvModule(String name, ByteBuffer source, ShaderType stage, String entryPoint) throws ShaderCompileException {
         return frontend.createSpvModule(name, source, stage, entryPoint);
@@ -413,8 +410,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
     public CompletableFuture<CompiledRenderPipeline.Pending> compilePipeline(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, ShaderSource source, Executor executor) {
         // A foreign terrain registration must revoke elision before asynchronous preparation begins.
         boolean trusted = WorldScene.trusted(pipeline, source);
-        boolean zeroBase = trusted && backend() == NativeEnvironment.Backend.D3D12
-                && WorldScene.supportsZeroBaseTerrain(pipeline, source);
+        boolean zeroBase = trusted && backend() == NativeEnvironment.Backend.D3D12 && WorldScene.supportsZeroBaseTerrain(pipeline, source);
         if (pipeline.getPolygonMode() == PolygonMode.WIREFRAME && !backend.info.features().wireframeFillMode()) {
             LoggerFactory.getLogger("luciora").warn("Wireframe pipeline unavailable on this device: {}", pipeline.getLocation());
             return CompletableFuture.completedFuture(CompiledRenderPipeline.Pending.NULL);
@@ -424,13 +420,11 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
                 int pushBytes = pipeline.pushConstantSize();
                 if (pushBytes < 0 || pushBytes % 4 != 0 || pushBytes > backend.maxPushBytes)
                     throw new IllegalArgumentException("Unsupported push constant range " + pushBytes);
-                var reload = ShaderOrigins.reload(source);
-                var packs = reload != null && reload.packs() != null ? reload.packs() : activePacks;
-                var prepared = programs.prepare(pipeline, subpass, source, packs, trusted, false);
+                var prepared = programs.prepare(pipeline, subpass, source, trusted, false);
                 LucioraPipeline.Layout packed = null;
                 if (zeroBase) {
                     try {
-                        var candidate = programs.prepare(pipeline, subpass, source, packs, trusted, true);
+                        var candidate = programs.prepare(pipeline, subpass, source, trusted, true);
                         if (prepared.sameBindings(candidate)) {
                             packed = LucioraPipeline.prepare(backend.renderer, pipeline, subpass, candidate, null);
                         }
@@ -441,17 +435,8 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
                 var layout = LucioraPipeline.prepare(backend.renderer, pipeline, subpass, prepared, packed);
                 return () -> {
                     backend.renderer.checkOpen();
-                    var registry = reload != null && reload.packs() != null ? reload.pipelines() : compiledPipelines;
                     try {
-                        return LucioraPipeline.register(backend.renderer, pipeline, subpass, layout, (key, value) -> {
-                            registry.computeIfAbsent(key, ignored -> new HashSet<>()).add(value);
-                        }, (key, value) -> {
-                            var variants = registry.get(key);
-                            if (variants != null && variants.remove(value)) {
-                                if (variants.isEmpty())
-                                    registry.remove(key);
-                            }
-                        });
+                        return LucioraPipeline.register(backend.renderer, pipeline, subpass, layout, null, null);
                     } catch (RuntimeException failure) {
                         LoggerFactory.getLogger("luciora").error("Cannot register pipeline {}", pipeline.getLocation(), failure);
                         return null;
@@ -463,6 +448,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
             }
         }, executor);
     }
+
     @Override
     public void close() {
         if (shiftedProjection != null) {
@@ -471,7 +457,6 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
         }
         releaseUi();
         materials.close();
-        compiledPipelines.clear();
         backend.close();
     }
 }

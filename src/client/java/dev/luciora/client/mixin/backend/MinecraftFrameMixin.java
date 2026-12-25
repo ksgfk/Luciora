@@ -3,8 +3,8 @@ package dev.luciora.client.mixin.backend;
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import com.mojang.blaze3d.platform.FramerateLimitTracker.FramerateThrottleReason;
 import com.mojang.blaze3d.systems.RenderSystem;
-import dev.luciora.client.rhi.NativeRenderer.LatencyMarker;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
+import dev.luciora.client.rhi.NativeRenderer.LatencyMarker;
 import dev.luciora.diagnostics.ClientFrameEvent;
 import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.Mixin;
@@ -25,7 +25,7 @@ abstract class MinecraftFrameMixin {
                 device.paceBeforeInput();
                 return;
             }
-            var tracker = ((Minecraft)(Object)this).getFramerateLimitTracker();
+            var tracker = ((Minecraft) (Object) this).getFramerateLimitTracker();
             device.paceBeforeInput(tracker.getFramerateLimit(), tracker.getThrottleReason() != FramerateThrottleReason.NONE);
         }
     }
@@ -43,7 +43,7 @@ abstract class MinecraftFrameMixin {
 
     @Inject(method = "renderFrame", at = @At("HEAD"))
     private void luciora$beginFrame(CallbackInfo callback) {
-        var client = (Minecraft)(Object)this;
+        var client = (Minecraft) (Object) this;
         if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
             device.phase(LucioraGpuDevice.Phase.PRE_WORLD);
         }

@@ -2,18 +2,18 @@ package dev.luciora.client.mixin.terrain;
 
 import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
 import dev.luciora.client.SceneResources;
-import dev.luciora.diagnostics.SceneTelemetry;
 import dev.luciora.client.terrain.GpuWorldScene;
 import dev.luciora.client.terrain.SectionGeometry;
+import dev.luciora.diagnostics.SceneTelemetry;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.SectionMesh;
-import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSectionBufferSlice;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSectionBufferSlice;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(SectionRenderDispatcher.class)
 abstract class DispatcherMixin {

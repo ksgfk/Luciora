@@ -4,10 +4,11 @@ import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
-import dev.luciora.client.SceneResources;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.backend.common.BaseGpuBuffer;
+import dev.luciora.client.SceneResources;
 import dev.luciora.diagnostics.LucioraTelemetry;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
@@ -15,18 +16,19 @@ import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+
 import org.lwjgl.system.MemoryUtil;
 
 public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.Tracked {
-    public enum WriteSource { HOST_SHADOW,
-                              TRANSIENT,
-                              MAPPABLE_RING,
-                              STAGED_VERTEX }
+    public enum WriteSource {HOST_SHADOW, TRANSIENT, MAPPABLE_RING, STAGED_VERTEX}
+
     @FunctionalInterface
     public interface StagingWriter {
         void writeBuffer(NativeBuffer target, long offset, MemorySegment source);
     }
-    private static final Runnable NOOP_CLOSE = () -> {};
+
+    private static final Runnable NOOP_CLOSE = () -> {
+    };
     private final WriteSource writeSource;
     private final NativeRenderer owner;
     private final StagingWriter stagingWriter;
@@ -41,10 +43,27 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
     private int rangeCount;
     private volatile long sceneId;
     private long seenFrame;
-    @Override public long luciora$id() { return sceneId; }
-    @Override public void luciora$id(long id) { sceneId = id; }
-    @Override public long luciora$seenFrame() { return seenFrame; }
-    @Override public void luciora$seenFrame(long frame) { seenFrame = frame; }
+
+    @Override
+    public long luciora$id() {
+        return sceneId;
+    }
+
+    @Override
+    public void luciora$id(long id) {
+        sceneId = id;
+    }
+
+    @Override
+    public long luciora$seenFrame() {
+        return seenFrame;
+    }
+
+    @Override
+    public void luciora$seenFrame(long frame) {
+        seenFrame = frame;
+    }
+
     private boolean closed, released;
     private int references;
     private long lastRetainedTapeId;
@@ -63,6 +82,7 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
         }
         return create(owner, renderer, usage, size, initial == null ? MemorySegment.NULL : MemorySegment.ofBuffer(initial), stagingWriter, source);
     }
+
     private static NativeBuffer create(NativeRenderer owner, MemorySegment renderer, int usage, long size, MemorySegment initial, StagingWriter stagingWriter, WriteSource source) {
         var desc = owner.bufferDesc;
         desc.set(JAVA_INT, 0, 24);
@@ -73,6 +93,7 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
         NativeBindings.call(owner.bindings.createBuffer, "create buffer", renderer, desc, result);
         return new NativeBuffer(owner, stagingWriter, result.get(JAVA_LONG, 0), usage, size, result.get(ADDRESS, 8).address(), source);
     }
+
     private NativeBuffer(NativeRenderer owner, StagingWriter stagingWriter, long handle, int usage, long size, long address, WriteSource source) {
         super(usage & 1023, size);
         this.writeSource = source;
@@ -84,23 +105,28 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
         base = address == 0 ? null : MemorySegment.ofAddress(address).reinterpret(size, bufferArena, null);
         SceneResources.created(this, false);
     }
+
     @Override
     public boolean isClosed() {
         return closed;
     }
+
     @Override
     public void checkCanBeUsed() {
         owner.checkOpen();
         if (closed)
             throw new IllegalStateException("Buffer is closed");
     }
+
     public long handle() {
         return handle;
     }
+
     public void checkRange(NativeRenderer renderer, long offset, long length, int requiredUsage) {
         owner.checkOpen();
         checkLiveRange(renderer, offset, length, requiredUsage);
     }
+
     private void checkLiveRange(NativeRenderer renderer, long offset, long length, int requiredUsage) {
         if (closed || owner != renderer)
             throw new IllegalStateException("Buffer is closed or belongs to another device");
@@ -109,21 +135,26 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
         if (offset < 0 || offset > size() || length <= 0 || length > size() - offset)
             throw new IllegalArgumentException("Invalid buffer range");
     }
+
     public long lastRetainedTapeId() {
         return lastRetainedTapeId;
     }
+
     public void setLastRetainedTapeId(long tapeId) {
         lastRetainedTapeId = tapeId;
     }
+
     public void retainRecording() {
         ++references;
     }
+
     public void releaseRecording() {
         if (references <= 0)
             throw new IllegalStateException("Unbalanced buffer reference");
         --references;
         retire();
     }
+
     private void retire() {
         if (closed && references == 0 && !released) {
             if (bufferArena != null)
@@ -134,12 +165,14 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
             released = true;
         }
     }
+
     @Override
     public void close() {
         owner.checkThread();
         closed = true;
         retire();
     }
+
     void endRenderer() {
         SceneResources.closed(this);
         closed = released = true;
@@ -152,10 +185,11 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
         if (bufferArena != null)
             bufferArena.close();
     }
+
     @Override
     public GpuBufferSlice.MappedView map(long offset, long length, boolean read, boolean write) {
         if (SceneResources.VERIFY && write) {
-            SceneResources.GUARD.write(this, offset, length);
+            SceneResources.recordWrite(this, offset, length);
         }
         if (read == write || length > Integer.MAX_VALUE)
             throw new IllegalArgumentException("Invalid buffer mapping");
@@ -167,7 +201,7 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
         } else
             checkRange(owner, offset, length, USAGE_MAP_WRITE);
         if (address != 0) {
-            var bytes = MemoryUtil.memByteBuffer(address + offset, (int)length);
+            var bytes = MemoryUtil.memByteBuffer(address + offset, (int) length);
             if (read)
                 bytes = bytes.asReadOnlyBuffer();
             bytes.order(ByteOrder.nativeOrder());
@@ -185,7 +219,9 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
         return new GpuBufferSlice.MappedView(new GpuBufferSlice(this, offset, length), staging.bytes(), staging);
     }
 
-    /** Maps a transient fence-rotated slice directly without per-view tracking; dirty range is recorded immediately. */
+    /**
+     * Maps a transient fence-rotated slice directly without per-view tracking; dirty range is recorded immediately.
+     */
     public GpuBufferSlice.MappedView mapTransient(long offset, long length) {
         if (length > Integer.MAX_VALUE)
             throw new IllegalArgumentException("Invalid buffer mapping");
@@ -193,11 +229,13 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
         if (address == 0 || writeSource != WriteSource.TRANSIENT)
             throw new IllegalArgumentException("Invalid transient mapping");
         trackRange(offset, length);
-        var bytes = MemoryUtil.memByteBuffer(address + offset, (int)length).order(ByteOrder.nativeOrder());
+        var bytes = MemoryUtil.memByteBuffer(address + offset, (int) length).order(ByteOrder.nativeOrder());
         return new GpuBufferSlice.MappedView(new GpuBufferSlice(this, offset, length), bytes, NOOP_CLOSE);
     }
 
-    /** Fills a fence-rotated slice, including partial allocator grants. Source positions are preserved. */
+    /**
+     * Fills a fence-rotated slice, including partial allocator grants. Source positions are preserved.
+     */
     public void writePersistent(long offset, long length, List<ByteBuffer> chunks, long alignment) {
         checkRange(owner, offset, length, USAGE_MAP_WRITE);
         if (base == null || writeSource != WriteSource.TRANSIENT || alignment <= 0)
@@ -213,6 +251,7 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
         }
         trackRange(offset, length);
     }
+
     private void trackRange(long offset, long length) {
         addRange(offset, length);
         if (!trackedDirty) {
@@ -243,10 +282,12 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
         ranges[2 * first + 1] = end;
         rangeCount = count;
     }
-    /** Only a fully written host range frozen by this submission can prove the indexed argument bases. */
+
+    /**
+     * Only a fully written host range frozen by this submission can prove the indexed argument bases.
+     */
     public boolean zeroBaseIndexed(long offset, long length, int count) {
-        if (writeSource != WriteSource.HOST_SHADOW || usage() != (USAGE_MAP_WRITE | USAGE_INDIRECT_PARAMETERS)
-                || base == null || released || !openWrites.isEmpty() || length != 20L * count) {
+        if (writeSource != WriteSource.HOST_SHADOW || usage() != (USAGE_MAP_WRITE | USAGE_INDIRECT_PARAMETERS) || base == null || released || !openWrites.isEmpty() || length != 20L * count) {
             return false;
         }
         for (int i = 0; i < rangeCount; i++) {
@@ -273,6 +314,7 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
     int rangeCount() {
         return rangeCount;
     }
+
     long encodeRanges(MemorySegment dirty, long at) {
         for (int i = 0; i < rangeCount; i++, at += 24) {
             dirty.set(JAVA_LONG, at, handle);
@@ -281,12 +323,14 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
         }
         return at;
     }
+
     void measureWrites() {
         long bytes = 0;
         for (int i = 0; i < rangeCount; ++i)
             bytes += ranges[2 * i + 1] - ranges[2 * i];
         LucioraTelemetry.onMappedWrites(writeSource.ordinal(), bytes);
     }
+
     boolean afterSubmit() {
         rangeCount = 0;
         for (int i = 0; i < openWrites.size(); i++) {
@@ -306,11 +350,13 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
         final long offset, length;
         final boolean write;
         boolean closed;
+
         OpenView(long offset, long length, boolean write) {
             this.offset = offset;
             this.length = length;
             this.write = write;
         }
+
         @Override
         public void run() {
             owner.checkThread();
@@ -327,6 +373,7 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
         private Arena arena;
         private MemorySegment memory;
         private final long offset;
+
         StagingView(long offset, long length) {
             this.offset = offset;
             this.arena = Arena.ofConfined();
@@ -337,9 +384,11 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
                 throw failure;
             }
         }
+
         ByteBuffer bytes() {
             return memory.asByteBuffer().order(ByteOrder.nativeOrder());
         }
+
         @Override
         public void run() {
             owner.checkThread();
@@ -354,6 +403,7 @@ public final class NativeBuffer extends BaseGpuBuffer implements SceneResources.
                 releaseRecording();
             }
         }
+
         void abort() {
             if (arena != null) {
                 arena.close();

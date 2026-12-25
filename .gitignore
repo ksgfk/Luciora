@@ -3,7 +3,8 @@
 build/
 out/
 /local.properties
-*.lcsp
+*.lcsa
+.luciora/
 
 # Local dependencies and CMake configuration
 /external/

@@ -3,12 +3,14 @@ package dev.luciora.harness.benchmark;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
-import java.lang.foreign.MemorySegment;
-
 import dev.luciora.diagnostics.LucioraTelemetry;
 import dev.luciora.diagnostics.SceneTelemetry;
 
-/** Loaded only when the production mod is present. */
+import java.lang.foreign.MemorySegment;
+
+/**
+ * Loaded only when the production mod is present.
+ */
 final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraTelemetry.TelemetryListener {
     private final boolean nativeMode;
     private final boolean sodium;
@@ -110,8 +112,7 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
         }
         var stats = SceneTelemetry.latest();
         if (nativeMode) {
-            if (stats == null || stats.frame() <= previous || stats.accepted() != stats.frame() || stats.errors() != 0
-                    || stats.heaps() != Benchmark.heaps || stats.sections() != Benchmark.sections || stats.faces() != Benchmark.faces) {
+            if (stats == null || stats.frame() <= previous || stats.accepted() != stats.frame() || stats.errors() != 0 || stats.heaps() != Benchmark.heaps || stats.sections() != Benchmark.sections || stats.faces() != Benchmark.faces) {
                 throw new IllegalStateException("Native telemetry mismatch " + stats);
             }
             previous = stats.frame();
@@ -191,7 +192,8 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
                     case "World.Solid" -> Benchmark.solidGpuNs += ns;
                     case "World.Cutout" -> Benchmark.cutoutGpuNs += ns;
                     case "World.Translucent" -> Benchmark.translucentGpuNs += ns;
-                    default -> { }
+                    default -> {
+                    }
                 }
             }
         } else if (name.startsWith("Depth.")) {

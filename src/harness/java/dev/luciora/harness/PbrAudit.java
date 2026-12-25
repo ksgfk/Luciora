@@ -1,15 +1,18 @@
 package dev.luciora.harness;
 
-import java.nio.ByteBuffer;
-
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.textures.GpuTexture;
+
+import java.nio.ByteBuffer;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.data.AtlasIds;
 import net.minecraft.resources.Identifier;
 
-/** Observe RenderPearl input before a backend can discard labels or consume the upload buffer. */
+/**
+ * Observe RenderPearl input before a backend can discard labels or consume the upload buffer.
+ */
 public final class PbrAudit {
     private static final int[] WATER_RED = {160, 144, 128, 112, 96, 128};
     private static PbrAudit normal;
@@ -30,8 +33,7 @@ public final class PbrAudit {
         }
         var atlas = Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS);
         var block = atlas.getTexture().texture();
-        if (texture.getFormat() != GpuFormat.RGBA8_UNORM || texture.getMipLevels() != block.getMipLevels()
-                || texture.getWidth(0) != block.getWidth(0) || texture.getHeight(0) != block.getHeight(0)) {
+        if (texture.getFormat() != GpuFormat.RGBA8_UNORM || texture.getMipLevels() != block.getMipLevels() || texture.getWidth(0) != block.getWidth(0) || texture.getHeight(0) != block.getHeight(0)) {
             throw new IllegalStateException("Mismatched PBR atlas geometry");
         }
         iron = atlas.getSprite(Identifier.parse("minecraft:block/iron_block"));
@@ -69,8 +71,7 @@ public final class PbrAudit {
         boolean metal = x == iron.getX() >> level && y == iron.getY() >> level;
         var sprite = metal ? iron : other;
         int padding = Math.round(sprite.getU0() * texture.getWidth(0)) - sprite.getX();
-        if (x != sprite.getX() >> level || y != sprite.getY() >> level
-                || w != (sprite.contents().width() + 2 * padding) >> level || h != (sprite.contents().height() + 2 * padding) >> level) {
+        if (x != sprite.getX() >> level || y != sprite.getY() >> level || w != (sprite.contents().width() + 2 * padding) >> level || h != (sprite.contents().height() + 2 * padding) >> level) {
             throw new IllegalStateException("Unexpected PBR sprite region at mip " + level);
         }
         int expected;
@@ -109,8 +110,7 @@ public final class PbrAudit {
 
     private void verifyLevels() {
         for (int i = 0; i < rows.length; i++) {
-            if (rows[i] != texture.getHeight(i) || ironWrites[i] != 1 || otherWrites[i] != otherWrites[0]
-                    || (this == normal ? otherWrites[i] <= WATER_RED.length : otherWrites[i] != 1)) {
+            if (rows[i] != texture.getHeight(i) || ironWrites[i] != 1 || otherWrites[i] != otherWrites[0] || (this == normal ? otherWrites[i] <= WATER_RED.length : otherWrites[i] != 1)) {
                 throw new IllegalStateException("Unexpected PBR upload counts at mip " + i);
             }
         }

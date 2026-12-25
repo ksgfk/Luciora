@@ -20,7 +20,8 @@ public:
     static radray::unique_ptr<ImmediatePipeline> Create(
         radray::gpu::Device& device,
         const luciora_gpu_pipeline_desc& desc,
-        RhiPipelineLibrary& library);
+        RhiPipelineLibrary& library,
+        uint64_t materialHandle);
 
     bool Accepts(const RasterPassTargets& targets) const noexcept;
     radray::gpu::GraphicsPipelineState* Resolve(radray::gpu::TextureFormat depthFormat, const RasterPassTargets& targets);
@@ -34,7 +35,6 @@ public:
 
 private:
     RhiPipelineLibrary* _library{};
-    const SrpPassStateTemplate* _state{};
     uint64_t _material{}, _mask{};
     std::optional<radray::gpu::TiledStageTarget> _compatible;
     radray::unique_ptr<ImmediatePipeline> _local;

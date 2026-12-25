@@ -56,18 +56,18 @@ struct LuisaDslTupleMatch<LuisaComputeSignature<Tags...>, std::tuple<KernelArgs.
     : std::bool_constant<sizeof...(Tags) == sizeof...(KernelArgs) &&
                          (LuisaDslArgMatch<Tags, std::remove_cvref_t<KernelArgs>>::value && ...)> {};
 
-[[nodiscard]] bool CompileLuisaRasterFunctions(const LuisaTargetConfig& target,
-                                               luisa::compute::Function vertex,
-                                               luisa::compute::Function pixel,
-                                               std::span<const LuisaParamSpec> expectedSpecs,
-                                               LuisaCompiledArtifact& out,
-                                               std::string& error);
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API bool CompileLuisaRasterFunctions(const LuisaTargetConfig& target,
+                                                                         luisa::compute::Function vertex,
+                                                                         luisa::compute::Function pixel,
+                                                                         std::span<const LuisaParamSpec> expectedSpecs,
+                                                                         LuisaCompiledArtifact& out,
+                                                                         std::string& error);
 
-[[nodiscard]] bool CompileLuisaComputeFunction(const LuisaTargetConfig& target,
-                                               luisa::compute::Function kernel,
-                                               std::span<const LuisaParamSpec> expectedSpecs,
-                                               LuisaCompiledArtifact& out,
-                                               std::string& error);
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API bool CompileLuisaComputeFunction(const LuisaTargetConfig& target,
+                                                                         luisa::compute::Function kernel,
+                                                                         std::span<const LuisaParamSpec> expectedSpecs,
+                                                                         LuisaCompiledArtifact& out,
+                                                                         std::string& error);
 
 template <class Sig, class VertRet, class MeshInput, class... VertArgs, class PixelRet, class... PixelArgs>
 [[nodiscard]] bool CompileLuisaRasterKernel(

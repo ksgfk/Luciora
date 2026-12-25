@@ -1,12 +1,17 @@
 package dev.luciora.client.renderpearl;
 
 import dev.luciora.client.rhi.ProgramInterface;
+
 import java.util.HashMap;
 import java.util.Map;
 
-/** Maps the active bindings of a baked target to Minecraft vertex and uniform names. */
-record ShaderVariantRoutes(Map<String, LucioraPrograms.Input> inputs, Map<String, LucioraPrograms.Resource> resources, int pushBytes) {
-    record Uniform(String name, String type, String format, Integer inputAttachment) {}
+/**
+ * Maps the active bindings of a baked target to Minecraft vertex and uniform names.
+ */
+record ShaderVariantRoutes(Map<String, LucioraPrograms.Input> inputs, Map<String, LucioraPrograms.Resource> resources,
+                           int pushBytes) {
+    record Uniform(String name, String type, String format, Integer inputAttachment) {
+    }
 
     static String shape(String type) {
         return type.startsWith("isampler") || type.startsWith("usampler") ? type.substring(1) : type;
@@ -39,8 +44,7 @@ record ShaderVariantRoutes(Map<String, LucioraPrograms.Input> inputs, Map<String
                 continue;
             if (iface.d3d12DrawBases() && b.name().equals("LcDrawBases") && b.group() == 3 && b.kind() == 0)
                 continue;
-            if (b.group() == 3 && (b.kind() == 0 && b.name().equals("LcDrawParams") ||
-                                   b.kind() == 5 && (b.name().equals("LcPointIndices") || b.name().startsWith("LcPointVertex"))))
+            if (b.group() == 3 && (b.kind() == 0 && b.name().equals("LcDrawParams") || b.kind() == 5 && (b.name().equals("LcPointIndices") || b.name().startsWith("LcPointVertex"))))
                 continue;
             var u = names.get(b.name());
             if (u == null || b.count() != 1)
@@ -63,13 +67,5 @@ record ShaderVariantRoutes(Map<String, LucioraPrograms.Input> inputs, Map<String
         if (!samplers.isEmpty())
             throw new IllegalArgumentException("Unpaired Minecraft samplers " + samplers.keySet());
         return new ShaderVariantRoutes(Map.copyOf(inputs), Map.copyOf(resources), iface.constants().isEmpty() ? 0 : iface.constants().getFirst().bytes());
-    }
-
-    static ShaderVariantRoutes fromCatalog(ProgramInterface iface, Map<String, LucioraPrograms.Input> inputs, Map<String, LucioraPrograms.Resource> resources) {
-        var attributes = new HashMap<Integer, String>();
-        inputs.forEach((name, input) -> attributes.put(input.location(), name));
-        var names = new HashMap<String, Uniform>();
-        resources.forEach((name, r) -> names.put(name, new Uniform(name, r.type(), r.texelFormat(), r.inputAttachment())));
-        return resolve(iface, attributes, names);
     }
 }

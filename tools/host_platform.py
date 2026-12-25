@@ -3,9 +3,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import ctypes
 import os
-import socket
 from pathlib import Path
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -31,9 +31,15 @@ class HostPlatform:
         return self.os == 'windows'
 
     @property
+    def luisa_adapter_library_name(self):
+        return self.shared_library_name('luciora-luisa-rt-adapter')
+
+    @property
     def compiler_companions(self):
-        return tuple(self.shared_library_name('luisa-' + name) for name in
-                     ('core', 'ast', 'runtime', 'dsl', 'xir', 'ext-dxil-builder'))
+        # Load the Luisa core shared libraries before the adapter that links against them.
+        return (*(self.shared_library_name('luisa-' + name) for name in
+                  ('core', 'ast', 'runtime', 'dsl', 'xir', 'ext-dxil-builder')),
+                self.luisa_adapter_library_name)
 
     def crt(self, config):
         if self.windows:
@@ -59,15 +65,8 @@ class HostPlatform:
         suffix = '' if toolchain == self.toolchains[0] else '-' + toolchain
         return f'{prefix}-x64-{config.lower()}{suffix}'
 
-    def executable_name(self, name):
-        return name + '.exe' if self.windows else name
-
     def shared_library_name(self, name):
         return name + '.dll' if self.windows else 'lib' + name + '.so'
-
-    @property
-    def gradle_wrapper(self):
-        return 'gradlew.bat' if self.windows else './gradlew'
 
 
 WINDOWS = HostPlatform('windows', ('clang-cl', 'msvc'), 'luciora-scene.dll', 'luciora-runtime.dll')
@@ -86,8 +85,91 @@ def current_host():
 HOST = current_host()
 
 
-def add_toolchain_option(parser):
-    parser.add_argument('--toolchain', choices=HOST.toolchains, default=HOST.toolchains[0])
+def read_local_properties(root):
+    properties = Path(root) / 'local.properties'
+    values = {}
+    if properties.is_file():
+        for line in properties.read_text(encoding='utf-8-sig').splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith('#'):
+                continue
+            key, sep, value = line.partition('=')
+            if sep and key.strip() and value.strip():
+                values[key.strip()] = value.strip()
+    return values
+
+
+def local_property(root, key, default=None):
+    return read_local_properties(root).get(key, default)
+
+
+def default_toolchain(root):
+    toolchain = local_property(root, 'lucioraNativeToolchain', HOST.toolchains[0])
+    if toolchain not in HOST.toolchains:
+        raise ValueError(f'Unsupported {HOST.id} toolchain in local.properties: {toolchain}')
+    return toolchain
+
+
+def default_parallel(root):
+    raw = local_property(root, 'parallel', '8')
+    try:
+        parallel = int(raw)
+    except ValueError as failure:
+        raise ValueError(f'Invalid parallel value in local.properties: {raw!r}') from failure
+    if parallel < 1:
+        raise ValueError(f'parallel in local.properties must be positive: {parallel}')
+    return parallel
+
+
+def add_toolchain_option(parser, root=None):
+    default = default_toolchain(root) if root is not None else HOST.toolchains[0]
+    parser.add_argument('--toolchain', choices=HOST.toolchains, default=default)
+
+
+def inspect_exports(library, environment):
+    if HOST.windows:
+        exports = run(['dumpbin', '/nologo', '/exports', str(library)], library.parent, environment, True).stdout
+        return set(re.findall(r'^\s*\d+\s+[0-9A-F]+\s+[0-9A-F]+\s+(\S+)', exports, re.MULTILINE | re.IGNORECASE))
+    exports = run(['nm', '-D', '--defined-only', '--format=posix', str(library)], library.parent, environment, True).stdout
+    actual = set()
+    for line in exports.splitlines():
+        name, kind, *_ = line.split()
+        if name in {'_edata', '_end', '__bss_start'} and kind in {'A', 'B', 'D'}:
+            continue
+        actual.add(name)
+    symbols = run(['readelf', '-Ws', str(library)], library.parent, environment, True).stdout
+    if re.search(r'\sUNIQUE\s', symbols):
+        raise RuntimeError(f'GNU unique symbol in unloadable library: {library}')
+    return actual
+
+
+def classify_shared_dependencies(library, environment, config):
+    if not HOST.windows:
+        dynamic = run(['readelf', '-d', str(library)], library.parent, environment, True).stdout
+        names = sorted(set(re.findall(r'\(NEEDED\).*?\[([^\]]+)\]', dynamic)))
+        base = {'libc.so.6', 'libm.so.6', 'libdl.so.2', 'libpthread.so.0', 'librt.so.1',
+                'libgcc_s.so.1', 'libatomic.so.1', 'libstdc++.so.6', 'ld-linux-x86-64.so.2'}
+        if not names or set(names) - base:
+            raise RuntimeError(f'Unclassified ELF dependencies in {library}: {set(names) - base}')
+        return names
+    text = run(['dumpbin', '/nologo', '/dependents', str(library)], library.parent, environment, True).stdout
+    names = sorted(set(re.findall(r'^\s*([\w.-]+\.dll)\s*$', text, re.MULTILINE | re.IGNORECASE)))
+    if not names:
+        raise RuntimeError('dumpbin returned no DLL dependencies; cannot classify the payload.')
+    system = {'kernel32.dll', 'kernelbase.dll', 'ntdll.dll'}
+    release_crt = {'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',
+                   'msvcp140_atomic_wait.dll', 'ucrtbase.dll'}
+    debug_crt = {'vcruntime140d.dll', 'vcruntime140_1d.dll', 'msvcp140d.dll', 'msvcp140_1d.dll', 'msvcp140_2d.dll',
+                 'msvcp140d_atomic_wait.dll', 'ucrtbased.dll'}
+    for name in names:
+        lower = name.lower()
+        if lower in release_crt or lower.startswith('api-ms-win-crt-') or (config == 'Debug' and lower in debug_crt):
+            continue
+        if lower.startswith(('vcruntime', 'msvcp', 'ucrtbase')):
+            raise RuntimeError(f'{library.name} imports an unsupported {config} CRT: {name}')
+        if lower not in system and not lower.startswith(('api-ms-win-', 'ext-ms-win-')):
+            raise RuntimeError(f'Unclassified DLL dependency {name}. Add an explicit packaging rule before distribution.')
+    return names
 
 
 def native_environment(toolchain):
@@ -245,50 +327,6 @@ def process_memory(pid):
                 'sampledPrivateBytes': values.PrivateUsage}
     finally:
         kernel.CloseHandle(handle)
-
-
-def capture_connected(pid, port):
-    if not HOST.windows:
-        sockets = set()
-        for fd in Path(f'/proc/{pid}/fd').glob('*'):
-            try:
-                sockets.add(os.readlink(fd))
-            except OSError:
-                continue
-        for table in ('tcp', 'tcp6'):
-            try:
-                rows = Path(f'/proc/{pid}/net/{table}').read_text().splitlines()[1:]
-            except OSError:
-                continue
-            for row in rows:
-                fields = row.split()
-                if fields[3] == '01' and int(fields[2].rsplit(':', 1)[1], 16) == port and f'socket:[{fields[9]}]' in sockets:
-                    return True
-        return False
-    # A read-only TCP table query avoids depending on Tracy's buffered console output.
-    # MIB_TCPTABLE_OWNER_PID: count, then six DWORDs per IPv4 row.
-    size = ctypes.c_ulong(0)
-    query = ctypes.WinDLL('iphlpapi').GetExtendedTcpTable
-    query.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong), ctypes.c_int,
-                      ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
-    query.restype = ctypes.c_ulong
-    for _ in range(4):
-        table = ctypes.create_string_buffer(size.value) if size.value else None
-        status = query(table, ctypes.byref(size), False, socket.AF_INET, 5, 0)
-        if status == 122:  # ERROR_INSUFFICIENT_BUFFER; table may grow between calls.
-            continue
-        if status:
-            raise OSError(status, 'Cannot inspect Tracy TCP connection')
-        rows = memoryview(table).cast('B')
-        count = int.from_bytes(rows[:4], 'little')
-        for index in range(count):
-            offset = 4 + index * 24
-            state, local_address, local_port, remote_address, remote_port, owner = [
-                int.from_bytes(rows[offset + i:offset + i + 4], 'little') for i in range(0, 24, 4)]
-            if owner == pid and state == 5 and socket.ntohs(remote_port & 0xffff) == port:
-                return True
-        return False
-    return False
 
 
 class _Value(ctypes.Structure):

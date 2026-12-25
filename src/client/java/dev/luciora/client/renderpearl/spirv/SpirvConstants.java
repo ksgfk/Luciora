@@ -1,8 +1,11 @@
 package dev.luciora.client.renderpearl.spirv;
 
-/** Numeric operands from the SPIR-V registry bundled with the pinned compiler. */
+/**
+ * Numeric operands from the SPIR-V registry bundled with the pinned compiler.
+ */
 final class SpirvConstants {
-    private SpirvConstants() {}
+    private SpirvConstants() {
+    }
 
     static final int SpvBuiltInFragCoord = 15;
     static final int SpvBuiltInInstanceIndex = 43;

@@ -11,18 +11,23 @@
         <allow pkg="dev.luciora.diagnostics"/>
     </subpackage>
 
-    <!-- bridge: FFM & native wrappers; must not depend on client, harness, or net.minecraft -->
-    <subpackage name="bridge" strategyOnMismatch="allowed">
-        <disallow pkg="dev.luciora.client"/>
-        <disallow pkg="dev.luciora.harness"/>
-        <disallow pkg="net.minecraft"/>
-        <disallow pkg="com.mojang.renderpearl"/>
-        <disallow pkg="net.caffeinemc"/>
+    <!-- bridge: FFM & native wrappers; whitelist dependencies strictly -->
+    <subpackage name="bridge" strategyOnMismatch="disallowed">
+        <allow pkg="java"/>
+        <allow pkg="com.google.gson"/>
+        <allow pkg="dev.luciora.bridge"/>
+        <allow pkg="dev.luciora.diagnostics"/>
     </subpackage>
 
-    <subpackage name="harness">
+    <subpackage name="harness" strategyOnMismatch="allowed">
         <disallow pkg="dev.luciora.client"/>
         <disallow pkg="dev.luciora.bridge"/>
+        <disallow pkg="org.spongepowered.asm.mixin"/>
+        <disallow pkg="com.llamalad7.mixinextras"/>
+        <subpackage name="mixin">
+            <allow pkg="org.spongepowered.asm.mixin"/>
+            <allow pkg="com.llamalad7.mixinextras"/>
+        </subpackage>
     </subpackage>
 
     <!-- client: production mod must not depend on development harness -->
@@ -37,7 +42,6 @@
         <subpackage name="renderpearl">
             <disallow pkg="dev.luciora.client.terrain"/>
             <disallow pkg="dev.luciora.client.world"/>
-            <disallow pkg="dev.luciora.client.pipeline"/>
             <disallow class="net.minecraft.client.model.geom.ModelPart"/>
         </subpackage>
     </subpackage>

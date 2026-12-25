@@ -13,8 +13,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(FrontendGpuDevice.class)
 abstract class PipelineCompileMixin {
     @Inject(method = "lambda$compilePipeline$0", at = @At("RETURN"))
-    private static void luciora$compiled(CallbackInfoReturnable<CompiledRenderPipeline> result,
-                                          @Local(argsOnly = true) CompiledRenderPipeline.CreateInfo info) {
+    private static void luciora$compiled(CallbackInfoReturnable<CompiledRenderPipeline> result, @Local(argsOnly = true) CompiledRenderPipeline.CreateInfo info) {
         if (result.getReturnValue() instanceof FrontendRenderPipeline pipeline) {
             Pipelines.compiled(pipeline, info.depthStencilState());
         }

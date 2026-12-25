@@ -33,8 +33,7 @@ bool RasterProgram::BindTexture(FrameParameterBindings& groups, radray::RDGPrepa
             RADRAY_ERR_LOG("Sampling view dimension is incompatible with the texture");
             return false;
         }
-        const bool diffuse = std::ranges::find(DiffuseTextures, RhiBindingRef{group, slot}) != DiffuseTextures.end();
-        auto* view = GetSamplingView(ctx, texture, handle, sampling, (dimension & 1u) != 0, diffuse);
+        auto* view = GetSamplingView(ctx, texture, handle, sampling, (dimension & 1u) != 0);
         if (!view) return false;
         groups.Group(group).push_back({slot, 0, view});
     }

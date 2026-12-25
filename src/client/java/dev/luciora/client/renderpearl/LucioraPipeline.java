@@ -1,13 +1,5 @@
 package dev.luciora.client.renderpearl;
 
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Comparator;
-import java.util.List;
-import java.util.concurrent.CompletableFuture;
-import java.util.function.BiConsumer;
-import java.util.function.Consumer;
-
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
@@ -23,7 +15,13 @@ import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.client.rhi.NativeTexture;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
-import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import org.slf4j.LoggerFactory;
 
 final class LucioraPipeline implements BackendRenderPipeline {
@@ -35,10 +33,8 @@ final class LucioraPipeline implements BackendRenderPipeline {
     final int[] instancedUniformMap;
     final int pushBytes;
     final int vertexMask;
-    final ShaderOrigins.Kind origin;
     final List<LucioraPrograms.Route> routes;
     final int uniformCount;
-    final boolean nativeWorldKernel;
     private final int terrainLayer;
     final int skyRoute;
     final int cloudsRoute;
@@ -50,9 +46,7 @@ final class LucioraPipeline implements BackendRenderPipeline {
     final int overlayRoute;
     final int alphaMode;
     final float alphaCutoff;
-    final int waterMaskUniform;
     final PrimitiveTopology topology;
-    final boolean logicalTerrainIds;
     private final Consumer<LucioraPipeline> onClose;
     final String location;
     final boolean uiBlend;
@@ -65,8 +59,7 @@ final class LucioraPipeline implements BackendRenderPipeline {
     long lastRetainedTapeId;
     private boolean closed;
 
-    private LucioraPipeline(NativeRenderer owner, RenderPipeline pipeline,
-                            Layout layout, Consumer<LucioraPipeline> onClose) {
+    private LucioraPipeline(NativeRenderer owner, RenderPipeline pipeline, Layout layout, Consumer<LucioraPipeline> onClose) {
         var baseIndices = layout.indices;
         this.owner = owner;
         this.location = pipeline.getLocation().toString();
@@ -75,7 +68,6 @@ final class LucioraPipeline implements BackendRenderPipeline {
         this.topology = pipeline.getPrimitiveTopology();
         this.pushBytes = pipeline.pushConstantSize();
         vertexMask = layout.vertexMask;
-        this.origin = prepared.origin();
         this.routes = prepared.routes();
         var shader = pipeline.getShaders().get(ShaderType.VERTEX).toString();
         boolean packed = shader.equals("minecraft:core/terrain") && pipeline.getLocation().getNamespace().equals("minecraft");
@@ -83,9 +75,7 @@ final class LucioraPipeline implements BackendRenderPipeline {
         overlayRoute = resourceRoute(baseIndices.getInt("Sampler1"));
         lightRoute = resourceRoute(baseIndices.getInt("Sampler2"));
         var colors = pipeline.getColorTargetStates();
-        boolean terrain = packed && origin == ShaderOrigins.Kind.VANILLA && atlasRoute >= 0 && lightRoute >= 0
-                && pipeline.getDepthStencilState() != null && pipeline.getDepthStencilState().writeDepth()
-                && colors.size() == 1 && colors.getFirst() != null;
+        boolean terrain = packed && prepared.trusted() && atlasRoute >= 0 && lightRoute >= 0 && pipeline.getDepthStencilState() != null && pipeline.getDepthStencilState().writeDepth() && colors.size() == 1 && colors.getFirst() != null;
         String cutoutValue = pipeline.getShaderDefines().values().get("ALPHA_CUTOUT");
         boolean cutout = cutoutValue != null || shader.endsWith("_cutout");
         boolean blended = !colors.isEmpty() && colors.getFirst() != null && colors.getFirst().blendFunction().isPresent();
@@ -102,8 +92,7 @@ final class LucioraPipeline implements BackendRenderPipeline {
             }
         }
         alphaCutoff = parsedCutoff;
-        extendedColor = pipeline.getShaderDefines().flags().contains("C_EXTENDED_TERRAIN_VERTEX_COLORS")
-                || pipeline.getShaderDefines().values().containsKey("C_EXTENDED_TERRAIN_VERTEX_COLORS");
+        extendedColor = pipeline.getShaderDefines().flags().contains("C_EXTENDED_TERRAIN_VERTEX_COLORS") || pipeline.getShaderDefines().values().containsKey("C_EXTENDED_TERRAIN_VERTEX_COLORS");
         if (terrain && colors.getFirst().blendFunction().isEmpty()) {
             terrainLayer = cutout ? 2 : 1;
         } else if (terrain && BlendFunction.TRANSLUCENT.equals(colors.getFirst().blendFunction().orElse(null))) {
@@ -115,9 +104,6 @@ final class LucioraPipeline implements BackendRenderPipeline {
         cloudsRoute = resourceRoute(baseIndices.getInt("CloudsSampler"));
         cloudsDepthRoute = resourceRoute(baseIndices.getInt("CloudsDepthSampler"));
         waterRoute = resourceRoute(baseIndices.getInt("WaterMaskSampler"));
-        nativeWorldKernel = pipeline == RenderPipelines.BLIT_DEPTH_BOUNDS || pipeline == RenderPipelines.OIT_DEPTH_BOUNDS_CULL ||
-            pipeline == RenderPipelines.OIT_COMPOSITE || pipeline == RenderPipelines.INTEGRATE_DEPTH;
-        waterMaskUniform = baseIndices.getInt("WaterMaskSampler");
         this.uniformCount = baseIndices.size();
         this.onClose = onClose;
         long primary = 0;
@@ -125,7 +111,6 @@ final class LucioraPipeline implements BackendRenderPipeline {
         try {
             primary = layout.primary.register();
             var inst = prepared.instanced();
-            logicalTerrainIds = inst != null && inst.logicalDrawIds();
             instancedUniformMap = layout.remap;
             if (layout.resident != null) {
                 resident = layout.resident.register();
@@ -162,13 +147,9 @@ final class LucioraPipeline implements BackendRenderPipeline {
         return "pipelines=" + registered + " registerNs=" + registrationNs;
     }
 
-    record Layout(LucioraPrograms.Preparation prepared, Object2IntOpenHashMap<String> indices, IntArrayList slots,
-                  List<CompiledRenderPipeline.CreateInfo.Uniform> uniforms, int[] remap, int vertexMask, boolean uiBlend,
-                  NativeRenderer.PipelineRegistration primary, NativeRenderer.PipelineRegistration resident, Layout zeroBase) {
-    }
+    record Layout(LucioraPrograms.Preparation prepared, Object2IntOpenHashMap<String> indices, IntArrayList slots, List<CompiledRenderPipeline.CreateInfo.Uniform> uniforms, int[] remap, int vertexMask, boolean uiBlend, NativeRenderer.PipelineRegistration primary, NativeRenderer.PipelineRegistration resident, Layout zeroBase) {}
 
-    static Layout prepare(NativeRenderer owner, RenderPipeline pipeline, RenderPassLayout.Subpass subpass,
-                          LucioraPrograms.Preparation prepared, Layout zeroBase) {
+    static Layout prepare(NativeRenderer owner, RenderPipeline pipeline, RenderPassLayout.Subpass subpass, LucioraPrograms.Preparation prepared, Layout zeroBase) {
         var indices = new Object2IntOpenHashMap<String>(prepared.uniforms().size());
         indices.defaultReturnValue(-1);
         for (var name : prepared.uniforms())
@@ -182,8 +163,7 @@ final class LucioraPipeline implements BackendRenderPipeline {
                 vertexMask |= 1 << i;
             }
         }
-        boolean uiBlend = CanvasPolicy.accepts(pipeline) && pipeline.getColorTargetStates().getFirst().blendFunction()
-                .filter(BlendFunction.TRANSLUCENT::equals).isPresent();
+        boolean uiBlend = CanvasPolicy.accepts(pipeline) && pipeline.getColorTargetStates().getFirst().blendFunction().filter(BlendFunction.TRANSLUCENT::equals).isPresent();
         var uniforms = new ArrayList<CompiledRenderPipeline.CreateInfo.Uniform>(indices.size());
         for (var uniform : BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts())) {
             int index = indices.getInt(uniform.name());
@@ -192,8 +172,7 @@ final class LucioraPipeline implements BackendRenderPipeline {
         }
         uniforms.sort(Comparator.comparingInt(CompiledRenderPipeline.CreateInfo.Uniform::binding));
         var pass = prepared.material();
-        var primary = owner.prepareMaterialPipeline(prepared.pack(), pass.shader(), pass.mode(), prepared.name(),
-                pass.mask(), prepared.words(), subpass);
+        var primary = owner.prepareMaterialPipeline(prepared.pack(), pass.shader(), pass.mode(), prepared.name(), pass.mask(), prepared.words(), subpass);
         var inst = prepared.instanced();
         NativeRenderer.PipelineRegistration resident = null;
         int[] remap = new int[0];
@@ -201,23 +180,18 @@ final class LucioraPipeline implements BackendRenderPipeline {
             int[] map = inst.uniforms().stream().mapToInt(indices::getInt).toArray();
             if (Arrays.stream(map).allMatch(index -> index >= 0)) {
                 remap = map;
-                resident = owner.prepareMaterialPipeline(prepared.pack(), inst.pass().shader(), inst.pass().mode(),
-                        inst.name(), inst.pass().mask(), inst.words(), subpass);
+                resident = owner.prepareMaterialPipeline(prepared.pack(), inst.pass().shader(), inst.pass().mode(), inst.name(), inst.pass().mask(), inst.words(), subpass);
             }
         }
         return new Layout(prepared, indices, slots, uniforms, remap, vertexMask, uiBlend, primary, resident, zeroBase);
     }
 
-    static FrontendRenderPipeline register(NativeRenderer owner, RenderPipeline pipeline, RenderPassLayout.Subpass subpass, Layout layout,
-                                           BiConsumer<RenderPipeline, LucioraPipeline> onRegister,
-                                           BiConsumer<RenderPipeline, LucioraPipeline> onRelease) {
+    static FrontendRenderPipeline register(NativeRenderer owner, RenderPipeline pipeline, RenderPassLayout.Subpass subpass, Layout layout, BiConsumer<RenderPipeline, LucioraPipeline> onRegister, BiConsumer<RenderPipeline, LucioraPipeline> onRelease) {
         long started = System.nanoTime();
-        var backend = new LucioraPipeline(owner, pipeline, layout,
-            onRelease == null ? null : value -> onRelease.accept(pipeline, value));
+        var backend = new LucioraPipeline(owner, pipeline, layout, onRelease == null ? null : value -> onRelease.accept(pipeline, value));
         if (onRegister != null)
             onRegister.accept(pipeline, backend);
-        var compiled = new FrontendRenderPipeline(pipeline.getLocation().toString(), backend, layout.slots, layout.indices, layout.uniforms,
-                                          pipeline.getColorTargetStates(), pipeline.getDepthStencilState() != null, pipeline.pushConstantSize(), subpass);
+        var compiled = new FrontendRenderPipeline(pipeline.getLocation().toString(), backend, layout.slots, layout.indices, layout.uniforms, pipeline.getColorTargetStates(), pipeline.getDepthStencilState() != null, pipeline.pushConstantSize(), subpass);
         SceneResources.compiled(compiled, pipeline.getDepthStencilState());
         registrationNs += System.nanoTime() - started;
         registered++;
@@ -225,7 +199,8 @@ final class LucioraPipeline implements BackendRenderPipeline {
     }
 
     int managedLayer(int kind) {
-        if (kind != 3 || terrainLayer == 0 || !WorldScene.managedTerrain()) return 0;
+        if (kind != 3 || terrainLayer == 0 || !WorldScene.managedTerrain())
+            return 0;
         return terrainLayer == 3 && !WorldScene.orderedTerrain() ? 0 : terrainLayer;
     }
 
@@ -294,7 +269,7 @@ final class LucioraPipeline implements BackendRenderPipeline {
         }
         try {
             var artifact = derived.join();
-            var program = instanced ? artifact.resident() : artifact.program();
+            var program = instanced ? artifact.companion() : artifact.program();
             var pass = program.material();
             var source = instanced ? prepared.instanced().words() : prepared.words();
             int[] words = Arrays.copyOf(source, source.length + 9);

@@ -1,7 +1,7 @@
 package dev.luciora.harness.mixin;
 
-import dev.luciora.harness.HarnessMode;
 import dev.luciora.harness.DrawAudit;
+import dev.luciora.harness.HarnessMode;
 import dev.luciora.harness.ProbeStats;
 import dev.luciora.harness.TranslucencyProbe;
 import net.minecraft.client.renderer.GameRenderer;
@@ -19,8 +19,7 @@ abstract class FrameAuditMixin {
         }
     }
 
-    @Inject(method = "renderLevel", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Z)V"))
+    @Inject(method = "renderLevel", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Z)V"))
     private void lucioraHarness$begin(CallbackInfo ci) {
         if (Boolean.getBoolean("luciora.harness.exclusive") && HarnessMode.NATIVE) {
             ProbeStats.begin();
@@ -32,8 +31,7 @@ abstract class FrameAuditMixin {
         DrawAudit.hand();
     }
 
-    @Inject(method = "render", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/GameRenderer;renderLevel()V", shift = At.Shift.AFTER), require = 1)
+    @Inject(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GameRenderer;renderLevel()V", shift = At.Shift.AFTER), require = 1)
     private void lucioraHarness$verify(CallbackInfo ci) {
         if (Boolean.getBoolean("luciora.harness.scene") && HarnessMode.NATIVE) {
             ProbeStats.verify();

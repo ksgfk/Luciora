@@ -7,13 +7,12 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-@Mixin(targets = {
-        "com.mojang.renderpearl.backend.opengl.GlTransientMemory$TransientGpuBuffer",
-        "com.mojang.renderpearl.backend.vulkan.VulkanTransientMemory$TransientGpuBuffer"
-})
+@Mixin(targets = {"com.mojang.renderpearl.backend.opengl.GlTransientMemory$TransientGpuBuffer", "com.mojang.renderpearl.backend.vulkan.VulkanTransientMemory$TransientGpuBuffer"})
 abstract class TransientBufferMixin implements SceneResources.Tracked {
-    @Unique private volatile long luciora$id;
-    @Unique private long luciora$seenFrame;
+    @Unique
+    private volatile long luciora$id;
+    @Unique
+    private long luciora$seenFrame;
 
     @Override
     public long luciora$id() {

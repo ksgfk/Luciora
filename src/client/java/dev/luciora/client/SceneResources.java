@@ -1,14 +1,8 @@
 package dev.luciora.client;
 
-import net.fabricmc.loader.api.FabricLoader;
-import java.io.IOException;
-import java.util.ArrayList;
-import java.util.IdentityHashMap;
-import java.util.List;
-
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
-import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import dev.luciora.bridge.NativeBindings;
 import dev.luciora.bridge.NativePlatform;
 import dev.luciora.bridge.NativeSceneSink;
@@ -16,19 +10,28 @@ import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
 import dev.luciora.client.terrain.TerrainResidency;
 import dev.luciora.client.terrain.WorldGuard;
 import dev.luciora.client.world.DrawCapture;
-import dev.luciora.client.world.Pipelines;
 import dev.luciora.client.world.ModelCapture;
+import dev.luciora.client.world.Pipelines;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 import dev.luciora.diagnostics.SceneTelemetry;
 import dev.luciora.diagnostics.SurfaceMaterial;
 
-/** Identity only. Never substitute a buffer, texture or device passed to the backend. */
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+
+import net.fabricmc.loader.api.FabricLoader;
+
+/**
+ * Identity only. Never substitute a buffer, texture or device passed to the backend.
+ */
 public final class SceneResources {
     public static final boolean VERIFY = SceneTelemetry.VERIFY;
-    public static final WorldGuard GUARD = new WorldGuard(message ->
-            LucioraDiagnostics.warn(message, new IllegalStateException(message)));
+    public static final WorldGuard GUARD = new WorldGuard(message -> LucioraDiagnostics.warn(message, new IllegalStateException(message)));
     private static final IdentityHashMap<Object, Long> IDS = new IdentityHashMap<>();
     private static final ArrayList<GpuBuffer> TRANSIENT = new ArrayList<>();
+
     public interface Sampler {
         long luciora$samplerId();
     }
@@ -43,10 +46,17 @@ public final class SceneResources {
         Pipelines.compiled(pipeline, depth);
     }
 
+    public static void recordWrite(GpuBuffer buffer, long offset, long size) {
+        GUARD.write(buffer, offset, size);
+    }
+
     public interface Tracked {
         long luciora$id();
+
         void luciora$id(long id);
+
         long luciora$seenFrame();
+
         void luciora$seenFrame(long frame);
     }
 
@@ -208,14 +218,7 @@ public final class SceneResources {
             var stats = sink.stats();
             var draws = stats.draws();
             var atlases = WorldScene.WRITER.atlases();
-            SceneTelemetry.publish(new SceneTelemetry(stats.frame(), stats.epoch(), stats.accepted(),
-                    stats.errors() + GUARD.errors(), stats.heaps(), stats.sections(), stats.compact(),
-                    stats.translucent(), stats.faces(), stats.solid(), stats.culled(), draws.lit(), draws.vfx(),
-                    draws.ui(), draws.viewModel(), draws.gui(), draws.semantic(), draws.opaque(), draws.projectionMatches(),
-                    draws.inlineGlint(), draws.oit(), DrawCapture.stageOne(), DrawCapture.skipped(),
-                    DrawCapture.extraLit(), DrawCapture.extraHand(), stats.quads().rigid(), stats.quads().particles(), stats.quads().fallback(),
-                    stats.materialCount(), stats.taggedSemanticDraws(), stats.taggedRigidInstances(),
-                    stats.pbrAtlasFlags(), atlases.normal(), atlases.specular(), stats.residentSections()));
+            SceneTelemetry.publish(new SceneTelemetry(stats.frame(), stats.epoch(), stats.accepted(), stats.errors() + GUARD.errors(), stats.heaps(), stats.sections(), stats.compact(), stats.translucent(), stats.faces(), stats.solid(), stats.culled(), draws.lit(), draws.vfx(), draws.ui(), draws.viewModel(), draws.gui(), draws.semantic(), draws.opaque(), draws.projectionMatches(), draws.inlineGlint(), draws.oit(), DrawCapture.stageOne(), DrawCapture.skipped(), DrawCapture.extraLit(), DrawCapture.extraHand(), stats.quads().rigid(), stats.quads().particles(), stats.quads().fallback(), stats.materialCount(), stats.taggedSemanticDraws(), stats.taggedRigidInstances(), stats.pbrAtlasFlags(), atlases.normal(), atlases.specular(), stats.residentSections()));
         }
     }
 

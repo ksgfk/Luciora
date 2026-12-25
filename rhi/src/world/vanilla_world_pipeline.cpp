@@ -13,6 +13,6 @@ bool LdrWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame& f
 }
 
 TranslucencyRequirements VanillaWorldPipeline::Translucency() const noexcept {
-    return {TransparencyModel::VanillaOrdered, true, false};
+    return {TransparencyModel::VanillaOrdered};
 }
 }  // namespace luciora

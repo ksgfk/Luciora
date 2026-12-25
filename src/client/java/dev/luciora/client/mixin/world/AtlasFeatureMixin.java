@@ -14,14 +14,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = {ItemFeatureRenderer.class, BlockModelFeatureRenderer.class, MovingBlockFeatureRenderer.class})
 abstract class AtlasFeatureMixin {
     // The first iterator visits submits in their final sorted order, before any builder is acquired.
-    @ModifyExpressionValue(method = "buildGroup", at = @At(value = "INVOKE",
-            target = "Ljava/util/Iterator;next()Ljava/lang/Object;", ordinal = 0))
+    @ModifyExpressionValue(method = "buildGroup", at = @At(value = "INVOKE", target = "Ljava/util/Iterator;next()Ljava/lang/Object;", ordinal = 0))
     private Object luciora$prepare(Object submit) {
         switch (submit) {
             case ItemFeatureRenderer.Submit item -> ModelCapture.prepare(item.pose());
             case BlockModelFeatureRenderer.Submit block -> ModelCapture.prepare(block.pose());
             case MovingBlockFeatureRenderer.Submit moving ->
-                    ModelCapture.movingBlock(MaterialTable.current().forBlock(moving.movingBlockRenderState().blockState));
+                ModelCapture.movingBlock(MaterialTable.current().forBlock(moving.movingBlockRenderState().blockState));
             default -> ModelCapture.prepare(null);
         }
         return submit;

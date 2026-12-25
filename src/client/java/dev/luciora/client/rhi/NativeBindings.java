@@ -1,6 +1,7 @@
 package dev.luciora.client.rhi;
 
 import dev.luciora.bridge.NativePlatform;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -13,21 +14,14 @@ import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.function.BiFunction;
+
 final class NativeBindings {
-    private final StructLayout abiLayout = MemoryLayout.structLayout(
-        ValueLayout.JAVA_INT.withName("struct_size"), ValueLayout.JAVA_INT.withName("abi_version"),
-        ValueLayout.JAVA_INT.withName("pointer_size"), ValueLayout.JAVA_INT.withName("flags"),
-        ValueLayout.JAVA_LONG.withName("shader_toolchain"),
-        MemoryLayout.sequenceLayout(72, ValueLayout.JAVA_BYTE).withName("build_id"),
-        MemoryLayout.sequenceLayout(48, ValueLayout.JAVA_BYTE).withName("radray_commit"),
-        MemoryLayout.sequenceLayout(16, ValueLayout.JAVA_BYTE).withName("configuration"),
-        MemoryLayout.sequenceLayout(24, ValueLayout.JAVA_BYTE).withName("platform"),
-        MemoryLayout.sequenceLayout(64, ValueLayout.JAVA_BYTE).withName("toolchain"));
+    private final StructLayout abiLayout = MemoryLayout.structLayout(ValueLayout.JAVA_INT.withName("struct_size"), ValueLayout.JAVA_INT.withName("abi_version"), ValueLayout.JAVA_INT.withName("pointer_size"), ValueLayout.JAVA_INT.withName("flags"), ValueLayout.JAVA_LONG.withName("shader_toolchain"), MemoryLayout.sequenceLayout(72, ValueLayout.JAVA_BYTE).withName("build_id"), MemoryLayout.sequenceLayout(48, ValueLayout.JAVA_BYTE).withName("radray_commit"), MemoryLayout.sequenceLayout(16, ValueLayout.JAVA_BYTE).withName("configuration"), MemoryLayout.sequenceLayout(24, ValueLayout.JAVA_BYTE).withName("platform"), MemoryLayout.sequenceLayout(64, ValueLayout.JAVA_BYTE).withName("toolchain"));
     private final MethodHandle version;
     long shaderToolchain;
     private final MethodHandle query;
     private final MethodHandle initEnvironment;
-    final MethodHandle inspectProgram, queryShaderInterface, compileProgram, releaseProgram, replaceShaderPacks, registerMaterial, destroyMaterial;
+    final MethodHandle queryShaderInterface, compileProgram, releaseProgram;
     final MethodHandle setActiveWorldRenderer, configureWorldRenderer, setHdrConfig, getDisplayStatus;
     private final MethodHandle destroyEnvironment;
     private final MethodHandle create;
@@ -50,23 +44,15 @@ final class NativeBindings {
         version = bind.apply("luciora_gpu_get_abi_version", scalar);
         requireCurrentVersion();
         query = bind.apply("luciora_gpu_query_abi", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-        initEnvironment = bind.apply("luciora_gpu_init_env",
-                                     FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
-        inspectProgram = bind.apply("luciora_gpu_inspect_program", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
-            ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        initEnvironment = bind.apply("luciora_gpu_init_env", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
         queryShaderInterface = bind.apply("luciora_gpu_query_shader_interface", signature(1));
         compileProgram = bind.apply("luciora_gpu_compile_program", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
         releaseProgram = bind.apply("luciora_gpu_release_program", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
-        replaceShaderPacks = bind.apply("luciora_gpu_replace_programs",
-                                        FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-        registerMaterial = bind.apply("luciora_gpu_register_material", signature(3));
         setHdrConfig = bind.apply("luciora_gpu_set_hdr_config", signature(2));
         getDisplayStatus = bind.apply("luciora_gpu_get_display_status", signature(2));
         configureWorldRenderer = bind.apply("luciora_gpu_configure_world_renderer", signature(3));
         setActiveWorldRenderer = bind.apply("luciora_gpu_set_active_world_renderer", signature(3));
-        destroyMaterial = bind.apply("luciora_gpu_destroy_material", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
-        destroyEnvironment = bind.apply("luciora_gpu_destroy_env",
-                                        scalar);
+        destroyEnvironment = bind.apply("luciora_gpu_destroy_env", scalar);
         create = bind.apply("luciora_gpu_create_runtime", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         destroy = bind.apply("luciora_gpu_destroy_runtime", signature(1));
         createRenderer = bind.apply("luciora_gpu_create_renderer", signature(3));
@@ -98,7 +84,7 @@ final class NativeBindings {
 
     private int requireCurrentVersion() {
         try {
-            int abi = (int)version.invokeExact();
+            int abi = (int) version.invokeExact();
             if (abi != NativeManifest.ABI_VERSION)
                 throw new IllegalStateException("Native ABI version mismatch: " + abi + "; required " + NativeManifest.ABI_VERSION);
             return abi;
@@ -116,7 +102,7 @@ final class NativeBindings {
                 throw new IllegalStateException("Native ABI version mismatch: " + abi);
             }
             MemorySegment info = scratch.allocate(abiLayout);
-            int status = (int)query.invokeExact(info, (int)abiLayout.byteSize());
+            int status = (int) query.invokeExact(info, (int) abiLayout.byteSize());
             checkStatus("luciora_gpu_query_abi", status);
             shaderToolchain = info.get(ValueLayout.JAVA_LONG, 16);
             int flags = NativePlatform.fromId(expected.platform()).expectedAbiFlags(expected.radrayDirty());
@@ -138,7 +124,7 @@ final class NativeBindings {
             desc.set(ValueLayout.JAVA_INT, 0, 12);
             desc.set(ValueLayout.JAVA_INT, 4, backend.nativeValue());
             desc.set(ValueLayout.JAVA_INT, 8, (validation ? 1 : 0) | (singleThread ? 2 : 0));
-            int status = (int)initEnvironment.invokeExact(desc);
+            int status = (int) initEnvironment.invokeExact(desc);
             checkStatus("luciora_gpu_init_env", status);
         } catch (RuntimeException | Error failure) {
             throw failure;
@@ -149,7 +135,7 @@ final class NativeBindings {
 
     void destroyEnvironment() {
         try {
-            int status = (int)destroyEnvironment.invokeExact();
+            int status = (int) destroyEnvironment.invokeExact();
             checkStatus("luciora_gpu_destroy_env", status);
         } catch (RuntimeException | Error failure) {
             throw failure;
@@ -167,7 +153,7 @@ final class NativeBindings {
             if (cacheDir != null)
                 desc.set(ValueLayout.ADDRESS, 32, scratch.allocateFrom(cacheDir.toAbsolutePath().normalize().toString()));
             MemorySegment output = scratch.allocate(ValueLayout.ADDRESS);
-            int status = (int)create.invokeExact(desc, output);
+            int status = (int) create.invokeExact(desc, output);
             checkStatus("luciora_gpu_create_runtime", status);
             MemorySegment handle = output.get(ValueLayout.ADDRESS, 0);
             if (handle.equals(MemorySegment.NULL))
@@ -190,109 +176,122 @@ final class NativeBindings {
         Arrays.fill(layouts, ValueLayout.ADDRESS);
         return FunctionDescriptor.of(ValueLayout.JAVA_INT, layouts);
     }
+
     static void checkStatus(String operation, int status) {
         if (status != 0)
             throw new IllegalStateException(operation + " failed, status=" + status);
     }
+
     static void call(MethodHandle method, String operation, MemorySegment handle) {
         try {
-            checkStatus(operation, (int)method.invokeExact(handle));
+            checkStatus(operation, (int) method.invokeExact(handle));
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable failure) {
             throw new IllegalStateException(operation, failure);
         }
     }
+
     static void call(MethodHandle method, String operation, MemorySegment handle, MemorySegment desc) {
         try {
-            checkStatus(operation, (int)method.invokeExact(handle, desc));
+            checkStatus(operation, (int) method.invokeExact(handle, desc));
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable failure) {
             throw new IllegalStateException(operation, failure);
         }
     }
+
     static void call(MethodHandle method, String operation, MemorySegment handle, MemorySegment desc, MemorySegment out) {
         try {
-            checkStatus(operation, (int)method.invokeExact(handle, desc, out));
+            checkStatus(operation, (int) method.invokeExact(handle, desc, out));
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable failure) {
             throw new IllegalStateException(operation, failure);
         }
     }
+
     static void call(MethodHandle method, String operation, MemorySegment handle, int id) {
         try {
-            checkStatus(operation, (int)method.invokeExact(handle, id));
+            checkStatus(operation, (int) method.invokeExact(handle, id));
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable failure) {
             throw new IllegalStateException(operation, failure);
         }
     }
+
     static void call(MethodHandle method, String operation, MemorySegment handle, long pointer) {
         try {
-            checkStatus(operation, (int)method.invokeExact(handle, pointer));
+            checkStatus(operation, (int) method.invokeExact(handle, pointer));
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable failure) {
             throw new IllegalStateException(operation, failure);
         }
     }
+
     static void call(MethodHandle method, String operation, MemorySegment handle, int count, MemorySegment out) {
         try {
-            checkStatus(operation, (int)method.invokeExact(handle, count, out));
+            checkStatus(operation, (int) method.invokeExact(handle, count, out));
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable failure) {
             throw new IllegalStateException(operation, failure);
         }
     }
+
     static void call(MethodHandle method, String operation, MemorySegment handle, MemorySegment info, int size) {
         try {
-            checkStatus(operation, (int)method.invokeExact(handle, info, size));
+            checkStatus(operation, (int) method.invokeExact(handle, info, size));
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable failure) {
             throw new IllegalStateException(operation, failure);
         }
     }
+
     static void call(MethodHandle method, String operation, MemorySegment handle, MemorySegment entries, int capacity, MemorySegment count) {
         try {
-            checkStatus(operation, (int)method.invokeExact(handle, entries, capacity, count));
+            checkStatus(operation, (int) method.invokeExact(handle, entries, capacity, count));
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable failure) {
             throw new IllegalStateException(operation, failure);
         }
     }
+
     static void call(MethodHandle method, String operation, MemorySegment handle, int id, MemorySegment vertices, int bytes, int count, int indices, MemorySegment page) {
         try {
-            checkStatus(operation, (int)method.invokeExact(handle, id, vertices, bytes, count, indices, page));
+            checkStatus(operation, (int) method.invokeExact(handle, id, vertices, bytes, count, indices, page));
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable failure) {
             throw new IllegalStateException(operation, failure);
         }
     }
+
     static void call(MethodHandle method, String operation, MemorySegment handle, MemorySegment state, long timeoutNs, MemorySegment result) {
         try {
-            checkStatus(operation, (int)method.invokeExact(handle, state, timeoutNs, result));
+            checkStatus(operation, (int) method.invokeExact(handle, state, timeoutNs, result));
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable failure) {
             throw new IllegalStateException(operation, failure);
         }
     }
+
     static void call(MethodHandle method, String operation, MemorySegment handle, long frameId, int marker) {
         try {
-            checkStatus(operation, (int)method.invokeExact(handle, frameId, marker));
+            checkStatus(operation, (int) method.invokeExact(handle, frameId, marker));
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable failure) {
             throw new IllegalStateException(operation, failure);
         }
     }
+
     private int number(MemorySegment info, String name) {
         return info.get(ValueLayout.JAVA_INT, abiLayout.byteOffset(MemoryLayout.PathElement.groupElement(name)));
     }

@@ -9,11 +9,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Properties;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class LucioraConfigTest {
-    @TempDir Path root;
+    @TempDir
+    Path root;
 
     @Test
     void overridesAndDeviceDefaults() throws IOException {
@@ -25,12 +27,11 @@ class LucioraConfigTest {
         assertFalse(defaults.managedWorld());
         assertEquals("luciora:vanilla", defaults.worldPipeline());
         Files.writeString(path, """
-                {"backend":"vulkan","worldPipeline":"luciora:modern","materialLut":"gcd","pbrFormat":"oldpbr",
-                 "presentationLatency":"low","singleThread":true,"rhiValidation":true,"backBufferCount":3}
-                """);
+            {"backend":"vulkan","worldPipeline":"luciora:modern","materialLut":"gcd","pbrFormat":"oldpbr",
+             "presentationLatency":"low","singleThread":true,"rhiValidation":true,"backBufferCount":3}
+            """);
         var config = LucioraConfig.load(path, props, warnings::add);
-        assertEquals(new LucioraConfig("vulkan", "luciora:modern", true, "gcd", "oldpbr",
-                LucioraConfig.PresentationLatency.LOW, true, true, 3), config);
+        assertEquals(new LucioraConfig("vulkan", "luciora:modern", true, "gcd", "oldpbr", LucioraConfig.PresentationLatency.LOW, true, true, 3), config);
         props.setProperty("luciora.rhi", "d3d12");
         props.setProperty("luciora.world.managed", "false");
         props.setProperty("luciora.presentation.latency", "reflex_boost");
@@ -47,8 +48,8 @@ class LucioraConfigTest {
         var props = new Properties();
         var warnings = new ArrayList<String>();
         Files.writeString(path, """
-                {"backend":"vulkan","worldPipeline":null,"rhiValidation":"true","backBufferCount":1,"singleThread":true}
-                """);
+            {"backend":"vulkan","worldPipeline":null,"rhiValidation":"true","backBufferCount":1,"singleThread":true}
+            """);
         props.setProperty("luciora.presentation.latency", "bad");
         var config = LucioraConfig.load(path, props, warnings::add);
         assertTrue(config.managedWorld());

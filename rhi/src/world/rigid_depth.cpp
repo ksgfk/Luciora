@@ -126,7 +126,7 @@ bool AddRigidDepth(WorldGraph& graph, const CompiledWorldFrame& frame) {
         }
         if (!count) return true;
         const auto view = DepthView(scene.View(), eye);
-        compiler::TerrainParameters params{};
+        compiler::TerrainVertexParameters params{};
         std::copy_n(view.projection, 16, params.Projection);
         std::copy_n(view.view_rotation, 16, params.Rotation);
         auto boundArgs = BindLuisaArgs(program, params);

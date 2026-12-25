@@ -10,7 +10,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(EntityRenderDispatcher.class)
 abstract class EntityBenchmarkMixin {
-    @Unique private long lucioraHarness$start;
+    @Unique
+    private long lucioraHarness$start;
 
     @Inject(method = "submit", at = @At("HEAD"))
     private void lucioraHarness$begin(CallbackInfo ci) {

@@ -17,7 +17,6 @@
 #include <radray/runtime/rdg.h>
 #include <luciora/gpu.h>
 #include <luciora/tape/output_pass.h>
-#include <luciora/pipeline/data_driven_blit_pass.h>
 #include <luciora/graph/frame_readbacks.h>
 #include <luciora/pipeline/immediate_pass.h>
 #include <luciora/graph/resource_uploads.h>
@@ -26,7 +25,6 @@
 namespace luciora {
 class LuisaShaderRuntime;
 class OutputPassResources;
-class RhiPipelineLibrary;
 
 class FrameTapePlan {
 public:
@@ -37,7 +35,6 @@ public:
     bool Replay(
         radray::RDGBuilder& graph,
         FrameTextureImports& imports,
-        RhiPipelineLibrary& shaders,
         LuisaShaderRuntime& luisa,
         const FrameTimestamps& timestamps,
         const FrameReadbacks& readbacks,
@@ -108,7 +105,7 @@ protected:
     };
 
     using TapeOp = FrameOp<Clear, Upload, Copy, Blit, Timestamp, WriteBuffer, CopyBuffer, TextureBuffer, RasterPassPlan, TiledRasterPlan,
-                           DataDrivenBlitPass, CompositeUi>;
+                           CompositeUi>;
     static void MeasureCommands(std::span<const TapeOp> commands, luciora_gpu_frame_metrics& metrics);
 
     void ReplayTextureBuffer(
@@ -134,7 +131,6 @@ public:
     bool Compile(
         const luciora_gpu_batch_desc& batch,
         luciora_gpu_renderer* owner,
-        RhiPipelineLibrary& shaders,
         LuisaShaderRuntime& luisa,
         const StaticGeometryRegistry& staticGeometry,
         VisibleScene& terrain,

@@ -35,9 +35,7 @@ enum class Opcode : uint32_t {
     BeginPass,
     EndPass,
     Draw,
-    BlitMaterial = 17,
-    BlitRegisteredMaterial,
-    SetViewport = 20,  // Opcode 19 is retired.
+    SetViewport = 20,  // Opcodes 17-19 are retired.
     BeginTiledPass,
     NextTiledStage,
     EndTiledPass,
@@ -214,7 +212,6 @@ void FrameTapePlan::MeasureCommands(std::span<const TapeOp> commands, luciora_gp
 bool TapeCompiler::Compile(
     const luciora_gpu_batch_desc& batch,
     luciora_gpu_renderer* owner,
-    RhiPipelineLibrary& shaders,
     LuisaShaderRuntime& luisa,
     const StaticGeometryRegistry& staticGeometry,
     VisibleScene& terrain,
@@ -284,7 +281,6 @@ bool TapeCompiler::Compile(
     std::pmr::vector<WorldNode> nodes(&_slot.GetScratchMemoryResource());
     std::pmr::vector<const InstanceBatch*> rigid(&_slot.GetScratchMemoryResource()), particles(&_slot.GetScratchMemoryResource());
     bool recordedWorld = false;
-    bool linear = false;
     bool hasViewport = false;
     WorldDraw mark{};
     RasterPassPlan* raster = nullptr;
@@ -422,14 +418,6 @@ bool TapeCompiler::Compile(
                     return false;
                 }
                 append(Copy{region, destination});
-                break;
-            }
-            case Opcode::BlitMaterial:
-            case Opcode::BlitRegisteredMaterial: {
-                auto pass = DataDrivenBlitPass::Decode(bytes.subspan(sizeof(Header)), owner, memory,
-                                                       header.Op == Opcode::BlitRegisteredMaterial ? &shaders : nullptr);
-                if (!pass) return false;
-                append(*pass);
                 break;
             }
             case Opcode::BlitToSurface: {
@@ -628,8 +616,7 @@ bool TapeCompiler::Compile(
                     }
                     _frame.DomainCapabilities[mark.Domain] |= flags;
                     nodes.push_back({mark.Domain, flags, raster, managed, draw, ops.size(),
-                                     mark.Kind(), uint8_t(mark.AlphaMode()), uint8_t(managed ? (mark.Layer & 3u) : 0u),
-                                     linear, phase == 2, raster->IsClaimed(), mark.AlphaCutoff});
+                                     mark.Kind(), uint8_t(mark.AlphaMode()), raster->IsClaimed()});
                 }
                 mark = {};
                 break;
@@ -661,7 +648,6 @@ bool TapeCompiler::Compile(
                 break;
             case Opcode::BeginCanvas: {
                 if (Pipeline->Mode() != CanvasMode::LinearHdrReactive) return false;
-                linear = true;
                 if (phase != 1 || raster || bytes.size() != sizeof(wire::Pass) + 2 * sizeof(wire::Attachment)) return false;
                 luciora_gpu_texture *mirror{}, *depth{};
                 std::memcpy(&mirror, bytes.data() + sizeof(wire::Pass), sizeof(luciora_gpu_texture*));
@@ -687,7 +673,6 @@ bool TapeCompiler::Compile(
                 break;
             }
             case Opcode::BeginPass:
-                linear = false;
                 hasViewport = false;
                 raster = RasterPassPlan::Decode(memory, bytes, owner, maxColors, kPhaseNames[phase]);
                 if (!raster) return false;
@@ -798,7 +783,6 @@ void FrameTapePlan::ReplayTextureBuffer(
 bool FrameTapePlan::Replay(
     radray::RDGBuilder& graph,
     FrameTextureImports& imports,
-    RhiPipelineLibrary& shaders,
     LuisaShaderRuntime& luisa,
     const FrameTimestamps& timestamps,
     const FrameReadbacks& readbacks,
@@ -898,15 +882,12 @@ bool FrameTapePlan::Replay(
                 raster->Replay(graph, imports, timestamps, instanceBuffer);
             } else if (auto timestamp = command.Get<Timestamp>()) {
                 timestamps.Write(graph, timestamp->PhysicalIndex);
-            } else if (auto* material = command.Get<DataDrivenBlitPass>()) {
-                invalidate(material->Destination());
-                material->AddPass(graph, imports, shaders);
             } else if (auto* blit = command.Get<Blit>()) {
                 if (backBuffer.IsValid()) {
                     const auto& r = blit->Source.Area;
                     const auto source = imports.Import(blit->Source.Texture);
                     const bool useLayers = output.Mirror == presented && blit->Source.Texture == presented && !r.MipLevel;
-                    OutputPassResources::AddPass(graph, shaders, luisa, source, backBuffer, r.Width, r.Height, r.MipLevel, true, OutputFormat, Presentation,
+                    OutputPassResources::AddPass(graph, luisa, source, backBuffer, r.Width, r.Height, r.MipLevel, true, OutputFormat, Presentation,
                                                  useLayers ? output.Display : radray::RDGTextureHandle{}, useLayers ? output.Ui : radray::RDGTextureHandle{});
                 }
             } else {
@@ -942,7 +923,7 @@ bool FrameTapePlan::Replay(
     auto emitSideEffects = [&](size_t first, size_t end) { return emitRange(first, end, true); };
     if (!emit(0, _frame.Begin)) return false;
     if (_frame.Begin != _frame.End) {
-        WorldGraph worldGraph{graph, imports, shaders, luisa, instanceBuffer, emit, emitSideEffects, {}, &timestamps};
+        WorldGraph worldGraph{graph, imports, luisa, instanceBuffer, emit, emitSideEffects, {}, &timestamps};
         if (!Pipeline->SetupGraph(worldGraph, _frame)) return false;
         if (worldGraph.Display.IsValid()) output = {_frame.Canvas.Mirror, worldGraph.Display, {}};
     }

@@ -13,7 +13,8 @@ import org.junit.jupiter.api.Test;
 final class WorldGuardTest {
     @Test
     void mergesUnorderedAndAdjacentReadsAndInvalidatesRecentHeaps() {
-        var guard = new WorldGuard(message -> { });
+        var guard = new WorldGuard(message -> {
+        });
         Object heap = new Object();
         guard.begin(PRE_WORLD);
         assertTrue(guard.upload(PRE_WORLD));
@@ -37,7 +38,8 @@ final class WorldGuardTest {
 
     @Test
     void protectsPreWorldGeometryIndicesTagsAndDrawsUntilEnd() {
-        var guard = new WorldGuard(message -> { });
+        var guard = new WorldGuard(message -> {
+        });
         Object geometry = new Object();
         Object indices = new Object();
         Object tags = new Object();
@@ -70,7 +72,8 @@ final class WorldGuardTest {
 
     @Test
     void rejectsMissingOrRepeatedPreWorldUploads() {
-        var guard = new WorldGuard(message -> { });
+        var guard = new WorldGuard(message -> {
+        });
         guard.begin(PRE_WORLD);
         assertFalse(guard.upload(POST_WORLD));
         guard.extracted();
@@ -86,7 +89,8 @@ final class WorldGuardTest {
 
     @Test
     void keepsDrawsProtectedAcrossTerrainUploadAndHand() {
-        var guard = new WorldGuard(message -> { });
+        var guard = new WorldGuard(message -> {
+        });
         Object buffer = new Object();
         guard.begin(POST_WORLD);
         guard.extracted();

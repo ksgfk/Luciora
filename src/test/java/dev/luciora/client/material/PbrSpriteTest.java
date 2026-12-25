@@ -32,8 +32,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 final class PbrSpriteTest {
     private static Optional<AnimationMetadataSection> metadata(String json) throws IOException {
-        return ResourceMetadata.fromJsonStream(new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)))
-                .getSection(AnimationMetadataSection.TYPE);
+        return ResourceMetadata.fromJsonStream(new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8))).getSection(AnimationMetadataSection.TYPE);
     }
 
     @Test
@@ -71,8 +70,8 @@ final class PbrSpriteTest {
     @Test
     void usesCompanionOrderDurationsAndInterpolatesEveryMipInPhysicalSpace() throws IOException {
         var animation = metadata("""
-                {"animation":{"frametime":4,"frames":[1,{"index":0,"time":2}],"interpolate":true}}
-                """);
+            {"animation":{"frametime":4,"frames":[1,{"index":0,"time":2}],"interpolate":true}}
+            """);
         int[] sheet = {rgba(255, 128, 0, 255), rgba(128, 128, 240, 15)};
         var sprite = new PbrSprite(NORMAL, false, sheet, 1, 2, animation, 4, 4, 3);
         assertTrue(sprite.animated());
@@ -95,15 +94,13 @@ final class PbrSpriteTest {
     @Test
     void interpolatesDecodedEmissionAndSkipsRepeatedFrames() throws IOException {
         int[] sheet = {rgba(38, 10, 0, 255), rgba(38, 230, 0, 16)};
-        var blend = new PbrSprite(SPECULAR, false, sheet, 2, 1,
-                metadata("""
-                        {"animation":{"frametime":2,"interpolate":true}}
-                        """), 1, 1, 1);
+        var blend = new PbrSprite(SPECULAR, false, sheet, 2, 1, metadata("""
+            {"animation":{"frametime":2,"interpolate":true}}
+            """), 1, 1, 1);
         assertEquals(rgba(217, 128, 71, 8), blend.tick()[0][0]);
-        var steps = new PbrSprite(SPECULAR, false, sheet, 2, 1,
-                metadata("""
-                        {"animation":{"width":1,"height":1,"frames":[1,1,0],"frametime":2}}
-                        """), 1, 1, 1);
+        var steps = new PbrSprite(SPECULAR, false, sheet, 2, 1, metadata("""
+            {"animation":{"width":1,"height":1,"frames":[1,1,0],"frametime":2}}
+            """), 1, 1, 1);
         assertEquals(16, steps.first()[0][0] >>> 24);
         assertNull(steps.tick());
         assertNull(steps.tick());
@@ -117,13 +114,11 @@ final class PbrSpriteTest {
     void handlesGridCroppingAndRejectsInvalidTilesBeforeUpload() throws IOException {
         int[] sheet = {NORMAL.fill, NORMAL.fill, rgba(128, 128, 7, 8), NORMAL.fill};
         var tile = new PbrSprite(NORMAL, false, sheet, 2, 2, metadata("""
-                {"animation":{"width":1,"height":1,"frames":[2]}}
-                """), 1, 1, 1);
+            {"animation":{"width":1,"height":1,"frames":[2]}}
+            """), 1, 1, 1);
         assertFalse(tile.animated());
         assertEquals(sheet[2], tile.first()[0][0]);
-        assertThrows(IllegalArgumentException.class, () -> new PbrSprite(NORMAL, false, sheet, 2, 2,
-                metadata("{\"animation\":{\"frames\":[0,1]}}"), 1, 1, 1));
-        assertThrows(IllegalArgumentException.class, () -> new PbrSprite(NORMAL, false, sheet, 2, 2,
-                metadata("{\"animation\":{\"width\":3}}"), 1, 1, 1));
+        assertThrows(IllegalArgumentException.class, () -> new PbrSprite(NORMAL, false, sheet, 2, 2, metadata("{\"animation\":{\"frames\":[0,1]}}"), 1, 1, 1));
+        assertThrows(IllegalArgumentException.class, () -> new PbrSprite(NORMAL, false, sheet, 2, 2, metadata("{\"animation\":{\"width\":3}}"), 1, 1, 1));
     }
 }

@@ -12,7 +12,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(TextureAtlas.class)
 abstract class TextureAtlasMixin {
-    @Unique private boolean luciora$blocks;
+    @Unique
+    private boolean luciora$blocks;
 
     @SuppressWarnings("deprecation")
     @Inject(method = "upload", at = @At("RETURN"))

@@ -40,22 +40,21 @@ record GlslInputs(String vertex, String fragment, Map<String, String> includes) 
             throw new IllegalArgumentException("Missing GLSL stage for " + pipeline.getLocation());
         var includes = new TreeMap<String, String>();
         var includeFailure = new AtomicReference<RuntimeException>();
-        try (var missing = ShaderSource.CachedIncludeSource.createError("Missing or recursive GLSL include");
-             var resolve = ShadercIncludeResolve.create((user, request, kind, from, depth) -> {
-                 var id = Identifier.tryParse(MemoryUtil.memUTF8(request));
-                 if (id == null || depth > 128)
-                     return missing.includeResultPtr();
-                 try {
-                     var entry = source.getInclude(id);
-                     if (entry == null)
-                         return missing.includeResultPtr();
-                     includes.computeIfAbsent(id.toString(), unused -> LucioraPrograms.digest(LucioraPrograms.includeText(entry)));
-                     return entry.includeResultPtr();
-                 } catch (RuntimeException failure) {
-                     includeFailure.compareAndSet(null, failure);
-                     return missing.includeResultPtr();
-                 }
-             });
+        try (var missing = ShaderSource.CachedIncludeSource.createError("Missing or recursive GLSL include"); var resolve = ShadercIncludeResolve.create((user, request, kind, from, depth) -> {
+            var id = Identifier.tryParse(MemoryUtil.memUTF8(request));
+            if (id == null || depth > 128)
+                return missing.includeResultPtr();
+            try {
+                var entry = source.getInclude(id);
+                if (entry == null)
+                    return missing.includeResultPtr();
+                includes.computeIfAbsent(id.toString(), unused -> LucioraPrograms.digest(LucioraPrograms.includeText(entry)));
+                return entry.includeResultPtr();
+            } catch (RuntimeException failure) {
+                includeFailure.compareAndSet(null, failure);
+                return missing.includeResultPtr();
+            }
+        });
              var release = ShadercIncludeResultRelease.create((user, result) -> {})) {
             long compiler = 0, options = 0;
             try {

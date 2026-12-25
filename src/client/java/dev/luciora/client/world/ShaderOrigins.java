@@ -1,18 +1,20 @@
 package dev.luciora.client.world;
 
-import java.util.ArrayList;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** Closed-world trust for the exact shader sources read in a single resource reload. */
+/**
+ * Closed-world trust for the exact shader sources read in a single resource reload.
+ */
 public final class ShaderOrigins {
     private static final Pattern INCLUDE = Pattern.compile("(?m)^\\s*#\\s*(?:include|moj_import)\\s*[<\"]([^>\"]+)[>\"]");
     private final Map<String, List<String>> dependencies = new HashMap<>();
@@ -31,8 +33,7 @@ public final class ShaderOrigins {
 
     public void record(String path, String pack, String source) {
         packs.put(path, pack);
-        if (!pack.equals("vanilla") && !(path.equals("minecraft:shaders/core/terrain.vsh")
-                && pack.equals("fabric-renderer-api-v1") && compatibleTerrain(source))) {
+        if (!pack.equals("vanilla") && !(path.equals("minecraft:shaders/core/terrain.vsh") && pack.equals("fabric-renderer-api-v1") && compatibleTerrain(source))) {
             dependencies.remove(path);
             return;
         }

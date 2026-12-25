@@ -128,6 +128,97 @@ size_t SelectAnisotropyTier(uint32_t requested, float maxAnisotropy, bool suppor
     return kAnisoTiers.size() - 1u;
 }
 
+uint8_t MapColorNumericClass(radray::gpu::TextureFormat format) noexcept {
+    using F = radray::gpu::TextureFormat;
+    switch (format) {
+        case F::R8_SINT:
+        case F::R16_SINT:
+        case F::RG8_SINT:
+        case F::R32_SINT:
+        case F::RG16_SINT:
+        case F::RGBA8_SINT:
+        case F::RG32_SINT:
+        case F::RGBA16_SINT:
+        case F::RGBA32_SINT:
+            return 1u;
+        case F::R8_UINT:
+        case F::R16_UINT:
+        case F::RG8_UINT:
+        case F::R32_UINT:
+        case F::RG16_UINT:
+        case F::RGBA8_UINT:
+        case F::RGB10A2_UINT:
+        case F::RG32_UINT:
+        case F::RGBA16_UINT:
+        case F::RGBA32_UINT:
+            return 2u;
+        case F::R8_SNORM:
+        case F::R8_UNORM:
+        case F::R16_SNORM:
+        case F::R16_UNORM:
+        case F::R16_FLOAT:
+        case F::RG8_SNORM:
+        case F::RG8_UNORM:
+        case F::R32_FLOAT:
+        case F::RG16_SNORM:
+        case F::RG16_UNORM:
+        case F::RG16_FLOAT:
+        case F::RGBA8_SNORM:
+        case F::RGBA8_UNORM:
+        case F::RGBA8_UNORM_SRGB:
+        case F::BGRA8_UNORM:
+        case F::BGRA8_UNORM_SRGB:
+        case F::RGB10A2_UNORM:
+        case F::RG11B10_FLOAT:
+        case F::RG32_FLOAT:
+        case F::RGBA16_SNORM:
+        case F::RGBA16_UNORM:
+        case F::RGBA16_FLOAT:
+        case F::RGBA32_FLOAT:
+            return 0u;
+        default:
+            return 255u;
+    }
+}
+
+compiler::LuisaVertexInputAttr MapVertexInputAttr(const radray::gpu::VertexAttribute& attr) noexcept {
+    using F = radray::gpu::VertexFormat;
+    using K = compiler::LuisaChannelKind;
+    switch (attr.Format) {
+        case F::UINT8X2: return {attr.Location, K::Uint, 2u};
+        case F::UINT8X4: return {attr.Location, K::Uint, 4u};
+        case F::SINT8X2: return {attr.Location, K::Int, 2u};
+        case F::SINT8X4: return {attr.Location, K::Int, 4u};
+        case F::UNORM8X2: return {attr.Location, K::Float, 2u};
+        case F::UNORM8X4: return {attr.Location, K::Float, 4u};
+        case F::SNORM8X2: return {attr.Location, K::Float, 2u};
+        case F::SNORM8X4: return {attr.Location, K::Float, 4u};
+        case F::UINT16X2: return {attr.Location, K::Uint, 2u};
+        case F::UINT16X4: return {attr.Location, K::Uint, 4u};
+        case F::SINT16X2: return {attr.Location, K::Int, 2u};
+        case F::SINT16X4: return {attr.Location, K::Int, 4u};
+        case F::UNORM16X2: return {attr.Location, K::Float, 2u};
+        case F::UNORM16X4: return {attr.Location, K::Float, 4u};
+        case F::SNORM16X2: return {attr.Location, K::Float, 2u};
+        case F::SNORM16X4: return {attr.Location, K::Float, 4u};
+        case F::FLOAT16X2: return {attr.Location, K::Float, 2u};
+        case F::FLOAT16X4: return {attr.Location, K::Float, 4u};
+        case F::UINT32: return {attr.Location, K::Uint, 1u};
+        case F::UINT32X2: return {attr.Location, K::Uint, 2u};
+        case F::UINT32X3: return {attr.Location, K::Uint, 3u};
+        case F::UINT32X4: return {attr.Location, K::Uint, 4u};
+        case F::SINT32: return {attr.Location, K::Int, 1u};
+        case F::SINT32X2: return {attr.Location, K::Int, 2u};
+        case F::SINT32X3: return {attr.Location, K::Int, 3u};
+        case F::SINT32X4: return {attr.Location, K::Int, 4u};
+        case F::FLOAT32: return {attr.Location, K::Float, 1u};
+        case F::FLOAT32X2: return {attr.Location, K::Float, 2u};
+        case F::FLOAT32X3: return {attr.Location, K::Float, 3u};
+        case F::FLOAT32X4: return {attr.Location, K::Float, 4u};
+        default: return {attr.Location, K::None, 0u};
+    }
+}
+
 }  // namespace
 
 LuisaProgramObject::LuisaProgramObject(
@@ -311,6 +402,21 @@ radray::gpu::GraphicsPipelineState* LuisaProgramObject::Graphics(const LuisaGrap
     if (_artifact.Kind != compiler::LuisaArtifactKind::Raster) return nullptr;
     for (const auto& [cachedKey, pipeline] : _graphics) {
         if (cachedKey == key) return pipeline.get();
+    }
+    radray::InlineVector<uint8_t, 8> colorClasses;
+    colorClasses.reserve(key.ColorTargets.size());
+    for (const auto& target : key.ColorTargets) {
+        colorClasses.push_back(MapColorNumericClass(target.Format));
+    }
+    radray::InlineVector<compiler::LuisaVertexInputAttr, 16> vertexAttrs;
+    vertexAttrs.reserve(key.VertexAttributes.size());
+    for (const auto& attr : key.VertexAttributes) {
+        vertexAttrs.push_back(MapVertexInputAttr(attr));
+    }
+    std::string ifaceErr;
+    if (!_artifact.ValidateRasterInterface(colorClasses, vertexAttrs, &ifaceErr)) {
+        RADRAY_ERR_LOG("Graphics PSO interface mismatch for Luisa program '{}': {}", _id, ifaceErr);
+        return nullptr;
     }
     radray::gpu::GraphicsPipelineStateDescriptor desc{};
     desc.PipelineLayout = _pipelineLayout.get();

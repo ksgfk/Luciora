@@ -1,2 +1,7 @@
 #pragma once
-int main(int argc, char** argv);
+
+namespace luciora::test {
+
+[[nodiscard]] int RunSpirvDxilTests(int argc, char** argv);
+
+}  // namespace luciora::test

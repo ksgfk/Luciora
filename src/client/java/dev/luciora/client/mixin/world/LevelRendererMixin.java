@@ -28,25 +28,21 @@ abstract class LevelRendererMixin {
     @Unique private boolean luciora$active;
 
     @Inject(method = "render", at = @At("HEAD"))
-    private void luciora$begin(GraphicsResourceAllocator allocator, boolean outline, CameraRenderState camera,
-                               GpuBufferSlice fog, boolean depth, CallbackInfo ci) {
+    private void luciora$begin(GraphicsResourceAllocator allocator, boolean outline, CameraRenderState camera, GpuBufferSlice fog, boolean depth, CallbackInfo ci) {
         luciora$active = WorldScene.begin(camera, gameRenderer.mainCamera().getFov());
     }
 
-    @Inject(method = "render", at = @At(value = "INVOKE",
-            target = "Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder;execute(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder$Inspector;)V"))
+    @Inject(method = "render", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder;execute(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder$Inspector;)V"))
     private void luciora$beforeGraph(CallbackInfo ci) {
         WorldScene.extract(optionsRenderState, levelRenderState.renderWireframeTerrain, levelRenderState.skyRenderState);
     }
 
-    @Inject(method = "extractSectionDrawGroups", require = 0, at = @At(value = "FIELD", ordinal = 0,
-            target = "Lnet/minecraft/client/renderer/LevelRenderer;visibleSections:Lit/unimi/dsi/fastutil/objects/ObjectArrayList;"))
+    @Inject(method = "extractSectionDrawGroups", require = 0, at = @At(value = "FIELD", ordinal = 0, target = "Lnet/minecraft/client/renderer/LevelRenderer;visibleSections:Lit/unimi/dsi/fastutil/objects/ObjectArrayList;"))
     private void luciora$world(CallbackInfoReturnable<Integer> ci) {
         WorldScene.extract(optionsRenderState, levelRenderState.renderWireframeTerrain, levelRenderState.skyRenderState);
     }
 
-    @Inject(method = "render", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/LevelRenderer;compileSections(Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V"))
+    @Inject(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/LevelRenderer;compileSections(Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V"))
     private void luciora$worldEnded(CallbackInfo ci) {
         if (luciora$active) {
             DrawCapture.pop();

@@ -1,5 +1,5 @@
-#include <radray/thread.h>
 #include <luciora/session/render_channel.h>
+#include <radray/thread.h>
 
 #include <algorithm>
 #include <atomic>

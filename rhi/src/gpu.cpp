@@ -43,16 +43,6 @@ struct luciora_gpu_runtime {
 #ifndef RADRAY_ENABLE_MIMALLOC
 #error "Luciora requires mimalloc"
 #endif
-#ifdef LUCIORA_PLATFORM_WINDOWS
-#ifndef _DLL
-#error "Luciora runtime requires the dynamic CRT"
-#endif
-#if defined(RADRAY_IS_DEBUG)
-static_assert(_ITERATOR_DEBUG_LEVEL == 2, "Debug requires the /MDd Debug CRT and STL iterator checks");
-#else
-static_assert(_ITERATOR_DEBUG_LEVEL == 0, "Release requires the /MD release CRT");
-#endif
-#endif
 
 static_assert(std::is_same_v<std::underlying_type_t<luciora_status>, uint32_t>);
 static_assert(std::is_same_v<std::underlying_type_t<luciora_gpu_backend>, uint32_t>);
@@ -66,7 +56,7 @@ static_assert(sizeof(LUCIORA_BUILD_ID) <= sizeof(luciora_gpu_abi_info::build_id)
 static_assert(sizeof(LUCIORA_RADRAY_REVISION) <= sizeof(luciora_gpu_abi_info::radray_commit));
 static_assert(sizeof(LUCIORA_CONFIGURATION) <= sizeof(luciora_gpu_abi_info::configuration));
 static_assert(sizeof(LUCIORA_TOOLCHAIN) <= sizeof(luciora_gpu_abi_info::toolchain));
-static_assert(sizeof(luciora_gpu_pipeline_desc) == 96 && offsetof(luciora_gpu_pipeline_desc, material) == 56 && offsetof(luciora_gpu_pipeline_desc, pass_layout) == 88);
+static_assert(sizeof(luciora_gpu_pipeline_desc) == 88 && offsetof(luciora_gpu_pipeline_desc, light_mode) == 56 && offsetof(luciora_gpu_pipeline_desc, pass_layout) == 80);
 static_assert(sizeof(luciora_gpu_env_desc) == 12);
 static_assert(sizeof(luciora_gpu_program_desc) == 48 && offsetof(luciora_gpu_program_desc, output) == 32);
 static_assert(sizeof(luciora_gpu_program_bytes) == 16);
@@ -236,30 +226,6 @@ luciora_status luciora_gpu_init_env(const luciora_gpu_env_desc* desc) noexcept {
             frontend = session.release();
         }
         return started;
-    });
-}
-
-luciora_status luciora_gpu_inspect_program(const void* data, uint64_t size, char* ids, uint32_t capacity, uint32_t* bytes, uint32_t* count) noexcept {
-    return Invoke("luciora_gpu_inspect_program", [&] {
-        if (!bytes || !count || (capacity && !ids)) {
-            RADRAY_ERR_LOG("Invalid shader ID output buffers");
-            return false;
-        }
-        std::lock_guard lock(reflectionMutex);
-        if (!ReflectPack(data, size)) return false;
-        *count = uint32_t(reflectionPack.Shaders.size());
-        *bytes = 0;
-        for (const auto& shader : reflectionPack.Shaders) *bytes += uint32_t(shader.Id.size() + 1);
-        if (!capacity) return true;
-        if (capacity < *bytes) {
-            RADRAY_ERR_LOG("Insufficient shader ID capacity");
-            return false;
-        }
-        for (const auto& shader : reflectionPack.Shaders) {
-            std::memcpy(ids, shader.Id.c_str(), shader.Id.size() + 1);
-            ids += shader.Id.size() + 1;
-        }
-        return true;
     });
 }
 
@@ -513,7 +479,6 @@ luciora_status luciora_gpu_create_renderer(luciora_gpu_runtime* runtime, const l
         if (runtime->Info.backend == LUCIORA_GPU_BACKEND_VULKAN && owned->Renderer->Pipeline().LuisaRuntime().SupportsWireframe())
             runtime->Info.flags |= LUCIORA_GPU_DEVICE_WIREFRAME;
         owned->Frames = radray::make_unique<luciora::RendererFrontend>(owned.get(), *session, *owned->Renderer);
-        if (!owned->Frames->Resources.ReplaceShaderPacks({})) return false;
         runtime->Renderer = owned.release();
         *output = runtime->Renderer;
         return true;
@@ -562,12 +527,6 @@ luciora_status luciora_gpu_detach_surface(luciora_gpu_renderer* renderer) noexce
     });
 }
 
-luciora_status luciora_gpu_replace_programs(luciora_gpu_renderer* renderer, const luciora_gpu_program_bytes* packs, uint32_t count) noexcept {
-    return Barrier("luciora_gpu_replace_programs", [&] {
-        return Owner(renderer) && (!count || packs) && renderer->Frames->Resources.ReplaceShaderPacks({packs, count});
-    });
-}
-
 luciora_status luciora_gpu_set_hdr_config(luciora_gpu_renderer* renderer, const luciora_gpu_hdr_config* config) noexcept {
     return Invoke("luciora_gpu_set_hdr_config", [&] {
         return FrontOwner(renderer) && config && renderer->Renderer->SetHdrConfig(*config);
@@ -597,19 +556,6 @@ luciora_status luciora_gpu_set_active_world_renderer(luciora_gpu_renderer* rende
         if (modes && renderer->Renderer->SetActiveWorldRenderer(id, modes->canvas_mode, modes->transparency_model)) return true;
         RADRAY_ERR_LOG("Cannot select built-in world renderer {}", id);
         return false;
-    });
-}
-
-luciora_status luciora_gpu_register_material(luciora_gpu_renderer* renderer, const char* shader, uint64_t* handle) noexcept {
-    if (handle) *handle = 0;
-    return Invoke("luciora_gpu_register_material", [&] {
-        return FrontOwner(renderer) && shader && handle && renderer->Frames->Resources.RegisterMaterial(shader, *handle);
-    });
-}
-
-luciora_status luciora_gpu_destroy_material(luciora_gpu_renderer* renderer, uint64_t handle) noexcept {
-    return Invoke("luciora_gpu_destroy_material", [&] {
-        return FrontOwner(renderer) && renderer->Frames->Resources.RemoveMaterial(handle);
     });
 }
 

@@ -1,13 +1,14 @@
 package dev.luciora.client.mixin;
 
+import dev.luciora.client.config.LucioraConfig;
+import dev.luciora.client.terrain.TerrainGate;
+
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import dev.luciora.client.config.LucioraConfig;
-import dev.luciora.client.terrain.TerrainGate;
 import net.fabricmc.loader.api.FabricLoader;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.MethodInsnNode;
@@ -19,8 +20,7 @@ import org.spongepowered.asm.service.MixinService;
 public final class TerrainPlugin implements IMixinConfigPlugin {
     private final boolean sodium = FabricLoader.getInstance().isModLoaded("sodium");
 
-    private static final Set<String> DISPATCH = Set.of("CompiledSectionMesh", "SectionRenderDispatcher",
-            "SectionRenderDispatcher$RenderSection", "UberGpuBuffer", "ChunkSectionsToRender");
+    private static final Set<String> DISPATCH = Set.of("CompiledSectionMesh", "SectionRenderDispatcher", "SectionRenderDispatcher$RenderSection", "UberGpuBuffer", "ChunkSectionsToRender");
     private final TerrainContract contract = new TerrainContract();
     private boolean vanillaReady;
     private boolean indirectReady;
@@ -34,8 +34,7 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
         if (name.startsWith("Sodium") || targetClassName.startsWith("net.caffeinemc.")) {
             return indirectReady;
         }
-        return vanillaReady || !mixinClassName.contains(".mixin.terrain.")
-                || name.equals("TextureAtlasMixin") || name.equals("SpriteLoaderMixin");
+        return vanillaReady || !mixinClassName.contains(".mixin.terrain.") || name.equals("TextureAtlasMixin") || name.equals("SpriteLoaderMixin");
     }
 
     @Override
@@ -68,12 +67,9 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
             if (section.fields.stream().noneMatch(f -> f.name.equals("uploadedTime") && f.desc.equals("J"))) {
                 throw new IllegalStateException("RenderSection.uploadedTime");
             }
-            check(nodes, "net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection", "addSectionBuffersToUberBuffer",
-                    "(Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;Lnet/minecraft/client/renderer/chunk/CompiledSectionMesh;Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)Z", "addAllocation");
-            check(nodes, "net.minecraft.client.renderer.chunk.SectionRenderDispatcher", "getRenderSectionSlice",
-                    "(Lnet/minecraft/client/renderer/chunk/SectionMesh;Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;)Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSectionBufferSlice;");
-            check(nodes, "net.minecraft.client.Minecraft", "lambda$reloadResourcePacks$2",
-                    "(Ljava/util/concurrent/CompletableFuture;Lnet/minecraft/client/GameLoadCookie;)V", "allChanged");
+            check(nodes, "net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection", "addSectionBuffersToUberBuffer", "(Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;Lnet/minecraft/client/renderer/chunk/CompiledSectionMesh;Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)Z", "addAllocation");
+            check(nodes, "net.minecraft.client.renderer.chunk.SectionRenderDispatcher", "getRenderSectionSlice", "(Lnet/minecraft/client/renderer/chunk/SectionMesh;Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;)Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSectionBufferSlice;");
+            check(nodes, "net.minecraft.client.Minecraft", "lambda$reloadResourcePacks$2", "(Ljava/util/concurrent/CompletableFuture;Lnet/minecraft/client/GameLoadCookie;)V", "allChanged");
             contract.capture(nodes);
             TerrainGate.beforeFirstEpoch(contract::verify);
             vanillaReady = true;
@@ -82,8 +78,7 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
         }
     }
 
-    private static void check(Map<String, ClassNode> nodes, String target, String name, String descriptor, String... calls)
-            throws IOException, ClassNotFoundException {
+    private static void check(Map<String, ClassNode> nodes, String target, String name, String descriptor, String... calls) throws IOException, ClassNotFoundException {
         var node = nodes.get(target);
         if (node == null) {
             node = MixinService.getService().getBytecodeProvider().getClassNode(target, false);

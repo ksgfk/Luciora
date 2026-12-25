@@ -11,8 +11,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(DynamicGpuData.class)
 abstract class DynamicGpuDataMixin {
-    @Inject(method = "writeTransform(Lnet/minecraft/client/renderer/DynamicGpuData$Transform;)Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;",
-            at = @At("RETURN"))
+    @Inject(method = "writeTransform(Lnet/minecraft/client/renderer/DynamicGpuData$Transform;)Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;", at = @At("RETURN"))
     private void luciora$transform(DynamicGpuData.Transform value, CallbackInfoReturnable<GpuBufferSlice> result) {
         Transforms.put(result.getReturnValue(), value);
     }

@@ -6,8 +6,7 @@ import java.lang.System.Logger.Level;
 public final class LucioraDiagnostics {
     private static final Logger LOGGER = System.getLogger("Luciora");
 
-    private LucioraDiagnostics() {
-    }
+    private LucioraDiagnostics() {}
 
     public static void info(String message) {
         LOGGER.log(Level.INFO, message);

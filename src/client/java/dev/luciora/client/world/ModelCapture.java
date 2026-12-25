@@ -1,22 +1,11 @@
 package dev.luciora.client.world;
 
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.IdentityHashMap;
-import java.util.List;
-
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
-import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
-import dev.luciora.client.mixin.world.RenderTypeAccessor;
-import dev.luciora.client.renderpearl.CommandTape;
-import dev.luciora.client.terrain.GpuWorldScene;
-import net.minecraft.client.renderer.rendertype.RenderType;
-import org.lwjgl.system.MemoryUtil;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import dev.luciora.bridge.DrawWriter;
 import dev.luciora.bridge.DrawWriter.Slice;
@@ -24,19 +13,35 @@ import dev.luciora.bridge.DrawWriter.Surface;
 import dev.luciora.client.material.MaterialTable;
 import dev.luciora.client.mixin.world.BufferBuilderAccessor;
 import dev.luciora.client.mixin.world.ParticleStorageAccessor;
+import dev.luciora.client.mixin.world.RenderTypeAccessor;
 import dev.luciora.client.mixin.world.StagedDrawAccessor;
+import dev.luciora.client.renderpearl.CommandTape;
+import dev.luciora.client.terrain.GpuWorldScene;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.IdentityHashMap;
+import java.util.List;
+
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.SpriteCoordinateExpander;
 import net.minecraft.client.renderer.StagedVertexBuffer.Draw;
 import net.minecraft.client.renderer.StagedVertexBuffer.ExecuteInfo;
+import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.world.item.Item;
+import org.lwjgl.system.MemoryUtil;
 
-/** Render-thread side table. Preparation can precede terrain extraction, but only a semantic draw commits records. */
+/**
+ * Render-thread side table. Preparation can precede terrain extraction, but only a semantic draw commits records.
+ */
 public final class ModelCapture {
     public interface Owner {
         long luciora$owner();
+
         int luciora$material();
+
         void luciora$owner(long key, int material);
     }
 
@@ -62,8 +67,7 @@ public final class ModelCapture {
         private int next;
 
         private boolean matches(GpuBuffer vertex, long start, int stride, GpuBuffer custom, int bytes, int firstIndex, int count) {
-            return buffer == vertex && offset == start && vertexStride == stride && index == custom
-                    && indexStride == bytes && first == firstIndex && indices == count;
+            return buffer == vertex && offset == start && vertexStride == stride && index == custom && indexStride == bytes && first == firstIndex && indices == count;
         }
     }
 
@@ -222,8 +226,7 @@ public final class ModelCapture {
             BUILDERS.put(consumer, draw);
             int id = prepared.material;
             if (id != 0 || MODELS.containsKey(draw)) {
-                batch(draw).material(cursor(consumer), id,
-                        MaterialTable.current().entries().get(id).reactiveWeight());
+                batch(draw).material(cursor(consumer), id, MaterialTable.current().entries().get(id).reactiveWeight());
             }
         }
     }
@@ -254,16 +257,13 @@ public final class ModelCapture {
     }
 
     public static void modelBuilder(VertexConsumer consumer, RenderType type) {
-        if (active && GpuWorldScene.current() != null && !type.sortOnUpload() && type.format() == DefaultVertexFormat.ENTITY
-                && type.primitiveTopology() == PrimitiveTopology.QUADS && Pipelines.rigid(((RenderTypeAccessor) (Object) type).luciora$pipeline())) {
+        if (active && GpuWorldScene.current() != null && !type.sortOnUpload() && type.format() == DefaultVertexFormat.ENTITY && type.primitiveTopology() == PrimitiveTopology.QUADS && Pipelines.rigid(((RenderTypeAccessor) (Object) type).luciora$pipeline())) {
             ELIGIBLE.put(consumer, true);
         }
     }
 
-    public static boolean defer(int start, ModelPart part, List<ModelPart.Cube> cubes, PoseStack.Pose pose,
-                                VertexConsumer consumer, int light, int overlay, int color) {
-        if (start < 0 || start % 4 != 0 || !(consumer instanceof BufferBuilder) || !ELIGIBLE.containsKey(consumer)
-                || !pose.pose().isFinite()) {
+    public static boolean defer(int start, ModelPart part, List<ModelPart.Cube> cubes, PoseStack.Pose pose, VertexConsumer consumer, int light, int overlay, int color) {
+        if (start < 0 || start % 4 != 0 || !(consumer instanceof BufferBuilder) || !ELIGIBLE.containsKey(consumer) || !pose.pose().isFinite()) {
             return false;
         }
         Draw draw = BUILDERS.get(consumer);
@@ -290,7 +290,7 @@ public final class ModelCapture {
             return;
         }
         long offset = slice.offset() + (long) base * DefaultVertexFormat.ENTITY.getVertexSize();
-        for (int chain = heads[bucket(slice.buffer(), offset)]; chain != 0;) {
+        for (int chain = heads[bucket(slice.buffer(), offset)]; chain != 0; ) {
             var binding = BINDINGS.get(chain - 1);
             if (binding.buffer == slice.buffer() && binding.offset == offset) {
                 BAKES.restore(binding.draw, tape, slice.buffer(), offset);
@@ -304,8 +304,7 @@ public final class ModelCapture {
         return BAKES.stats();
     }
 
-    public static void compiled(int start, ModelPart part, List<ModelPart.Cube> cubes, PoseStack.Pose pose,
-                                VertexConsumer consumer, int light, int overlay, int color) {
+    public static void compiled(int start, ModelPart part, List<ModelPart.Cube> cubes, PoseStack.Pose pose, VertexConsumer consumer, int light, int overlay, int color) {
         if (start < 0 || cubes.isEmpty()) {
             return;
         }
@@ -316,8 +315,7 @@ public final class ModelCapture {
         var mesh = MESHES.get(part, cubes);
         if (mesh != null) {
             Draw draw = BUILDERS.get(unwrap(consumer));
-            batch(draw)
-                    .append(start, cursor(consumer), prepared.owner, part, mesh, pose.pose(), color, overlay, light, uv);
+            batch(draw).append(start, cursor(consumer), prepared.owner, part, mesh, pose.pose(), color, overlay, light, uv);
         }
     }
 
@@ -349,8 +347,7 @@ public final class ModelCapture {
     }
 
     public static void bind(Draw draw, ExecuteInfo info) {
-        if (active && info != null && info.topology() == PrimitiveTopology.QUADS
-                && (MODELS.containsKey(draw) || PARTICLES.containsKey(draw))) {
+        if (active && info != null && info.topology() == PrimitiveTopology.QUADS && (MODELS.containsKey(draw) || PARTICLES.containsKey(draw))) {
             int stride = ((StagedDrawAccessor) draw).luciora$format().getVertexSize();
             if (bindings == BINDINGS.size()) {
                 BINDINGS.add(new Binding());
@@ -374,8 +371,7 @@ public final class ModelCapture {
         }
     }
 
-    static int emit(DrawWriter writer, Surface surface, GpuBuffer buffer, GpuBuffer customIndex, DrawWriter.Command command,
-                    Slice vb, Slice ib, int stride, int vertices) {
+    static int emit(DrawWriter writer, Surface surface, GpuBuffer buffer, GpuBuffer customIndex, DrawWriter.Command command, Slice vb, Slice ib, int stride, int vertices) {
         Draw draw = null;
         int chain = heads[bucket(buffer, vb.offset())];
         while (chain != 0) {
@@ -389,8 +385,7 @@ public final class ModelCapture {
         if (draw != null && ((StagedDrawAccessor) draw).luciora$vertexCount() == vertices) {
             var particles = PARTICLES.get(draw);
             var models = MODELS.get(draw);
-            if (particles != null && models == null && stride == 0 && surface.domain() == DrawPolicy.LIT
-                    && particles.emit(writer, surface, vertices)) {
+            if (particles != null && models == null && stride == 0 && surface.domain() == DrawPolicy.LIT && particles.emit(writer, surface, vertices)) {
                 return 1;
             }
             if (models != null && particles == null) {

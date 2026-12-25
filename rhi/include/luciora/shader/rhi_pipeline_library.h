@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -10,7 +12,6 @@
 #include <radray/runtime/frame_slot.h>
 #include <radray/gpu/tiled_pass.h>
 #include <luciora/shader/rhi_program.h>
-#include <luciora/shader/pass_state.h>
 
 namespace luciora {
 struct RhiPipelineLayout {
@@ -43,7 +44,6 @@ class SrpMaterialPass {
 public:
     radray::string LightMode;
     uint64_t KeywordMask;
-    SrpPassStateTemplate State;
     radray::shared_ptr<RhiShaderProgram> Shader;
     mutable radray::vector<radray::shared_ptr<RhiPipelineLayout>> VariantLayouts;
     bool UsesD3D12DrawBases{};
@@ -58,23 +58,10 @@ public:
     const SrpMaterialPass* Find(std::string_view lightMode, uint64_t mask) const noexcept;
 };
 
-radray::array<uint32_t, 8> PackDigest(std::span<const radray::byte> bytes) noexcept;
-
 struct ProgramSource {
-    radray::array<uint32_t, 8> Digest{};
+    std::array<uint8_t, 32> Digest{};
     // Metadata is immutable once published. Only the render worker consumes Bytecode.
     RhiPackage Pack;
-};
-struct MountShaderPacks {
-    uint64_t Generation;
-    radray::vector<radray::shared_ptr<ProgramSource>> Packs;
-};
-struct RegisterMaterial {
-    uint64_t Handle, Generation;
-    radray::string Shader;
-};
-struct RetainMaterial {
-    uint64_t Handle, Source;
 };
 struct RegisterPackMaterial {
     uint64_t Handle;
@@ -84,7 +71,7 @@ struct RegisterPackMaterial {
 struct ReleaseMaterial {
     uint64_t Handle;
 };
-using MaterialChange = std::variant<MountShaderPacks, RegisterMaterial, RetainMaterial, RegisterPackMaterial, ReleaseMaterial>;
+using MaterialChange = std::variant<RegisterPackMaterial, ReleaseMaterial>;
 
 void SetPolygonMode(radray::gpu::PrimitiveState& primitive, const radray::gpu::Device& device, bool wireframe) noexcept;
 
@@ -92,28 +79,12 @@ void SetPolygonMode(radray::gpu::PrimitiveState& primitive, const radray::gpu::D
 class RhiPipelineLibrary final {
 public:
     explicit RhiPipelineLibrary(radray::DeviceContext& device);
-    const MaterialArchetype* Material(uint64_t handle) const noexcept;
-    struct FullscreenPass {
-        radray::shared_ptr<RhiPipelineLayout> Layout;
-        radray::gpu::GraphicsPipelineState* Pipeline{};
-        radray::map<radray::string, RhiBindingLocation, std::less<>> Bindings;
-        uint64_t UniformAlignment{};
-        // Fixed bindings for the window path. Other fullscreen passes use named inputs.
-        radray::shared_ptr<radray::gpu::BindingGroupLayout> OutputGroup;
-        RhiBindingRef SceneColor{}, OutputParameters{};
-        uint32_t OutputBytes{};
-        bool OutputSizes{};
-    };
-    const FullscreenPass* Fullscreen(const SrpMaterialPass& pass, uint32_t variant, radray::gpu::TextureFormat format,
-                                     radray::gpu::TextureFormat second = radray::gpu::TextureFormat::UNKNOWN);
     bool Publish(std::span<const MaterialChange> changes);
     void Apply(std::span<const MaterialChange> changes, radray::FrameSlot& slot);
     [[nodiscard]] bool IsRegistered(uint64_t handle) const noexcept;
-    const SrpMaterialPass* Find(std::string_view shader, std::string_view lightMode, uint64_t mask = 0) const noexcept;
     const SrpMaterialPass* Find(uint64_t handle, std::string_view lightMode, uint64_t mask) const noexcept;
     radray::Nullable<radray::shared_ptr<RhiPipelineLayout>> Layout(const SrpMaterialPass& pass, uint32_t variant, bool pixelLocal = false);
     radray::Nullable<radray::gpu::GraphicsPipelineState*> Graphics(const RhiGraphicsKey& original, const radray::gpu::TiledStageTarget* target = nullptr);
-    radray::Nullable<radray::gpu::ComputePipelineState*> Compute(const RhiComputeKey& key);
 
 private:
     struct CompiledPack {
@@ -122,7 +93,6 @@ private:
     };
     radray::shared_ptr<const CompiledPack> ResolvePack(const radray::shared_ptr<ProgramSource>& source);
     void Retire(radray::FrameSlot& slot, const RhiShaderProgram* shader);
-    bool Replace(std::span<const radray::shared_ptr<ProgramSource>> packs);
     radray::gpu::Device& _device;
     radray::Nullable<radray::gpu::PipelineCache*> _nativeCache;
     struct GroupCache {
@@ -131,22 +101,14 @@ private:
     };
     radray::unordered_map<size_t, radray::vector<GroupCache>> _groups;
     radray::unordered_map<size_t, radray::vector<radray::weak_ptr<RhiPipelineLayout>>> _layouts;
-    struct ComputeObject {
-        RhiComputeKey Key;
-        radray::unique_ptr<radray::gpu::ComputePipelineState> State;
-    };
-    radray::vector<ComputeObject> _compute;
     struct CustomGraphicsPipeline {
         RhiGraphicsKey Key;
         std::optional<radray::gpu::TiledStageTarget> Target;
         radray::unique_ptr<radray::gpu::GraphicsPipelineState> State;
     };
     radray::map<const RhiShaderProgram*, radray::vector<CustomGraphicsPipeline>> _customGraphicsPipelines;
-    uint64_t _generation{};
-    radray::map<std::tuple<const RhiShaderProgram*, uint32_t, radray::gpu::TextureFormat, radray::gpu::TextureFormat, radray::string, uint64_t>, FullscreenPass> _fullscreen;
-    // Material aliases own the source. Packs stay here until all aliases and queued mounts expire.
+    // Material aliases own the source. Packs stay here until all aliases expire.
     radray::vector<radray::shared_ptr<const CompiledPack>> _packs;
-    radray::map<radray::string, radray::shared_ptr<const MaterialArchetype>, std::less<>> _materials;
     radray::unordered_map<uint64_t, radray::shared_ptr<const MaterialArchetype>> _registered;
 };
 }  // namespace luciora

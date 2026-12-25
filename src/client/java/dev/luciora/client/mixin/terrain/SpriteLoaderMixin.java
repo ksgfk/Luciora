@@ -12,9 +12,7 @@ import org.spongepowered.asm.mixin.injection.At;
 
 @Mixin(SpriteLoader.class)
 abstract class SpriteLoaderMixin {
-    @ModifyExpressionValue(method = "loadAndStitch", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/texture/atlas/SpriteResourceLoader;create(Ljava/util/Set;)"
-                    + "Lnet/minecraft/client/renderer/texture/atlas/SpriteResourceLoader;"))
+    @ModifyExpressionValue(method = "loadAndStitch", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/texture/atlas/SpriteResourceLoader;create(Ljava/util/Set;)Lnet/minecraft/client/renderer/texture/atlas/SpriteResourceLoader;"))
     private SpriteResourceLoader luciora$colors(SpriteResourceLoader original, ResourceManager resources, Identifier id) {
         return AtlasIds.BLOCKS.equals(id) ? PbrAtlases.colors(original, resources) : original;
     }

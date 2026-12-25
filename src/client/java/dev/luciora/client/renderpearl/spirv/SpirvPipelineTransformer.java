@@ -21,7 +21,6 @@ import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClas
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassOutput;
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassPushConstant;
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassUniform;
-import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassUniformConstant;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -32,9 +31,8 @@ import java.util.Map;
 public final class SpirvPipelineTransformer {
     public record Attribute(String name, int slot, int stride, boolean perInstance, int offset, String encoding, int bits, int components) {}
     public record Binding(String name, String type, String format) {}
-    public record Stage(byte[] vulkan, byte[] d3d, boolean input, boolean output) {}
-    public record Program(Stage vertex, Stage fragment, byte[] pixelLocalFragment, Map<Integer, String> attributes, Map<String, Binding> bindings, boolean vertexIndex,
-                          boolean instanceIndex, int pushBytes) {}
+    public record Stage(byte[] vulkan, byte[] d3d) {}
+    public record Program(Stage vertex, Stage fragment, byte[] pixelLocalFragment, Map<Integer, String> attributes, Map<String, Binding> bindings, boolean vertexIndex, boolean instanceIndex, int pushBytes) {}
 
     private static SpirvModule parse(byte[] bytes) {
         if (bytes.length % 4 != 0)
@@ -45,8 +43,7 @@ public final class SpirvPipelineTransformer {
         return InputAttachments.indices(parse(fragment));
     }
 
-    public static Program transform(byte[] vertex, byte[] fragment, Map<String, String> texels, List<Attribute> attributes, boolean points,
-                                    boolean resident, boolean vanillaTerrain) {
+    public static Program transform(byte[] vertex, byte[] fragment, Map<String, String> texels, List<Attribute> attributes, boolean points, boolean vanillaTerrain) {
         var vs = parse(vertex);
         var fs = parse(fragment);
         if (vs.model() != SpvExecutionModelVertex || fs.model() != SpvExecutionModelFragment)
@@ -63,16 +60,6 @@ public final class SpirvPipelineTransformer {
         if (local != null)
             resources.rewrite(local);
         var packed = resources.resources.get("TerrainVertexBuffer");
-        if (resident && packed != null) {
-            for (var module : local == null ? List.of(vs, fs) : List.of(vs, fs, local)) {
-                for (int id : module.globals(SpvStorageClassUniformConstant)) {
-                    if (module.name(id).equals(packed.alias())) {
-                        module.name(id, "LcPackedTerrain");
-                        ResourceBindingRewriter.binding(module, id, 0, 2);
-                    }
-                }
-            }
-        }
         var names = new LinkedHashMap<Integer, String>();
         int visibility = 0;
         for (int id : vs.globals(SpvStorageClassInput)) {
@@ -104,13 +91,12 @@ public final class SpirvPipelineTransformer {
         }
         var vk = parse(vs.bytes());
         var dx = parse(vs.bytes());
-        wrapVertex(vk, vid, iid, visibility, size, varying, attributes, points, resident, false);
+        wrapVertex(vk, vid, iid, size, varying, attributes, points, false);
         // Minecraft's packed multi-draw path uses firstIndex / firstInstance and a
         // zero baseVertex. The instance stream is stepped by IA on both backends.
         // Preserve the D3D draw-base adapter for all other vertex layouts.
-        boolean packedMultiDraw = vanillaTerrain && !resident && packed != null && visibility != 0
-                && names.containsValue("ChunkPosition") && names.containsValue("BufferStartOffsets");
-        wrapVertex(dx, packedMultiDraw ? 0 : vid, iid, visibility, size, varying, attributes, points, resident, true);
+        boolean packedMultiDraw = vanillaTerrain && packed != null && visibility != 0 && names.containsValue("ChunkPosition") && names.containsValue("BufferStartOffsets");
+        wrapVertex(dx, packedMultiDraw ? 0 : vid, iid, size, varying, attributes, points, true);
         wrapFragment(fs);
         if (local != null) {
             wrapFragment(local);
@@ -132,8 +118,7 @@ public final class SpirvPipelineTransformer {
         int color = outputs.getFirst();
         int vector = fs.pointee(color);
         var type = fs.def(vector);
-        if (fs.decoration(color, -1, SpvDecorationLocation, -1) != 0 || type.op() != SpvOpTypeVector
-                || type.get(2) != 4 || fs.def(type.get(1)).op() != SpvOpTypeFloat || fs.def(type.get(1)).get(1) != 32) {
+        if (fs.decoration(color, -1, SpvDecorationLocation, -1) != 0 || type.op() != SpvOpTypeVector || type.get(2) != 4 || fs.def(type.get(1)).op() != SpvOpTypeFloat || fs.def(type.get(1)).get(1) != 32) {
             throw SpirvModule.invalid("canvas requires location zero float4");
         }
         var pixel = new EntryPointWrapper(fs, "PSMain");
@@ -175,7 +160,7 @@ public final class SpirvPipelineTransformer {
         byte[] vulkan = vk.bytes(), d3d = dx.bytes();
         parse(vulkan);
         parse(d3d);
-        return new Stage(vulkan, d3d, !dx.globals(SpvStorageClassInput).isEmpty(), !dx.globals(SpvStorageClassOutput).isEmpty());
+        return new Stage(vulkan, d3d);
     }
     private static void nameBlocks(SpirvModule vk) {
         for (int storage : new int[] {SpvStorageClassUniform, SpvStorageClassPushConstant})
@@ -184,8 +169,7 @@ public final class SpirvPipelineTransformer {
                 vk.name(block, vk.name(vk.pointee(block)));
             }
     }
-    private static void wrapVertex(SpirvModule m, int vid, int iid, int visibility, int size, int varying, List<Attribute> attributes,
-                                   boolean points, boolean resident, boolean dx) {
+    private static void wrapVertex(SpirvModule m, int vid, int iid, int size, int varying, List<Attribute> attributes, boolean points, boolean dx) {
         var wrapper = new EntryPointWrapper(m, "VSMain");
         if (points) {
             var sprite = new PointSpriteWrapper(wrapper);
@@ -193,9 +177,7 @@ public final class SpirvPipelineTransformer {
             wrapper.call();
             sprite.after(varying);
         } else {
-            if (resident)
-                wrapper.resident(vid, iid, visibility, dx);
-            else if (dx) {
+            if (dx) {
                 wrapper.drawBase(vid, 0);
                 wrapper.drawBase(iid, 1);
             }

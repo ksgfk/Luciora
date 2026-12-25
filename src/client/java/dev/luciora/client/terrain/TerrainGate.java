@@ -3,7 +3,9 @@ package dev.luciora.client.terrain;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-/** Vetoes latch for the session. Only observation state is reset by a resource reload. */
+/**
+ * Vetoes latch for the session. Only observation state is reset by a resource reload.
+ */
 public final class TerrainGate {
     private static final Set<String> EVIDENCE = new LinkedHashSet<>();
     private static Runnable pending;

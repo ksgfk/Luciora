@@ -3,9 +3,10 @@ package dev.luciora.harness;
 import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 
+import dev.luciora.diagnostics.SceneTelemetry;
+
 import java.lang.foreign.MemorySegment;
 
-import dev.luciora.diagnostics.SceneTelemetry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
@@ -13,7 +14,9 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
-/** Inspect the actual ABI records while the frame is still borrowed. Identify fixtures independently by location. */
+/**
+ * Inspect the actual ABI records while the frame is still borrowed. Identify fixtures independently by location.
+ */
 final class GeometryAudit {
     // Independently decode the v9 wire tags.
     private static final int WORLD_LIT = 0;
@@ -127,9 +130,7 @@ final class GeometryAudit {
         float u1 = rigid.get(JAVA_FLOAT, base + 180);
         float v0 = rigid.get(JAVA_FLOAT, base + 184);
         float v1 = rigid.get(JAVA_FLOAT, base + 188);
-        boolean valid = chest
-                ? 0 <= u0 && u0 < u1 && u1 <= 1 && u1 - u0 < 1 && 0 <= v0 && v0 < v1 && v1 <= 1 && v1 - v0 < 1
-                : u0 == 0 && u1 == 1 && v0 == 0 && v1 == 1;
+        boolean valid = chest ? 0 <= u0 && u0 < u1 && u1 <= 1 && u1 - u0 < 1 && 0 <= v0 && v0 < v1 && v1 <= 1 && v1 - v0 < 1 : u0 == 0 && u1 == 1 && v0 == 0 && v1 == 1;
         if (!valid) {
             throw new IllegalStateException((chest ? "Chest" : "Armor stand") + " UV " + u0 + ", " + u1 + ", " + v0 + ", " + v1);
         }
@@ -182,10 +183,7 @@ final class GeometryAudit {
         for (long p = 0; p < particles.byteSize(); p += stride) {
             float u = particles.get(JAVA_FLOAT, p + 32);
             float v = particles.get(JAVA_FLOAT, p + 40);
-            if (u >= sprite.getU0() && u <= sprite.getU1() && v >= sprite.getV0() && v <= sprite.getV1()
-                    && Math.abs(camera.x + particles.get(JAVA_FLOAT, p) - 0.5) < 1
-                    && Math.abs(camera.y + particles.get(JAVA_FLOAT, p + 4) - 141.5) < 1
-                    && Math.abs(camera.z + particles.get(JAVA_FLOAT, p + 8) - 3.5) < 1) {
+            if (u >= sprite.getU0() && u <= sprite.getU1() && v >= sprite.getV0() && v <= sprite.getV1() && Math.abs(camera.x + particles.get(JAVA_FLOAT, p) - 0.5) < 1 && Math.abs(camera.y + particles.get(JAVA_FLOAT, p + 4) - 141.5) < 1 && Math.abs(camera.z + particles.get(JAVA_FLOAT, p + 8) - 3.5) < 1) {
                 count++;
             }
         }

@@ -1,5 +1,7 @@
 package dev.luciora.harness.benchmark;
 
+import com.sun.management.ThreadMXBean;
+
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.util.List;
@@ -7,10 +9,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 
-import com.sun.management.ThreadMXBean;
 import net.minecraft.client.Minecraft;
 
-/** Cumulative counters. Workers never block on a frame boundary or retain a mesh. */
+/**
+ * Cumulative counters. Workers never block on a frame boundary or retain a mesh.
+ */
 public final class BenchmarkCounters {
     private static final ThreadMXBean THREADS = ManagementFactory.getPlatformMXBean(ThreadMXBean.class);
     private static final List<GarbageCollectorMXBean> COLLECTORS = ManagementFactory.getGarbageCollectorMXBeans();
@@ -123,19 +126,13 @@ public final class BenchmarkCounters {
         return ACTIVE.get() == 0;
     }
 
-    record Snapshot(long sections, long faces, long workerSections, long workerFaces, long workerCpuNs, long mainMeshCpuNs,
-                    long uploadNs, long uploadCalls, long gcCount, long gcMs,
-                    long stageCount, long stageBytes, long stagePooled, long stageReserveNs, long stageCopyNs,
-                    long publishWaitNs, long drainWaitNs, long residentWriteNs, long stageReleaseNs,
-                    long arenaCloses, long stagePeakBytes, long stagePoolBytes, long stageLiveBytes) {
+    record Snapshot(long sections, long faces, long workerSections, long workerFaces, long workerCpuNs,
+                    long mainMeshCpuNs, long uploadNs, long uploadCalls, long gcCount, long gcMs, long stageCount,
+                    long stageBytes, long stagePooled, long stageReserveNs, long stageCopyNs, long publishWaitNs,
+                    long drainWaitNs, long residentWriteNs, long stageReleaseNs, long arenaCloses, long stagePeakBytes,
+                    long stagePoolBytes, long stageLiveBytes) {
         Snapshot delta(Snapshot start) {
-            return new Snapshot(sections - start.sections, faces - start.faces, workerSections - start.workerSections,
-                    workerFaces - start.workerFaces, workerCpuNs - start.workerCpuNs, mainMeshCpuNs - start.mainMeshCpuNs,
-                    uploadNs - start.uploadNs, uploadCalls - start.uploadCalls, gcCount - start.gcCount, gcMs - start.gcMs,
-                    stageCount - start.stageCount, stageBytes - start.stageBytes, stagePooled - start.stagePooled,
-                    stageReserveNs - start.stageReserveNs, stageCopyNs - start.stageCopyNs, publishWaitNs - start.publishWaitNs,
-                    drainWaitNs - start.drainWaitNs, residentWriteNs - start.residentWriteNs, stageReleaseNs - start.stageReleaseNs,
-                    arenaCloses - start.arenaCloses, stagePeakBytes, stagePoolBytes, stageLiveBytes);
+            return new Snapshot(sections - start.sections, faces - start.faces, workerSections - start.workerSections, workerFaces - start.workerFaces, workerCpuNs - start.workerCpuNs, mainMeshCpuNs - start.mainMeshCpuNs, uploadNs - start.uploadNs, uploadCalls - start.uploadCalls, gcCount - start.gcCount, gcMs - start.gcMs, stageCount - start.stageCount, stageBytes - start.stageBytes, stagePooled - start.stagePooled, stageReserveNs - start.stageReserveNs, stageCopyNs - start.stageCopyNs, publishWaitNs - start.publishWaitNs, drainWaitNs - start.drainWaitNs, residentWriteNs - start.residentWriteNs, stageReleaseNs - start.stageReleaseNs, arenaCloses - start.arenaCloses, stagePeakBytes, stagePoolBytes, stageLiveBytes);
         }
     }
 
@@ -151,8 +148,6 @@ public final class BenchmarkCounters {
             count += collector.getCollectionCount();
             time += collector.getCollectionTime();
         }
-        return new Snapshot(builds(), FACES.sum(), WORKERS.sum(), WORKER_FACES.sum(), WORKER_CPU.sum(), MAIN_CPU.sum(),
-                uploadNanos, uploads, count, time, STAGED.sum(), BYTES.sum(), POOLED.sum(), RESERVE.sum(), COPY.sum(),
-                PUBLISH_WAIT.sum(), drainWait, residentWrite, RELEASE.sum(), CLOSES.sum(), PEAK.get(), POOL.get(), LIVE.get());
+        return new Snapshot(builds(), FACES.sum(), WORKERS.sum(), WORKER_FACES.sum(), WORKER_CPU.sum(), MAIN_CPU.sum(), uploadNanos, uploads, count, time, STAGED.sum(), BYTES.sum(), POOLED.sum(), RESERVE.sum(), COPY.sum(), PUBLISH_WAIT.sum(), drainWait, residentWrite, RELEASE.sum(), CLOSES.sum(), PEAK.get(), POOL.get(), LIVE.get());
     }
 }

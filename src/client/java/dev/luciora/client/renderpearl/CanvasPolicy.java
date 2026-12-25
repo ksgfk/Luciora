@@ -1,12 +1,7 @@
 package dev.luciora.client.renderpearl;
 
-import dev.luciora.bridge.Capabilities;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
-
-import java.lang.foreign.MemorySegment;
-import java.util.ArrayList;
-import java.util.Arrays;
 
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.GpuFormat;
@@ -14,10 +9,17 @@ import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.textures.GpuTexture;
+import dev.luciora.bridge.Capabilities;
 import dev.luciora.client.WorldScene;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 
-/** Record original commands first. A veto discards only the patch list, including all earlier draws. */
+import java.lang.foreign.MemorySegment;
+import java.util.ArrayList;
+import java.util.Arrays;
+
+/**
+ * Record original commands first. A veto discards only the patch list, including all earlier draws.
+ */
 final class CanvasPolicy {
     private final GpuTexture color;
     private final GpuTexture depth;
@@ -77,8 +79,7 @@ final class CanvasPolicy {
     }
 
     static boolean matches(GpuBufferSlice slice, GpuBufferSlice projection) {
-        return projection != null && slice != null && slice.buffer() == projection.buffer()
-                && slice.offset() == projection.offset() && slice.length() == projection.length();
+        return projection != null && slice != null && slice.buffer() == projection.buffer() && slice.offset() == projection.offset() && slice.length() == projection.length();
     }
 
     void hazard(GpuTexture texture, String operation) {
@@ -115,16 +116,9 @@ final class CanvasPolicy {
             main = false;
             return;
         }
-        compatible = !tiled && slot >= 0 && z >= 0 && attachments.size() == 2 && attachments.get(slot).load()
-                && attachments.get(slot).store()
-                && attachments.get(slot).textureView().texture() == color && attachments.get(slot).textureView().baseMipLevel() == 0
-                && attachments.get(z).textureView().texture() == depth && attachments.get(z).textureView().baseMipLevel() == 0
-                && color.getFormat() == GpuFormat.RGBA8_UNORM && color.getMipLevels() == 1;
+        compatible = !tiled && slot >= 0 && z >= 0 && attachments.size() == 2 && attachments.get(slot).load() && attachments.get(slot).store() && attachments.get(slot).textureView().texture() == color && attachments.get(slot).textureView().baseMipLevel() == 0 && attachments.get(z).textureView().texture() == depth && attachments.get(z).textureView().baseMipLevel() == 0 && color.getFormat() == GpuFormat.RGBA8_UNORM && color.getMipLevels() == 1;
         if (!compatible) {
-            details = " colors=" + sub.colorAttachments().size() + " depth=" + z + " paired="
-                    + (z >= 0 && attachments.get(z).textureView().texture() == depth) + " load=" + (slot >= 0 && attachments.get(slot).load())
-                    + " clear=" + (slot >= 0 && attachments.get(slot).clearValue() != null) + " store=" + (slot >= 0 && attachments.get(slot).store())
-                    + " tiled=" + tiled + " format=" + color.getFormat() + " mips=" + color.getMipLevels();
+            details = " colors=" + sub.colorAttachments().size() + " depth=" + z + " paired=" + (z >= 0 && attachments.get(z).textureView().texture() == depth) + " load=" + (slot >= 0 && attachments.get(slot).load()) + " clear=" + (slot >= 0 && attachments.get(slot).clearValue() != null) + " store=" + (slot >= 0 && attachments.get(slot).store()) + " tiled=" + tiled + " format=" + color.getFormat() + " mips=" + color.getMipLevels();
         }
         if (compatible) {
             passes.add(offset);

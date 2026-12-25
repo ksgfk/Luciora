@@ -15,8 +15,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(ItemModelResolver.class)
 abstract class ItemModelResolverMixin {
     @Inject(method = "updateForTopItem", at = @At("RETURN"))
-    private void luciora$item(ItemStackRenderState output, ItemStack stack, ItemDisplayContext context,
-                              Level level, ItemOwner owner, int seed, CallbackInfo ci) {
-        ((ModelCapture.ItemState) output).luciora$item(stack.getItem());
+    private void luciora$item(ItemStackRenderState output, ItemStack stack, ItemDisplayContext context, Level level, ItemOwner owner, int seed, CallbackInfo ci) {
+        ((ModelCapture.ItemState)output).luciora$item(stack.getItem());
     }
 }

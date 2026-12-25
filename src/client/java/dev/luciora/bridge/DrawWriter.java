@@ -6,12 +6,14 @@ import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
+import dev.luciora.diagnostics.SceneTelemetry;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 
-import dev.luciora.diagnostics.SceneTelemetry;
-
-/** Only metadata grows. Resolve all interior pointers once after the last append. */
+/**
+ * Only metadata grows. Resolve all interior pointers once after the last append.
+ */
 public final class DrawWriter implements AutoCloseable {
     static final int SLICE_SIZE = 24;
     public static final int VERTEX_SLICE = 0;
@@ -32,7 +34,9 @@ public final class DrawWriter implements AutoCloseable {
     private long current;
     private long bindingStart;
 
-    /** Consecutive instances for the last semantic packet. Sorted and split draws keep the source permutation. */
+    /**
+     * Consecutive instances for the last semantic packet. Sorted and split draws keep the source permutation.
+     */
     public MemorySegment lastInstances(int kind) {
         long at = semantic.used - SEMANTIC_SIZE;
         if (at < 0 || semantic.data.get(JAVA_INT, at + 288) != kind || semantic.data.get(JAVA_INT, at + 84) != 0) {
@@ -140,13 +144,11 @@ public final class DrawWriter implements AutoCloseable {
         private float[] transform;
         private float glintAlpha;
 
-        public Surface(int domain, Material material, long albedo, long overlay, long lightmap, long aux,
-                       float[] transform, float glintAlpha) {
+        public Surface(int domain, Material material, long albedo, long overlay, long lightmap, long aux, float[] transform, float glintAlpha) {
             set(domain, material, albedo, overlay, lightmap, aux, transform, glintAlpha);
         }
 
-        public Surface set(int domain, Material material, long albedo, long overlay, long lightmap, long aux,
-                           float[] transform, float glintAlpha) {
+        public Surface set(int domain, Material material, long albedo, long overlay, long lightmap, long aux, float[] transform, float glintAlpha) {
             this.domain = domain;
             this.material = material;
             this.albedo = albedo;
@@ -171,8 +173,7 @@ public final class DrawWriter implements AutoCloseable {
         }
     }
 
-    public void rigid(int mesh, int materialId, int color, int overlay, int light, boolean history,
-                      float[] pose, float[] previous, float[] bounds, float[] uvs, int uvOffset) {
+    public void rigid(int mesh, int materialId, int color, int overlay, int light, boolean history, float[] pose, float[] previous, float[] bounds, float[] uvs, int uvOffset) {
         long base = rigid.reserve(RIGID_SIZE);
         MemorySegment data = rigid.data;
         data.set(JAVA_INT, base, mesh);
@@ -187,7 +188,9 @@ public final class DrawWriter implements AutoCloseable {
         MemorySegment.copy(uvs, uvOffset, data, JAVA_FLOAT, base + 176, 4);
     }
 
-    /** Source order is xyz, quaternion, scale, UV. */
+    /**
+     * Source order is xyz, quaternion, scale, UV.
+     */
     public void particles(float[] values, int[] attributes, int count) {
         long base = particles.reserve(Math.multiplyExact(count, PARTICLE_SIZE));
         MemorySegment data = particles.data;
@@ -217,7 +220,9 @@ public final class DrawWriter implements AutoCloseable {
         semantic.data.set(JAVA_INT, base + 92, count / 4 * 6);
     }
 
-    /** Seal the last count records after appending the entire contiguous run. */
+    /**
+     * Seal the last count records after appending the entire contiguous run.
+     */
     public void instances(Surface surface, int policy, Slice index, int indexStride, int start, int kind, int count, float[] bounds) {
         int end = Math.toIntExact(kind == RIGID_INSTANCES ? rigid.used / RIGID_SIZE : particles.used / PARTICLE_SIZE);
         long base = header(surface, policy, index, indexStride, start, kind == RIGID_INSTANCES);
@@ -234,9 +239,7 @@ public final class DrawWriter implements AutoCloseable {
         MemorySegment data = semantic.data;
         data.asSlice(base, SEMANTIC_SIZE).fill((byte) 0);
         data.set(JAVA_INT, base, SEMANTIC_SIZE);
-        data.set(JAVA_INT, base + 328, Capabilities.SHADER_REPLACEABLE | Capabilities.VERTEX_POSITION_KNOWN
-                | (exact ? Capabilities.EXACT_PRIMITIVE_MATERIAL : 0)
-                | (policy == 0 ? Capabilities.MOTION_HISTORY : 0));
+        data.set(JAVA_INT, base + 328, Capabilities.SHADER_REPLACEABLE | Capabilities.VERTEX_POSITION_KNOWN | (exact ? Capabilities.EXACT_PRIMITIVE_MATERIAL : 0) | (policy == 0 ? Capabilities.MOTION_HISTORY : 0));
         domains[surface.domain] |= data.get(JAVA_INT, base + 328);
         data.set(JAVA_INT, base + 4, surface.domain);
         data.set(JAVA_INT, base + 8, policy);
@@ -257,8 +260,7 @@ public final class DrawWriter implements AutoCloseable {
         return base;
     }
 
-    public void opaque(int domain, int policy, Raster raster, int stage, Command command, int[] rectangles,
-                       Slice index, int stride, Slice indirect, byte[] constants) {
+    public void opaque(int domain, int policy, Raster raster, int stage, Command command, int[] rectangles, Slice index, int stride, Slice indirect, byte[] constants) {
         current = opaque.reserve(OPAQUE_SIZE);
         MemorySegment data = opaque.data.asSlice(current, OPAQUE_SIZE).fill((byte) 0);
         data.set(JAVA_INT, 0, OPAQUE_SIZE);
@@ -296,7 +298,9 @@ public final class DrawWriter implements AutoCloseable {
         return current;
     }
 
-    /** Resolve a canonical index pattern after vanilla has grown its shared index buffers. */
+    /**
+     * Resolve a canonical index pattern after vanilla has grown its shared index buffers.
+     */
     public void resolveIndex(long draw, Slice index, int stride) {
         if (draw < 0 || draw >= opaque.used || draw % OPAQUE_SIZE != 0) {
             throw new IllegalArgumentException("Unknown opaque draw");
@@ -346,7 +350,9 @@ public final class DrawWriter implements AutoCloseable {
     private final int[] domains = new int[4];
     private final int[] published = new int[4];
 
-    /** Union of the capabilities actually emitted in the most recently sealed frame. */
+    /**
+     * Union of the capabilities actually emitted in the most recently sealed frame.
+     */
     public int capabilities(int domain) {
         return published[domain];
     }

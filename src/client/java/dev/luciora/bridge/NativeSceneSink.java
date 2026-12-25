@@ -5,11 +5,11 @@ import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
+import dev.luciora.diagnostics.SurfaceMaterial;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.util.List;
-
-import dev.luciora.diagnostics.SurfaceMaterial;
 
 public final class NativeSceneSink implements AutoCloseable {
     static final int STATS_SIZE = 168;
@@ -22,11 +22,13 @@ public final class NativeSceneSink implements AutoCloseable {
     private final MemorySegment mesh = arena.allocate(MESH_SIZE, 8);
     private final MemorySegment handle;
 
-    /** Heap counts include side streams. Culled faces count directional buckets across all layers. */
-    public record Stats(int sections, long frame, long epoch, long accepted, long errors, long faces,
-                        long solid, long culled, int heaps, int visibleMask, int compact, int translucent, DrawStats draws,
-                        QuadStats quads, int materialCount, int taggedSemanticDraws, int taggedRigidInstances, int pbrAtlasFlags,
-                        int residentSections) {
+    /**
+     * Heap counts include side streams. Culled faces count directional buckets across all layers.
+     */
+    public record Stats(int sections, long frame, long epoch, long accepted, long errors, long faces, long solid,
+                        long culled, int heaps, int visibleMask, int compact, int translucent, DrawStats draws,
+                        QuadStats quads, int materialCount, int taggedSemanticDraws, int taggedRigidInstances,
+                        int pbrAtlasFlags, int residentSections) {
     }
 
     public record QuadStats(long rigid, long particles, long fallback) {
@@ -88,7 +90,9 @@ public final class NativeSceneSink implements AutoCloseable {
         }
     }
 
-    /** Same 52-byte descriptor in either the tightly packed scene ABI or a padded GPU record. */
+    /**
+     * Same 52-byte descriptor in either the tightly packed scene ABI or a padded GPU record.
+     */
     public static void writeMaterial(MemorySegment data, long base, SurfaceMaterial material) {
         data.set(JAVA_INT, base, MATERIAL_SIZE);
         data.set(JAVA_INT, base + 4, material.archetype().ordinal());
@@ -158,17 +162,7 @@ public final class NativeSceneSink implements AutoCloseable {
         try {
             output.set(JAVA_INT, 0, STATS_SIZE);
             check((int) bindings.stats.invokeExact(live(), output));
-            return new Stats(output.get(JAVA_INT, 4), output.get(JAVA_LONG, 8), output.get(JAVA_LONG, 16),
-                    output.get(JAVA_LONG, 24), output.get(JAVA_LONG, 32), output.get(JAVA_LONG, 40),
-                    output.get(JAVA_LONG, 48), output.get(JAVA_LONG, 56), output.get(JAVA_INT, 64),
-                    output.get(JAVA_INT, 68), output.get(JAVA_INT, 72), output.get(JAVA_INT, 76),
-                    new DrawStats(output.get(JAVA_INT, 80), output.get(JAVA_INT, 84), output.get(JAVA_INT, 88),
-                            output.get(JAVA_INT, 92), output.get(JAVA_INT, 96), output.get(JAVA_INT, 100),
-                            output.get(JAVA_INT, 104), output.get(JAVA_INT, 108), output.get(JAVA_INT, 112),
-                            output.get(JAVA_INT, 116)),
-                    new QuadStats(output.get(JAVA_LONG, 120), output.get(JAVA_LONG, 128), output.get(JAVA_LONG, 136)),
-                    output.get(JAVA_INT, 144), output.get(JAVA_INT, 148), output.get(JAVA_INT, 152), output.get(JAVA_INT, 156),
-                    output.get(JAVA_INT, 160));
+            return new Stats(output.get(JAVA_INT, 4), output.get(JAVA_LONG, 8), output.get(JAVA_LONG, 16), output.get(JAVA_LONG, 24), output.get(JAVA_LONG, 32), output.get(JAVA_LONG, 40), output.get(JAVA_LONG, 48), output.get(JAVA_LONG, 56), output.get(JAVA_INT, 64), output.get(JAVA_INT, 68), output.get(JAVA_INT, 72), output.get(JAVA_INT, 76), new DrawStats(output.get(JAVA_INT, 80), output.get(JAVA_INT, 84), output.get(JAVA_INT, 88), output.get(JAVA_INT, 92), output.get(JAVA_INT, 96), output.get(JAVA_INT, 100), output.get(JAVA_INT, 104), output.get(JAVA_INT, 108), output.get(JAVA_INT, 112), output.get(JAVA_INT, 116)), new QuadStats(output.get(JAVA_LONG, 120), output.get(JAVA_LONG, 128), output.get(JAVA_LONG, 136)), output.get(JAVA_INT, 144), output.get(JAVA_INT, 148), output.get(JAVA_INT, 152), output.get(JAVA_INT, 156), output.get(JAVA_INT, 160));
         } catch (Throwable failure) {
             throw NativeBindings.propagate(failure);
         }

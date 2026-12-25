@@ -5,13 +5,7 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-public record SceneTelemetry(long frame, long epoch, long accepted, long errors, int heaps, int sections,
-                             int compact, int translucent, long faces, long solid, long culled,
-                             int lit, int vfx, int ui, int viewModel, int gui, int semantic, int opaque,
-                             int projectionMatches, int inlineGlint, int opaqueOit, int stageOne, int skipped,
-                             int extraLit, int extraHand, long rigidQuads, long particleQuads, long fallbackQuads,
-                             int materialCount, int taggedSemanticDraws, int taggedRigidInstances,
-                             int pbrAtlasFlags, long normalAtlas, long specularAtlas, int residentSections) {
+public record SceneTelemetry(long frame, long epoch, long accepted, long errors, int heaps, int sections, int compact, int translucent, long faces, long solid, long culled, int lit, int vfx, int ui, int viewModel, int gui, int semantic, int opaque, int projectionMatches, int inlineGlint, int opaqueOit, int stageOne, int skipped, int extraLit, int extraHand, long rigidQuads, long particleQuads, long fallbackQuads, int materialCount, int taggedSemanticDraws, int taggedRigidInstances, int pbrAtlasFlags, long normalAtlas, long specularAtlas, int residentSections) {
     public static final boolean VERIFY = Boolean.getBoolean("luciora.verify");
 
     /** Render-thread control at a frame boundary. */
@@ -67,14 +61,11 @@ public record SceneTelemetry(long frame, long epoch, long accepted, long errors,
 
     /** Synchronous render-thread boundaries, available with or without a native receiver. */
     public interface FrameObserver {
-        default void uploading() {
-        }
+        default void uploading() {}
 
-        default void geometryReady() {
-        }
+        default void geometryReady() {}
 
-        default void uploaded() {
-        }
+        default void uploaded() {}
 
         void extracting();
         void extracted(int sections, long faces, int heaps);
@@ -91,9 +82,7 @@ public record SceneTelemetry(long frame, long epoch, long accepted, long errors,
     }
 
     /** Read-only ABI streams. The render thread lends these segments only for the synchronous callback. */
-    public record Geometry(MemorySegment draws, int drawStride, MemorySegment rigid, int rigidStride,
-                           MemorySegment particles, int particleStride) {
-    }
+    public record Geometry(MemorySegment draws, int drawStride, MemorySegment rigid, int rigidStride, MemorySegment particles, int particleStride) {}
 
     public static void observeGeometry(Consumer<Geometry> listener) {
         observer = listener;

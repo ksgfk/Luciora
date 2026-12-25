@@ -13,7 +13,8 @@ import tempfile
 import zipfile
 
 from dependencies import check_source, load_lock, resolve_source_dir, sdk_dir
-from host_platform import HOST, PLATFORMS, add_toolchain_option, native_environment, run
+from host_platform import (HOST, PLATFORMS, add_toolchain_option, classify_shared_dependencies,
+                           default_parallel, inspect_exports, native_environment, run)
 
 ABI_VERSION = 12
 ABI_INFO_SIZE = 76
@@ -80,53 +81,13 @@ def build_runtime(root, args, env):
 
 
 def checked_dependencies(dll, environment, config):
-    if HOST.windows:
-        exports = run(['dumpbin', '/nologo', '/exports', str(dll)], dll.parent, environment, True).stdout
-        actual = set(re.findall(r'^\s*\d+\s+[0-9A-F]+\s+[0-9A-F]+\s+(\S+)', exports, re.MULTILINE | re.IGNORECASE))
-    else:
-        exports = run(['nm', '-D', '--defined-only', '--format=posix', str(dll)], dll.parent, environment, True).stdout
-        actual = set()
-        for line in exports.splitlines():
-            name, kind, *_ = line.split()
-            if name in {'_edata', '_end', '__bss_start'} and kind in {'A', 'B', 'D'}:
-                continue
-            actual.add(name)
-        symbols = run(['readelf', '-Ws', str(dll)], dll.parent, environment, True).stdout
-        if re.search(r'\sUNIQUE\s', symbols):
-            raise RuntimeError(f'GNU unique symbol in unloadable library: {dll}')
+    actual = inspect_exports(dll, environment)
     expected = {'luciora_get_abi_version', 'luciora_query_abi', 'luciora_create_scene_sink', 'luciora_destroy_scene_sink',
                 'luciora_register_resource', 'luciora_unregister_resource', 'luciora_set_material_table', 'luciora_upsert_rigid_mesh', 'luciora_remove_rigid_mesh',
                 'luciora_submit_scene_frame', 'luciora_query_scene_stats'}
     if actual != expected:
         raise RuntimeError(f'ABI {ABI_VERSION} export mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}')
-    return classify_dependencies(dll, environment, config)
-
-
-def classify_dependencies(dll, environment, config):
-    if not HOST.windows:
-        dynamic = run(['readelf', '-d', str(dll)], dll.parent, environment, True).stdout
-        names = sorted(set(re.findall(r'\(NEEDED\).*?\[([^\]]+)\]', dynamic)))
-        base = {'libc.so.6', 'libm.so.6', 'libdl.so.2', 'libpthread.so.0', 'librt.so.1',
-                'libgcc_s.so.1', 'libatomic.so.1', 'libstdc++.so.6', 'ld-linux-x86-64.so.2'}
-        if not names or set(names) - base:
-            raise RuntimeError(f'Unclassified ELF dependencies in {dll}: {set(names) - base}')
-        return names
-    text = run(['dumpbin', '/nologo', '/dependents', str(dll)], dll.parent, environment, True).stdout
-    names = sorted(set(re.findall(r'^\s*([\w.-]+\.dll)\s*$', text, re.MULTILINE | re.IGNORECASE)))
-    if not names:
-        raise RuntimeError('dumpbin returned no DLL dependencies; cannot classify the payload.')
-    system = {'kernel32.dll', 'kernelbase.dll', 'ntdll.dll'}
-    for name in names:
-        lower = name.lower()
-        release_crt = {'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll', 'ucrtbase.dll'}
-        debug_crt = {'vcruntime140d.dll', 'vcruntime140_1d.dll', 'msvcp140d.dll', 'msvcp140_1d.dll', 'msvcp140_2d.dll', 'msvcp140d_atomic_wait.dll', 'ucrtbased.dll'}
-        if lower in release_crt or lower.startswith('api-ms-win-crt-') or (config == 'Debug' and lower in debug_crt):
-            continue
-        if lower.startswith(('vcruntime', 'msvcp', 'ucrtbase')):
-            raise RuntimeError(f'{dll.name} imports an unsupported {config} CRT: {name}')
-        if lower not in system and not lower.startswith(('api-ms-win-', 'ext-ms-win-')):
-            raise RuntimeError(f'Unclassified DLL dependency {name}. Add an explicit packaging rule before distribution.')
-    return names
+    return classify_shared_dependencies(dll, environment, config)
 
 
 def file_entry(root, path):
@@ -255,7 +216,7 @@ def rhi_payload(manifest, platform):
     if not isinstance(manifest, dict) or manifest.keys() != expected_keys:
         raise RuntimeError('Unexpected RHI manifest keys')
     check_distribution(manifest)
-    if (manifest['schemaVersion'] != 3 or manifest['abiVersion'] != 79 or manifest['abiInfoSize'] != 248
+    if (manifest['schemaVersion'] != 3 or manifest['abiVersion'] != 80 or manifest['abiInfoSize'] != 248
             or manifest['platform'] != platform or manifest['crt'] != host.crt('Release')
             or manifest['radrayDirty'] is not False
             or not isinstance(manifest['toolchain'], str) or not manifest['toolchain'].strip()
@@ -436,18 +397,18 @@ def verify_package(path):
 
 
 def main():
+    root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('configure', 'build', 'build-rhi', 'stage', 'package', 'verify'))
     parser.add_argument('--config', choices=('Debug', 'Release'), default='Debug')
-    add_toolchain_option(parser)
-    parser.add_argument('--parallel', type=int, default=8)
+    add_toolchain_option(parser, root)
+    parser.add_argument('--parallel', type=int, default=default_parallel(root))
     parser.add_argument('--profiler', action='store_true')
     parser.add_argument('--input-jar', type=Path)
     parser.add_argument('--output-jar', type=Path, help='Override the package path (defaults to a platform or universal JAR next to --input-jar)')
     parser.add_argument('--rhi-stage', type=Path, help='Optional verified Release RHI host/bin')
     parser.add_argument('--stage', action='append', type=Path, help='Release stage to package (repeat for multiple platforms)')
     args = parser.parse_args()
-    root = Path(__file__).resolve().parent.parent
     if args.parallel < 1:
         parser.error('--parallel must be positive')
     if args.command == 'package':

@@ -1,6 +1,5 @@
 package dev.luciora.bridge;
 
-import java.nio.file.Path;
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
@@ -12,6 +11,7 @@ import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
 import java.util.Optional;
 
 public final class NativeBindings implements AutoCloseable {
@@ -39,8 +39,7 @@ public final class NativeBindings implements AutoCloseable {
     }
 
     public static Optional<NativeBindings> load(NativePlatform platform, Path gameDirectory) throws IOException {
-        var located = NativeLibraryLocator.locate(platform, System.getProperty("luciora.native.dir"), gameDirectory,
-                NativeBindings.class.getClassLoader());
+        var located = NativeLibraryLocator.locate(platform, System.getProperty("luciora.native.dir"), gameDirectory, NativeBindings.class.getClassLoader());
         if (located.isEmpty()) {
             return Optional.empty();
         }
@@ -85,11 +84,7 @@ public final class NativeBindings implements AutoCloseable {
             if ((int) getAbiVersion.invokeExact() != ABI_VERSION || (int) queryAbi.invokeExact(info) != OK) {
                 throw new UnsatisfiedLinkError("Luciora ABI mismatch");
             }
-            int[] expected = {ABI_INFO_SIZE, ABI_VERSION, SceneFrameWriter.FRAME_SIZE, SceneFrameWriter.VIEW_SIZE,
-                    SceneFrameWriter.TERRAIN_SIZE, SceneFrameWriter.SECTION_SIZE, SceneFrameWriter.LAYER_SIZE, NativeSceneSink.STATS_SIZE,
-                    DrawWriter.SLICE_SIZE, DrawWriter.SEMANTIC_SIZE, DrawWriter.OPAQUE_SIZE, DrawWriter.BINDING_SIZE,
-                    NativeSceneSink.MESH_SIZE, DrawWriter.RIGID_SIZE, DrawWriter.PARTICLE_SIZE, NativeSceneSink.MATERIAL_SIZE,
-                    NativeSceneSink.RIGID_VERTEX_SIZE, SceneFrameWriter.EXTENSION_SIZE, SceneFrameWriter.ENVIRONMENT_SIZE};
+            int[] expected = {ABI_INFO_SIZE, ABI_VERSION, SceneFrameWriter.FRAME_SIZE, SceneFrameWriter.VIEW_SIZE, SceneFrameWriter.TERRAIN_SIZE, SceneFrameWriter.SECTION_SIZE, SceneFrameWriter.LAYER_SIZE, NativeSceneSink.STATS_SIZE, DrawWriter.SLICE_SIZE, DrawWriter.SEMANTIC_SIZE, DrawWriter.OPAQUE_SIZE, DrawWriter.BINDING_SIZE, NativeSceneSink.MESH_SIZE, DrawWriter.RIGID_SIZE, DrawWriter.PARTICLE_SIZE, NativeSceneSink.MATERIAL_SIZE, NativeSceneSink.RIGID_VERTEX_SIZE, SceneFrameWriter.EXTENSION_SIZE, SceneFrameWriter.ENVIRONMENT_SIZE};
             for (int i = 0; i < expected.length; i++) {
                 if (info.getAtIndex(JAVA_INT, i) != expected[i]) {
                     throw new UnsatisfiedLinkError("Luciora ABI mismatch at field " + i);

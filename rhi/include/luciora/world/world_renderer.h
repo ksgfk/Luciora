@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <functional>
 
 #include <luciora/graph/resource_uploads.h>
 #include <luciora/pipeline/luisa_pass.h>
@@ -57,7 +56,6 @@ struct PreparedTerrainDraw {
 
 class ManagedTerrain final {
 public:
-    using Parameters = compiler::TerrainParameters;
     struct Image {
         luciora_gpu_texture* Texture{};
         radray::RDGTextureHandle Handle;
@@ -71,7 +69,6 @@ public:
         uint32_t First{}, Count{}, Start{}, Items{};
         radray::RDGBufferHandle Data;
     };
-    using BindPageFn = std::function<radray::gpu::ShaderParameterSet*(size_t pageIndex, radray::RDGBufferHandle heapBuffer)>;
 
     static void MakeVertexInput(
         bool depthOnly,
@@ -84,28 +81,10 @@ public:
     bool Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) noexcept;
     bool PrepareInto(radray::RDGPrepareContext& ctx, const RasterPassTargets& targets,
                      radray::gpu::TextureFormat depth, PreparedTerrainDraw& out) const noexcept;
-    bool PrepareCustom(radray::RDGPrepareContext& ctx,
-                       radray::gpu::GraphicsPipelineState* pso,
-                       radray::gpu::ShaderParameterSet* samplerSet,
-                       bool hasPushConstants,
-                       std::array<uint32_t, 4> pushConstants,
-                       const BindPageFn& bindPage,
-                       PreparedTerrainDraw& out) const noexcept;
     bool Record(radray::gpu::GraphicsCommandEncoder& enc) const noexcept;
     bool RecordPrepared(radray::gpu::GraphicsCommandEncoder& enc, const PreparedTerrainDraw& prepared) const noexcept;
-    void SetTargetFormats(const RasterPassTargets& targets, radray::Rect area) noexcept;
 
-    [[nodiscard]] const Parameters& GetParameters() const noexcept;
-    [[nodiscard]] radray::RDGBufferHandle InstancesBuffer() const noexcept;
-    [[nodiscard]] radray::RDGBufferHandle SharedQuadIndices() const noexcept;
-    [[nodiscard]] radray::RDGBufferHandle IndirectBuffer() const noexcept;
-    [[nodiscard]] const Image& Atlas() const noexcept;
-    [[nodiscard]] const Image& Lightmap() const noexcept;
-    [[nodiscard]] const Image& Background(size_t index) const noexcept;
-    [[nodiscard]] std::span<const Batch> Batches() const noexcept;
-    [[nodiscard]] bool IsCutout() const noexcept;
     [[nodiscard]] bool IsTranslucent() const noexcept;
-    [[nodiscard]] uint32_t Layer() const noexcept;
     void Measure(luciora_gpu_frame_metrics& metrics) const;
 
 private:
@@ -113,6 +92,14 @@ private:
     struct Range {
         uint32_t First, Count;
     };
+    template <class BindPageFn>
+    bool PrepareCustom(radray::RDGPrepareContext& ctx,
+                       radray::gpu::GraphicsPipelineState* pso,
+                       radray::gpu::ShaderParameterSet* samplerSet,
+                       bool hasPushConstants,
+                       std::array<uint32_t, 4> pushConstants,
+                       BindPageFn&& bindPage,
+                       PreparedTerrainDraw& out) const noexcept;
     uint64_t _planNs{};
     mutable uint64_t _recordNs{};
     std::span<Range> _ranges;
@@ -122,7 +109,9 @@ private:
     bool Upload(radray::RDGBuilder& graph);
     bool Depth(radray::RDGBuilder& graph, uint32_t view);
     WorldRenderer* _world{};
-    Parameters _params{};
+    compiler::TerrainVertexParameters _vertexParams{};
+    compiler::TerrainPixelParameters _pixelParams{};
+    LuisaProgramObject* _program{};
     Image _atlas{}, _light{};
     std::array<Image, 4> _background{};
     std::span<Batch> _batches;

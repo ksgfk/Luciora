@@ -1,6 +1,8 @@
 package dev.luciora.bridge;
 
-/** Bit positions and takeover values are shared with luciora/bridge.h. */
+/**
+ * Bit positions and takeover values are shared with luciora/bridge.h.
+ */
 public final class Capabilities {
     public static final int DRAW_PASSTHROUGH = 1 << 0;
     public static final int SAFE_CANVAS_WRAP = 1 << 1;

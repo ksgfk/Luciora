@@ -26,8 +26,6 @@ enum class TransparencyModel : uint32_t {
 
 struct TranslucencyRequirements {
     TransparencyModel Model{TransparencyModel::Passthrough};
-    bool RequiresSortedQuads{true};
-    bool RequiresMaterialFamilies{false};
 };
 
 // External boundary handed to WorldPipeline; all intermediate RDG targets belong to the pipeline.
@@ -53,11 +51,7 @@ struct WorldNode {
     size_t CommandIndex{};
     SemanticKind Semantic{SemanticKind::None};
     uint8_t AlphaMode{};
-    uint8_t ManagedLayer{};
-    bool Linear{};
-    bool PostWorld{};
     bool ClaimedCanvas{};
-    float AlphaCutoff{};
     bool HasViewport{};
     radray::Rect Viewport{};
     uint32_t TimestampIndex{UINT32_MAX};
@@ -80,7 +74,6 @@ struct CompiledWorldFrame {
 struct WorldGraph {
     radray::RDGBuilder& Graph;
     FrameTextureImports& Imports;
-    RhiPipelineLibrary& Shaders;
     LuisaShaderRuntime& Luisa;
     radray::RDGBufferHandle Instances;
     std::function<bool(size_t, size_t)> Emit;

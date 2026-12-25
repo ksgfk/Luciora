@@ -69,11 +69,13 @@ python -B tools/dependencies.py install --config Release
 | singleThread | false | 布尔 | luciora.render.singleThread |
 | backBufferCount | 0 | 0 自动、2、3 | — |
 
+自定义后端另按管线标识符从 `config/luciora-pipelines.json` 读取每条管线的 JSON 对象，非法结构或越界字段会拒绝整份更新并保留先前配置。运行时按 `F3+T` 重载资源时会同步重读 `config/luciora-pipelines.json` 并应用到当前管线（非法配置告警并保持原配置），也可通过 `/luciora pipeline reload` 重新加载文件，或通过 `/luciora pipeline config <json>` 向当前管线合并 JSON 补丁（传入 `{}` 恢复默认值）。`luciora:vanilla` 与 `luciora:passthrough` 仅接受 `{}`；`luciora:modern` 支持 `exposureEv`（`-16` 至 `16`，默认 `0`）、`tonemap`（`neutral`、`aces`、`clamp`）和 `debugView`（`none`、`scene_depth`、`material_id`、`normal_atlas`、`roughness_metallic`、`ao`、`reactive_mask`、`sun_sky`）。
+
 ## 场景契约
 
-[场景 ABI v12](native/include/luciora/bridge.h) 与 [GPU ABI 79](rhi/include/luciora/gpu.h) 分别管理场景校验和设备提交。资源 ID 为单调分配的 64 位非零整数，容量在注册后固定。区段更新时核对范围，每帧复查存活。索引重排期间保留顶点与区段 ID，顶点释放时移除对应层。拒帧保留前一成功帧，查询立即反映累计错误。每个世界纪元从空表开始。
+[场景 ABI v12](native/include/luciora/bridge.h) 与 [GPU ABI 80](rhi/include/luciora/gpu.h) 分别管理场景校验和设备提交。资源 ID 为单调分配的 64 位非零整数，容量在注册后固定。区段更新时核对范围，每帧复查存活。索引重排期间保留顶点与区段 ID，顶点释放时移除对应层。拒帧保留前一成功帧，查询立即反映累计错误。每个世界纪元从空表开始。
 
-帧、地形、区段、层描述符分别占 488、136、464、136 字节。原版面头携带材质、PBR 标志和四角 AO。SOLID 和 CUTOUT 按 +X、−X、+Y、−Y、+Z、−Z、其他七个方向分桶，半透明层保留原版排序索引。世界结束后提交地形上传，手持域结束后提交场景。
+帧、地形、区段、层描述符分别占 488、136、464、136 字节；扩展头与环境扩展块分别占 24、288 字节，携带维度与相机介质、日月方向、天空基色、雨雷强度以及去抖动投影和上一帧相机位姿历史。原版面头携带材质、PBR 标志和四角 AO。SOLID 和 CUTOUT 按 +X、−X、+Y、−Y、+Z、−Z、其他七个方向分桶，半透明层保留原版排序索引。世界结束后提交地形上传，手持域结束后提交场景。
 
 | 接管级别 | 准入和行为 |
 | --- | --- |
@@ -93,7 +95,7 @@ D3D12 的 `ZeroBaseDraws` 在画布选择及主机写入结束后复核原版和
 
 `luciora:vanilla` 保持原版 LDR 目标，跳过画布转换和 UI 分层。两条管线都可复用受管区段、刚体与粒子实例，或保留外部间接批次。RHI 先编译带全局顺序、域与能力的帧快照，再由管线安排剔除、几何、画布和后续原版命令。现代管线可在主绘制前将受管地形与位置已知的刚体写入同组多视角深度目标。
 
-`luciora:modern` 使用线性画布，Tiled OIT 和不兼容绘制会触发整帧 LDR 回退。世界主颜色与深度配对且片元输出、混合状态均可证明兼容时，0A 变体写线性 RGBA16F 和 R8 响应蒙版。`LucioraGpuDevice.jitter` 接收下一帧的亚像素偏移。仅完全匹配主投影资源 ID、偏移和长度的槽位在 0A 提交时重定向。默认偏移为零。变体尚未就绪或主目标出现不兼容绘制时，保留原始命令和 LDR 画布。私有离屏目标维持原有附件及着色器。标准透明 GUI 使用独立的 `UiLayer` 合成，反色等依赖目标颜色的绘制保留在显示转换后的主目标上。主目标回读仍为 4 字节每像素。
+`luciora:modern` 使用线性画布，Tiled OIT 和不兼容绘制会触发整帧 LDR 回退。世界主颜色与深度配对且片元输出、混合状态均可证明兼容时，0A 变体写线性 RGBA16F 和 R8 响应蒙版，在不透明与半透明几何之间插入主深度采样，最终按管线配置执行曝光色调映射或 AOV 调试输出。`LucioraGpuDevice.jitter` 接收下一帧的亚像素偏移。仅完全匹配主投影资源 ID、偏移和长度的槽位在 0A 提交时重定向。默认偏移为零。变体尚未就绪或主目标出现不兼容绘制时，保留原始命令和 LDR 画布。私有离屏目标维持原有附件及着色器。标准透明 GUI 使用独立的 `UiLayer` 合成，反色等依赖目标颜色的绘制保留在显示转换后的主目标上。主目标回读仍为 4 字节每像素。
 
 ### 材质与覆盖
 
@@ -199,7 +201,7 @@ Harness 在原版分配锁内独立查询地形切片，或在外部地形下核
 
 日志记录各阶段的帧统计，截图写到 `runs/scene/screenshots/`。`verifySceneScreenshots` 比较两种透明度设置各 18 对截图。加上 `-Dluciora.harness.pbr=true` 后还会将 `scene-pbr` 截图和同源参考图比较，每种地形来源共 72 对。Sodium 截图使用 `sodium-reference`、`sodium-scene`、`sodium-scene-pbr` 等独立前缀。最后一个场景的比较区域包含盔甲和剑。RGB 通道平均绝对误差达到 3（8 位）时检查失败。动态粒子、掉落物、生物和光照会随时间变化，抽帧比较无法保证所有帧像素完全相同。
 
-用 `python -B tools/scene_gate.py --stage build/rhi/windows-x64-clangcl/Release/host/bin --backend d3d12 --source vanilla --managed --pipeline modern --name modern-d3d12` 检查完整 Fabric API 的 L3。替换 `--pipeline vanilla`、`--backend vulkan` 或 `--source sodium` 可覆盖其他组合。`--exclusive` 可另外验证精简后的原版类路径。`--lut gcd` 切换实验网格。`--single native --depth 2` 在原版现代管线中进一步要求实录刚体深度。
+先执行 `.\gradlew.bat --offline writeLaunchSpec nativeStageDebug` 准备启动规格与 Debug 场景库，再用 `python -B tools/scene_gate.py --stage build/rhi/windows-x64-clangcl/Release/host/bin --backend d3d12 --source vanilla --managed --pipeline modern --name modern-d3d12` 检查完整 Fabric API 的 L3。替换 `--pipeline vanilla`、`--backend vulkan` 或 `--source sodium` 可覆盖其他组合。`--exclusive` 可另外验证精简后的原版类路径。`--lut gcd` 切换实验网格。`--single native --depth 2` 在原版现代管线中进一步要求实录刚体深度。
 
 同一条原版场景命令加 `--translucency` 可对比经典与 OIT 各 18 对截图。第 5 阶段在多层染色玻璃之间放置水池和船，第 7 阶段从海岸观察远景水面和天空。经典模式下，测试驱动在连续帧切换 OIT、线框和 `luciora:passthrough`，按首遍间接绘制的记录数检查单锚点及完整回放，要求场景纪元保持不变。
 
@@ -212,7 +214,7 @@ Harness 在原版分配锁内独立查询地形切片，或在外部地形下核
 | `reload` | 切入资源包时退出 L3 并通过原版重建 |
 | `rtt`、`invert`、`blend` | 私有 R8 读回、高亮 GUI 反色读回、世界中段特殊混合触发整帧 LDR 回退 |
 
-用 `python -B tools/rhi_audit.py --stage build/rhi/windows-x64-clangcl/Release/host/bin --rounds 2 --source vanilla --modes vanilla-d3d12 modern-d3d12` 在完整 Fabric API 下正反序配对。额外深度视角使用 `--modes modern-d3d12 --depth 4`。传统旁路对照保留 `m1-d3d12` 与 `m2-d3d12`。
+准备好 `writeLaunchSpec` 与 `nativeStageRelease` 后，用 `python -B tools/rhi_audit.py --stage build/rhi/windows-x64-clangcl/Release/host/bin --rounds 2 --source vanilla --modes vanilla-d3d12 modern-d3d12` 在完整 Fabric API 下正反序配对。额外深度视角使用 `--modes modern-d3d12 --depth 4`。传统旁路对照保留 `m1-d3d12` 与 `m2-d3d12`。
 
 原版管线的 `terrain-flight.json` 记录飞行中段 15–30 秒的帧率、CPU、GPU、半透明批次及命令带回池结果。`translucentMdiPerBatch` 按已回收的 GPU 批次统计。索引与顺序表的上传字节数、渲染线程处理时间按窗口累计。绘制次数分桶使用全程飞行中未发生区段构建的帧。空闲命令带最多保留 1,024 个待复核零基绘制槽，额外容量在回池时释放，堆外流仍受 16 MiB 总上限约束。
 

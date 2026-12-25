@@ -18,17 +18,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(BlockEntityRenderDispatcher.class)
 abstract class BlockEntityDispatcherMixin {
     @Inject(method = "tryExtractRenderState", at = @At("RETURN"))
-    private void luciora$extract(BlockEntity entity, float tick, ModelFeatureRenderer.CrumblingOverlay breaking,
-                                boolean global, CallbackInfoReturnable<BlockEntityRenderState> result) {
+    private void luciora$extract(BlockEntity entity, float tick, ModelFeatureRenderer.CrumblingOverlay breaking, boolean global, CallbackInfoReturnable<BlockEntityRenderState> result) {
         if (result.getReturnValue() instanceof ModelCapture.Owner state) {
-            state.luciora$owner(ModelCapture.blockKey(entity.getBlockPos().asLong()),
-                    MaterialTable.current().forBlock(entity.getBlockState()));
+            state.luciora$owner(ModelCapture.blockKey(entity.getBlockPos().asLong()), MaterialTable.current().forBlock(entity.getBlockState()));
         }
     }
 
     @Inject(method = "submit", at = @At("HEAD"))
-    private void luciora$push(BlockEntityRenderState state, PoseStack pose, SubmitNodeCollector output,
-                              CameraRenderState camera, CallbackInfo ci) {
+    private void luciora$push(BlockEntityRenderState state, PoseStack pose, SubmitNodeCollector output, CameraRenderState camera, CallbackInfo ci) {
         ModelCapture.push((ModelCapture.Owner) state);
     }
 

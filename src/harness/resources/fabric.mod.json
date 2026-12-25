@@ -5,7 +5,6 @@
   "name": "Luciora Harness",
   "description": "Development benchmark and visual validation harness for Luciora.",
   "environment": "client",
-  "accessWidener": "luciora-harness.accesswidener",
   "entrypoints": {
     "client": ["dev.luciora.harness.HarnessClient"]
   },

@@ -9,13 +9,12 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-@Mixin(targets = {
-        "com.mojang.renderpearl.backend.opengl.GlBuffer$Direct",
-        "com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer$Direct"
-})
+@Mixin(targets = {"com.mojang.renderpearl.backend.opengl.GlBuffer$Direct", "com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer$Direct"})
 abstract class ResourceMixin implements SceneResources.Tracked {
-    @Unique private volatile long luciora$id;
-    @Unique private long luciora$seenFrame;
+    @Unique
+    private volatile long luciora$id;
+    @Unique
+    private long luciora$seenFrame;
 
     @Override
     public long luciora$id() {
@@ -43,8 +42,7 @@ abstract class ResourceMixin implements SceneResources.Tracked {
     }
 
     @Inject(method = "map", at = @At("RETURN"))
-    private void luciora$map(long offset, long size, boolean read, boolean write,
-                              CallbackInfoReturnable<GpuBufferSlice.MappedView> result) {
+    private void luciora$map(long offset, long size, boolean read, boolean write, CallbackInfoReturnable<GpuBufferSlice.MappedView> result) {
         if (SceneResources.VERIFY && write) {
             SceneResources.GUARD.write(this, offset, size);
         }

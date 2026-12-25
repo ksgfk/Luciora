@@ -35,11 +35,9 @@ abstract class WindowMixin {
         if (luciora$windowId == 0)
             luciora$windowId = SDLVideo.SDL_GetWindowID(handle);
         int type = event.type();
-        if (type == SDLEvents.SDL_EVENT_MOUSE_BUTTON_DOWN && event.button().windowID() == luciora$windowId &&
-            event.button().button() == SDLMouse.SDL_BUTTON_LEFT && RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device)
+        if (type == SDLEvents.SDL_EVENT_MOUSE_BUTTON_DOWN && event.button().windowID() == luciora$windowId && event.button().button() == SDLMouse.SDL_BUTTON_LEFT && RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device)
             device.markLatency(LatencyMarker.TRIGGER_FLASH);
-        if (type >= SDLEvents.SDL_EVENT_WINDOW_FIRST && type <= SDLEvents.SDL_EVENT_WINDOW_LAST &&
-            RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device && event.window().windowID() == luciora$windowId) {
+        if (type >= SDLEvents.SDL_EVENT_WINDOW_FIRST && type <= SDLEvents.SDL_EVENT_WINDOW_LAST && RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device && event.window().windowID() == luciora$windowId) {
             device.onWindowSurfaceEvent(handle, type);
         }
     }

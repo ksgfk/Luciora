@@ -1,8 +1,10 @@
 package dev.luciora.client.rhi;
 
 import dev.luciora.bridge.NativePlatform;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.SymbolLookup;
+
 import org.slf4j.Logger;
 
 final class NativeLibrary implements AutoCloseable {
@@ -25,9 +27,7 @@ final class NativeLibrary implements AutoCloseable {
             int abiVersion = bindings.inspect(payload.manifest());
             NativeManifest manifest = payload.manifest();
             logger.info("Luciora native loaded from {}: {}", payload.source(), payload.libraryPath());
-            logger.info("Native ABI={} build={} RadRay={} dirty={} config={} CRT={} toolchain={}",
-                        abiVersion, manifest.buildId(), manifest.radrayCommit(), manifest.radrayDirty(),
-                        manifest.configuration(), manifest.crt(), manifest.toolchain());
+            logger.info("Native ABI={} build={} RadRay={} dirty={} config={} CRT={} toolchain={}", abiVersion, manifest.buildId(), manifest.radrayCommit(), manifest.radrayDirty(), manifest.configuration(), manifest.crt(), manifest.toolchain());
         } catch (RuntimeException | Error failure) {
             arena.close();
             throw failure;

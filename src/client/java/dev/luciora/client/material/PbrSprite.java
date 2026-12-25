@@ -1,17 +1,20 @@
 package dev.luciora.client.material;
 
+import com.mojang.blaze3d.platform.NativeImage;
+
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
-import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.resources.metadata.animation.AnimationFrame;
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection;
 import net.minecraft.client.resources.metadata.animation.FrameSize;
 import net.minecraft.server.packs.resources.Resource;
 
-/** One companion owns its entire schedule. Only animated companions survive the initial upload. */
+/**
+ * One companion owns its entire schedule. Only animated companions survive the initial upload.
+ */
 final class PbrSprite {
     private record Frame(int time, int[][] levels) {
     }
@@ -25,16 +28,13 @@ final class PbrSprite {
     static PbrSprite load(Resource resource, PbrMap map, boolean oldPbr, int width, int height, int levels) throws IOException {
         var animation = resource.metadata().getSection(AnimationMetadataSection.TYPE);
         try (var image = NativeImage.read(resource.open())) {
-            return new PbrSprite(map, oldPbr, image.getPixelsABGR(), image.getWidth(), image.getHeight(),
-                    animation, width, height, levels);
+            return new PbrSprite(map, oldPbr, image.getPixelsABGR(), image.getWidth(), image.getHeight(), animation, width, height, levels);
         }
     }
 
-    PbrSprite(PbrMap map, boolean oldPbr, int[] sheet, int sheetWidth, int sheetHeight,
-              Optional<AnimationMetadataSection> animation, int width, int height, int levels) {
+    PbrSprite(PbrMap map, boolean oldPbr, int[] sheet, int sheetWidth, int sheetHeight, Optional<AnimationMetadataSection> animation, int width, int height, int levels) {
         this.map = map;
-        FrameSize size = animation.map(a -> a.calculateFrameSize(sheetWidth, sheetHeight))
-                .orElseGet(() -> new FrameSize(sheetWidth, sheetHeight));
+        FrameSize size = animation.map(a -> a.calculateFrameSize(sheetWidth, sheetHeight)).orElseGet(() -> new FrameSize(sheetWidth, sheetHeight));
         int w = size.width();
         int h = size.height();
         if (w <= 0 || h <= 0 || sheetWidth % w != 0 || sheetHeight % h != 0) {
@@ -64,8 +64,7 @@ final class PbrSprite {
             }
             frames[i] = new Frame(time, decoded[tile]);
         }
-        blend = animated() && animation.orElseThrow().interpolatedFrames()
-                ? Arrays.stream(frames[0].levels).map(pixels -> new int[pixels.length]).toArray(int[][]::new) : null;
+        blend = animated() && animation.orElseThrow().interpolatedFrames() ? Arrays.stream(frames[0].levels).map(pixels -> new int[pixels.length]).toArray(int[][]::new) : null;
     }
 
     boolean animated() {
@@ -76,7 +75,9 @@ final class PbrSprite {
         return frames[0].levels;
     }
 
-    /** Return null when the GPU already holds this frame. */
+    /**
+     * Return null when the GPU already holds this frame.
+     */
     int[][] tick() {
         if (!animated()) {
             return null;

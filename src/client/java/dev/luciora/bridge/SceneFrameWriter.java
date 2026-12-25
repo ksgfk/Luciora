@@ -5,12 +5,14 @@ import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
+import dev.luciora.diagnostics.SceneTelemetry;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 
-import dev.luciora.diagnostics.SceneTelemetry;
-
-/** One reusable, synchronous ABI packet. All offsets are bytes in luciora/bridge.h. */
+/**
+ * One reusable, synchronous ABI packet. All offsets are bytes in luciora/bridge.h.
+ */
 public final class SceneFrameWriter implements AutoCloseable {
     static final int FRAME_SIZE = 488;
     static final int VIEW_SIZE = 260;
@@ -47,16 +49,14 @@ public final class SceneFrameWriter implements AutoCloseable {
     private int layers;
     private Atlases atlases;
 
-    public record Atlases(long block, long normal, long specular, int width, int height, int mipLevels,
-                          long lut, int lutWidth, int lutHeight) {
+    public record Atlases(long block, long normal, long specular, int width, int height, int mipLevels, long lut,
+                          int lutWidth, int lutHeight) {
         public Atlases(long block, long normal, long specular, int width, int height, int mipLevels) {
             this(block, normal, specular, width, height, mipLevels, 0, 0, 0);
         }
 
         public int capabilities() {
-            return (normal == 0 ? 0 : Capabilities.COMPANION_NORMAL)
-                    | (specular == 0 ? 0 : Capabilities.COMPANION_SPECULAR)
-                    | (lut == 0 ? 0 : Capabilities.ATLAS_MATERIAL_LUT);
+            return (normal == 0 ? 0 : Capabilities.COMPANION_NORMAL) | (specular == 0 ? 0 : Capabilities.COMPANION_SPECULAR) | (lut == 0 ? 0 : Capabilities.ATLAS_MATERIAL_LUT);
         }
     }
 
@@ -138,9 +138,10 @@ public final class SceneFrameWriter implements AutoCloseable {
         }
     }
 
-    /** Three successive column-major 4x4 matrices followed by split position and environment. */
-    public void view(float[] matrices, int x, int y, int z, float dx, float dy, float dz,
-                     float[] fog, float partialTick, boolean improvedTransparency) {
+    /**
+     * Three successive column-major 4x4 matrices followed by split position and environment.
+     */
+    public void view(float[] matrices, int x, int y, int z, float dx, float dy, float dz, float[] fog, float partialTick, boolean improvedTransparency) {
         data.set(JAVA_INT, 32, VIEW_SIZE);
         MemorySegment.copy(matrices, 0, data, JAVA_FLOAT, 36, 48);
         data.set(JAVA_INT, 228, x);
@@ -154,11 +155,7 @@ public final class SceneFrameWriter implements AutoCloseable {
         data.set(JAVA_INT, 288, improvedTransparency ? 1 : 0);
     }
 
-    public void environment(int dimensionFlags, float[] sunDir, float[] moonDir, float[] skyBaseColor,
-                            float celestialAngle, long dayTime, float rainLevel, float thunderLevel,
-                            int cameraMedium, float[] unjitteredProjection, float[] prevUnjitteredProjection,
-                            float[] prevViewRotation, float[] prevCameraDelta, float[] jitterNdc,
-                            boolean hasTemporalHistory) {
+    public void environment(int dimensionFlags, float[] sunDir, float[] moonDir, float[] skyBaseColor, float celestialAngle, long dayTime, float rainLevel, float thunderLevel, int cameraMedium, float[] unjitteredProjection, float[] prevUnjitteredProjection, float[] prevViewRotation, float[] prevCameraDelta, float[] jitterNdc, boolean hasTemporalHistory) {
         data.asSlice(envOffset, ENVIRONMENT_SIZE).fill((byte) 0);
         data.set(JAVA_INT, envOffset, ENVIRONMENT_SIZE);
         data.set(JAVA_INT, envOffset + 4, dimensionFlags);
@@ -195,7 +192,9 @@ public final class SceneFrameWriter implements AutoCloseable {
         return frame;
     }
 
-    /** Copies the ordered IDs for this view. Offscreen sections stay resident until explicitly removed. */
+    /**
+     * Copies the ordered IDs for this view. Offscreen sections stay resident until explicitly removed.
+     */
     public void visibleSections(int[] ids, int length, long faces) {
         if (count != 0 || length < 0 || length > capacity || faces < 0) {
             throw new IllegalArgumentException("Invalid visibility snapshot");
@@ -230,16 +229,14 @@ public final class SceneFrameWriter implements AutoCloseable {
         upserts++;
     }
 
-    public void layer(int kind, long vertex, long offset, long bytes, long index, long indexOffset,
-                      long indexBytes, int faces, int indices, int[] ranges) {
+    public void layer(int kind, long vertex, long offset, long bytes, long index, long indexOffset, long indexBytes, int faces, int indices, int[] ranges) {
         long base = header(kind, vertex, offset, bytes, index, indexOffset, indexBytes, faces, indices, ranges);
         data.set(JAVA_INT, base + 64, Math.toIntExact(offset / 16));
         data.set(JAVA_INT, base + 68, Math.toIntExact(offset / 16 + faces * 2L));
         data.set(JAVA_LONG, base + 128, 0);
     }
 
-    private long header(int kind, long vertex, long offset, long bytes, long index, long indexOffset,
-                        long indexBytes, int faces, int indices, int[] ranges) {
+    private long header(int kind, long vertex, long offset, long bytes, long index, long indexOffset, long indexBytes, int faces, int indices, int[] ranges) {
         if (section == 0 || layers >= 3) {
             throw new IllegalStateException("Missing section or too many layers");
         }
@@ -267,7 +264,9 @@ public final class SceneFrameWriter implements AutoCloseable {
         return data.get(JAVA_LONG, 16);
     }
 
-    /** Borrowed until the next begin. The receiving tape copies only live rows. */
+    /**
+     * Borrowed until the next begin. The receiving tape copies only live rows.
+     */
     public MemorySegment worldView() {
         return data.asSlice(32, VIEW_SIZE);
     }
@@ -315,7 +314,8 @@ public final class SceneFrameWriter implements AutoCloseable {
     }
 
     public enum TerrainUploadPhase {
-        POST_WORLD(1), PRE_WORLD(2);
+        POST_WORLD(1),
+        PRE_WORLD(2);
 
         private final int code;
 

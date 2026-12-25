@@ -17,13 +17,8 @@ import org.spongepowered.asm.mixin.Mixin;
 
 @Mixin(EquipmentLayerRenderer.class)
 abstract class EquipmentLayerMixin {
-    @WrapMethod(method = "renderLayers(Lnet/minecraft/client/resources/model/EquipmentClientInfo$LayerType;"
-            + "Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/client/model/Model;Ljava/lang/Object;"
-            + "Lnet/minecraft/world/item/ItemStack;Lcom/mojang/blaze3d/vertex/PoseStack;"
-            + "Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/resources/Identifier;II)I")
-    private int luciora$equipment(EquipmentClientInfo.LayerType layer, ResourceKey<EquipmentAsset> asset,
-                                  Model<?> model, Object state, ItemStack item, PoseStack pose, SubmitNodeCollector collector,
-                                  int light, Identifier texture, int outline, int order, Operation<Integer> original) {
+    @WrapMethod(method = "renderLayers(Lnet/minecraft/client/resources/model/EquipmentClientInfo$LayerType;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/client/model/Model;Ljava/lang/Object;Lnet/minecraft/world/item/ItemStack;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/resources/Identifier;II)I")
+    private int luciora$equipment(EquipmentClientInfo.LayerType layer, ResourceKey<EquipmentAsset> asset, Model<?> model, Object state, ItemStack item, PoseStack pose, SubmitNodeCollector collector, int light, Identifier texture, int outline, int order, Operation<Integer> original) {
         var table = MaterialTable.current();
         int id = table.forEquipment(asset);
         ModelCapture.pushMaterial(id != 0 ? id : table.forItem(item.getItem()));

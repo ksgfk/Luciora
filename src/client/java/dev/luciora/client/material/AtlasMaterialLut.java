@@ -1,22 +1,23 @@
 package dev.luciora.client.material;
 
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import dev.luciora.bridge.SceneFrameWriter.Atlases;
+import dev.luciora.client.SceneResources;
 import dev.luciora.client.config.LucioraConfig;
+import dev.luciora.client.mixin.world.MultiPartModelAccessor;
+import dev.luciora.client.mixin.world.WeightedVariantsAccessor;
+import dev.luciora.diagnostics.LucioraDiagnostics;
+
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.renderpearl.api.GpuFormat;
-import com.mojang.renderpearl.api.textures.GpuTexture;
-import dev.luciora.bridge.SceneFrameWriter.Atlases;
-import dev.luciora.client.SceneResources;
-import dev.luciora.client.mixin.world.MultiPartModelAccessor;
-import dev.luciora.client.mixin.world.WeightedVariantsAccessor;
-import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
-import dev.luciora.diagnostics.LucioraDiagnostics;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
@@ -26,7 +27,9 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.Block;
 import org.lwjgl.system.MemoryUtil;
 
-/** Integer texels cover whole sprite rectangles, including the atlas edge padding. */
+/**
+ * Integer texels cover whole sprite rectangles, including the atlas edge padding.
+ */
 final class AtlasMaterialLut implements AutoCloseable {
     private record Rect(int x, int y, int width, int height) {
     }
@@ -170,8 +173,7 @@ final class AtlasMaterialLut implements AutoCloseable {
                 }
             }
             var device = RenderSystem.getDevice();
-            var next = device.createTexture("Luciora AtlasMaterialLut", GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING,
-                    GpuFormat.R16_UINT, width, height, 1, 1);
+            var next = device.createTexture("Luciora AtlasMaterialLut", GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.R16_UINT, width, height, 1, 1);
             try {
                 device.createCommandEncoder().writeToTexture(next, data, 0, 0, 0, 0, width, height);
             } catch (RuntimeException | Error failure) {
@@ -184,8 +186,7 @@ final class AtlasMaterialLut implements AutoCloseable {
             MemoryUtil.memFree(data);
         }
         LucioraDiagnostics.info("AtlasMaterialLut " + width + "x" + height + " step=" + step + " bytes=" + bytes + " shared=" + shared);
-        return new Atlases(atlas.block(), atlas.normal(), atlas.specular(), atlas.width(), atlas.height(), atlas.mipLevels(),
-                SceneResources.id(texture), width, height);
+        return new Atlases(atlas.block(), atlas.normal(), atlas.specular(), atlas.width(), atlas.height(), atlas.mipLevels(), SceneResources.id(texture), width, height);
     }
 
     GpuTexture texture() {

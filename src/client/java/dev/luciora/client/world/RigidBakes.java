@@ -1,10 +1,5 @@
 package dev.luciora.client.world;
 
-import java.lang.foreign.MemorySegment;
-import java.util.ArrayList;
-import java.util.IdentityHashMap;
-import java.util.List;
-
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
@@ -13,10 +8,18 @@ import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import dev.luciora.client.renderpearl.CommandTape;
 import dev.luciora.client.rhi.NativeBuffer;
+
+import java.lang.foreign.MemorySegment;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.StagedVertexBuffer.Draw;
 
-/** Only a contiguous rigid prefix can be deferred. A non-instanced consumer replays it before reading the slice. */
+/**
+ * Only a contiguous rigid prefix can be deferred. A non-instanced consumer replays it before reading the slice.
+ */
 final class RigidBakes {
     private static final class Part {
         final PoseStack.Pose pose = new PoseStack.Pose();

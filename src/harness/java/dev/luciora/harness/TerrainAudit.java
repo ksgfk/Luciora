@@ -1,12 +1,13 @@
 package dev.luciora.harness;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-
 import dev.luciora.diagnostics.SceneTelemetry;
 import dev.luciora.diagnostics.SurfaceMaterial.Archetype;
 import dev.luciora.diagnostics.SurfaceMaterial.Translucency;
 import dev.luciora.diagnostics.SurfaceMaterial.Wind;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
@@ -16,7 +17,9 @@ import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 
-/** Worker-side reads are restricted to the lifetime of the compile result. Only scalar evidence leaves the worker. */
+/**
+ * Worker-side reads are restricted to the lifetime of the compile result. Only scalar evidence leaves the worker.
+ */
 public final class TerrainAudit {
     private static final BlockPos TARGET = new BlockPos(0, 141, 3);
     private static volatile int phase;
@@ -61,20 +64,14 @@ public final class TerrainAudit {
         }
         // Edits can overlap a compile from the preceding phase. Match the worker's own region snapshot.
         var target = region.getBlockState(TARGET);
-        if (sample == 1 && !target.is(Blocks.STONE)
-                || sample == 4 && (!target.is(Blocks.STONE_SLAB) || target.getFluidState().isEmpty())
-                || sample == 5 && !target.is(Blocks.STAINED_GLASS.blue())) {
+        if (sample == 1 && !target.is(Blocks.STONE) || sample == 4 && (!target.is(Blocks.STONE_SLAB) || target.getFluidState().isEmpty()) || sample == 5 && !target.is(Blocks.STAINED_GLASS.blue())) {
             return;
         }
         var audit = new TerrainAudit();
         try {
             reader.read(audit, sample);
-            if (sample == 1 && (audit.ironFaces != 6 || audit.directions != 63 || audit.leaves == 0
-                    || audit.grass == 0 || audit.glow == 0 || !audit.corner)
-                    || sample == 4 && (audit.slab == 0 || audit.water == 0 || audit.sides == 0) || sample == 5 && audit.glass == 0) {
-                throw new IllegalStateException("Incomplete fixture iron=" + audit.ironFaces + " mask=" + audit.directions
-                        + " leaves=" + audit.leaves + " grass=" + audit.grass + " glow=" + audit.glow + " corner=" + audit.corner
-                        + " slab=" + audit.slab + " water=" + audit.water + " sides=" + audit.sides + " glass=" + audit.glass);
+            if (sample == 1 && (audit.ironFaces != 6 || audit.directions != 63 || audit.leaves == 0 || audit.grass == 0 || audit.glow == 0 || !audit.corner) || sample == 4 && (audit.slab == 0 || audit.water == 0 || audit.sides == 0) || sample == 5 && audit.glass == 0) {
+                throw new IllegalStateException("Incomplete fixture iron=" + audit.ironFaces + " mask=" + audit.directions + " leaves=" + audit.leaves + " grass=" + audit.grass + " glow=" + audit.glow + " corner=" + audit.corner + " slab=" + audit.slab + " water=" + audit.water + " sides=" + audit.sides + " glass=" + audit.glass);
             }
             recordSample(sample);
         } catch (RuntimeException invalid) {
@@ -125,20 +122,17 @@ public final class TerrainAudit {
         boolean fluid = sample == 4 && pos.equals(TARGET) && layer == ChunkSectionLayer.TRANSLUCENT;
         // Only the still surface has a companion. Vertical faces against glass use water_overlay.
         boolean surface = fluid && plane / 2 == 1;
-        int expectedFlags = !SceneProbe.PBR ? 0 : state.is(Blocks.IRON_BLOCK) ? 3
-                : state.is(Blocks.GLOWSTONE) ? 2 : surface ? 1 : 0;
+        int expectedFlags = !SceneProbe.PBR ? 0 : state.is(Blocks.IRON_BLOCK) ? 3 : state.is(Blocks.GLOWSTONE) ? 2 : surface ? 1 : 0;
         if (flags != expectedFlags) {
             throw new IllegalStateException(pos + " " + state + " " + layer + " expected PBR " + expectedFlags + " received " + flags);
         }
-        int expected = fluid ? table.fluid(BuiltInRegistries.FLUID.getId(state.getFluidState().getType()))
-                : table.block(Block.getId(state));
+        int expected = fluid ? table.fluid(BuiltInRegistries.FLUID.getId(state.getFluidState().getType())) : table.block(Block.getId(state));
         if (id == 0 || id != expected) {
             throw new IllegalStateException(pos + " " + state + " " + layer + " expected " + expected + " received " + id);
         }
         if (pos.equals(TARGET)) {
             if (fluid) {
-                require(material.archetype() == Archetype.WATER && material.translucencyFamily() == Translucency.REFRACTIVE_FLUID
-                        && ao == -1, "water", id, ao);
+                require(material.archetype() == Archetype.WATER && material.translucencyFamily() == Translucency.REFRACTIVE_FLUID && ao == -1, "water", id, ao);
                 if (surface) {
                     water++;
                 } else {
@@ -148,8 +142,7 @@ public final class TerrainAudit {
                 require(layer == ChunkSectionLayer.SOLID && material.archetype() == Archetype.STONE, "slab", id, ao);
                 slab++;
             } else if (sample == 5) {
-                require(layer == ChunkSectionLayer.TRANSLUCENT && material.archetype() == Archetype.GLASS
-                        && material.translucencyFamily() == Translucency.TRANSLUCENT_SURFACE, "glass", id, ao);
+                require(layer == ChunkSectionLayer.TRANSLUCENT && material.archetype() == Archetype.GLASS && material.translucencyFamily() == Translucency.TRANSLUCENT_SURFACE, "glass", id, ao);
                 glass++;
             } else {
                 int min = 255;
@@ -174,12 +167,10 @@ public final class TerrainAudit {
             require(brightness == channel * 0x01010101, "directional " + channel, id, brightness);
             directions |= 1 << plane;
         } else if (state.is(Blocks.OAK_LEAVES)) {
-            require(material.archetype() == Archetype.FOLIAGE_LEAVES && material.windMode() == Wind.LEAVES
-                    && material.windStrength() > 0, "leaves", id, ao);
+            require(material.archetype() == Archetype.FOLIAGE_LEAVES && material.windMode() == Wind.LEAVES && material.windStrength() > 0, "leaves", id, ao);
             leaves++;
         } else if (state.is(Blocks.SHORT_GRASS)) {
-            require(material.archetype() == Archetype.FOLIAGE_CROSS && material.windMode() == Wind.CROSS_PLANT
-                    && material.upwardNormalWeight() > 0 && material.subsurface() > 0, "grass", id, ao);
+            require(material.archetype() == Archetype.FOLIAGE_CROSS && material.windMode() == Wind.CROSS_PLANT && material.upwardNormalWeight() > 0 && material.subsurface() > 0, "grass", id, ao);
             grass++;
         } else if (state.is(Blocks.GLOWSTONE)) {
             require(material.archetype() == Archetype.EMISSIVE && material.emission() > 0 && ao == -1, "glowstone", id, ao);

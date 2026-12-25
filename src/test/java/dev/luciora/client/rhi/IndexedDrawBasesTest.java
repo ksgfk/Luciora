@@ -11,11 +11,7 @@ import org.junit.jupiter.api.Test;
 final class IndexedDrawBasesTest {
     @Test
     void onlyBaseVertexMustBeZeroAcrossTheWholeSlice() {
-        var memory = MemorySegment.ofArray(new int[]{
-                6, 1, 7, -4, 3,
-                6, 1, 13, 0, 17,
-                24, 2, 31, 0, 42,
-                36, 1, 44, 19, 2});
+        var memory = MemorySegment.ofArray(new int[]{6, 1, 7, -4, 3, 6, 1, 13, 0, 17, 24, 2, 31, 0, 42, 36, 1, 44, 19, 2});
         assertTrue(NativeBuffer.zeroBaseIndexed(memory, 20, 2));
         assertFalse(NativeBuffer.zeroBaseIndexed(memory, 0, 3));
         assertFalse(NativeBuffer.zeroBaseIndexed(memory, 20, 3));

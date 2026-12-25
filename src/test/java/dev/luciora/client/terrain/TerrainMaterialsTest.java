@@ -3,11 +3,12 @@ package dev.luciora.client.terrain;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
+import com.mojang.blaze3d.vertex.QuadInstance;
+
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
-import com.mojang.blaze3d.vertex.QuadInstance;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.CardinalLighting;
 import org.junit.jupiter.api.Test;

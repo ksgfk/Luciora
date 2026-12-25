@@ -100,7 +100,10 @@ def main():
     args = parser.parse_args()
     rows = []
     for result in sorted(args.folder.glob('*/verified.json')):
-        flight = read_json(result)['flight']
+        data = read_json(result)
+        flight = data.get('flight')
+        if not flight:
+            continue
         trace = result.parent / 'frame.tracy'
         if trace.exists():
             rows.append(measure(args.tool, trace, flight['frames'], flight['seconds']))

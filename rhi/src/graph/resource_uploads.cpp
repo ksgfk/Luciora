@@ -115,20 +115,13 @@ radray::GpuTextureDescriptor DescribeSceneTexture(const luciora_gpu_texture_desc
     return {.Dim = dimension, .Width = desc.width, .Height = desc.height, .ArrayLayers = desc.array_layers, .MipLevels = desc.mip_levels, .Format = format, .Usage = usage};
 }
 
-radray::gpu::TextureFormat SamplingFormat(radray::gpu::TextureFormat format, bool srgb) noexcept {
-    using radray::gpu::TextureFormat;
-    if (srgb && format == TextureFormat::RGBA8_UNORM) return TextureFormat::RGBA8_UNORM_SRGB;
-    if (srgb && format == TextureFormat::BGRA8_UNORM) return TextureFormat::BGRA8_UNORM_SRGB;
-    return format;
-}
-
 radray::gpu::TextureView* GetSamplingView(radray::RDGPrepareContext& ctx, const luciora_gpu_texture& texture, radray::RDGTextureHandle handle,
-                                          const luciora_gpu_texture_sampling& sampling, bool arrayView, bool srgb) {
-    if (texture.Texture) return GetSamplingView(ctx.GetSlot().GetDevice(), *texture.Texture, sampling, arrayView, srgb);
+                                          const luciora_gpu_texture_sampling& sampling, bool arrayView) {
+    if (texture.Texture) return GetSamplingView(ctx.GetSlot().GetDevice(), *texture.Texture, sampling, arrayView);
     if (sampling.base_mip || sampling.mip_count > 1) return nullptr;
     return ctx
         .ResolveView(handle, {.Dim = arrayView ? radray::gpu::TextureDimension::Dim2DArray : radray::gpu::TextureDimension::Dim2D,
-                              .Format = SamplingFormat(texture.Desc.Format, srgb),
+                              .Format = texture.Desc.Format,
                               .Range = {0, 1, 0, 1,
                                         radray::gpu::IsDepthStencilFormat(texture.Desc.Format) ? radray::gpu::TextureAspect::Depth
                                                                                                : radray::gpu::TextureAspect::Color},
@@ -137,7 +130,7 @@ radray::gpu::TextureView* GetSamplingView(radray::RDGPrepareContext& ctx, const 
 }
 
 radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::GpuTexture& owner, const luciora_gpu_texture_sampling& sampling,
-                                          bool arrayView, bool srgb) {
+                                          bool arrayView) {
     auto* texture = owner.GetTexture();
     const auto& desc = texture->GetDesc();
     if (sampling.base_mip >= desc.MipLevels || sampling.mip_count > desc.MipLevels - sampling.base_mip) {
@@ -148,7 +141,7 @@ radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::G
     auto dimension = desc.Dim;
     if (arrayView && dimension == radray::gpu::TextureDimension::Dim2D) dimension = radray::gpu::TextureDimension::Dim2DArray;
     if (arrayView && dimension == radray::gpu::TextureDimension::Cube) dimension = radray::gpu::TextureDimension::CubeArray;
-    const auto format = SamplingFormat(desc.Format, srgb);
+    const auto format = desc.Format;
     if (format == desc.Format && dimension == desc.Dim && !radray::gpu::IsDepthStencilFormat(desc.Format) && !sampling.base_mip && count == desc.MipLevels) {
         if (auto view = owner.GetDefaultView()) return view.Get();
     }

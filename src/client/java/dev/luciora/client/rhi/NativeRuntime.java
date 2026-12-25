@@ -4,8 +4,12 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Path;
 import java.util.Objects;
+
 import org.slf4j.Logger;
-/** Owns a device session; the parent environment must outlive it. */
+
+/**
+ * Owns a device session; the parent environment must outlive it.
+ */
 public final class NativeRuntime implements AutoCloseable {
     private final NativeEnvironment environment;
     private final Logger logger;
@@ -35,6 +39,7 @@ public final class NativeRuntime implements AutoCloseable {
     public NativeEnvironment environment() {
         return environment;
     }
+
     public NativeDeviceInfo deviceInfo() {
         checkOpen();
         try (var arena = Arena.ofConfined()) {
@@ -43,6 +48,7 @@ public final class NativeRuntime implements AutoCloseable {
             return NativeDeviceInfo.read(info);
         }
     }
+
     public NativeRenderer createRenderer(NativeRenderer.SubmissionMode submission) {
         checkOpen();
         if (renderer != null)
@@ -50,11 +56,13 @@ public final class NativeRuntime implements AutoCloseable {
         renderer = NativeRenderer.create(this, bindings, handle, Objects.requireNonNull(submission));
         return renderer;
     }
+
     void releasedRenderer(NativeRenderer value) {
         if (renderer != value)
             throw new IllegalStateException("Renderer owner mismatch");
         renderer = null;
     }
+
     void checkOpen() {
         environment.checkOpen();
         if (closed)

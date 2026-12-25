@@ -1,13 +1,15 @@
 package dev.luciora.client.terrain;
 
+import dev.luciora.diagnostics.LucioraTelemetry;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 
-import dev.luciora.diagnostics.LucioraTelemetry;
-
-/** One epoch owns the slabs. A reservation pins its bytes from the start of copying through tape recording. */
+/**
+ * One epoch owns the slabs. A reservation pins its bytes from the start of copying through tape recording.
+ */
 final class TerrainStaging implements AutoCloseable {
     private static final int SLAB_BYTES = 2 << 20;
     private static final int MAX_SLABS = 32;
@@ -75,8 +77,7 @@ final class TerrainStaging implements AutoCloseable {
                 return null;
             }
             // The frontend copies these bytes synchronously. Oversize and burst traffic must not grow the epoch arena.
-            return slab == null ? MemorySegment.ofArray(new byte[source.remaining()])
-                    : slab.data.asSlice(start, source.remaining());
+            return slab == null ? MemorySegment.ofArray(new byte[source.remaining()]) : slab.data.asSlice(start, source.remaining());
         }
 
         @Override

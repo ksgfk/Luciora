@@ -27,5 +27,8 @@
     "PipelineAuditMixin",
     "AtlasDeviceMixin",
     "AtlasUploadMixin"
-  ]
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
 }

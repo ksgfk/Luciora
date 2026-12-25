@@ -3,6 +3,12 @@ package dev.luciora.client.material;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import dev.luciora.client.material.MaterialRules.Kind;
+import dev.luciora.diagnostics.SurfaceMaterial;
+import dev.luciora.diagnostics.SurfaceMaterial.Archetype;
+import dev.luciora.diagnostics.SurfaceMaterial.Translucency;
+import dev.luciora.diagnostics.SurfaceMaterial.Wind;
+
 import java.io.IOException;
 import java.io.StringReader;
 import java.nio.file.Files;
@@ -10,11 +16,6 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 
-import dev.luciora.client.material.MaterialRules.Kind;
-import dev.luciora.diagnostics.SurfaceMaterial;
-import dev.luciora.diagnostics.SurfaceMaterial.Archetype;
-import dev.luciora.diagnostics.SurfaceMaterial.Translucency;
-import dev.luciora.diagnostics.SurfaceMaterial.Wind;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.PackLocationInfo;
@@ -67,21 +68,20 @@ final class MaterialRulesTest {
         var base = new SurfaceMaterial(Archetype.METAL, Translucency.NONE, Wind.NONE, 0.4F, 0.9F, 0.65F, 0, 0, 0, 0, 0, 0);
         assertEquals(base, rules.resolve(Kind.BLOCKS, key, base));
         rules.read(new StringReader("""
-                [{"blocks":["sample:panel"], "roughness":0.3, "reflectance":0.7}]
-                """));
+            [{"blocks":["sample:panel"], "roughness":0.3, "reflectance":0.7}]
+            """));
         assertEquals(0.3F, rules.resolve(Kind.BLOCKS, key, base).roughness());
         rules.read(new StringReader("""
-                [{"blocks":["sample:panel"], "roughness":0.2, "wind_mode":"hanging", "wind_strength":2}]
-                """));
+            [{"blocks":["sample:panel"], "roughness":0.2, "wind_mode":"hanging", "wind_strength":2}]
+            """));
         assertEquals(0.2F, rules.resolve(Kind.BLOCKS, key, base).roughness());
         rules.read(new StringReader("""
-                [{"blocks":["sample:panel"], "roughness":0.1},
-                 {"entities":["sample:panel"], "archetype":"metal", "roughness":0.1, "metallic":0.9,
-                  "reflectance":0.7, "wind_mode":"hanging", "wind_strength":2}]
-                """));
+            [{"blocks":["sample:panel"], "roughness":0.1},
+             {"entities":["sample:panel"], "archetype":"metal", "roughness":0.1, "metallic":0.9,
+              "reflectance":0.7, "wind_mode":"hanging", "wind_strength":2}]
+            """));
         var merged = rules.resolve(Kind.BLOCKS, key, base);
-        assertEquals(new SurfaceMaterial(Archetype.METAL, Translucency.NONE, Wind.HANGING,
-                0.1F, 0.9F, 0.7F, 0, 0, 0, 0, 2, 0), merged);
+        assertEquals(new SurfaceMaterial(Archetype.METAL, Translucency.NONE, Wind.HANGING, 0.1F, 0.9F, 0.7F, 0, 0, 0, 0, 2, 0), merged);
         var pool = new MaterialTable.Pool();
         assertEquals(0, pool.intern(SurfaceMaterial.DEFAULT));
         assertEquals(1, pool.intern(merged));
@@ -93,16 +93,16 @@ final class MaterialRulesTest {
     void acceptsOnlyStringCommentsAndNeverTreatsThemAsParameters() {
         var rules = new MaterialRules();
         rules.read(new StringReader("""
-                [{"blocks":["stone"],"comment":"sound=stone","roughness":0.25}]
-                """));
+            [{"blocks":["stone"],"comment":"sound=stone","roughness":0.25}]
+            """));
         for (String value : List.of("null", "true", "1", "[]", "{}")) {
             assertThrows(IllegalArgumentException.class, () -> rules.read(new StringReader("""
-                    [{"blocks":["stone"],"roughness":0.5,"comment":%s}]
-                    """.formatted(value))));
+                [{"blocks":["stone"],"roughness":0.5,"comment":%s}]
+                """.formatted(value))));
         }
         assertThrows(IllegalArgumentException.class, () -> rules.read(new StringReader("""
-                [{"blocks":["stone"],"comment":"only a hint"}]
-                """)));
+            [{"blocks":["stone"],"comment":"only a hint"}]
+            """)));
         assertEquals(0.25F, rules.resolve(Kind.BLOCKS, Identifier.parse("stone"), SurfaceMaterial.DEFAULT).roughness());
     }
 
@@ -110,8 +110,8 @@ final class MaterialRulesTest {
     void invalidFileCannotPartiallyOverrideEarlierRules() {
         var rules = new MaterialRules();
         assertThrows(IllegalArgumentException.class, () -> rules.read(new StringReader("""
-                [{"items":["stone"],"roughness":0.1},{"fluids":["water"],"reactive_weight":1.1}]
-                """)));
+            [{"items":["stone"],"roughness":0.1},{"fluids":["water"],"reactive_weight":1.1}]
+            """)));
         assertEquals(SurfaceMaterial.DEFAULT, rules.resolve(Kind.ITEMS, Identifier.parse("stone"), SurfaceMaterial.DEFAULT));
     }
 

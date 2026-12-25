@@ -57,11 +57,10 @@ private:
 };
 
 radray::GpuTextureDescriptor DescribeSceneTexture(const luciora_gpu_texture_desc& desc);
-radray::gpu::TextureFormat SamplingFormat(radray::gpu::TextureFormat format, bool srgb) noexcept;
 radray::gpu::TextureView* GetSamplingView(radray::RDGPrepareContext& ctx, const luciora_gpu_texture& texture, radray::RDGTextureHandle handle,
-                                          const luciora_gpu_texture_sampling& sampling, bool arrayView = false, bool srgb = false);
+                                          const luciora_gpu_texture_sampling& sampling, bool arrayView = false);
 radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::GpuTexture& owner, const luciora_gpu_texture_sampling& sampling,
-                                          bool arrayView = false, bool srgb = false);
+                                          bool arrayView = false);
 radray::gpu::Sampler* GetTextureSampler(radray::gpu::Device& device, uint32_t bits, const luciora_gpu_texture_sampling& sampling);
 
 struct PendingTextureUpload {

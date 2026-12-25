@@ -8,7 +8,9 @@ import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.CardinalLighting;
 
-/** A section pins its table even if a resource reload starts on the render thread. */
+/**
+ * A section pins its table even if a resource reload starts on the render thread.
+ */
 public final class TerrainMaterials implements AutoCloseable {
     private static final ThreadLocal<TerrainMaterials> CURRENT = new ThreadLocal<>();
     private final TerrainMaterials previous;
@@ -68,15 +70,12 @@ public final class TerrainMaterials implements AutoCloseable {
         if (scope == null) {
             return FaceBuckets.initialize(pointer);
         }
-        return scope.face(pointer, brightness, quad.direction(),
-                quad.materialInfo() == null ? null : quad.materialInfo().shadeDirectionOverride(),
-                scope.pbr == null ? 0 : scope.pbr.flags(quad));
+        return scope.face(pointer, brightness, quad.direction(), quad.materialInfo() == null ? null : quad.materialInfo().shadeDirectionOverride(), scope.pbr == null ? 0 : scope.pbr.flags(quad));
     }
 
     public static long face(long pointer, int brightness, QuadView quad) {
         TerrainMaterials scope = current();
-        return scope == null ? FaceBuckets.initialize(pointer) : scope.face(pointer, brightness,
-                quad.lightFace(), quad.shadeDirectionOverride(), scope.pbr == null ? 0 : scope.pbr.flags(quad));
+        return scope == null ? FaceBuckets.initialize(pointer) : scope.face(pointer, brightness, quad.lightFace(), quad.shadeDirectionOverride(), scope.pbr == null ? 0 : scope.pbr.flags(quad));
     }
 
     long face(long pointer, int brightness, Direction direction, Direction override, int flags) {

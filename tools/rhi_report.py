@@ -28,7 +28,9 @@ def flight_trace(session):
     trace = session / 'windows.csv'
     if not trace.exists():
         return
-    window = next(item for item in samples(trace) if item['phase'] == 'flight')
+    window = next((item for item in samples(trace) if item['phase'] == 'flight'), None)
+    if window is None:
+        return
     start, end = int(window['startMs']), int(window['endMs'])
     buckets = defaultdict(list)
     for item in samples(session / 'memory.csv'):
@@ -69,17 +71,29 @@ def reduce_runs(folders):
     for folder in folders:
         for verified in sorted(folder.glob('*/verified.json')):
             session = verified.parent
-            identity = read_json(session / 'identity.json')
+            identity_path = session / 'identity.json'
+            if not identity_path.is_file():
+                continue
+            identity = read_json(identity_path)
             stats = read_json(verified)
-            source = identity['config']['source']
+            config = identity.get('config')
+            if not isinstance(config, dict) or 'source' not in config or 'mode' not in identity:
+                continue
+            source = config['source']
+            depth = identity.get('depth', 0)
+            profiled = identity.get('profiler', False)
+            build_id = identity.get('rhiBuildId', '')
             for phase in ('steady', 'flight'):
+                if phase not in stats:
+                    continue
                 sample = stats[phase]
-                depth = identity['depth']
-                group = (source, identity['mode'], phase, identity['profiler'], identity.get('rhiBuildId', ''))
+                group = (source, identity['mode'], phase, profiled, build_id)
                 row = dict(session=folder.name + '/' + session.name, source=source, mode=identity['mode'],
-                           window=phase, depth=depth, profiled=group[3], buildId=group[4],
+                           window=phase, depth=depth, profiled=profiled, buildId=build_id,
                            luisaCommit=identity.get('luisaCommit', ''), **sample, **coverage(sample))
                 if depth:
+                    if not all(k in sample for k in ('depthPlanNsMean', 'depthRecordNsMean', 'depthGpuNsMean', 'depthCallsMean')):
+                        raise ValueError(f'Missing depth measurement in {session}')
                     row['depthCpuUs'] = (sample['depthPlanNsMean'] + sample['depthRecordNsMean']) / 1000
                     row['depthGpuUs'] = sample['depthGpuNsMean'] / 1000
                     if min(row['depthCpuUs'], row['depthGpuUs'], row['depthCallsMean']) <= 0:

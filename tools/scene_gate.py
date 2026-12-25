@@ -72,7 +72,7 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
         raise RuntimeError(f'Missing Sodium indirect commands in {log}')
     if gpu and not conflict:
         linear = 'World canvas 0A linear' in text
-        if spec['pipeline'] == 'vanilla':
+        if spec['pipeline'] in ('vanilla', 'passthrough'):
             if linear or 'canvas=LDR passthrough' not in text:
                 raise RuntimeError(f'Expected direct LDR: {log}')
         elif oit:
@@ -98,13 +98,29 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
             shutil.copyfile(path, directory / path.name)
 
 
+def classes_digest(spec, source):
+    digest = hashlib.sha256()
+    for group in ('luciora', 'lucioraHarness', 'sodium'):
+        if group == 'sodium' and source == 'vanilla':
+            continue
+        for path in spec['mods'].get(group, ()):
+            entry = Path(path)
+            if entry.is_file():
+                digest.update(entry.read_bytes())
+            else:
+                for binary in sorted(entry.rglob('*')):
+                    if binary.is_file():
+                        digest.update(binary.read_bytes())
+    return digest.hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--spec', type=Path, default=ROOT / 'build/native/launch-spec.json')
     parser.add_argument('--name', required=True)
     parser.add_argument('--fixture', default='scene')
     parser.add_argument('--backend', default='mojang', choices=['mojang', 'd3d12', 'vulkan'])
-    parser.add_argument('--pipeline', choices=('vanilla', 'modern'), default='vanilla')
+    parser.add_argument('--pipeline', choices=('vanilla', 'modern', 'passthrough'), default='vanilla')
     library = parser.add_mutually_exclusive_group()
     library.add_argument('--stage', type=Path)
     library.add_argument('--package', type=Path, help='Test a platform JAR in a new --fixture, using config/luciora.json')
@@ -153,13 +169,7 @@ def main():
         parser.error('Expected a dedicated scene probe directory')
     GAME.mkdir(exist_ok=not opts.package, parents=True)
     stage = opts.stage.resolve() if opts.stage else None
-    digest = hashlib.sha256()
-    for group in ('luciora', 'lucioraHarness'):
-        for path in spec['mods'][group]:
-            for binary in sorted(Path(path).rglob('*')):
-                if binary.is_file():
-                    digest.update(binary.read_bytes())
-    identity = dict(classes=digest.hexdigest(), pipeline=opts.pipeline, fixture=str(GAME), backend=opts.backend, managed=opts.managed,
+    identity = dict(classes=classes_digest(spec, opts.source), pipeline=opts.pipeline, fixture=str(GAME), backend=opts.backend, managed=opts.managed,
                     scene=str(scene) if scene else 'packaged',
                     rhi=read_json(stage / 'native-manifest.json')['buildId'] if stage else None)
     if stage:

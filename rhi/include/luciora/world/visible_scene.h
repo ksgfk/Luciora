@@ -33,8 +33,8 @@ luciora_world_view_desc DepthView(luciora_world_view_desc view, uint32_t quarter
 
 // Store adjacent bounds together so each plane can test a block with unit-stride loads.
 struct FrustumBlock {
-    static constexpr size_t Width = 16;
-    float Min[3][Width], Max[3][Width];
+    static constexpr size_t kWidth = 16;
+    float Min[3][kWidth], Max[3][kWidth];
 };
 
 struct Frustum {

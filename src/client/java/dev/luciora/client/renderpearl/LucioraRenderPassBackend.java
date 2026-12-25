@@ -127,8 +127,7 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
 
     @Override
     public void enableScissor(int x, int y, int width, int height) {
-        if (width <= 0 || height <= 0 || x < areaX || y < areaY || (long)x + width > (long)areaX + areaW ||
-            (long)y + height > (long)areaY + areaH)
+        if (width <= 0 || height <= 0 || x < areaX || y < areaY || (long)x + width > (long)areaX + areaW || (long)y + height > (long)areaY + areaH)
             throw new IllegalArgumentException("Invalid scissor");
         scissorX = x;
         scissorY = y;
@@ -185,7 +184,8 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         entry.set(JAVA_LONG, at + 40, 0);
     }
     private void writeSlice(MemorySegment entry, long at, int kind, int slot, GpuBufferSlice slice, int format, int usage) {
-        if (kind == 3) tape.uniform(slice, entry, at);
+        if (kind == 3)
+            tape.uniform(slice, entry, at);
         writeBuffer(entry, at, kind, slot, slice.buffer(), slice.offset(), slice.length(), format, usage);
     }
     private void writeUniforms(MemorySegment entry, long at, List<LucioraPrograms.Route> routes, int[] map) {
@@ -196,17 +196,16 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
                 throw new IllegalStateException("Unbound shader resource " + i);
             switch (route.type()) {
                 case UNIFORM_BUFFER -> writeSlice(entry, at, 3, route.binding(), (GpuBufferSlice)value, 0, GpuBuffer.USAGE_UNIFORM);
-                case TEXEL_BUFFER -> writeSlice(entry, at, 4, route.binding(), (GpuBufferSlice)value,
-                                                route.formatIndex(), GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER);
+                case TEXEL_BUFFER -> writeSlice(entry, at, 4, route.binding(), (GpuBufferSlice)value, route.formatIndex(), GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER);
                 case INPUT_ATTACHMENT -> {
                     var view = (GpuTextureView)value;
                     int slot = descriptor.layout().subpass(subpass).inputAttachments().getByte(route.inputAttachment());
                     if (view.isClosed() || slot < 0 || view.texture() != descriptor.attachments().get(slot).textureView().texture())
                         throw new IllegalArgumentException("Invalid input attachment");
-                        if (!(view.texture() instanceof NativeTexture image))
-                            throw new IllegalArgumentException("Invalid input texture");
-                        tape.validateTexture(image);
-                        tape.retain(image);
+                    if (!(view.texture() instanceof NativeTexture image))
+                        throw new IllegalArgumentException("Invalid input texture");
+                    tape.validateTexture(image);
+                    tape.retain(image);
                     binding(entry, at, 0, 6, route.binding(), route.inputAttachment(), 0, 0);
                     entry.set(JAVA_INT, at + 32, view.baseMipLevel());
                     entry.set(JAVA_INT, at + 36, view.mipLevels());
@@ -217,12 +216,8 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
                     var pair = (TextureViewAndSampler)value;
                     var view = pair.view();
                     var sampler = pair.sampler();
-                    if (view.isClosed() || sampler.isClosed() || !(view.texture() instanceof NativeTexture image) ||
-                        ((route.dimension() & 2) != 0) != ((image.flags() & NativeTexture.CUBE) != 0) ||
-                        (route.dimension() & 1) == 0 && image.arrayLayers() != (route.dimension() == 2 ? 6 : 1))
-                        throw new IllegalArgumentException("Invalid sampled texture " + view.texture().getLabel() +
-                            " format=" + view.texture().getFormat() + " layers=" + view.texture().getDepthOrLayers() +
-                            " closed=" + view.isClosed() + " samplerClosed=" + sampler.isClosed() + " route=" + route);
+                    if (view.isClosed() || sampler.isClosed() || !(view.texture() instanceof NativeTexture image) || ((route.dimension() & 2) != 0) != ((image.flags() & NativeTexture.CUBE) != 0) || (route.dimension() & 1) == 0 && image.arrayLayers() != (route.dimension() == 2 ? 6 : 1))
+                        throw new IllegalArgumentException("Invalid sampled texture " + view.texture().getLabel() + " format=" + view.texture().getFormat() + " layers=" + view.texture().getDepthOrLayers() + " closed=" + view.isClosed() + " samplerClosed=" + sampler.isClosed() + " route=" + route);
                     tape.validateTexture(image);
                     tape.retain(image);
                     int flags = LucioraSampler.flags(sampler);
@@ -266,8 +261,7 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         }
         long checkpoint = tape.drawCheckpoint();
         try {
-            if (WorldScene.MANAGED && kind == 1 && instances == 1 && first == 0 && firstInstance == 0
-                    && pipeline.instancedHandle != 0 && recordInstances(count, baseVertex)) {
+            if (WorldScene.MANAGED && kind == 1 && instances == 1 && first == 0 && firstInstance == 0 && pipeline.instancedHandle != 0 && recordInstances(count, baseVertex)) {
                 return;
             }
             if (kind == 1 && (vertexMask & pipeline.vertexMask & 1) != 0) {
@@ -310,8 +304,7 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
             }
             var routes = pipeline.instancedRoutes;
             int meshIndices = rigid ? WorldScene.meshIndices(id) : 6;
-            var entry = tape.beginDraw(pipeline, true, 1, meshIndices, Math.toIntExact((end - at) / stride), 0, 0, 0,
-                    scissorX, scissorY, scissorW, scissorH, 3 + routes.size(), push, pushLength, null);
+            var entry = tape.beginDraw(pipeline, true, 1, meshIndices, Math.toIntExact((end - at) / stride), 0, 0, 0, scissorX, scissorY, scissorW, scissorH, 3 + routes.size(), push, pushLength, null);
             binding(entry, 0, rigid ? id + 16 : 1, 8, 0, 0, 0, 0);
             binding(entry, 48, 0, 9, 1, 0, upload + at, end - at);
             writeBuffer(entry, 96, 1, 0, indexBuffer, 0, indexBuffer.size(), indexType.bytes, GpuBuffer.USAGE_INDEX);
@@ -321,8 +314,7 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         return true;
     }
 
-    private void recordDraw(LucioraPipeline selected, int kind, int count, int instances, int first, int baseVertex,
-                            int firstInstance, GpuBufferSlice indirect, boolean indexed) {
+    private void recordDraw(LucioraPipeline selected, int kind, int count, int instances, int first, int baseVertex, int firstInstance, GpuBufferSlice indirect, boolean indexed) {
         // A new subpass can reuse a vertex binding but fullscreen pipelines must not see it.
         int active = vertexMask & selected.vertexMask;
         int bindings = Integer.bitCount(active) + (indexed ? 1 : 0) + (indirect != null ? 1 : 0) + selected.routes.size();

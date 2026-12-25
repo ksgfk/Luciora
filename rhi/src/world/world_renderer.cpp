@@ -278,7 +278,7 @@ bool WorldRenderer::Terrain(std::pmr::memory_resource& memory, const WorldDraw& 
     wire::Draw draw{};
     if (!wire::ReadRasterHeader(bytes, draw) || draw.Kind != 3 || !draw.Count) return false;
     auto& pass = FrameArray<ManagedTerrain>(memory, 1).front();
-    pass._params.ExtendedColor = (mark.Layer & 4u) != 0;
+    pass._vertexParams.ExtendedColor = (mark.Layer & 4u) != 0;
     pass._area = area;
     pass._targets = &targets;
     const std::array routes{mark.Sky, mark.Clouds, mark.CloudsDepth, mark.Water};
@@ -301,7 +301,7 @@ bool WorldRenderer::Terrain(std::pmr::memory_resource& memory, const WorldDraw& 
     for (size_t j = 0; j < routes.size(); ++j) {
         if (routes[j] == UINT32_MAX) continue;
         if (!pass._background[j].Texture) return false;
-        pass._params.Features |= 1u << j;
+        pass._pixelParams.Features |= 1u << j;
     }
     if ((mark.Clouds == UINT32_MAX) != (mark.CloudsDepth == UINT32_MAX) ||
         (mark.Clouds != UINT32_MAX && mark.Sky == UINT32_MAX)) return false;
@@ -340,19 +340,19 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
     _layer = layer;
     const auto start = Clock::now();
     const auto& view = world._view;
-    std::copy_n(view.projection, 16, _params.Projection);
-    std::copy_n(view.view_rotation, 16, _params.Rotation);
-    std::copy_n(view.camera_block, 3, _params.Camera);
-    std::copy_n(view.camera_fraction, 3, _params.Fraction);
-    std::copy_n(view.fog_color, 4, _params.Color);
-    std::copy_n(view.fog_distances, 4, _params.Fog);
+    std::copy_n(view.projection, 16, _vertexParams.Projection);
+    std::copy_n(view.view_rotation, 16, _vertexParams.Rotation);
+    std::copy_n(view.camera_block, 3, _vertexParams.Camera);
+    std::copy_n(view.camera_fraction, 3, _vertexParams.Fraction);
+    std::copy_n(view.fog_color, 4, _pixelParams.Color);
+    std::copy_n(view.fog_distances, 4, _pixelParams.Fog);
     _cutout = layer == LUCIORA_CUTOUT;
     _translucent = layer == LUCIORA_TRANSLUCENT;
-    _params.Cutoff = _translucent ? 0.1f : _cutout ? 0.5f
-                                                   : 0.0f;
-    _params.UseRgss = world._rgss;
-    _params.Pixel[0] = 1.0f / float(_atlas.Texture->Desc.Width);
-    _params.Pixel[1] = 1.0f / float(_atlas.Texture->Desc.Height);
+    _pixelParams.Cutoff = _translucent ? 0.1f : _cutout ? 0.5f
+                                                        : 0.0f;
+    _pixelParams.UseRgss = world._rgss;
+    _pixelParams.Pixel[0] = 1.0f / float(_atlas.Texture->Desc.Width);
+    _pixelParams.Pixel[1] = 1.0f / float(_atlas.Texture->Desc.Height);
 
     struct Entry {
         const VisibleLayer* Item;
@@ -411,7 +411,7 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
     auto sorted = Scratch<Entry>(memory, n);
     if (!_translucent && world._views) {
         _ranges = Scratch<Range>(memory, n);
-        _bounds = Scratch<FrustumBlock>(memory, (n + FrustumBlock::Width - 1) / FrustumBlock::Width);
+        _bounds = Scratch<FrustumBlock>(memory, (n + FrustumBlock::kWidth - 1) / FrustumBlock::kWidth);
         _bounds.back() = {};
     }
     // Pack one indirect stream per page in the order supplied by the main view.
@@ -435,8 +435,8 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
             const auto length = VisibleScene::Emit(*item, count, temp);
             if (count + length > capacity || (_translucent && length != 1)) return false;
             if (!_ranges.empty()) {
-                auto& block = _bounds[row / FrustumBlock::Width];
-                const auto lane = row % FrustumBlock::Width;
+                auto& block = _bounds[row / FrustumBlock::kWidth];
+                const auto lane = row % FrustumBlock::kWidth;
                 auto& range = _ranges[row++];
                 range.First = count;
                 range.Count = uint32_t(length);
@@ -466,11 +466,12 @@ void ManagedTerrain::Cull(std::pmr::memory_resource& memory, const ManagedTerrai
     RADRAY_PROFILE_SCOPE_N("Luciora.WorldRenderer.DepthCull");
     const auto start = Clock::now();
     _world = source._world;
-    _params = source._params;
+    _vertexParams = source._vertexParams;
+    _pixelParams = source._pixelParams;
     _depth = true;
     _batches = FrameArray<Batch>(memory, source._batches.size());
     const auto view = DepthView(_world->_view, rotation);
-    std::copy_n(view.view_rotation, 16, _params.Rotation);
+    std::copy_n(view.view_rotation, 16, _vertexParams.Rotation);
     auto outside = Scratch<uint32_t>(memory, source._ranges.size());
     Frustum::From(view).Cull(source._bounds, outside);
     auto args = Scratch<TerrainArgument>(memory, source._args.size());
@@ -532,14 +533,16 @@ bool ManagedTerrain::Upload(radray::RDGBuilder& graph) {
     if (depthOnly) {
         auto program = _world->_luisa->Acquire(compiler::TerrainDepthShaderDesc());
         if (!program) return false;
-        _globals = AllocateLuisaGlobalBuffer(graph, *program.Object(), batchCount);
+        _program = program.Object();
+        _globals = AllocateLuisaGlobalBuffer(graph, *_program, batchCount);
     } else {
         const bool hdr = _targets && _targets->Formats.size() == 2u;
         const auto desc = SelectTerrainForwardDesc(
             _translucent, _cutout, hdr, EncodeAtlasFilterMode(_atlas.Binding));
         auto program = _world->_luisa->Acquire(desc);
         if (!program) return false;
-        _globals = AllocateLuisaGlobalBuffer(graph, *program.Object(), batchCount);
+        _program = program.Object();
+        _globals = AllocateLuisaGlobalBuffer(graph, *_program, batchCount);
     }
     _arguments = graph.CreateDynamicBuffer({.MaxSize = _args.size_bytes(), .Usage = radray::gpu::BufferUse::Indirect},
                                            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_args)));
@@ -659,37 +662,23 @@ bool ManagedTerrain::Depth(radray::RDGBuilder& graph, uint32_t view) {
     return true;
 }
 
-void ManagedTerrain::SetTargetFormats(const RasterPassTargets& targets, radray::Rect area) noexcept {
-    _targets = &targets;
-    _area = area;
-}
-
-const ManagedTerrain::Parameters& ManagedTerrain::GetParameters() const noexcept { return _params; }
-radray::RDGBufferHandle ManagedTerrain::InstancesBuffer() const noexcept { return _instances; }
-radray::RDGBufferHandle ManagedTerrain::SharedQuadIndices() const noexcept { return _world ? _world->_indices : radray::RDGBufferHandle{}; }
-radray::RDGBufferHandle ManagedTerrain::IndirectBuffer() const noexcept { return _arguments; }
-const ManagedTerrain::Image& ManagedTerrain::Atlas() const noexcept { return _atlas; }
-const ManagedTerrain::Image& ManagedTerrain::Lightmap() const noexcept { return _light; }
-const ManagedTerrain::Image& ManagedTerrain::Background(size_t index) const noexcept { return _background[index]; }
-std::span<const ManagedTerrain::Batch> ManagedTerrain::Batches() const noexcept { return _batches; }
-bool ManagedTerrain::IsCutout() const noexcept { return _cutout; }
 bool ManagedTerrain::IsTranslucent() const noexcept { return _translucent; }
-uint32_t ManagedTerrain::Layer() const noexcept { return _layer; }
 
 bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) noexcept {
     return PrepareInto(ctx, *_targets, depth, _prepared);
 }
 
+template <class BindPageFn>
 bool ManagedTerrain::PrepareCustom(
     radray::RDGPrepareContext& ctx,
     radray::gpu::GraphicsPipelineState* pso,
     radray::gpu::ShaderParameterSet* samplerSet,
     bool hasPushConstants,
     std::array<uint32_t, 4> pushConstants,
-    const BindPageFn& bindPage,
+    BindPageFn&& bindPage,
     PreparedTerrainDraw& out) const noexcept try {
     out = {};
-    if (!pso || !bindPage) return false;
+    if (!pso) return false;
     out.Pso = pso;
     out.SamplerSet = samplerSet;
     out.HasPushConstants = hasPushConstants;
@@ -761,7 +750,7 @@ bool ManagedTerrain::PrepareInto(
     }
 
     if (depthOnly) {
-        auto program = luisa.Acquire(compiler::TerrainDepthShaderDesc());
+        LuisaRasterProgram<compiler::TerrainDepthSignature> program{_program};
         if (!program) return false;
         auto* pso = program.Graphics(key);
         if (!pso) {
@@ -774,7 +763,7 @@ bool ManagedTerrain::PrepareInto(
             ctx, pso, samplerSet, hasPush, {0u, 0u, 0u, 0u},
             [&](size_t pageIndex, radray::RDGBufferHandle heapBuffer) -> radray::gpu::ShaderParameterSet* {
                 LuisaPreparedBinding prepared{};
-                const auto args = BindLuisaArgs(program, _params, LuisaBufferInput{.Buffer = heapBuffer});
+                const auto args = BindLuisaArgs(program, _vertexParams, LuisaBufferInput{.Buffer = heapBuffer});
                 if (!PrepareLuisaBinding(ctx, args, _globals, static_cast<uint32_t>(pageIndex), prepared)) {
                     return nullptr;
                 }
@@ -785,7 +774,7 @@ bool ManagedTerrain::PrepareInto(
 
     const auto desc = SelectTerrainForwardDesc(
         _translucent, _cutout, hdr, EncodeAtlasFilterMode(_atlas.Binding));
-    auto program = luisa.Acquire(desc);
+    LuisaRasterProgram<compiler::TerrainForwardSignature> program{_program};
     if (!program) return false;
     auto* pso = program.Graphics(key);
     if (!pso) {
@@ -813,23 +802,23 @@ bool ManagedTerrain::PrepareInto(
     if (program.Artifact().HasSamplerHeap && !samplerSet) return false;
     const bool hasPush = program.Artifact().PushConstantBytes > 0u;
 
-    const LuisaTextureInput lightInput{.Texture = _light.Handle, .MaxAnisotropy = 1u, .ExplicitView = lightView};
-    const LuisaTextureInput atlasInput{.Texture = _atlas.Handle, .MaxAnisotropy = atlasAniso, .ExplicitView = atlasView};
+    const LuisaTextureInput lightInput{.Texture = _light.Handle, .MaxAnisotropy = 1u, .ExplicitReadView = lightView};
+    const LuisaTextureInput atlasInput{.Texture = _atlas.Handle, .MaxAnisotropy = atlasAniso, .ExplicitReadView = atlasView};
     const auto bgHandle = [&](size_t index) noexcept {
         return _background[index].Texture ? _background[index].Handle : _atlas.Handle;
     };
-    const LuisaTextureInput skyInput{.Texture = bgHandle(0), .MaxAnisotropy = 1u, .ExplicitView = bgViews[0]};
-    const LuisaTextureInput cloudsInput{.Texture = bgHandle(1), .MaxAnisotropy = 1u, .ExplicitView = bgViews[1]};
-    const LuisaTextureInput cloudsDepthInput{.Texture = bgHandle(2), .MaxAnisotropy = 1u, .ExplicitView = bgViews[2]};
-    const LuisaTextureInput waterInput{.Texture = bgHandle(3), .MaxAnisotropy = 1u, .ExplicitView = bgViews[3]};
+    const LuisaTextureInput skyInput{.Texture = bgHandle(0), .MaxAnisotropy = 1u, .ExplicitReadView = bgViews[0]};
+    const LuisaTextureInput cloudsInput{.Texture = bgHandle(1), .MaxAnisotropy = 1u, .ExplicitReadView = bgViews[1]};
+    const LuisaTextureInput cloudsDepthInput{.Texture = bgHandle(2), .MaxAnisotropy = 1u, .ExplicitReadView = bgViews[2]};
+    const LuisaTextureInput waterInput{.Texture = bgHandle(3), .MaxAnisotropy = 1u, .ExplicitReadView = bgViews[3]};
 
     return PrepareCustom(
         ctx, pso, samplerSet, hasPush, {0u, 0u, 0u, 0u},
         [&](size_t pageIndex, radray::RDGBufferHandle heapBuffer) -> radray::gpu::ShaderParameterSet* {
             LuisaPreparedBinding prepared{};
             const auto args = BindLuisaArgs(
-                program, _params, LuisaBufferInput{.Buffer = heapBuffer}, lightInput,
-                _params, atlasInput, skyInput, cloudsInput, cloudsDepthInput, waterInput);
+                program, _vertexParams, LuisaBufferInput{.Buffer = heapBuffer}, lightInput,
+                _pixelParams, atlasInput, skyInput, cloudsInput, cloudsDepthInput, waterInput);
             if (!PrepareLuisaBinding(ctx, args, _globals, static_cast<uint32_t>(pageIndex), prepared)) {
                 return nullptr;
             }

@@ -1,12 +1,14 @@
 package dev.luciora.client.mixin.backend;
 
-import dev.luciora.client.config.LucioraConfig;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.renderpearl.api.device.GpuBackend;
-import dev.luciora.client.rhi.NativeEnvironment;
-import java.util.Locale;
+import dev.luciora.client.config.LucioraConfig;
 import dev.luciora.client.renderpearl.LucioraGpuBackend;
+import dev.luciora.client.rhi.NativeEnvironment;
+
+import java.util.Locale;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.PreferredGraphicsApi;
 import org.spongepowered.asm.mixin.Mixin;
@@ -21,6 +23,6 @@ abstract class LucioraBackendMixin {
             return original.call(preference);
         }
         var backend = NativeEnvironment.Backend.valueOf(selected.toUpperCase(Locale.ROOT));
-        return new GpuBackend[] {new LucioraGpuBackend(backend)};
+        return new GpuBackend[]{new LucioraGpuBackend(backend)};
     }
 }

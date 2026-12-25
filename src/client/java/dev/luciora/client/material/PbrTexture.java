@@ -1,19 +1,22 @@
 package dev.luciora.client.material;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.util.ArrayList;
-import java.util.List;
-
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.luciora.client.SceneResources;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
+
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import org.lwjgl.system.MemoryUtil;
 
-/** Render-thread owner of one optional companion and its reusable upload buffer. */
+/**
+ * Render-thread owner of one optional companion and its reusable upload buffer.
+ */
 final class PbrTexture implements AutoCloseable {
     private record Region(int x, int y, int width, int height, int padding, PbrSprite sprite) {
     }
@@ -23,9 +26,7 @@ final class PbrTexture implements AutoCloseable {
     private ByteBuffer staging;
 
     PbrTexture(PbrMap map, GpuTexture block) {
-        texture = RenderSystem.getDevice().createTexture("Luciora " + map,
-                GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM,
-                block.getWidth(0), block.getHeight(0), 1, block.getMipLevels());
+        texture = RenderSystem.getDevice().createTexture("Luciora " + map, GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, block.getWidth(0), block.getHeight(0), 1, block.getMipLevels());
         try {
             clear(map.fill);
         } catch (RuntimeException | Error failure) {

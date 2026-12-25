@@ -14,8 +14,7 @@ import jdk.jfr.StackTrace;
 public final class ClientFrameEvent extends Event {
     private static final EventType TYPE = EventType.getEventType(ClientFrameEvent.class);
 
-    @Label("World loaded")
-    public boolean worldLoaded;
+    @Label("World loaded") public boolean worldLoaded;
 
     public static ClientFrameEvent start(boolean worldLoaded) {
         if (!TYPE.isEnabled()) {

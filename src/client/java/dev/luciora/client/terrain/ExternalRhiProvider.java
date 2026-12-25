@@ -4,7 +4,9 @@ import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
 import net.minecraft.client.renderer.LevelRenderer;
 
-/** Geometry and visibility stay with their owner. RenderPearl records the original batches. */
+/**
+ * Geometry and visibility stay with their owner. RenderPearl records the original batches.
+ */
 public final class ExternalRhiProvider implements TerrainSource {
     @Override
     public TerrainUploadPhase uploadPhase() {

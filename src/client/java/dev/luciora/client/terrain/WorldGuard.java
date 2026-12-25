@@ -1,14 +1,16 @@
 package dev.luciora.client.terrain;
 
+import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
+
 import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.function.Consumer;
 
-import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
-
-/** The render thread publishes the read set under the dispatcher lock. Workers may free allocations. */
+/**
+ * The render thread publishes the read set under the dispatcher lock. Workers may free allocations.
+ */
 public final class WorldGuard {
-    private enum Phase { IDLE, AWAITING_UPLOAD, PRE_WORLD, WORLD, AFTER_WORLD, UPLOADED }
+    private enum Phase {IDLE, AWAITING_UPLOAD, PRE_WORLD, WORLD, AFTER_WORLD, UPLOADED}
 
     private final Consumer<String> diagnostic;
     private final IdentityHashMap<Object, Ranges> reads = new IdentityHashMap<>();
@@ -122,7 +124,9 @@ public final class WorldGuard {
         }
     }
 
-    /** Synchronous compilation can force multiple uploads after the frame graph. */
+    /**
+     * Synchronous compilation can force multiple uploads after the frame graph.
+     */
     public synchronized boolean upload(TerrainUploadPhase uploadPhase) {
         if (phase == Phase.IDLE) {
             return false;

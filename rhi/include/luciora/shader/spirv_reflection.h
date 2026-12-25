@@ -1,4 +1,5 @@
 #pragma once
+#include <luciora/platform.h>
 #include <array>
 #include <cstdint>
 #include <cstddef>
@@ -29,15 +30,14 @@ struct Binding {
     uint32_t Set{}, Slot{}, Count{1}, Bytes{};
     std::optional<uint32_t> Attachment{};
     ImageShape Shape{};
-    bool Comparison{}, Writable{}, UnsignedImage{};
+    bool Comparison{}, Writable{};
     Scalar Component{Scalar::Float};
-    uint32_t ElementStride{};
 };
 struct Vertex {
     uint32_t Location{}, Width{};
     Scalar Component{};
 };
-struct Reflection {
+struct Reflection {  // NOLINT(bugprone-exception-escape): MSVC std::map move ctor allocates a sentinel node.
     std::string Entry;
     bool Pixel{};
     std::map<uint32_t, Binding> Bindings;
@@ -52,7 +52,7 @@ struct Instruction {
     uint32_t operator[](size_t index) const;
 };
 // Instruction operands borrow the validated input until emission finishes.
-class Module {
+class Module {  // NOLINT(bugprone-exception-escape): MSVC std::map move ctor allocates a sentinel node.
 public:
     static Module Create(Words words);
     const Instruction& Def(uint32_t id) const;
@@ -70,6 +70,6 @@ private:
     std::vector<Instruction> _defs;
     std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t> _decorations;
 };
-std::optional<Reflection> ReflectSpirv(Words words);
-bool ValidateSpirv(Words words);
+LUCIORA_LUISA_ADAPTER_API std::optional<Reflection> ReflectSpirv(Words words);
+LUCIORA_LUISA_ADAPTER_API bool ValidateSpirv(Words words);
 }  // namespace luciora::compiler

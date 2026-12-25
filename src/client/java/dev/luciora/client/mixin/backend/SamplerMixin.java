@@ -9,7 +9,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(targets = {"com.mojang.renderpearl.backend.opengl.GlSampler", "com.mojang.renderpearl.backend.vulkan.VulkanGpuSampler"})
 abstract class SamplerMixin implements SceneResources.Sampler {
-    @Unique private long luciora$samplerId;
+    @Unique
+    private long luciora$samplerId;
 
     @Override
     public long luciora$samplerId() {

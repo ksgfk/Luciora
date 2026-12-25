@@ -15,10 +15,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(BlockModelLighter.class)
 abstract class BlockModelLighterMixin {
     // At this point all four channels are remapped and quantized, before any directional scaling.
-    @Inject(method = "prepareQuadAmbientOcclusion", at = @At(value = "INVOKE",
-            target = "Lcom/mojang/blaze3d/vertex/QuadInstance;scaleBrightness(F)V"))
-    private void luciora$smooth(BlockAndTintGetter level, BlockState state, BlockPos pos, BakedQuad quad,
-                                QuadInstance instance, CallbackInfo ci) {
+    @Inject(method = "prepareQuadAmbientOcclusion", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/QuadInstance;scaleBrightness(F)V"))
+    private void luciora$smooth(BlockAndTintGetter level, BlockState state, BlockPos pos, BakedQuad quad, QuadInstance instance, CallbackInfo ci) {
         TerrainMaterials.smooth(instance);
     }
 

@@ -1,5 +1,6 @@
 #include <luciora/pipeline/luisa_pass.h>
 
+#include <luciora/abi/exception.h>
 #include <luciora/graph/frame_upload.h>
 
 #include <radray/logger.h>
@@ -9,14 +10,6 @@
 
 namespace luciora {
 namespace {
-
-struct SpirvBufferMetadata {
-    uint64_t DescriptorBiasBytes{0};
-    uint64_t LogicalSizeBytes{0};
-    uint64_t DeviceAddress{0};
-    uint64_t TypedDescriptorIndex{0};
-};
-static_assert(sizeof(SpirvBufferMetadata) == 32u);
 
 radray::gpu::SubresourceRange NormalizedTextureRange(const radray::gpu::SubresourceRange& range) noexcept {
     if (range.ArrayLayerCount == 0u || range.MipLevelCount == 0u) {
@@ -214,14 +207,18 @@ bool PrepareLuisaBinding(
 
         if (param.Kind == compiler::LuisaParamKind::Image2D ||
             param.Kind == compiler::LuisaParamKind::RWImage2D) {
-            // Require a valid RDG texture handle even with ExplicitView so barrier declarations stay paired with bindings.
+            // Require a valid RDG texture handle even with ExplicitReadView so barrier declarations stay paired with bindings.
             if (!slot.Texture.Texture.IsValid()) {
                 RADRAY_ERR_LOG("Luisa texture binding {} is missing its RDG texture handle", i);
                 return false;
             }
+            if (slot.Texture.ExplicitReadView && !param.CanUseExplicitReadView()) {
+                RADRAY_ERR_LOG("Luisa texture binding {} rejects ExplicitReadView on writable RWImage2D", i);
+                return false;
+            }
             maxAnisotropy = std::max(maxAnisotropy, std::max(1u, slot.Texture.MaxAnisotropy));
             if (param.ReadBindingId != compiler::kLuisaInvalidIndex) {
-                radray::gpu::TextureView* view = slot.Texture.ExplicitView;
+                radray::gpu::TextureView* view = slot.Texture.ExplicitReadView;
                 if (!view) {
                     auto viewDesc = slot.Texture.View;
                     viewDesc.Range = NormalizedTextureRange(viewDesc.Range);
@@ -232,19 +229,16 @@ bool PrepareLuisaBinding(
                 group0.push_back({param.ReadBindingId, 0u, view});
             }
             if (param.WriteBindingId != compiler::kLuisaInvalidIndex) {
-                radray::gpu::TextureView* view = slot.Texture.ExplicitView;
-                if (!view) {
-                    auto viewDesc = slot.Texture.View;
-                    viewDesc.Range = NormalizedTextureRange(viewDesc.Range);
-                    viewDesc.Usage = radray::gpu::TextureViewUsage::UnorderedAccess;
-                    view = ctx.ResolveView(slot.Texture.Texture, viewDesc).Get();
-                }
+                auto viewDesc = slot.Texture.View;
+                viewDesc.Range = NormalizedTextureRange(viewDesc.Range);
+                viewDesc.Usage = radray::gpu::TextureViewUsage::UnorderedAccess;
+                radray::gpu::TextureView* view = ctx.ResolveView(slot.Texture.Texture, viewDesc).Get();
                 if (!view) return false;
                 group0.push_back({param.WriteBindingId, 0u, view});
             }
             if (param.TrailerIndex != compiler::kLuisaInvalidIndex && globalDst) {
                 if (!artifact.D3D12) {
-                    const SpirvBufferMetadata meta{};
+                    const compiler::LuisaSpirvBufferMetadata meta{};
                     std::memcpy(globalDst + artifact.TrailerOffsetBytes + size_t{param.TrailerIndex} * sizeof(meta),
                                 &meta, sizeof(meta));
                 } else if (artifact.ValidationWordCount > 0u) {
@@ -298,7 +292,7 @@ bool PrepareLuisaBinding(
                               rangePlan.D3D12Stride}});
         if (!artifact.D3D12) {
             if (param.TrailerIndex != compiler::kLuisaInvalidIndex && globalDst) {
-                const SpirvBufferMetadata meta{rangePlan.BiasBytes, rangePlan.LogicalSize, 0u, 0u};
+                const compiler::LuisaSpirvBufferMetadata meta{rangePlan.BiasBytes, rangePlan.LogicalSize, 0u, 0u};
                 std::memcpy(globalDst + artifact.TrailerOffsetBytes + size_t{param.TrailerIndex} * sizeof(meta),
                             &meta, sizeof(meta));
                 if (artifact.PushBiasWordCount > 0u && param.TrailerIndex < artifact.PushBiasWordCount) {
@@ -330,8 +324,7 @@ bool PrepareLuisaBinding(
     }
     return true;
 } catch (...) {
-    RADRAY_ERR_LOG("Exception while preparing Luisa parameter bindings");
-    return false;
+    AbortUnexpectedException("PrepareLuisaBinding");
 }
 
 bool BindPreparedLuisa(

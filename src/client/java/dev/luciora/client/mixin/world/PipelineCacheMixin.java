@@ -14,10 +14,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(PipelineCache.class)
 abstract class PipelineCacheMixin {
-    @Shadow @Final private ShaderSource shaderSource;
+    @Shadow
+    @Final
+    private ShaderSource shaderSource;
 
-    @Inject(method = "get(Lcom/mojang/blaze3d/pipeline/PipelineCache$Key;)Lcom/mojang/renderpearl/api/pipeline/CompiledRenderPipeline;",
-            at = @At("RETURN"))
+    @Inject(method = "get(Lcom/mojang/blaze3d/pipeline/PipelineCache$Key;)Lcom/mojang/renderpearl/api/pipeline/CompiledRenderPipeline;", at = @At("RETURN"))
     private void luciora$resolve(PipelineCache.Key key, CallbackInfoReturnable<CompiledRenderPipeline> result) {
         Pipelines.resolve(result.getReturnValue(), key.pipeline(), shaderSource);
     }

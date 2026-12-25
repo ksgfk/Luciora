@@ -1,9 +1,9 @@
 package dev.luciora.client.mixin.world;
 
 import dev.luciora.client.material.MaterialTable;
-import net.minecraft.client.Minecraft;
 import dev.luciora.client.terrain.GpuWorldScene;
 import dev.luciora.client.terrain.TerrainGate;
+import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -31,8 +31,7 @@ abstract class LevelMaterialsMixin {
         GpuWorldScene.epoch(true);
     }
 
-    @Inject(method = "lambda$reloadResourcePacks$2", require = 0, at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/extract/LevelExtractor;allChanged()V"))
+    @Inject(method = "lambda$reloadResourcePacks$2", require = 0, at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/extract/LevelExtractor;allChanged()V"))
     private void luciora$relock(CallbackInfo ci) {
         GpuWorldScene.epoch(((Minecraft) (Object) this).level != null);
     }

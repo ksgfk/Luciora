@@ -1,9 +1,10 @@
 package dev.luciora.harness;
 
-import java.nio.file.Path;
-
 import dev.luciora.diagnostics.SceneTelemetry;
 import dev.luciora.harness.benchmark.Benchmark;
+
+import java.nio.file.Path;
+
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
@@ -21,8 +22,7 @@ public final class HarnessClient implements ClientModInitializer {
             if (System.getProperty("luciora.harness.conflict") != null) {
                 ConflictProbe.install();
             }
-            if (SceneProbe.PBR && !ResourceLoader.registerBuiltinPack(Identifier.parse("luciora-harness:pbr"),
-                    FabricLoader.getInstance().getModContainer("luciora-harness").orElseThrow(), PackActivationType.ALWAYS_ENABLED)) {
+            if (SceneProbe.PBR && !ResourceLoader.registerBuiltinPack(Identifier.parse("luciora-harness:pbr"), FabricLoader.getInstance().getModContainer("luciora-harness").orElseThrow(), PackActivationType.ALWAYS_ENABLED)) {
                 throw new IllegalStateException("Missing PBR fixture pack");
             }
             ClientTickEvents.END_CLIENT_TICK.register(new SceneProbe()::tick);

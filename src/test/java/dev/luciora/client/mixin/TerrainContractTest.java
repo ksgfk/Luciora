@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.util.ArrayList;
+
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.ClassNode;
@@ -37,8 +38,7 @@ class TerrainContractTest {
     @Test
     void localLookingHandlerCannotImpersonateTheOriginal() throws IOException, ClassNotFoundException {
         var actual = level();
-        actual.methods.getFirst().instructions.insert(new MethodInsnNode(Opcodes.INVOKESTATIC,
-                actual.name, "handler$luciora$fake", "()V"));
+        actual.methods.getFirst().instructions.insert(new MethodInsnNode(Opcodes.INVOKESTATIC, actual.name, "handler$luciora$fake", "()V"));
         actual.methods.add(new MethodNode(Opcodes.ACC_STATIC, "handler$luciora$fake", "()V", null, null));
         var rejected = new ArrayList<String>();
         TerrainContract.verifyLevel(level(), actual, rejected::add);

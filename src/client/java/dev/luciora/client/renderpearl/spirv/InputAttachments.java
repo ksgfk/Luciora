@@ -23,14 +23,18 @@ import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClas
 import static dev.luciora.client.renderpearl.spirv.SpirvConstants.SpvStorageClassUniformConstant;
 
 import dev.luciora.client.renderpearl.spirv.SpirvModule.Inst;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
 
-/** A split raster pass reads its input attachments at integer framebuffer coordinates. */
+/**
+ * A split raster pass reads its input attachments at integer framebuffer coordinates.
+ */
 final class InputAttachments {
-    private InputAttachments() {}
+    private InputAttachments() {
+    }
 
     static Map<String, Integer> indices(SpirvModule module) {
         var result = new TreeMap<String, Integer>();

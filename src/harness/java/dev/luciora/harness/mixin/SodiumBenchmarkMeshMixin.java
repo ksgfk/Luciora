@@ -11,8 +11,7 @@ import org.spongepowered.asm.mixin.Mixin;
 
 @Mixin(value = ChunkBuilderMeshingTask.class, priority = 800)
 abstract class SodiumBenchmarkMeshMixin {
-    @WrapMethod(method = "execute(Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/ChunkBuildContext;"
-            + "Lnet/caffeinemc/mods/sodium/client/util/task/CancellationToken;)Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/ChunkBuildOutput;")
+    @WrapMethod(method = "execute(Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/ChunkBuildContext;Lnet/caffeinemc/mods/sodium/client/util/task/CancellationToken;)Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/ChunkBuildOutput;")
     private ChunkBuildOutput lucioraHarness$mesh(ChunkBuildContext context, CancellationToken token, Operation<ChunkBuildOutput> original) {
         long start = BenchmarkCounters.begin();
         var result = original.call(context, token);

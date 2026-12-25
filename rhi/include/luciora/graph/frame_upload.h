@@ -58,5 +58,4 @@ void EnsureOrderedBindings(std::span<radray::TransientParameterBinding> group) n
 radray::TransientParameterBinding FrameConstantBinding(uint32_t binding, radray::RDGBufferSlice slice) noexcept;
 radray::gpu::VertexBufferView FrameVertexView(radray::RDGBufferSlice slice) noexcept;
 radray::gpu::IndexBufferView FrameIndexView(radray::RDGBufferSlice slice) noexcept;
-uint64_t FrameIndirectOffset(radray::RDGBufferSlice slice, uint32_t record) noexcept;
 }  // namespace luciora

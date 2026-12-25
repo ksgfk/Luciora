@@ -4,10 +4,11 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
+import dev.luciora.client.world.PoseHistory.Camera;
+
 import java.util.List;
 import java.util.Map;
 
-import dev.luciora.client.world.PoseHistory.Camera;
 import net.minecraft.client.model.geom.ModelPart;
 import org.joml.Matrix4f;
 import org.junit.jupiter.api.Test;
@@ -47,12 +48,10 @@ final class PoseHistoryTest {
     @Test
     void rebasesTheLastRenderedPoseAcrossBlocksAndViewRotations() {
         for (int i = 0; i < 50; i++) {
-            Camera camera = new Camera(2_000_000 + i / 3, 78 + i % 2, -2_000_000 - i / 6,
-                    i % 3 * 0.317, i % 5 * 0.1, i % 6 * 0.16);
+            Camera camera = new Camera(2_000_000 + i / 3, 78 + i % 2, -2_000_000 - i / 6, i % 3 * 0.317, i % 5 * 0.1, i % 6 * 0.16);
             history.begin(camera);
             Matrix4f view = new Matrix4f().rotationXYZ(0.17F * i, -0.29F * i, 0);
-            Matrix4f local = new Matrix4f().translation((float) (2_000_006.2 - camera.x() - camera.dx()),
-                    (float) (78.9 - camera.y() - camera.dy()), (float) (-2_000_004.1 - camera.z() - camera.dz())).rotateY(0.2F);
+            Matrix4f local = new Matrix4f().translation((float) (2_000_006.2 - camera.x() - camera.dx()), (float) (78.9 - camera.y() - camera.dy()), (float) (-2_000_004.1 - camera.z() - camera.dz())).rotateY(0.2F);
             float[] modelView = new Matrix4f(view).mul(local).get(new float[16]);
             float[] current = new float[16];
             Transforms.relative(view.invert(), modelView, current);

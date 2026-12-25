@@ -14,9 +14,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(EntityRenderDispatcher.class)
 abstract class EntityDispatcherMixin {
     @Inject(method = "submit", at = @At("HEAD"))
-    private void luciora$push(EntityRenderState state, CameraRenderState camera, double x, double y, double z,
-                              PoseStack pose, SubmitNodeCollector output, CallbackInfo ci) {
-        ModelCapture.push((ModelCapture.Owner) state);
+    private void luciora$push(EntityRenderState state, CameraRenderState camera, double x, double y, double z, PoseStack pose, SubmitNodeCollector output, CallbackInfo ci) {
+        ModelCapture.push((ModelCapture.Owner)state);
     }
 
     @Inject(method = "submit", at = @At("RETURN"))

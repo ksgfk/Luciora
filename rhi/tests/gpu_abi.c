@@ -211,7 +211,7 @@ static int check_reflection(void) {
         empty_query.program_size = 1;
         REQUIRE(luciora_gpu_query_shader_interface(&empty_query) == LUCIORA_STATUS_FAILED);
 
-        // Compile a real LPC8 package and verify inspect + interface reflection.
+        // Compile a real LPC8 package and verify interface reflection.
         const luciora_gpu_program_bytes stages[3] = {
             {kMinimalVertexSpv, sizeof(kMinimalVertexSpv)},
             {kMinimalFragmentSpv, sizeof(kMinimalFragmentSpv)},
@@ -225,14 +225,6 @@ static int check_reflection(void) {
         prog.pair_count = 1;
         REQUIRE(luciora_gpu_compile_program(&prog) == LUCIORA_STATUS_OK);
         REQUIRE(prog.output.data != NULL && prog.output.size > 16);
-
-        uint32_t id_bytes = 0;
-        uint32_t id_count = 0;
-        REQUIRE(luciora_gpu_inspect_program(prog.output.data, prog.output.size, NULL, 0, &id_bytes, &id_count) == LUCIORA_STATUS_OK);
-        REQUIRE(id_count == 1u && id_bytes == strlen("luciora:abi_probe") + 1u);
-        char id_buf[64] = {0};
-        REQUIRE(luciora_gpu_inspect_program(prog.output.data, prog.output.size, id_buf, sizeof(id_buf), &id_bytes, &id_count) == LUCIORA_STATUS_OK);
-        REQUIRE(strcmp(id_buf, "luciora:abi_probe") == 0);
 
         luciora_gpu_shader_interface_query query = {0};
         query.struct_size = sizeof(query);
@@ -265,8 +257,11 @@ static int check_reflection(void) {
 
 int main(void) {
     luciora_gpu_abi_info info = {0};
-    REQUIRE(LUCIORA_GPU_ABI_VERSION == 79u);
+    REQUIRE(LUCIORA_GPU_ABI_VERSION == 80u);
     REQUIRE(luciora_gpu_get_abi_version() == LUCIORA_GPU_ABI_VERSION);
+    REQUIRE(sizeof(luciora_gpu_pipeline_desc) == 88);
+    REQUIRE(offsetof(luciora_gpu_pipeline_desc, light_mode) == 56);
+    REQUIRE(offsetof(luciora_gpu_pipeline_desc, pass_layout) == 80);
     REQUIRE(sizeof(luciora_gpu_runtime_desc) == 40);
     REQUIRE(offsetof(luciora_gpu_runtime_desc, compatible_surface) == 8);
     REQUIRE(offsetof(luciora_gpu_runtime_desc, cache_dir) == 32);

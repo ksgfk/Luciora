@@ -6,6 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -14,8 +17,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -119,8 +120,7 @@ final class NativeManifestTest {
         assertThrows(IllegalArgumentException.class, this::locate);
         Files.writeString(root.resolve("current.json"), "{\"schemaVersion\":1,\"contentId\":\"../bad\"}");
         assertThrows(IllegalArgumentException.class, this::locate);
-        for (String path : List.of("../bad", "licenses/../bad", "licenses/./bad", "licenses/absolute:bad",
-                "licenses/other\\bad", "licenses/license")) {
+        for (String path : List.of("../bad", "licenses/../bad", "licenses/./bad", "licenses/absolute:bad", "licenses/other\\bad", "licenses/license")) {
             JsonObject invalid = manifest.deepCopy();
             invalid.getAsJsonArray("licenses").add(entries(List.of(path)).get(0));
             assertThrows(IllegalArgumentException.class, () -> parse(invalid));
@@ -140,16 +140,14 @@ final class NativeManifestTest {
         JsonObject instrumented = manifest.deepCopy();
         instrumented.addProperty("profilerEnabled", true);
         byte[] instrumentedBytes = bytes(packaged(instrumented));
-        assertThrows(IllegalArgumentException.class,
-                () -> NativeManifest.parse(instrumentedBytes, NativeManifest.sha256(instrumentedBytes), PLATFORM, true));
+        assertThrows(IllegalArgumentException.class, () -> NativeManifest.parse(instrumentedBytes, NativeManifest.sha256(instrumentedBytes), PLATFORM, true));
         JsonObject extra = manifest.deepCopy();
         extra.add("additionalLibraries", new JsonArray());
         assertThrows(IllegalArgumentException.class, () -> parse(extra));
         JsonObject extraWrapper = packaged(manifest);
         extraWrapper.add("extra", new JsonArray());
         byte[] extraWrapperBytes = bytes(extraWrapper);
-        assertThrows(IllegalArgumentException.class,
-                () -> NativeManifest.parse(extraWrapperBytes, NativeManifest.sha256(extraWrapperBytes), PLATFORM, true));
+        assertThrows(IllegalArgumentException.class, () -> NativeManifest.parse(extraWrapperBytes, NativeManifest.sha256(extraWrapperBytes), PLATFORM, true));
         manifest.getAsJsonArray("licenses").remove(0);
         assertThrows(IllegalArgumentException.class, () -> parse(manifest));
     }

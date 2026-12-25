@@ -5,10 +5,11 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
-
 import javax.imageio.ImageIO;
 
-/** Compare central terrain, extending the fixture area to the armor and sword in phase nine. */
+/**
+ * Compare central terrain, extending the fixture area to the armor and sword in phase nine.
+ */
 public final class SceneVisualCheck {
     private static final String PREFIX = Boolean.getBoolean("luciora.harness.sodium") ? "sodium-" : "";
 

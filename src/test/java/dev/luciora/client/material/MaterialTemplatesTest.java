@@ -6,6 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.gson.JsonParser;
+import dev.luciora.client.material.MaterialRules.Kind;
+import dev.luciora.diagnostics.SurfaceMaterial;
+import dev.luciora.diagnostics.SurfaceMaterial.Archetype;
+import dev.luciora.diagnostics.SurfaceMaterial.Translucency;
+import dev.luciora.diagnostics.SurfaceMaterial.Wind;
+
 import java.io.IOException;
 import java.io.StringReader;
 import java.nio.file.FileAlreadyExistsException;
@@ -16,12 +23,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-import com.google.gson.JsonParser;
-import dev.luciora.client.material.MaterialRules.Kind;
-import dev.luciora.diagnostics.SurfaceMaterial;
-import dev.luciora.diagnostics.SurfaceMaterial.Archetype;
-import dev.luciora.diagnostics.SurfaceMaterial.Translucency;
-import dev.luciora.diagnostics.SurfaceMaterial.Wind;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
@@ -54,10 +55,7 @@ final class MaterialTemplatesTest {
         String json = Files.readString(VANILLA);
         read(json);
         Set<Identifier> equipment = new HashSet<>();
-        for (var key : List.of(EquipmentAssets.LEATHER, EquipmentAssets.COPPER, EquipmentAssets.CHAINMAIL,
-                EquipmentAssets.IRON, EquipmentAssets.GOLD, EquipmentAssets.DIAMOND, EquipmentAssets.TURTLE_SCUTE,
-                EquipmentAssets.NETHERITE, EquipmentAssets.ARMADILLO_SCUTE, EquipmentAssets.ELYTRA, EquipmentAssets.SADDLE,
-                EquipmentAssets.TRADER_LLAMA, EquipmentAssets.TRADER_LLAMA_BABY)) {
+        for (var key : List.of(EquipmentAssets.LEATHER, EquipmentAssets.COPPER, EquipmentAssets.CHAINMAIL, EquipmentAssets.IRON, EquipmentAssets.GOLD, EquipmentAssets.DIAMOND, EquipmentAssets.TURTLE_SCUTE, EquipmentAssets.NETHERITE, EquipmentAssets.ARMADILLO_SCUTE, EquipmentAssets.ELYTRA, EquipmentAssets.SADDLE, EquipmentAssets.TRADER_LLAMA, EquipmentAssets.TRADER_LLAMA_BABY)) {
             equipment.add(key.identifier());
         }
         EquipmentAssets.CARPETS.values().forEach(key -> equipment.add(key.identifier()));
@@ -114,16 +112,16 @@ final class MaterialTemplatesTest {
         assertTrue(before.equipment("sample:a") < before.equipment("sample:z"));
         assertFalse(before.terrainChanged(reordered));
         var itemsOnly = new MaterialTable(read("""
-                [{"items":["stick"],"roughness":0.35},{"entities":["armor_stand"],"metallic":0.2}]
-                """));
+            [{"items":["stick"],"roughness":0.35},{"entities":["armor_stand"],"metallic":0.2}]
+            """));
         assertFalse(itemsOnly.terrainChanged(before));
         var changed = new MaterialTable(read("""
-                [{"blocks":["stone"],"metallic":0.6}]
-                """));
+            [{"blocks":["stone"],"metallic":0.6}]
+            """));
         assertTrue(changed.terrainChanged(before));
         var water = new MaterialTable(read("""
-                [{"fluids":["water"],"roughness":0.99}]
-                """));
+            [{"fluids":["water"],"roughness":0.99}]
+            """));
         assertTrue(water.terrainChanged(before));
     }
 
@@ -167,8 +165,10 @@ final class MaterialTemplatesTest {
                     previous = id.getPath();
                     assertTrue(seen.add(kind + " " + id));
                     var expected = switch (kind) {
-                        case BLOCKS -> MaterialDefaults.block(BuiltInRegistries.BLOCK.getOptional(id).orElseThrow().defaultBlockState());
-                        case FLUIDS -> MaterialDefaults.fluid(BuiltInRegistries.FLUID.getOptional(id).orElseThrow().defaultFluidState());
+                        case BLOCKS ->
+                            MaterialDefaults.block(BuiltInRegistries.BLOCK.getOptional(id).orElseThrow().defaultBlockState());
+                        case FLUIDS ->
+                            MaterialDefaults.fluid(BuiltInRegistries.FLUID.getOptional(id).orElseThrow().defaultFluidState());
                         case ITEMS -> {
                             assertFalse(BuiltInRegistries.ITEM.getOptional(id).orElseThrow() instanceof BlockItem);
                             yield SurfaceMaterial.DEFAULT;
@@ -177,14 +177,12 @@ final class MaterialTemplatesTest {
                         case EQUIPMENT -> throw new AssertionError(id);
                     };
                     float light = rule.has("emission") ? 2 : expected.emission();
-                    var base = new SurfaceMaterial(Archetype.METAL, Translucency.TRANSLUCENT_SURFACE, Wind.HANGING,
-                            0.123F, 0.123F, 0.123F, light, 0.123F, 0.123F, 0.123F, 0.123F, 0.123F);
+                    var base = new SurfaceMaterial(Archetype.METAL, Translucency.TRANSLUCENT_SURFACE, Wind.HANGING, 0.123F, 0.123F, 0.123F, light, 0.123F, 0.123F, 0.123F, 0.123F, 0.123F);
                     assertEquals(expected, rules.resolve(kind, id, base), id.toString());
                 }
             }
         }
-        assertEquals(BuiltInRegistries.BLOCK.size() + BuiltInRegistries.FLUID.size() + BuiltInRegistries.ENTITY_TYPE.size()
-                + BuiltInRegistries.ITEM.stream().filter(item -> !(item instanceof BlockItem)).count(), seen.size());
+        assertEquals(BuiltInRegistries.BLOCK.size() + BuiltInRegistries.FLUID.size() + BuiltInRegistries.ENTITY_TYPE.size() + BuiltInRegistries.ITEM.stream().filter(item -> !(item instanceof BlockItem)).count(), seen.size());
         var lit = Blocks.REDSTONE_LAMP.defaultBlockState().setValue(BlockStateProperties.LIT, true);
         assertNotEquals(0F, rules.resolve(Kind.BLOCKS, Identifier.parse("redstone_lamp"), MaterialDefaults.block(lit)).emission());
     }

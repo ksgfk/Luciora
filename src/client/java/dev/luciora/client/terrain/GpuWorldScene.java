@@ -1,12 +1,5 @@
 package dev.luciora.client.terrain;
 
-import java.nio.ByteBuffer;
-import java.util.ArrayList;
-import java.util.IdentityHashMap;
-import java.util.List;
-import java.util.TreeMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
-
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import dev.luciora.bridge.SceneFrameWriter;
@@ -18,13 +11,23 @@ import dev.luciora.client.world.Pipelines;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 import dev.luciora.diagnostics.LucioraTelemetry;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSectionBufferSlice;
 
-/** Workers own staging bytes until publication. Only the render thread mutates page ranges. */
+/**
+ * Workers own staging bytes until publication. Only the render thread mutates page ranges.
+ */
 public final class GpuWorldScene {
     private static volatile GpuWorldScene current;
     private final TerrainStaging staging = new TerrainStaging();
@@ -124,7 +127,9 @@ public final class GpuWorldScene {
         return current;
     }
 
-    /** Invoked exclusively at setLevel or before vanilla allChanged on successful resource reload. */
+    /**
+     * Invoked exclusively at setLevel or before vanilla allChanged on successful resource reload.
+     */
     public static void epoch(boolean entering) {
         var old = current;
         current = null;
@@ -149,8 +154,7 @@ public final class GpuWorldScene {
         }
     }
 
-    public void enqueue(SectionRenderDispatcher dispatcher, RenderSection section, CompiledSectionMesh mesh,
-                        ChunkSectionLayer layer, ByteBuffer vertices, ByteBuffer indices, Runnable notifyReady) {
+    public void enqueue(SectionRenderDispatcher dispatcher, RenderSection section, CompiledSectionMesh mesh, ChunkSectionLayer layer, ByteBuffer vertices, ByteBuffer indices, Runnable notifyReady) {
         if (closed) {
             return;
         }
@@ -247,8 +251,7 @@ public final class GpuWorldScene {
         if (vertex == null) {
             return;
         }
-        var slice = new RenderSectionBufferSlice(vertex.page.buffer, vertex.offset,
-                index == null ? null : index.page.buffer, index == null ? 0L : index.offset);
+        var slice = new RenderSectionBufferSlice(vertex.page.buffer, vertex.offset, index == null ? null : index.page.buffer, index == null ? 0L : index.offset);
         SectionGeometry.uploaded(upload.mesh, upload.layer, slice);
         upload.notifyReady.run();
         if (upload.section.getSectionMesh() == upload.mesh && !entry.queued) {
@@ -266,7 +269,7 @@ public final class GpuWorldScene {
                 listener.onTerrainLock(true, System.nanoTime() - started);
             }
             retire();
-            for (Upload upload; (upload = waiting.poll()) != null;) {
+            for (Upload upload; (upload = waiting.poll()) != null; ) {
                 try (var data = upload.data) {
                     if (upload.dispatcher == dispatcher) {
                         upload(upload);
@@ -282,7 +285,9 @@ public final class GpuWorldScene {
         sourceSize = -1;
     }
 
-    /** The full ID stream never depends on how many binding sources the frontend needs. */
+    /**
+     * The full ID stream never depends on how many binding sources the frontend needs.
+     */
     public ObjectArrayList<RenderSection> drawSections(ObjectArrayList<RenderSection> visible) {
         visibility(visible);
         return draws;
@@ -338,7 +343,7 @@ public final class GpuWorldScene {
 
     // A release can arrive between the upload drain and extraction. Remove it before sealing the visible ID set.
     private void retire() {
-        for (SectionGeometry geometry; (geometry = retired.poll()) != null;) {
+        for (SectionGeometry geometry; (geometry = retired.poll()) != null; ) {
             var entry = loaded.remove(geometry);
             if (entry == null) {
                 continue;
@@ -380,8 +385,7 @@ public final class GpuWorldScene {
             var entry = updates.get(i);
             entry.queued = false;
             var geometry = entry.geometry;
-            if (geometry.entry != entry || !(entry.section.getSectionMesh() instanceof SectionGeometry.Carrier carrier)
-                    || carrier.luciora$geometry() != geometry) {
+            if (geometry.entry != entry || !(entry.section.getSectionMesh() instanceof SectionGeometry.Carrier carrier) || carrier.luciora$geometry() != geometry) {
                 continue;
             }
             long fade = ((RenderSectionAccessor) entry.section).luciora$uploadedTime();
@@ -417,8 +421,7 @@ public final class GpuWorldScene {
                     continue;
                 }
                 var entry = geometry.entry;
-                if (entry == null || loaded.get(geometry) != entry || entry.section != section
-                        || count >= visibleIdsUsed || visibleIds[count++] != entry.id) {
+                if (entry == null || loaded.get(geometry) != entry || entry.section != section || count >= visibleIdsUsed || visibleIds[count++] != entry.id) {
                     throw new IllegalStateException("Terrain visibility differs from the vanilla draw order");
                 }
                 VanillaTerrainAdapter.referenceLayers(geometry);
@@ -435,7 +438,7 @@ public final class GpuWorldScene {
     private void close() {
         synchronized (waiting) {
             closed = true;
-            for (Upload upload; (upload = waiting.poll()) != null;) {
+            for (Upload upload; (upload = waiting.poll()) != null; ) {
                 upload.data.close();
             }
         }

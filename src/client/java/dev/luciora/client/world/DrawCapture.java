@@ -1,9 +1,5 @@
 package dev.luciora.client.world;
 
-import java.lang.foreign.MemorySegment;
-import java.util.Arrays;
-import java.util.Map;
-
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
@@ -19,10 +15,17 @@ import dev.luciora.bridge.DrawWriter.Slice;
 import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.client.SceneResources;
 import dev.luciora.client.terrain.TerrainGate;
+
+import java.lang.foreign.MemorySegment;
+import java.util.Arrays;
+import java.util.Map;
+
 import net.minecraft.client.renderer.RenderPassLayouts;
 import org.joml.Matrix4fc;
 
-/** Only the render thread observes draws. The frontend owns all bound objects. */
+/**
+ * Only the render thread observes draws. The frontend owns all bound objects.
+ */
 public final class DrawCapture {
     private static final DrawPolicy POLICY = new DrawPolicy();
     private static final int[] DEFAULT_RECTANGLES = new int[8];
@@ -190,9 +193,7 @@ public final class DrawCapture {
         return writer != null && POLICY.accepts(0, false, false, TerrainGate.external());
     }
 
-    public static void observe(FrontendRenderPipeline pipeline, Map<String, Object> uniforms, GpuBufferSlice[] vertices,
-                               GpuBuffer indices, int indexStride, RenderPass.RenderArea area, int[] rectangles, byte[] constants, boolean indexed,
-                               int count, int instances, int first, int base, int firstInstance, int draws, GpuBufferSlice indirect) {
+    public static void observe(FrontendRenderPipeline pipeline, Map<String, Object> uniforms, GpuBufferSlice[] vertices, GpuBuffer indices, int indexStride, RenderPass.RenderArea area, int[] rectangles, byte[] constants, boolean indexed, int count, int instances, int first, int base, int firstInstance, int draws, GpuBufferSlice indirect) {
         opaque = -1;
         semanticDraw = false;
         singlePacket = false;
@@ -219,9 +220,7 @@ public final class DrawCapture {
         }
         var command = COMMAND.set(indexed, count, instances, first, base, firstInstance, draws);
         var scope = POLICY.current();
-        if (info.material() != null && indexed && instances == 1 && firstInstance == 0
-                && indirect == null && (scope == DrawPolicy.Scope.WORLD || scope == DrawPolicy.Scope.HAND)
-                && semantic(scope, info, uniforms, vertices[0], indices, indexStride, command)) {
+        if (info.material() != null && indexed && instances == 1 && firstInstance == 0 && indirect == null && (scope == DrawPolicy.Scope.WORLD || scope == DrawPolicy.Scope.HAND) && semantic(scope, info, uniforms, vertices[0], indices, indexStride, command)) {
             semanticDraw = true;
             return;
         }
@@ -234,8 +233,7 @@ public final class DrawCapture {
         }
         var auto = indexed ? pattern(indices) : null;
         Slice index = indexed && auto == null ? slice(INDEX, indices, 0, indices.size()) : Slice.EMPTY;
-        writer.opaque(scope.domain(false), scope.temporal(0), info.raster(), stage, command, rectangles, index,
-                indexed ? indexStride : 0, slice(indirect), constants);
+        writer.opaque(scope.domain(false), scope.temporal(0), info.raster(), stage, command, rectangles, index, indexed ? indexStride : 0, slice(indirect), constants);
         if (auto != null) {
             if (pending == sequential.length) {
                 sequential = Arrays.copyOf(sequential, pending * 2);
@@ -273,13 +271,10 @@ public final class DrawCapture {
         opaque = writer.currentOpaque();
     }
 
-    private static boolean semantic(DrawPolicy.Scope scope, Pipelines.Info info, Map<String, Object> uniforms,
-                                    GpuBufferSlice vertex, GpuBuffer index, int stride, Command command) {
+    private static boolean semantic(DrawPolicy.Scope scope, Pipelines.Info info, Map<String, Object> uniforms, GpuBufferSlice vertex, GpuBuffer index, int stride, Command command) {
         DrawWriter.Material material = info.material();
         boolean hand = scope == DrawPolicy.Scope.HAND;
-        if (!(uniforms.get("Projection") instanceof GpuBufferSlice activeProjection)
-                || !matches(activeProjection, hand ? hud : projection)
-                || !(uniforms.get("DynamicTransforms") instanceof GpuBufferSlice dynamic)) {
+        if (!(uniforms.get("Projection") instanceof GpuBufferSlice activeProjection) || !matches(activeProjection, hand ? hud : projection) || !(uniforms.get("DynamicTransforms") instanceof GpuBufferSlice dynamic)) {
             return false;
         }
         float[] transform = Transforms.read(dynamic, rotation, hand ? null : inverse, TRANSFORM);
@@ -295,8 +290,7 @@ public final class DrawCapture {
         int vertices = command.count() / 6 * 4;
         long start = (long) command.base() * material.stride();
         long bytes = (long) vertices * material.stride();
-        if (command.first() < 0 || command.count() % 6 != 0 || start < 0 || start + bytes > vertex.length()
-                || sequential && command.first() != 0) {
+        if (command.first() < 0 || command.count() % 6 != 0 || start < 0 || start + bytes > vertex.length() || sequential && command.first() != 0) {
             return false;
         }
         long first = (long) command.first() * stride;
@@ -307,11 +301,9 @@ public final class DrawCapture {
             SceneResources.GUARD.draw(dynamic.buffer(), dynamic.offset(), dynamic.length());
             SceneResources.GUARD.draw(activeProjection.buffer(), activeProjection.offset(), activeProjection.length());
         }
-        var surface = SURFACE.set(scope.domain(true), material, albedo, info.overlay() ? texture(uniforms.get("Sampler1")) : 0,
-                info.lightmap() ? texture(uniforms.get("Sampler2")) : 0, aux, transform, glint ? glintAlpha : 0);
+        var surface = SURFACE.set(scope.domain(true), material, albedo, info.overlay() ? texture(uniforms.get("Sampler1")) : 0, info.lightmap() ? texture(uniforms.get("Sampler2")) : 0, aux, transform, glint ? glintAlpha : 0);
         Slice vb = slice(VERTEX, vertex.buffer(), vertex.offset() + start, bytes);
-        int parts = ModelCapture.emit(writer, surface, vertex.buffer(), sequential ? null : index, command,
-                vb, ib, sequential ? 0 : stride, vertices);
+        int parts = ModelCapture.emit(writer, surface, vertex.buffer(), sequential ? null : index, command, vb, ib, sequential ? 0 : stride, vertices);
         if (parts == 1 && sequential && !hand) {
             // The stock vertex shader applies DynamicTransforms. Only an identity residual
             // may be applied verbatim here. All other draws use their original vertices.

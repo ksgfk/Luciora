@@ -118,14 +118,12 @@ foreach(rel_header IN LISTS codegen_headers)
     endif()
 endforeach()
 foreach(path BTree/include spdlog/include magic_enum/include EASTL/include EASTL/packages/EABase/include/Common
-        reproc/reproc/include reproc/reproc++/include marl/include half/include stb stb/compat yyjson/src
-        dxil_builder/include spirv-headers/include SPIRV-Tools/include)
+        marl/include half/include dxil_builder/include spirv-headers/include SPIRV-Tools/include)
     install(DIRECTORY "${ext}/${path}/" DESTINATION include FILES_MATCHING
             PATTERN "*.h" PATTERN "*.hpp" PATTERN "*.inl" PATTERN ".git" EXCLUDE)
 endforeach()
 install(DIRECTORY "${ext}/glslang/SPIRV" DESTINATION include FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp*")
-install(DIRECTORY "${ext}/glslang/glslang/Include" DESTINATION include/glslang FILES_MATCHING PATTERN "*.h")
-install(FILES "${ext}/xxHash/xxhash.h" "${ext}/xxHash/xxh3.h" DESTINATION include)
+install(FILES "${ext}/glslang/glslang/Include/visibility.h" DESTINATION include/glslang/Include)
 
 install(FILES "${LUISA_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME LuisaCompute.txt)
 foreach(component EASTL spdlog magic_enum xxHash reproc yyjson half BTree glslang SPIRV-Tools spirv-headers)

@@ -1,8 +1,7 @@
 package dev.luciora.client.world;
 
-import java.util.Arrays;
-
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import java.util.Arrays;
 import net.minecraft.client.renderer.DynamicGpuData;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
@@ -15,8 +14,7 @@ public final class Transforms {
     private static int used;
     private static final Matrix4f SCRATCH = new Matrix4f();
 
-    private Transforms() {
-    }
+    private Transforms() {}
 
     private static int find(GpuBufferSlice key) {
         int hash = key.hashCode() * 0x9E3779B9;

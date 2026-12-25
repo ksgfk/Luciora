@@ -5,7 +5,9 @@ import java.util.Arrays;
 
 import net.minecraft.client.model.geom.ModelPart;
 
-/** Exactly two rendered generations. A ModelPart has reference identity, even across shared model submissions. */
+/**
+ * Exactly two rendered generations. A ModelPart has reference identity, even across shared model submissions.
+ */
 final class PoseHistory {
     record Camera(int x, int y, int z, double dx, double dy, double dz) {
     }
@@ -114,7 +116,9 @@ final class PoseHistory {
         camera = next;
     }
 
-    /** Consume at most one previous occurrence in draw order. The result is borrowed until end(). */
+    /**
+     * Consume at most one previous occurrence in draw order. The result is borrowed until end().
+     */
     float[] record(long owner, ModelPart part, float[] pose) {
         if (owner == 0) {
             return null;

@@ -30,8 +30,8 @@ using ModernResolveSignature = LuisaRasterSignature<
     LuisaImage2DTag<float>,
     LuisaImage2DTag<uint32_t>>;
 
-[[nodiscard]] LuisaRasterShaderDesc<WorldCanvasSignature> WorldCanvasShaderDesc() noexcept;
-[[nodiscard]] LuisaRasterShaderDesc<ModernDepthProbeSignature> ModernDepthProbeShaderDesc() noexcept;
-[[nodiscard]] LuisaRasterShaderDesc<ModernResolveSignature> ModernResolveShaderDesc() noexcept;
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<WorldCanvasSignature> WorldCanvasShaderDesc() noexcept;
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<ModernDepthProbeSignature> ModernDepthProbeShaderDesc() noexcept;
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<ModernResolveSignature> ModernResolveShaderDesc() noexcept;
 
 }  // namespace luciora::compiler

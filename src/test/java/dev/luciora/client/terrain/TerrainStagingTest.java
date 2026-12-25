@@ -23,9 +23,7 @@ final class TerrainStagingTest {
     void copiesOnlyRemainingBytesAndPreservesIndexOnlyUploads() {
         var vertices = ByteBuffer.wrap(new byte[]{9, 1, 2, 3, 8}).position(1).limit(4);
         var indices = ByteBuffer.allocateDirect(4).putInt(42).flip().asReadOnlyBuffer();
-        try (var pool = new TerrainStaging(64, 1);
-             var batch = pool.stage(vertices, indices);
-             var resort = pool.stage(null, indices)) {
+        try (var pool = new TerrainStaging(64, 1); var batch = pool.stage(vertices, indices); var resort = pool.stage(null, indices)) {
             assertEquals(1, vertices.position());
             assertEquals(0, indices.position());
             vertices.put(1, (byte) 7);
@@ -49,8 +47,7 @@ final class TerrainStagingTest {
                     assertTrue(second.indices().isDirect());
                 }
                 bytes.putInt(0, 89);
-                try (var extra = pool.stage(bytes, null);
-                     var large = pool.stage(ByteBuffer.allocate(33), null)) {
+                try (var extra = pool.stage(bytes, null); var large = pool.stage(ByteBuffer.allocate(33), null)) {
                     assertFalse(extra.vertices().isDirect());
                     assertFalse(large.vertices().isDirect());
                     assertEquals(89, extra.vertices().getInt(0));
@@ -113,8 +110,7 @@ final class TerrainStagingTest {
 
     @Test
     void concurrentWorkersPublishIndependentBytesToOneConsumer() throws Exception {
-        try (var pool = new TerrainStaging(1024, 2);
-             var workers = Executors.newFixedThreadPool(8)) {
+        try (var pool = new TerrainStaging(1024, 2); var workers = Executors.newFixedThreadPool(8)) {
             var jobs = new ArrayList<Callable<TerrainStaging.Slice>>();
             for (int i = 0; i < 256; i++) {
                 int id = i;

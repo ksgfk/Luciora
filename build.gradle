@@ -26,34 +26,13 @@ ext.lucioraNativeStageDir = { String configuration ->
 }
 def lucioraSystemProps = providers.systemPropertiesPrefixedBy('luciora.').get()
 
-def combinedAccessWidener = layout.buildDirectory.file('loom/combined.accesswidener').get().asFile
-def combinedAwContent = {
-    def lines = ['accessWidener v2 official']
-    [file('src/client/resources/luciora.accesswidener'), file('src/harness/resources/luciora-harness.accesswidener')].each { awFile ->
-        awFile.readLines('UTF-8').eachWithIndex { line, idx ->
-            if (idx == 0) {
-                if (line.trim() != 'accessWidener v2 official') {
-                    throw new GradleException("Unexpected access widener header in ${awFile}: ${line}")
-                }
-            } else if (!line.trim().isEmpty()) {
-                lines.add(line)
-            }
-        }
-    }
-    return lines.join('\n') + '\n'
-}()
-if (!combinedAccessWidener.exists() || combinedAccessWidener.getText('UTF-8') != combinedAwContent) {
-    combinedAccessWidener.parentFile.mkdirs()
-    combinedAccessWidener.setText(combinedAwContent, 'UTF-8')
-}
-
 sourceSets {
     harness
 }
 
 loom {
     splitEnvironmentSourceSets()
-    accessWidenerPath = combinedAccessWidener
+    accessWidenerPath = file('src/client/resources/luciora.accesswidener')
 
     mods {
         luciora {
@@ -82,8 +61,6 @@ loom {
             configName = 'Minecraft Client (Luciora Native)'
             ideConfigGenerated = true
             runDir = gameRunDir
-            programArg '--gameDir'
-            programArg file(gameRunDir).absolutePath
             property 'luciora.native.dir', lucioraNativeStageDir('Debug')
         }
         clientNativeRelease {
@@ -92,8 +69,6 @@ loom {
             configName = 'Minecraft Client (Luciora Native Release)'
             ideConfigGenerated = false
             runDir = gameRunDir
-            programArg '--gameDir'
-            programArg file(gameRunDir).absolutePath
             property 'luciora.native.dir', lucioraNativeStageDir('Release')
         }
         clientReference {

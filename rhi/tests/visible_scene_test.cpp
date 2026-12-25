@@ -61,11 +61,11 @@ int luciora::TestVisibleScene() {
     FrustumBlock blocks[2]{};
     uint32_t outside[21]{};
     for (int i = 0; i < 21; ++i) {
-        auto& block = blocks[i / FrustumBlock::Width];
+        auto& block = blocks[i / FrustumBlock::kWidth];
         for (int a = 0; a < 3; ++a) {
             const float origin = float((i * (a + 1)) % 7 - 3);
-            block.Min[a][i % FrustumBlock::Width] = origin - 1;
-            block.Max[a][i % FrustumBlock::Width] = origin + 1;
+            block.Min[a][i % FrustumBlock::kWidth] = origin - 1;
+            block.Max[a][i % FrustumBlock::kWidth] = origin + 1;
         }
     }
     const auto frustum = Frustum::From(view);

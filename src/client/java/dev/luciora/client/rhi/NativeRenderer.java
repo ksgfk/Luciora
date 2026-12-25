@@ -10,6 +10,7 @@ import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.device.GpuDeviceLossException;
 import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import dev.luciora.diagnostics.LucioraTelemetry;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
@@ -24,18 +25,14 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.ObjLongConsumer;
-/** Owner-thread frontend for the renderer and its asynchronous submission stream. */
+
+/**
+ * Owner-thread frontend for the renderer and its asynchronous submission stream.
+ */
 public final class NativeRenderer implements AutoCloseable {
-    public static final int WORLD_VOLUME_BYTES = (7 * 7 * 7 * (128 + 64 + 2) + 8 * 25 + 5) * Integer.BYTES;
-    public static final int WORLD_DETAIL_COUNT_OFFSET = WORLD_VOLUME_BYTES - (7 * 7 * 7 + 5) * Integer.BYTES;
-    public static final int WORLD_REFLECTION_FACE_WORDS = 3;
-    public static final int WATER_SECTION_BYTES = (512 + 64 + 64 + 4) * Integer.BYTES;
-    public static final int WORLD_PART_BYTES = 64;
-    public static final int WORLD_LIGHT_BYTES = 32;
-    public static final int WORLD_LIGHT_BLACKBODY = 1 << 10;
-    public static final int WORLD_LIGHT_ORIENTED = 1 << 11;
-    public static final int WORLD_LIGHT_DISK_SEED_MASK = 0x0ffff000;
-    /** Renderer creation policy; auto requires native multi-record indirect and nonzero firstInstance. */
+    /**
+     * Renderer creation policy; auto requires native multi-record indirect and nonzero firstInstance.
+     */
     public enum SubmissionMode {
         AUTO(0, "auto"),
         DIRECT(1, "direct"),
@@ -56,29 +53,21 @@ public final class NativeRenderer implements AutoCloseable {
         public String propertyValue() {
             return propertyValue;
         }
-
-        public static SubmissionMode fromProperty(String value) {
-            return switch (value) {
-                case "auto" -> AUTO;
-                case "direct" -> DIRECT;
-                case "indirect" -> INDIRECT;
-                default -> throw new IllegalArgumentException(
-                    "Invalid luciora.terrain.submission='" + value + "'; expected auto, direct or indirect");
-            };
-        }
     }
 
-    public static final int RGSS = 1, IMPROVED_TRANSPARENCY = 4, WIREFRAME = 128, REUSE_VISIBLE = 256, REUSE_INSTANCES = 512, INSTANCE_POOL = 1024, TERRAIN_CASTERS = 262144;
     public record SurfaceState(int width, int height, int flags, int backBufferCount, int minimumIntervalUs) {
         public SurfaceState(int width, int height, int flags, int backBufferCount) {
             this(width, height, flags, backBufferCount, 0);
         }
+
         public SurfaceState(int width, int height, int flags) {
             this(width, height, flags, 0);
         }
+
         public boolean requestsPacing() {
             return (flags & DISABLE_PACING) == 0 && (flags & (VSYNC | LOW_LATENCY | REFLEX | REFLEX_BOOST)) != 0;
         }
+
         void writeTo(MemorySegment memory, long offset) {
             memory.set(JAVA_INT, offset, width);
             memory.set(JAVA_INT, offset + 4, height);
@@ -86,6 +75,7 @@ public final class NativeRenderer implements AutoCloseable {
             memory.set(JAVA_INT, offset + 12, backBufferCount);
             memory.set(JAVA_INT, offset + 16, minimumIntervalUs);
         }
+
         public static final int DISPLAY_CHANGED = 512;
         public static final int LOW_LATENCY = 32, DISABLE_PACING = 64, REFLEX = 128, REFLEX_BOOST = 256;
         public static final int VISIBLE = 1, VSYNC = 2, ALLOW_TEARING = 4, RECREATE = 8, HIDDEN = 16;
@@ -93,34 +83,47 @@ public final class NativeRenderer implements AutoCloseable {
 
     public record Progress(long consumed, long submitted, long completed, long presented, int flags) {
         static Progress read(MemorySegment memory, long offset) {
-            return new Progress(memory.get(JAVA_LONG, offset), memory.get(JAVA_LONG, offset + 8),
-                                memory.get(JAVA_LONG, offset + 16), memory.get(JAVA_LONG, offset + 24), memory.get(JAVA_INT, offset + 32));
+            return new Progress(memory.get(JAVA_LONG, offset), memory.get(JAVA_LONG, offset + 8), memory.get(JAVA_LONG, offset + 16), memory.get(JAVA_LONG, offset + 24), memory.get(JAVA_INT, offset + 32));
         }
     }
+
     public record SubmitResult(long sequence, boolean success, Progress progress) {
         public boolean deviceLost() {
             return (progress.flags() & 1) != 0;
         }
     }
-    public record WaitResult(long completedSequence, boolean success, boolean deviceLost) {}
-    /** Owner-thread lease on one native submission result, including across reentrant callbacks. */
+
+    public record WaitResult(long completedSequence, boolean success, boolean deviceLost) {
+    }
+
+    /**
+     * Owner-thread lease on one native submission result, including across reentrant callbacks.
+     */
     public final class PendingSubmit implements AutoCloseable {
         private final MemorySegment result = MemorySegment.ofArray(new long[NativeBindings.SUBMIT_BYTES / Long.BYTES]);
         private boolean success, leased;
-        private PendingSubmit() {}
+
+        private PendingSubmit() {
+        }
+
         public long sequence() {
             return result.get(JAVA_LONG, 0);
         }
+
         public boolean success() {
             return success;
         }
+
         public SubmitResult snapshot() {
             return new SubmitResult(sequence(), success, Progress.read(result, 8));
         }
+
         private long nativeEnqueueNs;
+
         public long nativeEnqueueNs() {
             return nativeEnqueueNs;
         }
+
         public void reclaimStorage() {
             long consumed = result.get(JAVA_LONG, 8);
             for (var batch : inFlightBatches) {
@@ -133,11 +136,13 @@ public final class NativeRenderer implements AutoCloseable {
                 }
             }
         }
+
         public void publish() {
             syncWorkerState(result, 8);
             if (!success)
                 throw new IllegalStateException("Frame packet rejected");
         }
+
         @Override
         public void close() {
             if (!leased)
@@ -147,15 +152,7 @@ public final class NativeRenderer implements AutoCloseable {
                 freeSubmits.addFirst(this);
         }
     }
-    public static class Frame {
-        public long epoch = 1, outputSequence;
-        public int flags, fadeNowMs, fadeDurationMs;
-        public float[] projection = identity(), view = identity(), cameraFraction = new float[3], fogColor = new float[4], fogDistances = {1000, 2000, 1000, 2000};
-        public int[] cameraBlock = new int[3];
-        private static float[] identity() {
-            return new float[] {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-        }
-    }
+
     private static final AtomicLong GENERATIONS = new AtomicLong();
     private final NativeRuntime owner;
     final NativeBindings bindings;
@@ -168,14 +165,17 @@ public final class NativeRenderer implements AutoCloseable {
     private long consumedSequence, submittedSequence;
     private boolean dispatching;
     private int terminalFlags;
+
     private static final class InFlightBatch {
         long sequence;
         boolean recordingStorage;
         Runnable release, fail;
         List<Runnable> submitted, completed, recyclers;
     }
+
     public static final class BatchCallbacks {
         public final ArrayList<Runnable> submitted = new ArrayList<>(), completed = new ArrayList<>(), recyclers = new ArrayList<>();
+
         public void clear() {
             submitted.clear();
             completed.clear();
@@ -196,15 +196,18 @@ public final class NativeRenderer implements AutoCloseable {
     final MemorySegment bufferDesc = scratch.allocate(24, 8), bufferResult = scratch.allocate(16, 8);
     private final MemorySegment pacingState = scratch.allocate(20, 4), pacingResult = scratch.allocate(16, 8);
     private long latencyFrameId;
+
     public enum LatencyMarker {
         SIMULATION_END(1),
         INPUT_SAMPLE(6),
         TRIGGER_FLASH(7);
         private final int wire;
+
         LatencyMarker(int wire) {
             this.wire = wire;
         }
     }
+
     private final Records dirtyRanges = new Records(24);
 
     private static final class Records implements AutoCloseable {
@@ -212,9 +215,11 @@ public final class NativeRenderer implements AutoCloseable {
         Arena arena;
         MemorySegment memory;
         int capacity, lowUse;
+
         Records(int stride) {
             this.stride = stride;
         }
+
         MemorySegment reserve(int count) {
             if (count <= capacity / 4 && capacity > 4)
                 ++lowUse;
@@ -227,10 +232,11 @@ public final class NativeRenderer implements AutoCloseable {
                     return MemorySegment.NULL;
                 capacity = Math.max(4, Math.multiplyExact(Integer.highestOneBit(Math.max(count - 1, 1)), 2));
                 arena = Arena.ofConfined();
-                memory = arena.allocate((long)capacity * stride, 8);
+                memory = arena.allocate((long) capacity * stride, 8);
             }
             return count == 0 ? MemorySegment.NULL : memory;
         }
+
         public void close() {
             if (arena != null)
                 arena.close();
@@ -239,11 +245,11 @@ public final class NativeRenderer implements AutoCloseable {
             capacity = 0;
         }
     }
+
     private NativeSurface attachedSurface;
     private String worldPipeline = "luciora:vanilla";
-    public enum TransparencyModel {
-        PASSTHROUGH, VANILLA_ORDERED, PHYSICAL
-    }
+
+    public enum TransparencyModel {PASSTHROUGH, VANILLA_ORDERED, PHYSICAL}
 
     private TransparencyModel transparency = TransparencyModel.PASSTHROUGH;
     private boolean linearCanvas;
@@ -252,9 +258,11 @@ public final class NativeRenderer implements AutoCloseable {
         this.owner = owner;
         this.bindings = bindings;
     }
+
     public NativeEnvironment.Backend backend() {
         return owner.backend();
     }
+
     static NativeRenderer create(NativeRuntime owner, NativeBindings bindings, MemorySegment runtime, SubmissionMode submission) {
         var renderer = new NativeRenderer(owner, bindings);
         try (var arena = Arena.ofConfined()) {
@@ -270,21 +278,10 @@ public final class NativeRenderer implements AutoCloseable {
             throw failure;
         }
     }
-    public void replaceShaderPacks(List<NativeProgram> packs) {
-        checkOpen();
-        try (var arena = Arena.ofConfined()) {
-            var table = arena.allocate(16L * packs.size(), 8);
-            for (int i = 0; i < packs.size(); ++i) {
-                var pack = packs.get(i);
-                table.set(ADDRESS, 16L * i, pack.borrow(arena));
-                table.set(JAVA_LONG, 16L * i + 8, pack.size());
-            }
-            NativeBindings.call(bindings.replaceShaderPacks, "replace shader packs", handle, table, packs.size());
-        }
-    }
 
     public record DisplayStatus(int outputMode, boolean hdrSupported, float whiteNits, float peakNits,
-                                float effectivePaperWhiteNits, float effectivePeakNits, float effectiveUiNits) {}
+                                float effectivePaperWhiteNits, float effectivePeakNits, float effectiveUiNits) {
+    }
 
     public void setHdrConfig(int mode, int peakNits, int paperWhiteNits, int uiNits) {
         checkOpen();
@@ -303,8 +300,7 @@ public final class NativeRenderer implements AutoCloseable {
         try (var arena = Arena.ofConfined()) {
             var status = arena.allocate(28, 4);
             NativeBindings.call(bindings.getDisplayStatus, "query display", handle, status);
-            return new DisplayStatus(status.get(JAVA_INT, 0), status.get(JAVA_INT, 4) != 0, status.get(JAVA_FLOAT, 8),
-                                     status.get(JAVA_FLOAT, 12), status.get(JAVA_FLOAT, 16), status.get(JAVA_FLOAT, 20), status.get(JAVA_FLOAT, 24));
+            return new DisplayStatus(status.get(JAVA_INT, 0), status.get(JAVA_INT, 4) != 0, status.get(JAVA_FLOAT, 8), status.get(JAVA_FLOAT, 12), status.get(JAVA_FLOAT, 16), status.get(JAVA_FLOAT, 20), status.get(JAVA_FLOAT, 24));
         }
     }
 
@@ -361,24 +357,6 @@ public final class NativeRenderer implements AutoCloseable {
         }
     }
 
-    /** Registers the staged shader definition, keeping this version available through later pack replacements. */
-    public NativeMaterial registerMaterial(String shaderId) {
-        checkOpen();
-        if (shaderId.isEmpty() || shaderId.indexOf('\0') >= 0)
-            throw new IllegalArgumentException("Invalid material shader ID");
-        try (var arena = Arena.ofConfined()) {
-            var out = arena.allocate(JAVA_LONG);
-            NativeBindings.call(bindings.registerMaterial, "register material", handle, arena.allocateFrom(shaderId), out);
-            return new NativeMaterial(this, out.get(JAVA_LONG, 0));
-        }
-    }
-
-    void destroyMaterial(long id) {
-        checkThread();
-        if (!isClosed())
-            NativeBindings.call(bindings.destroyMaterial, "destroy material", handle, id);
-    }
-
     public void attachSurface(NativeSurface surface, Runnable releaseAcquired) {
         checkOpen();
         if (attachedSurface != null)
@@ -404,9 +382,11 @@ public final class NativeRenderer implements AutoCloseable {
     public NativeTexture createTexture(int width, int height, int mips, NativeTexture.Format format) {
         return createTexture(width, height, mips, 1, format);
     }
+
     public NativeTexture createTexture(int width, int height, int mips, int layers, NativeTexture.Format format) {
         return createTexture(width, height, mips, layers, format, 0);
     }
+
     public NativeTexture createTexture(int width, int height, int mips, int layers, NativeTexture.Format format, int flags) {
         int usage = NativeTexture.USAGE_COPY_DST | NativeTexture.USAGE_TEXTURE_BINDING;
         if ((flags & NativeTexture.ATTACHMENT) != 0)
@@ -417,14 +397,14 @@ public final class NativeRenderer implements AutoCloseable {
             usage |= NativeTexture.USAGE_CUBEMAP_COMPATIBLE;
         return createTexture(width, height, mips, layers, format, flags, usage, "");
     }
+
     public NativeTexture createTexture(String label, int usage, GpuFormat format, int width, int height, int layers, int mips) {
         if (usage == 0 || (usage & ~31) != 0)
             throw new IllegalArgumentException("Invalid texture usage");
-        int flags = ((usage & NativeTexture.USAGE_RENDER_ATTACHMENT) != 0 ? NativeTexture.ATTACHMENT : 0) |
-                    ((usage & NativeTexture.USAGE_COPY_SRC) != 0 ? NativeTexture.READBACK : 0) |
-                    ((usage & NativeTexture.USAGE_CUBEMAP_COMPATIBLE) != 0 ? NativeTexture.CUBE : 0);
+        int flags = ((usage & NativeTexture.USAGE_RENDER_ATTACHMENT) != 0 ? NativeTexture.ATTACHMENT : 0) | ((usage & NativeTexture.USAGE_COPY_SRC) != 0 ? NativeTexture.READBACK : 0) | ((usage & NativeTexture.USAGE_CUBEMAP_COMPATIBLE) != 0 ? NativeTexture.CUBE : 0);
         return createTexture(width, height, mips, layers, NativeTexture.Format.from(format), flags, usage, label);
     }
+
     private NativeTexture createTexture(int width, int height, int mips, int layers, NativeTexture.Format format, int flags, int usage, String label) {
         checkOpen();
         try (var arena = Arena.ofConfined()) {
@@ -441,14 +421,17 @@ public final class NativeRenderer implements AutoCloseable {
             return new NativeTexture(this, out.get(JAVA_LONG, 0), width, height, mips, layers, format, flags, usage, label);
         }
     }
+
     void uploadTexture(MemorySegment descriptor) {
         checkOpen();
         NativeBindings.call(bindings.uploadTexture, "upload texture", handle, descriptor);
     }
+
     void destroyTexture(long id) {
         owner.checkOpen();
         NativeBindings.call(bindings.destroyTexture, "destroy texture", handle, id);
     }
+
     public int upsertModelMesh(int meshId, byte[] vertices, int vertexCount, int indexCount) {
         checkOpen();
         if (meshId < 16 || vertices == null || vertices.length == 0)
@@ -458,16 +441,18 @@ public final class NativeRenderer implements AutoCloseable {
             return upsertModelMesh(meshId, nativeBytes, vertexCount, indexCount);
         }
     }
+
     public int upsertModelMesh(int meshId, MemorySegment vertices, int vertexCount, int indexCount) {
         checkOpen();
         if (meshId < 16 || vertices == null || !vertices.isNative() || vertices.byteSize() <= 0 || vertices.byteSize() > Integer.MAX_VALUE)
             throw new IllegalArgumentException("Invalid native model mesh upsert");
         try (var arena = Arena.ofConfined()) {
             var page = arena.allocate(JAVA_INT);
-            NativeBindings.call(bindings.upsertModelMesh, "upsert model mesh", handle, meshId, vertices, (int)vertices.byteSize(), vertexCount, indexCount, page);
+            NativeBindings.call(bindings.upsertModelMesh, "upsert model mesh", handle, meshId, vertices, (int) vertices.byteSize(), vertexCount, indexCount, page);
             return page.get(JAVA_INT, 0);
         }
     }
+
     public void removeModelMesh(int meshId) {
         checkThread();
         if (meshId < 16)
@@ -475,6 +460,7 @@ public final class NativeRenderer implements AutoCloseable {
         if (!isClosed())
             NativeBindings.call(bindings.removeModelMesh, "remove model mesh", handle, meshId);
     }
+
     public boolean waitPacing(SurfaceState surface, long timeoutNs) {
         checkOpen();
         surface.writeTo(pacingState, 0);
@@ -482,6 +468,7 @@ public final class NativeRenderer implements AutoCloseable {
         latencyFrameId = (surface.flags() & (SurfaceState.REFLEX | SurfaceState.REFLEX_BOOST)) != 0 ? pacingResult.get(JAVA_LONG, 0) : 0;
         return (pacingResult.get(JAVA_INT, 8) & 1) != 0;
     }
+
     public void markLatency(LatencyMarker marker) {
         if (latencyFrameId == 0)
             return;
@@ -489,13 +476,16 @@ public final class NativeRenderer implements AutoCloseable {
         if (marker == LatencyMarker.SIMULATION_END)
             latencyFrameId = 0;
     }
+
     public static long nextFrameId() {
         return GENERATIONS.incrementAndGet();
     }
+
     public long nextEpoch() {
         checkOpen();
         return GENERATIONS.incrementAndGet();
     }
+
     private final Map<RenderPassLayout, Long> passLayouts = new HashMap<>();
 
     public long passLayout(RenderPassLayout layout) {
@@ -543,64 +533,53 @@ public final class NativeRenderer implements AutoCloseable {
         }
     }
 
-    /** Prepared on the shader executor. Only publication and render-pass lookup require device ownership. */
+    /**
+     * Prepared on the shader executor. Only publication and render-pass lookup require device ownership.
+     */
     public final class PipelineRegistration {
         private final RenderPassLayout.Subpass subpass;
         private final MemorySegment desc;
         private final MemorySegment result;
 
-        private PipelineRegistration(Arena arena, String program, int[] words, NativeProgram source, String mode,
-                                     String variant, long mask, RenderPassLayout.Subpass subpass) {
+        private PipelineRegistration(Arena arena, String program, int[] words, NativeProgram source, String mode, String variant, long mask, RenderPassLayout.Subpass subpass) {
             this.subpass = subpass;
-            desc = arena.allocate(96, 8);
+            desc = arena.allocate(88, 8);
             result = arena.allocate(JAVA_LONG);
-            desc.set(JAVA_INT, 0, 96);
+            desc.set(JAVA_INT, 0, 88);
             desc.set(JAVA_INT, 4, words.length);
             desc.set(ADDRESS, 8, arena.allocateFrom(program));
             desc.set(ADDRESS, 16, arena.allocateFrom(JAVA_INT, words));
             if (subpass != null) {
                 desc.set(JAVA_INT, 36, subpass.index());
             }
-            if (source != null) {
-                var pack = source.borrow(arena);
-                desc.set(ADDRESS, 40, pack);
-                desc.set(JAVA_LONG, 48, source.size());
-                if (subpass != null && !subpass.inputAttachments().isEmpty()) {
-                    var reflected = source.reflection(program, mode, mask, variant, backend());
-                    if (reflected.pixelLocalWordCount() != 0) {
-                        desc.set(ADDRESS, 24, reflected.pixelLocalWords(pack));
-                        desc.set(JAVA_INT, 32, reflected.pixelLocalWordCount());
-                    }
+            var pack = source.borrow(arena);
+            desc.set(ADDRESS, 40, pack);
+            desc.set(JAVA_LONG, 48, source.size());
+            if (subpass != null && !subpass.inputAttachments().isEmpty()) {
+                var reflected = source.reflection(program, mode, mask, variant, backend());
+                if (reflected.pixelLocalWordCount() != 0) {
+                    desc.set(ADDRESS, 24, reflected.pixelLocalWords(pack));
+                    desc.set(JAVA_INT, 32, reflected.pixelLocalWordCount());
                 }
             }
-            desc.set(ADDRESS, 64, arena.allocateFrom(mode));
-            desc.set(ADDRESS, 72, arena.allocateFrom(variant));
-            desc.set(JAVA_LONG, 80, mask);
+            desc.set(ADDRESS, 56, arena.allocateFrom(mode));
+            desc.set(ADDRESS, 64, arena.allocateFrom(variant));
+            desc.set(JAVA_LONG, 72, mask);
         }
 
         public long register() {
             checkOpen();
             if (subpass != null) {
-                desc.set(JAVA_LONG, 88, passLayout(subpass.renderPassLayout()));
+                desc.set(JAVA_LONG, 80, passLayout(subpass.renderPassLayout()));
             }
             NativeBindings.call(bindings.registerPipeline, "register pipeline", handle, desc, result);
             return result.get(JAVA_LONG, 0);
         }
     }
 
-    public PipelineRegistration prepareMaterialPipeline(NativeProgram source, String shader, String mode, String variant,
-                                                        long mask, int[] words, RenderPassLayout.Subpass subpass) {
+    public PipelineRegistration prepareMaterialPipeline(NativeProgram source, String shader, String mode, String variant, long mask, int[] words, RenderPassLayout.Subpass subpass) {
         // A cancelled Pending may never be published. All pointers share the descriptor's automatic lifetime.
         return new PipelineRegistration(Arena.ofAuto(), shader, words, Objects.requireNonNull(source), mode, variant, mask, subpass);
-    }
-
-    public long registerMaterialPipeline(NativeMaterial material, String mode, String variant, long mask, int[] words) {
-        checkOpen();
-        try (var arena = Arena.ofConfined()) {
-            var registration = new PipelineRegistration(arena, variant, words, null, mode, variant, mask, null);
-            registration.desc.set(JAVA_LONG, 56, material.recordingHandle(this));
-            return registration.register();
-        }
     }
 
     public long registerMaterialPipeline(NativeProgram source, String shader, String mode, String variant, long mask, int[] words) {
@@ -615,12 +594,14 @@ public final class NativeRenderer implements AutoCloseable {
         if (!isClosed())
             NativeBindings.call(bindings.destroyPipeline, "destroy pipeline", handle, id);
     }
+
     public NativeBuffer createBuffer(int usage, long size, ByteBuffer initial, NativeBuffer.StagingWriter stagingWriter) {
         checkOpen();
         if ((usage & ~1023) != 0)
             throw new IllegalArgumentException("Invalid public buffer usage");
         return allocateBuffer(usage, size, initial, stagingWriter, NativeBuffer.WriteSource.HOST_SHADOW);
     }
+
     public NativeBuffer createFenceRotatedBuffer(int usage, long size, NativeBuffer.StagingWriter stagingWriter, NativeBuffer.WriteSource source) {
         checkOpen();
         if ((usage & ~1023) != 0)
@@ -629,31 +610,40 @@ public final class NativeRenderer implements AutoCloseable {
             usage |= 1024;
         return allocateBuffer(usage, size, null, stagingWriter, source);
     }
+
     private NativeBuffer allocateBuffer(int usage, long size, ByteBuffer initial, NativeBuffer.StagingWriter stagingWriter, NativeBuffer.WriteSource source) {
         var buffer = NativeBuffer.create(this, handle, usage, size, initial, stagingWriter, source);
         buffers.add(buffer);
         return buffer;
     }
+
     void bufferReleased(NativeBuffer buffer) {
         buffers.remove(buffer);
     }
+
     void destroyBuffer(long id) {
         owner.checkThread();
         if (!isClosed())
             NativeBindings.call(bindings.destroyBuffer, "destroy buffer", handle, id);
     }
+
     void trackWritable(NativeBuffer buffer) {
         writableBuffers.add(buffer);
     }
+
     public void trackBatch(long sequence, List<Runnable> submitted, List<Runnable> completed, List<Runnable> recyclers, Runnable release, Runnable fail) {
         enqueueBatch(sequence, submitted, completed, recyclers, release, fail);
     }
-    /** Transfers these lists to the in-flight batch and returns empty lists for the next recording. */
+
+    /**
+     * Transfers these lists to the in-flight batch and returns empty lists for the next recording.
+     */
     public BatchCallbacks trackBatch(long sequence, BatchCallbacks callbacks, Runnable release, Runnable fail) {
         enqueueBatch(sequence, callbacks.submitted, callbacks.completed, callbacks.recyclers, release, fail);
         inFlightBatches.getLast().recordingStorage = true;
         return new BatchCallbacks();
     }
+
     private void enqueueBatch(long sequence, List<Runnable> submitted, List<Runnable> completed, List<Runnable> recyclers, Runnable release, Runnable fail) {
         var batch = new InFlightBatch();
         batch.sequence = sequence;
@@ -664,6 +654,7 @@ public final class NativeRenderer implements AutoCloseable {
         batch.recyclers = recyclers;
         inFlightBatches.addLast(batch);
     }
+
     private static Throwable collectFailure(Throwable first, Throwable next) {
         if (first == null)
             return next;
@@ -671,6 +662,7 @@ public final class NativeRenderer implements AutoCloseable {
             first.addSuppressed(next);
         return first;
     }
+
     private static Throwable run(Runnable callback, Throwable failure) {
         try {
             callback.run();
@@ -679,19 +671,22 @@ public final class NativeRenderer implements AutoCloseable {
         }
         return failure;
     }
+
     private static Throwable runAll(List<Runnable> callbacks, Throwable failure) {
         for (int i = 0; i < callbacks.size(); i++)
             failure = run(callbacks.get(i), failure);
         callbacks.clear();
         return failure;
     }
+
     public void syncWorkerState(Progress p) {
         syncWorkerState(p.consumed(), p.submitted(), p.completed(), p.presented(), p.flags());
     }
+
     private void syncWorkerState(MemorySegment snapshot, long offset) {
-        syncWorkerState(snapshot.get(JAVA_LONG, offset), snapshot.get(JAVA_LONG, offset + 8), snapshot.get(JAVA_LONG, offset + 16),
-                        snapshot.get(JAVA_LONG, offset + 24), snapshot.get(JAVA_INT, offset + 32));
+        syncWorkerState(snapshot.get(JAVA_LONG, offset), snapshot.get(JAVA_LONG, offset + 8), snapshot.get(JAVA_LONG, offset + 16), snapshot.get(JAVA_LONG, offset + 24), snapshot.get(JAVA_INT, offset + 32));
     }
+
     private void syncWorkerState(long consumed, long submitted, long completed, long presented, int flags) {
         if (poisoned)
             return;
@@ -713,9 +708,7 @@ public final class NativeRenderer implements AutoCloseable {
             while (!inFlightBatches.isEmpty()) {
                 InFlightBatch ready = null;
                 for (var batch : inFlightBatches) {
-                    if (batch.release != null && batch.sequence <= consumedSequence ||
-                        batch.submitted != null && batch.sequence <= submittedSequence ||
-                        batch.sequence <= completedSequence || terminalSettling) {
+                    if (batch.release != null && batch.sequence <= consumedSequence || batch.submitted != null && batch.sequence <= submittedSequence || batch.sequence <= completedSequence || terminalSettling) {
                         ready = batch;
                         break;
                     }
@@ -758,9 +751,11 @@ public final class NativeRenderer implements AutoCloseable {
         if (failure != null)
             throw new IllegalStateException("Completion callback failed", failure);
     }
+
     public void pollCompleted() {
         waitSubmit(0, 0, false);
     }
+
     public long createQueryPool(int count) {
         checkOpen();
         if (count <= 0)
@@ -771,18 +766,20 @@ public final class NativeRenderer implements AutoCloseable {
             return id.get(JAVA_LONG, 0);
         }
     }
+
     public void destroyQueryPool(long id) {
         checkThread();
         if (!isClosed())
             NativeBindings.call(bindings.destroyQueryPool, "destroy query pool", handle, id);
     }
+
     public void syncQueryPool(long id, int first, int count, MemorySegment samples) {
         checkAlive();
-        if (first < 0 || count < 0 || !samples.isNative() || samples.byteSize() < (long)count * 16)
+        if (first < 0 || count < 0 || !samples.isNative() || samples.byteSize() < (long) count * 16)
             throw new IllegalArgumentException("Invalid query result slice");
         try {
             var result = waitResult;
-            int status = (int)bindings.syncQueryPool.invokeExact(handle, id, first, count, samples, result);
+            int status = (int) bindings.syncQueryPool.invokeExact(handle, id, first, count, samples, result);
             if (status != 0)
                 throw new IllegalStateException("Invalid query pool or range");
             syncWorkerState(result, 0);
@@ -792,8 +789,8 @@ public final class NativeRenderer implements AutoCloseable {
             throw new IllegalStateException("Cannot sync query pool", failure);
         }
     }
-    public PendingSubmit enqueueFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instances, SurfaceState surface,
-                                      boolean measure, boolean borrow, MemorySegment queries) {
+
+    public PendingSubmit enqueueFrame(MemorySegment commands, MemorySegment uploads, MemorySegment instances, SurfaceState surface, boolean measure, boolean borrow, MemorySegment queries) {
         checkOpen();
         if (surface != null && attachedSurface == null)
             throw new IllegalArgumentException("Invalid submit surface");
@@ -833,7 +830,7 @@ public final class NativeRenderer implements AutoCloseable {
             desc.set(JAVA_LONG, 144, nativeStart);
             long frameId = surface != null && (surface.flags() & SurfaceState.VISIBLE) != 0 ? latencyFrameId : 0;
             desc.set(JAVA_LONG, 152, frameId);
-            int status = (int)bindings.submitFrame.invokeExact(handle, desc, submitResult);
+            int status = (int) bindings.submitFrame.invokeExact(handle, desc, submitResult);
             if (frameId != 0 && status == 0)
                 latencyFrameId = 0;
             batch.nativeEnqueueNs = measure ? System.nanoTime() - nativeStart : 0;
@@ -853,16 +850,18 @@ public final class NativeRenderer implements AutoCloseable {
             throw new IllegalStateException("Cannot submit command tape", failure);
         }
     }
+
     public boolean awaitSubmission(long sequence, long timeoutNs) {
         checkOpen();
         if (completedSequence < sequence)
             waitSubmit(sequence, timeoutNs, false);
         return completedSequence >= sequence;
     }
+
     public Progress flush() {
         checkOpen();
         try {
-            int status = (int)bindings.flushRenderer.invokeExact(handle, waitResult);
+            int status = (int) bindings.flushRenderer.invokeExact(handle, waitResult);
             var progress = Progress.read(waitResult, 0);
             syncWorkerState(progress);
             if (status != 0)
@@ -874,15 +873,19 @@ public final class NativeRenderer implements AutoCloseable {
             throw new IllegalStateException("Cannot flush renderer", e);
         }
     }
-    /** Decodes a borrowed, retired batch. The GPU timestamps are valid only as a complete set. */
+
+    /**
+     * Decodes a borrowed, retired batch. The GPU timestamps are valid only as a complete set.
+     */
     public static void readGpuPasses(MemorySegment record, ObjLongConsumer<String> consumer) {
         int flags = record.get(JAVA_INT, 8);
         int count = record.get(JAVA_INT, 12);
         if ((flags & 4) != 0 || count < 0 || count > GPU_PASS_CAPACITY)
             throw new IllegalStateException("Incomplete RDG pass timings");
-        if ((flags & 1) == 0) return;
+        if ((flags & 1) == 0)
+            return;
         for (int i = 0; i < count; ++i) {
-            long offset = TELEMETRY_HEADER_BYTES + (long)i * GPU_PASS_BYTES;
+            long offset = TELEMETRY_HEADER_BYTES + (long) i * GPU_PASS_BYTES;
             String name = record.asSlice(offset + Long.BYTES, GPU_PASS_BYTES - Long.BYTES).getString(0);
             consumer.accept(name, record.get(JAVA_LONG, offset));
         }
@@ -890,18 +893,21 @@ public final class NativeRenderer implements AutoCloseable {
 
     public void drainTelemetry(Consumer<MemorySegment> consumer) {
         checkAlive();
-        if (telemetry == null) telemetry = scratch.allocate(TELEMETRY_BYTES * TELEMETRY_CAPACITY, 8);
+        if (telemetry == null)
+            telemetry = scratch.allocate(TELEMETRY_BYTES * TELEMETRY_CAPACITY, 8);
         int count;
         do {
             NativeBindings.call(bindings.drainTelemetry, "drain telemetry", handle, telemetry, TELEMETRY_CAPACITY, telemetryCount);
             count = telemetryCount.get(JAVA_INT, 0);
             for (int i = 0; i < count; i++)
-                consumer.accept(telemetry.asSlice((long)i * NativeBindings.TELEMETRY_BYTES, NativeBindings.TELEMETRY_BYTES));
+                consumer.accept(telemetry.asSlice((long) i * NativeBindings.TELEMETRY_BYTES, NativeBindings.TELEMETRY_BYTES));
         } while (count == TELEMETRY_CAPACITY);
     }
+
     public WaitResult waitSubmit(long sequence, long timeoutNs) {
         return waitSubmit(sequence, timeoutNs, true);
     }
+
     private WaitResult waitSubmit(long sequence, long timeoutNs, boolean returnSnapshot) {
         checkOpen();
         if (sequence < 0)
@@ -909,7 +915,7 @@ public final class NativeRenderer implements AutoCloseable {
         try {
             var result = waitResult;
             long start = LucioraTelemetry.syncWaitStart();
-            int status = (int)bindings.waitSubmit.invokeExact(handle, sequence, timeoutNs, result);
+            int status = (int) bindings.waitSubmit.invokeExact(handle, sequence, timeoutNs, result);
             var wait = returnSnapshot ? new WaitResult(result.get(JAVA_LONG, 16), status == 0, (result.get(JAVA_INT, 32) & 1) != 0) : null;
             if (start != 0)
                 LucioraTelemetry.syncWaitEnd(start);
@@ -921,25 +927,31 @@ public final class NativeRenderer implements AutoCloseable {
             throw new IllegalStateException("Cannot wait for renderer submission", failure);
         }
     }
+
     public boolean isPoisoned() {
         return poisoned || terminalSettling;
     }
+
     public void checkAlive() {
         owner.checkOpen();
         if (isClosed())
             throw new IllegalStateException("Renderer is closed");
     }
+
     public void checkOpen() {
         checkAlive();
         if (isPoisoned())
             throw new IllegalStateException("Renderer in terminal failure");
     }
+
     void checkThread() {
         owner.checkThread();
     }
+
     public boolean isClosed() {
         return handle.equals(MemorySegment.NULL);
     }
+
     @Override
     public void close() {
         checkThread();
@@ -969,7 +981,9 @@ public final class NativeRenderer implements AutoCloseable {
         }
     }
 
-    /** FIFO pacing for callers that supply only a drawable extent. */
+    /**
+     * FIFO pacing for callers that supply only a drawable extent.
+     */
     public void waitPacing(int width, int height, long timeoutNs) {
         waitPacing(new SurfaceState(width, height, SurfaceState.VISIBLE | SurfaceState.VSYNC), timeoutNs);
     }

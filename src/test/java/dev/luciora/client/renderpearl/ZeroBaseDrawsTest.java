@@ -5,10 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.ArrayDeque;
-
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import dev.luciora.diagnostics.LucioraTelemetry.TapeRecycle;
+
+import java.util.ArrayDeque;
+
 import org.junit.jupiter.api.Test;
 
 final class ZeroBaseDrawsTest {

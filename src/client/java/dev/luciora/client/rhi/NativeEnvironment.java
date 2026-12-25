@@ -5,9 +5,12 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
+
 import org.slf4j.Logger;
 
-/** Owns the native library and its singleton environment until all device sessions are closed. */
+/**
+ * Owns the native library and its singleton environment until all device sessions are closed.
+ */
 public final class NativeEnvironment implements AutoCloseable {
     public enum Backend {
         D3D12(1, "d3d12"),
@@ -24,16 +27,9 @@ public final class NativeEnvironment implements AutoCloseable {
         int nativeValue() {
             return nativeValue;
         }
+
         public String propertyValue() {
             return propertyValue;
-        }
-
-        public static Backend fromProperty(String value) {
-            return switch (value) {
-                case "d3d12" -> D3D12;
-                case "vulkan" -> VULKAN;
-                default -> throw new IllegalArgumentException("Invalid luciora.rhi.backend='" + value + "'; expected d3d12 or vulkan");
-            };
         }
     }
 

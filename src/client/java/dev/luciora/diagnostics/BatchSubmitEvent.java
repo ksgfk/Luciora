@@ -14,14 +14,9 @@ import jdk.jfr.Timespan;
 @StackTrace(false)
 public final class BatchSubmitEvent extends Event {
     public long sequence;
-    @Timespan(Timespan.NANOSECONDS)
-    public long enqueue;
-    @Timespan(Timespan.NANOSECONDS)
-    public long nativeEnqueue;
-    @Timespan(Timespan.NANOSECONDS)
-    public long reclaim;
-    @Timespan(Timespan.NANOSECONDS)
-    public long nextTape;
-    @Timespan(Timespan.NANOSECONDS)
-    public long publish;
+    @Timespan(Timespan.NANOSECONDS) public long enqueue;
+    @Timespan(Timespan.NANOSECONDS) public long nativeEnqueue;
+    @Timespan(Timespan.NANOSECONDS) public long reclaim;
+    @Timespan(Timespan.NANOSECONDS) public long nextTape;
+    @Timespan(Timespan.NANOSECONDS) public long publish;
 }

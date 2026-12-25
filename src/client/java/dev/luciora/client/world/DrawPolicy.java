@@ -15,7 +15,13 @@ public final class DrawPolicy {
     public static final int DISSOLVE = 4;
 
     public enum Scope {
-        SCREEN, WORLD, TERRAIN, OUTLINE, SEE_THROUGH, ALWAYS_ON_TOP, HAND;
+        SCREEN,
+        WORLD,
+        TERRAIN,
+        OUTLINE,
+        SEE_THROUGH,
+        ALWAYS_ON_TOP,
+        HAND;
 
         public int domain(boolean managed) {
             return switch (this) {
@@ -57,7 +63,6 @@ public final class DrawPolicy {
     }
 
     boolean accepts(int stage, boolean vanilla, boolean subpassInput, boolean external) {
-        return current() != Scope.SCREEN && (current() != Scope.TERRAIN || external)
-                && (stage == 0 || stage == 1 || stage > 1 && !vanilla && subpassInput);
+        return current() != Scope.SCREEN && (current() != Scope.TERRAIN || external) && (stage == 0 || stage == 1 || stage > 1 && !vanilla && subpassInput);
     }
 }

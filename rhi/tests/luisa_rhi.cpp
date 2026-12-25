@@ -205,8 +205,92 @@ bool TestAllBuiltinShaders() {
                 return false;
             }
             if (!ValidateBytecode(artifact, shader.Id)) return false;
+            if (shader.Id == comp::RigidDepthShaderDesc().Id || shader.Id == comp::TerrainDepthShaderDesc().Id) {
+                if (!Require(artifact.Params[0].ByteSize == 160u && artifact.TrailerOffsetBytes == 160u,
+                             "depth shader uses 160B TerrainVertexParameters")) {
+                    return false;
+                }
+            } else if (shader.Id.starts_with("luciora:terrain/packed")) {
+                if (!Require(artifact.Params.size() == 9u &&
+                                 artifact.Params[0].GlobalByteOffset == 0u &&
+                                 artifact.Params[0].ByteSize == 160u &&
+                                 artifact.Params[3].GlobalByteOffset == 160u &&
+                                 artifact.Params[3].ByteSize == 56u &&
+                                 artifact.TrailerOffsetBytes == 216u,
+                             "terrain forward splits 160B VS + 56B PS = 216B globals")) {
+                    return false;
+                }
+            }
         }
     }
+    return true;
+}
+
+bool TestRasterInterfaceAndExplicitReadView() {
+    const auto target = MakeVulkanTarget();
+    comp::LuisaCompiledArtifact terrain{};
+    std::string err;
+    if (!Require(comp::TerrainSolidShaderDesc().Compile(target, terrain, err), "compile terrain for interface test")) {
+        return false;
+    }
+    const std::array<uint8_t, 1> floatColor{0u};
+    const std::array<uint8_t, 1> sintColor{1u};
+    const std::array<uint8_t, 2> twoColors{0u, 0u};
+    const std::array validAttrs{
+        comp::LuisaVertexInputAttr{0u, comp::LuisaChannelKind::Int, 3u},
+        comp::LuisaVertexInputAttr{1u, comp::LuisaChannelKind::Float, 1u},
+        comp::LuisaVertexInputAttr{2u, comp::LuisaChannelKind::Uint, 2u},
+    };
+    if (!Require(terrain.ValidateRasterInterface(floatColor, validAttrs, &err),
+                 "matching terrain raster interface accepted")) {
+        std::cerr << err << '\n';
+        return false;
+    }
+    if (!Require(!terrain.ValidateRasterInterface(twoColors, validAttrs, &err),
+                 "color target count mismatch rejected")) {
+        return false;
+    }
+    if (!Require(!terrain.ValidateRasterInterface(sintColor, validAttrs, &err),
+                 "color numeric class mismatch rejected")) {
+        return false;
+    }
+    const std::array<comp::LuisaVertexInputAttr, 2> missingLoc{validAttrs[0], validAttrs[1]};
+    if (!Require(!terrain.ValidateRasterInterface(floatColor, missingLoc, &err),
+                 "missing vertex input location rejected")) {
+        return false;
+    }
+    const std::array wrongKind{
+        comp::LuisaVertexInputAttr{0u, comp::LuisaChannelKind::Float, 3u},
+        validAttrs[1],
+        validAttrs[2],
+    };
+    if (!Require(!terrain.ValidateRasterInterface(floatColor, wrongKind, &err),
+                 "vertex input component kind mismatch rejected")) {
+        return false;
+    }
+    const std::array tooNarrow{
+        comp::LuisaVertexInputAttr{0u, comp::LuisaChannelKind::Int, 2u},
+        validAttrs[1],
+        validAttrs[2],
+    };
+    if (!Require(!terrain.ValidateRasterInterface(floatColor, tooNarrow, &err),
+                 "vertex input component width too narrow rejected")) {
+        return false;
+    }
+
+    comp::LuisaParamPlacement readOnlyImg{};
+    readOnlyImg.Kind = comp::LuisaParamKind::Image2D;
+    readOnlyImg.ReadBindingId = 1u;
+    readOnlyImg.WriteBindingId = comp::kLuisaInvalidIndex;
+    comp::LuisaParamPlacement writableImg{};
+    writableImg.Kind = comp::LuisaParamKind::RWImage2D;
+    writableImg.ReadBindingId = 1u;
+    writableImg.WriteBindingId = 2u;
+    comp::LuisaParamPlacement valueParam{};
+    valueParam.Kind = comp::LuisaParamKind::Value;
+    if (!Require(readOnlyImg.CanUseExplicitReadView(), "read-only Image2D accepts ExplicitReadView")) return false;
+    if (!Require(!writableImg.CanUseExplicitReadView(), "writable RWImage2D rejects ExplicitReadView")) return false;
+    if (!Require(!valueParam.CanUseExplicitReadView(), "non-image parameter rejects ExplicitReadView")) return false;
     return true;
 }
 
@@ -616,6 +700,7 @@ int RunLuisaRhiTests() {
     if (!TestSamplerHeapSlotOrder()) return 1;
     if (!TestBufferBindingRangePlanning()) return 1;
     if (!TestAllBuiltinShaders()) return 1;
+    if (!TestRasterInterfaceAndExplicitReadView()) return 1;
     if (!TestTerrainFilterVariantsAndNoAnisoFallback()) return 1;
     if (!TestGlobalAndTrailerLayout()) return 1;
     if (!TestComputeAdvancedPrimitives()) return 1;

@@ -3,9 +3,10 @@ package dev.luciora.harness.benchmark;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import dev.luciora.diagnostics.SceneTelemetry;
+
 import java.lang.foreign.Arena;
 
-import dev.luciora.diagnostics.SceneTelemetry;
 import org.junit.jupiter.api.Test;
 
 final class BenchmarkTelemetryTest {
@@ -15,15 +16,24 @@ final class BenchmarkTelemetryTest {
         try (var arena = Arena.ofConfined()) {
             var telemetry = new BenchmarkTelemetry(true, true);
             var record = arena.allocate(360, 8);
-            record.set(JAVA_LONG, 80, 16);
-            record.set(JAVA_LONG, 312, 174);
-            record.set(JAVA_LONG, 320, 5);
-            record.set(JAVA_LONG, 328, 1);
-            record.set(JAVA_LONG, 256, 19);
-            record.set(JAVA_LONG, 280, 6_000_000_000L);
-            record.set(JAVA_LONG, 288, 72);
-            record.set(JAVA_LONG, 296, 8);
-            record.set(JAVA_LONG, 304, 3);
+            record.set(JAVA_LONG, 80, 16)
+            ;
+            record.set(JAVA_LONG, 312, 174)
+            ;
+            record.set(JAVA_LONG, 320, 5)
+            ;
+            record.set(JAVA_LONG, 328, 1)
+            ;
+            record.set(JAVA_LONG, 256, 19)
+            ;
+            record.set(JAVA_LONG, 280, 6_000_000_000L)
+            ;
+            record.set(JAVA_LONG, 288, 72)
+            ;
+            record.set(JAVA_LONG, 296, 8)
+            ;
+            record.set(JAVA_LONG, 304, 3)
+            ;
             telemetry.retired(record);
             telemetry.retired(record);
             assertEquals(12_000_000_000L, Benchmark.solidIndices);

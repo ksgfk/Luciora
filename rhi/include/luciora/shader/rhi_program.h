@@ -64,7 +64,6 @@ struct RhiPass {
     uint32_t Family{};
     uint64_t KeywordMask{};
     int32_t PixelLocalFamily{-1};
-    radray::string RenderState{"{}"};
 };
 struct RhiMaterial {
     radray::string Id;

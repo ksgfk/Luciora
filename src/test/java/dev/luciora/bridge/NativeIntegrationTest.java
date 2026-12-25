@@ -7,23 +7,23 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import dev.luciora.bridge.DrawWriter.Command;
+import dev.luciora.bridge.DrawWriter.Material;
+import dev.luciora.bridge.DrawWriter.Raster;
+import dev.luciora.bridge.DrawWriter.Slice;
+import dev.luciora.bridge.DrawWriter.Surface;
+import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
+import dev.luciora.diagnostics.SurfaceMaterial;
+import dev.luciora.diagnostics.SurfaceMaterial.Archetype;
+import dev.luciora.diagnostics.SurfaceMaterial.Translucency;
+import dev.luciora.diagnostics.SurfaceMaterial.Wind;
+
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.util.Collections;
 import java.util.List;
 
-import dev.luciora.diagnostics.SurfaceMaterial;
-import dev.luciora.diagnostics.SurfaceMaterial.Archetype;
-import dev.luciora.diagnostics.SurfaceMaterial.Translucency;
-import dev.luciora.diagnostics.SurfaceMaterial.Wind;
-
-import dev.luciora.bridge.DrawWriter.Command;
-import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
-import dev.luciora.bridge.DrawWriter.Material;
-import dev.luciora.bridge.DrawWriter.Raster;
-import dev.luciora.bridge.DrawWriter.Slice;
-import dev.luciora.bridge.DrawWriter.Surface;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -68,7 +68,6 @@ final class NativeIntegrationTest {
         writer.worldExtracted();
         writer.terrainUpload(TerrainUploadPhase.POST_WORLD);
     }
-
 
     private void visibility(long frame, long epoch, int[] removed, int... ids) {
         writer.begin(frame, epoch, ids.length, ATLAS, 2, removed, removed.length);
@@ -247,8 +246,7 @@ final class NativeIntegrationTest {
         frame(1, 0, 0, 0);
         sink.submit(writer);
         assertThrows(IllegalStateException.class, () -> sink.submit(writer));
-        int[] offsets = {0, 4, 24, 28, 32, TERRAIN, TERRAIN + 4, TERRAIN + 56, TERRAIN + 60, TERRAIN + 64, SECTION, SECTION + 48, SOLID,
-                SOLID + 56, SOLID + 60, SOLID + 64, SOLID + 68, SOLID + 80, SOLID + 124};
+        int[] offsets = {0, 4, 24, 28, 32, TERRAIN, TERRAIN + 4, TERRAIN + 56, TERRAIN + 60, TERRAIN + 64, SECTION, SECTION + 48, SOLID, SOLID + 56, SOLID + 60, SOLID + 64, SOLID + 68, SOLID + 80, SOLID + 124};
         for (int offset : offsets) {
             frame(2, 0, 0, 0);
             writer.packet().set(JAVA_INT, offset, 0);
@@ -264,9 +262,7 @@ final class NativeIntegrationTest {
 
     @Test
     void rejectsOutOfBoundsOverflowAndWrongResourceKinds() {
-        for (long[] change : new long[][]{{SOLID + 16, 48}, {SOLID + 16, -16}, {SOLID + 8, 2},
-                {TRANSLUCENT + 40, 10}, {TRANSLUCENT + 48, 11}, {TRANSLUCENT + 32, 0},
-                {TERRAIN + 8, 3}, {TERRAIN + 16, 0}, {TERRAIN + 32, SceneFrameWriter.SECTION_SIZE - 1}}) {
+        for (long[] change : new long[][]{{SOLID + 16, 48}, {SOLID + 16, -16}, {SOLID + 8, 2}, {TRANSLUCENT + 40, 10}, {TRANSLUCENT + 48, 11}, {TRANSLUCENT + 32, 0}, {TERRAIN + 8, 3}, {TERRAIN + 16, 0}, {TERRAIN + 32, SceneFrameWriter.SECTION_SIZE - 1}}) {
             frame(1, 0, 0, 0);
             writer.packet().set(JAVA_LONG, change[0], change[1]);
             assertThrows(IllegalStateException.class, () -> sink.submit(writer));
@@ -364,11 +360,8 @@ final class NativeIntegrationTest {
         writer.worldProjection(projection);
         var draws = writer.draws();
         for (int i = 0; i < pairs; i++) {
-            draws.vertices(new Surface(0, new Material(0, 1, 0.1F, 3, 36), 1, 2, 1, 2, new float[36], 0.75F),
-                    1, new Slice(3, 0, 144), new Slice(5, 8, 12), 2, 0, 4);
-            draws.opaque(1, 1, new Raster(20, true, false, 3, true, 1), 1,
-                    new Command(true, 0, 0, 0, 0, 0, 1), new int[]{0, 0, 512, 256, 1, 1, 25, 25},
-                    new Slice(3, 0, 12), 2, new Slice(5, 0, 20), new byte[]{7, 2, 1});
+            draws.vertices(new Surface(0, new Material(0, 1, 0.1F, 3, 36), 1, 2, 1, 2, new float[36], 0.75F), 1, new Slice(3, 0, 144), new Slice(5, 8, 12), 2, 0, 4);
+            draws.opaque(1, 1, new Raster(20, true, false, 3, true, 1), 1, new Command(true, 0, 0, 0, 0, 0, 1), new int[]{0, 0, 512, 256, 1, 1, 25, 25}, new Slice(3, 0, 12), 2, new Slice(5, 0, 20), new byte[]{7, 2, 1});
             draws.vertex(1, new Slice(3, 16, 128));
             draws.binding(0, 0, 0, new Slice(4, 0, 64), 0);
             draws.binding(0, 1, 2, projection, 0);
@@ -386,12 +379,9 @@ final class NativeIntegrationTest {
         writer.view(new float[48], 0, 0, 0, 0, 0, 0, new float[8], 0, true);
         writer.worldProjection(new Slice(4, 16, 64));
         var draws = writer.draws();
-        draws.vertices(new Surface(3, new Material(0, 1, 0.1F, 4, 36), 1, 0, 0, 2, new float[36], 0),
-                2, new Slice(3, 0, 144), Slice.EMPTY, 0, 0, 4);
+        draws.vertices(new Surface(3, new Material(0, 1, 0.1F, 4, 36), 1, 0, 0, 2, new float[36], 0), 2, new Slice(3, 0, 144), Slice.EMPTY, 0, 0, 4);
         for (int stage = 1; stage <= 3; stage++) {
-            draws.opaque(1, 1, new Raster(40 + stage, true, false, 3, false, 2), stage,
-                    new Command(false, 3, 1, 0, 0, 0, 1), new int[]{1, 2, 300, 400, 0, 0, 0, 0},
-                    Slice.EMPTY, 0, Slice.EMPTY, null);
+            draws.opaque(1, 1, new Raster(40 + stage, true, false, 3, false, 2), stage, new Command(false, 3, 1, 0, 0, 0, 1), new int[]{1, 2, 300, 400, 0, 0, 0, 0}, Slice.EMPTY, 0, Slice.EMPTY, null);
             draws.binding(3, 0, 0, new Slice(2, 0, 0), 0);
             draws.endOpaque(0);
         }
@@ -422,8 +412,7 @@ final class NativeIntegrationTest {
 
     @Test
     void rejectsBadDrawLayoutsLifetimesAndSlices() {
-        for (int[] field : new int[][]{{0, 392}, {0, 400}, {1, 0}, {1, 48}, {1, 72}, {2, 0}, {2, 152},
-                {2, 320}, {2, 344}, {2, 368}, {3, 0}, {3, 32}}) {
+        for (int[] field : new int[][]{{0, 392}, {0, 400}, {1, 0}, {1, 48}, {1, 72}, {2, 0}, {2, 152}, {2, 320}, {2, 344}, {2, 368}, {3, 0}, {3, 32}}) {
             draws(1);
             MemorySegment frame = writer.packet();
             MemorySegment opaque = array(frame, 384, DrawWriter.OPAQUE_SIZE);
@@ -444,9 +433,7 @@ final class NativeIntegrationTest {
 
     @Test
     void rejectsFalseProjectionBitsIllegalPoliciesAndNonFiniteMatrices() {
-        for (int[] field : new int[][]{{0, 312, 0x7fc00000}, {1, 4, 4}, {1, 8, 0}, {1, 136, 0x7fc00000},
-                {1, 216, 0x7fc00000}, {1, 104, 5}, {1, 80, 16}, {2, 76, 0}, {2, 4, 0}, {2, 8, 0}, {2, 364, 0b1011},
-                {2, 364, 0b0010}, {2, 36, 2}}) {
+        for (int[] field : new int[][]{{0, 312, 0x7fc00000}, {1, 4, 4}, {1, 8, 0}, {1, 136, 0x7fc00000}, {1, 216, 0x7fc00000}, {1, 104, 5}, {1, 80, 16}, {2, 76, 0}, {2, 4, 0}, {2, 8, 0}, {2, 364, 0b1011}, {2, 364, 0b0010}, {2, 36, 2}}) {
             draws(1);
             MemorySegment frame = writer.packet();
             MemorySegment target = switch (field[0]) {
@@ -461,12 +448,7 @@ final class NativeIntegrationTest {
     }
 
     private static float[] vertices(int quads) {
-        float[] quad = {
-                -1, -1, 0, 0, 0, 1, 0, 0,
-                 1, -1, 0, 0, 0, 1, 1, 0,
-                 1,  1, 0, 0, 0, 1, 1, 1,
-                -1,  1, 0, 0, 0, 1, 0, 1
-        };
+        float[] quad = {-1, -1, 0, 0, 0, 1, 0, 0, 1, -1, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, 1, 1, 1, -1, 1, 0, 0, 0, 1, 0, 1};
         float[] data = new float[quads * quad.length];
         for (int i = 0; i < quads; i++) {
             System.arraycopy(quad, 0, data, i * quad.length, quad.length);
@@ -550,8 +532,7 @@ final class NativeIntegrationTest {
     }
 
     private static SurfaceMaterial material(float roughness, float reactive) {
-        return new SurfaceMaterial(Archetype.EMISSIVE, Translucency.NONE, Wind.NONE,
-                roughness, 0, 0.04F, 2, 0, 0, 0, 0, reactive);
+        return new SurfaceMaterial(Archetype.EMISSIVE, Translucency.NONE, Wind.NONE, roughness, 0, 0.04F, 2, 0, 0, 0, 0, reactive);
     }
 
     @Test
@@ -672,46 +653,34 @@ final class NativeIntegrationTest {
         float[] zero2 = new float[2];
 
         frame(1, 0, 0, 0);
-        writer.environment(SceneFrameWriter.DIM_HAS_SKYLIGHT | SceneFrameWriter.DIM_OVERWORLD,
-                sun, moon, sky, 0.0F, 6000L, 0.25F, 0.1F, SceneFrameWriter.MEDIUM_WATER,
-                id, id, id, zero3, zero2, true);
+        writer.environment(SceneFrameWriter.DIM_HAS_SKYLIGHT | SceneFrameWriter.DIM_OVERWORLD, sun, moon, sky, 0.0F, 6000L, 0.25F, 0.1F, SceneFrameWriter.MEDIUM_WATER, id, id, id, zero3, zero2, true);
         sink.submit(writer);
         assertEquals(1, sink.stats().accepted());
         assertEquals(0, sink.stats().errors());
 
         // NaN sun direction
         frame(2, 0, 0, 0);
-        writer.environment(SceneFrameWriter.DIM_OVERWORLD,
-                new float[]{Float.NaN, 1.0F, 0.0F}, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, SceneFrameWriter.MEDIUM_AIR,
-                id, id, id, zero3, zero2, false);
+        writer.environment(SceneFrameWriter.DIM_OVERWORLD, new float[]{Float.NaN, 1.0F, 0.0F}, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, SceneFrameWriter.MEDIUM_AIR, id, id, id, zero3, zero2, false);
         assertThrows(IllegalStateException.class, () -> sink.submit(writer));
 
         // Non-unit sun direction
         frame(2, 0, 0, 0);
-        writer.environment(SceneFrameWriter.DIM_OVERWORLD,
-                new float[]{0.0F, 5.0F, 0.0F}, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, SceneFrameWriter.MEDIUM_AIR,
-                id, id, id, zero3, zero2, false);
+        writer.environment(SceneFrameWriter.DIM_OVERWORLD, new float[]{0.0F, 5.0F, 0.0F}, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, SceneFrameWriter.MEDIUM_AIR, id, id, id, zero3, zero2, false);
         assertThrows(IllegalStateException.class, () -> sink.submit(writer));
 
         // Rain out of [0, 1]
         frame(2, 0, 0, 0);
-        writer.environment(SceneFrameWriter.DIM_OVERWORLD,
-                sun, moon, sky, 0.0F, 6000L, 1.5F, 0.0F, SceneFrameWriter.MEDIUM_AIR,
-                id, id, id, zero3, zero2, false);
+        writer.environment(SceneFrameWriter.DIM_OVERWORLD, sun, moon, sky, 0.0F, 6000L, 1.5F, 0.0F, SceneFrameWriter.MEDIUM_AIR, id, id, id, zero3, zero2, false);
         assertThrows(IllegalStateException.class, () -> sink.submit(writer));
 
         // Invalid camera medium enum
         frame(2, 0, 0, 0);
-        writer.environment(SceneFrameWriter.DIM_OVERWORLD,
-                sun, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, 99,
-                id, id, id, zero3, zero2, false);
+        writer.environment(SceneFrameWriter.DIM_OVERWORLD, sun, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, 99, id, id, id, zero3, zero2, false);
         assertThrows(IllegalStateException.class, () -> sink.submit(writer));
 
         // Duplicate extension tag
         frame(2, 0, 0, 0);
-        writer.environment(SceneFrameWriter.DIM_OVERWORLD,
-                sun, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, SceneFrameWriter.MEDIUM_AIR,
-                id, id, id, zero3, zero2, false);
+        writer.environment(SceneFrameWriter.DIM_OVERWORLD, sun, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, SceneFrameWriter.MEDIUM_AIR, id, id, id, zero3, zero2, false);
         try (Arena arena = Arena.ofConfined()) {
             var extSlice = writer.packet().get(ADDRESS, 472).reinterpret(SceneFrameWriter.EXTENSION_SIZE);
             var dup = arena.allocate(2L * SceneFrameWriter.EXTENSION_SIZE, 8);
@@ -724,9 +693,7 @@ final class NativeIntegrationTest {
 
         // Unknown extension tag
         frame(2, 0, 0, 0);
-        writer.environment(SceneFrameWriter.DIM_OVERWORLD,
-                sun, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, SceneFrameWriter.MEDIUM_AIR,
-                id, id, id, zero3, zero2, false);
+        writer.environment(SceneFrameWriter.DIM_OVERWORLD, sun, moon, sky, 0.0F, 6000L, 0.0F, 0.0F, SceneFrameWriter.MEDIUM_AIR, id, id, id, zero3, zero2, false);
         writer.packet().get(ADDRESS, 472).reinterpret(SceneFrameWriter.EXTENSION_SIZE).set(JAVA_INT, 0, 999);
         assertThrows(IllegalStateException.class, () -> sink.submit(writer));
 
@@ -767,13 +734,7 @@ final class NativeIntegrationTest {
         sink.upsertRigidMesh(7, 1, new float[]{-1, -1, 0, 1, 1, 0}, vertices(1));
         int nan = Float.floatToIntBits(Float.NaN);
         int two = Float.floatToIntBits(2);
-        for (int[] field : new int[][]{
-                {0, 448, 191}, {0, 456, 57}, {0, 448, 0},
-                {1, 328, -1}, {1, 328, 0}, {1, 24, 0}, {1, 288, 9}, {1, 292, 1}, {1, 296, -1}, {1, 296, 1}, {1, 300, 0}, {1, 312, nan},
-                {2, 0, 9}, {2, 4, 1}, {2, 20, 0}, {2, 20, 2}, {2, 24, nan}, {2, 88, nan},
-                {2, 152, two}, {2, 164, two}, {2, 172, nan}, {2, 176, nan}, {2, 188, nan}, {2, DrawWriter.RIGID_SIZE + 20, 0},
-                {3, 8, 0}, {3, 12, 0}, {3, 296, 0}, {3, 304, 0}, {3, 312, 0},
-                {4, 0, nan}, {4, 16, nan}, {4, 28, 0}, {4, 32, nan}, {4, 12, two}}) {
+        for (int[] field : new int[][]{{0, 448, 191}, {0, 456, 57}, {0, 448, 0}, {1, 328, -1}, {1, 328, 0}, {1, 24, 0}, {1, 288, 9}, {1, 292, 1}, {1, 296, -1}, {1, 296, 1}, {1, 300, 0}, {1, 312, nan}, {2, 0, 9}, {2, 4, 1}, {2, 20, 0}, {2, 20, 2}, {2, 24, nan}, {2, 88, nan}, {2, 152, two}, {2, 164, two}, {2, 172, nan}, {2, 176, nan}, {2, 188, nan}, {2, DrawWriter.RIGID_SIZE + 20, 0}, {3, 8, 0}, {3, 12, 0}, {3, 296, 0}, {3, 304, 0}, {3, 312, 0}, {4, 0, nan}, {4, 16, nan}, {4, 28, 0}, {4, 32, nan}, {4, 12, two}}) {
             instances(1, 2);
             var frame = writer.packet();
             var draws = array(frame, 376, 2L * DrawWriter.SEMANTIC_SIZE);

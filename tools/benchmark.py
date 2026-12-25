@@ -265,7 +265,7 @@ def report(directory, runs):
                   'sections faces bytesFrame bytesFrameDelta mbSecond gcCount gcMs')
             side = [row for row in current if row['mode'] != 'reference']
             if side:
-                table(lines, side, '可见资源（逐帧平均）', '物理缓冲 | 标签页 | 标签页峰值 | 区段 | 面',
+                table(lines, side, '可见资源（逐帧平均）', '物理缓冲 | 区段 | 面',
                       'visibleHeaps visibleSections visibleFaces')
                 table(lines, side, '旁路主线程耗时（µs）', '提取 P50 | 提交 P50 | 同帧合计 P50 | P95 | P99',
                       'extractP50Us submitP50Us sideP50Us sideP95Us sideP99Us')

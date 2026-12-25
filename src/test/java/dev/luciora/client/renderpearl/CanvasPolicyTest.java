@@ -7,9 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.lang.reflect.Proxy;
-import java.util.List;
-
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
@@ -20,18 +17,21 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.luciora.bridge.Capabilities;
 import dev.luciora.client.WorldScene;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+
+import java.lang.reflect.Proxy;
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 
 final class CanvasPolicyTest {
     private static RenderPassDescriptor.Attachment attachment(GpuFormat format) {
-        var view = (GpuTextureView) Proxy.newProxyInstance(CanvasPolicyTest.class.getClassLoader(),
-                new Class<?>[]{GpuTextureView.class, GpuTexture.class}, (proxy, method, args) -> switch (method.getName()) {
-                    case "texture" -> proxy;
-                    case "getFormat" -> format;
-                    case "getMipLevels" -> 1;
-                    case "baseMipLevel" -> 0;
-                    default -> throw new AssertionError(method);
-                });
+        var view = (GpuTextureView) Proxy.newProxyInstance(CanvasPolicyTest.class.getClassLoader(), new Class<?>[]{GpuTextureView.class, GpuTexture.class}, (proxy, method, args) -> switch (method.getName()) {
+            case "texture" -> proxy;
+            case "getFormat" -> format;
+            case "getMipLevels" -> 1;
+            case "baseMipLevel" -> 0;
+            default -> throw new AssertionError(method);
+        });
         return new RenderPassDescriptor.Attachment(view, true, true, null);
     }
 

@@ -10,7 +10,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(FrontendRenderPipeline.class)
 abstract class PipelineMixin implements Pipelines.Tracked {
-    @Unique private volatile Pipelines.Info luciora$info;
+    @Unique
+    private volatile Pipelines.Info luciora$info;
 
     @Override
     public Pipelines.Info luciora$info() {

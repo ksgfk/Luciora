@@ -1,17 +1,18 @@
 package dev.luciora.client.material;
 
-import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import com.mojang.blaze3d.systems.RenderSystem;
+import dev.luciora.client.SceneResources;
+import dev.luciora.client.material.MaterialRules.Kind;
+import dev.luciora.client.renderpearl.LucioraGpuDevice;
+import dev.luciora.diagnostics.LucioraDiagnostics;
+import dev.luciora.diagnostics.SceneTelemetry;
+import dev.luciora.diagnostics.SurfaceMaterial;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import dev.luciora.client.SceneResources;
-import dev.luciora.client.material.MaterialRules.Kind;
-import dev.luciora.diagnostics.LucioraDiagnostics;
-import dev.luciora.diagnostics.SceneTelemetry;
-import dev.luciora.diagnostics.SurfaceMaterial;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
@@ -24,7 +25,9 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 
-/** Each reload publishes one complete snapshot. Never mutate a worker's lookup arrays in place. */
+/**
+ * Each reload publishes one complete snapshot. Never mutate a worker's lookup arrays in place.
+ */
 public final class MaterialTable implements SceneTelemetry.Materials {
     private static volatile MaterialTable current = new MaterialTable();
     private final List<SurfaceMaterial> entries;
@@ -100,7 +103,9 @@ public final class MaterialTable implements SceneTelemetry.Materials {
         LucioraDiagnostics.info("Compiled " + table.entries.size() + " materials for " + table.blockStateToMaterial.length + " block states");
     }
 
-    /** Only explicit reloads need to invalidate resident face headers. Vanilla handles world and pack changes. */
+    /**
+     * Only explicit reloads need to invalidate resident face headers. Vanilla handles world and pack changes.
+     */
     public static boolean reloadAndRefresh(Minecraft client) {
         MaterialTable previous = current;
         reload(client);
@@ -112,8 +117,7 @@ public final class MaterialTable implements SceneTelemetry.Materials {
     }
 
     boolean terrainChanged(MaterialTable previous) {
-        return changed(blockStateToMaterial, previous.blockStateToMaterial, previous)
-                || changed(fluids, previous.fluids, previous);
+        return changed(blockStateToMaterial, previous.blockStateToMaterial, previous) || changed(fluids, previous.fluids, previous);
     }
 
     private boolean changed(short[] ids, short[] oldIds, MaterialTable previous) {

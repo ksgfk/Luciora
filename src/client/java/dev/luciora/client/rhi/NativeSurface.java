@@ -4,13 +4,16 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.Objects;
 
-/** Borrowed window and display handles. Evaluate presentability on the SDL owner thread before submission. */
+/**
+ * Borrowed window and display handles. Evaluate presentability on the SDL owner thread before submission.
+ */
 public record NativeSurface(Type type, long display, long window) {
     public enum Type {
         WIN32(1),
         WAYLAND(3),
         XLIB(4);
         final int value;
+
         Type(int value) {
             this.value = value;
         }

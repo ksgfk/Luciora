@@ -24,8 +24,8 @@ using ImmediateOutputSignature = LuisaRasterSignature<OutputParameters, LuisaIma
 using LayeredHdrOutputSignature = LuisaRasterSignature<OutputParameters, LuisaImage2DTag<float>, LuisaImage2DTag<float>>;
 using UiMirrorSignature = LuisaRasterSignature<LuisaImage2DTag<float>>;
 
-[[nodiscard]] LuisaRasterShaderDesc<ImmediateOutputSignature> ImmediateOutputShaderDesc() noexcept;
-[[nodiscard]] LuisaRasterShaderDesc<LayeredHdrOutputSignature> LayeredHdrOutputShaderDesc() noexcept;
-[[nodiscard]] LuisaRasterShaderDesc<UiMirrorSignature> UiMirrorShaderDesc() noexcept;
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<ImmediateOutputSignature> ImmediateOutputShaderDesc() noexcept;
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<LayeredHdrOutputSignature> LayeredHdrOutputShaderDesc() noexcept;
+[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<UiMirrorSignature> UiMirrorShaderDesc() noexcept;
 
 }  // namespace luciora::compiler

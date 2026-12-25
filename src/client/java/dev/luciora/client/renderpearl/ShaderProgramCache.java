@@ -12,15 +12,20 @@ import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
+import dev.luciora.client.renderpearl.spirv.SpirvPipelineTransformer;
 import dev.luciora.client.rhi.NativeEnvironment;
 import dev.luciora.client.rhi.NativeProgram;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -31,14 +36,16 @@ import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
+
 import org.lwjgl.Version;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.SharedLibrary;
 import org.lwjgl.util.shaderc.Shaderc;
-import dev.luciora.client.renderpearl.spirv.SpirvPipelineTransformer;
 
 final class ShaderProgramCache {
-    record Artifact(LucioraPrograms.Program program, NativeProgram pack, LucioraPrograms.Program resident) {}
+    record Artifact(LucioraPrograms.Program program, NativeProgram pack, LucioraPrograms.Program companion) {
+    }
+
     private static final Gson JSON = new Gson();
     private static final Supplier<Map<String, String>> GLSL_LIBRARIES = Suppliers.memoize(() -> Map.of("shaderc.library", libraryDigest(Shaderc.getLibrary())));
     private final NativeEnvironment environment;
@@ -86,7 +93,7 @@ final class ShaderProgramCache {
     }
 
     private String key(RenderPipeline pipeline, String vertex, String fragment, GlslInputs inputs, boolean trusted, boolean zeroBase) {
-        var digest = ShaderPackResources.sha256();
+        var digest = sha256();
         var manifest = environment.manifest();
         var fields = new TreeMap<String, String>();
         fields.put("policy", "spirv-il-v12;shaderc-vulkan1.2-debug-performance-auto-bind;luisa-sm65");
@@ -121,7 +128,10 @@ final class ShaderProgramCache {
         for (var uniform : BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()))
             if (uniform.type() == UniformType.TEXEL_BUFFER)
                 fields.put("texel." + uniform.name(), uniform.gpuFormat().name());
-        fields.forEach((name, value) -> { ShaderPackResources.field(digest, name); ShaderPackResources.field(digest, value); });
+        fields.forEach((name, value) -> {
+            field(digest, name);
+            field(digest, value);
+        });
         return HexFormat.of().formatHex(digest.digest());
     }
 
@@ -138,7 +148,7 @@ final class ShaderProgramCache {
         String shader = shaderId(key, hints);
         boolean canvas = key.startsWith("linear1-");
         var ordinary = stages(result.ordinary(), canvas);
-        var pairs = result.resident() == null ? List.of(ordinary) : List.of(ordinary, stages(result.resident(), canvas));
+        var pairs = result.companion() == null ? List.of(ordinary) : List.of(ordinary, stages(result.companion(), canvas));
         var pack = environment.compileProgram(shader, pairs);
         Files.createDirectories(directory);
         var archive = Files.createTempFile(directory, ".glsl-", ".zip");
@@ -181,26 +191,38 @@ final class ShaderProgramCache {
     private Artifact artifact(GlslTranslator.Interface hints, String shader, NativeProgram pack) {
         var immediate = hints.program(shader, pack, environment.backend(), GlslTranslator.MODE, 0);
         var compatible = hints.program(shader, pack, environment.backend(), GlslTranslator.COMPAT_MODE, 0);
-        if (!immediate.inputs().equals(compatible.inputs()) || !immediate.resources().equals(compatible.resources()) ||
-            immediate.pushBytes() != compatible.pushBytes())
+        if (!immediate.inputs().equals(compatible.inputs()) || !immediate.resources().equals(compatible.resources()) || immediate.pushBytes() != compatible.pushBytes())
             throw new IllegalArgumentException("Incompatible ordinary world GLSL pass");
-        return new Artifact(immediate, pack, hints.resident() ? hints.program(shader, pack, environment.backend(), GlslTranslator.COMPAT_MODE, GlslTranslator.RESIDENT_MASK) : null);
+        return new Artifact(immediate, pack, hints.instanced() ? hints.program(shader, pack, environment.backend(), GlslTranslator.COMPAT_MODE, GlslTranslator.INSTANCED_MASK) : null);
     }
 
     private static String shaderId(String key, byte[] hints) {
-        return "luciora:glsl/" + key + "/" + HexFormat.of().formatHex(ShaderPackResources.sha256().digest(hints));
+        return "luciora:glsl/" + key + "/" + HexFormat.of().formatHex(sha256().digest(hints));
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
+    private static void field(MessageDigest digest, String text) {
+        byte[] data = text.getBytes(StandardCharsets.UTF_8);
+        digest.update(ByteBuffer.allocate(4).putInt(data.length).array());
+        digest.update(data);
     }
 
     private Artifact read(Path target, String key) throws IOException {
         try (var zip = new ZipFile(target.toFile())) {
             var binary = zip.getEntry("program.lcp");
             var metadata = zip.getEntry("interface.json");
-            if (zip.size() != 2 || binary == null || binary.getSize() > NativeProgram.MAX_SIZE ||
-                metadata == null || metadata.getSize() <= 0 || metadata.getSize() > 1 << 20)
+            if (zip.size() != 2 || binary == null || binary.getSize() > NativeProgram.MAX_SIZE || metadata == null || metadata.getSize() <= 0 || metadata.getSize() > 1 << 20)
                 throw new IOException("Invalid cached GLSL artifact");
             try (var input = zip.getInputStream(binary); var sidecar = zip.getInputStream(metadata)) {
                 var pack = NativeProgram.read(input);
-                byte[] hints = sidecar.readNBytes((int)metadata.getSize());
+                byte[] hints = sidecar.readNBytes((int) metadata.getSize());
                 if (hints.length != metadata.getSize() || sidecar.read() != -1)
                     throw new IOException("Invalid GLSL metadata size");
                 var crc = new CRC32();

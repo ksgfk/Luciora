@@ -5,7 +5,7 @@
 #include <luciora/platform.h>
 #include <luciora/bridge.h>
 
-#define LUCIORA_GPU_ABI_VERSION 79u
+#define LUCIORA_GPU_ABI_VERSION 80u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -282,10 +282,9 @@ typedef struct luciora_gpu_pipeline_desc {
     /* Optional pre-imported SPIR-V stage, matched against the paired program. */
     const uint32_t* pixel_local_words;
     uint32_t pixel_local_word_count, subpass_index;
-    /* When material and both pack fields are zero, resolve program from the immutable default pack. */
+    /* External GLSL LPC8 pack bytes; required for every registered pipeline. */
     const void* program_data;
     uint64_t program_size;
-    uint64_t material;
     const char* light_mode;
     const char* variant;
     uint64_t keyword_mask;
@@ -432,7 +431,7 @@ LUCIORA_API luciora_status luciora_gpu_query_device_info(luciora_gpu_runtime*, l
 
 // NULL is a no-op. A live pointer must be destroyed exactly once, before library unload.
 // All renderers must already have been successfully destroyed.
-// Wrong owner/thread or a live renderer logs and aborts.
+// Wrong owner/thread or a live renderer returns LUCIORA_STATUS_FAILED without destroying it.
 LUCIORA_API luciora_status luciora_gpu_destroy_runtime(luciora_gpu_runtime* runtime) LUCIORA_GPU_NOEXCEPT;
 
 // Calls are serialized on the runtime owner thread. Failed creation clears the output handle.
@@ -496,21 +495,11 @@ typedef struct luciora_gpu_shader_interface_query {
     uint32_t pixel_local_offset, pixel_local_word_count;
 } luciora_gpu_shader_interface_query;
 
-// Counts include the NUL terminators. With zero capacities only sizes are reported.
 // Interface string pointers borrow the caller's names buffer until it is released.
-LUCIORA_API luciora_status luciora_gpu_inspect_program(const void* program_data, uint64_t program_size, char* ids, uint32_t capacity, uint32_t* bytes, uint32_t* count) LUCIORA_GPU_NOEXCEPT;
 LUCIORA_API luciora_status luciora_gpu_query_shader_interface(luciora_gpu_shader_interface_query* query) LUCIORA_GPU_NOEXCEPT;
 
 LUCIORA_API luciora_status luciora_gpu_compile_program(luciora_gpu_program_desc* desc) LUCIORA_GPU_NOEXCEPT;
 LUCIORA_API void luciora_gpu_release_program(luciora_gpu_program_bytes* output) LUCIORA_GPU_NOEXCEPT;
-
-// Replaces the renderer extension set at its next batch boundary. Input bytes are borrowed for this call.
-LUCIORA_API luciora_status luciora_gpu_replace_programs(luciora_gpu_renderer*, const luciora_gpu_program_bytes*, uint32_t count) LUCIORA_GPU_NOEXCEPT;
-
-// A material selects the currently staged definition. Release it after all tape references have been consumed.
-LUCIORA_API luciora_status luciora_gpu_register_material(luciora_gpu_renderer*, const char* shader_id, uint64_t* handle) LUCIORA_GPU_NOEXCEPT;
-
-LUCIORA_API luciora_status luciora_gpu_destroy_material(luciora_gpu_renderer*, uint64_t handle) LUCIORA_GPU_NOEXCEPT;
 
 LUCIORA_API luciora_status luciora_gpu_create_pass_layout(luciora_gpu_renderer*, const luciora_gpu_pass_layout_desc*, luciora_gpu_pass_layout**) LUCIORA_GPU_NOEXCEPT;
 LUCIORA_API luciora_status luciora_gpu_destroy_pass_layout(luciora_gpu_renderer*, luciora_gpu_pass_layout*) LUCIORA_GPU_NOEXCEPT;

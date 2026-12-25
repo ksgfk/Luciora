@@ -125,14 +125,4 @@ radray::gpu::IndexBufferView FrameIndexView(radray::RDGBufferSlice slice) noexce
     if (slice.Offset > UINT32_MAX) RADRAY_ABORT("Index slice offset cannot be represented: {}", slice.Offset);
     return {slice.Buffer.Get(), uint32_t(slice.Offset), 4};
 }
-
-uint64_t FrameIndirectOffset(radray::RDGBufferSlice slice, uint32_t record) noexcept {
-    constexpr auto kStride = sizeof(radray::gpu::DrawIndexedIndirectArguments);
-    static_assert(kStride == 20);
-    const auto offset = uint64_t(record) * kStride;
-    if (!slice.Buffer || offset > slice.Size || slice.Size - offset < kStride || slice.Offset > UINT64_MAX - offset) {
-        RADRAY_ABORT("Invalid indirect slice record: record={} size={}", record, slice.Size);
-    }
-    return slice.Offset + offset;
-}
 }  // namespace luciora

@@ -1,29 +1,32 @@
 package dev.luciora.client.world;
 
-import java.util.IdentityHashMap;
-import java.util.Map;
-
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
-import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
-import com.mojang.renderpearl.api.pipeline.PolygonMode;
-import com.mojang.renderpearl.api.pipeline.ShaderType;
-import dev.luciora.client.terrain.TerrainGate;
-import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
-import net.minecraft.client.renderer.pipeline.variant.TerrainRenderPipelineVariant;
+import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
+import com.mojang.renderpearl.api.pipeline.PolygonMode;
+import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.luciora.bridge.DrawWriter;
+import dev.luciora.client.terrain.TerrainGate;
+
+import java.util.IdentityHashMap;
+import java.util.Map;
+
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVariant;
+import net.minecraft.client.renderer.pipeline.variant.TerrainRenderPipelineVariant;
 
 public final class Pipelines {
     private static final Map<ShaderSource, ShaderOrigins> SOURCES = new IdentityHashMap<>();
     private static final Map<RenderPipeline, Candidate> FACTORIES = new IdentityHashMap<>();
+
     public interface Tracked {
         Info luciora$info();
+
         void luciora$info(Info info);
     }
 
@@ -37,17 +40,13 @@ public final class Pipelines {
     }
 
     public static synchronized void terrain(RenderPipeline pipeline, TerrainRenderPipelineVariant variant) {
-        if (variant == TerrainRenderPipelineVariant.SOLID || variant == TerrainRenderPipelineVariant.CUTOUT
-                || variant == TerrainRenderPipelineVariant.TRANSLUCENT) {
+        if (variant == TerrainRenderPipelineVariant.SOLID || variant == TerrainRenderPipelineVariant.CUTOUT || variant == TerrainRenderPipelineVariant.TRANSLUCENT) {
             TERRAIN.computeIfAbsent(pipeline, Pipelines::signature);
         }
     }
 
     private static String signature(RenderPipeline pipeline) {
-        var result = new StringBuilder().append(pipeline.getShaders()).append(pipeline.getPolygonMode())
-                .append(pipeline.getPrimitiveTopology()).append(pipeline.getDepthStencilState())
-                .append(pipeline.getColorTargetStates()).append(pipeline.isCull()).append(pipeline.getShaderDefines())
-                .append(BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()));
+        var result = new StringBuilder().append(pipeline.getShaders()).append(pipeline.getPolygonMode()).append(pipeline.getPrimitiveTopology()).append(pipeline.getDepthStencilState()).append(pipeline.getColorTargetStates()).append(pipeline.isCull()).append(pipeline.getShaderDefines()).append(BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()));
         for (var format : pipeline.getVertexFormatBindings()) {
             result.append('/');
             if (format != null) {
@@ -62,14 +61,12 @@ public final class Pipelines {
 
     private static String rejectedSource(RenderPipeline pipeline, ShaderSource source, boolean allowEquivalent) {
         var origins = SOURCES.get(source);
-        if (origins == null || !pipeline.getShaders().containsKey(ShaderType.FRAGMENT)
-                || !pipeline.getShaders().containsKey(ShaderType.VERTEX)) {
+        if (origins == null || !pipeline.getShaders().containsKey(ShaderType.FRAGMENT) || !pipeline.getShaders().containsKey(ShaderType.VERTEX)) {
             return "missing shader source or stage";
         }
         for (var entry : pipeline.getShaders().entrySet()) {
             var id = entry.getValue();
-            var failure = origins.terrainEvidence(id.getNamespace() + ":shaders/" + id.getPath() + entry.getKey().getExtension(),
-                    allowEquivalent && entry.getKey() == ShaderType.VERTEX);
+            var failure = origins.terrainEvidence(id.getNamespace() + ":shaders/" + id.getPath() + entry.getKey().getExtension(), allowEquivalent && entry.getKey() == ShaderType.VERTEX);
             if (failure != null) {
                 return failure;
             }
@@ -79,17 +76,12 @@ public final class Pipelines {
 
     public static synchronized boolean supportsZeroBaseTerrain(RenderPipeline pipeline, ShaderSource source) {
         // This proves the packed vertex addressing contract only. The batch still has to prove each baseVertex.
-        return TERRAIN.containsKey(pipeline) && !pipeline.getVertexFormatBindings().isEmpty()
-                && pipeline.getVertexFormatBinding(0) == DefaultVertexFormat.CHUNK_DATA_INSTANCED
-                && rejectedSource(pipeline, source, true) == null;
+        return TERRAIN.containsKey(pipeline) && !pipeline.getVertexFormatBindings().isEmpty() && pipeline.getVertexFormatBinding(0) == DefaultVertexFormat.CHUNK_DATA_INSTANCED && rejectedSource(pipeline, source, true) == null;
     }
 
     public static synchronized boolean trusted(RenderPipeline pipeline, ShaderSource source) {
         String expected = TERRAIN.get(pipeline);
-        boolean consumer = expected != null || pipeline.getVertexFormatBindings().stream()
-                .anyMatch(format -> format == DefaultVertexFormat.BLOCK || format == DefaultVertexFormat.CHUNK_DATA_INSTANCED)
-                || BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()).stream()
-                .anyMatch(u -> u.name().equals("TerrainVertexBuffer") || u.name().equals("ChunkSection"));
+        boolean consumer = expected != null || pipeline.getVertexFormatBindings().stream().anyMatch(format -> format == DefaultVertexFormat.BLOCK || format == DefaultVertexFormat.CHUNK_DATA_INSTANCED) || BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()).stream().anyMatch(u -> u.name().equals("TerrainVertexBuffer") || u.name().equals("ChunkSection"));
         if (expected == null) {
             expected = SIGNATURES.get(pipeline);
         }
@@ -110,7 +102,8 @@ public final class Pipelines {
     private record Candidate(boolean managed, boolean translucent, boolean eyes, boolean overlay, boolean lightmap) {
     }
 
-    public record Info(DrawWriter.Raster raster, boolean standard, DrawWriter.Material material, boolean overlay, boolean lightmap) {
+    public record Info(DrawWriter.Raster raster, boolean standard, DrawWriter.Material material, boolean overlay,
+                       boolean lightmap) {
     }
 
     private static ShaderOrigins latest;
@@ -126,15 +119,7 @@ public final class Pipelines {
         var pipeline = ChunkSectionLayer.TRANSLUCENT.pipeline(true, fog, false, false, null, water);
         var colors = pipeline.getColorTargetStates();
         var defines = pipeline.getShaderDefines();
-        return TERRAIN.containsKey(pipeline) && pipeline.isCull() && pipeline.getPolygonMode() != PolygonMode.WIREFRAME
-                && DepthStencilState.DEFAULT.equals(pipeline.getDepthStencilState())
-                && "0.1".equals(defines.values().get("ALPHA_CUTOUT"))
-                && defines.flags().contains("CHECK_WATER_MASK") == water
-                && defines.flags().contains("IMPROVED_FOG") == fog && !defines.flags().contains("CLOUDS_IN_FOG")
-                && colors.size() == 1 && colors.getFirst() != null && (colors.getFirst().writeMask() & 15) == 15
-                && BlendFunction.TRANSLUCENT.equals(colors.getFirst().blendFunction().orElse(null))
-                && !pipeline.getVertexFormatBindings().isEmpty() && pipeline.getVertexFormatBinding(0) == DefaultVertexFormat.CHUNK_DATA_INSTANCED
-                && trusted(pipeline, activeSource);
+        return TERRAIN.containsKey(pipeline) && pipeline.isCull() && pipeline.getPolygonMode() != PolygonMode.WIREFRAME && DepthStencilState.DEFAULT.equals(pipeline.getDepthStencilState()) && "0.1".equals(defines.values().get("ALPHA_CUTOUT")) && defines.flags().contains("CHECK_WATER_MASK") == water && defines.flags().contains("IMPROVED_FOG") == fog && !defines.flags().contains("CLOUDS_IN_FOG") && colors.size() == 1 && colors.getFirst() != null && (colors.getFirst().writeMask() & 15) == 15 && BlendFunction.TRANSLUCENT.equals(colors.getFirst().blendFunction().orElse(null)) && !pipeline.getVertexFormatBindings().isEmpty() && pipeline.getVertexFormatBinding(0) == DefaultVertexFormat.CHUNK_DATA_INSTANCED && trusted(pipeline, activeSource);
     }
 
     private static volatile boolean terrainVertex;
@@ -178,8 +163,7 @@ public final class Pipelines {
         }
     }
 
-    public static synchronized void factory(RenderPipeline pipeline, boolean managed, boolean translucent,
-                                            boolean overlay, boolean lightmap) {
+    public static synchronized void factory(RenderPipeline pipeline, boolean managed, boolean translucent, boolean overlay, boolean lightmap) {
         if (!FACTORIES.containsKey(pipeline)) {
             SIGNATURES.put(pipeline, signature(pipeline));
             FACTORIES.put(pipeline, new Candidate(managed, translucent, false, overlay, lightmap));
@@ -191,10 +175,8 @@ public final class Pipelines {
             return;
         }
         SIGNATURES.put(pipeline, signature(pipeline));
-        boolean lit = variant != EntityRenderPipelineVariant.BREEZE_WIND && variant != EntityRenderPipelineVariant.ENERGY_SWIRL
-                && EntityRenderPipelineVariant.values().stream().anyMatch(value -> value == variant);
-        FACTORIES.put(pipeline, new Candidate(lit, variant.supportsOit(), variant == EntityRenderPipelineVariant.EYES,
-                variant.hasOverlay(), !variant.isEmissive()));
+        boolean lit = variant != EntityRenderPipelineVariant.BREEZE_WIND && variant != EntityRenderPipelineVariant.ENERGY_SWIRL;
+        FACTORIES.put(pipeline, new Candidate(lit, variant.supportsOit(), variant == EntityRenderPipelineVariant.EYES, variant.hasOverlay(), !variant.isEmissive()));
     }
 
     private static DrawWriter.Material material(RenderPipeline pipeline, Candidate candidate) {
@@ -215,8 +197,7 @@ public final class Pipelines {
         }
         var defines = pipeline.getShaderDefines();
         float cutoff = Float.parseFloat(defines.values().getOrDefault("ALPHA_CUTOUT", "0"));
-        int flags = (pipeline.isCull() ? 1 : 0) | (defines.flags().contains("GLINT") ? DrawPolicy.GLINT : 0)
-                | (defines.flags().contains("DISSOLVE") ? DrawPolicy.DISSOLVE : 0) | (candidate.eyes ? 8 : 0);
+        int flags = (pipeline.isCull() ? 1 : 0) | (defines.flags().contains("GLINT") ? DrawPolicy.GLINT : 0) | (defines.flags().contains("DISSOLVE") ? DrawPolicy.DISSOLVE : 0) | (candidate.eyes ? 8 : 0);
         int alpha = candidate.translucent ? 2 : cutoff > 0 ? 1 : 0;
         return new DrawWriter.Material(layout, alpha, cutoff, flags, format.getVertexSize());
     }
@@ -236,9 +217,7 @@ public final class Pipelines {
     }
 
     public static synchronized void compiled(FrontendRenderPipeline pipeline, DepthStencilState depth) {
-        DrawWriter.Raster raster = new DrawWriter.Raster(++sequence, depth != null, depth != null && depth.writeDepth(),
-                depth == null ? 0 : depth.depthTest().ordinal(),
-                depth != null && (depth.depthBiasScaleFactor() != 0 || depth.depthBiasConstant() != 0), blend(pipeline));
+        DrawWriter.Raster raster = new DrawWriter.Raster(++sequence, depth != null, depth != null && depth.writeDepth(), depth == null ? 0 : depth.depthTest().ordinal(), depth != null && (depth.depthBiasScaleFactor() != 0 || depth.depthBiasConstant() != 0), blend(pipeline));
         ((Tracked) (Object) pipeline).luciora$info(new Info(raster, false, null, false, false));
     }
 
@@ -254,8 +233,7 @@ public final class Pipelines {
         if (candidate.managed && !candidate.translucent && pipeline.getVertexFormatBinding(0) == DefaultVertexFormat.ENTITY) {
             RIGID.put(pipeline, true);
         }
-        tracked.luciora$info(new Info(info.raster, true, candidate.managed ? material(pipeline, candidate) : null,
-                candidate.overlay, candidate.lightmap));
+        tracked.luciora$info(new Info(info.raster, true, candidate.managed ? material(pipeline, candidate) : null, candidate.overlay, candidate.lightmap));
     }
 
     static Info get(FrontendRenderPipeline pipeline) {
