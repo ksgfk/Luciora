@@ -3,6 +3,7 @@ package dev.luciora.client;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import dev.luciora.bridge.Capabilities;
 import dev.luciora.bridge.SceneFrameWriter;
@@ -20,6 +21,7 @@ import dev.luciora.client.world.DrawCapture;
 import dev.luciora.client.world.DrawPolicy;
 import dev.luciora.client.world.ModelCapture;
 import dev.luciora.client.world.Pipelines;
+import dev.luciora.diagnostics.ExtractionProfile;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 import dev.luciora.diagnostics.SceneTelemetry;
 import java.lang.foreign.MemorySegment;
@@ -102,6 +104,14 @@ public final class WorldScene {
         return !TerrainGate.external();
     }
 
+    public static boolean externalTerrainSource() {
+        return TerrainGate.external();
+    }
+
+    public static String terrainVetoEvidence() {
+        return TerrainGate.evidence();
+    }
+
     public static boolean supportsZeroBaseTerrain(RenderPipeline pipeline, ShaderSource source) {
         return usesPackedTerrain() && Pipelines.supportsZeroBaseTerrain(pipeline, source);
     }
@@ -110,8 +120,28 @@ public final class WorldScene {
         return Pipelines.trusted(pipeline, source);
     }
 
+    private static boolean nativeWireframe() {
+        return RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device && device.getDeviceInfo().features().wireframeFillMode();
+    }
+
+    public static boolean customTerrainLayout() {
+        return GpuWorldScene.current() != null && ExtractionProfile.current().customTerrainLayout();
+    }
+
+    public static boolean blocksForeignTerrainBuffer(GpuBuffer buffer) {
+        return GpuWorldScene.isPrivateTerrainBuffer(buffer);
+    }
+
+    public static void vetoTerrain(String reason) {
+        TerrainGate.veto(reason);
+    }
+
+    public static boolean terrainAllowElision() {
+        return TerrainGate.allowElision();
+    }
+
     public static boolean managedTerrain() {
-        return active && MANAGED && !wireframe && !TerrainGate.external() && DrawCapture.terrain();
+        return active && MANAGED && (!wireframe || nativeWireframe()) && !TerrainGate.external() && DrawCapture.terrain();
     }
 
     public static boolean externalTerrain(int kind) {
@@ -170,7 +200,7 @@ public final class WorldScene {
 
     public static String status() {
         int level = GpuWorldScene.current() != null ? 3 : MANAGED && TerrainGate.allowElision() && previousLayers != 0 ? 2 : 1;
-        return "backend=" + LucioraConfig.current().backend() + " pipeline=" + pipeline() + " terrain=" + TERRAIN.getClass().getSimpleName() + " L" + level + " capabilities=0x" + Integer.toHexString(capabilities) + " lit=" + domain(DrawPolicy.LIT) + " vfx=" + domain(DrawPolicy.VFX) + " ui=" + domain(DrawPolicy.UI) + " hand=" + domain(DrawPolicy.VIEW_MODEL) + " " + LucioraGpuDevice.registrationStats() + " canvas=" + canvas + " " + ModelCapture.bakeStats() + " veto=" + TerrainGate.evidence();
+        return "backend=" + LucioraConfig.current().backend() + " pipeline=" + pipeline() + " layout=" + ExtractionProfile.current().terrainLayoutName() + " terrain=" + TERRAIN.getClass().getSimpleName() + " L" + level + " capabilities=0x" + Integer.toHexString(capabilities) + " lit=" + domain(DrawPolicy.LIT) + " vfx=" + domain(DrawPolicy.VFX) + " ui=" + domain(DrawPolicy.UI) + " hand=" + domain(DrawPolicy.VIEW_MODEL) + " " + LucioraGpuDevice.registrationStats() + " canvas=" + canvas + " " + ModelCapture.bakeStats() + " veto=" + TerrainGate.evidence();
     }
 
     public static void terrainLayer(int layer) {
@@ -184,7 +214,7 @@ public final class WorldScene {
     }
 
     public static int elidedTerrainLayers() {
-        return active && MANAGED && !wireframe && TerrainGate.allowElision() ? previousLayers | (ordered ? 4 : 0) : 0;
+        return active && MANAGED && (!wireframe || nativeWireframe()) && TerrainGate.allowElision() ? previousLayers | (ordered ? 4 : 0) : 0;
     }
 
     private static boolean ready;
@@ -397,12 +427,18 @@ public final class WorldScene {
         }
         boolean improved = game.useImprovedTransparency();
         wireframe = wireframeTerrain;
-        ordered = MANAGED && GpuWorldScene.current() != null && TerrainGate.allowElision() && !improved && !wireframe && RenderSystem.tryGetDevice() instanceof LucioraGpuDevice backend && backend.nativeRenderer().worldTransparencyModel() == TransparencyModel.VANILLA_ORDERED && Pipelines.orderedTerrain(options.improvedFog) && TerrainGate.allowElision();
+        ordered = MANAGED && GpuWorldScene.current() != null && TerrainGate.allowElision() && !improved && (!wireframe || nativeWireframe()) && RenderSystem.tryGetDevice() instanceof LucioraGpuDevice backend && backend.nativeRenderer().worldTransparencyModel() == TransparencyModel.VANILLA_ORDERED && Pipelines.orderedTerrain(options.improvedFog, wireframe) && TerrainGate.allowElision();
         view(camera, improved);
         TERRAIN.extract(renderer, WRITER);
         SceneResources.GUARD.extracted();
         previousLayers = TerrainGate.allowElision() ? terrainLayers : 0;
-        int flags = TerrainGate.external() ? Capabilities.DRAW_PASSTHROUGH : Capabilities.EXACT_PRIMITIVE_MATERIAL | Capabilities.PURE_VOXEL_AO | (Pipelines.terrainVertex() ? Capabilities.VERTEX_POSITION_KNOWN : 0) | (Pipelines.terrainShader() && previousLayers != 0 ? Capabilities.SHADER_REPLACEABLE : 0);
+        var profile = ExtractionProfile.current();
+        int flags = TerrainGate.external()
+            ? Capabilities.DRAW_PASSTHROUGH
+            : (profile.materials() ? Capabilities.EXACT_PRIMITIVE_MATERIAL : 0)
+                | (profile.pureVoxelAo() ? Capabilities.PURE_VOXEL_AO : 0)
+                | (Pipelines.terrainVertex() ? Capabilities.VERTEX_POSITION_KNOWN : 0)
+                | (Pipelines.terrainShader() && previousLayers != 0 ? Capabilities.SHADER_REPLACEABLE : 0);
         if (GpuWorldScene.current() != null) {
             flags |= Capabilities.RESIDENT_360_SCENE;
         }
@@ -413,14 +449,18 @@ public final class WorldScene {
             var main = game.mainRenderTarget();
             // Compute current-frame jitter before encoding the environment TLV chunk so jitter_ndc matches the projection matrix.
             device.canvas(main.getColorTexture(), main.getDepthTexture(), worldProjection, MATRICES, improved, JITTER_NDC);
-            extractEnvironment(client, camera, sky);
+            if (profile.environment()) {
+                extractEnvironment(client, camera, sky);
+            }
             if (MANAGED) {
-                device.currentBatch().world(WRITER, SceneResources.TERRAIN_BUFFERS, SceneTelemetry.depthViews(), game.lightmap().texture(), device.materialTable(), Util.getMillis(), Util.toMillis(options.chunkSectionFadeInTime), options.textureFiltering == TextureFilteringMethod.RGSS, ordered);
+                device.currentBatch().world(WRITER, SceneResources.TERRAIN_BUFFERS, SceneTelemetry.depthViews(), game.lightmap().texture(), device.materialTable(), Util.getMillis(), Util.toMillis(options.chunkSectionFadeInTime), options.textureFiltering == TextureFilteringMethod.RGSS, ordered, wireframe);
             }
         } else {
             JITTER_NDC[0] = 0.0F;
             JITTER_NDC[1] = 0.0F;
-            extractEnvironment(client, camera, sky);
+            if (profile.environment()) {
+                extractEnvironment(client, camera, sky);
+            }
         }
         if (report) {
             report = false;

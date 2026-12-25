@@ -129,7 +129,7 @@ bool IsValidBindingRole(uint8_t raw) noexcept {
 }
 
 bool IsValidParamKind(uint8_t raw) noexcept {
-    return raw <= static_cast<uint8_t>(LuisaParamKind::RWImage2D);
+    return raw <= static_cast<uint8_t>(LuisaParamKind::BindlessArray);
 }
 
 bool IsValidChannelKind(uint8_t raw) noexcept {
@@ -251,6 +251,22 @@ bool LuisaCompiledArtifact::ValidateLayout(std::string* error) const {
         SetError(error, "constant UBO binding presence mismatch");
         return false;
     }
+    const uint32_t minBindlessSpace = D3D12 ? 1u : 2u;
+    const std::array<uint32_t, 3> bindlessSpaces{
+        BindlessBufferHeapSpace, BindlessTex2DHeapSpace, BindlessTex3DHeapSpace};
+    for (size_t i = 0; i < bindlessSpaces.size(); ++i) {
+        if (bindlessSpaces[i] == kLuisaInvalidIndex) continue;
+        if (bindlessSpaces[i] < minBindlessSpace || bindlessSpaces[i] > 8u) {
+            SetError(error, "invalid bindless heap space/set index");
+            return false;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (bindlessSpaces[j] == bindlessSpaces[i]) {
+                SetError(error, "duplicate bindless heap space/set index");
+                return false;
+            }
+        }
+    }
     if (GlobalBlockBytes > 0u) {
         if ((GlobalBlockBytes % 4u) != 0u || TrailerOffsetBytes > GlobalBlockBytes) {
             SetError(error, "invalid global block size or trailer offset");
@@ -275,7 +291,8 @@ bool LuisaCompiledArtifact::ValidateLayout(std::string* error) const {
     }
     const uint32_t trailerLimit = MetadataCount != 0u ? MetadataCount : ValidationWordCount;
     for (const auto& param : Params) {
-        if (!validBinding(param.ReadBindingId) || !validBinding(param.WriteBindingId)) {
+        if (!validBinding(param.ReadBindingId) || !validBinding(param.WriteBindingId) ||
+            !validBinding(param.MetadataBindingId)) {
             SetError(error, "parameter binding index out of range");
             return false;
         }
@@ -505,6 +522,9 @@ bool SerializeLuisaArtifact(const LuisaCacheKey& key,
     AppendU32(body, artifact.PushBiasWordCount);
     AppendU32(body, artifact.GlobalBindingId);
     AppendU32(body, artifact.ConstantUboBindingId);
+    AppendU32(body, artifact.BindlessBufferHeapSpace);
+    AppendU32(body, artifact.BindlessTex2DHeapSpace);
+    AppendU32(body, artifact.BindlessTex3DHeapSpace);
     AppendU8(body, artifact.ColorCount);
     for (uint8_t cls : artifact.ColorNumericClasses) {
         AppendU8(body, cls);
@@ -528,6 +548,7 @@ bool SerializeLuisaArtifact(const LuisaCacheKey& key,
         AppendU32(body, param.ByteSize);
         AppendU32(body, param.ReadBindingId);
         AppendU32(body, param.WriteBindingId);
+        AppendU32(body, param.MetadataBindingId);
         AppendU32(body, param.TrailerIndex);
         AppendU8(body, param.PushBiasUsesElements ? 1u : 0u);
         AppendU8(body, param.ShaderReads ? 1u : 0u);
@@ -624,6 +645,9 @@ bool DeserializeLuisaArtifact(std::span<const std::byte> bytes,
         !reader.ReadU32(candidate.PushBiasWordCount) ||
         !reader.ReadU32(candidate.GlobalBindingId) ||
         !reader.ReadU32(candidate.ConstantUboBindingId) ||
+        !reader.ReadU32(candidate.BindlessBufferHeapSpace) ||
+        !reader.ReadU32(candidate.BindlessTex2DHeapSpace) ||
+        !reader.ReadU32(candidate.BindlessTex3DHeapSpace) ||
         !reader.ReadU8(candidate.ColorCount)) {
         SetError(error, "truncated artifact metadata");
         return false;
@@ -669,6 +693,7 @@ bool DeserializeLuisaArtifact(std::span<const std::byte> bytes,
             !reader.ReadU8(channelRaw) || !IsValidChannelKind(channelRaw) ||
             !reader.ReadU32(param.GlobalByteOffset) || !reader.ReadU32(param.ByteSize) ||
             !reader.ReadU32(param.ReadBindingId) || !reader.ReadU32(param.WriteBindingId) ||
+            !reader.ReadU32(param.MetadataBindingId) ||
             !reader.ReadU32(param.TrailerIndex) || !reader.ReadBool(param.PushBiasUsesElements) ||
             !reader.ReadBool(param.ShaderReads) || !reader.ReadBool(param.ShaderWrites)) {
             SetError(error, "invalid parameter placement record");

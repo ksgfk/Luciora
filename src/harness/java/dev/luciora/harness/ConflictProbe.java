@@ -102,7 +102,9 @@ public final class ConflictProbe {
             changed = true;
             return foreign;
         }
-        cache.get(foreign);
+        if (!CASE.equals("hot")) {
+            cache.get(foreign);
+        }
         return key;
     }
 

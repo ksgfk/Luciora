@@ -9,6 +9,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.device.GpuDeviceLossException;
 import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
+import dev.luciora.diagnostics.ExtractionProfile;
 import dev.luciora.diagnostics.LucioraTelemetry;
 
 import java.lang.foreign.Arena;
@@ -248,6 +249,7 @@ public final class NativeRenderer implements AutoCloseable {
 
     private NativeSurface attachedSurface;
     private String worldPipeline = "luciora:vanilla";
+    private ExtractionProfile extractionProfile = ExtractionProfile.FULL;
 
     public enum TransparencyModel {PASSTHROUGH, VANILLA_ORDERED, PHYSICAL}
 
@@ -332,6 +334,10 @@ public final class NativeRenderer implements AutoCloseable {
         return worldPipeline;
     }
 
+    public ExtractionProfile extractionProfile() {
+        return extractionProfile;
+    }
+
     public TransparencyModel worldTransparencyModel() {
         return transparency;
     }
@@ -340,21 +346,83 @@ public final class NativeRenderer implements AutoCloseable {
         return linearCanvas;
     }
 
-    public void setActiveWorldRenderer(String id) {
+    public List<ExtractionProfile.RegisteredPipeline> listWorldRenderers() {
         checkOpen();
-        if (id.indexOf('\0') >= 0)
-            throw new IllegalArgumentException("Embedded NUL in renderer ID");
         try (var arena = Arena.ofConfined()) {
-            var mode = arena.allocate(JAVA_INT, 2);
-            NativeBindings.call(bindings.setActiveWorldRenderer, "select world renderer", handle, arena.allocateFrom(id), mode);
-            transparency = switch (mode.get(JAVA_INT, 4)) {
-                case 1 -> TransparencyModel.VANILLA_ORDERED;
-                case 2 -> TransparencyModel.PHYSICAL;
+            var countBuf = arena.allocate(JAVA_INT);
+            int queryStatus = (int) bindings.listWorldRenderers.invokeExact(MemorySegment.NULL, 0, countBuf);
+            NativeBindings.checkStatus("list world renderers", queryStatus);
+            int count = countBuf.get(JAVA_INT, 0);
+            if (count == 0) {
+                return List.of();
+            }
+            var entries = arena.allocate(104L * count, 4);
+            int listStatus = (int) bindings.listWorldRenderers.invokeExact(entries, count, countBuf);
+            NativeBindings.checkStatus("list world renderers", listStatus);
+            int actual = countBuf.get(JAVA_INT, 0);
+            var result = new ArrayList<ExtractionProfile.RegisteredPipeline>(actual);
+            for (int i = 0; i < actual; ++i) {
+                long base = 104L * i;
+                String id = entries.asSlice(base + 8, 64).getString(0);
+                result.add(new ExtractionProfile.RegisteredPipeline(id, readProfile(id, entries, base + 72)));
+            }
+            return List.copyOf(result);
+        } catch (RuntimeException | Error failure) {
+            throw failure;
+        } catch (Throwable failure) {
+            throw new IllegalStateException("list world renderers", failure);
+        }
+    }
+
+    public ExtractionProfile lockWorldRenderer(String id) {
+        var profile = tryLockWorldRenderer(id);
+        if (profile == null) {
+            throw new IllegalStateException("Cannot lock world renderer " + id);
+        }
+        return profile;
+    }
+
+    public ExtractionProfile tryLockWorldRenderer(String id) {
+        checkOpen();
+        if (id == null || id.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("Invalid renderer ID");
+        }
+        try (var arena = Arena.ofConfined()) {
+            var outProfile = arena.allocate(32, 4);
+            int status = (int) bindings.lockWorldRenderer.invokeExact(handle, arena.allocateFrom(id), outProfile);
+            if (status != 0) {
+                return null;
+            }
+            var profile = readProfile(id, outProfile, 0);
+            transparency = switch (profile.transparencyModel()) {
+                case ExtractionProfile.TRANSPARENCY_VANILLA_ORDERED -> TransparencyModel.VANILLA_ORDERED;
+                case ExtractionProfile.TRANSPARENCY_PHYSICAL -> TransparencyModel.PHYSICAL;
                 default -> TransparencyModel.PASSTHROUGH;
             };
-            linearCanvas = mode.get(JAVA_INT, 0) == 1;
+            linearCanvas = profile.linearCanvas();
             worldPipeline = id;
+            extractionProfile = profile;
+            return profile;
+        } catch (RuntimeException | Error failure) {
+            throw failure;
+        } catch (Throwable failure) {
+            throw new IllegalStateException("lock world renderer", failure);
         }
+    }
+
+    private static ExtractionProfile readProfile(String id, MemorySegment memory, long offset) {
+        int structSize = memory.get(JAVA_INT, offset);
+        if (structSize != 32) {
+            throw new IllegalStateException("Unexpected extraction profile size " + structSize + " for " + id);
+        }
+        return new ExtractionProfile(
+            id,
+            memory.get(JAVA_INT, offset + 4),
+            memory.get(JAVA_INT, offset + 8),
+            memory.get(JAVA_INT, offset + 12),
+            memory.get(JAVA_INT, offset + 16),
+            memory.get(JAVA_INT, offset + 20),
+            memory.get(JAVA_INT, offset + 24));
     }
 
     public void attachSurface(NativeSurface surface, Runnable releaseAcquired) {

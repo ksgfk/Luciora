@@ -4,6 +4,7 @@ import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
+import com.mojang.renderpearl.api.pipeline.PolygonMode;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
@@ -93,10 +94,11 @@ final class LucioraPipeline implements BackendRenderPipeline {
         }
         alphaCutoff = parsedCutoff;
         extendedColor = pipeline.getShaderDefines().flags().contains("C_EXTENDED_TERRAIN_VERTEX_COLORS") || pipeline.getShaderDefines().values().containsKey("C_EXTENDED_TERRAIN_VERTEX_COLORS");
-        if (terrain && colors.getFirst().blendFunction().isEmpty()) {
-            terrainLayer = cutout ? 2 : 1;
-        } else if (terrain && BlendFunction.TRANSLUCENT.equals(colors.getFirst().blendFunction().orElse(null))) {
+        boolean translucentWireframe = pipeline.getPolygonMode() == PolygonMode.WIREFRAME && "0.1".equals(cutoutValue) && colors.getFirst().blendFunction().isEmpty();
+        if (terrain && (BlendFunction.TRANSLUCENT.equals(colors.getFirst().blendFunction().orElse(null)) || translucentWireframe)) {
             terrainLayer = 3;
+        } else if (terrain && colors.getFirst().blendFunction().isEmpty()) {
+            terrainLayer = cutout ? 2 : 1;
         } else {
             terrainLayer = 0;
         }

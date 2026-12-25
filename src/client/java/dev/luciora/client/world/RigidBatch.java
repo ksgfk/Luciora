@@ -136,7 +136,7 @@ final class RigidBatch {
                 }
                 reactive |= reactions[mark];
                 relative.mul(product.set(poses, i * 16), product).get(pose);
-                float[] previous = world ? history.record(owners[i], parts[i], pose) : null;
+                float[] previous = world && history != null ? history.record(owners[i], parts[i], pose) : null;
                 stable &= previous != null;
                 Bounds.transform(meshes[i].local(), pose, bounds);
                 if (i == begin) {

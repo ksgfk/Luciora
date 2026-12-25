@@ -27,6 +27,9 @@ runs/
 logs/
 crash-reports/
 
+# Local benchmark runs (archive milestone summaries and CSVs in doc/history/)
+/benchmarks/
+
 # JVM dumps and OS files
 hs_err_pid*
 replay_pid*

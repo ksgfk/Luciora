@@ -168,7 +168,7 @@ bool TestAllBuiltinShaders() {
         comp::LuisaCompileFn Compile;
         uint8_t ExpectedColors;
     };
-    const std::array<Entry, 14> shaders{{
+    const std::array<Entry, 35> shaders{{
         {comp::ImmediateOutputShaderDesc().Id, comp::ImmediateOutputShaderDesc().Compile, 1u},
         {comp::LayeredHdrOutputShaderDesc().Id, comp::LayeredHdrOutputShaderDesc().Compile, 1u},
         {comp::UiMirrorShaderDesc().Id, comp::UiMirrorShaderDesc().Compile, 1u},
@@ -180,6 +180,27 @@ bool TestAllBuiltinShaders() {
         {comp::TerrainCutoutHdrShaderDesc().Id, comp::TerrainCutoutHdrShaderDesc().Compile, 2u},
         {comp::TerrainTranslucentShaderDesc().Id, comp::TerrainTranslucentShaderDesc().Compile, 1u},
         {comp::TerrainTranslucentHdrShaderDesc().Id, comp::TerrainTranslucentHdrShaderDesc().Compile, 2u},
+        {comp::TerrainSlimDepthShaderDesc().Id, comp::TerrainSlimDepthShaderDesc().Compile, 0u},
+        {comp::TerrainSlimSolidShaderDesc().Id, comp::TerrainSlimSolidShaderDesc().Compile, 1u},
+        {comp::TerrainSlimCutoutShaderDesc().Id, comp::TerrainSlimCutoutShaderDesc().Compile, 1u},
+        {comp::TerrainSlimSolidHdrShaderDesc().Id, comp::TerrainSlimSolidHdrShaderDesc().Compile, 2u},
+        {comp::TerrainSlimCutoutHdrShaderDesc().Id, comp::TerrainSlimCutoutHdrShaderDesc().Compile, 2u},
+        {comp::TerrainSlimTranslucentShaderDesc().Id, comp::TerrainSlimTranslucentShaderDesc().Compile, 1u},
+        {comp::TerrainSlimTranslucentHdrShaderDesc().Id, comp::TerrainSlimTranslucentHdrShaderDesc().Compile, 2u},
+        {comp::TerrainBindlessDepthShaderDesc().Id, comp::TerrainBindlessDepthShaderDesc().Compile, 0u},
+        {comp::TerrainBindlessSolidShaderDesc().Id, comp::TerrainBindlessSolidShaderDesc().Compile, 1u},
+        {comp::TerrainBindlessCutoutShaderDesc().Id, comp::TerrainBindlessCutoutShaderDesc().Compile, 1u},
+        {comp::TerrainBindlessSolidHdrShaderDesc().Id, comp::TerrainBindlessSolidHdrShaderDesc().Compile, 2u},
+        {comp::TerrainBindlessCutoutHdrShaderDesc().Id, comp::TerrainBindlessCutoutHdrShaderDesc().Compile, 2u},
+        {comp::TerrainBindlessTranslucentShaderDesc().Id, comp::TerrainBindlessTranslucentShaderDesc().Compile, 1u},
+        {comp::TerrainBindlessTranslucentHdrShaderDesc().Id, comp::TerrainBindlessTranslucentHdrShaderDesc().Compile, 2u},
+        {comp::TerrainSlimBindlessDepthShaderDesc().Id, comp::TerrainSlimBindlessDepthShaderDesc().Compile, 0u},
+        {comp::TerrainSlimBindlessSolidShaderDesc().Id, comp::TerrainSlimBindlessSolidShaderDesc().Compile, 1u},
+        {comp::TerrainSlimBindlessCutoutShaderDesc().Id, comp::TerrainSlimBindlessCutoutShaderDesc().Compile, 1u},
+        {comp::TerrainSlimBindlessSolidHdrShaderDesc().Id, comp::TerrainSlimBindlessSolidHdrShaderDesc().Compile, 2u},
+        {comp::TerrainSlimBindlessCutoutHdrShaderDesc().Id, comp::TerrainSlimBindlessCutoutHdrShaderDesc().Compile, 2u},
+        {comp::TerrainSlimBindlessTranslucentShaderDesc().Id, comp::TerrainSlimBindlessTranslucentShaderDesc().Compile, 1u},
+        {comp::TerrainSlimBindlessTranslucentHdrShaderDesc().Id, comp::TerrainSlimBindlessTranslucentHdrShaderDesc().Compile, 2u},
         {comp::WorldCanvasShaderDesc().Id, comp::WorldCanvasShaderDesc().Compile, 1u},
         {comp::ModernDepthProbeShaderDesc().Id, comp::ModernDepthProbeShaderDesc().Compile, 1u},
         {comp::ModernResolveShaderDesc().Id, comp::ModernResolveShaderDesc().Compile, 1u},
@@ -205,12 +226,15 @@ bool TestAllBuiltinShaders() {
                 return false;
             }
             if (!ValidateBytecode(artifact, shader.Id)) return false;
-            if (shader.Id == comp::RigidDepthShaderDesc().Id || shader.Id == comp::TerrainDepthShaderDesc().Id) {
+            if (shader.Id == comp::RigidDepthShaderDesc().Id || shader.Id == comp::TerrainDepthShaderDesc().Id ||
+                shader.Id == comp::TerrainSlimDepthShaderDesc().Id ||
+                shader.Id == comp::TerrainBindlessDepthShaderDesc().Id ||
+                shader.Id == comp::TerrainSlimBindlessDepthShaderDesc().Id) {
                 if (!Require(artifact.Params[0].ByteSize == 160u && artifact.TrailerOffsetBytes == 160u,
                              "depth shader uses 160B TerrainVertexParameters")) {
                     return false;
                 }
-            } else if (shader.Id.starts_with("luciora:terrain/packed")) {
+            } else if (shader.Id.starts_with("luciora:terrain/packed") || shader.Id.starts_with("luciora:terrain/slim")) {
                 if (!Require(artifact.Params.size() == 9u &&
                                  artifact.Params[0].GlobalByteOffset == 0u &&
                                  artifact.Params[0].ByteSize == 160u &&
@@ -218,6 +242,16 @@ bool TestAllBuiltinShaders() {
                                  artifact.Params[3].ByteSize == 56u &&
                                  artifact.TrailerOffsetBytes == 216u,
                              "terrain forward splits 160B VS + 56B PS = 216B globals")) {
+                    return false;
+                }
+            }
+            if (shader.Id.find("bindless") != std::string_view::npos) {
+                const uint32_t expectedSpace = target.D3D12 ? 1u : 2u;
+                if (!Require(artifact.BindlessBufferHeapSpace == expectedSpace &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::BindlessArray &&
+                                 artifact.Params[1].ReadBindingId != comp::kLuisaInvalidIndex &&
+                                 (target.D3D12 || artifact.Params[1].MetadataBindingId != comp::kLuisaInvalidIndex),
+                             "bindless terrain shader exposes buffer heap space and slot-table/metadata bindings")) {
                     return false;
                 }
             }
@@ -239,7 +273,7 @@ bool TestRasterInterfaceAndExplicitReadView() {
     const std::array validAttrs{
         comp::LuisaVertexInputAttr{0u, comp::LuisaChannelKind::Int, 3u},
         comp::LuisaVertexInputAttr{1u, comp::LuisaChannelKind::Float, 1u},
-        comp::LuisaVertexInputAttr{2u, comp::LuisaChannelKind::Uint, 2u},
+        comp::LuisaVertexInputAttr{2u, comp::LuisaChannelKind::Uint, 3u},
     };
     if (!Require(terrain.ValidateRasterInterface(floatColor, validAttrs, &err),
                  "matching terrain raster interface accepted")) {
@@ -694,12 +728,46 @@ bool TestBufferBindingRangePlanning() {
     return true;
 }
 
+bool TestBindlessComputeBufferAndTex2D() {
+    using Sig = comp::LuisaComputeSignature<comp::LuisaBindlessArrayTag, comp::LuisaRWBufferTag<uint32_t>>;
+    lc::Kernel1D kernel = [](lc::BindlessVar heap, lc::BufferUInt out) {
+        using namespace lc;  // NOLINT(google-build-using-namespace)
+        $uint id = dispatch_id().x;
+        $uint4 word = heap.buffer<uint4>(id & 7u).read(id);
+        $float4 tex = heap.tex2d(id & 3u).sample(make_float2(0.5f, 0.5f));
+        out.write(id, word.x + cast<uint32_t>(tex.x * 255.f));
+    };
+    for (const auto& target : {MakeD3D12Target(), MakeVulkanTarget()}) {
+        comp::LuisaCompiledArtifact artifact{};
+        std::string err;
+        if (!Require(comp::detail::CompileLuisaComputeKernel<Sig>(target, kernel, artifact, err),
+                     "compile bindless buffer + tex2d compute kernel")) {
+            std::cerr << "Error (" << (target.D3D12 ? "D3D12" : "Vulkan") << "): " << err << '\n';
+            return false;
+        }
+        const uint32_t expectedBufSpace = target.D3D12 ? 1u : 2u;
+        const uint32_t expectedTexSpace = target.D3D12 ? 2u : 3u;
+        if (!Require(artifact.BindlessBufferHeapSpace == expectedBufSpace &&
+                         artifact.BindlessTex2DHeapSpace == expectedTexSpace &&
+                         artifact.BindlessTex3DHeapSpace == comp::kLuisaInvalidIndex &&
+                         artifact.Params[0].Kind == comp::LuisaParamKind::BindlessArray &&
+                         artifact.Params[0].ReadBindingId != comp::kLuisaInvalidIndex &&
+                         (target.D3D12 || artifact.Params[0].MetadataBindingId != comp::kLuisaInvalidIndex),
+                     "bindless compute kernel exposes buffer + tex2d heap spaces and slot/metadata bindings")) {
+            return false;
+        }
+        if (!ValidateBytecode(artifact, "test:bindless_compute")) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int RunLuisaRhiTests() {
     if (!TestSamplerHeapSlotOrder()) return 1;
     if (!TestBufferBindingRangePlanning()) return 1;
     if (!TestAllBuiltinShaders()) return 1;
+    if (!TestBindlessComputeBufferAndTex2D()) return 1;
     if (!TestRasterInterfaceAndExplicitReadView()) return 1;
     if (!TestTerrainFilterVariantsAndNoAnisoFallback()) return 1;
     if (!TestGlobalAndTrailerLayout()) return 1;

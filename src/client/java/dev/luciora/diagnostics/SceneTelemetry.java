@@ -8,12 +8,6 @@ import java.util.function.Supplier;
 public record SceneTelemetry(long frame, long epoch, long accepted, long errors, int heaps, int sections, int compact, int translucent, long faces, long solid, long culled, int lit, int vfx, int ui, int viewModel, int gui, int semantic, int opaque, int projectionMatches, int inlineGlint, int opaqueOit, int stageOne, int skipped, int extraLit, int extraHand, long rigidQuads, long particleQuads, long fallbackQuads, int materialCount, int taggedSemanticDraws, int taggedRigidInstances, int pbrAtlasFlags, long normalAtlas, long specularAtlas, int residentSections) {
     public static final boolean VERIFY = Boolean.getBoolean("luciora.verify");
 
-    /** Render-thread control at a frame boundary. */
-    public interface PipelineControl {
-        String worldPipeline();
-        void setActiveWorldRenderer(String id);
-    }
-
     public interface Materials {
         List<SurfaceMaterial> entries();
         int block(int stateId);
@@ -53,6 +47,16 @@ public record SceneTelemetry(long frame, long epoch, long accepted, long errors,
 
     public static Materials materials() {
         return materials;
+    }
+
+    private static volatile boolean sceneSinkActive;
+
+    public static void sceneSinkActive(boolean active) {
+        sceneSinkActive = active;
+    }
+
+    public static boolean sceneSinkActive() {
+        return sceneSinkActive;
     }
 
     private static volatile SceneTelemetry current;

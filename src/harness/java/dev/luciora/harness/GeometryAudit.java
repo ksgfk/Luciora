@@ -3,6 +3,7 @@ package dev.luciora.harness;
 import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 
+import dev.luciora.diagnostics.ExtractionProfile;
 import dev.luciora.diagnostics.SceneTelemetry;
 
 import java.lang.foreign.MemorySegment;
@@ -48,10 +49,17 @@ final class GeometryAudit {
     }
 
     static void inspect(SceneTelemetry.Geometry stream) {
+        var profile = ExtractionProfile.current();
+        boolean checkMaterials = profile.materials();
+        boolean checkHistory = profile.temporalHistory();
         taggedDraws = countTagged(stream.draws(), stream.drawStride(), 28);
         taggedInstances = countTagged(stream.rigid(), stream.rigidStride(), 4);
         if (phase == 10) {
-            inspectAtlas(stream);
+            if (checkMaterials) {
+                inspectAtlas(stream);
+            } else {
+                atlas = 7;
+            }
         }
         if (phase != 2 && phase != 9) {
             return;
@@ -69,11 +77,14 @@ final class GeometryAudit {
         MemorySegment draws = stream.draws();
         MemorySegment rigid = stream.rigid();
         var table = SceneTelemetry.materials();
-        int chestId = table.block(Block.getId(Blocks.CHEST.defaultBlockState()));
-        int armorId = table.equipment("minecraft:diamond");
-        int swordId = table.item(Item.getId(Items.DIAMOND_SWORD));
+        int chestId = checkMaterials ? table.block(Block.getId(Blocks.CHEST.defaultBlockState())) : 0;
+        int armorId = checkMaterials ? table.equipment("minecraft:diamond") : 0;
+        int swordId = checkMaterials ? table.item(Item.getId(Items.DIAMOND_SWORD)) : 0;
+        if (!checkMaterials) {
+            sword = true;
+        }
         for (long d = 0; d < draws.byteSize(); d += stream.drawStride()) {
-            if (draws.get(JAVA_INT, d + 4) == 3 && draws.get(JAVA_INT, d + 28) == swordId && swordId != 0) {
+            if (checkMaterials && draws.get(JAVA_INT, d + 4) == 3 && draws.get(JAVA_INT, d + 28) == swordId && swordId != 0) {
                 sword = true;
             }
             if (draws.get(JAVA_INT, d + 4) != WORLD_LIT || draws.get(JAVA_INT, d + 288) != RIGID_INSTANCES) {
@@ -92,22 +103,25 @@ final class GeometryAudit {
                     continue;
                 }
                 boolean history = rigid.get(JAVA_INT, p + 20) == 1;
+                if (!checkHistory && history) {
+                    throw new IllegalStateException("Unexpected temporal history when disabled by ExtractionProfile");
+                }
                 float delta = 0;
                 for (int j = 0; j < 16; j++) {
                     delta = Math.max(delta, Math.abs(rigid.get(JAVA_FLOAT, p + 24 + 4 * j) - rigid.get(JAVA_FLOAT, p + 88 + 4 * j)));
                 }
                 int material = rigid.get(JAVA_INT, p + 4);
                 if (glint) {
-                    if (material == 0 || material != armorId) {
+                    if (checkMaterials && (material == 0 || material != armorId)) {
                         throw new IllegalStateException("Diamond armor material " + material + " expected " + armorId);
                     }
                     if (policy != REACTIVE || x < 1) {
                         throw new IllegalStateException("Incorrect enchanted armor policy or position");
                     }
                     armor++;
-                } else if (history && policy == STABLE) {
+                } else if (!checkHistory || history && policy == STABLE) {
                     if (x < 1) {
-                        if (material == 0 || material != chestId) {
+                        if (checkMaterials && (material == 0 || material != chestId)) {
                             throw new IllegalStateException("Chest material " + material + " expected " + chestId);
                         }
                         checkUv(rigid, p, true);
@@ -115,10 +129,10 @@ final class GeometryAudit {
                     } else {
                         checkUv(rigid, p, false);
                         stand++;
-                        moved |= moving && delta > 0.001F;
+                        moved |= !checkHistory || moving && delta > 0.001F;
                     }
                 }
-                still &= history && delta < 1.0e-5F;
+                still &= !checkHistory || history && delta < 1.0e-5F;
             }
         }
         consecutive = still && chest == 3 && stand >= 8 && armor >= 3 ? consecutive + 1 : 0;

@@ -76,7 +76,7 @@ public final class VanillaTerrainAdapter implements TerrainSource {
             }
             var info = resident.layer();
             var slice = resident.slice();
-            writer.layer(layer.ordinal(), resident.vertexId(), slice.vertexBufferOffset(), info.bytes(), resident.indexId(), slice.indexBufferOffset(), resident.indexBytes(), info.faces(), resident.indices(), info.ranges());
+            writer.layer(layer.ordinal(), resident.vertexId(), slice.vertexBufferOffset(), info.bytes(), resident.indexId(), slice.indexBufferOffset(), resident.indexBytes(), info.faces(), resident.indices(), info.ranges(), info.format());
         }
     }
 

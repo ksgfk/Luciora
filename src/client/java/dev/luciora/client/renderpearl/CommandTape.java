@@ -245,6 +245,7 @@ public final class CommandTape implements AutoCloseable {
             canvas.uniform(slot, entry.address() + at - storage.commands.storage.address());
     }
     private int managedLayers;
+    private long worldSceneOffset = -1;
     private NativeRenderer.SurfaceState surface;
     private Runnable presentation;
     private long surfaceCommandOffset = -1;
@@ -451,7 +452,7 @@ public final class CommandTape implements AutoCloseable {
         return image.handle();
     }
 
-    public void world(SceneFrameWriter source, List<GpuBuffer> resources, int depthViews, GpuTexture lightmap, NativeBuffer materials, long now, long fade, boolean rgss, boolean ordered) {
+    public void world(SceneFrameWriter source, List<GpuBuffer> resources, int depthViews, GpuTexture lightmap, NativeBuffer materials, long now, long fade, boolean rgss, boolean ordered, boolean wireframe) {
         checkRecording();
         var updates = source.updates();
         var visible = source.visibleIds();
@@ -472,7 +473,7 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, 4, size);
         entry.set(JAVA_LONG, 8, source.epoch());
         // GameRenderer writes the same texture filtering choice into Globals.UseRgss for this frame.
-        entry.set(JAVA_INT, 16, depthViews | (rgss ? 256 : 0) | (ordered ? 512 : 0));
+        entry.set(JAVA_INT, 16, depthViews | (rgss ? 256 : 0) | (ordered ? 512 : 0) | (wireframe ? 1024 : 0));
         entry.set(JAVA_INT, 20, chunkCount);
         entry.set(JAVA_LONG, 24, now);
         entry.set(JAVA_LONG, 32, fade);
@@ -491,11 +492,16 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_LONG, offset + 280, worldTexture(PbrAtlases.normalTexture()));
         entry.set(JAVA_LONG, offset + 288, worldTexture(PbrAtlases.specularTexture()));
         entry.set(JAVA_LONG, offset + 296, worldTexture(PbrAtlases.lutTexture()));
-        retain(materials);
-        entry.set(JAVA_LONG, offset + 304, materials.handle());
+        if (materials != null) {
+            retain(materials);
+            entry.set(JAVA_LONG, offset + 304, materials.handle());
+            entry.set(JAVA_INT, offset + 320, Math.toIntExact(materials.size() / GpuMaterialTable.STRIDE));
+        } else {
+            entry.set(JAVA_LONG, offset + 304, 0L);
+            entry.set(JAVA_INT, offset + 320, 0);
+        }
         entry.set(JAVA_INT, offset + 312, source.atlases().lutWidth());
         entry.set(JAVA_INT, offset + 316, source.atlases().lutHeight());
-        entry.set(JAVA_INT, offset + 320, Math.toIntExact(materials.size() / GpuMaterialTable.STRIDE));
         entry.set(JAVA_INT, offset + 324, source.terrainFlags());
         entry.set(JAVA_INT, offset + 328, source.takeoverLevel());
         entry.set(JAVA_INT, offset + 332, 0);
@@ -538,6 +544,7 @@ public final class CommandTape implements AutoCloseable {
         }
         managedWorld = true;
         managedLayers = 0;
+        worldSceneOffset = startPos;
     }
 
     // The native world plan expands the first complete binding set into all visible arenas.
@@ -566,8 +573,16 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, 0, 25);
         entry.set(JAVA_INT, 4, 16);
         entry.set(JAVA_INT, 8, phase);
-        if (phase != 1)
+        if (phase != 1) {
+            if (managedWorld && worldSceneOffset >= 0 && !recordedLayer(3) && !WorldScene.terrainAllowElision()) {
+                int options = storage.commands.storage.get(JAVA_INT, worldSceneOffset + 16);
+                if ((options & 512) != 0) {
+                    storage.commands.storage.set(JAVA_INT, worldSceneOffset + 16, options & ~512);
+                }
+            }
             managedWorld = false;
+            worldSceneOffset = -1;
+        }
         entry.set(JAVA_INT, 12, 0);
     }
 

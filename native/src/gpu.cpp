@@ -23,10 +23,12 @@
 #include "build_info.h"
 #include "abi/device_info.h"
 #include "abi/exception.h"
+#include "core/terrain_packer.h"
 #include "program/rhi_program.h"
 #include <cstdlib>
 #include "session/renderer.h"
 #include "session/renderer_frontend.h"
+#include "world/world_pipeline_registry.h"
 
 struct luciora_gpu_runtime {
     struct {
@@ -72,7 +74,12 @@ static_assert(sizeof(luciora_gpu_pass_timing) == 48 && offsetof(luciora_gpu_pass
 static_assert(sizeof(luciora_gpu_batch_telemetry) == 4968 && offsetof(luciora_gpu_batch_telemetry, driver_render_queue_ns) == 344 && offsetof(luciora_gpu_batch_telemetry, host_present_start_ns) == 336 && offsetof(luciora_gpu_frame_metrics, slot_index) == 80 && offsetof(luciora_gpu_frame_metrics, dynamic_capacity) == 152);
 static_assert(offsetof(luciora_gpu_batch_telemetry, metrics) + offsetof(luciora_gpu_frame_metrics, solid_indices) == 280);
 static_assert(offsetof(luciora_gpu_batch_telemetry, metrics) + offsetof(luciora_gpu_frame_metrics, translucent_indices) == 312);
-static_assert(sizeof(luciora_gpu_world_modes) == 8 && offsetof(luciora_gpu_world_modes, transparency_model) == 4);
+static_assert(std::is_same_v<std::underlying_type_t<luciora_gpu_extraction_flags>, uint32_t>);
+static_assert(std::is_same_v<std::underlying_type_t<luciora_gpu_terrain_layout>, uint32_t>);
+static_assert(sizeof(luciora_gpu_extraction_profile) == 32 && offsetof(luciora_gpu_extraction_profile, terrain_layout) == 12 && offsetof(luciora_gpu_extraction_profile, quad_stride_bytes) == 24);
+static_assert(std::is_same_v<std::underlying_type_t<luciora_gpu_pack_flags>, uint32_t>);
+static_assert(sizeof(luciora_gpu_pack_terrain_result) == 96 && offsetof(luciora_gpu_pack_terrain_result, packed_bytes) == 8 && offsetof(luciora_gpu_pack_terrain_result, bounds) == 16 && offsetof(luciora_gpu_pack_terrain_result, buckets) == 40);
+static_assert(sizeof(luciora_gpu_world_renderer_info) == 104 && offsetof(luciora_gpu_world_renderer_info, id) == 8 && offsetof(luciora_gpu_world_renderer_info, profile) == 72);
 static_assert(offsetof(luciora_gpu_batch_telemetry, flags) == 8 && offsetof(luciora_gpu_batch_telemetry, pass_count) == 12 &&
               offsetof(luciora_gpu_batch_telemetry, gpu_ns) == 16 && offsetof(luciora_gpu_batch_telemetry, wait_ns) == 24 && offsetof(luciora_gpu_batch_telemetry, prepare_ns) == 32 &&
               offsetof(luciora_gpu_batch_telemetry, rdg_ns) == 40 && offsetof(luciora_gpu_batch_telemetry, present_ns) == 48 && offsetof(luciora_gpu_batch_telemetry, metrics) == 56);
@@ -193,12 +200,8 @@ luciora_status luciora_gpu_init_env(const luciora_gpu_env_desc* desc) noexcept {
         }
         radray::gpu::GpuBackend backend;
         switch (desc->backend) {
-#ifdef RADRAY_ENABLE_D3D12
             case LUCIORA_GPU_BACKEND_D3D12: backend = radray::gpu::GpuBackend::D3D12; break;
-#endif
-#ifdef RADRAY_ENABLE_VULKAN
             case LUCIORA_GPU_BACKEND_VULKAN: backend = radray::gpu::GpuBackend::Vulkan; break;
-#endif
             default:
                 RADRAY_ERR_LOG("Unsupported RHI backend {} in this build", static_cast<uint32_t>(desc->backend));
                 return false;
@@ -550,12 +553,81 @@ luciora_status luciora_gpu_configure_world_renderer(luciora_gpu_renderer* render
     });
 }
 
-luciora_status luciora_gpu_set_active_world_renderer(luciora_gpu_renderer* renderer, const char* id, luciora_gpu_world_modes* modes) noexcept {
-    return Barrier("luciora_gpu_set_active_world_renderer", [&] {
-        if (!Owner(renderer) || !id || !renderer->Frames->Progress.Open()) return false;
-        if (modes && renderer->Renderer->SetActiveWorldRenderer(id, modes->canvas_mode, modes->transparency_model)) return true;
-        RADRAY_ERR_LOG("Cannot select built-in world renderer {}", id);
+luciora_status luciora_gpu_list_world_renderers(luciora_gpu_world_renderer_info* entries, uint32_t capacity, uint32_t* out_count) noexcept {
+    return Invoke("luciora_gpu_list_world_renderers", [&] {
+        if (!out_count || (capacity && !entries)) {
+            RADRAY_ERR_LOG("luciora_gpu_list_world_renderers: invalid output arguments");
+            return false;
+        }
+        const auto list = luciora::ListWorldPipelines();
+        const auto total = static_cast<uint32_t>(list.size());
+        *out_count = total;
+        if (capacity == 0u) return true;
+        if (capacity < total) {
+            RADRAY_ERR_LOG("luciora_gpu_list_world_renderers: capacity {} < count {}", capacity, total);
+            return false;
+        }
+        for (uint32_t i = 0u; i < total; ++i) {
+            const auto& item = list[i];
+            if (item.Id.size() >= sizeof(entries[i].id)) {
+                RADRAY_ERR_LOG("World renderer id '{}' exceeds ABI limit", item.Id);
+                return false;
+            }
+            entries[i] = {};
+            entries[i].struct_size = sizeof(luciora_gpu_world_renderer_info);
+            std::memcpy(entries[i].id, item.Id.data(), item.Id.size());
+            entries[i].profile = item.Profile;
+        }
+        return true;
+    });
+}
+
+luciora_status luciora_gpu_lock_world_renderer(luciora_gpu_renderer* renderer, const char* id, luciora_gpu_extraction_profile* out_profile) noexcept {
+    return Barrier("luciora_gpu_lock_world_renderer", [&] {
+        if (!Owner(renderer) || !id || !out_profile || !renderer->Frames->Progress.Open()) return false;
+        luciora_gpu_extraction_profile profile{};
+        if (renderer->Renderer->LockWorldRenderer(id, profile)) {
+            *out_profile = profile;
+            return true;
+        }
+        RADRAY_ERR_LOG("Cannot lock world renderer {}", id);
         return false;
+    });
+}
+
+luciora_status luciora_gpu_measure_terrain_layer(
+    luciora_gpu_terrain_layout layout,
+    luciora_terrain_layer layer,
+    uint64_t src_bytes,
+    uint32_t face_count,
+    uint64_t* out_packed_bytes) noexcept {
+    return Invoke("luciora_gpu_measure_terrain_layer", [&] {
+        if (!out_packed_bytes) return false;
+        uint64_t packedBytes = 0u;
+        if (!luciora::MeasureTerrainLayer(layout, layer, src_bytes, face_count, packedBytes)) return false;
+        *out_packed_bytes = packedBytes;
+        return true;
+    });
+}
+
+luciora_status luciora_gpu_pack_terrain_layer(
+    luciora_gpu_terrain_layout layout,
+    luciora_terrain_layer layer,
+    uint32_t pack_flags,
+    const void* src_data,
+    uint64_t src_bytes,
+    uint32_t face_count,
+    void* dst_data,
+    uint64_t dst_capacity,
+    luciora_gpu_pack_terrain_result* out_result) noexcept {
+    return Invoke("luciora_gpu_pack_terrain_layer", [&] {
+        if (!out_result) return false;
+        luciora_gpu_pack_terrain_result result{};
+        if (!luciora::PackTerrainLayer(layout, layer, pack_flags, src_data, src_bytes, face_count, dst_data, dst_capacity, result)) {
+            return false;
+        }
+        *out_result = result;
+        return true;
     });
 }
 

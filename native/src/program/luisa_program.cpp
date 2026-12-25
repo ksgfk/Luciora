@@ -4,8 +4,10 @@
 #include "program/rhi_pipeline_library.h"
 
 #include <radray/logger.h>
+#include <radray/runtime/frame_slot.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <numeric>
 #include <string>
@@ -229,6 +231,9 @@ LuisaProgramObject::LuisaProgramObject(
     radray::unique_ptr<radray::gpu::Shader> secondary,
     radray::IntrusivePtr<radray::GpuBuffer> constantUbo,
     radray::shared_ptr<radray::gpu::BindingGroupLayout> group0Layout,
+    radray::gpu::BindingGroupLayout* bindlessBufferLayout,
+    radray::gpu::BindingGroupLayout* bindlessTex2DLayout,
+    radray::gpu::BindingGroupLayout* bindlessTex3DLayout,
     radray::unique_ptr<radray::gpu::PipelineLayout> pipelineLayout,
     uint64_t globalAlignment,
     uint64_t globalStride)
@@ -239,6 +244,9 @@ LuisaProgramObject::LuisaProgramObject(
       _secondary(std::move(secondary)),
       _constantUbo(std::move(constantUbo)),
       _group0Layout(std::move(group0Layout)),
+      _bindlessBufferLayout(bindlessBufferLayout),
+      _bindlessTex2DLayout(bindlessTex2DLayout),
+      _bindlessTex3DLayout(bindlessTex3DLayout),
       _pipelineLayout(std::move(pipelineLayout)),
       _globalAlignment(globalAlignment),
       _globalStride(globalStride) {}
@@ -336,12 +344,40 @@ radray::unique_ptr<LuisaProgramObject> LuisaProgramObject::Create(
         }
     }
 
-    radray::InlineVector<radray::gpu::PipelineLayoutGroupDescriptor, 2> groups;
+    radray::gpu::BindingGroupLayout* bindlessBufferLayout = nullptr;
+    radray::gpu::BindingGroupLayout* bindlessTex2DLayout = nullptr;
+    radray::gpu::BindingGroupLayout* bindlessTex3DLayout = nullptr;
+    if (artifact.BindlessBufferHeapSpace != compiler::kLuisaInvalidIndex) {
+        bindlessBufferLayout = runtime.BindlessGroupLayout(
+            radray::gpu::BindingKind::RawBuffer, isCompute, artifact.BindlessBufferHeapSpace);
+        if (!bindlessBufferLayout) return {};
+    }
+    if (artifact.BindlessTex2DHeapSpace != compiler::kLuisaInvalidIndex) {
+        bindlessTex2DLayout = runtime.BindlessGroupLayout(
+            radray::gpu::BindingKind::Texture, isCompute, artifact.BindlessTex2DHeapSpace);
+        if (!bindlessTex2DLayout) return {};
+    }
+    if (artifact.BindlessTex3DHeapSpace != compiler::kLuisaInvalidIndex) {
+        bindlessTex3DLayout = runtime.BindlessGroupLayout(
+            radray::gpu::BindingKind::Texture, isCompute, artifact.BindlessTex3DHeapSpace);
+        if (!bindlessTex3DLayout) return {};
+    }
+
+    radray::InlineVector<radray::gpu::PipelineLayoutGroupDescriptor, 5> groups;
     if (group0Layout) {
         groups.push_back({0u, group0Layout.get()});
     }
     if (artifact.HasSamplerHeap) {
         groups.push_back({1u, runtime.SamplerGroupLayout(isCompute)});
+    }
+    if (bindlessBufferLayout) {
+        groups.push_back({2u, bindlessBufferLayout});
+    }
+    if (bindlessTex2DLayout) {
+        groups.push_back({3u, bindlessTex2DLayout});
+    }
+    if (bindlessTex3DLayout) {
+        groups.push_back({4u, bindlessTex3DLayout});
     }
     radray::InlineVector<radray::gpu::PushConstantDescriptor, 1> pushes;
     if (artifact.PushConstantBytes > 0u) {
@@ -383,6 +419,9 @@ radray::unique_ptr<LuisaProgramObject> LuisaProgramObject::Create(
         std::move(secondary),
         std::move(constantUbo),
         std::move(group0Layout),
+        bindlessBufferLayout,
+        bindlessTex2DLayout,
+        bindlessTex3DLayout,
         std::move(pipelineLayout),
         globalAlignment,
         globalStride));
@@ -392,6 +431,15 @@ const compiler::LuisaCompiledArtifact& LuisaProgramObject::Artifact() const noex
 radray::gpu::PipelineLayout* LuisaProgramObject::Layout() const noexcept { return _pipelineLayout.get(); }
 const radray::shared_ptr<radray::gpu::BindingGroupLayout>& LuisaProgramObject::Group0Layout() const noexcept {
     return _group0Layout;
+}
+radray::gpu::BindingGroupLayout* LuisaProgramObject::BindlessBufferLayout() const noexcept {
+    return _bindlessBufferLayout;
+}
+radray::gpu::BindingGroupLayout* LuisaProgramObject::BindlessTex2DLayout() const noexcept {
+    return _bindlessTex2DLayout;
+}
+radray::gpu::BindingGroupLayout* LuisaProgramObject::BindlessTex3DLayout() const noexcept {
+    return _bindlessTex3DLayout;
 }
 radray::GpuBuffer* LuisaProgramObject::ConstantUbo() const noexcept { return _constantUbo.Get(); }
 uint64_t LuisaProgramObject::GlobalSliceAlignment() const noexcept { return _globalAlignment; }
@@ -508,6 +556,99 @@ const compiler::LuisaTargetConfig& LuisaShaderRuntime::TargetConfig() const noex
 
 radray::gpu::BindingGroupLayout* LuisaShaderRuntime::SamplerGroupLayout(bool compute) const noexcept {
     return compute ? _computeSamplerLayout.get() : _graphicsSamplerLayout.get();
+}
+
+radray::gpu::BindingGroupLayout* LuisaShaderRuntime::BindlessGroupLayout(
+    radray::gpu::BindingKind kind,
+    bool compute,
+    uint32_t spaceOrSet) {
+    for (const auto& entry : _bindlessLayouts) {
+        if (entry.Kind == kind && entry.Compute == compute && entry.SpaceOrSet == spaceOrSet) {
+            return entry.Layout.get();
+        }
+    }
+    radray::gpu::BindingDescriptor binding{};
+    binding.BindingId = 0u;
+    binding.Kind = kind;
+    binding.Count = kMaxBindlessDescriptors;
+    binding.Stages = compute
+                         ? radray::gpu::ShaderStages{radray::gpu::ShaderStage::Compute}
+                         : (radray::gpu::ShaderStage::Vertex | radray::gpu::ShaderStage::Pixel);
+    binding.D3D12 = radray::gpu::D3D12BindingDescriptor{
+        radray::gpu::BindingRegisterClass::SRV, 0u, spaceOrSet, radray::gpu::D3D12BufferPlacement::Table};
+    binding.Vulkan = radray::gpu::VulkanBindingDescriptor{
+        spaceOrSet, 0u, radray::gpu::VulkanBufferDescriptorPlacement::Regular};
+    binding.Flags = radray::gpu::BindingFlags{radray::gpu::BindingFlag::PartiallyBound} |
+                    radray::gpu::BindingFlag::VariableCount;
+    auto layout = _device.CreateBindingGroupLayout({std::span{&binding, 1u}}).Release();
+    if (!layout) {
+        RADRAY_ERR_LOG("Failed creating Luisa bindless binding group layout (kind={}, space={})",
+                       static_cast<uint32_t>(kind), spaceOrSet);
+        return nullptr;
+    }
+    auto* raw = layout.get();
+    _bindlessLayouts.push_back({kind, compute, spaceOrSet, std::move(layout)});
+    return raw;
+}
+
+radray::gpu::ShaderParameterSet* LuisaShaderRuntime::AcquireBindlessSet(
+    radray::FrameSlot& slot,
+    radray::gpu::BindingGroupLayout* layout,
+    uint32_t requiredCount) {
+    if (!layout || requiredCount == 0u || requiredCount > kMaxBindlessDescriptors) {
+        RADRAY_ERR_LOG("Invalid bindless parameter set request (layout={}, count={})",
+                       layout != nullptr, requiredCount);
+        return nullptr;
+    }
+    const uint32_t slotIndex = slot.GetIndex();
+    const uint64_t frameId = slot.GetFrameId();
+    BindlessSlotPool* pool = nullptr;
+    for (auto& existing : _bindlessSlotPools) {
+        if (existing.SlotIndex == slotIndex && existing.Layout == layout) {
+            pool = &existing;
+            break;
+        }
+    }
+    if (!pool) {
+        pool = &_bindlessSlotPools.emplace_back(BindlessSlotPool{slotIndex, layout, frameId, 0u, {}});
+    }
+    if (pool->FrameId != frameId) {
+        pool->FrameId = frameId;
+        pool->UsedInFrame = 0u;
+    }
+    const uint32_t targetCapacity = std::clamp(
+        std::bit_ceil(std::max<uint32_t>(64u, requiredCount)),
+        64u,
+        kMaxBindlessDescriptors);
+    const size_t entryIndex = pool->UsedInFrame;
+    if (entryIndex < pool->Sets.size()) {
+        auto& entry = pool->Sets[entryIndex];
+        if (entry.Set && entry.Capacity >= requiredCount) {
+            entry.Set->ResetBindingsForReuse();
+            ++pool->UsedInFrame;
+            return entry.Set.get();
+        }
+        auto created = _device.CreateShaderParameterSet({layout, targetCapacity}).Release();
+        if (!created) {
+            RADRAY_ERR_LOG("Failed growing bindless parameter set to {} descriptors (slot={})",
+                           targetCapacity, slotIndex);
+            return nullptr;
+        }
+        entry.Set = std::move(created);
+        entry.Capacity = targetCapacity;
+        ++pool->UsedInFrame;
+        return entry.Set.get();
+    }
+    auto created = _device.CreateShaderParameterSet({layout, targetCapacity}).Release();
+    if (!created) {
+        RADRAY_ERR_LOG("Failed allocating bindless parameter set ({} descriptors, slot={})",
+                       targetCapacity, slotIndex);
+        return nullptr;
+    }
+    auto* raw = created.get();
+    pool->Sets.push_back(BindlessSetEntry{targetCapacity, std::move(created)});
+    ++pool->UsedInFrame;
+    return raw;
 }
 
 radray::gpu::ShaderParameterSet* LuisaShaderRuntime::BuildSamplerSet(bool compute, size_t tierIndex) {

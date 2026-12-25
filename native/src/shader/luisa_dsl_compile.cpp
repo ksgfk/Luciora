@@ -87,6 +87,10 @@ lc::spirv::SpirvTargetFeatures BuildSpirvTarget(const LuisaTargetConfig& config)
     features.subgroup_ballot = config.SubgroupBallot;
     features.subgroup_shuffle = config.SubgroupShuffle;
     features.descriptor_indexing = config.DescriptorIndexing;
+    features.runtime_descriptor_array = config.DescriptorIndexing;
+    features.descriptor_binding_partially_bound = config.DescriptorIndexing;
+    features.descriptor_binding_sampled_image_update_after_bind = config.DescriptorIndexing;
+    features.descriptor_binding_storage_buffer_update_after_bind = config.DescriptorIndexing;
     features.sampled_image_array_dynamic_indexing = config.DescriptorIndexing;
     features.sampled_image_array_non_uniform_indexing = config.DescriptorIndexing;
     features.storage_buffer_array_dynamic_indexing = config.DescriptorIndexing;
@@ -221,6 +225,16 @@ bool CheckParamMatchesRoot(size_t index,
             }
             return true;
         }
+        case LuisaParamKind::BindlessArray:
+            if (!root.Type->is_bindless_array()) {
+                error = "bindless parameter " + std::to_string(index) + " is not a Luisa BindlessArray";
+                return false;
+            }
+            if (writes) {
+                error = "BindlessArray parameter " + std::to_string(index) + " must be read-only";
+                return false;
+            }
+            return true;
     }
     return false;
 }
@@ -231,6 +245,9 @@ bool BuildDxilArtifactLayout(const LuisaTargetConfig& target,
                              std::span<const RootInfo> roots,
                              const vstd::vector<lc::shader_abi::Property>& properties,
                              uint32_t validationCount,
+                             bool useBufferBindless,
+                             bool useTex2DBindless,
+                             bool useTex3DBindless,
                              LuisaCompiledArtifact& out,
                              std::string& error) {
     if (specs.size() != roots.size()) {
@@ -247,6 +264,9 @@ bool BuildDxilArtifactLayout(const LuisaTargetConfig& target,
     out.PushBiasWordCount = 0u;
     out.GlobalBindingId = kLuisaInvalidIndex;
     out.ConstantUboBindingId = kLuisaInvalidIndex;
+    out.BindlessBufferHeapSpace = kLuisaInvalidIndex;
+    out.BindlessTex2DHeapSpace = kLuisaInvalidIndex;
+    out.BindlessTex3DHeapSpace = kLuisaInvalidIndex;
     out.Group0Bindings.clear();
     out.Params.clear();
     out.Params.reserve(specs.size());
@@ -317,6 +337,33 @@ bool BuildDxilArtifactLayout(const LuisaTargetConfig& target,
         out.GlobalBindingId = addGroup0Binding(role, properties[propCursor++], stride);
     }
 
+    const auto consumeDxilBindlessHeap = [&](bool used,
+                                             lc::shader_abi::ShaderVariableType expectedType,
+                                             uint32_t& outSpace,
+                                             std::string_view label) {
+        if (!used) return true;
+        if (propCursor >= properties.size()) {
+            error = "missing DXIL global bindless heap property for " + std::string{label};
+            return false;
+        }
+        const auto& prop = properties[propCursor++];
+        if (prop.type != expectedType || prop.register_index != 0u || prop.space_index == 0u ||
+            prop.array_size != std::numeric_limits<uint32_t>::max()) {
+            error = "unexpected DXIL global bindless heap property for " + std::string{label};
+            return false;
+        }
+        outSpace = prop.space_index;
+        return true;
+    };
+    if (!consumeDxilBindlessHeap(useBufferBindless, lc::shader_abi::ShaderVariableType::SRVBufferHeap,
+                                 out.BindlessBufferHeapSpace, "buffer") ||
+        !consumeDxilBindlessHeap(useTex2DBindless, lc::shader_abi::ShaderVariableType::SRVTextureHeap,
+                                 out.BindlessTex2DHeapSpace, "tex2d") ||
+        !consumeDxilBindlessHeap(useTex3DBindless, lc::shader_abi::ShaderVariableType::SRVTextureHeap,
+                                 out.BindlessTex3DHeapSpace, "tex3d")) {
+        return false;
+    }
+
     const bool oneByteIsStructured = BuildDxilTarget(target).max_shader_model.at_least(6u, 9u);
     uint32_t trailerIndex = 0u;
     for (size_t i = 0; i < specs.size(); ++i) {
@@ -337,8 +384,16 @@ bool BuildDxilArtifactLayout(const LuisaTargetConfig& target,
         if (validationCount > 0u) {
             placement.TrailerIndex = trailerIndex++;
         }
-        if (spec.Kind == LuisaParamKind::ByteBuffer || spec.Kind == LuisaParamKind::RWByteBuffer ||
-            spec.Kind == LuisaParamKind::Buffer || spec.Kind == LuisaParamKind::RWBuffer) {
+        if (spec.Kind == LuisaParamKind::BindlessArray) {
+            if (propCursor >= properties.size() ||
+                properties[propCursor].type != lc::shader_abi::ShaderVariableType::StructuredBuffer ||
+                properties[propCursor].space_index != 0u || properties[propCursor].array_size != 1u) {
+                error = "DXIL bindless slot-table property mismatch for parameter " + std::to_string(i);
+                return false;
+            }
+            placement.ReadBindingId = addGroup0Binding(LuisaBindingRole::StructuredBuffer, properties[propCursor++], 4u);
+        } else if (spec.Kind == LuisaParamKind::ByteBuffer || spec.Kind == LuisaParamKind::RWByteBuffer ||
+                   spec.Kind == LuisaParamKind::Buffer || spec.Kind == LuisaParamKind::RWBuffer) {
             if (propCursor >= properties.size()) {
                 error = "DXIL property list ended before buffer parameter " + std::to_string(i);
                 return false;
@@ -408,8 +463,8 @@ bool BuildSpirvArtifactLayout(LuisaArtifactKind kind,
         error = "signature parameter count does not match compiled SPIR-V root count";
         return false;
     }
-    if (abi.useBufferBindless || abi.useTex2DBindless || abi.useTex3DBindless || !abi.printers.empty()) {
-        error = "SPIR-V shader requires unsupported bindless or printer descriptors";
+    if (!abi.printers.empty()) {
+        error = "SPIR-V shader requires unsupported printer descriptors";
         return false;
     }
     out.Kind = kind;
@@ -421,6 +476,9 @@ bool BuildSpirvArtifactLayout(LuisaArtifactKind kind,
     out.PushBiasWordCount = 0u;
     out.GlobalBindingId = kLuisaInvalidIndex;
     out.ConstantUboBindingId = kLuisaInvalidIndex;
+    out.BindlessBufferHeapSpace = kLuisaInvalidIndex;
+    out.BindlessTex2DHeapSpace = kLuisaInvalidIndex;
+    out.BindlessTex3DHeapSpace = kLuisaInvalidIndex;
     out.Group0Bindings.clear();
     out.Params.clear();
     out.Params.reserve(specs.size());
@@ -438,7 +496,7 @@ bool BuildSpirvArtifactLayout(LuisaArtifactKind kind,
                 return false;
             }
             valueOffsets[i] = static_cast<uint32_t>(offset);
-        } else {
+        } else if (specs[i].Kind != LuisaParamKind::BindlessArray) {
             ++metadataCount;
         }
     }
@@ -502,6 +560,33 @@ bool BuildSpirvArtifactLayout(LuisaArtifactKind kind,
         out.ConstantUboData.clear();
     }
 
+    const auto consumeSpirvBindlessHeap = [&](bool used,
+                                              lc::shader_abi::ShaderVariableType expectedType,
+                                              uint32_t& outSet,
+                                              std::string_view label) {
+        if (!used) return true;
+        if (propCursor >= properties.size()) {
+            error = "missing SPIR-V global bindless heap property for " + std::string{label};
+            return false;
+        }
+        const auto& prop = properties[propCursor++];
+        if (prop.type != expectedType || prop.register_index != 0u || prop.space_index < 2u ||
+            prop.array_size != std::numeric_limits<uint32_t>::max()) {
+            error = "unexpected SPIR-V global bindless heap property for " + std::string{label};
+            return false;
+        }
+        outSet = prop.space_index;
+        return true;
+    };
+    if (!consumeSpirvBindlessHeap(abi.useBufferBindless, lc::shader_abi::ShaderVariableType::SRVBufferHeap,
+                                  out.BindlessBufferHeapSpace, "buffer") ||
+        !consumeSpirvBindlessHeap(abi.useTex2DBindless, lc::shader_abi::ShaderVariableType::SRVTextureHeap,
+                                  out.BindlessTex2DHeapSpace, "tex2d") ||
+        !consumeSpirvBindlessHeap(abi.useTex3DBindless, lc::shader_abi::ShaderVariableType::SRVTextureHeap,
+                                  out.BindlessTex3DHeapSpace, "tex3d")) {
+        return false;
+    }
+
     uint32_t metadataIndex = 0u;
     for (size_t i = 0; i < specs.size(); ++i) {
         const auto& spec = specs[i];
@@ -517,6 +602,22 @@ bool BuildSpirvArtifactLayout(LuisaArtifactKind kind,
 
         if (spec.Kind == LuisaParamKind::Value) {
             placement.GlobalByteOffset = valueOffsets[i];
+            out.Params.push_back(placement);
+            continue;
+        }
+        if (spec.Kind == LuisaParamKind::BindlessArray) {
+            if (propCursor >= properties.size() ||
+                properties[propCursor].type != lc::shader_abi::ShaderVariableType::StructuredBuffer ||
+                properties[propCursor].space_index != 0u || properties[propCursor].array_size != 1u) {
+                error = "SPIR-V bindless slot-table property mismatch for parameter " + std::to_string(i);
+                return false;
+            }
+            placement.ReadBindingId = addGroup0Binding(LuisaBindingRole::RawBuffer, properties[propCursor++]);
+            if (propCursor < properties.size() &&
+                properties[propCursor].type == lc::shader_abi::ShaderVariableType::SPIRVBindlessBufferMetadata &&
+                properties[propCursor].space_index == 0u && properties[propCursor].array_size == 1u) {
+                placement.MetadataBindingId = addGroup0Binding(LuisaBindingRole::RawBuffer, properties[propCursor++]);
+            }
             out.Params.push_back(placement);
             continue;
         }
@@ -627,7 +728,9 @@ bool CompileLuisaRasterFunctions(const LuisaTargetConfig& target,
         artifact.SecondaryCode.assign(compiled.fragment.dxil_container.begin(), compiled.fragment.dxil_container.end());
         artifact.ConstantUboData.clear();
         if (!BuildDxilArtifactLayout(target, LuisaArtifactKind::Raster, expectedSpecs, roots,
-                                     compiled.vertex.properties, compiled.vertex.validation_count, artifact, error)) {
+                                     compiled.vertex.properties, compiled.vertex.validation_count,
+                                     compiled.vertex.use_buffer_bindless, compiled.vertex.use_tex2d_bindless,
+                                     compiled.vertex.use_tex3d_bindless, artifact, error)) {
             return false;
         }
     } else {
@@ -698,7 +801,9 @@ bool CompileLuisaComputeFunction(const LuisaTargetConfig& target,
         artifact.SecondaryCode.clear();
         artifact.ConstantUboData.clear();
         if (!BuildDxilArtifactLayout(target, LuisaArtifactKind::Compute, expectedSpecs, roots,
-                                     compiled.properties, compiled.validation_count, artifact, error)) {
+                                     compiled.properties, compiled.validation_count,
+                                     compiled.use_buffer_bindless, compiled.use_tex2d_bindless,
+                                     compiled.use_tex3d_bindless, artifact, error)) {
             return false;
         }
     } else {

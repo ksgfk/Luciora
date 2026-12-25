@@ -19,7 +19,7 @@ from host_platform import (HOST, PLATFORMS, add_toolchain_option, classify_share
 SCHEMA_VERSION = 6
 SCENE_ABI_VERSION = 12
 SCENE_ABI_INFO_SIZE = 76
-GPU_ABI_VERSION = 80
+GPU_ABI_VERSION = 81
 GPU_ABI_INFO_SIZE = 248
 PACKAGE_HASHES = 'META-INF/luciora-native-hashes.json'
 SCENE_EXPORTS = frozenset({

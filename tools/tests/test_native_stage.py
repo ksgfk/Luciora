@@ -56,7 +56,7 @@ class NativeStageTest(unittest.TestCase):
                 platform.luisa_adapter_library_name,
             ]
             components['runtime'] = {
-                'abiVersion': 80, 'abiInfoSize': 248, 'buildId': 'c' * 64,
+                'abiVersion': 81, 'abiInfoSize': 248, 'buildId': 'c' * 64,
                 'library': self.entry(platform.runtime_library_name),
                 'companions': [self.entry(name) for name in companions],
                 'systemDependencies': [],

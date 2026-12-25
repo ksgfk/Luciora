@@ -28,7 +28,7 @@ public record NativeManifest(NativePlatform platform, String configuration, Stri
     public static final int SCHEMA_VERSION = 6;
     public static final int SCENE_ABI_VERSION = 12;
     public static final int SCENE_ABI_INFO_SIZE = 76;
-    public static final int GPU_ABI_VERSION = 80;
+    public static final int GPU_ABI_VERSION = 81;
     public static final int GPU_ABI_INFO_SIZE = 248;
 
     private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();

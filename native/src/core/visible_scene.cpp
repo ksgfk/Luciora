@@ -25,16 +25,20 @@ uint32_t PhysicalOrder(const luciora_terrain_layer_desc& layer) noexcept {
     return order;
 }
 bool Valid(const luciora_terrain_layer_desc& layer) noexcept {
+    const bool packed = layer.format == LUCIORA_TERRAIN_VANILLA_PACKED;
+    const bool slim = layer.format == LUCIORA_TERRAIN_VANILLA_SLIM;
     if (layer.struct_size != sizeof(layer) || !layer.heap_resource_id || layer.layer >= LUCIORA_LAYER_COUNT ||
-        !layer.face_count || layer.face_count > kMaxOffset / 6 || layer.format != LUCIORA_TERRAIN_VANILLA_PACKED || layer.reserved) return false;
+        !layer.face_count || layer.face_count > kMaxOffset / 6 || (!packed && !slim) || layer.reserved) return false;
     uint32_t cursor{};
     for (const auto& range : layer.buckets) {
         if (!range.quad_count) continue;
         if (range.start_quad != cursor || range.quad_count > layer.face_count - cursor) return false;
         cursor += range.quad_count;
     }
+    const bool sizeOk = packed ? (layer.byte_size >= uint64_t(layer.face_count) * 32)
+                               : (layer.byte_size == uint64_t(layer.face_count) * 80 && layer.baked_texel_offset == 0);
     return cursor == layer.face_count && layer.byte_offset % 16 == 0 && layer.face_texel_offset == layer.byte_offset / 16 &&
-           layer.byte_size >= uint64_t(layer.face_count) * 32;
+           sizeOk;
 }
 }  // namespace
 

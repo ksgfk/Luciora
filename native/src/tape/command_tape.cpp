@@ -562,7 +562,7 @@ bool TapeCompiler::Compile(
                 if (world || phase != 1 || raster) return false;
                 world = FrameArray<WorldRenderer>(memory, 1).data();
                 if (!world->Capture(memory, bytes, terrain, owner, luisa)) return false;
-                if (world->Ordered() && Pipeline->Translucency().Model != TransparencyModel::VanillaOrdered) {
+                if (!Pipeline || (world->Ordered() && Pipeline->Translucency().Model != TransparencyModel::VanillaOrdered)) {
                     RADRAY_ERR_LOG("World pipeline rejected ordered terrain");
                     return false;
                 }
@@ -647,7 +647,7 @@ bool TapeCompiler::Compile(
                 }
                 break;
             case Opcode::BeginCanvas: {
-                if (Pipeline->Mode() != CanvasMode::LinearHdrReactive) return false;
+                if (!Pipeline || Pipeline->Mode() != CanvasMode::LinearHdrReactive) return false;
                 if (phase != 1 || raster || bytes.size() != sizeof(wire::Pass) + 2 * sizeof(wire::Attachment)) return false;
                 luciora_gpu_texture *mirror{}, *depth{};
                 std::memcpy(&mirror, bytes.data() + sizeof(wire::Pass), sizeof(luciora_gpu_texture*));
@@ -924,7 +924,7 @@ bool FrameTapePlan::Replay(
     if (!emit(0, _frame.Begin)) return false;
     if (_frame.Begin != _frame.End) {
         WorldGraph worldGraph{graph, imports, luisa, instanceBuffer, emit, emitSideEffects, {}, &timestamps};
-        if (!Pipeline->SetupGraph(worldGraph, _frame)) return false;
+        if (!Pipeline || !Pipeline->SetupGraph(worldGraph, _frame)) return false;
         if (worldGraph.Display.IsValid()) output = {_frame.Canvas.Mirror, worldGraph.Display, {}};
     }
     return emit(_frame.End, _commands.size());

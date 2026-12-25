@@ -4,6 +4,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.luciora.bridge.SceneFrameWriter.Atlases;
 import dev.luciora.client.SceneResources;
 import dev.luciora.client.config.LucioraConfig;
+import dev.luciora.diagnostics.ExtractionProfile;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 
 import java.io.IOException;
@@ -37,37 +38,40 @@ public final class PbrAtlases {
 
     private PbrAtlases(GpuTexture block, SpriteLoader.Preparations layout, ResourceManager resources) {
         this.block = block;
-        materials = new AtlasMaterialLut(layout.regions().values(), block.getWidth(0), block.getHeight(0));
+        var profile = ExtractionProfile.current();
+        materials = profile.materialLut() ? new AtlasMaterialLut(layout.regions().values(), block.getWidth(0), block.getHeight(0)) : null;
         try {
-            boolean oldPbr = "oldpbr".equalsIgnoreCase(LucioraConfig.current().pbrFormat());
-            var files = resources.listResources("textures", id -> id.getPath().endsWith(PbrMap.NORMAL.suffix) || id.getPath().endsWith(PbrMap.SPECULAR.suffix));
-            for (var entry : files.entrySet()) {
-                Identifier file = entry.getKey();
-                PbrMap map = file.getPath().endsWith(PbrMap.NORMAL.suffix) ? PbrMap.NORMAL : PbrMap.SPECULAR;
-                Identifier id = SpriteSource.TEXTURE_ID_CONVERTER.fileToId(file);
-                TextureAtlasSprite base = layout.getSprite(baseId(id));
-                if (base == null) {
-                    continue;
-                }
-                PbrSprite sprite;
-                try {
-                    sprite = PbrSprite.load(entry.getValue(), map, oldPbr, base.contents().width(), base.contents().height(), block.getMipLevels());
-                } catch (IOException | RuntimeException invalid) {
-                    LucioraDiagnostics.warn("Ignoring invalid PBR texture " + file, invalid);
-                    continue;
-                }
-                if (map == PbrMap.NORMAL) {
-                    if (normal == null) {
-                        normal = new PbrTexture(map, block);
+            if (profile.pbrAtlases()) {
+                boolean oldPbr = "oldpbr".equalsIgnoreCase(LucioraConfig.current().pbrFormat());
+                var files = resources.listResources("textures", id -> id.getPath().endsWith(PbrMap.NORMAL.suffix) || id.getPath().endsWith(PbrMap.SPECULAR.suffix));
+                for (var entry : files.entrySet()) {
+                    Identifier file = entry.getKey();
+                    PbrMap map = file.getPath().endsWith(PbrMap.NORMAL.suffix) ? PbrMap.NORMAL : PbrMap.SPECULAR;
+                    Identifier id = SpriteSource.TEXTURE_ID_CONVERTER.fileToId(file);
+                    TextureAtlasSprite base = layout.getSprite(baseId(id));
+                    if (base == null) {
+                        continue;
                     }
-                    normal.add(base, sprite);
-                } else {
-                    if (specular == null) {
-                        specular = new PbrTexture(map, block);
+                    PbrSprite sprite;
+                    try {
+                        sprite = PbrSprite.load(entry.getValue(), map, oldPbr, base.contents().width(), base.contents().height(), block.getMipLevels());
+                    } catch (IOException | RuntimeException invalid) {
+                        LucioraDiagnostics.warn("Ignoring invalid PBR texture " + file, invalid);
+                        continue;
                     }
-                    specular.add(base, sprite);
+                    if (map == PbrMap.NORMAL) {
+                        if (normal == null) {
+                            normal = new PbrTexture(map, block);
+                        }
+                        normal.add(base, sprite);
+                    } else {
+                        if (specular == null) {
+                            specular = new PbrTexture(map, block);
+                        }
+                        specular.add(base, sprite);
+                    }
+                    flags.merge(base, map.flag, (a, b) -> a | b);
                 }
-                flags.merge(base, map.flag, (a, b) -> a | b);
             }
             finder = flags.isEmpty() ? null : FabricLoader.getInstance().isModLoaded("fabric-renderer-api-v1") ? layout.spriteFinder() : layout;
             descriptor = new Atlases(SceneResources.id(block), normal == null ? 0 : normal.id(), specular == null ? 0 : specular.id(), block.getWidth(0), block.getHeight(0), block.getMipLevels());
@@ -101,7 +105,7 @@ public final class PbrAtlases {
 
     static void reload(Minecraft client, MaterialTable table) {
         var atlas = current;
-        if (atlas != null) {
+        if (atlas != null && atlas.materials != null) {
             atlas.descriptor = atlas.materials.bake(client, table, atlas.descriptor);
         }
     }
@@ -119,7 +123,7 @@ public final class PbrAtlases {
     }
 
     public static GpuTexture lutTexture() {
-        return current.materials.texture();
+        return current == null || current.materials == null ? null : current.materials.texture();
     }
 
     public static Atlases descriptor() {
@@ -187,7 +191,9 @@ public final class PbrAtlases {
     }
 
     private void close() {
-        materials.close();
+        if (materials != null) {
+            materials.close();
+        }
         if (normal != null) {
             normal.close();
         }

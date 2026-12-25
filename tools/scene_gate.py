@@ -56,6 +56,12 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
                       '-Dluciora.rhi.validation=true',
                       '-Dluciora.world.managed=' + str(managed).lower()])
     log = directory / f'{source}-{mode}-{oit}.log'
+    options_file = GAME / 'options.txt'
+    opt_lines = options_file.read_text(encoding='utf-8').splitlines() if options_file.exists() else [
+        'onboardAccessibility:false', 'pauseOnLostFocus:false', 'enableVsync:false']
+    opt_lines = [line for line in opt_lines if not line.startswith('improvedTransparency:')]
+    opt_lines.append('improvedTransparency:' + str(oit).lower())
+    options_file.write_text('\n'.join(opt_lines) + '\n', encoding='utf-8')
     print(log, flush=True)
     started = time.time()
     sample([args[0], *props, *args[1:]], GAME, log, 330)

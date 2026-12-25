@@ -3,6 +3,9 @@ package dev.luciora.client.rhi;
 import dev.luciora.bridge.NativeLibraryLocator;
 import dev.luciora.bridge.NativeManifest;
 
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
@@ -37,6 +40,49 @@ public final class NativeEnvironment implements AutoCloseable {
     }
 
     private static volatile NativeEnvironment current;
+
+    public record PackedTerrainLayer(int format, long packedBytes, float[] bounds, int[] ranges) {}
+
+    public static long measureTerrainLayer(int layout, int layer, long srcBytes, int faceCount) {
+        return reflect(bindings -> {
+            try (var arena = Arena.ofConfined()) {
+                var outBytes = arena.allocate(ValueLayout.JAVA_LONG);
+                int status = (int) bindings.measureTerrainLayer.invokeExact(layout, layer, srcBytes, faceCount, outBytes);
+                NativeBindings.checkStatus("luciora_gpu_measure_terrain_layer", status);
+                return outBytes.get(ValueLayout.JAVA_LONG, 0);
+            } catch (RuntimeException | Error failure) {
+                throw failure;
+            } catch (Throwable failure) {
+                throw new IllegalStateException("luciora_gpu_measure_terrain_layer", failure);
+            }
+        });
+    }
+
+    public static PackedTerrainLayer packTerrainLayer(int layout, int layer, boolean extendedColor, MemorySegment src, int faceCount, MemorySegment dst) {
+        return reflect(bindings -> {
+            try (var arena = Arena.ofConfined()) {
+                MemorySegment nativeSrc = src.isNative() ? src : arena.allocate(src.byteSize(), 16).copyFrom(src);
+                var result = arena.allocate(96, 8);
+                int status = (int) bindings.packTerrainLayer.invokeExact(layout, layer, extendedColor ? 1 : 0, nativeSrc, nativeSrc.byteSize(), faceCount, dst, dst.byteSize(), result);
+                NativeBindings.checkStatus("luciora_gpu_pack_terrain_layer", status);
+                int format = result.get(ValueLayout.JAVA_INT, 4);
+                long packedBytes = result.get(ValueLayout.JAVA_LONG, 8);
+                float[] bounds = new float[6];
+                for (int i = 0; i < 6; ++i) {
+                    bounds[i] = result.get(ValueLayout.JAVA_FLOAT, 16L + i * 4L);
+                }
+                int[] ranges = new int[14];
+                for (int i = 0; i < 14; ++i) {
+                    ranges[i] = result.get(ValueLayout.JAVA_INT, 40L + i * 4L);
+                }
+                return new PackedTerrainLayer(format, packedBytes, bounds, ranges);
+            } catch (RuntimeException | Error failure) {
+                throw failure;
+            } catch (Throwable failure) {
+                throw new IllegalStateException("luciora_gpu_pack_terrain_layer", failure);
+            }
+        });
+    }
 
     static <T> T reflect(Function<NativeBindings, T> operation) {
         var env = Objects.requireNonNull(current, "Shader reflection needs an active native environment");

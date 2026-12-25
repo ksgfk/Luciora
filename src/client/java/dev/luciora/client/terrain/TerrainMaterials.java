@@ -3,6 +3,7 @@ package dev.luciora.client.terrain;
 import com.mojang.blaze3d.vertex.QuadInstance;
 import dev.luciora.client.material.MaterialTable;
 import dev.luciora.client.material.PbrAtlases;
+import dev.luciora.diagnostics.ExtractionProfile;
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.QuadView;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.Direction;
@@ -17,13 +18,23 @@ public final class TerrainMaterials implements AutoCloseable {
     private final CardinalLighting lighting;
     public final MaterialTable table = MaterialTable.current();
     private final PbrAtlases pbr = PbrAtlases.active();
+    public final boolean trackMaterials;
+    private final boolean trackAo;
     private int material;
     private int ao;
     private boolean prepared;
     private boolean fluid;
 
+    public static boolean enabled() {
+        var profile = ExtractionProfile.current();
+        return profile.materials() || profile.pureVoxelAo() || profile.pbrAtlases();
+    }
+
     public TerrainMaterials(CardinalLighting lighting) {
         this.lighting = lighting;
+        var profile = ExtractionProfile.current();
+        this.trackMaterials = profile.materials();
+        this.trackAo = profile.pureVoxelAo();
         previous = CURRENT.get();
         CURRENT.set(this);
     }
@@ -66,6 +77,9 @@ public final class TerrainMaterials implements AutoCloseable {
     }
 
     public static long face(long pointer, int brightness, BakedQuad quad) {
+        if (!enabled()) {
+            return pointer;
+        }
         TerrainMaterials scope = current();
         if (scope == null) {
             return FaceBuckets.initialize(pointer);
@@ -74,13 +88,16 @@ public final class TerrainMaterials implements AutoCloseable {
     }
 
     public static long face(long pointer, int brightness, QuadView quad) {
+        if (!enabled()) {
+            return pointer;
+        }
         TerrainMaterials scope = current();
         return scope == null ? FaceBuckets.initialize(pointer) : scope.face(pointer, brightness, quad.lightFace(), quad.shadeDirectionOverride(), scope.pbr == null ? 0 : scope.pbr.flags(quad));
     }
 
     long face(long pointer, int brightness, Direction direction, Direction override, int flags) {
         int value = -1;
-        if (!fluid) {
+        if (trackAo && !fluid) {
             if (prepared) {
                 value = ao;
             } else {
@@ -89,7 +106,8 @@ public final class TerrainMaterials implements AutoCloseable {
             }
         }
         prepared = false;
-        return FaceBuckets.initialize(pointer, (flags << 16) | (material & 0xFFFF), value);
+        int mat = trackMaterials ? (material & 0xFFFF) : 0;
+        return FaceBuckets.initialize(pointer, (flags << 16) | mat, value);
     }
 
     public static int unshade(int brightness, float shade) {

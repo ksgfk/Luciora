@@ -2,6 +2,7 @@ package dev.luciora.harness;
 
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.textures.GpuTexture;
+import dev.luciora.diagnostics.ExtractionProfile;
 
 import java.nio.ByteBuffer;
 
@@ -95,9 +96,10 @@ public final class PbrAudit {
     }
 
     static void verify() {
-        if (!SceneProbe.PBR) {
+        boolean expectPbr = SceneProbe.PBR && ExtractionProfile.current().pbrAtlases();
+        if (!expectPbr) {
             if (normal != null || specular != null) {
-                throw new IllegalStateException("Allocated PBR texture without a PBR pack");
+                throw new IllegalStateException("Allocated PBR texture when disabled by pack or ExtractionProfile");
             }
             return;
         }

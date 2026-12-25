@@ -6,6 +6,7 @@
 #include "pipeline/luisa_pass.h"
 #include "pipeline/raster_records.h"
 #include "program/luisa_program.h"
+#include "program/rhi_pipeline_library.h"
 
 #include <radray/logger.h>
 #include <radray/profiler.h>
@@ -65,10 +66,23 @@ uint32_t EncodeAtlasFilterMode(const wire::Binding& binding) noexcept {
 }
 
 compiler::LuisaRasterShaderDesc<compiler::TerrainForwardSignature> SelectTerrainForwardDesc(
+    bool slim,
     bool translucent,
     bool cutout,
     bool hdr,
     uint32_t filterMode) noexcept {
+    if (slim) {
+        if (translucent) {
+            return hdr ? compiler::TerrainSlimTranslucentHdrShaderDesc(filterMode)
+                       : compiler::TerrainSlimTranslucentShaderDesc(filterMode);
+        }
+        if (cutout) {
+            return hdr ? compiler::TerrainSlimCutoutHdrShaderDesc(filterMode)
+                       : compiler::TerrainSlimCutoutShaderDesc(filterMode);
+        }
+        return hdr ? compiler::TerrainSlimSolidHdrShaderDesc(filterMode)
+                   : compiler::TerrainSlimSolidShaderDesc(filterMode);
+    }
     if (translucent) {
         return hdr ? compiler::TerrainTranslucentHdrShaderDesc(filterMode)
                    : compiler::TerrainTranslucentShaderDesc(filterMode);
@@ -79,6 +93,36 @@ compiler::LuisaRasterShaderDesc<compiler::TerrainForwardSignature> SelectTerrain
     }
     return hdr ? compiler::TerrainSolidHdrShaderDesc(filterMode)
                : compiler::TerrainSolidShaderDesc(filterMode);
+}
+
+compiler::LuisaRasterShaderDesc<compiler::TerrainBindlessForwardSignature> SelectTerrainBindlessForwardDesc(
+    bool slim,
+    bool translucent,
+    bool cutout,
+    bool hdr,
+    uint32_t filterMode) noexcept {
+    if (slim) {
+        if (translucent) {
+            return hdr ? compiler::TerrainSlimBindlessTranslucentHdrShaderDesc(filterMode)
+                       : compiler::TerrainSlimBindlessTranslucentShaderDesc(filterMode);
+        }
+        if (cutout) {
+            return hdr ? compiler::TerrainSlimBindlessCutoutHdrShaderDesc(filterMode)
+                       : compiler::TerrainSlimBindlessCutoutShaderDesc(filterMode);
+        }
+        return hdr ? compiler::TerrainSlimBindlessSolidHdrShaderDesc(filterMode)
+                   : compiler::TerrainSlimBindlessSolidShaderDesc(filterMode);
+    }
+    if (translucent) {
+        return hdr ? compiler::TerrainBindlessTranslucentHdrShaderDesc(filterMode)
+                   : compiler::TerrainBindlessTranslucentShaderDesc(filterMode);
+    }
+    if (cutout) {
+        return hdr ? compiler::TerrainBindlessCutoutHdrShaderDesc(filterMode)
+                   : compiler::TerrainBindlessCutoutShaderDesc(filterMode);
+    }
+    return hdr ? compiler::TerrainBindlessSolidHdrShaderDesc(filterMode)
+               : compiler::TerrainBindlessSolidShaderDesc(filterMode);
 }
 
 luciora_gpu_texture_sampling ClampedAtlasSampling(const ManagedTerrain::Image& image) noexcept {
@@ -105,9 +149,12 @@ bool WorldFrameContext::Resolve(luciora_gpu_renderer* owner) {
     auto valid = [owner](luciora_gpu_texture* value) {
         return ResolveHandle(owner, value) && value->Desc.ArrayLayers == 1 && (value->Desc.Usage & radray::gpu::TextureUse::Resource);
     };
-    if (!valid(Block) || !valid(Lightmap) || !ResolveHandle(owner, Materials) || !Materials->Gpu ||
-        !(Materials->Usage & LUCIORA_GPU_BUFFER_TEXEL) || !MaterialCount || MaterialCount > UINT16_MAX ||
-        Materials->Size != uint64_t(MaterialCount) * 64 || Reserved || (Capabilities & ~4095u) ||
+    const bool materialsValid =
+        (!Materials && MaterialCount == 0u) ||
+        (ResolveHandle(owner, Materials) && Materials->Gpu &&
+         (Materials->Usage & LUCIORA_GPU_BUFFER_TEXEL) && MaterialCount &&
+         MaterialCount <= UINT16_MAX && Materials->Size == uint64_t(MaterialCount) * 64);
+    if (!valid(Block) || !valid(Lightmap) || !materialsValid || Reserved || (Capabilities & ~4095u) ||
         Takeover < LUCIORA_TAKEOVER_L1_PER_DRAW || Takeover > LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT ||
         (Takeover == LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT) != bool(Capabilities & LUCIORA_CAP_RESIDENT_360_SCENE)) return false;
     auto companion = [&](luciora_gpu_texture* image, uint32_t flag) {
@@ -159,13 +206,24 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
     if (bytes.size() < sizeof(envelope)) return false;
     std::memcpy(&envelope, bytes.data(), sizeof(envelope));
     if (envelope.TotalSize != bytes.size() || (bytes.size() % 8) != 0 ||
-        (envelope.Options & 255) > 4 || (envelope.Options & ~1023u)) return false;
+        (envelope.Options & 255) > 4 || (envelope.Options & ~2047u)) return false;
     _views = envelope.Options & 255;
     _now = envelope.Now;
     _fade = envelope.Fade;
     _rgss = (envelope.Options & 256u) != 0;
     _ordered = (envelope.Options & 512u) != 0;
+    _wireframe = (envelope.Options & 1024u) != 0;
     _luisa = &luisa;
+    _bindless = luisa.Device().GetCapabilities().Features.DescriptorIndexing;
+    _bindlessUploaded = false;
+    _bindlessHeapLayout = nullptr;
+    _bindlessHeapSet = nullptr;
+    _bindlessSlotTable = {};
+    _bindlessBufferMeta = {};
+    _terrainPageCount = 0u;
+    _terrainPageSlots = {};
+    _terrainPages = {};
+    _terrainPageHandles = {};
     _hasEnvironment = false;
     _environment = {};
 
@@ -207,6 +265,9 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
                     if (!r.Id || !r.Buffer || !r.Buffer->Gpu || IsReadbackBuffer(*r.Buffer)) return false;
                 }
                 _resources = resources;
+                _terrainPageSlots = FrameArray<uint32_t>(memory, resources.size());
+                _terrainPages = FrameArray<luciora_gpu_buffer*>(memory, resources.size());
+                _terrainPageHandles = FrameArray<radray::RDGBufferHandle>(memory, resources.size());
                 _resourceSlots = FrameArray<uint32_t>(memory, std::bit_ceil(2 * resources.size() + 1));
                 const size_t mask = _resourceSlots.size() - 1;
                 for (uint32_t rIdx = 0; rIdx < resources.size(); ++rIdx) {
@@ -270,6 +331,93 @@ uint32_t WorldRenderer::ResourceIndex(uint64_t id) const noexcept {
     return 0;
 }
 
+uint32_t WorldRenderer::RegisterTerrainPage(uint32_t resourceIndex) noexcept {
+    if (!resourceIndex || resourceIndex > _terrainPageSlots.size()) return UINT32_MAX;
+    auto& slot = _terrainPageSlots[resourceIndex - 1];
+    if (!slot) {
+        if (_terrainPageCount >= LuisaShaderRuntime::kMaxBindlessDescriptors) return UINT32_MAX;
+        _terrainPages[_terrainPageCount] = _resources[resourceIndex - 1].Buffer;
+        slot = ++_terrainPageCount;
+    }
+    return slot - 1u;
+}
+
+bool WorldRenderer::UploadBindless(radray::RDGBuilder& graph) {
+    if (!_bindless || _bindlessUploaded || !_terrainPageCount) return true;
+    _bindlessUploaded = true;
+    for (uint32_t i = 0; i < _terrainPageCount; ++i) {
+        _terrainPageHandles[i] = ImportBuffer(*_terrainPages[i], graph);
+    }
+    const uint64_t slotBytes = uint64_t{_terrainPageCount} * 3u * sizeof(uint32_t);
+    _bindlessSlotTable = graph.CreateDynamicBuffer(
+        {
+            .MaxSize = slotBytes,
+            .Usage = radray::gpu::BufferUse::Resource,
+            .Alignment = 16u,
+            .Residency = radray::DynamicBufferResidency::HostOnly,
+        },
+        radray::RDGUploadSource::Generated(
+            slotBytes,
+            _terrainPageCount,
+            +[](const uint32_t& count, radray::RDGUploadWriteContext& ctx) noexcept {
+                auto* words = reinterpret_cast<uint32_t*>(ctx.Bytes.data());
+                for (uint32_t i = 0; i < count; ++i) {
+                    words[i * 3u + 0u] = i;
+                    words[i * 3u + 1u] = 0u;
+                    words[i * 3u + 2u] = 0u;
+                }
+                return true;
+            }));
+    if (!_luisa->TargetConfig().D3D12) {
+        const uint64_t metaBytes = uint64_t{_terrainPageCount} * sizeof(compiler::LuisaSpirvBufferMetadata);
+        const std::span<luciora_gpu_buffer* const> pages = _terrainPages.first(_terrainPageCount);
+        _bindlessBufferMeta = graph.CreateDynamicBuffer(
+            {
+                .MaxSize = metaBytes,
+                .Usage = radray::gpu::BufferUse::Resource,
+                .Alignment = 16u,
+                .Residency = radray::DynamicBufferResidency::HostOnly,
+            },
+            radray::RDGUploadSource::Generated(
+                metaBytes,
+                pages,
+                +[](const std::span<luciora_gpu_buffer* const>& list, radray::RDGUploadWriteContext& ctx) noexcept {
+                    auto* meta = reinterpret_cast<compiler::LuisaSpirvBufferMetadata*>(ctx.Bytes.data());
+                    for (size_t i = 0; i < list.size(); ++i) {
+                        meta[i] = {0u, list[i]->Size, 0u, static_cast<uint64_t>(i)};
+                    }
+                    return true;
+                }));
+    }
+    return true;
+}
+
+radray::gpu::ShaderParameterSet* WorldRenderer::PrepareBindlessHeap(
+    radray::RDGPrepareContext& ctx,
+    radray::gpu::BindingGroupLayout* layout) noexcept try {
+    if (_bindlessHeapSet && _bindlessHeapLayout == layout) return _bindlessHeapSet;
+    if (!layout || !_terrainPageCount) return nullptr;
+    auto* set = _luisa->AcquireBindlessSet(ctx.GetSlot(), layout, _terrainPageCount);
+    if (!set) return nullptr;
+    for (uint32_t i = 0; i < _terrainPageCount; ++i) {
+        const auto resolved = ctx.ResolveBuffer(_terrainPageHandles[i]);
+        if (!resolved.Buffer ||
+            !set->Set(0u, i, radray::gpu::ShaderBufferBinding{resolved.Buffer.Get(), {resolved.Offset, resolved.Size}, 0u})) {
+            RADRAY_ERR_LOG("Failed writing bindless terrain page slot {}", i);
+            return nullptr;
+        }
+    }
+    if (!set->FlushWrites()) {
+        RADRAY_ERR_LOG("Failed flushing bindless terrain page parameter set");
+        return nullptr;
+    }
+    _bindlessHeapLayout = layout;
+    _bindlessHeapSet = set;
+    return set;
+} catch (...) {
+    AbortUnexpectedException("WorldRenderer::PrepareBindlessHeap");
+}
+
 bool WorldRenderer::Terrain(std::pmr::memory_resource& memory, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner, const RasterPassTargets& targets, radray::Rect area, ManagedTerrain*& result) {
     const auto layer = (mark.Layer & 3u) - 1;
     if (layer >= LUCIORA_LAYER_COUNT) return false;
@@ -331,7 +479,7 @@ void ManagedTerrain::MakeVertexInput(
     if (!depthOnly) {
         attributes.push_back({kSlot, 12u, "ATTR", 1u, VertexFormat::FLOAT32, 1u});
     }
-    attributes.push_back({kSlot, 16u, "ATTR", 2u, VertexFormat::UINT32X2, 2u});
+    attributes.push_back({kSlot, 16u, "ATTR", 2u, VertexFormat::UINT32X3, 2u});
 }
 
 bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& world, uint32_t layer) {
@@ -357,6 +505,7 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
     struct Entry {
         const VisibleLayer* Item;
         uint32_t Group;
+        uint32_t PageSlot;
     };
 
     auto entries = Scratch<Entry>(memory, world._layers.size());
@@ -369,11 +518,22 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
         const auto& item = world._layers[_translucent ? world._layers.size() - 1 - i : i];
         const auto& desc = *item.Layer;
         if (desc.layer != layer) continue;
+        const bool isSlim = desc.format == LUCIORA_TERRAIN_VANILLA_SLIM;
+        if (n == 0) {
+            _slim = isSlim;
+        } else if (_slim != isSlim) {
+            return false;
+        }
 
         const auto arenaId = world.ResourceIndex(desc.heap_resource_id);
         auto* arena = arenaId ? world._resources[arenaId - 1].Buffer : nullptr;
         if (!arena || !(arena->Usage & LUCIORA_GPU_BUFFER_TEXEL) || !BufferContainsRange(*arena, desc.byte_offset, desc.byte_size)) return false;
-        auto& id = groups[arenaId];
+        uint32_t pageSlot = 0u;
+        if (world._bindless) {
+            pageSlot = world.RegisterTerrainPage(arenaId);
+            if (pageSlot == UINT32_MAX) return false;
+        }
+        uint32_t group = 0u;
         if (_translucent) {
             const auto indexId = world.ResourceIndex(desc.index_resource_id);
             auto* index = indexId ? world._resources[indexId - 1].Buffer : nullptr;
@@ -381,23 +541,31 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
                 !BufferContainsRange(*index, desc.index_byte_offset, desc.index_byte_size)) return false;
             const auto stride = desc.index_byte_size / desc.index_count;
             if ((stride != 2 && stride != 4) || desc.index_byte_size % desc.index_count || desc.index_byte_offset % stride) return false;
-            // Reverse both vanilla group and draw order. Never join nonadjacent runs, even on the same page.
-            if (batches.empty() || batches.back().Arena != arena || batches.back().IndexArena != index || batches.back().IndexStride != stride) {
+            // Reverse both vanilla group and draw order. Never join nonadjacent runs; under Bindless only index arena/stride splits batches.
+            const bool split = batches.empty() || (!world._bindless && batches.back().Arena != arena) ||
+                               batches.back().IndexArena != index || batches.back().IndexStride != stride;
+            if (split) {
                 auto& batch = batches.emplace_back();
-                batch.Arena = arena;
+                batch.Arena = world._bindless ? nullptr : arena;
                 batch.IndexArena = index;
                 batch.IndexStride = uint32_t(stride);
             }
-            id = uint32_t(batches.size());
+            group = uint32_t(batches.size() - 1);
         } else if (desc.index_resource_id) {
             return false;
-        } else if (!id) {
-            batches.emplace_back().Arena = arena;
-            id = uint32_t(batches.size());
+        } else if (world._bindless) {
+            if (batches.empty()) batches.emplace_back();
+            group = 0u;
+        } else {
+            auto& id = groups[arenaId];
+            if (!id) {
+                batches.emplace_back().Arena = arena;
+                id = uint32_t(batches.size());
+            }
+            group = id - 1;
         }
-        const auto group = id - 1;
         ++batches[group].Count;
-        entries[n++] = {&item, group};
+        entries[n++] = {&item, group, pageSlot};
         maxQuads = std::max(maxQuads, desc.face_count);
     }
     if (!n) return true;
@@ -450,6 +618,7 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
                 args[count] = temp[j];
                 if (!VisibleScene::Subdraw(*item, temp[j].BaseVertex, headers[count])) return false;
                 headers[count].Visibility = VisibleScene::Visibility(item->Section->fade_start_ms, world._now, world._fade);
+                headers[count].PageSlot = entry.PageSlot;
                 ++count;
             }
         }
@@ -468,6 +637,7 @@ void ManagedTerrain::Cull(std::pmr::memory_resource& memory, const ManagedTerrai
     _world = source._world;
     _vertexParams = source._vertexParams;
     _pixelParams = source._pixelParams;
+    _slim = source._slim;
     _depth = true;
     _batches = FrameArray<Batch>(memory, source._batches.size());
     const auto view = DepthView(_world->_view, rotation);
@@ -528,21 +698,35 @@ void ManagedTerrain::Measure(luciora_gpu_frame_metrics& metrics) const {
 bool ManagedTerrain::Upload(radray::RDGBuilder& graph) {
     if (_uploaded) return true;
     _uploaded = true;
-    const uint32_t batchCount = std::max<uint32_t>(1u, static_cast<uint32_t>(_batches.size()));
+    if (_world->_bindless && !_world->UploadBindless(graph)) return false;
+    const uint32_t globalCount = _world->_bindless ? 1u : std::max<uint32_t>(1u, static_cast<uint32_t>(_batches.size()));
     const bool depthOnly = _depth || (_targets && _targets->Formats.empty());
     if (depthOnly) {
-        auto program = _world->_luisa->Acquire(compiler::TerrainDepthShaderDesc());
-        if (!program) return false;
-        _program = program.Object();
-        _globals = AllocateLuisaGlobalBuffer(graph, *_program, batchCount);
+        if (_world->_bindless) {
+            auto program = _world->_luisa->Acquire(_slim ? compiler::TerrainSlimBindlessDepthShaderDesc() : compiler::TerrainBindlessDepthShaderDesc());
+            if (!program) return false;
+            _program = program.Object();
+        } else {
+            auto program = _world->_luisa->Acquire(_slim ? compiler::TerrainSlimDepthShaderDesc() : compiler::TerrainDepthShaderDesc());
+            if (!program) return false;
+            _program = program.Object();
+        }
+        _globals = AllocateLuisaGlobalBuffer(graph, *_program, globalCount);
     } else {
         const bool hdr = _targets && _targets->Formats.size() == 2u;
-        const auto desc = SelectTerrainForwardDesc(
-            _translucent, _cutout, hdr, EncodeAtlasFilterMode(_atlas.Binding));
-        auto program = _world->_luisa->Acquire(desc);
-        if (!program) return false;
-        _program = program.Object();
-        _globals = AllocateLuisaGlobalBuffer(graph, *_program, batchCount);
+        const uint32_t filterMode = EncodeAtlasFilterMode(_atlas.Binding);
+        if (_world->_bindless) {
+            const auto desc = SelectTerrainBindlessForwardDesc(_slim, _translucent, _cutout, hdr, filterMode);
+            auto program = _world->_luisa->Acquire(desc);
+            if (!program) return false;
+            _program = program.Object();
+        } else {
+            const auto desc = SelectTerrainForwardDesc(_slim, _translucent, _cutout, hdr, filterMode);
+            auto program = _world->_luisa->Acquire(desc);
+            if (!program) return false;
+            _program = program.Object();
+        }
+        _globals = AllocateLuisaGlobalBuffer(graph, *_program, globalCount);
     }
     _arguments = graph.CreateDynamicBuffer({.MaxSize = _args.size_bytes(), .Usage = radray::gpu::BufferUse::Indirect},
                                            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_args)));
@@ -550,7 +734,7 @@ bool ManagedTerrain::Upload(radray::RDGBuilder& graph) {
     _instances = graph.CreateDynamicBuffer({.MaxSize = _headers.size_bytes(), .Usage = radray::gpu::BufferUse::Vertex},
                                            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_headers)));
     for (auto& batch : _batches) {
-        batch.Data = ImportBuffer(*batch.Arena, graph);
+        if (!_world->_bindless && batch.Arena) batch.Data = ImportBuffer(*batch.Arena, graph);
         if (batch.IndexArena) batch.Indices = ImportBuffer(*batch.IndexArena, graph);
     }
     return true;
@@ -613,10 +797,21 @@ void ManagedTerrain::Declare(Builder& pass) const {
     pass.ReadBuffer(_instances, BufferSyncState::Vertex());
     pass.ReadBuffer(_arguments, BufferSyncState::Indirect());
     if (!_translucent) pass.ReadBuffer(_world->_indices, BufferSyncState::Index());
-    for (size_t i = 0; i < _batches.size(); ++i) {
-        const auto& batch = _batches[i];
-        pass.ReadBuffer(batch.Data, BufferSyncState::ShaderRead());
-        if (_translucent) pass.ReadBuffer(batch.Indices, BufferSyncState::Index());
+    if (_world->_bindless) {
+        if (_world->_bindlessSlotTable.IsValid()) pass.ReadBuffer(_world->_bindlessSlotTable, BufferSyncState::ShaderRead());
+        if (_world->_bindlessBufferMeta.IsValid()) pass.ReadBuffer(_world->_bindlessBufferMeta, BufferSyncState::ShaderRead());
+        for (uint32_t i = 0; i < _world->_terrainPageCount; ++i) {
+            pass.ReadBuffer(_world->_terrainPageHandles[i], BufferSyncState::ShaderRead());
+        }
+        if (_translucent) {
+            for (const auto& batch : _batches) pass.ReadBuffer(batch.Indices, BufferSyncState::Index());
+        }
+    } else {
+        for (size_t i = 0; i < _batches.size(); ++i) {
+            const auto& batch = _batches[i];
+            pass.ReadBuffer(batch.Data, BufferSyncState::ShaderRead());
+            if (_translucent) pass.ReadBuffer(batch.Indices, BufferSyncState::Index());
+        }
     }
     if (!_depth) {
         if (_atlas.Handle.IsValid()) pass.ReadTexture(_atlas.Handle);
@@ -726,12 +921,13 @@ bool ManagedTerrain::PrepareInto(
     LuisaGraphicsKey key{};
     key.Primitive.FaceClockwise = radray::gpu::FrontFace::CW;
     key.Primitive.Cull = radray::gpu::CullMode::Back;
+    SetPolygonMode(key.Primitive, luisa.Device(), !_depth && _world->_wireframe);
     if (!depthOnly) {
         for (auto format : targets.Formats) {
             key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(format));
         }
     }
-    if (_translucent && !key.ColorTargets.empty()) {
+    if (_translucent && !_world->_wireframe && !key.ColorTargets.empty()) {
         using radray::gpu::BlendFactor;
         using radray::gpu::BlendOperation;
         key.ColorTargets[0].Blend = radray::gpu::BlendState{
@@ -750,6 +946,31 @@ bool ManagedTerrain::PrepareInto(
     }
 
     if (depthOnly) {
+        if (_world->_bindless) {
+            LuisaRasterProgram<compiler::TerrainBindlessDepthSignature> program{_program};
+            if (!program) return false;
+            auto* pso = program.Graphics(key);
+            if (!pso) {
+                RADRAY_ERR_LOG("World bindless depth PSO rejected");
+                return false;
+            }
+            auto* heapSet = _world->PrepareBindlessHeap(ctx, program.Object()->BindlessBufferLayout());
+            if (!heapSet) return false;
+            LuisaPreparedBinding prepared{};
+            const LuisaBindlessInput pagesInput{
+                .SlotTable = _world->_bindlessSlotTable,
+                .BufferMetadata = _world->_bindlessBufferMeta,
+                .SlotCount = _world->_terrainPageCount,
+                .BufferHeapSet = heapSet};
+            const auto args = BindLuisaArgs(program, _vertexParams, pagesInput);
+            if (!PrepareLuisaBinding(ctx, args, _globals, 0u, prepared)) return false;
+            const bool ok = PrepareCustom(
+                ctx, pso, prepared.Group1, prepared.PushBytes > 0u, {0u, 0u, 0u, 0u},
+                [&](size_t, radray::RDGBufferHandle) noexcept { return prepared.Group0; },
+                out);
+            out.BindlessBufferSet = prepared.Group2;
+            return ok;
+        }
         LuisaRasterProgram<compiler::TerrainDepthSignature> program{_program};
         if (!program) return false;
         auto* pso = program.Graphics(key);
@@ -772,16 +993,6 @@ bool ManagedTerrain::PrepareInto(
             out);
     }
 
-    const auto desc = SelectTerrainForwardDesc(
-        _translucent, _cutout, hdr, EncodeAtlasFilterMode(_atlas.Binding));
-    LuisaRasterProgram<compiler::TerrainForwardSignature> program{_program};
-    if (!program) return false;
-    auto* pso = program.Graphics(key);
-    if (!pso) {
-        RADRAY_ERR_LOG("World forward PSO '{}' rejected", desc.Id);
-        return false;
-    }
-
     const auto atlasSampling = ClampedAtlasSampling(_atlas);
     auto* atlasView = GetSamplingView(ctx, *_atlas.Texture, _atlas.Handle, atlasSampling);
     auto* lightView = GetSamplingView(ctx, *_light.Texture, _light.Handle, _light.Binding.Sampling);
@@ -798,10 +1009,6 @@ bool ManagedTerrain::PrepareInto(
     }
 
     const uint32_t atlasAniso = std::max(1u, _atlas.Binding.Sampling.max_anisotropy);
-    auto* samplerSet = program.Artifact().HasSamplerHeap ? luisa.SamplerSet(false, atlasAniso) : nullptr;
-    if (program.Artifact().HasSamplerHeap && !samplerSet) return false;
-    const bool hasPush = program.Artifact().PushConstantBytes > 0u;
-
     const LuisaTextureInput lightInput{.Texture = _light.Handle, .MaxAnisotropy = 1u, .ExplicitReadView = lightView};
     const LuisaTextureInput atlasInput{.Texture = _atlas.Handle, .MaxAnisotropy = atlasAniso, .ExplicitReadView = atlasView};
     const auto bgHandle = [&](size_t index) noexcept {
@@ -811,6 +1018,47 @@ bool ManagedTerrain::PrepareInto(
     const LuisaTextureInput cloudsInput{.Texture = bgHandle(1), .MaxAnisotropy = 1u, .ExplicitReadView = bgViews[1]};
     const LuisaTextureInput cloudsDepthInput{.Texture = bgHandle(2), .MaxAnisotropy = 1u, .ExplicitReadView = bgViews[2]};
     const LuisaTextureInput waterInput{.Texture = bgHandle(3), .MaxAnisotropy = 1u, .ExplicitReadView = bgViews[3]};
+
+    if (_world->_bindless) {
+        LuisaRasterProgram<compiler::TerrainBindlessForwardSignature> program{_program};
+        if (!program) return false;
+        auto* pso = program.Graphics(key);
+        if (!pso) {
+            RADRAY_ERR_LOG("World bindless forward PSO rejected");
+            return false;
+        }
+        auto* heapSet = _world->PrepareBindlessHeap(ctx, program.Object()->BindlessBufferLayout());
+        if (!heapSet) return false;
+        LuisaPreparedBinding prepared{};
+        const LuisaBindlessInput pagesInput{
+            .SlotTable = _world->_bindlessSlotTable,
+            .BufferMetadata = _world->_bindlessBufferMeta,
+            .SlotCount = _world->_terrainPageCount,
+            .BufferHeapSet = heapSet};
+        const auto args = BindLuisaArgs(
+            program, _vertexParams, pagesInput, lightInput,
+            _pixelParams, atlasInput, skyInput, cloudsInput, cloudsDepthInput, waterInput);
+        if (!PrepareLuisaBinding(ctx, args, _globals, 0u, prepared)) return false;
+        const bool ok = PrepareCustom(
+            ctx, pso, prepared.Group1, prepared.PushBytes > 0u, {0u, 0u, 0u, 0u},
+            [&](size_t, radray::RDGBufferHandle) noexcept { return prepared.Group0; },
+            out);
+        out.BindlessBufferSet = prepared.Group2;
+        return ok;
+    }
+
+    const auto desc = SelectTerrainForwardDesc(
+        _slim, _translucent, _cutout, hdr, EncodeAtlasFilterMode(_atlas.Binding));
+    LuisaRasterProgram<compiler::TerrainForwardSignature> program{_program};
+    if (!program) return false;
+    auto* pso = program.Graphics(key);
+    if (!pso) {
+        RADRAY_ERR_LOG("World forward PSO '{}' rejected", desc.Id);
+        return false;
+    }
+    auto* samplerSet = program.Artifact().HasSamplerHeap ? luisa.SamplerSet(false, atlasAniso) : nullptr;
+    if (program.Artifact().HasSamplerHeap && !samplerSet) return false;
+    const bool hasPush = program.Artifact().PushConstantBytes > 0u;
 
     return PrepareCustom(
         ctx, pso, samplerSet, hasPush, {0u, 0u, 0u, 0u},
@@ -838,6 +1086,9 @@ bool ManagedTerrain::RecordPrepared(radray::gpu::GraphicsCommandEncoder& enc, co
     enc.BindGraphicsPipelineState(prepared.Pso);
     if (prepared.SamplerSet) {
         enc.BindShaderParameterSet(1u, prepared.SamplerSet);
+    }
+    if (prepared.BindlessBufferSet) {
+        enc.BindShaderParameterSet(2u, prepared.BindlessBufferSet);
     }
     if (prepared.HasPushConstants) {
         if (!enc.SetPushConstants(0u, 0u, std::as_bytes(std::span{prepared.PushConstants}))) return false;

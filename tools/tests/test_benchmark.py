@@ -1,4 +1,5 @@
 import csv
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from benchmark import MODES, SOURCES, aggregate, launch, matrix, mounted, options, report, summarize, window
+from benchmark import (MODES, OUTPUT, ROOT, SOURCES, aggregate, cleanup_game_sandbox, launch,
+                       matrix, mounted, normalize_run_name, options, report, summarize, window)
 from native import read_json
 from rhi_audit import check_terrain, pipeline_evidence, terrain_flight
 
@@ -107,6 +109,43 @@ class BenchmarkTest(unittest.TestCase):
         self.assertIn('weather clear', config['commands'])
         self.assertIn('tp @a -920.0 170.0 -350.0 90 20', config['commands'])
 
+    def test_additional_presets_reset_world_state_and_match_start_pose(self):
+        presets = [
+            ('metcalf-city.json', 'run/saves/MetcalfCity'),
+            ('newisle-stress.json', 'run/saves/Newisle 1.3.1 - stress'),
+        ]
+        for filename, expected_save in presets:
+            with self.subTest(preset=filename):
+                config = read_json(Path(__file__).resolve().parents[1] / 'benchmarks' / filename)
+                self.assertEqual(config['save'], expected_save)
+                self.assertIn('renderDistance:32\n', options(config))
+                self.assertIn('inactivityFpsLimit:"minimized"', options(config))
+                self.assertGreaterEqual(len(config['route']), 2)
+                self.assertFalse(any(a == b for a, b in zip(config['route'], config['route'][1:])))
+                self.assertGreater(config['steadySeconds'], 0)
+                self.assertGreaterEqual(config['flightSeconds'], 30)
+                commands = config['commands']
+                for required in (
+                    'difficulty peaceful',
+                    'gamerule minecraft:advance_weather false',
+                    'weather clear',
+                    'gamerule minecraft:advance_time false',
+                    'time of minecraft:overworld set 6000',
+                    'gamerule minecraft:random_tick_speed 0',
+                    'gamerule minecraft:fire_spread_radius_around_player 0',
+                    'gamerule minecraft:spread_vines false',
+                    'gamerule minecraft:mob_griefing false',
+                    'gamerule minecraft:spawn_mobs false',
+                    'gamerule minecraft:spawner_blocks_work false',
+                    'gamerule minecraft:spectators_generate_chunks true',
+                    'effect clear @a',
+                    'gamemode spectator @a',
+                ):
+                    self.assertIn(required, commands)
+                x, y, z = config['route'][0]
+                expected_tp = f"execute in minecraft:overworld run tp @a {float(x)} {float(y)} {float(z)} {config['yaw']} {config['pitch']}"
+                self.assertIn(expected_tp, commands)
+
     def test_layer_timings_and_indirect_counts(self):
         sample = dict(solidGpuNsMean=700, cutoutGpuNsMean=300, translucentGpuNsMean=100,
                       otherWorldGpuNsMean=200, worldGpuNsMean=1300, solidIndicesMean=120,
@@ -181,3 +220,39 @@ class BenchmarkTest(unittest.TestCase):
             self.assertAlmostEqual(metrics['mbSecond'], .01)
             results = aggregate([('vanilla', 'reference', {'steady': {'fps': fps}}) for fps in (10, 20, 200)])
             self.assertEqual(results['vanilla', 'reference']['steady']['fps'], 20)
+
+    def test_canonical_output_root_and_sandbox_cleanup(self):
+        self.assertEqual(OUTPUT, ROOT / 'benchmarks')
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory) / '1-vanilla-modern-d3d12'
+            sandbox = session / 'game'
+            (sandbox / '.luciora/natives').mkdir(parents=True)
+            (sandbox / '.luciora/natives/dxcompiler.dll').write_bytes(b'dll')
+            tracy = session / 'frame.tracy'
+            jfr = session / 'frame.jfr'
+            tracy.write_bytes(b'tracy')
+            jfr.write_bytes(b'jfr')
+            cleanup_game_sandbox(session)
+            self.assertFalse(sandbox.exists())
+            self.assertEqual(tracy.read_bytes(), b'tracy')
+            self.assertEqual(jfr.read_bytes(), b'jfr')
+
+            # Never remove sandbox if saves mount is still present.
+            (sandbox / 'saves').mkdir(parents=True)
+            with self.assertRaises(RuntimeError):
+                cleanup_game_sandbox(session)
+            self.assertTrue(sandbox.exists())
+
+    def test_normalize_run_name_enforces_canonical_kebab_case(self):
+        fixed = datetime(2026, 12, 25, 23, 35, 12)
+        self.assertEqual(normalize_run_name(None, 'bypass', now=fixed), '2026-12-25-bypass-233512')
+        self.assertEqual(normalize_run_name(None, 'trace', now=fixed), '2026-12-25-trace-233512')
+        self.assertEqual(normalize_run_name('w4-bindless', 'audit', now=fixed), '2026-12-25-audit-w4-bindless')
+        self.assertEqual(normalize_run_name('audit-w4-bindless', 'audit', now=fixed), '2026-12-25-audit-w4-bindless')
+        self.assertEqual(normalize_run_name('abba-w4-modern-d3d12-a1', 'audit', now=fixed),
+                         '2026-12-25-abba-w4-modern-d3d12-a1')
+        self.assertEqual(normalize_run_name('2026-12-22-trace-m2-final', 'audit', now=fixed),
+                         '2026-12-22-trace-m2-final')
+        for bad in ('', 'UpperCase', 'bad_underscore', 'has space', '../escape', '-leading', 'trailing-'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                normalize_run_name(bad, 'audit', now=fixed)

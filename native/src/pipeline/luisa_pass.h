@@ -34,6 +34,17 @@ struct LuisaTextureInput {
     radray::gpu::TextureView* ExplicitReadView{nullptr};
 };
 
+struct LuisaBindlessInput {
+    radray::RDGBufferHandle SlotTable{};
+    radray::RDGBufferHandle BufferMetadata{};
+    uint32_t SlotCount{0};
+    std::span<const radray::RDGBufferHandle> Buffers{};
+    std::span<const LuisaTextureInput> Tex2Ds{};
+    radray::gpu::ShaderParameterSet* BufferHeapSet{nullptr};
+    radray::gpu::ShaderParameterSet* Tex2DHeapSet{nullptr};
+    radray::gpu::ShaderParameterSet* Tex3DHeapSet{nullptr};
+};
+
 struct LuisaGlobalAllocation {
     radray::RDGBufferHandle Buffer{};
     uint64_t Stride{0};
@@ -57,17 +68,27 @@ struct LuisaArgSlot {
     uint32_t ValueBytes{0};
     LuisaBufferInput Buffer{};
     LuisaTextureInput Texture{};
+    LuisaBindlessInput Bindless{};
+    uint32_t BindlessBufferOffset{0};
+    uint32_t BindlessBufferCount{0};
+    uint32_t BindlessTex2DOffset{0};
+    uint32_t BindlessTex2DCount{0};
 };
 
 struct LuisaBoundArgs {
     LuisaProgramObject* Program{nullptr};
     radray::vector<LuisaArgSlot> Slots;
     radray::vector<radray::byte> ValueBytes;
+    radray::vector<radray::RDGBufferHandle> BindlessBuffers;
+    radray::vector<LuisaTextureInput> BindlessTex2Ds;
 };
 
 struct LuisaPreparedBinding {
     radray::gpu::ShaderParameterSet* Group0{nullptr};
     radray::gpu::ShaderParameterSet* Group1{nullptr};
+    radray::gpu::ShaderParameterSet* Group2{nullptr};
+    radray::gpu::ShaderParameterSet* Group3{nullptr};
+    radray::gpu::ShaderParameterSet* Group4{nullptr};
     std::array<uint32_t, 32> PushWords{};
     uint32_t PushBytes{0};
 };
@@ -101,6 +122,10 @@ template <class T, class Arg>
 struct LuisaHostArgMatch<compiler::LuisaRWImage2DTag<T>, Arg>
     : std::bool_constant<std::is_same_v<std::remove_cvref_t<Arg>, LuisaTextureInput>> {};
 
+template <class Arg>
+struct LuisaHostArgMatch<compiler::LuisaBindlessArrayTag, Arg>
+    : std::bool_constant<std::is_same_v<std::remove_cvref_t<Arg>, LuisaBindlessInput>> {};
+
 template <class Sig, class ArgTuple>
 struct LuisaHostSignatureMatch : std::false_type {};
 
@@ -127,6 +152,20 @@ void AppendLuisaArg(LuisaBoundArgs& out, const Arg& arg) {
     } else if constexpr (kSpec.Kind == compiler::LuisaParamKind::Image2D ||
                          kSpec.Kind == compiler::LuisaParamKind::RWImage2D) {
         slot.Texture = arg;
+    } else if constexpr (kSpec.Kind == compiler::LuisaParamKind::BindlessArray) {
+        slot.Bindless = arg;
+        slot.Bindless.Buffers = {};
+        slot.Bindless.Tex2Ds = {};
+        if (!arg.Buffers.empty()) {
+            slot.BindlessBufferOffset = static_cast<uint32_t>(out.BindlessBuffers.size());
+            slot.BindlessBufferCount = static_cast<uint32_t>(arg.Buffers.size());
+            out.BindlessBuffers.insert(out.BindlessBuffers.end(), arg.Buffers.begin(), arg.Buffers.end());
+        }
+        if (!arg.Tex2Ds.empty()) {
+            slot.BindlessTex2DOffset = static_cast<uint32_t>(out.BindlessTex2Ds.size());
+            slot.BindlessTex2DCount = static_cast<uint32_t>(arg.Tex2Ds.size());
+            out.BindlessTex2Ds.insert(out.BindlessTex2Ds.end(), arg.Tex2Ds.begin(), arg.Tex2Ds.end());
+        }
     } else {
         slot.Buffer = arg;
     }

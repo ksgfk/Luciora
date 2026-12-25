@@ -30,6 +30,8 @@ public final class Benchmark {
     private static Benchmark instance;
     static long extract;
     static long submit;
+    static boolean extractedFrame;
+    static boolean submittedFrame;
     static long faces;
     static long rigid;
     static long particles;
@@ -165,6 +167,8 @@ public final class Benchmark {
                 instance.advance(client, System.nanoTime());
                 extract = 0;
                 submit = 0;
+                extractedFrame = false;
+                submittedFrame = false;
             } catch (IOException error) {
                 throw new UncheckedIOException(error);
             }
@@ -271,7 +275,7 @@ public final class Benchmark {
             }
             return;
         }
-        if (production && (extract <= 0 || submit <= 0 || (config.source.equals("sodium") ? sections != 0 || heaps != 0 || faces != 0 : sections == 0))) {
+        if (production && (!extractedFrame || !submittedFrame || (config.source.equals("sodium") ? sections != 0 || heaps != 0 || faces != 0 : sections == 0))) {
             throw new IllegalStateException("Missing extraction or submission");
         }
         if (phase == Phase.STEADY) {

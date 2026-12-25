@@ -90,6 +90,7 @@ add_library(luciora_core STATIC
     src/core/sha256.cpp
     src/core/filesystem.cpp
     src/core/quad_indices.cpp
+    src/core/terrain_packer.cpp
     src/core/visible_scene.cpp)
 target_compile_features(luciora_core PUBLIC cxx_std_20)
 target_include_directories(luciora_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")

@@ -38,9 +38,36 @@ public final class LucioraClientMod implements ClientModInitializer {
                     context.getSource().sendFeedback(Component.literal(WorldScene.status()));
                     return 1;
                 }))
-                .then(ClientCommands.literal("pipeline").then(ClientCommands.literal("reload").executes(context -> reloadPipelines(context.getSource()))).then(ClientCommands.literal("config").then(ClientCommands.argument("json", StringArgumentType.greedyString()).executes(context -> configurePipeline(context.getSource(), StringArgumentType.getString(context, "json"))))))
+                .then(ClientCommands.literal("pipeline")
+                    .then(ClientCommands.literal("list").executes(context -> listPipelines(context.getSource())))
+                    .then(ClientCommands.literal("reload").executes(context -> reloadPipelines(context.getSource())))
+                    .then(ClientCommands.literal("config").then(ClientCommands.argument("json", StringArgumentType.greedyString()).executes(context -> configurePipeline(context.getSource(), StringArgumentType.getString(context, "json"))))))
                 .then(ClientCommands.literal("materials").then(ClientCommands.literal("reload").executes(context -> reload(context.getSource()))).then(ClientCommands.literal("export").then(namespace))));
         });
+    }
+
+    private static int listPipelines(FabricClientCommandSource source) {
+        if (!(RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device)) {
+            source.sendError(Component.literal("Luciora GPU device is not active"));
+            return 0;
+        }
+        String active = device.worldPipeline();
+        var profile = device.extractionProfile();
+        var lines = new StringBuilder();
+        lines.append("Locked pipeline: ").append(active)
+            .append(" [layout=").append(profile.terrainLayoutName())
+            .append(", streams=").append(profile.streamSummary())
+            .append(", improvedTransparency=").append(device.lockedImprovedTransparency())
+            .append("]\nRegistered C++ pipelines:");
+        for (var entry : device.registeredWorldPipelines()) {
+            lines.append("\n  ").append(entry.id().equals(active) ? "* " : "  ")
+                .append(entry.id())
+                .append(" (layout=").append(entry.profile().terrainLayoutName())
+                .append(", streams=").append(entry.profile().streamSummary()).append(')');
+        }
+        lines.append("\nChanging worldPipeline in config/luciora.json requires restarting the game.");
+        source.sendFeedback(Component.literal(lines.toString()));
+        return 1;
     }
 
     private static int reloadPipelines(FabricClientCommandSource source) {

@@ -5,7 +5,7 @@
 #include <luciora/platform.h>
 #include <luciora/bridge.h>
 
-#define LUCIORA_GPU_ABI_VERSION 80u
+#define LUCIORA_GPU_ABI_VERSION 81u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -445,12 +445,88 @@ LUCIORA_GPU_API luciora_status luciora_gpu_get_display_status(luciora_gpu_render
 #define LUCIORA_GPU_TRANSPARENCY_PASSTHROUGH 0u
 #define LUCIORA_GPU_TRANSPARENCY_VANILLA_ORDERED 1u
 #define LUCIORA_GPU_TRANSPARENCY_PHYSICAL 2u
-typedef struct luciora_gpu_world_modes {
-    uint32_t canvas_mode, transparency_model;  // NOLINT(readability-identifier-naming) C ABI
-} luciora_gpu_world_modes;
-LUCIORA_GPU_API luciora_status luciora_gpu_set_active_world_renderer(luciora_gpu_renderer*, const char* id, luciora_gpu_world_modes* modes) LUCIORA_GPU_NOEXCEPT;
-/* Replaces the named renderer's configuration atomically. An empty JSON object restores defaults. */
+
+LUCIORA_GPU_ENUM(luciora_gpu_extraction_flags){
+    LUCIORA_GPU_EXTRACT_NONE = 0u,
+    LUCIORA_GPU_EXTRACT_MATERIALS = 1u << 0u,
+    LUCIORA_GPU_EXTRACT_PURE_VOXEL_AO = 1u << 1u,
+    LUCIORA_GPU_EXTRACT_PBR_ATLASES = 1u << 2u,
+    LUCIORA_GPU_EXTRACT_MATERIAL_LUT = 1u << 3u,
+    LUCIORA_GPU_EXTRACT_ENVIRONMENT = 1u << 4u,
+    LUCIORA_GPU_EXTRACT_TEMPORAL_HISTORY = 1u << 5u,
+    LUCIORA_GPU_EXTRACT_RESIDENT_360 = 1u << 6u};
+
+LUCIORA_GPU_ENUM(luciora_gpu_terrain_layout){
+    LUCIORA_GPU_TERRAIN_LAYOUT_NATIVE_RAW = 0u,
+    LUCIORA_GPU_TERRAIN_LAYOUT_VANILLA_SLIM = 1u,
+    LUCIORA_GPU_TERRAIN_LAYOUT_MODERN_CLUSTER_SOA = 2u};
+
+typedef struct luciora_gpu_extraction_profile {
+    uint32_t struct_size;
+    uint32_t canvas_mode;
+    uint32_t transparency_model;
+    luciora_gpu_terrain_layout terrain_layout;
+    uint32_t preferred_streams;
+    uint32_t required_capabilities;
+    uint32_t quad_stride_bytes;
+    uint32_t reserved;
+} luciora_gpu_extraction_profile;
+
+typedef struct luciora_gpu_world_renderer_info {
+    uint32_t struct_size;
+    uint32_t reserved;
+    char id[64];
+    luciora_gpu_extraction_profile profile;
+} luciora_gpu_world_renderer_info;
+
+/* Lists all registered C++ world renderers. If entries is NULL and capacity is 0, writes total count to out_count. */
+LUCIORA_GPU_API luciora_status luciora_gpu_list_world_renderers(
+    luciora_gpu_world_renderer_info* entries,
+    uint32_t capacity,
+    uint32_t* out_count) LUCIORA_GPU_NOEXCEPT;
+
+/* Locks the single session-wide world renderer on startup. Must be called before luciora_gpu_submit_frame;
+   a second call fails without modifying state. */
+LUCIORA_GPU_API luciora_status luciora_gpu_lock_world_renderer(
+    luciora_gpu_renderer* renderer,
+    const char* id,
+    luciora_gpu_extraction_profile* out_profile) LUCIORA_GPU_NOEXCEPT;
+
+/* Replaces the locked renderer's configuration atomically. An empty JSON object restores defaults. */
 LUCIORA_GPU_API luciora_status luciora_gpu_configure_world_renderer(luciora_gpu_renderer*, const char* id, const char* json_utf8) LUCIORA_GPU_NOEXCEPT;
+
+LUCIORA_GPU_ENUM(luciora_gpu_pack_flags){
+    LUCIORA_GPU_PACK_NONE = 0u,
+    LUCIORA_GPU_PACK_EXTENDED_COLOR = 1u << 0u};
+
+typedef struct luciora_gpu_pack_terrain_result {
+    uint32_t struct_size;
+    uint32_t format;  // luciora_terrain_format
+    uint64_t packed_bytes;
+    float bounds[6];
+    luciora_quad_range buckets[LUCIORA_BUCKET_COUNT];
+} luciora_gpu_pack_terrain_result;
+
+/* Pure thread-safe helper: computes exact output byte size for packing one vanilla terrain layer. */
+LUCIORA_GPU_API luciora_status luciora_gpu_measure_terrain_layer(
+    luciora_gpu_terrain_layout layout,
+    luciora_terrain_layer layer,
+    uint64_t src_bytes,
+    uint32_t face_count,
+    uint64_t* out_packed_bytes) LUCIORA_GPU_NOEXCEPT;
+
+/* Pure thread-safe helper: computes AABB, partitions SOLID/CUTOUT into 7 directional buckets,
+   preserves TRANSLUCENT 0..N-1 quad indices, and encodes directly into dst in a single pass. */
+LUCIORA_GPU_API luciora_status luciora_gpu_pack_terrain_layer(
+    luciora_gpu_terrain_layout layout,
+    luciora_terrain_layer layer,
+    uint32_t pack_flags,
+    const void* src_data,
+    uint64_t src_bytes,
+    uint32_t face_count,
+    void* dst_data,
+    uint64_t dst_capacity,
+    luciora_gpu_pack_terrain_result* out_result) LUCIORA_GPU_NOEXCEPT;
 
 LUCIORA_GPU_API luciora_status luciora_gpu_destroy_renderer(luciora_gpu_renderer*) LUCIORA_GPU_NOEXCEPT;
 

@@ -14,6 +14,10 @@
 #include <string_view>
 #include <utility>
 
+namespace radray {
+class FrameSlot;
+}  // namespace radray
+
 namespace luciora {
 
 struct LuisaGraphicsKey {
@@ -44,6 +48,9 @@ public:
     [[nodiscard]] const compiler::LuisaCompiledArtifact& Artifact() const noexcept;
     [[nodiscard]] radray::gpu::PipelineLayout* Layout() const noexcept;
     [[nodiscard]] const radray::shared_ptr<radray::gpu::BindingGroupLayout>& Group0Layout() const noexcept;
+    [[nodiscard]] radray::gpu::BindingGroupLayout* BindlessBufferLayout() const noexcept;
+    [[nodiscard]] radray::gpu::BindingGroupLayout* BindlessTex2DLayout() const noexcept;
+    [[nodiscard]] radray::gpu::BindingGroupLayout* BindlessTex3DLayout() const noexcept;
     [[nodiscard]] radray::GpuBuffer* ConstantUbo() const noexcept;
     [[nodiscard]] uint64_t GlobalSliceAlignment() const noexcept;
     [[nodiscard]] uint64_t GlobalSliceStride() const noexcept;
@@ -60,6 +67,9 @@ private:
         radray::unique_ptr<radray::gpu::Shader> secondary,
         radray::IntrusivePtr<radray::GpuBuffer> constantUbo,
         radray::shared_ptr<radray::gpu::BindingGroupLayout> group0Layout,
+        radray::gpu::BindingGroupLayout* bindlessBufferLayout,
+        radray::gpu::BindingGroupLayout* bindlessTex2DLayout,
+        radray::gpu::BindingGroupLayout* bindlessTex3DLayout,
         radray::unique_ptr<radray::gpu::PipelineLayout> pipelineLayout,
         uint64_t globalAlignment,
         uint64_t globalStride);
@@ -71,6 +81,9 @@ private:
     radray::unique_ptr<radray::gpu::Shader> _secondary;
     radray::IntrusivePtr<radray::GpuBuffer> _constantUbo;
     radray::shared_ptr<radray::gpu::BindingGroupLayout> _group0Layout;
+    radray::gpu::BindingGroupLayout* _bindlessBufferLayout{nullptr};
+    radray::gpu::BindingGroupLayout* _bindlessTex2DLayout{nullptr};
+    radray::gpu::BindingGroupLayout* _bindlessTex3DLayout{nullptr};
     radray::unique_ptr<radray::gpu::PipelineLayout> _pipelineLayout;
     uint64_t _globalAlignment{16};
     uint64_t _globalStride{0};
@@ -125,10 +138,20 @@ public:
     LuisaShaderRuntime(const LuisaShaderRuntime&) = delete;
     LuisaShaderRuntime& operator=(const LuisaShaderRuntime&) = delete;
 
+    static constexpr uint32_t kMaxBindlessDescriptors = 4096u;
+
     [[nodiscard]] radray::gpu::Device& Device() const noexcept;
     [[nodiscard]] radray::gpu::PipelineCache* PipelineCache() const noexcept;
     [[nodiscard]] const compiler::LuisaTargetConfig& TargetConfig() const noexcept;
     [[nodiscard]] radray::gpu::BindingGroupLayout* SamplerGroupLayout(bool compute) const noexcept;
+    [[nodiscard]] radray::gpu::BindingGroupLayout* BindlessGroupLayout(
+        radray::gpu::BindingKind kind,
+        bool compute,
+        uint32_t spaceOrSet);
+    [[nodiscard]] radray::gpu::ShaderParameterSet* AcquireBindlessSet(
+        radray::FrameSlot& slot,
+        radray::gpu::BindingGroupLayout* layout,
+        uint32_t requiredCount);
     [[nodiscard]] radray::gpu::ShaderParameterSet* SamplerSet(bool compute, uint32_t requestedAnisotropy);
     [[nodiscard]] LuisaProgramObject* AcquireProgram(
         std::string_view id,
@@ -155,6 +178,23 @@ private:
         radray::unique_ptr<radray::gpu::ShaderParameterSet> Graphics;
         radray::unique_ptr<radray::gpu::ShaderParameterSet> Compute;
     };
+    struct BindlessLayoutEntry {
+        radray::gpu::BindingKind Kind{radray::gpu::BindingKind::RawBuffer};
+        bool Compute{false};
+        uint32_t SpaceOrSet{0};
+        radray::unique_ptr<radray::gpu::BindingGroupLayout> Layout;
+    };
+    struct BindlessSetEntry {
+        uint32_t Capacity{0};
+        radray::unique_ptr<radray::gpu::ShaderParameterSet> Set;
+    };
+    struct BindlessSlotPool {
+        uint32_t SlotIndex{0};
+        radray::gpu::BindingGroupLayout* Layout{nullptr};
+        uint64_t FrameId{UINT64_MAX};
+        size_t UsedInFrame{0};
+        radray::vector<BindlessSetEntry> Sets;
+    };
 
     LuisaShaderRuntime(
         radray::DeviceContext& device,
@@ -171,6 +211,8 @@ private:
     compiler::LuisaTargetConfig _target;
     radray::unique_ptr<radray::gpu::BindingGroupLayout> _graphicsSamplerLayout;
     radray::unique_ptr<radray::gpu::BindingGroupLayout> _computeSamplerLayout;
+    radray::vector<BindlessLayoutEntry> _bindlessLayouts;
+    radray::vector<BindlessSlotPool> _bindlessSlotPools;
     std::array<SamplerTier, kAnisoTierCount> _samplerTiers{};
     radray::unordered_map<radray::string, radray::unique_ptr<LuisaProgramObject>> _programs;
     uint64_t _diskHits{0};

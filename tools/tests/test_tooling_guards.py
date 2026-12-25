@@ -121,8 +121,9 @@ class ToolingGuardsTest(unittest.TestCase):
             }
             seen = {}
 
-            def fake_measure(_args, _spec, preset, _run, _source, _mode):
+            def fake_measure(parsed, _spec, preset, _run, _source, _mode):
                 seen['nativeBuildId'] = preset['nativeBuildId']
+                seen['runName'] = parsed.name
                 return {'burst': {}, 'memory': {}}
 
             with (patch.object(rhi_audit, 'OUTPUT', root / 'benchmarks'),
@@ -138,6 +139,25 @@ class ToolingGuardsTest(unittest.TestCase):
                   ])):
                 rhi_audit.main()
             self.assertEqual(seen['nativeBuildId'], 'b' * 64)
+            self.assertTrue(seen['runName'].endswith('-audit-test-stage'))
+            self.assertTrue((root / 'benchmarks' / seen['runName']).is_dir())
+
+            seen.clear()
+            with (patch.object(rhi_audit, 'OUTPUT', root / 'benchmarks'),
+                  patch.object(rhi_audit, 'current_snapshot', return_value=cli_snapshot),
+                  patch.object(rhi_audit, 'verify_snapshot', return_value=manifest),
+                  patch.object(rhi_audit, 'measure', side_effect=fake_measure),
+                  patch.object(rhi_audit, 'aggregate', return_value={}),
+                  patch.object(rhi_audit, 'write_json'),
+                  patch.object(sys, 'argv', [
+                      'rhi_audit.py', '--spec', str(spec_path), '--preset', str(preset_path),
+                      '--stage', str(cli_stage), '--rounds', '1',
+                      '--source', 'vanilla', '--modes', 'vanilla-vulkan', '--capture', str(capture_tool),
+                  ])):
+                rhi_audit.main()
+            self.assertIsInstance(seen['runName'], str)
+            self.assertIn('-trace-', seen['runName'])
+            self.assertTrue((root / 'benchmarks' / seen['runName']).is_dir())
 
             with (patch.object(rhi_audit, 'OUTPUT', root / 'benchmarks'),
                   patch.object(rhi_audit, 'current_snapshot', return_value=cli_snapshot),

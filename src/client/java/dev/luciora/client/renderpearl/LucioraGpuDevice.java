@@ -27,6 +27,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder;
 import com.mojang.renderpearl.frontend.FrontendGpuDevice;
 import com.mojang.renderpearl.util.ShaderCompileException;
+import dev.luciora.bridge.Capabilities;
 import dev.luciora.client.WorldScene;
 import dev.luciora.client.config.LucioraConfig;
 import dev.luciora.client.config.PipelineConfigs;
@@ -34,7 +35,7 @@ import dev.luciora.client.rhi.NativeBuffer;
 import dev.luciora.client.rhi.NativeEnvironment;
 import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.client.rhi.NativeRuntime;
-import dev.luciora.diagnostics.SceneTelemetry;
+import dev.luciora.diagnostics.ExtractionProfile;
 import dev.luciora.diagnostics.SurfaceMaterial;
 
 import java.io.IOException;
@@ -51,11 +52,15 @@ import java.util.function.Supplier;
 
 import org.slf4j.LoggerFactory;
 
-public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTelemetry.PipelineControl {
+public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
     private final LucioraGpuDeviceBackend backend;
     private final FrontendGpuDevice frontend;
     private final LucioraPrograms programs;
     private final Path gameDirectory;
+    private final List<ExtractionProfile.RegisteredPipeline> registeredPipelines;
+    private final ExtractionProfile extractionProfile;
+    private final boolean lockedImprovedTransparency;
+    private boolean warnedTransparencyChange;
     private PipelineConfigs pipelineConfigs;
     private final Map<String, String> activePipelineConfigs = new HashMap<>();
 
@@ -125,11 +130,13 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
     private final GpuMaterialTable materials = new GpuMaterialTable();
 
     public void replaceMaterials(List<SurfaceMaterial> entries) {
-        materials.replace(backend.renderer, entries);
+        if (extractionProfile.materials()) {
+            materials.replace(backend.renderer, entries);
+        }
     }
 
     public NativeBuffer materialTable() {
-        return materials.get(backend.renderer);
+        return extractionProfile.materials() ? materials.get(backend.renderer) : null;
     }
 
     private float jitterX;
@@ -146,19 +153,33 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
         jitterY = pixelsY;
     }
 
-    @Override
     public String worldPipeline() {
         return backend.renderer.worldPipeline();
     }
 
-    @Override
-    public void setActiveWorldRenderer(String id) {
-        encoder.submit();
-        applyPipelineConfig(backend.renderer, id);
-        backend.renderer.setActiveWorldRenderer(id);
-        releaseUi();
-        jitterX = jitterY = 0;
-        WorldScene.canvasMode(backend.renderer.linearCanvas());
+    public ExtractionProfile extractionProfile() {
+        return extractionProfile;
+    }
+
+    public List<ExtractionProfile.RegisteredPipeline> registeredWorldPipelines() {
+        return registeredPipelines;
+    }
+
+    public boolean lockedImprovedTransparency() {
+        return lockedImprovedTransparency;
+    }
+
+    public boolean shouldWarnTransparencyChange() {
+        if (warnedTransparencyChange) {
+            return false;
+        }
+        warnedTransparencyChange = true;
+        return true;
+    }
+
+    public boolean prewarmShader(RenderPipeline pipeline, ShaderSource source, boolean trusted) {
+        boolean zeroBase = trusted && backend() == NativeEnvironment.Backend.D3D12 && WorldScene.supportsZeroBaseTerrain(pipeline, source);
+        return programs.prewarm(pipeline, source, trusted, zeroBase);
     }
 
     public void canvas(GpuTexture color, GpuTexture depth, GpuBufferSlice projection, float[] matrices, boolean tiled) {
@@ -255,14 +276,40 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable, SceneTe
     }
 
     public LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory) {
-        this(runtime, renderer, debug, gameDirectory, LucioraConfig.current());
+        this(runtime, renderer, debug, gameDirectory, LucioraConfig.current(), false);
     }
 
     LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory, LucioraConfig config) {
+        this(runtime, renderer, debug, gameDirectory, config, false);
+    }
+
+    LucioraGpuDevice(NativeRuntime runtime, NativeRenderer renderer, boolean debug, Path gameDirectory, LucioraConfig config, boolean improvedTransparency) {
         this.gameDirectory = gameDirectory;
+        this.lockedImprovedTransparency = improvedTransparency;
         this.pipelineConfigs = PipelineConfigs.loadOrEmpty(gameDirectory);
-        applyPipelineConfig(renderer, config.worldPipeline());
-        renderer.setActiveWorldRenderer(config.worldPipeline());
+        this.registeredPipelines = renderer.listWorldRenderers();
+        String requested = config.worldPipeline();
+        if (WorldScene.externalTerrainSource()) {
+            int exclusiveOnly = Capabilities.RESIDENT_360_SCENE | Capabilities.EXACT_PRIMITIVE_MATERIAL | Capabilities.PURE_VOXEL_AO;
+            for (var entry : registeredPipelines) {
+                if (entry.id().equals(requested)) {
+                    int missing = entry.profile().requiredCapabilities() & exclusiveOnly;
+                    if (missing != 0) {
+                        LoggerFactory.getLogger("luciora").warn("World pipeline '{}' requires exclusive terrain capabilities (0x{}) unavailable under external terrain ({}); falling back to {}", requested, Integer.toHexString(missing), WorldScene.terrainVetoEvidence(), LucioraConfig.DEFAULT_WORLD_PIPELINE);
+                        requested = LucioraConfig.DEFAULT_WORLD_PIPELINE;
+                    }
+                    break;
+                }
+            }
+        }
+        ExtractionProfile locked = renderer.tryLockWorldRenderer(requested);
+        if (locked == null) {
+            LoggerFactory.getLogger("luciora").warn("Unknown world pipeline '{}'; falling back to {}", requested, LucioraConfig.DEFAULT_WORLD_PIPELINE);
+            locked = renderer.lockWorldRenderer(LucioraConfig.DEFAULT_WORLD_PIPELINE);
+        }
+        this.extractionProfile = locked;
+        ExtractionProfile.freeze(locked);
+        applyPipelineConfig(renderer, locked.pipelineId());
         WorldScene.canvasMode(renderer.linearCanvas());
         programs = new LucioraPrograms(gameDirectory, runtime.environment());
         backend = new LucioraGpuDeviceBackend(runtime, renderer, debug, config);

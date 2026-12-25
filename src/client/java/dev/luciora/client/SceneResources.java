@@ -7,6 +7,7 @@ import dev.luciora.bridge.NativeBindings;
 import dev.luciora.bridge.NativePlatform;
 import dev.luciora.bridge.NativeSceneSink;
 import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
+import dev.luciora.client.config.LucioraConfig;
 import dev.luciora.client.terrain.TerrainResidency;
 import dev.luciora.client.terrain.WorldGuard;
 import dev.luciora.client.world.DrawCapture;
@@ -70,20 +71,32 @@ public final class SceneResources {
     private SceneResources() {
     }
 
+    public static boolean sceneSinkRequired() {
+        return VERIFY || LucioraConfig.current().backend().equals("mojang");
+    }
+
     public static synchronized void start() {
         if (initialized) {
             return;
         }
         initialized = true;
+        if (!sceneSinkRequired()) {
+            SceneTelemetry.sceneSinkActive(false);
+            LucioraDiagnostics.info("Release RHI mode: native scene sidecar validation disabled");
+            return;
+        }
         try {
             bindings = NativeBindings.load(NativePlatform.current(), FabricLoader.getInstance().getGameDir()).orElse(null);
             if (bindings == null) {
+                SceneTelemetry.sceneSinkActive(false);
                 LucioraDiagnostics.info("Java scene extraction enabled");
                 return;
             }
             sink = bindings.createSceneSink();
+            SceneTelemetry.sceneSinkActive(true);
             LucioraDiagnostics.info("Native scene validation enabled");
         } catch (IOException | RuntimeException | LinkageError failure) {
+            SceneTelemetry.sceneSinkActive(false);
             LucioraDiagnostics.warn("Native scene validation unavailable. Continuing in Java.", failure);
         }
     }
@@ -91,12 +104,13 @@ public final class SceneResources {
     public static synchronized void created(Object resource, boolean transientBuffer) {
         start();
         long id = ++sequence;
-        if (resource instanceof Tracked tracked) {
-            tracked.luciora$id(id);
+        boolean trackedResource = resource instanceof Tracked;
+        if (trackedResource) {
+            ((Tracked) resource).luciora$id(id);
         } else {
             IDS.put(resource, id);
         }
-        if (transientBuffer) {
+        if (transientBuffer && (sink != null || VERIFY || !trackedResource)) {
             TRANSIENT.add((GpuBuffer) resource);
         }
         if (sink != null) {
@@ -231,6 +245,7 @@ public final class SceneResources {
             sink.close();
             sink = null;
         }
+        SceneTelemetry.sceneSinkActive(false);
         if (bindings != null) {
             try {
                 bindings.close();

@@ -69,15 +69,6 @@ radray::shared_ptr<const RhiPipelineLibrary::CompiledPack> RhiPipelineLibrary::R
     const auto& pack = source->Pack;
     radray::vector<radray::shared_ptr<RhiShaderProgram>> shaders;
     for (const auto& family : pack.Families) {
-        // The Vulkan device does not enable nonuniform storage-buffer array indexing.
-        if (!family.D3D12 && std::ranges::any_of(family.SharedLayout.Groups, [](const auto& group) {
-                return std::ranges::any_of(group.Bindings, [](const auto& entry) {
-                    return entry.Binding.Kind == radray::gpu::BindingKind::RawBuffer && entry.Binding.Count > 1;
-                });
-            })) {
-            shaders.emplace_back();
-            continue;
-        }
         auto shader = RhiShaderProgram::Create(_device, family);
         if (!shader) return {};
         shaders.push_back(std::move(shader));

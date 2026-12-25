@@ -46,6 +46,26 @@ void DeclareLuisaResourcesImpl(
                 pass.ReadTexture(slot.Texture.Texture, range,
                                  radray::gpu::TextureSyncState::ShaderRead(stages));
             }
+        } else if (param.Kind == compiler::LuisaParamKind::BindlessArray) {
+            if (slot.Bindless.SlotTable.IsValid()) {
+                pass.ReadBuffer(slot.Bindless.SlotTable, radray::gpu::BufferSyncState::ShaderRead(stages));
+            }
+            if (slot.Bindless.BufferMetadata.IsValid()) {
+                pass.ReadBuffer(slot.Bindless.BufferMetadata, radray::gpu::BufferSyncState::ShaderRead(stages));
+            }
+            for (uint32_t j = 0u; j < slot.BindlessBufferCount; ++j) {
+                const auto handle = args.BindlessBuffers[slot.BindlessBufferOffset + j];
+                if (handle.IsValid()) {
+                    pass.ReadBuffer(handle, radray::gpu::BufferSyncState::ShaderRead(stages));
+                }
+            }
+            for (uint32_t j = 0u; j < slot.BindlessTex2DCount; ++j) {
+                const auto& tex = args.BindlessTex2Ds[slot.BindlessTex2DOffset + j];
+                if (tex.Texture.IsValid()) {
+                    pass.ReadTexture(tex.Texture, NormalizedTextureRange(tex.View.Range),
+                                     radray::gpu::TextureSyncState::ShaderRead(stages));
+                }
+            }
         } else {
             if (!slot.Buffer.Buffer.IsValid()) continue;
             if (param.ShaderReads && param.ShaderWrites) {
@@ -250,6 +270,120 @@ bool PrepareLuisaBinding(
             continue;
         }
 
+        if (param.Kind == compiler::LuisaParamKind::BindlessArray) {
+            const auto bindBindlessBuffer = [&](uint32_t bindingId, radray::RDGBufferHandle handle) -> bool {
+                if (bindingId == compiler::kLuisaInvalidIndex || bindingId >= artifact.Group0Bindings.size()) {
+                    return false;
+                }
+                if (!handle.IsValid()) return false;
+                const auto resolved = ctx.ResolveBuffer(handle);
+                if (!resolved.Buffer || resolved.Size == 0u) return false;
+                const auto& desc = artifact.Group0Bindings[bindingId];
+                const auto& limits = device.GetCapabilities().Limits;
+                compiler::LuisaBufferRangePlan rangePlan{};
+                std::string rangeErr;
+                if (!compiler::PlanLuisaBufferBindingRange(
+                        compiler::LuisaBufferRangeRequest{
+                            .D3D12 = artifact.D3D12,
+                            .RawOffset = resolved.Offset,
+                            .LogicalSize = resolved.Size,
+                            .TotalBufferBytes = resolved.Buffer->GetDesc().Size,
+                            .ElementStride = 0u,
+                            .D3D12StructStride = desc.StructStride,
+                            .StorageOffsetAlignment = storageAlign,
+                            .MaxStorageBufferRange = limits.MaxStorageBufferRange},
+                        rangePlan,
+                        &rangeErr)) {
+                    RADRAY_ERR_LOG("Invalid Luisa bindless table binding {}: {}", i, rangeErr);
+                    return false;
+                }
+                group0.push_back({bindingId, 0u,
+                                  radray::gpu::ShaderBufferBinding{
+                                      resolved.Buffer.Get(),
+                                      {rangePlan.BoundOffset, rangePlan.BoundSize},
+                                      rangePlan.D3D12Stride}});
+                return true;
+            };
+            if (!bindBindlessBuffer(param.ReadBindingId, slot.Bindless.SlotTable)) return false;
+            if (param.MetadataBindingId != compiler::kLuisaInvalidIndex &&
+                !bindBindlessBuffer(param.MetadataBindingId, slot.Bindless.BufferMetadata)) {
+                return false;
+            }
+            if (artifact.D3D12 && param.TrailerIndex != compiler::kLuisaInvalidIndex &&
+                artifact.ValidationWordCount > 0u && globalDst) {
+                const uint32_t word = slot.Bindless.SlotCount;
+                std::memcpy(globalDst + artifact.TrailerOffsetBytes + size_t{param.TrailerIndex} * sizeof(uint32_t),
+                            &word, sizeof(uint32_t));
+            }
+            if (artifact.BindlessBufferHeapSpace != compiler::kLuisaInvalidIndex) {
+                if (slot.Bindless.BufferHeapSet) {
+                    out.Group2 = slot.Bindless.BufferHeapSet;
+                } else {
+                    if (slot.BindlessBufferCount == 0u ||
+                        uint64_t{slot.BindlessBufferOffset} + slot.BindlessBufferCount > args.BindlessBuffers.size()) {
+                        return false;
+                    }
+                    auto* set = program.Runtime().AcquireBindlessSet(
+                        ctx.GetSlot(), program.BindlessBufferLayout(), slot.BindlessBufferCount);
+                    if (!set) return false;
+                    for (uint32_t j = 0u; j < slot.BindlessBufferCount; ++j) {
+                        const auto handle = args.BindlessBuffers[slot.BindlessBufferOffset + j];
+                        if (!handle.IsValid()) continue;
+                        const auto resolved = ctx.ResolveBuffer(handle);
+                        if (!resolved.Buffer ||
+                            !set->Set(0u, j, radray::gpu::ShaderBufferBinding{resolved.Buffer.Get(), {resolved.Offset, resolved.Size}, 0u})) {
+                            RADRAY_ERR_LOG("Failed writing Luisa bindless buffer slot {}", j);
+                            return false;
+                        }
+                    }
+                    if (!set->FlushWrites()) {
+                        RADRAY_ERR_LOG("Failed flushing Luisa bindless buffer heap set");
+                        return false;
+                    }
+                    out.Group2 = set;
+                }
+            }
+            if (artifact.BindlessTex2DHeapSpace != compiler::kLuisaInvalidIndex) {
+                if (slot.Bindless.Tex2DHeapSet) {
+                    out.Group3 = slot.Bindless.Tex2DHeapSet;
+                } else {
+                    if (slot.BindlessTex2DCount == 0u ||
+                        uint64_t{slot.BindlessTex2DOffset} + slot.BindlessTex2DCount > args.BindlessTex2Ds.size()) {
+                        return false;
+                    }
+                    auto* set = program.Runtime().AcquireBindlessSet(
+                        ctx.GetSlot(), program.BindlessTex2DLayout(), slot.BindlessTex2DCount);
+                    if (!set) return false;
+                    for (uint32_t j = 0u; j < slot.BindlessTex2DCount; ++j) {
+                        const auto& tex = args.BindlessTex2Ds[slot.BindlessTex2DOffset + j];
+                        if (!tex.Texture.IsValid()) continue;
+                        maxAnisotropy = std::max(maxAnisotropy, std::max(1u, tex.MaxAnisotropy));
+                        radray::gpu::TextureView* view = tex.ExplicitReadView;
+                        if (!view) {
+                            auto viewDesc = tex.View;
+                            viewDesc.Range = NormalizedTextureRange(viewDesc.Range);
+                            viewDesc.Usage = radray::gpu::TextureViewUsage::Resource;
+                            view = ctx.ResolveView(tex.Texture, viewDesc).Get();
+                        }
+                        if (!view || !set->Set(0u, j, view)) {
+                            RADRAY_ERR_LOG("Failed writing Luisa bindless tex2d slot {}", j);
+                            return false;
+                        }
+                    }
+                    if (!set->FlushWrites()) {
+                        RADRAY_ERR_LOG("Failed flushing Luisa bindless tex2d heap set");
+                        return false;
+                    }
+                    out.Group3 = set;
+                }
+            }
+            if (artifact.BindlessTex3DHeapSpace != compiler::kLuisaInvalidIndex) {
+                if (!slot.Bindless.Tex3DHeapSet) return false;
+                out.Group4 = slot.Bindless.Tex3DHeapSet;
+            }
+            continue;
+        }
+
         const uint32_t bindingId = param.WriteBindingId != compiler::kLuisaInvalidIndex
                                        ? param.WriteBindingId
                                        : param.ReadBindingId;
@@ -335,6 +469,15 @@ bool BindPreparedLuisa(
     }
     if (prepared.Group1) {
         encoder.BindShaderParameterSet(1u, prepared.Group1);
+    }
+    if (prepared.Group2) {
+        encoder.BindShaderParameterSet(2u, prepared.Group2);
+    }
+    if (prepared.Group3) {
+        encoder.BindShaderParameterSet(3u, prepared.Group3);
+    }
+    if (prepared.Group4) {
+        encoder.BindShaderParameterSet(4u, prepared.Group4);
     }
     if (prepared.PushBytes > 0u) {
         const auto bytes = std::as_bytes(std::span{prepared.PushWords}).first(prepared.PushBytes);

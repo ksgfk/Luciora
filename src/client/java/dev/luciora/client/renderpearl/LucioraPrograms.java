@@ -93,6 +93,29 @@ final class LucioraPrograms {
         return "p_" + digest(String.join("\0", fields));
     }
 
+    boolean prewarm(RenderPipeline pipeline, ShaderSource source, boolean trusted, boolean zeroBase) {
+        var stages = pipeline.getShaders();
+        var vertexId = stages.get(ShaderType.VERTEX);
+        var fragmentId = stages.get(ShaderType.FRAGMENT);
+        if (vertexId == null || fragmentId == null) {
+            return false;
+        }
+        var vertex = source.getShader(vertexId, ShaderType.VERTEX);
+        var fragment = source.getShader(fragmentId, ShaderType.FRAGMENT);
+        if (vertex == null || fragment == null) {
+            return false;
+        }
+        try {
+            cache.resolve(pipeline, source, vertex, fragment, trusted, false);
+            if (zeroBase) {
+                cache.resolve(pipeline, source, vertex, fragment, trusted, true);
+            }
+            return true;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
     Preparation prepare(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, ShaderSource source, boolean trusted, boolean zeroBase) {
         var stages = pipeline.getShaders();
         var vertex = source.getShader(stages.get(ShaderType.VERTEX), ShaderType.VERTEX);

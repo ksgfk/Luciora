@@ -15,7 +15,7 @@ namespace luciora::compiler {
 
 inline constexpr uint32_t kLuisaInvalidIndex = UINT32_MAX;
 inline constexpr uint32_t kLuisaCacheMagic = 0x3141534Cu;
-inline constexpr uint32_t kLuisaCacheFormatVersion = 2u;
+inline constexpr uint32_t kLuisaCacheFormatVersion = 3u;
 
 struct LuisaTargetConfig {
     bool D3D12{false};
@@ -55,6 +55,7 @@ enum class LuisaParamKind : uint8_t {
     RWBuffer = 4,
     Image2D = 5,
     RWImage2D = 6,
+    BindlessArray = 7,
 };
 
 enum class LuisaChannelKind : uint8_t {
@@ -66,6 +67,7 @@ enum class LuisaChannelKind : uint8_t {
 
 struct LuisaByteBufferTag {};
 struct LuisaRWByteBufferTag {};
+struct LuisaBindlessArrayTag {};
 
 template <class T>
 struct LuisaBufferTag {
@@ -139,6 +141,11 @@ struct LuisaParamTraits<LuisaByteBufferTag> {
 template <>
 struct LuisaParamTraits<LuisaRWByteBufferTag> {
     static constexpr LuisaParamSpec kSpec{LuisaParamKind::RWByteBuffer, LuisaChannelKind::None, 0u, 1u, true};
+};
+
+template <>
+struct LuisaParamTraits<LuisaBindlessArrayTag> {
+    static constexpr LuisaParamSpec kSpec{LuisaParamKind::BindlessArray, LuisaChannelKind::None, 0u, 1u, false};
 };
 
 template <class T>
@@ -221,6 +228,7 @@ struct LuisaParamPlacement {
     uint32_t ByteSize{0};
     uint32_t ReadBindingId{kLuisaInvalidIndex};
     uint32_t WriteBindingId{kLuisaInvalidIndex};
+    uint32_t MetadataBindingId{kLuisaInvalidIndex};
     uint32_t TrailerIndex{kLuisaInvalidIndex};
     bool PushBiasUsesElements{false};
     bool ShaderReads{false};
@@ -261,6 +269,9 @@ struct LuisaCompiledArtifact {
     uint32_t PushBiasWordCount{0};
     uint32_t GlobalBindingId{kLuisaInvalidIndex};
     uint32_t ConstantUboBindingId{kLuisaInvalidIndex};
+    uint32_t BindlessBufferHeapSpace{kLuisaInvalidIndex};
+    uint32_t BindlessTex2DHeapSpace{kLuisaInvalidIndex};
+    uint32_t BindlessTex3DHeapSpace{kLuisaInvalidIndex};
     uint8_t ColorCount{0};
     std::array<uint8_t, 8> ColorNumericClasses{};
     std::array<uint32_t, 3> BlockSize{0, 0, 0};

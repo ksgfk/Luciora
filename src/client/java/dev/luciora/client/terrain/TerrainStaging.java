@@ -6,6 +6,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
+import java.util.function.Consumer;
 
 /**
  * One epoch owns the slabs. A reservation pins its bytes from the start of copying through tape recording.
@@ -49,6 +50,7 @@ final class TerrainStaging implements AutoCloseable {
         private final int offset;
         private final long poolBytes;
         private final LucioraTelemetry.TelemetryListener listener;
+        private Arena overflowArena;
         private ByteBuffer vertices;
         private ByteBuffer indices;
         private boolean released;
@@ -80,13 +82,70 @@ final class TerrainStaging implements AutoCloseable {
             return slab == null ? MemorySegment.ofArray(new byte[source.remaining()]) : slab.data.asSlice(start, source.remaining());
         }
 
+        private MemorySegment nativeView(long length, long start) {
+            if (length <= 0) {
+                return null;
+            }
+            if (slab != null) {
+                return slab.data.asSlice(start, length);
+            }
+            if (overflowArena == null) {
+                overflowArena = Arena.ofShared();
+            }
+            return overflowArena.allocate(length, 16);
+        }
+
         @Override
         public void close() {
             long start = listener == null ? 0 : System.nanoTime();
-            release(this);
+            try {
+                release(this);
+            } finally {
+                if (overflowArena != null) {
+                    overflowArena.close();
+                    overflowArena = null;
+                }
+            }
             if (listener != null) {
                 listener.onTerrainReleased(bytes(), System.nanoTime() - start, false);
             }
+        }
+    }
+
+    Slice stagePacked(long vertexBytes, ByteBuffer indices, Consumer<MemorySegment> packVertices) {
+        var listener = LucioraTelemetry.listener();
+        long start = listener == null ? 0 : System.nanoTime();
+        long vertexStride = vertexBytes <= 0 ? 0 : (vertexBytes + 15L) & ~15L;
+        long size = vertexStride + (indices == null ? 0 : (indices.remaining() + 15L) & ~15L);
+        var slice = reserve(size, listener);
+        if (slice == null) {
+            return null;
+        }
+        try {
+            var vertexData = slice.nativeView(vertexBytes, slice.offset);
+            var indexData = slice.view(indices, slice.offset + vertexStride);
+            long reserved = listener == null ? 0 : System.nanoTime();
+            if (vertexData != null) {
+                packVertices.accept(vertexData);
+                slice.vertices = vertexData.asByteBuffer();
+            }
+            if (indexData != null) {
+                slice.indices = indexData.copyFrom(MemorySegment.ofBuffer(indices)).asByteBuffer();
+            }
+            if (listener != null) {
+                listener.onTerrainStaged(slice.bytes(), reserved - start, System.nanoTime() - reserved, slice.slab != null, slice.poolBytes);
+            }
+            return slice;
+        } catch (RuntimeException | Error failure) {
+            try {
+                release(slice);
+            } finally {
+                if (slice.overflowArena != null) {
+                    slice.overflowArena.close();
+                    slice.overflowArena = null;
+                }
+            }
+            throw failure;
         }
     }
 

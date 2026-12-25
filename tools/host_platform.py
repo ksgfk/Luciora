@@ -8,6 +8,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 
@@ -210,13 +211,78 @@ def link_directory(target, link):
         link.symlink_to(target.resolve(), target_is_directory=True)
 
 
+def _is_windows_linked_dir_stat(info):
+    attrs = getattr(info, 'st_file_attributes', 0)
+    if not (attrs & stat.FILE_ATTRIBUTE_DIRECTORY):
+        return False
+    return getattr(info, 'st_reparse_tag', 0) in (0xA0000003, 0xA000000C)
+
+
+def is_linked_dir_entry(entry):
+    try:
+        if HOST.windows:
+            return _is_windows_linked_dir_stat(entry.stat(follow_symlinks=False))
+        return entry.is_symlink() and entry.is_dir(follow_symlinks=True)
+    except OSError:
+        return False
+
+
+def is_linked_directory(path):
+    try:
+        if HOST.windows:
+            return _is_windows_linked_dir_stat(os.stat(path, follow_symlinks=False))
+        return path.is_symlink() and path.is_dir()
+    except OSError:
+        return False
+
+
 def unlink_directory(link):
-    if link.is_symlink():
-        link.unlink()
-    elif HOST.windows and (link.stat(follow_symlinks=False).st_reparse_tag == 0xA0000003):
+    if not is_linked_directory(link):
+        raise ValueError(f'Expected a linked directory: {link}')
+    if HOST.windows:
         link.rmdir()
     else:
-        raise ValueError(f'Expected a linked directory: {link}')
+        link.unlink()
+
+
+def _make_writable_and_retry(func, path, _exc):
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        return
+    func(path)
+
+
+def remove_tree_safe(path):
+    """Delete a file, link or directory without traversing into symlink or junction targets."""
+    if not os.path.lexists(path):
+        return
+    if is_linked_directory(path):
+        unlink_directory(path)
+        return
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        try:
+            path.unlink()
+        except PermissionError:
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+            path.unlink()
+        return
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if is_linked_dir_entry(entry):
+                    unlink_directory(Path(entry.path))
+                elif entry.is_symlink():
+                    Path(entry.path).unlink()
+                elif entry.is_dir(follow_symlinks=False):
+                    stack.append(Path(entry.path))
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_make_writable_and_retry)
+    else:
+        shutil.rmtree(path, onerror=_make_writable_and_retry)
 
 
 def process_options():

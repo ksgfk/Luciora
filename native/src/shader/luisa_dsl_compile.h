@@ -43,6 +43,9 @@ struct LuisaDslArgMatch<LuisaImage2DTag<T>, luisa::compute::Image<T>> : std::tru
 template <class T>
 struct LuisaDslArgMatch<LuisaRWImage2DTag<T>, luisa::compute::Image<T>> : std::true_type {};
 
+template <>
+struct LuisaDslArgMatch<LuisaBindlessArrayTag, luisa::compute::BindlessArray> : std::true_type {};
+
 template <class Sig, class ArgTuple>
 struct LuisaDslTupleMatch : std::false_type {};
 

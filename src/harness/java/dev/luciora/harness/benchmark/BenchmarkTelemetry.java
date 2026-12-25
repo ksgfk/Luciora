@@ -94,6 +94,7 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
     @Override
     public void extracted(int sections, long faces, int heaps) {
         Benchmark.extract = System.nanoTime() - start;
+        Benchmark.extractedFrame = true;
         Benchmark.sections = sections;
         Benchmark.faces = faces;
         Benchmark.heaps = heaps;
@@ -107,11 +108,12 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
     @Override
     public void submitted(long errors) {
         Benchmark.submit = System.nanoTime() - start;
+        Benchmark.submittedFrame = true;
         if (errors != 0) {
             throw new IllegalStateException("Frame resource violation");
         }
         var stats = SceneTelemetry.latest();
-        if (nativeMode) {
+        if (nativeMode && SceneTelemetry.sceneSinkActive()) {
             if (stats == null || stats.frame() <= previous || stats.accepted() != stats.frame() || stats.errors() != 0 || stats.heaps() != Benchmark.heaps || stats.sections() != Benchmark.sections || stats.faces() != Benchmark.faces) {
                 throw new IllegalStateException("Native telemetry mismatch " + stats);
             }

@@ -21,11 +21,17 @@ import org.slf4j.LoggerFactory;
 
 public final class LucioraGpuBackend implements GpuBackend {
     private final NativeEnvironment.Backend backend;
+    private final boolean improvedTransparency;
     private LucioraConfig config;
     private NativeEnvironment environment;
 
     public LucioraGpuBackend(NativeEnvironment.Backend backend) {
+        this(backend, false);
+    }
+
+    public LucioraGpuBackend(NativeEnvironment.Backend backend, boolean improvedTransparency) {
         this.backend = backend;
+        this.improvedTransparency = improvedTransparency;
     }
 
     @Override
@@ -78,7 +84,7 @@ public final class LucioraGpuBackend implements GpuBackend {
         try {
             var renderer = runtime.createRenderer(NativeRenderer.SubmissionMode.AUTO);
             try {
-                return new LucioraGpuDevice(runtime, renderer, options.useLabels(), gameDir, config);
+                return new LucioraGpuDevice(runtime, renderer, options.useLabels(), gameDir, config, improvedTransparency);
             } catch (RuntimeException | Error failure) {
                 renderer.close();
                 throw failure;

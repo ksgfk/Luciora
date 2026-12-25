@@ -12,6 +12,7 @@ import com.mojang.renderpearl.api.commands.GpuQueryPool;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
 import com.mojang.renderpearl.backend.api.RenderPassBackend;
@@ -259,6 +260,10 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         if (layer != 0 && tape.recordedLayer(layer)) {
             return;
         }
+        if (layer == 0 && WorldScene.customTerrainLayout() && usesPrivateTerrainBuffer(pipeline.routes)) {
+            WorldScene.vetoTerrain(pipeline.location + " reads private terrain buffer");
+            return;
+        }
         long checkpoint = tape.drawCheckpoint();
         try {
             if (WorldScene.MANAGED && kind == 1 && instances == 1 && first == 0 && firstInstance == 0 && pipeline.instancedHandle != 0 && recordInstances(count, baseVertex)) {
@@ -275,6 +280,22 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
             tape.discardDrawGroup(checkpoint);
             throw failure;
         }
+    }
+
+    private boolean usesPrivateTerrainBuffer(List<LucioraPrograms.Route> routes) {
+        for (int i = 0; i < routes.size(); ++i) {
+            if (routes.get(i).type() == UniformType.TEXEL_BUFFER && uniforms[i] instanceof GpuBufferSlice slice && WorldScene.blocksForeignTerrainBuffer(slice.buffer())) {
+                return true;
+            }
+        }
+        int active = vertexMask & pipeline.vertexMask;
+        for (int mask = active; mask != 0; mask &= mask - 1) {
+            var slice = vertices[Integer.numberOfTrailingZeros(mask)];
+            if (slice != null && WorldScene.blocksForeignTerrainBuffer(slice.buffer())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean recordInstances(int count, int base) {

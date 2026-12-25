@@ -40,6 +40,9 @@ abstract class RenderSectionMixin {
     private void luciora$enqueue(ChunkSectionLayer layer, CompiledSectionMesh mesh, ByteBuffer vertices, ByteBuffer indices, CallbackInfoReturnable<Boolean> ci) {
         var scene = GpuWorldScene.current();
         if (scene == null) {
+            if (vertices != null) {
+                SectionGeometry.ensureAnalyzed(mesh, layer, vertices);
+            }
             return;
         }
         boolean vertex = vertices != null;

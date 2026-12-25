@@ -1,0 +1,40 @@
+{
+  "save": "run/saves/MetcalfCity",
+  "width": 1920,
+  "height": 1080,
+  "distance": 32,
+  "simulation": 8,
+  "improvedTransparency": false,
+  "commands": [
+    "difficulty peaceful",
+    "gamerule minecraft:advance_weather false",
+    "weather clear",
+    "gamerule minecraft:advance_time false",
+    "time of minecraft:overworld set 6000",
+    "gamerule minecraft:random_tick_speed 0",
+    "gamerule minecraft:fire_spread_radius_around_player 0",
+    "gamerule minecraft:spread_vines false",
+    "gamerule minecraft:mob_griefing false",
+    "gamerule minecraft:spawn_mobs false",
+    "gamerule minecraft:spawn_monsters false",
+    "gamerule minecraft:spawn_wandering_traders false",
+    "gamerule minecraft:spawn_patrols false",
+    "gamerule minecraft:spawn_phantoms false",
+    "gamerule minecraft:spawner_blocks_work false",
+    "gamerule minecraft:spectators_generate_chunks true",
+    "effect clear @a",
+    "gamemode spectator @a",
+    "execute in minecraft:overworld run tp @a 8030.0 160.0 2960.0 -98 18"
+  ],
+  "yaw": -98,
+  "pitch": 18,
+  "route": [
+    [8030, 160, 2960],
+    [8350, 185, 2930],
+    [8690, 215, 2900],
+    [9020, 240, 2840],
+    [9340, 240, 2790]
+  ],
+  "steadySeconds": 15,
+  "flightSeconds": 30
+}

@@ -10,6 +10,7 @@
 #include <radray/scope_guard.h>
 #include <radray/types.h>
 #include "abi/exception.h"
+#include "world/world_pipeline_registry.h"
 
 namespace luciora {
 radray::SurfaceFrameRequest SurfaceRequest(const luciora_gpu_surface_state& surface) noexcept {
@@ -93,15 +94,13 @@ bool Renderer::Create(
         std::move(staticGeometry),
         borrowed));
     if (!renderer->_buffers.Prewarm(device.GetDevice())) return false;
-    renderer->_worldPipeline = renderer->EnsurePipeline("luciora:vanilla");
-    if (!renderer->_worldPipeline) return false;
-    renderer->_worldPipeline->OnActivate();
     out = std::move(renderer);
     return true;
 }
 
 Renderer::~Renderer() noexcept try {
     _scheduler->WaitIdle();
+    if (_worldPipeline) _worldPipeline->OnDeactivate();
 } catch (...) {
     AbortUnexpectedException("Renderer::~Renderer");
 }
@@ -149,6 +148,10 @@ bool Renderer::SubmitFrame(
     const auto& batch = envelope.Batch;
     if (batch.surface.flags & LUCIORA_GPU_SURFACE_STATE_DISPLAY_CHANGED) _revalidate = true;
     if (_poisoned || device.IsDeviceLost()) return fail();
+    if (!_worldLocked || !_worldPipeline) {
+        RADRAY_ERR_LOG("SubmitFrame requires luciora_gpu_lock_world_renderer before frame submission");
+        return false;
+    }
     if (_presenter && (batch.surface.flags & LUCIORA_GPU_SURFACE_STATE_HIDDEN)) _presenter->NotifyHidden();
     auto& resources = envelope.Resources;
     const bool pendingWork = batch.query_count || !envelope.Shadows.empty() || !resources.TextureUploads.empty() || !resources.BufferUploads.empty();
@@ -188,7 +191,7 @@ bool Renderer::SubmitFrame(
         return collect();
     }
     auto& tape = _pipeline->BeginTape(slot);
-    tape.Pipeline = _worldPipeline;
+    tape.Pipeline = _worldPipeline.get();
     const bool geometryWork = _staticGeometry->HasPending();
     _staticGeometry->BeginSlot();
     if (!_pipeline->CompileTape(slot, tape, batch, owner, *_staticGeometry, _visibleScene) || (tape.HasBlit() && !_presenter)) {
@@ -334,31 +337,36 @@ radray::SurfaceAcquireResult Renderer::AcquireSurface(radray::SurfaceFrameReques
     return result;
 }
 
-WorldPipeline* Renderer::EnsurePipeline(std::string_view id) {
-    if (auto it = _worldPipelines.find(id); it != _worldPipelines.end()) return it->second.get();
-    auto created = WorldPipeline::Create(id);
-    if (!created) return nullptr;
-    auto* ptr = created.get();
-    _worldPipelines.emplace(radray::string(id), std::move(created));
-    return ptr;
-}
-
 bool Renderer::ConfigureWorldRenderer(std::string_view id, std::string_view json) {
-    auto* pipeline = EnsurePipeline(id);
-    return pipeline && pipeline->Configure(json);
+    if (!_worldLocked || !_worldPipeline || id != _worldPipelineId) {
+        RADRAY_ERR_LOG("Cannot configure world renderer '{}' (locked='{}')", id, _worldLocked ? std::string_view{_worldPipelineId} : std::string_view{"<unlocked>"});
+        return false;
+    }
+    return _worldPipeline->Configure(json);
 }
 
-bool Renderer::SetActiveWorldRenderer(std::string_view id, uint32_t& canvas, uint32_t& transparency) {
-    auto* pipeline = EnsurePipeline(id);
-    if (!pipeline) return false;
-    if (pipeline != _worldPipeline) {
-        if (_worldPipeline) _worldPipeline->OnDeactivate();
-        _worldPipeline = pipeline;
-        _worldPipeline->OnActivate();
+bool Renderer::LockWorldRenderer(std::string_view id, luciora_gpu_extraction_profile& profile) {
+    if (_worldLocked) {
+        RADRAY_ERR_LOG("World renderer is already locked to '{}'; cannot switch to '{}'", _worldPipelineId, id);
+        return false;
     }
-    canvas = static_cast<uint32_t>(pipeline->Mode());
-    transparency = static_cast<uint32_t>(pipeline->Translucency().Model);
+    const auto* desc = FindWorldPipeline(id);
+    if (!desc || !desc->Create) {
+        RADRAY_ERR_LOG("Unknown world renderer '{}'", id);
+        return false;
+    }
+    auto created = desc->Create();
+    if (!created) {
+        RADRAY_ERR_LOG("Failed creating world renderer '{}'", id);
+        return false;
+    }
+    _worldPipelineId.assign(desc->Id.data(), desc->Id.size());
+    _worldPipeline = std::move(created);
+    _worldProfile = desc->Profile;
+    _worldLocked = true;
+    _worldPipeline->OnActivate();
     _revalidate = true;
+    profile = _worldProfile;
     return true;
 }
 }  // namespace luciora

@@ -41,7 +41,7 @@ public:
         uint32_t flags,
         radray::unique_ptr<Renderer>& out);
     ModularFramePipeline& Pipeline() noexcept;
-    bool SetActiveWorldRenderer(std::string_view id, uint32_t& canvas, uint32_t& transparency);
+    bool LockWorldRenderer(std::string_view id, luciora_gpu_extraction_profile& profile);
     bool ConfigureWorldRenderer(std::string_view id, std::string_view json);
     BufferPool& Buffers() noexcept;
     bool SubmitFrame(
@@ -88,9 +88,10 @@ private:
     std::optional<radray::gpu::DisplayDescriptor> _display;
     std::optional<radray::gpu::SwapChainFormat> _appliedFormat;
     luciora_gpu_hdr_mode _lastMode{LUCIORA_GPU_HDR_MODE_OFF};
-    WorldPipeline* EnsurePipeline(std::string_view id);
-    radray::map<radray::string, radray::unique_ptr<WorldPipeline>, std::less<>> _worldPipelines;
-    WorldPipeline* _worldPipeline{};
+    radray::string _worldPipelineId;
+    radray::unique_ptr<WorldPipeline> _worldPipeline;
+    luciora_gpu_extraction_profile _worldProfile{};
+    bool _worldLocked{};
     bool _worldHdr{};
     bool _revalidate{true};
     bool _poisoned{};

@@ -12,13 +12,39 @@ from statistics import fmean, median
 import subprocess
 import time
 
-from host_platform import GpuMemory, file_lock, link_directory, process_memory, process_options, terminate_process_tree, unlink_directory
+from host_platform import (GpuMemory, file_lock, link_directory, process_memory, process_options,
+                           remove_tree_safe, terminate_process_tree, unlink_directory)
 from native import check_distribution, current_snapshot, read_json, verify_snapshot, write_json
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / 'build/benchmarks'
+OUTPUT = ROOT / 'benchmarks'
 SOURCES = ('vanilla', 'sodium')
 MODES = ('reference', 'luciora-java', 'luciora-native')
+BENCHMARK_KINDS = ('bypass', 'audit', 'trace', 'abba')
+CANONICAL_RUN_NAME_RE = re.compile(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}-(?:' + '|'.join(BENCHMARK_KINDS) + r')-[a-z0-9]+(?:-[a-z0-9]+)*$')
+RUN_SLUG_RE = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
+
+
+def normalize_run_name(raw, default_kind, *, now=None):
+    """Normalize a run name to YYYY-MM-DD-<kind>-<slug> using lowercase kebab-case."""
+    if default_kind not in BENCHMARK_KINDS:
+        raise ValueError(f'Unsupported benchmark kind: {default_kind}')
+    stamp = now or datetime.now()
+    if raw is None:
+        return f"{stamp.strftime('%Y-%m-%d')}-{default_kind}-{stamp.strftime('%H%M%S')}"
+    name = raw.strip()
+    if CANONICAL_RUN_NAME_RE.fullmatch(name):
+        return name
+    if not RUN_SLUG_RE.fullmatch(name):
+        raise ValueError(
+            f'Invalid benchmark run name {raw!r}. '
+            f'Use lowercase kebab-case slug or YYYY-MM-DD-<{"|".join(BENCHMARK_KINDS)}>-<slug>.'
+        )
+    for kind in BENCHMARK_KINDS:
+        prefix = kind + '-'
+        if name.startswith(prefix) and len(name) > len(prefix):
+            return f"{stamp.strftime('%Y-%m-%d')}-{name}"
+    return f"{stamp.strftime('%Y-%m-%d')}-{default_kind}-{name}"
 
 
 def matrix(rounds, sources=SOURCES, modes=MODES):
@@ -183,7 +209,16 @@ def summarize(directory, mode, peak, rebuild_only=False):
     return result
 
 
-def run_one(spec, preset, directory, timeout, trace=False):
+def cleanup_game_sandbox(directory):
+    game = directory / 'game'
+    if not game.exists():
+        return
+    if os.path.lexists(game / 'saves'):
+        raise RuntimeError(f'Refusing to remove benchmark sandbox while saves is still mounted: {game}')
+    remove_tree_safe(game)
+
+
+def run_one(spec, preset, directory, timeout, trace=False, *, cleanup_sandbox=True):
     game = directory / 'game'
     game.mkdir(parents=True)
     path = directory / 'config.json'
@@ -208,6 +243,8 @@ def run_one(spec, preset, directory, timeout, trace=False):
                         stats[key + 'Peak'] = max(values)
                         stats[key + 'End'] = median(values[-5:])
     write_json(directory / 'result.json', result)
+    if cleanup_sandbox:
+        cleanup_game_sandbox(directory)
     return result
 
 
@@ -286,11 +323,18 @@ def main():
     parser.add_argument('--source', choices=SOURCES)
     parser.add_argument('--mode', choices=MODES)
     parser.add_argument('--timeout', type=int, default=360)
-    parser.add_argument('--name', default=datetime.now().strftime('%Y%m%d-%H%M%S'))
+    parser.add_argument('--name', default=None,
+                        help='Run slug or canonical YYYY-MM-DD-bypass-<slug> under benchmarks/')
+    parser.add_argument('--keep-sandbox', action='store_true',
+                        help='Keep per-session game/ sandbox directories after successful runs')
     args = parser.parse_args()
-    directory = (OUTPUT / args.name).resolve()
-    if args.rounds < 1 or directory.parent != OUTPUT.resolve() or directory.name != args.name:
-        parser.error('Expected a positive round count and a run name under build/benchmarks')
+    try:
+        run_name = normalize_run_name(args.name, 'bypass')
+    except ValueError as failure:
+        parser.error(str(failure))
+    directory = (OUTPUT / run_name).resolve()
+    if args.rounds < 1 or directory.parent != OUTPUT.resolve() or directory.name != run_name:
+        parser.error('Expected a positive round count and a valid run name under benchmarks')
     spec = read_json(args.spec)
     stage = current_snapshot(Path(spec['nativeStageDirs']['Release']))
     manifest = verify_snapshot(stage)
@@ -317,7 +361,8 @@ def main():
                 folder.rename(directory / (folder.name + '.failed-' + str(time.time_ns())))
         if mode == 'luciora-native' and current_snapshot(Path(spec['nativeStageDirs']['Release'])) != stage:
             raise RuntimeError('Release stage changed during benchmark')
-        result = read_json(folder / 'result.json') if folder.exists() else run_one(spec, config, folder, args.timeout)
+        result = (read_json(folder / 'result.json') if folder.exists()
+                  else run_one(spec, config, folder, args.timeout, cleanup_sandbox=not args.keep_sandbox))
         runs.append((source, mode, result))
         report(directory, runs)
         print(f"Rebuild {result['burst']['rebuildWallMs']:.2f} ms, steady {result['steady']['fps']:.1f} FPS, "

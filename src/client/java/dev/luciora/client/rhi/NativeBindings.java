@@ -23,7 +23,8 @@ final class NativeBindings {
     private final MethodHandle query;
     private final MethodHandle initEnvironment;
     final MethodHandle queryShaderInterface, compileProgram, releaseProgram;
-    final MethodHandle setActiveWorldRenderer, configureWorldRenderer, setHdrConfig, getDisplayStatus;
+    final MethodHandle listWorldRenderers, lockWorldRenderer, configureWorldRenderer, setHdrConfig, getDisplayStatus;
+    final MethodHandle measureTerrainLayer, packTerrainLayer;
     private final MethodHandle destroyEnvironment;
     private final MethodHandle create;
     private final MethodHandle destroy;
@@ -51,8 +52,11 @@ final class NativeBindings {
         releaseProgram = bind.apply("luciora_gpu_release_program", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
         setHdrConfig = bind.apply("luciora_gpu_set_hdr_config", signature(2));
         getDisplayStatus = bind.apply("luciora_gpu_get_display_status", signature(2));
+        listWorldRenderers = bind.apply("luciora_gpu_list_world_renderers", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        lockWorldRenderer = bind.apply("luciora_gpu_lock_world_renderer", signature(3));
         configureWorldRenderer = bind.apply("luciora_gpu_configure_world_renderer", signature(3));
-        setActiveWorldRenderer = bind.apply("luciora_gpu_set_active_world_renderer", signature(3));
+        measureTerrainLayer = bind.apply("luciora_gpu_measure_terrain_layer", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        packTerrainLayer = bind.apply("luciora_gpu_pack_terrain_layer", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS));
         destroyEnvironment = bind.apply("luciora_gpu_destroy_env", scalar);
         create = bind.apply("luciora_gpu_create_runtime", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         destroy = bind.apply("luciora_gpu_destroy_runtime", signature(1));

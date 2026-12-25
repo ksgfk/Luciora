@@ -2,6 +2,7 @@ package dev.luciora.harness;
 
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
+import dev.luciora.diagnostics.ExtractionProfile;
 import dev.luciora.diagnostics.LucioraTelemetry;
 import dev.luciora.diagnostics.SceneTelemetry;
 
@@ -142,7 +143,8 @@ public final class ProbeStats {
             return;
         }
         TranslucencyProbe.verify(stats);
-        if (stats.pbrAtlasFlags() != (SceneProbe.PBR ? 3 : 0) || (stats.normalAtlas() != 0) != SceneProbe.PBR || (stats.specularAtlas() != 0) != SceneProbe.PBR || SceneProbe.PBR && stats.normalAtlas() == stats.specularAtlas()) {
+        boolean expectPbr = SceneProbe.PBR && ExtractionProfile.current().pbrAtlases();
+        if (stats.pbrAtlasFlags() != (expectPbr ? 3 : 0) || (stats.normalAtlas() != 0) != expectPbr || (stats.specularAtlas() != 0) != expectPbr || expectPbr && stats.normalAtlas() == stats.specularAtlas()) {
             throw new IllegalStateException("Unexpected PBR atlas handles or flags " + stats);
         }
         // All lit draws in this fixture use exactly one main projection. Opaque matches count UBO slots.
@@ -169,7 +171,7 @@ public final class ProbeStats {
         if (!SceneProbe.SODIUM && (stats.heaps() < 2 || stats.sections() < 10 || stats.compact() == 0 || stats.solid() == 0 || (phase >= 4 && phase <= 5 && stats.translucent() == 0))) {
             return 0;
         }
-        if (phase == 9 && (stats.taggedRigidInstances() < 6 || stats.inlineGlint() < 1 || stats.ui() < 1 || stats.lit() < 2 || stats.viewModel() < 1 || stats.vfx() < 1 || stats.projectionMatches() < 1 || stats.semantic() < 2 || stats.opaque() < 1 || (Boolean.getBoolean("luciora.harness.oit") ? stats.stageOne() == 0 || stats.skipped() + DrawAudit.inputPasses != 2 * stats.stageOne() : stats.stageOne() != 0 || stats.skipped() != 0 || DrawAudit.inputPasses != 0))) {
+        if (phase == 9 && ((ExtractionProfile.current().materials() ? stats.taggedRigidInstances() < 6 : stats.rigidQuads() == 0) || stats.inlineGlint() < 1 || stats.ui() < 1 || stats.lit() < 2 || stats.viewModel() < 1 || stats.vfx() < 1 || stats.projectionMatches() < 1 || stats.semantic() < 2 || stats.opaque() < 1 || (Boolean.getBoolean("luciora.harness.oit") ? stats.stageOne() == 0 || stats.skipped() + DrawAudit.inputPasses != 2 * stats.stageOne() : stats.stageOne() != 0 || stats.skipped() != 0 || DrawAudit.inputPasses != 0))) {
             return 0;
         }
         return stats.frame();

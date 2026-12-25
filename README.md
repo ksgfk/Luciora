@@ -234,7 +234,7 @@ python -B tools/benchmark.py --rounds 2
 - 执行预设命令，锁定晴天、主世界 6000 刻和旁观者起点。区块数、构网和上传稳定 3 秒后触发一次 `levelExtractor.allChanged()`。重编时间截止到首次排空帧，再确认 2 秒，如有新任务或上传则重新判定。构网按成功返回的区段任务计数，工作线程 CPU 时间由 ThreadMXBean 在构网入口和出口取差，按后台区段和千面归一化。主线程上传时间为相应上传方法的累计耗时，不含 GPU 异步执行。
 - 静止 15 秒，遇到构网则重启该窗口。随后沿预设折线按累计距离匀速飞行 45 秒。按相邻主循环结束时间计算帧间隔。1% Low 为最慢 1% 帧平均耗时的倒数，分位数使用最近秩。主线程分配按线程累计字节差计算，MB 为十进制。GC 次数与时间取收集器 MXBean 之和，进程峰值工作集和每 200 ms 采样的私有内存覆盖整个运行。
 - 旁路组经 `SceneTelemetry` 读取本帧可见统计，Native 组还逐帧核对接收器和 Java 的区段、面和物理缓冲数。旁路时间取同帧地形提取和帧封包提交两段 CPU 侧耗时之和，含可选同步 FFM 校验。分散在绘制和模型调用中的钩子开销计入整体帧间隔。单项计时不能替代组间的帧耗时差。
-- 结果写入 `build/benchmarks/<运行名>/`。每次运行保存配置、日志、原始计数、两段逐帧 CSV 与进程内存，汇总在 `summary.json`、`summary.csv` 和 `report.md`。用 `--name` 指定新目录名，使用相同代码和配置时可指定原名继续中断的矩阵。可用 `--source sodium --mode luciora-native --rounds 1` 单独排查一个组合。
+- 结果写入顶层 `benchmarks/<YYYY-MM-DD>-<类型>-<slug>/`（Git 忽略，与 `build/` 隔离，不受 `gradlew clean` 影响），目录名统一小写 kebab-case，类型取 `bypass`（旁路基准）、`audit`（常规 RHI 审计）、`trace`（带 Tracy/JFR 抓帧）或 `abba`（ABBA 对照）。传入简短 `--name <slug>` 时自动补全当日日期与类型，传入完整规范名可继续中断的矩阵。每次运行保存配置、日志、原始计数、两段逐帧 CSV、进程内存与可选 `.tracy`/`.jfr` 抓帧，汇总在 `summary.json`、`summary.csv` 和 `report.md`；会话验证成功后自动清理临时 `game/` 沙箱（失败时保留现场，传入 `--keep-sandbox` 可强制保留）。定稿的里程碑报告与汇总 CSV 归档至 `doc/history/`。可用 `--source sodium --mode luciora-native --rounds 1` 单独排查一个组合。
 
 ## 打包
 

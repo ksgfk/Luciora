@@ -1,7 +1,6 @@
 #include "world/world_pipeline.h"
 
-#include "world/modern_world_pipeline.h"
-#include "world/vanilla_world_pipeline.h"
+#include "world/world_pipeline_registry.h"
 
 namespace luciora {
 TranslucencyRequirements WorldPipeline::Translucency() const noexcept {
@@ -9,10 +8,7 @@ TranslucencyRequirements WorldPipeline::Translucency() const noexcept {
 }
 
 radray::unique_ptr<WorldPipeline> WorldPipeline::Create(std::string_view id) {
-    if (id == "luciora:passthrough") return radray::make_unique<LdrWorldPipeline>();
-    if (id == "luciora:vanilla") return radray::make_unique<VanillaWorldPipeline>();
-    if (id == "luciora:modern") return radray::make_unique<ModernWorldPipeline>();
-    return {};
+    return CreateWorldPipeline(id);
 }
 
 bool WorldPipeline::Configure(std::string_view json) {

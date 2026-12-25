@@ -1,5 +1,6 @@
 package dev.luciora.harness;
 
+import dev.luciora.diagnostics.ExtractionProfile;
 import dev.luciora.diagnostics.SceneTelemetry;
 import dev.luciora.diagnostics.SurfaceMaterial.Archetype;
 import dev.luciora.diagnostics.SurfaceMaterial.Translucency;
@@ -43,7 +44,15 @@ public final class TerrainAudit {
         phase = next;
     }
 
+    private static boolean auditActive() {
+        var profile = ExtractionProfile.current();
+        return profile.materials() && profile.pureVoxelAo();
+    }
+
     public static void inspect(RenderSectionRegion region, SectionCompiler.Results result) {
+        if (!auditActive()) {
+            return;
+        }
         inspect(region, (audit, sample) -> result.renderedLayers.forEach((layer, mesh) -> {
             int faces = mesh.drawState().vertexCount() / 4;
             var data = mesh.vertexBuffer().asReadOnlyBuffer().slice().order(ByteOrder.nativeOrder());
@@ -122,7 +131,8 @@ public final class TerrainAudit {
         boolean fluid = sample == 4 && pos.equals(TARGET) && layer == ChunkSectionLayer.TRANSLUCENT;
         // Only the still surface has a companion. Vertical faces against glass use water_overlay.
         boolean surface = fluid && plane / 2 == 1;
-        int expectedFlags = !SceneProbe.PBR ? 0 : state.is(Blocks.IRON_BLOCK) ? 3 : state.is(Blocks.GLOWSTONE) ? 2 : surface ? 1 : 0;
+        boolean expectPbr = SceneProbe.PBR && ExtractionProfile.current().pbrAtlases();
+        int expectedFlags = !expectPbr ? 0 : state.is(Blocks.IRON_BLOCK) ? 3 : state.is(Blocks.GLOWSTONE) ? 2 : surface ? 1 : 0;
         if (flags != expectedFlags) {
             throw new IllegalStateException(pos + " " + state + " " + layer + " expected PBR " + expectedFlags + " received " + flags);
         }
@@ -185,6 +195,9 @@ public final class TerrainAudit {
     }
 
     static void verify() {
+        if (!auditActive()) {
+            return;
+        }
         if (failure != null || (phase == 1 || phase == 4 || phase == 5) && (verified & 1 << phase) == 0) {
             throw new IllegalStateException("Terrain audit phase=" + phase + " mask=" + verified + " failure=" + failure);
         }

@@ -10,6 +10,7 @@ import net.minecraft.client.gui.render.GuiRenderer;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.Projection;
 import net.minecraft.client.renderer.ProjectionMatrixBuffer;
+import net.minecraft.client.renderer.state.OptionsRenderState;
 import org.joml.Matrix4f;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -40,6 +41,14 @@ abstract class GameRendererMixin {
         GpuBufferSlice slice = original.call(buffer, projection);
         WorldScene.hand(projection.getMatrix(new Matrix4f()), slice);
         return slice;
+    }
+
+    @WrapOperation(method = "useImprovedTransparency", at = @At(value = "FIELD", target = "Lnet/minecraft/client/renderer/state/OptionsRenderState;improvedTransparency:Z"))
+    private boolean luciora$lockedTransparency(OptionsRenderState state, Operation<Boolean> original) {
+        if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
+            return device.lockedImprovedTransparency();
+        }
+        return original.call(state);
     }
 
     @Inject(method = "renderLevel", at = @At("RETURN"))

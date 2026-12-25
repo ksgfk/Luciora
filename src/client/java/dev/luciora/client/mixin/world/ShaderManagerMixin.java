@@ -4,9 +4,12 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.pipeline.PolygonMode;
+import com.mojang.renderpearl.api.pipeline.ShaderType;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.world.Pipelines;
 import dev.luciora.client.world.ShaderOrigins;
+import dev.luciora.diagnostics.LucioraDiagnostics;
 
 import java.io.IOException;
 
@@ -47,6 +50,26 @@ abstract class ShaderManagerMixin {
     private void luciora$reloadPipelines(CallbackInfo ci) {
         if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {
             device.tryReloadPipelineConfigs();
+            var source = Pipelines.activeSource();
+            if (source != null) {
+                int audited = 0;
+                int warmed = 0;
+                boolean wireframeOk = device.getDeviceInfo().features().wireframeFillMode();
+                for (var pipeline : Pipelines.registeredSnapshot()) {
+                    if (pipeline == null || pipeline.getShaders().get(ShaderType.VERTEX) == null || pipeline.getShaders().get(ShaderType.FRAGMENT) == null) {
+                        continue;
+                    }
+                    boolean trusted = Pipelines.trusted(pipeline, source);
+                    audited++;
+                    if (pipeline.getPolygonMode() == PolygonMode.WIREFRAME && !wireframeOk) {
+                        continue;
+                    }
+                    if (device.prewarmShader(pipeline, source, trusted)) {
+                        warmed++;
+                    }
+                }
+                LucioraDiagnostics.info("Pre-audited " + audited + " RenderPipelines (warmed " + warmed + ")");
+            }
         }
     }
 }

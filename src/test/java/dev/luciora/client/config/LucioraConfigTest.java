@@ -39,6 +39,8 @@ class LucioraConfigTest {
         assertEquals("d3d12", overridden.backend());
         assertFalse(overridden.managedWorld());
         assertEquals(LucioraConfig.PresentationLatency.REFLEX_BOOST, overridden.presentationLatency());
+        props.setProperty("luciora.world.pipeline", "acme:custom/pbr_v1");
+        assertEquals("acme:custom/pbr_v1", LucioraConfig.load(path, props, warnings::add).worldPipeline());
         assertTrue(warnings.isEmpty());
     }
 
@@ -58,8 +60,11 @@ class LucioraConfigTest {
         assertEquals(0, config.backBufferCount());
         assertEquals("luciora:vanilla", config.worldPipeline());
         assertEquals(4, warnings.size());
+        props.setProperty("luciora.world.pipeline", "Not Valid");
+        assertEquals("luciora:vanilla", LucioraConfig.load(path, props, warnings::add).worldPipeline());
+        assertEquals(8, warnings.size());
         Files.writeString(path, "{");
         assertEquals("mojang", LucioraConfig.load(path, new Properties(), warnings::add).backend());
-        assertEquals(5, warnings.size());
+        assertEquals(9, warnings.size());
     }
 }

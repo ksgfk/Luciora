@@ -17,6 +17,7 @@ import dev.luciora.client.mixin.world.RenderTypeAccessor;
 import dev.luciora.client.mixin.world.StagedDrawAccessor;
 import dev.luciora.client.renderpearl.CommandTape;
 import dev.luciora.client.terrain.GpuWorldScene;
+import dev.luciora.diagnostics.ExtractionProfile;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -102,12 +103,16 @@ public final class ModelCapture {
     }
 
     public static void camera(int x, int y, int z, double dx, double dy, double dz) {
-        HISTORY.begin(new PoseHistory.Camera(x, y, z, dx, dy, dz));
+        if (ExtractionProfile.current().temporalHistory()) {
+            HISTORY.begin(new PoseHistory.Camera(x, y, z, dx, dy, dz));
+        }
     }
 
     public static void end() {
         active = false;
-        HISTORY.end();
+        if (ExtractionProfile.current().temporalHistory()) {
+            HISTORY.end();
+        }
         prepared = Submit.EMPTY;
         depth = 0;
         submits = 0;
@@ -389,7 +394,7 @@ public final class ModelCapture {
                 return 1;
             }
             if (models != null && particles == null) {
-                return models.emit(writer, surface, vb, ib, stride, vertices, HISTORY);
+                return models.emit(writer, surface, vb, ib, stride, vertices, ExtractionProfile.current().temporalHistory() ? HISTORY : null);
             }
         }
         var scope = surface.domain() == DrawPolicy.LIT ? DrawPolicy.Scope.WORLD : DrawPolicy.Scope.HAND;

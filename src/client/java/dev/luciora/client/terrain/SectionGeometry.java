@@ -1,6 +1,7 @@
 package dev.luciora.client.terrain;
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.client.SceneResources;
 
 import java.nio.ByteBuffer;
@@ -16,7 +17,10 @@ import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection
  * The dispatcher lock protects extraction. The mesh monitor serializes allocation changes and close.
  */
 public final class SectionGeometry {
-    public record Layer(int bytes, int faces, int[] ranges) {
+    public record Layer(int bytes, int faces, int[] ranges, int format) {
+        public Layer(int bytes, int faces, int[] ranges) {
+            this(bytes, faces, ranges, SceneFrameWriter.FORMAT_VANILLA_PACKED);
+        }
     }
 
     public record Resident(Layer layer, RenderSectionBufferSlice slice, long vertexId, long indexId, long indexBytes,
@@ -33,6 +37,7 @@ public final class SectionGeometry {
 
     private static final ChunkSectionLayer[] LAYERS = ChunkSectionLayer.values();
     private final float[] bounds = FaceBuckets.emptyBounds();
+    private final int[] pendingFaces = new int[3];
     private final Layer[] layers = new Layer[3];
     private final Resident[] residents = new Resident[3];
 
@@ -133,9 +138,46 @@ public final class SectionGeometry {
         results.renderedLayers.forEach((layer, mesh) -> {
             ByteBuffer data = mesh.vertexBuffer();
             int faces = mesh.drawState().vertexCount() / 4;
+            geometry.pendingFaces[layer.ordinal()] = faces;
             geometry.layers[layer.ordinal()] = new Layer(data.remaining(), faces, FaceBuckets.analyze(data, faces, layer != ChunkSectionLayer.TRANSLUCENT, geometry.bounds));
         });
         return geometry;
+    }
+
+    public static SectionGeometry deferred(SectionCompiler.Results results) {
+        SectionGeometry geometry = new SectionGeometry();
+        results.renderedLayers.forEach((layer, mesh) -> geometry.pendingFaces[layer.ordinal()] = mesh.drawState().vertexCount() / 4);
+        return geometry;
+    }
+
+    int pendingFaces(ChunkSectionLayer layer) {
+        return pendingFaces[layer.ordinal()];
+    }
+
+    synchronized void recordPacked(ChunkSectionLayer layer, int bytes, int faces, int[] ranges, int format, float[] layerBounds) {
+        for (int axis = 0; axis < 3; ++axis) {
+            bounds[axis] = Math.min(bounds[axis], layerBounds[axis]);
+            bounds[axis + 3] = Math.max(bounds[axis + 3], layerBounds[axis + 3]);
+        }
+        layers[layer.ordinal()] = new Layer(bytes, faces, ranges, format);
+    }
+
+    public static void ensureAnalyzed(CompiledSectionMesh mesh, ChunkSectionLayer layer, ByteBuffer vertices) {
+        var geometry = ((Carrier) mesh).luciora$geometry();
+        if (geometry == null) {
+            return;
+        }
+        int ordinal = layer.ordinal();
+        synchronized (geometry) {
+            if (geometry.layers[ordinal] != null) {
+                return;
+            }
+            int faces = geometry.pendingFaces[ordinal];
+            if (faces <= 0) {
+                return;
+            }
+            geometry.layers[ordinal] = new Layer(vertices.remaining(), faces, FaceBuckets.analyze(vertices, faces, layer != ChunkSectionLayer.TRANSLUCENT, geometry.bounds));
+        }
     }
 
     /**

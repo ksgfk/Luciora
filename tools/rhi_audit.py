@@ -12,7 +12,8 @@ from statistics import fmean, median
 import subprocess
 import time
 
-from benchmark import ROOT, OUTPUT, SOURCES, aggregate, matrix, run_one, vanilla_modules
+from benchmark import (ROOT, OUTPUT, SOURCES, aggregate, cleanup_game_sandbox, matrix,
+                       normalize_run_name, run_one, vanilla_modules)
 from host_platform import HOST, process_options, terminate_process_tree
 from native import check_distribution, current_snapshot, read_json, verify_snapshot, write_json
 
@@ -155,7 +156,7 @@ def measure(args, spec, preset, run, source, mode):
     print(session, flush=True)
     local = dict(local_spec, commonJvmArgs=[*local_spec['commonJvmArgs'], *flags])
     with capture(args.capture if backend else None, session):
-        result = run_one(local, config, session, args.timeout, trace=True)
+        result = run_one(local, config, session, args.timeout, trace=True, cleanup_sandbox=False)
     log = (session / 'client.log').read_text(encoding='utf-8', errors='replace')
     if backend and (f'backend={backend} driver validation=false' not in log or '[error]' in log
                     or 'Cannot register pipeline' in log or 'Cannot prepare pipeline' in log):
@@ -213,6 +214,8 @@ def measure(args, spec, preset, run, source, mode):
                 subprocess.run([str(exporter), '-f', 'Luciora', str(session / 'frame.tracy')],
                                stdout=zones, check=True)
     write_json(session / 'verified.json', result)
+    if not getattr(args, 'keep_sandbox', False):
+        cleanup_game_sandbox(session)
     return result
 
 
@@ -221,7 +224,8 @@ def main():
     parser.add_argument('--spec', type=Path, default=ROOT / 'build/native/launch-spec.json')
     parser.add_argument('--preset', type=Path, default=ROOT / 'tools/benchmarks/tideworn.json')
     parser.add_argument('--stage', type=Path, required=True)
-    parser.add_argument('--name', default=datetime.now().strftime('audit-%Y%m%d-%H%M%S'))
+    parser.add_argument('--name', default=None,
+                        help='Run slug or canonical YYYY-MM-DD-<audit|trace|abba>-<slug> under benchmarks/')
     parser.add_argument('--rounds', type=int, default=2)
     parser.add_argument('--source', choices=SOURCES)
     parser.add_argument('--modes', nargs='+', choices=['reference', *[f'{m}-{b}' for m in ('m1', 'm2', 'vanilla', 'modern') for b in BACKENDS]],
@@ -232,12 +236,20 @@ def main():
     parser.add_argument('--rebuild-only', action='store_true', help='Stop after the confirmed full-distance rebuild')
     parser.add_argument('--jfr', action='store_true')
     parser.add_argument('--depth', type=int, choices=[0, 1, 2, 4], default=0)
+    parser.add_argument('--keep-sandbox', action='store_true',
+                        help='Keep per-session game/ sandbox directories after successful verification')
     args = parser.parse_args()
     if args.capture:
         args.capture = args.capture.resolve(strict=True)
-    root = (OUTPUT / args.name).resolve()
-    if args.rounds <= 0 or root.parent != OUTPUT.resolve() or root.name != args.name:
-        parser.error('Specify a run name under build/benchmarks and positive rounds')
+    default_kind = 'trace' if (args.capture or args.jfr) else 'audit'
+    try:
+        run_name = normalize_run_name(args.name, default_kind)
+    except ValueError as failure:
+        parser.error(str(failure))
+    args.name = run_name
+    root = (OUTPUT / run_name).resolve()
+    if args.rounds <= 0 or root.parent != OUTPUT.resolve() or root.name != run_name:
+        parser.error('Specify a valid run name under benchmarks and positive rounds')
     if args.depth and any(not m.startswith(('m2-', 'modern-')) for m in args.modes):
         parser.error('Depth runs require M2 or modern')
     root.mkdir(parents=True, exist_ok=True)

@@ -2,16 +2,21 @@ package dev.luciora.client.terrain;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import dev.luciora.bridge.Capabilities;
 import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.client.SceneResources;
 import dev.luciora.client.WorldScene;
+import dev.luciora.client.material.PbrAtlases;
 import dev.luciora.client.mixin.terrain.RenderSectionAccessor;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
+import dev.luciora.client.rhi.NativeEnvironment;
 import dev.luciora.client.world.Pipelines;
+import dev.luciora.diagnostics.ExtractionProfile;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 import dev.luciora.diagnostics.LucioraTelemetry;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 
+import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -41,11 +46,13 @@ public final class GpuWorldScene {
     private long visibleFaces;
     private long epoch;
     private final ObjectArrayList<RenderSection> draws = new ObjectArrayList<>();
+    private final boolean lockedOit;
     private int sourceSize = -1;
     private boolean singleTranslucent;
     private volatile boolean closed;
 
-    private GpuWorldScene() {
+    private GpuWorldScene(boolean lockedOit) {
+        this.lockedOit = lockedOit;
     }
 
     private record Upload(SectionRenderDispatcher dispatcher, RenderSection section, CompiledSectionMesh mesh,
@@ -136,15 +143,38 @@ public final class GpuWorldScene {
         if (old != null) {
             old.close();
         }
-        if (!entering || !WorldScene.MANAGED || !(RenderSystem.tryGetDevice() instanceof LucioraGpuDevice)) {
+        if (!entering || !WorldScene.MANAGED || !(RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device)) {
             return;
         }
         TerrainGate.verifyEpoch();
         if (TerrainGate.allowElision() && Pipelines.cleanTerrain()) {
-            current = new GpuWorldScene();
+            // Ensure C_EXTENDED_TERRAIN_VERTEX_COLORS is observed on the main thread before workers pack geometry.
+            ChunkSectionLayer.SOLID.pipeline(true, false, false, false, null, false);
+            var profile = ExtractionProfile.current();
+            int required = profile.requiredCapabilities();
+            int available = (profile.materials() ? Capabilities.EXACT_PRIMITIVE_MATERIAL : 0) | (profile.pureVoxelAo() ? Capabilities.PURE_VOXEL_AO : 0) | Capabilities.RESIDENT_360_SCENE | (Pipelines.terrainVertex() ? Capabilities.VERTEX_POSITION_KNOWN : 0) | (Pipelines.terrainShader() ? Capabilities.SHADER_REPLACEABLE : 0) | PbrAtlases.descriptor().capabilities();
+            if ((required & ~available) == 0) {
+                current = new GpuWorldScene(device.lockedImprovedTransparency());
+            } else {
+                LucioraDiagnostics.info("Terrain epoch L3 rejected for " + profile.pipelineId() + " missingCapabilities=0x" + Integer.toHexString(required & ~available));
+            }
         }
         WorldScene.reload();
         LucioraDiagnostics.info("Terrain epoch L3=" + (current != null) + " veto=" + TerrainGate.evidence());
+    }
+
+    public static boolean isPrivateTerrainBuffer(GpuBuffer buffer) {
+        var scene = current;
+        if (scene == null || buffer == null || !ExtractionProfile.current().customTerrainLayout()) {
+            return false;
+        }
+        for (int i = 0; i < scene.pages.size(); ++i) {
+            var page = scene.pages.get(i);
+            if (page.stream != 3 && (!scene.lockedOit || page.stream != ChunkSectionLayer.TRANSLUCENT.ordinal()) && page.buffer == buffer) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static void release(SectionGeometry geometry) {
@@ -158,7 +188,32 @@ public final class GpuWorldScene {
         if (closed) {
             return;
         }
-        var data = staging.stage(vertices, indices);
+        TerrainStaging.Slice data;
+        if (vertices != null) {
+            var geometry = ((SectionGeometry.Carrier) mesh).luciora$geometry();
+            int faces = geometry != null ? geometry.pendingFaces(layer) : 0;
+            if (faces <= 0) {
+                var draw = mesh.getSectionDraw(layer);
+                faces = draw != null ? draw.indexCount() / 6 : 0;
+            }
+            if (faces <= 0) {
+                return;
+            }
+            int layout = (lockedOit && layer == ChunkSectionLayer.TRANSLUCENT)
+                ? ExtractionProfile.TERRAIN_LAYOUT_NATIVE_RAW
+                : ExtractionProfile.current().terrainLayout();
+            long packedBytes = NativeEnvironment.measureTerrainLayer(layout, layer.ordinal(), vertices.remaining(), faces);
+            boolean extended = Pipelines.extendedTerrainColors();
+            int faceCount = faces;
+            data = staging.stagePacked(packedBytes, indices, dst -> {
+                var packed = NativeEnvironment.packTerrainLayer(layout, layer.ordinal(), extended, MemorySegment.ofBuffer(vertices), faceCount, dst);
+                if (geometry != null) {
+                    geometry.recordPacked(layer, Math.toIntExact(packed.packedBytes()), faceCount, packed.ranges(), packed.format(), packed.bounds());
+                }
+            });
+        } else {
+            data = staging.stage(null, indices);
+        }
         if (data == null) {
             return;
         }

@@ -17,9 +17,9 @@ static_assert(sizeof(TerrainArgument) == 20);
 struct TerrainHeader {
     int32_t Origin[3];
     float Visibility;
-    uint32_t Face, Baked;
+    uint32_t Face, Baked, PageSlot;
 };
-static_assert(sizeof(TerrainHeader) == 24);
+static_assert(sizeof(TerrainHeader) == 28);
 
 struct VisibleLayer {
     const luciora_terrain_section_desc* Section;

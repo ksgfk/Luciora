@@ -265,10 +265,14 @@ bool SceneSink::DecodeLayer(ResourceCache& resources, const luciora_terrain_laye
     const uint64_t indices = layer.index_count;
     const luciora_buffer_slice vertex{layer.heap_resource_id, layer.byte_offset, layer.byte_size};
     const uint64_t headers = faces * 32;
-    if (!faces || layer.reserved || !resources.Slice(vertex) || layer.format != LUCIORA_TERRAIN_VANILLA_PACKED ||
-        layer.byte_offset % 16 || layer.byte_size <= headers || (layer.byte_size - headers) % 128 ||
-        (layer.byte_size - headers) / 128 > faces || layer.face_texel_offset != layer.byte_offset / 16 ||
-        layer.baked_texel_offset != (layer.byte_offset + headers) / 16) return false;
+    const bool packed = layer.format == LUCIORA_TERRAIN_VANILLA_PACKED;
+    const bool slim = layer.format == LUCIORA_TERRAIN_VANILLA_SLIM;
+    const bool validLayout =
+        (packed && layer.byte_size > headers && (layer.byte_size - headers) % 128 == 0 &&
+         (layer.byte_size - headers) / 128 <= faces && layer.baked_texel_offset == (layer.byte_offset + headers) / 16) ||
+        (slim && layer.byte_size == faces * 80 && layer.baked_texel_offset == 0);
+    if (!faces || layer.reserved || !resources.Slice(vertex) || !validLayout ||
+        layer.byte_offset % 16 || layer.face_texel_offset != layer.byte_offset / 16) return false;
 
     const luciora_buffer_slice index{layer.index_resource_id, layer.index_byte_offset, layer.index_byte_size};
     const bool translucent = layer.layer == LUCIORA_TRANSLUCENT;

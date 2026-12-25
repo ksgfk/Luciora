@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Properties;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.LoggerFactory;
@@ -25,6 +26,9 @@ public record LucioraConfig(String backend, String worldPipeline, boolean manage
                             String pbrFormat, PresentationLatency presentationLatency, boolean rhiValidation,
                             boolean singleThread, int backBufferCount) {
     public static final String PROPERTY_PRESENTATION_LATENCY = "luciora.presentation.latency";
+    public static final String DEFAULT_WORLD_PIPELINE = "luciora:vanilla";
+    private static final Pattern PIPELINE_ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9/._-]+");
+    private static final int MAX_PIPELINE_ID_LENGTH = 63;
     private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
 
     private static final class Startup {
@@ -52,7 +56,7 @@ public record LucioraConfig(String backend, String worldPipeline, boolean manage
         var options = new Options(data, properties, warn);
         String backend = options.choice("backend", "luciora.rhi", "mojang", "d3d12", "vulkan");
         boolean managed = options.flag("managedWorld", "luciora.world.managed", true);
-        return new LucioraConfig(backend, options.choice("worldPipeline", "luciora.world.pipeline", "luciora:vanilla", "luciora:modern", "luciora:passthrough"), managed && !backend.equals("mojang"), options.choice("materialLut", "luciora.materialLut", "full", "gcd"), options.choice("pbrFormat", "luciora.pbr.format", "labpbr", "oldpbr"), PresentationLatency.parse(options.choice("presentationLatency", PROPERTY_PRESENTATION_LATENCY, "auto", "low", "off", "reflex", "reflex_boost")), options.flag("rhiValidation", "luciora.rhi.validation", false), options.flag("singleThread", "luciora.render.singleThread", false), options.buffers());
+        return new LucioraConfig(backend, options.pipelineId("worldPipeline", "luciora.world.pipeline", DEFAULT_WORLD_PIPELINE), managed && !backend.equals("mojang"), options.choice("materialLut", "luciora.materialLut", "full", "gcd"), options.choice("pbrFormat", "luciora.pbr.format", "labpbr", "oldpbr"), PresentationLatency.parse(options.choice("presentationLatency", PROPERTY_PRESENTATION_LATENCY, "auto", "low", "off", "reflex", "reflex_boost")), options.flag("rhiValidation", "luciora.rhi.validation", false), options.flag("singleThread", "luciora.render.singleThread", false), options.buffers());
     }
 
     private record Options(JsonObject data, Properties properties, Consumer<String> warn) {
@@ -77,6 +81,18 @@ public record LucioraConfig(String backend, String worldPipeline, boolean manage
                 return fallback;
             }
             if (Set.of(choices).contains(selected)) {
+                return selected;
+            }
+            invalid(key, property, fallback);
+            return fallback;
+        }
+
+        private String pipelineId(String key, String property, String fallback) {
+            String selected = value(key, property, false);
+            if (selected == null || selected.equals(fallback)) {
+                return fallback;
+            }
+            if (selected.length() <= MAX_PIPELINE_ID_LENGTH && PIPELINE_ID.matcher(selected).matches()) {
                 return selected;
             }
             invalid(key, property, fallback);

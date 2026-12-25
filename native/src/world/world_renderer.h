@@ -45,6 +45,7 @@ class WorldRenderer;
 struct PreparedTerrainDraw {
     radray::gpu::GraphicsPipelineState* Pso{};
     radray::gpu::ShaderParameterSet* SamplerSet{};
+    radray::gpu::ShaderParameterSet* BindlessBufferSet{};
     bool HasPushConstants{};
     std::array<uint32_t, 4> PushConstants{};
     radray::gpu::VertexBufferBinding InstanceView{};
@@ -118,7 +119,7 @@ private:
     std::span<TerrainHeader> _headers;
     std::span<TerrainArgument> _args;
     uint32_t _layer{};
-    bool _depth{}, _cutout{}, _translucent{}, _uploaded{};
+    bool _depth{}, _cutout{}, _translucent{}, _slim{}, _uploaded{};
     radray::RDGBufferHandle _instances, _arguments;
     LuisaGlobalAllocation _globals{};
     PreparedTerrainDraw _prepared{};
@@ -152,8 +153,22 @@ private:
         luciora_gpu_buffer* Buffer;
     };
     uint32_t ResourceIndex(uint64_t id) const noexcept;
+    uint32_t RegisterTerrainPage(uint32_t resourceIndex) noexcept;
+    bool UploadBindless(radray::RDGBuilder& graph);
+    radray::gpu::ShaderParameterSet* PrepareBindlessHeap(
+        radray::RDGPrepareContext& ctx,
+        radray::gpu::BindingGroupLayout* layout) noexcept;
     std::span<uint32_t> _resourceSlots;
     std::span<const Resource> _resources;
+    std::span<uint32_t> _terrainPageSlots;
+    std::span<luciora_gpu_buffer*> _terrainPages;
+    std::span<radray::RDGBufferHandle> _terrainPageHandles;
+    uint32_t _terrainPageCount{};
+    radray::RDGBufferHandle _bindlessSlotTable{};
+    radray::RDGBufferHandle _bindlessBufferMeta{};
+    mutable radray::gpu::BindingGroupLayout* _bindlessHeapLayout{};
+    mutable radray::gpu::ShaderParameterSet* _bindlessHeapSet{};
+    bool _bindless{}, _bindlessUploaded{};
     std::span<const VisibleLayer> _layers;
     luciora_world_view_desc _view{};
     luciora_environment_desc _environment{};
@@ -164,7 +179,7 @@ private:
     radray::RDGBufferHandle _indices;
     uint32_t _maxQuads{};
     int64_t _now{}, _fade{};
-    bool _ordered{}, _rgss{};
+    bool _ordered{}, _rgss{}, _wireframe{};
     uint32_t _drawn{}, _views{};
 };
 }  // namespace luciora

@@ -30,6 +30,8 @@ public final class SceneFrameWriter implements AutoCloseable {
     public static final int MEDIUM_WATER = 1;
     public static final int MEDIUM_LAVA = 2;
     public static final int MEDIUM_POWDER_SNOW = 3;
+    public static final int FORMAT_VANILLA_PACKED = 0;
+    public static final int FORMAT_VANILLA_SLIM = 1;
     private static final int TERRAIN = FRAME_SIZE;
     private static final int SECTIONS = TERRAIN + TERRAIN_SIZE;
 
@@ -230,10 +232,15 @@ public final class SceneFrameWriter implements AutoCloseable {
     }
 
     public void layer(int kind, long vertex, long offset, long bytes, long index, long indexOffset, long indexBytes, int faces, int indices, int[] ranges) {
+        layer(kind, vertex, offset, bytes, index, indexOffset, indexBytes, faces, indices, ranges, FORMAT_VANILLA_PACKED);
+    }
+
+    public void layer(int kind, long vertex, long offset, long bytes, long index, long indexOffset, long indexBytes, int faces, int indices, int[] ranges, int format) {
         long base = header(kind, vertex, offset, bytes, index, indexOffset, indexBytes, faces, indices, ranges);
         data.set(JAVA_INT, base + 64, Math.toIntExact(offset / 16));
-        data.set(JAVA_INT, base + 68, Math.toIntExact(offset / 16 + faces * 2L));
-        data.set(JAVA_LONG, base + 128, 0);
+        data.set(JAVA_INT, base + 68, format == FORMAT_VANILLA_PACKED ? Math.toIntExact(offset / 16 + faces * 2L) : 0);
+        data.set(JAVA_INT, base + 128, format);
+        data.set(JAVA_INT, base + 132, 0);
     }
 
     private long header(int kind, long vertex, long offset, long bytes, long index, long indexOffset, long indexBytes, int faces, int indices, int[] ranges) {

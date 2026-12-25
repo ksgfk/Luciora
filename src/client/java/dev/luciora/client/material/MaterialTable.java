@@ -4,6 +4,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import dev.luciora.client.SceneResources;
 import dev.luciora.client.material.MaterialRules.Kind;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
+import dev.luciora.diagnostics.ExtractionProfile;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 import dev.luciora.diagnostics.SceneTelemetry;
 import dev.luciora.diagnostics.SurfaceMaterial;
@@ -92,6 +93,15 @@ public final class MaterialTable implements SceneTelemetry.Materials {
     }
 
     public static void reload(Minecraft client) {
+        var profile = ExtractionProfile.current();
+        if (!profile.materials() && !profile.materialLut()) {
+            MaterialTable fallback = new MaterialTable();
+            SceneResources.setMaterialTable(fallback.entries);
+            current = fallback;
+            SceneTelemetry.publishMaterials(fallback);
+            LucioraDiagnostics.info("Skipped material table build (disabled by " + profile.pipelineId() + ")");
+            return;
+        }
         MaterialTable table = new MaterialTable(MaterialRules.load(client.getResourceManager(), client.gameDirectory.toPath()));
         PbrAtlases.reload(client, table);
         if (RenderSystem.tryGetDevice() instanceof LucioraGpuDevice device) {

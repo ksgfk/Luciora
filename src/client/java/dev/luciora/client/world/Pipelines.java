@@ -13,8 +13,13 @@ import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.luciora.bridge.DrawWriter;
 import dev.luciora.client.terrain.TerrainGate;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVariant;
@@ -23,6 +28,21 @@ import net.minecraft.client.renderer.pipeline.variant.TerrainRenderPipelineVaria
 public final class Pipelines {
     private static final Map<ShaderSource, ShaderOrigins> SOURCES = new IdentityHashMap<>();
     private static final Map<RenderPipeline, Candidate> FACTORIES = new IdentityHashMap<>();
+    private static final Set<RenderPipeline> REGISTERED = Collections.newSetFromMap(new WeakHashMap<>());
+
+    public static synchronized void register(RenderPipeline pipeline) {
+        if (pipeline != null) {
+            REGISTERED.add(pipeline);
+        }
+    }
+
+    public static synchronized List<RenderPipeline> registeredSnapshot() {
+        return new ArrayList<>(REGISTERED);
+    }
+
+    public static synchronized ShaderSource activeSource() {
+        return activeSource;
+    }
 
     public interface Tracked {
         Info luciora$info();
@@ -33,15 +53,23 @@ public final class Pipelines {
     private static final Map<RenderPipeline, String> TERRAIN = new IdentityHashMap<>();
     private static final Map<RenderPipeline, String> SIGNATURES = new IdentityHashMap<>();
     private static final Map<RenderPipeline, Boolean> RIGID = new IdentityHashMap<>();
+    private static volatile boolean extendedTerrainColors;
     private static long sequence;
 
     static synchronized boolean rigid(RenderPipeline pipeline) {
         return RIGID.containsKey(pipeline);
     }
 
+    public static boolean extendedTerrainColors() {
+        return extendedTerrainColors;
+    }
+
     public static synchronized void terrain(RenderPipeline pipeline, TerrainRenderPipelineVariant variant) {
         if (variant == TerrainRenderPipelineVariant.SOLID || variant == TerrainRenderPipelineVariant.CUTOUT || variant == TerrainRenderPipelineVariant.TRANSLUCENT) {
             TERRAIN.computeIfAbsent(pipeline, Pipelines::signature);
+            if (pipeline.getShaderDefines().flags().contains("C_EXTENDED_TERRAIN_VERTEX_COLORS") || pipeline.getShaderDefines().values().containsKey("C_EXTENDED_TERRAIN_VERTEX_COLORS")) {
+                extendedTerrainColors = true;
+            }
         }
     }
 
@@ -111,15 +139,17 @@ public final class Pipelines {
 
     // The feature dispatcher decides whether there is a water mask after section extraction.
     // Prove both possible classic pipelines before omitting any section.
-    public static synchronized boolean orderedTerrain(boolean improvedFog) {
-        return activeSource != null && orderedVariant(improvedFog, false) && orderedVariant(improvedFog, true);
+    public static synchronized boolean orderedTerrain(boolean improvedFog, boolean wireframe) {
+        return activeSource != null && orderedVariant(improvedFog, wireframe, false) && orderedVariant(improvedFog, wireframe, true);
     }
 
-    private static boolean orderedVariant(boolean fog, boolean water) {
-        var pipeline = ChunkSectionLayer.TRANSLUCENT.pipeline(true, fog, false, false, null, water);
+    private static boolean orderedVariant(boolean fog, boolean wireframe, boolean water) {
+        var pipeline = ChunkSectionLayer.TRANSLUCENT.pipeline(true, fog, false, wireframe, null, water);
         var colors = pipeline.getColorTargetStates();
         var defines = pipeline.getShaderDefines();
-        return TERRAIN.containsKey(pipeline) && pipeline.isCull() && pipeline.getPolygonMode() != PolygonMode.WIREFRAME && DepthStencilState.DEFAULT.equals(pipeline.getDepthStencilState()) && "0.1".equals(defines.values().get("ALPHA_CUTOUT")) && defines.flags().contains("CHECK_WATER_MASK") == water && defines.flags().contains("IMPROVED_FOG") == fog && !defines.flags().contains("CLOUDS_IN_FOG") && colors.size() == 1 && colors.getFirst() != null && (colors.getFirst().writeMask() & 15) == 15 && BlendFunction.TRANSLUCENT.equals(colors.getFirst().blendFunction().orElse(null)) && !pipeline.getVertexFormatBindings().isEmpty() && pipeline.getVertexFormatBinding(0) == DefaultVertexFormat.CHUNK_DATA_INSTANCED && trusted(pipeline, activeSource);
+        var expectedPoly = wireframe ? PolygonMode.WIREFRAME : PolygonMode.FILL;
+        boolean blendOk = wireframe ? colors.getFirst().blendFunction().isEmpty() : BlendFunction.TRANSLUCENT.equals(colors.getFirst().blendFunction().orElse(null));
+        return TERRAIN.containsKey(pipeline) && pipeline.isCull() && pipeline.getPolygonMode() == expectedPoly && DepthStencilState.DEFAULT.equals(pipeline.getDepthStencilState()) && "0.1".equals(defines.values().get("ALPHA_CUTOUT")) && defines.flags().contains("CHECK_WATER_MASK") == water && defines.flags().contains("IMPROVED_FOG") == fog && !defines.flags().contains("CLOUDS_IN_FOG") && colors.size() == 1 && colors.getFirst() != null && (colors.getFirst().writeMask() & 15) == 15 && blendOk && !pipeline.getVertexFormatBindings().isEmpty() && pipeline.getVertexFormatBinding(0) == DefaultVertexFormat.CHUNK_DATA_INSTANCED && trusted(pipeline, activeSource);
     }
 
     private static volatile boolean terrainVertex;

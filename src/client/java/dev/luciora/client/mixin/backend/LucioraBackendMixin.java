@@ -23,6 +23,7 @@ abstract class LucioraBackendMixin {
             return original.call(preference);
         }
         var backend = NativeEnvironment.Backend.valueOf(selected.toUpperCase(Locale.ROOT));
-        return new GpuBackend[]{new LucioraGpuBackend(backend)};
+        boolean improvedTransparency = ((Minecraft) (Object) this).options.improvedTransparency().get();
+        return new GpuBackend[]{new LucioraGpuBackend(backend, improvedTransparency)};
     }
 }
