@@ -158,6 +158,12 @@ void ImmediateDraw::ReuseBindings(std::span<ImmediateDraw*, 64> table) noexcept 
 
 const InstanceBatch* ImmediateDraw::Instances() const noexcept { return _batch; }
 
+radray::Rect ImmediateDraw::Scissor() const noexcept { return _scissor; }
+
+const RasterPipelineState* ImmediateDraw::PipelineState() const noexcept {
+    return _pipeline ? &_pipeline->State : nullptr;
+}
+
 bool ImmediateDraw::FindTextureRoute(uint32_t route, TextureRouteInfo& out) const noexcept {
     out = {};
     if (route == UINT32_MAX || !_bindingBytes) return false;

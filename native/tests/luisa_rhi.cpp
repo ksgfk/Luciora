@@ -210,8 +210,8 @@ bool TestAllBuiltinShaders() {
         {sh::TitanVisBufferSolidShaderDesc().Id, sh::TitanVisBufferSolidShaderDesc().Compile, 1u},
         {sh::TitanVisBufferCutoutShaderDesc().Id, sh::TitanVisBufferCutoutShaderDesc().Compile, 1u},
         {sh::TitanVisBufferResolveShaderDesc().Id, sh::TitanVisBufferResolveShaderDesc().Compile, 0u},
-        {sh::TitanRigidGBufferShaderDesc(false).Id, sh::TitanRigidGBufferShaderDesc(false).Compile, 5u},
-        {sh::TitanRigidGBufferShaderDesc(true).Id, sh::TitanRigidGBufferShaderDesc(true).Compile, 5u},
+        {sh::TitanRigidGBufferShaderDesc(false, false).Id, sh::TitanRigidGBufferShaderDesc(false, false).Compile, 5u},
+        {sh::TitanRigidGBufferShaderDesc(true, false).Id, sh::TitanRigidGBufferShaderDesc(true, false).Compile, 5u},
         {sh::TitanTileClassifyShaderDesc().Id, sh::TitanTileClassifyShaderDesc().Compile, 0u},
         {sh::TitanTranslucentShaderDesc().Id, sh::TitanTranslucentShaderDesc().Compile, 2u},
         {sh::TitanDepthShaderDesc().Id, sh::TitanDepthShaderDesc().Compile, 0u},
@@ -225,9 +225,15 @@ bool TestAllBuiltinShaders() {
         {sh::TitanAdaptExposureShaderDesc().Id, sh::TitanAdaptExposureShaderDesc().Compile, 0u},
         {sh::TitanBloomDownsampleShaderDesc().Id, sh::TitanBloomDownsampleShaderDesc().Compile, 0u},
     }};
-    const std::array<Entry, 4> extraPostShaders{{
+    const std::array<Entry, 10> extraPostShaders{{
+        {sh::TitanRigidGBufferShaderDesc(false, true).Id, sh::TitanRigidGBufferShaderDesc(false, true).Compile, 5u},
+        {sh::TitanRigidGBufferShaderDesc(true, true).Id, sh::TitanRigidGBufferShaderDesc(true, true).Compile, 5u},
+        {sh::TitanResolve0AShaderDesc().Id, sh::TitanResolve0AShaderDesc().Compile, 0u},
         {sh::TitanTranslucentLdrShaderDesc().Id, sh::TitanTranslucentLdrShaderDesc().Compile, 1u},
-        {sh::TitanLdrForwardShaderDesc().Id, sh::TitanLdrForwardShaderDesc().Compile, 1u},
+        {sh::TitanLdrForwardShaderDesc(false).Id, sh::TitanLdrForwardShaderDesc(false).Compile, 1u},
+        {sh::TitanLdrForwardShaderDesc(true).Id, sh::TitanLdrForwardShaderDesc(true).Compile, 1u},
+        {sh::TitanHdrForwardShaderDesc(false).Id, sh::TitanHdrForwardShaderDesc(false).Compile, 2u},
+        {sh::TitanHdrForwardShaderDesc(true).Id, sh::TitanHdrForwardShaderDesc(true).Compile, 2u},
         {sh::TitanBloomUpsampleShaderDesc().Id, sh::TitanBloomUpsampleShaderDesc().Compile, 0u},
         {sh::TitanDisplayResolveShaderDesc().Id, sh::TitanDisplayResolveShaderDesc().Compile, 1u},
     }};

@@ -48,8 +48,11 @@ final class BenchmarkTelemetryTest {
             telemetry.pass("World.Solid", 111);
             telemetry.pass("World.Cutout", 222);
             telemetry.pass("World.Tiled", 333);
+            telemetry.pass("Titan.Prelit0A", 500);
+            telemetry.pass("Titan.Resolve0AOwnership", 40);
+            telemetry.pass("Titan.DeferredLighting", 300);
             telemetry.pass("Depth.SodiumCompact", 444);
-            assertEquals(666, Benchmark.worldGpuNs);
+            assertEquals(1506, Benchmark.worldGpuNs);
             assertEquals(0, Benchmark.solidGpuNs + Benchmark.cutoutGpuNs + Benchmark.translucentGpuNs);
             assertEquals(444, Benchmark.depthGpuNs);
         } finally {
@@ -58,6 +61,29 @@ final class BenchmarkTelemetryTest {
             Benchmark.translucentIndices = Benchmark.translucentRecords = Benchmark.translucentMdi = 0;
             Benchmark.solidIndices = Benchmark.cutoutIndices = Benchmark.solidRecords = Benchmark.cutoutRecords = 0;
             Benchmark.worldGpuNs = Benchmark.depthGpuNs = 0;
+            Benchmark.solidGpuNs = Benchmark.cutoutGpuNs = Benchmark.translucentGpuNs = 0;
+        }
+    }
+
+    @Test
+    void vanillaTitanPassesAccumulateWorldAndTranslucentTimings() {
+        var previous = SceneTelemetry.frameObserver();
+        try {
+            var telemetry = new BenchmarkTelemetry(true, false);
+            telemetry.pass("World.Canvas", 30);
+            telemetry.pass("Titan.VisBuffer", 250);
+            telemetry.pass("Titan.VisBufferResolve", 180);
+            telemetry.pass("Titan.DeferredLighting", 420);
+            telemetry.pass("Titan.Translucent", 120);
+            telemetry.pass("Titan.DisplayResolve", 90);
+            assertEquals(1090, Benchmark.worldGpuNs);
+            assertEquals(0, Benchmark.solidGpuNs);
+            assertEquals(0, Benchmark.cutoutGpuNs);
+            assertEquals(120, Benchmark.translucentGpuNs);
+        } finally {
+            SceneTelemetry.observeFrames(previous);
+            Benchmark.worldGpuNs = Benchmark.depthGpuNs = 0;
+            Benchmark.solidGpuNs = Benchmark.cutoutGpuNs = Benchmark.translucentGpuNs = 0;
         }
     }
 }

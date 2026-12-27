@@ -186,14 +186,14 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
 
     @Override
     public void pass(String name, long ns) {
-        if (name.startsWith("World.")) {
+        if (name.startsWith("World.") || name.startsWith("Titan.")) {
             Benchmark.worldGpuNs += ns;
             // Sodium can share one raster pass across layers. Only its inline pairs identify the boundaries.
             if (!sodium) {
                 switch (name) {
                     case "World.Solid" -> Benchmark.solidGpuNs += ns;
                     case "World.Cutout" -> Benchmark.cutoutGpuNs += ns;
-                    case "World.Translucent" -> Benchmark.translucentGpuNs += ns;
+                    case "World.Translucent", "Titan.Translucent" -> Benchmark.translucentGpuNs += ns;
                     default -> {
                     }
                 }

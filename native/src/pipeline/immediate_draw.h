@@ -38,6 +38,8 @@ public:
         uint32_t Format{};
     };
     bool FindTextureRoute(uint32_t route, TextureRouteInfo& out) const noexcept;
+    radray::Rect Scissor() const noexcept;
+    const RasterPipelineState* PipelineState() const noexcept;
     void MeasureInstances(luciora_gpu_frame_metrics& metrics) const noexcept;
     void Import(radray::RDGBuilder& graph, FrameTextureImports& imports, radray::RDGBufferHandle instances = {});
     template <class Builder>

@@ -72,6 +72,12 @@ public:
         radray::RDGBufferHandle Data;
     };
 
+    enum class ClusterVertexInputMode : uint8_t {
+        VisBuffer = 0,
+        Forward = 1,
+        Depth = 2,
+    };
+
     static void MakeVertexInput(
         bool depthOnly,
         radray::vector<radray::gpu::VertexBufferLayout>& layouts,
@@ -79,7 +85,7 @@ public:
     static void MakeClusterVertexInput(
         radray::vector<radray::gpu::VertexBufferLayout>& layouts,
         radray::vector<radray::gpu::VertexAttribute>& attributes,
-        bool includeClusterId = true);
+        ClusterVertexInputMode mode = ClusterVertexInputMode::VisBuffer);
 
     void Import(radray::RDGBuilder& graph, FrameTextureImports& imports);
     template <class Builder>
@@ -95,6 +101,7 @@ public:
     [[nodiscard]] bool IsCutout() const noexcept;
     [[nodiscard]] bool IsExtendedColor() const noexcept;
     [[nodiscard]] uint32_t AtlasFilterMode() const noexcept;
+    [[nodiscard]] luciora_gpu_texture_sampling AtlasSampling() const noexcept;
     [[nodiscard]] const Image& AtlasImage() const noexcept;
     [[nodiscard]] const Image& LightImage() const noexcept;
     [[nodiscard]] std::span<const shaders::TitanClusterInstanceData> TitanClusters() const noexcept;
@@ -162,6 +169,7 @@ public:
     bool ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device& device, radray::IntrusivePtr<radray::GpuBuffer>& resident, uint64_t& uploaded);
     [[nodiscard]] bool BindlessEnabled() const noexcept;
     [[nodiscard]] bool RgssEnabled() const noexcept;
+    [[nodiscard]] bool WireframeEnabled() const noexcept;
     bool UploadBindless(radray::RDGBuilder& graph);
     [[nodiscard]] radray::RDGBufferHandle BindlessSlotTable() const noexcept;
     [[nodiscard]] radray::RDGBufferHandle BindlessBufferMeta() const noexcept;

@@ -36,7 +36,8 @@ constexpr std::array<WorldPipelineDescriptor, 3> kBuiltInWorldPipelines{
          0u,
          0u,
          0u},
-        &CreatePassthrough},
+        &CreatePassthrough,
+        false},
     WorldPipelineDescriptor{
         "luciora:vanilla",
         {sizeof(luciora_gpu_extraction_profile),
@@ -47,7 +48,8 @@ constexpr std::array<WorldPipelineDescriptor, 3> kBuiltInWorldPipelines{
          0u,
          0u,
          0u},
-        &CreateVanilla},
+        &CreateVanilla,
+        false},
     WorldPipelineDescriptor{
         "luciora:titan",
         {sizeof(luciora_gpu_extraction_profile),
@@ -58,7 +60,8 @@ constexpr std::array<WorldPipelineDescriptor, 3> kBuiltInWorldPipelines{
          0u,
          0u,
          0u},
-        &CreateTitan},
+        &CreateTitan,
+        true},
 };
 }  // namespace
 

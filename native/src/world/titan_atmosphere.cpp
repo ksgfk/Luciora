@@ -126,15 +126,15 @@ bool TitanAtmosphere::Build(
     atmo.DimensionFlags = LUCIORA_DIM_OVERWORLD | LUCIORA_DIM_HAS_SKYLIGHT;
 
     float maxDistM = 512.0f;
-    std::array<float, 16> invProj{};
-    std::array<float, 16> invViewRot{};
+    float invProj[16]{};
+    float invViewRot[16]{};
     invProj[0] = invProj[5] = invProj[10] = invProj[15] = 1.0f;
     invViewRot[0] = invViewRot[5] = invViewRot[10] = invViewRot[15] = 1.0f;
 
     if (frame.Scene) {
         const auto& view = frame.Scene->View();
-        (void)InvertMatrix4x4(view.projection, *reinterpret_cast<float (*)[16]>(invProj.data()));
-        std::copy_n(view.inv_view_rotation, 16, invViewRot.begin());
+        (void)InvertMatrix4x4(view.projection, invProj);
+        std::copy_n(view.inv_view_rotation, 16, invViewRot);
         if (view.fog_distances[3] > 32.0f && std::isfinite(view.fog_distances[3])) {
             maxDistM = std::clamp(view.fog_distances[3] * 1.25f, 128.0f, 1024.0f);
         }
@@ -153,7 +153,8 @@ bool TitanAtmosphere::Build(
     const auto transmittance = graph.Graph.ImportPersistentOwned(_transmittanceLut);
     const auto multiScatter = graph.Graph.ImportPersistentOwned(_multiScatterLut);
 
-    if (!_turquinReady) {
+    const bool buildTurquin = !_turquinReady;
+    if (buildTurquin) {
         if (!AddLuisaComputePass(
                 graph.Graph,
                 "Titan.TurquinLUT",
@@ -162,7 +163,6 @@ bool TitanAtmosphere::Build(
             return false;
         }
         graph.Graph.MarkOutput(turquin);
-        _turquinReady = true;
     }
 
     const bool staticChanged =
@@ -191,11 +191,6 @@ bool TitanAtmosphere::Build(
         }
         graph.Graph.MarkOutput(transmittance);
         graph.Graph.MarkOutput(multiScatter);
-        _staticLutsReady = true;
-        _cachedTurbidity = atmo.Turbidity;
-        _cachedRain = atmo.RainLevel;
-        _cachedThunder = atmo.ThunderLevel;
-        _cachedDimensionFlags = atmo.DimensionFlags;
     }
 
     using radray::gpu::TextureDimension;
@@ -230,8 +225,8 @@ bool TitanAtmosphere::Build(
     }
 
     shaders::TitanAerialParams aerialParams{};
-    std::copy(invProj.begin(), invProj.end(), aerialParams.InvProj);
-    std::copy(invViewRot.begin(), invViewRot.end(), aerialParams.InvViewRot);
+    std::copy_n(invProj, 16, aerialParams.InvProj);
+    std::copy_n(invViewRot, 16, aerialParams.InvViewRot);
     aerialParams.Atmo = atmo;
     aerialParams.MaxDistKm = maxDistM * 0.001f;
     aerialParams.VolumeSize = kAerialSize;
@@ -248,6 +243,17 @@ bool TitanAtmosphere::Build(
                           aerialOut),
             kAerialSize, kAerialSize, kAerialSize)) {
         return false;
+    }
+
+    if (buildTurquin) {
+        _turquinReady = true;
+    }
+    if (staticChanged) {
+        _staticLutsReady = true;
+        _cachedTurbidity = atmo.Turbidity;
+        _cachedRain = atmo.RainLevel;
+        _cachedThunder = atmo.ThunderLevel;
+        _cachedDimensionFlags = atmo.DimensionFlags;
     }
 
     out.TurquinLut = turquin;

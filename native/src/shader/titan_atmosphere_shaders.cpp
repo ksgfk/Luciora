@@ -411,7 +411,7 @@ bool CompileAtmosphereAerialPerspective(const compiler::LuisaTargetConfig& targe
             $float3 viewDir = normalize(viewPos.xyz() / luisa::compute::max(abs(viewPos.w), 1e-6f));
             $float3 rd = normalize((invRot * make_float4(viewDir, 0.f)).xyz());
 
-            $float slice = (cast<float>(tid.z) + 1.f) / cast<float>(sz.z);
+            $float slice = cast<float>(tid.z) / luisa::compute::max(cast<float>(sz.z - 1u), 1.f);
             $float distKm = slice * slice * params.MaxDistKm;
 
             $float3 inScatter = make_float3(0.f);

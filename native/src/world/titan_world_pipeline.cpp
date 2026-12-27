@@ -72,16 +72,20 @@ radray::RDGTextureHandle CompanionOrFallback(WorldGraph& graph, const luciora_gp
 }
 
 radray::RDGBufferHandle MakeDefaultMaterialBuffer(radray::RDGBuilder& graph) {
+    // Match GpuMaterialTable.STRIDE (64 bytes = 4 x TitanMaterialWord) so Buffer<TitanMaterialWord>
+    // satisfies PlanLuisaBufferBindingRange's 16-byte element stride alignment.
     luciora_material_desc def{};
     def.struct_size = sizeof(def);
     def.roughness = 0.85f;
     def.reflectance = 0.5f;
+    alignas(16) std::array<uint8_t, 64> padded{};
+    std::memcpy(padded.data(), &def, sizeof(def));
     return graph.CreateDynamicBuffer(
-        {.MaxSize = sizeof(def), .Usage = radray::gpu::BufferUse::Resource},
+        {.MaxSize = padded.size(), .Usage = radray::gpu::BufferUse::Resource},
         radray::RDGUploadSource::Generated(
-            sizeof(def), def, +[](const luciora_material_desc& val, radray::RDGUploadWriteContext& ctx) noexcept {
-                if (ctx.Bytes.size() != sizeof(val)) return false;
-                std::memcpy(ctx.Bytes.data(), &val, sizeof(val));
+            padded.size(), padded, +[](const std::array<uint8_t, 64>& val, radray::RDGUploadWriteContext& ctx) noexcept {
+                if (ctx.Bytes.size() != val.size()) return false;
+                std::memcpy(ctx.Bytes.data(), val.data(), val.size());
                 return true;
             }));
 }
@@ -252,6 +256,7 @@ bool AddVisBufferPass(
 
     struct VisPassData {
         WorldRenderer* Scene;
+        const radray::gpu::Device* Device;
         LuisaRasterProgram<shaders::TitanVisBufferSolidSignature> SolidProgram;
         LuisaRasterProgram<shaders::TitanVisBufferCutoutSignature> CutoutProgram;
         LuisaGlobalAllocation SolidGlobals;
@@ -261,6 +266,7 @@ bool AddVisBufferPass(
         radray::RDGBufferHandle CutoutArgs;
         uint32_t SolidCount;
         uint32_t CutoutCount;
+        uint32_t MaxDrawIndirectCount;
         radray::RDGTextureHandle CutoutAtlas;
         const ManagedTerrain* CutoutTerrain;
         shaders::TitanVisBufferParams Params;
@@ -281,12 +287,14 @@ bool AddVisBufferPass(
     const auto cutoutGlobals = cutoutClusterCount ? AllocateLuisaGlobalBuffer(graph.Graph, *cutoutProgram.Object(), 1u) : LuisaGlobalAllocation{};
     const auto solidArgs = solidClusterCount ? solidTerrain->ArgumentsHandle() : radray::RDGBufferHandle{};
     const auto cutoutArgs = cutoutClusterCount ? cutoutTerrain->ArgumentsHandle() : radray::RDGBufferHandle{};
+    const auto& device = graph.Luisa.Device();
+    const uint32_t maxIndirect = std::max(1u, device.GetCapabilities().Limits.MaxDrawIndirectCount);
 
     auto pass = graph.Graph.AddRasterPass(
         "Titan.VisBuffer",
         VisPassData{
-            &scene, solidProgram, cutoutProgram, solidGlobals, cutoutGlobals,
-            combinedClusters, solidArgs, cutoutArgs, solidClusterCount, cutoutClusterCount,
+            &scene, &device, solidProgram, cutoutProgram, solidGlobals, cutoutGlobals,
+            combinedClusters, solidArgs, cutoutArgs, solidClusterCount, cutoutClusterCount, maxIndirect,
             cutoutAtlas, cutoutTerrain, vp, depthDesc.Format, area},
         +[](radray::RDGRasterPassBuilder& builder, VisPassData& data) {
             using radray::gpu::BufferSyncState;
@@ -317,17 +325,23 @@ bool AddVisBufferPass(
                                  float(data.Area.Width), float(data.Area.Height), 0.0f, 1.0f});
             encoder.SetScissor(data.Area);
             encoder.BindIndexBuffer(data.IndexView);
+            const auto emitIndirect = [&](const radray::RDGBufferSlice& slice, uint32_t total) {
+                for (uint32_t off = 0u; off < total; off += data.MaxDrawIndirectCount) {
+                    const uint32_t chunk = std::min(data.MaxDrawIndirectCount, total - off);
+                    encoder.DrawIndexedIndirect(slice.Buffer.Get(), slice.Offset + uint64_t{off} * sizeof(TerrainArgument), chunk);
+                }
+            };
             if (data.SolidCount) {
                 encoder.BindGraphicsPipelineState(data.SolidPso);
                 if (!BindPreparedLuisa(encoder, data.SolidPrepared)) return false;
                 encoder.BindVertexBuffers({&data.SolidVbv, 1u});
-                encoder.DrawIndexedIndirect(data.SolidArgsSlice.Buffer.Get(), data.SolidArgsSlice.Offset, data.SolidCount);
+                emitIndirect(data.SolidArgsSlice, data.SolidCount);
             }
             if (data.CutoutCount) {
                 encoder.BindGraphicsPipelineState(data.CutoutPso);
                 if (!BindPreparedLuisa(encoder, data.CutoutPrepared)) return false;
                 encoder.BindVertexBuffers({&data.CutoutVbv, 1u});
-                encoder.DrawIndexedIndirect(data.CutoutArgsSlice.Buffer.Get(), data.CutoutArgsSlice.Offset, data.CutoutCount);
+                emitIndirect(data.CutoutArgsSlice, data.CutoutCount);
             }
             return encoder.IsValid();
         },
@@ -336,13 +350,14 @@ bool AddVisBufferPass(
             LuisaGraphicsKey key{};
             key.Primitive.FaceClockwise = radray::gpu::FrontFace::CW;
             key.Primitive.Cull = radray::gpu::CullMode::Back;
+            SetPolygonMode(key.Primitive, *data.Device, data.Scene->WireframeEnabled());
             key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::R32_UINT));
             key.DepthStencil = radray::gpu::DepthStencilState{
                 .Format = data.DepthFormat,
                 .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
             key.DepthStencil->DepthTestEnable = true;
             key.DepthStencil->DepthWriteEnable = true;
-            ManagedTerrain::MakeClusterVertexInput(key.VertexLayouts, key.VertexAttributes);
+            ManagedTerrain::MakeClusterVertexInput(key.VertexLayouts, key.VertexAttributes, ManagedTerrain::ClusterVertexInputMode::VisBuffer);
 
             data.IndexView = FrameIndexView(ctx.ResolveBuffer(data.Scene->Indices()));
             const auto clusterSlice = ctx.ResolveBuffer(data.Clusters);
@@ -371,18 +386,23 @@ bool AddVisBufferPass(
                 auto* heapSet = data.Scene->PrepareBindlessHeap(ctx, data.CutoutProgram.Object()->BindlessBufferLayout());
                 if (!heapSet) return false;
                 const auto& atlasImg = data.CutoutTerrain->AtlasImage();
-                auto* atlasView = GetSamplingView(ctx, *atlasImg.Texture, data.CutoutAtlas, atlasImg.Binding.Sampling);
+                const auto clampedSampling = data.CutoutTerrain->AtlasSampling();
+                auto* atlasView = GetSamplingView(ctx, *atlasImg.Texture, data.CutoutAtlas, clampedSampling);
                 if (!atlasView) return false;
                 const LuisaBindlessInput pages{
                     .SlotTable = data.Scene->BindlessSlotTable(),
                     .BufferMetadata = data.Scene->BindlessBufferMeta(),
                     .SlotCount = data.Scene->TerrainPageCount(),
                     .BufferHeapSet = heapSet};
+                const shaders::TitanVisCutoutPixelParams cutoutPx{
+                    {data.Params.PixelSize[0], data.Params.PixelSize[1]},
+                    data.Params.Cutoff,
+                    data.Params.UseRgss};
                 const LuisaTextureInput atlasIn{
                     .Texture = data.CutoutAtlas,
-                    .MaxAnisotropy = std::max(1u, atlasImg.Binding.Sampling.max_anisotropy),
+                    .MaxAnisotropy = std::max(1u, clampedSampling.max_anisotropy),
                     .ExplicitReadView = atlasView};
-                if (!PrepareLuisaBinding(ctx, BindLuisaArgs(data.CutoutProgram, data.Params, pages, atlasIn), data.CutoutGlobals, 0u, data.CutoutPrepared)) {
+                if (!PrepareLuisaBinding(ctx, BindLuisaArgs(data.CutoutProgram, data.Params, pages, cutoutPx, atlasIn), data.CutoutGlobals, 0u, data.CutoutPrepared)) {
                     return false;
                 }
                 auto cutoutSlice = clusterSlice;
@@ -415,9 +435,11 @@ bool AddVisBufferPass(
 bool TitanWorldPipeline::EnsurePrograms(LuisaShaderRuntime& luisa) {
     if (!_canvasProgram) _canvasProgram = luisa.Acquire(shaders::WorldCanvasShaderDesc());
     if (!_visSolidProgram) _visSolidProgram = luisa.Acquire(shaders::TitanVisBufferSolidShaderDesc());
+    if (!_resolve0AProgram) _resolve0AProgram = luisa.Acquire(shaders::TitanResolve0AShaderDesc());
     if (!_tileClassifyProgram) _tileClassifyProgram = luisa.Acquire(shaders::TitanTileClassifyShaderDesc());
     if (!_deferredLightingProgram) _deferredLightingProgram = luisa.Acquire(shaders::TitanDeferredLightingShaderDesc());
-    return bool(_canvasProgram) && bool(_visSolidProgram) && bool(_tileClassifyProgram) && bool(_deferredLightingProgram);
+    return bool(_canvasProgram) && bool(_visSolidProgram) && bool(_resolve0AProgram) &&
+           bool(_tileClassifyProgram) && bool(_deferredLightingProgram);
 }
 
 void TitanWorldPipeline::OnDeactivate() noexcept {
@@ -608,10 +630,34 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     afterLastClaimed = std::min(afterLastClaimed, frame.End);
 
     const size_t splitCmd = split < cmdIndices.size() ? std::clamp(cmdIndices[split], canvas.First, afterLastClaimed) : afterLastClaimed;
-    if (graph.EmitSideEffects && !graph.EmitSideEffects(canvas.First, splitCmd)) return false;
 
     const auto opaqueWorldNodes = std::span<const WorldNode>(claimedWorldNodes.data(), split);
     const auto translucentWorldNodes = std::span<const WorldNode>(claimedWorldNodes.data() + split, claimedWorldNodes.size() - split);
+
+    // Verify draw sequence safety before splitting into Deferred VisBuffer + Translucent overlay:
+    // if an opaque terrain layer appears after a translucent/additive/particle boundary, or multiple
+    // layers of the same opaque kind appear, preserve exact original draw order via forward 0A.
+    bool safeDeferredOrder = true;
+    for (const auto& node : translucentWorldNodes) {
+        if (node.Terrain && !node.Terrain->IsTranslucent()) {
+            safeDeferredOrder = false;
+            break;
+        }
+    }
+    uint32_t solidTerrainNodes = 0u;
+    uint32_t cutoutTerrainNodes = 0u;
+    for (const auto& node : opaqueWorldNodes) {
+        if (node.Terrain && node.Terrain->IsTitan() && !node.Terrain->IsTranslucent()) {
+            if (node.Terrain->IsCutout()) {
+                ++cutoutTerrainNodes;
+            } else {
+                ++solidTerrainNodes;
+            }
+        }
+    }
+    if (solidTerrainNodes > 1u || cutoutTerrainNodes > 1u) {
+        safeDeferredOrder = false;
+    }
 
     // Build fallback textures and material table buffer.
     const auto fallbackWhite = MakeSolidTexture(graph, 0xFFFFFFFFu, TextureFormat::RGBA8_UNORM, 4u);
@@ -625,158 +671,233 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         materialBuffer = MakeDefaultMaterialBuffer(graph.Graph);
     }
 
-    // Path 1: L3 TITAN_CLUSTER_SOA SOLID/CUTOUT -> R32_UINT VisBuffer + MainDepth.
-    std::pmr::vector<bool> visHandled(split, false, &scratch);
-    ManagedTerrain* solidTerrain = nullptr;
-    ManagedTerrain* cutoutTerrain = nullptr;
-    if (frame.Scene && frame.Scene->BindlessEnabled()) {
-        for (size_t i = 0; i < split; ++i) {
-            auto* t = opaqueWorldNodes[i].Terrain;
-            if (t && t->IsTitan() && !t->IsTranslucent()) {
-                if (t->IsCutout()) {
-                    cutoutTerrain = t;
-                } else {
-                    solidTerrain = t;
-                }
-                visHandled[i] = true;
-            }
-        }
-    }
-    const uint32_t solidClusterCount = solidTerrain ? static_cast<uint32_t>(solidTerrain->TitanClusters().size()) : 0u;
-    const uint32_t cutoutClusterCount = cutoutTerrain ? static_cast<uint32_t>(cutoutTerrain->TitanClusters().size()) : 0u;
-    const uint32_t totalClusters = solidClusterCount + cutoutClusterCount;
-    radray::RDGBufferHandle combinedClusters{};
-    if (totalClusters > 0u && frame.Scene) {
-        auto& memory = graph.Imports.Slot().GetMemoryResource();
-        auto clusterArray = FrameArray<shaders::TitanClusterInstanceData>(memory, totalClusters);
-        if (solidClusterCount) {
-            const auto src = solidTerrain->TitanClusters();
-            for (uint32_t i = 0; i < solidClusterCount; ++i) {
-                clusterArray[i] = src[i];
-                clusterArray[i].ClusterIdPlusOne = i + 1u;
-            }
-        }
-        if (cutoutClusterCount) {
-            const auto src = cutoutTerrain->TitanClusters();
-            for (uint32_t i = 0; i < cutoutClusterCount; ++i) {
-                clusterArray[solidClusterCount + i] = src[i];
-                clusterArray[solidClusterCount + i].ClusterIdPlusOne = solidClusterCount + i + 1u;
-            }
-        }
-        combinedClusters = graph.Graph.CreateDynamicBuffer(
-            {.MaxSize = clusterArray.size_bytes(),
-             .Usage = radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::Resource,
-             .Alignment = sizeof(shaders::TitanClusterInstanceData)},
-            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(clusterArray)));
-        const uint32_t cutoutFilter = cutoutTerrain ? cutoutTerrain->AtlasFilterMode() : 3u;
-        auto cutoutProgram = graph.Luisa.Acquire(shaders::TitanVisBufferCutoutShaderDesc(cutoutFilter));
-        if (!cutoutProgram) return false;
-        if (!AddVisBufferPass(
-                graph, *frame.Scene, _visSolidProgram, cutoutProgram,
-                solidTerrain, cutoutTerrain, combinedClusters,
-                solidClusterCount, cutoutClusterCount, visBuffer, mainDepth, area)) {
-            return false;
-        }
-    }
-
-    // Compute: Titan.VisBufferResolve MUST run before RigidGBuffer because it writes every terrain pixel where vis != 0.
-    if (totalClusters > 0u && frame.Scene) {
-        const uint32_t resolveFilter = solidTerrain ? solidTerrain->AtlasFilterMode() : (cutoutTerrain ? cutoutTerrain->AtlasFilterMode() : 3u);
-        auto resolveProgram = graph.Luisa.Acquire(shaders::TitanVisBufferResolveShaderDesc(resolveFilter));
-        if (!resolveProgram) return false;
-        const auto& ctx = frame.Scene->Context();
-        const auto& view = frame.Scene->View();
-        shaders::TitanVisResolveParams rp{};
-        std::copy_n(view.projection, 16, rp.Projection);
-        std::copy_n(view.view_rotation, 16, rp.ViewRotation);
-        std::copy_n(view.projection, 16, rp.UnjitteredProjection);
-        std::copy_n(view.projection, 16, rp.PrevUnjitteredProjection);
-        std::copy_n(view.view_rotation, 16, rp.PrevViewRotation);
-        std::copy_n(view.camera_block, 3, rp.CameraBlock);
-        rp.ScreenWidth = canvas.Width;
-        std::copy_n(view.camera_fraction, 3, rp.CameraFraction);
-        rp.ScreenHeight = canvas.Height;
-        rp.MaterialCount = materialCount;
-        rp.AtlasPixelSize[0] = 1.0f / float(ctx.Block->Desc.Width);
-        rp.AtlasPixelSize[1] = 1.0f / float(ctx.Block->Desc.Height);
-        rp.CompanionFlags = (ctx.Normal ? 1u : 0u) |
-                            (ctx.Specular ? 2u : 0u) |
-                            (frame.Scene->RgssEnabled() ? 4u : 0u) |
-                            (((solidTerrain && solidTerrain->IsExtendedColor()) || (cutoutTerrain && cutoutTerrain->IsExtendedColor())) ? 8u : 0u);
-        if (frame.Scene->HasEnvironment()) {
-            const auto& env = frame.Scene->Environment();
-            std::copy_n(env.unjittered_projection, 16, rp.UnjitteredProjection);
-            std::copy_n(env.prev_unjittered_projection, 16, rp.PrevUnjitteredProjection);
-            std::copy_n(env.prev_view_rotation, 16, rp.PrevViewRotation);
-            std::copy_n(env.prev_camera_delta, 3, rp.PrevCameraDelta);
-            rp.HasTemporalHistory = env.has_temporal_history;
-        }
-        const auto blockAtlas = graph.Imports.ImportSample(*ctx.Block);
-        const auto normalAtlas = CompanionOrFallback(graph, ctx.Normal, 0xFFFF8080u);
-        const auto specularAtlas = CompanionOrFallback(graph, ctx.Specular, 0x000A00D9u);
-
-        const auto pagesSpan = frame.Scene->TerrainPageHandles();
-        const LuisaBindlessInput pagesInput{
-            .SlotTable = frame.Scene->BindlessSlotTable(),
-            .BufferMetadata = frame.Scene->BindlessBufferMeta(),
-            .SlotCount = frame.Scene->TerrainPageCount(),
-            .Buffers = pagesSpan};
-        if (!AddLuisaComputePass(
-                graph.Graph,
-                "Titan.VisBufferResolve",
-                BindLuisaArgs(
-                    resolveProgram, rp,
-                    LuisaTextureInput{.Texture = visBuffer},
-                    pagesInput,
-                    LuisaBufferInput{.Buffer = combinedClusters},
-                    LuisaBufferInput{.Buffer = materialBuffer},
-                    LuisaTextureInput{.Texture = blockAtlas, .MaxAnisotropy = 8u},
-                    LuisaTextureInput{.Texture = normalAtlas, .MaxAnisotropy = 8u},
-                    LuisaTextureInput{.Texture = specularAtlas, .MaxAnisotropy = 8u},
-                    LuisaTextureInput{.Texture = gbufferA},
-                    LuisaTextureInput{.Texture = gbufferB},
-                    LuisaTextureInput{.Texture = gbufferC},
-                    LuisaTextureInput{.Texture = velocity},
-                    LuisaTextureInput{.Texture = reactive}),
-                canvas.Width, canvas.Height, 1u)) {
-            RADRAY_ERR_LOG("Failed building Titan.VisBufferResolve pass");
-            return false;
-        }
-    }
-
-    // Path 2: replaceable rigid entities -> Early-Z Direct G-Buffer + dynamic Velocity over resolved terrain G-Buffer.
-    std::pmr::vector<bool> rigidHandled(&scratch);
-    const TitanGBufferTargets gbTargets{
-        .GBufferA = gbufferA,
-        .GBufferB = gbufferB,
-        .GBufferC = gbufferC,
-        .Velocity = velocity,
-        .Reactive = reactive,
-        .MainDepth = mainDepth,
-        .Materials = materialBuffer,
-        .MaterialCount = materialCount,
-        .FallbackWhite = fallbackWhite};
-    if (!AddTitanRigidGBufferPass(graph, frame, opaqueWorldNodes, gbTargets, area, rigidHandled)) return false;
-
-    // Path 3: remaining opaque draws (e.g. Sodium VK_INDIRECT / custom-shader mods) -> 0A PreHdr0A canvas.
-    std::pmr::vector<NodeRef> prelit0ANodes(&scratch);
-    for (size_t i = 0; i < split; ++i) {
-        if (visHandled[i] || rigidHandled[i]) continue;
-        const auto& n = opaqueWorldNodes[i];
-        prelit0ANodes.push_back({n.Terrain, n.Draw, n.HasViewport, n.Viewport, n.TimestampIndex});
-    }
+    const shaders::TitanTileClassifyParams tileParams{canvas.Width, canvas.Height, {0u, 0u}};
     radray::Rect nextViewport = area;
-    if (!prelit0ANodes.empty()) {
-        nextViewport = AddGeometryPass(graph, "Titan.Prelit0A", prelit0ANodes, preHdr0A, reactive, mainDepth, area, area, false, 0.0f);
+    bool ranOrderedForward = false;
+
+    if (!safeDeferredOrder) {
+        if (graph.EmitSideEffects && !graph.EmitSideEffects(canvas.First, afterLastClaimed)) return false;
+        if (!claimedWorldNodes.empty()) {
+            std::pmr::vector<NodeRef> allRefs(&scratch);
+            allRefs.reserve(claimedWorldNodes.size());
+            for (const auto& n : claimedWorldNodes) {
+                allRefs.push_back({n.Terrain, n.Draw, n.HasViewport, n.Viewport, n.TimestampIndex});
+            }
+            nextViewport = AddGeometryPass(graph, "Titan.ForwardOrdered0A", allRefs, preHdr0A, reactive, mainDepth, area, area, false, 0.0f);
+        }
+        ranOrderedForward = true;
+    } else {
+        if (graph.EmitSideEffects && !graph.EmitSideEffects(canvas.First, splitCmd)) return false;
+
+        // Path 1: L3 TITAN_CLUSTER_SOA SOLID/CUTOUT -> R32_UINT VisBuffer + MainDepth.
+        std::pmr::vector<bool> visHandled(split, false, &scratch);
+        ManagedTerrain* solidTerrain = nullptr;
+        ManagedTerrain* cutoutTerrain = nullptr;
+        if (frame.Scene && frame.Scene->BindlessEnabled()) {
+            for (size_t i = 0; i < split; ++i) {
+                auto* t = opaqueWorldNodes[i].Terrain;
+                if (t && t->IsTitan() && !t->IsTranslucent()) {
+                    if (t->IsCutout()) {
+                        cutoutTerrain = t;
+                    } else {
+                        solidTerrain = t;
+                    }
+                    visHandled[i] = true;
+                }
+            }
+        }
+        const uint32_t solidClusterCount = solidTerrain ? static_cast<uint32_t>(solidTerrain->TitanClusters().size()) : 0u;
+        const uint32_t cutoutClusterCount = cutoutTerrain ? static_cast<uint32_t>(cutoutTerrain->TitanClusters().size()) : 0u;
+        const uint32_t totalClusters = solidClusterCount + cutoutClusterCount;
+        radray::RDGBufferHandle combinedClusters{};
+        if (totalClusters > 0u && frame.Scene) {
+            auto& memory = graph.Imports.Slot().GetMemoryResource();
+            auto clusterArray = FrameArray<shaders::TitanClusterInstanceData>(memory, totalClusters);
+            if (solidClusterCount) {
+                const auto src = solidTerrain->TitanClusters();
+                for (uint32_t i = 0; i < solidClusterCount; ++i) {
+                    clusterArray[i] = src[i];
+                    clusterArray[i].ClusterIdPlusOne = i + 1u;
+                }
+            }
+            if (cutoutClusterCount) {
+                const auto src = cutoutTerrain->TitanClusters();
+                for (uint32_t i = 0; i < cutoutClusterCount; ++i) {
+                    clusterArray[solidClusterCount + i] = src[i];
+                    clusterArray[solidClusterCount + i].ClusterIdPlusOne = solidClusterCount + i + 1u;
+                }
+            }
+            combinedClusters = graph.Graph.CreateDynamicBuffer(
+                {.MaxSize = clusterArray.size_bytes(),
+                 .Usage = radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::Resource,
+                 .Alignment = sizeof(shaders::TitanClusterInstanceData)},
+                radray::RDGUploadSource::BorrowedBytes(std::as_bytes(clusterArray)));
+            const uint32_t cutoutFilter = cutoutTerrain ? cutoutTerrain->AtlasFilterMode() : 3u;
+            auto cutoutProgram = graph.Luisa.Acquire(shaders::TitanVisBufferCutoutShaderDesc(cutoutFilter));
+            if (!cutoutProgram) return false;
+            if (!AddVisBufferPass(
+                    graph, *frame.Scene, _visSolidProgram, cutoutProgram,
+                    solidTerrain, cutoutTerrain, combinedClusters,
+                    solidClusterCount, cutoutClusterCount, visBuffer, mainDepth, area)) {
+                return false;
+            }
+        }
+
+        // Compute: Titan.VisBufferResolve MUST run before RigidGBuffer because it writes every terrain pixel where vis != 0.
+        if (totalClusters > 0u && frame.Scene) {
+            const ManagedTerrain* primaryTerrain = solidTerrain ? solidTerrain : cutoutTerrain;
+            const uint32_t resolveFilter = primaryTerrain ? primaryTerrain->AtlasFilterMode() : 3u;
+            auto resolveProgram = graph.Luisa.Acquire(shaders::TitanVisBufferResolveShaderDesc(resolveFilter));
+            if (!resolveProgram) return false;
+            const auto& ctx = frame.Scene->Context();
+            const auto& view = frame.Scene->View();
+            shaders::TitanVisResolveParams rp{};
+            std::copy_n(view.projection, 16, rp.Projection);
+            std::copy_n(view.view_rotation, 16, rp.ViewRotation);
+            std::copy_n(view.projection, 16, rp.UnjitteredProjection);
+            std::copy_n(view.projection, 16, rp.PrevUnjitteredProjection);
+            std::copy_n(view.view_rotation, 16, rp.PrevViewRotation);
+            std::copy_n(view.camera_block, 3, rp.CameraBlock);
+            rp.ScreenWidth = canvas.Width;
+            std::copy_n(view.camera_fraction, 3, rp.CameraFraction);
+            rp.ScreenHeight = canvas.Height;
+            rp.MaterialCount = materialCount;
+            rp.AtlasPixelSize[0] = 1.0f / float(ctx.Block->Desc.Width);
+            rp.AtlasPixelSize[1] = 1.0f / float(ctx.Block->Desc.Height);
+            rp.CompanionFlags = (ctx.Normal ? 1u : 0u) |
+                                (ctx.Specular ? 2u : 0u) |
+                                (frame.Scene->RgssEnabled() ? 4u : 0u) |
+                                (((solidTerrain && solidTerrain->IsExtendedColor()) || (cutoutTerrain && cutoutTerrain->IsExtendedColor())) ? 8u : 0u);
+            if (frame.Scene->HasEnvironment()) {
+                const auto& env = frame.Scene->Environment();
+                std::copy_n(env.unjittered_projection, 16, rp.UnjitteredProjection);
+                std::copy_n(env.prev_unjittered_projection, 16, rp.PrevUnjitteredProjection);
+                std::copy_n(env.prev_view_rotation, 16, rp.PrevViewRotation);
+                std::copy_n(env.prev_camera_delta, 3, rp.PrevCameraDelta);
+                rp.HasTemporalHistory = env.has_temporal_history;
+            }
+            const auto blockAtlas = graph.Imports.ImportSample(*ctx.Block);
+            const auto normalAtlas = CompanionOrFallback(graph, ctx.Normal, 0xFFFF8080u);
+            const auto specularAtlas = CompanionOrFallback(graph, ctx.Specular, 0x000A00D9u);
+
+            const auto atlasSampling = primaryTerrain ? primaryTerrain->AtlasSampling() : luciora_gpu_texture_sampling{};
+            const uint32_t atlasAniso = std::max(1u, atlasSampling.max_anisotropy);
+            const auto clampedMipRange = [&](const luciora_gpu_texture* tex) noexcept {
+                if (!tex || atlasSampling.mip_count == 0u) return radray::gpu::SubresourceRange::AllSub();
+                const uint32_t totalMips = std::max(1u, tex->Desc.MipLevels);
+                const uint32_t baseMip = std::min(atlasSampling.base_mip, totalMips - 1u);
+                const uint32_t mipCount = std::min(atlasSampling.mip_count, totalMips - baseMip);
+                return radray::gpu::SubresourceRange{
+                    .BaseArrayLayer = 0u,
+                    .ArrayLayerCount = 1u,
+                    .BaseMipLevel = baseMip,
+                    .MipLevelCount = std::max(1u, mipCount),
+                    .Aspects = radray::gpu::TextureAspect::Color};
+            };
+            const LuisaTextureInput blockIn{
+                .Texture = blockAtlas,
+                .View = {.Dim = TextureDimension::Dim2D,
+                         .Range = clampedMipRange(ctx.Block),
+                         .Usage = radray::gpu::TextureViewUsage::Resource},
+                .MaxAnisotropy = atlasAniso};
+            const LuisaTextureInput normalIn{
+                .Texture = normalAtlas,
+                .View = {.Dim = TextureDimension::Dim2D,
+                         .Range = clampedMipRange(ctx.Normal),
+                         .Usage = radray::gpu::TextureViewUsage::Resource},
+                .MaxAnisotropy = atlasAniso};
+            const LuisaTextureInput specularIn{
+                .Texture = specularAtlas,
+                .View = {.Dim = TextureDimension::Dim2D,
+                         .Range = clampedMipRange(ctx.Specular),
+                         .Usage = radray::gpu::TextureViewUsage::Resource},
+                .MaxAnisotropy = atlasAniso};
+
+            const auto pagesSpan = frame.Scene->TerrainPageHandles();
+            const LuisaBindlessInput pagesInput{
+                .SlotTable = frame.Scene->BindlessSlotTable(),
+                .BufferMetadata = frame.Scene->BindlessBufferMeta(),
+                .SlotCount = frame.Scene->TerrainPageCount(),
+                .Buffers = pagesSpan};
+            if (!AddLuisaComputePass(
+                    graph.Graph,
+                    "Titan.VisBufferResolve",
+                    BindLuisaArgs(
+                        resolveProgram, rp,
+                        LuisaTextureInput{.Texture = visBuffer},
+                        pagesInput,
+                        LuisaBufferInput{.Buffer = combinedClusters},
+                        LuisaBufferInput{.Buffer = materialBuffer},
+                        blockIn,
+                        normalIn,
+                        specularIn,
+                        LuisaTextureInput{.Texture = gbufferA},
+                        LuisaTextureInput{.Texture = gbufferB},
+                        LuisaTextureInput{.Texture = gbufferC},
+                        LuisaTextureInput{.Texture = velocity},
+                        LuisaTextureInput{.Texture = reactive}),
+                    canvas.Width, canvas.Height, 1u)) {
+                RADRAY_ERR_LOG("Failed building Titan.VisBufferResolve pass");
+                return false;
+            }
+        }
+
+        // Path 2: replaceable rigid entities -> Early-Z Direct G-Buffer + dynamic Velocity over resolved terrain G-Buffer.
+        std::pmr::vector<bool> rigidHandled(&scratch);
+        const TitanGBufferTargets gbTargets{
+            .GBufferA = gbufferA,
+            .GBufferB = gbufferB,
+            .GBufferC = gbufferC,
+            .Velocity = velocity,
+            .Reactive = reactive,
+            .MainDepth = mainDepth,
+            .Materials = materialBuffer,
+            .MaterialCount = materialCount,
+            .FallbackWhite = fallbackWhite};
+        if (!AddTitanRigidGBufferPass(graph, frame, opaqueWorldNodes, gbTargets, area, rigidHandled)) return false;
+
+        // Path 3: remaining opaque draws (e.g. Sodium VK_INDIRECT / custom-shader mods) -> sentinel Prelit0AColor,
+        // then invalidate GBuffer/Velocity on every pixel where a 0A draw won visibility so occluded surfaces never bleed through.
+        std::pmr::vector<NodeRef> prelit0ANodes(&scratch);
+        bool hasPrelit0ADraws = false;
+        for (size_t i = 0; i < split; ++i) {
+            if (visHandled[i] || rigidHandled[i]) continue;
+            const auto& n = opaqueWorldNodes[i];
+            if (n.Terrain || n.Draw) hasPrelit0ADraws = true;
+            prelit0ANodes.push_back({n.Terrain, n.Draw, n.HasViewport, n.Viewport, n.TimestampIndex});
+        }
+        if (!prelit0ANodes.empty()) {
+            if (hasPrelit0ADraws) {
+                const auto prelit0AColor = makeTarget(canvas.Width, canvas.Height, TextureFormat::RGBA16_FLOAT, TextureUse::RenderTarget | TextureUse::Resource);
+                graph.Graph.AddClearColor(prelit0AColor, radray::gpu::ColorClearValue{{0.0f, 0.0f, 0.0f, -1024.0f}}, radray::RDGAttachmentSlice{0, 0, 1});
+                nextViewport = AddGeometryPass(graph, "Titan.Prelit0A", prelit0ANodes, prelit0AColor, reactive, mainDepth, area, area, false, 0.0f);
+                if (!AddLuisaComputePass(
+                        graph.Graph,
+                        "Titan.Resolve0AOwnership",
+                        BindLuisaArgs(
+                            _resolve0AProgram, tileParams,
+                            LuisaTextureInput{.Texture = prelit0AColor},
+                            LuisaTextureInput{.Texture = preHdr0A},
+                            LuisaTextureInput{.Texture = gbufferA},
+                            LuisaTextureInput{.Texture = gbufferB},
+                            LuisaTextureInput{.Texture = gbufferC},
+                            LuisaTextureInput{.Texture = velocity}),
+                        canvas.Width, canvas.Height, 1u)) {
+                    RADRAY_ERR_LOG("Failed building Titan.Resolve0AOwnership pass");
+                    return false;
+                }
+            } else {
+                nextViewport = AddGeometryPass(graph, "Titan.Prelit0A", prelit0ANodes, preHdr0A, reactive, mainDepth, area, area, false, 0.0f);
+            }
+        }
     }
 
     const radray::RDGTextureViewDescriptor depthSrv{
         .Dim = TextureDimension::Dim2D,
-        .Range = {0u, 1u, 0u, 1u, radray::gpu::TextureAspect::Depth},
+        .Range = {.BaseArrayLayer = 0u, .ArrayLayerCount = 1u, .BaseMipLevel = 0u, .MipLevelCount = 1u, .Aspects = radray::gpu::TextureAspect::Depth},
         .Usage = radray::gpu::TextureViewUsage::Resource};
 
     // Compute: Titan.TileClassify (8x8 WaveActiveBitOr material bitmask).
-    const shaders::TitanTileClassifyParams tileParams{canvas.Width, canvas.Height, {0u, 0u}};
     if (!AddLuisaComputePass(
             graph.Graph,
             "Titan.TileClassify",
@@ -855,14 +976,16 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     }
 
     // Forward translucent overlay (ordered water/glass/particles) on (HdrColor, Reactive, MainDepth).
-    if (graph.EmitSideEffects && !graph.EmitSideEffects(splitCmd, afterLastClaimed)) return false;
-    if (!translucentWorldNodes.empty()) {
-        std::pmr::vector<NodeRef> transRefs(&scratch);
-        transRefs.reserve(translucentWorldNodes.size());
-        for (const auto& n : translucentWorldNodes) {
-            transRefs.push_back({n.Terrain, n.Draw, n.HasViewport, n.Viewport, n.TimestampIndex});
+    if (!ranOrderedForward) {
+        if (graph.EmitSideEffects && !graph.EmitSideEffects(splitCmd, afterLastClaimed)) return false;
+        if (!translucentWorldNodes.empty()) {
+            std::pmr::vector<NodeRef> transRefs(&scratch);
+            transRefs.reserve(translucentWorldNodes.size());
+            for (const auto& n : translucentWorldNodes) {
+                transRefs.push_back({n.Terrain, n.Draw, n.HasViewport, n.Viewport, n.TimestampIndex});
+            }
+            (void)AddGeometryPass(graph, "Titan.Translucent", transRefs, hdrColor, reactive, mainDepth, area, nextViewport, false, 0.0f);
         }
-        (void)AddGeometryPass(graph, "Titan.Translucent", transRefs, hdrColor, reactive, mainDepth, area, nextViewport, false, 0.0f);
     }
 
     // Post-process: histogram auto-exposure, Dual-Filter physical bloom, 6 view transforms & 13 world AOVs.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compiler/luisa_compiler.h"
+#include "shader/builtin_terrain_shaders.h"
 
 #include <cstdint>
 
@@ -44,6 +45,13 @@ struct alignas(16) TitanVisBufferParams {
 };
 static_assert(sizeof(TitanVisBufferParams) == 176);
 
+struct alignas(16) TitanVisCutoutPixelParams {
+    float PixelSize[2];
+    float Cutoff;
+    uint32_t UseRgss;
+};
+static_assert(sizeof(TitanVisCutoutPixelParams) == 16);
+
 struct alignas(16) TitanVisResolveParams {
     float Projection[16];
     float ViewRotation[16];
@@ -78,28 +86,9 @@ struct alignas(16) TitanRigidPixelParams {
     float AlphaCutoff;
     uint32_t HasTemporalHistory;
     uint32_t MaterialCount;
-    uint32_t CompanionFlags;  // bit 0: hasOverlay, bit 1: hasAlphaTest, bit 2: isCutout
+    uint32_t CompanionFlags;  // bit 0: hasOverlay, bit 1: hasAlphaTest, bit 2: isCutout, bit 3: doubleSided
 };
 static_assert(sizeof(TitanRigidPixelParams) == 272);
-
-struct alignas(16) TitanTranslucentVertexParams {
-    float Projection[16];
-    float Rotation[16];
-    int32_t Camera[3];
-    uint32_t ExtendedColor;
-    float Fraction[3];
-    uint32_t Pad;
-};
-static_assert(sizeof(TitanTranslucentVertexParams) == 160);
-
-struct alignas(16) TitanTranslucentPixelParams {
-    float FogColor[4];
-    float FogDistances[4];
-    float PixelSize[2];
-    float Cutoff;
-    uint32_t UseRgss;
-};
-static_assert(sizeof(TitanTranslucentPixelParams) == 48);
 
 struct alignas(16) TitanTileClassifyParams {
     uint32_t Width;
@@ -125,6 +114,7 @@ using TitanVisBufferSolidSignature = compiler::LuisaRasterSignature<
 using TitanVisBufferCutoutSignature = compiler::LuisaRasterSignature<
     TitanVisBufferParams,
     compiler::LuisaBindlessArrayTag,
+    TitanVisCutoutPixelParams,
     compiler::LuisaImage2DTag<float>>;
 
 using TitanVisResolveSignature = compiler::LuisaComputeSignature<
@@ -150,25 +140,24 @@ using TitanRigidGBufferSignature = compiler::LuisaRasterSignature<
     compiler::LuisaImage2DTag<float>,             // Albedo texture
     compiler::LuisaImage2DTag<float>>;            // Overlay texture
 
+using TitanResolve0ASignature = compiler::LuisaComputeSignature<
+    TitanTileClassifyParams,
+    compiler::LuisaImage2DTag<float>,       // Prelit0AColor (cleared alpha = -1024.0)
+    compiler::LuisaRWImage2DTag<float>,     // PreHdr0A
+    compiler::LuisaRWImage2DTag<float>,     // GBufferA
+    compiler::LuisaRWImage2DTag<uint32_t>,  // GBufferB
+    compiler::LuisaRWImage2DTag<uint32_t>,  // GBufferC
+    compiler::LuisaRWImage2DTag<float>>;    // Velocity
+
 using TitanTileClassifySignature = compiler::LuisaComputeSignature<
     TitanTileClassifyParams,
     compiler::LuisaImage2DTag<uint32_t>,     // GBufferC
     compiler::LuisaImage2DTag<float>,        // MainDepth
     compiler::LuisaRWImage2DTag<uint32_t>>;  // TileMaterialMask
 
-using TitanTranslucentSignature = compiler::LuisaRasterSignature<
-    TitanTranslucentVertexParams,
-    compiler::LuisaBindlessArrayTag,
-    compiler::LuisaImage2DTag<float>,  // Lightmap (VS)
-    TitanTranslucentPixelParams,
-    compiler::LuisaImage2DTag<float>>;  // BlockAtlas (PS)
-
-using TitanLdrForwardSignature = compiler::LuisaRasterSignature<
-    TitanTranslucentVertexParams,
-    compiler::LuisaBindlessArrayTag,
-    compiler::LuisaImage2DTag<float>,  // Lightmap (VS)
-    TitanTranslucentPixelParams,
-    compiler::LuisaImage2DTag<float>>;  // BlockAtlas (PS)
+using TitanTranslucentSignature = TerrainBindlessForwardSignature;
+using TitanLdrForwardSignature = TerrainBindlessForwardSignature;
+using TitanHdrForwardSignature = TerrainBindlessForwardSignature;
 
 using TitanDepthSignature = compiler::LuisaRasterSignature<
     TitanVisBufferParams,
@@ -178,11 +167,13 @@ using TitanDepthSignature = compiler::LuisaRasterSignature<
 [[nodiscard]] compiler::LuisaRasterShaderDesc<TitanVisBufferSolidSignature> TitanVisBufferSolidShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaRasterShaderDesc<TitanVisBufferCutoutSignature> TitanVisBufferCutoutShaderDesc(uint32_t filterMode = 3u) noexcept;
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVisResolveSignature> TitanVisBufferResolveShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] compiler::LuisaRasterShaderDesc<TitanRigidGBufferSignature> TitanRigidGBufferShaderDesc(bool cutout = false) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TitanRigidGBufferSignature> TitanRigidGBufferShaderDesc(bool cutout = false, bool linear = false) noexcept;
+[[nodiscard]] compiler::LuisaComputeShaderDesc<TitanResolve0ASignature> TitanResolve0AShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanTileClassifySignature> TitanTileClassifyShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaRasterShaderDesc<TitanTranslucentSignature> TitanTranslucentShaderDesc(uint32_t filterMode = 3u) noexcept;
 [[nodiscard]] compiler::LuisaRasterShaderDesc<TitanTranslucentSignature> TitanTranslucentLdrShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] compiler::LuisaRasterShaderDesc<TitanLdrForwardSignature> TitanLdrForwardShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TitanLdrForwardSignature> TitanLdrForwardShaderDesc(bool cutout = false, uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TitanHdrForwardSignature> TitanHdrForwardShaderDesc(bool cutout = false, uint32_t filterMode = 3u) noexcept;
 [[nodiscard]] compiler::LuisaRasterShaderDesc<TitanDepthSignature> TitanDepthShaderDesc() noexcept;
 
 }  // namespace luciora::shaders

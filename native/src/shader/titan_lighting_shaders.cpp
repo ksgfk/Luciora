@@ -86,14 +86,18 @@ Float3 EvaluateCelestials(const Float3& rd,
                           const ImageVar<float>& transLut,
                           const Float3& skyRadiance) {
     $float3 out = make_float3(0.f);
-    $float3 sunDir = normalize(make_float3(params.SunDir[0], params.SunDir[1], params.SunDir[2]) + make_float3(0.f, 1e-6f, 0.f));
-    $float3 moonDir = normalize(make_float3(params.MoonDir[0], params.MoonDir[1], params.MoonDir[2]) + make_float3(0.f, -1e-6f, 0.f));
+    $float3 rawSun = make_float3(params.SunDir[0], params.SunDir[1], params.SunDir[2]);
+    $float3 rawMoon = make_float3(params.MoonDir[0], params.MoonDir[1], params.MoonDir[2]);
+    $bool sunActive = dot(rawSun, rawSun) > 0.25f;
+    $bool moonActive = dot(rawMoon, rawMoon) > 0.25f;
+    $float3 sunDir = normalize(rawSun + make_float3(0.f, 1e-6f, 0.f));
+    $float3 moonDir = normalize(rawMoon + make_float3(0.f, -1e-6f, 0.f));
     $float weatherFade = saturate(1.f - params.RainLevel * 0.9f - params.ThunderLevel * 0.1f);
 
     // Limb-darkened sun disk (~1.8 deg visual diameter for pleasing Minecraft scale).
     $float cosSun = dot(rd, sunDir);
     constexpr float kSunCosRadius = 0.9994f;
-    $if((cosSun > kSunCosRadius) & (rd.y > -0.02f)) {
+    $if(sunActive & (cosSun > kSunCosRadius) & (rd.y > -0.02f)) {
         $float rNorm = sqrt(saturate((1.f - cosSun * cosSun) / (1.f - kSunCosRadius * kSunCosRadius)));
         $float muDisk = sqrt(luisa::compute::max(1.f - rNorm * rNorm, 0.f));
         $float limb = 0.4f + 0.6f * pow(muDisk, 0.6f);
@@ -104,7 +108,7 @@ Float3 EvaluateCelestials(const Float3& rd,
     // 3D spherical moon lit by true sunDir + subtle earthshine.
     $float cosMoon = dot(rd, moonDir);
     constexpr float kMoonCosRadius = 0.9990f;
-    $if((cosMoon > kMoonCosRadius) & (rd.y > -0.02f)) {
+    $if(moonActive & (cosMoon > kMoonCosRadius) & (rd.y > -0.02f)) {
         $float3 refUp = select(make_float3(0.f, 1.f, 0.f), make_float3(1.f, 0.f, 0.f), abs(moonDir.y) > 0.9f);
         $float3 moonRight = normalize(cross(refUp, moonDir));
         $float3 moonUp = normalize(cross(moonDir, moonRight));
@@ -115,7 +119,7 @@ Float3 EvaluateCelestials(const Float3& rd,
         $if(r2 < 1.f) {
             $float pz = sqrt(1.f - r2);
             $float3 moonN = normalize(moonRight * px + moonUp * py - moonDir * pz);
-            $float lit = saturate(dot(moonN, sunDir));
+            $float lit = select(0.f, saturate(dot(moonN, sunDir)), sunActive);
             $float3 tMoon = SampleTransmittanceAtMu(transLut, moonDir.y, params);
             $float earthshine = 0.04f;
             out += tMoon * make_float3(0.75f, 0.82f, 0.96f) * (params.MoonIntensity * 8.f * (lit + earthshine) * weatherFade);
@@ -237,6 +241,12 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                     $if((params.DimensionFlags & kDimOverworld) != 0u) {
                         sky += EvaluateCelestials(worldRd, params, transLut, sky);
                     };
+                    // Attenuate sky through dense camera media (water/lava/powder snow) so submerged
+                    // viewpoints never see clear blue skies or sun disks past render distance.
+                    $if(params.CameraMedium != 0u) {
+                        $float4 apFar = aerialVol.sample(make_float3(uv.x, uv.y, 31.5f / 32.f), SamplerFilter::LINEAR_POINT, SamplerAddress::EDGE);
+                        sky = sky * apFar.w + apFar.xyz();
+                    };
                     result = sky;
                 }
                 $else {
@@ -244,7 +254,8 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                     $float4 viewPos = invProj * make_float4(ndcX, ndcY, depth, 1.f);
                     $float distM = length(viewPos.xyz() / luisa::compute::max(abs(viewPos.w), 1e-6f));
                     $float zNorm = saturate(sqrt(saturate(distM / luisa::compute::max(params.AerialMaxDistM, 1.f))));
-                    $float4 ap = aerialVol.sample(make_float3(uv.x, uv.y, zNorm), SamplerFilter::LINEAR_POINT, SamplerAddress::EDGE);
+                    $float zUv = (zNorm * 31.f + 0.5f) / 32.f;
+                    $float4 ap = aerialVol.sample(make_float3(uv.x, uv.y, zUv), SamplerFilter::LINEAR_POINT, SamplerAddress::EDGE);
                     $float3 preLit = luisa::compute::max(preHdr0A.read(px).xyz(), make_float3(0.f));
                     result = preLit * ap.w + ap.xyz();
                 };
@@ -281,9 +292,13 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
 
                 $float3 direct = make_float3(0.f);
                 $if((params.DimensionFlags & kDimOverworld) != 0u) {
-                    $float3 sunDir = normalize(make_float3(params.SunDir[0], params.SunDir[1], params.SunDir[2]) + make_float3(0.f, 1e-6f, 0.f));
-                    $float3 moonDir = normalize(make_float3(params.MoonDir[0], params.MoonDir[1], params.MoonDir[2]) + make_float3(0.f, -1e-6f, 0.f));
-                    $if(sunDir.y > -0.05f) {
+                    $float3 rawSun = make_float3(params.SunDir[0], params.SunDir[1], params.SunDir[2]);
+                    $float3 rawMoon = make_float3(params.MoonDir[0], params.MoonDir[1], params.MoonDir[2]);
+                    $bool sunActive = dot(rawSun, rawSun) > 0.25f;
+                    $bool moonActive = dot(rawMoon, rawMoon) > 0.25f;
+                    $float3 sunDir = normalize(rawSun + make_float3(0.f, 1e-6f, 0.f));
+                    $float3 moonDir = normalize(rawMoon + make_float3(0.f, -1e-6f, 0.f));
+                    $if(sunActive & (sunDir.y > -0.05f)) {
                         $float3 tSun = SampleTransmittanceAtMu(transLut, sunDir.y, params);
                         $float horizonFade = saturate((sunDir.y + 0.05f) * 8.f);
                         $float3 sunRad = tSun * (params.SunIntensity * weatherDim * horizonFade * skyVis);
@@ -295,7 +310,7 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                             direct += sssTint * (sunRad * 0.65f) * (subsurface * (backLit * 0.85f + wrap));
                         };
                     };
-                    $if(moonDir.y > -0.05f) {
+                    $if(moonActive & (moonDir.y > -0.05f)) {
                         $float3 tMoon = SampleTransmittanceAtMu(transLut, moonDir.y, params);
                         $float horizonFade = saturate((moonDir.y + 0.05f) * 8.f);
                         $float3 moonRad = tMoon * make_float3(0.55f, 0.68f, 0.95f) *
@@ -338,7 +353,8 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                 $float4 viewPos = invProj * make_float4(ndcX, ndcY, luisa::compute::max(depth, 1e-6f), 1.f);
                 $float distM = length(viewPos.xyz() / luisa::compute::max(abs(viewPos.w), 1e-6f));
                 $float zNorm = saturate(sqrt(saturate(distM / luisa::compute::max(params.AerialMaxDistM, 1.f))));
-                $float4 ap = aerialVol.sample(make_float3(uv.x, uv.y, zNorm), SamplerFilter::LINEAR_POINT, SamplerAddress::EDGE);
+                $float zUv = (zNorm * 31.f + 0.5f) / 32.f;
+                $float4 ap = aerialVol.sample(make_float3(uv.x, uv.y, zUv), SamplerFilter::LINEAR_POINT, SamplerAddress::EDGE);
                 result = lit * ap.w + ap.xyz();
             };
 

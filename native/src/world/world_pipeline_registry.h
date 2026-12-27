@@ -13,6 +13,7 @@ struct WorldPipelineDescriptor {
     std::string_view Id;
     luciora_gpu_extraction_profile Profile;
     radray::unique_ptr<WorldPipeline> (*Create)();
+    bool RequiresBindless{false};
 };
 
 [[nodiscard]] std::span<const WorldPipelineDescriptor> ListWorldPipelines() noexcept;

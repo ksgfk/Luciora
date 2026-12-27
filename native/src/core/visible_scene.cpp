@@ -40,11 +40,8 @@ bool Valid(const luciora_terrain_layer_desc& layer) noexcept {
     const bool sizeOk =
         packed ? (layer.byte_size >= uint64_t(layer.face_count) * 32)
                : slim ? (layer.byte_size == uint64_t(layer.face_count) * 80 && layer.baked_texel_offset == 0)
-                      : (layer.face_count <= kTitanMaxFacesPerLayer &&
-                         layer.byte_size % 16 == 0 &&
-                         layer.baked_texel_offset == layer.face_texel_offset + layer.face_count * 3u &&
-                         layer.byte_size >= TitanMinLayerBytes(layer.face_count) &&
-                         layer.byte_size <= TitanMaxLayerBytes(layer.layer, layer.face_count));
+                      : (layer.baked_texel_offset == layer.face_texel_offset + layer.face_count * 3u &&
+                         ValidTitanLayerSize(layer));
     return cursor == layer.face_count && layer.byte_offset % 16 == 0 && layer.face_texel_offset == layer.byte_offset / 16 &&
            sizeOk;
 }

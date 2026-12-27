@@ -291,8 +291,47 @@ int luciora::TestVisibleScene() {
         CHECK(decodedDictIdx == 1u);
         CHECK((decodedBaseColor & 255u) == 255u && ((decodedBaseColor >> 8u) & 255u) == 128u &&
               ((decodedBaseColor >> 16u) & 255u) == 64u && ((decodedBaseColor >> 24u) & 255u) == 255u);
-        // ColdShadingStream slot 0 holds lightmap words (aw=0x12345678, bx=0x9ABCDEF0)
+        // ColdShadingStream slot 0 holds lightmap words (aw=0x12345678, bx=0x9ABCDEF0) and cardinal shade in cold.x[24..31]
         CHECK(getU32(titanDst, 64u + 8u) == 0x12345678u && getU32(titanDst, 64u + 12u) == 0x9ABCDEF0u);
+        // Verify smooth AO + cardinal shade ratio packing/recovery (ao=(255,191,255,191), shade=0.5 -> az=(127,95,127,95)).
+        {
+            std::vector<uint8_t> shadeSrc(32u + 128u, 0u);
+            const uint32_t g = packGrid(0);
+            const uint32_t white = 0xFFFFFFFFu;
+            const uint32_t az = 0x5F7F5F7Fu;
+            const uint32_t bw = 0xBFFFBF00u | 0xFFu;
+            const uint32_t bz = (3u << 16u) | 42u;
+            std::memcpy(shadeSrc.data() + 0u, &g, 4u);
+            std::memcpy(shadeSrc.data() + 4u, &white, 4u);
+            std::memcpy(shadeSrc.data() + 8u, &az, 4u);
+            std::memcpy(shadeSrc.data() + 24u, &bz, 4u);
+            std::memcpy(shadeSrc.data() + 28u, &bw, 4u);
+            for (uint32_t c = 0u; c < 4u; ++c) {
+                const size_t base = 32u + c * 32u;
+                for (uint32_t k = 0u; k < 5u; ++k) {
+                    const float val = topQuad[c][k];
+                    std::memcpy(shadeSrc.data() + base + k * 4u, &val, 4u);
+                }
+            }
+            uint64_t sMax = 0u;
+            CHECK(MeasureTerrainLayer(LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, LUCIORA_SOLID, shadeSrc.size(), 1u, sMax));
+            std::vector<uint8_t> sDst(sMax, 0u);
+            luciora_gpu_pack_terrain_result sRes{};
+            CHECK(PackTerrainLayer(LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, LUCIORA_SOLID, LUCIORA_GPU_PACK_NONE,
+                                   shadeSrc.data(), shadeSrc.size(), 1u, sDst.data(), sDst.size(), sRes));
+            const uint32_t coldX = getU32(sDst, 32u);
+            const uint32_t coldY = getU32(sDst, 36u);
+            CHECK((coldX & 0xFFFFu) == 42u);
+            CHECK(((coldX >> 16u) & 0xFFu) == 3u);
+            const uint32_t shadeByte = (coldX >> 24u) & 0xFFu;
+            CHECK(shadeByte == 127u);
+            CHECK(coldY == bw);
+            for (uint32_t c = 0u; c < 4u; ++c) {
+                const float orig = static_cast<float>((az >> (8u * c)) & 255u) / 255.f;
+                const float rec = (static_cast<float>((coldY >> (8u * c)) & 255u) / 255.f) * (static_cast<float>(shadeByte) / 255.f);
+                CHECK(std::abs(orig - rec) <= (1.0f / 255.0f) + 1e-4f);
+            }
+        }
         // UVTintDict entry 1 preserves bit-exact 8192^2 UVs
         const size_t dict1Off = 96u + 48u;
         CHECK(getF32(titanDst, dict1Off + 0u) == u0 && getF32(titanDst, dict1Off + 4u) == v0);
@@ -352,12 +391,48 @@ int luciora::TestVisibleScene() {
             std::copy_n(manyRes.buckets, LUCIORA_BUCKET_COUNT, tl.buckets);
             uint32_t titanId[] = {6u};
             CHECK(scene.Apply(5u, view, {}, {&titanSec, 1}, titanId));
-            // Bad baked_texel_offset and undersized byte_size must be rejected.
+            // Bad baked_texel_offset, undersized byte_size, and non-multiple-of-48 dictBytes must be rejected.
             tl.baked_texel_offset = 0u;
             CHECK(!scene.Apply(6u, view, {}, {&titanSec, 1}, titanId));
             tl.baked_texel_offset = 1u + 65u * 3u;
             tl.byte_size = TitanMinLayerBytes(65u) - 16u;
             CHECK(!scene.Apply(7u, view, {}, {&titanSec, 1}, titanId));
+            tl.byte_size = manyRes.packed_bytes + 16u;
+            CHECK(!scene.Apply(8u, view, {}, {&titanSec, 1}, titanId));
+        }
+
+        // Verify homogeneous clip-space barycentric reconstruction across camera plane (clip.w <= 0).
+        {
+            struct Vec3 {
+                float x, y, z;
+            };
+            auto cross3 = [](Vec3 a, Vec3 b) -> Vec3 {
+                return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+            };
+            auto dot3 = [](Vec3 a, Vec3 b) -> float { return a.x * b.x + a.y * b.y + a.z * b.z; };
+            const Vec3 c0{-0.5f, 0.25f, -0.25f};
+            const Vec3 c1{0.5f, 0.25f, -0.25f};
+            const Vec3 c2{0.5f, 0.25f, 0.75f};
+            const Vec3 c3{-0.5f, 0.25f, 0.75f};
+            const Vec3 p{0.0f, 0.5f, 1.0f};
+            const Vec3 eDiag = cross3(c0, c2);
+            const bool useTri1 = (dot3(eDiag, p) * dot3(eDiag, c3)) > 0.0f;
+            CHECK(useTri1);
+            const Vec3 t0 = c0;
+            const Vec3 t1 = useTri1 ? c3 : c1;
+            const Vec3 t2 = c2;
+            const Vec3 e0 = cross3(t1, t2);
+            const Vec3 e1 = cross3(t2, t0);
+            const Vec3 e2 = cross3(t0, t1);
+            const float u0 = dot3(e0, p);
+            const float u1 = dot3(e1, p);
+            const float u2 = dot3(e2, p);
+            const float invS = 1.0f / (u0 + u1 + u2);
+            const float l0 = u0 * invS;
+            const float l1 = u1 * invS;
+            const float l2 = u2 * invS;
+            const float vCoord = l0 * 0.0f + l1 * 1.0f + l2 * 1.0f;
+            CHECK(std::abs(vCoord - 0.75f) < 1e-5f);
         }
 
         // Translucent TITAN_CLUSTER_SOA preserves 0..N-1 order.

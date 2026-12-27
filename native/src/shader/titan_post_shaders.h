@@ -56,7 +56,7 @@ using TitanHistogramSignature = compiler::LuisaComputeSignature<
 
 using TitanAdaptExposureSignature = compiler::LuisaComputeSignature<
     TitanAdaptExposureParams,
-    compiler::LuisaRWBufferTag<uint32_t>,
+    compiler::LuisaBufferTag<uint32_t>,
     compiler::LuisaRWBufferTag<float>>;
 
 using TitanBloomSignature = compiler::LuisaComputeSignature<

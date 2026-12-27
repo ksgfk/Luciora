@@ -304,7 +304,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         }
         ExtractionProfile locked = renderer.tryLockWorldRenderer(requested);
         if (locked == null) {
-            LoggerFactory.getLogger("luciora").warn("Unknown world pipeline '{}'; falling back to {}", requested, LucioraConfig.DEFAULT_WORLD_PIPELINE);
+            LoggerFactory.getLogger("luciora").warn("World pipeline '{}' is unknown or unsupported on this device; falling back to {}", requested, LucioraConfig.DEFAULT_WORLD_PIPELINE);
             locked = renderer.lockWorldRenderer(LucioraConfig.DEFAULT_WORLD_PIPELINE);
         }
         this.extractionProfile = locked;

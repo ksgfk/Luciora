@@ -186,6 +186,7 @@ void WorldRenderer::RequireQuads(uint32_t count) noexcept { _maxQuads = std::max
 radray::RDGBufferHandle WorldRenderer::Indices() const noexcept { return _indices; }
 bool WorldRenderer::BindlessEnabled() const noexcept { return _bindless; }
 bool WorldRenderer::RgssEnabled() const noexcept { return _rgss; }
+bool WorldRenderer::WireframeEnabled() const noexcept { return _wireframe; }
 radray::RDGBufferHandle WorldRenderer::BindlessSlotTable() const noexcept { return _bindlessSlotTable; }
 radray::RDGBufferHandle WorldRenderer::BindlessBufferMeta() const noexcept { return _bindlessBufferMeta; }
 uint32_t WorldRenderer::TerrainPageCount() const noexcept { return _terrainPageCount; }
@@ -493,14 +494,17 @@ void ManagedTerrain::MakeVertexInput(
 void ManagedTerrain::MakeClusterVertexInput(
     radray::vector<radray::gpu::VertexBufferLayout>& layouts,
     radray::vector<radray::gpu::VertexAttribute>& attributes,
-    bool includeClusterId) {
+    ClusterVertexInputMode mode) {
     using radray::gpu::VertexFormat;
     using radray::gpu::VertexStepMode;
     constexpr uint32_t kSlot = 0u;
     layouts.push_back({kSlot, sizeof(shaders::TitanClusterInstanceData), VertexStepMode::Instance});
     attributes.push_back({kSlot, 0u, "ATTR", 0u, VertexFormat::SINT32X3, 0u});
-    if (includeClusterId) {
+    if (mode == ClusterVertexInputMode::VisBuffer) {
         attributes.push_back({kSlot, 12u, "ATTR", 1u, VertexFormat::UINT32, 1u});
+        attributes.push_back({kSlot, 16u, "ATTR", 2u, VertexFormat::UINT32X4, 2u});
+    } else if (mode == ClusterVertexInputMode::Forward) {
+        attributes.push_back({kSlot, 32u, "ATTR", 1u, VertexFormat::FLOAT32, 1u});
         attributes.push_back({kSlot, 16u, "ATTR", 2u, VertexFormat::UINT32X4, 2u});
     } else {
         attributes.push_back({kSlot, 16u, "ATTR", 1u, VertexFormat::UINT32X4, 1u});
@@ -787,10 +791,14 @@ bool ManagedTerrain::Upload(radray::RDGBuilder& graph) {
     if (_uploaded) return true;
     _uploaded = true;
     if (_world->_bindless && !_world->UploadBindless(graph)) return false;
+    if (_titan && !_world->_bindless) {
+        RADRAY_ERR_LOG("TITAN_CLUSTER_SOA terrain requires DescriptorIndexing (bindless)");
+        return false;
+    }
     const uint32_t globalCount = _world->_bindless ? 1u : std::max<uint32_t>(1u, static_cast<uint32_t>(_batches.size()));
     const bool depthOnly = _depth || (_targets && _targets->Formats.empty());
     if (depthOnly) {
-        if (_titan && _world->_bindless) {
+        if (_titan) {
             auto program = _world->_luisa->Acquire(shaders::TitanDepthShaderDesc());
             if (!program) return false;
             _program = program.Object();
@@ -807,19 +815,18 @@ bool ManagedTerrain::Upload(radray::RDGBuilder& graph) {
     } else {
         const bool hdr = _targets && _targets->Formats.size() == 2u;
         const uint32_t filterMode = EncodeAtlasFilterMode(_atlas.Binding);
-        if (_titan && _world->_bindless && _translucent) {
+        if (_titan && _translucent) {
             auto program = _world->_luisa->Acquire(
                 hdr ? shaders::TitanTranslucentShaderDesc(filterMode)
                     : shaders::TitanTranslucentLdrShaderDesc(filterMode));
             if (!program) return false;
             _program = program.Object();
-        } else if (_titan && _world->_bindless && !hdr) {
-            auto program = _world->_luisa->Acquire(shaders::TitanLdrForwardShaderDesc(filterMode));
+        } else if (_titan) {
+            auto program = _world->_luisa->Acquire(
+                hdr ? shaders::TitanHdrForwardShaderDesc(_cutout, filterMode)
+                    : shaders::TitanLdrForwardShaderDesc(_cutout, filterMode));
             if (!program) return false;
             _program = program.Object();
-        } else if (_titan && _world->_bindless) {
-            // Solid/Cutout TITAN_CLUSTER_SOA layers render through TitanWorldPipeline's VisBuffer pass.
-            _program = nullptr;
         } else if (_world->_bindless) {
             const auto desc = SelectTerrainBindlessForwardDesc(_slim, _translucent, _cutout, hdr, filterMode);
             auto program = _world->_luisa->Acquire(desc);
@@ -972,6 +979,7 @@ bool ManagedTerrain::IsTitan() const noexcept { return _titan; }
 bool ManagedTerrain::IsCutout() const noexcept { return _cutout; }
 bool ManagedTerrain::IsExtendedColor() const noexcept { return _vertexParams.ExtendedColor != 0u; }
 uint32_t ManagedTerrain::AtlasFilterMode() const noexcept { return EncodeAtlasFilterMode(_atlas.Binding); }
+luciora_gpu_texture_sampling ManagedTerrain::AtlasSampling() const noexcept { return ClampedAtlasSampling(_atlas); }
 const ManagedTerrain::Image& ManagedTerrain::AtlasImage() const noexcept { return _atlas; }
 const ManagedTerrain::Image& ManagedTerrain::LightImage() const noexcept { return _light; }
 std::span<const shaders::TitanClusterInstanceData> ManagedTerrain::TitanClusters() const noexcept { return _titanClusters; }
@@ -1058,8 +1066,13 @@ bool ManagedTerrain::PrepareInto(
         .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
     key.DepthStencil->DepthTestEnable = true;
     key.DepthStencil->DepthWriteEnable = true;
+    if (_titan && !_world->_bindless) {
+        RADRAY_ERR_LOG("TITAN_CLUSTER_SOA terrain requires DescriptorIndexing (bindless)");
+        return false;
+    }
     if (_titan && !_translucent) {
-        MakeClusterVertexInput(key.VertexLayouts, key.VertexAttributes, false);
+        MakeClusterVertexInput(key.VertexLayouts, key.VertexAttributes,
+                               depthOnly ? ClusterVertexInputMode::Depth : ClusterVertexInputMode::Forward);
     } else {
         MakeVertexInput(depthOnly, key.VertexLayouts, key.VertexAttributes);
     }
@@ -1174,44 +1187,6 @@ bool ManagedTerrain::PrepareInto(
     const LuisaTextureInput cloudsInput{.Texture = bgHandle(1), .MaxAnisotropy = 1u, .ExplicitReadView = bgViews[1]};
     const LuisaTextureInput cloudsDepthInput{.Texture = bgHandle(2), .MaxAnisotropy = 1u, .ExplicitReadView = bgViews[2]};
     const LuisaTextureInput waterInput{.Texture = bgHandle(3), .MaxAnisotropy = 1u, .ExplicitReadView = bgViews[3]};
-
-    if (_titan && _world->_bindless) {
-        LuisaRasterProgram<shaders::TitanTranslucentSignature> program{_program};
-        if (!program) return false;
-        auto* pso = program.Graphics(key);
-        if (!pso) {
-            RADRAY_ERR_LOG("Titan forward/translucent PSO rejected");
-            return false;
-        }
-        auto* heapSet = _world->PrepareBindlessHeap(ctx, program.Object()->BindlessBufferLayout());
-        if (!heapSet) return false;
-        shaders::TitanTranslucentVertexParams vp{};
-        std::copy_n(_vertexParams.Projection, 16, vp.Projection);
-        std::copy_n(_vertexParams.Rotation, 16, vp.Rotation);
-        std::copy_n(_vertexParams.Camera, 3, vp.Camera);
-        vp.ExtendedColor = _vertexParams.ExtendedColor;
-        std::copy_n(_vertexParams.Fraction, 3, vp.Fraction);
-        shaders::TitanTranslucentPixelParams pp{};
-        std::copy_n(_pixelParams.Color, 4, pp.FogColor);
-        std::copy_n(_pixelParams.Fog, 4, pp.FogDistances);
-        std::copy_n(_pixelParams.Pixel, 2, pp.PixelSize);
-        pp.Cutoff = _pixelParams.Cutoff;
-        pp.UseRgss = _pixelParams.UseRgss;
-        const LuisaBindlessInput pagesInput{
-            .SlotTable = _world->_bindlessSlotTable,
-            .BufferMetadata = _world->_bindlessBufferMeta,
-            .SlotCount = _world->_terrainPageCount,
-            .BufferHeapSet = heapSet};
-        LuisaPreparedBinding prepared{};
-        const auto args = BindLuisaArgs(program, vp, pagesInput, lightInput, pp, atlasInput);
-        if (!PrepareLuisaBinding(ctx, args, _globals, 0u, prepared)) return false;
-        const bool ok = PrepareCustom(
-            ctx, pso, prepared.Group1, prepared.PushBytes > 0u, {0u, 0u, 0u, 0u},
-            [&](size_t, radray::RDGBufferHandle) noexcept { return prepared.Group0; },
-            out);
-        out.BindlessBufferSet = prepared.Group2;
-        return ok;
-    }
 
     if (_world->_bindless) {
         LuisaRasterProgram<shaders::TerrainBindlessForwardSignature> program{_program};

@@ -273,10 +273,9 @@ bool SceneSink::DecodeLayer(ResourceCache& resources, const luciora_terrain_laye
         (packed && layer.byte_size > headers && (layer.byte_size - headers) % 128 == 0 &&
          (layer.byte_size - headers) / 128 <= faces && layer.baked_texel_offset == (layer.byte_offset + headers) / 16) ||
         (slim && layer.byte_size == faces * 80 && layer.baked_texel_offset == 0) ||
-        (titan && faces <= kTitanMaxFacesPerLayer && layer.byte_size % 16 == 0 &&
+        (titan &&
          layer.baked_texel_offset == (layer.byte_offset + faces * (kTitanHotQuadBytes + kTitanColdQuadBytes)) / 16 &&
-         layer.byte_size >= TitanMinLayerBytes(layer.face_count) &&
-         layer.byte_size <= TitanMaxLayerBytes(layer.layer, layer.face_count));
+         ValidTitanLayerSize(layer));
     if (!faces || layer.reserved || !resources.Slice(vertex) || !validLayout ||
         layer.byte_offset % 16 || layer.face_texel_offset != layer.byte_offset / 16) return false;
 

@@ -61,6 +61,7 @@ private:
 
     LuisaRasterProgram<shaders::WorldCanvasSignature> _canvasProgram;
     LuisaRasterProgram<shaders::TitanVisBufferSolidSignature> _visSolidProgram;
+    LuisaComputeProgram<shaders::TitanResolve0ASignature> _resolve0AProgram;
     LuisaComputeProgram<shaders::TitanTileClassifySignature> _tileClassifyProgram;
     LuisaComputeProgram<shaders::TitanDeferredLightingSignature> _deferredLightingProgram;
 };

@@ -67,10 +67,9 @@ def check_terrain(sample, managed, layered=True):
         for field in ('Indices', 'Records') + (('GpuNs',) if layered else ()):
             if not sample.get(layer + field + 'Mean', 0) > 0:
                 raise ValueError(f'Missing terrain {layer} {field}')
-    if layered:
-        parts = sum(sample[name + 'GpuNsMean'] for name in ('solid', 'cutout', 'translucent', 'otherWorld'))
-        if not math.isclose(parts, sample['worldGpuNsMean']) or sample['otherWorldGpuNsMean'] < 0:
-            raise ValueError('Inconsistent world GPU timings')
+    parts = sum(sample[name + 'GpuNsMean'] for name in ('solid', 'cutout', 'translucent', 'otherWorld'))
+    if not sample.get('worldGpuNsMean', 0) > 0 or not math.isclose(parts, sample['worldGpuNsMean']) or sample['otherWorldGpuNsMean'] < 0:
+        raise ValueError('Inconsistent world GPU timings')
     if managed and not math.isclose(sample['solidRecordsMean'] + sample['cutoutRecordsMean'] + sample.get('translucentRecordsMean', 0), sample['terrainRecordsMean']):
         raise ValueError('Managed terrain subdraw count mismatch')
 
@@ -190,7 +189,7 @@ def measure(args, spec, preset, run, source, mode):
             if not 0 < sample['translucentMdiMean'] <= sample['translucentRecordsMean'] or not sample['translucentIndicesMean']:
                 raise RuntimeError(f'Incomplete {window} translucent terrain coverage in {session}')
         if backend and source == 'sodium':
-            check_terrain(sample, False, layered=pipeline != 'titan')
+            check_terrain(sample, False, layered=True)
             print(f"{window}  " + "  ".join(
                 f"{layer} {sample[layer + 'GpuNsMean']/1000:.1f} us "
                 f"{sample[layer + 'IndicesMean']:.0f} indices / {sample[layer + 'RecordsMean']:.1f} subdraws"

@@ -144,6 +144,7 @@ void EncodeTitanHotAndColdQuad(const uint8_t* face,
                                std::array<uint16_t, 3>& outMaxQ) noexcept {
     const uint32_t ax = ReadU32(face + 0u);
     const uint32_t ay = ReadU32(face + 4u);
+    const uint32_t az = ReadU32(face + 8u);
     const uint32_t aw = ReadU32(face + 12u);
     const uint32_t bx = ReadU32(face + 16u);
     const uint32_t bz = ReadU32(face + 24u);
@@ -153,12 +154,26 @@ void EncodeTitanHotAndColdQuad(const uint8_t* face,
     const float gy = (static_cast<float>((ax >> 8u) & 255u) - 7.0f) / 15.0f;
     const float gz = (static_cast<float>((ax >> 16u) & 255u) - 7.0f) / 15.0f;
 
-    // Strip vanilla cardinal lighting (a.z) so Titan shades purely from physical lights and AO.
+    // Strip vanilla cardinal lighting (a.z) from hot baseColor so Titan shades physically,
+    // while storing the exact per-quad cardinal shade ratio in cold.x[24..31] for lossless 0B LDR fallback.
     const uint32_t baseA = extendedColor ? (ay & 255u) : 255u;
     const uint32_t baseR = (ay >> 8u) & 255u;
     const uint32_t baseG = (ay >> 16u) & 255u;
     const uint32_t baseB = (ay >> 24u) & 255u;
     const uint32_t baseColorRgba8 = baseR | (baseG << 8u) | (baseB << 16u) | (baseA << 24u);
+
+    uint32_t sumAz = 0u;
+    uint32_t sumBw = 0u;
+    for (uint32_t c = 0u; c < 4u; ++c) {
+        sumAz += (az >> (8u * c)) & 255u;
+        sumBw += (bw >> (8u * c)) & 255u;
+    }
+    const uint32_t coldAo = (sumBw == 0u && sumAz != 0u) ? az : bw;
+    const uint32_t shadeByte =
+        sumBw > 0u
+            ? std::min<uint32_t>(255u, static_cast<uint32_t>(std::lround(static_cast<double>(sumAz) * 255.0 / static_cast<double>(sumBw))))
+            : 255u;
+    const uint32_t coldMeta = (bz & 0x00FFFFFFu) | (shadeByte << 24u);
 
     const std::array<uint16_t, 4> meta16{
         static_cast<uint16_t>(bakedIndex & 0xFFFFu),
@@ -185,8 +200,8 @@ void EncodeTitanHotAndColdQuad(const uint8_t* face,
         WriteU32(outCorner + 4u, static_cast<uint32_t>(qz) | (static_cast<uint32_t>(meta16[corner]) << 16u));
     }
 
-    WriteU32(coldDst + 0u, bz);
-    WriteU32(coldDst + 4u, bw);
+    WriteU32(coldDst + 0u, coldMeta);
+    WriteU32(coldDst + 4u, coldAo);
     WriteU32(coldDst + 8u, aw);
     WriteU32(coldDst + 12u, bx);
 }

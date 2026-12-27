@@ -162,6 +162,10 @@ class BenchmarkTest(unittest.TestCase):
             check_terrain(titan, True)
         with self.assertRaises(ValueError):
             check_terrain(dict(titan, cutoutRecordsMean=0), True, layered=False)
+        with self.assertRaises(ValueError):
+            check_terrain(dict(titan, solidGpuNsMean=100, otherWorldGpuNsMean=-50, worldGpuNsMean=50), True, layered=False)
+        with self.assertRaises(ValueError):
+            check_terrain(dict(titan, worldGpuNsMean=0, otherWorldGpuNsMean=0), True, layered=False)
 
     def test_mount_uses_original_and_unlinks_on_failure(self):
         with tempfile.TemporaryDirectory() as directory:

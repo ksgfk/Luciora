@@ -225,7 +225,7 @@ bool CompileAdaptExposure(const compiler::LuisaTargetConfig& target, compiler::L
         }
 
         $if(bin == 0u) {
-            $float avgLog = select(0.f, weightedSums[0u] / cast<float>(validWeights[0u]), validWeights[0u] > 0u);
+            $float avgLog = select(params.MinLogLum, weightedSums[0u] / cast<float>(validWeights[0u]), validWeights[0u] > 0u);
             $float targetEv = clamp(-avgLog + log2(0.18f) + params.ManualExposureEv, params.MinEv, params.MaxEv);
             $bool autoMode = (params.Flags & 1u) != 0u;
             $bool resetHist = (params.Flags & 2u) != 0u;
@@ -282,15 +282,20 @@ bool CompileBloomDownsample(const compiler::LuisaTargetConfig& target, compiler:
 
             $float3 res = make_float3(0.f);
             $if(params.UseKarisAverage != 0u) {
-                auto karisGroup = [](const Float3& gSum) {
-                    $float lum = Luma709(gSum * 0.25f);
-                    return gSum * (0.25f / (1.f + lum));
-                };
-                res = karisGroup(j + k + l + m) * 0.5f +
-                      karisGroup(a + b + d + e) * 0.125f +
-                      karisGroup(b + c + e + f) * 0.125f +
-                      karisGroup(d + e + g + h) * 0.125f +
-                      karisGroup(e + f + h + i) * 0.125f;
+                // Normalized partial Karis average (Jimenez SIGGRAPH 2014): suppresses single-pixel fireflies
+                // while preserving true HDR energy instead of clamping highlights below 1.0.
+                $float3 g0 = (j + k + l + m) * 0.25f;
+                $float3 g1 = (a + b + d + e) * 0.25f;
+                $float3 g2 = (b + c + e + f) * 0.25f;
+                $float3 g3 = (d + e + g + h) * 0.25f;
+                $float3 g4 = (e + f + h + i) * 0.25f;
+                $float w0 = 0.5f / (1.f + Luma709(g0));
+                $float w1 = 0.125f / (1.f + Luma709(g1));
+                $float w2 = 0.125f / (1.f + Luma709(g2));
+                $float w3 = 0.125f / (1.f + Luma709(g3));
+                $float w4 = 0.125f / (1.f + Luma709(g4));
+                $float invWeight = 1.f / luisa::compute::max(w0 + w1 + w2 + w3 + w4, 1e-5f);
+                res = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) * invWeight;
             }
             $else {
                 res = e * 0.125f +
@@ -323,7 +328,8 @@ bool CompileBloomUpsample(const compiler::LuisaTargetConfig& target, compiler::L
                            (tap(0.f, -1.f) + tap(-1.f, 0.f) + tap(1.f, 0.f) + tap(0.f, 1.f)) * (2.f / 16.f) +
                            tap(0.f, 0.f) * (4.f / 16.f);
             $float3 hi = highSrc.read(tid).xyz();
-            $float3 sum = hi + tent;
+            // Energy-conserving blend keeps flat regions at unit gain across all mip levels.
+            $float3 sum = lerp(hi, tent, 0.5f);
             dst.write(tid, make_float4(sum.x, sum.y, sum.z, 1.f));
         };
     };
@@ -483,7 +489,7 @@ bool CompileDisplayResolve(const compiler::LuisaTargetConfig& target, compiler::
                     };
                 };
                 $case(12u) {
-                    // exposure_histogram overlaid on bottom-left quarter (Mirror uv.y=0 is bottom).
+                    // exposure_histogram overlaid on bottom-left quarter (Minecraft mainRenderTarget is Y-up: uv.y = 0 is bottom).
                     outRgb = srgbMain;
                     $if((uv.x > 0.04f) & (uv.x < 0.54f) & (uv.y > 0.04f) & (uv.y < 0.32f)) {
                         $float hx = (uv.x - 0.04f) / 0.50f;
@@ -492,7 +498,9 @@ bool CompileDisplayResolve(const compiler::LuisaTargetConfig& target, compiler::
                         $uint binVal = histogram.read(bin);
                         $float totalPixels = cast<float>(luisa::compute::max(screenSz.x * screenSz.y, 1u));
                         $float bar = saturate(cast<float>(binVal) / luisa::compute::max(totalPixels * 0.04f, 1.f));
-                        $float evNorm = saturate((exposureState.read(3u) - params.MinEv) / luisa::compute::max(params.MaxEv - params.MinEv, 1e-4f));
+                        // Map adapted exposure's mid-grey log2 luminance onto the same [-8, +12] histogram axis.
+                        $float adaptedLogLum = -exposureState.read(3u) + log2(0.18f);
+                        $float evNorm = saturate((adaptedLogLum - (-8.f)) * (1.f / 20.f));
                         $bool isEvLine = abs(hx - evNorm) < 0.006f;
                         $float3 bg = srgbMain * 0.2f + make_float3(0.03f, 0.04f, 0.05f);
                         $float3 fg = select(make_float3(0.25f, 0.78f, 0.45f), make_float3(0.95f, 0.85f, 0.2f), isEvLine);

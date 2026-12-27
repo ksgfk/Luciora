@@ -355,6 +355,10 @@ bool Renderer::LockWorldRenderer(std::string_view id, luciora_gpu_extraction_pro
         RADRAY_ERR_LOG("Unknown world renderer '{}'", id);
         return false;
     }
+    if (desc->RequiresBindless && !_device.GetDevice().GetCapabilities().Features.DescriptorIndexing) {
+        RADRAY_WARN_LOG("World renderer '{}' requires DescriptorIndexing, which is unavailable on this device", id);
+        return false;
+    }
     auto created = desc->Create();
     if (!created) {
         RADRAY_ERR_LOG("Failed creating world renderer '{}'", id);
