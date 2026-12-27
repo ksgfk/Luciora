@@ -60,8 +60,12 @@ std::pair<radray::gpu::BindingKind, radray::gpu::BindingRegisterClass> MapBindin
         case compiler::LuisaBindingRole::StructuredBuffer: return {BindingKind::StructuredBuffer, BindingRegisterClass::SRV};
         case compiler::LuisaBindingRole::RWRawBuffer: return {BindingKind::RWRawBuffer, BindingRegisterClass::UAV};
         case compiler::LuisaBindingRole::RWStructuredBuffer: return {BindingKind::RWStructuredBuffer, BindingRegisterClass::UAV};
-        case compiler::LuisaBindingRole::Texture2D: return {BindingKind::Texture, BindingRegisterClass::SRV};
-        case compiler::LuisaBindingRole::RWTexture2D: return {BindingKind::RWTexture, BindingRegisterClass::UAV};
+        case compiler::LuisaBindingRole::Texture2D:
+        case compiler::LuisaBindingRole::Texture3D:
+            return {BindingKind::Texture, BindingRegisterClass::SRV};
+        case compiler::LuisaBindingRole::RWTexture2D:
+        case compiler::LuisaBindingRole::RWTexture3D:
+            return {BindingKind::RWTexture, BindingRegisterClass::UAV};
     }
     return {BindingKind::RawBuffer, BindingRegisterClass::SRV};
 }

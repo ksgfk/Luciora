@@ -158,6 +158,22 @@ void ImmediateDraw::ReuseBindings(std::span<ImmediateDraw*, 64> table) noexcept 
 
 const InstanceBatch* ImmediateDraw::Instances() const noexcept { return _batch; }
 
+bool ImmediateDraw::FindTextureRoute(uint32_t route, TextureRouteInfo& out) const noexcept {
+    out = {};
+    if (route == UINT32_MAX || !_bindingBytes) return false;
+    for (size_t i = 0; i < _resources.size(); ++i) {
+        const auto& r = _resources[i];
+        if (r.Kind != 5 || !r.Texture) continue;
+        const auto b = ReadBinding(_bindingBytes, i);
+        const uint32_t candidate = (uint32_t(b.Routing) << 16u) | b.Slot;
+        if (candidate == route) {
+            out = {r.Texture, b.Sampling, b.Format};
+            return true;
+        }
+    }
+    return false;
+}
+
 void ImmediateDraw::MeasureInstances(luciora_gpu_frame_metrics& metrics) const noexcept {
     if (_meshPage) {
         auto& quads = _particle ? metrics.particle_quads : metrics.rigid_quads;

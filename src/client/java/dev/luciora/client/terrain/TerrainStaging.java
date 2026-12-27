@@ -6,7 +6,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
-import java.util.function.Consumer;
+import java.util.function.ToLongFunction;
 
 /**
  * One epoch owns the slabs. A reservation pins its bytes from the start of copying through tape recording.
@@ -112,7 +112,7 @@ final class TerrainStaging implements AutoCloseable {
         }
     }
 
-    Slice stagePacked(long vertexBytes, ByteBuffer indices, Consumer<MemorySegment> packVertices) {
+    Slice stagePacked(long vertexBytes, ByteBuffer indices, ToLongFunction<MemorySegment> packVertices) {
         var listener = LucioraTelemetry.listener();
         long start = listener == null ? 0 : System.nanoTime();
         long vertexStride = vertexBytes <= 0 ? 0 : (vertexBytes + 15L) & ~15L;
@@ -126,8 +126,11 @@ final class TerrainStaging implements AutoCloseable {
             var indexData = slice.view(indices, slice.offset + vertexStride);
             long reserved = listener == null ? 0 : System.nanoTime();
             if (vertexData != null) {
-                packVertices.accept(vertexData);
-                slice.vertices = vertexData.asByteBuffer();
+                long written = packVertices.applyAsLong(vertexData);
+                if (written < 0 || written > vertexBytes) {
+                    throw new IllegalStateException("Packed terrain bytes out of range: " + written);
+                }
+                slice.vertices = vertexData.asSlice(0, written).asByteBuffer();
             }
             if (indexData != null) {
                 slice.indices = indexData.copyFrom(MemorySegment.ofBuffer(indices)).asByteBuffer();

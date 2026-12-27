@@ -56,7 +56,7 @@ public final class ProbeStats {
     static String verifyRetired() {
         String counts = "terrain=" + terrainCalls + " depth=" + depthCalls + " rigid=" + rigid + " particles=" + particles + " translucentMdi=" + translucentCalls + " translucentRecords=" + translucentRecords;
         if (Boolean.getBoolean("luciora.world.managed") && System.getProperty("luciora.harness.conflict") == null) {
-            boolean ordered = !SceneProbe.SODIUM && !Boolean.getBoolean("luciora.harness.oit") && contract().contains(" L3 ");
+            boolean ordered = !SceneProbe.SODIUM && !Boolean.getBoolean("luciora.harness.oit") && contract().contains(" L3 ") && !contract().contains("pipeline=luciora:passthrough");
             if (ordered != (translucentCalls > 0) || ordered != (translucentRecords > 0)) {
                 throw new IllegalStateException("Unexpected ordered terrain coverage " + counts);
             }

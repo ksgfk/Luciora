@@ -184,6 +184,14 @@ bool WorldRenderer::Complete() const noexcept {
 
 void WorldRenderer::RequireQuads(uint32_t count) noexcept { _maxQuads = std::max(_maxQuads, count); }
 radray::RDGBufferHandle WorldRenderer::Indices() const noexcept { return _indices; }
+bool WorldRenderer::BindlessEnabled() const noexcept { return _bindless; }
+bool WorldRenderer::RgssEnabled() const noexcept { return _rgss; }
+radray::RDGBufferHandle WorldRenderer::BindlessSlotTable() const noexcept { return _bindlessSlotTable; }
+radray::RDGBufferHandle WorldRenderer::BindlessBufferMeta() const noexcept { return _bindlessBufferMeta; }
+uint32_t WorldRenderer::TerrainPageCount() const noexcept { return _terrainPageCount; }
+std::span<const radray::RDGBufferHandle> WorldRenderer::TerrainPageHandles() const noexcept {
+    return _terrainPageHandles.first(_terrainPageCount);
+}
 
 bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, VisibleScene& scene, luciora_gpu_renderer* owner, LuisaShaderRuntime& luisa) {
     RADRAY_PROFILE_SCOPE_N("Luciora.WorldRenderer.Capture");
@@ -482,6 +490,23 @@ void ManagedTerrain::MakeVertexInput(
     attributes.push_back({kSlot, 16u, "ATTR", 2u, VertexFormat::UINT32X3, 2u});
 }
 
+void ManagedTerrain::MakeClusterVertexInput(
+    radray::vector<radray::gpu::VertexBufferLayout>& layouts,
+    radray::vector<radray::gpu::VertexAttribute>& attributes,
+    bool includeClusterId) {
+    using radray::gpu::VertexFormat;
+    using radray::gpu::VertexStepMode;
+    constexpr uint32_t kSlot = 0u;
+    layouts.push_back({kSlot, sizeof(compiler::TitanClusterInstanceData), VertexStepMode::Instance});
+    attributes.push_back({kSlot, 0u, "ATTR", 0u, VertexFormat::SINT32X3, 0u});
+    if (includeClusterId) {
+        attributes.push_back({kSlot, 12u, "ATTR", 1u, VertexFormat::UINT32, 1u});
+        attributes.push_back({kSlot, 16u, "ATTR", 2u, VertexFormat::UINT32X4, 2u});
+    } else {
+        attributes.push_back({kSlot, 16u, "ATTR", 1u, VertexFormat::UINT32X4, 1u});
+    }
+}
+
 bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& world, uint32_t layer) {
     RADRAY_PROFILE_SCOPE_N("Luciora.WorldRenderer.Pack");
     _world = &world;
@@ -519,9 +544,11 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
         const auto& desc = *item.Layer;
         if (desc.layer != layer) continue;
         const bool isSlim = desc.format == LUCIORA_TERRAIN_VANILLA_SLIM;
+        const bool isTitan = desc.format == LUCIORA_TERRAIN_TITAN_CLUSTER_SOA;
         if (n == 0) {
             _slim = isSlim;
-        } else if (_slim != isSlim) {
+            _titan = isTitan;
+        } else if (_slim != isSlim || _titan != isTitan) {
             return false;
         }
 
@@ -587,9 +614,24 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
         auto& group = _batches[entry.Group];
         sorted[group.First + group.Count++] = entry;
     }
-    const size_t capacity = _translucent ? n : n * LUCIORA_BUCKET_COUNT;
+    const bool titanClustered = _titan && !_translucent;
+    size_t capacity = _translucent ? n : n * LUCIORA_BUCKET_COUNT;
+    if (titanClustered) {
+        size_t clusterCap = 0u;
+        for (const auto& entry : entries.first(n)) {
+            const auto& d = *entry.Item->Layer;
+            for (uint32_t b = 0u; b < LUCIORA_BUCKET_COUNT; ++b) {
+                if (!(entry.Item->Mask & (1u << b))) continue;
+                const uint32_t qCount = d.buckets[b].quad_count;
+                if (qCount) clusterCap += (qCount + 63u) / 64u;
+            }
+        }
+        capacity = clusterCap;
+    }
     auto args = Scratch<TerrainArgument>(memory, capacity);
-    auto headers = Scratch<TerrainHeader>(memory, capacity);
+    auto headers = titanClustered ? std::span<TerrainHeader>{} : Scratch<TerrainHeader>(memory, capacity);
+    auto clusters = titanClustered ? Scratch<compiler::TitanClusterInstanceData>(memory, capacity)
+                                   : std::span<compiler::TitanClusterInstanceData>{};
     uint32_t count = 0;
     for (auto& group : _batches) {
         const auto items = sorted.subspan(group.First, group.Count);
@@ -599,6 +641,50 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
         uint32_t row = group.Start;
         for (const auto& entry : items) {
             auto* item = entry.Item;
+            const auto& desc = *item->Layer;
+            if (titanClustered) {
+                const uint32_t rowStart = count;
+                if (!_ranges.empty()) {
+                    auto& block = _bounds[row / FrustumBlock::kWidth];
+                    const auto lane = row % FrustumBlock::kWidth;
+                    for (unsigned a = 0; a < 3; ++a) {
+                        float origin = float(int64_t(item->Section->origin[a]) - view.camera_block[a]) - view.camera_fraction[a];
+                        block.Min[a][lane] = origin + item->Section->min_xyz[a];
+                        block.Max[a][lane] = origin + item->Section->max_xyz[a];
+                    }
+                }
+                const float vis = VisibleScene::Visibility(item->Section->fade_start_ms, world._now, world._fade);
+                for (uint32_t b = 0u; b < LUCIORA_BUCKET_COUNT; ++b) {
+                    if (!(item->Mask & (1u << b))) continue;
+                    const auto range = desc.buckets[b];
+                    uint32_t offset = 0u;
+                    while (offset < range.quad_count) {
+                        const uint32_t qCount = std::min(64u, range.quad_count - offset);
+                        const uint32_t startQuad = range.start_quad + offset;
+                        args[count] = {qCount * 6u, 1u, 0u, 0u, count};
+                        auto& cl = clusters[count];
+                        std::copy_n(item->Section->origin, 3, cl.Origin);
+                        cl.ClusterIdPlusOne = count + 1u;
+                        cl.HotTexelOffset = desc.face_texel_offset + startQuad * 2u;
+                        cl.ColdTexelOffset = desc.face_texel_offset + desc.face_count * 2u + startQuad;
+                        cl.DictTexelOffset = desc.baked_texel_offset;
+                        cl.PageSlot = entry.PageSlot;
+                        cl.Visibility = vis;
+                        cl.Flags = (qCount & 0xFFFFu) |
+                                   (_cutout ? (1u << 16u) : 0u) |
+                                   (_vertexParams.ExtendedColor ? (1u << 17u) : 0u) |
+                                   ((b & 0x3Fu) << 24u);
+                        ++count;
+                        offset += qCount;
+                    }
+                }
+                if (!_ranges.empty()) {
+                    auto& range = _ranges[row++];
+                    range.First = rowStart;
+                    range.Count = count - rowStart;
+                }
+                continue;
+            }
             std::array<TerrainArgument, LUCIORA_BUCKET_COUNT> temp;
             const auto length = VisibleScene::Emit(*item, count, temp);
             if (count + length > capacity || (_translucent && length != 1)) return false;
@@ -624,9 +710,10 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
         }
         group.Count = count - group.First;
     }
-    _headers = headers.first(count);
+    _headers = titanClustered ? std::span<TerrainHeader>{} : headers.first(count);
+    _titanClusters = titanClustered ? clusters.first(count) : std::span<compiler::TitanClusterInstanceData>{};
     _args = args.first(count);
-    if (!_translucent && count) world._maxQuads = std::max(world._maxQuads, maxQuads);
+    if (!_translucent && count) world._maxQuads = std::max(world._maxQuads, titanClustered ? 64u : maxQuads);
     _planNs = Elapsed(start);
     return true;
 }
@@ -638,6 +725,7 @@ void ManagedTerrain::Cull(std::pmr::memory_resource& memory, const ManagedTerrai
     _vertexParams = source._vertexParams;
     _pixelParams = source._pixelParams;
     _slim = source._slim;
+    _titan = source._titan;
     _depth = true;
     _batches = FrameArray<Batch>(memory, source._batches.size());
     const auto view = DepthView(_world->_view, rotation);
@@ -691,7 +779,7 @@ void ManagedTerrain::Measure(luciora_gpu_frame_metrics& metrics) const {
         if (_translucent) metrics.translucent_calls += _batches.size();
         for (const auto& group : _batches) metrics.terrain_calls += group.Count != 0;
     }
-    metrics.terrain_upload_bytes += _args.size_bytes() + _headers.size_bytes();
+    metrics.terrain_upload_bytes += _args.size_bytes() + _headers.size_bytes() + _titanClusters.size_bytes();
     for (const auto& extra : _extra) extra.Measure(metrics);
 }
 
@@ -702,7 +790,11 @@ bool ManagedTerrain::Upload(radray::RDGBuilder& graph) {
     const uint32_t globalCount = _world->_bindless ? 1u : std::max<uint32_t>(1u, static_cast<uint32_t>(_batches.size()));
     const bool depthOnly = _depth || (_targets && _targets->Formats.empty());
     if (depthOnly) {
-        if (_world->_bindless) {
+        if (_titan && _world->_bindless) {
+            auto program = _world->_luisa->Acquire(compiler::TitanDepthShaderDesc());
+            if (!program) return false;
+            _program = program.Object();
+        } else if (_world->_bindless) {
             auto program = _world->_luisa->Acquire(_slim ? compiler::TerrainSlimBindlessDepthShaderDesc() : compiler::TerrainBindlessDepthShaderDesc());
             if (!program) return false;
             _program = program.Object();
@@ -715,7 +807,20 @@ bool ManagedTerrain::Upload(radray::RDGBuilder& graph) {
     } else {
         const bool hdr = _targets && _targets->Formats.size() == 2u;
         const uint32_t filterMode = EncodeAtlasFilterMode(_atlas.Binding);
-        if (_world->_bindless) {
+        if (_titan && _world->_bindless && _translucent) {
+            auto program = _world->_luisa->Acquire(
+                hdr ? compiler::TitanTranslucentShaderDesc(filterMode)
+                    : compiler::TitanTranslucentLdrShaderDesc(filterMode));
+            if (!program) return false;
+            _program = program.Object();
+        } else if (_titan && _world->_bindless && !hdr) {
+            auto program = _world->_luisa->Acquire(compiler::TitanLdrForwardShaderDesc(filterMode));
+            if (!program) return false;
+            _program = program.Object();
+        } else if (_titan && _world->_bindless) {
+            // Solid/Cutout TITAN_CLUSTER_SOA layers render through TitanWorldPipeline's VisBuffer pass.
+            _program = nullptr;
+        } else if (_world->_bindless) {
             const auto desc = SelectTerrainBindlessForwardDesc(_slim, _translucent, _cutout, hdr, filterMode);
             auto program = _world->_luisa->Acquire(desc);
             if (!program) return false;
@@ -726,13 +831,18 @@ bool ManagedTerrain::Upload(radray::RDGBuilder& graph) {
             if (!program) return false;
             _program = program.Object();
         }
-        _globals = AllocateLuisaGlobalBuffer(graph, *_program, globalCount);
+        if (_program) _globals = AllocateLuisaGlobalBuffer(graph, *_program, globalCount);
     }
     _arguments = graph.CreateDynamicBuffer({.MaxSize = _args.size_bytes(), .Usage = radray::gpu::BufferUse::Indirect},
                                            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_args)));
     if (_depth) return true;
-    _instances = graph.CreateDynamicBuffer({.MaxSize = _headers.size_bytes(), .Usage = radray::gpu::BufferUse::Vertex},
-                                           radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_headers)));
+    if (_titan && !_translucent) {
+        _instances = graph.CreateDynamicBuffer({.MaxSize = _titanClusters.size_bytes(), .Usage = radray::gpu::BufferUse::Vertex},
+                                               radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_titanClusters)));
+    } else {
+        _instances = graph.CreateDynamicBuffer({.MaxSize = _headers.size_bytes(), .Usage = radray::gpu::BufferUse::Vertex},
+                                               radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_headers)));
+    }
     for (auto& batch : _batches) {
         if (!_world->_bindless && batch.Arena) batch.Data = ImportBuffer(*batch.Arena, graph);
         if (batch.IndexArena) batch.Indices = ImportBuffer(*batch.IndexArena, graph);
@@ -858,6 +968,15 @@ bool ManagedTerrain::Depth(radray::RDGBuilder& graph, uint32_t view) {
 }
 
 bool ManagedTerrain::IsTranslucent() const noexcept { return _translucent; }
+bool ManagedTerrain::IsTitan() const noexcept { return _titan; }
+bool ManagedTerrain::IsCutout() const noexcept { return _cutout; }
+bool ManagedTerrain::IsExtendedColor() const noexcept { return _vertexParams.ExtendedColor != 0u; }
+uint32_t ManagedTerrain::AtlasFilterMode() const noexcept { return EncodeAtlasFilterMode(_atlas.Binding); }
+const ManagedTerrain::Image& ManagedTerrain::AtlasImage() const noexcept { return _atlas; }
+const ManagedTerrain::Image& ManagedTerrain::LightImage() const noexcept { return _light; }
+std::span<const compiler::TitanClusterInstanceData> ManagedTerrain::TitanClusters() const noexcept { return _titanClusters; }
+std::span<const TerrainArgument> ManagedTerrain::TitanArgs() const noexcept { return _args; }
+radray::RDGBufferHandle ManagedTerrain::ArgumentsHandle() const noexcept { return _arguments; }
 
 bool ManagedTerrain::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::TextureFormat depth) noexcept {
     return PrepareInto(ctx, *_targets, depth, _prepared);
@@ -939,13 +1058,50 @@ bool ManagedTerrain::PrepareInto(
         .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
     key.DepthStencil->DepthTestEnable = true;
     key.DepthStencil->DepthWriteEnable = true;
-    MakeVertexInput(depthOnly, key.VertexLayouts, key.VertexAttributes);
+    if (_titan && !_translucent) {
+        MakeClusterVertexInput(key.VertexLayouts, key.VertexAttributes, false);
+    } else {
+        MakeVertexInput(depthOnly, key.VertexLayouts, key.VertexAttributes);
+    }
     if (!_depth && targets.Stage) {
         key.TiledLayout = targets.Stage->Layout.get();
         key.TiledStageIndex = targets.Stage->Index;
     }
 
     if (depthOnly) {
+        if (_titan && _world->_bindless) {
+            LuisaRasterProgram<compiler::TitanDepthSignature> program{_program};
+            if (!program) return false;
+            auto* pso = program.Graphics(key);
+            if (!pso) {
+                RADRAY_ERR_LOG("Titan depth PSO rejected");
+                return false;
+            }
+            auto* heapSet = _world->PrepareBindlessHeap(ctx, program.Object()->BindlessBufferLayout());
+            if (!heapSet) return false;
+            compiler::TitanVisBufferParams vp{};
+            std::copy_n(_vertexParams.Projection, 16, vp.Projection);
+            std::copy_n(_vertexParams.Rotation, 16, vp.Rotation);
+            std::copy_n(_vertexParams.Camera, 3, vp.Camera);
+            vp.ExtendedColor = _vertexParams.ExtendedColor;
+            std::copy_n(_vertexParams.Fraction, 3, vp.Fraction);
+            vp.UseRgss = _pixelParams.UseRgss;
+            std::copy_n(_pixelParams.Pixel, 2, vp.PixelSize);
+            vp.Cutoff = _pixelParams.Cutoff;
+            const LuisaBindlessInput pagesInput{
+                .SlotTable = _world->_bindlessSlotTable,
+                .BufferMetadata = _world->_bindlessBufferMeta,
+                .SlotCount = _world->_terrainPageCount,
+                .BufferHeapSet = heapSet};
+            LuisaPreparedBinding prepared{};
+            if (!PrepareLuisaBinding(ctx, BindLuisaArgs(program, vp, pagesInput), _globals, 0u, prepared)) return false;
+            const bool ok = PrepareCustom(
+                ctx, pso, prepared.Group1, prepared.PushBytes > 0u, {0u, 0u, 0u, 0u},
+                [&](size_t, radray::RDGBufferHandle) noexcept { return prepared.Group0; },
+                out);
+            out.BindlessBufferSet = prepared.Group2;
+            return ok;
+        }
         if (_world->_bindless) {
             LuisaRasterProgram<compiler::TerrainBindlessDepthSignature> program{_program};
             if (!program) return false;
@@ -1018,6 +1174,44 @@ bool ManagedTerrain::PrepareInto(
     const LuisaTextureInput cloudsInput{.Texture = bgHandle(1), .MaxAnisotropy = 1u, .ExplicitReadView = bgViews[1]};
     const LuisaTextureInput cloudsDepthInput{.Texture = bgHandle(2), .MaxAnisotropy = 1u, .ExplicitReadView = bgViews[2]};
     const LuisaTextureInput waterInput{.Texture = bgHandle(3), .MaxAnisotropy = 1u, .ExplicitReadView = bgViews[3]};
+
+    if (_titan && _world->_bindless) {
+        LuisaRasterProgram<compiler::TitanTranslucentSignature> program{_program};
+        if (!program) return false;
+        auto* pso = program.Graphics(key);
+        if (!pso) {
+            RADRAY_ERR_LOG("Titan forward/translucent PSO rejected");
+            return false;
+        }
+        auto* heapSet = _world->PrepareBindlessHeap(ctx, program.Object()->BindlessBufferLayout());
+        if (!heapSet) return false;
+        compiler::TitanTranslucentVertexParams vp{};
+        std::copy_n(_vertexParams.Projection, 16, vp.Projection);
+        std::copy_n(_vertexParams.Rotation, 16, vp.Rotation);
+        std::copy_n(_vertexParams.Camera, 3, vp.Camera);
+        vp.ExtendedColor = _vertexParams.ExtendedColor;
+        std::copy_n(_vertexParams.Fraction, 3, vp.Fraction);
+        compiler::TitanTranslucentPixelParams pp{};
+        std::copy_n(_pixelParams.Color, 4, pp.FogColor);
+        std::copy_n(_pixelParams.Fog, 4, pp.FogDistances);
+        std::copy_n(_pixelParams.Pixel, 2, pp.PixelSize);
+        pp.Cutoff = _pixelParams.Cutoff;
+        pp.UseRgss = _pixelParams.UseRgss;
+        const LuisaBindlessInput pagesInput{
+            .SlotTable = _world->_bindlessSlotTable,
+            .BufferMetadata = _world->_bindlessBufferMeta,
+            .SlotCount = _world->_terrainPageCount,
+            .BufferHeapSet = heapSet};
+        LuisaPreparedBinding prepared{};
+        const auto args = BindLuisaArgs(program, vp, pagesInput, lightInput, pp, atlasInput);
+        if (!PrepareLuisaBinding(ctx, args, _globals, 0u, prepared)) return false;
+        const bool ok = PrepareCustom(
+            ctx, pso, prepared.Group1, prepared.PushBytes > 0u, {0u, 0u, 0u, 0u},
+            [&](size_t, radray::RDGBufferHandle) noexcept { return prepared.Group0; },
+            out);
+        out.BindlessBufferSet = prepared.Group2;
+        return ok;
+    }
 
     if (_world->_bindless) {
         LuisaRasterProgram<compiler::TerrainBindlessForwardSignature> program{_program};

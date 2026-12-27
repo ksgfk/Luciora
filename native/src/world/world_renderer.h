@@ -7,6 +7,7 @@
 #include "pipeline/raster_records.h"
 #include <luciora/platform.h>
 #include "shader/builtin_terrain_shaders.h"
+#include "shader/titan_pipeline_shaders.h"
 #include "program/immediate_pipeline.h"
 #include "core/visible_scene.h"
 
@@ -75,6 +76,10 @@ public:
         bool depthOnly,
         radray::vector<radray::gpu::VertexBufferLayout>& layouts,
         radray::vector<radray::gpu::VertexAttribute>& attributes);
+    static void MakeClusterVertexInput(
+        radray::vector<radray::gpu::VertexBufferLayout>& layouts,
+        radray::vector<radray::gpu::VertexAttribute>& attributes,
+        bool includeClusterId = true);
 
     void Import(radray::RDGBuilder& graph, FrameTextureImports& imports);
     template <class Builder>
@@ -86,6 +91,15 @@ public:
     bool RecordPrepared(radray::gpu::GraphicsCommandEncoder& enc, const PreparedTerrainDraw& prepared) const noexcept;
 
     [[nodiscard]] bool IsTranslucent() const noexcept;
+    [[nodiscard]] bool IsTitan() const noexcept;
+    [[nodiscard]] bool IsCutout() const noexcept;
+    [[nodiscard]] bool IsExtendedColor() const noexcept;
+    [[nodiscard]] uint32_t AtlasFilterMode() const noexcept;
+    [[nodiscard]] const Image& AtlasImage() const noexcept;
+    [[nodiscard]] const Image& LightImage() const noexcept;
+    [[nodiscard]] std::span<const compiler::TitanClusterInstanceData> TitanClusters() const noexcept;
+    [[nodiscard]] std::span<const TerrainArgument> TitanArgs() const noexcept;
+    [[nodiscard]] radray::RDGBufferHandle ArgumentsHandle() const noexcept;
     void Measure(luciora_gpu_frame_metrics& metrics) const;
 
 private:
@@ -117,9 +131,10 @@ private:
     std::array<Image, 4> _background{};
     std::span<Batch> _batches;
     std::span<TerrainHeader> _headers;
+    std::span<compiler::TitanClusterInstanceData> _titanClusters;
     std::span<TerrainArgument> _args;
     uint32_t _layer{};
-    bool _depth{}, _cutout{}, _translucent{}, _slim{}, _uploaded{};
+    bool _depth{}, _cutout{}, _translucent{}, _slim{}, _titan{}, _uploaded{};
     radray::RDGBufferHandle _instances, _arguments;
     LuisaGlobalAllocation _globals{};
     PreparedTerrainDraw _prepared{};
@@ -145,6 +160,16 @@ public:
     bool Terrain(std::pmr::memory_resource& memory, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner, const RasterPassTargets& targets, radray::Rect area, ManagedTerrain*& result);
     bool SetupGraph(radray::RDGBuilder& graph, ManagedTerrain& terrain);
     bool ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device& device, radray::IntrusivePtr<radray::GpuBuffer>& resident, uint64_t& uploaded);
+    [[nodiscard]] bool BindlessEnabled() const noexcept;
+    [[nodiscard]] bool RgssEnabled() const noexcept;
+    bool UploadBindless(radray::RDGBuilder& graph);
+    [[nodiscard]] radray::RDGBufferHandle BindlessSlotTable() const noexcept;
+    [[nodiscard]] radray::RDGBufferHandle BindlessBufferMeta() const noexcept;
+    [[nodiscard]] uint32_t TerrainPageCount() const noexcept;
+    [[nodiscard]] std::span<const radray::RDGBufferHandle> TerrainPageHandles() const noexcept;
+    [[nodiscard]] radray::gpu::ShaderParameterSet* PrepareBindlessHeap(
+        radray::RDGPrepareContext& ctx,
+        radray::gpu::BindingGroupLayout* layout) noexcept;
 
 private:
     friend class ManagedTerrain;
@@ -154,10 +179,6 @@ private:
     };
     uint32_t ResourceIndex(uint64_t id) const noexcept;
     uint32_t RegisterTerrainPage(uint32_t resourceIndex) noexcept;
-    bool UploadBindless(radray::RDGBuilder& graph);
-    radray::gpu::ShaderParameterSet* PrepareBindlessHeap(
-        radray::RDGPrepareContext& ctx,
-        radray::gpu::BindingGroupLayout* layout) noexcept;
     std::span<uint32_t> _resourceSlots;
     std::span<const Resource> _resources;
     std::span<uint32_t> _terrainPageSlots;

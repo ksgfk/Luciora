@@ -15,7 +15,7 @@ namespace luciora::compiler {
 
 inline constexpr uint32_t kLuisaInvalidIndex = UINT32_MAX;
 inline constexpr uint32_t kLuisaCacheMagic = 0x3141534Cu;
-inline constexpr uint32_t kLuisaCacheFormatVersion = 3u;
+inline constexpr uint32_t kLuisaCacheFormatVersion = 4u;
 
 struct LuisaTargetConfig {
     bool D3D12{false};
@@ -56,6 +56,8 @@ enum class LuisaParamKind : uint8_t {
     Image2D = 5,
     RWImage2D = 6,
     BindlessArray = 7,
+    Volume3D = 8,
+    RWVolume3D = 9,
 };
 
 enum class LuisaChannelKind : uint8_t {
@@ -86,6 +88,16 @@ struct LuisaImage2DTag {
 
 template <class T>
 struct LuisaRWImage2DTag {
+    using Element = T;
+};
+
+template <class T>
+struct LuisaVolume3DTag {
+    using Element = T;
+};
+
+template <class T>
+struct LuisaRWVolume3DTag {
     using Element = T;
 };
 
@@ -184,6 +196,18 @@ struct LuisaParamTraits<LuisaRWImage2DTag<T>> {
     static constexpr LuisaParamSpec kSpec{LuisaParamKind::RWImage2D, LuisaChannelTraits<T>::kKind, 0u, 1u, true};
 };
 
+template <class T>
+struct LuisaParamTraits<LuisaVolume3DTag<T>> {
+    static_assert(LuisaChannelTraits<T>::kSupported, "Luisa Volume3D channel must be float, int32_t, or uint32_t");
+    static constexpr LuisaParamSpec kSpec{LuisaParamKind::Volume3D, LuisaChannelTraits<T>::kKind, 0u, 1u, false};
+};
+
+template <class T>
+struct LuisaParamTraits<LuisaRWVolume3DTag<T>> {
+    static_assert(LuisaChannelTraits<T>::kSupported, "Luisa RWVolume3D channel must be float, int32_t, or uint32_t");
+    static constexpr LuisaParamSpec kSpec{LuisaParamKind::RWVolume3D, LuisaChannelTraits<T>::kKind, 0u, 1u, true};
+};
+
 template <class... Tags>
 struct LuisaRasterSignature {
     static constexpr size_t kParamCount = sizeof...(Tags);
@@ -209,6 +233,8 @@ enum class LuisaBindingRole : uint8_t {
     RWStructuredBuffer = 4,
     Texture2D = 5,
     RWTexture2D = 6,
+    Texture3D = 7,
+    RWTexture3D = 8,
 };
 
 struct LuisaBindingSlot {

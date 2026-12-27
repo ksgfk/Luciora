@@ -55,6 +55,10 @@ struct WorldNode {
     bool HasViewport{};
     radray::Rect Viewport{};
     uint32_t TimestampIndex{UINT32_MAX};
+    uint32_t AtlasRoute{UINT32_MAX};
+    uint32_t LightRoute{UINT32_MAX};
+    uint32_t OverlayRoute{UINT32_MAX};
+    float AlphaCutoff{0.0f};
 };
 
 // The slot owns all spans. Nodes retain draw order even when stages share one tiled pass.

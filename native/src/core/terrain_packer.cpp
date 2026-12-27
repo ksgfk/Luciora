@@ -128,10 +128,92 @@ void EncodeVanillaSlimQuad(const uint8_t* face, const uint8_t* quad, bool extend
             (static_cast<uint32_t>(QuantizeColorChannel(b)) << 16u) |
             (static_cast<uint32_t>(QuantizeColorChannel(a)) << 24u);
     }
-    uint8_t* colorWord = dst + 64u;
+    uint8_t* outColorWord = dst + 64u;
     for (uint32_t corner = 0u; corner < 4u; ++corner) {
-        WriteU32(colorWord + corner * 4u, packedColors[corner]);
+        WriteU32(outColorWord + corner * 4u, packedColors[corner]);
     }
+}
+
+void EncodeTitanHotAndColdQuad(const uint8_t* face,
+                               const uint8_t* quad,
+                               uint32_t bakedIndex,
+                               bool extendedColor,
+                               uint8_t* hotDst,
+                               uint8_t* coldDst,
+                               std::array<uint16_t, 3>& outMinQ,
+                               std::array<uint16_t, 3>& outMaxQ) noexcept {
+    const uint32_t ax = ReadU32(face + 0u);
+    const uint32_t ay = ReadU32(face + 4u);
+    const uint32_t aw = ReadU32(face + 12u);
+    const uint32_t bx = ReadU32(face + 16u);
+    const uint32_t bz = ReadU32(face + 24u);
+    const uint32_t bw = ReadU32(face + 28u);
+
+    const float gx = (static_cast<float>(ax & 255u) - 7.0f) / 15.0f;
+    const float gy = (static_cast<float>((ax >> 8u) & 255u) - 7.0f) / 15.0f;
+    const float gz = (static_cast<float>((ax >> 16u) & 255u) - 7.0f) / 15.0f;
+
+    // Strip vanilla cardinal lighting (a.z) so Titan shades purely from physical lights and AO.
+    const uint32_t baseA = extendedColor ? (ay & 255u) : 255u;
+    const uint32_t baseR = (ay >> 8u) & 255u;
+    const uint32_t baseG = (ay >> 16u) & 255u;
+    const uint32_t baseB = (ay >> 24u) & 255u;
+    const uint32_t baseColorRgba8 = baseR | (baseG << 8u) | (baseB << 16u) | (baseA << 24u);
+
+    const std::array<uint16_t, 4> meta16{
+        static_cast<uint16_t>(bakedIndex & 0xFFFFu),
+        static_cast<uint16_t>((bakedIndex >> 16u) & 0xFFFFu),
+        static_cast<uint16_t>(baseColorRgba8 & 0xFFFFu),
+        static_cast<uint16_t>((baseColorRgba8 >> 16u) & 0xFFFFu)};
+
+    outMinQ = {65535u, 65535u, 65535u};
+    outMaxQ = {0u, 0u, 0u};
+    for (uint32_t corner = 0u; corner < 4u; ++corner) {
+        const uint8_t* v = quad + corner * 32u;
+        const uint16_t qx = QuantizePos(gx + ReadF32(v + 0u));
+        const uint16_t qy = QuantizePos(gy + ReadF32(v + 4u));
+        const uint16_t qz = QuantizePos(gz + ReadF32(v + 8u));
+        outMinQ[0] = std::min(outMinQ[0], qx);
+        outMinQ[1] = std::min(outMinQ[1], qy);
+        outMinQ[2] = std::min(outMinQ[2], qz);
+        outMaxQ[0] = std::max(outMaxQ[0], qx);
+        outMaxQ[1] = std::max(outMaxQ[1], qy);
+        outMaxQ[2] = std::max(outMaxQ[2], qz);
+
+        uint8_t* outCorner = hotDst + corner * 8u;
+        WriteU32(outCorner + 0u, static_cast<uint32_t>(qx) | (static_cast<uint32_t>(qy) << 16u));
+        WriteU32(outCorner + 4u, static_cast<uint32_t>(qz) | (static_cast<uint32_t>(meta16[corner]) << 16u));
+    }
+
+    WriteU32(coldDst + 0u, bz);
+    WriteU32(coldDst + 4u, bw);
+    WriteU32(coldDst + 8u, aw);
+    WriteU32(coldDst + 12u, bx);
+}
+
+void EncodeTitanDictQuad(const uint8_t* quad, bool extendedColor, uint8_t* dst) noexcept {
+    // Preserve native IEEE float32 UVs (zero quantization loss even on 16k atlases) + optional FRAPI corner tint.
+    for (uint32_t corner = 0u; corner < 4u; ++corner) {
+        const uint8_t* v = quad + corner * 32u;
+        WriteU32(dst + corner * 8u + 0u, ReadU32(v + 12u));
+        WriteU32(dst + corner * 8u + 4u, ReadU32(v + 16u));
+        WriteU32(dst + 32u + corner * 4u, extendedColor ? ReadU32(v + 20u) : 0xFFFFFFFFu);
+    }
+}
+
+void WriteTitanClusterEntry(uint8_t* dst,
+                            const std::array<uint16_t, 3>& minQ,
+                            const std::array<uint16_t, 3>& maxQ,
+                            uint32_t startQuad,
+                            uint32_t quadCount,
+                            uint32_t bucket) noexcept {
+    const uint32_t packedMeta = (startQuad & 0xFFFFFu) |
+                                (((quadCount - 1u) & 0x3Fu) << 20u) |
+                                ((bucket & 0x3Fu) << 26u);
+    WriteU32(dst + 0u, static_cast<uint32_t>(minQ[0]) | (static_cast<uint32_t>(minQ[1]) << 16u));
+    WriteU32(dst + 4u, static_cast<uint32_t>(minQ[2]) | (static_cast<uint32_t>(maxQ[0]) << 16u));
+    WriteU32(dst + 8u, static_cast<uint32_t>(maxQ[1]) | (static_cast<uint32_t>(maxQ[2]) << 16u));
+    WriteU32(dst + 12u, packedMeta);
 }
 
 }  // namespace
@@ -152,6 +234,12 @@ bool MeasureTerrainLayer(
             return true;
         case LUCIORA_GPU_TERRAIN_LAYOUT_VANILLA_SLIM:
             outPackedBytes = uint64_t(faceCount) * kVanillaSlimQuadBytes;
+            return true;
+        case LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA:
+            if (faceCount > kTitanMaxFacesPerLayer) return false;
+            outPackedBytes = uint64_t(faceCount) * (kTitanHotQuadBytes + kTitanColdQuadBytes) +
+                             uint64_t(dictCount) * kTitanDictQuadBytes +
+                             uint64_t(TitanMaxClusters(layer, faceCount)) * kTitanClusterEntryBytes;
             return true;
         default:
             return false;
@@ -221,7 +309,8 @@ bool PackTerrainLayer(
         }
     }
 
-    const bool quantizeBounds = layout == LUCIORA_GPU_TERRAIN_LAYOUT_VANILLA_SLIM;
+    const bool quantizeBounds = layout == LUCIORA_GPU_TERRAIN_LAYOUT_VANILLA_SLIM ||
+                                layout == LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA;
     for (uint32_t f = 0u; f < faceCount; ++f) {
         const uint8_t* face = src + uint64_t(f) * kVanillaRawHeaderBytes;
         const uint32_t bakedIndex = ReadU32(face + 20u);
@@ -290,6 +379,66 @@ bool PackTerrainLayer(
             EncodeVanillaSlimQuad(face, quad, extendedColor, dst + uint64_t(slot) * kVanillaSlimQuadBytes);
         }
         return true;
+    }
+
+    if (layout == LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA) {
+        outResult.format = LUCIORA_TERRAIN_TITAN_CLUSTER_SOA;
+        const uint64_t hotBytes = uint64_t(faceCount) * kTitanHotQuadBytes;
+        const uint64_t coldBytes = uint64_t(faceCount) * kTitanColdQuadBytes;
+        const uint64_t dictBytes = uint64_t(dictCount) * kTitanDictQuadBytes;
+        uint8_t* hotBase = dst;
+        uint8_t* coldBase = dst + hotBytes;
+        uint8_t* dictBase = coldBase + coldBytes;
+        uint8_t* clusterBase = dictBase + dictBytes;
+
+        thread_local std::vector<std::array<uint16_t, 3>> quadMins;
+        thread_local std::vector<std::array<uint16_t, 3>> quadMaxs;
+        quadMins.resize(faceCount);
+        quadMaxs.resize(faceCount);
+
+        for (uint32_t f = 0u; f < faceCount; ++f) {
+            const uint8_t* face = src + uint64_t(f) * kVanillaRawHeaderBytes;
+            const uint32_t bakedIndex = ReadU32(face + 20u);
+            const uint8_t* quad = dict + uint64_t(bakedIndex) * kVanillaRawBakedQuadBytes;
+            const uint32_t slot = directional ? cursors[faceBuckets[f]]++ : f;
+            EncodeTitanHotAndColdQuad(
+                face, quad, bakedIndex, extendedColor,
+                hotBase + uint64_t(slot) * kTitanHotQuadBytes,
+                coldBase + uint64_t(slot) * kTitanColdQuadBytes,
+                quadMins[slot], quadMaxs[slot]);
+        }
+        for (uint32_t q = 0u; q < dictCount; ++q) {
+            EncodeTitanDictQuad(
+                dict + uint64_t(q) * kVanillaRawBakedQuadBytes,
+                extendedColor,
+                dictBase + uint64_t(q) * kTitanDictQuadBytes);
+        }
+
+        uint32_t clusterCount = 0u;
+        for (uint32_t b = 0u; b < LUCIORA_BUCKET_COUNT; ++b) {
+            const uint32_t bucketStart = outResult.buckets[b].start_quad;
+            const uint32_t bucketCount = outResult.buckets[b].quad_count;
+            uint32_t offset = 0u;
+            while (offset < bucketCount) {
+                const uint32_t count = std::min(kTitanClusterSize, bucketCount - offset);
+                std::array<uint16_t, 3> minQ{65535u, 65535u, 65535u};
+                std::array<uint16_t, 3> maxQ{0u, 0u, 0u};
+                for (uint32_t i = 0u; i < count; ++i) {
+                    const uint32_t s = bucketStart + offset + i;
+                    for (uint32_t a = 0u; a < 3u; ++a) {
+                        minQ[a] = std::min(minQ[a], quadMins[s][a]);
+                        maxQ[a] = std::max(maxQ[a], quadMaxs[s][a]);
+                    }
+                }
+                WriteTitanClusterEntry(
+                    clusterBase + uint64_t(clusterCount) * kTitanClusterEntryBytes,
+                    minQ, maxQ, bucketStart + offset, count, b);
+                ++clusterCount;
+                offset += count;
+            }
+        }
+        outResult.packed_bytes = hotBytes + coldBytes + dictBytes + uint64_t(clusterCount) * kTitanClusterEntryBytes;
+        return outResult.packed_bytes <= dstCapacity;
     }
 
     return false;

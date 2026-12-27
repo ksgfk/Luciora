@@ -257,7 +257,7 @@ static int check_reflection(void) {
 
 int main(void) {
     luciora_gpu_abi_info info = {0};
-    REQUIRE(LUCIORA_GPU_ABI_VERSION == 81u);
+    REQUIRE(LUCIORA_GPU_ABI_VERSION == 82u);
     REQUIRE(luciora_gpu_get_abi_version() == LUCIORA_GPU_ABI_VERSION);
     REQUIRE(sizeof(luciora_gpu_extraction_profile) == 32);
     REQUIRE(offsetof(luciora_gpu_extraction_profile, terrain_layout) == 12);
@@ -275,7 +275,7 @@ int main(void) {
     REQUIRE(world_count == 3u);
     REQUIRE(strcmp(renderers[0].id, "luciora:passthrough") == 0);
     REQUIRE(strcmp(renderers[1].id, "luciora:vanilla") == 0);
-    REQUIRE(strcmp(renderers[2].id, "luciora:modern") == 0);
+    REQUIRE(strcmp(renderers[2].id, "luciora:titan") == 0);
     REQUIRE(renderers[1].profile.struct_size == sizeof(luciora_gpu_extraction_profile));
     REQUIRE(renderers[1].profile.terrain_layout == LUCIORA_GPU_TERRAIN_LAYOUT_NATIVE_RAW);
     REQUIRE(renderers[1].profile.quad_stride_bytes == 0u);
@@ -291,6 +291,9 @@ int main(void) {
     uint64_t raw_bytes = 0;
     REQUIRE(luciora_gpu_measure_terrain_layer(LUCIORA_GPU_TERRAIN_LAYOUT_NATIVE_RAW, LUCIORA_SOLID, 160u, 1u, &raw_bytes) == LUCIORA_STATUS_OK);
     REQUIRE(raw_bytes == 160u);
+    uint64_t titan_bytes = 0;
+    REQUIRE(luciora_gpu_measure_terrain_layer(LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, LUCIORA_SOLID, 160u, 1u, &titan_bytes) == LUCIORA_STATUS_OK);
+    REQUIRE(titan_bytes == 112u);
     REQUIRE(sizeof(luciora_gpu_pipeline_desc) == 88);
     REQUIRE(offsetof(luciora_gpu_pipeline_desc, light_mode) == 56);
     REQUIRE(offsetof(luciora_gpu_pipeline_desc, pass_layout) == 80);

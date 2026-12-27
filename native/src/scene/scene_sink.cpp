@@ -1,4 +1,5 @@
 #include "scene/scene_sink.h"
+#include "core/terrain_packer.h"
 
 #include <algorithm>
 #include <bit>
@@ -267,10 +268,15 @@ bool SceneSink::DecodeLayer(ResourceCache& resources, const luciora_terrain_laye
     const uint64_t headers = faces * 32;
     const bool packed = layer.format == LUCIORA_TERRAIN_VANILLA_PACKED;
     const bool slim = layer.format == LUCIORA_TERRAIN_VANILLA_SLIM;
+    const bool titan = layer.format == LUCIORA_TERRAIN_TITAN_CLUSTER_SOA;
     const bool validLayout =
         (packed && layer.byte_size > headers && (layer.byte_size - headers) % 128 == 0 &&
          (layer.byte_size - headers) / 128 <= faces && layer.baked_texel_offset == (layer.byte_offset + headers) / 16) ||
-        (slim && layer.byte_size == faces * 80 && layer.baked_texel_offset == 0);
+        (slim && layer.byte_size == faces * 80 && layer.baked_texel_offset == 0) ||
+        (titan && faces <= kTitanMaxFacesPerLayer && layer.byte_size % 16 == 0 &&
+         layer.baked_texel_offset == (layer.byte_offset + faces * (kTitanHotQuadBytes + kTitanColdQuadBytes)) / 16 &&
+         layer.byte_size >= TitanMinLayerBytes(layer.face_count) &&
+         layer.byte_size <= TitanMaxLayerBytes(layer.layer, layer.face_count));
     if (!faces || layer.reserved || !resources.Slice(vertex) || !validLayout ||
         layer.byte_offset % 16 || layer.face_texel_offset != layer.byte_offset / 16) return false;
 

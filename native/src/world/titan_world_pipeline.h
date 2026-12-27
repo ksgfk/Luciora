@@ -1,0 +1,68 @@
+#pragma once
+
+#include "program/luisa_program.h"
+#include "shader/titan_lighting_shaders.h"
+#include "shader/titan_pipeline_shaders.h"
+#include "world/titan_atmosphere.h"
+#include "world/titan_post_process.h"
+#include "world/world_pipeline.h"
+
+#include <cstdint>
+
+namespace luciora {
+
+class TitanWorldPipeline final : public WorldPipeline {
+public:
+    enum class ViewTransform : uint32_t {
+        Agx = 0,
+        AgxPunchy = 1,
+        TonyMcMapface = 2,
+        PbrNeutral = 3,
+        Aces = 4,
+        Clamp = 5
+    };
+
+    enum class DebugView : uint32_t {
+        None = 0,
+        VisClusters = 1,
+        TileClassification = 2,
+        Albedo = 3,
+        WorldNormal = 4,
+        GeometricNormal = 5,
+        RoughnessMetallic = 6,
+        Ao = 7,
+        MaterialId = 8,
+        EmissiveLightmap = 9,
+        MotionVectors = 10,
+        SkyAerialLut = 11,
+        ExposureHistogram = 12
+    };
+
+    bool Configure(std::string_view json) override;
+    void OnDeactivate() noexcept override;
+    TranslucencyRequirements Translucency() const noexcept override;
+    CanvasMode Mode() const noexcept override;
+    bool SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) override;
+
+private:
+    bool EnsurePrograms(LuisaShaderRuntime& luisa);
+
+    ViewTransform _viewTransform{ViewTransform::Agx};
+    DebugView _debugView{DebugView::None};
+    bool _autoExposure{true};
+    float _exposureEv{0.0f};
+    float _minEv{-4.0f};
+    float _maxEv{8.0f};
+    float _bloomStrength{0.04f};
+    float _atmosphereTurbidity{1.0f};
+
+    TitanAtmosphere _atmosphere;
+    TitanPostProcess _postProcess;
+
+    LuisaRasterProgram<compiler::WorldCanvasSignature> _canvasProgram;
+    LuisaRasterProgram<compiler::TitanVisBufferSolidSignature> _visSolidProgram;
+    LuisaComputeProgram<compiler::TitanTileClassifySignature> _tileClassifyProgram;
+    LuisaComputeProgram<compiler::TitanDeferredLightingSignature> _deferredLightingProgram;
+};
+
+}  // namespace luciora

@@ -85,7 +85,7 @@ class CleanTempTest(unittest.TestCase):
             extra_run = _touch(root / 'runs/scene-d3d12/.luciora/a.bin', b'extra')
 
             # Canonical benchmarks/ results (kept by default, including .tracy/.jfr; only game/ sandbox is cleaned)
-            bench_session = root / 'benchmarks/20261225-run/1-vanilla-modern-d3d12'
+            bench_session = root / 'benchmarks/20261225-run/1-vanilla-titan-d3d12'
             bench_verified = _touch(bench_session / 'verified.json', b'{}')
             bench_tracy = _touch(bench_session / 'frame.tracy', b'tracy-data')
             bench_jfr = _touch(bench_session / 'frame.jfr', b'jfr-data')
@@ -179,7 +179,7 @@ class CleanTempTest(unittest.TestCase):
             self.assertEqual(world_file.read_bytes(), b'precious-world-data')
 
             # Also verify linked saves inside canonical benchmarks/*/*/game/ is unlinked safely
-            canon_sandbox = root / 'benchmarks/crashed-canon/1-vanilla-modern-d3d12/game'
+            canon_sandbox = root / 'benchmarks/crashed-canon/1-vanilla-titan-d3d12/game'
             canon_sandbox.mkdir(parents=True)
             link_directory(real_saves, canon_sandbox / 'saves')
             buf = io.StringIO()

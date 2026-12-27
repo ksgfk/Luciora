@@ -21,7 +21,7 @@ final class PipelineConfigsTest {
     void returnsEmptyWhenConfigFileIsMissing() throws IOException {
         var configs = PipelineConfigs.loadStrict(gameDir);
         assertTrue(configs.all().isEmpty());
-        assertEquals("{}", configs.jsonFor("luciora:modern"));
+        assertEquals("{}", configs.jsonFor("luciora:titan"));
     }
 
     @Test
@@ -29,13 +29,13 @@ final class PipelineConfigsTest {
         var configDir = Files.createDirectory(gameDir.resolve("config"));
         Files.writeString(configDir.resolve(PipelineConfigs.FILE_NAME), """
             {
-              "luciora:modern": {"exposureEv": 0.5, "tonemap": "aces"},
+              "luciora:titan": {"exposureEv": 0.5, "viewTransform": "agx"},
               "luciora:vanilla": {}
             }
             """);
         var configs = PipelineConfigs.loadStrict(gameDir);
         assertEquals(2, configs.all().size());
-        assertEquals("{\"exposureEv\":0.5,\"tonemap\":\"aces\"}", configs.jsonFor("luciora:modern"));
+        assertEquals("{\"exposureEv\":0.5,\"viewTransform\":\"agx\"}", configs.jsonFor("luciora:titan"));
         assertEquals("{}", configs.jsonFor("luciora:vanilla"));
         assertEquals("{}", configs.jsonFor("luciora:unknown"));
     }
@@ -49,7 +49,7 @@ final class PipelineConfigsTest {
         assertThrows(IllegalArgumentException.class, () -> PipelineConfigs.loadStrict(gameDir));
         assertTrue(PipelineConfigs.loadOrEmpty(gameDir).all().isEmpty());
 
-        Files.writeString(file, "{\"luciora:modern\": \"bad\"}");
+        Files.writeString(file, "{\"luciora:titan\": \"bad\"}");
         assertThrows(IllegalArgumentException.class, () -> PipelineConfigs.loadStrict(gameDir));
 
         Files.writeString(file, "{not-json");

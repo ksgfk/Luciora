@@ -3,7 +3,10 @@
 #include "shader/builtin_output_shaders.h"
 #include "shader/builtin_terrain_shaders.h"
 #include "shader/luisa_compiler.h"
-#include "shader/modern_pipeline_shaders.h"
+#include "shader/titan_atmosphere_shaders.h"
+#include "shader/titan_lighting_shaders.h"
+#include "shader/titan_pipeline_shaders.h"
+#include "shader/titan_post_shaders.h"
 #include "shader/spirv_dxil_translator.h"
 #include "shader/spirv_reflection.h"
 
@@ -168,7 +171,7 @@ bool TestAllBuiltinShaders() {
         comp::LuisaCompileFn Compile;
         uint8_t ExpectedColors;
     };
-    const std::array<Entry, 35> shaders{{
+    const std::array<Entry, 50> shaders{{
         {comp::ImmediateOutputShaderDesc().Id, comp::ImmediateOutputShaderDesc().Compile, 1u},
         {comp::LayeredHdrOutputShaderDesc().Id, comp::LayeredHdrOutputShaderDesc().Compile, 1u},
         {comp::UiMirrorShaderDesc().Id, comp::UiMirrorShaderDesc().Compile, 1u},
@@ -202,13 +205,36 @@ bool TestAllBuiltinShaders() {
         {comp::TerrainSlimBindlessTranslucentShaderDesc().Id, comp::TerrainSlimBindlessTranslucentShaderDesc().Compile, 1u},
         {comp::TerrainSlimBindlessTranslucentHdrShaderDesc().Id, comp::TerrainSlimBindlessTranslucentHdrShaderDesc().Compile, 2u},
         {comp::WorldCanvasShaderDesc().Id, comp::WorldCanvasShaderDesc().Compile, 1u},
-        {comp::ModernDepthProbeShaderDesc().Id, comp::ModernDepthProbeShaderDesc().Compile, 1u},
-        {comp::ModernResolveShaderDesc().Id, comp::ModernResolveShaderDesc().Compile, 1u},
+        {comp::TitanVisBufferSolidShaderDesc().Id, comp::TitanVisBufferSolidShaderDesc().Compile, 1u},
+        {comp::TitanVisBufferCutoutShaderDesc().Id, comp::TitanVisBufferCutoutShaderDesc().Compile, 1u},
+        {comp::TitanVisBufferResolveShaderDesc().Id, comp::TitanVisBufferResolveShaderDesc().Compile, 0u},
+        {comp::TitanRigidGBufferShaderDesc(false).Id, comp::TitanRigidGBufferShaderDesc(false).Compile, 5u},
+        {comp::TitanRigidGBufferShaderDesc(true).Id, comp::TitanRigidGBufferShaderDesc(true).Compile, 5u},
+        {comp::TitanTileClassifyShaderDesc().Id, comp::TitanTileClassifyShaderDesc().Compile, 0u},
+        {comp::TitanTranslucentShaderDesc().Id, comp::TitanTranslucentShaderDesc().Compile, 2u},
+        {comp::TitanDepthShaderDesc().Id, comp::TitanDepthShaderDesc().Compile, 0u},
+        {comp::TurquinMultiScatterLutShaderDesc().Id, comp::TurquinMultiScatterLutShaderDesc().Compile, 0u},
+        {comp::AtmosphereTransmittanceShaderDesc().Id, comp::AtmosphereTransmittanceShaderDesc().Compile, 0u},
+        {comp::AtmosphereMultiScatterShaderDesc().Id, comp::AtmosphereMultiScatterShaderDesc().Compile, 0u},
+        {comp::AtmosphereSkyViewShaderDesc().Id, comp::AtmosphereSkyViewShaderDesc().Compile, 0u},
+        {comp::AtmosphereAerialPerspectiveShaderDesc().Id, comp::AtmosphereAerialPerspectiveShaderDesc().Compile, 0u},
+        {comp::TitanDeferredLightingShaderDesc().Id, comp::TitanDeferredLightingShaderDesc().Compile, 0u},
+        {comp::TitanLuminanceHistogramShaderDesc().Id, comp::TitanLuminanceHistogramShaderDesc().Compile, 0u},
+        {comp::TitanAdaptExposureShaderDesc().Id, comp::TitanAdaptExposureShaderDesc().Compile, 0u},
+        {comp::TitanBloomDownsampleShaderDesc().Id, comp::TitanBloomDownsampleShaderDesc().Compile, 0u},
     }};
+    const std::array<Entry, 4> extraPostShaders{{
+        {comp::TitanTranslucentLdrShaderDesc().Id, comp::TitanTranslucentLdrShaderDesc().Compile, 1u},
+        {comp::TitanLdrForwardShaderDesc().Id, comp::TitanLdrForwardShaderDesc().Compile, 1u},
+        {comp::TitanBloomUpsampleShaderDesc().Id, comp::TitanBloomUpsampleShaderDesc().Compile, 0u},
+        {comp::TitanDisplayResolveShaderDesc().Id, comp::TitanDisplayResolveShaderDesc().Compile, 1u},
+    }};
+    std::vector<Entry> allShaders(shaders.begin(), shaders.end());
+    allShaders.insert(allShaders.end(), extraPostShaders.begin(), extraPostShaders.end());
 
     const std::array targets{MakeD3D12Target(), MakeVulkanTarget()};
     for (const auto& target : targets) {
-        for (const auto& shader : shaders) {
+        for (const auto& shader : allShaders) {
             comp::LuisaCompiledArtifact artifact{};
             std::string error;
             if (!shader.Compile(target, artifact, error)) {
@@ -226,6 +252,19 @@ bool TestAllBuiltinShaders() {
                 return false;
             }
             if (!ValidateBytecode(artifact, shader.Id)) return false;
+            if (shader.Id.starts_with("luciora:titan/")) {
+                for (size_t pi = 0; pi < artifact.Params.size(); ++pi) {
+                    const auto& param = artifact.Params[pi];
+                    if (param.Kind == comp::LuisaParamKind::RWImage2D ||
+                        param.Kind == comp::LuisaParamKind::RWVolume3D) {
+                        if (!Require(!param.ShaderReads && param.ShaderWrites,
+                                     "Titan write-only texture must not be marked ShaderReads")) {
+                            std::cerr << "  shader=" << shader.Id << " param=" << pi << '\n';
+                            return false;
+                        }
+                    }
+                }
+            }
             if (shader.Id == comp::RigidDepthShaderDesc().Id || shader.Id == comp::TerrainDepthShaderDesc().Id ||
                 shader.Id == comp::TerrainSlimDepthShaderDesc().Id ||
                 shader.Id == comp::TerrainBindlessDepthShaderDesc().Id ||
@@ -731,7 +770,7 @@ bool TestBufferBindingRangePlanning() {
 bool TestBindlessComputeBufferAndTex2D() {
     using Sig = comp::LuisaComputeSignature<comp::LuisaBindlessArrayTag, comp::LuisaRWBufferTag<uint32_t>>;
     lc::Kernel1D kernel = [](lc::BindlessVar heap, lc::BufferUInt out) {
-        using namespace lc;  // NOLINT(google-build-using-namespace)
+        using namespace luisa::compute;  // NOLINT(google-build-using-namespace)
         $uint id = dispatch_id().x;
         $uint4 word = heap.buffer<uint4>(id & 7u).read(id);
         $float4 tex = heap.tex2d(id & 3u).sample(make_float2(0.5f, 0.5f));
@@ -761,6 +800,41 @@ bool TestBindlessComputeBufferAndTex2D() {
     return true;
 }
 
+bool TestVolume3DCompute() {
+    using Sig = comp::LuisaComputeSignature<comp::LuisaVolume3DTag<float>, comp::LuisaRWVolume3DTag<float>>;
+    lc::Kernel3D kernel = [](lc::VolumeVar<float> src, lc::VolumeVar<float> dst) {
+        using namespace luisa::compute;  // NOLINT(google-build-using-namespace)
+        set_block_size(4u, 4u, 4u);
+        $uint3 coord = dispatch_id();
+        $uint3 sz = dispatch_size();
+        $if((coord.x < sz.x) & (coord.y < sz.y) & (coord.z < sz.z)) {
+            $float3 uvw = (make_float3(coord) + 0.5f) / make_float3(max(sz, make_uint3(1u)));
+            $float4 sampled = src.sample(uvw, SamplerFilter::LINEAR_POINT, SamplerAddress::EDGE);
+            dst.write(coord, sampled * 0.5f + make_float4(uvw, 1.f));
+        };
+    };
+    for (const auto& target : {MakeD3D12Target(), MakeVulkanTarget()}) {
+        comp::LuisaCompiledArtifact artifact{};
+        std::string err;
+        if (!Require(comp::detail::CompileLuisaComputeKernel<Sig>(target, kernel, artifact, err),
+                     "compile Volume3D read/write compute kernel")) {
+            std::cerr << "Error (" << (target.D3D12 ? "D3D12" : "Vulkan") << "): " << err << '\n';
+            return false;
+        }
+        if (!Require(artifact.Params.size() == 2u &&
+                         artifact.Params[0].Kind == comp::LuisaParamKind::Volume3D &&
+                         artifact.Params[1].Kind == comp::LuisaParamKind::RWVolume3D &&
+                         !artifact.Params[1].ShaderReads && artifact.Params[1].ShaderWrites &&
+                         artifact.Group0Bindings[artifact.Params[0].ReadBindingId].Role == comp::LuisaBindingRole::Texture3D &&
+                         artifact.Group0Bindings[artifact.Params[1].WriteBindingId].Role == comp::LuisaBindingRole::RWTexture3D,
+                     "Volume3D/RWVolume3D roles emitted properly")) {
+            return false;
+        }
+        if (!ValidateBytecode(artifact, "test:volume3d_compute")) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int RunLuisaRhiTests() {
@@ -768,6 +842,7 @@ int RunLuisaRhiTests() {
     if (!TestBufferBindingRangePlanning()) return 1;
     if (!TestAllBuiltinShaders()) return 1;
     if (!TestBindlessComputeBufferAndTex2D()) return 1;
+    if (!TestVolume3DCompute()) return 1;
     if (!TestRasterInterfaceAndExplicitReadView()) return 1;
     if (!TestTerrainFilterVariantsAndNoAnisoFallback()) return 1;
     if (!TestGlobalAndTrailerLayout()) return 1;

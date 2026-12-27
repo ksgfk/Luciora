@@ -265,6 +265,108 @@ int luciora::TestVisibleScene() {
         // Extended color multiplies alpha by tint alpha (0x80 -> 128)
         const uint32_t tc0 = getU32(dst, 64u);
         CHECK(((tc0 >> 24u) & 255u) == 128u);
+
+        // Verify TITAN_CLUSTER_SOA packing: pure stripped baseColor (no brightness), exact dictQuadIndex,
+        // ColdShadingStream, lossless float32 UVs, 64-quad cluster split across buckets, and order preservation.
+        uint64_t titanMeasureBytes = 0u;
+        CHECK(MeasureTerrainLayer(LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, LUCIORA_SOLID, src.size(), 2u, titanMeasureBytes));
+        CHECK(titanMeasureBytes == 2u * 48u + 2u * 48u + TitanMaxClusters(LUCIORA_SOLID, 2u) * 16u);
+        std::vector<uint8_t> titanDst(titanMeasureBytes, 0u);
+        luciora_gpu_pack_terrain_result titanRes{};
+        CHECK(PackTerrainLayer(LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, LUCIORA_SOLID, LUCIORA_GPU_PACK_EXTENDED_COLOR,
+                               src.data(), src.size(), 2u, titanDst.data(), titanDst.size(), titanRes));
+        CHECK(titanRes.format == LUCIORA_TERRAIN_TITAN_CLUSTER_SOA);
+        // 2 faces in 2 distinct buckets (+Y and OTHER) -> exactly 2 clusters!
+        CHECK(titanRes.packed_bytes == 2u * 48u + 2u * 48u + 2u * 16u);
+        CHECK(titanRes.buckets[2].start_quad == 0u && titanRes.buckets[2].quad_count == 1u);
+        CHECK(titanRes.buckets[6].start_quad == 1u && titanRes.buckets[6].quad_count == 1u);
+
+        // Slot 0 (face 1, +Y, brightness=128) MUST retain pure un-darkened baseColor (255, 128, 64, 255) and dictQuadIndex=1!
+        const uint32_t h0c0y = getU32(titanDst, 4u);
+        const uint32_t h0c1y = getU32(titanDst, 12u);
+        const uint32_t h0c2y = getU32(titanDst, 20u);
+        const uint32_t h0c3y = getU32(titanDst, 28u);
+        const uint32_t decodedDictIdx = (h0c0y >> 16u) | (h0c1y & 0xFFFF0000u);
+        const uint32_t decodedBaseColor = (h0c2y >> 16u) | (h0c3y & 0xFFFF0000u);
+        CHECK(decodedDictIdx == 1u);
+        CHECK((decodedBaseColor & 255u) == 255u && ((decodedBaseColor >> 8u) & 255u) == 128u &&
+              ((decodedBaseColor >> 16u) & 255u) == 64u && ((decodedBaseColor >> 24u) & 255u) == 255u);
+        // ColdShadingStream slot 0 holds lightmap words (aw=0x12345678, bx=0x9ABCDEF0)
+        CHECK(getU32(titanDst, 64u + 8u) == 0x12345678u && getU32(titanDst, 64u + 12u) == 0x9ABCDEF0u);
+        // UVTintDict entry 1 preserves bit-exact 8192^2 UVs
+        const size_t dict1Off = 96u + 48u;
+        CHECK(getF32(titanDst, dict1Off + 0u) == u0 && getF32(titanDst, dict1Off + 4u) == v0);
+        // ClusterTable entry 0 (+Y): startQuad=0, count=1 (minus1=0), bucket=2
+        const uint32_t cluster0Meta = getU32(titanDst, 96u + 96u + 12u);
+        CHECK((cluster0Meta & 0xFFFFFu) == 0u && ((cluster0Meta >> 20u) & 0x3Fu) == 0u && ((cluster0Meta >> 26u) & 0x3Fu) == 2u);
+        // ClusterTable entry 1 (OTHER): startQuad=1, count=1, bucket=6
+        const uint32_t cluster1Meta = getU32(titanDst, 96u + 96u + 16u + 12u);
+        CHECK((cluster1Meta & 0xFFFFFu) == 1u && ((cluster1Meta >> 20u) & 0x3Fu) == 0u && ((cluster1Meta >> 26u) & 0x3Fu) == 6u);
+
+        // Verify 65 faces in one bucket split into 2 clusters (64 + 1) and VisibleScene accepts/rejects sizes properly.
+        {
+            std::vector<uint8_t> manySrc(65u * 32u + 128u, 0u);
+            for (uint32_t f = 0u; f < 65u; ++f) {
+                const uint32_t off = f * 32u;
+                const uint32_t g = packGrid(static_cast<int>(f % 16u));
+                std::memcpy(manySrc.data() + off, &g, 4u);
+                const uint32_t white = 0xFFFFFFFFu;
+                std::memcpy(manySrc.data() + off + 4u, &white, 4u);
+                std::memcpy(manySrc.data() + off + 8u, &white, 4u);
+            }
+            for (uint32_t c = 0u; c < 4u; ++c) {
+                const size_t base = 65u * 32u + c * 32u;
+                for (uint32_t k = 0u; k < 5u; ++k) {
+                    const float val = topQuad[c][k];
+                    std::memcpy(manySrc.data() + base + k * 4u, &val, 4u);
+                }
+            }
+            uint64_t manyMax = 0u;
+            CHECK(MeasureTerrainLayer(LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, LUCIORA_SOLID, manySrc.size(), 65u, manyMax));
+            std::vector<uint8_t> manyDst(manyMax, 0u);
+            luciora_gpu_pack_terrain_result manyRes{};
+            CHECK(PackTerrainLayer(LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, LUCIORA_SOLID, LUCIORA_GPU_PACK_NONE,
+                                   manySrc.data(), manySrc.size(), 65u, manyDst.data(), manyDst.size(), manyRes));
+            // 65 * 48 + 1 * 48 + 2 * 16 = 3120 + 48 + 32 = 3200 bytes (~49.2 B/Quad!)
+            CHECK(manyRes.packed_bytes == 65u * 48u + 48u + 2u * 16u);
+            const size_t ctOff = 65u * 48u + 48u;
+            const uint32_t c0 = getU32(manyDst, ctOff + 12u);
+            const uint32_t c1 = getU32(manyDst, ctOff + 28u);
+            CHECK((c0 & 0xFFFFFu) == 0u && ((c0 >> 20u) & 0x3Fu) == 63u);
+            CHECK((c1 & 0xFFFFFu) == 64u && ((c1 >> 20u) & 0x3Fu) == 0u);
+
+            auto titanSec = section;
+            titanSec.section_id = 6u;
+            auto& tl = titanSec.layers[0];
+            tl.layer = LUCIORA_SOLID;
+            tl.format = LUCIORA_TERRAIN_TITAN_CLUSTER_SOA;
+            tl.face_count = 65u;
+            tl.index_count = 65u * 6u;
+            tl.index_resource_id = 0u;
+            tl.index_byte_offset = 0u;
+            tl.index_byte_size = 0u;
+            tl.byte_offset = 16u;
+            tl.byte_size = manyRes.packed_bytes;
+            tl.face_texel_offset = 1u;
+            tl.baked_texel_offset = 1u + 65u * 3u;
+            std::copy_n(manyRes.buckets, LUCIORA_BUCKET_COUNT, tl.buckets);
+            uint32_t titanId[] = {6u};
+            CHECK(scene.Apply(5u, view, {}, {&titanSec, 1}, titanId));
+            // Bad baked_texel_offset and undersized byte_size must be rejected.
+            tl.baked_texel_offset = 0u;
+            CHECK(!scene.Apply(6u, view, {}, {&titanSec, 1}, titanId));
+            tl.baked_texel_offset = 1u + 65u * 3u;
+            tl.byte_size = TitanMinLayerBytes(65u) - 16u;
+            CHECK(!scene.Apply(7u, view, {}, {&titanSec, 1}, titanId));
+        }
+
+        // Translucent TITAN_CLUSTER_SOA preserves 0..N-1 order.
+        CHECK(PackTerrainLayer(LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, LUCIORA_TRANSLUCENT, LUCIORA_GPU_PACK_EXTENDED_COLOR,
+                               src.data(), src.size(), 2u, titanDst.data(), titanDst.size(), titanRes));
+        CHECK(titanRes.buckets[6].start_quad == 0u && titanRes.buckets[6].quad_count == 2u);
+        const uint32_t th0c0y = getU32(titanDst, 4u);
+        const uint32_t th0c1y = getU32(titanDst, 12u);
+        CHECK(((th0c0y >> 16u) | (th0c1y & 0xFFFF0000u)) == 0u);
     }
     return 0;
 }

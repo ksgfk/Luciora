@@ -1,0 +1,244 @@
+#include "world/titan_post_process.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+
+#include <radray/logger.h>
+
+#include "pipeline/luisa_pass.h"
+
+namespace luciora {
+namespace {
+constexpr uint32_t kHistogramBins = 256u;
+constexpr uint32_t kHistogramBytes = kHistogramBins * sizeof(uint32_t);
+constexpr uint32_t kBloomLevels = 5u;
+constexpr float kMinLogLum = -8.0f;
+constexpr float kMaxLogLum = 12.0f;
+constexpr float kLogLumRange = kMaxLogLum - kMinLogLum;
+}  // namespace
+
+void TitanPostProcess::Reset() noexcept {
+    _exposureState = {};
+    _hasHistory = false;
+    _lastFrameTime = {};
+}
+
+bool TitanPostProcess::EnsurePrograms(LuisaShaderRuntime& luisa) {
+    if (!_histogramProgram) _histogramProgram = luisa.Acquire(compiler::TitanLuminanceHistogramShaderDesc());
+    if (!_adaptProgram) _adaptProgram = luisa.Acquire(compiler::TitanAdaptExposureShaderDesc());
+    if (!_bloomDownProgram) _bloomDownProgram = luisa.Acquire(compiler::TitanBloomDownsampleShaderDesc());
+    if (!_bloomUpProgram) _bloomUpProgram = luisa.Acquire(compiler::TitanBloomUpsampleShaderDesc());
+    if (!_displayResolveProgram) _displayResolveProgram = luisa.Acquire(compiler::TitanDisplayResolveShaderDesc());
+    return bool(_histogramProgram) && bool(_adaptProgram) && bool(_bloomDownProgram) &&
+           bool(_bloomUpProgram) && bool(_displayResolveProgram);
+}
+
+bool TitanPostProcess::EnsureExposureBuffer(radray::gpu::Device& device) {
+    if (_exposureState) return true;
+    using radray::gpu::BufferUse;
+    auto created = radray::GpuBuffer::Create(device, {
+                                                         .Size = 16u,
+                                                         .Usage = BufferUse::Resource | BufferUse::UnorderedAccess | BufferUse::CopyDestination,
+                                                         .Memory = radray::GpuBufferMemory::DeviceLocal,
+                                                     });
+    if (!created) return false;
+    _exposureState = created.Release();
+    _hasHistory = false;
+    return true;
+}
+
+bool TitanPostProcess::Build(
+    WorldGraph& graph,
+    const TitanPostSettings& settings,
+    const TitanPostInputs& inputs) {
+    if (!EnsurePrograms(graph.Luisa) || !EnsureExposureBuffer(graph.Luisa.Device())) {
+        RADRAY_ERR_LOG("Failed initializing Titan post-process shaders or exposure buffer");
+        return false;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    float dtSec = 1.0f / 60.0f;
+    if (_hasHistory) {
+        dtSec = std::clamp(std::chrono::duration<float>(now - _lastFrameTime).count(), 0.0001f, 0.5f);
+    }
+    _lastFrameTime = now;
+    const bool resetHistory = inputs.ResetHistory || !_hasHistory;
+    _hasHistory = true;
+
+    const auto histogram = graph.Graph.CreateBuffer({
+        .Size = kHistogramBytes,
+        .Usage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::UnorderedAccess | radray::gpu::BufferUse::CopyDestination,
+    });
+    graph.Graph.UploadBuffer(
+        histogram,
+        0u,
+        radray::RDGUploadSource::Generated(
+            kHistogramBytes,
+            uint8_t{0},
+            +[](const uint8_t&, radray::RDGUploadWriteContext& ctx) noexcept {
+                std::fill(ctx.Bytes.begin(), ctx.Bytes.end(), radray::byte{0});
+                return true;
+            }));
+
+    const auto exposureState = graph.Graph.ImportPersistentOwned(_exposureState);
+    if (resetHistory) {
+        const std::array<float, 4> initState{std::exp2(settings.ExposureEv), settings.ExposureEv, -2.5f, settings.ExposureEv};
+        graph.Graph.UploadBuffer(
+            exposureState,
+            0u,
+            radray::RDGUploadSource::Generated(
+                sizeof(initState),
+                initState,
+                +[](const std::array<float, 4>& val, radray::RDGUploadWriteContext& ctx) noexcept {
+                    if (ctx.Bytes.size() != sizeof(val)) return false;
+                    std::memcpy(ctx.Bytes.data(), val.data(), sizeof(val));
+                    return true;
+                }));
+    }
+
+    compiler::TitanHistogramParams histParams{};
+    histParams.Width = inputs.Width;
+    histParams.Height = inputs.Height;
+    histParams.MinLogLum = kMinLogLum;
+    histParams.InvLogLumRange = 1.0f / kLogLumRange;
+    if (!AddLuisaComputePass(
+            graph.Graph,
+            "Titan.LumHistogram",
+            BindLuisaArgs(_histogramProgram, histParams,
+                          LuisaTextureInput{.Texture = inputs.HdrColor},
+                          LuisaBufferInput{.Buffer = histogram}),
+            inputs.Width, inputs.Height, 1u)) {
+        return false;
+    }
+
+    compiler::TitanAdaptExposureParams adaptParams{};
+    adaptParams.PixelCount = inputs.Width * inputs.Height;
+    adaptParams.MinLogLum = kMinLogLum;
+    adaptParams.LogLumRange = kLogLumRange;
+    adaptParams.DeltaTimeSec = dtSec;
+    adaptParams.SpeedUp = 3.0f;
+    adaptParams.SpeedDown = 1.1f;
+    adaptParams.ManualExposureEv = settings.ExposureEv;
+    adaptParams.Flags = (settings.AutoExposure ? 1u : 0u) | (resetHistory ? 2u : 0u);
+    adaptParams.MinEv = settings.MinEv;
+    adaptParams.MaxEv = settings.MaxEv;
+    if (!AddLuisaComputePass(
+            graph.Graph,
+            "Titan.AdaptExposure",
+            BindLuisaArgs(_adaptProgram, adaptParams,
+                          LuisaBufferInput{.Buffer = histogram},
+                          LuisaBufferInput{.Buffer = exposureState}),
+            kHistogramBins, 1u, 1u)) {
+        return false;
+    }
+    graph.Graph.MarkOutput(exposureState);
+
+    radray::RDGTextureHandle bloomTex = inputs.FallbackBlack;
+    const bool enableBloom = settings.BloomStrength > 0.0f && inputs.Width >= 64u && inputs.Height >= 64u;
+    if (enableBloom) {
+        using radray::gpu::TextureDimension;
+        using radray::gpu::TextureFormat;
+        using radray::gpu::TextureUse;
+        std::array<radray::RDGTextureHandle, kBloomLevels> downMips{};
+        std::array<uint32_t, kBloomLevels> mipW{};
+        std::array<uint32_t, kBloomLevels> mipH{};
+        uint32_t w = inputs.Width;
+        uint32_t h = inputs.Height;
+        for (uint32_t i = 0; i < kBloomLevels; ++i) {
+            w = std::max(1u, w >> 1u);
+            h = std::max(1u, h >> 1u);
+            mipW[i] = w;
+            mipH[i] = h;
+            downMips[i] = graph.Graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                     .Width = w,
+                                                     .Height = h,
+                                                     .DepthOrArraySize = 1u,
+                                                     .MipLevels = 1u,
+                                                     .SampleCount = 1u,
+                                                     .Format = TextureFormat::RGBA16_FLOAT,
+                                                     .Usage = TextureUse::Resource | TextureUse::UnorderedAccess});
+            const auto src = i == 0u ? inputs.HdrColor : downMips[i - 1u];
+            const compiler::TitanBloomParams bp{w, h, i == 0u ? 1u : 0u, 1.0f};
+            if (!AddLuisaComputePass(
+                    graph.Graph,
+                    "Titan.BloomDown",
+                    BindLuisaArgs(_bloomDownProgram, bp,
+                                  LuisaTextureInput{.Texture = src},
+                                  LuisaTextureInput{.Texture = downMips[i]}),
+                    w, h, 1u)) {
+                return false;
+            }
+        }
+        radray::RDGTextureHandle currentLow = downMips[kBloomLevels - 1u];
+        for (int32_t i = static_cast<int32_t>(kBloomLevels) - 2; i >= 0; --i) {
+            const uint32_t idx = static_cast<uint32_t>(i);
+            const auto dst = graph.Graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                        .Width = mipW[idx],
+                                                        .Height = mipH[idx],
+                                                        .DepthOrArraySize = 1u,
+                                                        .MipLevels = 1u,
+                                                        .SampleCount = 1u,
+                                                        .Format = TextureFormat::RGBA16_FLOAT,
+                                                        .Usage = TextureUse::Resource | TextureUse::UnorderedAccess});
+            const compiler::TitanBloomParams bp{mipW[idx], mipH[idx], 0u, 1.0f};
+            if (!AddLuisaComputePass(
+                    graph.Graph,
+                    "Titan.BloomUp",
+                    BindLuisaArgs(_bloomUpProgram, bp,
+                                  LuisaTextureInput{.Texture = currentLow},
+                                  LuisaTextureInput{.Texture = downMips[idx]},
+                                  LuisaTextureInput{.Texture = dst}),
+                    mipW[idx], mipH[idx], 1u)) {
+                return false;
+            }
+            currentLow = dst;
+        }
+        bloomTex = currentLow;
+    }
+
+    const radray::Rect area{0, 0, inputs.Width, inputs.Height};
+    compiler::TitanDisplayResolveParams resolveParams{};
+    resolveParams.ViewTransform = settings.ViewTransform;
+    resolveParams.DebugView = settings.DebugView;
+    resolveParams.ManualExposureScale = std::exp2(settings.ExposureEv);
+    resolveParams.BloomStrength = enableBloom ? settings.BloomStrength : 0.0f;
+    resolveParams.UseAutoExposure = settings.AutoExposure ? 1u : 0u;
+    resolveParams.MinEv = settings.MinEv;
+    resolveParams.MaxEv = settings.MaxEv;
+
+    const LuisaTextureInput aerialIn{
+        .Texture = inputs.AerialPerspective3D,
+        .View = {.Dim = radray::gpu::TextureDimension::Dim3D,
+                 .Range = radray::gpu::SubresourceRange::AllSub(),
+                 .Usage = radray::gpu::TextureViewUsage::Resource}};
+    const LuisaTarget resolveTarget{.Texture = inputs.Mirror, .Load = radray::gpu::LoadAction::Clear};
+    if (!AddLuisaFullscreenPass(
+            graph.Graph,
+            "Titan.DisplayResolve",
+            BindLuisaArgs(
+                _displayResolveProgram,
+                resolveParams,
+                LuisaTextureInput{.Texture = inputs.HdrColor},
+                LuisaTextureInput{.Texture = bloomTex},
+                LuisaTextureInput{.Texture = inputs.VisBuffer},
+                LuisaTextureInput{.Texture = inputs.TileMask},
+                LuisaTextureInput{.Texture = inputs.GBufferA},
+                LuisaTextureInput{.Texture = inputs.GBufferB},
+                LuisaTextureInput{.Texture = inputs.GBufferC},
+                LuisaTextureInput{.Texture = inputs.Velocity},
+                LuisaTextureInput{.Texture = inputs.SkyViewLut},
+                LuisaTextureInput{.Texture = inputs.TransmittanceLut},
+                aerialIn,
+                LuisaBufferInput{.Buffer = exposureState},
+                LuisaBufferInput{.Buffer = histogram}),
+            area,
+            {&resolveTarget, 1})) {
+        RADRAY_ERR_LOG("Failed building Titan.DisplayResolve pass");
+        return false;
+    }
+    return true;
+}
+
+}  // namespace luciora

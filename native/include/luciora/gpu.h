@@ -5,7 +5,7 @@
 #include <luciora/platform.h>
 #include <luciora/bridge.h>
 
-#define LUCIORA_GPU_ABI_VERSION 81u
+#define LUCIORA_GPU_ABI_VERSION 82u
 
 // Every enum occupies the same 32-bit slot in C, C++ and FFM.
 #ifdef __cplusplus
@@ -459,7 +459,7 @@ LUCIORA_GPU_ENUM(luciora_gpu_extraction_flags){
 LUCIORA_GPU_ENUM(luciora_gpu_terrain_layout){
     LUCIORA_GPU_TERRAIN_LAYOUT_NATIVE_RAW = 0u,
     LUCIORA_GPU_TERRAIN_LAYOUT_VANILLA_SLIM = 1u,
-    LUCIORA_GPU_TERRAIN_LAYOUT_MODERN_CLUSTER_SOA = 2u};
+    LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA = 2u};
 
 typedef struct luciora_gpu_extraction_profile {
     uint32_t struct_size;

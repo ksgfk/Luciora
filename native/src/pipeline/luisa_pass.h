@@ -122,6 +122,14 @@ template <class T, class Arg>
 struct LuisaHostArgMatch<compiler::LuisaRWImage2DTag<T>, Arg>
     : std::bool_constant<std::is_same_v<std::remove_cvref_t<Arg>, LuisaTextureInput>> {};
 
+template <class T, class Arg>
+struct LuisaHostArgMatch<compiler::LuisaVolume3DTag<T>, Arg>
+    : std::bool_constant<std::is_same_v<std::remove_cvref_t<Arg>, LuisaTextureInput>> {};
+
+template <class T, class Arg>
+struct LuisaHostArgMatch<compiler::LuisaRWVolume3DTag<T>, Arg>
+    : std::bool_constant<std::is_same_v<std::remove_cvref_t<Arg>, LuisaTextureInput>> {};
+
 template <class Arg>
 struct LuisaHostArgMatch<compiler::LuisaBindlessArrayTag, Arg>
     : std::bool_constant<std::is_same_v<std::remove_cvref_t<Arg>, LuisaBindlessInput>> {};
@@ -150,8 +158,14 @@ void AppendLuisaArg(LuisaBoundArgs& out, const Arg& arg) {
         out.ValueBytes.resize(out.ValueBytes.size() + sizeof(Tag));
         std::memcpy(out.ValueBytes.data() + slot.ValueOffset, &arg, sizeof(Tag));
     } else if constexpr (kSpec.Kind == compiler::LuisaParamKind::Image2D ||
-                         kSpec.Kind == compiler::LuisaParamKind::RWImage2D) {
+                         kSpec.Kind == compiler::LuisaParamKind::RWImage2D ||
+                         kSpec.Kind == compiler::LuisaParamKind::Volume3D ||
+                         kSpec.Kind == compiler::LuisaParamKind::RWVolume3D) {
         slot.Texture = arg;
+        if constexpr (kSpec.Kind == compiler::LuisaParamKind::Volume3D ||
+                      kSpec.Kind == compiler::LuisaParamKind::RWVolume3D) {
+            slot.Texture.View.Dim = radray::gpu::TextureDimension::Dim3D;
+        }
     } else if constexpr (kSpec.Kind == compiler::LuisaParamKind::BindlessArray) {
         slot.Bindless = arg;
         slot.Bindless.Buffers = {};

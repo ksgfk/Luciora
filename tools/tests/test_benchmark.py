@@ -48,17 +48,17 @@ class BenchmarkTest(unittest.TestCase):
             self.assertEqual(result['burst']['stageReleaseNs'], 3000)
 
     def test_world_pipeline_evidence(self):
-        modes = ['vanilla-d3d12', 'modern-d3d12']
+        modes = ['vanilla-d3d12', 'titan-d3d12']
         self.assertEqual([mode for _, _, mode in matrix(2, ['vanilla'], modes)], modes + modes[::-1])
         status = 'pipeline=luciora:vanilla terrain=VanillaTerrainAdapter L3 pipelines=118 registerNs=25812000 canvas=LDR passthrough'
         self.assertEqual(pipeline_evidence(status, 'vanilla', False)['registerNs'], 25812000)
-        modern = status.replace('luciora:vanilla', 'luciora:modern').replace('LDR passthrough', '0B observation')
+        titan = status.replace('luciora:vanilla', 'luciora:titan').replace('LDR passthrough', '0B observation')
         with self.assertRaises(ValueError):
-            pipeline_evidence(modern, 'modern', False)
+            pipeline_evidence(titan, 'titan', False)
         with self.assertRaises(ValueError):
             pipeline_evidence(status + '\nWorld canvas 0A linear', 'vanilla', False)
-        self.assertTrue(pipeline_evidence(modern + '\nWorld canvas 0A linear', 'modern', False)['linear'])
-        self.assertFalse(pipeline_evidence(modern.replace('0B observation', '0B LDR Tiled OIT'), 'modern', True)['linear'])
+        self.assertTrue(pipeline_evidence(titan + '\nWorld canvas 0A linear', 'titan', False)['linear'])
+        self.assertFalse(pipeline_evidence(titan.replace('0B observation', '0B LDR Tiled OIT'), 'titan', True)['linear'])
 
     def test_paired_order_and_classpath(self):
         order = list(matrix(2))
@@ -156,12 +156,12 @@ class BenchmarkTest(unittest.TestCase):
         for field in ('solidGpuNsMean', 'cutoutIndicesMean', 'solidRecordsMean', 'worldGpuNsMean', 'terrainRecordsMean'):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 check_terrain(dict(sample, **{field: 0}), True)
-        modern = dict(sample, solidGpuNsMean=0, cutoutGpuNsMean=0, translucentGpuNsMean=0, otherWorldGpuNsMean=50, worldGpuNsMean=50)
-        check_terrain(modern, True, layered=False)
+        titan = dict(sample, solidGpuNsMean=0, cutoutGpuNsMean=0, translucentGpuNsMean=0, otherWorldGpuNsMean=50, worldGpuNsMean=50)
+        check_terrain(titan, True, layered=False)
         with self.assertRaises(ValueError):
-            check_terrain(modern, True)
+            check_terrain(titan, True)
         with self.assertRaises(ValueError):
-            check_terrain(dict(modern, cutoutRecordsMean=0), True, layered=False)
+            check_terrain(dict(titan, cutoutRecordsMean=0), True, layered=False)
 
     def test_mount_uses_original_and_unlinks_on_failure(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -224,7 +224,7 @@ class BenchmarkTest(unittest.TestCase):
     def test_canonical_output_root_and_sandbox_cleanup(self):
         self.assertEqual(OUTPUT, ROOT / 'benchmarks')
         with tempfile.TemporaryDirectory() as directory:
-            session = Path(directory) / '1-vanilla-modern-d3d12'
+            session = Path(directory) / '1-vanilla-titan-d3d12'
             sandbox = session / 'game'
             (sandbox / '.luciora/natives').mkdir(parents=True)
             (sandbox / '.luciora/natives/dxcompiler.dll').write_bytes(b'dll')
@@ -249,8 +249,8 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(normalize_run_name(None, 'trace', now=fixed), '2026-12-25-trace-233512')
         self.assertEqual(normalize_run_name('w4-bindless', 'audit', now=fixed), '2026-12-25-audit-w4-bindless')
         self.assertEqual(normalize_run_name('audit-w4-bindless', 'audit', now=fixed), '2026-12-25-audit-w4-bindless')
-        self.assertEqual(normalize_run_name('abba-w4-modern-d3d12-a1', 'audit', now=fixed),
-                         '2026-12-25-abba-w4-modern-d3d12-a1')
+        self.assertEqual(normalize_run_name('abba-w4-titan-d3d12-a1', 'audit', now=fixed),
+                         '2026-12-25-abba-w4-titan-d3d12-a1')
         self.assertEqual(normalize_run_name('2026-12-22-trace-m2-final', 'audit', now=fixed),
                          '2026-12-22-trace-m2-final')
         for bad in ('', 'UpperCase', 'bad_underscore', 'has space', '../escape', '-leading', 'trailing-'):

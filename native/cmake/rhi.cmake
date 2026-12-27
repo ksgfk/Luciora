@@ -104,7 +104,10 @@ add_library(luciora-luisa-rt-adapter SHARED
     src/shader/builtin_shader_common.cpp
     src/shader/builtin_output_shaders.cpp
     src/shader/builtin_terrain_shaders.cpp
-    src/shader/modern_pipeline_shaders.cpp
+    src/shader/titan_pipeline_shaders.cpp
+    src/shader/titan_atmosphere_shaders.cpp
+    src/shader/titan_lighting_shaders.cpp
+    src/shader/titan_post_shaders.cpp
     src/shader/spirv_reflection.cpp
     src/shader/spirv_dxil_translator.cpp)
 target_compile_features(luciora-luisa-rt-adapter PUBLIC cxx_std_20)

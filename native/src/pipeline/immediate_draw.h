@@ -32,6 +32,12 @@ public:
         uint64_t instanceBytes, uint32_t capabilities);
     void ReuseBindings(std::span<ImmediateDraw*, 64> table) noexcept;
     const InstanceBatch* Instances() const noexcept;
+    struct TextureRouteInfo {
+        const luciora_gpu_texture* Texture{};
+        luciora_gpu_texture_sampling Sampling{};
+        uint32_t Format{};
+    };
+    bool FindTextureRoute(uint32_t route, TextureRouteInfo& out) const noexcept;
     void MeasureInstances(luciora_gpu_frame_metrics& metrics) const noexcept;
     void Import(radray::RDGBuilder& graph, FrameTextureImports& imports, radray::RDGBufferHandle instances = {});
     template <class Builder>

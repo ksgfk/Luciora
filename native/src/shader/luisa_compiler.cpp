@@ -125,11 +125,11 @@ std::filesystem::path PathFromUtf8(std::string_view utf8) {
 }
 
 bool IsValidBindingRole(uint8_t raw) noexcept {
-    return raw <= static_cast<uint8_t>(LuisaBindingRole::RWTexture2D);
+    return raw <= static_cast<uint8_t>(LuisaBindingRole::RWTexture3D);
 }
 
 bool IsValidParamKind(uint8_t raw) noexcept {
-    return raw <= static_cast<uint8_t>(LuisaParamKind::BindlessArray);
+    return raw <= static_cast<uint8_t>(LuisaParamKind::RWVolume3D);
 }
 
 bool IsValidChannelKind(uint8_t raw) noexcept {
@@ -169,7 +169,8 @@ uint64_t LuisaTargetConfig::PolicyHash() const noexcept {
 }
 
 bool LuisaParamPlacement::CanUseExplicitReadView() const noexcept {
-    return Kind == LuisaParamKind::Image2D && WriteBindingId == kLuisaInvalidIndex;
+    return (Kind == LuisaParamKind::Image2D || Kind == LuisaParamKind::Volume3D) &&
+           WriteBindingId == kLuisaInvalidIndex;
 }
 
 bool LuisaCompiledArtifact::ValidateLayout(std::string* error) const {

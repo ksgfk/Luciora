@@ -24,7 +24,7 @@ public record ExtractionProfile(
 
     public static final int TERRAIN_LAYOUT_NATIVE_RAW = 0;
     public static final int TERRAIN_LAYOUT_VANILLA_SLIM = 1;
-    public static final int TERRAIN_LAYOUT_MODERN_CLUSTER_SOA = 2;
+    public static final int TERRAIN_LAYOUT_TITAN_CLUSTER_SOA = 2;
 
     public static final int EXTRACT_NONE = 0;
     public static final int EXTRACT_MATERIALS = 1 << 0;
@@ -104,7 +104,7 @@ public record ExtractionProfile(
         return switch (terrainLayout) {
             case TERRAIN_LAYOUT_NATIVE_RAW -> "NATIVE_RAW";
             case TERRAIN_LAYOUT_VANILLA_SLIM -> "VANILLA_SLIM";
-            case TERRAIN_LAYOUT_MODERN_CLUSTER_SOA -> "MODERN_CLUSTER_SOA";
+            case TERRAIN_LAYOUT_TITAN_CLUSTER_SOA -> "TITAN_CLUSTER_SOA";
             default -> "LAYOUT_" + terrainLayout;
         };
     }

@@ -205,9 +205,14 @@ bool CheckParamMatchesRoot(size_t index,
             }
             return true;
         case LuisaParamKind::Image2D:
-        case LuisaParamKind::RWImage2D: {
-            if (!root.Type->is_texture() || root.Type->dimension() != 2u || root.Type->element() == nullptr) {
-                error = "image parameter " + std::to_string(index) + " is not a 2D Luisa Image";
+        case LuisaParamKind::RWImage2D:
+        case LuisaParamKind::Volume3D:
+        case LuisaParamKind::RWVolume3D: {
+            const bool is3D = spec.Kind == LuisaParamKind::Volume3D || spec.Kind == LuisaParamKind::RWVolume3D;
+            const uint32_t expectedDim = is3D ? 3u : 2u;
+            if (!root.Type->is_texture() || root.Type->dimension() != expectedDim || root.Type->element() == nullptr) {
+                error = "image parameter " + std::to_string(index) +
+                        (is3D ? " is not a 3D Luisa Volume" : " is not a 2D Luisa Image");
                 return false;
             }
             const auto* element = root.Type->element();
@@ -220,7 +225,8 @@ bool CheckParamMatchesRoot(size_t index,
                 return false;
             }
             if (!spec.Writable && writes) {
-                error = "read-only Image2D parameter " + std::to_string(index) + " is written by shader";
+                error = (is3D ? "read-only Volume3D parameter " : "read-only Image2D parameter ") +
+                        std::to_string(index) + " is written by shader";
                 return false;
             }
             return true;
@@ -422,6 +428,7 @@ bool BuildDxilArtifactLayout(const LuisaTargetConfig& target,
                 placement.ReadBindingId = bindingId;
             }
         } else {
+            const bool is3D = spec.Kind == LuisaParamKind::Volume3D || spec.Kind == LuisaParamKind::RWVolume3D;
             bool readable = placement.ShaderReads;
             const bool writable = placement.ShaderWrites;
             if (!readable && !writable) readable = true;
@@ -432,7 +439,9 @@ bool BuildDxilArtifactLayout(const LuisaTargetConfig& target,
                     error = "DXIL texture SRV property mismatch for parameter " + std::to_string(i);
                     return false;
                 }
-                placement.ReadBindingId = addGroup0Binding(LuisaBindingRole::Texture2D, properties[propCursor++], 0u);
+                placement.ReadBindingId = addGroup0Binding(
+                    is3D ? LuisaBindingRole::Texture3D : LuisaBindingRole::Texture2D,
+                    properties[propCursor++], 0u);
             }
             if (writable) {
                 if (propCursor >= properties.size() ||
@@ -441,7 +450,9 @@ bool BuildDxilArtifactLayout(const LuisaTargetConfig& target,
                     error = "DXIL texture UAV property mismatch for parameter " + std::to_string(i);
                     return false;
                 }
-                placement.WriteBindingId = addGroup0Binding(LuisaBindingRole::RWTexture2D, properties[propCursor++], 0u);
+                placement.WriteBindingId = addGroup0Binding(
+                    is3D ? LuisaBindingRole::RWTexture3D : LuisaBindingRole::RWTexture2D,
+                    properties[propCursor++], 0u);
             }
         }
         out.Params.push_back(placement);
@@ -645,6 +656,7 @@ bool BuildSpirvArtifactLayout(LuisaArtifactKind kind,
                 placement.ReadBindingId = bindingId;
             }
         } else {
+            const bool is3D = spec.Kind == LuisaParamKind::Volume3D || spec.Kind == LuisaParamKind::RWVolume3D;
             bool readable = placement.ShaderReads;
             const bool writable = placement.ShaderWrites;
             if (!readable && !writable) readable = true;
@@ -655,7 +667,9 @@ bool BuildSpirvArtifactLayout(LuisaArtifactKind kind,
                     error = "SPIR-V texture SRV property mismatch for parameter " + std::to_string(i);
                     return false;
                 }
-                placement.ReadBindingId = addGroup0Binding(LuisaBindingRole::Texture2D, properties[propCursor++]);
+                placement.ReadBindingId = addGroup0Binding(
+                    is3D ? LuisaBindingRole::Texture3D : LuisaBindingRole::Texture2D,
+                    properties[propCursor++]);
             }
             if (writable) {
                 if (propCursor >= properties.size() ||
@@ -664,7 +678,9 @@ bool BuildSpirvArtifactLayout(LuisaArtifactKind kind,
                     error = "SPIR-V texture UAV property mismatch for parameter " + std::to_string(i);
                     return false;
                 }
-                placement.WriteBindingId = addGroup0Binding(LuisaBindingRole::RWTexture2D, properties[propCursor++]);
+                placement.WriteBindingId = addGroup0Binding(
+                    is3D ? LuisaBindingRole::RWTexture3D : LuisaBindingRole::RWTexture2D,
+                    properties[propCursor++]);
             }
         }
         out.Params.push_back(placement);

@@ -134,7 +134,7 @@ def main():
     parser.add_argument('--name', required=True)
     parser.add_argument('--fixture', default='scene')
     parser.add_argument('--backend', default='mojang', choices=['mojang', 'd3d12', 'vulkan'])
-    parser.add_argument('--pipeline', choices=('vanilla', 'modern', 'passthrough'), default='vanilla')
+    parser.add_argument('--pipeline', choices=('vanilla', 'titan', 'passthrough'), default='vanilla')
     library = parser.add_mutually_exclusive_group()
     library.add_argument('--stage', type=Path)
     library.add_argument('--package', type=Path, help='Test a platform JAR in a new --fixture, using config/luciora.json')
@@ -149,8 +149,8 @@ def main():
     parser.add_argument('--lut', choices=('full', 'gcd'), default='full')
     parser.add_argument('--resume', action='store_true', help='Reuse only verified samples with an identical fixture and runtime')
     opts = parser.parse_args()
-    if opts.conflict == 'blend' and opts.pipeline != 'modern':
-        parser.error('The blend fallback test requires --pipeline modern')
+    if opts.conflict == 'blend' and opts.pipeline != 'titan':
+        parser.error('The blend fallback test requires --pipeline titan')
     if opts.package:
         if opts.backend == 'mojang' or opts.single != 'native' or opts.source != 'vanilla' or not opts.managed or opts.resume:
             parser.error('Packaged runs require a new managed native vanilla probe on D3D12 or Vulkan')
@@ -226,7 +226,7 @@ def main():
     if opts.depth:
         if not opts.managed or opts.single not in ('native', 'pbr'):
             parser.error('Use a single managed run to check additional views')
-        spec['rigidDepth'] = opts.pipeline == 'modern' and opts.source == 'vanilla' and not opts.conflict
+        spec['rigidDepth'] = opts.pipeline == 'titan' and opts.source == 'vanilla' and not opts.conflict
         identity.update(depth=opts.depth)
         spec['commonJvmArgs'] = [*spec['commonJvmArgs'], f'-Dluciora.harness.depthPasses={opts.depth}']
     with file_lock(GAME / '.luciora-probe.lock'):

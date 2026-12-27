@@ -27,11 +27,11 @@ class LucioraConfigTest {
         assertFalse(defaults.managedWorld());
         assertEquals("luciora:vanilla", defaults.worldPipeline());
         Files.writeString(path, """
-            {"backend":"vulkan","worldPipeline":"luciora:modern","materialLut":"gcd","pbrFormat":"oldpbr",
+            {"backend":"vulkan","worldPipeline":"luciora:titan","materialLut":"gcd","pbrFormat":"oldpbr",
              "presentationLatency":"low","singleThread":true,"rhiValidation":true,"backBufferCount":3}
             """);
         var config = LucioraConfig.load(path, props, warnings::add);
-        assertEquals(new LucioraConfig("vulkan", "luciora:modern", true, "gcd", "oldpbr", LucioraConfig.PresentationLatency.LOW, true, true, 3), config);
+        assertEquals(new LucioraConfig("vulkan", "luciora:titan", true, "gcd", "oldpbr", LucioraConfig.PresentationLatency.LOW, true, true, 3), config);
         props.setProperty("luciora.rhi", "d3d12");
         props.setProperty("luciora.world.managed", "false");
         props.setProperty("luciora.presentation.latency", "reflex_boost");

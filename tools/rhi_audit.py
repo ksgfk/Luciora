@@ -87,7 +87,7 @@ def pipeline_evidence(log, pipeline, oit):
         expected = 'canvas=0B LDR Tiled OIT'
     else:
         expected = 'World canvas 0A linear'
-    if expected not in log or linear != (pipeline == 'modern' and not oit):
+    if expected not in log or linear != (pipeline == 'titan' and not oit):
         raise ValueError(f'Expected {expected}')
     return dict(pipeline='luciora:' + pipeline, pipelines=int(status[1]), registerNs=int(status[2]), linear=linear)
 
@@ -110,7 +110,7 @@ def capture(tool, folder):
 
 def measure(args, spec, preset, run, source, mode):
     renderer, _, backend = mode.partition('-')
-    pipeline = renderer if renderer in ('vanilla', 'modern') else None
+    pipeline = renderer if renderer in ('vanilla', 'titan') else None
     managed = renderer == 'm2' or pipeline is not None
     suffix = f'-k{args.depth}' if args.depth else ''
     root = OUTPUT / args.name
@@ -190,7 +190,7 @@ def measure(args, spec, preset, run, source, mode):
             if not 0 < sample['translucentMdiMean'] <= sample['translucentRecordsMean'] or not sample['translucentIndicesMean']:
                 raise RuntimeError(f'Incomplete {window} translucent terrain coverage in {session}')
         if backend and source == 'sodium':
-            check_terrain(sample, False)
+            check_terrain(sample, False, layered=pipeline != 'titan')
             print(f"{window}  " + "  ".join(
                 f"{layer} {sample[layer + 'GpuNsMean']/1000:.1f} us "
                 f"{sample[layer + 'IndicesMean']:.0f} indices / {sample[layer + 'RecordsMean']:.1f} subdraws"
@@ -228,7 +228,7 @@ def main():
                         help='Run slug or canonical YYYY-MM-DD-<audit|trace|abba>-<slug> under benchmarks/')
     parser.add_argument('--rounds', type=int, default=2)
     parser.add_argument('--source', choices=SOURCES)
-    parser.add_argument('--modes', nargs='+', choices=['reference', *[f'{m}-{b}' for m in ('m1', 'm2', 'vanilla', 'modern') for b in BACKENDS]],
+    parser.add_argument('--modes', nargs='+', choices=['reference', *[f'{m}-{b}' for m in ('m1', 'm2', 'vanilla', 'titan') for b in BACKENDS]],
                         default=['reference', *[f'm1-{b}' for b in BACKENDS]])
     parser.add_argument('--timeout', type=int, default=420)
     parser.add_argument('--capture', type=Path)
@@ -250,8 +250,8 @@ def main():
     root = (OUTPUT / run_name).resolve()
     if args.rounds <= 0 or root.parent != OUTPUT.resolve() or root.name != run_name:
         parser.error('Specify a valid run name under benchmarks and positive rounds')
-    if args.depth and any(not m.startswith(('m2-', 'modern-')) for m in args.modes):
-        parser.error('Depth runs require M2 or modern')
+    if args.depth and any(not m.startswith(('m2-', 'titan-')) for m in args.modes):
+        parser.error('Depth runs require M2 or titan')
     root.mkdir(parents=True, exist_ok=True)
     spec = read_json(args.spec)
     if args.exclusive:

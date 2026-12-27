@@ -199,7 +199,7 @@ class ToolingGuardsTest(unittest.TestCase):
                   patch.object(scene_gate, 'run', side_effect=fake_run),
                   patch.object(sys, 'argv', [
                       'scene_gate.py', '--spec', str(spec_path), '--name', 'gate-test-stage',
-                      '--fixture', 'scene-test-stage', '--backend', 'vulkan', '--pipeline', 'modern',
+                      '--fixture', 'scene-test-stage', '--backend', 'vulkan', '--pipeline', 'titan',
                       '--stage', str(cli_stage), '--source', 'vanilla', '--single', 'native',
                   ])):
                 scene_gate.main()

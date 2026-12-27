@@ -43,6 +43,12 @@ struct LuisaDslArgMatch<LuisaImage2DTag<T>, luisa::compute::Image<T>> : std::tru
 template <class T>
 struct LuisaDslArgMatch<LuisaRWImage2DTag<T>, luisa::compute::Image<T>> : std::true_type {};
 
+template <class T>
+struct LuisaDslArgMatch<LuisaVolume3DTag<T>, luisa::compute::Volume<T>> : std::true_type {};
+
+template <class T>
+struct LuisaDslArgMatch<LuisaRWVolume3DTag<T>, luisa::compute::Volume<T>> : std::true_type {};
+
 template <>
 struct LuisaDslArgMatch<LuisaBindlessArrayTag, luisa::compute::BindlessArray> : std::true_type {};
 

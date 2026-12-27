@@ -35,7 +35,9 @@ void DeclareLuisaResourcesImpl(
         const auto& param = artifact.Params[i];
         if (param.Kind == compiler::LuisaParamKind::Value) continue;
         if (param.Kind == compiler::LuisaParamKind::Image2D ||
-            param.Kind == compiler::LuisaParamKind::RWImage2D) {
+            param.Kind == compiler::LuisaParamKind::RWImage2D ||
+            param.Kind == compiler::LuisaParamKind::Volume3D ||
+            param.Kind == compiler::LuisaParamKind::RWVolume3D) {
             if (!slot.Texture.Texture.IsValid()) continue;
             const auto range = NormalizedTextureRange(slot.Texture.View.Range);
             if (param.ShaderReads && param.ShaderWrites) {
@@ -226,14 +228,16 @@ bool PrepareLuisaBinding(
         }
 
         if (param.Kind == compiler::LuisaParamKind::Image2D ||
-            param.Kind == compiler::LuisaParamKind::RWImage2D) {
+            param.Kind == compiler::LuisaParamKind::RWImage2D ||
+            param.Kind == compiler::LuisaParamKind::Volume3D ||
+            param.Kind == compiler::LuisaParamKind::RWVolume3D) {
             // Require a valid RDG texture handle even with ExplicitReadView so barrier declarations stay paired with bindings.
             if (!slot.Texture.Texture.IsValid()) {
                 RADRAY_ERR_LOG("Luisa texture binding {} is missing its RDG texture handle", i);
                 return false;
             }
             if (slot.Texture.ExplicitReadView && !param.CanUseExplicitReadView()) {
-                RADRAY_ERR_LOG("Luisa texture binding {} rejects ExplicitReadView on writable RWImage2D", i);
+                RADRAY_ERR_LOG("Luisa texture binding {} rejects ExplicitReadView on writable texture", i);
                 return false;
             }
             maxAnisotropy = std::max(maxAnisotropy, std::max(1u, slot.Texture.MaxAnisotropy));

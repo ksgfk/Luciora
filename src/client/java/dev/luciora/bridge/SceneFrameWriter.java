@@ -32,6 +32,7 @@ public final class SceneFrameWriter implements AutoCloseable {
     public static final int MEDIUM_POWDER_SNOW = 3;
     public static final int FORMAT_VANILLA_PACKED = 0;
     public static final int FORMAT_VANILLA_SLIM = 1;
+    public static final int FORMAT_TITAN_CLUSTER_SOA = 2;
     private static final int TERRAIN = FRAME_SIZE;
     private static final int SECTIONS = TERRAIN + TERRAIN_SIZE;
 
@@ -238,7 +239,12 @@ public final class SceneFrameWriter implements AutoCloseable {
     public void layer(int kind, long vertex, long offset, long bytes, long index, long indexOffset, long indexBytes, int faces, int indices, int[] ranges, int format) {
         long base = header(kind, vertex, offset, bytes, index, indexOffset, indexBytes, faces, indices, ranges);
         data.set(JAVA_INT, base + 64, Math.toIntExact(offset / 16));
-        data.set(JAVA_INT, base + 68, format == FORMAT_VANILLA_PACKED ? Math.toIntExact(offset / 16 + faces * 2L) : 0);
+        int bakedOffset = switch (format) {
+            case FORMAT_VANILLA_PACKED -> Math.toIntExact(offset / 16 + faces * 2L);
+            case FORMAT_TITAN_CLUSTER_SOA -> Math.toIntExact(offset / 16 + faces * 3L);
+            default -> 0;
+        };
+        data.set(JAVA_INT, base + 68, bakedOffset);
         data.set(JAVA_INT, base + 128, format);
         data.set(JAVA_INT, base + 132, 0);
     }

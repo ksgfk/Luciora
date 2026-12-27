@@ -611,12 +611,19 @@ bool TapeCompiler::Compile(
                             particles.push_back(batch);
                         } else if (mark.Domain == LUCIORA_WORLD_LIT) {
                             rigid.push_back(batch);
-                            if (world && world->DepthViews()) world->RequireQuads(batch->IndexCount / 6);
+                            if (world && (world->DepthViews() || (Pipeline && Pipeline->Mode() == CanvasMode::LinearHdrReactive))) {
+                                world->RequireQuads((batch->IndexCount + 5u) / 6u);
+                            }
                         }
                     }
                     _frame.DomainCapabilities[mark.Domain] |= flags;
                     nodes.push_back({mark.Domain, flags, raster, managed, draw, ops.size(),
-                                     mark.Kind(), uint8_t(mark.AlphaMode()), raster->IsClaimed()});
+                                     mark.Kind(), uint8_t(mark.AlphaMode()), raster->IsClaimed(),
+                                     false, {}, UINT32_MAX,
+                                     mark.Opcode ? mark.Atlas : UINT32_MAX,
+                                     mark.Opcode ? mark.Light : UINT32_MAX,
+                                     mark.Opcode ? mark.Overlay : UINT32_MAX,
+                                     mark.Opcode ? mark.AlphaCutoff : 0.0f});
                 }
                 mark = {};
                 break;
@@ -802,7 +809,9 @@ bool FrameTapePlan::Replay(
     radray::RDGBufferHandle instanceBuffer;
     if (!_instanceUploads.empty()) {
         instanceBuffer = graph.CreateDynamicBuffer(
-            {.MaxSize = _instanceUploads.size(), .Usage = radray::gpu::BufferUse::Vertex, .Residency = StreamResidency(_instanceUploads.size())},
+            {.MaxSize = _instanceUploads.size(),
+             .Usage = radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::Resource,
+             .Residency = StreamResidency(_instanceUploads.size())},
             radray::RDGUploadSource::BorrowedBytes(_instanceUploads));
     }
     const luciora_gpu_texture* presented{};

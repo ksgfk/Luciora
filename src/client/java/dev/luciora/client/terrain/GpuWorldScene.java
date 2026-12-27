@@ -210,6 +210,7 @@ public final class GpuWorldScene {
                 if (geometry != null) {
                     geometry.recordPacked(layer, Math.toIntExact(packed.packedBytes()), faceCount, packed.ranges(), packed.format(), packed.bounds());
                 }
+                return packed.packedBytes();
             });
         } else {
             data = staging.stage(null, indices);

@@ -2,12 +2,12 @@
 
 #include <array>
 
-#include "world/modern_world_pipeline.h"
+#include "world/titan_world_pipeline.h"
 #include "world/vanilla_world_pipeline.h"
 
 namespace luciora {
 namespace {
-constexpr uint32_t kModernPreferredStreams =
+constexpr uint32_t kTitanPreferredStreams =
     LUCIORA_GPU_EXTRACT_MATERIALS | LUCIORA_GPU_EXTRACT_PURE_VOXEL_AO |
     LUCIORA_GPU_EXTRACT_PBR_ATLASES | LUCIORA_GPU_EXTRACT_MATERIAL_LUT |
     LUCIORA_GPU_EXTRACT_ENVIRONMENT | LUCIORA_GPU_EXTRACT_TEMPORAL_HISTORY |
@@ -21,8 +21,8 @@ radray::unique_ptr<WorldPipeline> CreateVanilla() {
     return radray::make_unique<VanillaWorldPipeline>();
 }
 
-radray::unique_ptr<WorldPipeline> CreateModern() {
-    return radray::make_unique<ModernWorldPipeline>();
+radray::unique_ptr<WorldPipeline> CreateTitan() {
+    return radray::make_unique<TitanWorldPipeline>();
 }
 
 constexpr std::array<WorldPipelineDescriptor, 3> kBuiltInWorldPipelines{
@@ -49,16 +49,16 @@ constexpr std::array<WorldPipelineDescriptor, 3> kBuiltInWorldPipelines{
          0u},
         &CreateVanilla},
     WorldPipelineDescriptor{
-        "luciora:modern",
+        "luciora:titan",
         {sizeof(luciora_gpu_extraction_profile),
          LUCIORA_GPU_CANVAS_LINEAR_REACTIVE,
          LUCIORA_GPU_TRANSPARENCY_VANILLA_ORDERED,
-         LUCIORA_GPU_TERRAIN_LAYOUT_NATIVE_RAW,
-         kModernPreferredStreams,
+         LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA,
+         kTitanPreferredStreams,
          0u,
          0u,
          0u},
-        &CreateModern},
+        &CreateTitan},
 };
 }  // namespace
 
