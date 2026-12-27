@@ -59,10 +59,10 @@ private:
     TitanAtmosphere _atmosphere;
     TitanPostProcess _postProcess;
 
-    LuisaRasterProgram<compiler::WorldCanvasSignature> _canvasProgram;
-    LuisaRasterProgram<compiler::TitanVisBufferSolidSignature> _visSolidProgram;
-    LuisaComputeProgram<compiler::TitanTileClassifySignature> _tileClassifyProgram;
-    LuisaComputeProgram<compiler::TitanDeferredLightingSignature> _deferredLightingProgram;
+    LuisaRasterProgram<shaders::WorldCanvasSignature> _canvasProgram;
+    LuisaRasterProgram<shaders::TitanVisBufferSolidSignature> _visSolidProgram;
+    LuisaComputeProgram<shaders::TitanTileClassifySignature> _tileClassifyProgram;
+    LuisaComputeProgram<shaders::TitanDeferredLightingSignature> _deferredLightingProgram;
 };
 
 }  // namespace luciora

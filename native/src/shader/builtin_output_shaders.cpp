@@ -1,15 +1,15 @@
 #include "shader/builtin_output_shaders.h"
 
 #include "builtin_shader_common.h"
-#include "luisa_dsl_compile.h"
+#include "compiler/luisa_dsl_compile.h"
 
 #include <array>
 
-LUISA_STRUCT(luciora::compiler::OutputParameters,
+LUISA_STRUCT(luciora::shaders::OutputParameters,
              FlipHeight, LinearSource, Encoding, PaperScale,
              SrcWidth, SrcHeight, DstWidth, DstHeight, UiScale, Pad){};
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 namespace {
 
 using namespace luisa::compute;  // NOLINT(google-build-using-namespace)
@@ -73,46 +73,46 @@ Float4 ShadeOutput(const Var<float4>& fragPos,
     return make_float4(outRgb[0], outRgb[1], outRgb[2], select(1.f, pixel.w, bypass));
 }
 
-bool CompileImmediateOutput(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileImmediateOutput(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     auto vs = MakeScreenVertexKernel();
     RasterStageKernel<float4(float4, OutputParameters, Image<float>)> ps =
         [](const Var<float4>& pos, const Var<OutputParameters>& params, ImageVar<float> scene) {
             return ShadeOutput(pos, params, scene, false, nullptr);
         };
-    return detail::CompileLuisaRasterKernel<ImmediateOutputSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<ImmediateOutputSignature>(target, vs, ps, out, error);
 }
 
-bool CompileLayeredHdrOutput(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileLayeredHdrOutput(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     auto vs = MakeScreenVertexKernel();
     RasterStageKernel<float4(float4, OutputParameters, Image<float>, Image<float>)> ps =
         [](const Var<float4>& pos, const Var<OutputParameters>& params,
            ImageVar<float> scene, ImageVar<float> ui) {
             return ShadeOutput(pos, params, scene, true, &ui);
         };
-    return detail::CompileLuisaRasterKernel<LayeredHdrOutputSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<LayeredHdrOutputSignature>(target, vs, ps, out, error);
 }
 
-bool CompileUiMirror(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileUiMirror(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     auto vs = MakeScreenVertexKernel();
     RasterStageKernel<float4(float4, Image<float>)> ps =
         [](const Var<float4>& pos, ImageVar<float> ui) {
             return ui.read(make_uint2(cast<uint32_t>(pos.x), cast<uint32_t>(pos.y)));
         };
-    return detail::CompileLuisaRasterKernel<UiMirrorSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<UiMirrorSignature>(target, vs, ps, out, error);
 }
 
 }  // namespace
 
-LuisaRasterShaderDesc<ImmediateOutputSignature> ImmediateOutputShaderDesc() noexcept {
+compiler::LuisaRasterShaderDesc<ImmediateOutputSignature> ImmediateOutputShaderDesc() noexcept {
     return {"luciora:output/immediate", &CompileImmediateOutput};
 }
 
-LuisaRasterShaderDesc<LayeredHdrOutputSignature> LayeredHdrOutputShaderDesc() noexcept {
+compiler::LuisaRasterShaderDesc<LayeredHdrOutputSignature> LayeredHdrOutputShaderDesc() noexcept {
     return {"luciora:output/hdr_layers", &CompileLayeredHdrOutput};
 }
 
-LuisaRasterShaderDesc<UiMirrorSignature> UiMirrorShaderDesc() noexcept {
+compiler::LuisaRasterShaderDesc<UiMirrorSignature> UiMirrorShaderDesc() noexcept {
     return {"luciora:output/ui_mirror", &CompileUiMirror};
 }
 
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders

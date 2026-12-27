@@ -1,10 +1,10 @@
 #pragma once
 
-#include "shader/luisa_compiler.h"
+#include "compiler/luisa_compiler.h"
 
 #include <cstdint>
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 
 struct TerrainVertexParameters {
     float Projection[16];
@@ -35,59 +35,59 @@ struct alignas(16) TerrainHeapWord {
 };
 static_assert(sizeof(TerrainHeapWord) == 16);
 
-using RigidDepthSignature = LuisaRasterSignature<TerrainVertexParameters>;
-using TerrainDepthSignature = LuisaRasterSignature<TerrainVertexParameters, LuisaBufferTag<TerrainHeapWord>>;
-using TerrainBindlessDepthSignature = LuisaRasterSignature<TerrainVertexParameters, LuisaBindlessArrayTag>;
-using TerrainForwardSignature = LuisaRasterSignature<
+using RigidDepthSignature = compiler::LuisaRasterSignature<TerrainVertexParameters>;
+using TerrainDepthSignature = compiler::LuisaRasterSignature<TerrainVertexParameters, compiler::LuisaBufferTag<TerrainHeapWord>>;
+using TerrainBindlessDepthSignature = compiler::LuisaRasterSignature<TerrainVertexParameters, compiler::LuisaBindlessArrayTag>;
+using TerrainForwardSignature = compiler::LuisaRasterSignature<
     TerrainVertexParameters,
-    LuisaBufferTag<TerrainHeapWord>,
-    LuisaImage2DTag<float>,
+    compiler::LuisaBufferTag<TerrainHeapWord>,
+    compiler::LuisaImage2DTag<float>,
     TerrainPixelParameters,
-    LuisaImage2DTag<float>,
-    LuisaImage2DTag<float>,
-    LuisaImage2DTag<float>,
-    LuisaImage2DTag<float>,
-    LuisaImage2DTag<float>>;
-using TerrainBindlessForwardSignature = LuisaRasterSignature<
+    compiler::LuisaImage2DTag<float>,
+    compiler::LuisaImage2DTag<float>,
+    compiler::LuisaImage2DTag<float>,
+    compiler::LuisaImage2DTag<float>,
+    compiler::LuisaImage2DTag<float>>;
+using TerrainBindlessForwardSignature = compiler::LuisaRasterSignature<
     TerrainVertexParameters,
-    LuisaBindlessArrayTag,
-    LuisaImage2DTag<float>,
+    compiler::LuisaBindlessArrayTag,
+    compiler::LuisaImage2DTag<float>,
     TerrainPixelParameters,
-    LuisaImage2DTag<float>,
-    LuisaImage2DTag<float>,
-    LuisaImage2DTag<float>,
-    LuisaImage2DTag<float>,
-    LuisaImage2DTag<float>>;
+    compiler::LuisaImage2DTag<float>,
+    compiler::LuisaImage2DTag<float>,
+    compiler::LuisaImage2DTag<float>,
+    compiler::LuisaImage2DTag<float>,
+    compiler::LuisaImage2DTag<float>>;
 
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<RigidDepthSignature> RigidDepthShaderDesc() noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainDepthSignature> TerrainDepthShaderDesc() noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSolidShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainForwardSignature> TerrainCutoutShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSolidHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainForwardSignature> TerrainCutoutHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainForwardSignature> TerrainTranslucentShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainForwardSignature> TerrainTranslucentHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainDepthSignature> TerrainSlimDepthShaderDesc() noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimSolidShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimCutoutShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimSolidHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimCutoutHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimTranslucentShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimTranslucentHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<RigidDepthSignature> RigidDepthShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainDepthSignature> TerrainDepthShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSolidShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainCutoutShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSolidHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainCutoutHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainTranslucentShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainTranslucentHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainDepthSignature> TerrainSlimDepthShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimSolidShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimCutoutShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimSolidHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimCutoutHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimTranslucentShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimTranslucentHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
 
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainBindlessDepthSignature> TerrainBindlessDepthShaderDesc() noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessSolidShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessCutoutShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessSolidHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessCutoutHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessTranslucentShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessTranslucentHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainBindlessDepthSignature> TerrainSlimBindlessDepthShaderDesc() noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessSolidShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessCutoutShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessSolidHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessCutoutHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessTranslucentShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessTranslucentHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainBindlessDepthSignature> TerrainBindlessDepthShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessSolidShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessCutoutShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessSolidHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessCutoutHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessTranslucentShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessTranslucentHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainBindlessDepthSignature> TerrainSlimBindlessDepthShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessSolidShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessCutoutShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessSolidHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessCutoutHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessTranslucentShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessTranslucentHdrShaderDesc(uint32_t filterMode = 3u) noexcept;
 
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders

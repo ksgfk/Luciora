@@ -1,5 +1,5 @@
 #include "spirv_dxil.h"
-#include "shader/spirv_dxil_translator.h"
+#include "compiler/spirv_dxil_translator.h"
 #include <spirv-tools/libspirv.hpp>
 #include <cstdio>
 #include <exception>

@@ -1,5 +1,5 @@
 #include "program/rhi_program.h"
-#include "shader/spirv_dxil_translator.h"
+#include "compiler/spirv_dxil_translator.h"
 #include <radray/logger.h>
 #include <algorithm>
 #include <cstring>

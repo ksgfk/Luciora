@@ -1,6 +1,6 @@
 #pragma once
 
-#include "shader/luisa_compiler.h"
+#include "compiler/luisa_compiler.h"
 
 #include <radray/gpu/tiled_pass.h>
 #include <radray/gpu/types.h>

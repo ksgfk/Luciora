@@ -1,10 +1,10 @@
 #pragma once
 
-#include "shader/luisa_compiler.h"
+#include "compiler/luisa_compiler.h"
 
 #include <cstdint>
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 
 inline constexpr uint32_t kTitanSurfaceValid = 1u << 0u;
 inline constexpr uint32_t kTitanSurfaceMetallic = 1u << 1u;
@@ -116,73 +116,73 @@ struct alignas(16) TitanMaterialWord {
 };
 static_assert(sizeof(TitanMaterialWord) == 16);
 
-using WorldCanvasSignature = LuisaRasterSignature<LuisaImage2DTag<float>>;
+using WorldCanvasSignature = compiler::LuisaRasterSignature<compiler::LuisaImage2DTag<float>>;
 
-using TitanVisBufferSolidSignature = LuisaRasterSignature<
+using TitanVisBufferSolidSignature = compiler::LuisaRasterSignature<
     TitanVisBufferParams,
-    LuisaBindlessArrayTag>;
+    compiler::LuisaBindlessArrayTag>;
 
-using TitanVisBufferCutoutSignature = LuisaRasterSignature<
+using TitanVisBufferCutoutSignature = compiler::LuisaRasterSignature<
     TitanVisBufferParams,
-    LuisaBindlessArrayTag,
-    LuisaImage2DTag<float>>;
+    compiler::LuisaBindlessArrayTag,
+    compiler::LuisaImage2DTag<float>>;
 
-using TitanVisResolveSignature = LuisaComputeSignature<
+using TitanVisResolveSignature = compiler::LuisaComputeSignature<
     TitanVisResolveParams,
-    LuisaImage2DTag<uint32_t>,           // VisBuffer
-    LuisaBindlessArrayTag,               // Bindless terrain pages
-    LuisaBufferTag<TitanClusterInstanceData>,
-    LuisaBufferTag<TitanMaterialWord>,   // GpuMaterialTable (4 x uint4 per material)
-    LuisaImage2DTag<float>,              // BlockAtlas
-    LuisaImage2DTag<float>,              // NormalAtlas
-    LuisaImage2DTag<float>,              // SpecularAtlas
-    LuisaRWImage2DTag<float>,            // GBufferA (RGBA8_UNORM)
-    LuisaRWImage2DTag<uint32_t>,         // GBufferB (RGBA16_UINT)
-    LuisaRWImage2DTag<uint32_t>,         // GBufferC (RGBA16_UINT)
-    LuisaRWImage2DTag<float>,            // Velocity (RG16_FLOAT)
-    LuisaRWImage2DTag<float>>;           // Reactive (R8_UNORM)
+    compiler::LuisaImage2DTag<uint32_t>,  // VisBuffer
+    compiler::LuisaBindlessArrayTag,      // Bindless terrain pages
+    compiler::LuisaBufferTag<TitanClusterInstanceData>,
+    compiler::LuisaBufferTag<TitanMaterialWord>,  // GpuMaterialTable (4 x uint4 per material)
+    compiler::LuisaImage2DTag<float>,             // BlockAtlas
+    compiler::LuisaImage2DTag<float>,             // NormalAtlas
+    compiler::LuisaImage2DTag<float>,             // SpecularAtlas
+    compiler::LuisaRWImage2DTag<float>,           // GBufferA (RGBA8_UNORM)
+    compiler::LuisaRWImage2DTag<uint32_t>,        // GBufferB (RGBA16_UINT)
+    compiler::LuisaRWImage2DTag<uint32_t>,        // GBufferC (RGBA16_UINT)
+    compiler::LuisaRWImage2DTag<float>,           // Velocity (RG16_FLOAT)
+    compiler::LuisaRWImage2DTag<float>>;          // Reactive (R8_UNORM)
 
-using TitanRigidGBufferSignature = LuisaRasterSignature<
+using TitanRigidGBufferSignature = compiler::LuisaRasterSignature<
     TitanRigidVertexParams,
-    LuisaByteBufferTag,                  // luciora_rigid_instance_desc[]
+    compiler::LuisaByteBufferTag,  // luciora_rigid_instance_desc[]
     TitanRigidPixelParams,
-    LuisaBufferTag<TitanMaterialWord>,   // GpuMaterialTable
-    LuisaImage2DTag<float>,              // Albedo texture
-    LuisaImage2DTag<float>>;             // Overlay texture
+    compiler::LuisaBufferTag<TitanMaterialWord>,  // GpuMaterialTable
+    compiler::LuisaImage2DTag<float>,             // Albedo texture
+    compiler::LuisaImage2DTag<float>>;            // Overlay texture
 
-using TitanTileClassifySignature = LuisaComputeSignature<
+using TitanTileClassifySignature = compiler::LuisaComputeSignature<
     TitanTileClassifyParams,
-    LuisaImage2DTag<uint32_t>,           // GBufferC
-    LuisaImage2DTag<float>,              // MainDepth
-    LuisaRWImage2DTag<uint32_t>>;        // TileMaterialMask
+    compiler::LuisaImage2DTag<uint32_t>,     // GBufferC
+    compiler::LuisaImage2DTag<float>,        // MainDepth
+    compiler::LuisaRWImage2DTag<uint32_t>>;  // TileMaterialMask
 
-using TitanTranslucentSignature = LuisaRasterSignature<
+using TitanTranslucentSignature = compiler::LuisaRasterSignature<
     TitanTranslucentVertexParams,
-    LuisaBindlessArrayTag,
-    LuisaImage2DTag<float>,              // Lightmap (VS)
+    compiler::LuisaBindlessArrayTag,
+    compiler::LuisaImage2DTag<float>,  // Lightmap (VS)
     TitanTranslucentPixelParams,
-    LuisaImage2DTag<float>>;             // BlockAtlas (PS)
+    compiler::LuisaImage2DTag<float>>;  // BlockAtlas (PS)
 
-using TitanLdrForwardSignature = LuisaRasterSignature<
+using TitanLdrForwardSignature = compiler::LuisaRasterSignature<
     TitanTranslucentVertexParams,
-    LuisaBindlessArrayTag,
-    LuisaImage2DTag<float>,              // Lightmap (VS)
+    compiler::LuisaBindlessArrayTag,
+    compiler::LuisaImage2DTag<float>,  // Lightmap (VS)
     TitanTranslucentPixelParams,
-    LuisaImage2DTag<float>>;             // BlockAtlas (PS)
+    compiler::LuisaImage2DTag<float>>;  // BlockAtlas (PS)
 
-using TitanDepthSignature = LuisaRasterSignature<
+using TitanDepthSignature = compiler::LuisaRasterSignature<
     TitanVisBufferParams,
-    LuisaBindlessArrayTag>;
+    compiler::LuisaBindlessArrayTag>;
 
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<WorldCanvasSignature> WorldCanvasShaderDesc() noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TitanVisBufferSolidSignature> TitanVisBufferSolidShaderDesc() noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TitanVisBufferCutoutSignature> TitanVisBufferCutoutShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaComputeShaderDesc<TitanVisResolveSignature> TitanVisBufferResolveShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TitanRigidGBufferSignature> TitanRigidGBufferShaderDesc(bool cutout = false) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaComputeShaderDesc<TitanTileClassifySignature> TitanTileClassifyShaderDesc() noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TitanTranslucentSignature> TitanTranslucentShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TitanTranslucentSignature> TitanTranslucentLdrShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TitanLdrForwardSignature> TitanLdrForwardShaderDesc(uint32_t filterMode = 3u) noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<TitanDepthSignature> TitanDepthShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<WorldCanvasSignature> WorldCanvasShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TitanVisBufferSolidSignature> TitanVisBufferSolidShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TitanVisBufferCutoutSignature> TitanVisBufferCutoutShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVisResolveSignature> TitanVisBufferResolveShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TitanRigidGBufferSignature> TitanRigidGBufferShaderDesc(bool cutout = false) noexcept;
+[[nodiscard]] compiler::LuisaComputeShaderDesc<TitanTileClassifySignature> TitanTileClassifyShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TitanTranslucentSignature> TitanTranslucentShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TitanTranslucentSignature> TitanTranslucentLdrShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TitanLdrForwardSignature> TitanLdrForwardShaderDesc(uint32_t filterMode = 3u) noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TitanDepthSignature> TitanDepthShaderDesc() noexcept;
 
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders

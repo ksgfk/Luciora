@@ -70,11 +70,11 @@ void TitanAtmosphere::Reset() noexcept {
 }
 
 bool TitanAtmosphere::EnsurePrograms(LuisaShaderRuntime& luisa) {
-    if (!_turquinProgram) _turquinProgram = luisa.Acquire(compiler::TurquinMultiScatterLutShaderDesc());
-    if (!_transmittanceProgram) _transmittanceProgram = luisa.Acquire(compiler::AtmosphereTransmittanceShaderDesc());
-    if (!_multiScatterProgram) _multiScatterProgram = luisa.Acquire(compiler::AtmosphereMultiScatterShaderDesc());
-    if (!_skyViewProgram) _skyViewProgram = luisa.Acquire(compiler::AtmosphereSkyViewShaderDesc());
-    if (!_aerialProgram) _aerialProgram = luisa.Acquire(compiler::AtmosphereAerialPerspectiveShaderDesc());
+    if (!_turquinProgram) _turquinProgram = luisa.Acquire(shaders::TurquinMultiScatterLutShaderDesc());
+    if (!_transmittanceProgram) _transmittanceProgram = luisa.Acquire(shaders::AtmosphereTransmittanceShaderDesc());
+    if (!_multiScatterProgram) _multiScatterProgram = luisa.Acquire(shaders::AtmosphereMultiScatterShaderDesc());
+    if (!_skyViewProgram) _skyViewProgram = luisa.Acquire(shaders::AtmosphereSkyViewShaderDesc());
+    if (!_aerialProgram) _aerialProgram = luisa.Acquire(shaders::AtmosphereAerialPerspectiveShaderDesc());
     return bool(_turquinProgram) && bool(_transmittanceProgram) && bool(_multiScatterProgram) &&
            bool(_skyViewProgram) && bool(_aerialProgram);
 }
@@ -114,7 +114,7 @@ bool TitanAtmosphere::Build(
         return false;
     }
 
-    compiler::TitanAtmosphereParams atmo{};
+    shaders::TitanAtmosphereParams atmo{};
     atmo.SunDir[1] = 1.0f;
     atmo.SunIntensity = 10.0f;
     atmo.MoonDir[1] = -1.0f;
@@ -229,7 +229,7 @@ bool TitanAtmosphere::Build(
         return false;
     }
 
-    compiler::TitanAerialParams aerialParams{};
+    shaders::TitanAerialParams aerialParams{};
     std::copy(invProj.begin(), invProj.end(), aerialParams.InvProj);
     std::copy(invViewRot.begin(), invViewRot.end(), aerialParams.InvViewRot);
     aerialParams.Atmo = atmo;

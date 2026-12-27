@@ -1,3 +1,15 @@
+include(CMakeFindDependencyMacro)
+set(_luisa_saved_prefix_path "${CMAKE_PREFIX_PATH}")
+list(PREPEND CMAKE_PREFIX_PATH
+    "${_sdk}/../deps/fmt/@LUCIORA_SHARED_DEPS_TRIPLET@/@LUCIORA_SHARED_DEPS_CONFIG@"
+    "${_sdk}/../deps/spdlog/@LUCIORA_SHARED_DEPS_TRIPLET@/@LUCIORA_SHARED_DEPS_CONFIG@"
+    "${_sdk}/../deps/magic_enum/@LUCIORA_SHARED_DEPS_TRIPLET@/@LUCIORA_SHARED_DEPS_CONFIG@")
+find_dependency(fmt CONFIG)
+find_dependency(spdlog CONFIG)
+find_dependency(magic_enum CONFIG)
+set(CMAKE_PREFIX_PATH "${_luisa_saved_prefix_path}")
+unset(_luisa_saved_prefix_path)
+
 set(LuisaCompiler_CONFIGURATION "@CMAKE_BUILD_TYPE@")
 set(LuisaCompiler_SHARED "@shared@")
 foreach(_target IN ITEMS @shared@ @archives@)
@@ -7,6 +19,10 @@ foreach(_target IN ITEMS @shared@ @archives@)
 endforeach()
 set_property(TARGET LuisaCompiler::luisa-compute-core PROPERTY INTERFACE_COMPILE_DEFINITIONS
     "$<TARGET_PROPERTY:luisa-compute-core,INTERFACE_COMPILE_DEFINITIONS>")
+target_link_libraries(LuisaCompiler::luisa-compute-core INTERFACE
+    fmt::fmt
+    spdlog::spdlog
+    magic_enum::magic_enum)
 foreach(_target IN ITEMS luisa-compute-ast luisa-compute-ext-dxil-builder)
     target_link_libraries(LuisaCompiler::${_target} INTERFACE LuisaCompiler::luisa-compute-core)
 endforeach()

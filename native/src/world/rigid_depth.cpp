@@ -22,7 +22,7 @@ struct DepthBatch {
 };
 
 struct RigidDepth {
-    LuisaRasterProgram<compiler::RigidDepthSignature> Program;
+    LuisaRasterProgram<shaders::RigidDepthSignature> Program;
     LuisaBoundArgs BoundArgs;
     LuisaGlobalAllocation Globals;
     radray::Rect Area;
@@ -105,7 +105,7 @@ bool AddRigidDepth(WorldGraph& graph, const CompiledWorldFrame& frame) {
     auto& scene = *frame.Scene;
     auto& memory = graph.Imports.Slot().GetMemoryResource();
     auto& builder = graph.Graph;
-    auto program = graph.Luisa.Acquire(compiler::RigidDepthShaderDesc());
+    auto program = graph.Luisa.Acquire(shaders::RigidDepthShaderDesc());
     if (!program) return false;
 
     radray::Rect area{};
@@ -126,7 +126,7 @@ bool AddRigidDepth(WorldGraph& graph, const CompiledWorldFrame& frame) {
         }
         if (!count) return true;
         const auto view = DepthView(scene.View(), eye);
-        compiler::TerrainVertexParameters params{};
+        shaders::TerrainVertexParameters params{};
         std::copy_n(view.projection, 16, params.Projection);
         std::copy_n(view.view_rotation, 16, params.Rotation);
         auto boundArgs = BindLuisaArgs(program, params);

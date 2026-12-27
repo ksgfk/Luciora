@@ -1,6 +1,6 @@
 #include "builtin_shader_common.h"
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 
 using namespace luisa::compute;  // NOLINT(google-build-using-namespace)
 
@@ -52,4 +52,4 @@ Callable<float4x4(std::array<float, 16>)> MakeLoadMat4Callable() {
     };
 }
 
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders

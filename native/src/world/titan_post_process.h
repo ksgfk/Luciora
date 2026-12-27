@@ -55,11 +55,11 @@ private:
     bool _hasHistory{};
     std::chrono::steady_clock::time_point _lastFrameTime{};
 
-    LuisaComputeProgram<compiler::TitanHistogramSignature> _histogramProgram;
-    LuisaComputeProgram<compiler::TitanAdaptExposureSignature> _adaptProgram;
-    LuisaComputeProgram<compiler::TitanBloomSignature> _bloomDownProgram;
-    LuisaComputeProgram<compiler::TitanBloomUpsampleSignature> _bloomUpProgram;
-    LuisaRasterProgram<compiler::TitanDisplayResolveSignature> _displayResolveProgram;
+    LuisaComputeProgram<shaders::TitanHistogramSignature> _histogramProgram;
+    LuisaComputeProgram<shaders::TitanAdaptExposureSignature> _adaptProgram;
+    LuisaComputeProgram<shaders::TitanBloomSignature> _bloomDownProgram;
+    LuisaComputeProgram<shaders::TitanBloomUpsampleSignature> _bloomUpProgram;
+    LuisaRasterProgram<shaders::TitanDisplayResolveSignature> _displayResolveProgram;
 };
 
 }  // namespace luciora

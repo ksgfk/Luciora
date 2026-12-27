@@ -742,7 +742,7 @@ LuisaProgramObject* LuisaShaderRuntime::AcquireProgram(
 }
 
 bool LuisaShaderRuntime::SupportsWireframe() {
-    auto program = Acquire(compiler::ImmediateOutputShaderDesc());
+    auto program = Acquire(shaders::ImmediateOutputShaderDesc());
     if (!program) return false;
     LuisaGraphicsKey key{};
     SetPolygonMode(key.Primitive, _device, true);

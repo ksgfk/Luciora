@@ -44,8 +44,8 @@ struct PreparedRigidEntry {
 struct RigidGBufferPassData {
     std::span<const RigidEntry> Entries;
     std::span<PreparedRigidEntry> Prepared;
-    LuisaRasterProgram<compiler::TitanRigidGBufferSignature> OpaqueProgram;
-    LuisaRasterProgram<compiler::TitanRigidGBufferSignature> CutoutProgram;
+    LuisaRasterProgram<shaders::TitanRigidGBufferSignature> OpaqueProgram;
+    LuisaRasterProgram<shaders::TitanRigidGBufferSignature> CutoutProgram;
     LuisaGlobalAllocation OpaqueGlobals;
     LuisaGlobalAllocation CutoutGlobals;
     radray::RDGBufferHandle Instances;
@@ -54,8 +54,8 @@ struct RigidGBufferPassData {
     uint32_t MaterialCount{};
     radray::gpu::TextureFormat DepthFormat{};
     radray::Rect Area{};
-    compiler::TitanRigidVertexParams VertexParams{};
-    compiler::TitanRigidPixelParams PixelParams{};
+    shaders::TitanRigidVertexParams VertexParams{};
+    shaders::TitanRigidPixelParams PixelParams{};
 };
 
 }  // namespace
@@ -111,8 +111,8 @@ bool AddTitanRigidGBufferPass(
     }
     if (entries.empty()) return true;
 
-    auto opaqueProgram = graph.Luisa.Acquire(compiler::TitanRigidGBufferShaderDesc(false));
-    auto cutoutProgram = graph.Luisa.Acquire(compiler::TitanRigidGBufferShaderDesc(true));
+    auto opaqueProgram = graph.Luisa.Acquire(shaders::TitanRigidGBufferShaderDesc(false));
+    auto cutoutProgram = graph.Luisa.Acquire(shaders::TitanRigidGBufferShaderDesc(true));
     if (!opaqueProgram || !cutoutProgram) {
         RADRAY_ERR_LOG("Failed acquiring Titan RigidGBuffer Luisa shaders");
         return false;
@@ -124,10 +124,10 @@ bool AddTitanRigidGBufferPass(
     auto prepared = FrameArray<PreparedRigidEntry>(memory, entryCount);
 
     const auto& view = frame.Scene->View();
-    compiler::TitanRigidVertexParams vp{};
+    shaders::TitanRigidVertexParams vp{};
     std::copy_n(view.projection, 16, vp.Projection);
     std::copy_n(view.view_rotation, 16, vp.ViewRotation);
-    compiler::TitanRigidPixelParams pp{};
+    shaders::TitanRigidPixelParams pp{};
     std::copy_n(view.view_rotation, 16, pp.ViewRotation);
     std::copy_n(view.projection, 16, pp.UnjitteredProjection);
     std::copy_n(view.projection, 16, pp.PrevUnjitteredProjection);

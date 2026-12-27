@@ -1,10 +1,10 @@
 #pragma once
 
-#include "shader/luisa_compiler.h"
+#include "compiler/luisa_compiler.h"
 
 #include <cstdint>
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 
 struct alignas(16) TitanLightingParams {
     float InvProj[16];
@@ -30,20 +30,20 @@ struct alignas(16) TitanLightingParams {
 };
 static_assert(sizeof(TitanLightingParams) == 224);
 
-using TitanDeferredLightingSignature = LuisaComputeSignature<
+using TitanDeferredLightingSignature = compiler::LuisaComputeSignature<
     TitanLightingParams,
-    LuisaImage2DTag<float>,     // GBufferA
-    LuisaImage2DTag<uint32_t>,  // GBufferB
-    LuisaImage2DTag<uint32_t>,  // GBufferC
-    LuisaImage2DTag<float>,     // MainDepth
-    LuisaImage2DTag<uint32_t>,  // TileMaterialMask
-    LuisaImage2DTag<float>,     // PreHdr0A
-    LuisaImage2DTag<float>,     // TransmittanceLut
-    LuisaImage2DTag<float>,     // SkyViewLut
-    LuisaImage2DTag<float>,     // TurquinLut
-    LuisaVolume3DTag<float>,    // AerialPerspective3D
-    LuisaRWImage2DTag<float>>;  // HdrOut
+    compiler::LuisaImage2DTag<float>,     // GBufferA
+    compiler::LuisaImage2DTag<uint32_t>,  // GBufferB
+    compiler::LuisaImage2DTag<uint32_t>,  // GBufferC
+    compiler::LuisaImage2DTag<float>,     // MainDepth
+    compiler::LuisaImage2DTag<uint32_t>,  // TileMaterialMask
+    compiler::LuisaImage2DTag<float>,     // PreHdr0A
+    compiler::LuisaImage2DTag<float>,     // TransmittanceLut
+    compiler::LuisaImage2DTag<float>,     // SkyViewLut
+    compiler::LuisaImage2DTag<float>,     // TurquinLut
+    compiler::LuisaVolume3DTag<float>,    // AerialPerspective3D
+    compiler::LuisaRWImage2DTag<float>>;  // HdrOut
 
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaComputeShaderDesc<TitanDeferredLightingSignature> TitanDeferredLightingShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaComputeShaderDesc<TitanDeferredLightingSignature> TitanDeferredLightingShaderDesc() noexcept;
 
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders

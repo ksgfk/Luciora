@@ -23,6 +23,7 @@
 #include "build_info.h"
 #include "abi/device_info.h"
 #include "abi/exception.h"
+#include "compiler/luisa_compiler.h"
 #include "core/terrain_packer.h"
 #include "program/rhi_program.h"
 #include <cstdlib>
@@ -219,6 +220,11 @@ luciora_status luciora_gpu_init_env(const luciora_gpu_env_desc* desc) noexcept {
         auto session = luciora::RenderChannel::Create((desc->flags & LUCIORA_GPU_ENV_SINGLE_THREAD) != 0);
         if (!session) return false;
         const bool started = session->Barrier([&] {
+#ifdef NDEBUG
+            luciora::compiler::SetLuisaLogLevel(luciora::compiler::LuisaLogLevel::Warn);
+#else
+            luciora::compiler::SetLuisaLogLevel(luciora::compiler::LuisaLogLevel::Info);
+#endif
             radray::StartupProfiler();
             RADRAY_PROFILE_THREAD("Luciora Render");
             RADRAY_PROFILE_SCOPE_N("Luciora.Environment.Create");

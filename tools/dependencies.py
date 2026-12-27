@@ -161,21 +161,38 @@ def restore(root, name, entry, profiler):
                         '--only', radray_packages(source, profiler)], cwd=source, check=True)
 
 
-def cache_matches(binary, project, luisa_source=None):
+SHARED_DEPS = ('fmt', 'spdlog', 'magic_enum', 'xxHash', 'yyjson')
+
+
+def shared_deps_prefixes(base, triplet, config):
+    deps_root = base / 'deps'
+    return [deps_root / pkg / triplet / config for pkg in SHARED_DEPS]
+
+
+def cache_matches(binary, project, luisa_source=None, luisa_shared_deps=None):
     cache = binary / 'CMakeCache.txt'
     if not cache.is_file():
         return True
     home = None
     luisa = None
+    shared_deps = None
+    custom_logger = None
     for line in cache.read_text(encoding='utf-8', errors='ignore').splitlines():
         if line.startswith('CMAKE_HOME_DIRECTORY:'):
             home = Path(line.partition('=')[2]).resolve()
         elif line.startswith('LUISA_SOURCE_DIR:'):
             luisa = Path(line.partition('=')[2]).resolve()
+        elif line.startswith('LUCIORA_SHARED_DEPS_ROOT:'):
+            shared_deps = Path(line.partition('=')[2]).resolve()
+        elif line.startswith('LUISA_COMPUTE_USE_SYSTEM_SPDLOG:'):
+            custom_logger = line.partition('=')[2].strip().upper()
     if home != project.resolve():
         return False
     if luisa_source is not None and luisa != luisa_source.resolve():
         return False
+    if luisa_shared_deps is not None:
+        if shared_deps != luisa_shared_deps.resolve() or custom_logger != 'ON':
+            return False
     return True
 
 
@@ -185,17 +202,29 @@ def install(root, name, entry, args, env):
     lto = resolve_lto(root, args)
     lto_cmake = 'ON' if lto else 'OFF'
     base = sdk_dir(root, args)
+    triplet = HOST.triplet(args.toolchain)
+    deps_install = base / 'deps'
     options = HOST.cmake_compilers(args.toolchain, args.config)
+    install_prefix = None
     if name == 'luisa':
+        missing = [path for path in shared_deps_prefixes(base, triplet, args.config) if not path.is_dir()]
+        if missing:
+            missing_text = ', '.join(str(path) for path in missing)
+            raise RuntimeError(
+                f'Missing shared third-party packages for LuisaCompiler ({missing_text}). '
+                f'Run tools/dependencies.py install --only radray --config {args.config} first.'
+            )
         project = root / 'native/cmake/luisa'
         binary = base / 'luisa'
-        options.update(CMAKE_INSTALL_PREFIX=base / ('luisa-' + revision),
+        install_prefix = base / ('luisa-' + revision)
+        options.update(CMAKE_INSTALL_PREFIX=install_prefix,
                        LUISA_SOURCE_DIR=source.as_posix(), LUISA_REVISION=revision,
+                       LUCIORA_SHARED_DEPS_ROOT=deps_install.as_posix(),
+                       LUCIORA_SHARED_DEPS_TRIPLET=triplet,
+                       LUCIORA_SHARED_DEPS_CONFIG=args.config,
                        LUCIORA_ENABLE_LTO=lto_cmake)
     else:
-        triplet = HOST.triplet(args.toolchain)
         deps_build = base / 'deps-build'
-        deps_install = base / 'deps'
         command = [sys.executable, '-B', 'tools/build_third_party.py', 'build', '--triplet', triplet,
                    '--config', args.config, '--parallel', str(args.parallel),
                    '--lto', 'on' if lto else 'off',
@@ -206,7 +235,8 @@ def install(root, name, entry, args, env):
         subprocess.run(command, check=True, cwd=source, env=env, stdout=sys.stdout, stderr=sys.stderr, **compiler_console())
         project = source
         binary = base / 'gpu'
-        options.update(CMAKE_INSTALL_PREFIX=base / ('gpu-' + revision), CMAKE_POSITION_INDEPENDENT_CODE='ON',
+        install_prefix = base / ('gpu-' + revision)
+        options.update(CMAKE_INSTALL_PREFIX=install_prefix, CMAKE_POSITION_INDEPENDENT_CODE='ON',
                        CMAKE_EXPORT_COMPILE_COMMANDS='ON', RADRAY_DEPENDENCY_TRIPLET=triplet,
                        RADRAY_DEPENDENCY_ROOT=deps_install.as_posix(),
                        RADRAY_INSTALL='ON', RADRAY_ENABLE_PROFILER='ON' if args.profiler else 'OFF',
@@ -216,13 +246,16 @@ def install(root, name, entry, args, env):
                     'BUILD_SHADER_TOOLS', 'BUILD_COMPILE_COMMANDS', 'BUILD_SHADER_REFLECTOR_TOOLS',
                     'ENABLE_ZLIB', 'ENABLE_LIBJPEG', 'ENABLE_XCB'):
             options['RADRAY_' + key] = 'OFF'
-    if not cache_matches(binary, project, source if name == 'luisa' else None):
+    if not cache_matches(binary, project, source if name == 'luisa' else None,
+                         deps_install if name == 'luisa' else None):
         print(f'Resetting stale CMake build cache {binary}', flush=True)
         shutil.rmtree(binary)
     run(['cmake', '-G', 'Ninja', '-S', str(project), '-B', str(binary),
          *[f'-D{k}={v}' for k, v in options.items()]], root, env)
     run(['cmake', '--build', str(binary), '--parallel', str(args.parallel)], root, env)
     check_source(source, revision)
+    if name == 'luisa' and install_prefix.exists():
+        shutil.rmtree(install_prefix)
     run(['cmake', '--install', str(binary)], root, env)
 
 

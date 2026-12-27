@@ -1,5 +1,5 @@
 #pragma once
-#include "shader/spirv_reflection.h"
+#include "compiler/spirv_reflection.h"
 #include <radray/gpu/types.h>
 #include <radray/hash.h>
 #include <radray/types.h>

@@ -1,16 +1,17 @@
 #include "luisa_rhi.h"
 
+#include "compiler/luisa_compiler.h"
+#include "compiler/luisa_dsl_compile.h"
+#include "compiler/spirv_dxil_translator.h"
+#include "compiler/spirv_reflection.h"
 #include "shader/builtin_output_shaders.h"
 #include "shader/builtin_terrain_shaders.h"
-#include "shader/luisa_compiler.h"
 #include "shader/titan_atmosphere_shaders.h"
 #include "shader/titan_lighting_shaders.h"
 #include "shader/titan_pipeline_shaders.h"
 #include "shader/titan_post_shaders.h"
-#include "shader/spirv_dxil_translator.h"
-#include "shader/spirv_reflection.h"
 
-#include "shader/luisa_dsl_compile.h"
+#include <luisa/dsl/sugar.h>
 
 #include <array>
 #include <chrono>
@@ -68,6 +69,7 @@ namespace {
 
 namespace lc = luisa::compute;
 namespace comp = luciora::compiler;
+namespace sh = luciora::shaders;
 
 bool Require(bool cond, const char* label) {
     if (cond) return true;
@@ -172,62 +174,62 @@ bool TestAllBuiltinShaders() {
         uint8_t ExpectedColors;
     };
     const std::array<Entry, 50> shaders{{
-        {comp::ImmediateOutputShaderDesc().Id, comp::ImmediateOutputShaderDesc().Compile, 1u},
-        {comp::LayeredHdrOutputShaderDesc().Id, comp::LayeredHdrOutputShaderDesc().Compile, 1u},
-        {comp::UiMirrorShaderDesc().Id, comp::UiMirrorShaderDesc().Compile, 1u},
-        {comp::RigidDepthShaderDesc().Id, comp::RigidDepthShaderDesc().Compile, 0u},
-        {comp::TerrainDepthShaderDesc().Id, comp::TerrainDepthShaderDesc().Compile, 0u},
-        {comp::TerrainSolidShaderDesc().Id, comp::TerrainSolidShaderDesc().Compile, 1u},
-        {comp::TerrainCutoutShaderDesc().Id, comp::TerrainCutoutShaderDesc().Compile, 1u},
-        {comp::TerrainSolidHdrShaderDesc().Id, comp::TerrainSolidHdrShaderDesc().Compile, 2u},
-        {comp::TerrainCutoutHdrShaderDesc().Id, comp::TerrainCutoutHdrShaderDesc().Compile, 2u},
-        {comp::TerrainTranslucentShaderDesc().Id, comp::TerrainTranslucentShaderDesc().Compile, 1u},
-        {comp::TerrainTranslucentHdrShaderDesc().Id, comp::TerrainTranslucentHdrShaderDesc().Compile, 2u},
-        {comp::TerrainSlimDepthShaderDesc().Id, comp::TerrainSlimDepthShaderDesc().Compile, 0u},
-        {comp::TerrainSlimSolidShaderDesc().Id, comp::TerrainSlimSolidShaderDesc().Compile, 1u},
-        {comp::TerrainSlimCutoutShaderDesc().Id, comp::TerrainSlimCutoutShaderDesc().Compile, 1u},
-        {comp::TerrainSlimSolidHdrShaderDesc().Id, comp::TerrainSlimSolidHdrShaderDesc().Compile, 2u},
-        {comp::TerrainSlimCutoutHdrShaderDesc().Id, comp::TerrainSlimCutoutHdrShaderDesc().Compile, 2u},
-        {comp::TerrainSlimTranslucentShaderDesc().Id, comp::TerrainSlimTranslucentShaderDesc().Compile, 1u},
-        {comp::TerrainSlimTranslucentHdrShaderDesc().Id, comp::TerrainSlimTranslucentHdrShaderDesc().Compile, 2u},
-        {comp::TerrainBindlessDepthShaderDesc().Id, comp::TerrainBindlessDepthShaderDesc().Compile, 0u},
-        {comp::TerrainBindlessSolidShaderDesc().Id, comp::TerrainBindlessSolidShaderDesc().Compile, 1u},
-        {comp::TerrainBindlessCutoutShaderDesc().Id, comp::TerrainBindlessCutoutShaderDesc().Compile, 1u},
-        {comp::TerrainBindlessSolidHdrShaderDesc().Id, comp::TerrainBindlessSolidHdrShaderDesc().Compile, 2u},
-        {comp::TerrainBindlessCutoutHdrShaderDesc().Id, comp::TerrainBindlessCutoutHdrShaderDesc().Compile, 2u},
-        {comp::TerrainBindlessTranslucentShaderDesc().Id, comp::TerrainBindlessTranslucentShaderDesc().Compile, 1u},
-        {comp::TerrainBindlessTranslucentHdrShaderDesc().Id, comp::TerrainBindlessTranslucentHdrShaderDesc().Compile, 2u},
-        {comp::TerrainSlimBindlessDepthShaderDesc().Id, comp::TerrainSlimBindlessDepthShaderDesc().Compile, 0u},
-        {comp::TerrainSlimBindlessSolidShaderDesc().Id, comp::TerrainSlimBindlessSolidShaderDesc().Compile, 1u},
-        {comp::TerrainSlimBindlessCutoutShaderDesc().Id, comp::TerrainSlimBindlessCutoutShaderDesc().Compile, 1u},
-        {comp::TerrainSlimBindlessSolidHdrShaderDesc().Id, comp::TerrainSlimBindlessSolidHdrShaderDesc().Compile, 2u},
-        {comp::TerrainSlimBindlessCutoutHdrShaderDesc().Id, comp::TerrainSlimBindlessCutoutHdrShaderDesc().Compile, 2u},
-        {comp::TerrainSlimBindlessTranslucentShaderDesc().Id, comp::TerrainSlimBindlessTranslucentShaderDesc().Compile, 1u},
-        {comp::TerrainSlimBindlessTranslucentHdrShaderDesc().Id, comp::TerrainSlimBindlessTranslucentHdrShaderDesc().Compile, 2u},
-        {comp::WorldCanvasShaderDesc().Id, comp::WorldCanvasShaderDesc().Compile, 1u},
-        {comp::TitanVisBufferSolidShaderDesc().Id, comp::TitanVisBufferSolidShaderDesc().Compile, 1u},
-        {comp::TitanVisBufferCutoutShaderDesc().Id, comp::TitanVisBufferCutoutShaderDesc().Compile, 1u},
-        {comp::TitanVisBufferResolveShaderDesc().Id, comp::TitanVisBufferResolveShaderDesc().Compile, 0u},
-        {comp::TitanRigidGBufferShaderDesc(false).Id, comp::TitanRigidGBufferShaderDesc(false).Compile, 5u},
-        {comp::TitanRigidGBufferShaderDesc(true).Id, comp::TitanRigidGBufferShaderDesc(true).Compile, 5u},
-        {comp::TitanTileClassifyShaderDesc().Id, comp::TitanTileClassifyShaderDesc().Compile, 0u},
-        {comp::TitanTranslucentShaderDesc().Id, comp::TitanTranslucentShaderDesc().Compile, 2u},
-        {comp::TitanDepthShaderDesc().Id, comp::TitanDepthShaderDesc().Compile, 0u},
-        {comp::TurquinMultiScatterLutShaderDesc().Id, comp::TurquinMultiScatterLutShaderDesc().Compile, 0u},
-        {comp::AtmosphereTransmittanceShaderDesc().Id, comp::AtmosphereTransmittanceShaderDesc().Compile, 0u},
-        {comp::AtmosphereMultiScatterShaderDesc().Id, comp::AtmosphereMultiScatterShaderDesc().Compile, 0u},
-        {comp::AtmosphereSkyViewShaderDesc().Id, comp::AtmosphereSkyViewShaderDesc().Compile, 0u},
-        {comp::AtmosphereAerialPerspectiveShaderDesc().Id, comp::AtmosphereAerialPerspectiveShaderDesc().Compile, 0u},
-        {comp::TitanDeferredLightingShaderDesc().Id, comp::TitanDeferredLightingShaderDesc().Compile, 0u},
-        {comp::TitanLuminanceHistogramShaderDesc().Id, comp::TitanLuminanceHistogramShaderDesc().Compile, 0u},
-        {comp::TitanAdaptExposureShaderDesc().Id, comp::TitanAdaptExposureShaderDesc().Compile, 0u},
-        {comp::TitanBloomDownsampleShaderDesc().Id, comp::TitanBloomDownsampleShaderDesc().Compile, 0u},
+        {sh::ImmediateOutputShaderDesc().Id, sh::ImmediateOutputShaderDesc().Compile, 1u},
+        {sh::LayeredHdrOutputShaderDesc().Id, sh::LayeredHdrOutputShaderDesc().Compile, 1u},
+        {sh::UiMirrorShaderDesc().Id, sh::UiMirrorShaderDesc().Compile, 1u},
+        {sh::RigidDepthShaderDesc().Id, sh::RigidDepthShaderDesc().Compile, 0u},
+        {sh::TerrainDepthShaderDesc().Id, sh::TerrainDepthShaderDesc().Compile, 0u},
+        {sh::TerrainSolidShaderDesc().Id, sh::TerrainSolidShaderDesc().Compile, 1u},
+        {sh::TerrainCutoutShaderDesc().Id, sh::TerrainCutoutShaderDesc().Compile, 1u},
+        {sh::TerrainSolidHdrShaderDesc().Id, sh::TerrainSolidHdrShaderDesc().Compile, 2u},
+        {sh::TerrainCutoutHdrShaderDesc().Id, sh::TerrainCutoutHdrShaderDesc().Compile, 2u},
+        {sh::TerrainTranslucentShaderDesc().Id, sh::TerrainTranslucentShaderDesc().Compile, 1u},
+        {sh::TerrainTranslucentHdrShaderDesc().Id, sh::TerrainTranslucentHdrShaderDesc().Compile, 2u},
+        {sh::TerrainSlimDepthShaderDesc().Id, sh::TerrainSlimDepthShaderDesc().Compile, 0u},
+        {sh::TerrainSlimSolidShaderDesc().Id, sh::TerrainSlimSolidShaderDesc().Compile, 1u},
+        {sh::TerrainSlimCutoutShaderDesc().Id, sh::TerrainSlimCutoutShaderDesc().Compile, 1u},
+        {sh::TerrainSlimSolidHdrShaderDesc().Id, sh::TerrainSlimSolidHdrShaderDesc().Compile, 2u},
+        {sh::TerrainSlimCutoutHdrShaderDesc().Id, sh::TerrainSlimCutoutHdrShaderDesc().Compile, 2u},
+        {sh::TerrainSlimTranslucentShaderDesc().Id, sh::TerrainSlimTranslucentShaderDesc().Compile, 1u},
+        {sh::TerrainSlimTranslucentHdrShaderDesc().Id, sh::TerrainSlimTranslucentHdrShaderDesc().Compile, 2u},
+        {sh::TerrainBindlessDepthShaderDesc().Id, sh::TerrainBindlessDepthShaderDesc().Compile, 0u},
+        {sh::TerrainBindlessSolidShaderDesc().Id, sh::TerrainBindlessSolidShaderDesc().Compile, 1u},
+        {sh::TerrainBindlessCutoutShaderDesc().Id, sh::TerrainBindlessCutoutShaderDesc().Compile, 1u},
+        {sh::TerrainBindlessSolidHdrShaderDesc().Id, sh::TerrainBindlessSolidHdrShaderDesc().Compile, 2u},
+        {sh::TerrainBindlessCutoutHdrShaderDesc().Id, sh::TerrainBindlessCutoutHdrShaderDesc().Compile, 2u},
+        {sh::TerrainBindlessTranslucentShaderDesc().Id, sh::TerrainBindlessTranslucentShaderDesc().Compile, 1u},
+        {sh::TerrainBindlessTranslucentHdrShaderDesc().Id, sh::TerrainBindlessTranslucentHdrShaderDesc().Compile, 2u},
+        {sh::TerrainSlimBindlessDepthShaderDesc().Id, sh::TerrainSlimBindlessDepthShaderDesc().Compile, 0u},
+        {sh::TerrainSlimBindlessSolidShaderDesc().Id, sh::TerrainSlimBindlessSolidShaderDesc().Compile, 1u},
+        {sh::TerrainSlimBindlessCutoutShaderDesc().Id, sh::TerrainSlimBindlessCutoutShaderDesc().Compile, 1u},
+        {sh::TerrainSlimBindlessSolidHdrShaderDesc().Id, sh::TerrainSlimBindlessSolidHdrShaderDesc().Compile, 2u},
+        {sh::TerrainSlimBindlessCutoutHdrShaderDesc().Id, sh::TerrainSlimBindlessCutoutHdrShaderDesc().Compile, 2u},
+        {sh::TerrainSlimBindlessTranslucentShaderDesc().Id, sh::TerrainSlimBindlessTranslucentShaderDesc().Compile, 1u},
+        {sh::TerrainSlimBindlessTranslucentHdrShaderDesc().Id, sh::TerrainSlimBindlessTranslucentHdrShaderDesc().Compile, 2u},
+        {sh::WorldCanvasShaderDesc().Id, sh::WorldCanvasShaderDesc().Compile, 1u},
+        {sh::TitanVisBufferSolidShaderDesc().Id, sh::TitanVisBufferSolidShaderDesc().Compile, 1u},
+        {sh::TitanVisBufferCutoutShaderDesc().Id, sh::TitanVisBufferCutoutShaderDesc().Compile, 1u},
+        {sh::TitanVisBufferResolveShaderDesc().Id, sh::TitanVisBufferResolveShaderDesc().Compile, 0u},
+        {sh::TitanRigidGBufferShaderDesc(false).Id, sh::TitanRigidGBufferShaderDesc(false).Compile, 5u},
+        {sh::TitanRigidGBufferShaderDesc(true).Id, sh::TitanRigidGBufferShaderDesc(true).Compile, 5u},
+        {sh::TitanTileClassifyShaderDesc().Id, sh::TitanTileClassifyShaderDesc().Compile, 0u},
+        {sh::TitanTranslucentShaderDesc().Id, sh::TitanTranslucentShaderDesc().Compile, 2u},
+        {sh::TitanDepthShaderDesc().Id, sh::TitanDepthShaderDesc().Compile, 0u},
+        {sh::TurquinMultiScatterLutShaderDesc().Id, sh::TurquinMultiScatterLutShaderDesc().Compile, 0u},
+        {sh::AtmosphereTransmittanceShaderDesc().Id, sh::AtmosphereTransmittanceShaderDesc().Compile, 0u},
+        {sh::AtmosphereMultiScatterShaderDesc().Id, sh::AtmosphereMultiScatterShaderDesc().Compile, 0u},
+        {sh::AtmosphereSkyViewShaderDesc().Id, sh::AtmosphereSkyViewShaderDesc().Compile, 0u},
+        {sh::AtmosphereAerialPerspectiveShaderDesc().Id, sh::AtmosphereAerialPerspectiveShaderDesc().Compile, 0u},
+        {sh::TitanDeferredLightingShaderDesc().Id, sh::TitanDeferredLightingShaderDesc().Compile, 0u},
+        {sh::TitanLuminanceHistogramShaderDesc().Id, sh::TitanLuminanceHistogramShaderDesc().Compile, 0u},
+        {sh::TitanAdaptExposureShaderDesc().Id, sh::TitanAdaptExposureShaderDesc().Compile, 0u},
+        {sh::TitanBloomDownsampleShaderDesc().Id, sh::TitanBloomDownsampleShaderDesc().Compile, 0u},
     }};
     const std::array<Entry, 4> extraPostShaders{{
-        {comp::TitanTranslucentLdrShaderDesc().Id, comp::TitanTranslucentLdrShaderDesc().Compile, 1u},
-        {comp::TitanLdrForwardShaderDesc().Id, comp::TitanLdrForwardShaderDesc().Compile, 1u},
-        {comp::TitanBloomUpsampleShaderDesc().Id, comp::TitanBloomUpsampleShaderDesc().Compile, 0u},
-        {comp::TitanDisplayResolveShaderDesc().Id, comp::TitanDisplayResolveShaderDesc().Compile, 1u},
+        {sh::TitanTranslucentLdrShaderDesc().Id, sh::TitanTranslucentLdrShaderDesc().Compile, 1u},
+        {sh::TitanLdrForwardShaderDesc().Id, sh::TitanLdrForwardShaderDesc().Compile, 1u},
+        {sh::TitanBloomUpsampleShaderDesc().Id, sh::TitanBloomUpsampleShaderDesc().Compile, 0u},
+        {sh::TitanDisplayResolveShaderDesc().Id, sh::TitanDisplayResolveShaderDesc().Compile, 1u},
     }};
     std::vector<Entry> allShaders(shaders.begin(), shaders.end());
     allShaders.insert(allShaders.end(), extraPostShaders.begin(), extraPostShaders.end());
@@ -265,10 +267,10 @@ bool TestAllBuiltinShaders() {
                     }
                 }
             }
-            if (shader.Id == comp::RigidDepthShaderDesc().Id || shader.Id == comp::TerrainDepthShaderDesc().Id ||
-                shader.Id == comp::TerrainSlimDepthShaderDesc().Id ||
-                shader.Id == comp::TerrainBindlessDepthShaderDesc().Id ||
-                shader.Id == comp::TerrainSlimBindlessDepthShaderDesc().Id) {
+            if (shader.Id == sh::RigidDepthShaderDesc().Id || shader.Id == sh::TerrainDepthShaderDesc().Id ||
+                shader.Id == sh::TerrainSlimDepthShaderDesc().Id ||
+                shader.Id == sh::TerrainBindlessDepthShaderDesc().Id ||
+                shader.Id == sh::TerrainSlimBindlessDepthShaderDesc().Id) {
                 if (!Require(artifact.Params[0].ByteSize == 160u && artifact.TrailerOffsetBytes == 160u,
                              "depth shader uses 160B TerrainVertexParameters")) {
                     return false;
@@ -303,7 +305,7 @@ bool TestRasterInterfaceAndExplicitReadView() {
     const auto target = MakeVulkanTarget();
     comp::LuisaCompiledArtifact terrain{};
     std::string err;
-    if (!Require(comp::TerrainSolidShaderDesc().Compile(target, terrain, err), "compile terrain for interface test")) {
+    if (!Require(sh::TerrainSolidShaderDesc().Compile(target, terrain, err), "compile terrain for interface test")) {
         return false;
     }
     const std::array<uint8_t, 1> floatColor{0u};
@@ -402,7 +404,7 @@ bool TestGlobalAndTrailerLayout() {
     {
         comp::LuisaCompiledArtifact spv{};
         std::string err;
-        if (!Require(comp::detail::CompileLuisaRasterKernel<LayoutSig>(MakeVulkanTarget(), vs, ps, spv, err),
+        if (!Require(comp::CompileLuisaRasterKernel<LayoutSig>(MakeVulkanTarget(), vs, ps, spv, err),
                      "SPIR-V multi-param raster compile")) {
             std::cerr << err << '\n';
             return false;
@@ -426,7 +428,7 @@ bool TestGlobalAndTrailerLayout() {
     {
         comp::LuisaCompiledArtifact dxil{};
         std::string err;
-        if (!Require(comp::detail::CompileLuisaRasterKernel<LayoutSig>(MakeD3D12Target(), vs, ps, dxil, err),
+        if (!Require(comp::CompileLuisaRasterKernel<LayoutSig>(MakeD3D12Target(), vs, ps, dxil, err),
                      "DXIL multi-param raster compile")) {
             std::cerr << err << '\n';
             return false;
@@ -453,7 +455,7 @@ bool TestGlobalAndTrailerLayout() {
         };
         comp::LuisaCompiledArtifact bad{};
         std::string err;
-        if (!Require(!comp::detail::CompileLuisaComputeKernel<BadSig>(MakeVulkanTarget(), badKernel, bad, err),
+        if (!Require(!comp::CompileLuisaComputeKernel<BadSig>(MakeVulkanTarget(), badKernel, bad, err),
                      "read-only buffer write rejected")) {
             return false;
         }
@@ -522,7 +524,7 @@ bool TestComputeAdvancedPrimitives() {
     for (const auto& target : {MakeD3D12Target(), MakeVulkanTarget()}) {
         comp::LuisaCompiledArtifact artifact{};
         std::string err;
-        if (!comp::detail::CompileLuisaComputeKernel<AdvancedSig>(target, kernel, artifact, err)) {
+        if (!comp::CompileLuisaComputeKernel<AdvancedSig>(target, kernel, artifact, err)) {
             std::cerr << "FAIL: compute compile (" << (target.D3D12 ? "D3D12" : "Vulkan") << "): " << err << '\n';
             return false;
         }
@@ -564,7 +566,7 @@ bool TestDiskCacheRoundTripAndTampering() {
     const std::string cacheDir(reinterpret_cast<const char*>(u8Dir.data()), u8Dir.size());
 
     const auto target = MakeVulkanTarget();
-    const auto desc = comp::TerrainCutoutShaderDesc();
+    const auto desc = sh::TerrainCutoutShaderDesc();
     const auto key = comp::ComputeLuisaCacheKey(desc.Id, target);
 
     comp::LuisaCompiledArtifact compiled{};
@@ -659,7 +661,7 @@ bool TestTerrainFilterVariantsAndNoAnisoFallback() {
     dxNoAniso.SamplerAnisotropy = false;
 
     for (uint32_t mode = 0u; mode < 4u; ++mode) {
-        const auto desc = comp::TerrainCutoutShaderDesc(mode);
+        const auto desc = sh::TerrainCutoutShaderDesc(mode);
         for (const auto& target : {MakeVulkanTarget(), vkNoAniso, dxNoAniso}) {
             comp::LuisaCompiledArtifact artifact{};
             std::string err;
@@ -779,7 +781,7 @@ bool TestBindlessComputeBufferAndTex2D() {
     for (const auto& target : {MakeD3D12Target(), MakeVulkanTarget()}) {
         comp::LuisaCompiledArtifact artifact{};
         std::string err;
-        if (!Require(comp::detail::CompileLuisaComputeKernel<Sig>(target, kernel, artifact, err),
+        if (!Require(comp::CompileLuisaComputeKernel<Sig>(target, kernel, artifact, err),
                      "compile bindless buffer + tex2d compute kernel")) {
             std::cerr << "Error (" << (target.D3D12 ? "D3D12" : "Vulkan") << "): " << err << '\n';
             return false;
@@ -816,7 +818,7 @@ bool TestVolume3DCompute() {
     for (const auto& target : {MakeD3D12Target(), MakeVulkanTarget()}) {
         comp::LuisaCompiledArtifact artifact{};
         std::string err;
-        if (!Require(comp::detail::CompileLuisaComputeKernel<Sig>(target, kernel, artifact, err),
+        if (!Require(comp::CompileLuisaComputeKernel<Sig>(target, kernel, artifact, err),
                      "compile Volume3D read/write compute kernel")) {
             std::cerr << "Error (" << (target.D3D12 ? "D3D12" : "Vulkan") << "): " << err << '\n';
             return false;
@@ -838,6 +840,7 @@ bool TestVolume3DCompute() {
 }  // namespace
 
 int RunLuisaRhiTests() {
+    comp::SetLuisaLogLevel(comp::LuisaLogLevel::Warn);
     if (!TestSamplerHeapSlotOrder()) return 1;
     if (!TestBufferBindingRangePlanning()) return 1;
     if (!TestAllBuiltinShaders()) return 1;

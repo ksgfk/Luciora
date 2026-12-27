@@ -402,4 +402,13 @@ struct LuisaBufferRangePlan {
                                                                      const LuisaCompiledArtifact& artifact,
                                                                      std::string* error = nullptr);
 
+enum class LuisaLogLevel : uint8_t {
+    Verbose = 0,
+    Info = 1,
+    Warn = 2,
+    Error = 3,
+};
+
+LUCIORA_LUISA_ADAPTER_API void SetLuisaLogLevel(LuisaLogLevel minLevel) noexcept;
+
 }  // namespace luciora::compiler

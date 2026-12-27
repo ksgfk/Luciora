@@ -1,18 +1,18 @@
 #include "shader/titan_post_shaders.h"
 
 #include "builtin_shader_common.h"
-#include "luisa_dsl_compile.h"
+#include "compiler/luisa_dsl_compile.h"
 
-LUISA_STRUCT(luciora::compiler::TitanHistogramParams, Width, Height, MinLogLum, InvLogLumRange){};
-LUISA_STRUCT(luciora::compiler::TitanAdaptExposureParams,
+LUISA_STRUCT(luciora::shaders::TitanHistogramParams, Width, Height, MinLogLum, InvLogLumRange){};
+LUISA_STRUCT(luciora::shaders::TitanAdaptExposureParams,
              PixelCount, MinLogLum, LogLumRange, DeltaTimeSec,
              SpeedUp, SpeedDown, ManualExposureEv, Flags, MinEv, MaxEv, Pad){};
-LUISA_STRUCT(luciora::compiler::TitanBloomParams, DstWidth, DstHeight, UseKarisAverage, RadiusScale){};
-LUISA_STRUCT(luciora::compiler::TitanDisplayResolveParams,
+LUISA_STRUCT(luciora::shaders::TitanBloomParams, DstWidth, DstHeight, UseKarisAverage, RadiusScale){};
+LUISA_STRUCT(luciora::shaders::TitanDisplayResolveParams,
              ViewTransform, DebugView, ManualExposureScale, BloomStrength,
              UseAutoExposure, MinEv, MaxEv, Pad){};
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 namespace {
 
 using namespace luisa::compute;  // NOLINT(google-build-using-namespace)
@@ -137,7 +137,7 @@ Float3 HashColor(const UInt& id) {
         cast<float>((h >> 16u) & 255u) / 255.f);
 }
 
-bool CompileLuminanceHistogram(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileLuminanceHistogram(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     Kernel2D kernel = [](const Var<TitanHistogramParams>& params,
                          ImageVar<float> hdrColor,
                          BufferVar<uint32_t> histogram) {
@@ -169,10 +169,10 @@ bool CompileLuminanceHistogram(const LuisaTargetConfig& target, LuisaCompiledArt
             histogram.atomic(localIdx).fetch_add(binVal);
         };
     };
-    return detail::CompileLuisaComputeKernel<TitanHistogramSignature>(target, kernel, out, error);
+    return compiler::CompileLuisaComputeKernel<TitanHistogramSignature>(target, kernel, out, error);
 }
 
-bool CompileAdaptExposure(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileAdaptExposure(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     Kernel1D kernel = [](const Var<TitanAdaptExposureParams>& params,
                          BufferVar<uint32_t> histogram,
                          BufferVar<float> state) {
@@ -247,10 +247,10 @@ bool CompileAdaptExposure(const LuisaTargetConfig& target, LuisaCompiledArtifact
             state.write(3u, adaptedEv);
         };
     };
-    return detail::CompileLuisaComputeKernel<TitanAdaptExposureSignature>(target, kernel, out, error);
+    return compiler::CompileLuisaComputeKernel<TitanAdaptExposureSignature>(target, kernel, out, error);
 }
 
-bool CompileBloomDownsample(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileBloomDownsample(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     Kernel2D kernel = [](const Var<TitanBloomParams>& params,
                          ImageVar<float> src,
                          ImageVar<float> dst) {
@@ -301,10 +301,10 @@ bool CompileBloomDownsample(const LuisaTargetConfig& target, LuisaCompiledArtifa
             dst.write(tid, make_float4(res.x, res.y, res.z, 1.f));
         };
     };
-    return detail::CompileLuisaComputeKernel<TitanBloomSignature>(target, kernel, out, error);
+    return compiler::CompileLuisaComputeKernel<TitanBloomSignature>(target, kernel, out, error);
 }
 
-bool CompileBloomUpsample(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileBloomUpsample(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     Kernel2D kernel = [](const Var<TitanBloomParams>& params,
                          ImageVar<float> lowSrc,
                          ImageVar<float> highSrc,
@@ -327,10 +327,10 @@ bool CompileBloomUpsample(const LuisaTargetConfig& target, LuisaCompiledArtifact
             dst.write(tid, make_float4(sum.x, sum.y, sum.z, 1.f));
         };
     };
-    return detail::CompileLuisaComputeKernel<TitanBloomUpsampleSignature>(target, kernel, out, error);
+    return compiler::CompileLuisaComputeKernel<TitanBloomUpsampleSignature>(target, kernel, out, error);
 }
 
-bool CompileDisplayResolve(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileDisplayResolve(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     auto vs = MakeScreenVertexKernel();
     RasterStageKernel<float4(float4,
                              TitanDisplayResolveParams,
@@ -505,29 +505,29 @@ bool CompileDisplayResolve(const LuisaTargetConfig& target, LuisaCompiledArtifac
             };
             return make_float4(outRgb.x, outRgb.y, outRgb.z, 1.f);
         };
-    return detail::CompileLuisaRasterKernel<TitanDisplayResolveSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<TitanDisplayResolveSignature>(target, vs, ps, out, error);
 }
 
 }  // namespace
 
-LuisaComputeShaderDesc<TitanHistogramSignature> TitanLuminanceHistogramShaderDesc() noexcept {
+compiler::LuisaComputeShaderDesc<TitanHistogramSignature> TitanLuminanceHistogramShaderDesc() noexcept {
     return {"luciora:titan/luminance_histogram", &CompileLuminanceHistogram};
 }
 
-LuisaComputeShaderDesc<TitanAdaptExposureSignature> TitanAdaptExposureShaderDesc() noexcept {
+compiler::LuisaComputeShaderDesc<TitanAdaptExposureSignature> TitanAdaptExposureShaderDesc() noexcept {
     return {"luciora:titan/adapt_exposure", &CompileAdaptExposure};
 }
 
-LuisaComputeShaderDesc<TitanBloomSignature> TitanBloomDownsampleShaderDesc() noexcept {
+compiler::LuisaComputeShaderDesc<TitanBloomSignature> TitanBloomDownsampleShaderDesc() noexcept {
     return {"luciora:titan/bloom_downsample", &CompileBloomDownsample};
 }
 
-LuisaComputeShaderDesc<TitanBloomUpsampleSignature> TitanBloomUpsampleShaderDesc() noexcept {
+compiler::LuisaComputeShaderDesc<TitanBloomUpsampleSignature> TitanBloomUpsampleShaderDesc() noexcept {
     return {"luciora:titan/bloom_upsample", &CompileBloomUpsample};
 }
 
-LuisaRasterShaderDesc<TitanDisplayResolveSignature> TitanDisplayResolveShaderDesc() noexcept {
+compiler::LuisaRasterShaderDesc<TitanDisplayResolveSignature> TitanDisplayResolveShaderDesc() noexcept {
     return {"luciora:titan/display_resolve", &CompileDisplayResolve};
 }
 
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders

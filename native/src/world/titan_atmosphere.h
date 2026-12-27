@@ -14,7 +14,7 @@ struct TitanAtmosphereOutputs {
     radray::RDGTextureHandle MultiScatterLut{};
     radray::RDGTextureHandle SkyViewLut{};
     radray::RDGTextureHandle AerialPerspective3D{};
-    compiler::TitanAtmosphereParams Params{};
+    shaders::TitanAtmosphereParams Params{};
     float AerialMaxDistM{512.0f};
 };
 
@@ -43,11 +43,11 @@ private:
     float _cachedThunder{-1.0f};
     uint32_t _cachedDimensionFlags{UINT32_MAX};
 
-    LuisaComputeProgram<compiler::TurquinLutSignature> _turquinProgram;
-    LuisaComputeProgram<compiler::AtmosphereTransmittanceSignature> _transmittanceProgram;
-    LuisaComputeProgram<compiler::AtmosphereMultiScatterSignature> _multiScatterProgram;
-    LuisaComputeProgram<compiler::AtmosphereSkyViewSignature> _skyViewProgram;
-    LuisaComputeProgram<compiler::AtmosphereAerialSignature> _aerialProgram;
+    LuisaComputeProgram<shaders::TurquinLutSignature> _turquinProgram;
+    LuisaComputeProgram<shaders::AtmosphereTransmittanceSignature> _transmittanceProgram;
+    LuisaComputeProgram<shaders::AtmosphereMultiScatterSignature> _multiScatterProgram;
+    LuisaComputeProgram<shaders::AtmosphereSkyViewSignature> _skyViewProgram;
+    LuisaComputeProgram<shaders::AtmosphereAerialSignature> _aerialProgram;
 };
 
 }  // namespace luciora

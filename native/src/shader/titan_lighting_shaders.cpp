@@ -1,18 +1,18 @@
 #include "shader/titan_lighting_shaders.h"
 
 #include "builtin_shader_common.h"
-#include "luisa_dsl_compile.h"
+#include "compiler/luisa_dsl_compile.h"
 #include "shader/titan_pipeline_shaders.h"
 
 #include <numbers>
 
-LUISA_STRUCT(luciora::compiler::TitanLightingParams,
+LUISA_STRUCT(luciora::shaders::TitanLightingParams,
              InvProj, InvViewRot, SunDir, SunIntensity, MoonDir, MoonIntensity,
              SkyBaseColor, RainLevel, ThunderLevel, Turbidity, AerialMaxDistM,
              TimeSeconds, ScreenWidth, ScreenHeight, DimensionFlags, CameraMedium,
              PlanetRadiusKm, AtmosphereRadiusKm, CameraAltitudeKm, HasEnv){};
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 namespace {
 
 using namespace luisa::compute;  // NOLINT(google-build-using-namespace)
@@ -193,7 +193,7 @@ Float3 EvaluateDirectLight(const Float3& N,
     return res;
 }
 
-bool CompileTitanDeferredLighting(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     Kernel2D kernel = [](const Var<TitanLightingParams>& params,
                          ImageVar<float> gbufferA,
                          ImageVar<uint32_t> gbufferB,
@@ -347,13 +347,13 @@ bool CompileTitanDeferredLighting(const LuisaTargetConfig& target, LuisaCompiled
                                          luisa::compute::max(result.z, 0.f), 1.f));
         };
     };
-    return detail::CompileLuisaComputeKernel<TitanDeferredLightingSignature>(target, kernel, out, error);
+    return compiler::CompileLuisaComputeKernel<TitanDeferredLightingSignature>(target, kernel, out, error);
 }
 
 }  // namespace
 
-LuisaComputeShaderDesc<TitanDeferredLightingSignature> TitanDeferredLightingShaderDesc() noexcept {
+compiler::LuisaComputeShaderDesc<TitanDeferredLightingSignature> TitanDeferredLightingShaderDesc() noexcept {
     return {"luciora:titan/deferred_lighting", &CompileTitanDeferredLighting};
 }
 
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders

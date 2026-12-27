@@ -7,8 +7,9 @@ from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from dependencies import (check_source, default_lto_enabled, git, load_lock, local_source_dir,
-                          resolve_lto, resolve_source_dir, restore, restore_source, sdk_dir)
+from dependencies import (SHARED_DEPS, cache_matches, check_source, default_lto_enabled, git, load_lock,
+                          local_source_dir, resolve_lto, resolve_source_dir, restore, restore_source,
+                          sdk_dir, shared_deps_prefixes)
 
 
 class DependencyTest(unittest.TestCase):
@@ -130,3 +131,36 @@ class DependencyTest(unittest.TestCase):
         debug_lto = SimpleNamespace(config='Debug', profiler=False, toolchain='clang-cl', lto=True)
         self.assertFalse(resolve_lto(root, debug_lto))
         self.assertEqual(sdk_dir(root, debug_lto).name, 'Debug')
+
+    def test_shared_deps_prefixes_and_luisa_cache_invalidation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            base = root / 'sdk'
+            prefixes = shared_deps_prefixes(base, 'windows-x64-clangcl', 'Release')
+            self.assertEqual(
+                [path.relative_to(base).as_posix() for path in prefixes],
+                [f'deps/{pkg}/windows-x64-clangcl/Release' for pkg in SHARED_DEPS],
+            )
+            project = root / 'luisa-project'
+            source = root / 'luisa-src'
+            deps = base / 'deps'
+            binary = root / 'build'
+            binary.mkdir()
+            cache = binary / 'CMakeCache.txt'
+            cache.write_text(
+                f'CMAKE_HOME_DIRECTORY:INTERNAL={project.as_posix()}\n'
+                f'LUISA_SOURCE_DIR:PATH={source.as_posix()}\n'
+                f'LUCIORA_SHARED_DEPS_ROOT:PATH={deps.as_posix()}\n'
+                'LUISA_COMPUTE_USE_SYSTEM_SPDLOG:BOOL=ON\n',
+                encoding='utf-8',
+            )
+            self.assertTrue(cache_matches(binary, project, source, deps))
+            self.assertFalse(cache_matches(binary, project, source, root / 'other-deps'))
+            cache.write_text(
+                f'CMAKE_HOME_DIRECTORY:INTERNAL={project.as_posix()}\n'
+                f'LUISA_SOURCE_DIR:PATH={source.as_posix()}\n'
+                f'LUCIORA_SHARED_DEPS_ROOT:PATH={deps.as_posix()}\n'
+                'LUISA_COMPUTE_USE_SYSTEM_SPDLOG:BOOL=OFF\n',
+                encoding='utf-8',
+            )
+            self.assertFalse(cache_matches(binary, project, source, deps))

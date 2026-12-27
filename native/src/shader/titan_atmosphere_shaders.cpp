@@ -1,19 +1,19 @@
 #include "shader/titan_atmosphere_shaders.h"
 
 #include "builtin_shader_common.h"
-#include "luisa_dsl_compile.h"
+#include "compiler/luisa_dsl_compile.h"
 
 #include <cmath>
 #include <numbers>
 
-LUISA_STRUCT(luciora::compiler::TitanAtmosphereParams,
+LUISA_STRUCT(luciora::shaders::TitanAtmosphereParams,
              SunDir, SunIntensity, MoonDir, MoonIntensity,
              PlanetRadiusKm, AtmosphereRadiusKm, CameraAltitudeKm, Turbidity,
              RainLevel, ThunderLevel, DimensionFlags, CameraMedium){};
-LUISA_STRUCT(luciora::compiler::TitanAerialParams,
+LUISA_STRUCT(luciora::shaders::TitanAerialParams,
              InvProj, InvViewRot, Atmo, MaxDistKm, VolumeSize, Pad){};
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 namespace {
 
 using namespace luisa::compute;  // NOLINT(google-build-using-namespace)
@@ -158,7 +158,7 @@ Float3 IntegrateAtmosphereSegment(const Float3& ro,
     return L;
 }
 
-bool CompileTurquinMultiScatterLut(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTurquinMultiScatterLut(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     Kernel2D kernel = [](ImageVar<float> lut) {
         set_block_size(8u, 8u, 1u);
         $uint2 tid = dispatch_id().xy();
@@ -209,10 +209,10 @@ bool CompileTurquinMultiScatterLut(const LuisaTargetConfig& target, LuisaCompile
             lut.write(tid, make_float4(E, A, 0.f, 1.f));
         };
     };
-    return detail::CompileLuisaComputeKernel<TurquinLutSignature>(target, kernel, out, error);
+    return compiler::CompileLuisaComputeKernel<TurquinLutSignature>(target, kernel, out, error);
 }
 
-bool CompileAtmosphereTransmittance(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileAtmosphereTransmittance(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     Kernel2D kernel = [](const Var<TitanAtmosphereParams>& params, ImageVar<float> lut) {
         set_block_size(8u, 8u, 1u);
         $uint2 tid = dispatch_id().xy();
@@ -247,10 +247,10 @@ bool CompileAtmosphereTransmittance(const LuisaTargetConfig& target, LuisaCompil
             lut.write(tid, make_float4(trans.x, trans.y, trans.z, 1.f));
         };
     };
-    return detail::CompileLuisaComputeKernel<AtmosphereTransmittanceSignature>(target, kernel, out, error);
+    return compiler::CompileLuisaComputeKernel<AtmosphereTransmittanceSignature>(target, kernel, out, error);
 }
 
-bool CompileAtmosphereMultiScatter(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileAtmosphereMultiScatter(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     Kernel2D kernel = [](const Var<TitanAtmosphereParams>& params, ImageVar<float> transLut, ImageVar<float> msLut) {
         set_block_size(8u, 8u, 1u);
         $uint2 tid = dispatch_id().xy();
@@ -321,10 +321,10 @@ bool CompileAtmosphereMultiScatter(const LuisaTargetConfig& target, LuisaCompile
             msLut.write(tid, make_float4(psi.x, psi.y, psi.z, 1.f));
         };
     };
-    return detail::CompileLuisaComputeKernel<AtmosphereMultiScatterSignature>(target, kernel, out, error);
+    return compiler::CompileLuisaComputeKernel<AtmosphereMultiScatterSignature>(target, kernel, out, error);
 }
 
-bool CompileAtmosphereSkyView(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileAtmosphereSkyView(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     Kernel2D kernel = [](const Var<TitanAtmosphereParams>& params,
                          ImageVar<float> transLut,
                          ImageVar<float> msLut,
@@ -390,10 +390,10 @@ bool CompileAtmosphereSkyView(const LuisaTargetConfig& target, LuisaCompiledArti
             skyView.write(tid, make_float4(sky.x, sky.y, sky.z, 1.f));
         };
     };
-    return detail::CompileLuisaComputeKernel<AtmosphereSkyViewSignature>(target, kernel, out, error);
+    return compiler::CompileLuisaComputeKernel<AtmosphereSkyViewSignature>(target, kernel, out, error);
 }
 
-bool CompileAtmosphereAerialPerspective(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileAtmosphereAerialPerspective(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     Kernel3D kernel = [](const Var<TitanAerialParams>& params,
                          ImageVar<float> transLut,
                          ImageVar<float> msLut,
@@ -461,29 +461,29 @@ bool CompileAtmosphereAerialPerspective(const LuisaTargetConfig& target, LuisaCo
             aerialVol.write(tid, make_float4(inScatter.x, inScatter.y, inScatter.z, saturate(meanTrans)));
         };
     };
-    return detail::CompileLuisaComputeKernel<AtmosphereAerialSignature>(target, kernel, out, error);
+    return compiler::CompileLuisaComputeKernel<AtmosphereAerialSignature>(target, kernel, out, error);
 }
 
 }  // namespace
 
-LuisaComputeShaderDesc<TurquinLutSignature> TurquinMultiScatterLutShaderDesc() noexcept {
+compiler::LuisaComputeShaderDesc<TurquinLutSignature> TurquinMultiScatterLutShaderDesc() noexcept {
     return {"luciora:titan/turquin_lut", &CompileTurquinMultiScatterLut};
 }
 
-LuisaComputeShaderDesc<AtmosphereTransmittanceSignature> AtmosphereTransmittanceShaderDesc() noexcept {
+compiler::LuisaComputeShaderDesc<AtmosphereTransmittanceSignature> AtmosphereTransmittanceShaderDesc() noexcept {
     return {"luciora:titan/atmo_transmittance", &CompileAtmosphereTransmittance};
 }
 
-LuisaComputeShaderDesc<AtmosphereMultiScatterSignature> AtmosphereMultiScatterShaderDesc() noexcept {
+compiler::LuisaComputeShaderDesc<AtmosphereMultiScatterSignature> AtmosphereMultiScatterShaderDesc() noexcept {
     return {"luciora:titan/atmo_multi_scatter", &CompileAtmosphereMultiScatter};
 }
 
-LuisaComputeShaderDesc<AtmosphereSkyViewSignature> AtmosphereSkyViewShaderDesc() noexcept {
+compiler::LuisaComputeShaderDesc<AtmosphereSkyViewSignature> AtmosphereSkyViewShaderDesc() noexcept {
     return {"luciora:titan/atmo_sky_view", &CompileAtmosphereSkyView};
 }
 
-LuisaComputeShaderDesc<AtmosphereAerialSignature> AtmosphereAerialPerspectiveShaderDesc() noexcept {
+compiler::LuisaComputeShaderDesc<AtmosphereAerialSignature> AtmosphereAerialPerspectiveShaderDesc() noexcept {
     return {"luciora:titan/atmo_aerial_3d", &CompileAtmosphereAerialPerspective};
 }
 
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders

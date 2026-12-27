@@ -1,10 +1,10 @@
 #pragma once
 
-#include "shader/luisa_compiler.h"
+#include "compiler/luisa_compiler.h"
 
 #include <cstdint>
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 
 struct OutputParameters {
     int32_t FlipHeight;
@@ -20,12 +20,12 @@ struct OutputParameters {
 };
 static_assert(sizeof(OutputParameters) == 48);
 
-using ImmediateOutputSignature = LuisaRasterSignature<OutputParameters, LuisaImage2DTag<float>>;
-using LayeredHdrOutputSignature = LuisaRasterSignature<OutputParameters, LuisaImage2DTag<float>, LuisaImage2DTag<float>>;
-using UiMirrorSignature = LuisaRasterSignature<LuisaImage2DTag<float>>;
+using ImmediateOutputSignature = compiler::LuisaRasterSignature<OutputParameters, compiler::LuisaImage2DTag<float>>;
+using LayeredHdrOutputSignature = compiler::LuisaRasterSignature<OutputParameters, compiler::LuisaImage2DTag<float>, compiler::LuisaImage2DTag<float>>;
+using UiMirrorSignature = compiler::LuisaRasterSignature<compiler::LuisaImage2DTag<float>>;
 
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<ImmediateOutputSignature> ImmediateOutputShaderDesc() noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<LayeredHdrOutputSignature> LayeredHdrOutputShaderDesc() noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaRasterShaderDesc<UiMirrorSignature> UiMirrorShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<ImmediateOutputSignature> ImmediateOutputShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<LayeredHdrOutputSignature> LayeredHdrOutputShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<UiMirrorSignature> UiMirrorShaderDesc() noexcept;
 
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders

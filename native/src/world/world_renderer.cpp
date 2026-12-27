@@ -65,7 +65,7 @@ uint32_t EncodeAtlasFilterMode(const wire::Binding& binding) noexcept {
     return 0u;
 }
 
-compiler::LuisaRasterShaderDesc<compiler::TerrainForwardSignature> SelectTerrainForwardDesc(
+compiler::LuisaRasterShaderDesc<shaders::TerrainForwardSignature> SelectTerrainForwardDesc(
     bool slim,
     bool translucent,
     bool cutout,
@@ -73,29 +73,29 @@ compiler::LuisaRasterShaderDesc<compiler::TerrainForwardSignature> SelectTerrain
     uint32_t filterMode) noexcept {
     if (slim) {
         if (translucent) {
-            return hdr ? compiler::TerrainSlimTranslucentHdrShaderDesc(filterMode)
-                       : compiler::TerrainSlimTranslucentShaderDesc(filterMode);
+            return hdr ? shaders::TerrainSlimTranslucentHdrShaderDesc(filterMode)
+                       : shaders::TerrainSlimTranslucentShaderDesc(filterMode);
         }
         if (cutout) {
-            return hdr ? compiler::TerrainSlimCutoutHdrShaderDesc(filterMode)
-                       : compiler::TerrainSlimCutoutShaderDesc(filterMode);
+            return hdr ? shaders::TerrainSlimCutoutHdrShaderDesc(filterMode)
+                       : shaders::TerrainSlimCutoutShaderDesc(filterMode);
         }
-        return hdr ? compiler::TerrainSlimSolidHdrShaderDesc(filterMode)
-                   : compiler::TerrainSlimSolidShaderDesc(filterMode);
+        return hdr ? shaders::TerrainSlimSolidHdrShaderDesc(filterMode)
+                   : shaders::TerrainSlimSolidShaderDesc(filterMode);
     }
     if (translucent) {
-        return hdr ? compiler::TerrainTranslucentHdrShaderDesc(filterMode)
-                   : compiler::TerrainTranslucentShaderDesc(filterMode);
+        return hdr ? shaders::TerrainTranslucentHdrShaderDesc(filterMode)
+                   : shaders::TerrainTranslucentShaderDesc(filterMode);
     }
     if (cutout) {
-        return hdr ? compiler::TerrainCutoutHdrShaderDesc(filterMode)
-                   : compiler::TerrainCutoutShaderDesc(filterMode);
+        return hdr ? shaders::TerrainCutoutHdrShaderDesc(filterMode)
+                   : shaders::TerrainCutoutShaderDesc(filterMode);
     }
-    return hdr ? compiler::TerrainSolidHdrShaderDesc(filterMode)
-               : compiler::TerrainSolidShaderDesc(filterMode);
+    return hdr ? shaders::TerrainSolidHdrShaderDesc(filterMode)
+               : shaders::TerrainSolidShaderDesc(filterMode);
 }
 
-compiler::LuisaRasterShaderDesc<compiler::TerrainBindlessForwardSignature> SelectTerrainBindlessForwardDesc(
+compiler::LuisaRasterShaderDesc<shaders::TerrainBindlessForwardSignature> SelectTerrainBindlessForwardDesc(
     bool slim,
     bool translucent,
     bool cutout,
@@ -103,26 +103,26 @@ compiler::LuisaRasterShaderDesc<compiler::TerrainBindlessForwardSignature> Selec
     uint32_t filterMode) noexcept {
     if (slim) {
         if (translucent) {
-            return hdr ? compiler::TerrainSlimBindlessTranslucentHdrShaderDesc(filterMode)
-                       : compiler::TerrainSlimBindlessTranslucentShaderDesc(filterMode);
+            return hdr ? shaders::TerrainSlimBindlessTranslucentHdrShaderDesc(filterMode)
+                       : shaders::TerrainSlimBindlessTranslucentShaderDesc(filterMode);
         }
         if (cutout) {
-            return hdr ? compiler::TerrainSlimBindlessCutoutHdrShaderDesc(filterMode)
-                       : compiler::TerrainSlimBindlessCutoutShaderDesc(filterMode);
+            return hdr ? shaders::TerrainSlimBindlessCutoutHdrShaderDesc(filterMode)
+                       : shaders::TerrainSlimBindlessCutoutShaderDesc(filterMode);
         }
-        return hdr ? compiler::TerrainSlimBindlessSolidHdrShaderDesc(filterMode)
-                   : compiler::TerrainSlimBindlessSolidShaderDesc(filterMode);
+        return hdr ? shaders::TerrainSlimBindlessSolidHdrShaderDesc(filterMode)
+                   : shaders::TerrainSlimBindlessSolidShaderDesc(filterMode);
     }
     if (translucent) {
-        return hdr ? compiler::TerrainBindlessTranslucentHdrShaderDesc(filterMode)
-                   : compiler::TerrainBindlessTranslucentShaderDesc(filterMode);
+        return hdr ? shaders::TerrainBindlessTranslucentHdrShaderDesc(filterMode)
+                   : shaders::TerrainBindlessTranslucentShaderDesc(filterMode);
     }
     if (cutout) {
-        return hdr ? compiler::TerrainBindlessCutoutHdrShaderDesc(filterMode)
-                   : compiler::TerrainBindlessCutoutShaderDesc(filterMode);
+        return hdr ? shaders::TerrainBindlessCutoutHdrShaderDesc(filterMode)
+                   : shaders::TerrainBindlessCutoutShaderDesc(filterMode);
     }
-    return hdr ? compiler::TerrainBindlessSolidHdrShaderDesc(filterMode)
-               : compiler::TerrainBindlessSolidShaderDesc(filterMode);
+    return hdr ? shaders::TerrainBindlessSolidHdrShaderDesc(filterMode)
+               : shaders::TerrainBindlessSolidShaderDesc(filterMode);
 }
 
 luciora_gpu_texture_sampling ClampedAtlasSampling(const ManagedTerrain::Image& image) noexcept {
@@ -497,7 +497,7 @@ void ManagedTerrain::MakeClusterVertexInput(
     using radray::gpu::VertexFormat;
     using radray::gpu::VertexStepMode;
     constexpr uint32_t kSlot = 0u;
-    layouts.push_back({kSlot, sizeof(compiler::TitanClusterInstanceData), VertexStepMode::Instance});
+    layouts.push_back({kSlot, sizeof(shaders::TitanClusterInstanceData), VertexStepMode::Instance});
     attributes.push_back({kSlot, 0u, "ATTR", 0u, VertexFormat::SINT32X3, 0u});
     if (includeClusterId) {
         attributes.push_back({kSlot, 12u, "ATTR", 1u, VertexFormat::UINT32, 1u});
@@ -630,8 +630,8 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
     }
     auto args = Scratch<TerrainArgument>(memory, capacity);
     auto headers = titanClustered ? std::span<TerrainHeader>{} : Scratch<TerrainHeader>(memory, capacity);
-    auto clusters = titanClustered ? Scratch<compiler::TitanClusterInstanceData>(memory, capacity)
-                                   : std::span<compiler::TitanClusterInstanceData>{};
+    auto clusters = titanClustered ? Scratch<shaders::TitanClusterInstanceData>(memory, capacity)
+                                   : std::span<shaders::TitanClusterInstanceData>{};
     uint32_t count = 0;
     for (auto& group : _batches) {
         const auto items = sorted.subspan(group.First, group.Count);
@@ -711,7 +711,7 @@ bool ManagedTerrain::Create(std::pmr::memory_resource& memory, WorldRenderer& wo
         group.Count = count - group.First;
     }
     _headers = titanClustered ? std::span<TerrainHeader>{} : headers.first(count);
-    _titanClusters = titanClustered ? clusters.first(count) : std::span<compiler::TitanClusterInstanceData>{};
+    _titanClusters = titanClustered ? clusters.first(count) : std::span<shaders::TitanClusterInstanceData>{};
     _args = args.first(count);
     if (!_translucent && count) world._maxQuads = std::max(world._maxQuads, titanClustered ? 64u : maxQuads);
     _planNs = Elapsed(start);
@@ -791,15 +791,15 @@ bool ManagedTerrain::Upload(radray::RDGBuilder& graph) {
     const bool depthOnly = _depth || (_targets && _targets->Formats.empty());
     if (depthOnly) {
         if (_titan && _world->_bindless) {
-            auto program = _world->_luisa->Acquire(compiler::TitanDepthShaderDesc());
+            auto program = _world->_luisa->Acquire(shaders::TitanDepthShaderDesc());
             if (!program) return false;
             _program = program.Object();
         } else if (_world->_bindless) {
-            auto program = _world->_luisa->Acquire(_slim ? compiler::TerrainSlimBindlessDepthShaderDesc() : compiler::TerrainBindlessDepthShaderDesc());
+            auto program = _world->_luisa->Acquire(_slim ? shaders::TerrainSlimBindlessDepthShaderDesc() : shaders::TerrainBindlessDepthShaderDesc());
             if (!program) return false;
             _program = program.Object();
         } else {
-            auto program = _world->_luisa->Acquire(_slim ? compiler::TerrainSlimDepthShaderDesc() : compiler::TerrainDepthShaderDesc());
+            auto program = _world->_luisa->Acquire(_slim ? shaders::TerrainSlimDepthShaderDesc() : shaders::TerrainDepthShaderDesc());
             if (!program) return false;
             _program = program.Object();
         }
@@ -809,12 +809,12 @@ bool ManagedTerrain::Upload(radray::RDGBuilder& graph) {
         const uint32_t filterMode = EncodeAtlasFilterMode(_atlas.Binding);
         if (_titan && _world->_bindless && _translucent) {
             auto program = _world->_luisa->Acquire(
-                hdr ? compiler::TitanTranslucentShaderDesc(filterMode)
-                    : compiler::TitanTranslucentLdrShaderDesc(filterMode));
+                hdr ? shaders::TitanTranslucentShaderDesc(filterMode)
+                    : shaders::TitanTranslucentLdrShaderDesc(filterMode));
             if (!program) return false;
             _program = program.Object();
         } else if (_titan && _world->_bindless && !hdr) {
-            auto program = _world->_luisa->Acquire(compiler::TitanLdrForwardShaderDesc(filterMode));
+            auto program = _world->_luisa->Acquire(shaders::TitanLdrForwardShaderDesc(filterMode));
             if (!program) return false;
             _program = program.Object();
         } else if (_titan && _world->_bindless) {
@@ -974,7 +974,7 @@ bool ManagedTerrain::IsExtendedColor() const noexcept { return _vertexParams.Ext
 uint32_t ManagedTerrain::AtlasFilterMode() const noexcept { return EncodeAtlasFilterMode(_atlas.Binding); }
 const ManagedTerrain::Image& ManagedTerrain::AtlasImage() const noexcept { return _atlas; }
 const ManagedTerrain::Image& ManagedTerrain::LightImage() const noexcept { return _light; }
-std::span<const compiler::TitanClusterInstanceData> ManagedTerrain::TitanClusters() const noexcept { return _titanClusters; }
+std::span<const shaders::TitanClusterInstanceData> ManagedTerrain::TitanClusters() const noexcept { return _titanClusters; }
 std::span<const TerrainArgument> ManagedTerrain::TitanArgs() const noexcept { return _args; }
 radray::RDGBufferHandle ManagedTerrain::ArgumentsHandle() const noexcept { return _arguments; }
 
@@ -1070,7 +1070,7 @@ bool ManagedTerrain::PrepareInto(
 
     if (depthOnly) {
         if (_titan && _world->_bindless) {
-            LuisaRasterProgram<compiler::TitanDepthSignature> program{_program};
+            LuisaRasterProgram<shaders::TitanDepthSignature> program{_program};
             if (!program) return false;
             auto* pso = program.Graphics(key);
             if (!pso) {
@@ -1079,7 +1079,7 @@ bool ManagedTerrain::PrepareInto(
             }
             auto* heapSet = _world->PrepareBindlessHeap(ctx, program.Object()->BindlessBufferLayout());
             if (!heapSet) return false;
-            compiler::TitanVisBufferParams vp{};
+            shaders::TitanVisBufferParams vp{};
             std::copy_n(_vertexParams.Projection, 16, vp.Projection);
             std::copy_n(_vertexParams.Rotation, 16, vp.Rotation);
             std::copy_n(_vertexParams.Camera, 3, vp.Camera);
@@ -1103,7 +1103,7 @@ bool ManagedTerrain::PrepareInto(
             return ok;
         }
         if (_world->_bindless) {
-            LuisaRasterProgram<compiler::TerrainBindlessDepthSignature> program{_program};
+            LuisaRasterProgram<shaders::TerrainBindlessDepthSignature> program{_program};
             if (!program) return false;
             auto* pso = program.Graphics(key);
             if (!pso) {
@@ -1127,7 +1127,7 @@ bool ManagedTerrain::PrepareInto(
             out.BindlessBufferSet = prepared.Group2;
             return ok;
         }
-        LuisaRasterProgram<compiler::TerrainDepthSignature> program{_program};
+        LuisaRasterProgram<shaders::TerrainDepthSignature> program{_program};
         if (!program) return false;
         auto* pso = program.Graphics(key);
         if (!pso) {
@@ -1176,7 +1176,7 @@ bool ManagedTerrain::PrepareInto(
     const LuisaTextureInput waterInput{.Texture = bgHandle(3), .MaxAnisotropy = 1u, .ExplicitReadView = bgViews[3]};
 
     if (_titan && _world->_bindless) {
-        LuisaRasterProgram<compiler::TitanTranslucentSignature> program{_program};
+        LuisaRasterProgram<shaders::TitanTranslucentSignature> program{_program};
         if (!program) return false;
         auto* pso = program.Graphics(key);
         if (!pso) {
@@ -1185,13 +1185,13 @@ bool ManagedTerrain::PrepareInto(
         }
         auto* heapSet = _world->PrepareBindlessHeap(ctx, program.Object()->BindlessBufferLayout());
         if (!heapSet) return false;
-        compiler::TitanTranslucentVertexParams vp{};
+        shaders::TitanTranslucentVertexParams vp{};
         std::copy_n(_vertexParams.Projection, 16, vp.Projection);
         std::copy_n(_vertexParams.Rotation, 16, vp.Rotation);
         std::copy_n(_vertexParams.Camera, 3, vp.Camera);
         vp.ExtendedColor = _vertexParams.ExtendedColor;
         std::copy_n(_vertexParams.Fraction, 3, vp.Fraction);
-        compiler::TitanTranslucentPixelParams pp{};
+        shaders::TitanTranslucentPixelParams pp{};
         std::copy_n(_pixelParams.Color, 4, pp.FogColor);
         std::copy_n(_pixelParams.Fog, 4, pp.FogDistances);
         std::copy_n(_pixelParams.Pixel, 2, pp.PixelSize);
@@ -1214,7 +1214,7 @@ bool ManagedTerrain::PrepareInto(
     }
 
     if (_world->_bindless) {
-        LuisaRasterProgram<compiler::TerrainBindlessForwardSignature> program{_program};
+        LuisaRasterProgram<shaders::TerrainBindlessForwardSignature> program{_program};
         if (!program) return false;
         auto* pso = program.Graphics(key);
         if (!pso) {
@@ -1243,7 +1243,7 @@ bool ManagedTerrain::PrepareInto(
 
     const auto desc = SelectTerrainForwardDesc(
         _slim, _translucent, _cutout, hdr, EncodeAtlasFilterMode(_atlas.Binding));
-    LuisaRasterProgram<compiler::TerrainForwardSignature> program{_program};
+    LuisaRasterProgram<shaders::TerrainForwardSignature> program{_program};
     if (!program) return false;
     auto* pso = program.Graphics(key);
     if (!pso) {

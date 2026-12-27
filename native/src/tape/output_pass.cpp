@@ -31,7 +31,7 @@ bool DrawLuisaOutput(radray::RDGBuilder& graph,
                      bool sizes,
                      DisplayTransfer transfer = {}) {
     const auto target = *graph.GetTextureDescriptor(destination);
-    compiler::OutputParameters params{};
+    shaders::OutputParameters params{};
     params.FlipHeight = flip ? static_cast<int32_t>(target.Height) : 0;
     params.LinearSource = transfer.LinearSource ? 1 : 0;
     params.Encoding = static_cast<int32_t>(transfer.Encoding);
@@ -51,13 +51,13 @@ bool DrawLuisaOutput(radray::RDGBuilder& graph,
     const radray::Rect area{0, 0, target.Width, target.Height};
 
     if (transfer.Ui.IsValid()) {
-        auto program = luisa.Acquire(compiler::LayeredHdrOutputShaderDesc());
+        auto program = luisa.Acquire(shaders::LayeredHdrOutputShaderDesc());
         if (!program) return false;
         const LuisaTextureInput uiInput{.Texture = transfer.Ui};
         return AddLuisaFullscreenPass(graph, "Output.Present", BindLuisaArgs(program, params, sceneInput, uiInput),
                                       area, {&color, 1});
     }
-    auto program = luisa.Acquire(compiler::ImmediateOutputShaderDesc());
+    auto program = luisa.Acquire(shaders::ImmediateOutputShaderDesc());
     if (!program) return false;
     return AddLuisaFullscreenPass(graph, "Output.Present", BindLuisaArgs(program, params, sceneInput),
                                   area, {&color, 1});
@@ -90,7 +90,7 @@ bool OutputPassResources::CompositeUi(radray::RDGBuilder& graph, LuisaShaderRunt
             return false;
         }
     }
-    auto program = luisa.Acquire(compiler::UiMirrorShaderDesc());
+    auto program = luisa.Acquire(shaders::UiMirrorShaderDesc());
     if (!program) return false;
     const LuisaTextureInput uiInput{.Texture = ui};
     using radray::gpu::BlendFactor;

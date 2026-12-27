@@ -1,6 +1,6 @@
 #pragma once
 #include <cstddef>
-#include "shader/spirv_reflection.h"
+#include "compiler/spirv_reflection.h"
 
 namespace luciora::compiler {
 LUCIORA_LUISA_ADAPTER_API std::vector<std::byte> TranslateDxil(Words words);

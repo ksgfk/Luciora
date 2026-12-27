@@ -26,11 +26,11 @@ void TitanPostProcess::Reset() noexcept {
 }
 
 bool TitanPostProcess::EnsurePrograms(LuisaShaderRuntime& luisa) {
-    if (!_histogramProgram) _histogramProgram = luisa.Acquire(compiler::TitanLuminanceHistogramShaderDesc());
-    if (!_adaptProgram) _adaptProgram = luisa.Acquire(compiler::TitanAdaptExposureShaderDesc());
-    if (!_bloomDownProgram) _bloomDownProgram = luisa.Acquire(compiler::TitanBloomDownsampleShaderDesc());
-    if (!_bloomUpProgram) _bloomUpProgram = luisa.Acquire(compiler::TitanBloomUpsampleShaderDesc());
-    if (!_displayResolveProgram) _displayResolveProgram = luisa.Acquire(compiler::TitanDisplayResolveShaderDesc());
+    if (!_histogramProgram) _histogramProgram = luisa.Acquire(shaders::TitanLuminanceHistogramShaderDesc());
+    if (!_adaptProgram) _adaptProgram = luisa.Acquire(shaders::TitanAdaptExposureShaderDesc());
+    if (!_bloomDownProgram) _bloomDownProgram = luisa.Acquire(shaders::TitanBloomDownsampleShaderDesc());
+    if (!_bloomUpProgram) _bloomUpProgram = luisa.Acquire(shaders::TitanBloomUpsampleShaderDesc());
+    if (!_displayResolveProgram) _displayResolveProgram = luisa.Acquire(shaders::TitanDisplayResolveShaderDesc());
     return bool(_histogramProgram) && bool(_adaptProgram) && bool(_bloomDownProgram) &&
            bool(_bloomUpProgram) && bool(_displayResolveProgram);
 }
@@ -98,7 +98,7 @@ bool TitanPostProcess::Build(
                 }));
     }
 
-    compiler::TitanHistogramParams histParams{};
+    shaders::TitanHistogramParams histParams{};
     histParams.Width = inputs.Width;
     histParams.Height = inputs.Height;
     histParams.MinLogLum = kMinLogLum;
@@ -113,7 +113,7 @@ bool TitanPostProcess::Build(
         return false;
     }
 
-    compiler::TitanAdaptExposureParams adaptParams{};
+    shaders::TitanAdaptExposureParams adaptParams{};
     adaptParams.PixelCount = inputs.Width * inputs.Height;
     adaptParams.MinLogLum = kMinLogLum;
     adaptParams.LogLumRange = kLogLumRange;
@@ -160,7 +160,7 @@ bool TitanPostProcess::Build(
                                                      .Format = TextureFormat::RGBA16_FLOAT,
                                                      .Usage = TextureUse::Resource | TextureUse::UnorderedAccess});
             const auto src = i == 0u ? inputs.HdrColor : downMips[i - 1u];
-            const compiler::TitanBloomParams bp{w, h, i == 0u ? 1u : 0u, 1.0f};
+            const shaders::TitanBloomParams bp{w, h, i == 0u ? 1u : 0u, 1.0f};
             if (!AddLuisaComputePass(
                     graph.Graph,
                     "Titan.BloomDown",
@@ -182,7 +182,7 @@ bool TitanPostProcess::Build(
                                                         .SampleCount = 1u,
                                                         .Format = TextureFormat::RGBA16_FLOAT,
                                                         .Usage = TextureUse::Resource | TextureUse::UnorderedAccess});
-            const compiler::TitanBloomParams bp{mipW[idx], mipH[idx], 0u, 1.0f};
+            const shaders::TitanBloomParams bp{mipW[idx], mipH[idx], 0u, 1.0f};
             if (!AddLuisaComputePass(
                     graph.Graph,
                     "Titan.BloomUp",
@@ -199,7 +199,7 @@ bool TitanPostProcess::Build(
     }
 
     const radray::Rect area{0, 0, inputs.Width, inputs.Height};
-    compiler::TitanDisplayResolveParams resolveParams{};
+    shaders::TitanDisplayResolveParams resolveParams{};
     resolveParams.ViewTransform = settings.ViewTransform;
     resolveParams.DebugView = settings.DebugView;
     resolveParams.ManualExposureScale = std::exp2(settings.ExposureEv);

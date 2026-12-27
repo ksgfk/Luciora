@@ -1,9 +1,8 @@
 #pragma once
 
-#include "shader/luisa_compiler.h"
+#include "compiler/luisa_compiler.h"
 
 #include <luisa/dsl/raster/raster_kernel.h>
-#include <luisa/dsl/sugar.h>
 #include <luisa/dsl/syntax.h>
 
 #include <cstddef>
@@ -12,7 +11,8 @@
 #include <tuple>
 #include <type_traits>
 
-namespace luciora::compiler::detail {
+namespace luciora::compiler {
+namespace detail {
 
 template <class Tag, class KernelArg>
 struct LuisaDslArgMatch : std::bool_constant<std::is_same_v<Tag, std::remove_cvref_t<KernelArg>>> {};
@@ -65,6 +65,8 @@ struct LuisaDslTupleMatch<LuisaComputeSignature<Tags...>, std::tuple<KernelArgs.
     : std::bool_constant<sizeof...(Tags) == sizeof...(KernelArgs) &&
                          (LuisaDslArgMatch<Tags, std::remove_cvref_t<KernelArgs>>::value && ...)> {};
 
+}  // namespace detail
+
 [[nodiscard]] LUCIORA_LUISA_ADAPTER_API bool CompileLuisaRasterFunctions(const LuisaTargetConfig& target,
                                                                          luisa::compute::Function vertex,
                                                                          luisa::compute::Function pixel,
@@ -85,7 +87,7 @@ template <class Sig, class VertRet, class MeshInput, class... VertArgs, class Pi
     const luisa::compute::RasterStageKernel<PixelRet(VertRet, PixelArgs...)>& pixel,
     LuisaCompiledArtifact& out,
     std::string& error) {
-    static_assert(LuisaDslTupleMatch<Sig, std::tuple<VertArgs..., PixelArgs...>>::value,
+    static_assert(detail::LuisaDslTupleMatch<Sig, std::tuple<VertArgs..., PixelArgs...>>::value,
                   "LuisaRasterSignature does not match RasterStageKernel vertex + pixel parameters");
     using VertKernel = luisa::compute::RasterStageKernel<VertRet(MeshInput, VertArgs...)>;
     using PixelKernel = luisa::compute::RasterStageKernel<PixelRet(VertRet, PixelArgs...)>;
@@ -99,10 +101,10 @@ template <class Sig, size_t Dim, class... Args>
     const luisa::compute::Kernel<Dim, Args...>& kernel,
     LuisaCompiledArtifact& out,
     std::string& error) {
-    static_assert(LuisaDslTupleMatch<Sig, std::tuple<Args...>>::value,
+    static_assert(detail::LuisaDslTupleMatch<Sig, std::tuple<Args...>>::value,
                   "LuisaComputeSignature does not match Kernel parameters");
     return CompileLuisaComputeFunction(target, luisa::compute::Function{kernel.function().get()},
                                        Sig::kSpecs, out, error);
 }
 
-}  // namespace luciora::compiler::detail
+}  // namespace luciora::compiler

@@ -1,10 +1,10 @@
 #pragma once
 
-#include "shader/luisa_compiler.h"
+#include "compiler/luisa_compiler.h"
 
 #include <cstdint>
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 
 struct alignas(16) TitanAtmosphereParams {
     float SunDir[3];
@@ -32,29 +32,29 @@ struct alignas(16) TitanAerialParams {
 };
 static_assert(sizeof(TitanAerialParams) == 208);
 
-using TurquinLutSignature = LuisaComputeSignature<LuisaRWImage2DTag<float>>;
-using AtmosphereTransmittanceSignature = LuisaComputeSignature<
+using TurquinLutSignature = compiler::LuisaComputeSignature<compiler::LuisaRWImage2DTag<float>>;
+using AtmosphereTransmittanceSignature = compiler::LuisaComputeSignature<
     TitanAtmosphereParams,
-    LuisaRWImage2DTag<float>>;
-using AtmosphereMultiScatterSignature = LuisaComputeSignature<
+    compiler::LuisaRWImage2DTag<float>>;
+using AtmosphereMultiScatterSignature = compiler::LuisaComputeSignature<
     TitanAtmosphereParams,
-    LuisaImage2DTag<float>,
-    LuisaRWImage2DTag<float>>;
-using AtmosphereSkyViewSignature = LuisaComputeSignature<
+    compiler::LuisaImage2DTag<float>,
+    compiler::LuisaRWImage2DTag<float>>;
+using AtmosphereSkyViewSignature = compiler::LuisaComputeSignature<
     TitanAtmosphereParams,
-    LuisaImage2DTag<float>,
-    LuisaImage2DTag<float>,
-    LuisaRWImage2DTag<float>>;
-using AtmosphereAerialSignature = LuisaComputeSignature<
+    compiler::LuisaImage2DTag<float>,
+    compiler::LuisaImage2DTag<float>,
+    compiler::LuisaRWImage2DTag<float>>;
+using AtmosphereAerialSignature = compiler::LuisaComputeSignature<
     TitanAerialParams,
-    LuisaImage2DTag<float>,
-    LuisaImage2DTag<float>,
-    LuisaRWVolume3DTag<float>>;
+    compiler::LuisaImage2DTag<float>,
+    compiler::LuisaImage2DTag<float>,
+    compiler::LuisaRWVolume3DTag<float>>;
 
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaComputeShaderDesc<TurquinLutSignature> TurquinMultiScatterLutShaderDesc() noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaComputeShaderDesc<AtmosphereTransmittanceSignature> AtmosphereTransmittanceShaderDesc() noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaComputeShaderDesc<AtmosphereMultiScatterSignature> AtmosphereMultiScatterShaderDesc() noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaComputeShaderDesc<AtmosphereSkyViewSignature> AtmosphereSkyViewShaderDesc() noexcept;
-[[nodiscard]] LUCIORA_LUISA_ADAPTER_API LuisaComputeShaderDesc<AtmosphereAerialSignature> AtmosphereAerialPerspectiveShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaComputeShaderDesc<TurquinLutSignature> TurquinMultiScatterLutShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaComputeShaderDesc<AtmosphereTransmittanceSignature> AtmosphereTransmittanceShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaComputeShaderDesc<AtmosphereMultiScatterSignature> AtmosphereMultiScatterShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaComputeShaderDesc<AtmosphereSkyViewSignature> AtmosphereSkyViewShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaComputeShaderDesc<AtmosphereAerialSignature> AtmosphereAerialPerspectiveShaderDesc() noexcept;
 
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders

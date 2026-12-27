@@ -1,5 +1,6 @@
-#include "luisa_dsl_compile.h"
+#include "compiler/luisa_dsl_compile.h"
 
+#include <luisa/core/logging.h>
 #include <luisa_codegen/argument_block_layout.h>
 #include <luisa_codegen/dxil/dxil_codegen/entry.h>
 #include <luisa_codegen/dxil/dxil_codegen/raster.h>
@@ -13,13 +14,38 @@
 #include <luisa_codegen/storage_buffer_metadata.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstring>
 #include <string>
 #include <vector>
 
-namespace luciora::compiler::detail {
+namespace luciora::compiler {
 namespace {
+
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+std::atomic<bool> gLuisaLogLevelConfigured{false};
+
+void ApplyLuisaLogLevel(LuisaLogLevel minLevel) noexcept {
+    switch (minLevel) {
+        case LuisaLogLevel::Verbose: luisa::log_level_verbose(); break;
+        case LuisaLogLevel::Info: luisa::log_level_info(); break;
+        case LuisaLogLevel::Warn: luisa::log_level_warning(); break;
+        case LuisaLogLevel::Error: luisa::log_level_error(); break;
+    }
+}
+
+void EnsureDefaultLuisaLogLevel() noexcept {
+    bool expected = false;
+    if (gLuisaLogLevelConfigured.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        // Upstream LUISA_CUSTOM_LOGGER defaults to debug in Release builds; clamp to Warn/Info.
+#ifdef NDEBUG
+        ApplyLuisaLogLevel(LuisaLogLevel::Warn);
+#else
+        ApplyLuisaLogLevel(LuisaLogLevel::Info);
+#endif
+    }
+}
 
 static_assert(sizeof(LuisaSpirvBufferMetadata) == sizeof(lc::StorageBufferMetadata));
 static_assert(alignof(LuisaSpirvBufferMetadata) == alignof(lc::StorageBufferMetadata));
@@ -702,12 +728,18 @@ std::vector<std::byte> WordsToBytes(const std::vector<uint32_t>& words) {
 
 }  // namespace
 
+void SetLuisaLogLevel(LuisaLogLevel minLevel) noexcept {
+    gLuisaLogLevelConfigured.store(true, std::memory_order_release);
+    ApplyLuisaLogLevel(minLevel);
+}
+
 bool CompileLuisaRasterFunctions(const LuisaTargetConfig& target,
                                  luisa::compute::Function vertex,
                                  luisa::compute::Function pixel,
                                  std::span<const LuisaParamSpec> expectedSpecs,
                                  LuisaCompiledArtifact& out,
                                  std::string& error) {
+    EnsureDefaultLuisaLogLevel();
     const auto option = DefaultShaderOption();
     const auto plan = lc::raster::make_plan(luisa::compute::MeshFormat{}, vertex, pixel, option);
     if (!plan.diagnostic.empty()) {
@@ -787,6 +819,7 @@ bool CompileLuisaComputeFunction(const LuisaTargetConfig& target,
                                  std::span<const LuisaParamSpec> expectedSpecs,
                                  LuisaCompiledArtifact& out,
                                  std::string& error) {
+    EnsureDefaultLuisaLogLevel();
     if (!kernel) {
         error = "null compute kernel function";
         return false;
@@ -855,4 +888,4 @@ bool CompileLuisaComputeFunction(const LuisaTargetConfig& target,
     return true;
 }
 
-}  // namespace luciora::compiler::detail
+}  // namespace luciora::compiler

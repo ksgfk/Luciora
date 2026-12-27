@@ -41,6 +41,8 @@ string(JOIN ", " LUCIORA_COMPANION_NAMES_JSON ${companion_json_items})
 file(GLOB_RECURSE rhi_inputs CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/core/*.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/core/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/compiler/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/compiler/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/shader/*.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/shader/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/*.h"
@@ -97,19 +99,12 @@ target_include_directories(luciora_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
 target_link_libraries(luciora_core PUBLIC luciora_abi)
 target_compile_options(luciora_core PRIVATE ${luciora_warnings} ${luciora_runtime_cpu_flags})
 
-# Isolated LuisaCompute shader compiler DLL: zero RadRay dependency, system STL, private header-only spdlog/fmt.
+# Pure LuisaCompute shader compiler DLL: zero business shaders, zero RadRay dependency, LUISA_CUSTOM_LOGGER + shared deps.
 add_library(luciora-luisa-rt-adapter SHARED
-    src/shader/luisa_compiler.cpp
-    src/shader/luisa_dsl_compile.cpp
-    src/shader/builtin_shader_common.cpp
-    src/shader/builtin_output_shaders.cpp
-    src/shader/builtin_terrain_shaders.cpp
-    src/shader/titan_pipeline_shaders.cpp
-    src/shader/titan_atmosphere_shaders.cpp
-    src/shader/titan_lighting_shaders.cpp
-    src/shader/titan_post_shaders.cpp
-    src/shader/spirv_reflection.cpp
-    src/shader/spirv_dxil_translator.cpp)
+    src/compiler/luisa_compiler.cpp
+    src/compiler/luisa_dsl_compile.cpp
+    src/compiler/spirv_reflection.cpp
+    src/compiler/spirv_dxil_translator.cpp)
 target_compile_features(luciora-luisa-rt-adapter PUBLIC cxx_std_20)
 target_compile_definitions(luciora-luisa-rt-adapter PRIVATE LUCIORA_LUISA_ADAPTER_EXPORTS)
 target_include_directories(luciora-luisa-rt-adapter PRIVATE
@@ -123,8 +118,7 @@ target_link_libraries(luciora-luisa-rt-adapter PRIVATE
     LuisaCompiler::luisa-compute-dxil-codegen
     LuisaCompiler::luisa-compute-spirv
     LuisaCompiler::SPIRV-Tools-opt)
-target_compile_options(luciora-luisa-rt-adapter PRIVATE ${luciora_warnings} ${luciora_runtime_cpu_flags}
-    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wno-dollar-in-identifier-extension>)
+target_compile_options(luciora-luisa-rt-adapter PRIVATE ${luciora_warnings} ${luciora_runtime_cpu_flags})
 set_target_properties(luciora-luisa-rt-adapter PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
@@ -139,6 +133,24 @@ if(NOT WIN32)
     set_property(TARGET luciora-luisa-rt-adapter APPEND PROPERTY LINK_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/luciora-luisa-rt-adapter.map")
 endif()
+
+# Runtime LuisaCompute DSL shaders: compiled via luciora-luisa-rt-adapter, isolated from RadRay headers.
+add_library(luciora_shaders STATIC
+    src/shader/builtin_shader_common.cpp
+    src/shader/builtin_output_shaders.cpp
+    src/shader/builtin_terrain_shaders.cpp
+    src/shader/titan_pipeline_shaders.cpp
+    src/shader/titan_atmosphere_shaders.cpp
+    src/shader/titan_lighting_shaders.cpp
+    src/shader/titan_post_shaders.cpp)
+target_compile_features(luciora_shaders PUBLIC cxx_std_20)
+target_include_directories(luciora_shaders PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(luciora_shaders PRIVATE
+    luciora_core
+    luciora-luisa-rt-adapter
+    LuisaCompiler::luisa-compute-dsl)
+target_compile_options(luciora_shaders PRIVATE ${luciora_warnings} ${luciora_runtime_cpu_flags}
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wno-dollar-in-identifier-extension>)
 
 file(GLOB luciora_rhi_sources CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/*.cpp"
@@ -158,7 +170,7 @@ target_include_directories(luciora_rhi PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(luciora_rhi
     PUBLIC luciora_core
-    PRIVATE luciora-luisa-rt-adapter RadRay::runtime yyjson::yyjson ${platform_libraries})
+    PRIVATE luciora_shaders luciora-luisa-rt-adapter RadRay::runtime yyjson::yyjson ${platform_libraries})
 target_compile_options(luciora_rhi PRIVATE ${luciora_warnings} ${luciora_runtime_cpu_flags})
 set(wsi_definitions $<$<BOOL:${LUCIORA_ENABLE_X11}>:RADRAY_ENABLE_XLIB> $<$<BOOL:${LUCIORA_ENABLE_WAYLAND}>:RADRAY_ENABLE_WAYLAND>)
 set_property(SOURCE src/platform/native_surface.cpp APPEND PROPERTY COMPILE_DEFINITIONS ${wsi_definitions})
@@ -170,7 +182,7 @@ target_include_directories(luciora-runtime PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(luciora-runtime PRIVATE LUCIORA_GPU_EXPORTS)
 target_compile_options(luciora-runtime PRIVATE ${luciora_warnings} ${luciora_runtime_cpu_flags})
-target_link_libraries(luciora-runtime PRIVATE luciora_rhi RadRay::runtime)
+target_link_libraries(luciora-runtime PRIVATE luciora_rhi luciora-luisa-rt-adapter RadRay::runtime)
 set_target_properties(luciora-runtime PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
@@ -198,7 +210,7 @@ foreach(test luisa_rhi spirv_dxil)
     target_include_directories(luciora_${test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(luciora_${test} PRIVATE luciora_core luciora-luisa-rt-adapter LuisaCompiler::SPIRV-Tools)
     if(test STREQUAL "luisa_rhi")
-        target_link_libraries(luciora_luisa_rhi PRIVATE LuisaCompiler::luisa-compute-dsl)
+        target_link_libraries(luciora_luisa_rhi PRIVATE luciora_shaders LuisaCompiler::luisa-compute-dsl)
         target_compile_options(luciora_luisa_rhi PRIVATE ${luciora_warnings}
             $<$<CXX_COMPILER_ID:GNU,Clang>:-Wno-dollar-in-identifier-extension>)
     else()

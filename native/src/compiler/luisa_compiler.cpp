@@ -1,4 +1,4 @@
-#include "shader/luisa_compiler.h"
+#include "compiler/luisa_compiler.h"
 
 #include "core/sha256.h"
 #include "build_info.h"

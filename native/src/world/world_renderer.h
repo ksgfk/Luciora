@@ -97,7 +97,7 @@ public:
     [[nodiscard]] uint32_t AtlasFilterMode() const noexcept;
     [[nodiscard]] const Image& AtlasImage() const noexcept;
     [[nodiscard]] const Image& LightImage() const noexcept;
-    [[nodiscard]] std::span<const compiler::TitanClusterInstanceData> TitanClusters() const noexcept;
+    [[nodiscard]] std::span<const shaders::TitanClusterInstanceData> TitanClusters() const noexcept;
     [[nodiscard]] std::span<const TerrainArgument> TitanArgs() const noexcept;
     [[nodiscard]] radray::RDGBufferHandle ArgumentsHandle() const noexcept;
     void Measure(luciora_gpu_frame_metrics& metrics) const;
@@ -124,14 +124,14 @@ private:
     bool Upload(radray::RDGBuilder& graph);
     bool Depth(radray::RDGBuilder& graph, uint32_t view);
     WorldRenderer* _world{};
-    compiler::TerrainVertexParameters _vertexParams{};
-    compiler::TerrainPixelParameters _pixelParams{};
+    shaders::TerrainVertexParameters _vertexParams{};
+    shaders::TerrainPixelParameters _pixelParams{};
     LuisaProgramObject* _program{};
     Image _atlas{}, _light{};
     std::array<Image, 4> _background{};
     std::span<Batch> _batches;
     std::span<TerrainHeader> _headers;
-    std::span<compiler::TitanClusterInstanceData> _titanClusters;
+    std::span<shaders::TitanClusterInstanceData> _titanClusters;
     std::span<TerrainArgument> _args;
     uint32_t _layer{};
     bool _depth{}, _cutout{}, _translucent{}, _slim{}, _titan{}, _uploaded{};

@@ -214,8 +214,8 @@ radray::Rect AddGeometryPass(
 bool AddVisBufferPass(
     WorldGraph& graph,
     WorldRenderer& scene,
-    LuisaRasterProgram<compiler::TitanVisBufferSolidSignature> solidProgram,
-    LuisaRasterProgram<compiler::TitanVisBufferCutoutSignature> cutoutProgram,
+    LuisaRasterProgram<shaders::TitanVisBufferSolidSignature> solidProgram,
+    LuisaRasterProgram<shaders::TitanVisBufferCutoutSignature> cutoutProgram,
     ManagedTerrain* solidTerrain,
     ManagedTerrain* cutoutTerrain,
     radray::RDGBufferHandle combinedClusters,
@@ -227,7 +227,7 @@ bool AddVisBufferPass(
     if (!solidClusterCount && !cutoutClusterCount) return true;
     const auto depthDesc = *graph.Graph.GetTextureDescriptor(mainDepth);
     const auto& view = scene.View();
-    compiler::TitanVisBufferParams vp{};
+    shaders::TitanVisBufferParams vp{};
     std::copy_n(view.projection, 16, vp.Projection);
     std::copy_n(view.view_rotation, 16, vp.Rotation);
     std::copy_n(view.camera_block, 3, vp.Camera);
@@ -252,8 +252,8 @@ bool AddVisBufferPass(
 
     struct VisPassData {
         WorldRenderer* Scene;
-        LuisaRasterProgram<compiler::TitanVisBufferSolidSignature> SolidProgram;
-        LuisaRasterProgram<compiler::TitanVisBufferCutoutSignature> CutoutProgram;
+        LuisaRasterProgram<shaders::TitanVisBufferSolidSignature> SolidProgram;
+        LuisaRasterProgram<shaders::TitanVisBufferCutoutSignature> CutoutProgram;
         LuisaGlobalAllocation SolidGlobals;
         LuisaGlobalAllocation CutoutGlobals;
         radray::RDGBufferHandle Clusters;
@@ -263,7 +263,7 @@ bool AddVisBufferPass(
         uint32_t CutoutCount;
         radray::RDGTextureHandle CutoutAtlas;
         const ManagedTerrain* CutoutTerrain;
-        compiler::TitanVisBufferParams Params;
+        shaders::TitanVisBufferParams Params;
         radray::gpu::TextureFormat DepthFormat;
         radray::Rect Area;
         radray::gpu::GraphicsPipelineState* SolidPso{};
@@ -361,7 +361,7 @@ bool AddVisBufferPass(
                     return false;
                 }
                 auto solidSlice = clusterSlice;
-                solidSlice.Size = uint64_t{data.SolidCount} * sizeof(compiler::TitanClusterInstanceData);
+                solidSlice.Size = uint64_t{data.SolidCount} * sizeof(shaders::TitanClusterInstanceData);
                 data.SolidVbv = {0u, FrameVertexView(solidSlice)};
                 data.SolidArgsSlice = ctx.ResolveBuffer(data.SolidArgs);
             }
@@ -386,8 +386,8 @@ bool AddVisBufferPass(
                     return false;
                 }
                 auto cutoutSlice = clusterSlice;
-                cutoutSlice.Offset += uint64_t{data.SolidCount} * sizeof(compiler::TitanClusterInstanceData);
-                cutoutSlice.Size = uint64_t{data.CutoutCount} * sizeof(compiler::TitanClusterInstanceData);
+                cutoutSlice.Offset += uint64_t{data.SolidCount} * sizeof(shaders::TitanClusterInstanceData);
+                cutoutSlice.Size = uint64_t{data.CutoutCount} * sizeof(shaders::TitanClusterInstanceData);
                 data.CutoutVbv = {0u, FrameVertexView(cutoutSlice)};
                 data.CutoutArgsSlice = ctx.ResolveBuffer(data.CutoutArgs);
             }
@@ -413,10 +413,10 @@ bool AddVisBufferPass(
 }  // namespace
 
 bool TitanWorldPipeline::EnsurePrograms(LuisaShaderRuntime& luisa) {
-    if (!_canvasProgram) _canvasProgram = luisa.Acquire(compiler::WorldCanvasShaderDesc());
-    if (!_visSolidProgram) _visSolidProgram = luisa.Acquire(compiler::TitanVisBufferSolidShaderDesc());
-    if (!_tileClassifyProgram) _tileClassifyProgram = luisa.Acquire(compiler::TitanTileClassifyShaderDesc());
-    if (!_deferredLightingProgram) _deferredLightingProgram = luisa.Acquire(compiler::TitanDeferredLightingShaderDesc());
+    if (!_canvasProgram) _canvasProgram = luisa.Acquire(shaders::WorldCanvasShaderDesc());
+    if (!_visSolidProgram) _visSolidProgram = luisa.Acquire(shaders::TitanVisBufferSolidShaderDesc());
+    if (!_tileClassifyProgram) _tileClassifyProgram = luisa.Acquire(shaders::TitanTileClassifyShaderDesc());
+    if (!_deferredLightingProgram) _deferredLightingProgram = luisa.Acquire(shaders::TitanDeferredLightingShaderDesc());
     return bool(_canvasProgram) && bool(_visSolidProgram) && bool(_tileClassifyProgram) && bool(_deferredLightingProgram);
 }
 
@@ -648,7 +648,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     radray::RDGBufferHandle combinedClusters{};
     if (totalClusters > 0u && frame.Scene) {
         auto& memory = graph.Imports.Slot().GetMemoryResource();
-        auto clusterArray = FrameArray<compiler::TitanClusterInstanceData>(memory, totalClusters);
+        auto clusterArray = FrameArray<shaders::TitanClusterInstanceData>(memory, totalClusters);
         if (solidClusterCount) {
             const auto src = solidTerrain->TitanClusters();
             for (uint32_t i = 0; i < solidClusterCount; ++i) {
@@ -666,10 +666,10 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         combinedClusters = graph.Graph.CreateDynamicBuffer(
             {.MaxSize = clusterArray.size_bytes(),
              .Usage = radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::Resource,
-             .Alignment = sizeof(compiler::TitanClusterInstanceData)},
+             .Alignment = sizeof(shaders::TitanClusterInstanceData)},
             radray::RDGUploadSource::BorrowedBytes(std::as_bytes(clusterArray)));
         const uint32_t cutoutFilter = cutoutTerrain ? cutoutTerrain->AtlasFilterMode() : 3u;
-        auto cutoutProgram = graph.Luisa.Acquire(compiler::TitanVisBufferCutoutShaderDesc(cutoutFilter));
+        auto cutoutProgram = graph.Luisa.Acquire(shaders::TitanVisBufferCutoutShaderDesc(cutoutFilter));
         if (!cutoutProgram) return false;
         if (!AddVisBufferPass(
                 graph, *frame.Scene, _visSolidProgram, cutoutProgram,
@@ -682,11 +682,11 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     // Compute: Titan.VisBufferResolve MUST run before RigidGBuffer because it writes every terrain pixel where vis != 0.
     if (totalClusters > 0u && frame.Scene) {
         const uint32_t resolveFilter = solidTerrain ? solidTerrain->AtlasFilterMode() : (cutoutTerrain ? cutoutTerrain->AtlasFilterMode() : 3u);
-        auto resolveProgram = graph.Luisa.Acquire(compiler::TitanVisBufferResolveShaderDesc(resolveFilter));
+        auto resolveProgram = graph.Luisa.Acquire(shaders::TitanVisBufferResolveShaderDesc(resolveFilter));
         if (!resolveProgram) return false;
         const auto& ctx = frame.Scene->Context();
         const auto& view = frame.Scene->View();
-        compiler::TitanVisResolveParams rp{};
+        shaders::TitanVisResolveParams rp{};
         std::copy_n(view.projection, 16, rp.Projection);
         std::copy_n(view.view_rotation, 16, rp.ViewRotation);
         std::copy_n(view.projection, 16, rp.UnjitteredProjection);
@@ -776,7 +776,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         .Usage = radray::gpu::TextureViewUsage::Resource};
 
     // Compute: Titan.TileClassify (8x8 WaveActiveBitOr material bitmask).
-    const compiler::TitanTileClassifyParams tileParams{canvas.Width, canvas.Height, {0u, 0u}};
+    const shaders::TitanTileClassifyParams tileParams{canvas.Width, canvas.Height, {0u, 0u}};
     if (!AddLuisaComputePass(
             graph.Graph,
             "Titan.TileClassify",
@@ -797,7 +797,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     }
 
     // Compute: Titan.DeferredLighting (Slab PBR + Sky/Sun/Moon/Stars + 3D Aerial Perspective -> HdrColor).
-    compiler::TitanLightingParams lightParams{};
+    shaders::TitanLightingParams lightParams{};
     lightParams.ScreenWidth = canvas.Width;
     lightParams.ScreenHeight = canvas.Height;
     lightParams.SunDir[1] = 1.0f;

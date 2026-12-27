@@ -1,11 +1,11 @@
 #include "shader/builtin_terrain_shaders.h"
 
 #include "builtin_shader_common.h"
-#include "luisa_dsl_compile.h"
+#include "compiler/luisa_dsl_compile.h"
 
 #include <array>
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 namespace {
 
 luisa::compute::Attribute SemanticAttr(const char* name) {
@@ -65,19 +65,19 @@ struct TerrainHdrOut {
 };
 
 }  // namespace
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders
 
-LUISA_STRUCT(luciora::compiler::TerrainVertexParameters,
+LUISA_STRUCT(luciora::shaders::TerrainVertexParameters,
              Projection, Rotation, Camera, ExtendedColor, Fraction, Pad){};
-LUISA_STRUCT(luciora::compiler::TerrainPixelParameters,
+LUISA_STRUCT(luciora::shaders::TerrainPixelParameters,
              Color, Fog, Pixel, Cutoff, Features, UseRgss, Pad){};
-LUISA_STRUCT(luciora::compiler::TerrainVertexIn, Origin, Visibility, Offsets, VertexId){};
-LUISA_STRUCT(luciora::compiler::TerrainDepthVertexIn, Origin, Offsets, VertexId){};
-LUISA_STRUCT(luciora::compiler::RigidDepthVertexIn, Position, Col0, Col1, Col2, Col3){};
-LUISA_STRUCT(luciora::compiler::TerrainVarying, Position, Color, Uv, Fog, Visibility){};
-LUISA_STRUCT(luciora::compiler::TerrainHdrOut, Color, Reactive){};
+LUISA_STRUCT(luciora::shaders::TerrainVertexIn, Origin, Visibility, Offsets, VertexId){};
+LUISA_STRUCT(luciora::shaders::TerrainDepthVertexIn, Origin, Offsets, VertexId){};
+LUISA_STRUCT(luciora::shaders::RigidDepthVertexIn, Position, Col0, Col1, Col2, Col3){};
+LUISA_STRUCT(luciora::shaders::TerrainVarying, Position, Color, Uv, Fog, Visibility){};
+LUISA_STRUCT(luciora::shaders::TerrainHdrOut, Color, Reactive){};
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 namespace {
 
 using namespace luisa::compute;  // NOLINT(google-build-using-namespace)
@@ -291,7 +291,7 @@ Float4 ShadeTerrainPixel(const Var<TerrainVarying>& in,
     return make_float4(value.x, value.y, value.z, color.w);
 }
 
-bool CompileRigidDepth(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileRigidDepth(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     RasterStageKernel<float4(RigidDepthVertexIn, TerrainVertexParameters)> vs =
         [d3d = target.D3D12](const Var<RigidDepthVertexIn>& in, const Var<TerrainVertexParameters>& params) {
             auto loadMat4 = MakeLoadMat4Callable();
@@ -304,7 +304,7 @@ bool CompileRigidDepth(const LuisaTargetConfig& target, LuisaCompiledArtifact& o
             return clip;
         };
     RasterStageKernel<void(float4)> ps = [](const Var<float4>&) {};
-    return detail::CompileLuisaRasterKernel<RigidDepthSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<RigidDepthSignature>(target, vs, ps, out, error);
 }
 
 template <class ReadWord>
@@ -345,7 +345,7 @@ Float4 ShadeTerrainDepthVertex(const Var<TerrainDepthVertexIn>& in,
     return clip;
 }
 
-bool CompileTerrainDepth(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTerrainDepth(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     RasterStageKernel<float4(TerrainDepthVertexIn, TerrainVertexParameters, Buffer<uint4>)> vs =
         [d3d = target.D3D12](const Var<TerrainDepthVertexIn>& in,
                              const Var<TerrainVertexParameters>& params,
@@ -353,10 +353,10 @@ bool CompileTerrainDepth(const LuisaTargetConfig& target, LuisaCompiledArtifact&
             return ShadeTerrainDepthVertex(in, params, [&](const Expr<uint32_t>& idx) { return heap.read(idx); }, false, d3d);
         };
     RasterStageKernel<void(float4)> ps = [](const Var<float4>&) {};
-    return detail::CompileLuisaRasterKernel<TerrainDepthSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<TerrainDepthSignature>(target, vs, ps, out, error);
 }
 
-bool CompileTerrainSlimDepth(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTerrainSlimDepth(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     RasterStageKernel<float4(TerrainDepthVertexIn, TerrainVertexParameters, Buffer<uint4>)> vs =
         [d3d = target.D3D12](const Var<TerrainDepthVertexIn>& in,
                              const Var<TerrainVertexParameters>& params,
@@ -364,10 +364,10 @@ bool CompileTerrainSlimDepth(const LuisaTargetConfig& target, LuisaCompiledArtif
             return ShadeTerrainDepthVertex(in, params, [&](const Expr<uint32_t>& idx) { return heap.read(idx); }, true, d3d);
         };
     RasterStageKernel<void(float4)> ps = [](const Var<float4>&) {};
-    return detail::CompileLuisaRasterKernel<TerrainDepthSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<TerrainDepthSignature>(target, vs, ps, out, error);
 }
 
-bool CompileTerrainBindlessDepth(const LuisaTargetConfig& target, bool slim, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTerrainBindlessDepth(const compiler::LuisaTargetConfig& target, bool slim, compiler::LuisaCompiledArtifact& out, std::string& error) {
     RasterStageKernel<float4(TerrainDepthVertexIn, TerrainVertexParameters, BindlessArray)> vs =
         [d3d = target.D3D12, slim](const Var<TerrainDepthVertexIn>& in,
                                    const Var<TerrainVertexParameters>& params,
@@ -376,15 +376,15 @@ bool CompileTerrainBindlessDepth(const LuisaTargetConfig& target, bool slim, Lui
             return ShadeTerrainDepthVertex(in, params, [&](const Expr<uint32_t>& idx) { return page.read(idx); }, slim, d3d);
         };
     RasterStageKernel<void(float4)> ps = [](const Var<float4>&) {};
-    return detail::CompileLuisaRasterKernel<TerrainBindlessDepthSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<TerrainBindlessDepthSignature>(target, vs, ps, out, error);
 }
 
-bool CompileTerrainForward(const LuisaTargetConfig& target,
+bool CompileTerrainForward(const compiler::LuisaTargetConfig& target,
                            bool slim,
                            bool cutout,
                            bool hdr,
                            uint32_t filterMode,
-                           LuisaCompiledArtifact& out,
+                           compiler::LuisaCompiledArtifact& out,
                            std::string& error) {
     const auto atlasFilter = ResolveAtlasFilter(filterMode, target.SamplerAnisotropy);
     RasterStageKernel<TerrainVarying(TerrainVertexIn, TerrainVertexParameters, Buffer<uint4>, Image<float>)> vs =
@@ -409,7 +409,7 @@ bool CompileTerrainForward(const LuisaTargetConfig& target,
                                       ImageVar<float> waterMask) {
                     return ShadeTerrainPixel(in, params, atlas, sky, clouds, cloudsDepth, waterMask, cutout, false, atlasFilter);
                 };
-        return detail::CompileLuisaRasterKernel<TerrainForwardSignature>(target, vs, ps, out, error);
+        return compiler::CompileLuisaRasterKernel<TerrainForwardSignature>(target, vs, ps, out, error);
     }
     RasterStageKernel<TerrainHdrOut(TerrainVarying, TerrainPixelParameters, Image<float>,
                                     Image<float>, Image<float>, Image<float>, Image<float>)>
@@ -427,15 +427,15 @@ bool CompileTerrainForward(const LuisaTargetConfig& target,
                 result.Reactive = cutout ? 1.f : 0.f;
                 return result;
             };
-    return detail::CompileLuisaRasterKernel<TerrainForwardSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<TerrainForwardSignature>(target, vs, ps, out, error);
 }
 
-bool CompileTerrainBindlessForward(const LuisaTargetConfig& target,
+bool CompileTerrainBindlessForward(const compiler::LuisaTargetConfig& target,
                                    bool slim,
                                    bool cutout,
                                    bool hdr,
                                    uint32_t filterMode,
-                                   LuisaCompiledArtifact& out,
+                                   compiler::LuisaCompiledArtifact& out,
                                    std::string& error) {
     const auto atlasFilter = ResolveAtlasFilter(filterMode, target.SamplerAnisotropy);
     RasterStageKernel<TerrainVarying(TerrainVertexIn, TerrainVertexParameters, BindlessArray, Image<float>)> vs =
@@ -461,7 +461,7 @@ bool CompileTerrainBindlessForward(const LuisaTargetConfig& target,
                                       ImageVar<float> waterMask) {
                     return ShadeTerrainPixel(in, params, atlas, sky, clouds, cloudsDepth, waterMask, cutout, false, atlasFilter);
                 };
-        return detail::CompileLuisaRasterKernel<TerrainBindlessForwardSignature>(target, vs, ps, out, error);
+        return compiler::CompileLuisaRasterKernel<TerrainBindlessForwardSignature>(target, vs, ps, out, error);
     }
     RasterStageKernel<TerrainHdrOut(TerrainVarying, TerrainPixelParameters, Image<float>,
                                     Image<float>, Image<float>, Image<float>, Image<float>)>
@@ -479,26 +479,26 @@ bool CompileTerrainBindlessForward(const LuisaTargetConfig& target,
                 result.Reactive = cutout ? 1.f : 0.f;
                 return result;
             };
-    return detail::CompileLuisaRasterKernel<TerrainBindlessForwardSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<TerrainBindlessForwardSignature>(target, vs, ps, out, error);
 }
 
 template <bool Slim, bool Cutout, bool Hdr, uint32_t FilterMode>
-bool CompileTerrainVariant(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTerrainVariant(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     return CompileTerrainForward(target, Slim, Cutout, Hdr, FilterMode, out, error);
 }
 
 template <bool Slim, bool Cutout, bool Hdr, uint32_t FilterMode>
-bool CompileTerrainBindlessVariant(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTerrainBindlessVariant(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     return CompileTerrainBindlessForward(target, Slim, Cutout, Hdr, FilterMode, out, error);
 }
 
 template <bool Slim>
-bool CompileTerrainBindlessDepthVariant(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTerrainBindlessDepthVariant(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     return CompileTerrainBindlessDepth(target, Slim, out, error);
 }
 
 template <bool Slim, bool Cutout, bool Hdr>
-LuisaRasterShaderDesc<TerrainForwardSignature> SelectForwardVariant(
+compiler::LuisaRasterShaderDesc<TerrainForwardSignature> SelectForwardVariant(
     const std::array<std::string_view, 4>& ids,
     uint32_t filterMode) noexcept {
     switch (filterMode) {
@@ -510,7 +510,7 @@ LuisaRasterShaderDesc<TerrainForwardSignature> SelectForwardVariant(
 }
 
 template <bool Slim, bool Cutout, bool Hdr>
-LuisaRasterShaderDesc<TerrainBindlessForwardSignature> SelectBindlessForwardVariant(
+compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> SelectBindlessForwardVariant(
     const std::array<std::string_view, 4>& ids,
     uint32_t filterMode) noexcept {
     switch (filterMode) {
@@ -523,15 +523,15 @@ LuisaRasterShaderDesc<TerrainBindlessForwardSignature> SelectBindlessForwardVari
 
 }  // namespace
 
-LuisaRasterShaderDesc<RigidDepthSignature> RigidDepthShaderDesc() noexcept {
+compiler::LuisaRasterShaderDesc<RigidDepthSignature> RigidDepthShaderDesc() noexcept {
     return {"luciora:terrain/rigid_depth", &CompileRigidDepth};
 }
 
-LuisaRasterShaderDesc<TerrainDepthSignature> TerrainDepthShaderDesc() noexcept {
+compiler::LuisaRasterShaderDesc<TerrainDepthSignature> TerrainDepthShaderDesc() noexcept {
     return {"luciora:terrain/packed_depth", &CompileTerrainDepth};
 }
 
-LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSolidShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSolidShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/packed/point",
         "luciora:terrain/packed/linear_point",
@@ -540,7 +540,7 @@ LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSolidShaderDesc(uint32_t f
     return SelectForwardVariant<false, false, false>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainForwardSignature> TerrainCutoutShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainCutoutShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/packed_cutout/point",
         "luciora:terrain/packed_cutout/linear_point",
@@ -549,7 +549,7 @@ LuisaRasterShaderDesc<TerrainForwardSignature> TerrainCutoutShaderDesc(uint32_t 
     return SelectForwardVariant<false, true, false>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSolidHdrShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSolidHdrShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/packed_hdr/point",
         "luciora:terrain/packed_hdr/linear_point",
@@ -558,7 +558,7 @@ LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSolidHdrShaderDesc(uint32_
     return SelectForwardVariant<false, false, true>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainForwardSignature> TerrainCutoutHdrShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainCutoutHdrShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/packed_cutout_hdr/point",
         "luciora:terrain/packed_cutout_hdr/linear_point",
@@ -567,7 +567,7 @@ LuisaRasterShaderDesc<TerrainForwardSignature> TerrainCutoutHdrShaderDesc(uint32
     return SelectForwardVariant<false, true, true>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainForwardSignature> TerrainTranslucentShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainTranslucentShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/packed_translucent/point",
         "luciora:terrain/packed_translucent/linear_point",
@@ -576,7 +576,7 @@ LuisaRasterShaderDesc<TerrainForwardSignature> TerrainTranslucentShaderDesc(uint
     return SelectForwardVariant<false, true, false>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainForwardSignature> TerrainTranslucentHdrShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainTranslucentHdrShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/packed_translucent_hdr/point",
         "luciora:terrain/packed_translucent_hdr/linear_point",
@@ -585,11 +585,11 @@ LuisaRasterShaderDesc<TerrainForwardSignature> TerrainTranslucentHdrShaderDesc(u
     return SelectForwardVariant<false, true, true>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainDepthSignature> TerrainSlimDepthShaderDesc() noexcept {
+compiler::LuisaRasterShaderDesc<TerrainDepthSignature> TerrainSlimDepthShaderDesc() noexcept {
     return {"luciora:terrain/slim_depth", &CompileTerrainSlimDepth};
 }
 
-LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimSolidShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimSolidShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/slim/point",
         "luciora:terrain/slim/linear_point",
@@ -598,7 +598,7 @@ LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimSolidShaderDesc(uint32
     return SelectForwardVariant<true, false, false>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimCutoutShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimCutoutShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/slim_cutout/point",
         "luciora:terrain/slim_cutout/linear_point",
@@ -607,7 +607,7 @@ LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimCutoutShaderDesc(uint3
     return SelectForwardVariant<true, true, false>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimSolidHdrShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimSolidHdrShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/slim_hdr/point",
         "luciora:terrain/slim_hdr/linear_point",
@@ -616,7 +616,7 @@ LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimSolidHdrShaderDesc(uin
     return SelectForwardVariant<true, false, true>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimCutoutHdrShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimCutoutHdrShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/slim_cutout_hdr/point",
         "luciora:terrain/slim_cutout_hdr/linear_point",
@@ -625,7 +625,7 @@ LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimCutoutHdrShaderDesc(ui
     return SelectForwardVariant<true, true, true>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimTranslucentShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimTranslucentShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/slim_translucent/point",
         "luciora:terrain/slim_translucent/linear_point",
@@ -634,7 +634,7 @@ LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimTranslucentShaderDesc(
     return SelectForwardVariant<true, true, false>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimTranslucentHdrShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimTranslucentHdrShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/slim_translucent_hdr/point",
         "luciora:terrain/slim_translucent_hdr/linear_point",
@@ -643,11 +643,11 @@ LuisaRasterShaderDesc<TerrainForwardSignature> TerrainSlimTranslucentHdrShaderDe
     return SelectForwardVariant<true, true, true>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainBindlessDepthSignature> TerrainBindlessDepthShaderDesc() noexcept {
+compiler::LuisaRasterShaderDesc<TerrainBindlessDepthSignature> TerrainBindlessDepthShaderDesc() noexcept {
     return {"luciora:terrain/packed_bindless_depth", &CompileTerrainBindlessDepthVariant<false>};
 }
 
-LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessSolidShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessSolidShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/packed_bindless/point",
         "luciora:terrain/packed_bindless/linear_point",
@@ -656,7 +656,7 @@ LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessSolidShade
     return SelectBindlessForwardVariant<false, false, false>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessCutoutShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessCutoutShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/packed_bindless_cutout/point",
         "luciora:terrain/packed_bindless_cutout/linear_point",
@@ -665,7 +665,7 @@ LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessCutoutShad
     return SelectBindlessForwardVariant<false, true, false>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessSolidHdrShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessSolidHdrShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/packed_bindless_hdr/point",
         "luciora:terrain/packed_bindless_hdr/linear_point",
@@ -674,7 +674,7 @@ LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessSolidHdrSh
     return SelectBindlessForwardVariant<false, false, true>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessCutoutHdrShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessCutoutHdrShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/packed_bindless_cutout_hdr/point",
         "luciora:terrain/packed_bindless_cutout_hdr/linear_point",
@@ -683,7 +683,7 @@ LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessCutoutHdrS
     return SelectBindlessForwardVariant<false, true, true>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessTranslucentShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessTranslucentShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/packed_bindless_translucent/point",
         "luciora:terrain/packed_bindless_translucent/linear_point",
@@ -692,7 +692,7 @@ LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessTranslucen
     return SelectBindlessForwardVariant<false, true, false>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessTranslucentHdrShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessTranslucentHdrShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/packed_bindless_translucent_hdr/point",
         "luciora:terrain/packed_bindless_translucent_hdr/linear_point",
@@ -701,11 +701,11 @@ LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainBindlessTranslucen
     return SelectBindlessForwardVariant<false, true, true>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainBindlessDepthSignature> TerrainSlimBindlessDepthShaderDesc() noexcept {
+compiler::LuisaRasterShaderDesc<TerrainBindlessDepthSignature> TerrainSlimBindlessDepthShaderDesc() noexcept {
     return {"luciora:terrain/slim_bindless_depth", &CompileTerrainBindlessDepthVariant<true>};
 }
 
-LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessSolidShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessSolidShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/slim_bindless/point",
         "luciora:terrain/slim_bindless/linear_point",
@@ -714,7 +714,7 @@ LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessSolidS
     return SelectBindlessForwardVariant<true, false, false>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessCutoutShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessCutoutShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/slim_bindless_cutout/point",
         "luciora:terrain/slim_bindless_cutout/linear_point",
@@ -723,7 +723,7 @@ LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessCutout
     return SelectBindlessForwardVariant<true, true, false>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessSolidHdrShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessSolidHdrShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/slim_bindless_hdr/point",
         "luciora:terrain/slim_bindless_hdr/linear_point",
@@ -732,7 +732,7 @@ LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessSolidH
     return SelectBindlessForwardVariant<true, false, true>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessCutoutHdrShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessCutoutHdrShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/slim_bindless_cutout_hdr/point",
         "luciora:terrain/slim_bindless_cutout_hdr/linear_point",
@@ -741,7 +741,7 @@ LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessCutout
     return SelectBindlessForwardVariant<true, true, true>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessTranslucentShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessTranslucentShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/slim_bindless_translucent/point",
         "luciora:terrain/slim_bindless_translucent/linear_point",
@@ -750,7 +750,7 @@ LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessTransl
     return SelectBindlessForwardVariant<true, true, false>(kIds, filterMode);
 }
 
-LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessTranslucentHdrShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessTranslucentHdrShaderDesc(uint32_t filterMode) noexcept {
     static constexpr std::array<std::string_view, 4> kIds{
         "luciora:terrain/slim_bindless_translucent_hdr/point",
         "luciora:terrain/slim_bindless_translucent_hdr/linear_point",
@@ -759,4 +759,4 @@ LuisaRasterShaderDesc<TerrainBindlessForwardSignature> TerrainSlimBindlessTransl
     return SelectBindlessForwardVariant<true, true, true>(kIds, filterMode);
 }
 
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders

@@ -8,7 +8,7 @@
 #include <array>
 #include <cstdint>
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 
 struct ScreenVertexIn {
     uint32_t VertexId;
@@ -17,15 +17,15 @@ struct ScreenVertexIn {
     }
 };
 
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders
 
-LUISA_STRUCT(luciora::compiler::ScreenVertexIn, VertexId){};
+LUISA_STRUCT(luciora::shaders::ScreenVertexIn, VertexId){};
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 
 [[nodiscard]] luisa::compute::RasterStageKernel<luisa::float4(ScreenVertexIn)> MakeScreenVertexKernel();
 [[nodiscard]] luisa::compute::Callable<float(float)> MakeDecodeSrgbCallable();
 [[nodiscard]] luisa::compute::Callable<float(float)> MakeEncodeSrgbCallable();
 [[nodiscard]] luisa::compute::Callable<luisa::float4x4(std::array<float, 16>)> MakeLoadMat4Callable();
 
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders

@@ -1,11 +1,11 @@
 #include "shader/titan_pipeline_shaders.h"
 
 #include "builtin_shader_common.h"
-#include "luisa_dsl_compile.h"
+#include "compiler/luisa_dsl_compile.h"
 
 #include <array>
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 namespace {
 
 luisa::compute::Attribute TitanSemantic(const char* name) {
@@ -109,45 +109,45 @@ struct TitanHdrTargetOut {
 };
 
 }  // namespace
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders
 
-LUISA_STRUCT(luciora::compiler::TitanClusterInstanceData,
+LUISA_STRUCT(luciora::shaders::TitanClusterInstanceData,
              Origin, ClusterIdPlusOne, HotTexelOffset, ColdTexelOffset,
              DictTexelOffset, PageSlot, Visibility, Flags, Pad){};
-LUISA_STRUCT(luciora::compiler::TitanVisBufferParams,
+LUISA_STRUCT(luciora::shaders::TitanVisBufferParams,
              Projection, Rotation, Camera, ExtendedColor, Fraction, UseRgss,
              PixelSize, Cutoff, Pad){};
-LUISA_STRUCT(luciora::compiler::TitanVisResolveParams,
+LUISA_STRUCT(luciora::shaders::TitanVisResolveParams,
              Projection, ViewRotation, UnjitteredProjection, PrevUnjitteredProjection,
              PrevViewRotation, CameraBlock, ScreenWidth, CameraFraction, ScreenHeight,
              PrevCameraDelta, HasTemporalHistory, AtlasPixelSize, MaterialCount, CompanionFlags){};
-LUISA_STRUCT(luciora::compiler::TitanRigidVertexParams,
+LUISA_STRUCT(luciora::shaders::TitanRigidVertexParams,
              Projection, ViewRotation, PrevCameraDelta, Pad){};
-LUISA_STRUCT(luciora::compiler::TitanRigidPixelParams,
+LUISA_STRUCT(luciora::shaders::TitanRigidPixelParams,
              ViewRotation, UnjitteredProjection, PrevUnjitteredProjection,
              PrevViewRotation, AlphaCutoff, HasTemporalHistory, MaterialCount, CompanionFlags){};
-LUISA_STRUCT(luciora::compiler::TitanTranslucentVertexParams,
+LUISA_STRUCT(luciora::shaders::TitanTranslucentVertexParams,
              Projection, Rotation, Camera, ExtendedColor, Fraction, Pad){};
-LUISA_STRUCT(luciora::compiler::TitanTranslucentPixelParams,
+LUISA_STRUCT(luciora::shaders::TitanTranslucentPixelParams,
              FogColor, FogDistances, PixelSize, Cutoff, UseRgss){};
-LUISA_STRUCT(luciora::compiler::TitanTileClassifyParams, Width, Height, Pad){};
-LUISA_STRUCT(luciora::compiler::TitanMaterialWord, X, Y, Z, W){};
-LUISA_STRUCT(luciora::compiler::TitanClusterVertexIn,
+LUISA_STRUCT(luciora::shaders::TitanTileClassifyParams, Width, Height, Pad){};
+LUISA_STRUCT(luciora::shaders::TitanMaterialWord, X, Y, Z, W){};
+LUISA_STRUCT(luciora::shaders::TitanClusterVertexIn,
              Origin, ClusterIdPlusOne, Offsets, VertexId){};
-LUISA_STRUCT(luciora::compiler::TitanLdrVertexIn,
+LUISA_STRUCT(luciora::shaders::TitanLdrVertexIn,
              Origin, Offsets, VertexId){};
-LUISA_STRUCT(luciora::compiler::TitanVisSolidVarying, Position, PackedVis){};
-LUISA_STRUCT(luciora::compiler::TitanVisCutoutVarying, Position, PackedVis, Uv, Alpha){};
-LUISA_STRUCT(luciora::compiler::TitanRigidVertexIn, LocalPos, LocalNormal, LocalUv, InstanceId){};
-LUISA_STRUCT(luciora::compiler::TitanRigidVarying,
+LUISA_STRUCT(luciora::shaders::TitanVisSolidVarying, Position, PackedVis){};
+LUISA_STRUCT(luciora::shaders::TitanVisCutoutVarying, Position, PackedVis, Uv, Alpha){};
+LUISA_STRUCT(luciora::shaders::TitanRigidVertexIn, LocalPos, LocalNormal, LocalUv, InstanceId){};
+LUISA_STRUCT(luciora::shaders::TitanRigidVarying,
              Position, WorldRelPos, PrevWorldRelPos, WorldNormal, Uv, Color,
              LightUv, OverlayUv, MaterialId){};
-LUISA_STRUCT(luciora::compiler::TitanGBufferOut, GBufferA, GBufferB, GBufferC, Velocity, Reactive){};
-LUISA_STRUCT(luciora::compiler::TitanTranslucentVertexIn, Origin, Visibility, Offsets, VertexId){};
-LUISA_STRUCT(luciora::compiler::TitanTranslucentVarying, Position, Color, Uv, Fog, Visibility){};
-LUISA_STRUCT(luciora::compiler::TitanHdrTargetOut, Color, Reactive){};
+LUISA_STRUCT(luciora::shaders::TitanGBufferOut, GBufferA, GBufferB, GBufferC, Velocity, Reactive){};
+LUISA_STRUCT(luciora::shaders::TitanTranslucentVertexIn, Origin, Visibility, Offsets, VertexId){};
+LUISA_STRUCT(luciora::shaders::TitanTranslucentVarying, Position, Color, Uv, Fog, Visibility){};
+LUISA_STRUCT(luciora::shaders::TitanHdrTargetOut, Color, Reactive){};
 
-namespace luciora::compiler {
+namespace luciora::shaders {
 namespace {
 
 using namespace luisa::compute;  // NOLINT(google-build-using-namespace)
@@ -226,7 +226,7 @@ Float2 ComputeScreenVelocity(const Float3& relPos,
     return select(make_float2(0.f), clamp(curUv - prevUv, make_float2(-1.f), make_float2(1.f)), valid);
 }
 
-bool CompileWorldCanvas(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileWorldCanvas(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     auto vs = MakeScreenVertexKernel();
     RasterStageKernel<float4(float4, Image<float>)> ps =
         [](const Var<float4>& pos, ImageVar<float> scene) {
@@ -234,10 +234,10 @@ bool CompileWorldCanvas(const LuisaTargetConfig& target, LuisaCompiledArtifact& 
             $float4 pixel = scene.read(make_uint2(cast<uint32_t>(pos.x), cast<uint32_t>(pos.y)));
             return make_float4(decodeSrgb(pixel.x), decodeSrgb(pixel.y), decodeSrgb(pixel.z), 1.f);
         };
-    return detail::CompileLuisaRasterKernel<WorldCanvasSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<WorldCanvasSignature>(target, vs, ps, out, error);
 }
 
-bool CompileTitanVisBufferSolid(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTitanVisBufferSolid(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     RasterStageKernel<TitanVisSolidVarying(TitanClusterVertexIn, TitanVisBufferParams, BindlessArray)> vs =
         [d3d = target.D3D12](const Var<TitanClusterVertexIn>& in,
                              const Var<TitanVisBufferParams>& params,
@@ -264,10 +264,10 @@ bool CompileTitanVisBufferSolid(const LuisaTargetConfig& target, LuisaCompiledAr
         [](const Var<TitanVisSolidVarying>& in) {
             return in.PackedVis;
         };
-    return detail::CompileLuisaRasterKernel<TitanVisBufferSolidSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<TitanVisBufferSolidSignature>(target, vs, ps, out, error);
 }
 
-bool CompileTitanVisBufferCutout(const LuisaTargetConfig& target, uint32_t filterMode, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTitanVisBufferCutout(const compiler::LuisaTargetConfig& target, uint32_t filterMode, compiler::LuisaCompiledArtifact& out, std::string& error) {
     const SamplerFilter filter = ResolveTitanFilter(filterMode, target.SamplerAnisotropy);
     RasterStageKernel<TitanVisCutoutVarying(TitanClusterVertexIn, TitanVisBufferParams, BindlessArray)> vs =
         [d3d = target.D3D12](const Var<TitanClusterVertexIn>& in,
@@ -319,10 +319,10 @@ bool CompileTitanVisBufferCutout(const LuisaTargetConfig& target, uint32_t filte
             };
             return in.PackedVis;
         };
-    return detail::CompileLuisaRasterKernel<TitanVisBufferCutoutSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<TitanVisBufferCutoutSignature>(target, vs, ps, out, error);
 }
 
-bool CompileTitanVisBufferResolve(const LuisaTargetConfig& target, uint32_t filterMode, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTitanVisBufferResolve(const compiler::LuisaTargetConfig& target, uint32_t filterMode, compiler::LuisaCompiledArtifact& out, std::string& error) {
     const SamplerFilter filter = ResolveTitanFilter(filterMode, target.SamplerAnisotropy);
     Kernel2D kernel = [filter](const Var<TitanVisResolveParams>& params,
                                ImageVar<uint32_t> visBuffer,
@@ -595,10 +595,10 @@ bool CompileTitanVisBufferResolve(const LuisaTargetConfig& target, uint32_t filt
             };
         };
     };
-    return detail::CompileLuisaComputeKernel<TitanVisResolveSignature>(target, kernel, out, error);
+    return compiler::CompileLuisaComputeKernel<TitanVisResolveSignature>(target, kernel, out, error);
 }
 
-bool CompileTitanRigidGBuffer(const LuisaTargetConfig& target, bool cutout, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTitanRigidGBuffer(const compiler::LuisaTargetConfig& target, bool cutout, compiler::LuisaCompiledArtifact& out, std::string& error) {
     RasterStageKernel<TitanRigidVarying(TitanRigidVertexIn, TitanRigidVertexParams, ByteBuffer)> vs =
         [d3d = target.D3D12](const Var<TitanRigidVertexIn>& in,
                              const Var<TitanRigidVertexParams>& params,
@@ -727,10 +727,10 @@ bool CompileTitanRigidGBuffer(const LuisaTargetConfig& target, bool cutout, Luis
             outG.Reactive = saturate(luisa::compute::max(reactiveWeight, 0.25f));
             return outG;
         };
-    return detail::CompileLuisaRasterKernel<TitanRigidGBufferSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<TitanRigidGBufferSignature>(target, vs, ps, out, error);
 }
 
-bool CompileTitanTileClassify(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTitanTileClassify(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     const bool useWave = target.WaveOps && target.SubgroupArithmetic;
     Kernel2D kernel = [useWave](const Var<TitanTileClassifyParams>& params,
                                 ImageVar<uint32_t> gbufferC,
@@ -780,10 +780,10 @@ bool CompileTitanTileClassify(const LuisaTargetConfig& target, LuisaCompiledArti
             };
         };
     };
-    return detail::CompileLuisaComputeKernel<TitanTileClassifySignature>(target, kernel, out, error);
+    return compiler::CompileLuisaComputeKernel<TitanTileClassifySignature>(target, kernel, out, error);
 }
 
-bool CompileTitanTranslucent(const LuisaTargetConfig& target, uint32_t filterMode, bool hdr, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTitanTranslucent(const compiler::LuisaTargetConfig& target, uint32_t filterMode, bool hdr, compiler::LuisaCompiledArtifact& out, std::string& error) {
     const SamplerFilter filter = ResolveTitanFilter(filterMode, target.SamplerAnisotropy);
     RasterStageKernel<TitanTranslucentVarying(TitanTranslucentVertexIn, TitanTranslucentVertexParams, BindlessArray, Image<float>)> vs =
         [d3d = target.D3D12](const Var<TitanTranslucentVertexIn>& in,
@@ -855,7 +855,7 @@ bool CompileTitanTranslucent(const LuisaTargetConfig& target, uint32_t filterMod
                 $float3 rgb = lerp(color.xyz(), fogCol, fog);
                 return make_float4(rgb.x, rgb.y, rgb.z, color.w * in.Visibility);
             };
-        return detail::CompileLuisaRasterKernel<TitanTranslucentSignature>(target, vs, ps, out, error);
+        return compiler::CompileLuisaRasterKernel<TitanTranslucentSignature>(target, vs, ps, out, error);
     }
     RasterStageKernel<TitanHdrTargetOut(TitanTranslucentVarying, TitanTranslucentPixelParams, Image<float>)> ps =
         [filter](const Var<TitanTranslucentVarying>& in,
@@ -878,10 +878,10 @@ bool CompileTitanTranslucent(const LuisaTargetConfig& target, uint32_t filterMod
             outT.Reactive = saturate(color.w);
             return outT;
         };
-    return detail::CompileLuisaRasterKernel<TitanTranslucentSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<TitanTranslucentSignature>(target, vs, ps, out, error);
 }
 
-bool CompileTitanLdrForward(const LuisaTargetConfig& target, uint32_t filterMode, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTitanLdrForward(const compiler::LuisaTargetConfig& target, uint32_t filterMode, compiler::LuisaCompiledArtifact& out, std::string& error) {
     const SamplerFilter filter = ResolveTitanFilter(filterMode, target.SamplerAnisotropy);
     RasterStageKernel<TitanTranslucentVarying(TitanLdrVertexIn, TitanTranslucentVertexParams, BindlessArray, Image<float>)> vs =
         [d3d = target.D3D12](const Var<TitanLdrVertexIn>& in,
@@ -952,10 +952,10 @@ bool CompileTitanLdrForward(const LuisaTargetConfig& target, uint32_t filterMode
             $float3 rgb = lerp(color.xyz(), fogCol, fog);
             return make_float4(rgb.x, rgb.y, rgb.z, color.w);
         };
-    return detail::CompileLuisaRasterKernel<TitanLdrForwardSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<TitanLdrForwardSignature>(target, vs, ps, out, error);
 }
 
-bool CompileTitanDepth(const LuisaTargetConfig& target, LuisaCompiledArtifact& out, std::string& error) {
+bool CompileTitanDepth(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     RasterStageKernel<float4(TitanLdrVertexIn, TitanVisBufferParams, BindlessArray)> vs =
         [d3d = target.D3D12](const Var<TitanLdrVertexIn>& in,
                              const Var<TitanVisBufferParams>& params,
@@ -975,20 +975,20 @@ bool CompileTitanDepth(const LuisaTargetConfig& target, LuisaCompiledArtifact& o
             return clip;
         };
     RasterStageKernel<void(float4)> ps = [](const Var<float4>&) {};
-    return detail::CompileLuisaRasterKernel<TitanDepthSignature>(target, vs, ps, out, error);
+    return compiler::CompileLuisaRasterKernel<TitanDepthSignature>(target, vs, ps, out, error);
 }
 
 }  // namespace
 
-LuisaRasterShaderDesc<WorldCanvasSignature> WorldCanvasShaderDesc() noexcept {
+compiler::LuisaRasterShaderDesc<WorldCanvasSignature> WorldCanvasShaderDesc() noexcept {
     return {"luciora:titan/world_canvas", &CompileWorldCanvas};
 }
 
-LuisaRasterShaderDesc<TitanVisBufferSolidSignature> TitanVisBufferSolidShaderDesc() noexcept {
+compiler::LuisaRasterShaderDesc<TitanVisBufferSolidSignature> TitanVisBufferSolidShaderDesc() noexcept {
     return {"luciora:titan/visbuffer_solid", &CompileTitanVisBufferSolid};
 }
 
-LuisaRasterShaderDesc<TitanVisBufferCutoutSignature> TitanVisBufferCutoutShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TitanVisBufferCutoutSignature> TitanVisBufferCutoutShaderDesc(uint32_t filterMode) noexcept {
     switch (filterMode) {
         case 0u: return {"luciora:titan/visbuffer_cutout_f0", [](const auto& t, auto& o, auto& e) { return CompileTitanVisBufferCutout(t, 0u, o, e); }};
         case 1u: return {"luciora:titan/visbuffer_cutout_f1", [](const auto& t, auto& o, auto& e) { return CompileTitanVisBufferCutout(t, 1u, o, e); }};
@@ -997,7 +997,7 @@ LuisaRasterShaderDesc<TitanVisBufferCutoutSignature> TitanVisBufferCutoutShaderD
     }
 }
 
-LuisaComputeShaderDesc<TitanVisResolveSignature> TitanVisBufferResolveShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaComputeShaderDesc<TitanVisResolveSignature> TitanVisBufferResolveShaderDesc(uint32_t filterMode) noexcept {
     switch (filterMode) {
         case 0u: return {"luciora:titan/visbuffer_resolve_f0", [](const auto& t, auto& o, auto& e) { return CompileTitanVisBufferResolve(t, 0u, o, e); }};
         case 1u: return {"luciora:titan/visbuffer_resolve_f1", [](const auto& t, auto& o, auto& e) { return CompileTitanVisBufferResolve(t, 1u, o, e); }};
@@ -1006,18 +1006,18 @@ LuisaComputeShaderDesc<TitanVisResolveSignature> TitanVisBufferResolveShaderDesc
     }
 }
 
-LuisaRasterShaderDesc<TitanRigidGBufferSignature> TitanRigidGBufferShaderDesc(bool cutout) noexcept {
+compiler::LuisaRasterShaderDesc<TitanRigidGBufferSignature> TitanRigidGBufferShaderDesc(bool cutout) noexcept {
     if (cutout) {
         return {"luciora:titan/rigid_gbuffer_cutout", [](const auto& t, auto& o, auto& e) { return CompileTitanRigidGBuffer(t, true, o, e); }};
     }
     return {"luciora:titan/rigid_gbuffer_opaque", [](const auto& t, auto& o, auto& e) { return CompileTitanRigidGBuffer(t, false, o, e); }};
 }
 
-LuisaComputeShaderDesc<TitanTileClassifySignature> TitanTileClassifyShaderDesc() noexcept {
+compiler::LuisaComputeShaderDesc<TitanTileClassifySignature> TitanTileClassifyShaderDesc() noexcept {
     return {"luciora:titan/tile_classify", &CompileTitanTileClassify};
 }
 
-LuisaRasterShaderDesc<TitanTranslucentSignature> TitanTranslucentShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TitanTranslucentSignature> TitanTranslucentShaderDesc(uint32_t filterMode) noexcept {
     switch (filterMode) {
         case 0u: return {"luciora:titan/translucent_f0", [](const auto& t, auto& o, auto& e) { return CompileTitanTranslucent(t, 0u, true, o, e); }};
         case 1u: return {"luciora:titan/translucent_f1", [](const auto& t, auto& o, auto& e) { return CompileTitanTranslucent(t, 1u, true, o, e); }};
@@ -1026,7 +1026,7 @@ LuisaRasterShaderDesc<TitanTranslucentSignature> TitanTranslucentShaderDesc(uint
     }
 }
 
-LuisaRasterShaderDesc<TitanTranslucentSignature> TitanTranslucentLdrShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TitanTranslucentSignature> TitanTranslucentLdrShaderDesc(uint32_t filterMode) noexcept {
     switch (filterMode) {
         case 0u: return {"luciora:titan/translucent_ldr_f0", [](const auto& t, auto& o, auto& e) { return CompileTitanTranslucent(t, 0u, false, o, e); }};
         case 1u: return {"luciora:titan/translucent_ldr_f1", [](const auto& t, auto& o, auto& e) { return CompileTitanTranslucent(t, 1u, false, o, e); }};
@@ -1035,7 +1035,7 @@ LuisaRasterShaderDesc<TitanTranslucentSignature> TitanTranslucentLdrShaderDesc(u
     }
 }
 
-LuisaRasterShaderDesc<TitanLdrForwardSignature> TitanLdrForwardShaderDesc(uint32_t filterMode) noexcept {
+compiler::LuisaRasterShaderDesc<TitanLdrForwardSignature> TitanLdrForwardShaderDesc(uint32_t filterMode) noexcept {
     switch (filterMode) {
         case 0u: return {"luciora:titan/ldr_forward_f0", [](const auto& t, auto& o, auto& e) { return CompileTitanLdrForward(t, 0u, o, e); }};
         case 1u: return {"luciora:titan/ldr_forward_f1", [](const auto& t, auto& o, auto& e) { return CompileTitanLdrForward(t, 1u, o, e); }};
@@ -1044,8 +1044,8 @@ LuisaRasterShaderDesc<TitanLdrForwardSignature> TitanLdrForwardShaderDesc(uint32
     }
 }
 
-LuisaRasterShaderDesc<TitanDepthSignature> TitanDepthShaderDesc() noexcept {
+compiler::LuisaRasterShaderDesc<TitanDepthSignature> TitanDepthShaderDesc() noexcept {
     return {"luciora:titan/depth", &CompileTitanDepth};
 }
 
-}  // namespace luciora::compiler
+}  // namespace luciora::shaders
