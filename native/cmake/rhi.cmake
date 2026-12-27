@@ -205,6 +205,13 @@ target_link_libraries(luciora_visible_scene PRIVATE luciora_core)
 target_compile_options(luciora_visible_scene PRIVATE ${luciora_warnings})
 add_test(NAME gpu.visible_scene COMMAND luciora_visible_scene)
 
+add_executable(luciora_world_depth tests/world_depth_test.cpp)
+target_compile_features(luciora_world_depth PRIVATE cxx_std_20)
+target_include_directories(luciora_world_depth PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(luciora_world_depth PRIVATE luciora_rhi luciora-luisa-rt-adapter RadRay::runtime)
+target_compile_options(luciora_world_depth PRIVATE ${luciora_warnings})
+add_test(NAME gpu.world_depth COMMAND luciora_world_depth)
+
 foreach(test luisa_rhi spirv_dxil)
     add_executable(luciora_${test} tests/${test}.cpp)
     target_include_directories(luciora_${test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

@@ -28,6 +28,9 @@ public final class ProbeStats {
     private static long rigid;
     private static long particles;
     private static long depthCalls;
+    private static long depthRecords;
+    private static long solidDepthPasses;
+    private static long cutoutDepthPasses;
     private static long terrainCalls;
     private static long translucentCalls;
     private static long translucentRecords;
@@ -46,22 +49,55 @@ public final class ProbeStats {
                     translucentRecords += record.get(JAVA_LONG, 320);
                     translucentCalls += record.get(JAVA_LONG, 328);
                     depthCalls += record.get(JAVA_LONG, 248);
+                    depthRecords += record.get(JAVA_LONG, 256);
                     rigid += record.get(JAVA_LONG, 264);
                     particles += record.get(JAVA_LONG, 272);
+                }
+
+                @Override
+                public void pass(String name, long ns) {
+                    if ("Depth.VanillaPacked".equals(name)) {
+                        solidDepthPasses++;
+                    } else if ("Depth.Cutout".equals(name)) {
+                        cutoutDepthPasses++;
+                    }
                 }
             });
         }
     }
 
+    static long terrainCalls() {
+        return terrainCalls;
+    }
+
+    static long depthCalls() {
+        return depthCalls;
+    }
+
+    static long depthRecords() {
+        return depthRecords;
+    }
+
+    static long solidDepthPasses() {
+        return solidDepthPasses;
+    }
+
+    static long cutoutDepthPasses() {
+        return cutoutDepthPasses;
+    }
+
     static String verifyRetired() {
-        String counts = "terrain=" + terrainCalls + " depth=" + depthCalls + " rigid=" + rigid + " particles=" + particles + " translucentMdi=" + translucentCalls + " translucentRecords=" + translucentRecords;
+        String counts = "terrain=" + terrainCalls + " depth=" + depthCalls + " depthRecords=" + depthRecords + " rigid=" + rigid + " particles=" + particles + " translucentMdi=" + translucentCalls + " translucentRecords=" + translucentRecords;
+        boolean terrainRegression = Boolean.getBoolean("luciora.harness.terrainRegression");
         if (Boolean.getBoolean("luciora.world.managed") && System.getProperty("luciora.harness.conflict") == null) {
             boolean ordered = !SceneProbe.SODIUM && !Boolean.getBoolean("luciora.harness.oit") && contract().contains(" L3 ") && !contract().contains("pipeline=luciora:passthrough");
             if (ordered != (translucentCalls > 0) || ordered != (translucentRecords > 0)) {
                 throw new IllegalStateException("Unexpected ordered terrain coverage " + counts);
             }
         }
-        if (Boolean.getBoolean("luciora.world.managed") && (((SceneProbe.SODIUM || ConflictProbe.override()) ? terrainCalls != 0 : terrainCalls == 0) || rigid == 0 || particles == 0 || (SceneTelemetry.depthViews() > 0) != (depthCalls > 0))) {
+        boolean expectNoManagedTerrain = SceneProbe.SODIUM || ConflictProbe.vetoesBeforeWorld();
+        boolean missingEntities = !terrainRegression && (rigid == 0 || particles == 0);
+        if (Boolean.getBoolean("luciora.world.managed") && ((expectNoManagedTerrain ? terrainCalls != 0 : terrainCalls == 0) || missingEntities || (!expectNoManagedTerrain && (SceneTelemetry.depthViews() > 0) != (depthCalls > 0)))) {
             throw new IllegalStateException("Incomplete managed frame coverage " + counts);
         }
         return counts;
@@ -143,6 +179,11 @@ public final class ProbeStats {
             return;
         }
         TranslucencyProbe.verify(stats);
+        TerrainRegressionProbe.afterRenderLevel();
+        ConflictProbe.afterRenderLevel();
+        if (ConflictProbe.vetoesBeforeWorld() && !SceneProbe.SODIUM && stats.culled() != 0) {
+            throw new IllegalStateException("P2-01 REGRESSION: fallback path mutated vanilla face buckets after veto: " + stats);
+        }
         boolean expectPbr = SceneProbe.PBR && ExtractionProfile.current().pbrAtlases();
         if (stats.pbrAtlasFlags() != (expectPbr ? 3 : 0) || (stats.normalAtlas() != 0) != expectPbr || (stats.specularAtlas() != 0) != expectPbr || expectPbr && stats.normalAtlas() == stats.specularAtlas()) {
             throw new IllegalStateException("Unexpected PBR atlas handles or flags " + stats);
@@ -179,6 +220,7 @@ public final class ProbeStats {
 
     static String summary() {
         var stats = SceneTelemetry.latest();
-        return stats + " " + GeometryAudit.summary() + " audited=" + audited + " culled=" + 100.0 * stats.culled() / stats.faces() + "%";
+        double culledPct = stats.faces() == 0 ? 0.0 : 100.0 * stats.culled() / stats.faces();
+        return stats + " " + GeometryAudit.summary() + " audited=" + audited + " culled=" + culledPct + "%";
     }
 }

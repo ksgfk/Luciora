@@ -11,9 +11,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(Minecraft.class)
 abstract class LevelMaterialsMixin {
-    // A late pipeline registration can revoke exclusivity during a draw. End ownership only between
-    // frames and rebuild the dispatcher together with its allocations, as for resource reload.
-    @Inject(method = "runTick", at = @At("HEAD"))
+    // A late pipeline registration or runtime veto can revoke exclusivity during a draw.
+    // End ownership between frames (before extraction) and rebuild the dispatcher allocations.
+    @Inject(method = {"runTick", "renderFrame"}, at = @At("HEAD"))
     private void luciora$revoke(CallbackInfo ci) {
         if (GpuWorldScene.current() != null && !TerrainGate.allowElision()) {
             var client = (Minecraft) (Object) this;

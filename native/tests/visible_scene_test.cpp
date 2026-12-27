@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory_resource>
 #include <vector>
 
 #define CHECK(expr)                                                          \
@@ -49,9 +50,14 @@ int luciora::TestVisibleScene() {
     layer.heap_resource_id = 7;
     layer.face_count = 10;
     layer.byte_size = 448;
+    layer.baked_texel_offset = 20;
     layer.index_count = 60;
     layer.buckets[0] = {0, 2};
     layer.buckets[1] = {2, 3};
+    layer.buckets[2] = {5, 0};
+    layer.buckets[3] = {5, 0};
+    layer.buckets[4] = {5, 0};
+    layer.buckets[5] = {5, 0};
     layer.buckets[6] = {5, 5};
     uint32_t id[] = {1};
     view.camera_block[0] = 1;
@@ -120,6 +126,8 @@ int luciora::TestVisibleScene() {
     CHECK(scene.Layers().size() == 1 && scene.Layers()[0].Section->section_id == 1);
     layer.layer = LUCIORA_TRANSLUCENT;
     layer.index_resource_id = 11;
+    for (auto& b : layer.buckets) b = {0, 0};
+    layer.buckets[6] = {0, 10};
     for (const auto stride : {2u, 4u}) {
         layer.index_byte_size = layer.index_count * stride;
         layer.index_byte_offset = 37 * stride;
@@ -127,11 +135,120 @@ int luciora::TestVisibleScene() {
         CHECK(VisibleScene::Emit(scene.Layers()[0], 7, args) == 1);
         CHECK(args[0].Count == 60 && args[0].First == 37 && args[0].FirstInstance == 7);
         layer.index_byte_offset++;
-        CHECK(scene.Apply(3, view, {}, {&section, 1}, id));
-        CHECK(!VisibleScene::Emit(scene.Layers()[0], 7, args));
+        CHECK(!scene.Apply(3, view, {}, {&section, 1}, id));
+        VisibleLayer direct{&section, &layer, 127u, 0u};
+        CHECK(!VisibleScene::Emit(direct, 7, args));
     }
     layer.buckets[0] = {2, 2};
     CHECK(!scene.Apply(2, view, {}, {&section, 1}, id));
+
+    // Verify strict VisibleScene validation (P2-03), atomic failure rollback (P3-02), and 360-degree residency (P2-04).
+    {
+        VisibleScene strict;
+        luciora_world_view_desc originView{};
+        originView.struct_size = sizeof(originView);
+        for (int i = 0; i < 16; i += 5) {
+            originView.projection[i] = originView.view_rotation[i] = originView.inv_view_rotation[i] = 1.0f;
+        }
+        luciora_terrain_section_desc front{};
+        front.struct_size = sizeof(front);
+        front.section_id = 1;
+        front.origin[2] = 1;
+        for (int a = 0; a < 3; ++a) {
+            front.min_xyz[a] = -0.2f;
+            front.max_xyz[a] = 0.2f;
+        }
+        front.layer_count = 1;
+        auto& fl = front.layers[0];
+        fl.struct_size = sizeof(fl);
+        fl.heap_resource_id = 10;
+        fl.layer = LUCIORA_SOLID;
+        fl.format = LUCIORA_TERRAIN_VANILLA_PACKED;
+        fl.face_count = 1;
+        fl.index_count = 6;
+        fl.byte_offset = 0;
+        fl.byte_size = 160;
+        fl.face_texel_offset = 0;
+        fl.baked_texel_offset = 2;
+        fl.buckets[6] = {0, 1};
+
+        uint32_t vis1[] = {1};
+        CHECK(strict.Apply(10, originView, {}, {&front, 1}, vis1));
+
+        // P2-03: duplicate visible IDs, duplicate layers in one section, and 0-baked-quad VANILLA_PACKED must fail.
+        uint32_t dupVis[] = {1, 1};
+        CHECK(!strict.Apply(10, originView, {}, {}, dupVis));
+
+        auto dupLayerSec = front;
+        dupLayerSec.layer_count = 2;
+        dupLayerSec.layers[1] = fl;
+        CHECK(!strict.Apply(10, originView, {}, {&dupLayerSec, 1}, vis1));
+
+        auto zeroBakedSec = front;
+        zeroBakedSec.layers[0].byte_size = 32;
+        CHECK(!strict.Apply(10, originView, {}, {&zeroBakedSec, 1}, vis1));
+
+        auto badTexelSec = front;
+        badTexelSec.layers[0].baked_texel_offset = 0;
+        CHECK(!strict.Apply(10, originView, {}, {&badTexelSec, 1}, vis1));
+
+        // P2-03: resource slice bounds on upsert and per-frame liveness check.
+        struct MockResources {
+            bool sliceOk = true;
+            bool liveOk = true;
+        } mock{};
+        TerrainResourceValidator validator{
+            &mock,
+            [](void* ud, luciora_resource_id, uint64_t, uint64_t, bool) noexcept {
+                return static_cast<MockResources*>(ud)->sliceOk;
+            },
+            [](void* ud, luciora_resource_id, bool) noexcept {
+                return static_cast<MockResources*>(ud)->liveOk;
+            },
+        };
+        mock.sliceOk = false;
+        CHECK(!strict.Apply(10, originView, {}, {&front, 1}, vis1, &validator));
+        mock.sliceOk = true;
+        mock.liveOk = false;
+        CHECK(!strict.Apply(10, originView, {}, {}, vis1, &validator));
+        mock.liveOk = true;
+        CHECK(strict.Apply(10, originView, {}, {}, vis1, &validator));
+
+        // P3-02: failed Apply must not partially remove, mutate, or clear previous epoch state.
+        CHECK(!strict.Apply(10, originView, vis1, {}, vis1));
+        CHECK(strict.Apply(10, originView, {}, {}, vis1));
+        CHECK(strict.Layers().size() == 1 && strict.Layers()[0].Section->origin[2] == 1);
+
+        auto mutated = front;
+        mutated.origin[0] = 100;
+        uint32_t missingVis[] = {99};
+        CHECK(!strict.Apply(10, originView, {}, {&mutated, 1}, missingVis));
+        CHECK(strict.Apply(10, originView, {}, {}, vis1));
+        CHECK(strict.Layers().size() == 1 && strict.Layers()[0].Section->origin[0] == 0);
+
+        CHECK(!strict.Apply(11, originView, {}, {}, missingVis));
+        CHECK(strict.Apply(10, originView, {}, {}, vis1));
+        CHECK(strict.Layers().size() == 1 && strict.Layers()[0].Section->section_id == 1);
+
+        // P2-04: 360-degree CollectResident finds resident sections behind the main camera even when omitted from main visible list.
+        auto behind = front;
+        behind.section_id = 2;
+        behind.origin[2] = -1;
+        behind.layer_count = 2;
+        behind.layers[1] = fl;
+        behind.layers[1].layer = LUCIORA_CUTOUT;
+        const luciora_terrain_section_desc both[]{front, behind};
+        CHECK(strict.Apply(12, originView, {}, both, vis1));
+        CHECK(strict.Layers().size() == 1 && strict.Layers()[0].Section->section_id == 1);
+
+        std::pmr::vector<VisibleLayer> rearSolid;
+        strict.CollectResident(DepthView(originView, 2), LUCIORA_SOLID, rearSolid);
+        CHECK(rearSolid.size() == 1 && rearSolid[0].Section->section_id == 2);
+
+        std::pmr::vector<VisibleLayer> rearCutout;
+        strict.CollectResident(DepthView(originView, 2), LUCIORA_CUTOUT, rearCutout);
+        CHECK(rearCutout.size() == 1 && rearCutout[0].Section->section_id == 2 && rearCutout[0].Layer->layer == LUCIORA_CUTOUT);
+    }
 
     // Verify LUCIORA_TERRAIN_VANILLA_SLIM acceptance in VisibleScene and TerrainPacker precision.
     {
@@ -151,6 +268,9 @@ int luciora::TestVisibleScene() {
         slimLayer.baked_texel_offset = 0;
         for (auto& b : slimLayer.buckets) b = {0, 0};
         slimLayer.buckets[2] = {0, 1};
+        slimLayer.buckets[3] = {1, 0};
+        slimLayer.buckets[4] = {1, 0};
+        slimLayer.buckets[5] = {1, 0};
         slimLayer.buckets[6] = {1, 1};
         uint32_t slimId[] = {5};
         CHECK(scene.Apply(4, view, {}, {&slimSection, 1}, slimId));

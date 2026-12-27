@@ -14,6 +14,9 @@ import dev.luciora.client.world.Pipelines;
 import dev.luciora.diagnostics.ExtractionProfile;
 import dev.luciora.diagnostics.LucioraDiagnostics;
 import dev.luciora.diagnostics.LucioraTelemetry;
+import dev.luciora.diagnostics.SceneTelemetry;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 
 import java.lang.foreign.MemorySegment;
@@ -56,19 +59,32 @@ public final class GpuWorldScene {
     }
 
     private record Upload(SectionRenderDispatcher dispatcher, RenderSection section, CompiledSectionMesh mesh,
-                          ChunkSectionLayer layer, TerrainStaging.Slice data, Runnable notifyReady) {
+                          ChunkSectionLayer layer, long sectionNode, long slotGeneration, long compileGeneration,
+                          int originX, int originY, int originZ, boolean resort,
+                          TerrainStaging.Slice data, Runnable notifyReady) {
     }
 
     static final class Entry {
         final RenderSection section;
         final SectionGeometry geometry;
+        final long sectionNode;
+        final long slotGeneration;
+        final int originX;
+        final int originY;
+        final int originZ;
         final Allocation[] allocations = new Allocation[4];
         int id;
         boolean queued;
 
-        Entry(RenderSection section, SectionGeometry geometry) {
+        Entry(RenderSection section, SectionGeometry geometry, long sectionNode, long slotGeneration,
+              int originX, int originY, int originZ) {
             this.section = section;
             this.geometry = geometry;
+            this.sectionNode = sectionNode;
+            this.slotGeneration = slotGeneration;
+            this.originX = originX;
+            this.originY = originY;
+            this.originZ = originZ;
         }
 
         boolean markVisible(ChunkSectionLayer layer) {
@@ -86,6 +102,7 @@ public final class GpuWorldScene {
 
     private record Allocation(Page page, int offset, int size) {
         void release() {
+            page.usedBytes -= size;
             var free = page.free;
             int start = offset;
             int length = size;
@@ -103,6 +120,7 @@ public final class GpuWorldScene {
         final TreeMap<Integer, Integer> free = new TreeMap<>();
         final GpuBuffer buffer;
         final int stream;
+        int usedBytes;
         boolean visible;
 
         Page(int minimum, int stream) {
@@ -123,6 +141,7 @@ public final class GpuWorldScene {
                     if (available > size) {
                         free.put(offset + size, available - size);
                     }
+                    usedBytes += size;
                     return new Allocation(this, offset, size);
                 }
             }
@@ -188,6 +207,33 @@ public final class GpuWorldScene {
         if (closed) {
             return;
         }
+        boolean resort = vertices == null;
+        SectionTicket ticket = mesh instanceof SectionTicket.Carrier carrier ? carrier.luciora$ticket() : null;
+        long expectedNode;
+        long expectedSlotGen;
+        long expectedCompileGen;
+        int originX;
+        int originY;
+        int originZ;
+        if (ticket != null) {
+            if (ticket.owner() != section) {
+                return;
+            }
+            expectedNode = ticket.sectionNode();
+            expectedSlotGen = ticket.slotGeneration();
+            expectedCompileGen = ticket.compileGeneration();
+            originX = ticket.originX();
+            originY = ticket.originY();
+            originZ = ticket.originZ();
+        } else {
+            expectedNode = section.getSectionNode();
+            expectedSlotGen = section instanceof SectionTicket.Slot slot ? slot.luciora$slotGeneration() : 0L;
+            expectedCompileGen = section instanceof SectionTicket.Slot slot ? slot.luciora$compileGeneration() : 0L;
+            var origin = section.getRenderOrigin();
+            originX = origin.getX();
+            originY = origin.getY();
+            originZ = origin.getZ();
+        }
         TerrainStaging.Slice data;
         if (vertices != null) {
             var geometry = ((SectionGeometry.Carrier) mesh).luciora$geometry();
@@ -220,7 +266,8 @@ public final class GpuWorldScene {
         }
         boolean published = false;
         try {
-            var upload = new Upload(dispatcher, section, mesh, layer, data, notifyReady);
+            var upload = new Upload(dispatcher, section, mesh, layer, expectedNode, expectedSlotGen, expectedCompileGen,
+                originX, originY, originZ, resort, data, notifyReady);
             var listener = LucioraTelemetry.listener();
             long started = listener == null ? 0 : System.nanoTime();
             dispatcher.lock();
@@ -229,13 +276,18 @@ public final class GpuWorldScene {
                     listener.onTerrainLock(false, System.nanoTime() - started);
                 }
                 // A worker owns the source buffers, but mesh liveness and publication still require the dispatcher.
-                if (mesh.getSectionDraw(layer) != null) {
+                if (isValidUpload(upload)) {
+                    if (!resort && section instanceof SectionTicket.Slot slot) {
+                        slot.luciora$trackInflight(mesh);
+                    }
                     synchronized (waiting) {
                         if (!closed && this == current) {
                             waiting.add(upload);
                             published = true;
                         }
                     }
+                } else if (!resort) {
+                    rejectStaleUpload(upload);
                 }
             } finally {
                 dispatcher.unlock();
@@ -244,6 +296,33 @@ public final class GpuWorldScene {
             if (!published) {
                 data.close();
             }
+        }
+    }
+
+    private static boolean isValidUpload(Upload upload) {
+        var section = upload.section;
+        if (section.getSectionNode() != upload.sectionNode || upload.mesh.getSectionDraw(upload.layer) == null) {
+            return false;
+        }
+        if (section instanceof SectionTicket.Slot slot) {
+            return slot.luciora$slotGeneration() == upload.slotGeneration
+                && slot.luciora$acceptUpload(upload.mesh, upload.resort);
+        }
+        return !upload.resort || section.getSectionMesh() == upload.mesh;
+    }
+
+    private static boolean isCurrentEntry(Entry entry) {
+        if (entry.section.getSectionNode() != entry.sectionNode) {
+            return false;
+        }
+        return !(entry.section instanceof SectionTicket.Slot slot) || slot.luciora$slotGeneration() == entry.slotGeneration;
+    }
+
+    private static void rejectStaleUpload(Upload upload) {
+        if (upload.section instanceof SectionTicket.Slot slot) {
+            slot.luciora$rejectMesh(upload.mesh);
+        } else if (upload.section.getSectionMesh() != upload.mesh) {
+            upload.mesh.close();
         }
     }
 
@@ -275,11 +354,21 @@ public final class GpuWorldScene {
         if (geometry == null || geometry.closed()) {
             return;
         }
+        if (!isValidUpload(upload)) {
+            if (!upload.resort) {
+                rejectStaleUpload(upload);
+                retire();
+            }
+            return;
+        }
         var entry = geometry.entry;
         if (entry == null) {
-            entry = new Entry(upload.section, geometry);
+            entry = new Entry(upload.section, geometry, upload.sectionNode, upload.slotGeneration,
+                upload.originX, upload.originY, upload.originZ);
             geometry.entry = entry;
             loaded.put(geometry, entry);
+        } else if (entry.section != upload.section || entry.sectionNode != upload.sectionNode || entry.slotGeneration != upload.slotGeneration) {
+            return;
         }
         var slots = entry.allocations;
         int i = upload.layer.ordinal();
@@ -310,7 +399,7 @@ public final class GpuWorldScene {
         var slice = new RenderSectionBufferSlice(vertex.page.buffer, vertex.offset, index == null ? null : index.page.buffer, index == null ? 0L : index.offset);
         SectionGeometry.uploaded(upload.mesh, upload.layer, slice);
         upload.notifyReady.run();
-        if (upload.section.getSectionMesh() == upload.mesh && !entry.queued) {
+        if (upload.section.getSectionMesh() == upload.mesh && isCurrentEntry(entry) && !entry.queued) {
             updates.add(entry);
             entry.queued = true;
         }
@@ -332,6 +421,7 @@ public final class GpuWorldScene {
                     }
                 }
             }
+            retire();
         } finally {
             dispatcher.unlock();
         }
@@ -374,11 +464,11 @@ public final class GpuWorldScene {
                 continue;
             }
             var geometry = carrier.luciora$geometry();
-            if (geometry == null) {
+            if (geometry == null || geometry.closed()) {
                 continue;
             }
             var entry = geometry.entry;
-            if (entry == null || entry.id == 0 || entry.section != section) {
+            if (entry == null || entry.id == 0 || entry.section != section || !isCurrentEntry(entry)) {
                 continue;
             }
             visibleIds[visibleIdsUsed++] = entry.id;
@@ -441,7 +531,7 @@ public final class GpuWorldScene {
             var entry = updates.get(i);
             entry.queued = false;
             var geometry = entry.geometry;
-            if (geometry.entry != entry || !(entry.section.getSectionMesh() instanceof SectionGeometry.Carrier carrier) || carrier.luciora$geometry() != geometry) {
+            if (geometry.entry != entry || !isCurrentEntry(entry) || !(entry.section.getSectionMesh() instanceof SectionGeometry.Carrier carrier) || carrier.luciora$geometry() != geometry) {
                 continue;
             }
             long fade = ((RenderSectionAccessor) entry.section).luciora$uploadedTime();
@@ -451,8 +541,7 @@ public final class GpuWorldScene {
             }
             entry.id = id;
             invalidateVisibility();
-            var origin = entry.section.getRenderOrigin();
-            writer.upsertSection(id, origin.getX(), origin.getY(), origin.getZ(), fade, geometry.bounds());
+            writer.upsertSection(id, entry.originX, entry.originY, entry.originZ, fade, geometry.bounds());
             VanillaTerrainAdapter.writeLayers(writer, geometry);
         }
         updates.clear();
@@ -460,12 +549,78 @@ public final class GpuWorldScene {
         for (var page : pages) {
             if (page.visible) {
                 SceneResources.seen(page.buffer, writer.frame());
+            } else if (page.usedBytes > 0) {
+                SceneResources.residentBuffer(page.buffer);
             }
         }
         if (SceneResources.VERIFY) {
             verifyVisibility(visible);
         }
+        var terrainObserver = SceneTelemetry.terrainObserver();
+        if (terrainObserver != null) {
+            reportTerrainStages(terrainObserver);
+        }
         writer.visibleSections(visibleIds, visibleIdsUsed, visibleFaces);
+    }
+
+    private static int residentLayerMask(SectionGeometry geometry) {
+        int mask = 0;
+        if (geometry.resident(ChunkSectionLayer.SOLID) != null) {
+            mask |= 1;
+        }
+        if (geometry.resident(ChunkSectionLayer.CUTOUT) != null) {
+            mask |= 2;
+        }
+        var translucent = geometry.resident(ChunkSectionLayer.TRANSLUCENT);
+        if (translucent != null && translucent.indexId() != 0) {
+            mask |= 4;
+        }
+        return mask;
+    }
+
+    private void reportTerrainStages(SceneTelemetry.TerrainObserver observer) {
+        long[] residentNodes = new long[loaded.size()];
+        int[] residentMasks = new int[loaded.size()];
+        int residentCount = 0;
+        var byId = new Int2ObjectOpenHashMap<Entry>(loaded.size());
+        for (var entry : loaded.values()) {
+            if (entry.id != 0 && !entry.geometry.closed() && isCurrentEntry(entry)) {
+                int mask = residentLayerMask(entry.geometry);
+                if (mask != 0) {
+                    residentNodes[residentCount] = entry.sectionNode;
+                    residentMasks[residentCount] = mask;
+                    residentCount++;
+                    byId.put(entry.id, entry);
+                }
+            }
+        }
+        // Directly inspect the exact visibleIds stream written to SceneFrameWriter rather than re-deriving from visible.
+        long[] visibleNodes = new long[visibleIdsUsed];
+        int[] visibleMasks = new int[visibleIdsUsed];
+        int visibleCount = 0;
+        int invalidVisibleIds = 0;
+        var seenIds = new IntOpenHashSet(visibleIdsUsed);
+        for (int i = 0; i < visibleIdsUsed; i++) {
+            int id = visibleIds[i];
+            if (id == 0 || !seenIds.add(id)) {
+                invalidVisibleIds++;
+                continue;
+            }
+            var entry = byId.get(id);
+            if (entry == null || entry.geometry.closed() || !isCurrentEntry(entry)) {
+                invalidVisibleIds++;
+                continue;
+            }
+            int mask = residentLayerMask(entry.geometry);
+            if (mask == 0) {
+                invalidVisibleIds++;
+                continue;
+            }
+            visibleNodes[visibleCount] = entry.sectionNode;
+            visibleMasks[visibleCount] = mask;
+            visibleCount++;
+        }
+        observer.extractedTerrain(residentNodes, residentMasks, residentCount, visibleNodes, visibleMasks, visibleCount, invalidVisibleIds);
     }
 
     private void verifyVisibility(List<RenderSection> visible) {

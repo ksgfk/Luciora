@@ -31,6 +31,7 @@ public:
     radray::gpu::SwapChainFormat OutputFormat{radray::gpu::SwapChainFormat::BT709_G22_8BIT};
     HdrPresentationParams Presentation{};
     WorldPipeline* Pipeline{};
+    [[nodiscard]] const CompiledWorldFrame& WorldFrame() const noexcept;
     void Measure(luciora_gpu_frame_metrics& metrics) const;
     bool Replay(
         radray::RDGBuilder& graph,

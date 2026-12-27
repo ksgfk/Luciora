@@ -22,6 +22,7 @@ public final class DrawAudit {
     private static final Set<CompiledRenderPipeline> TERRAIN = Collections.newSetFromMap(new IdentityHashMap<>());
     private static final Set<CompiledRenderPipeline> TRANSLUCENT = Collections.newSetFromMap(new IdentityHashMap<>());
     static int translucentRecords;
+    static int separateTerrainDraws;
     private static GpuBufferSlice projection;
     private static boolean hand;
     static long semanticQuads;
@@ -40,6 +41,7 @@ public final class DrawAudit {
         projection = RenderSystem.getProjectionMatrixBuffer();
         hand = false;
         translucentRecords = 0;
+        separateTerrainDraws = 0;
         semanticQuads = 0;
         semanticCalls = 0;
         raw = 0;
@@ -84,6 +86,10 @@ public final class DrawAudit {
         TRANSLUCENT.clear();
     }
 
+    static boolean isTerrain(FrontendRenderPipeline pipeline) {
+        return pipeline != null && terrain(pipeline);
+    }
+
     private static boolean terrain(FrontendRenderPipeline pipeline) {
         return TERRAIN.contains(pipeline) || pipeline.uniformIndices().containsKey("TerrainVertexBuffer") || pipeline.uniformIndices().containsKey("u_SectionTimeInfo");
     }
@@ -96,6 +102,9 @@ public final class DrawAudit {
 
     public static void indexed(FrontendRenderPipeline pipeline, Map<String, Object> uniforms, int count, int instances) {
         var pass = pipeline.subpass();
+        if (projection != null && terrain(pipeline)) {
+            separateTerrainDraws++;
+        }
         if (projection != null && pass != RenderPassLayouts.OIT_ACCUMULATE_SUBPASS && pass != RenderPassLayouts.OIT_TRANSMITTANCE_SUBPASS && !terrain(pipeline) && MANAGED.contains(pipeline) && (hand || projection.equals(uniforms.get("Projection")))) {
             if (count % 6 != 0 || instances != 1) {
                 throw new IllegalStateException("Unexpected semantic topology " + count + " x " + instances);

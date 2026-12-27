@@ -32,7 +32,9 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
     args = launch(spec, config, GAME, directory)
     args = [arg for arg in args if not arg.startswith('-Dluciora.harness.benchmark=')]
     args[args.index('--username') + 1] = 'LucioraProbe'
-    props = ['-Dluciora.harness.scene=true', '-Dluciora.verify=true',
+    terrain_regression = spec.get('terrainRegression', False)
+    props = ['-Dluciora.harness.terrainRegression=true' if terrain_regression else '-Dluciora.harness.scene=true',
+             '-Dluciora.verify=true',
              '-Dluciora.harness.oit=' + str(oit).lower(), '-Dluciora.harness.pbr=' + str(mode == 'pbr').lower(),
              '-Dluciora.harness.sodium=' + str(source == 'sodium').lower()]
     gpu = backend != 'mojang' and mode in ('native', 'pbr')
@@ -66,8 +68,17 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
     started = time.time()
     sample([args[0], *props, *args[1:]], GAME, log, 330)
     text = log.read_text(encoding='utf-8', errors='replace')
-    if 'Scene probe complete' not in text or (gpu and f'backend={backend} driver validation=true' not in text):
+    expected_complete = 'Terrain regression complete' if terrain_regression else 'Scene probe complete'
+    if expected_complete not in text or (gpu and f'backend={backend} driver validation=true' not in text):
         raise RuntimeError(f'Incomplete probe or incorrect backend: {log}')
+    if terrain_regression:
+        required_markers = ['Regression P1-01 verified', 'Regression P1-02 verified',
+                            'Regression P1-03 verified', 'Regression P2-04 verified']
+        if gpu:
+            required_markers.append('Regression P1-04 verified')
+        for marker in required_markers:
+            if marker not in text:
+                raise RuntimeError(f'Missing regression assertion "{marker}": {log}')
     if spec.get('translucency') and gpu and not oit and 'Translucency switches verified' not in text:
         raise RuntimeError(f'Missing same-epoch translucency switches: {log}')
     if packaged:
@@ -80,7 +91,7 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
                 raise RuntimeError(f'Missing extracted runtime dependency {name}')
     if gpu and 'pipeline=luciora:' + spec['pipeline'] not in text:
         raise RuntimeError(f'Pipeline not selected: {log}')
-    if gpu and source == 'vanilla' and managed and conflict in (None, 'reload') and 'Terrain epoch L3=true veto=none' not in text:
+    if gpu and source == 'vanilla' and managed and conflict in (None, 'reload', 'scissor', 'mid-world-submit') and 'Terrain epoch L3=true veto=none' not in text:
         raise RuntimeError(f'L3 lock not granted: {log}')
     if gpu and source == 'sodium' and 'Sodium draw backend VK_INDIRECT' not in text:
         raise RuntimeError(f'Missing Sodium indirect commands in {log}')
@@ -98,10 +109,12 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
         raise RuntimeError(f'Missing rigid depth draw: {log}')
     if conflict and f'Conflict {conflict} verified' not in text:
         raise RuntimeError(f'Conflict assertion missing: {log}')
-    if gpu and managed and source == 'vanilla' and conflict != 'source' and 'Luciora WorldRenderer active' not in text:
+    if gpu and managed and source == 'vanilla' and conflict not in ('source', 'layout', 'hook', 'level-hook', 'draw-indirect-hook', 'draw-separate-hook') and 'Luciora WorldRenderer active' not in text:
         raise RuntimeError(f'Missing managed scene in {log}')
     if re.search(r'\[error\]|\[critical\]|VUID-|Validation Error:|D3D12 ERROR:|Cannot (register|prepare) pipeline|Scene rejected', text):
         raise RuntimeError(f'Validation or pipeline error: {log}')
+    if terrain_regression:
+        return
     prefix = 'sodium-' if source == 'sodium' else ''
     name = {'native': 'scene', 'pbr': 'scene-pbr'}.get(mode, mode)
     for phase in range(1, 10):
@@ -144,7 +157,8 @@ def main():
     parser.add_argument('--single', choices=['reference', 'native', 'pbr', 'java'])
     parser.add_argument('--oit', action='store_true')
     parser.add_argument('--translucency', action='store_true', help='Probe layered glass, water, a boat and live classic/OIT/wireframe/pass-through changes')
-    parser.add_argument('--conflict', choices=('source', 'sodium-source', 'layout', 'hot', 'hook', 'level-hook', 'reload', 'rtt', 'blend', 'invert'))
+    parser.add_argument('--terrain-regression', action='store_true', help='Run live-world occlusion, publication-race, MDI-toggle and 360-degree depth regressions')
+    parser.add_argument('--conflict', choices=('source', 'sodium-source', 'layout', 'hot', 'hook', 'draw-indirect-hook', 'draw-separate-hook', 'level-hook', 'reload', 'rtt', 'blend', 'invert', 'scissor', 'mid-world-submit'))
     parser.add_argument('--exclusive', action='store_true', help='Use the reduced vanilla classpath instead of the full API')
     parser.add_argument('--lut', choices=('full', 'gcd'), default='full')
     parser.add_argument('--resume', action='store_true', help='Reuse only verified samples with an identical fixture and runtime')
@@ -160,6 +174,10 @@ def main():
     if opts.managed and opts.backend == 'mojang':
         parser.error('Managed rendering requires an RHI stage')
     spec = read_json(opts.spec)
+    if opts.terrain_regression:
+        if opts.source != 'vanilla' or opts.single != 'native' or opts.conflict or opts.translucency or opts.oit:
+            parser.error('Use --source vanilla --single native without --conflict/--translucency/--oit for --terrain-regression')
+        spec['terrainRegression'] = True
     if opts.translucency:
         if not opts.managed or opts.source != 'vanilla' or opts.single not in (None, 'reference', 'native') or opts.conflict:
             parser.error('Use --managed --source vanilla for the translucency probe without conflict or PBR fixtures')
@@ -205,6 +223,8 @@ def main():
                     rhi=stage_runtime['buildId'] if stage_runtime else None)
     if stage_runtime:
         identity['luisaCommit'] = stage_runtime['dependencies']['luisa']['commit']
+    if opts.terrain_regression:
+        identity['terrainRegression'] = True
     if opts.translucency:
         identity['translucency'] = True
     if opts.conflict:
@@ -226,7 +246,7 @@ def main():
     if opts.depth:
         if not opts.managed or opts.single not in ('native', 'pbr'):
             parser.error('Use a single managed run to check additional views')
-        spec['rigidDepth'] = opts.pipeline == 'titan' and opts.source == 'vanilla' and not opts.conflict
+        spec['rigidDepth'] = opts.pipeline == 'titan' and opts.source == 'vanilla' and not opts.conflict and not opts.terrain_regression
         identity.update(depth=opts.depth)
         spec['commonJvmArgs'] = [*spec['commonJvmArgs'], f'-Dluciora.harness.depthPasses={opts.depth}']
     with file_lock(GAME / '.luciora-probe.lock'):

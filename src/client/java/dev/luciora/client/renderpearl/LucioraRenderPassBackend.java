@@ -257,7 +257,15 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         if (indexed && indexBuffer == null)
             throw new IllegalStateException("Index buffer required");
         int layer = pipeline.managedLayer(kind);
-        if (layer != 0 && tape.recordedLayer(layer)) {
+        boolean fullScissor = scissorX == areaX && scissorY == areaY && scissorW == areaW && scissorH == areaH;
+        if (layer != 0 && !fullScissor) {
+            if ((WorldScene.elidedTerrainLayers() & (1 << (layer - 1))) == 0 && !WorldScene.customTerrainLayout()) {
+                layer = 0;
+            }
+            WorldScene.vetoTerrain(pipeline.location + " partial scissor");
+        }
+        int terrainPassGen = layer != 0 ? WorldScene.terrainPassGeneration() : 0;
+        if (layer != 0 && tape.recordedLayerDraw(layer, terrainPassGen, scissorX, scissorY, scissorW, scissorH)) {
             return;
         }
         if (layer == 0 && WorldScene.customTerrainLayout() && usesPrivateTerrainBuffer(pipeline.routes)) {
@@ -272,9 +280,11 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
             if (kind == 1 && (vertexMask & pipeline.vertexMask & 1) != 0) {
                 WorldScene.restoreVertices(tape, vertices[0], baseVertex);
             }
-            recordDraw(pipeline, kind, count, instances, first, baseVertex, firstInstance, indirect, indexed);
+            recordDraw(pipeline, layer, kind, count, instances, first, baseVertex, firstInstance, indirect, indexed);
             if (layer != 0) {
-                tape.recordedTerrain(layer);
+                tape.recordedTerrain(layer, terrainPassGen, scissorX, scissorY, scissorW, scissorH);
+            } else if (pipeline.terrainLayer() != 0 && WorldScene.inTerrainScope()) {
+                WorldScene.unmanagedTerrainLayer(pipeline.terrainLayer(), kind == 3 ? count : 1);
             }
         } catch (RuntimeException | Error failure) {
             tape.discardDrawGroup(checkpoint);
@@ -325,7 +335,7 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
             }
             var routes = pipeline.instancedRoutes;
             int meshIndices = rigid ? WorldScene.meshIndices(id) : 6;
-            var entry = tape.beginDraw(pipeline, true, 1, meshIndices, Math.toIntExact((end - at) / stride), 0, 0, 0, scissorX, scissorY, scissorW, scissorH, 3 + routes.size(), push, pushLength, null);
+            var entry = tape.beginDraw(pipeline, true, 0, 1, meshIndices, Math.toIntExact((end - at) / stride), 0, 0, 0, scissorX, scissorY, scissorW, scissorH, 3 + routes.size(), push, pushLength, null);
             binding(entry, 0, rigid ? id + 16 : 1, 8, 0, 0, 0, 0);
             binding(entry, 48, 0, 9, 1, 0, upload + at, end - at);
             writeBuffer(entry, 96, 1, 0, indexBuffer, 0, indexBuffer.size(), indexType.bytes, GpuBuffer.USAGE_INDEX);
@@ -335,11 +345,11 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
         return true;
     }
 
-    private void recordDraw(LucioraPipeline selected, int kind, int count, int instances, int first, int baseVertex, int firstInstance, GpuBufferSlice indirect, boolean indexed) {
+    private void recordDraw(LucioraPipeline selected, int managedLayer, int kind, int count, int instances, int first, int baseVertex, int firstInstance, GpuBufferSlice indirect, boolean indexed) {
         // A new subpass can reuse a vertex binding but fullscreen pipelines must not see it.
         int active = vertexMask & selected.vertexMask;
         int bindings = Integer.bitCount(active) + (indexed ? 1 : 0) + (indirect != null ? 1 : 0) + selected.routes.size();
-        var entry = tape.beginDraw(selected, false, kind, count, instances, first, firstInstance, baseVertex, scissorX, scissorY, scissorW, scissorH, bindings, push, pushLength, indirect);
+        var entry = tape.beginDraw(selected, false, managedLayer, kind, count, instances, first, firstInstance, baseVertex, scissorX, scissorY, scissorW, scissorH, bindings, push, pushLength, indirect);
         long at = 0;
         for (int mask = active; mask != 0; mask &= mask - 1) {
             int slot = Integer.numberOfTrailingZeros(mask);

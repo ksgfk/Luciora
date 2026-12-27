@@ -63,6 +63,9 @@ bool RasterPassPlan::HasColorClear() const noexcept { return !_colors.empty() &&
 radray::gpu::ColorClearValue RasterPassPlan::ColorClearValue() const noexcept { return _colors.empty() ? radray::gpu::ColorClearValue{} : _colors[0].Value; }
 bool RasterPassPlan::HasDepthClear() const noexcept { return _depth.Clear; }
 float RasterPassPlan::DepthClearValue() const noexcept { return _depth.Value.Value[0]; }
+bool RasterPassPlan::HasDepth() const noexcept { return _depth.Texture != nullptr || _depth.Local != nullptr; }
+const luciora_gpu_texture* RasterPassPlan::DepthTexture() const noexcept { return _depth.Texture; }
+const RasterPassTargets& RasterPassPlan::Targets() const noexcept { return _targets; }
 
 RasterPassPlan* RasterPassPlan::Create(
     std::pmr::memory_resource& memory, luciora_gpu_renderer* owner, radray::Rect area,
@@ -243,10 +246,11 @@ bool RasterPassPlan::Record(const StageData& data, radray::RDGRasterPassContext&
         } else if (auto* draw = command.Get<ImmediateDraw>()) {
             if (!draw->Record(encoder, stateCache)) return false;
         } else if (auto* terrain = command.Get<ManagedTerrain>()) {
-            encoder.SetScissor(data.Pass->_area);
+            const auto scissor = terrain->Scissor();
+            encoder.SetScissor(scissor);
             if (!terrain->Record(encoder)) return false;
             stateCache.Invalidate();
-            stateCache.SeedScissor(data.Pass->_area);
+            stateCache.SeedScissor(scissor);
         }
     }
     return encoder.IsValid();

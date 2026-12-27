@@ -70,6 +70,7 @@ struct CompiledWorldFrame {
     std::array<uint32_t, 5> DomainCapabilities{};
     std::span<const InstanceBatch* const> Rigid, Particles;
     std::array<ManagedTerrain*, LUCIORA_LAYER_COUNT> Terrain{};
+    uint32_t SynthesizedTerrainMask{};
     std::span<const VisibleLayer> Layers;
 
     constexpr bool HasClaimableCanvas() const noexcept { return Canvas.Claimable && Canvas.Mirror && Canvas.Depth; }

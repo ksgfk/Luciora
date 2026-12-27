@@ -19,6 +19,9 @@ public:
     RasterPassPlan* ContinueDomain(std::pmr::memory_resource& memory, uint32_t domain, bool terrain) const;
     void Domain(uint32_t domain);
     radray::Rect Area() const noexcept;
+    bool HasDepth() const noexcept;
+    const luciora_gpu_texture* DepthTexture() const noexcept;
+    const RasterPassTargets& Targets() const noexcept;
     bool AddManaged(std::pmr::memory_resource& memory, std::pmr::vector<RasterOp>& ops, WorldRenderer& world, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner);
     struct LocalColor {
         radray::gpu::TextureDescriptor Descriptor;

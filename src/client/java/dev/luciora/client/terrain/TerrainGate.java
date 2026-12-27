@@ -44,6 +44,13 @@ public final class TerrainGate {
         return !veto;
     }
 
+    /**
+     * Whole-layer replacement requires proven clean terrain extraction, dispatch, and shaders.
+     */
+    public static boolean allowWholeLayerTakeover() {
+        return !veto && !external;
+    }
+
     public static synchronized String evidence() {
         return EVIDENCE.isEmpty() ? "none" : String.join(", ", EVIDENCE);
     }

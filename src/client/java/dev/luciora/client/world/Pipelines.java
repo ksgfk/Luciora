@@ -18,6 +18,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.WeakHashMap;
 
@@ -139,17 +140,23 @@ public final class Pipelines {
 
     // The feature dispatcher decides whether there is a water mask after section extraction.
     // Prove both possible classic pipelines before omitting any section.
-    public static synchronized boolean orderedTerrain(boolean improvedFog, boolean wireframe) {
-        return activeSource != null && orderedVariant(improvedFog, wireframe, false) && orderedVariant(improvedFog, wireframe, true);
+    public static synchronized boolean orderedTerrain(boolean multiDraw, boolean improvedFog, boolean wireframe) {
+        return activeSource != null
+            && orderedVariant(multiDraw, improvedFog, wireframe, false)
+            && orderedVariant(multiDraw, improvedFog, wireframe, true);
     }
 
-    private static boolean orderedVariant(boolean fog, boolean wireframe, boolean water) {
-        var pipeline = ChunkSectionLayer.TRANSLUCENT.pipeline(true, fog, false, wireframe, null, water);
+    private static boolean orderedVariant(boolean multiDraw, boolean fog, boolean wireframe, boolean water) {
+        var pipeline = ChunkSectionLayer.TRANSLUCENT.pipeline(multiDraw, fog, false, wireframe, null, water);
         var colors = pipeline.getColorTargetStates();
         var defines = pipeline.getShaderDefines();
         var expectedPoly = wireframe ? PolygonMode.WIREFRAME : PolygonMode.FILL;
         boolean blendOk = wireframe ? colors.getFirst().blendFunction().isEmpty() : BlendFunction.TRANSLUCENT.equals(colors.getFirst().blendFunction().orElse(null));
-        return TERRAIN.containsKey(pipeline) && pipeline.isCull() && pipeline.getPolygonMode() == expectedPoly && DepthStencilState.DEFAULT.equals(pipeline.getDepthStencilState()) && "0.1".equals(defines.values().get("ALPHA_CUTOUT")) && defines.flags().contains("CHECK_WATER_MASK") == water && defines.flags().contains("IMPROVED_FOG") == fog && !defines.flags().contains("CLOUDS_IN_FOG") && colors.size() == 1 && colors.getFirst() != null && (colors.getFirst().writeMask() & 15) == 15 && blendOk && !pipeline.getVertexFormatBindings().isEmpty() && pipeline.getVertexFormatBinding(0) == DefaultVertexFormat.CHUNK_DATA_INSTANCED && trusted(pipeline, activeSource);
+        boolean vertexOk = multiDraw
+            ? !pipeline.getVertexFormatBindings().isEmpty() && pipeline.getVertexFormatBinding(0) == DefaultVertexFormat.CHUNK_DATA_INSTANCED
+            : pipeline.getVertexFormatBindings().stream().allMatch(Objects::isNull)
+                && BindGroupLayout.flattenUniforms(pipeline.getBindGroupLayouts()).stream().anyMatch(u -> u.name().equals("ChunkSection"));
+        return TERRAIN.containsKey(pipeline) && pipeline.isCull() && pipeline.getPolygonMode() == expectedPoly && DepthStencilState.DEFAULT.equals(pipeline.getDepthStencilState()) && "0.1".equals(defines.values().get("ALPHA_CUTOUT")) && defines.flags().contains("CHECK_WATER_MASK") == water && defines.flags().contains("IMPROVED_FOG") == fog && !defines.flags().contains("CLOUDS_IN_FOG") && colors.size() == 1 && colors.getFirst() != null && (colors.getFirst().writeMask() & 15) == 15 && blendOk && vertexOk && trusted(pipeline, activeSource);
     }
 
     private static volatile boolean terrainVertex;

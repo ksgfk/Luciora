@@ -81,7 +81,9 @@ radray::RDGBufferHandle MakeDefaultMaterialBuffer(radray::RDGBuilder& graph) {
     alignas(16) std::array<uint8_t, 64> padded{};
     std::memcpy(padded.data(), &def, sizeof(def));
     return graph.CreateDynamicBuffer(
-        {.MaxSize = padded.size(), .Usage = radray::gpu::BufferUse::Resource},
+        {.MaxSize = padded.size(),
+         .Usage = radray::gpu::BufferUse::Resource,
+         .Alignment = sizeof(shaders::TitanMaterialWord)},
         radray::RDGUploadSource::Generated(
             padded.size(), padded, +[](const std::array<uint8_t, 64>& val, radray::RDGUploadWriteContext& ctx) noexcept {
                 if (ctx.Bytes.size() != val.size()) return false;
@@ -173,10 +175,11 @@ radray::Rect AddGeometryPass(
                 } else if (node.TimestampIndex != UINT32_MAX) {
                     if (data.Timestamps) data.Timestamps->WriteInline(*encoder.GetCommandBuffer(), node.TimestampIndex);
                 } else if (node.Terrain) {
-                    encoder.SetScissor(data.Area);
+                    const auto scissor = node.Terrain->Scissor();
+                    encoder.SetScissor(scissor);
                     if (!node.Terrain->RecordPrepared(encoder, data.Prepared[i])) return false;
                     cache.Invalidate();
-                    cache.SeedScissor(data.Area);
+                    cache.SeedScissor(scissor);
                 } else if (node.Draw) {
                     if (!node.Draw->Record(encoder, cache)) return false;
                 }
@@ -272,6 +275,8 @@ bool AddVisBufferPass(
         shaders::TitanVisBufferParams Params;
         radray::gpu::TextureFormat DepthFormat;
         radray::Rect Area;
+        radray::Rect SolidScissor;
+        radray::Rect CutoutScissor;
         radray::gpu::GraphicsPipelineState* SolidPso{};
         radray::gpu::GraphicsPipelineState* CutoutPso{};
         LuisaPreparedBinding SolidPrepared{};
@@ -290,12 +295,14 @@ bool AddVisBufferPass(
     const auto& device = graph.Luisa.Device();
     const uint32_t maxIndirect = std::max(1u, device.GetCapabilities().Limits.MaxDrawIndirectCount);
 
+    const radray::Rect solidScissor = solidClusterCount && solidTerrain ? solidTerrain->Scissor() : area;
+    const radray::Rect cutoutScissor = cutoutClusterCount && cutoutTerrain ? cutoutTerrain->Scissor() : area;
     auto pass = graph.Graph.AddRasterPass(
         "Titan.VisBuffer",
         VisPassData{
             &scene, &device, solidProgram, cutoutProgram, solidGlobals, cutoutGlobals,
             combinedClusters, solidArgs, cutoutArgs, solidClusterCount, cutoutClusterCount, maxIndirect,
-            cutoutAtlas, cutoutTerrain, vp, depthDesc.Format, area},
+            cutoutAtlas, cutoutTerrain, vp, depthDesc.Format, area, solidScissor, cutoutScissor},
         +[](radray::RDGRasterPassBuilder& builder, VisPassData& data) {
             using radray::gpu::BufferSyncState;
             builder.ReadBuffer(data.Clusters, BufferSyncState::Vertex());
@@ -332,12 +339,14 @@ bool AddVisBufferPass(
                 }
             };
             if (data.SolidCount) {
+                encoder.SetScissor(data.SolidScissor);
                 encoder.BindGraphicsPipelineState(data.SolidPso);
                 if (!BindPreparedLuisa(encoder, data.SolidPrepared)) return false;
                 encoder.BindVertexBuffers({&data.SolidVbv, 1u});
                 emitIndirect(data.SolidArgsSlice, data.SolidCount);
             }
             if (data.CutoutCount) {
+                encoder.SetScissor(data.CutoutScissor);
                 encoder.BindGraphicsPipelineState(data.CutoutPso);
                 if (!BindPreparedLuisa(encoder, data.CutoutPrepared)) return false;
                 encoder.BindVertexBuffers({&data.CutoutVbv, 1u});
@@ -543,8 +552,14 @@ CanvasMode TitanWorldPipeline::Mode() const noexcept {
 }
 
 bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) {
-    for (auto* layer : frame.Terrain) {
-        if (layer && !frame.Scene->SetupGraph(graph.Graph, *layer)) return false;
+    for (const auto& node : frame.Nodes) {
+        if (node.Terrain && !frame.Scene->SetupGraph(graph.Graph, graph.Imports, *node.Terrain)) return false;
+    }
+    for (uint32_t layer = 0u; layer < LUCIORA_LAYER_COUNT; ++layer) {
+        if ((frame.SynthesizedTerrainMask & (1u << layer)) != 0u && frame.Terrain[layer] &&
+            !frame.Scene->SetupGraph(graph.Graph, graph.Imports, *frame.Terrain[layer])) {
+            return false;
+        }
     }
     if (frame.Scene && frame.Scene->DepthViews() && !frame.Rigid.empty() && !AddRigidDepth(graph, frame)) return false;
     if (!frame.HasClaimableCanvas()) return graph.Emit(frame.Begin, frame.End);

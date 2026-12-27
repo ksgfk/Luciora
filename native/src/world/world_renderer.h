@@ -33,12 +33,13 @@ struct WorldDraw {
 static_assert(sizeof(WorldDraw) == 64);
 
 struct WorldFrameContext {
-    luciora_gpu_texture *Block, *Lightmap, *Normal, *Specular, *Lut;
+    luciora_gpu_texture *Block, *Lightmap, *Normal, *Specular, *Lut, *MainDepth;
     luciora_gpu_buffer* Materials;
-    uint32_t LutWidth, LutHeight, MaterialCount, Capabilities, Takeover, Reserved;
+    uint32_t LutWidth, LutHeight, MaterialCount, Capabilities, Takeover, AtlasSamplerFormat, TerrainFlags, Reserved;
+    luciora_gpu_texture_sampling AtlasSampling;
     bool Resolve(luciora_gpu_renderer* owner);
 };
-static_assert(sizeof(WorldFrameContext) == 72);
+static_assert(sizeof(WorldFrameContext) == 104);
 
 class LuisaShaderRuntime;
 class WorldRenderer;
@@ -100,6 +101,7 @@ public:
     [[nodiscard]] bool IsTitan() const noexcept;
     [[nodiscard]] bool IsCutout() const noexcept;
     [[nodiscard]] bool IsExtendedColor() const noexcept;
+    [[nodiscard]] radray::Rect Scissor() const noexcept;
     [[nodiscard]] uint32_t AtlasFilterMode() const noexcept;
     [[nodiscard]] luciora_gpu_texture_sampling AtlasSampling() const noexcept;
     [[nodiscard]] const Image& AtlasImage() const noexcept;
@@ -127,6 +129,10 @@ private:
     std::span<Range> _ranges;
     std::span<FrustumBlock> _bounds;
     bool Create(std::pmr::memory_resource& memory, WorldRenderer& world, uint32_t layer);
+    bool CreateResident(std::pmr::memory_resource& memory, WorldRenderer& world, uint32_t layer, uint32_t rotation);
+    bool PackLayers(std::pmr::memory_resource& memory, WorldRenderer& world, uint32_t layer,
+                    const luciora_world_view_desc& view, std::span<const VisibleLayer> sourceLayers,
+                    bool trackBoundsForCull);
     void Cull(std::pmr::memory_resource& memory, const ManagedTerrain& source, uint32_t rotation);
     bool Upload(radray::RDGBuilder& graph);
     bool Depth(radray::RDGBuilder& graph, uint32_t view);
@@ -141,11 +147,12 @@ private:
     std::span<shaders::TitanClusterInstanceData> _titanClusters;
     std::span<TerrainArgument> _args;
     uint32_t _layer{};
-    bool _depth{}, _cutout{}, _translucent{}, _slim{}, _titan{}, _uploaded{};
+    bool _depth{}, _ownsData{}, _cutout{}, _translucent{}, _slim{}, _titan{}, _uploaded{}, _graphSetup{};
     radray::RDGBufferHandle _instances, _arguments;
     LuisaGlobalAllocation _globals{};
     PreparedTerrainDraw _prepared{};
     radray::Rect _area{};
+    radray::Rect _scissor{};
     const RasterPassTargets* _targets{};
     std::span<ManagedTerrain> _extra;
 };
@@ -160,12 +167,15 @@ public:
     uint32_t DepthViews() const noexcept;
     bool Ordered() const noexcept;
     bool Complete() const noexcept;
+    [[nodiscard]] bool HasResident360() const noexcept;
     void RequireQuads(uint32_t count) noexcept;
     radray::RDGBufferHandle Indices() const noexcept;
     radray::RDGTextureHandle DepthTarget(radray::RDGBuilder& graph, uint32_t view, uint32_t width, uint32_t height);
+    [[nodiscard]] radray::RDGTextureHandle DepthTargetHandle(uint32_t view) const noexcept;
     bool Capture(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, VisibleScene& scene, luciora_gpu_renderer* owner, LuisaShaderRuntime& luisa);
     bool Terrain(std::pmr::memory_resource& memory, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner, const RasterPassTargets& targets, radray::Rect area, ManagedTerrain*& result);
-    bool SetupGraph(radray::RDGBuilder& graph, ManagedTerrain& terrain);
+    bool ExtraDepthOnly(std::pmr::memory_resource& memory, uint32_t layer, const RasterPassTargets& targets, radray::Rect area, ManagedTerrain*& result);
+    bool SetupGraph(radray::RDGBuilder& graph, FrameTextureImports& imports, ManagedTerrain& terrain);
     bool ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device& device, radray::IntrusivePtr<radray::GpuBuffer>& resident, uint64_t& uploaded);
     [[nodiscard]] bool BindlessEnabled() const noexcept;
     [[nodiscard]] bool RgssEnabled() const noexcept;
@@ -185,8 +195,11 @@ private:
         uint64_t Id;
         luciora_gpu_buffer* Buffer;
     };
+    static bool ValidateResourceSlice(void* userData, luciora_resource_id id, uint64_t offset, uint64_t size, bool indexBuffer) noexcept;
+    static bool ValidateResourceLive(void* userData, luciora_resource_id id, bool indexBuffer) noexcept;
     uint32_t ResourceIndex(uint64_t id) const noexcept;
     uint32_t RegisterTerrainPage(uint32_t resourceIndex) noexcept;
+    const VisibleScene* _scene{};
     std::span<uint32_t> _resourceSlots;
     std::span<const Resource> _resources;
     std::span<uint32_t> _terrainPageSlots;

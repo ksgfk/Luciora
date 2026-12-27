@@ -63,6 +63,69 @@ inline constexpr float kVanillaSlimInvPosScale = 1.0f / 2048.0f;
     return dictCount > 0u && dictCount <= layer.face_count;
 }
 
+[[nodiscard]] constexpr bool ValidTerrainLayerDesc(const luciora_terrain_layer_desc& layer) noexcept {
+    constexpr uint64_t kMaxU32 = 0xFFFFFFFFull;
+    const uint64_t faces = layer.face_count;
+    const uint64_t indices = layer.index_count;
+    if (layer.struct_size != sizeof(layer) || !layer.heap_resource_id || layer.layer >= LUCIORA_LAYER_COUNT ||
+        !faces || faces > kMaxU32 / 6u || indices != faces * 6u || layer.reserved || (layer.byte_offset % 16u) != 0u) {
+        return false;
+    }
+    const uint64_t faceTexel = layer.byte_offset / 16u;
+    if (faceTexel > kMaxU32 || layer.face_texel_offset != faceTexel) {
+        return false;
+    }
+    const uint64_t headers = faces * kVanillaRawHeaderBytes;
+    bool layoutOk = false;
+    switch (layer.format) {
+        case LUCIORA_TERRAIN_VANILLA_PACKED: {
+            const uint64_t bakedTexel = (layer.byte_offset + headers) / 16u;
+            layoutOk = layer.byte_size > headers && ((layer.byte_size - headers) % kVanillaRawBakedQuadBytes) == 0u &&
+                       ((layer.byte_size - headers) / kVanillaRawBakedQuadBytes) <= faces &&
+                       bakedTexel <= kMaxU32 && layer.baked_texel_offset == bakedTexel;
+            break;
+        }
+        case LUCIORA_TERRAIN_VANILLA_SLIM:
+            layoutOk = layer.byte_size == faces * kVanillaSlimQuadBytes && layer.baked_texel_offset == 0u;
+            break;
+        case LUCIORA_TERRAIN_TITAN_CLUSTER_SOA: {
+            const uint64_t dictBytes = faces * (kTitanHotQuadBytes + kTitanColdQuadBytes);
+            const uint64_t bakedTexel = (layer.byte_offset + dictBytes) / 16u;
+            layoutOk = bakedTexel <= kMaxU32 && layer.baked_texel_offset == bakedTexel && ValidTitanLayerSize(layer);
+            break;
+        }
+        default:
+            return false;
+    }
+    if (!layoutOk) return false;
+
+    const bool translucent = layer.layer == LUCIORA_TRANSLUCENT;
+    const bool hasIndex = layer.index_resource_id || layer.index_byte_offset || layer.index_byte_size;
+    if (hasIndex) {
+        if (!translucent || !layer.index_resource_id ||
+            (layer.index_byte_size != indices * 2u && layer.index_byte_size != indices * 4u)) {
+            return false;
+        }
+        const uint64_t stride = layer.index_byte_size / indices;
+        if ((layer.index_byte_offset % stride) != 0u || (layer.index_byte_offset / stride) > kMaxU32) {
+            return false;
+        }
+    } else if (translucent) {
+        return false;
+    }
+
+    uint64_t cursor = 0u;
+    for (uint32_t i = 0u; i < LUCIORA_BUCKET_COUNT; ++i) {
+        const auto& range = layer.buckets[i];
+        if (range.start_quad != cursor || range.quad_count > faces - cursor ||
+            (translucent && i != 6u && range.quad_count != 0u)) {
+            return false;
+        }
+        cursor += range.quad_count;
+    }
+    return cursor == faces;
+}
+
 [[nodiscard]] bool MeasureTerrainLayer(
     luciora_gpu_terrain_layout layout,
     luciora_terrain_layer layer,

@@ -25,6 +25,7 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
@@ -73,6 +74,8 @@ public final class CommandTape implements AutoCloseable {
         final ObjectArrayList<NativeBuffer> bufferReferences = new ObjectArrayList<>();
         final ObjectArrayList<LucioraQueryPool> queryReferences = new ObjectArrayList<>();
         final ObjectArrayList<LucioraPipeline> pipelines = new ObjectArrayList<>();
+        final ObjectArrayList<NativeBuffer> worldResources = new ObjectArrayList<>();
+        final ObjectArrayList<NativeTexture> worldTextures = new ObjectArrayList<>();
         final ZeroBaseDraws zeroBase = new ZeroBaseDraws();
         final ObjectArrayList<Runnable> rollbacks = new ObjectArrayList<>();
         NativeRenderer.BatchCallbacks callbacks = new NativeRenderer.BatchCallbacks();
@@ -113,6 +116,8 @@ public final class CommandTape implements AutoCloseable {
             queryReferences.clear();
             bufferReferences.clear();
             pipelines.clear();
+            worldResources.clear();
+            worldTextures.clear();
             zeroBase.discard(0);
             zeroBase.trim(MAX_IDLE_ZERO_BASE);
             rollbacks.clear();
@@ -245,10 +250,51 @@ public final class CommandTape implements AutoCloseable {
             canvas.uniform(slot, entry.address() + at - storage.commands.storage.address());
     }
     private int managedLayers;
+    private final int[] managedPassGen = {-1, -1, -1, -1};
+    private final int[] managedScissor = new int[16];
     private long worldSceneOffset = -1;
+    private long worldCoreOffset = -1;
+    private long worldResourceOffset = -1;
+    private long worldVisibleOffset = -1;
+    private int worldVisibleBytes;
+    private long worldEnvOffset = -1;
+    private int worldEnvBytes;
+    private NativeBuffer worldMaterials;
     private NativeRenderer.SurfaceState surface;
     private Runnable presentation;
     private long surfaceCommandOffset = -1;
+
+    static final class WorldContinuation {
+        final long epoch;
+        final int options;
+        final long now;
+        final long fade;
+        final byte[] coreView;
+        final byte[] environment;
+        final byte[] visibleIds;
+        final long[] resourceIds;
+        final NativeBuffer[] resources;
+        final NativeTexture[] textures;
+        final NativeBuffer materials;
+        final int managedLayers;
+
+        WorldContinuation(long epoch, int options, long now, long fade, byte[] coreView, byte[] environment,
+                          byte[] visibleIds, long[] resourceIds, NativeBuffer[] resources,
+                          NativeTexture[] textures, NativeBuffer materials, int managedLayers) {
+            this.epoch = epoch;
+            this.options = options;
+            this.now = now;
+            this.fade = fade;
+            this.coreView = coreView;
+            this.environment = environment;
+            this.visibleIds = visibleIds;
+            this.resourceIds = resourceIds;
+            this.resources = resources;
+            this.textures = textures;
+            this.materials = materials;
+            this.managedLayers = managedLayers;
+        }
+    }
 
     public CommandTape(NativeRenderer renderer) {
         this(renderer, null);
@@ -258,7 +304,7 @@ public final class CommandTape implements AutoCloseable {
         this.freeStorage = freeStorage;
         var pooled = freeStorage == null ? null : freeStorage.pollFirst();
         this.storage = pooled == null ? new Storage() : pooled;
-        this.submission = new BatchSubmission(renderer::awaitSubmission);
+        this.submission = new BatchSubmission(renderer == null ? (sequence, timeoutNs) -> false : renderer::awaitSubmission);
     }
     private void checkRecording() {
         if (finalized)
@@ -449,18 +495,22 @@ public final class CommandTape implements AutoCloseable {
         var image = (NativeTexture)texture;
         image.checkRecordingOwner(renderer);
         retain(image);
+        storage.worldTextures.add(image);
         return image.handle();
     }
 
-    public void world(SceneFrameWriter source, List<GpuBuffer> resources, int depthViews, GpuTexture lightmap, NativeBuffer materials, long now, long fade, boolean rgss, boolean ordered, boolean wireframe) {
+    public void world(SceneFrameWriter source, List<GpuBuffer> resources, int depthViews, GpuTexture lightmap, GpuTexture mainDepth, NativeBuffer materials, long now, long fade, boolean rgss, boolean ordered, boolean wireframe, int atlasSamplerFormat, boolean extendedColor, int atlasBaseMip, int atlasMipCount, float atlasMaxLod, int atlasMaxAnisotropy) {
         checkRecording();
+        storage.worldResources.clear();
+        storage.worldTextures.clear();
+        worldMaterials = materials;
         var updates = source.updates();
         var visible = source.visibleIds();
         var removed = source.removedIds();
         var env = source.environmentSegment();
         boolean hasEnv = env.byteSize() > 0;
-        // Envelope(40) + CoreView(8 + 336) + ResourceTable(8 + 16*N) + SectionDelta(8 + 16 + aligned(u+v+r)) + optional Environment(8 + 288)
-        long corePayload = 336L; // luciora_world_view_desc(260) + pad(4) + WorldFrameContext(72)
+        // Envelope(40) + CoreView(8 + 368) + ResourceTable(8 + 16*N) + SectionDelta(8 + 16 + aligned(u+v+r)) + optional Environment(8 + 288)
+        long corePayload = 368L; // luciora_world_view_desc(260) + pad(4) + WorldFrameContext(104)
         long resPayload = resources.size() * 16L;
         long deltaPayload = 16L + updates.byteSize() + visible.byteSize() + removed.byteSize();
         long deltaAligned = (deltaPayload + 7L) & ~7L;
@@ -483,6 +533,7 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, offset, 1);
         entry.set(JAVA_INT, offset + 4, Math.toIntExact(corePayload));
         offset += 8;
+        worldCoreOffset = startPos + offset;
         entry.asSlice(offset, 260).copyFrom(source.worldView());
         if (canvas != null)
             canvas.worldProjection(startPos + offset + 4);
@@ -492,28 +543,37 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_LONG, offset + 280, worldTexture(PbrAtlases.normalTexture()));
         entry.set(JAVA_LONG, offset + 288, worldTexture(PbrAtlases.specularTexture()));
         entry.set(JAVA_LONG, offset + 296, worldTexture(PbrAtlases.lutTexture()));
+        entry.set(JAVA_LONG, offset + 304, worldTexture(mainDepth));
         if (materials != null) {
             retain(materials);
-            entry.set(JAVA_LONG, offset + 304, materials.handle());
-            entry.set(JAVA_INT, offset + 320, Math.toIntExact(materials.size() / GpuMaterialTable.STRIDE));
+            entry.set(JAVA_LONG, offset + 312, materials.handle());
+            entry.set(JAVA_INT, offset + 328, Math.toIntExact(materials.size() / GpuMaterialTable.STRIDE));
         } else {
-            entry.set(JAVA_LONG, offset + 304, 0L);
-            entry.set(JAVA_INT, offset + 320, 0);
+            entry.set(JAVA_LONG, offset + 312, 0L);
+            entry.set(JAVA_INT, offset + 328, 0);
         }
-        entry.set(JAVA_INT, offset + 312, source.atlases().lutWidth());
-        entry.set(JAVA_INT, offset + 316, source.atlases().lutHeight());
-        entry.set(JAVA_INT, offset + 324, source.terrainFlags());
-        entry.set(JAVA_INT, offset + 328, source.takeoverLevel());
-        entry.set(JAVA_INT, offset + 332, 0);
+        entry.set(JAVA_INT, offset + 320, source.atlases().lutWidth());
+        entry.set(JAVA_INT, offset + 324, source.atlases().lutHeight());
+        entry.set(JAVA_INT, offset + 332, source.terrainFlags());
+        entry.set(JAVA_INT, offset + 336, source.takeoverLevel());
+        entry.set(JAVA_INT, offset + 340, atlasSamplerFormat & 63);
+        entry.set(JAVA_INT, offset + 344, extendedColor ? 1 : 0);
+        entry.set(JAVA_INT, offset + 348, 0);
+        entry.set(JAVA_INT, offset + 352, atlasBaseMip);
+        entry.set(JAVA_INT, offset + 356, atlasMipCount);
+        entry.set(JAVA_FLOAT, offset + 360, atlasMaxLod);
+        entry.set(JAVA_INT, offset + 364, Math.max(1, atlasMaxAnisotropy));
         offset += corePayload;
 
         // Tag 2: ResourceTable
         entry.set(JAVA_INT, offset, 2);
         entry.set(JAVA_INT, offset + 4, Math.toIntExact(resPayload));
         offset += 8;
+        worldResourceOffset = startPos + offset;
         for (int i = 0; i < resources.size(); ++i) {
             var buffer = (NativeBuffer)resources.get(i);
             retain(buffer);
+            storage.worldResources.add(buffer);
             entry.set(JAVA_LONG, offset, SceneResources.id(buffer));
             entry.set(JAVA_LONG, offset + 8, buffer.handle());
             offset += 16;
@@ -528,6 +588,8 @@ public final class CommandTape implements AutoCloseable {
         entry.set(JAVA_INT, offset + 8, Math.toIntExact(removed.byteSize()));
         entry.set(JAVA_INT, offset + 12, 0);
         entry.asSlice(offset + 16, updates.byteSize()).copyFrom(updates);
+        worldVisibleOffset = startPos + offset + 16 + updates.byteSize();
+        worldVisibleBytes = Math.toIntExact(visible.byteSize());
         entry.asSlice(offset + 16 + updates.byteSize(), visible.byteSize()).copyFrom(visible);
         entry.asSlice(offset + 16 + updates.byteSize() + visible.byteSize(), removed.byteSize()).copyFrom(removed);
         if (deltaAligned > deltaPayload) {
@@ -540,10 +602,145 @@ public final class CommandTape implements AutoCloseable {
             entry.set(JAVA_INT, offset, 4);
             entry.set(JAVA_INT, offset + 4, Math.toIntExact(env.byteSize()));
             offset += 8;
+            worldEnvOffset = startPos + offset;
+            worldEnvBytes = Math.toIntExact(env.byteSize());
             entry.asSlice(offset, env.byteSize()).copyFrom(env);
+        } else {
+            worldEnvOffset = -1;
+            worldEnvBytes = 0;
         }
         managedWorld = true;
         managedLayers = 0;
+        Arrays.fill(managedPassGen, -1);
+        worldSceneOffset = startPos;
+    }
+
+    /**
+     * Prepares an open Phase.WORLD tape for a mid-world submit and returns a continuation
+     * snapshot so the following tape preserves the managed world scene and layer state.
+     */
+    WorldContinuation prepareMidWorldSubmit() {
+        checkRecording();
+        if (canvas != null) {
+            canvas.abort("mid-world submit");
+            canvas = null;
+        }
+        if (!managedWorld || worldSceneOffset < 0) {
+            return null;
+        }
+        var cmd = storage.commands.storage;
+        long epoch = cmd.get(JAVA_LONG, worldSceneOffset + 8);
+        int originalOptions = cmd.get(JAVA_INT, worldSceneOffset + 16);
+        long now = cmd.get(JAVA_LONG, worldSceneOffset + 24);
+        long fade = cmd.get(JAVA_LONG, worldSceneOffset + 32);
+        boolean translucentRecorded = recordedLayer(3);
+        if (!translucentRecorded && (originalOptions & 512) != 0) {
+            cmd.set(JAVA_INT, worldSceneOffset + 16, originalOptions & ~512);
+        }
+        int nextOptions = translucentRecorded ? (originalOptions & ~512) : originalOptions;
+        byte[] coreView = cmd.asSlice(worldCoreOffset, 368L).toArray(JAVA_BYTE);
+        byte[] env = worldEnvOffset >= 0 && worldEnvBytes > 0 ? cmd.asSlice(worldEnvOffset, worldEnvBytes).toArray(JAVA_BYTE) : null;
+        byte[] visibleIds = worldVisibleBytes > 0 ? cmd.asSlice(worldVisibleOffset, worldVisibleBytes).toArray(JAVA_BYTE) : new byte[0];
+        int resCount = storage.worldResources.size();
+        long[] resourceIds = new long[resCount];
+        NativeBuffer[] resources = new NativeBuffer[resCount];
+        for (int i = 0; i < resCount; ++i) {
+            resourceIds[i] = cmd.get(JAVA_LONG, worldResourceOffset + i * 16L);
+            resources[i] = storage.worldResources.get(i);
+        }
+        NativeTexture[] textures = new NativeTexture[storage.worldTextures.size()];
+        for (int i = 0; i < textures.length; ++i) {
+            textures[i] = storage.worldTextures.get(i);
+        }
+        return new WorldContinuation(epoch, nextOptions, now, fade, coreView, env, visibleIds, resourceIds, resources, textures, worldMaterials, managedLayers);
+    }
+
+    /**
+     * Re-establishes the active world context on a new tape after a mid-world submit.
+     * Prior removals and upserts have already been applied to native VisibleScene.
+     */
+    void continueWorld(WorldContinuation state) {
+        checkRecording();
+        storage.worldResources.clear();
+        storage.worldTextures.clear();
+        worldMaterials = state.materials;
+        for (var texture : state.textures) {
+            retain(texture);
+            storage.worldTextures.add(texture);
+        }
+        if (state.materials != null) {
+            retain(state.materials);
+        }
+        boolean hasEnv = state.environment != null && state.environment.length > 0;
+        long corePayload = 368L;
+        long resPayload = state.resources.length * 16L;
+        long deltaPayload = 16L + state.visibleIds.length;
+        long deltaAligned = (deltaPayload + 7L) & ~7L;
+        long envChunk = hasEnv ? (8L + ((state.environment.length + 7L) & ~7L)) : 0L;
+        int chunkCount = hasEnv ? 4 : 3;
+        int size = Math.toIntExact(40L + 8L + corePayload + 8L + resPayload + 8L + deltaAligned + envChunk);
+        long startPos = storage.commands.position();
+        var entry = storage.commands.append(size);
+        entry.set(JAVA_INT, 0, 26);
+        entry.set(JAVA_INT, 4, size);
+        entry.set(JAVA_LONG, 8, state.epoch);
+        entry.set(JAVA_INT, 16, state.options);
+        entry.set(JAVA_INT, 20, chunkCount);
+        entry.set(JAVA_LONG, 24, state.now);
+        entry.set(JAVA_LONG, 32, state.fade);
+
+        long offset = 40;
+        entry.set(JAVA_INT, offset, 1);
+        entry.set(JAVA_INT, offset + 4, Math.toIntExact(corePayload));
+        offset += 8;
+        worldCoreOffset = startPos + offset;
+        MemorySegment.copy(state.coreView, 0, entry, JAVA_BYTE, offset, state.coreView.length);
+        offset += corePayload;
+
+        entry.set(JAVA_INT, offset, 2);
+        entry.set(JAVA_INT, offset + 4, Math.toIntExact(resPayload));
+        offset += 8;
+        worldResourceOffset = startPos + offset;
+        for (int i = 0; i < state.resources.length; ++i) {
+            var buffer = state.resources[i];
+            retain(buffer);
+            storage.worldResources.add(buffer);
+            entry.set(JAVA_LONG, offset, state.resourceIds[i]);
+            entry.set(JAVA_LONG, offset + 8, buffer.handle());
+            offset += 16;
+        }
+
+        entry.set(JAVA_INT, offset, 3);
+        entry.set(JAVA_INT, offset + 4, Math.toIntExact(deltaPayload));
+        offset += 8;
+        entry.set(JAVA_INT, offset, 0);
+        entry.set(JAVA_INT, offset + 4, state.visibleIds.length);
+        entry.set(JAVA_INT, offset + 8, 0);
+        entry.set(JAVA_INT, offset + 12, 0);
+        worldVisibleOffset = startPos + offset + 16;
+        worldVisibleBytes = state.visibleIds.length;
+        if (state.visibleIds.length > 0) {
+            MemorySegment.copy(state.visibleIds, 0, entry, JAVA_BYTE, offset + 16, state.visibleIds.length);
+        }
+        if (deltaAligned > deltaPayload) {
+            entry.asSlice(offset + deltaPayload, deltaAligned - deltaPayload).fill((byte)0);
+        }
+        offset += deltaAligned;
+
+        if (hasEnv) {
+            entry.set(JAVA_INT, offset, 4);
+            entry.set(JAVA_INT, offset + 4, state.environment.length);
+            offset += 8;
+            worldEnvOffset = startPos + offset;
+            worldEnvBytes = state.environment.length;
+            MemorySegment.copy(state.environment, 0, entry, JAVA_BYTE, offset, state.environment.length);
+        } else {
+            worldEnvOffset = -1;
+            worldEnvBytes = 0;
+        }
+        managedWorld = true;
+        managedLayers = state.managedLayers;
+        Arrays.fill(managedPassGen, -1);
         worldSceneOffset = startPos;
     }
 
@@ -553,9 +750,36 @@ public final class CommandTape implements AutoCloseable {
         return managedWorld && !tiled && (managedLayers & (1 << layer)) != 0;
     }
 
+    boolean recordedLayerDraw(int layer, int passGen, int x, int y, int width, int height) {
+        if (!managedWorld || tiled || layer <= 0 || layer > 3 || (managedLayers & (1 << layer)) == 0) {
+            return false;
+        }
+        int base = layer * 4;
+        return managedPassGen[layer] == passGen
+            && managedScissor[base] == x
+            && managedScissor[base + 1] == y
+            && managedScissor[base + 2] == width
+            && managedScissor[base + 3] == height;
+    }
+
     void recordedTerrain(int layer) {
         if (managedWorld && !tiled) {
             managedLayers |= 1 << layer;
+            WorldScene.terrainLayer(layer);
+        }
+    }
+
+    void recordedTerrain(int layer, int passGen, int x, int y, int width, int height) {
+        if (managedWorld && !tiled) {
+            managedLayers |= 1 << layer;
+            if (layer > 0 && layer <= 3) {
+                managedPassGen[layer] = passGen;
+                int base = layer * 4;
+                managedScissor[base] = x;
+                managedScissor[base + 1] = y;
+                managedScissor[base + 2] = width;
+                managedScissor[base + 3] = height;
+            }
             WorldScene.terrainLayer(layer);
         }
     }
@@ -582,6 +806,13 @@ public final class CommandTape implements AutoCloseable {
             }
             managedWorld = false;
             worldSceneOffset = -1;
+            worldCoreOffset = -1;
+            worldResourceOffset = -1;
+            worldVisibleOffset = -1;
+            worldVisibleBytes = 0;
+            worldEnvOffset = -1;
+            worldEnvBytes = 0;
+            worldMaterials = null;
         }
         entry.set(JAVA_INT, 12, 0);
     }
@@ -743,7 +974,7 @@ public final class CommandTape implements AutoCloseable {
         return offset;
     }
 
-    MemorySegment beginDraw(LucioraPipeline pipeline, boolean instanced, int kind, int count, int instances, int first, int firstInstance, int baseVertex, int x, int y, int width, int height, int bindings, byte[] push, int pushLength, GpuBufferSlice indirect) {
+    MemorySegment beginDraw(LucioraPipeline pipeline, boolean instanced, int managedLayer, int kind, int count, int instances, int first, int firstInstance, int baseVertex, int x, int y, int width, int height, int bindings, byte[] push, int pushLength, GpuBufferSlice indirect) {
         checkRecording();
         if (!rasterOpen || pipeline.owner != renderer || pipeline.isClosed())
             throw new IllegalStateException("Invalid draw pipeline");
@@ -752,7 +983,7 @@ public final class CommandTape implements AutoCloseable {
         long capOffset = -1;
         if (WorldScene.MANAGED) {
             long markStart = storage.commands.position();
-            int layer = pipeline.managedLayer(kind);
+            int layer = managedLayer;
             int semanticKind = layer != 0 ? 4 : instanced ? ("entity".equals(pipeline.instancedMode) ? 1 : 2) : WorldScene.externalTerrain(kind) ? 3 : 0;
             var mark = storage.commands.append(64);
             mark.set(JAVA_INT, 0, 27);
@@ -780,7 +1011,7 @@ public final class CommandTape implements AutoCloseable {
             storage.zeroBase.add(pipeline, indirect, storage.commands.position());
         }
         if (canvas != null)
-            canvas.draw(pipeline, storage.commands.position(), capOffset, instanced, pipeline.managedLayer(kind) != 0);
+            canvas.draw(pipeline, storage.commands.position(), capOffset, instanced, managedLayer != 0);
         var entry = storage.commands.append(size);
         retain(pipeline);
         entry.set(JAVA_INT, 0, 14);

@@ -77,6 +77,23 @@ bool Require(bool cond, const char* label) {
     return false;
 }
 
+bool SpirvHasDiscard(std::span<const std::byte> bytes) noexcept {
+    if (bytes.size() < 20u || (bytes.size() % 4u) != 0u) return false;
+    const size_t wordCount = bytes.size() / 4u;
+    size_t idx = 5u;
+    while (idx < wordCount) {
+        uint32_t header = 0u;
+        std::memcpy(&header, bytes.data() + idx * 4u, 4u);
+        const uint32_t op = header & 0xFFFFu;
+        const uint32_t len = header >> 16u;
+        if (len == 0u || idx + len > wordCount) return false;
+        // SPIR-V OpKill (252), OpTerminateInvocation (4416), OpDemoteToHelperInvocation (5380)
+        if (op == 252u || op == 4416u || op == 5380u) return true;
+        idx += len;
+    }
+    return false;
+}
+
 comp::LuisaTargetConfig MakeD3D12Target() noexcept {
     comp::LuisaTargetConfig cfg{};
     cfg.D3D12 = true;
@@ -225,7 +242,12 @@ bool TestAllBuiltinShaders() {
         {sh::TitanAdaptExposureShaderDesc().Id, sh::TitanAdaptExposureShaderDesc().Compile, 0u},
         {sh::TitanBloomDownsampleShaderDesc().Id, sh::TitanBloomDownsampleShaderDesc().Compile, 0u},
     }};
-    const std::array<Entry, 10> extraPostShaders{{
+    const std::array<Entry, 15> extraPostShaders{{
+        {sh::TerrainCutoutDepthShaderDesc().Id, sh::TerrainCutoutDepthShaderDesc().Compile, 0u},
+        {sh::TerrainSlimCutoutDepthShaderDesc().Id, sh::TerrainSlimCutoutDepthShaderDesc().Compile, 0u},
+        {sh::TerrainBindlessCutoutDepthShaderDesc().Id, sh::TerrainBindlessCutoutDepthShaderDesc().Compile, 0u},
+        {sh::TerrainSlimBindlessCutoutDepthShaderDesc().Id, sh::TerrainSlimBindlessCutoutDepthShaderDesc().Compile, 0u},
+        {sh::TitanCutoutDepthShaderDesc().Id, sh::TitanCutoutDepthShaderDesc().Compile, 0u},
         {sh::TitanRigidGBufferShaderDesc(false, true).Id, sh::TitanRigidGBufferShaderDesc(false, true).Compile, 5u},
         {sh::TitanRigidGBufferShaderDesc(true, true).Id, sh::TitanRigidGBufferShaderDesc(true, true).Compile, 5u},
         {sh::TitanResolve0AShaderDesc().Id, sh::TitanResolve0AShaderDesc().Compile, 0u},
@@ -279,6 +301,29 @@ bool TestAllBuiltinShaders() {
                 shader.Id == sh::TerrainSlimBindlessDepthShaderDesc().Id) {
                 if (!Require(artifact.Params[0].ByteSize == 160u && artifact.TrailerOffsetBytes == 160u,
                              "depth shader uses 160B TerrainVertexParameters")) {
+                    return false;
+                }
+                if (!target.D3D12 && !Require(!SpirvHasDiscard(artifact.SecondaryCode),
+                                              "solid depth shader has no alpha discard")) {
+                    return false;
+                }
+            } else if (shader.Id.find("cutout_depth") != std::string_view::npos) {
+                if (!Require(artifact.Params.size() == 4u &&
+                                 artifact.Params[3].Kind == comp::LuisaParamKind::Image2D,
+                             "cutout depth shader binds block atlas image")) {
+                    return false;
+                }
+                if ((shader.Id.starts_with("luciora:terrain/packed") || shader.Id.starts_with("luciora:terrain/slim")) &&
+                    !Require(artifact.Params[0].GlobalByteOffset == 0u &&
+                                 artifact.Params[0].ByteSize == 160u &&
+                                 artifact.Params[2].GlobalByteOffset == 160u &&
+                                 artifact.Params[2].ByteSize == 56u &&
+                                 artifact.TrailerOffsetBytes == 216u,
+                             "terrain cutout depth splits 160B VS + 56B PS = 216B globals")) {
+                    return false;
+                }
+                if (!target.D3D12 && !Require(SpirvHasDiscard(artifact.SecondaryCode),
+                                              "cutout depth shader emits SPIR-V alpha discard")) {
                     return false;
                 }
             } else if (shader.Id.starts_with("luciora:terrain/packed") || shader.Id.starts_with("luciora:terrain/slim")) {

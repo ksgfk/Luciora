@@ -62,6 +62,28 @@ public record SceneTelemetry(long frame, long epoch, long accepted, long errors,
     private static volatile SceneTelemetry current;
     private static Consumer<Geometry> observer;
     private static FrameObserver frames;
+    private static volatile TerrainObserver terrainObserver;
+
+    /** Coordinate-keyed terrain stage observer for verification (zero overhead when null). */
+    public interface TerrainObserver {
+        void extractedTerrain(long[] resident, int[] residentLayerMasks, int residentCount,
+                              long[] visible, int[] visibleLayerMasks, int visibleCount,
+                              int invalidVisibleIds);
+
+        void managedMask(int mask, boolean tracksUnmanaged);
+
+        void renderedTerrainLayer(int layerOrdinal);
+
+        void renderedUnmanagedLayer(int layerOrdinal, int sectionDraws);
+    }
+
+    public static void observeTerrain(TerrainObserver listener) {
+        terrainObserver = listener;
+    }
+
+    public static TerrainObserver terrainObserver() {
+        return terrainObserver;
+    }
 
     /** Synchronous render-thread boundaries, available with or without a native receiver. */
     public interface FrameObserver {

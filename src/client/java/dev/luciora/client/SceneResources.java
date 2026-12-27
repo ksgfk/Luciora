@@ -136,9 +136,19 @@ public final class SceneResources {
         if (tracked.luciora$seenFrame() != frame) {
             tracked.luciora$seenFrame(frame);
             heaps++;
-            if (WorldScene.MANAGED) {
+            if (WorldScene.MANAGED && !TERRAIN_BUFFERS.contains(buffer)) {
                 TERRAIN_BUFFERS.add(buffer);
             }
+        }
+    }
+
+    /**
+     * Exposes an offscreen resident L3 terrain page in the native ResourceTable without
+     * altering the main-view visible heap count tracked against SceneSink.
+     */
+    public static void residentBuffer(GpuBuffer buffer) {
+        if (WorldScene.MANAGED && buffer != null && !TERRAIN_BUFFERS.contains(buffer)) {
+            TERRAIN_BUFFERS.add(buffer);
         }
     }
 

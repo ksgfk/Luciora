@@ -176,6 +176,13 @@ final class CanvasPolicy {
         WorldScene.canvas(reason, matched);
     }
 
+    void abort(String abortReason) {
+        if (reason == null) {
+            reason = abortReason;
+        }
+        WorldScene.canvas(reason, matched);
+    }
+
     void applyPatches(MemorySegment commands) {
         if (redirects != null) {
             for (int i = 0; i < redirects.size(); i++) {

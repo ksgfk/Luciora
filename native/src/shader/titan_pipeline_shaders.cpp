@@ -58,6 +58,13 @@ struct TitanVisCutoutVarying {
     LUISA_RASTER_VARYING_INTERPOLATION(FLAT, CENTER_PERSPECTIVE, CENTER_PERSPECTIVE)
 };
 
+struct TitanCutoutDepthVarying {
+    luisa::float4 Position;
+    luisa::float2 Uv;
+    float Alpha;
+    LUISA_RASTER_VARYING_INTERPOLATION(CENTER_PERSPECTIVE, CENTER_PERSPECTIVE)
+};
+
 struct TitanRigidVertexIn {
     luisa::float3 LocalPos;
     luisa::float4 LocalNormal;
@@ -133,6 +140,7 @@ LUISA_STRUCT(luciora::shaders::TitanDepthVertexIn,
              Origin, Offsets, VertexId){};
 LUISA_STRUCT(luciora::shaders::TitanVisSolidVarying, Position, PackedVis){};
 LUISA_STRUCT(luciora::shaders::TitanVisCutoutVarying, Position, PackedVis, Uv, Alpha){};
+LUISA_STRUCT(luciora::shaders::TitanCutoutDepthVarying, Position, Uv, Alpha){};
 LUISA_STRUCT(luciora::shaders::TitanRigidVertexIn, LocalPos, LocalNormal, LocalUv, InstanceId){};
 LUISA_STRUCT(luciora::shaders::TitanRigidVarying,
              Position, WorldRelPos, PrevWorldRelPos, WorldNormal, Uv, Color,
@@ -970,6 +978,65 @@ bool CompileTitanDepth(const compiler::LuisaTargetConfig& target, compiler::Luis
     return compiler::CompileLuisaRasterKernel<TitanDepthSignature>(target, vs, ps, out, error);
 }
 
+bool CompileTitanCutoutDepth(const compiler::LuisaTargetConfig& target, uint32_t filterMode, compiler::LuisaCompiledArtifact& out, std::string& error) {
+    const SamplerFilter filter = ResolveAtlasFilter(filterMode, target.SamplerAnisotropy);
+    RasterStageKernel<TitanCutoutDepthVarying(TitanDepthVertexIn, TitanVisBufferParams, BindlessArray)> vs =
+        [d3d = target.D3D12](const Var<TitanDepthVertexIn>& in,
+                             const Var<TitanVisBufferParams>& params,
+                             BindlessVar heap) {
+            auto loadMat4 = MakeLoadMat4Callable();
+            $uint quadInCluster = in.VertexId >> 2u;
+            $uint corner = in.VertexId & 3u;
+            $uint hotBase = in.Offsets.x + quadInCluster * 2u;
+            $uint4 h0 = heap.buffer<uint4>(in.Offsets.w).read(hotBase);
+            $uint4 h1 = heap.buffer<uint4>(in.Offsets.w).read(hotBase + 1u);
+            $uint2 cornerWord = select(
+                select(h1.zw(), h1.xy(), corner == 2u),
+                select(h0.zw(), h0.xy(), corner == 0u),
+                corner < 2u);
+            $uint dictIdx = (h0.y >> 16u) | (h0.w & 0xFFFF0000u);
+            $float baseA = UnpackByteF((h1.y >> 16u) | (h1.w & 0xFFFF0000u), 3u);
+            $uint dictBase = in.Offsets.z + dictIdx * 3u;
+            $uint4 uvWord = heap.buffer<uint4>(in.Offsets.w).read(dictBase + (corner >> 1u));
+            $uint2 uvBits = select(uvWord.zw(), uvWord.xy(), (corner & 1u) == 0u);
+            $uint4 tintWord = heap.buffer<uint4>(in.Offsets.w).read(dictBase + 2u);
+            $uint packedTint = select(
+                select(tintWord.w, tintWord.z, corner == 2u),
+                select(tintWord.y, tintWord.x, corner == 0u),
+                corner < 2u);
+            $float tintA = UnpackByteF(packedTint, 3u);
+
+            $float3 localPos = UnpackTitanLocalPos(cornerWord);
+            $float3 relPos = make_float3(
+                localPos.x + cast<float>(in.Origin.x - params.Camera[0]) - params.Fraction[0],
+                localPos.y + cast<float>(in.Origin.y - params.Camera[1]) - params.Fraction[1],
+                localPos.z + cast<float>(in.Origin.z - params.Camera[2]) - params.Fraction[2]);
+            $float4 clip = loadMat4(params.Projection) * (loadMat4(params.Rotation) * make_float4(relPos, 1.f));
+            if (d3d) clip.y = -clip.y;
+            Var<TitanCutoutDepthVarying> outV;
+            outV.Position = clip;
+            outV.Uv = make_float2(as<float>(uvBits.x), as<float>(uvBits.y));
+            outV.Alpha = select(1.f, baseA * tintA, params.ExtendedColor != 0u);
+            return outV;
+        };
+    RasterStageKernel<void(TitanCutoutDepthVarying, TitanVisCutoutPixelParams, Image<float>)> ps =
+        [filter](const Var<TitanCutoutDepthVarying>& in, const Var<TitanVisCutoutPixelParams>& params, ImageVar<float> atlas) {
+            $float2 dx = ddx(in.Uv);
+            $float2 dy = ddy(in.Uv);
+            $float2 pixel = make_float2(params.PixelSize[0], params.PixelSize[1]);
+            $float alpha = SampleTerrainAtlasRgss(atlas, in.Uv, dx, dy, pixel, params.UseRgss, filter).w * in.Alpha;
+            $if(alpha < params.Cutoff) {
+                raster_discard();
+            };
+        };
+    return compiler::CompileLuisaRasterKernel<TitanCutoutDepthSignature>(target, vs, ps, out, error);
+}
+
+template <uint32_t FilterMode>
+bool CompileTitanCutoutDepthVariant(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
+    return CompileTitanCutoutDepth(target, FilterMode, out, error);
+}
+
 template <bool Cutout, bool Hdr, uint32_t FilterMode>
 bool CompileTitanClusterForwardVariant(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     return CompileTitanClusterForward(target, Cutout, Hdr, FilterMode, out, error);
@@ -1082,6 +1149,15 @@ compiler::LuisaRasterShaderDesc<TitanHdrForwardSignature> TitanHdrForwardShaderD
 
 compiler::LuisaRasterShaderDesc<TitanDepthSignature> TitanDepthShaderDesc() noexcept {
     return {"luciora:titan/depth", &CompileTitanDepth};
+}
+
+compiler::LuisaRasterShaderDesc<TitanCutoutDepthSignature> TitanCutoutDepthShaderDesc(uint32_t filterMode) noexcept {
+    switch (filterMode) {
+        case 0u: return {"luciora:titan/cutout_depth/point", &CompileTitanCutoutDepthVariant<0u>};
+        case 1u: return {"luciora:titan/cutout_depth/linear_point", &CompileTitanCutoutDepthVariant<1u>};
+        case 2u: return {"luciora:titan/cutout_depth/linear_linear", &CompileTitanCutoutDepthVariant<2u>};
+        default: return {"luciora:titan/cutout_depth/aniso", &CompileTitanCutoutDepthVariant<3u>};
+    }
 }
 
 }  // namespace luciora::shaders

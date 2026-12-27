@@ -3,6 +3,7 @@ package dev.luciora.harness.mixin;
 import dev.luciora.harness.DrawAudit;
 import dev.luciora.harness.HarnessMode;
 import dev.luciora.harness.ProbeStats;
+import dev.luciora.harness.TerrainRegressionProbe;
 import dev.luciora.harness.TranslucencyProbe;
 import net.minecraft.client.renderer.GameRenderer;
 import org.spongepowered.asm.mixin.Mixin;
@@ -21,6 +22,9 @@ abstract class FrameAuditMixin {
 
     @Inject(method = "renderLevel", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Z)V"))
     private void lucioraHarness$begin(CallbackInfo ci) {
+        if (Boolean.getBoolean("luciora.harness.terrainRegression")) {
+            TerrainRegressionProbe.beforeRenderLevel(((GameRenderer) (Object) this).gameRenderState().levelRenderState);
+        }
         if (Boolean.getBoolean("luciora.harness.exclusive") && HarnessMode.NATIVE) {
             ProbeStats.begin();
         }
@@ -33,7 +37,7 @@ abstract class FrameAuditMixin {
 
     @Inject(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GameRenderer;renderLevel()V", shift = At.Shift.AFTER), require = 1)
     private void lucioraHarness$verify(CallbackInfo ci) {
-        if (Boolean.getBoolean("luciora.harness.scene") && HarnessMode.NATIVE) {
+        if ((Boolean.getBoolean("luciora.harness.scene") || Boolean.getBoolean("luciora.harness.terrainRegression")) && HarnessMode.NATIVE) {
             ProbeStats.verify();
         }
     }

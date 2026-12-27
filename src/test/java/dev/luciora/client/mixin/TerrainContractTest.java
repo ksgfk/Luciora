@@ -3,7 +3,9 @@ package dev.luciora.client.mixin;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.Opcodes;
@@ -62,5 +64,16 @@ class TerrainContractTest {
         var rejected = new ArrayList<String>();
         TerrainContract.verifyBuilder(new ClassNode(), builder, false, rejected::add);
         assertTrue(rejected.getFirst().contains("untracked face writer"));
+    }
+
+    @Test
+    void dispatchWatchListIncludesDrawIndirectAndDrawSeparate() throws Exception {
+        Field dispatchField = TerrainPlugin.class.getDeclaredField("DISPATCH");
+        dispatchField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Set<String> dispatch = (Set<String>) dispatchField.get(null);
+        assertTrue(dispatch.contains("ChunkSectionsToRender"));
+        assertTrue(dispatch.contains("ChunkSectionsToRender$DrawIndirect"));
+        assertTrue(dispatch.contains("ChunkSectionsToRender$DrawSeparate"));
     }
 }

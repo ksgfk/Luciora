@@ -25,25 +25,47 @@ uint32_t PhysicalOrder(const luciora_terrain_layer_desc& layer) noexcept {
     }
     return order;
 }
-bool Valid(const luciora_terrain_layer_desc& layer) noexcept {
-    const bool packed = layer.format == LUCIORA_TERRAIN_VANILLA_PACKED;
-    const bool slim = layer.format == LUCIORA_TERRAIN_VANILLA_SLIM;
-    const bool titan = layer.format == LUCIORA_TERRAIN_TITAN_CLUSTER_SOA;
-    if (layer.struct_size != sizeof(layer) || !layer.heap_resource_id || layer.layer >= LUCIORA_LAYER_COUNT ||
-        !layer.face_count || layer.face_count > kMaxOffset / 6 || (!packed && !slim && !titan) || layer.reserved) return false;
-    uint32_t cursor{};
-    for (const auto& range : layer.buckets) {
-        if (!range.quad_count) continue;
-        if (range.start_quad != cursor || range.quad_count > layer.face_count - cursor) return false;
-        cursor += range.quad_count;
+bool ValidBounds(const float (&lo)[3], const float (&hi)[3]) noexcept {
+    for (unsigned i = 0; i < 3; ++i) {
+        if (!std::isfinite(lo[i]) || !std::isfinite(hi[i]) || lo[i] > hi[i]) return false;
     }
-    const bool sizeOk =
-        packed ? (layer.byte_size >= uint64_t(layer.face_count) * 32)
-               : slim ? (layer.byte_size == uint64_t(layer.face_count) * 80 && layer.baked_texel_offset == 0)
-                      : (layer.baked_texel_offset == layer.face_texel_offset + layer.face_count * 3u &&
-                         ValidTitanLayerSize(layer));
-    return cursor == layer.face_count && layer.byte_offset % 16 == 0 && layer.face_texel_offset == layer.byte_offset / 16 &&
-           sizeOk;
+    return true;
+}
+
+bool ValidSection(const luciora_terrain_section_desc& section, const TerrainResourceValidator* resources) noexcept {
+    if (!section.section_id || section.section_id > kMaxId || section.struct_size != sizeof(section) ||
+        !section.layer_count || section.layer_count > LUCIORA_LAYER_COUNT ||
+        !ValidBounds(section.min_xyz, section.max_xyz)) {
+        return false;
+    }
+    uint32_t usedLayers = 0u;
+    for (uint32_t i = 0; i < section.layer_count; ++i) {
+        const auto& layer = section.layers[i];
+        if (!ValidTerrainLayerDesc(layer) || (usedLayers & (1u << layer.layer)) != 0u) return false;
+        usedLayers |= 1u << layer.layer;
+        if (resources && resources->CheckSlice) {
+            if (!resources->CheckSlice(resources->UserData, layer.heap_resource_id, layer.byte_offset, layer.byte_size, false)) {
+                return false;
+            }
+            if (layer.index_resource_id &&
+                !resources->CheckSlice(resources->UserData, layer.index_resource_id, layer.index_byte_offset, layer.index_byte_size, true)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool LiveSectionResources(const luciora_terrain_section_desc& section, const TerrainResourceValidator* resources) noexcept {
+    if (!resources || !resources->CheckLive) return true;
+    for (uint32_t i = 0; i < section.layer_count; ++i) {
+        const auto& layer = section.layers[i];
+        if (!resources->CheckLive(resources->UserData, layer.heap_resource_id, false)) return false;
+        if (layer.index_resource_id && !resources->CheckLive(resources->UserData, layer.index_resource_id, true)) {
+            return false;
+        }
+    }
+    return true;
 }
 }  // namespace
 
@@ -119,35 +141,67 @@ uint32_t VisibleScene::Mask(const luciora_terrain_section_desc& section, const l
 }
 
 bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, std::span<const uint32_t> removed,
-                         std::span<const luciora_terrain_section_desc> updates, std::span<const uint32_t> visible) {
-    if (!epoch || view.struct_size != sizeof(view) || visible.size() > kMaxId || updates.size() > kMaxId) return false;
-    _visible.clear();
-    if (epoch != _epoch) {
+                         std::span<const luciora_terrain_section_desc> updates, std::span<const uint32_t> visible,
+                         const TerrainResourceValidator* resources) {
+    if (!epoch || view.struct_size != sizeof(view) || removed.size() > kMaxId || updates.size() > kMaxId ||
+        visible.size() > kMaxId) {
+        return false;
+    }
+    const bool sameEpoch = epoch == _epoch;
+    size_t maxId = (sameEpoch && !_sections.empty()) ? (_sections.size() - 1u) : 0u;
+    for (const auto id : removed) {
+        if (!sameEpoch || !id || id >= _sections.size() || !_sections[id].Desc.layer_count) return false;
+    }
+    for (const auto& section : updates) {
+        if (!ValidSection(section, resources)) return false;
+        maxId = std::max(maxId, size_t(section.section_id));
+    }
+    const size_t stampSize = maxId + 1u;
+    if (_removeStamp.size() < stampSize) {
+        _removeStamp.resize(stampSize, 0u);
+        _upsertStamp.resize(stampSize, 0u);
+        _visibleStamp.resize(stampSize, 0u);
+    }
+    const uint64_t visit = ++_visit;
+    for (const auto id : removed) {
+        if (_removeStamp[id] == visit) return false;
+        _removeStamp[id] = visit;
+    }
+    for (const auto& section : updates) {
+        if (_upsertStamp[section.section_id] == visit) return false;
+        _upsertStamp[section.section_id] = visit;
+    }
+    for (const auto id : visible) {
+        if (!id || id > maxId || _visibleStamp[id] == visit) return false;
+        _visibleStamp[id] = visit;
+        if (_upsertStamp[id] == visit) continue;
+        if (!sameEpoch || id >= _sections.size() || !_sections[id].Desc.layer_count || _removeStamp[id] == visit) {
+            return false;
+        }
+        if (!LiveSectionResources(_sections[id].Desc, resources)) return false;
+    }
+
+    // All inputs are validated; commit atomically without risking partial state.
+    if (!sameEpoch) {
         _epoch = epoch;
         _sections.clear();
     }
-    for (auto id : removed) {
-        if (!id || id > kMaxId) return false;
-        if (id < _sections.size()) _sections[id].Desc.layer_count = 0;
+    if (_sections.size() <= maxId) {
+        _sections.resize(maxId + 1u);
     }
-    size_t count = _sections.size();
-    for (const auto& section : updates) {
-        if (!section.section_id || section.section_id > kMaxId || section.struct_size != sizeof(section) ||
-            !section.layer_count || section.layer_count > LUCIORA_LAYER_COUNT) return false;
-        count = std::max(count, size_t(section.section_id) + 1);
+    for (const auto id : removed) {
+        _sections[id].Desc.layer_count = 0;
     }
-    _sections.resize(count);
     for (const auto& section : updates) {
         auto& resident = _sections[section.section_id];
         for (uint32_t i = 0; i < section.layer_count; ++i) {
-            if (!Valid(section.layers[i])) return false;
             resident.Orders[i] = PhysicalOrder(section.layers[i]);
         }
         resident.Desc = section;
     }
+    _visible.clear();
     _visible.reserve(visible.size() * LUCIORA_LAYER_COUNT);
     for (const auto id : visible) {
-        if (!id || id >= count || !_sections[id].Desc.layer_count) return false;
         const auto& section = _sections[id].Desc;
         const uint32_t mask = Mask(section, view);
         for (uint32_t i = 0; i < section.layer_count; ++i) {
@@ -160,6 +214,24 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
 }
 
 std::span<const VisibleLayer> VisibleScene::Layers() const noexcept { return _visible; }
+
+void VisibleScene::CollectResident(const luciora_world_view_desc& view, luciora_terrain_layer layer,
+                                   std::pmr::vector<VisibleLayer>& output) const {
+    output.clear();
+    const auto frustum = Frustum::From(view);
+    for (size_t id = 1; id < _sections.size(); ++id) {
+        const auto& resident = _sections[id];
+        if (!resident.Desc.layer_count || !frustum.Intersects(resident.Desc, view)) continue;
+        const uint32_t mask = Mask(resident.Desc, view);
+        for (uint32_t i = 0; i < resident.Desc.layer_count; ++i) {
+            const auto& desc = resident.Desc.layers[i];
+            if (desc.layer != layer) continue;
+            const bool directional = desc.layer != LUCIORA_TRANSLUCENT;
+            output.push_back({&resident.Desc, &desc, directional ? mask : 127u, resident.Orders[i]});
+            break;
+        }
+    }
+}
 
 size_t VisibleScene::Emit(const VisibleLayer& item, uint32_t firstInstance, std::span<TerrainArgument, LUCIORA_BUCKET_COUNT> output) noexcept {
     const auto& layer = *item.Layer;

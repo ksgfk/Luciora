@@ -6,8 +6,14 @@ CanvasMode LdrWorldPipeline::Mode() const noexcept {
 }
 
 bool LdrWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) {
-    for (auto* layer : frame.Terrain) {
-        if (layer && !frame.Scene->SetupGraph(graph.Graph, *layer)) return false;
+    for (const auto& node : frame.Nodes) {
+        if (node.Terrain && !frame.Scene->SetupGraph(graph.Graph, graph.Imports, *node.Terrain)) return false;
+    }
+    for (uint32_t layer = 0u; layer < LUCIORA_LAYER_COUNT; ++layer) {
+        if ((frame.SynthesizedTerrainMask & (1u << layer)) != 0u && frame.Terrain[layer] &&
+            !frame.Scene->SetupGraph(graph.Graph, graph.Imports, *frame.Terrain[layer])) {
+            return false;
+        }
     }
     return !frame.HasClaimableCanvas() && graph.Emit(frame.Begin, frame.End);
 }

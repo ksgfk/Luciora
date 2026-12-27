@@ -262,32 +262,13 @@ bool SceneSink::ResourceCache::VisitBuffer(luciora_resource_id id, luciora_scene
 }
 
 bool SceneSink::DecodeLayer(ResourceCache& resources, const luciora_terrain_layer_desc& layer, ResidentSection& result) const noexcept {
-    const uint64_t faces = layer.face_count;
-    const uint64_t indices = layer.index_count;
+    if (!ValidTerrainLayerDesc(layer)) return false;
     const luciora_buffer_slice vertex{layer.heap_resource_id, layer.byte_offset, layer.byte_size};
-    const uint64_t headers = faces * 32;
-    const bool packed = layer.format == LUCIORA_TERRAIN_VANILLA_PACKED;
-    const bool slim = layer.format == LUCIORA_TERRAIN_VANILLA_SLIM;
-    const bool titan = layer.format == LUCIORA_TERRAIN_TITAN_CLUSTER_SOA;
-    const bool validLayout =
-        (packed && layer.byte_size > headers && (layer.byte_size - headers) % 128 == 0 &&
-         (layer.byte_size - headers) / 128 <= faces && layer.baked_texel_offset == (layer.byte_offset + headers) / 16) ||
-        (slim && layer.byte_size == faces * 80 && layer.baked_texel_offset == 0) ||
-        (titan &&
-         layer.baked_texel_offset == (layer.byte_offset + faces * (kTitanHotQuadBytes + kTitanColdQuadBytes)) / 16 &&
-         ValidTitanLayerSize(layer));
-    if (!faces || layer.reserved || !resources.Slice(vertex) || !validLayout ||
-        layer.byte_offset % 16 || layer.face_texel_offset != layer.byte_offset / 16) return false;
-
+    if (!resources.Slice(vertex)) return false;
     const luciora_buffer_slice index{layer.index_resource_id, layer.index_byte_offset, layer.index_byte_size};
+    if (!Empty(index) && !resources.Slice(index)) return false;
+
     const bool translucent = layer.layer == LUCIORA_TRANSLUCENT;
-    if (indices != faces * 6) return false;
-    if (!Empty(index)) {
-        if (!translucent || !indices || indices % 6 || (index.byte_size != indices * 2 && index.byte_size != indices * 4) ||
-            index.byte_offset % (index.byte_size / indices) || !resources.Slice(index)) return false;
-    } else if (translucent) {
-        return false;
-    }
     // Only the translucent layer can have an index slice. The three layers have
     // at most one vertex resource each.
     const auto add = [&](luciora_resource_id id) {
@@ -298,17 +279,13 @@ bool SceneSink::DecodeLayer(ResourceCache& resources, const luciora_terrain_laye
     };
     add(vertex.resource_id);
     if (index.resource_id) add(index.resource_id);
-    result.Faces += faces;
+    result.Faces += layer.face_count;
     if (layer.layer == LUCIORA_SOLID) result.SolidFaces = layer.face_count;
     if (translucent) result.HasTranslucent = true;
-    uint64_t cursor = 0;
-    for (unsigned i = 0; i < LUCIORA_BUCKET_COUNT; ++i) {
-        const auto& range = layer.buckets[i];
-        if (range.start_quad != cursor || (translucent && i != 6 && range.quad_count)) return false;
-        if (i < 6) result.Buckets[i] += range.quad_count;
-        cursor += range.quad_count;
+    for (unsigned i = 0; i < 6; ++i) {
+        result.Buckets[i] += layer.buckets[i].quad_count;
     }
-    return cursor == faces;
+    return true;
 }
 
 bool SceneSink::Upsert(ResourceCache& resources, const luciora_terrain_section_desc& section, bool strict, luciora_scene_stats& next) {

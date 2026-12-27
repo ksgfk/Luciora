@@ -18,6 +18,8 @@ bool TapeCompiler::HasOffscreenCommands() const noexcept { return _hasOffscreenC
 
 bool TapeCompiler::HasBlit() const noexcept { return _hasBlit; }
 
+const CompiledWorldFrame& FrameTapePlan::WorldFrame() const noexcept { return _frame; }
+
 namespace {
 enum class Opcode : uint32_t {
     Nop = 0,
@@ -194,6 +196,11 @@ void FrameTapePlan::Measure(luciora_gpu_frame_metrics& metrics) const {
         }
     }
     MeasureCommands(_commands, metrics);
+    for (uint32_t layer = 0u; layer < 2u; ++layer) {
+        if ((_frame.SynthesizedTerrainMask & (1u << layer)) != 0u && _frame.Terrain[layer]) {
+            _frame.Terrain[layer]->Measure(metrics);
+        }
+    }
 }
 
 void FrameTapePlan::MeasureCommands(std::span<const TapeOp> commands, luciora_gpu_frame_metrics& metrics) {
@@ -285,6 +292,9 @@ bool TapeCompiler::Compile(
     WorldDraw mark{};
     RasterPassPlan* raster = nullptr;
     TiledRasterPlan* tiled = nullptr;
+    const RasterPassTargets* worldDepthTargets = nullptr;
+    radray::Rect worldDepthArea{};
+    bool worldDepthLocked = false;
     size_t stageIndex = 0;
     while (!commands.empty()) {
         Header header{};
@@ -668,6 +678,11 @@ bool TapeCompiler::Compile(
                 hasViewport = false;
                 raster = RasterPassPlan::DecodeClaimed(memory, bytes, owner, maxColors, "World.CanvasClaimed", kLinearFormats);
                 if (!raster) return false;
+                if (raster->HasDepth()) {
+                    worldDepthTargets = &raster->Targets();
+                    worldDepthArea = raster->Area();
+                    worldDepthLocked = true;
+                }
                 if (!canvas.Claimable) {
                     flushClears(raster);
                     canvas = {mirror, depth, ops.size(), mirror->Desc.Width, mirror->Desc.Height, true,
@@ -683,6 +698,22 @@ bool TapeCompiler::Compile(
                 hasViewport = false;
                 raster = RasterPassPlan::Decode(memory, bytes, owner, maxColors, kPhaseNames[phase]);
                 if (!raster) return false;
+                if (phase == 1 && !worldDepthLocked && raster->HasDepth()) {
+                    const auto* mainDepth = world ? world->Context().MainDepth : nullptr;
+                    if (mainDepth) {
+                        if (raster->DepthTexture() == mainDepth) {
+                            worldDepthTargets = &raster->Targets();
+                            worldDepthArea = raster->Area();
+                            const bool fullMain = worldDepthArea.X == 0 && worldDepthArea.Y == 0 &&
+                                                  worldDepthArea.Width == mainDepth->Desc.Width &&
+                                                  worldDepthArea.Height == mainDepth->Desc.Height;
+                            if (fullMain) worldDepthLocked = true;
+                        }
+                    } else if (!worldDepthTargets) {
+                        worldDepthTargets = &raster->Targets();
+                        worldDepthArea = raster->Area();
+                    }
+                }
                 flushClears(raster);
                 break;
             case Opcode::EndPass:
@@ -705,6 +736,27 @@ bool TapeCompiler::Compile(
     if (world && !world->Complete()) {
         RADRAY_ERR_LOG("Missing translucent anchor for visible ordered terrain");
         return false;
+    }
+    if (world && world->HasResident360() && world->DepthViews()) {
+        if (!worldDepthTargets && world->Context().MainDepth) {
+            auto* fallbackTargets = FrameArray<RasterPassTargets>(memory, 1).data();
+            const auto& desc = world->Context().MainDepth->Desc;
+            *fallbackTargets = {{}, desc.Width, desc.Height, nullptr};
+            worldDepthTargets = fallbackTargets;
+            worldDepthArea = {0, 0, desc.Width, desc.Height};
+        }
+        if (worldDepthTargets) {
+            for (uint32_t layer : {uint32_t(LUCIORA_SOLID), uint32_t(LUCIORA_CUTOUT)}) {
+                if (!_frame.Terrain[layer]) {
+                    if (!world->ExtraDepthOnly(memory, layer, *worldDepthTargets, worldDepthArea, _frame.Terrain[layer])) {
+                        return false;
+                    }
+                    if (_frame.Terrain[layer]) {
+                        _frame.SynthesizedTerrainMask |= 1u << layer;
+                    }
+                }
+            }
+        }
     }
     if (world) _frame.Layers = world->Layers();
     return !raster && !mark.Opcode && !(phase == 1 && canvas.Claimable) && queries == batch.query_count &&

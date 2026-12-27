@@ -39,9 +39,16 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
     }
 
     private CommandTape freshTape() {
+        return freshTape(null);
+    }
+
+    private CommandTape freshTape(CommandTape.WorldContinuation continuation) {
         var next = new CommandTape(renderer, freeStorage);
         if (phase != 0) {
             next.phase(phase);
+        }
+        if (phase == 1 && continuation != null) {
+            next.continueWorld(continuation);
         }
         return next;
     }
@@ -72,6 +79,7 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
             event.begin();
         long start = measuring ? System.nanoTime() : 0;
         var submitting = tape;
+        CommandTape.WorldContinuation continuation = phase == 1 ? submitting.prepareMidWorldSubmit() : null;
         memory.seal(submitting);
         long sealed = measuring ? System.nanoTime() : 0;
         NativeRenderer.PendingSubmit pending;
@@ -88,7 +96,7 @@ final class LucioraCommandEncoderBackend implements CommandEncoderBackend, AutoC
                 pending.reclaimStorage();
                 reclaimed = measuring ? System.nanoTime() : 0;
             } finally {
-                tape = freshTape();
+                tape = freshTape(continuation);
             }
             long rotated = measuring ? System.nanoTime() : 0;
             if (measuring)

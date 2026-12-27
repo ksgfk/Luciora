@@ -18,7 +18,9 @@ public final class HarnessClient implements ClientModInitializer {
         if (FabricLoader.getInstance().isModLoaded("luciora")) {
             SceneTelemetry.depthViews(Integer.getInteger("luciora.harness.depthPasses", 0));
         }
-        if (Boolean.getBoolean("luciora.harness.scene")) {
+        if (Boolean.getBoolean("luciora.harness.terrainRegression")) {
+            ClientTickEvents.END_CLIENT_TICK.register(new TerrainRegressionProbe()::tick);
+        } else if (Boolean.getBoolean("luciora.harness.scene")) {
             if (System.getProperty("luciora.harness.conflict") != null) {
                 ConflictProbe.install();
             }

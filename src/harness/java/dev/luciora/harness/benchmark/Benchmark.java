@@ -2,12 +2,18 @@ package dev.luciora.harness.benchmark;
 
 import com.google.gson.Gson;
 import dev.luciora.harness.benchmark.BenchmarkCounters.Snapshot;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import jdk.jfr.Event;
 import jdk.jfr.Name;
@@ -15,6 +21,9 @@ import jdk.jfr.StackTrace;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.InactivityFpsLimit;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.SectionOcclusionGraph;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
@@ -85,6 +94,19 @@ public final class Benchmark {
     static long gpuParticleQuads;
     static int sections;
     static int heaps;
+    static Consumer<Boolean> terrainStageCapture;
+    static boolean stageCapturedFrame;
+    static long[] stageResident = new long[0];
+    static int[] stageResidentMasks = new int[0];
+    static int stageResidentCount;
+    static long[] stageVisible = new long[0];
+    static int[] stageVisibleMasks = new int[0];
+    static int stageVisibleCount;
+    static int stageInvalidVisibleIds;
+    static int stageManagedMask;
+    static boolean stageTracksUnmanaged;
+    static int stageRenderedMask;
+    static final int[] stageUnmanagedDraws = new int[3];
 
     public static void model(long elapsed) {
         compileNs += elapsed;
@@ -96,7 +118,38 @@ public final class Benchmark {
         entityCalls++;
     }
 
-    private enum Phase {OPEN, JOIN, COMMANDS, LOAD, REBUILD, STEADY, FLIGHT, DONE}
+    private static final int MAX_VERIFY_PASSES = 5;
+    private static final int MAX_BASELINE_RESETS = 5;
+    private static final long VERIFY_IDLE_CONFIRM_NS = 500_000_000L;
+    private static final ChunkSectionLayer[] CHUNK_LAYERS = ChunkSectionLayer.values();
+    private static final Field OCCLUSION_NEEDS_FULL = occlusionField("needsFullUpdate");
+    private static final Field OCCLUSION_FULL_TASK = occlusionField("fullUpdateTask");
+    private static final Field OCCLUSION_NEEDS_FRUSTUM = occlusionField("needsFrustumUpdate");
+
+    private static Field occlusionField(String name) {
+        try {
+            var field = SectionOcclusionGraph.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return field;
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Missing SectionOcclusionGraph." + name, error);
+        }
+    }
+
+    private static boolean occlusionSettled(SectionOcclusionGraph graph) {
+        try {
+            boolean needsFull = OCCLUSION_NEEDS_FULL.getBoolean(graph);
+            Future<?> task = (Future<?>) OCCLUSION_FULL_TASK.get(graph);
+            AtomicBoolean needsFrustum = (AtomicBoolean) OCCLUSION_NEEDS_FRUSTUM.get(graph);
+            return !needsFull && (task == null || task.isDone()) && !needsFrustum.get();
+        } catch (IllegalAccessException error) {
+            throw new IllegalStateException("Failed reading SectionOcclusionGraph state", error);
+        }
+    }
+
+    private enum Phase {OPEN, JOIN, COMMANDS, LOAD, REBUILD, VERIFY, STEADY, FLIGHT, DONE}
+
+    private enum VerifyState {WAIT_STABLE_BASELINE, CAPTURE_INITIAL, RECOMPUTING}
 
     private record Config(String save, String source, String mode, int distance, int simulation, int width, int height,
                           boolean improvedTransparency, List<String> commands, double[][] route, float yaw, float pitch,
@@ -104,7 +157,7 @@ public final class Benchmark {
     }
 
     private record Results(int chunks, double rebuildWallMs, double confirmationMs, Snapshot rebuild, Snapshot steady,
-                           Snapshot flight) {
+                           Snapshot flight, CompletenessTracker.Report completeness) {
     }
 
     private final Config config;
@@ -112,9 +165,11 @@ public final class Benchmark {
     private final boolean production;
     private final Frames steady = new Frames();
     private final Frames flight = new Frames();
+    private final CompletenessTracker completeness = new CompletenessTracker();
     private final Vec3[] points;
     private final double[] distances;
     private Phase phase = Phase.OPEN;
+    private VerifyState verifyState = VerifyState.CAPTURE_INITIAL;
     private volatile boolean configured;
     private long lastChange;
     private long previousBuilds;
@@ -126,8 +181,14 @@ public final class Benchmark {
     private Snapshot start;
     private Snapshot burst;
     private Snapshot stationary;
+    private CompletenessTracker.Report completenessReport;
     private double confirmation;
     private int retries;
+    private int verifyPass;
+    private int verifyPassFrames;
+    private long verifyPassBuilds;
+    private long verifyLastChange;
+    private int verifyBaselineResets;
 
     public static void initialize(Path path) {
         try {
@@ -169,6 +230,7 @@ public final class Benchmark {
                 submit = 0;
                 extractedFrame = false;
                 submittedFrame = false;
+                stageCapturedFrame = false;
             } catch (IOException error) {
                 throw new UncheckedIOException(error);
             }
@@ -179,8 +241,8 @@ public final class Benchmark {
         if (phase == Phase.DONE) {
             return;
         }
-        if (phase.ordinal() <= Phase.REBUILD.ordinal() && now >= nextLog) {
-            LOGGER.info("phase={} screen={} chunks={} builds={} steadyRetries={}", phase, client.gui.screen(), chunks, BenchmarkCounters.builds(), retries);
+        if (phase.ordinal() <= Phase.VERIFY.ordinal() && now >= nextLog) {
+            LOGGER.info("phase={} screen={} chunks={} builds={} verifyPass={} steadyRetries={}", phase, client.gui.screen(), chunks, BenchmarkCounters.builds(), verifyPass, retries);
             nextLog = now + 5 * SECOND;
         }
         if (phase == Phase.OPEN) {
@@ -249,6 +311,9 @@ public final class Benchmark {
                     }
                     LOGGER.info("Rebuilding {} chunks at {}", chunks, player.position());
                     phase = Phase.REBUILD;
+                    if (!config.source.equals("sodium")) {
+                        BenchmarkCounters.startSectionTracking();
+                    }
                     start = BenchmarkCounters.startWindow();
                     started = System.nanoTime();
                     lastChange = started;
@@ -262,17 +327,20 @@ public final class Benchmark {
             } else if (burst != null && now - lastChange >= 2 * SECOND) {
                 confirmation = (now - lastChange) / 1e6;
                 LOGGER.info("Rebuilt in {} ms plus {} ms drain confirmation {}", rebuilt / 1e6, confirmation, burst);
-                if (config.rebuildOnly) {
-                    phase = Phase.DONE;
-                    TerrainTimings.close();
-                    var result = new Results(chunks, rebuilt / 1e6, confirmation, burst, null, null);
-                    Files.writeString(directory.resolve("measurements.json"), new Gson().toJson(result));
-                    client.stop();
+                if (!config.source.equals("sodium")) {
+                    phase = Phase.VERIFY;
+                    verifyState = VerifyState.CAPTURE_INITIAL;
+                    verifyPass = 0;
+                    verifyBaselineResets = 0;
+                    setTerrainStageCapture(true);
                     return;
                 }
-                phase = Phase.STEADY;
-                startWindow(steady);
+                finishRebuildOrStartSteady(client);
             }
+            return;
+        }
+        if (phase == Phase.VERIFY) {
+            advanceVerify(client, now);
             return;
         }
         if (production && (!extractedFrame || !submittedFrame || (config.source.equals("sodium") ? sections != 0 || heaps != 0 || faces != 0 : sections == 0))) {
@@ -304,7 +372,7 @@ public final class Benchmark {
         if (fraction >= 1) {
             interval.commit();
             var streaming = BenchmarkCounters.snapshot().delta(start);
-            var result = new Results(chunks, rebuilt / 1e6, confirmation, burst, stationary, streaming);
+            var result = new Results(chunks, rebuilt / 1e6, confirmation, burst, stationary, streaming, completenessReport);
             phase = Phase.DONE;
             TerrainTimings.close();
             Files.writeString(directory.resolve("windows.csv"), "phase,startMs,endMs\n"
@@ -316,6 +384,180 @@ public final class Benchmark {
             LOGGER.info("Benchmark complete {}", result);
             client.stop();
         }
+    }
+
+    private void setTerrainStageCapture(boolean enabled) {
+        if (terrainStageCapture != null) {
+            terrainStageCapture.accept(enabled);
+        }
+    }
+
+    private void finishRebuildOrStartSteady(Minecraft client) throws IOException {
+        if (config.rebuildOnly) {
+            phase = Phase.DONE;
+            TerrainTimings.close();
+            var result = new Results(chunks, rebuilt / 1e6, confirmation, burst, null, null, completenessReport);
+            Files.writeString(directory.resolve("measurements.json"), new Gson().toJson(result));
+            client.stop();
+            return;
+        }
+        phase = Phase.STEADY;
+        startWindow(steady);
+    }
+
+    private void advanceVerify(Minecraft client, long now) throws IOException {
+        pose(client, points[0]);
+        int loaded = client.level.getChunkSource().getLoadedChunksCount();
+        long builds = BenchmarkCounters.builds();
+        if (verifyState == VerifyState.WAIT_STABLE_BASELINE) {
+            boolean ready = loaded == chunks
+                && occlusionSettled(client.levelRenderer.sectionOcclusionGraph())
+                && builds == previousBuilds
+                && previousUploads == BenchmarkCounters.geometryUploads
+                && BenchmarkCounters.idle()
+                && client.levelRenderer.hasRenderedAllSections()
+                && (!production || stageCapturedFrame);
+            if (!ready) {
+                chunks = loaded;
+                previousBuilds = builds;
+                previousUploads = BenchmarkCounters.geometryUploads;
+                verifyLastChange = now;
+                return;
+            }
+            if (now - verifyLastChange < 2 * SECOND) {
+                return;
+            }
+            verifyState = VerifyState.CAPTURE_INITIAL;
+        }
+        if (verifyState == VerifyState.CAPTURE_INITIAL) {
+            if (loaded != chunks) {
+                resetVerifyBaseline(loaded, builds, now);
+                return;
+            }
+            if (production && !stageCapturedFrame) {
+                return;
+            }
+            completeness.begin(captureStages(client), builds, now);
+            verifyPass = 1;
+            verifyPassFrames = 0;
+            verifyPassBuilds = builds;
+            verifyLastChange = now;
+            previousBuilds = builds;
+            previousUploads = BenchmarkCounters.geometryUploads;
+            verifyState = VerifyState.RECOMPUTING;
+            client.levelRenderer.sectionOcclusionGraph().invalidate();
+            return;
+        }
+        verifyPassFrames++;
+        if (loaded != chunks) {
+            resetVerifyBaseline(loaded, builds, now);
+            return;
+        }
+        boolean occlusionReady = verifyPassFrames >= 2 && occlusionSettled(client.levelRenderer.sectionOcclusionGraph());
+        if (!occlusionReady || builds != previousBuilds || previousUploads != BenchmarkCounters.geometryUploads
+            || !BenchmarkCounters.idle() || !client.levelRenderer.hasRenderedAllSections()
+            || (production && !stageCapturedFrame)) {
+            previousBuilds = builds;
+            previousUploads = BenchmarkCounters.geometryUploads;
+            verifyLastChange = now;
+            return;
+        }
+        long requiredConfirm = builds > verifyPassBuilds ? 2 * SECOND : VERIFY_IDLE_CONFIRM_NS;
+        if (now - verifyLastChange < requiredConfirm) {
+            return;
+        }
+        boolean converged = completeness.recordPass(captureStages(client), builds);
+        if (!converged && verifyPass < MAX_VERIFY_PASSES) {
+            verifyPass++;
+            verifyPassFrames = 0;
+            verifyPassBuilds = builds;
+            verifyLastChange = now;
+            previousBuilds = builds;
+            previousUploads = BenchmarkCounters.geometryUploads;
+            client.levelRenderer.sectionOcclusionGraph().invalidate();
+            return;
+        }
+        completenessReport = completeness.finish(now, builds, converged, verifyBaselineResets);
+        setTerrainStageCapture(false);
+        BenchmarkCounters.stopSectionTracking();
+        LOGGER.info("Scene completeness {}", completenessReport);
+        if (!completenessReport.converged()) {
+            throw new IllegalStateException("Scene failed to converge within " + MAX_VERIFY_PASSES + " fixed-camera passes: " + completenessReport);
+        }
+        boolean strict = Boolean.getBoolean("luciora.harness.strictCompleteness");
+        if (!completenessReport.passesGate(production, strict)) {
+            throw new IllegalStateException("Scene completeness violation: " + completenessReport);
+        }
+        finishRebuildOrStartSteady(client);
+    }
+
+    private void resetVerifyBaseline(int loaded, long builds, long now) {
+        if (++verifyBaselineResets > MAX_BASELINE_RESETS) {
+            throw new IllegalStateException("Loaded chunk count failed to stabilize during completeness verify (resets="
+                + verifyBaselineResets + ", chunks=" + loaded + ")");
+        }
+        LOGGER.info("Loaded chunks changed during completeness verify ({} -> {}); re-establishing stable baseline ({}/{})",
+            chunks, loaded, verifyBaselineResets, MAX_BASELINE_RESETS);
+        chunks = loaded;
+        verifyPass = 0;
+        verifyPassFrames = 0;
+        previousBuilds = builds;
+        previousUploads = BenchmarkCounters.geometryUploads;
+        verifyLastChange = now;
+        verifyState = VerifyState.WAIT_STABLE_BASELINE;
+    }
+
+    private CompletenessTracker.StageSnapshot captureStages(Minecraft client) {
+        var visibleSections = client.levelRenderer.visibleSections();
+        LongOpenHashSet candidates = new LongOpenHashSet(visibleSections.size());
+        LongOpenHashSet candidatesCompiled = new LongOpenHashSet(visibleSections.size());
+        Long2IntOpenHashMap published = new Long2IntOpenHashMap(visibleSections.size());
+        for (int i = 0; i < visibleSections.size(); i++) {
+            var section = visibleSections.get(i);
+            long node = section.getSectionNode();
+            candidates.add(node);
+            var mesh = section.getSectionMesh();
+            if (mesh != CompiledSectionMesh.UNCOMPILED) {
+                candidatesCompiled.add(node);
+                if (mesh instanceof CompiledSectionMesh compiled && compiled.hasRenderableLayers()) {
+                    int mask = 0;
+                    for (var layer : CHUNK_LAYERS) {
+                        if (compiled.getSectionDraw(layer) != null) {
+                            mask |= 1 << layer.ordinal();
+                        }
+                    }
+                    if (mask != 0) {
+                        published.put(node, mask);
+                    }
+                }
+            }
+        }
+        LongOpenHashSet scheduled = BenchmarkCounters.snapshotScheduled();
+        LongOpenHashSet completed = BenchmarkCounters.snapshotCompleted();
+        Long2IntOpenHashMap resident;
+        Long2IntOpenHashMap visible;
+        Long2IntOpenHashMap drawn;
+        int invalidVisibleIds;
+        if (production) {
+            resident = new Long2IntOpenHashMap(stageResidentCount);
+            for (int i = 0; i < stageResidentCount; i++) {
+                resident.put(stageResident[i], stageResidentMasks[i]);
+            }
+            visible = new Long2IntOpenHashMap(stageVisibleCount);
+            for (int i = 0; i < stageVisibleCount; i++) {
+                visible.put(stageVisible[i], stageVisibleMasks[i]);
+            }
+            drawn = CompletenessTracker.computeDrawn(stageVisible, stageVisibleMasks, stageVisibleCount,
+                stageManagedMask, stageRenderedMask, stageTracksUnmanaged ? stageUnmanagedDraws : null);
+            invalidVisibleIds = stageInvalidVisibleIds;
+        } else {
+            resident = new Long2IntOpenHashMap(published);
+            visible = new Long2IntOpenHashMap(published);
+            drawn = new Long2IntOpenHashMap(published);
+            invalidVisibleIds = 0;
+        }
+        return new CompletenessTracker.StageSnapshot(candidates, candidatesCompiled, scheduled, completed,
+            published, resident, visible, drawn, invalidVisibleIds);
     }
 
     private void verifyOptions(Minecraft client) {

@@ -200,8 +200,14 @@ final class LucioraPipeline implements BackendRenderPipeline {
         return compiled;
     }
 
+    int terrainLayer() {
+        return terrainLayer;
+    }
+
     int managedLayer(int kind) {
-        if (kind != 3 || terrainLayer == 0 || !WorldScene.managedTerrain())
+        if ((kind != 3 && kind != 1) || terrainLayer == 0 || !WorldScene.managedTerrain())
+            return 0;
+        if (kind == 1 && WorldScene.indirectTerrain())
             return 0;
         return terrainLayer == 3 && !WorldScene.orderedTerrain() ? 0 : terrainLayer;
     }

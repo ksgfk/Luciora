@@ -163,6 +163,12 @@ using TitanDepthSignature = compiler::LuisaRasterSignature<
     TitanVisBufferParams,
     compiler::LuisaBindlessArrayTag>;
 
+using TitanCutoutDepthSignature = compiler::LuisaRasterSignature<
+    TitanVisBufferParams,
+    compiler::LuisaBindlessArrayTag,
+    TitanVisCutoutPixelParams,
+    compiler::LuisaImage2DTag<float>>;
+
 [[nodiscard]] compiler::LuisaRasterShaderDesc<WorldCanvasSignature> WorldCanvasShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaRasterShaderDesc<TitanVisBufferSolidSignature> TitanVisBufferSolidShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaRasterShaderDesc<TitanVisBufferCutoutSignature> TitanVisBufferCutoutShaderDesc(uint32_t filterMode = 3u) noexcept;
@@ -175,5 +181,6 @@ using TitanDepthSignature = compiler::LuisaRasterSignature<
 [[nodiscard]] compiler::LuisaRasterShaderDesc<TitanLdrForwardSignature> TitanLdrForwardShaderDesc(bool cutout = false, uint32_t filterMode = 3u) noexcept;
 [[nodiscard]] compiler::LuisaRasterShaderDesc<TitanHdrForwardSignature> TitanHdrForwardShaderDesc(bool cutout = false, uint32_t filterMode = 3u) noexcept;
 [[nodiscard]] compiler::LuisaRasterShaderDesc<TitanDepthSignature> TitanDepthShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaRasterShaderDesc<TitanCutoutDepthSignature> TitanCutoutDepthShaderDesc(uint32_t filterMode = 3u) noexcept;
 
 }  // namespace luciora::shaders

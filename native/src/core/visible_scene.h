@@ -3,10 +3,17 @@
 #include <luciora/bridge.h>
 #include <array>
 #include <cstdint>
+#include <memory_resource>
 #include <span>
 #include <vector>
 
 namespace luciora {
+struct TerrainResourceValidator {
+    void* UserData{};
+    bool (*CheckSlice)(void* userData, luciora_resource_id id, uint64_t offset, uint64_t size, bool indexBuffer) noexcept {};
+    bool (*CheckLive)(void* userData, luciora_resource_id id, bool indexBuffer) noexcept {};
+};
+
 struct TerrainArgument {
     uint32_t Count, Instances, First;
     int32_t BaseVertex;
@@ -46,11 +53,15 @@ struct Frustum {
 
 // Section IDs are valid only in the current epoch. Pointers into the table are
 // borrowed until the following Apply. No frame may retain them past graph setup.
+// Apply validates all inputs before committing so a rejected delta never mutates state.
 class VisibleScene final {
 public:
     bool Apply(uint64_t epoch, const luciora_world_view_desc& view, std::span<const uint32_t> removed,
-               std::span<const luciora_terrain_section_desc> updates, std::span<const uint32_t> visible);
+               std::span<const luciora_terrain_section_desc> updates, std::span<const uint32_t> visible,
+               const TerrainResourceValidator* resources = nullptr);
     std::span<const VisibleLayer> Layers() const noexcept;
+    void CollectResident(const luciora_world_view_desc& view, luciora_terrain_layer layer,
+                         std::pmr::vector<VisibleLayer>& output) const;
     static uint32_t Mask(const luciora_terrain_section_desc& section, const luciora_world_view_desc& view) noexcept;
     static size_t Emit(const VisibleLayer& item, uint32_t firstInstance, std::span<TerrainArgument, LUCIORA_BUCKET_COUNT> output) noexcept;
     static float Visibility(int64_t start, int64_t now, int64_t duration) noexcept;
@@ -58,11 +69,15 @@ public:
 
 private:
     uint64_t _epoch{};
+    uint64_t _visit{};
     struct Resident {
         luciora_terrain_section_desc Desc;
         uint32_t Orders[LUCIORA_LAYER_COUNT];
     };
     std::vector<Resident> _sections;
     std::vector<VisibleLayer> _visible;
+    std::vector<uint64_t> _removeStamp;
+    std::vector<uint64_t> _upsertStamp;
+    std::vector<uint64_t> _visibleStamp;
 };
 }  // namespace luciora

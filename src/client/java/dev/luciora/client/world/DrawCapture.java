@@ -49,6 +49,7 @@ public final class DrawCapture {
     private static int extraHand;
     private static int skipped;
     private static int stageOne;
+    private static int terrainPassGeneration;
 
     private DrawCapture() {
     }
@@ -62,6 +63,7 @@ public final class DrawCapture {
         extraHand = 0;
         skipped = 0;
         stageOne = 0;
+        terrainPassGeneration = 0;
         frame.worldProjection(slice(projection));
         push(DrawPolicy.Scope.WORLD);
     }
@@ -73,8 +75,15 @@ public final class DrawCapture {
 
     public static void push(DrawPolicy.Scope scope) {
         if (writer != null) {
+            if (scope == DrawPolicy.Scope.TERRAIN) {
+                terrainPassGeneration++;
+            }
             POLICY.push(scope);
         }
+    }
+
+    public static int terrainPassGeneration() {
+        return terrainPassGeneration;
     }
 
     public static void pop() {
@@ -102,6 +111,7 @@ public final class DrawCapture {
         singlePacket = false;
         opaque = -1;
         semanticDraw = false;
+        terrainPassGeneration = 0;
         writer = null;
         projection = null;
         hud = null;

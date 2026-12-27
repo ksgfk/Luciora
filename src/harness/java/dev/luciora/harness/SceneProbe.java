@@ -31,7 +31,7 @@ final class SceneProbe {
     private static final String CLEAR_DISPLAY = "kill @e[type=block_display,tag=luciora_probe]";
     private static final String CLEAR_STAND = "kill @e[type=armor_stand,tag=luciora_probe]";
     private static final String CLEAR_DROPS = "execute positioned 0 141 3 run kill @e[type=minecraft:item,distance=..5]";
-    private static final List<String> COMMANDS = List.of("weather clear", "time set noon", CLEAR_STAND, CLEAR_DISPLAY, CLEAR_DROPS, CLEAR_BOAT, "item replace entity @a weapon.mainhand with air", "fill -5 140 -4 5 140 8 minecraft:smooth_stone", "fill -5 141 -4 5 145 8 minecraft:air", "setblock 3 143 5 iron_block", "setblock 4 141 7 oak_leaves[persistent=true]", "setblock 4 140 2 dirt", "setblock 4 141 2 short_grass", "setblock 2 141 7 glowstone", "tp @a 0.5 141 -2.5 0 15");
+    private static final List<String> COMMANDS = List.of("gamemode creative @a", "weather clear", "time set noon", CLEAR_STAND, CLEAR_DISPLAY, CLEAR_DROPS, CLEAR_BOAT, "item replace entity @a weapon.mainhand with air", "fill -5 140 -4 5 140 8 minecraft:smooth_stone", "fill -5 141 -4 5 145 8 minecraft:air", "setblock 3 143 5 iron_block", "setblock 4 141 7 oak_leaves[persistent=true]", "setblock 4 140 2 dirt", "setblock 4 141 2 short_grass", "setblock 2 141 7 glowstone", "tp @a 0.5 141 -2.5 0 15");
     private final String mode = !FabricLoader.getInstance().isModLoaded("luciora") ? "reference" : HarnessMode.NATIVE ? "scene" : "java";
     private int ticks;
     private boolean opened;

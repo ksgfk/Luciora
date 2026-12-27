@@ -1,6 +1,7 @@
 package dev.luciora.harness.benchmark;
 
 import com.sun.management.ThreadMXBean;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
@@ -35,6 +36,9 @@ public final class BenchmarkCounters {
     private static final AtomicLong LIVE = new AtomicLong();
     private static final AtomicLong PEAK = new AtomicLong();
     private static final AtomicLong POOL = new AtomicLong();
+    private static final LongOpenHashSet SCHEDULED_SECTIONS = new LongOpenHashSet();
+    private static final LongOpenHashSet COMPLETED_SECTIONS = new LongOpenHashSet();
+    private static volatile boolean trackSections;
     static long drainWait;
     static long residentWrite;
     static long geometryUploads;
@@ -75,6 +79,50 @@ public final class BenchmarkCounters {
 
     public static void geometryUploaded() {
         geometryUploads++;
+    }
+
+    public static void scheduled(long sectionNode) {
+        if (!trackSections) {
+            return;
+        }
+        synchronized (SCHEDULED_SECTIONS) {
+            SCHEDULED_SECTIONS.add(sectionNode);
+        }
+    }
+
+    public static void completed(long sectionNode) {
+        if (!trackSections) {
+            return;
+        }
+        synchronized (COMPLETED_SECTIONS) {
+            COMPLETED_SECTIONS.add(sectionNode);
+        }
+    }
+
+    static void startSectionTracking() {
+        synchronized (SCHEDULED_SECTIONS) {
+            SCHEDULED_SECTIONS.clear();
+        }
+        synchronized (COMPLETED_SECTIONS) {
+            COMPLETED_SECTIONS.clear();
+        }
+        trackSections = true;
+    }
+
+    static void stopSectionTracking() {
+        trackSections = false;
+    }
+
+    static LongOpenHashSet snapshotScheduled() {
+        synchronized (SCHEDULED_SECTIONS) {
+            return new LongOpenHashSet(SCHEDULED_SECTIONS);
+        }
+    }
+
+    static LongOpenHashSet snapshotCompleted() {
+        synchronized (COMPLETED_SECTIONS) {
+            return new LongOpenHashSet(COMPLETED_SECTIONS);
+        }
     }
 
     public static void uploaded(long start) {

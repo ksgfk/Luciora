@@ -5,6 +5,7 @@ import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.frontend.FrontendRenderPass;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
+import dev.luciora.harness.ConflictProbe;
 import dev.luciora.harness.DrawAudit;
 
 import java.util.HashMap;
@@ -37,6 +38,11 @@ abstract class DrawAuditMixin {
     @Inject(method = {"multiDrawIndexed(Ljava/nio/IntBuffer;III)V", "multiDrawIndexed(Lorg/lwjgl/PointerBuffer;Ljava/nio/IntBuffer;Ljava/nio/IntBuffer;I)V"}, at = @At("HEAD"), require = 2)
     private void lucioraHarness$batch(CallbackInfo ci) {
         DrawAudit.draw(boundPipeline, uniforms);
+    }
+
+    @Inject(method = "drawIndexedIndirect", at = @At("HEAD"))
+    private void lucioraHarness$beforeIndirect(GpuBufferSlice commands, int count, CallbackInfo ci) {
+        ConflictProbe.beforeTerrainIndirect((FrontendRenderPass) (Object) this, boundPipeline);
     }
 
     @Inject(method = "drawIndexedIndirect", at = @At("RETURN"))

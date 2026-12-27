@@ -3,6 +3,8 @@ package dev.luciora.client.terrain;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.client.SceneResources;
+import dev.luciora.client.WorldScene;
+import dev.luciora.client.world.Pipelines;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -133,13 +135,18 @@ public final class SectionGeometry {
         return resident == pendingIndex ? null : resident;
     }
 
+    private static boolean canReorderInPlace() {
+        return WorldScene.MANAGED && TerrainGate.allowWholeLayerTakeover() && Pipelines.terrainShader();
+    }
+
     public static SectionGeometry compile(SectionCompiler.Results results) {
+        boolean reorder = canReorderInPlace();
         SectionGeometry geometry = new SectionGeometry();
         results.renderedLayers.forEach((layer, mesh) -> {
             ByteBuffer data = mesh.vertexBuffer();
             int faces = mesh.drawState().vertexCount() / 4;
             geometry.pendingFaces[layer.ordinal()] = faces;
-            geometry.layers[layer.ordinal()] = new Layer(data.remaining(), faces, FaceBuckets.analyze(data, faces, layer != ChunkSectionLayer.TRANSLUCENT, geometry.bounds));
+            geometry.layers[layer.ordinal()] = new Layer(data.remaining(), faces, FaceBuckets.analyze(data, faces, reorder && layer != ChunkSectionLayer.TRANSLUCENT, geometry.bounds));
         });
         return geometry;
     }
@@ -176,7 +183,7 @@ public final class SectionGeometry {
             if (faces <= 0) {
                 return;
             }
-            geometry.layers[ordinal] = new Layer(vertices.remaining(), faces, FaceBuckets.analyze(vertices, faces, layer != ChunkSectionLayer.TRANSLUCENT, geometry.bounds));
+            geometry.layers[ordinal] = new Layer(vertices.remaining(), faces, FaceBuckets.analyze(vertices, faces, canReorderInPlace() && layer != ChunkSectionLayer.TRANSLUCENT, geometry.bounds));
         }
     }
 

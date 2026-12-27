@@ -7,24 +7,95 @@ import dev.luciora.diagnostics.LucioraTelemetry;
 import dev.luciora.diagnostics.SceneTelemetry;
 
 import java.lang.foreign.MemorySegment;
+import java.util.Arrays;
 
 /**
  * Loaded only when the production mod is present.
  */
-final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraTelemetry.TelemetryListener {
+final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, SceneTelemetry.TerrainObserver, LucioraTelemetry.TelemetryListener {
     private final boolean nativeMode;
     private final boolean sodium;
     private final boolean exclusive = Boolean.getBoolean("luciora.harness.exclusive");
     private long uploadStart;
     private long start;
     private long previous;
+    private boolean capturingStages;
+    private long[] latestResident = new long[0];
+    private int[] latestResidentMasks = new int[0];
+    private int latestResidentCount;
+    private long[] latestVisible = new long[0];
+    private int[] latestVisibleMasks = new int[0];
+    private int latestVisibleCount;
+    private int latestInvalidVisibleIds;
+    private int latestManagedMask;
+    private boolean latestTracksUnmanaged;
+    private int latestRenderedMask;
+    private final int[] latestUnmanagedDraws = new int[3];
 
     BenchmarkTelemetry(boolean nativeMode, boolean sodium) {
         this.nativeMode = nativeMode;
         this.sodium = sodium;
         SceneTelemetry.observeFrames(this);
+        if (!sodium) {
+            Benchmark.terrainStageCapture = this::setStageCapture;
+        }
         if (Boolean.getBoolean("luciora.harness.timings")) {
             LucioraTelemetry.setListener(this);
+        }
+    }
+
+    private void setStageCapture(boolean enabled) {
+        capturingStages = enabled;
+        Benchmark.stageCapturedFrame = false;
+        SceneTelemetry.observeTerrain(enabled ? this : null);
+        if (!enabled) {
+            latestResidentCount = 0;
+            latestVisibleCount = 0;
+            latestInvalidVisibleIds = 0;
+            latestManagedMask = 0;
+            latestTracksUnmanaged = false;
+            latestRenderedMask = 0;
+            Arrays.fill(latestUnmanagedDraws, 0);
+        }
+    }
+
+    @Override
+    public void extractedTerrain(long[] resident, int[] residentLayerMasks, int residentCount,
+                                 long[] visible, int[] visibleLayerMasks, int visibleCount,
+                                 int invalidVisibleIds) {
+        if (!capturingStages) {
+            return;
+        }
+        latestResident = Arrays.copyOf(resident, residentCount);
+        latestResidentMasks = Arrays.copyOf(residentLayerMasks, residentCount);
+        latestResidentCount = residentCount;
+        latestVisible = Arrays.copyOf(visible, visibleCount);
+        latestVisibleMasks = Arrays.copyOf(visibleLayerMasks, visibleCount);
+        latestVisibleCount = visibleCount;
+        latestInvalidVisibleIds = invalidVisibleIds;
+        latestRenderedMask = 0;
+        Arrays.fill(latestUnmanagedDraws, 0);
+    }
+
+    @Override
+    public void managedMask(int mask, boolean tracksUnmanaged) {
+        if (capturingStages) {
+            latestManagedMask = mask;
+            latestTracksUnmanaged = tracksUnmanaged;
+        }
+    }
+
+    @Override
+    public void renderedTerrainLayer(int layerOrdinal) {
+        if (capturingStages && layerOrdinal >= 0 && layerOrdinal < 3) {
+            latestRenderedMask |= 1 << layerOrdinal;
+        }
+    }
+
+    @Override
+    public void renderedUnmanagedLayer(int layerOrdinal, int sectionDraws) {
+        if (capturingStages && layerOrdinal >= 0 && layerOrdinal < 3 && sectionDraws > 0) {
+            latestUnmanagedDraws[layerOrdinal] += sectionDraws;
         }
     }
 
@@ -109,6 +180,20 @@ final class BenchmarkTelemetry implements SceneTelemetry.FrameObserver, LucioraT
     public void submitted(long errors) {
         Benchmark.submit = System.nanoTime() - start;
         Benchmark.submittedFrame = true;
+        if (capturingStages) {
+            Benchmark.stageResident = latestResident;
+            Benchmark.stageResidentMasks = latestResidentMasks;
+            Benchmark.stageResidentCount = latestResidentCount;
+            Benchmark.stageVisible = latestVisible;
+            Benchmark.stageVisibleMasks = latestVisibleMasks;
+            Benchmark.stageVisibleCount = latestVisibleCount;
+            Benchmark.stageInvalidVisibleIds = latestInvalidVisibleIds;
+            Benchmark.stageManagedMask = latestManagedMask;
+            Benchmark.stageTracksUnmanaged = latestTracksUnmanaged;
+            Benchmark.stageRenderedMask = latestRenderedMask;
+            System.arraycopy(latestUnmanagedDraws, 0, Benchmark.stageUnmanagedDraws, 0, 3);
+            Benchmark.stageCapturedFrame = true;
+        }
         if (errors != 0) {
             throw new IllegalStateException("Frame resource violation");
         }

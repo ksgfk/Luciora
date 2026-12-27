@@ -47,10 +47,22 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
         if (name.equals("DispatcherHookMixin")) {
             return conflict.equals("hook");
         }
+        if (name.equals("DrawIndirectHookMixin")) {
+            return conflict.equals("draw-indirect-hook");
+        }
+        if (name.equals("DrawSeparateHookMixin")) {
+            return conflict.equals("draw-separate-hook");
+        }
         if (name.equals("LevelHookMixin")) {
             return conflict.equals("level-hook");
         }
-        boolean scene = Boolean.getBoolean("luciora.harness.scene");
+        if (name.equals("MidWorldSubmitMixin")) {
+            return conflict.equals("mid-world-submit");
+        }
+        if (name.equals("CompileRaceBarrierMixin")) {
+            return Boolean.getBoolean("luciora.harness.terrainRegression");
+        }
+        boolean scene = Boolean.getBoolean("luciora.harness.scene") || Boolean.getBoolean("luciora.harness.terrainRegression");
         if ((name.equals("SodiumBenchmarkTerrainMixin") || name.equals("SodiumBenchmarkIndirectMixin")) && (!Boolean.getBoolean("luciora.harness.timings") || !nativeRhiBackend)) {
             return false;
         }

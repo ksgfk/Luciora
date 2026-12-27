@@ -4,6 +4,7 @@ import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
 import dev.luciora.client.SceneResources;
 import dev.luciora.client.mixin.terrain.RenderSectionAccessor;
+import dev.luciora.diagnostics.SceneTelemetry;
 
 import java.util.List;
 
@@ -39,6 +40,10 @@ public final class VanillaTerrainAdapter implements TerrainSource {
     }
 
     static void extract(List<RenderSection> visible, SceneFrameWriter writer) {
+        var terrainObserver = SceneTelemetry.terrainObserver();
+        long[] observedNodes = terrainObserver == null ? null : new long[visible.size()];
+        int[] observedMasks = terrainObserver == null ? null : new int[visible.size()];
+        int observedCount = 0;
         for (int i = 0; i < visible.size(); i++) {
             var section = visible.get(i);
             var mesh = section.getSectionMesh();
@@ -65,6 +70,25 @@ public final class VanillaTerrainAdapter implements TerrainSource {
                 referenceLayers(geometry);
             }
             writer.visibleSection(id, geometry.drawableFaces());
+            if (observedNodes != null) {
+                int mask = 0;
+                if (geometry.resident(ChunkSectionLayer.SOLID) != null) {
+                    mask |= 1;
+                }
+                if (geometry.resident(ChunkSectionLayer.CUTOUT) != null) {
+                    mask |= 2;
+                }
+                var translucent = geometry.resident(ChunkSectionLayer.TRANSLUCENT);
+                if (translucent != null && translucent.indexId() != 0) {
+                    mask |= 4;
+                }
+                observedNodes[observedCount] = section.getSectionNode();
+                observedMasks[observedCount] = mask;
+                observedCount++;
+            }
+        }
+        if (terrainObserver != null) {
+            terrainObserver.extractedTerrain(observedNodes, observedMasks, observedCount, observedNodes, observedMasks, observedCount, 0);
         }
     }
 
