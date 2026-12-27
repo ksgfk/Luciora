@@ -84,7 +84,8 @@ public final class LucioraGpuBackend implements GpuBackend {
         try {
             var renderer = runtime.createRenderer(NativeRenderer.SubmissionMode.AUTO);
             try {
-                return new LucioraGpuDevice(runtime, renderer, options.useLabels(), gameDir, config, improvedTransparency);
+                boolean debug = options.strictValidation() || options.useValidationLayers() || options.logLevel() > 0;
+                return new LucioraGpuDevice(runtime, renderer, debug, gameDir, config, improvedTransparency);
             } catch (RuntimeException | Error failure) {
                 renderer.close();
                 throw failure;

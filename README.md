@@ -4,7 +4,7 @@
 
 # Luciora
 
-Luciora 是 Minecraft 26.4 的 Fabric 客户端模组。Java 25 提取场景，C++20 接收器可独立校验元数据。可选的 D3D12 / Vulkan 后端经 RenderPearl 接收游戏命令，使用 LuisaCompute 编译内置着色器，由 RadRay 录制和提交绘制。原版区段可交给 Luciora 管理，外部地形保留自己的构网、可见性、着色器和批次顺序。
+Luciora 是 Minecraft 26.4.1 的 Fabric 客户端模组。Java 25 提取场景，C++20 接收器可独立校验元数据。可选的 D3D12 / Vulkan 后端经 RenderPearl 接收游戏命令，使用 LuisaCompute 编译内置着色器，由 RadRay 录制和提交绘制。原版区段可交给 Luciora 管理，外部地形保留自己的构网、可见性、着色器和批次顺序。
 
 ## 构建与启动
 
@@ -222,7 +222,7 @@ Harness 在原版分配锁内独立查询地形切片，或在外部地形下核
 
 ## Tideworn 旁路基准
 
-关闭正在使用该世界的客户端。以下命令会**原地修改** `run/saves/§bTideworn_v4.1 1.20+` 的游戏规则、天气、时间、玩家模式和位置，并保存游戏。不会复制地图。MC 26.4 会拒绝世界根目录上的 Windows 联接，因此脚本锁定此存档，预检 `session.lock`，把父目录挂载到隔离运行目录的 `saves`，由 MC 持有会话锁。执行命令前验证世界目录身份，客户端退出后解除挂载。
+关闭正在使用该世界的客户端。以下命令会**原地修改** `run/saves/§bTideworn_v4.1 1.20+` 的游戏规则、天气、时间、玩家模式和位置，并保存游戏。不会复制地图。MC 26.4.1 会拒绝世界根目录上的 Windows 联接，因此脚本锁定此存档，预检 `session.lock`，把父目录挂载到隔离运行目录的 `saves`，由 MC 持有会话锁。执行命令前验证世界目录身份，客户端退出后解除挂载。
 
 ```powershell
 .\gradlew.bat --offline writeLaunchSpec nativeStageRelease

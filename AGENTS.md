@@ -1,6 +1,6 @@
 # Luciora
 
-基于 Fabric 的 Minecraft 26.4 客户端模组。Java 25 提取场景，可选 FFM 调用无图形依赖的 C++20 场景接收器与经 RenderPearl 接入 LuisaCompute 与 RadRay 的 D3D12 / Vulkan RHI 运行时（统一收归 `native/`）。C/C++ 格式化与静态检查分别以 `.clang-format`、`.clang-tidy` 为准；Java 静态检查以 `config/checkstyle/` 为准（`.clang-format` 禁用 Java 格式化）。
+基于 Fabric 的 Minecraft 26.4.1 客户端模组。Java 25 提取场景，可选 FFM 调用无图形依赖的 C++20 场景接收器与经 RenderPearl 接入 LuisaCompute 与 RadRay 的 D3D12 / Vulkan RHI 运行时（统一收归 `native/`）。C/C++ 格式化与静态检查分别以 `.clang-format`、`.clang-tidy` 为准；Java 静态检查以 `config/checkstyle/` 为准（`.clang-format` 禁用 Java 格式化）。
 
 ## 架构守则
 

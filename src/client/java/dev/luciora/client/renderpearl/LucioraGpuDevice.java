@@ -313,7 +313,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         WorldScene.canvasMode(renderer.linearCanvas());
         programs = new LucioraPrograms(gameDirectory, runtime.environment());
         backend = new LucioraGpuDeviceBackend(runtime, renderer, debug, config);
-        frontend = new FrontendGpuDevice(backend, new GpuDebugOptions(0, false, debug, false, false, debug));
+        frontend = new FrontendGpuDevice(backend, new GpuDebugOptions(0, false, false, false, debug));
         encoder = new FrontendCommandEncoder(null, frontend, backend.encoder) {
             @Override
             public RenderPass createRenderPass(RenderPassDescriptor descriptor) {
