@@ -7,6 +7,7 @@
 #include "shader/builtin_output_shaders.h"
 #include "shader/builtin_terrain_shaders.h"
 #include "shader/titan_atmosphere_shaders.h"
+#include "shader/titan_cull_shaders.h"
 #include "shader/titan_lighting_shaders.h"
 #include "shader/titan_pipeline_shaders.h"
 #include "shader/titan_post_shaders.h"
@@ -250,7 +251,7 @@ bool TestAllBuiltinShaders() {
         {sh::TitanAdaptExposureShaderDesc().Id, sh::TitanAdaptExposureShaderDesc().Compile, 0u},
         {sh::TitanBloomDownsampleShaderDesc().Id, sh::TitanBloomDownsampleShaderDesc().Compile, 0u},
     }};
-    const std::array<Entry, 15> extraPostShaders{{
+    const std::array<Entry, 18> extraPostShaders{{
         {sh::TerrainCutoutDepthShaderDesc().Id, sh::TerrainCutoutDepthShaderDesc().Compile, 0u},
         {sh::TerrainSlimCutoutDepthShaderDesc().Id, sh::TerrainSlimCutoutDepthShaderDesc().Compile, 0u},
         {sh::TerrainBindlessCutoutDepthShaderDesc().Id, sh::TerrainBindlessCutoutDepthShaderDesc().Compile, 0u},
@@ -266,6 +267,9 @@ bool TestAllBuiltinShaders() {
         {sh::TitanHdrForwardShaderDesc(true).Id, sh::TitanHdrForwardShaderDesc(true).Compile, 2u},
         {sh::TitanBloomUpsampleShaderDesc().Id, sh::TitanBloomUpsampleShaderDesc().Compile, 0u},
         {sh::TitanDisplayResolveShaderDesc().Id, sh::TitanDisplayResolveShaderDesc().Compile, 1u},
+        {sh::TitanClusterCullP1ShaderDesc().Id, sh::TitanClusterCullP1ShaderDesc().Compile, 0u},
+        {sh::TitanHiZMip0ShaderDesc().Id, sh::TitanHiZMip0ShaderDesc().Compile, 0u},
+        {sh::TitanHiZMipShaderDesc().Id, sh::TitanHiZMipShaderDesc().Compile, 0u},
     }};
     std::vector<Entry> allShaders(shaders.begin(), shaders.end());
     allShaders.insert(allShaders.end(), extraPostShaders.begin(), extraPostShaders.end());
@@ -352,6 +356,28 @@ bool TestAllBuiltinShaders() {
                                  artifact.Params[1].ReadBindingId != comp::kLuisaInvalidIndex &&
                                  (target.D3D12 || artifact.Params[1].MetadataBindingId != comp::kLuisaInvalidIndex),
                              "bindless terrain shader exposes buffer heap space and slot-table/metadata bindings")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanClusterCullP1ShaderDesc().Id) {
+                const uint32_t expectedSpace = target.D3D12 ? 1u : 2u;
+                if (!Require(artifact.Params.size() == 6u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanClusterCullParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::BindlessArray &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[3].Kind == comp::LuisaParamKind::RWBuffer &&
+                                 artifact.Params[4].Kind == comp::LuisaParamKind::RWBuffer &&
+                                 artifact.Params[5].Kind == comp::LuisaParamKind::RWBuffer &&
+                                 artifact.BindlessBufferHeapSpace == expectedSpace,
+                             "TitanClusterCullP1 signature layout and bindless buffer heap space")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanHiZMip0ShaderDesc().Id ||
+                       shader.Id == sh::TitanHiZMipShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 3u &&
+                                 artifact.Params[0].ByteSize == 16u &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::RWImage2D,
+                             "TitanHiZ signature layout")) {
                     return false;
                 }
             }

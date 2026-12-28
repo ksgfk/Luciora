@@ -1,6 +1,7 @@
 #pragma once
 
 #include "shader/builtin_terrain_shaders.h"
+#include "shader/titan_pipeline_shaders.h"
 
 #include <luisa/dsl/func.h>
 #include <luisa/dsl/raster/raster_kernel.h>
@@ -46,6 +47,9 @@ LUISA_STRUCT(luciora::shaders::TerrainPixelParameters,
              Color, Fog, Pixel, Cutoff, Features, UseRgss, Pad){};
 LUISA_STRUCT(luciora::shaders::TerrainVarying, Position, Color, Uv, Fog, Visibility){};
 LUISA_STRUCT(luciora::shaders::TerrainHdrOut, Color, Reactive){};
+LUISA_STRUCT(luciora::shaders::TitanClusterInstanceData,
+             Origin, ClusterIdPlusOne, HotTexelOffset, ColdTexelOffset,
+             DictTexelOffset, PageSlot, Visibility, Flags, ClusterTexelOffset, Pad){};
 
 namespace luciora::shaders {
 

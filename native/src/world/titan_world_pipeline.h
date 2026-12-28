@@ -4,6 +4,7 @@
 #include "shader/titan_lighting_shaders.h"
 #include "shader/titan_pipeline_shaders.h"
 #include "world/titan_atmosphere.h"
+#include "world/titan_cull.h"
 #include "world/titan_post_process.h"
 #include "world/world_pipeline.h"
 
@@ -57,6 +58,7 @@ private:
     float _atmosphereTurbidity{1.0f};
 
     TitanAtmosphere _atmosphere;
+    TitanCull _cull;
     TitanPostProcess _postProcess;
 
     LuisaRasterProgram<shaders::WorldCanvasSignature> _canvasProgram;

@@ -225,7 +225,7 @@ bool AddVisBufferPass(
     LuisaRasterProgram<shaders::TitanVisBufferCutoutSignature> cutoutProgram,
     ManagedTerrain* solidTerrain,
     ManagedTerrain* cutoutTerrain,
-    radray::RDGBufferHandle combinedClusters,
+    const TitanCullOutputs& cullOut,
     uint32_t solidClusterCount,
     uint32_t cutoutClusterCount,
     radray::RDGTextureHandle visBuffer,
@@ -260,13 +260,14 @@ bool AddVisBufferPass(
     struct VisPassData {
         WorldRenderer* Scene;
         bool NarrowQuadrilateralLines;
+        bool UseIndirectCount;
         LuisaRasterProgram<shaders::TitanVisBufferSolidSignature> SolidProgram;
         LuisaRasterProgram<shaders::TitanVisBufferCutoutSignature> CutoutProgram;
         LuisaGlobalAllocation SolidGlobals;
         LuisaGlobalAllocation CutoutGlobals;
         radray::RDGBufferHandle Clusters;
-        radray::RDGBufferHandle SolidArgs;
-        radray::RDGBufferHandle CutoutArgs;
+        radray::RDGBufferHandle IndirectArgs;
+        radray::RDGBufferHandle IndirectCounts;
         uint32_t SolidCount;
         uint32_t CutoutCount;
         uint32_t MaxDrawIndirectCount;
@@ -282,16 +283,13 @@ bool AddVisBufferPass(
         LuisaPreparedBinding SolidPrepared{};
         LuisaPreparedBinding CutoutPrepared{};
         radray::gpu::IndexBufferView IndexView{};
-        radray::gpu::VertexBufferBinding SolidVbv{};
-        radray::gpu::VertexBufferBinding CutoutVbv{};
-        radray::RDGBufferSlice SolidArgsSlice{};
-        radray::RDGBufferSlice CutoutArgsSlice{};
+        radray::gpu::VertexBufferBinding ClusterVbv{};
+        radray::RDGBufferSlice IndirectArgsSlice{};
+        radray::RDGBufferSlice IndirectCountsSlice{};
     };
 
     const auto solidGlobals = solidClusterCount ? AllocateLuisaGlobalBuffer(graph.Graph, *solidProgram.Object(), 1u) : LuisaGlobalAllocation{};
     const auto cutoutGlobals = cutoutClusterCount ? AllocateLuisaGlobalBuffer(graph.Graph, *cutoutProgram.Object(), 1u) : LuisaGlobalAllocation{};
-    const auto solidArgs = solidClusterCount ? solidTerrain->ArgumentsHandle() : radray::RDGBufferHandle{};
-    const auto cutoutArgs = cutoutClusterCount ? cutoutTerrain->ArgumentsHandle() : radray::RDGBufferHandle{};
     const uint32_t maxIndirect = std::max(1u, graph.Luisa.Caps().MaxDrawIndirectCount);
     const bool narrowQuadLines = graph.Luisa.Caps().NarrowQuadrilateralLines;
 
@@ -300,25 +298,29 @@ bool AddVisBufferPass(
     auto pass = graph.Graph.AddRasterPass(
         "Titan.VisBuffer",
         VisPassData{
-            &scene, narrowQuadLines, solidProgram, cutoutProgram, solidGlobals, cutoutGlobals,
-            combinedClusters, solidArgs, cutoutArgs, solidClusterCount, cutoutClusterCount, maxIndirect,
+            &scene, narrowQuadLines, cullOut.UseIndirectCount, solidProgram, cutoutProgram, solidGlobals, cutoutGlobals,
+            cullOut.SurvivingClusters, cullOut.IndirectArgs, cullOut.IndirectCounts,
+            solidClusterCount, cutoutClusterCount, maxIndirect,
             cutoutAtlas, cutoutTerrain, vp, depthDesc.Format, area, solidScissor, cutoutScissor},
         +[](radray::RDGRasterPassBuilder& builder, VisPassData& data) {
             using radray::gpu::BufferSyncState;
             builder.ReadBuffer(data.Clusters, BufferSyncState::Vertex());
             builder.ReadBuffer(data.Scene->Indices(), BufferSyncState::Index());
+            if (data.UseIndirectCount) {
+                builder.ReadIndexedIndirectCount(data.IndirectArgs, data.IndirectCounts);
+            } else {
+                builder.ReadBuffer(data.IndirectArgs, BufferSyncState::Indirect());
+            }
             if (data.Scene->BindlessSlotTable().IsValid()) builder.ReadBuffer(data.Scene->BindlessSlotTable(), BufferSyncState::ShaderRead());
             if (data.Scene->BindlessBufferMeta().IsValid()) builder.ReadBuffer(data.Scene->BindlessBufferMeta(), BufferSyncState::ShaderRead());
             for (const auto& h : data.Scene->TerrainPageHandles()) {
                 builder.ReadBuffer(h, BufferSyncState::ShaderRead());
             }
-            if (data.SolidCount) {
-                if (data.SolidGlobals.IsValid()) builder.ReadBuffer(data.SolidGlobals.Buffer, BufferSyncState::ShaderRead());
-                builder.ReadBuffer(data.SolidArgs, BufferSyncState::Indirect());
+            if (data.SolidCount && data.SolidGlobals.IsValid()) {
+                builder.ReadBuffer(data.SolidGlobals.Buffer, BufferSyncState::ShaderRead());
             }
             if (data.CutoutCount) {
                 if (data.CutoutGlobals.IsValid()) builder.ReadBuffer(data.CutoutGlobals.Buffer, BufferSyncState::ShaderRead());
-                builder.ReadBuffer(data.CutoutArgs, BufferSyncState::Indirect());
                 builder.ReadTexture(
                     data.CutoutAtlas,
                     radray::gpu::SubresourceRange::AllSub(),
@@ -332,25 +334,40 @@ bool AddVisBufferPass(
                                  float(data.Area.Width), float(data.Area.Height), 0.0f, 1.0f});
             encoder.SetScissor(data.Area);
             encoder.BindIndexBuffer(data.IndexView);
-            const auto emitIndirect = [&](const radray::RDGBufferSlice& slice, uint32_t total) {
+            const auto emitIndirectFallback = [&](uint64_t baseOffset, uint32_t total) {
                 for (uint32_t off = 0u; off < total; off += data.MaxDrawIndirectCount) {
                     const uint32_t chunk = std::min(data.MaxDrawIndirectCount, total - off);
-                    encoder.DrawIndexedIndirect(slice.Buffer.Get(), slice.Offset + uint64_t{off} * sizeof(TerrainArgument), chunk);
+                    encoder.DrawIndexedIndirect(data.IndirectArgsSlice.Buffer.Get(), baseOffset + uint64_t{off} * sizeof(TerrainArgument), chunk);
                 }
             };
             if (data.SolidCount) {
                 encoder.SetScissor(data.SolidScissor);
                 encoder.BindGraphicsPipelineState(data.SolidPso);
                 if (!BindPreparedLuisa(encoder, data.SolidPrepared)) return false;
-                encoder.BindVertexBuffers({&data.SolidVbv, 1u});
-                emitIndirect(data.SolidArgsSlice, data.SolidCount);
+                encoder.BindVertexBuffers({&data.ClusterVbv, 1u});
+                if (data.UseIndirectCount) {
+                    encoder.DrawIndexedIndirectCount(
+                        data.IndirectArgsSlice.Buffer.Get(), data.IndirectArgsSlice.Offset,
+                        data.IndirectCountsSlice.Buffer.Get(), data.IndirectCountsSlice.Offset,
+                        data.SolidCount);
+                } else {
+                    emitIndirectFallback(data.IndirectArgsSlice.Offset, data.SolidCount);
+                }
             }
             if (data.CutoutCount) {
                 encoder.SetScissor(data.CutoutScissor);
                 encoder.BindGraphicsPipelineState(data.CutoutPso);
                 if (!BindPreparedLuisa(encoder, data.CutoutPrepared)) return false;
-                encoder.BindVertexBuffers({&data.CutoutVbv, 1u});
-                emitIndirect(data.CutoutArgsSlice, data.CutoutCount);
+                encoder.BindVertexBuffers({&data.ClusterVbv, 1u});
+                const uint64_t cutoutArgOffset = data.IndirectArgsSlice.Offset + uint64_t{data.SolidCount} * sizeof(TerrainArgument);
+                if (data.UseIndirectCount) {
+                    encoder.DrawIndexedIndirectCount(
+                        data.IndirectArgsSlice.Buffer.Get(), cutoutArgOffset,
+                        data.IndirectCountsSlice.Buffer.Get(), data.IndirectCountsSlice.Offset + sizeof(uint32_t),
+                        data.CutoutCount);
+                } else {
+                    emitIndirectFallback(cutoutArgOffset, data.CutoutCount);
+                }
             }
             return encoder.IsValid();
         },
@@ -369,7 +386,13 @@ bool AddVisBufferPass(
             ManagedTerrain::MakeClusterVertexInput(key.VertexLayouts, key.VertexAttributes, ManagedTerrain::ClusterVertexInputMode::VisBuffer);
 
             data.IndexView = FrameIndexView(ctx.ResolveBuffer(data.Scene->Indices()));
-            const auto clusterSlice = ctx.ResolveBuffer(data.Clusters);
+            // Both SOLID ([0..SolidCount-1]) and CUTOUT ([SolidCount..Total-1]) FirstInstance values
+            // index into the full surviving cluster buffer from offset 0.
+            data.ClusterVbv = {0u, FrameVertexView(ctx.ResolveBuffer(data.Clusters))};
+            data.IndirectArgsSlice = ctx.ResolveBuffer(data.IndirectArgs);
+            if (data.UseIndirectCount) {
+                data.IndirectCountsSlice = ctx.ResolveBuffer(data.IndirectCounts);
+            }
 
             if (data.SolidCount) {
                 data.SolidPso = data.SolidProgram.Graphics(key);
@@ -384,10 +407,6 @@ bool AddVisBufferPass(
                 if (!PrepareLuisaBinding(ctx, BindLuisaArgs(data.SolidProgram, data.Params, pages), data.SolidGlobals, 0u, data.SolidPrepared)) {
                     return false;
                 }
-                auto solidSlice = clusterSlice;
-                solidSlice.Size = uint64_t{data.SolidCount} * sizeof(shaders::TitanClusterInstanceData);
-                data.SolidVbv = {0u, FrameVertexView(solidSlice)};
-                data.SolidArgsSlice = ctx.ResolveBuffer(data.SolidArgs);
             }
             if (data.CutoutCount && data.CutoutTerrain) {
                 data.CutoutPso = data.CutoutProgram.Graphics(key);
@@ -414,11 +433,6 @@ bool AddVisBufferPass(
                 if (!PrepareLuisaBinding(ctx, BindLuisaArgs(data.CutoutProgram, data.Params, pages, cutoutPx, atlasIn), data.CutoutGlobals, 0u, data.CutoutPrepared)) {
                     return false;
                 }
-                auto cutoutSlice = clusterSlice;
-                cutoutSlice.Offset += uint64_t{data.SolidCount} * sizeof(shaders::TitanClusterInstanceData);
-                cutoutSlice.Size = uint64_t{data.CutoutCount} * sizeof(shaders::TitanClusterInstanceData);
-                data.CutoutVbv = {0u, FrameVertexView(cutoutSlice)};
-                data.CutoutArgsSlice = ctx.ResolveBuffer(data.CutoutArgs);
             }
             return true;
             } catch (...) {
@@ -453,6 +467,7 @@ bool TitanWorldPipeline::EnsurePrograms(LuisaShaderRuntime& luisa) {
 
 void TitanWorldPipeline::OnDeactivate() noexcept {
     _atmosphere.Reset();
+    _cull.Reset();
     _postProcess.Reset();
 }
 
@@ -723,7 +738,12 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         }
         const uint32_t solidClusterCount = solidTerrain ? static_cast<uint32_t>(solidTerrain->TitanClusters().size()) : 0u;
         const uint32_t cutoutClusterCount = cutoutTerrain ? static_cast<uint32_t>(cutoutTerrain->TitanClusters().size()) : 0u;
-        const uint32_t totalClusters = solidClusterCount + cutoutClusterCount;
+        const uint64_t totalClusters64 = uint64_t{solidClusterCount} + uint64_t{cutoutClusterCount};
+        if (totalClusters64 > UINT32_MAX) {
+            RADRAY_ERR_LOG("TitanWorldPipeline: combined cluster count overflow ({} + {})", solidClusterCount, cutoutClusterCount);
+            return false;
+        }
+        const uint32_t totalClusters = static_cast<uint32_t>(totalClusters64);
         radray::RDGBufferHandle combinedClusters{};
         if (totalClusters > 0u && frame.Scene) {
             auto& memory = graph.Imports.Slot().GetMemoryResource();
@@ -747,12 +767,23 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                  .Usage = radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::Resource,
                  .Alignment = sizeof(shaders::TitanClusterInstanceData)},
                 radray::RDGUploadSource::BorrowedBytes(std::as_bytes(clusterArray)));
-            const uint32_t cutoutFilter = cutoutTerrain ? cutoutTerrain->AtlasFilterMode() : 3u;
-            auto cutoutProgram = graph.Luisa.Acquire(shaders::TitanVisBufferCutoutShaderDesc(cutoutFilter));
-            if (!cutoutProgram) return false;
+            TitanCullOutputs cullOut{};
+            if (!_cull.CullMainFrustum(
+                    graph, *frame.Scene, combinedClusters,
+                    solidClusterCount, cutoutClusterCount,
+                    canvas.Width, canvas.Height,
+                    shaders::kTitanCullAllMain, cullOut)) {
+                return false;
+            }
+            LuisaRasterProgram<shaders::TitanVisBufferCutoutSignature> cutoutProgram{};
+            if (cutoutClusterCount > 0u) {
+                const uint32_t cutoutFilter = cutoutTerrain ? cutoutTerrain->AtlasFilterMode() : 3u;
+                cutoutProgram = graph.Luisa.Acquire(shaders::TitanVisBufferCutoutShaderDesc(cutoutFilter));
+                if (!cutoutProgram) return false;
+            }
             if (!AddVisBufferPass(
                     graph, *frame.Scene, _visSolidProgram, cutoutProgram,
-                    solidTerrain, cutoutTerrain, combinedClusters,
+                    solidTerrain, cutoutTerrain, cullOut,
                     solidClusterCount, cutoutClusterCount, visBuffer, mainDepth, area)) {
                 return false;
             }
@@ -905,6 +936,12 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                 nextViewport = AddGeometryPass(graph, "Titan.Prelit0A", prelit0ANodes, preHdr0A, reactive, mainDepth, area, area, false, 0.0f);
             }
         }
+    }
+
+    // Build conservative Reverse-Z min Hi-Z pyramid after all opaque depth writes complete.
+    radray::RDGTextureHandle hiZPyramid{};
+    if (!_cull.BuildHiZ(graph, mainDepth, canvas.Width, canvas.Height, hiZPyramid)) {
+        return false;
     }
 
     const radray::RDGTextureViewDescriptor depthSrv{
