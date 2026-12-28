@@ -638,6 +638,31 @@ bool TestAllBuiltinShaders() {
                              "TitanDeferredLighting signature layout")) {
                     return false;
                 }
+            } else if (shader.Id == sh::TitanDisplayResolveShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 20u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanDisplayResolveParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[3].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[4].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[5].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[6].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[7].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[8].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[9].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[10].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[11].Kind == comp::LuisaParamKind::Volume3D &&
+                                 artifact.Params[12].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[13].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[14].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[15].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[16].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[17].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[18].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[19].Kind == comp::LuisaParamKind::Buffer,
+                             "TitanDisplayResolve signature layout")) {
+                    return false;
+                }
             }
         }
     }

@@ -2,6 +2,7 @@
 
 #include "builtin_shader_common.h"
 #include "compiler/luisa_dsl_compile.h"
+#include "shader/titan_shadow_shaders.h"
 
 LUISA_STRUCT(luciora::shaders::TitanHistogramParams, Width, Height, MinLogLum, InvLogLumRange){};
 LUISA_STRUCT(luciora::shaders::TitanAdaptExposureParams,
@@ -10,7 +11,12 @@ LUISA_STRUCT(luciora::shaders::TitanAdaptExposureParams,
 LUISA_STRUCT(luciora::shaders::TitanBloomParams, DstWidth, DstHeight, UseKarisAverage, RadiusScale){};
 LUISA_STRUCT(luciora::shaders::TitanDisplayResolveParams,
              ViewTransform, DebugView, ManualExposureScale, BloomStrength,
-             UseAutoExposure, MinEv, MaxEv, Pad){};
+             UseAutoExposure, MinEv, MaxEv, DebugFlags,
+             InvProj, InvViewRot,
+             VsmLightRight, VsmZHalfExtent, VsmLightUp, VsmCascadeCount,
+             VsmLightForward, Pad0, VsmCameraRel,
+             VsmCascadeOriginSnap, VsmCascadeBounds,
+             HmapOriginCell, HmapAnchorBlock, HmapCameraRel){};
 
 namespace luciora::shaders {
 namespace {
@@ -135,6 +141,57 @@ Float3 HashColor(const UInt& id) {
         cast<float>(h & 255u) / 255.f,
         cast<float>((h >> 8u) & 255u) / 255.f,
         cast<float>((h >> 16u) & 255u) / 255.f);
+}
+
+// Clamp in float domain before flooring to int32_t so extreme world coords or NaN cannot trigger UB.
+Int SafePageFloor(const Float& scaledCoord, const Int& origin) {
+    $float lo = cast<float>(origin) - 2.f;
+    $float hi = cast<float>(origin + 16) + 2.f;
+    $float safe = select(lo, luisa::compute::min(scaledCoord, hi), scaledCoord >= lo);
+    return cast<int32_t>(floor(safe));
+}
+
+Int SafeHmapCellFloor(const Float& coord, const Int& relOrig) {
+    $float lo = cast<float>(relOrig) - 4.f;
+    $float hi = cast<float>(relOrig + static_cast<int32_t>(kTitanHmapGridDim)) + 4.f;
+    $float safe = select(lo, luisa::compute::min(coord, hi), coord >= lo);
+    return cast<int32_t>(floor(safe));
+}
+
+Float3 ElevationColorRamp(const Float& heightRelToCam) {
+    $float t = saturate((heightRelToCam + 32.f) * (1.f / 128.f));
+    $float3 c0 = make_float3(0.12f, 0.28f, 0.68f);
+    $float3 c1 = make_float3(0.16f, 0.65f, 0.62f);
+    $float3 c2 = make_float3(0.88f, 0.72f, 0.22f);
+    $float3 c3 = make_float3(0.96f, 0.94f, 0.90f);
+    $float3 col = c0;
+    $if(t < (1.f / 3.f)) {
+        col = lerp(c0, c1, t * 3.f);
+    }
+    $elif(t < (2.f / 3.f)) {
+        col = lerp(c1, c2, (t - (1.f / 3.f)) * 3.f);
+    }
+    $else {
+        col = lerp(c2, c3, (t - (2.f / 3.f)) * 3.f);
+    };
+    return col;
+}
+
+Float3 ShadeHeightClipmapSample(const Float& solidY, const Float& canopyY, const Float& refY) {
+    $float3 emptyCol = make_float3(0.05f, 0.05f, 0.09f);
+    $bool hasSolid = solidY > -16000.f;
+    $bool hasCanopy = canopyY > -16000.f;
+    $float3 outCol = emptyCol;
+    $if(hasSolid) {
+        $float3 elevCol = ElevationColorRamp(solidY - refY);
+        $bool canopyAbove = hasCanopy & (canopyY > solidY + 0.1f);
+        outCol = select(elevCol, lerp(elevCol, make_float3(0.20f, 0.92f, 0.32f), 0.55f), canopyAbove);
+    }
+    $elif(hasCanopy) {
+        $float t = saturate((canopyY - refY + 32.f) * (1.f / 128.f));
+        outCol = make_float3(0.10f + 0.15f * t, 0.58f + 0.34f * t, 0.22f + 0.12f * t);
+    };
+    return outCol;
 }
 
 bool CompileLuminanceHistogram(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
@@ -345,7 +402,8 @@ bool CompileDisplayResolve(const compiler::LuisaTargetConfig& target, compiler::
                              Image<float>, Image<uint32_t>, Image<uint32_t>,
                              Image<float>,
                              Image<float>, Image<float>, Volume<float>,
-                             Buffer<float>, Buffer<uint32_t>)>
+                             Image<float>, Image<float>, Image<float>, Image<float>,
+                             Buffer<float>, Buffer<uint32_t>, Buffer<uint32_t>, Buffer<uint32_t>)>
         ps = [](const Var<float4>& pos,
                 const Var<TitanDisplayResolveParams>& params,
                 ImageVar<float> hdrColor,
@@ -359,12 +417,31 @@ bool CompileDisplayResolve(const compiler::LuisaTargetConfig& target, compiler::
                 ImageVar<float> skyViewLut,
                 ImageVar<float> transLut,
                 VolumeVar<float> aerialVol,
+                ImageVar<float> mainDepth,
+                ImageVar<float> directShadowMask,
+                ImageVar<float> heightClipmap,
+                ImageVar<float> cortaoTex,
                 BufferVar<float> exposureState,
-                BufferVar<uint32_t> histogram) {
+                BufferVar<uint32_t> histogram,
+                BufferVar<uint32_t> vsmPageTable,
+                BufferVar<uint32_t> vsmDirtyPageBitset) {
             auto encodeSrgb = MakeEncodeSrgbCallable();
+            auto loadMat4 = MakeLoadMat4Callable();
+            auto clampedRead = [](const ImageVar<float>& img, const UInt2& coord) {
+                $uint2 sz = img.size();
+                return img.read(make_uint2(
+                    luisa::compute::min(coord.x, luisa::compute::max(sz.x, 1u) - 1u),
+                    luisa::compute::min(coord.y, luisa::compute::max(sz.y, 1u) - 1u)));
+            };
             $uint2 p = make_uint2(cast<uint32_t>(pos.x), cast<uint32_t>(pos.y));
             $uint2 screenSz = hdrColor.size();
             $float2 uv = (make_float2(p) + 0.5f) / make_float2(luisa::compute::max(screenSz, make_uint2(1u)));
+            $float depth = clampedRead(mainDepth, p).x;
+            $bool hasDirectShadow = (params.DebugFlags & kTitanDisplayFlagHasDirectShadow) != 0u;
+            $bool hasVsm = (params.DebugFlags & kTitanDisplayFlagHasVsm) != 0u;
+            $bool hasHeightmap = (params.DebugFlags & kTitanDisplayFlagHasHeightmap) != 0u;
+            $bool hasCortao = (params.DebugFlags & kTitanDisplayFlagHasCortao) != 0u;
+            $float3 skyBg = make_float3(0.06f, 0.08f, 0.11f);
 
             $float autoScale = exposureState.read(0u);
             $float exposureScale = select(params.ManualExposureScale, autoScale, params.UseAutoExposure != 0u);
@@ -505,6 +582,213 @@ bool CompileDisplayResolve(const compiler::LuisaTargetConfig& target, compiler::
                         $float3 bg = srgbMain * 0.2f + make_float3(0.03f, 0.04f, 0.05f);
                         $float3 fg = select(make_float3(0.25f, 0.78f, 0.45f), make_float3(0.95f, 0.85f, 0.2f), isEvLine);
                         outRgb = select(bg, fg, (hy <= bar) | isEvLine);
+                    };
+                };
+                $case(13u) {
+                    // direct_shadow: RG8_UNORM DirectShadowMask.x on valid geometry, distinct dark background on sky.
+                    $if(depth > 0.f) {
+                        $float vis = 1.f;
+                        $if(hasDirectShadow) {
+                            vis = clampedRead(directShadowMask, p).x;
+                        };
+                        outRgb = make_float3(vis);
+                    }
+                    $else {
+                        outRgb = skyBg;
+                    };
+                };
+                $case(14u) {
+                    // vsm_pages: finest VSM cascade residency / dirty redraw / dynamic rigid overlay + cascade grid.
+                    $if(depth > 0.f) {
+                        $float3 unallocCol = make_float3(0.28f, 0.12f, 0.28f);
+                        outRgb = unallocCol;
+                        $if(hasVsm & (params.VsmCascadeCount > 0u)) {
+                            $float2 ndc = uv * 2.f - 1.f;
+                            $float4 viewH = loadMat4(params.InvProj) * make_float4(ndc.x, ndc.y, depth, 1.f);
+                            $if(abs(viewH.w) > 1e-6f) {
+                                $float3 viewPos = viewH.xyz() / viewH.w;
+                                $float3 camRelPos = (loadMat4(params.InvViewRot) * make_float4(viewPos, 0.f)).xyz();
+                                $float3 anchorRelPos = camRelPos + make_float3(params.VsmCameraRel[0],
+                                                                               params.VsmCameraRel[1],
+                                                                               params.VsmCameraRel[2]);
+                                $float3 right = make_float3(params.VsmLightRight[0], params.VsmLightRight[1], params.VsmLightRight[2]);
+                                $float3 up = make_float3(params.VsmLightUp[0], params.VsmLightUp[1], params.VsmLightUp[2]);
+                                $float3 fwd = make_float3(params.VsmLightForward[0], params.VsmLightForward[1], params.VsmLightForward[2]);
+                                $float lx = dot(anchorRelPos, right);
+                                $float ly = dot(anchorRelPos, up);
+                                $float lz = dot(anchorRelPos, fwd);
+
+                                $bool found = false;
+                                $uint chosenC = 0u;
+                                $uint chosenVPage = 0u;
+                                $float chosenTileU = 0.5f;
+                                $float chosenTileV = 0.5f;
+                                for (uint32_t c = 0u; c < kTitanVsmMaxCascades; ++c) {
+                                    $if((!found) & (c < params.VsmCascadeCount)) {
+                                        $int originX = params.VsmCascadeOriginSnap[c * 4u + 0u];
+                                        $int originY = params.VsmCascadeOriginSnap[c * 4u + 1u];
+                                        $float pageSize = params.VsmCascadeBounds[c * 4u + 0u];
+                                        $float invPageSize = params.VsmCascadeBounds[c * 4u + 1u];
+                                        $float zOrigin = params.VsmCascadeBounds[c * 4u + 3u];
+                                        $float fx = lx * invPageSize;
+                                        $float fy = ly * invPageSize;
+                                        $int wx = SafePageFloor(fx, originX);
+                                        $int wy = SafePageFloor(fy, originY);
+                                        $bool inside = (wx >= originX) & (wx < originX + 16) &
+                                                       (wy >= originY) & (wy < originY + 16) &
+                                                       (abs(lz - zOrigin) <= params.VsmZHalfExtent);
+                                        $if(inside) {
+                                            $uint tx = as<uint32_t>(wx) & 15u;
+                                            $uint ty = as<uint32_t>(wy) & 15u;
+                                            chosenC = c;
+                                            chosenVPage = c * kTitanVsmPagesPerCascade + ty * kTitanVsmGridDim + tx;
+                                            chosenTileU = (lx - cast<float>(wx) * pageSize) * invPageSize;
+                                            chosenTileV = (ly - cast<float>(wy) * pageSize) * invPageSize;
+                                            found = true;
+                                        };
+                                    };
+                                }
+
+                                $if(found) {
+                                    $uint entry = vsmPageTable.read(chosenVPage);
+                                    $uint dirty = (vsmDirtyPageBitset.read(chosenVPage >> 5u) >> (chosenVPage & 31u)) & 1u;
+                                    $uint dynPlusOne = (entry >> kTitanVsmPageDynamicShift) & kTitanVsmPageDynamicMask;
+                                    $bool resident = (entry & kTitanVsmPageResidentClean) != 0u;
+
+                                    $float3 statusCol = unallocCol;
+                                    $if(dynPlusOne != 0u) {
+                                        statusCol = make_float3(0.12f, 0.32f, 0.96f);  // Blue: dynamic rigid overlay
+                                    }
+                                    $elif(dirty != 0u) {
+                                        statusCol = make_float3(0.95f, 0.16f, 0.14f);  // Red: statically redrawn
+                                    }
+                                    $elif(resident) {
+                                        statusCol = make_float3(0.14f, 0.88f, 0.24f);  // Green: static cache hit
+                                    };
+
+                                    $float3 cascadeCol = make_float3(0.20f, 0.92f, 0.95f);
+                                    $switch(chosenC) {
+                                        $case(0u) { cascadeCol = make_float3(0.20f, 0.92f, 0.95f); };
+                                        $case(1u) { cascadeCol = make_float3(0.96f, 0.88f, 0.18f); };
+                                        $case(2u) { cascadeCol = make_float3(0.96f, 0.50f, 0.15f); };
+                                        $default { cascadeCol = make_float3(0.88f, 0.25f, 0.92f); };
+                                    };
+                                    $float edgeDist = luisa::compute::min(
+                                        luisa::compute::min(chosenTileU, 1.f - chosenTileU),
+                                        luisa::compute::min(chosenTileV, 1.f - chosenTileV));
+                                    outRgb = select(statusCol, lerp(statusCol, cascadeCol, 0.85f), edgeDist < 0.035f);
+                                };
+                            };
+                        };
+                    }
+                    $else {
+                        outRgb = skyBg;
+                    };
+                };
+                $case(15u) {
+                    // height_clipmap: world elevation/canopy shading + bottom-left dual-level unwrapped minimap.
+                    outRgb = skyBg;
+                    $uint2 hmapSize = heightClipmap.size();
+                    $bool hmapValid = hasHeightmap &
+                                      (hmapSize.x >= kTitanHmapAtlasWidth) &
+                                      (hmapSize.y >= kTitanHmapAtlasHeight);
+                    $float refY = params.HmapCameraRel[1];
+                    $if((depth > 0.f) & hmapValid) {
+                        $float2 ndc = uv * 2.f - 1.f;
+                        $float4 viewH = loadMat4(params.InvProj) * make_float4(ndc.x, ndc.y, depth, 1.f);
+                        $if(abs(viewH.w) > 1e-6f) {
+                            $float3 viewPos = viewH.xyz() / viewH.w;
+                            $float3 camRelPos = (loadMat4(params.InvViewRot) * make_float4(viewPos, 0.f)).xyz();
+                            $float3 relPos = camRelPos + make_float3(params.HmapCameraRel[0],
+                                                                     params.HmapCameraRel[1],
+                                                                     params.HmapCameraRel[2]);
+                            $int relOrig0X = params.HmapOriginCell[0] - params.HmapAnchorBlock[0];
+                            $int relOrig0Z = params.HmapOriginCell[1] - params.HmapAnchorBlock[2];
+                            $int c0X = SafeHmapCellFloor(relPos.x, relOrig0X);
+                            $int c0Z = SafeHmapCellFloor(relPos.z, relOrig0Z);
+                            $bool inL0 = (c0X >= relOrig0X) & (c0X < relOrig0X + static_cast<int32_t>(kTitanHmapGridDim)) &
+                                         (c0Z >= relOrig0Z) & (c0Z < relOrig0Z + static_cast<int32_t>(kTitanHmapGridDim));
+                            $float2 hSample = make_float2(kTitanHmapEmptyHeight, kTitanHmapEmptyHeight);
+                            $if(inL0) {
+                                $uint tx = (as<uint32_t>(params.HmapAnchorBlock[0]) + as<uint32_t>(c0X)) & (kTitanHmapGridDim - 1u);
+                                $uint ty = (as<uint32_t>(params.HmapAnchorBlock[2]) + as<uint32_t>(c0Z)) & (kTitanHmapGridDim - 1u);
+                                hSample = heightClipmap.read(make_uint2(tx, ty)).xy();
+                            }
+                            $else {
+                                $int anchorCell1X = params.HmapAnchorBlock[0] / 2;
+                                $int anchorCell1Z = params.HmapAnchorBlock[2] / 2;
+                                $int relOrig1X = params.HmapOriginCell[2] - anchorCell1X;
+                                $int relOrig1Z = params.HmapOriginCell[3] - anchorCell1Z;
+                                $int c1X = SafeHmapCellFloor(relPos.x * 0.5f, relOrig1X);
+                                $int c1Z = SafeHmapCellFloor(relPos.z * 0.5f, relOrig1Z);
+                                $bool inL1 = (c1X >= relOrig1X) & (c1X < relOrig1X + static_cast<int32_t>(kTitanHmapGridDim)) &
+                                             (c1Z >= relOrig1Z) & (c1Z < relOrig1Z + static_cast<int32_t>(kTitanHmapGridDim));
+                                $if(inL1) {
+                                    $uint tx = kTitanHmapGridDim +
+                                               ((as<uint32_t>(anchorCell1X) + as<uint32_t>(c1X)) & (kTitanHmapGridDim - 1u));
+                                    $uint ty = (as<uint32_t>(anchorCell1Z) + as<uint32_t>(c1Z)) & (kTitanHmapGridDim - 1u);
+                                    hSample = heightClipmap.read(make_uint2(tx, ty)).xy();
+                                };
+                            };
+                            outRgb = ShadeHeightClipmapSample(hSample.x, hSample.y, refY);
+                        };
+                    }
+                    $elif(depth > 0.f) {
+                        outRgb = make_float3(0.10f, 0.10f, 0.14f);
+                    };
+
+                    // Bottom-left unwrapped dual-level minimap (Mirror is Y-up: uv.y = 0 is visual bottom).
+                    // Left half: Level 0 (512x512 m); Right half: Level 1 (1024x1024 m).
+                    $if((uv.x >= 0.02f) & (uv.x <= 0.54f) & (uv.y >= 0.02f) & (uv.y <= 0.28f)) {
+                        $if(!hmapValid) {
+                            outRgb = make_float3(0.08f, 0.08f, 0.12f);
+                        }
+                        $elif((uv.x > 0.275f) & (uv.x < 0.285f)) {
+                            outRgb = make_float3(0.75f, 0.78f, 0.82f);
+                        }
+                        $else {
+                            $bool isL1 = uv.x >= 0.285f;
+                            $float mu = select((uv.x - 0.02f) / 0.255f, (uv.x - 0.285f) / 0.255f, isL1);
+                            $float mv = (uv.y - 0.02f) / 0.26f;
+                            $uint offX = clamp(cast<uint32_t>(floor(mu * float(kTitanHmapGridDim))), 0u, kTitanHmapGridDim - 1u);
+                            $uint offZ = clamp(cast<uint32_t>(floor(mv * float(kTitanHmapGridDim))), 0u, kTitanHmapGridDim - 1u);
+                            $uint origX = select(as<uint32_t>(params.HmapOriginCell[0]), as<uint32_t>(params.HmapOriginCell[2]), isL1);
+                            $uint origZ = select(as<uint32_t>(params.HmapOriginCell[1]), as<uint32_t>(params.HmapOriginCell[3]), isL1);
+                            $uint tx = select(0u, kTitanHmapGridDim, isL1) + ((origX + offX) & (kTitanHmapGridDim - 1u));
+                            $uint ty = (origZ + offZ) & (kTitanHmapGridDim - 1u);
+                            $float2 hSample = heightClipmap.read(make_uint2(tx, ty)).xy();
+                            outRgb = ShadeHeightClipmapSample(hSample.x, hSample.y, refY);
+                        };
+                    };
+                };
+                $case(16u) {
+                    // cortao: RGBA8_UNORM Cortao.z ambient occlusion on valid geometry, distinct dark background on sky.
+                    $if(depth > 0.f) {
+                        $float ao = 1.f;
+                        $if(hasCortao) {
+                            $float4 c = clampedRead(cortaoTex, p);
+                            ao = select(1.f, c.z, c.w > 0.01f);
+                        };
+                        outRgb = make_float3(ao);
+                    }
+                    $else {
+                        outRgb = skyBg;
+                    };
+                };
+                $case(17u) {
+                    // bent_normal: world-space oct-decoded CORTAO bent normal mapped to [0, 1].
+                    $if(depth > 0.f) {
+                        outRgb = make_float3(0.5f);
+                        $if(hasCortao) {
+                            $float4 c = clampedRead(cortaoTex, p);
+                            $if(c.w > 0.01f) {
+                                $float3 bentWorld = UnpackOctNormal(c.xy() * 2.f - 1.f);
+                                outRgb = saturate(bentWorld * 0.5f + 0.5f);
+                            };
+                        };
+                    }
+                    $else {
+                        outRgb = skyBg;
                     };
                 };
                 $default {

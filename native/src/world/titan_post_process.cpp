@@ -198,6 +198,37 @@ bool TitanPostProcess::Build(
         bloomTex = currentLow;
     }
 
+    const radray::RDGTextureHandle fallbackWhite =
+        inputs.FallbackWhite.IsValid() ? inputs.FallbackWhite : inputs.FallbackBlack;
+    const bool hasDirectShadow = inputs.HasDirectShadow && inputs.DirectShadowMask.IsValid();
+    const bool hasHeightmap = inputs.HasHeightmap && inputs.HeightClipmap.IsValid();
+    const bool hasCortao = inputs.HasCortao && inputs.Cortao.IsValid();
+    const bool hasVsm = inputs.HasVsm && inputs.VsmPageTable.IsValid() &&
+                        inputs.VsmDirtyPageBitset.IsValid() && inputs.VsmCascadeCount > 0u;
+
+    const radray::RDGTextureHandle directShadowTex = hasDirectShadow ? inputs.DirectShadowMask : fallbackWhite;
+    const radray::RDGTextureHandle heightClipmapTex = hasHeightmap ? inputs.HeightClipmap : inputs.FallbackBlack;
+    const radray::RDGTextureHandle cortaoTex = hasCortao ? inputs.Cortao : fallbackWhite;
+
+    radray::RDGBufferHandle vsmPageTable = inputs.VsmPageTable;
+    radray::RDGBufferHandle vsmDirtyBitset = inputs.VsmDirtyPageBitset;
+    if (!hasVsm) {
+        const std::array<uint32_t, 4> zeros{0u, 0u, 0u, 0u};
+        const auto dummyBuf = graph.Graph.CreateDynamicBuffer(
+            {.MaxSize = sizeof(zeros),
+             .Usage = radray::gpu::BufferUse::Resource,
+             .Alignment = 16u},
+            radray::RDGUploadSource::Generated(
+                sizeof(zeros), zeros,
+                +[](const std::array<uint32_t, 4>& val, radray::RDGUploadWriteContext& ctx) noexcept {
+                    if (ctx.Bytes.size() != sizeof(val)) return false;
+                    std::memcpy(ctx.Bytes.data(), val.data(), sizeof(val));
+                    return true;
+                }));
+        vsmPageTable = dummyBuf;
+        vsmDirtyBitset = dummyBuf;
+    }
+
     const radray::Rect area{0, 0, inputs.Width, inputs.Height};
     shaders::TitanDisplayResolveParams resolveParams{};
     resolveParams.ViewTransform = settings.ViewTransform;
@@ -207,12 +238,46 @@ bool TitanPostProcess::Build(
     resolveParams.UseAutoExposure = settings.AutoExposure ? 1u : 0u;
     resolveParams.MinEv = settings.MinEv;
     resolveParams.MaxEv = settings.MaxEv;
+    resolveParams.DebugFlags =
+        (hasDirectShadow ? shaders::kTitanDisplayFlagHasDirectShadow : 0u) |
+        (hasVsm ? shaders::kTitanDisplayFlagHasVsm : 0u) |
+        (hasHeightmap ? shaders::kTitanDisplayFlagHasHeightmap : 0u) |
+        (hasCortao ? shaders::kTitanDisplayFlagHasCortao : 0u);
+    std::copy_n(inputs.InvProj, 16u, resolveParams.InvProj);
+    std::copy_n(inputs.InvViewRot, 16u, resolveParams.InvViewRot);
+    if (hasVsm) {
+        std::copy_n(inputs.VsmLightRight, 3u, resolveParams.VsmLightRight);
+        resolveParams.VsmZHalfExtent = inputs.VsmZHalfExtent;
+        std::copy_n(inputs.VsmLightUp, 3u, resolveParams.VsmLightUp);
+        resolveParams.VsmCascadeCount = inputs.VsmCascadeCount;
+        std::copy_n(inputs.VsmLightForward, 3u, resolveParams.VsmLightForward);
+        std::copy_n(inputs.VsmCameraRel, 3u, resolveParams.VsmCameraRel);
+        std::copy_n(inputs.VsmCascadeOriginSnap, 16u, resolveParams.VsmCascadeOriginSnap);
+        std::copy_n(inputs.VsmCascadeBounds, 16u, resolveParams.VsmCascadeBounds);
+    }
+    if (hasHeightmap) {
+        std::copy_n(inputs.HmapOriginCell, 4u, resolveParams.HmapOriginCell);
+        std::copy_n(inputs.HmapAnchorBlock, 4u, resolveParams.HmapAnchorBlock);
+        std::copy_n(inputs.HmapCameraRel, 4u, resolveParams.HmapCameraRel);
+    }
 
     const LuisaTextureInput aerialIn{
         .Texture = inputs.AerialPerspective3D,
         .View = {.Dim = radray::gpu::TextureDimension::Dim3D,
                  .Range = radray::gpu::SubresourceRange::AllSub(),
                  .Usage = radray::gpu::TextureViewUsage::Resource}};
+    const LuisaTextureInput depthIn =
+        inputs.MainDepth.IsValid()
+            ? LuisaTextureInput{
+                  .Texture = inputs.MainDepth,
+                  .View = {.Dim = radray::gpu::TextureDimension::Dim2D,
+                           .Range = {.BaseArrayLayer = 0u,
+                                     .ArrayLayerCount = 1u,
+                                     .BaseMipLevel = 0u,
+                                     .MipLevelCount = 1u,
+                                     .Aspects = radray::gpu::TextureAspect::Depth},
+                           .Usage = radray::gpu::TextureViewUsage::Resource}}
+            : LuisaTextureInput{.Texture = inputs.FallbackBlack};
     const LuisaTarget resolveTarget{.Texture = inputs.Mirror, .Load = radray::gpu::LoadAction::Clear};
     if (!AddLuisaFullscreenPass(
             graph.Graph,
@@ -231,8 +296,14 @@ bool TitanPostProcess::Build(
                 LuisaTextureInput{.Texture = inputs.SkyViewLut},
                 LuisaTextureInput{.Texture = inputs.TransmittanceLut},
                 aerialIn,
+                depthIn,
+                LuisaTextureInput{.Texture = directShadowTex},
+                LuisaTextureInput{.Texture = heightClipmapTex},
+                LuisaTextureInput{.Texture = cortaoTex},
                 LuisaBufferInput{.Buffer = exposureState},
-                LuisaBufferInput{.Buffer = histogram}),
+                LuisaBufferInput{.Buffer = histogram},
+                LuisaBufferInput{.Buffer = vsmPageTable},
+                LuisaBufferInput{.Buffer = vsmDirtyBitset}),
             area,
             {&resolveTarget, 1})) {
         RADRAY_ERR_LOG("Failed building Titan.DisplayResolve pass");

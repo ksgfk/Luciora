@@ -1,14 +1,18 @@
 package dev.luciora.client.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -64,5 +68,107 @@ final class PipelineConfigsTest {
         assertEquals("{\"x\":true}", PipelineConfigs.mergeJson("", "{\"x\":true}"));
         assertThrows(IllegalArgumentException.class, () -> PipelineConfigs.mergeJson("{}", "[]"));
         assertThrows(JsonSyntaxException.class, () -> PipelineConfigs.mergeJson("{}", "{"));
+    }
+
+    @Test
+    void loadsSerializesAndPatchesAllTier2ShadowAndAoKeys() throws IOException {
+        var configDir = Files.createDirectory(gameDir.resolve("config"));
+        Files.writeString(configDir.resolve(PipelineConfigs.FILE_NAME), """
+            {
+              "luciora:titan": {
+                "shadows": true,
+                "vsmCascades": 3,
+                "pcss": true,
+                "contactShadows": false,
+                "horizonShadows": true,
+                "ao": "cortao",
+                "aoQuality": "high",
+                "aoRadius": 3.5
+              }
+            }
+            """);
+
+        var configs = PipelineConfigs.loadStrict(gameDir);
+        String loadedJson = configs.jsonFor("luciora:titan");
+        JsonObject loaded = JsonParser.parseString(loadedJson).getAsJsonObject();
+        assertEquals(8, loaded.size());
+        assertTrue(loaded.get("shadows").getAsBoolean());
+        assertEquals(3, loaded.get("vsmCascades").getAsInt());
+        assertTrue(loaded.get("pcss").getAsBoolean());
+        assertFalse(loaded.get("contactShadows").getAsBoolean());
+        assertTrue(loaded.get("horizonShadows").getAsBoolean());
+        assertEquals("cortao", loaded.get("ao").getAsString());
+        assertEquals("high", loaded.get("aoQuality").getAsString());
+        assertEquals(3.5, loaded.get("aoRadius").getAsDouble(), 1e-6);
+
+        String patchedJson = PipelineConfigs.mergeJson(loadedJson, """
+            {
+              "shadows": false,
+              "vsmCascades": 2,
+              "pcss": false,
+              "contactShadows": true,
+              "horizonShadows": false,
+              "ao": "off",
+              "aoQuality": "low",
+              "aoRadius": 1.25
+            }
+            """);
+        JsonObject patched = JsonParser.parseString(patchedJson).getAsJsonObject();
+        assertEquals(8, patched.size());
+        assertFalse(patched.get("shadows").getAsBoolean());
+        assertEquals(2, patched.get("vsmCascades").getAsInt());
+        assertFalse(patched.get("pcss").getAsBoolean());
+        assertTrue(patched.get("contactShadows").getAsBoolean());
+        assertFalse(patched.get("horizonShadows").getAsBoolean());
+        assertEquals("off", patched.get("ao").getAsString());
+        assertEquals("low", patched.get("aoQuality").getAsString());
+        assertEquals(1.25, patched.get("aoRadius").getAsDouble(), 1e-6);
+
+        String partialPatch = PipelineConfigs.mergeJson(patchedJson, "{\"shadows\":true,\"vsmCascades\":4}");
+        JsonObject partial = JsonParser.parseString(partialPatch).getAsJsonObject();
+        assertEquals(8, partial.size());
+        assertTrue(partial.get("shadows").getAsBoolean());
+        assertEquals(4, partial.get("vsmCascades").getAsInt());
+        assertEquals("off", partial.get("ao").getAsString());
+        assertEquals("{}", PipelineConfigs.mergeJson(partialPatch, "{}"));
+    }
+
+    @Test
+    void loadsAndPatchesAllEighteenDebugViewNames() throws IOException {
+        List<String> debugViews = List.of(
+            "none",
+            "vis_clusters",
+            "tile_classification",
+            "albedo",
+            "world_normal",
+            "geometric_normal",
+            "roughness_metallic",
+            "ao",
+            "material_id",
+            "emissive_lightmap",
+            "motion_vectors",
+            "sky_aerial_lut",
+            "exposure_histogram",
+            "direct_shadow",
+            "vsm_pages",
+            "height_clipmap",
+            "cortao",
+            "bent_normal");
+        assertEquals(18, debugViews.size());
+
+        var configDir = Files.createDirectory(gameDir.resolve("config"));
+        Path configFile = configDir.resolve(PipelineConfigs.FILE_NAME);
+        String current = "{\"shadows\":true,\"ao\":\"cortao\"}";
+        for (String view : debugViews) {
+            Files.writeString(configFile, "{\"luciora:titan\":{\"debugView\":\"" + view + "\"}}");
+            var loaded = PipelineConfigs.loadStrict(gameDir);
+            assertEquals("{\"debugView\":\"" + view + "\"}", loaded.jsonFor("luciora:titan"));
+
+            current = PipelineConfigs.mergeJson(current, "{\"debugView\":\"" + view + "\"}");
+            JsonObject parsed = JsonParser.parseString(current).getAsJsonObject();
+            assertEquals(view, parsed.get("debugView").getAsString());
+            assertTrue(parsed.get("shadows").getAsBoolean());
+            assertEquals("cortao", parsed.get("ao").getAsString());
+        }
     }
 }

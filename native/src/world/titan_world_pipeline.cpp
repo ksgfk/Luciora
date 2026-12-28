@@ -495,6 +495,11 @@ bool TitanWorldPipeline::Configure(std::string_view json) {
     AoMode aoMode = AoMode::Cortao;
     AoQuality aoQuality = AoQuality::Medium;
     float aoRadius = 2.5f;
+    bool shadows = true;
+    uint32_t vsmCascades = shaders::kTitanVsmMaxCascades;
+    bool pcss = true;
+    bool contactShadows = true;
+    bool horizonShadows = true;
 
     const auto readFloat = [](yyjson_val* val, const char* field, double lo, double hi, float& out) {
         if (!yyjson_is_num(val)) {
@@ -521,9 +526,7 @@ bool TitanWorldPipeline::Configure(std::string_view json) {
                 return false;
             }
         } else if (name == "debugView") {
-            if (!ParseChoice(val, {"none", "vis_clusters", "tile_classification", "albedo", "world_normal",
-                                   "geometric_normal", "roughness_metallic", "ao", "material_id",
-                                   "emissive_lightmap", "motion_vectors", "sky_aerial_lut", "exposure_histogram"},
+            if (!ParseChoice(val, {"none", "vis_clusters", "tile_classification", "albedo", "world_normal", "geometric_normal", "roughness_metallic", "ao", "material_id", "emissive_lightmap", "motion_vectors", "sky_aerial_lut", "exposure_histogram", "direct_shadow", "vsm_pages", "height_clipmap", "cortao", "bent_normal"},
                              debugView)) {
                 RADRAY_ERR_LOG("TitanWorldPipeline: invalid debugView");
                 return false;
@@ -556,6 +559,42 @@ bool TitanWorldPipeline::Configure(std::string_view json) {
             }
         } else if (name == "aoRadius") {
             if (!readFloat(val, "aoRadius", 0.5, 8.0, aoRadius)) return false;
+        } else if (name == "shadows") {
+            if (!yyjson_is_bool(val)) {
+                RADRAY_ERR_LOG("TitanWorldPipeline: shadows must be a boolean");
+                return false;
+            }
+            shadows = yyjson_get_bool(val);
+        } else if (name == "vsmCascades") {
+            if (!yyjson_is_uint(val)) {
+                RADRAY_ERR_LOG("TitanWorldPipeline: vsmCascades must be an unsigned integer");
+                return false;
+            }
+            const uint64_t v = yyjson_get_uint(val);
+            if (v < shaders::kTitanVsmMinCascades || v > shaders::kTitanVsmMaxCascades) {
+                RADRAY_ERR_LOG("TitanWorldPipeline: vsmCascades out of range [{}, {}]",
+                               shaders::kTitanVsmMinCascades, shaders::kTitanVsmMaxCascades);
+                return false;
+            }
+            vsmCascades = static_cast<uint32_t>(v);
+        } else if (name == "pcss") {
+            if (!yyjson_is_bool(val)) {
+                RADRAY_ERR_LOG("TitanWorldPipeline: pcss must be a boolean");
+                return false;
+            }
+            pcss = yyjson_get_bool(val);
+        } else if (name == "contactShadows") {
+            if (!yyjson_is_bool(val)) {
+                RADRAY_ERR_LOG("TitanWorldPipeline: contactShadows must be a boolean");
+                return false;
+            }
+            contactShadows = yyjson_get_bool(val);
+        } else if (name == "horizonShadows") {
+            if (!yyjson_is_bool(val)) {
+                RADRAY_ERR_LOG("TitanWorldPipeline: horizonShadows must be a boolean");
+                return false;
+            }
+            horizonShadows = yyjson_get_bool(val);
         } else {
             RADRAY_ERR_LOG("TitanWorldPipeline: unknown config key '{}'", name);
             return false;
@@ -577,6 +616,11 @@ bool TitanWorldPipeline::Configure(std::string_view json) {
     _aoMode = aoMode;
     _aoQuality = aoQuality;
     _aoRadius = aoRadius;
+    _shadows = shadows;
+    _vsmCascades = vsmCascades;
+    _pcss = pcss;
+    _contactShadows = contactShadows;
+    _horizonShadows = horizonShadows;
     return true;
 }
 
@@ -1017,16 +1061,20 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
             return false;
         }
         builtFinalHiZ = true;
-        if (frame.Scene->HasResident360() && frame.Scene->BindlessEnabled()) {
+        if (frame.Scene->HasResident360() && frame.Scene->BindlessEnabled() &&
+            ((_shadows && _horizonShadows) || _debugView == DebugView::HeightClipmap)) {
             if (!_heightmap.Build(graph, frame, TitanHeightmapSettings{}, hmapOut)) {
                 return false;
             }
             builtHeightmap = hmapOut.Active;
         }
-        if (!_vsm.Build(graph, frame, opaqueWorldNodes, mainDepth, canvas.Width, canvas.Height, TitanVsmSettings{}, vsmOut)) {
-            return false;
+        if (_shadows) {
+            if (!_vsm.Build(graph, frame, opaqueWorldNodes, mainDepth, canvas.Width, canvas.Height,
+                            TitanVsmSettings{.CascadeCount = _vsmCascades}, vsmOut)) {
+                return false;
+            }
+            builtVsm = vsmOut.Active;
         }
-        builtVsm = vsmOut.Active;
     }
 
     const radray::RDGTextureViewDescriptor depthSrv{
@@ -1075,11 +1123,17 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     // Compute: Titan.ShadowResolve (physical 0.53 deg VSM PCSS + contact + distant horizon shadows -> RG8_UNORM DirectShadowMask).
     radray::RDGTextureHandle directShadowMask = fallbackWhite;
     bool hasResolvedShadowMask = false;
-    if (vsmOut.Active || hmapOut.Active) {
+    if (!ranOrderedForward && _shadows && frame.Scene &&
+        (vsmOut.Active || (hmapOut.Active && _horizonShadows) || _contactShadows)) {
         radray::RDGTextureHandle resolvedMask{};
+        const TitanShadowResolveSettings resolveSettings{
+            .EnableVsm = vsmOut.Active,
+            .EnablePcss = _pcss,
+            .EnableContactShadows = _contactShadows,
+            .EnableHorizonShadows = _horizonShadows && hmapOut.Active};
         if (!_vsm.ResolveScreenShadows(
                 graph, frame, vsmOut, gbufferB, gbufferC, mainDepth, tileMask,
-                canvas.Width, canvas.Height, TitanShadowResolveSettings{}, resolvedMask, hmapOut)) {
+                canvas.Width, canvas.Height, resolveSettings, resolvedMask, hmapOut)) {
             return false;
         }
         if (resolvedMask.IsValid()) {
@@ -1134,12 +1188,12 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                                8u;
         lightParams.VsmCamRelZOrigin = outerZOrigin - camLz;
         lightParams.VsmZHalfExtent = vsmOut.Params.ZHalfExtent;
-    } else if (hasResolvedShadowMask && hmapOut.Active && frame.Scene && frame.Scene->HasEnvironment()) {
+    } else if (hasResolvedShadowMask && frame.Scene && frame.Scene->HasEnvironment()) {
         float activeLightDir[3]{};
         bool trackingSun = false;
         bool trackingMoon = false;
         if (SelectTitanShadowLight(frame.Scene->Environment(), activeLightDir, trackingSun, trackingMoon)) {
-            // Standalone horizon shadow path: leave HasStatic360 (bit 0) clear so DeferredLighting
+            // Standalone horizon/contact shadow path: leave HasStatic360 (bit 0) clear so DeferredLighting
             // applies fallbackShadow = min(directShadow, skyVis) cleanly without VSM cascade fade.
             lightParams.VsmFlags = (trackingSun ? 2u : 0u) |
                                    (trackingMoon ? 4u : 0u) |
@@ -1205,7 +1259,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         }
     }
 
-    // Post-process: histogram auto-exposure, Dual-Filter physical bloom, 6 view transforms & 13 world AOVs.
+    // Post-process: histogram auto-exposure, Dual-Filter physical bloom, 6 view transforms & 18 world AOVs.
     const bool resetHistory = !frame.Scene || !frame.Scene->HasEnvironment() || frame.Scene->Environment().has_temporal_history == 0u;
     const TitanPostSettings postSettings{
         .ViewTransform = static_cast<uint32_t>(_viewTransform),
@@ -1215,7 +1269,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         .MinEv = _minEv,
         .MaxEv = _maxEv,
         .BloomStrength = _bloomStrength};
-    const TitanPostInputs postInputs{
+    TitanPostInputs postInputs{
         .HdrColor = hdrColor,
         .Mirror = mirror,
         .VisBuffer = visBuffer,
@@ -1227,10 +1281,38 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         .SkyViewLut = atmoOut.SkyViewLut,
         .TransmittanceLut = atmoOut.TransmittanceLut,
         .AerialPerspective3D = atmoOut.AerialPerspective3D,
+        .MainDepth = mainDepth,
+        .DirectShadowMask = directShadowMask,
+        .HeightClipmap = hmapOut.Active ? hmapOut.Clipmap : fallbackBlack,
+        .Cortao = cortaoTex,
+        .VsmPageTable = vsmOut.Active ? vsmOut.PageTable : radray::RDGBufferHandle{},
+        .VsmDirtyPageBitset = vsmOut.Active ? vsmOut.DirtyPageBitset : radray::RDGBufferHandle{},
+        .FallbackWhite = fallbackWhite,
         .FallbackBlack = fallbackBlack,
         .Width = canvas.Width,
         .Height = canvas.Height,
-        .ResetHistory = resetHistory};
+        .ResetHistory = resetHistory,
+        .HasDirectShadow = hasResolvedShadowMask,
+        .HasVsm = vsmOut.Active,
+        .HasHeightmap = hmapOut.Active,
+        .HasCortao = builtAo};
+    std::copy_n(lightParams.InvProj, 16u, postInputs.InvProj);
+    std::copy_n(lightParams.InvViewRot, 16u, postInputs.InvViewRot);
+    if (vsmOut.Active) {
+        std::copy_n(vsmOut.Params.LightRight, 3u, postInputs.VsmLightRight);
+        std::copy_n(vsmOut.Params.LightUp, 3u, postInputs.VsmLightUp);
+        std::copy_n(vsmOut.Params.LightForward, 3u, postInputs.VsmLightForward);
+        std::copy_n(vsmOut.Params.CameraRel, 3u, postInputs.VsmCameraRel);
+        postInputs.VsmCascadeCount = vsmOut.Params.CascadeCount;
+        postInputs.VsmZHalfExtent = vsmOut.Params.ZHalfExtent;
+        std::copy_n(vsmOut.Params.CascadeOriginSnap, 16u, postInputs.VsmCascadeOriginSnap);
+        std::copy_n(vsmOut.Params.CascadeBounds, 16u, postInputs.VsmCascadeBounds);
+    }
+    if (hmapOut.Active) {
+        std::copy_n(hmapOut.OriginCell, 4u, postInputs.HmapOriginCell);
+        std::copy_n(hmapOut.AnchorBlock, 4u, postInputs.HmapAnchorBlock);
+        std::copy_n(hmapOut.CameraRel, 4u, postInputs.HmapCameraRel);
+    }
     if (!_postProcess.Build(graph, postSettings, postInputs)) {
         return false;
     }

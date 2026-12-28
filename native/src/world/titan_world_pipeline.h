@@ -39,7 +39,12 @@ public:
         EmissiveLightmap = 9,
         MotionVectors = 10,
         SkyAerialLut = 11,
-        ExposureHistogram = 12
+        ExposureHistogram = 12,
+        DirectShadow = 13,
+        VsmPages = 14,
+        HeightClipmap = 15,
+        Cortao = 16,
+        BentNormal = 17
     };
 
     enum class AoMode : uint32_t {
@@ -73,6 +78,11 @@ private:
     AoMode _aoMode{AoMode::Cortao};
     AoQuality _aoQuality{AoQuality::Medium};
     float _aoRadius{2.5f};
+    bool _shadows{true};
+    uint32_t _vsmCascades{shaders::kTitanVsmMaxCascades};
+    bool _pcss{true};
+    bool _contactShadows{true};
+    bool _horizonShadows{true};
 
     TitanAo _ao;
     TitanAtmosphere _atmosphere;

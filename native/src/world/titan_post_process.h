@@ -13,7 +13,7 @@ namespace luciora {
 
 struct TitanPostSettings {
     uint32_t ViewTransform{0u};  // 0=agx, 1=agx_punchy, 2=tony_mc_mapface, 3=pbr_neutral, 4=aces, 5=clamp
-    uint32_t DebugView{0u};      // 0..12
+    uint32_t DebugView{0u};      // 0..17
     bool AutoExposure{true};
     float ExposureEv{0.0f};
     float MinEv{-4.0f};
@@ -33,10 +33,34 @@ struct TitanPostInputs {
     radray::RDGTextureHandle SkyViewLut{};
     radray::RDGTextureHandle TransmittanceLut{};
     radray::RDGTextureHandle AerialPerspective3D{};
+    radray::RDGTextureHandle MainDepth{};
+    radray::RDGTextureHandle DirectShadowMask{};
+    radray::RDGTextureHandle HeightClipmap{};
+    radray::RDGTextureHandle Cortao{};
+    radray::RDGBufferHandle VsmPageTable{};
+    radray::RDGBufferHandle VsmDirtyPageBitset{};
+    radray::RDGTextureHandle FallbackWhite{};
     radray::RDGTextureHandle FallbackBlack{};
     uint32_t Width{0u};
     uint32_t Height{0u};
     bool ResetHistory{false};
+    bool HasDirectShadow{false};
+    bool HasVsm{false};
+    bool HasHeightmap{false};
+    bool HasCortao{false};
+    float InvProj[16]{};
+    float InvViewRot[16]{};
+    float VsmLightRight[3]{};
+    float VsmLightUp[3]{};
+    float VsmLightForward[3]{};
+    float VsmCameraRel[3]{};
+    uint32_t VsmCascadeCount{0u};
+    float VsmZHalfExtent{0.0f};
+    int32_t VsmCascadeOriginSnap[16]{};
+    float VsmCascadeBounds[16]{};
+    int32_t HmapOriginCell[4]{};
+    int32_t HmapAnchorBlock[4]{};
+    float HmapCameraRel[4]{};
 };
 
 class TitanPostProcess final {

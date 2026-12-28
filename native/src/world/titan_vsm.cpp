@@ -1450,6 +1450,7 @@ bool TitanVsm::BuildForRigids(
     out.StaticAtlas = staticAtlas;
     out.DynamicAtlas = dynamicAtlas;
     out.PageTable = pageTable;
+    out.DirtyPageBitset = dirtyPageBitset;
     out.CascadeParamsBuffer = paramsBuf;
     out.StatsBuffer = statsBuf;
     out.Params = params;
@@ -1502,7 +1503,7 @@ bool TitanVsm::ResolveScreenShadows(
         staticAtlas = vsmOut.StaticAtlas;
         dynamicAtlas = vsmOut.DynamicAtlas;
         enableVsm = settings.EnableVsm;
-    } else if (hasHmap) {
+    } else if (hasHmap || settings.EnableContactShadows) {
         if (!frame.Scene->HasEnvironment()) {
             return true;
         }

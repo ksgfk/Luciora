@@ -45,6 +45,7 @@ struct TitanVsmOutputs {
     radray::RDGTextureHandle StaticAtlas{};
     radray::RDGTextureHandle DynamicAtlas{};
     radray::RDGBufferHandle PageTable{};
+    radray::RDGBufferHandle DirtyPageBitset{};
     radray::RDGBufferHandle CascadeParamsBuffer{};
     radray::RDGBufferHandle StatsBuffer{};
     shaders::TitanVsmParams Params{};
