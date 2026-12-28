@@ -109,7 +109,7 @@ def run(spec, directory, source, mode, oit, backend, stage, managed):
         raise RuntimeError(f'Missing rigid depth draw: {log}')
     if conflict and f'Conflict {conflict} verified' not in text:
         raise RuntimeError(f'Conflict assertion missing: {log}')
-    if gpu and managed and source == 'vanilla' and conflict not in ('source', 'layout', 'hook', 'level-hook', 'draw-indirect-hook', 'draw-separate-hook') and 'Luciora WorldRenderer active' not in text:
+    if gpu and managed and source == 'vanilla' and conflict not in ('source', 'layout', 'blend', 'hook', 'level-hook', 'draw-indirect-hook', 'draw-separate-hook') and 'Luciora WorldRenderer active' not in text:
         raise RuntimeError(f'Missing managed scene in {log}')
     if re.search(r'\[error\]|\[critical\]|VUID-|Validation Error:|D3D12 ERROR:|Cannot (register|prepare) pipeline|Scene rejected', text):
         raise RuntimeError(f'Validation or pipeline error: {log}')

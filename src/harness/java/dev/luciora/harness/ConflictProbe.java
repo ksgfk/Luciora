@@ -76,7 +76,7 @@ public final class ConflictProbe {
     }
 
     public static boolean vetoesBeforeWorld() {
-        return override() || CASE.equals("layout") || CASE.equals("hook") || CASE.equals("level-hook")
+        return override() || CASE.equals("layout") || CASE.equals("blend") || CASE.equals("hook") || CASE.equals("level-hook")
             || CASE.equals("draw-indirect-hook") || CASE.equals("draw-separate-hook");
     }
 
