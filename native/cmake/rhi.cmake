@@ -143,6 +143,7 @@ add_library(luciora_shaders STATIC
     src/shader/titan_cull_shaders.cpp
     src/shader/titan_shadow_shaders.cpp
     src/shader/titan_atmosphere_shaders.cpp
+    src/shader/titan_ao_shaders.cpp
     src/shader/titan_lighting_shaders.cpp
     src/shader/titan_post_shaders.cpp)
 target_compile_features(luciora_shaders PUBLIC cxx_std_20)

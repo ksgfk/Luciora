@@ -17,6 +17,7 @@
 #include "shader/titan_pipeline_shaders.h"
 #include "shader/titan_shadow_shaders.h"
 #include "tape/command_tape.h"
+#include "world/titan_ao.h"
 #include "world/titan_cull.h"
 #include "world/titan_heightmap.h"
 #include "world/titan_vsm.h"
@@ -5932,6 +5933,1116 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 h->Scheduler->WaitIdle();
                 h->Pipeline->Active = nullptr;
                 CHECK(run != radray::FrameRunResult::DeviceLost && rp.Ok && nst.Ok && nst.EmptyMask);
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // Suite 10: [CP-6] CORTAO 2D-Hemisphere AO, BentNormal, Thin-Strip
+        // Zero Halo, Slanted 70 deg Wall, Temporal Convergence/Reset, & GTSO
+        // ---------------------------------------------------------------------
+        {
+            constexpr uint32_t kS10W = 256u;
+            constexpr uint32_t kS10H = 256u;
+            const uint64_t aoPitchAlign = std::lcm(uint64_t(4u), std::max<uint64_t>(4u, h->Pipeline->Luisa().Caps().TextureDataPitchAlignment));
+            const uint32_t aoRowBytes = kS10W * 4u;  // RGBA8_UNORM
+            const uint32_t aoPitch = static_cast<uint32_t>((uint64_t{aoRowBytes} + aoPitchAlign - 1u) / aoPitchAlign * aoPitchAlign);
+            const uint64_t aoReadbackBytes = uint64_t{aoPitch} * kS10H;
+
+            auto& device = h->DeviceCtx->GetDevice();
+            auto rbAo = device
+                            .CreateBuffer({.Size = aoReadbackBytes,
+                                           .Memory = radray::gpu::MemoryType::HostReadBack,
+                                           .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                            .Release();
+            CHECK(rbAo);
+
+            constexpr uint32_t kWhiteDim = 16u;
+            std::vector<uint8_t> whitePixels(size_t{kWhiteDim} * kWhiteDim * 4u, 255u);
+            luciora_gpu_texture whiteTex{};
+            whiteTex.Owner = h->FakeOwner;
+            whiteTex.Live = true;
+            whiteTex.Desc = {
+                .Dim = radray::gpu::TextureDimension::Dim2D,
+                .Width = kWhiteDim,
+                .Height = kWhiteDim,
+                .ArrayLayers = 1u,
+                .MipLevels = 1u,
+                .Format = radray::gpu::TextureFormat::RGBA8_UNORM,
+                .Usage = radray::gpu::TextureUse::Resource | radray::gpu::TextureUse::CopyDestination};
+            whiteTex.Texture = radray::GpuTexture::Create(device, whiteTex.Desc).Release();
+            CHECK(whiteTex.Texture);
+
+            auto makeS10Section = [](std::vector<uint8_t>& heapBytes,
+                                     uint32_t sectionId,
+                                     std::array<int32_t, 3> origin,
+                                     std::span<const QuadSpec> quads,
+                                     luciora_terrain_section_desc& outSection) -> bool {
+                const uint32_t faceCount = static_cast<uint32_t>(quads.size());
+                const uint64_t rawBytes = uint64_t{faceCount} * (kVanillaRawHeaderBytes + kVanillaRawBakedQuadBytes);
+                std::vector<uint8_t> raw(rawBytes, 0u);
+                const uint32_t lm16 = uint32_t{0u} | (uint32_t{240u} << 8u);
+                const uint32_t lm32 = lm16 | (lm16 << 16u);
+                for (uint32_t i = 0u; i < faceCount; ++i) {
+                    const auto& q = quads[i];
+                    const size_t hBase = size_t{i} * kVanillaRawHeaderBytes;
+                    WriteU32(raw, hBase + 0u, 7u | (7u << 8u) | (7u << 16u));
+                    WriteU32(raw, hBase + 4u, uint32_t(q.Alpha) | (uint32_t(q.R) << 8u) | (uint32_t(q.G) << 16u) | (uint32_t(q.B) << 24u));
+                    WriteU32(raw, hBase + 8u, 0xFFFFFFFFu);
+                    WriteU32(raw, hBase + 12u, lm32);
+                    WriteU32(raw, hBase + 16u, lm32);
+                    WriteU32(raw, hBase + 20u, i);
+                    const size_t qBase = size_t{faceCount} * kVanillaRawHeaderBytes + size_t{i} * kVanillaRawBakedQuadBytes;
+                    for (uint32_t c = 0u; c < 4u; ++c) {
+                        const size_t vBase = qBase + size_t{c} * 32u;
+                        WriteF32(raw, vBase + 0u, q.Pos[c][0] - float(origin[0]));
+                        WriteF32(raw, vBase + 4u, q.Pos[c][1] - float(origin[1]));
+                        WriteF32(raw, vBase + 8u, q.Pos[c][2] - float(origin[2]));
+                        WriteF32(raw, vBase + 12u, q.Uv[c][0]);
+                        WriteF32(raw, vBase + 16u, q.Uv[c][1]);
+                        WriteU32(raw, vBase + 20u, 0xFFFFFFFFu);
+                    }
+                }
+                while ((heapBytes.size() % 16u) != 0u) heapBytes.push_back(0u);
+                const uint64_t byteOffset = heapBytes.size();
+                uint64_t packedBytes = 0u;
+                if (!MeasureTerrainLayer(LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, LUCIORA_SOLID, raw.size(), faceCount, packedBytes)) {
+                    return false;
+                }
+                std::vector<uint8_t> packed(packedBytes, 0u);
+                luciora_gpu_pack_terrain_result res{};
+                if (!PackTerrainLayer(LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, LUCIORA_SOLID, LUCIORA_GPU_PACK_NONE,
+                                      raw.data(), raw.size(), faceCount, packed.data(), packed.size(), res)) {
+                    return false;
+                }
+                heapBytes.insert(heapBytes.end(), packed.begin(), packed.begin() + static_cast<ptrdiff_t>(res.packed_bytes));
+                outSection = {};
+                outSection.struct_size = sizeof(outSection);
+                outSection.section_id = sectionId;
+                outSection.origin[0] = origin[0];
+                outSection.origin[1] = origin[1];
+                outSection.origin[2] = origin[2];
+                outSection.layer_count = 1u;
+                auto& layer = outSection.layers[0];
+                layer.struct_size = sizeof(layer);
+                layer.heap_resource_id = 1u;
+                layer.layer = LUCIORA_SOLID;
+                layer.format = static_cast<luciora_terrain_format>(res.format);
+                layer.face_count = faceCount;
+                layer.index_count = faceCount * 6u;
+                layer.byte_offset = byteOffset;
+                layer.byte_size = res.packed_bytes;
+                layer.face_texel_offset = static_cast<uint32_t>(byteOffset / 16u);
+                layer.baked_texel_offset = static_cast<uint32_t>((byteOffset + uint64_t{faceCount} * (kTitanHotQuadBytes + kTitanColdQuadBytes)) / 16u);
+                for (uint32_t b = 0u; b < LUCIORA_BUCKET_COUNT; ++b) layer.buckets[b] = res.buckets[b];
+                for (int a = 0; a < 3; ++a) {
+                    outSection.min_xyz[a] = res.bounds[a];
+                    outSection.max_xyz[a] = res.bounds[a + 3];
+                }
+                return true;
+            };
+
+            auto makeS10PageBuf = [&](std::span<const uint8_t> bytes) {
+                luciora_gpu_buffer buf{};
+                buf.Owner = h->FakeOwner;
+                buf.Live = true;
+                buf.Usage = LUCIORA_GPU_BUFFER_TEXEL | LUCIORA_GPU_BUFFER_COPY_DST;
+                buf.Size = std::max<uint64_t>(256u, (bytes.size() + 15u) & ~uint64_t{15u});
+                buf.Gpu = radray::GpuBuffer::Create(
+                              device,
+                              {.Size = buf.Size,
+                               .Usage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopyDestination})
+                              .Release();
+                return buf;
+            };
+
+            auto makeS10SceneBytesPose = [&](uint64_t epoch,
+                                             std::array<float, 3> camPos,
+                                             float yawRad,
+                                             std::array<float, 3> prevCamPos,
+                                             float prevYawRad,
+                                             uint32_t hasHistory,
+                                             luciora_gpu_buffer* pageBufPtr,
+                                             std::span<const luciora_terrain_section_desc> updates,
+                                             std::span<const uint32_t> removed,
+                                             std::span<const uint32_t> visibleIds) {
+                auto makeYawMat = [](float yaw, float (&out)[16]) {
+                    const float c = std::cos(yaw);
+                    const float s = std::sin(yaw);
+                    std::fill_n(out, 16u, 0.0f);
+                    out[0] = c;
+                    out[2] = s;
+                    out[5] = 1.0f;
+                    out[8] = -s;
+                    out[10] = c;
+                    out[15] = 1.0f;
+                };
+                luciora_world_view_desc view = MakeBaseView();
+                view.camera_fraction[0] = camPos[0];
+                view.camera_fraction[1] = camPos[1];
+                view.camera_fraction[2] = camPos[2];
+                makeYawMat(yawRad, view.view_rotation);
+                makeYawMat(-yawRad, view.inv_view_rotation);
+
+                WorldFrameContext ctx{};
+                ctx.Block = &whiteTex;
+                ctx.Lightmap = &h->LightTex;
+                ctx.MainDepth = &h->DepthTex;
+                ctx.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                ctx.Takeover = LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT;
+                ctx.AtlasSamplerFormat = 0u;
+                ctx.AtlasSampling = {0u, 1u, 0.0f, 1u};
+
+                std::vector<radray::byte> corePayload;
+                AppendPod(corePayload, view);
+                Pad8(corePayload);
+                AppendPod(corePayload, ctx);
+
+                struct ResEntry {
+                    uint64_t Id;
+                    luciora_gpu_buffer* Buf;
+                };
+                std::vector<radray::byte> resPayload;
+                AppendPod(resPayload, ResEntry{1u, pageBufPtr});
+
+                const uint32_t updatedBytes = static_cast<uint32_t>(updates.size() * sizeof(luciora_terrain_section_desc));
+                const uint32_t visibleBytes = static_cast<uint32_t>(visibleIds.size() * sizeof(uint32_t));
+                const uint32_t removedBytes = static_cast<uint32_t>(removed.size() * sizeof(uint32_t));
+                const uint32_t zero = 0u;
+                std::vector<radray::byte> deltaPayload;
+                AppendPod(deltaPayload, updatedBytes);
+                AppendPod(deltaPayload, visibleBytes);
+                AppendPod(deltaPayload, removedBytes);
+                AppendPod(deltaPayload, zero);
+                if (updatedBytes) AppendBytes(deltaPayload, updates.data(), updatedBytes);
+                if (visibleBytes) AppendBytes(deltaPayload, visibleIds.data(), visibleBytes);
+                if (removedBytes) AppendBytes(deltaPayload, removed.data(), removedBytes);
+
+                luciora_environment_desc envDesc{};
+                envDesc.struct_size = sizeof(envDesc);
+                envDesc.dimension_flags = LUCIORA_DIM_OVERWORLD | LUCIORA_DIM_HAS_SKYLIGHT;
+                envDesc.sun_direction[1] = 1.0f;
+                std::copy_n(view.projection, 16u, envDesc.unjittered_projection);
+                std::copy_n(view.projection, 16u, envDesc.prev_unjittered_projection);
+                makeYawMat(prevYawRad, envDesc.prev_view_rotation);
+                envDesc.prev_camera_delta[0] = prevCamPos[0] - camPos[0];
+                envDesc.prev_camera_delta[1] = prevCamPos[1] - camPos[1];
+                envDesc.prev_camera_delta[2] = prevCamPos[2] - camPos[2];
+                envDesc.has_temporal_history = hasHistory;
+                std::vector<radray::byte> envPayload;
+                AppendPod(envPayload, envDesc);
+
+                std::vector<radray::byte> sceneBody;
+                auto appendChunk = [&](uint32_t tag, const std::vector<radray::byte>& payload) {
+                    struct ChunkHdr {
+                        uint32_t Tag, PayloadBytes;
+                    } hdr{tag, static_cast<uint32_t>(payload.size())};
+                    AppendPod(sceneBody, hdr);
+                    sceneBody.insert(sceneBody.end(), payload.begin(), payload.end());
+                    Pad8(sceneBody);
+                };
+                appendChunk(1u, corePayload);
+                appendChunk(2u, resPayload);
+                appendChunk(3u, deltaPayload);
+                appendChunk(4u, envPayload);
+
+                struct SceneEnvelope {
+                    uint32_t Op, TotalSize;
+                    uint64_t Epoch;
+                    uint32_t Options, ChunkCount;
+                    int64_t Now, Fade;
+                } env{26u, static_cast<uint32_t>(sizeof(SceneEnvelope) + sceneBody.size()), epoch, 0u, 4u, 1000, 0};
+                std::vector<radray::byte> out;
+                AppendPod(out, env);
+                out.insert(out.end(), sceneBody.begin(), sceneBody.end());
+                return out;
+            };
+
+            auto makeS10SceneBytes = [&](uint64_t epoch,
+                                         std::array<float, 3> camPos,
+                                         uint32_t hasHistory,
+                                         luciora_gpu_buffer* pageBufPtr,
+                                         std::span<const luciora_terrain_section_desc> updates,
+                                         std::span<const uint32_t> removed,
+                                         std::span<const uint32_t> visibleIds) {
+                return makeS10SceneBytesPose(epoch, camPos, 0.0f, camPos, 0.0f, hasHistory, pageBufPtr, updates, removed, visibleIds);
+            };
+
+            struct S10AoContext {
+                TitanAo Ao;
+                VisibleScene Scene;
+                radray::IntrusivePtr<radray::GpuBuffer> IdxResident;
+                uint64_t IdxUploaded{};
+            };
+
+            auto runCortaoStep = [&](S10AoContext& ctxObj,
+                                     std::span<const uint8_t> pageBytes,
+                                     luciora_gpu_buffer* pageBufPtr,
+                                     const std::vector<radray::byte>& sceneBytes,
+                                     bool uploadPage,
+                                     uint32_t sampleCount,
+                                     std::vector<uint8_t>& outRgba,
+                                     uint32_t vpW = kS10W,
+                                     uint32_t vpH = kS10H) -> bool {
+                const uint32_t vpRowBytes = vpW * 4u;
+                const uint32_t vpPitch = static_cast<uint32_t>((uint64_t{vpRowBytes} + aoPitchAlign - 1u) / aoPitchAlign * aoPitchAlign);
+                const uint64_t vpReadbackBytes = uint64_t{vpPitch} * vpH;
+                struct S10State {
+                    TestHarness* Harness{};
+                    S10AoContext* Ctx{};
+                    WorldRenderer World{};
+                    std::span<const uint8_t> PageBytes;
+                    std::span<const uint8_t> WhitePixels;
+                    std::span<const radray::byte> SceneBytes;
+                    luciora_gpu_buffer* PageBuf{};
+                    luciora_gpu_texture* WhiteTex{};
+                    bool UploadPage{};
+                    uint32_t SampleCount{};
+                    uint32_t VpW{};
+                    uint32_t VpH{};
+                    radray::gpu::Buffer* RbAo{};
+                } state{
+                    h.get(), &ctxObj, {}, pageBytes, whitePixels, sceneBytes,
+                    pageBufPtr, &whiteTex, uploadPage, sampleCount, vpW, vpH, rbAo.get()};
+
+                TestFramePipeline::RunParams rp{};
+                rp.HookData = &state;
+                rp.SetupHook = +[](void* ud, radray::RDGBuilder& graph, radray::FrameSlot& slot) -> bool {
+                    auto* st = static_cast<S10State*>(ud);
+                    auto& memory = slot.GetMemoryResource();
+                    auto& luisa = st->Harness->Pipeline->Luisa();
+                    auto& dev = st->Harness->DeviceCtx->GetDevice();
+
+                    FrameTextureImports imports{graph, slot, luisa.Caps()};
+                    const auto pageHandle = graph.ImportPersistentOwned(st->PageBuf->Gpu);
+                    if (st->UploadPage) {
+                        graph.UploadBuffer(pageHandle, 0u, radray::RDGUploadSource::BorrowedBytes(std::as_bytes(st->PageBytes)));
+                        graph.MarkOutput(pageHandle);
+                    }
+                    const auto texHandle = imports.Import(st->WhiteTex, true);
+                    graph.UploadTexture(texHandle, {0u, 0u, 0u, 0u, kWhiteDim, kWhiteDim},
+                                        radray::RDGTextureUploadSource::BorrowedBytes(std::as_bytes(st->WhitePixels)));
+                    graph.MarkOutput(texHandle);
+
+                    auto& world = st->World;
+                    if (!world.Capture(memory, st->SceneBytes, st->Ctx->Scene, st->Harness->FakeOwner, luisa)) return false;
+                    world.RequireQuads(64u);
+                    if (!world.ImportIndices(graph, dev, st->Ctx->IdxResident, st->Ctx->IdxUploaded)) return false;
+                    if (!world.UploadBindless(graph)) return false;
+
+                    std::pmr::vector<VisibleLayer> visLayers(&memory);
+                    for (const auto& l : world.Layers()) visLayers.push_back(l);
+                    std::span<shaders::TitanClusterInstanceData> visClusters;
+                    if (!world.PackResidentClusters(memory, visLayers, false, visClusters) || visClusters.empty()) return false;
+                    auto visArray = FrameArray<shaders::TitanClusterInstanceData>(memory, visClusters.size());
+                    for (size_t i = 0u; i < visClusters.size(); ++i) {
+                        visArray[i] = visClusters[i];
+                        visArray[i].ClusterIdPlusOne = static_cast<uint32_t>(i + 1u);
+                    }
+                    const auto clusterBuf = graph.CreateDynamicBuffer(
+                        {.MaxSize = visArray.size_bytes(),
+                         .Usage = radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::Resource,
+                         .Alignment = sizeof(shaders::TitanClusterInstanceData)},
+                        radray::RDGUploadSource::BorrowedBytes(std::as_bytes(visArray)));
+
+                    using radray::gpu::TextureDimension;
+                    using radray::gpu::TextureFormat;
+                    using radray::gpu::TextureUse;
+                    const auto kSurf = TextureUse::RenderTarget | TextureUse::Resource | TextureUse::UnorderedAccess;
+                    const auto makeTex = [&](uint32_t w, uint32_t hh, TextureFormat fmt, radray::gpu::TextureUses u) {
+                        return graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                    .Width = w,
+                                                    .Height = hh,
+                                                    .DepthOrArraySize = 1u,
+                                                    .MipLevels = 1u,
+                                                    .SampleCount = 1u,
+                                                    .Format = fmt,
+                                                    .Usage = u});
+                    };
+                    const auto visBuffer = makeTex(st->VpW, st->VpH, TextureFormat::R32_UINT, kSurf);
+                    const auto gbufferA = makeTex(st->VpW, st->VpH, TextureFormat::RGBA8_UNORM, kSurf);
+                    const auto gbufferB = makeTex(st->VpW, st->VpH, TextureFormat::RGBA16_UINT, kSurf);
+                    const auto gbufferC = makeTex(st->VpW, st->VpH, TextureFormat::RGBA16_UINT, kSurf);
+                    const auto velocity = makeTex(st->VpW, st->VpH, TextureFormat::RG16_FLOAT, kSurf);
+                    const auto reactive = makeTex(st->VpW, st->VpH, TextureFormat::R8_UNORM, kSurf);
+                    const auto mainDepth = makeTex(st->VpW, st->VpH, TextureFormat::D32_FLOAT, TextureUse::DepthStencilWrite | TextureUse::Resource);
+                    graph.AddClearColor(visBuffer, {}, radray::RDGAttachmentSlice{0, 0, 1});
+                    graph.AddClearColor(gbufferA, {}, radray::RDGAttachmentSlice{0, 0, 1});
+                    graph.AddClearColor(gbufferB, {}, radray::RDGAttachmentSlice{0, 0, 1});
+                    graph.AddClearColor(gbufferC, {}, radray::RDGAttachmentSlice{0, 0, 1});
+                    graph.AddClearColor(velocity, {}, radray::RDGAttachmentSlice{0, 0, 1});
+                    graph.AddClearDepthStencil(mainDepth, {0.0f, 0u}, true, false);
+
+                    luciora_material_desc defMat{};
+                    defMat.struct_size = sizeof(defMat);
+                    defMat.roughness = 0.85f;
+                    defMat.reflectance = 0.5f;
+                    alignas(16) std::array<uint8_t, 64> matBytes{};
+                    std::memcpy(matBytes.data(), &defMat, sizeof(defMat));
+                    const auto matBuf = graph.CreateDynamicBuffer(
+                        {.MaxSize = matBytes.size(),
+                         .Usage = radray::gpu::BufferUse::Resource,
+                         .Alignment = sizeof(shaders::TitanMaterialWord)},
+                        radray::RDGUploadSource::Generated(
+                            matBytes.size(), matBytes,
+                            +[](const std::array<uint8_t, 64>& v, radray::RDGUploadWriteContext& c) noexcept {
+                                std::memcpy(c.Bytes.data(), v.data(), v.size());
+                                return true;
+                            }));
+
+                    auto visProg = luisa.Acquire(shaders::TitanVisBufferSolidShaderDesc());
+                    auto resolveProg = luisa.Acquire(shaders::TitanVisBufferResolveShaderDesc(0u));
+                    if (!visProg || !resolveProg) return false;
+
+                    {
+                        const auto& view = world.View();
+                        shaders::TitanVisBufferParams vp{};
+                        std::copy_n(view.projection, 16u, vp.Projection);
+                        std::copy_n(view.view_rotation, 16u, vp.Rotation);
+                        std::copy_n(view.camera_block, 3u, vp.Camera);
+                        std::copy_n(view.camera_fraction, 3u, vp.Fraction);
+                        const auto globals = AllocateLuisaGlobalBuffer(graph, *visProg.Object(), 1u);
+                        struct VisPassData {
+                            WorldRenderer* World;
+                            LuisaRasterProgram<shaders::TitanVisBufferSolidSignature> Prog;
+                            LuisaGlobalAllocation Globals;
+                            radray::RDGBufferHandle Clusters;
+                            radray::RDGBufferHandle Indices;
+                            uint32_t Count;
+                            uint32_t VpW;
+                            uint32_t VpH;
+                            shaders::TitanVisBufferParams Params;
+                            radray::gpu::GraphicsPipelineState* Pso{};
+                            LuisaPreparedBinding Prepared{};
+                            radray::gpu::IndexBufferView IndexView{};
+                            radray::gpu::VertexBufferBinding Vbv{};
+                        };
+                        auto pass = graph.AddRasterPass(
+                            "Suite10.VisBuffer",
+                            VisPassData{&world, visProg, globals, clusterBuf, world.Indices(), static_cast<uint32_t>(visArray.size()), st->VpW, st->VpH, vp},
+                            +[](radray::RDGRasterPassBuilder& b, VisPassData& d) {
+                                b.ReadBuffer(d.Clusters, radray::gpu::BufferSyncState::Vertex());
+                                b.ReadBuffer(d.Indices, radray::gpu::BufferSyncState::Index());
+                                if (d.World->BindlessSlotTable().IsValid()) b.ReadBuffer(d.World->BindlessSlotTable(), radray::gpu::BufferSyncState::ShaderRead());
+                                if (d.World->BindlessBufferMeta().IsValid()) b.ReadBuffer(d.World->BindlessBufferMeta(), radray::gpu::BufferSyncState::ShaderRead());
+                                for (const auto& ph : d.World->TerrainPageHandles()) b.ReadBuffer(ph, radray::gpu::BufferSyncState::ShaderRead());
+                                if (d.Globals.IsValid()) b.ReadBuffer(d.Globals.Buffer, radray::gpu::BufferSyncState::ShaderRead());
+                            },
+                            +[](const VisPassData& d, radray::RDGRasterPassContext& c) noexcept {
+                                auto& enc = c.GetEncoder();
+                                enc.SetViewport({0.0f, 0.0f, float(d.VpW), float(d.VpH), 0.0f, 1.0f});
+                                enc.SetScissor({0, 0, d.VpW, d.VpH});
+                                enc.BindGraphicsPipelineState(d.Pso);
+                                if (!BindPreparedLuisa(enc, d.Prepared)) return false;
+                                enc.BindIndexBuffer(d.IndexView);
+                                enc.BindVertexBuffers({&d.Vbv, 1u});
+                                enc.DrawIndexed(6u, d.Count, 0u, 0, 0u);
+                                return enc.IsValid();
+                            },
+                            +[](VisPassData& d, radray::RDGPrepareContext& c) noexcept {
+                                LuisaGraphicsKey key{};
+                                key.Primitive.Cull = radray::gpu::CullMode::None;
+                                key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(TextureFormat::R32_UINT));
+                                key.DepthStencil = radray::gpu::DepthStencilState{
+                                    .Format = TextureFormat::D32_FLOAT,
+                                    .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
+                                key.DepthStencil->DepthTestEnable = true;
+                                key.DepthStencil->DepthWriteEnable = true;
+                                ManagedTerrain::MakeClusterVertexInput(key.VertexLayouts, key.VertexAttributes, ManagedTerrain::ClusterVertexInputMode::VisBuffer);
+                                d.Pso = d.Prog.Graphics(key);
+                                if (!d.Pso) return false;
+                                auto* heapSet = d.World->PrepareBindlessHeap(c, d.Prog.Object()->BindlessBufferLayout());
+                                if (!heapSet) return false;
+                                const LuisaBindlessInput pages{
+                                    .SlotTable = d.World->BindlessSlotTable(),
+                                    .BufferMetadata = d.World->BindlessBufferMeta(),
+                                    .SlotCount = d.World->TerrainPageCount(),
+                                    .BufferHeapSet = heapSet};
+                                if (!PrepareLuisaBinding(c, BindLuisaArgs(d.Prog, d.Params, pages), d.Globals, 0u, d.Prepared)) return false;
+                                d.IndexView = FrameIndexView(c.ResolveBuffer(d.Indices));
+                                d.Vbv = {0u, FrameVertexView(c.ResolveBuffer(d.Clusters))};
+                                return true;
+                            });
+                        pass.SetRenderArea({0, 0, st->VpW, st->VpH});
+                        pass.WriteColor(0u, visBuffer, radray::gpu::LoadAction::Load, radray::gpu::StoreAction::Store);
+                        pass.SetDepthStencil(mainDepth, radray::gpu::TextureSyncState::DepthStencilWrite(),
+                                             radray::gpu::LoadAction::Load, radray::gpu::StoreAction::Store,
+                                             radray::gpu::LoadAction::DontCare, radray::gpu::StoreAction::Discard, {0.0f, 0u});
+                    }
+
+                    const auto& view = world.View();
+                    shaders::TitanVisResolveParams rp{};
+                    std::copy_n(view.projection, 16u, rp.Projection);
+                    std::copy_n(view.view_rotation, 16u, rp.ViewRotation);
+                    std::copy_n(view.projection, 16u, rp.UnjitteredProjection);
+                    std::copy_n(view.projection, 16u, rp.PrevUnjitteredProjection);
+                    std::copy_n(view.view_rotation, 16u, rp.PrevViewRotation);
+                    if (world.HasEnvironment()) {
+                        const auto& env = world.Environment();
+                        std::copy_n(env.unjittered_projection, 16u, rp.UnjitteredProjection);
+                        std::copy_n(env.prev_unjittered_projection, 16u, rp.PrevUnjitteredProjection);
+                        std::copy_n(env.prev_view_rotation, 16u, rp.PrevViewRotation);
+                        std::copy_n(env.prev_camera_delta, 3u, rp.PrevCameraDelta);
+                        rp.HasTemporalHistory = env.has_temporal_history;
+                    }
+                    std::copy_n(view.camera_block, 3u, rp.CameraBlock);
+                    std::copy_n(view.camera_fraction, 3u, rp.CameraFraction);
+                    rp.ScreenWidth = st->VpW;
+                    rp.ScreenHeight = st->VpH;
+                    rp.MaterialCount = 1u;
+                    rp.AtlasPixelSize[0] = 1.0f / float(kWhiteDim);
+                    rp.AtlasPixelSize[1] = 1.0f / float(kWhiteDim);
+                    const LuisaBindlessInput pagesInput{
+                        .SlotTable = world.BindlessSlotTable(),
+                        .BufferMetadata = world.BindlessBufferMeta(),
+                        .SlotCount = world.TerrainPageCount(),
+                        .Buffers = world.TerrainPageHandles()};
+                    if (!AddLuisaComputePass(
+                            graph, "Suite10.VisResolve",
+                            BindLuisaArgs(resolveProg, rp,
+                                          LuisaTextureInput{.Texture = visBuffer},
+                                          pagesInput,
+                                          LuisaBufferInput{.Buffer = clusterBuf},
+                                          LuisaBufferInput{.Buffer = matBuf},
+                                          LuisaTextureInput{.Texture = texHandle},
+                                          LuisaTextureInput{.Texture = texHandle},
+                                          LuisaTextureInput{.Texture = texHandle},
+                                          LuisaTextureInput{.Texture = gbufferA},
+                                          LuisaTextureInput{.Texture = gbufferB},
+                                          LuisaTextureInput{.Texture = gbufferC},
+                                          LuisaTextureInput{.Texture = velocity},
+                                          LuisaTextureInput{.Texture = reactive}),
+                            st->VpW, st->VpH, 1u)) {
+                        return false;
+                    }
+
+                    WorldGraph wg{graph, imports, luisa, {}, {}, {}, {}, nullptr};
+                    CompiledWorldFrame frame{};
+                    frame.Scene = &world;
+                    TitanAoOutputs aoOut{};
+                    if (!st->Ctx->Ao.Build(
+                            wg, frame, gbufferB, gbufferC, mainDepth, velocity,
+                            st->VpW, st->VpH,
+                            TitanAoSettings{.SampleCount = st->SampleCount, .RadiusM = 2.5f, .AllowReadback = true},
+                            aoOut)) {
+                        return false;
+                    }
+                    if (!aoOut.Active || !aoOut.Cortao.IsValid()) return false;
+                    st->Ctx->Ao.CommitState();
+
+                    const auto dst = graph.ImportBuffer(st->RbAo, radray::gpu::BufferSyncState::Undefined(), radray::gpu::BufferSyncState::HostRead());
+                    struct Cpy {
+                        radray::RDGTextureHandle Src;
+                        radray::RDGBufferHandle Dst;
+                        radray::gpu::Texture* Image{};
+                    };
+                    auto cp = graph.AddCopyPass(
+                        "Suite10.CopyAo",
+                        Cpy{aoOut.Cortao, dst},
+                        +[](const Cpy& d, radray::RDGCopyPassContext& c) noexcept {
+                            const auto t = c.ResolveBuffer(d.Dst);
+                            auto& cmd = c.GetCommandBuffer();
+                            cmd.CopyTextureToBuffer(t.Buffer.Get(), t.Offset, d.Image,
+                                                    {0u, 1u, 0u, 1u, radray::gpu::TextureAspect::Color});
+                            return cmd.IsValid();
+                        },
+                        +[](Cpy& d, radray::RDGPrepareContext& c) noexcept {
+                            d.Image = &c.Resolve(d.Src);
+                            return true;
+                        });
+                    cp.ReadTexture(aoOut.Cortao, {0u, 1u, 0u, 1u}).WriteBuffer(dst);
+                    graph.MarkOutput(dst);
+                    return true;
+                };
+
+                h->Scheduler->BeginFrame();
+                h->Pipeline->Active = &rp;
+                const auto run = h->Scheduler->RunFrame();
+                h->Scheduler->WaitIdle();
+                h->Pipeline->Active = nullptr;
+                if (run == radray::FrameRunResult::DeviceLost || !rp.Ok) return false;
+                if (!rbAo->InvalidateMappedRange({0u, vpReadbackBytes})) return false;
+                outRgba.assign(size_t{vpW} * vpH * 4u, 0u);
+                const auto* src = static_cast<const uint8_t*>(rbAo->GetMappedData().Get());
+                for (uint32_t y = 0u; y < vpH; ++y) {
+                    std::memcpy(outRgba.data() + size_t{y} * vpRowBytes,
+                                src + size_t{y} * vpPitch,
+                                vpRowBytes);
+                }
+                return true;
+            };
+
+            auto decodeAoPixel = [&](const std::vector<uint8_t>& rgba, uint32_t px, uint32_t py,
+                                     float& outAo, float& outConf, std::array<float, 3>& outBent) {
+                const size_t idx = (size_t{py} * kS10W + px) * 4u;
+                const float ex = (float(rgba[idx + 0u]) / 255.0f) * 2.0f - 1.0f;
+                const float ey = (float(rgba[idx + 1u]) / 255.0f) * 2.0f - 1.0f;
+                outAo = float(rgba[idx + 2u]) / 255.0f;
+                outConf = float(rgba[idx + 3u]) / 255.0f;
+                float vz = 1.0f - std::abs(ex) - std::abs(ey);
+                const float t = std::max(-vz, 0.0f);
+                const float vx = ex + (ex >= 0.0f ? -t : t);
+                const float vy = ey + (ey >= 0.0f ? -t : t);
+                const float invLen = 1.0f / std::max(std::sqrt(vx * vx + vy * vy + vz * vz), 1e-6f);
+                outBent = {vx * invLen, vy * invLen, vz * invLen};
+            };
+
+            // 10.1: 90 deg orthogonal corner AO & 45 deg 3D BentNormal accuracy.
+            {
+                std::vector<uint8_t> bytes;
+                luciora_terrain_section_desc secFloor{}, secWall{};
+                const QuadSpec qFloor{
+                    .Pos = {{{0.0f, 0.0f, -2.0f}, {8.0f, 0.0f, -2.0f}, {8.0f, 0.0f, -8.0f}, {0.0f, 0.0f, -8.0f}}},
+                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                    .R = 255u, .G = 255u, .B = 255u, .Alpha = 255u};
+                const QuadSpec qWall{
+                    .Pos = {{{0.0f, 0.0f, -2.0f}, {0.0f, 0.0f, -8.0f}, {0.0f, 4.0f, -8.0f}, {0.0f, 4.0f, -2.0f}}},
+                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                    .R = 255u, .G = 255u, .B = 255u, .Alpha = 255u};
+                CHECK(makeS10Section(bytes, 1u, {0, 0, -8}, {&qFloor, 1u}, secFloor));
+                CHECK(makeS10Section(bytes, 2u, {0, 0, -8}, {&qWall, 1u}, secWall));
+                auto pageBuf = makeS10PageBuf(bytes);
+                CHECK(pageBuf.Gpu);
+                const luciora_terrain_section_desc secs[]{secFloor, secWall};
+                const uint32_t vis[]{1u, 2u};
+                const auto sceneBytes = makeS10SceneBytes(1010u, {1.5f, 1.8f, 0.0f}, 0u, &pageBuf, secs, {}, vis);
+
+                S10AoContext ctx{};
+                std::vector<uint8_t> rgba;
+                CHECK(runCortaoStep(ctx, bytes, &pageBuf, sceneBytes, true, 12u, rgba));
+
+                auto pxAt = [](float wx, float wy, float wz) -> std::pair<uint32_t, uint32_t> {
+                    const float d = -wz;
+                    const float ndcX = (wx - 1.5f) / d;
+                    const float ndcY = (wy - 1.8f) / d;
+                    return {
+                        static_cast<uint32_t>(std::clamp((ndcX * 0.5f + 0.5f) * float(kS10W), 0.0f, float(kS10W - 1u))),
+                        static_cast<uint32_t>(std::clamp((ndcY * 0.5f + 0.5f) * float(kS10H), 0.0f, float(kS10H - 1u)))};
+                };
+                const auto [openX, openY] = pxAt(4.2f, 0.0f, -5.0f);
+                const auto [creaseX, creaseY] = pxAt(0.15f, 0.0f, -5.0f);
+                float openAo = 0.0f, openConf = 0.0f, creaseAo = 0.0f, creaseConf = 0.0f;
+                std::array<float, 3> openBent{}, creaseBent{};
+                decodeAoPixel(rgba, openX, openY, openAo, openConf, openBent);
+                decodeAoPixel(rgba, creaseX, creaseY, creaseAo, creaseConf, creaseBent);
+                const float invSqrt2 = 0.70710678f;
+                const float bisectorDot = creaseBent[0] * invSqrt2 + creaseBent[1] * invSqrt2;
+                std::printf("world_depth_test: %s Suite10.1 corner openAo=%.3f creaseAo=%.3f bent=(%.3f,%.3f,%.3f) bisDot=%.3f\n",
+                            backendName, openAo, creaseAo, creaseBent[0], creaseBent[1], creaseBent[2], bisectorDot);
+                CHECK(openAo > 0.96f);
+                CHECK(creaseAo < 0.72f);
+                CHECK(bisectorDot > 0.92f);
+                CHECK(creaseBent[0] > 0.35f);
+            }
+
+            // 10.2: 1-pixel thin vertical strip zero background halo.
+            {
+                std::vector<uint8_t> bytes;
+                luciora_terrain_section_desc secWall{}, secStrip{};
+                const QuadSpec qWall{
+                    .Pos = {{{-6.0f, -2.0f, -8.0f}, {6.0f, -2.0f, -8.0f}, {6.0f, 6.0f, -8.0f}, {-6.0f, 6.0f, -8.0f}}},
+                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                    .R = 255u, .G = 255u, .B = 255u, .Alpha = 255u};
+                const QuadSpec qStrip{
+                    .Pos = {{{-0.025f, -1.0f, -6.5f}, {0.025f, -1.0f, -6.5f}, {0.025f, 5.0f, -6.5f}, {-0.025f, 5.0f, -6.5f}}},
+                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                    .R = 255u, .G = 255u, .B = 255u, .Alpha = 255u};
+                CHECK(makeS10Section(bytes, 1u, {-6, -2, -8}, {&qWall, 1u}, secWall));
+                CHECK(makeS10Section(bytes, 2u, {-1, -1, -7}, {&qStrip, 1u}, secStrip));
+                auto pageBuf = makeS10PageBuf(bytes);
+                CHECK(pageBuf.Gpu);
+                const luciora_terrain_section_desc secs[]{secWall, secStrip};
+                const uint32_t visBase[]{1u};
+                const uint32_t visStrip[]{1u, 2u};
+                const auto baseBytes = makeS10SceneBytes(1020u, {0.0f, 1.5f, 0.0f}, 0u, &pageBuf, secs, {}, visBase);
+                const auto stripBytes = makeS10SceneBytes(1021u, {0.0f, 1.5f, 0.0f}, 0u, &pageBuf, secs, {}, visStrip);
+
+                S10AoContext ctxBase{}, ctxStrip{};
+                std::vector<uint8_t> rgbaBase, rgbaStrip;
+                CHECK(runCortaoStep(ctxBase, bytes, &pageBuf, baseBytes, true, 12u, rgbaBase));
+                CHECK(runCortaoStep(ctxStrip, bytes, &pageBuf, stripBytes, false, 12u, rgbaStrip));
+
+                float baseSum = 0.0f, stripSum = 0.0f;
+                uint32_t count = 0u;
+                for (int32_t side = -1; side <= 1; side += 2) {
+                    for (uint32_t off = 4u; off <= 16u; ++off) {
+                        const uint32_t px = static_cast<uint32_t>(128 + side * static_cast<int32_t>(off));
+                        float bAo = 0.0f, bC = 0.0f, sAo = 0.0f, sC = 0.0f;
+                        std::array<float, 3> bN{}, sN{};
+                        decodeAoPixel(rgbaBase, px, 128u, bAo, bC, bN);
+                        decodeAoPixel(rgbaStrip, px, 128u, sAo, sC, sN);
+                        baseSum += bAo;
+                        stripSum += sAo;
+                        ++count;
+                    }
+                }
+                const float baseMean = baseSum / float(count);
+                const float stripMean = stripSum / float(count);
+                std::printf("world_depth_test: %s Suite10.2 thin-strip baseMean=%.3f stripMean=%.3f drop=%.3f\n",
+                            backendName, baseMean, stripMean, baseMean - stripMean);
+                CHECK(stripMean > 0.94f);
+                CHECK((baseMean - stripMean) < 0.05f);
+            }
+
+            // 10.3: Slanted 70 deg grazing wall view consistency.
+            {
+                std::vector<uint8_t> bytes;
+                luciora_terrain_section_desc secSlant{};
+                const float tx = 0.34202014f;
+                const float tz = -0.93969262f;
+                const float halfSpan = 2.6f;
+                const QuadSpec qSlant{
+                    .Pos = {{{-halfSpan * tx, -2.0f, -5.0f - halfSpan * tz},
+                             {halfSpan * tx, -2.0f, -5.0f + halfSpan * tz},
+                             {halfSpan * tx, 5.0f, -5.0f + halfSpan * tz},
+                             {-halfSpan * tx, 5.0f, -5.0f - halfSpan * tz}}},
+                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                    .R = 255u, .G = 255u, .B = 255u, .Alpha = 255u};
+                CHECK(makeS10Section(bytes, 1u, {-2, -2, -8}, {&qSlant, 1u}, secSlant));
+                auto pageBuf = makeS10PageBuf(bytes);
+                CHECK(pageBuf.Gpu);
+                const luciora_terrain_section_desc secs[]{secSlant};
+                const uint32_t vis[]{1u};
+                const auto sceneBytes = makeS10SceneBytes(1030u, {0.0f, 1.5f, 0.0f}, 0u, &pageBuf, secs, {}, vis);
+
+                S10AoContext ctx{};
+                std::vector<uint8_t> rgba;
+                CHECK(runCortaoStep(ctx, bytes, &pageBuf, sceneBytes, true, 12u, rgba));
+
+                float minAo = 1.0f;
+                uint32_t validCount = 0u;
+                for (uint32_t py = 108u; py <= 148u; ++py) {
+                    for (uint32_t px = 114u; px <= 142u; ++px) {
+                        float ao = 0.0f, conf = 0.0f;
+                        std::array<float, 3> bent{};
+                        decodeAoPixel(rgba, px, py, ao, conf, bent);
+                        if (conf > 0.01f) {
+                            minAo = std::min(minAo, ao);
+                            ++validCount;
+                        }
+                    }
+                }
+                std::printf("world_depth_test: %s Suite10.3 grazing-70deg minAo=%.3f samples=%u\n",
+                            backendName, minAo, validCount);
+                CHECK(validCount > 500u);
+                CHECK(minAo > 0.93f);
+            }
+
+            // 10.4A: 8-frame temporal convergence & has_temporal_history=0 reset.
+            {
+                std::vector<uint8_t> bytes;
+                luciora_terrain_section_desc secBack{}, secSide{};
+                const QuadSpec qBack{
+                    .Pos = {{{0.0f, -2.0f, -6.0f}, {8.0f, -2.0f, -6.0f}, {8.0f, 6.0f, -6.0f}, {0.0f, 6.0f, -6.0f}}},
+                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                    .R = 255u, .G = 255u, .B = 255u, .Alpha = 255u};
+                const QuadSpec qSide{
+                    .Pos = {{{0.0f, -2.0f, -2.0f}, {0.0f, -2.0f, -6.0f}, {0.0f, 6.0f, -6.0f}, {0.0f, 6.0f, -2.0f}}},
+                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                    .R = 255u, .G = 255u, .B = 255u, .Alpha = 255u};
+                CHECK(makeS10Section(bytes, 1u, {0, -2, -6}, {&qBack, 1u}, secBack));
+                CHECK(makeS10Section(bytes, 2u, {0, -2, -6}, {&qSide, 1u}, secSide));
+                auto pageBuf = makeS10PageBuf(bytes);
+                CHECK(pageBuf.Gpu);
+                const luciora_terrain_section_desc secs[]{secBack, secSide};
+                const uint32_t visBoth[]{1u, 2u};
+                const uint32_t visBackOnly[]{1u};
+
+                // Constant-distance line x = 0.25 m on the z = -6.0 back wall (camera x = 1.5, y = 1.5, z = 0).
+                const float ndcLineX = (0.25f - 1.5f) / 6.0f;
+                const uint32_t linePx = static_cast<uint32_t>(std::clamp((ndcLineX * 0.5f + 0.5f) * float(kS10W), 0.0f, float(kS10W - 1u)));
+                auto measureLine = [&](const std::vector<uint8_t>& rgba, float& outMean, float& outStd, float& outConf) {
+                    float sum = 0.0f, confSum = 0.0f;
+                    constexpr uint32_t kY0 = 96u, kY1 = 160u;
+                    constexpr uint32_t kN = kY1 - kY0 + 1u;
+                    for (uint32_t py = kY0; py <= kY1; ++py) {
+                        float ao = 0.0f, c = 0.0f;
+                        std::array<float, 3> b{};
+                        decodeAoPixel(rgba, linePx, py, ao, c, b);
+                        sum += ao;
+                        confSum += c;
+                    }
+                    outMean = sum / float(kN);
+                    outConf = confSum / float(kN);
+                    float var = 0.0f;
+                    for (uint32_t py = kY0; py <= kY1; ++py) {
+                        float ao = 0.0f, c = 0.0f;
+                        std::array<float, 3> b{};
+                        decodeAoPixel(rgba, linePx, py, ao, c, b);
+                        const float d = ao - outMean;
+                        var += d * d;
+                    }
+                    outStd = std::sqrt(var / float(kN));
+                };
+
+                S10AoContext ctx{};
+                std::vector<uint8_t> rgbaF1, rgbaF8, rgbaReset;
+                float mean1 = 0.0f, std1 = 0.0f, conf1 = 0.0f;
+                float mean8 = 0.0f, std8 = 0.0f, conf8 = 0.0f;
+                float meanR = 0.0f, stdR = 0.0f, confR = 0.0f;
+                for (uint32_t f = 0u; f < 8u; ++f) {
+                    const auto sb = makeS10SceneBytes(1040u, {1.5f, 1.5f, 0.0f}, 1u, &pageBuf,
+                                                      (f == 0u) ? std::span<const luciora_terrain_section_desc>(secs) : std::span<const luciora_terrain_section_desc>{},
+                                                      {}, visBoth);
+                    std::vector<uint8_t> tmp;
+                    CHECK(runCortaoStep(ctx, bytes, &pageBuf, sb, f == 0u, 12u, tmp));
+                    if (f == 0u) rgbaF1 = std::move(tmp);
+                    if (f == 7u) rgbaF8 = std::move(tmp);
+                }
+                measureLine(rgbaF1, mean1, std1, conf1);
+                measureLine(rgbaF8, mean8, std8, conf8);
+
+                // Frame 9: remove side wall + set has_temporal_history = 0 -> immediate reset, zero ghosting.
+                const auto resetBytes = makeS10SceneBytes(1040u, {1.5f, 1.5f, 0.0f}, 0u, &pageBuf, {}, {}, visBackOnly);
+                CHECK(runCortaoStep(ctx, bytes, &pageBuf, resetBytes, false, 12u, rgbaReset));
+                measureLine(rgbaReset, meanR, stdR, confR);
+
+                std::printf("world_depth_test: %s Suite10.4A temporal f1(mean=%.3f,std=%.4f,c=%.3f) f8(mean=%.3f,std=%.4f,c=%.3f) reset(mean=%.3f,c=%.3f)\n",
+                            backendName, mean1, std1, conf1, mean8, std8, conf8, meanR, confR);
+                CHECK(mean8 < 0.78f);
+                CHECK(std8 < std1);
+                CHECK(conf8 > 0.60f);
+                CHECK(confR < 0.15f);
+                CHECK(meanR > 0.94f);
+            }
+
+            // 10.4B: End-to-end TitanWorldPipeline::SetupGraph GTSO specular anti-leaking
+            // on a pure metallic low-roughness (metallic=1.0, roughness=0.12) reflector (kD == 0).
+            {
+                {
+                    TitanWorldPipeline probePipe;
+                    CHECK(!probePipe.Configure(R"({"aoQuality":"off"})"));
+                    CHECK(!probePipe.Configure(R"({"ao":"invalid"})"));
+                    CHECK(!probePipe.Configure(R"({"aoRadius":0.1})"));
+                    CHECK(!probePipe.Configure(R"({"aoRadius":12.0})"));
+                }
+                std::vector<uint8_t> bytes;
+                luciora_terrain_section_desc secFloor{}, secCornerSide{}, secCornerBack{}, secShade{};
+                const QuadSpec qFloor{
+                    .Pos = {{{-10.0f, 0.0f, -2.0f}, {10.0f, 0.0f, -2.0f}, {10.0f, 0.0f, -10.0f}, {-10.0f, 0.0f, -10.0f}}},
+                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                    .R = 200u, .G = 210u, .B = 225u, .Alpha = 255u};
+                const QuadSpec qCornerSide{
+                    .Pos = {{{-2.0f, 0.0f, -2.0f}, {-2.0f, 0.0f, -6.0f}, {-2.0f, 5.0f, -6.0f}, {-2.0f, 5.0f, -2.0f}}},
+                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                    .R = 180u, .G = 180u, .B = 180u, .Alpha = 255u};
+                const QuadSpec qCornerBack{
+                    .Pos = {{{-6.0f, 0.0f, -5.0f}, {-1.2f, 0.0f, -5.0f}, {-1.2f, 5.0f, -5.0f}, {-6.0f, 5.0f, -5.0f}}},
+                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                    .R = 180u, .G = 180u, .B = 180u, .Alpha = 255u};
+                // Wide blocker behind camera blocks direct sun on both corner floor and open floor.
+                const QuadSpec qShade{
+                    .Pos = {{{16.0f, 0.0f, 3.0f}, {-16.0f, 0.0f, 3.0f}, {-16.0f, 12.0f, 3.0f}, {16.0f, 12.0f, 3.0f}}},
+                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                    .R = 128u, .G = 128u, .B = 128u, .Alpha = 255u};
+                CHECK(makeS10Section(bytes, 1u, {-10, 0, -10}, {&qFloor, 1u}, secFloor));
+                CHECK(makeS10Section(bytes, 2u, {-2, 0, -6}, {&qCornerSide, 1u}, secCornerSide));
+                CHECK(makeS10Section(bytes, 3u, {-6, 0, -5}, {&qCornerBack, 1u}, secCornerBack));
+                CHECK(makeS10Section(bytes, 4u, {-16, 0, 3}, {&qShade, 1u}, secShade));
+
+                luciora_material_desc glossyMat{};
+                glossyMat.struct_size = sizeof(glossyMat);
+                glossyMat.roughness = 0.12f;
+                glossyMat.metallic = 1.0f;
+                glossyMat.reflectance = 0.5f;
+                std::vector<uint8_t> matBytes(64u, 0u);
+                std::memcpy(matBytes.data(), &glossyMat, sizeof(glossyMat));
+
+                luciora_gpu_buffer matGpuBuf{};
+                matGpuBuf.Owner = h->FakeOwner;
+                matGpuBuf.Live = true;
+                matGpuBuf.Usage = LUCIORA_GPU_BUFFER_TEXEL | LUCIORA_GPU_BUFFER_COPY_DST;
+                matGpuBuf.Size = 64u;
+                matGpuBuf.Gpu = radray::GpuBuffer::Create(
+                                    device,
+                                    {.Size = 64u,
+                                     .Usage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopyDestination})
+                                    .Release();
+                CHECK(matGpuBuf.Gpu);
+
+                auto runPipelineCase = [&](const char* configJson, float& outCornerLuma, float& outOpenLuma) -> bool {
+                    TitanWorldPipeline titanPipe;
+                    if (!titanPipe.Configure(configJson)) return false;
+                    if (!h->UploadHeap(titanPipe, bytes)) return false;
+                    {
+                        std::vector<radray::byte> cmds;
+                        std::vector<radray::byte> upData;
+                        AppendBytes(upData, matBytes.data(), matBytes.size());
+                        struct WireWriteBufferCmd {
+                            uint32_t Op, Size;
+                            luciora_gpu_buffer* Id;
+                            uint64_t Offset, ByteSize, UploadOffset;
+                        } wbuf{8u, sizeof(WireWriteBufferCmd), &matGpuBuf, 0u, matBytes.size(), 0u};
+                        AppendPod(cmds, wbuf);
+                        if (!h->ExecuteBatch(titanPipe, cmds, upData, false, false, UINT32_MAX, nullptr)) return false;
+                    }
+
+                    std::vector<radray::byte> cmds;
+                    struct PhaseCmd {
+                        uint32_t Op, Size, Phase, Reserved;
+                    } p{25u, sizeof(PhaseCmd), 1u, 0u};
+                    AppendPod(cmds, p);
+
+                    luciora_world_view_desc view = MakeBaseView();
+                    view.camera_fraction[1] = 1.5f;
+                    WorldFrameContext ctx{};
+                    ctx.Block = &whiteTex;
+                    ctx.Lightmap = &h->LightTex;
+                    ctx.MainDepth = &h->DepthTex;
+                    ctx.Materials = &matGpuBuf;
+                    ctx.MaterialCount = 1u;
+                    ctx.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                    ctx.Takeover = LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT;
+                    ctx.AtlasSamplerFormat = 0u;
+                    ctx.AtlasSampling = {0u, 1u, 0.0f, 1u};
+
+                    std::vector<radray::byte> corePayload;
+                    AppendPod(corePayload, view);
+                    Pad8(corePayload);
+                    AppendPod(corePayload, ctx);
+                    struct ResEntry {
+                        uint64_t Id;
+                        luciora_gpu_buffer* Buf;
+                    };
+                    std::vector<radray::byte> resPayload;
+                    AppendPod(resPayload, ResEntry{1u, &h->HeapBuf});
+                    const luciora_terrain_section_desc allSecs[]{secFloor, secCornerSide, secCornerBack, secShade};
+                    const uint32_t visIds[]{1u, 2u, 3u};
+                    const uint32_t updatedBytes = static_cast<uint32_t>(sizeof(allSecs));
+                    const uint32_t visibleBytes = static_cast<uint32_t>(sizeof(visIds));
+                    const uint32_t zero = 0u;
+                    std::vector<radray::byte> deltaPayload;
+                    AppendPod(deltaPayload, updatedBytes);
+                    AppendPod(deltaPayload, visibleBytes);
+                    AppendPod(deltaPayload, zero);
+                    AppendPod(deltaPayload, zero);
+                    AppendBytes(deltaPayload, allSecs, updatedBytes);
+                    AppendBytes(deltaPayload, visIds, visibleBytes);
+
+                    luciora_environment_desc envDesc{};
+                    envDesc.struct_size = sizeof(envDesc);
+                    envDesc.dimension_flags = LUCIORA_DIM_OVERWORLD | LUCIORA_DIM_HAS_SKYLIGHT;
+                    envDesc.sun_direction[0] = 0.0f;
+                    envDesc.sun_direction[1] = 0.35f;
+                    envDesc.sun_direction[2] = 0.9367497f;
+                    envDesc.has_temporal_history = 0u;
+                    std::vector<radray::byte> envPayload;
+                    AppendPod(envPayload, envDesc);
+
+                    std::vector<radray::byte> sceneBody;
+                    auto appendChunk = [&](uint32_t tag, const std::vector<radray::byte>& payload) {
+                        struct ChunkHdr {
+                            uint32_t Tag, PayloadBytes;
+                        } hdr{tag, static_cast<uint32_t>(payload.size())};
+                        AppendPod(sceneBody, hdr);
+                        sceneBody.insert(sceneBody.end(), payload.begin(), payload.end());
+                        Pad8(sceneBody);
+                    };
+                    appendChunk(1u, corePayload);
+                    appendChunk(2u, resPayload);
+                    appendChunk(3u, deltaPayload);
+                    appendChunk(4u, envPayload);
+                    struct SceneEnvelope {
+                        uint32_t Op, TotalSize;
+                        uint64_t Epoch;
+                        uint32_t Options, ChunkCount;
+                        int64_t Now, Fade;
+                    } env{26u, static_cast<uint32_t>(sizeof(SceneEnvelope) + sceneBody.size()), 1045u, 0u, 4u, 1000, 0};
+                    AppendPod(cmds, env);
+                    cmds.insert(cmds.end(), sceneBody.begin(), sceneBody.end());
+
+                    wire::Pass pass{};
+                    pass.Opcode = 28u;
+                    pass.Size = sizeof(wire::Pass) + 2u * sizeof(wire::Attachment);
+                    pass.Colors = 1u;
+                    pass.Depth = 1u;
+                    pass.Area = {0, 0, kWidth, kHeight};
+                    AppendPod(cmds, pass);
+                    wire::Attachment colorAtt{};
+                    colorAtt.View = {&h->ColorTex, 0u, 0u};
+                    colorAtt.Clear = 1u;
+                    colorAtt.Value = {{0.05f, 0.1f, 0.25f, 1.0f}};
+                    AppendPod(cmds, colorAtt);
+                    wire::Attachment depthAtt{};
+                    depthAtt.View = {&h->DepthTex, 0u, 0u};
+                    depthAtt.Clear = 1u;
+                    depthAtt.Value = {{0.0f, 0.0f, 0.0f, 0.0f}};
+                    AppendPod(cmds, depthAtt);
+                    WorldDraw domain{};
+                    domain.Opcode = 27u;
+                    domain.Size = sizeof(WorldDraw);
+                    domain.Domain = LUCIORA_WORLD_LIT;
+                    domain.Layer = 1u;
+                    domain.Atlas = 0u;
+                    domain.Light = 1u;
+                    domain.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                    domain.Semantic = static_cast<uint32_t>(SemanticKind::ManagedTerrain);
+                    domain.Sky = UINT32_MAX;
+                    domain.Clouds = UINT32_MAX;
+                    domain.CloudsDepth = UINT32_MAX;
+                    domain.Water = UINT32_MAX;
+                    domain.Overlay = UINT32_MAX;
+                    AppendPod(cmds, domain);
+                    wire::Draw d{};
+                    d.Opcode = 14u;
+                    d.Size = sizeof(wire::Draw) + 2u * sizeof(wire::Binding);
+                    d.Kind = 3u;
+                    d.Count = 1u;
+                    d.Instances = 1u;
+                    d.Scissor = {0, 0, kWidth, kHeight};
+                    d.Bindings = 2u;
+                    AppendPod(cmds, d);
+                    wire::Binding bAtlas{};
+                    bAtlas.Resource = reinterpret_cast<uint64_t>(&whiteTex);
+                    bAtlas.Kind = 5u;
+                    bAtlas.Format = 0u;
+                    bAtlas.Slot = 0u;
+                    bAtlas.Routing = 0u;
+                    bAtlas.Sampling = {0u, 1u, 0.0f, 1u};
+                    AppendPod(cmds, bAtlas);
+                    wire::Binding bLight{};
+                    bLight.Resource = reinterpret_cast<uint64_t>(&h->LightTex);
+                    bLight.Kind = 5u;
+                    bLight.Format = 12u;
+                    bLight.Slot = 1u;
+                    bLight.Routing = 0u;
+                    bLight.Sampling = {0u, 1u, 0.0f, 1u};
+                    AppendPod(cmds, bLight);
+                    struct EndPassCmd {
+                        uint32_t Op, Size;
+                    } endPass{13u, sizeof(EndPassCmd)};
+                    AppendPod(cmds, endPass);
+                    struct PhaseEnd {
+                        uint32_t Op, Size, Phase, Reserved;
+                    } pe{25u, sizeof(PhaseEnd), 2u, 0u};
+                    AppendPod(cmds, pe);
+
+                    FrameReadout ro{};
+                    if (!h->ExecuteBatch(titanPipe, cmds, {}, true, false, UINT32_MAX, &ro)) return false;
+                    titanPipe.OnDeactivate();
+
+                    auto lumaAtWorld = [&](float wx, float wz) {
+                        const float d = -wz;
+                        const float ndcX = wx / d;
+                        const float ndcY = -1.5f / d;
+                        const uint32_t px = static_cast<uint32_t>(std::clamp((ndcX * 0.5f + 0.5f) * float(kWidth), 0.0f, float(kWidth - 1u)));
+                        const uint32_t py = static_cast<uint32_t>(std::clamp((ndcY * 0.5f + 0.5f) * float(kHeight), 0.0f, float(kHeight - 1u)));
+                        const size_t idx = (size_t{py} * kWidth + px) * 4u;
+                        return (0.2126f * float(ro.Color[idx + 0u]) +
+                                0.7152f * float(ro.Color[idx + 1u]) +
+                                0.0722f * float(ro.Color[idx + 2u])) /
+                               255.0f;
+                    };
+                    outCornerLuma = lumaAtWorld(-1.75f, -4.65f);
+                    outOpenLuma = lumaAtWorld(2.5f, -4.65f);
+                    return true;
+                };
+
+                float cornerAoOn = 0.0f, openAoOn = 0.0f;
+                float cornerAoOff = 0.0f, openAoOff = 0.0f;
+                CHECK(runPipelineCase(R"({"ao":"cortao","aoQuality":"medium","aoRadius":2.5,"autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})", cornerAoOn, openAoOn));
+                CHECK(runPipelineCase(R"({"ao":"off","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})", cornerAoOff, openAoOff));
+                std::printf("world_depth_test: %s Suite10.4B GTSO metallic corner(on=%.4f,off=%.4f) open(on=%.4f,off=%.4f) ratio=%.2f\n",
+                            backendName, cornerAoOn, cornerAoOff, openAoOn, openAoOff, openAoOn / std::max(cornerAoOn, 1e-4f));
+                CHECK(openAoOn > cornerAoOn * 1.15f);
+                CHECK(cornerAoOff > cornerAoOn * 1.10f);
+            }
+
+            // 10.4C: Forward (0.6 m/frame) + rotational (0.03 rad/frame yaw) camera motion temporal retention.
+            {
+                std::vector<uint8_t> bytes;
+                luciora_terrain_section_desc secBack{}, secSide{};
+                const QuadSpec qBack{
+                    .Pos = {{{0.0f, -2.0f, -6.0f}, {8.0f, -2.0f, -6.0f}, {8.0f, 6.0f, -6.0f}, {0.0f, 6.0f, -6.0f}}},
+                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                    .R = 255u, .G = 255u, .B = 255u, .Alpha = 255u};
+                const QuadSpec qSide{
+                    .Pos = {{{0.0f, -2.0f, -2.0f}, {0.0f, -2.0f, -6.0f}, {0.0f, 6.0f, -6.0f}, {0.0f, 6.0f, -2.0f}}},
+                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                    .R = 255u, .G = 255u, .B = 255u, .Alpha = 255u};
+                CHECK(makeS10Section(bytes, 1u, {0, -2, -6}, {&qBack, 1u}, secBack));
+                CHECK(makeS10Section(bytes, 2u, {0, -2, -6}, {&qSide, 1u}, secSide));
+                auto pageBuf = makeS10PageBuf(bytes);
+                CHECK(pageBuf.Gpu);
+                const luciora_terrain_section_desc secs[]{secBack, secSide};
+                const uint32_t visBoth[]{1u, 2u};
+
+                S10AoContext ctx{};
+                std::vector<uint8_t> rgbaLast;
+                std::array<float, 3> prevPos{1.5f, 1.5f, 0.0f};
+                float prevYaw = 0.0f;
+                std::array<float, 3> lastPos = prevPos;
+                float lastYaw = 0.0f;
+                for (uint32_t f = 0u; f < 5u; ++f) {
+                    const std::array<float, 3> curPos{1.5f, 1.5f, -0.6f * float(f)};
+                    const float curYaw = 0.03f * float(f);
+                    const auto sb = makeS10SceneBytesPose(
+                        1048u, curPos, curYaw, prevPos, prevYaw, f > 0u ? 1u : 0u, &pageBuf,
+                        (f == 0u) ? std::span<const luciora_terrain_section_desc>(secs) : std::span<const luciora_terrain_section_desc>{},
+                        {}, visBoth);
+                    CHECK(runCortaoStep(ctx, bytes, &pageBuf, sb, f == 0u, 12u, rgbaLast));
+                    prevPos = curPos;
+                    prevYaw = curYaw;
+                    lastPos = curPos;
+                    lastYaw = curYaw;
+                }
+                // Project tracked world point (2.5, 1.5, -6.0) into frame 4 pixel coords.
+                const float rx = 2.5f - lastPos[0];
+                const float ry = 1.5f - lastPos[1];
+                const float rz = -6.0f - lastPos[2];
+                const float c = std::cos(lastYaw);
+                const float s = std::sin(lastYaw);
+                const float vx = c * rx - s * rz;
+                const float vy = ry;
+                const float vz = s * rx + c * rz;
+                const float d = -vz;
+                const uint32_t px = static_cast<uint32_t>(std::clamp(((vx / d) * 0.5f + 0.5f) * float(kS10W), 0.0f, float(kS10W - 1u)));
+                const uint32_t py = static_cast<uint32_t>(std::clamp(((vy / d) * 0.5f + 0.5f) * float(kS10H), 0.0f, float(kS10H - 1u)));
+                float ao = 0.0f, conf = 0.0f;
+                std::array<float, 3> bent{};
+                decodeAoPixel(rgbaLast, px, py, ao, conf, bent);
+                std::printf("world_depth_test: %s Suite10.4C motion-reproj px=(%u,%u) ao=%.3f conf=%.3f\n",
+                            backendName, px, py, ao, conf);
+                CHECK(conf >= 0.30f);
+                CHECK(ao > 0.90f);
+            }
+
+            // 10.5: Odd (127x71) and tiny (1x1) viewport safety (mipCount < 6, odd mip sizes, filter bounds).
+            {
+                std::vector<uint8_t> bytes;
+                luciora_terrain_section_desc secWall{};
+                const QuadSpec qWall{
+                    .Pos = {{{-6.0f, -2.0f, -6.0f}, {6.0f, -2.0f, -6.0f}, {6.0f, 6.0f, -6.0f}, {-6.0f, 6.0f, -6.0f}}},
+                    .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                    .R = 255u, .G = 255u, .B = 255u, .Alpha = 255u};
+                CHECK(makeS10Section(bytes, 1u, {-6, -2, -6}, {&qWall, 1u}, secWall));
+                auto pageBuf = makeS10PageBuf(bytes);
+                CHECK(pageBuf.Gpu);
+                const luciora_terrain_section_desc secs[]{secWall};
+                const uint32_t vis[]{1u};
+
+                for (auto dims : std::array<std::pair<uint32_t, uint32_t>, 2>{{{127u, 71u}, {1u, 1u}}}) {
+                    S10AoContext ctx{};
+                    std::vector<uint8_t> rgba;
+                    const auto sb = makeS10SceneBytes(1050u, {0.0f, 1.5f, 0.0f}, 0u, &pageBuf, secs, {}, vis);
+                    CHECK(runCortaoStep(ctx, bytes, &pageBuf, sb, true, 8u, rgba, dims.first, dims.second));
+                    uint32_t validPx = 0u;
+                    float minAo = 1.0f;
+                    for (uint32_t y = 0u; y < dims.second; ++y) {
+                        for (uint32_t x = 0u; x < dims.first; ++x) {
+                            const size_t idx = (size_t{y} * dims.first + x) * 4u;
+                            const float ao = float(rgba[idx + 2u]) / 255.0f;
+                            const float conf = float(rgba[idx + 3u]) / 255.0f;
+                            if (conf > 0.01f) {
+                                ++validPx;
+                                minAo = std::min(minAo, ao);
+                            }
+                        }
+                    }
+                    std::printf("world_depth_test: %s Suite10.5 viewport %ux%u valid=%u minAo=%.3f\n",
+                                backendName, dims.first, dims.second, validPx, minAo);
+                    CHECK(validPx > 0u);
+                    CHECK(minAo > 0.93f);
+                }
             }
         }
     }

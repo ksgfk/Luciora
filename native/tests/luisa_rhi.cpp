@@ -6,6 +6,7 @@
 #include "compiler/spirv_reflection.h"
 #include "shader/builtin_output_shaders.h"
 #include "shader/builtin_terrain_shaders.h"
+#include "shader/titan_ao_shaders.h"
 #include "shader/titan_atmosphere_shaders.h"
 #include "shader/titan_cull_shaders.h"
 #include "shader/titan_lighting_shaders.h"
@@ -252,7 +253,7 @@ bool TestAllBuiltinShaders() {
         {sh::TitanAdaptExposureShaderDesc().Id, sh::TitanAdaptExposureShaderDesc().Compile, 0u},
         {sh::TitanBloomDownsampleShaderDesc().Id, sh::TitanBloomDownsampleShaderDesc().Compile, 0u},
     }};
-    const std::array<Entry, 40> extraPostShaders{{
+    const std::array<Entry, 48> extraPostShaders{{
         {sh::TerrainCutoutDepthShaderDesc().Id, sh::TerrainCutoutDepthShaderDesc().Compile, 0u},
         {sh::TerrainSlimCutoutDepthShaderDesc().Id, sh::TerrainSlimCutoutDepthShaderDesc().Compile, 0u},
         {sh::TerrainBindlessCutoutDepthShaderDesc().Id, sh::TerrainBindlessCutoutDepthShaderDesc().Compile, 0u},
@@ -293,6 +294,14 @@ bool TestAllBuiltinShaders() {
         {sh::TitanHmapSplatShaderDesc().Id, sh::TitanHmapSplatShaderDesc().Compile, 0u},
         {sh::TitanHmapResolveShaderDesc().Id, sh::TitanHmapResolveShaderDesc().Compile, 0u},
         {sh::TitanShadowResolveShaderDesc().Id, sh::TitanShadowResolveShaderDesc().Compile, 0u},
+        {sh::TitanCortaoLutShaderDesc().Id, sh::TitanCortaoLutShaderDesc().Compile, 0u},
+        {sh::TitanCortaoPrepassShaderDesc().Id, sh::TitanCortaoPrepassShaderDesc().Compile, 0u},
+        {sh::TitanCortaoMipShaderDesc().Id, sh::TitanCortaoMipShaderDesc().Compile, 0u},
+        {sh::TitanCortaoMainShaderDesc(8u).Id, sh::TitanCortaoMainShaderDesc(8u).Compile, 0u},
+        {sh::TitanCortaoMainShaderDesc(12u).Id, sh::TitanCortaoMainShaderDesc(12u).Compile, 0u},
+        {sh::TitanCortaoMainShaderDesc(16u).Id, sh::TitanCortaoMainShaderDesc(16u).Compile, 0u},
+        {sh::TitanCortaoFilterShaderDesc().Id, sh::TitanCortaoFilterShaderDesc().Compile, 0u},
+        {sh::TitanCortaoTemporalShaderDesc().Id, sh::TitanCortaoTemporalShaderDesc().Compile, 0u},
     }};
     std::vector<Entry> allShaders(shaders.begin(), shaders.end());
     allShaders.insert(allShaders.end(), extraPostShaders.begin(), extraPostShaders.end());
@@ -563,11 +572,69 @@ bool TestAllBuiltinShaders() {
                              "TitanShadowResolve signature layout")) {
                     return false;
                 }
+            } else if (shader.Id == sh::TitanCortaoLutShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 1u &&
+                                 artifact.Params[0].Kind == comp::LuisaParamKind::RWVolume3D &&
+                                 artifact.BlockSize == std::array<uint32_t, 3>{8u, 8u, 1u},
+                             "TitanCortaoLut signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanCortaoPrepassShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 5u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanCortaoPrepassParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[3].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[4].Kind == comp::LuisaParamKind::RWImage2D &&
+                                 artifact.BlockSize == std::array<uint32_t, 3>{8u, 8u, 1u},
+                             "TitanCortaoPrepass signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanCortaoMipShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 3u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanCortaoMipParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::RWImage2D &&
+                                 artifact.BlockSize == std::array<uint32_t, 3>{8u, 8u, 1u},
+                             "TitanCortaoMip signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id.starts_with("luciora:titan/cortao_main_")) {
+                if (!Require(artifact.Params.size() == 12u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanCortaoMainParams) &&
+                                 artifact.Params[10].Kind == comp::LuisaParamKind::Volume3D &&
+                                 artifact.Params[11].Kind == comp::LuisaParamKind::RWImage2D &&
+                                 artifact.BlockSize == std::array<uint32_t, 3>{8u, 8u, 1u},
+                             "TitanCortaoMain signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanCortaoFilterShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 4u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanCortaoFilterParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[3].Kind == comp::LuisaParamKind::RWImage2D &&
+                                 artifact.BlockSize == std::array<uint32_t, 3>{16u, 16u, 1u},
+                             "TitanCortaoFilter signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanCortaoTemporalShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 8u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanCortaoTemporalParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[5].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[6].Kind == comp::LuisaParamKind::RWImage2D &&
+                                 artifact.Params[7].Kind == comp::LuisaParamKind::RWImage2D &&
+                                 artifact.BlockSize == std::array<uint32_t, 3>{8u, 8u, 1u},
+                             "TitanCortaoTemporal signature layout")) {
+                    return false;
+                }
             } else if (shader.Id == sh::TitanDeferredLightingShaderDesc().Id) {
-                if (!Require(artifact.Params.size() == 13u &&
+                if (!Require(artifact.Params.size() == 14u &&
                                  artifact.Params[0].ByteSize == sizeof(sh::TitanLightingParams) &&
                                  artifact.Params[11].Kind == comp::LuisaParamKind::Image2D &&
-                                 artifact.Params[12].Kind == comp::LuisaParamKind::RWImage2D,
+                                 artifact.Params[12].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[13].Kind == comp::LuisaParamKind::RWImage2D,
                              "TitanDeferredLighting signature layout")) {
                     return false;
                 }

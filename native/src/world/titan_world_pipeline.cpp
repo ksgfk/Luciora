@@ -467,6 +467,7 @@ bool TitanWorldPipeline::EnsurePrograms(LuisaShaderRuntime& luisa) {
 }
 
 void TitanWorldPipeline::OnDeactivate() noexcept {
+    _ao.Reset();
     _atmosphere.Reset();
     _cull.Reset();
     _heightmap.Reset();
@@ -491,6 +492,9 @@ bool TitanWorldPipeline::Configure(std::string_view json) {
     float maxEv = 8.0f;
     float bloomStrength = 0.04f;
     float turbidity = 1.0f;
+    AoMode aoMode = AoMode::Cortao;
+    AoQuality aoQuality = AoQuality::Medium;
+    float aoRadius = 2.5f;
 
     const auto readFloat = [](yyjson_val* val, const char* field, double lo, double hi, float& out) {
         if (!yyjson_is_num(val)) {
@@ -540,6 +544,18 @@ bool TitanWorldPipeline::Configure(std::string_view json) {
             if (!readFloat(val, "bloomStrength", 0.0, 1.0, bloomStrength)) return false;
         } else if (name == "atmosphereTurbidity") {
             if (!readFloat(val, "atmosphereTurbidity", 0.1, 10.0, turbidity)) return false;
+        } else if (name == "ao") {
+            if (!ParseChoice(val, {"cortao", "off"}, aoMode)) {
+                RADRAY_ERR_LOG("TitanWorldPipeline: invalid ao mode");
+                return false;
+            }
+        } else if (name == "aoQuality") {
+            if (!ParseChoice(val, {"low", "medium", "high"}, aoQuality)) {
+                RADRAY_ERR_LOG("TitanWorldPipeline: invalid aoQuality");
+                return false;
+            }
+        } else if (name == "aoRadius") {
+            if (!readFloat(val, "aoRadius", 0.5, 8.0, aoRadius)) return false;
         } else {
             RADRAY_ERR_LOG("TitanWorldPipeline: unknown config key '{}'", name);
             return false;
@@ -558,6 +574,9 @@ bool TitanWorldPipeline::Configure(std::string_view json) {
     _maxEv = maxEv;
     _bloomStrength = bloomStrength;
     _atmosphereTurbidity = turbidity;
+    _aoMode = aoMode;
+    _aoQuality = aoQuality;
+    _aoRadius = aoRadius;
     return true;
 }
 
@@ -576,19 +595,24 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     bool builtHeightmap = false;
     bool vsmCommitted = false;
     bool builtVsm = false;
+    bool aoCommitted = false;
+    bool builtAo = false;
     struct HistoryGuard {
         TitanCull& Cull;
         TitanHeightmap& Heightmap;
         TitanVsm& Vsm;
+        TitanAo& Ao;
         bool& CullCommitted;
         bool& HmapCommitted;
         bool& VsmCommitted;
+        bool& AoCommitted;
         ~HistoryGuard() noexcept {
             if (!CullCommitted) Cull.InvalidateHistory();
             if (!HmapCommitted) Heightmap.Invalidate();
             if (!VsmCommitted) Vsm.InvalidateCache();
+            if (!AoCommitted) Ao.InvalidateHistory();
         }
-    } historyGuard{_cull, _heightmap, _vsm, historyCommitted, hmapCommitted, vsmCommitted};
+    } historyGuard{_cull, _heightmap, _vsm, _ao, historyCommitted, hmapCommitted, vsmCommitted, aoCommitted};
 
     for (const auto& node : frame.Nodes) {
         if (node.Terrain && !frame.Scene->SetupGraph(graph.Graph, graph.Imports, *node.Terrain)) return false;
@@ -1030,6 +1054,24 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         return false;
     }
 
+    // CORTAO: 2D-hemisphere surflet ray-traced AO + LDS bilateral prefilter + temporal accumulator.
+    TitanAoOutputs aoOut{};
+    radray::RDGTextureHandle cortaoTex = fallbackWhite;
+    if (!ranOrderedForward && _aoMode == AoMode::Cortao) {
+        const uint32_t aoSamples = (_aoQuality == AoQuality::Low)    ? 8u
+                                 : (_aoQuality == AoQuality::High)   ? 16u
+                                                                     : 12u;
+        if (!_ao.Build(
+                graph, frame, gbufferB, gbufferC, mainDepth, velocity,
+                canvas.Width, canvas.Height, TitanAoSettings{.SampleCount = aoSamples, .RadiusM = _aoRadius}, aoOut)) {
+            return false;
+        }
+        if (aoOut.Active && aoOut.Cortao.IsValid()) {
+            cortaoTex = aoOut.Cortao;
+            builtAo = true;
+        }
+    }
+
     // Compute: Titan.ShadowResolve (physical 0.53 deg VSM PCSS + contact + distant horizon shadows -> RG8_UNORM DirectShadowMask).
     radray::RDGTextureHandle directShadowMask = fallbackWhite;
     bool hasResolvedShadowMask = false;
@@ -1104,6 +1146,9 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                                    8u;
         }
     }
+    if (builtAo) {
+        lightParams.VsmFlags |= shaders::kTitanLightingFlagHasCortao;
+    }
     if (frame.Scene) {
         const auto& view = frame.Scene->View();
         (void)InvertMatrix4x4(view.projection, lightParams.InvProj);
@@ -1140,6 +1185,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                 LuisaTextureInput{.Texture = atmoOut.TurquinLut},
                 aerialIn,
                 LuisaTextureInput{.Texture = directShadowMask},
+                LuisaTextureInput{.Texture = cortaoTex},
                 LuisaTextureInput{.Texture = hdrColor}),
             canvas.Width, canvas.Height, 1u)) {
         RADRAY_ERR_LOG("Failed building Titan.DeferredLighting pass");
@@ -1205,6 +1251,10 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     if (builtVsm) {
         _vsm.CommitState();
         vsmCommitted = true;
+    }
+    if (builtAo) {
+        _ao.CommitState();
+        aoCommitted = true;
     }
     return true;
 }

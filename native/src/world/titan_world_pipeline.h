@@ -3,6 +3,7 @@
 #include "program/luisa_program.h"
 #include "shader/titan_lighting_shaders.h"
 #include "shader/titan_pipeline_shaders.h"
+#include "world/titan_ao.h"
 #include "world/titan_atmosphere.h"
 #include "world/titan_cull.h"
 #include "world/titan_heightmap.h"
@@ -41,6 +42,17 @@ public:
         ExposureHistogram = 12
     };
 
+    enum class AoMode : uint32_t {
+        Cortao = 0,
+        Off = 1
+    };
+
+    enum class AoQuality : uint32_t {
+        Low = 0,
+        Medium = 1,
+        High = 2
+    };
+
     bool Configure(std::string_view json) override;
     void OnDeactivate() noexcept override;
     TranslucencyRequirements Translucency() const noexcept override;
@@ -58,7 +70,11 @@ private:
     float _maxEv{8.0f};
     float _bloomStrength{0.04f};
     float _atmosphereTurbidity{1.0f};
+    AoMode _aoMode{AoMode::Cortao};
+    AoQuality _aoQuality{AoQuality::Medium};
+    float _aoRadius{2.5f};
 
+    TitanAo _ao;
     TitanAtmosphere _atmosphere;
     TitanCull _cull;
     TitanHeightmap _heightmap;

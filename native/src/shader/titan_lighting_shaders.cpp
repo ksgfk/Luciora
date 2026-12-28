@@ -211,6 +211,7 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                          ImageVar<float> turquinLut,
                          VolumeVar<float> aerialVol,
                          ImageVar<float> directShadowMask,
+                         ImageVar<float> cortaoTex,
                          ImageVar<float> hdrOut) {
         set_block_size(8u, 8u, 1u);
         auto loadMat4 = MakeLoadMat4Callable();
@@ -266,11 +267,23 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                 $float4 ga = gbufferA.read(px);
                 $uint4 gb = gbufferB.read(px);
                 $float3 albedo = ga.xyz();
-                $float ao = ga.w;
+                $float microAo = ga.w;
                 $float2 octN = make_float2((cast<float>(gb.x) / 65535.f) * 2.f - 1.f,
                                             (cast<float>(gb.y) / 65535.f) * 2.f - 1.f);
                 $float3 N = UnpackOctNormal(octN);
                 $float3 V = -worldRd;
+                $float cortaoAo = 1.f;
+                $float3 bentNormal = N;
+                $if((params.VsmFlags & kTitanLightingFlagHasCortao) != 0u) {
+                    $uint2 aoSz = cortaoTex.size();
+                    $float4 cortaoSample = cortaoTex.read(make_uint2(
+                        luisa::compute::min(px.x, luisa::compute::max(aoSz.x, 1u) - 1u),
+                        luisa::compute::min(px.y, luisa::compute::max(aoSz.y, 1u) - 1u)));
+                    $if(cortaoSample.w > 0.01f) {
+                        cortaoAo = cortaoSample.z;
+                        bentNormal = UnpackOctNormal(cortaoSample.xy() * 2.f - 1.f);
+                    };
+                };
                 $float roughness = clamp(cast<float>(gb.w & 255u) / 255.f, 0.04f, 1.f);
                 $float rmNorm = cast<float>((gb.w >> 8u) & 255u) / 255.f;
                 $bool isMetal = ((flags & kTitanSurfaceMetallic) != 0u) & ((tileMask & kTitanTileMetallic) != 0u);
@@ -337,10 +350,16 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                     $bool moonActive = dot(rawMoon, rawMoon) > 0.25f;
                     $float3 sunDir = normalize(rawSun + make_float3(0.f, 1e-6f, 0.f));
                     $float3 moonDir = normalize(rawMoon + make_float3(0.f, -1e-6f, 0.f));
+                    $float cosThetaAo = sqrt(saturate(1.f - microAo));
+                    $float microStrength = saturate((1.f - microAo) * 4.f);
                     $if(sunActive & (sunDir.y > -0.05f)) {
                         $float3 tSun = SampleTransmittanceAtMu(transLut, sunDir.y, params);
                         $float horizonFade = saturate((sunDir.y + 0.05f) * 8.f);
-                        $float3 sunRad = tSun * (params.SunIntensity * weatherDim * horizonFade * sunShadow);
+                        $float sunMicroVis = lerp(
+                            1.f,
+                            saturate((dot(N, sunDir) - cosThetaAo + 0.12f) * (1.f / 0.24f)),
+                            microStrength);
+                        $float3 sunRad = tSun * (params.SunIntensity * weatherDim * horizonFade * sunShadow * sunMicroVis);
                         direct += EvaluateDirectLight(N, V, sunDir, sunRad, albedo, roughness, metallic, F0, eMs, subsurface, false);
                         $if(isFoliage) {
                             $float backLit = pow(saturate(dot(V, -sunDir)), 4.f);
@@ -352,18 +371,23 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                     $if(moonActive & (moonDir.y > -0.05f)) {
                         $float3 tMoon = SampleTransmittanceAtMu(transLut, moonDir.y, params);
                         $float horizonFade = saturate((moonDir.y + 0.05f) * 8.f);
+                        $float moonMicroVis = lerp(
+                            1.f,
+                            saturate((dot(N, moonDir) - cosThetaAo + 0.12f) * (1.f / 0.24f)),
+                            microStrength);
                         $float3 moonRad = tMoon * make_float3(0.55f, 0.68f, 0.95f) *
-                                          (params.MoonIntensity * (1.f - 0.5f * params.RainLevel) * horizonFade * moonShadow);
+                                          (params.MoonIntensity * (1.f - 0.5f * params.RainLevel) * horizonFade * moonShadow * moonMicroVis);
                         direct += EvaluateDirectLight(N, V, moonDir, moonRad, albedo, roughness, metallic, F0, eMs, subsurface, false);
                     };
                 };
 
-                // Ambient hemisphere irradiance from Sky-View LUT (zenith + normal + ground bounce).
+                // Ambient hemisphere irradiance steered by 3D world-space BentNormal.
                 $float3 zenithSky = SampleSkyView(skyViewLut, make_float3(0.f, 1.f, 0.f));
-                $float3 horizSky = SampleSkyView(skyViewLut, normalize(make_float3(N.x, luisa::compute::max(N.y, 0.08f), N.z)));
+                $float3 horizSky = SampleSkyView(skyViewLut, normalize(make_float3(bentNormal.x, luisa::compute::max(bentNormal.y, 0.08f), bentNormal.z)));
+                $float bentUp = saturate(bentNormal.y * 0.5f + 0.5f);
                 $float3 reflDir = reflect(-V, N);
                 $float3 reflSky = SampleSkyView(skyViewLut, reflDir);
-                $float3 ambientIrr = (zenithSky * 0.45f + horizSky * 0.55f) * (skyVis * 0.85f + 0.06f);
+                $float3 ambientIrr = lerp(horizSky, zenithSky * 0.65f + horizSky * 0.35f, bentUp) * (skyVis * 0.85f + 0.06f);
                 $if((params.DimensionFlags & kDimNether) != 0u) {
                     ambientIrr = make_float3(0.28f, 0.12f, 0.07f);
                     reflSky = ambientIrr * 0.6f;
@@ -373,17 +397,35 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                     reflSky = ambientIrr * 0.6f;
                 };
 
-                // Specular occlusion from Jimenez / Lagarde empirical curve + exact split-sum Fresnel (A = eLut.y, E = eLut.x).
-                $float specAo = saturate(pow(noV + ao, exp2(-16.f * roughness - 1.f)) - 1.f + ao);
+                // Jimenez multi-bounce albedo AO + physical cone-cone intersection GTSO.
+                $float aoV = saturate(cortaoAo * microAo);
+                $float3 mbA = 2.0404f * albedo - make_float3(0.3324f);
+                $float3 mbB = -4.7951f * albedo + make_float3(0.6417f);
+                $float3 mbC = 2.7552f * albedo + make_float3(0.6903f);
+                $float3 aoMultiBounce = saturate(luisa::compute::max(make_float3(aoV), ((mbA * aoV + mbB) * aoV + mbC) * aoV));
+
+                $float alphaR = clamp(roughness * (0.25f + 0.75f * roughness) * (0.5f * kPi), 0.03f, 0.5f * kPi);
+                $float alphaV = acos(clamp(1.f - cortaoAo, 0.f, 1.f));
+                $float beta = acos(clamp(dot(reflDir, bentNormal), -1.f, 1.f));
+                $float minDiff = abs(alphaR - alphaV);
+                $float maxSum = alphaR + alphaV;
+                $float fullCap = 1.f - luisa::compute::max(cos(alphaR), cos(alphaV));
+                $float reflCap = luisa::compute::max(1.f - cos(alphaR), 1e-4f);
+                $float tOverlap = saturate((beta - minDiff) / luisa::compute::max(maxSum - minDiff, 1e-4f));
+                $float smoothOverlap = 1.f - tOverlap * tOverlap * (3.f - 2.f * tOverlap);
+                $float gtso = select(saturate((fullCap / reflCap) * smoothOverlap), 0.f, beta >= maxSum);
+                $float microSpecAo = saturate(pow(noV + microAo, exp2(-16.f * roughness - 1.f)) - 1.f + microAo);
+                $float specAo = gtso * microSpecAo;
+
                 $float3 envBrdf = F0 * eLut.y + make_float3(eLut.x - eLut.y);
                 $float3 kD = saturate(make_float3(1.f) - envBrdf) * (1.f - metallic);
-                $float3 ambientDiff = kD * albedo * ambientIrr * ao;
+                $float3 ambientDiff = kD * albedo * ambientIrr * aoMultiBounce;
                 $float3 envSpec = lerp(ambientIrr * 0.55f, reflSky, saturate(1.f - roughness * 0.85f));
                 $float3 ambientSpec = envSpec * envBrdf * specAo * (skyVis * 0.9f + 0.1f);
 
                 // Nonlinear ~2200 K torch/lantern BlockLight + HDR emissive materials.
                 $float3 blockRad = make_float3(1.0f, 0.56f, 0.24f) * (pow(blockLight, 2.2f) * 2.8f);
-                $float3 blockLit = albedo * (1.f - metallic * 0.8f) * blockRad * (0.4f + 0.6f * ao);
+                $float3 blockLit = albedo * (1.f - metallic * 0.8f) * blockRad * (0.4f + 0.6f * aoV);
                 $float3 emissiveCol = albedo * (emissive * 2.5f);
 
                 $float3 lit = direct + ambientDiff + ambientSpec + blockLit + emissiveCol;
