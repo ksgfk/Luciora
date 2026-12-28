@@ -10,6 +10,8 @@
 #include "pipeline/pass_layout.h"
 
 namespace luciora {
+RhiPipelineLibrary& ImmediatePipeline::Library() const noexcept { return *_library; }
+
 ImmediatePipeline* ImmediatePipeline::SelectStage(const RasterPassTargets& targets) {
     if (_compatible && (!targets.Stage || *_compatible != *targets.Stage)) return nullptr;
     if (!targets.Stage || !targets.Stage->Layout->IsNativeTiled() || _pixelLocal) return this;
@@ -147,7 +149,7 @@ radray::gpu::GraphicsPipelineState* ImmediatePipeline::Resolve(
 }
 
 radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
-    radray::gpu::Device& device,
+    radray::gpu::Device&,
     const luciora_gpu_pipeline_desc& desc,
     RhiPipelineLibrary& library,
     uint64_t materialHandle) {
@@ -159,8 +161,10 @@ radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
     const uint32_t bindings = w[6];
     const uint32_t attributes = w[7];
     const uint32_t colors = w[8];
-    if (topology > 3 || flags > 7 || compare > 8 || w[3] > 1 || bindings > device.GetCapabilities().Limits.MaxVertexInputBindings ||
-        attributes > 32 || colors > device.GetCapabilities().Limits.MaxColorAttachments ||
+    const auto& caps = library.Caps();
+    const uint32_t maxVertexBindings = caps.MaxVertexInputBindings;
+    if (topology > 3 || flags > 7 || compare > 8 || w[3] > 1 || bindings > maxVertexBindings ||
+        attributes > 32 || colors > caps.MaxColorAttachments ||
         desc.word_count != 9ull + 3ull * bindings + 4ull * attributes + 9ull * colors) {
         return {};
     }
@@ -189,7 +193,7 @@ radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
     state.Primitive.UnclippedDepth = false;
     state.Primitive.FaceClockwise = radray::gpu::FrontFace::CW;
     state.Primitive.Cull = (flags & 1) ? radray::gpu::CullMode::Back : radray::gpu::CullMode::None;
-    SetPolygonMode(state.Primitive, device, (flags & 2) != 0);
+    SetPolygonMode(state.Primitive, caps.NarrowQuadrilateralLines, (flags & 2) != 0);
     if (compare < 8) {
         state.Depth = radray::gpu::DepthStencilState{
             .DepthCompare = radray::gpu::CompareFunction(compare),
@@ -200,7 +204,7 @@ radray::unique_ptr<ImmediatePipeline> ImmediatePipeline::Create(
     }
     w += 9;
     for (uint32_t i = 0; i < bindings; ++i, w += 3) {
-        if (w[0] >= device.GetCapabilities().Limits.MaxVertexInputBindings || !w[1] || w[2] > 1) return {};
+        if (w[0] >= maxVertexBindings || !w[1] || w[2] > 1) return {};
         state.Vertices.push_back({w[0], w[1], w[2] ? radray::gpu::VertexStepMode::Instance : radray::gpu::VertexStepMode::Vertex});
     }
     for (uint32_t i = 0; i < attributes; ++i, w += 4) {

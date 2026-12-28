@@ -13,6 +13,7 @@
 #include <radray/runtime/frame_scheduler.h>
 #include <radray/runtime/gpu_device.h>
 #include <radray/types.h>
+#include "abi/device_info.h"
 #include "graph/buffer_pool.h"
 #include "session/batch_envelope.h"
 #include "program/immediate_pipeline.h"
@@ -37,9 +38,11 @@ public:
     ~Renderer() noexcept;
     static bool Create(
         radray::DeviceContext& device,
+        const DeviceCaps& caps,
         std::string_view cacheDir,
         uint32_t flags,
         radray::unique_ptr<Renderer>& out);
+    [[nodiscard]] const DeviceCaps& Caps() const noexcept;
     ModularFramePipeline& Pipeline() noexcept;
     bool LockWorldRenderer(std::string_view id, luciora_gpu_extraction_profile& profile);
     bool ConfigureWorldRenderer(std::string_view id, std::string_view json);
@@ -69,11 +72,13 @@ public:
 private:
     Renderer(
         radray::DeviceContext& device,
+        const DeviceCaps& caps,
         radray::unique_ptr<radray::FrameScheduler> scheduler,
         radray::unique_ptr<StaticGeometryRegistry> staticGeometry,
         ModularFramePipeline* pipeline);
 
     radray::DeviceContext& _device;
+    DeviceCaps _caps;
     radray::unique_ptr<radray::FrameScheduler> _scheduler;
     VisibleScene _visibleScene;
     radray::unique_ptr<StaticGeometryRegistry> _staticGeometry;

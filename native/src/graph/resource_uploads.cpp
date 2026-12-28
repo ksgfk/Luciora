@@ -158,9 +158,10 @@ radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::G
         .Get();
 }
 
-radray::gpu::Sampler* GetTextureSampler(radray::gpu::Device& device, uint32_t bits, const luciora_gpu_texture_sampling& sampling) {
+radray::gpu::Sampler* GetTextureSampler(radray::gpu::Device& device, uint32_t bits, const luciora_gpu_texture_sampling& sampling,
+                                        float maxSamplerAnisotropy) {
     if ((bits & ~63u) || !std::isfinite(sampling.max_lod) || sampling.max_lod < 0 || !sampling.max_anisotropy ||
-        sampling.max_anisotropy > device.GetCapabilities().Limits.MaxSamplerAnisotropy) {
+        sampling.max_anisotropy > maxSamplerAnisotropy) {
         RADRAY_ERR_LOG("Invalid texture sampler LOD or anisotropy");
         return nullptr;
     }
@@ -179,9 +180,8 @@ radray::gpu::Sampler* GetTextureSampler(radray::gpu::Device& device, uint32_t bi
         .Get();
 }
 
-FrameTextureImports::FrameTextureImports(
-    radray::RDGBuilder& graph, radray::FrameSlot& slot, const radray::gpu::DeviceLimits& limits)
-    : _graph(graph), _slot(slot), _limits(limits), _drawBases(&slot.GetScratchMemoryResource()),
+FrameTextureImports::FrameTextureImports(radray::RDGBuilder& graph, radray::FrameSlot& slot, const DeviceCaps& caps)
+    : _graph(graph), _slot(slot), _caps(caps), _drawBases(&slot.GetScratchMemoryResource()),
       _cleared(&slot.GetScratchMemoryResource()),
       _textureWrites(&slot.GetScratchMemoryResource()), _stableSamples(&slot.GetScratchMemoryResource()) {}
 
@@ -209,7 +209,7 @@ radray::RDGTextureHandle FrameTextureImports::Import(const luciora_gpu_texture* 
     return Import(texture->Texture, overwrite);
 }
 
-uint64_t FrameTextureImports::PointBufferAlignment() const noexcept { return std::max(uint64_t{16}, _limits.TexelBufferOffsetAlignment); }
+uint64_t FrameTextureImports::PointBufferAlignment() const noexcept { return std::max(uint64_t{16}, _caps.TexelBufferOffsetAlignment); }
 
 radray::RDGBufferHandle FrameTextureImports::EmptyPointIndices() {
     if (!_emptyPointIndices.IsValid()) {
@@ -276,10 +276,10 @@ radray::RDGTextureHandle FrameTextureImports::Import(
             } else if (!radray::gpu::IsDepthStencilFormat(desc.Format)) {
                 _graph.UploadTexture(handle, {mip, layer, 0, 0, width, height}, radray::RDGTextureUploadSource::Generated(bytes * height, 0, zero));
             } else {
-                const uint64_t align = std::max(4u, _limits.TextureDataPitchAlignment);
+                const uint64_t align = std::max(4u, _caps.TextureDataPitchAlignment);
                 const uint64_t size = ((bytes + align - 1) / align) * align * height;
                 auto src = _graph.CreateDynamicBuffer(
-                    {.MaxSize = size, .Usage = radray::gpu::BufferUse::CopySource, .Alignment = std::max<uint64_t>(4, _limits.TextureDataPlacementAlignment)},
+                    {.MaxSize = size, .Usage = radray::gpu::BufferUse::CopySource, .Alignment = std::max<uint64_t>(4, _caps.TextureDataPlacementAlignment)},
                     radray::RDGUploadSource::Generated(size, 0, zero));
                 struct Fill {
                     radray::RDGTextureHandle Dst;
@@ -312,14 +312,14 @@ radray::RDGTextureHandle FrameTextureImports::Import(
     }
     return handle;
 }
-bool ValidateTextureDesc(const radray::gpu::GpuDeviceCapabilities& caps, const luciora_gpu_texture_desc& desc) {
+bool ValidateTextureDesc(const DeviceCaps& caps, const luciora_gpu_texture_desc& desc) {
     uint32_t levels = 1;
     for (uint32_t side = std::max(desc.width, desc.height); side > 1; side >>= 1) ++levels;
     if (desc.struct_size != sizeof(desc) || desc.reserved || ToTextureFormat(desc.format) == radray::gpu::TextureFormat::UNKNOWN ||
-        !desc.width || !desc.height || !desc.array_layers || desc.array_layers > caps.Limits.MaxTextureArrayLayers || (desc.flags & ~7u) ||
+        !desc.width || !desc.height || !desc.array_layers || desc.array_layers > caps.MaxTextureArrayLayers || (desc.flags & ~7u) ||
         ((desc.flags & LUCIORA_GPU_TEXTURE_CUBE) && (desc.array_layers % 6 || desc.width != desc.height)) ||
-        desc.width > caps.Limits.MaxTexture2DDimension ||
-        desc.height > caps.Limits.MaxTexture2DDimension || !desc.mip_levels || desc.mip_levels > levels) {
+        desc.width > caps.MaxTexture2DDimension ||
+        desc.height > caps.MaxTexture2DDimension || !desc.mip_levels || desc.mip_levels > levels) {
         RADRAY_ERR_LOG("Invalid texture descriptor: size={}x{} mips={} format={}", desc.width, desc.height, desc.mip_levels, uint32_t(desc.format));
         return false;
     }

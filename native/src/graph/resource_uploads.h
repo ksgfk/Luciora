@@ -13,6 +13,7 @@
 #include <radray/runtime/rdg.h>
 #include <radray/types.h>
 #include <luciora/gpu.h>
+#include "abi/device_info.h"
 #include "abi/resource_handles.h"
 
 namespace luciora {
@@ -31,7 +32,7 @@ public:
         radray::RDGBufferHandle Buffer;
         uint32_t Offset;
     };
-    FrameTextureImports(radray::RDGBuilder& graph, radray::FrameSlot& slot, const radray::gpu::DeviceLimits& limits);
+    FrameTextureImports(radray::RDGBuilder& graph, radray::FrameSlot& slot, const DeviceCaps& caps);
     radray::RDGTextureHandle Import(const radray::IntrusivePtr<radray::GpuTexture>& texture, bool overwritesWholeSubresource = false);
     radray::RDGTextureHandle Import(const luciora_gpu_texture* texture, bool overwrite = false);
     void RegisterTextureWrite(const radray::GpuTexture* texture);
@@ -44,7 +45,7 @@ public:
 private:
     radray::RDGBuilder& _graph;
     radray::FrameSlot& _slot;
-    const radray::gpu::DeviceLimits& _limits;
+    const DeviceCaps& _caps;
     radray::RDGBufferHandle _emptyPointIndices;
     radray::RDGBufferHandle _packedDrawBases;
     std::pmr::vector<uint64_t>* _drawBaseValues{};
@@ -61,7 +62,8 @@ radray::gpu::TextureView* GetSamplingView(radray::RDGPrepareContext& ctx, const 
                                           const luciora_gpu_texture_sampling& sampling, bool arrayView = false);
 radray::gpu::TextureView* GetSamplingView(radray::gpu::Device& device, radray::GpuTexture& owner, const luciora_gpu_texture_sampling& sampling,
                                           bool arrayView = false);
-radray::gpu::Sampler* GetTextureSampler(radray::gpu::Device& device, uint32_t bits, const luciora_gpu_texture_sampling& sampling);
+radray::gpu::Sampler* GetTextureSampler(radray::gpu::Device& device, uint32_t bits, const luciora_gpu_texture_sampling& sampling,
+                                        float maxSamplerAnisotropy);
 
 struct PendingTextureUpload {
     radray::IntrusivePtr<radray::GpuTexture> Target;
@@ -81,6 +83,6 @@ struct ShadowWrite {
     std::span<const radray::byte> Bytes;
 };
 
-bool ValidateTextureDesc(const radray::gpu::GpuDeviceCapabilities& caps, const luciora_gpu_texture_desc& desc);
+bool ValidateTextureDesc(const DeviceCaps& caps, const luciora_gpu_texture_desc& desc);
 bool PrepareTextureUpload(const luciora_gpu_texture& handle, const luciora_gpu_texture_upload_desc& desc, PendingTextureUpload& pending);
 }  // namespace luciora

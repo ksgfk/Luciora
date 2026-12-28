@@ -97,12 +97,13 @@ uint64_t ModularFramePipeline::SampleFence() const noexcept {
 
 bool ModularFramePipeline::Create(
     radray::DeviceContext& device,
+    const DeviceCaps& caps,
     std::string_view cacheDir,
     radray::unique_ptr<ModularFramePipeline>& out) {
     RADRAY_PROFILE_SCOPE_N("Luciora.Pipeline.Create");
     if (out) RADRAY_ABORT("Frame pipeline output occupied");
-    auto library = radray::make_unique<RhiPipelineLibrary>(device);
-    auto luisa = LuisaShaderRuntime::Create(device, cacheDir);
+    auto library = radray::make_unique<RhiPipelineLibrary>(device, caps);
+    auto luisa = LuisaShaderRuntime::Create(device, caps, cacheDir);
     if (!luisa) {
         RADRAY_ERR_LOG("Failed creating Luisa shader runtime");
         return false;
@@ -146,8 +147,7 @@ void ModularFramePipeline::ExtractFrameData(radray::FrameSlot&) noexcept {
 void ModularFramePipeline::SetupGraph(radray::RDGBuilder& graph, radray::FrameSlot& slot) noexcept {
     auto& resources = _slots[slot.GetIndex()];
     resources.Timestamps.Reset(graph);
-    const auto& limits = slot.GetDevice().GetCapabilities().Limits;
-    FrameTextureImports imports{graph, slot, limits};
+    FrameTextureImports imports{graph, slot, _luisa->Caps()};
     _pending->Resources.AddUploads(graph, imports, _pending->Shadows);
     const auto backBuffer = _surface->HasImage() ? _surface->ImportToGraph(graph) : radray::RDGTextureHandle{};
     _recorded = _tape->Replay(graph, imports, *_luisa, resources.Timestamps, resources.Readbacks, backBuffer, _terrainIndices);

@@ -55,7 +55,11 @@ static_assert(std::is_nothrow_move_assignable_v<GeometryAllocation>);
 // Sparse pages with stepped growth. Live allocations keep their original page and byte offset.
 class PagedGeometryPool final {
 public:
-    static bool Create(radray::gpu::Device& device, const GeometryPoolDesc& desc, radray::unique_ptr<PagedGeometryPool>& out);
+    static bool Create(
+        radray::gpu::Device& device,
+        uint64_t maxBufferSize,
+        const GeometryPoolDesc& desc,
+        radray::unique_ptr<PagedGeometryPool>& out);
     ~PagedGeometryPool() noexcept;
     PagedGeometryPool(const PagedGeometryPool&) = delete;
     PagedGeometryPool& operator=(const PagedGeometryPool&) = delete;

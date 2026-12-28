@@ -226,7 +226,7 @@ bool TapeCompiler::Compile(
     FrameTimestamps& timestamps) {
     RADRAY_PROFILE_SCOPE_N("Luciora.TapeCompiler.Compile");
     auto& device = _slot.GetDevice();
-    const auto& caps = device.GetCapabilities();
+    const auto& caps = luisa.Caps();
     if (!_records) {
         _recordsBuffer = _recordsHeap.allocate(_recordsCapacity, alignof(std::max_align_t));
         _records.emplace(_recordsBuffer, _recordsCapacity, &_recordsUpstream);
@@ -255,7 +255,7 @@ bool TapeCompiler::Compile(
         }
         pendingClears.clear();
     };
-    const uint32_t maxColors = caps.Limits.MaxColorAttachments;
+    const uint32_t maxColors = caps.MaxColorAttachments;
     if (batch.struct_size != sizeof(batch) || (batch.flags & ~LUCIORA_GPU_BATCH_MEASURE) || batch.reserved || batch.query_reserved ||
         (batch.command_bytes && !batch.commands) || (batch.upload_bytes && !batch.uploads) ||
         (batch.query_count && !batch.queries) ||
@@ -506,7 +506,7 @@ bool TapeCompiler::Compile(
                 }
                 auto& copy = append(CopyBuffer{src, dst, wire.SrcOffset, wire.DstOffset, wire.Size, 0});
                 if (IsReadbackBuffer(*dst) &&
-                    !frame.Reserve(dst, wire.DstOffset, wire.Size, 1, wire.Size, std::max<uint64_t>(1, caps.Limits.BufferCopyOffsetAlignment), copy.StagingOffset)) {
+                    !frame.Reserve(dst, wire.DstOffset, wire.Size, 1, wire.Size, std::max<uint64_t>(1, caps.BufferCopyOffsetAlignment), copy.StagingOffset)) {
                     return false;
                 }
                 break;
@@ -537,8 +537,8 @@ bool TapeCompiler::Compile(
                 const auto& area = transfer.Image.Area;
                 const uint64_t minimum = radray::gpu::IsDepthStencilFormat(desc.Format) ? 4u : 1u;
                 const uint64_t texel = radray::gpu::GetTextureFormatBytesPerPixel(desc.Format);
-                const uint64_t alignment = std::lcm(texel, std::max<uint64_t>(minimum, caps.Limits.TextureDataPitchAlignment));
-                const uint64_t placement = std::lcm(texel, std::max<uint64_t>(minimum, caps.Limits.TextureDataPlacementAlignment));
+                const uint64_t alignment = std::lcm(texel, std::max<uint64_t>(minimum, caps.TextureDataPitchAlignment));
+                const uint64_t placement = std::lcm(texel, std::max<uint64_t>(minimum, caps.TextureDataPlacementAlignment));
                 const uint64_t pitch = (row + alignment - 1) / alignment * alignment;
                 if (pitch > UINT32_MAX) return false;
                 transfer.AlignedPitch = uint32_t(pitch);
@@ -639,7 +639,7 @@ bool TapeCompiler::Compile(
                 break;
             }
             case Opcode::BeginTiledPass:
-                tiled = TiledRasterPlan::Decode(_slot, memory, bytes, owner, maxColors, kTiledNames[phase], world && phase == 1);
+                tiled = TiledRasterPlan::Decode(_slot, memory, bytes, owner, maxColors, caps.SupportsMemorylessAttachments, kTiledNames[phase], world && phase == 1);
                 if (!tiled) {
                     RADRAY_ERR_LOG("Invalid tiled render pass");
                     return false;
@@ -760,7 +760,7 @@ bool TapeCompiler::Compile(
     }
     if (world) _frame.Layers = world->Layers();
     return !raster && !mark.Opcode && !(phase == 1 && canvas.Claimable) && queries == batch.query_count &&
-           frame.Prepare(device) && timestamps.Prepare(device, _slot.GetQueue(), timestampTargets);
+           frame.Prepare(device) && timestamps.Prepare(device, _slot.GetQueue(), caps.TimestampQueries, timestampTargets);
 }
 
 void FrameTapePlan::ReplayTextureBuffer(

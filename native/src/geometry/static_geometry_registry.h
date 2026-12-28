@@ -25,7 +25,7 @@ public:
     static constexpr int32_t kFirstUserId = 16;
     static constexpr uint32_t kMaxModelVertices = 1048576;
 
-    static bool Create(radray::gpu::Device& device, radray::unique_ptr<StaticGeometryRegistry>& out);
+    static bool Create(radray::gpu::Device& device, uint64_t maxBufferSize, radray::unique_ptr<StaticGeometryRegistry>& out);
     ~StaticGeometryRegistry() noexcept = default;
     StaticGeometryRegistry(const StaticGeometryRegistry&) = delete;
     StaticGeometryRegistry& operator=(const StaticGeometryRegistry&) = delete;

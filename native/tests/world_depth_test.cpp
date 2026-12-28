@@ -320,7 +320,7 @@ public:
     void SetupGraph(radray::RDGBuilder& graph, radray::FrameSlot& slot) noexcept override {
         auto& params = *Active;
         params.Timestamps->Reset(graph);
-        FrameTextureImports imports{graph, slot, slot.GetDevice().GetCapabilities().Limits};
+        FrameTextureImports imports{graph, slot, _luisa->Caps()};
         params.Ok = params.Tape->Replay(
             graph, imports, *_luisa, *params.Timestamps, *params.Readbacks, {}, _terrainIndices);
         if (!params.Ok) return;
@@ -419,10 +419,11 @@ struct TestHarness {
         h->DeviceCtx = radray::DeviceContext::Create(*h->Env, radray::gpu::NativeSurfaceHandle{}).Release();
         if (!h->DeviceCtx) return false;
 
-        auto luisa = LuisaShaderRuntime::Create(*h->DeviceCtx, "");
+        const auto caps = QueryDeviceCaps(h->DeviceCtx->GetDevice());
+        auto luisa = LuisaShaderRuntime::Create(*h->DeviceCtx, caps, "");
         if (!luisa) return false;
         radray::unique_ptr<StaticGeometryRegistry> staticGeo;
-        if (!StaticGeometryRegistry::Create(h->DeviceCtx->GetDevice(), staticGeo)) return false;
+        if (!StaticGeometryRegistry::Create(h->DeviceCtx->GetDevice(), caps.MaxBufferSize, staticGeo)) return false;
 
         auto pipe = radray::make_unique<TestFramePipeline>(*h->DeviceCtx, std::move(luisa), std::move(staticGeo));
         h->Pipeline = pipe.get();
@@ -499,9 +500,8 @@ struct TestHarness {
             return false;
         }
 
-        const auto& limits = device.GetCapabilities().Limits;
         const uint64_t rowBytes = uint64_t(kWidth) * 4u;
-        const uint64_t pitchAlign = std::lcm(uint64_t(4u), std::max<uint64_t>(4u, limits.TextureDataPitchAlignment));
+        const uint64_t pitchAlign = std::lcm(uint64_t(4u), std::max<uint64_t>(4u, caps.TextureDataPitchAlignment));
         h->ReadbackPitch = static_cast<uint32_t>((rowBytes + pitchAlign - 1u) / pitchAlign * pitchAlign);
         const uint64_t readbackSize = uint64_t(h->ReadbackPitch) * kHeight;
         auto makeReadback = [&]() {
@@ -864,7 +864,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
     CHECK(titan->Configure(R"({"autoExposure":false,"exposureEv":0.0,"bloomStrength":0.0,"viewTransform":"clamp"})"));
     CHECK(h->UploadStaticTextures(*vanilla));
 
-    const bool hasBindless = h->DeviceCtx->GetDevice().GetCapabilities().Features.DescriptorIndexing;
+    const bool hasBindless = h->Pipeline->Luisa().Caps().DescriptorIndexing;
 
     // -------------------------------------------------------------------------
     // Suite 1: Vanilla partial scissor + DrawSeparate (Kind=1) + repeated split-scissor draws

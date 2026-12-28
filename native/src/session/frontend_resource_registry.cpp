@@ -63,7 +63,7 @@ void FrontendResourceRegistry::RemoveModelMesh(int32_t id) {
 
 bool FrontendResourceRegistry::CreateQueryPool(uint32_t count, luciora_gpu_query_pool*& out) {
     auto& runtime = _renderer.Runtime();
-    if (!_progress.Open() || !count || !runtime.GetDevice().GetCapabilities().Features.TimestampQueries ||
+    if (!_progress.Open() || !count || !_renderer.Caps().TimestampQueries ||
         !runtime.GetQueue().GetTimestampValidBits()) {
         return false;
     }
@@ -81,7 +81,7 @@ bool FrontendResourceRegistry::RemoveQueryPool(luciora_gpu_query_pool* pool) {
 
 bool FrontendResourceRegistry::CreateTexture(const luciora_gpu_texture_desc& desc, luciora_gpu_texture*& out) {
     auto& device = _renderer.Runtime().GetDevice();
-    if (!_progress.Open() || !ValidateTextureDesc(device.GetCapabilities(), desc)) return false;
+    if (!_progress.Open() || !ValidateTextureDesc(_renderer.Caps(), desc)) return false;
     auto texture = radray::make_unique<luciora_gpu_texture>();
     texture->Desc = DescribeSceneTexture(desc);
     texture->Flags = desc.flags;
@@ -206,7 +206,7 @@ bool FrontendResourceRegistry::RemovePipeline(luciora_gpu_pipeline* pipeline) {
 
 bool FrontendResourceRegistry::CreateBuffer(const luciora_gpu_buffer_desc& desc, luciora_gpu_buffer_result& out) {
     auto& device = _renderer.Runtime().GetDevice();
-    if (!BufferPool::Valid(desc, device.GetCapabilities().Limits.MaxBufferSize)) return false;
+    if (!BufferPool::Valid(desc, _renderer.Caps().MaxBufferSize)) return false;
     _progress.SampleProgress();
     if (!_progress.Open()) return false;
     const auto usage = desc.usage & ~LUCIORA_GPU_BUFFER_CLIENT_STORAGE;

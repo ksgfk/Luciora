@@ -259,7 +259,7 @@ bool AddVisBufferPass(
 
     struct VisPassData {
         WorldRenderer* Scene;
-        const radray::gpu::Device* Device;
+        bool NarrowQuadrilateralLines;
         LuisaRasterProgram<shaders::TitanVisBufferSolidSignature> SolidProgram;
         LuisaRasterProgram<shaders::TitanVisBufferCutoutSignature> CutoutProgram;
         LuisaGlobalAllocation SolidGlobals;
@@ -292,15 +292,15 @@ bool AddVisBufferPass(
     const auto cutoutGlobals = cutoutClusterCount ? AllocateLuisaGlobalBuffer(graph.Graph, *cutoutProgram.Object(), 1u) : LuisaGlobalAllocation{};
     const auto solidArgs = solidClusterCount ? solidTerrain->ArgumentsHandle() : radray::RDGBufferHandle{};
     const auto cutoutArgs = cutoutClusterCount ? cutoutTerrain->ArgumentsHandle() : radray::RDGBufferHandle{};
-    const auto& device = graph.Luisa.Device();
-    const uint32_t maxIndirect = std::max(1u, device.GetCapabilities().Limits.MaxDrawIndirectCount);
+    const uint32_t maxIndirect = std::max(1u, graph.Luisa.Caps().MaxDrawIndirectCount);
+    const bool narrowQuadLines = graph.Luisa.Caps().NarrowQuadrilateralLines;
 
     const radray::Rect solidScissor = solidClusterCount && solidTerrain ? solidTerrain->Scissor() : area;
     const radray::Rect cutoutScissor = cutoutClusterCount && cutoutTerrain ? cutoutTerrain->Scissor() : area;
     auto pass = graph.Graph.AddRasterPass(
         "Titan.VisBuffer",
         VisPassData{
-            &scene, &device, solidProgram, cutoutProgram, solidGlobals, cutoutGlobals,
+            &scene, narrowQuadLines, solidProgram, cutoutProgram, solidGlobals, cutoutGlobals,
             combinedClusters, solidArgs, cutoutArgs, solidClusterCount, cutoutClusterCount, maxIndirect,
             cutoutAtlas, cutoutTerrain, vp, depthDesc.Format, area, solidScissor, cutoutScissor},
         +[](radray::RDGRasterPassBuilder& builder, VisPassData& data) {
@@ -359,7 +359,7 @@ bool AddVisBufferPass(
             LuisaGraphicsKey key{};
             key.Primitive.FaceClockwise = radray::gpu::FrontFace::CW;
             key.Primitive.Cull = radray::gpu::CullMode::Back;
-            SetPolygonMode(key.Primitive, *data.Device, data.Scene->WireframeEnabled());
+            SetPolygonMode(key.Primitive, data.NarrowQuadrilateralLines, data.Scene->WireframeEnabled());
             key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::R32_UINT));
             key.DepthStencil = radray::gpu::DepthStencilState{
                 .Format = data.DepthFormat,

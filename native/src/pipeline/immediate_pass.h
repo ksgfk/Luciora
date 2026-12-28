@@ -109,7 +109,8 @@ private:
 class TiledRasterPlan final {
 public:
     static TiledRasterPlan* Decode(radray::FrameSlot& slot, std::pmr::memory_resource& memory,
-                                   std::span<const radray::byte> record, luciora_gpu_renderer* owner, uint32_t maxColors, std::string_view name, bool managed);
+                                   std::span<const radray::byte> record, luciora_gpu_renderer* owner, uint32_t maxColors,
+                                   bool supportsMemorylessAttachments, std::string_view name, bool managed);
     static TiledRasterPlan* Create(radray::FrameSlot& slot, std::pmr::memory_resource& memory, luciora_gpu_renderer* owner, radray::Rect area,
                                    const radray::shared_ptr<const radray::gpu::TiledPassLayout>& layout,
                                    std::span<const RasterPassPlan::Target> attachments, std::string_view name);

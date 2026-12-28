@@ -353,7 +353,8 @@ bool TiledRasterPlan::WritesColor(const luciora_gpu_texture* texture) const noex
 }
 
 TiledRasterPlan* TiledRasterPlan::Decode(radray::FrameSlot& slot, std::pmr::memory_resource& memory,
-                                         std::span<const radray::byte> record, luciora_gpu_renderer* owner, uint32_t maxColors, std::string_view name, bool managed) {
+                                         std::span<const radray::byte> record, luciora_gpu_renderer* owner, uint32_t maxColors,
+                                         bool supportsMemorylessAttachments, std::string_view name, bool managed) {
     struct Header {
         uint32_t Opcode, Size;
         luciora_gpu_pass_layout* Layout;
@@ -405,7 +406,7 @@ TiledRasterPlan* TiledRasterPlan::Decode(radray::FrameSlot& slot, std::pmr::memo
             const bool depth = radray::gpu::IsDepthStencilFormat(attachment.Format);
             auto usage = depth ? TextureUse::DepthStencilRead | TextureUse::DepthStencilWrite : radray::gpu::TextureUses{TextureUse::RenderTarget};
             usage |= TextureUse::PixelLocal;
-            const bool memoryless = layout->IsNativeTiled() && slot.GetDevice().GetCapabilities().Features.SupportsMemorylessAttachments;
+            const bool memoryless = layout->IsNativeTiled() && supportsMemorylessAttachments;
             local->Descriptor = {.Dim = radray::gpu::TextureDimension::Dim2D, .Width = texture->Desc.Width, .Height = texture->Desc.Height, .DepthOrArraySize = 1, .MipLevels = 1, .SampleCount = 1, .Format = attachment.Format, .Usage = usage, .Hints = memoryless ? radray::gpu::ResourceHint::Memoryless : radray::gpu::ResourceHint::None};
             target.Local = local;
             target.View = {};

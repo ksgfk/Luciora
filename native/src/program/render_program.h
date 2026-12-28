@@ -35,7 +35,7 @@ public:
 
     bool BindPixelLocal(FrameParameterBindings& groups, radray::RDGPrepareContext& ctx, uint16_t slot, uint32_t routing, uint32_t input) const;
     bool BindTexture(FrameParameterBindings& groups, radray::RDGPrepareContext& ctx, const luciora_gpu_texture& texture, radray::RDGTextureHandle handle,
-                     uint16_t slot, uint32_t routing, uint8_t flags, const luciora_gpu_texture_sampling& sampling) const;
+                     uint16_t slot, uint32_t routing, uint8_t flags, const luciora_gpu_texture_sampling& sampling, float maxSamplerAnisotropy) const;
 
     bool RequiresBinding(uint32_t group, uint32_t slot) const noexcept;
 };

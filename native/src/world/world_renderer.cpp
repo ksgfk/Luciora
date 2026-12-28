@@ -231,7 +231,7 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
     _ordered = (envelope.Options & 512u) != 0;
     _wireframe = (envelope.Options & 1024u) != 0;
     _luisa = &luisa;
-    _bindless = luisa.Device().GetCapabilities().Features.DescriptorIndexing;
+    _bindless = luisa.Caps().DescriptorIndexing;
     _bindlessUploaded = false;
     _bindlessHeapLayout = nullptr;
     _bindlessHeapSet = nullptr;
@@ -1218,7 +1218,7 @@ bool ManagedTerrain::PrepareInto(
     LuisaGraphicsKey key{};
     key.Primitive.FaceClockwise = radray::gpu::FrontFace::CW;
     key.Primitive.Cull = radray::gpu::CullMode::Back;
-    SetPolygonMode(key.Primitive, luisa.Device(), !_depth && _world->_wireframe);
+    SetPolygonMode(key.Primitive, luisa.Caps().NarrowQuadrilateralLines, !_depth && _world->_wireframe);
     if (!depthOnly) {
         for (auto format : targets.Formats) {
             key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(format));

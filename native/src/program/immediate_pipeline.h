@@ -27,6 +27,7 @@ public:
     radray::gpu::GraphicsPipelineState* Resolve(radray::gpu::TextureFormat depthFormat, const RasterPassTargets& targets);
 
     ImmediatePipeline* SelectStage(const RasterPassTargets& targets);
+    [[nodiscard]] RhiPipelineLibrary& Library() const noexcept;
     bool Prewarm();
     bool ResolveProgram();
 

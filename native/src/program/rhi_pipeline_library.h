@@ -11,6 +11,7 @@
 #include <radray/runtime/gpu_device.h>
 #include <radray/runtime/frame_slot.h>
 #include <radray/gpu/tiled_pass.h>
+#include "abi/device_info.h"
 #include "program/rhi_program.h"
 
 namespace luciora {
@@ -73,12 +74,13 @@ struct ReleaseMaterial {
 };
 using MaterialChange = std::variant<RegisterPackMaterial, ReleaseMaterial>;
 
-void SetPolygonMode(radray::gpu::PrimitiveState& primitive, const radray::gpu::Device& device, bool wireframe) noexcept;
+void SetPolygonMode(radray::gpu::PrimitiveState& primitive, bool narrowQuadrilateralLines, bool wireframe) noexcept;
 
 // All library operations run on the render worker, including releasing asset references.
 class RhiPipelineLibrary final {
 public:
-    explicit RhiPipelineLibrary(radray::DeviceContext& device);
+    RhiPipelineLibrary(radray::DeviceContext& device, const DeviceCaps& caps);
+    [[nodiscard]] const DeviceCaps& Caps() const noexcept;
     bool Publish(std::span<const MaterialChange> changes);
     void Apply(std::span<const MaterialChange> changes, radray::FrameSlot& slot);
     [[nodiscard]] bool IsRegistered(uint64_t handle) const noexcept;
@@ -94,6 +96,7 @@ private:
     radray::shared_ptr<const CompiledPack> ResolvePack(const radray::shared_ptr<ProgramSource>& source);
     void Retire(radray::FrameSlot& slot, const RhiShaderProgram* shader);
     radray::gpu::Device& _device;
+    DeviceCaps _caps;
     radray::Nullable<radray::gpu::PipelineCache*> _nativeCache;
     struct GroupCache {
         radray::vector<radray::gpu::BindingDescriptor> Entries;

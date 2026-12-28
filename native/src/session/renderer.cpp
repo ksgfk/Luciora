@@ -31,13 +31,19 @@ radray::SurfaceFrameRequest SurfaceRequest(const luciora_gpu_surface_state& surf
 
 Renderer::Renderer(
     radray::DeviceContext& device,
+    const DeviceCaps& caps,
     radray::unique_ptr<radray::FrameScheduler> scheduler,
     radray::unique_ptr<StaticGeometryRegistry> staticGeometry,
     ModularFramePipeline* pipeline)
     : _device(device),
+      _caps(caps),
       _scheduler(std::move(scheduler)),
       _staticGeometry(std::move(staticGeometry)),
       _pipeline(pipeline) {}
+
+const DeviceCaps& Renderer::Caps() const noexcept {
+    return _caps;
+}
 
 ModularFramePipeline& Renderer::Pipeline() noexcept {
     return *_pipeline;
@@ -70,26 +76,27 @@ radray::DeviceContext& Renderer::Runtime() noexcept {
 
 bool Renderer::Create(
     radray::DeviceContext& device,
+    const DeviceCaps& caps,
     std::string_view cacheDir,
     uint32_t flags,
     radray::unique_ptr<Renderer>& out) {
     RADRAY_PROFILE_SCOPE_N("Luciora.Renderer.Create");
     if (out) RADRAY_ABORT("Renderer output occupied");
-    const auto& caps = device.GetDevice().GetCapabilities();
     if (flags == LUCIORA_GPU_RENDERER_INDIRECT &&
-        (!caps.Features.IndirectDraw || !caps.Features.IndirectFirstInstance || caps.Limits.MaxDrawIndirectCount <= 1)) {
+        (!caps.IndirectDraw || !caps.IndirectFirstInstance || caps.MaxDrawIndirectCount <= 1)) {
         RADRAY_ERR_LOG("Requested multi-draw indirect submission is unavailable");
         return false;
     }
     radray::unique_ptr<StaticGeometryRegistry> staticGeometry;
-    if (!StaticGeometryRegistry::Create(device.GetDevice(), staticGeometry)) return false;
+    if (!StaticGeometryRegistry::Create(device.GetDevice(), caps.MaxBufferSize, staticGeometry)) return false;
     radray::unique_ptr<ModularFramePipeline> pipeline;
-    if (!ModularFramePipeline::Create(device, cacheDir, pipeline)) return false;
+    if (!ModularFramePipeline::Create(device, caps, cacheDir, pipeline)) return false;
     auto* borrowed = pipeline.get();
     auto scheduler = radray::FrameScheduler::Create(device, std::move(pipeline), 2).Release();
     if (!scheduler) return false;
     auto renderer = radray::unique_ptr<Renderer>(new Renderer(
         device,
+        caps,
         std::move(scheduler),
         std::move(staticGeometry),
         borrowed));
@@ -355,7 +362,7 @@ bool Renderer::LockWorldRenderer(std::string_view id, luciora_gpu_extraction_pro
         RADRAY_ERR_LOG("Unknown world renderer '{}'", id);
         return false;
     }
-    if (desc->RequiresBindless && !_device.GetDevice().GetCapabilities().Features.DescriptorIndexing) {
+    if (desc->RequiresBindless && !_caps.DescriptorIndexing) {
         RADRAY_WARN_LOG("World renderer '{}' requires DescriptorIndexing, which is unavailable on this device", id);
         return false;
     }

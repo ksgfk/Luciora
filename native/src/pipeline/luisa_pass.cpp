@@ -155,8 +155,8 @@ bool PrepareLuisaBinding(
         return false;
     }
 
-    auto& device = ctx.GetSlot().GetDevice();
-    const uint64_t storageAlign = std::max<uint64_t>(4u, device.GetCapabilities().Limits.StorageBufferOffsetAlignment);
+    const auto& caps = program.Runtime().Caps();
+    const uint64_t storageAlign = std::max<uint64_t>(4u, caps.StorageBufferOffsetAlignment);
     const bool isCompute = artifact.Kind == compiler::LuisaArtifactKind::Compute;
 
     out.PushBytes = artifact.PushConstantBytes;
@@ -283,7 +283,7 @@ bool PrepareLuisaBinding(
                 const auto resolved = ctx.ResolveBuffer(handle);
                 if (!resolved.Buffer || resolved.Size == 0u) return false;
                 const auto& desc = artifact.Group0Bindings[bindingId];
-                const auto& limits = device.GetCapabilities().Limits;
+                const uint64_t maxStorageRange = caps.MaxStorageBufferRange;
                 compiler::LuisaBufferRangePlan rangePlan{};
                 std::string rangeErr;
                 if (!compiler::PlanLuisaBufferBindingRange(
@@ -295,7 +295,7 @@ bool PrepareLuisaBinding(
                             .ElementStride = 0u,
                             .D3D12StructStride = desc.StructStride,
                             .StorageOffsetAlignment = storageAlign,
-                            .MaxStorageBufferRange = limits.MaxStorageBufferRange},
+                            .MaxStorageBufferRange = maxStorageRange},
                         rangePlan,
                         &rangeErr)) {
                     RADRAY_ERR_LOG("Invalid Luisa bindless table binding {}: {}", i, rangeErr);
@@ -403,7 +403,7 @@ bool PrepareLuisaBinding(
                                          : std::min(avail, slot.Buffer.Size);
         const uint64_t rawOffset = resolved.Offset + slot.Buffer.Offset;
         const auto& desc = artifact.Group0Bindings[bindingId];
-        const auto& limits = device.GetCapabilities().Limits;
+        const uint64_t maxStorageRange = caps.MaxStorageBufferRange;
 
         compiler::LuisaBufferRangePlan rangePlan{};
         std::string rangeErr;
@@ -416,7 +416,7 @@ bool PrepareLuisaBinding(
                     .ElementStride = param.ByteSize,
                     .D3D12StructStride = desc.StructStride,
                     .StorageOffsetAlignment = storageAlign,
-                    .MaxStorageBufferRange = limits.MaxStorageBufferRange},
+                    .MaxStorageBufferRange = maxStorageRange},
                 rangePlan,
                 &rangeErr)) {
             RADRAY_ERR_LOG("Invalid Luisa buffer binding {}: {}", i, rangeErr);

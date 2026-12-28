@@ -3,6 +3,7 @@
 #include "shader/builtin_output_shaders.h"
 #include "program/rhi_pipeline_library.h"
 
+#include <radray/gpu/capabilities.h>
 #include <radray/logger.h>
 #include <radray/runtime/frame_slot.h>
 
@@ -17,35 +18,39 @@ namespace {
 
 constexpr std::array<uint32_t, 5> kAnisoTiers{1u, 2u, 4u, 8u, 16u};
 
-compiler::LuisaTargetConfig BuildTargetConfig(radray::gpu::Device& device) noexcept {
-    const auto& caps = device.GetCapabilities();
-    const auto& limits = caps.Limits;
-    const auto& features = caps.Features;
+compiler::LuisaTargetConfig BuildTargetConfig(radray::gpu::Device& device, const DeviceCaps& caps) noexcept {
+    const uint32_t minWaveLanes = device.GetCapability(radray::gpu::capabilities::MinWaveLaneCount);
+    const uint32_t maxWaveLanes = device.GetCapability(radray::gpu::capabilities::MaxWaveLaneCount);
+    const bool subgroupBasic = device.GetCapability(radray::gpu::capabilities::SubgroupBasic);
+    const bool subgroupVote = device.GetCapability(radray::gpu::capabilities::SubgroupVote);
+    const bool subgroupArithmetic = device.GetCapability(radray::gpu::capabilities::SubgroupArithmetic);
+    const bool subgroupBallot = device.GetCapability(radray::gpu::capabilities::SubgroupBallot);
+    const bool subgroupShuffle = device.GetCapability(radray::gpu::capabilities::SubgroupShuffle);
+    const auto uavWriteStages = device.GetCapability(radray::gpu::capabilities::UavWriteStages);
     compiler::LuisaTargetConfig cfg{};
     cfg.D3D12 = device.GetBackend() == radray::gpu::GpuBackend::D3D12;
-    cfg.MaxShaderModel = limits.MaxShaderModel;
-    cfg.MinWaveLanes = limits.MinWaveLaneCount ? limits.MinWaveLaneCount : 32u;
-    cfg.MaxWaveLanes = limits.MaxWaveLaneCount ? limits.MaxWaveLaneCount : 32u;
-    cfg.SamplerAnisotropy = features.SamplerAnisotropy;
-    cfg.ShaderDemoteToHelperInvocation = features.ShaderDemoteToHelperInvocation;
-    cfg.ShaderFloat16 = features.ShaderFloat16;
-    cfg.ShaderInt16 = features.ShaderInt16;
-    cfg.ShaderInt8 = features.ShaderInt8;
-    cfg.ShaderInt64 = features.ShaderInt64;
-    cfg.StorageBuffer16BitAccess = features.StorageBuffer16BitAccess;
-    cfg.StorageBuffer8BitAccess = features.StorageBuffer8BitAccess;
-    cfg.ShaderBufferInt64Atomics = features.ShaderBufferInt64Atomics;
-    cfg.ShaderSharedInt64Atomics = features.ShaderSharedInt64Atomics;
-    cfg.SubgroupBasic = features.SubgroupBasic;
-    cfg.SubgroupVote = features.SubgroupVote;
-    cfg.SubgroupArithmetic = features.SubgroupArithmetic;
-    cfg.SubgroupBallot = features.SubgroupBallot;
-    cfg.SubgroupShuffle = features.SubgroupShuffle;
-    cfg.DescriptorIndexing = features.DescriptorIndexing;
-    cfg.WaveOps = features.SubgroupBasic || features.SubgroupVote || features.SubgroupArithmetic ||
-                  features.SubgroupBallot || features.SubgroupShuffle;
-    cfg.VertexStoresAndAtomics = bool(features.UavWriteStages & radray::gpu::ShaderStage::Vertex);
-    cfg.FragmentStoresAndAtomics = bool(features.UavWriteStages & radray::gpu::ShaderStage::Pixel);
+    cfg.MaxShaderModel = device.GetCapability(radray::gpu::capabilities::MaxShaderModel);
+    cfg.MinWaveLanes = minWaveLanes ? minWaveLanes : 32u;
+    cfg.MaxWaveLanes = maxWaveLanes ? maxWaveLanes : 32u;
+    cfg.SamplerAnisotropy = caps.SamplerAnisotropy;
+    cfg.ShaderDemoteToHelperInvocation = device.GetCapability(radray::gpu::capabilities::ShaderDemoteToHelperInvocation);
+    cfg.ShaderFloat16 = device.GetCapability(radray::gpu::capabilities::ShaderFloat16);
+    cfg.ShaderInt16 = device.GetCapability(radray::gpu::capabilities::ShaderInt16);
+    cfg.ShaderInt8 = device.GetCapability(radray::gpu::capabilities::ShaderInt8);
+    cfg.ShaderInt64 = device.GetCapability(radray::gpu::capabilities::ShaderInt64);
+    cfg.StorageBuffer16BitAccess = device.GetCapability(radray::gpu::capabilities::StorageBuffer16BitAccess);
+    cfg.StorageBuffer8BitAccess = device.GetCapability(radray::gpu::capabilities::StorageBuffer8BitAccess);
+    cfg.ShaderBufferInt64Atomics = device.GetCapability(radray::gpu::capabilities::ShaderBufferInt64Atomics);
+    cfg.ShaderSharedInt64Atomics = device.GetCapability(radray::gpu::capabilities::ShaderSharedInt64Atomics);
+    cfg.SubgroupBasic = subgroupBasic;
+    cfg.SubgroupVote = subgroupVote;
+    cfg.SubgroupArithmetic = subgroupArithmetic;
+    cfg.SubgroupBallot = subgroupBallot;
+    cfg.SubgroupShuffle = subgroupShuffle;
+    cfg.DescriptorIndexing = caps.DescriptorIndexing;
+    cfg.WaveOps = subgroupBasic || subgroupVote || subgroupArithmetic || subgroupBallot || subgroupShuffle;
+    cfg.VertexStoresAndAtomics = bool(uavWriteStages & radray::gpu::ShaderStage::Vertex);
+    cfg.FragmentStoresAndAtomics = bool(uavWriteStages & radray::gpu::ShaderStage::Pixel);
     cfg.StorageImageWriteWithoutFormat = true;
     return cfg;
 }
@@ -299,7 +304,7 @@ radray::unique_ptr<LuisaProgramObject> LuisaProgramObject::Create(
 
     radray::IntrusivePtr<radray::GpuBuffer> constantUbo;
     if (!artifact.ConstantUboData.empty()) {
-        const uint64_t cbAlign = std::max<uint64_t>(16u, device.GetCapabilities().Limits.CBufferOffsetAlignment);
+        const uint64_t cbAlign = std::max<uint64_t>(16u, runtime.Caps().CBufferOffsetAlignment);
         const uint64_t uboSize = AlignUp(artifact.ConstantUboData.size(), cbAlign);
         auto buffer = radray::GpuBuffer::Create(device, {
                                                             .Size = uboSize,
@@ -399,7 +404,7 @@ radray::unique_ptr<LuisaProgramObject> LuisaProgramObject::Create(
         return {};
     }
 
-    const uint64_t storageAlign = std::max<uint64_t>(4u, device.GetCapabilities().Limits.StorageBufferOffsetAlignment);
+    const uint64_t storageAlign = std::max<uint64_t>(4u, runtime.Caps().StorageBufferOffsetAlignment);
     uint64_t globalAlignment = 16u;
     uint64_t globalStride = 0u;
     if (artifact.GlobalBlockBytes > 0u) {
@@ -513,11 +518,13 @@ radray::gpu::ComputePipelineState* LuisaProgramObject::Compute() {
 
 LuisaShaderRuntime::LuisaShaderRuntime(
     radray::DeviceContext& device,
+    const DeviceCaps& caps,
     radray::string cacheDir,
     compiler::LuisaTargetConfig target,
     radray::unique_ptr<radray::gpu::BindingGroupLayout> graphicsSamplerLayout,
     radray::unique_ptr<radray::gpu::BindingGroupLayout> computeSamplerLayout)
     : _device(device.GetDevice()),
+      _caps(caps),
       _pipelineCache(device.GetPipelineCache().Get()),
       _cacheDir(std::move(cacheDir)),
       _target(target),
@@ -526,6 +533,7 @@ LuisaShaderRuntime::LuisaShaderRuntime(
 
 radray::unique_ptr<LuisaShaderRuntime> LuisaShaderRuntime::Create(
     radray::DeviceContext& device,
+    const DeviceCaps& caps,
     std::string_view cacheDir) {
     auto& gpuDevice = device.GetDevice();
     const auto makeSamplerLayout = [&](radray::gpu::ShaderStages stages) {
@@ -548,13 +556,15 @@ radray::unique_ptr<LuisaShaderRuntime> LuisaShaderRuntime::Create(
     }
     return radray::unique_ptr<LuisaShaderRuntime>(new LuisaShaderRuntime(
         device,
+        caps,
         radray::string{cacheDir.data(), cacheDir.size()},
-        BuildTargetConfig(gpuDevice),
+        BuildTargetConfig(gpuDevice, caps),
         std::move(gfxLayout),
         std::move(cmpLayout)));
 }
 
 radray::gpu::Device& LuisaShaderRuntime::Device() const noexcept { return _device; }
+const DeviceCaps& LuisaShaderRuntime::Caps() const noexcept { return _caps; }
 radray::gpu::PipelineCache* LuisaShaderRuntime::PipelineCache() const noexcept { return _pipelineCache; }
 const compiler::LuisaTargetConfig& LuisaShaderRuntime::TargetConfig() const noexcept { return _target; }
 
@@ -663,7 +673,7 @@ radray::gpu::ShaderParameterSet* LuisaShaderRuntime::BuildSamplerSet(bool comput
         RADRAY_ERR_LOG("Failed allocating persistent Luisa 16-sampler parameter set (tier {})", tierIndex);
         return nullptr;
     }
-    const bool supportsAniso = _device.GetCapabilities().Features.SamplerAnisotropy;
+    const bool supportsAniso = _caps.SamplerAnisotropy;
     const uint32_t tierAniso = kAnisoTiers[tierIndex];
     for (uint32_t code = 0; code < 16u; ++code) {
         auto* sampler = _device.GetOrCreateSampler(DecodeLuisaSampler(code, tierAniso, supportsAniso)).Get();
@@ -681,9 +691,10 @@ radray::gpu::ShaderParameterSet* LuisaShaderRuntime::BuildSamplerSet(bool comput
 }
 
 radray::gpu::ShaderParameterSet* LuisaShaderRuntime::SamplerSet(bool compute, uint32_t requestedAnisotropy) {
-    const auto& caps = _device.GetCapabilities();
     const size_t tier = SelectAnisotropyTier(
-        requestedAnisotropy, caps.Limits.MaxSamplerAnisotropy, caps.Features.SamplerAnisotropy);
+        requestedAnisotropy,
+        _caps.MaxSamplerAnisotropy,
+        _caps.SamplerAnisotropy);
     return BuildSamplerSet(compute, tier);
 }
 
@@ -745,7 +756,7 @@ bool LuisaShaderRuntime::SupportsWireframe() {
     auto program = Acquire(shaders::ImmediateOutputShaderDesc());
     if (!program) return false;
     LuisaGraphicsKey key{};
-    SetPolygonMode(key.Primitive, _device, true);
+    SetPolygonMode(key.Primitive, _caps.NarrowQuadrilateralLines, true);
     key.Primitive.Cull = radray::gpu::CullMode::None;
     key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::RGBA8_UNORM));
     return program.Graphics(key) != nullptr;

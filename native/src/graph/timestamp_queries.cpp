@@ -10,12 +10,13 @@ namespace luciora {
 bool FrameTimestamps::Prepare(
     radray::gpu::Device& device,
     radray::gpu::CommandQueue& queue,
+    bool timestampQueriesSupported,
     std::span<const TimestampTarget> writes) {
     if (_sequence) RADRAY_ABORT("Cannot reuse in-flight timestamp storage");
     _writes.assign(writes.begin(), writes.end());
     const auto bits = queue.GetTimestampValidBits();
     if (writes.empty()) return true;
-    if (!bits || bits > 64 || !device.GetCapabilities().Features.TimestampQueries || writes.size() > UINT32_MAX) return false;
+    if (!bits || bits > 64 || !timestampQueriesSupported || writes.size() > UINT32_MAX) return false;
     _mask = std::numeric_limits<uint64_t>::max() >> (64 - bits);
     const auto count = uint32_t(writes.size());
     if (!_storage || _storage->Queries->GetCount() < count) {

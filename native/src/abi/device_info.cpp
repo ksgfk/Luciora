@@ -1,12 +1,45 @@
 #include "abi/device_info.h"
+#include <radray/gpu/capabilities.h>
 #include <radray/gpu/low_latency.h>
+#include <radray/gpu/tiled_pass.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 
 namespace luciora {
-void QueryDeviceInfo(radray::gpu::Device& device, radray::gpu::CommandQueue& queue, luciora_gpu_device_info& info) {
+DeviceCaps QueryDeviceCaps(const radray::gpu::Device& device) noexcept {
+    DeviceCaps caps{};
+    caps.MaxBufferSize = device.GetCapability(radray::gpu::capabilities::MaxBufferSize);
+    caps.MaxUniformBufferRange = device.GetCapability(radray::gpu::capabilities::MaxUniformBufferRange);
+    caps.MaxStorageBufferRange = device.GetCapability(radray::gpu::capabilities::MaxStorageBufferRange);
+    caps.CBufferOffsetAlignment = device.GetCapability(radray::gpu::capabilities::CBufferOffsetAlignment);
+    caps.StorageBufferOffsetAlignment = device.GetCapability(radray::gpu::capabilities::StorageBufferOffsetAlignment);
+    caps.TexelBufferOffsetAlignment = device.GetCapability(radray::gpu::capabilities::TexelBufferOffsetAlignment);
+    caps.BufferCopyOffsetAlignment = device.GetCapability(radray::gpu::capabilities::BufferCopyOffsetAlignment);
+    caps.TextureDataPlacementAlignment = device.GetCapability(radray::gpu::capabilities::TextureDataPlacementAlignment);
+    caps.TextureDataPitchAlignment = device.GetCapability(radray::gpu::capabilities::TextureDataPitchAlignment);
+    caps.MaxTexture1DDimension = device.GetCapability(radray::gpu::capabilities::MaxTexture1DDimension);
+    caps.MaxTexture2DDimension = device.GetCapability(radray::gpu::capabilities::MaxTexture2DDimension);
+    caps.MaxTexture3DDimension = device.GetCapability(radray::gpu::capabilities::MaxTexture3DDimension);
+    caps.MaxTextureArrayLayers = device.GetCapability(radray::gpu::capabilities::MaxTextureArrayLayers);
+    caps.MaxColorAttachments = device.GetCapability(radray::gpu::capabilities::MaxColorAttachments);
+    caps.MaxVertexInputBindings = device.GetCapability(radray::gpu::capabilities::MaxVertexInputBindings);
+    caps.MaxPushConstantBytes = device.GetCapability(radray::gpu::capabilities::MaxPushConstantBytes);
+    caps.MaxDrawIndirectCount = device.GetCapability(radray::gpu::capabilities::MaxDrawIndirectCount);
+    caps.HostCoherentAtomSize = device.GetCapability(radray::gpu::capabilities::HostCoherentAtomSize);
+    caps.MaxSamplerAnisotropy = device.GetCapability(radray::gpu::capabilities::MaxSamplerAnisotropy);
+    caps.SamplerAnisotropy = device.GetCapability(radray::gpu::capabilities::SamplerAnisotropy);
+    caps.NarrowQuadrilateralLines = device.GetCapability(radray::gpu::capabilities::NarrowQuadrilateralLines);
+    caps.IndirectDraw = device.GetCapability(radray::gpu::capabilities::IndirectDraw);
+    caps.IndirectFirstInstance = device.GetCapability(radray::gpu::capabilities::IndirectFirstInstance);
+    caps.TimestampQueries = device.GetCapability(radray::gpu::capabilities::TimestampQueries);
+    caps.DescriptorIndexing = device.GetCapability(radray::gpu::capabilities::DescriptorIndexing);
+    caps.SupportsMemorylessAttachments = device.GetCapability(radray::gpu::capabilities::SupportsMemorylessAttachments);
+    return caps;
+}
+
+void QueryDeviceInfo(radray::gpu::Device& device, radray::gpu::CommandQueue& queue, const DeviceCaps& cached, luciora_gpu_device_info& info) {
     const auto& caps = device.GetCapabilities();
     info = {};
     info.struct_size = sizeof(info);
@@ -16,31 +49,31 @@ void QueryDeviceInfo(radray::gpu::Device& device, radray::gpu::CommandQueue& que
                      caps.Memory.Architecture == radray::gpu::MemoryArchitecture::CacheCoherentUMA;
     info.device_type = caps.Detail.IsSoftware ? 3 : uma ? 1
                                                         : 2;
-    info.uniform_offset_alignment = std::max(uint64_t(1), caps.Limits.CBufferOffsetAlignment);
-    info.max_texture_size = caps.Limits.MaxTexture2DDimension;
-    info.max_color_attachments = caps.Limits.MaxColorAttachments;
-    info.max_buffer_size = caps.Limits.MaxBufferSize;
-    info.max_uniform_buffer_range = caps.Limits.MaxUniformBufferRange;
-    info.max_storage_buffer_range = caps.Limits.MaxStorageBufferRange;
-    info.storage_offset_alignment = caps.Limits.StorageBufferOffsetAlignment;
-    info.texel_offset_alignment = caps.Limits.TexelBufferOffsetAlignment;
-    info.buffer_copy_offset_alignment = caps.Limits.BufferCopyOffsetAlignment;
-    info.texture_placement_alignment = caps.Limits.TextureDataPlacementAlignment;
-    info.texture_pitch_alignment = caps.Limits.TextureDataPitchAlignment;
-    info.max_texture_1d = caps.Limits.MaxTexture1DDimension;
-    info.max_texture_3d = caps.Limits.MaxTexture3DDimension;
-    info.max_array_layers = caps.Limits.MaxTextureArrayLayers;
-    info.max_vertex_bindings = caps.Limits.MaxVertexInputBindings;
-    info.max_push_constant_bytes = caps.Limits.MaxPushConstantBytes;
-    info.max_draw_indirect_count = caps.Limits.MaxDrawIndirectCount;
-    info.host_coherent_atom_size = std::max<uint64_t>(1, caps.Limits.HostCoherentAtomSize);
+    info.uniform_offset_alignment = std::max(uint64_t(1), cached.CBufferOffsetAlignment);
+    info.max_texture_size = cached.MaxTexture2DDimension;
+    info.max_color_attachments = cached.MaxColorAttachments;
+    info.max_buffer_size = cached.MaxBufferSize;
+    info.max_uniform_buffer_range = cached.MaxUniformBufferRange;
+    info.max_storage_buffer_range = cached.MaxStorageBufferRange;
+    info.storage_offset_alignment = cached.StorageBufferOffsetAlignment;
+    info.texel_offset_alignment = cached.TexelBufferOffsetAlignment;
+    info.buffer_copy_offset_alignment = cached.BufferCopyOffsetAlignment;
+    info.texture_placement_alignment = cached.TextureDataPlacementAlignment;
+    info.texture_pitch_alignment = cached.TextureDataPitchAlignment;
+    info.max_texture_1d = cached.MaxTexture1DDimension;
+    info.max_texture_3d = cached.MaxTexture3DDimension;
+    info.max_array_layers = cached.MaxTextureArrayLayers;
+    info.max_vertex_bindings = cached.MaxVertexInputBindings;
+    info.max_push_constant_bytes = cached.MaxPushConstantBytes;
+    info.max_draw_indirect_count = cached.MaxDrawIndirectCount;
+    info.host_coherent_atom_size = std::max<uint64_t>(1, cached.HostCoherentAtomSize);
     info.flags = LUCIORA_GPU_DEVICE_PERSISTENT_MAPPING;
     if (info.backend == LUCIORA_GPU_BACKEND_D3D12) info.flags |= LUCIORA_GPU_DEVICE_WIREFRAME;
     if (device.GetExtension<radray::gpu::LowLatencyExtension>()) info.flags |= LUCIORA_GPU_DEVICE_LOW_LATENCY;
-    if (caps.Features.NarrowQuadrilateralLines) info.flags |= LUCIORA_GPU_DEVICE_NARROW_QUADRILATERAL_LINES;
-    if (caps.Features.IndirectDraw) info.flags |= LUCIORA_GPU_DEVICE_INDIRECT_DRAW;
-    if (caps.Features.IndirectFirstInstance) info.flags |= LUCIORA_GPU_DEVICE_INDIRECT_FIRST_INSTANCE;
-    if (caps.Features.TimestampQueries && queue.GetTimestampValidBits()) {
+    if (cached.NarrowQuadrilateralLines) info.flags |= LUCIORA_GPU_DEVICE_NARROW_QUADRILATERAL_LINES;
+    if (cached.IndirectDraw) info.flags |= LUCIORA_GPU_DEVICE_INDIRECT_DRAW;
+    if (cached.IndirectFirstInstance) info.flags |= LUCIORA_GPU_DEVICE_INDIRECT_FIRST_INSTANCE;
+    if (cached.TimestampQueries && queue.GetTimestampValidBits()) {
         auto pool = device.CreateQueryPool({radray::gpu::QueryType::Timestamp, 1, "Device timestamp calibration"});
         if (pool) {
             const auto calibration = pool->GetTimestampCalibration(&queue);
@@ -52,7 +85,7 @@ void QueryDeviceInfo(radray::gpu::Device& device, radray::gpu::CommandQueue& que
             }
         }
     }
-    info.max_anisotropy = std::max(1.f, caps.Limits.MaxSamplerAnisotropy);
+    info.max_anisotropy = std::max(1.f, cached.MaxSamplerAnisotropy);
     std::snprintf(info.name, sizeof(info.name), "%s", caps.Detail.GpuName.c_str());
     const char* vendor = caps.Detail.VendorId == 0x10de ? "NVIDIA" : caps.Detail.VendorId == 0x1002 ? "AMD"
                                                                  : caps.Detail.VendorId == 0x8086   ? "Intel"

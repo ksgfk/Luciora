@@ -39,6 +39,7 @@ struct luciora_gpu_runtime {
         radray::gpu::CommandQueue& Queue;
     } Runtime;
     luciora_gpu_renderer* Renderer{};
+    luciora::DeviceCaps Caps{};
     luciora_gpu_device_info Info{};
     radray::string CacheDir;
 };
@@ -447,8 +448,9 @@ luciora_status luciora_gpu_create_runtime(const luciora_gpu_runtime_desc* desc, 
         if (!runtime) return false;
         auto& device = runtime->GetDevice();
         auto& queue = runtime->GetQueue();
-        auto owned = radray::unique_ptr<luciora_gpu_runtime>(new luciora_gpu_runtime{{std::move(runtime), device, queue}, nullptr, {}, std::move(cacheDir)});
-        luciora::QueryDeviceInfo(owned->Runtime.Device, owned->Runtime.Queue, owned->Info);
+        auto owned = radray::unique_ptr<luciora_gpu_runtime>(new luciora_gpu_runtime{{std::move(runtime), device, queue}, nullptr, {}, {}, std::move(cacheDir)});
+        owned->Caps = luciora::QueryDeviceCaps(owned->Runtime.Device);
+        luciora::QueryDeviceInfo(owned->Runtime.Device, owned->Runtime.Queue, owned->Caps, owned->Info);
         *out_runtime = owned.release();
         activeRuntime = *out_runtime;
         return true;
@@ -484,7 +486,7 @@ luciora_status luciora_gpu_create_renderer(luciora_gpu_runtime* runtime, const l
         }
         auto owned = radray::unique_ptr<luciora_gpu_renderer>(new luciora_gpu_renderer{runtime, {}, {}});
         const std::string_view cacheDir{runtime->CacheDir.data(), runtime->CacheDir.size()};
-        if (!luciora::Renderer::Create(*runtime->Runtime.Context, cacheDir, desc->flags, owned->Renderer)) return false;
+        if (!luciora::Renderer::Create(*runtime->Runtime.Context, runtime->Caps, cacheDir, desc->flags, owned->Renderer)) return false;
         if (runtime->Info.backend == LUCIORA_GPU_BACKEND_VULKAN && owned->Renderer->Pipeline().LuisaRuntime().SupportsWireframe())
             runtime->Info.flags |= LUCIORA_GPU_DEVICE_WIREFRAME;
         owned->Frames = radray::make_unique<luciora::RendererFrontend>(owned.get(), *session, *owned->Renderer);

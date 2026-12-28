@@ -17,13 +17,13 @@ void StaticGeometryRegistry::BeginSlot() {
     _vertices->TrimEmptyPages();
 }
 
-bool StaticGeometryRegistry::Create(radray::gpu::Device& device, radray::unique_ptr<StaticGeometryRegistry>& out) {
+bool StaticGeometryRegistry::Create(radray::gpu::Device& device, uint64_t limit, radray::unique_ptr<StaticGeometryRegistry>& out) {
     if (out) RADRAY_ABORT("StaticGeometryRegistry output occupied");
-    const auto limit = device.GetCapabilities().Limits.MaxBufferSize;
     const auto capacity = [limit](uint64_t bytes) { return uint32_t((limit ? std::min(bytes, limit) : bytes) / kModelVertexStride); };
     radray::unique_ptr<PagedGeometryPool> vertices;
     if (!PagedGeometryPool::Create(
             device,
+            limit,
             {
                 .Stride = kModelVertexStride,
                 .InitialPageCapacity = capacity(4u << 20),

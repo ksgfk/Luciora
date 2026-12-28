@@ -22,7 +22,7 @@ struct PublishedTimestamp {
 
 class FrameTimestamps final {
 public:
-    bool Prepare(radray::gpu::Device& device, radray::gpu::CommandQueue& queue, std::span<const TimestampTarget> writes);
+    bool Prepare(radray::gpu::Device& device, radray::gpu::CommandQueue& queue, bool timestampQueriesSupported, std::span<const TimestampTarget> writes);
     void Reset(radray::RDGBuilder& graph) const;
     void Write(radray::RDGBuilder& graph, uint32_t physicalIndex) const;
     void Resolve(radray::RDGBuilder& graph) const;

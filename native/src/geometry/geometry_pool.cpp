@@ -34,7 +34,7 @@ struct GeometryPoolPage {
 
 namespace {
 bool ValidateGeometryPoolDesc(
-    radray::gpu::Device& device,
+    uint64_t deviceLimit,
     const GeometryPoolDesc& desc,
     uint32_t& outMaxPageCapacity,
     uint32_t& outMaxDeviceElements) {
@@ -42,7 +42,6 @@ bool ValidateGeometryPoolDesc(
         RADRAY_ERR_LOG("Invalid GeometryPoolDesc: stride={} initial={}", desc.Stride, desc.InitialPageCapacity);
         return false;
     }
-    const uint64_t deviceLimit = device.GetCapabilities().Limits.MaxBufferSize;
     const uint64_t maxBytes = deviceLimit
                                   ? std::min<uint64_t>(deviceLimit, std::numeric_limits<uint32_t>::max())
                                   : uint64_t{std::numeric_limits<uint32_t>::max()};
@@ -159,12 +158,13 @@ void GeometryAllocation::Reset() noexcept {
 
 bool PagedGeometryPool::Create(
     radray::gpu::Device& device,
+    uint64_t maxBufferSize,
     const GeometryPoolDesc& desc,
     radray::unique_ptr<PagedGeometryPool>& out) {
     if (out) RADRAY_ABORT("PagedGeometryPool output occupied");
     uint32_t maxPageCapacity = 0;
     uint32_t maxDeviceElements = 0;
-    if (!ValidateGeometryPoolDesc(device, desc, maxPageCapacity, maxDeviceElements)) return false;
+    if (!ValidateGeometryPoolDesc(maxBufferSize, desc, maxPageCapacity, maxDeviceElements)) return false;
     out = radray::unique_ptr<PagedGeometryPool>(new PagedGeometryPool(
         device,
         desc.Stride,

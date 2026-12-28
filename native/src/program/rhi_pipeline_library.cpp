@@ -48,9 +48,9 @@ uint32_t VertexComponents(radray::gpu::VertexFormat format) noexcept {
 }
 }  // namespace
 
-void SetPolygonMode(radray::gpu::PrimitiveState& primitive, const radray::gpu::Device& device, bool wireframe) noexcept {
+void SetPolygonMode(radray::gpu::PrimitiveState& primitive, bool narrowQuadrilateralLines, bool wireframe) noexcept {
     primitive.Poly = wireframe ? radray::gpu::PolygonMode::Line : radray::gpu::PolygonMode::Fill;
-    primitive.LineRasterization = wireframe && device.GetCapabilities().Features.NarrowQuadrilateralLines
+    primitive.LineRasterization = wireframe && narrowQuadrilateralLines
                                       ? radray::gpu::LineRasterizationMode::RectangularNarrow
                                       : radray::gpu::LineRasterizationMode::Default;
 }
@@ -59,9 +59,12 @@ std::optional<uint32_t> SrpMaterialPass::FindVariant(std::string_view name) cons
     return name == "Default" ? std::optional<uint32_t>{0} : std::nullopt;
 }
 
-RhiPipelineLibrary::RhiPipelineLibrary(radray::DeviceContext& device)
+RhiPipelineLibrary::RhiPipelineLibrary(radray::DeviceContext& device, const DeviceCaps& caps)
     : _device(device.GetDevice()),
+      _caps(caps),
       _nativeCache(device.GetPipelineCache()) {}
+
+const DeviceCaps& RhiPipelineLibrary::Caps() const noexcept { return _caps; }
 
 radray::shared_ptr<const RhiPipelineLibrary::CompiledPack> RhiPipelineLibrary::ResolvePack(const radray::shared_ptr<ProgramSource>& source) {
     for (const auto& compiled : _packs)

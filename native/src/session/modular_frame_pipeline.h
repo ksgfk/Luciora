@@ -23,6 +23,7 @@ class ModularFramePipeline final : public radray::RenderGraphFramePipeline {
 public:
     static bool Create(
         radray::DeviceContext& device,
+        const DeviceCaps& caps,
         std::string_view cacheDir,
         radray::unique_ptr<ModularFramePipeline>& out);
     RhiPipelineLibrary& ShaderLibrary() noexcept;

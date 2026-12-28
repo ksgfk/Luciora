@@ -342,7 +342,7 @@ bool ImmediateDraw::Prepare(radray::RDGPrepareContext& ctx, radray::gpu::Texture
             continue;
         }
         if (r.Kind == 5) {
-            if (!program.BindTexture(bindings, ctx, *r.Texture, r.ImageHandle, b.Slot, b.Routing, b.Format, b.Sampling)) return false;
+            if (!program.BindTexture(bindings, ctx, *r.Texture, r.ImageHandle, b.Slot, b.Routing, b.Format, b.Sampling, _pipeline->Library().Caps().MaxSamplerAnisotropy)) return false;
             continue;
         }
         const uint32_t group = b.Routing & 0xffffu;

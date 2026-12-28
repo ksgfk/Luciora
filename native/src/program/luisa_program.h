@@ -1,5 +1,6 @@
 #pragma once
 
+#include "abi/device_info.h"
 #include "compiler/luisa_compiler.h"
 
 #include <radray/gpu/tiled_pass.h>
@@ -133,6 +134,7 @@ class LuisaShaderRuntime final {
 public:
     static radray::unique_ptr<LuisaShaderRuntime> Create(
         radray::DeviceContext& device,
+        const DeviceCaps& caps,
         std::string_view cacheDir = {});
 
     LuisaShaderRuntime(const LuisaShaderRuntime&) = delete;
@@ -141,6 +143,7 @@ public:
     static constexpr uint32_t kMaxBindlessDescriptors = 4096u;
 
     [[nodiscard]] radray::gpu::Device& Device() const noexcept;
+    [[nodiscard]] const DeviceCaps& Caps() const noexcept;
     [[nodiscard]] radray::gpu::PipelineCache* PipelineCache() const noexcept;
     [[nodiscard]] const compiler::LuisaTargetConfig& TargetConfig() const noexcept;
     [[nodiscard]] radray::gpu::BindingGroupLayout* SamplerGroupLayout(bool compute) const noexcept;
@@ -198,6 +201,7 @@ private:
 
     LuisaShaderRuntime(
         radray::DeviceContext& device,
+        const DeviceCaps& caps,
         radray::string cacheDir,
         compiler::LuisaTargetConfig target,
         radray::unique_ptr<radray::gpu::BindingGroupLayout> graphicsSamplerLayout,
@@ -206,6 +210,7 @@ private:
     radray::gpu::ShaderParameterSet* BuildSamplerSet(bool compute, size_t tierIndex);
 
     radray::gpu::Device& _device;
+    DeviceCaps _caps;
     radray::gpu::PipelineCache* _pipelineCache{nullptr};
     radray::string _cacheDir;
     compiler::LuisaTargetConfig _target;

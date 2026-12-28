@@ -23,7 +23,7 @@ bool RasterProgram::BindPixelLocal(FrameParameterBindings& groups, radray::RDGPr
 }
 
 bool RasterProgram::BindTexture(FrameParameterBindings& groups, radray::RDGPrepareContext& ctx, const luciora_gpu_texture& texture, radray::RDGTextureHandle handle,
-                                uint16_t slot, uint32_t routing, uint8_t flags, const luciora_gpu_texture_sampling& sampling) const {
+                                uint16_t slot, uint32_t routing, uint8_t flags, const luciora_gpu_texture_sampling& sampling, float maxSamplerAnisotropy) const {
     const uint32_t group = routing & 0xffffu;
     if (group >= Groups.size()) return false;
     if (RequiresBinding(group, slot)) {
@@ -39,7 +39,7 @@ bool RasterProgram::BindTexture(FrameParameterBindings& groups, radray::RDGPrepa
     }
     const uint32_t sampler = (routing >> 16) - 1u;
     if (sampler != UINT32_MAX && RequiresBinding(group, sampler)) {
-        auto* state = GetTextureSampler(ctx.GetSlot().GetDevice(), flags & 63u, sampling);
+        auto* state = GetTextureSampler(ctx.GetSlot().GetDevice(), flags & 63u, sampling, maxSamplerAnisotropy);
         if (!state) return false;
         groups.Group(group).push_back({sampler, 0, state});
     }
