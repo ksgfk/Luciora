@@ -469,6 +469,7 @@ bool TitanWorldPipeline::EnsurePrograms(LuisaShaderRuntime& luisa) {
 void TitanWorldPipeline::OnDeactivate() noexcept {
     _atmosphere.Reset();
     _cull.Reset();
+    _heightmap.Reset();
     _vsm.Reset();
     _postProcess.Reset();
 }
@@ -571,18 +572,23 @@ CanvasMode TitanWorldPipeline::Mode() const noexcept {
 bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) {
     bool historyCommitted = false;
     bool builtFinalHiZ = false;
+    bool hmapCommitted = false;
+    bool builtHeightmap = false;
     bool vsmCommitted = false;
     bool builtVsm = false;
     struct HistoryGuard {
         TitanCull& Cull;
+        TitanHeightmap& Heightmap;
         TitanVsm& Vsm;
         bool& CullCommitted;
+        bool& HmapCommitted;
         bool& VsmCommitted;
         ~HistoryGuard() noexcept {
             if (!CullCommitted) Cull.InvalidateHistory();
+            if (!HmapCommitted) Heightmap.Invalidate();
             if (!VsmCommitted) Vsm.InvalidateCache();
         }
-    } historyGuard{_cull, _vsm, historyCommitted, vsmCommitted};
+    } historyGuard{_cull, _heightmap, _vsm, historyCommitted, hmapCommitted, vsmCommitted};
 
     for (const auto& node : frame.Nodes) {
         if (node.Terrain && !frame.Scene->SetupGraph(graph.Graph, graph.Imports, *node.Terrain)) return false;
@@ -980,12 +986,19 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     // Build final conservative Reverse-Z min Hi-Z pyramid into persistent double-buffered history
     // and update the 360-degree Virtual Shadow Map after opaque depth writes complete.
     radray::RDGTextureHandle finalHiZ{};
+    TitanHeightmapOutputs hmapOut{};
     TitanVsmOutputs vsmOut{};
     if (!ranOrderedForward && frame.Scene) {
         if (!_cull.BuildFinalHiZ(graph, mainDepth, canvas.Width, canvas.Height, finalHiZ)) {
             return false;
         }
         builtFinalHiZ = true;
+        if (frame.Scene->HasResident360() && frame.Scene->BindlessEnabled()) {
+            if (!_heightmap.Build(graph, frame, TitanHeightmapSettings{}, hmapOut)) {
+                return false;
+            }
+            builtHeightmap = hmapOut.Active;
+        }
         if (!_vsm.Build(graph, frame, opaqueWorldNodes, mainDepth, canvas.Width, canvas.Height, TitanVsmSettings{}, vsmOut)) {
             return false;
         }
@@ -1017,13 +1030,19 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         return false;
     }
 
-    // Compute: Titan.ShadowResolve (physical 0.53 deg VSM PCSS + screen-space contact shadows -> RG8_UNORM DirectShadowMask).
+    // Compute: Titan.ShadowResolve (physical 0.53 deg VSM PCSS + contact + distant horizon shadows -> RG8_UNORM DirectShadowMask).
     radray::RDGTextureHandle directShadowMask = fallbackWhite;
-    if (vsmOut.Active) {
+    bool hasResolvedShadowMask = false;
+    if (vsmOut.Active || hmapOut.Active) {
+        radray::RDGTextureHandle resolvedMask{};
         if (!_vsm.ResolveScreenShadows(
                 graph, frame, vsmOut, gbufferB, gbufferC, mainDepth, tileMask,
-                canvas.Width, canvas.Height, TitanShadowResolveSettings{}, directShadowMask)) {
+                canvas.Width, canvas.Height, TitanShadowResolveSettings{}, resolvedMask, hmapOut)) {
             return false;
+        }
+        if (resolvedMask.IsValid()) {
+            directShadowMask = resolvedMask;
+            hasResolvedShadowMask = true;
         }
     }
 
@@ -1073,6 +1092,17 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                                8u;
         lightParams.VsmCamRelZOrigin = outerZOrigin - camLz;
         lightParams.VsmZHalfExtent = vsmOut.Params.ZHalfExtent;
+    } else if (hasResolvedShadowMask && hmapOut.Active && frame.Scene && frame.Scene->HasEnvironment()) {
+        float activeLightDir[3]{};
+        bool trackingSun = false;
+        bool trackingMoon = false;
+        if (SelectTitanShadowLight(frame.Scene->Environment(), activeLightDir, trackingSun, trackingMoon)) {
+            // Standalone horizon shadow path: leave HasStatic360 (bit 0) clear so DeferredLighting
+            // applies fallbackShadow = min(directShadow, skyVis) cleanly without VSM cascade fade.
+            lightParams.VsmFlags = (trackingSun ? 2u : 0u) |
+                                   (trackingMoon ? 4u : 0u) |
+                                   8u;
+        }
     }
     if (frame.Scene) {
         const auto& view = frame.Scene->View();
@@ -1167,6 +1197,10 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     if (builtFinalHiZ && frame.Scene) {
         _cull.CommitHistory(*frame.Scene, canvas.Width, canvas.Height);
         historyCommitted = true;
+    }
+    if (builtHeightmap) {
+        _heightmap.CommitState();
+        hmapCommitted = true;
     }
     if (builtVsm) {
         _vsm.CommitState();

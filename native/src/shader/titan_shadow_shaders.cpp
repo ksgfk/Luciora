@@ -84,8 +84,12 @@ LUISA_STRUCT(luciora::shaders::TitanVsmClampParams, Index0, Cap0, Index1, Cap1){
 LUISA_STRUCT(luciora::shaders::TitanVsmDynamicBatchParams, InstanceCount, MaxDynPairs, IndexCount, AlphaCutoff){};
 LUISA_STRUCT(luciora::shaders::TitanVsmProbeParams, PointCount, Bias, Pad){};
 LUISA_STRUCT(luciora::shaders::TitanVsmProbePoint, X, Y, Z, Pad){};
+LUISA_STRUCT(luciora::shaders::TitanHmapParams,
+             OriginCell, AnchorBlock, SolidCandidateCount, CutoutCandidateCount, FullRebuild, Pad){};
 LUISA_STRUCT(luciora::shaders::TitanShadowResolveParams,
-             Proj, LightDirCam, EnableVsm, EnablePcss, EnableContactShadows, Pad){};
+             Proj, LightDirCam, EnableVsm, EnablePcss, EnableContactShadows,
+             EnableHorizonShadows, VsmOuterRadius,
+             HmapOriginCell, HmapAnchorBlock, HmapCameraRel){};
 LUISA_STRUCT(luciora::shaders::VsmClearVertexIn, VertexId, InstanceId){};
 LUISA_STRUCT(luciora::shaders::VsmStaticSolidVertexIn, Origin, Packed, WorldPage, VertexId){};
 LUISA_STRUCT(luciora::shaders::VsmDepthVarying, Position, TileLocalUv){};
@@ -1619,6 +1623,265 @@ Float EvaluateContactShadows(const Float4x4& proj,
     return vis;
 }
 
+bool CompileTitanHmapClear(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
+    Kernel2D kernel = [](const Var<TitanHmapParams>& params,
+                         BufferVar<uint32_t> dirtyBitset,
+                         BufferVar<uint32_t> accumHeights) {
+        set_block_size(8u, 8u, 1u);
+        $uint2 px = dispatch_id().xy();
+        $if((px.x < kTitanHmapAtlasWidth) & (px.y < kTitanHmapAtlasHeight)) {
+            $uint level = px.x >> 9u;
+            $uint tx = px.x & (kTitanHmapGridDim - 1u);
+            $uint ty = px.y;
+            $uint bitIdx = level * kTitanHmapCellsPerLevel + ty * kTitanHmapGridDim + tx;
+            $bool dirty = (params.FullRebuild != 0u) |
+                          ((dirtyBitset.read(bitIdx >> 5u) & (1u << (bitIdx & 31u))) != 0u);
+            $if(dirty) {
+                $uint slotBase = bitIdx * 2u;
+                accumHeights.write(slotBase + 0u, 0u);
+                accumHeights.write(slotBase + 1u, 0u);
+            };
+        };
+    };
+    return compiler::CompileLuisaComputeKernel<TitanHmapClearSignature>(target, kernel, out, error);
+}
+
+bool CompileTitanHmapSplat(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
+    Kernel1D kernel = [](const Var<TitanHmapParams>& params,
+                         BindlessVar heap,
+                         BufferVar<TitanClusterInstanceData> candidateClusters,
+                         BufferVar<uint32_t> dirtyBitset,
+                         BufferVar<uint32_t> accumHeights) {
+        set_block_size(64u);
+        $uint srcIdx = dispatch_id().x;
+        $uint totalCandidates = params.SolidCandidateCount + params.CutoutCandidateCount;
+        $if(srcIdx < totalCandidates) {
+            $bool isCutout = srcIdx >= params.SolidCandidateCount;
+            Var<TitanClusterInstanceData> cl = candidateClusters.read(srcIdx);
+            $int relOriginX = cl.Origin[0] - params.AnchorBlock[0];
+            $int relOriginY = cl.Origin[1] - params.AnchorBlock[1];
+            $int relOriginZ = cl.Origin[2] - params.AnchorBlock[2];
+            $bool inRange = (abs(relOriginX) <= 65536) & (abs(relOriginY) <= 65536) & (abs(relOriginZ) <= 65536);
+            $if(inRange) {
+                $uint4 entry = heap.buffer<uint4>(cl.PageSlot).read(cl.ClusterTexelOffset);
+                $uint minQX = entry.x & 0xFFFFu;
+                $uint minQZ = entry.y & 0xFFFFu;
+                $uint maxQX = entry.y >> 16u;
+                $uint maxQY = entry.z & 0xFFFFu;
+                $uint maxQZ = entry.z >> 16u;
+
+                $float minLocalX = clamp(cast<float>(minQX) * (1.f / 2048.f) - 8.f - kClusterQuantPad, -64.f, 64.f);
+                $float minLocalZ = clamp(cast<float>(minQZ) * (1.f / 2048.f) - 8.f - kClusterQuantPad, -64.f, 64.f);
+                $float maxLocalX = clamp(cast<float>(maxQX) * (1.f / 2048.f) - 8.f + kClusterQuantPad, -64.f, 64.f);
+                $float maxLocalY = cast<float>(maxQY) * (1.f / 2048.f) - 8.f + kClusterQuantPad;
+                $float maxLocalZ = clamp(cast<float>(maxQZ) * (1.f / 2048.f) - 8.f + kClusterQuantPad, -64.f, 64.f);
+
+                // Quantize top elevation into strictly positive uint32_t; 0u is reserved for empty columns.
+                $float relY = cast<float>(relOriginY) + maxLocalY;
+                $float scaled = (relY + kTitanHmapHeightBias) * kTitanHmapHeightScale;
+                $uint quantY = cast<uint32_t>(floor(clamp(scaled, 1.f, 1073741824.f) + 0.5f));
+
+                auto splatLevel = [&](uint32_t level,
+                                      const Int& anchorCellX,
+                                      const Int& anchorCellZ,
+                                      const Int& relOrigX,
+                                      const Int& relOrigZ,
+                                      const Int& rawMinX,
+                                      const Int& rawMinZ,
+                                      const Int& rawMaxX,
+                                      const Int& rawMaxZ) {
+                    $int gxMin = luisa::compute::max(rawMinX, relOrigX);
+                    $int gxMax = luisa::compute::min(rawMaxX, relOrigX + static_cast<int32_t>(kTitanHmapGridDim - 1u));
+                    $int gzMin = luisa::compute::max(rawMinZ, relOrigZ);
+                    $int gzMax = luisa::compute::min(rawMaxZ, relOrigZ + static_cast<int32_t>(kTitanHmapGridDim - 1u));
+                    $if((gxMin <= gxMax) & (gzMin <= gzMax)) {
+                        $uint spanX = cast<uint32_t>(gxMax - gxMin + 1);
+                        $uint spanZ = cast<uint32_t>(gzMax - gzMin + 1);
+                        const uint32_t levelOffset = level * kTitanHmapCellsPerLevel;
+                        for (const auto& dz : dynamic_range(spanZ)) {
+                            $int cz = gzMin + cast<int32_t>(dz);
+                            $uint ty = (as<uint32_t>(anchorCellZ) + as<uint32_t>(cz)) & (kTitanHmapGridDim - 1u);
+                            $uint rowBase = levelOffset + ty * kTitanHmapGridDim;
+                            for (const auto& dx : dynamic_range(spanX)) {
+                                $int cx = gxMin + cast<int32_t>(dx);
+                                $uint tx = (as<uint32_t>(anchorCellX) + as<uint32_t>(cx)) & (kTitanHmapGridDim - 1u);
+                                $uint bitIdx = rowBase + tx;
+                                $if((params.FullRebuild != 0u) |
+                                    ((dirtyBitset.read(bitIdx >> 5u) & (1u << (bitIdx & 31u))) != 0u)) {
+                                    $uint slotBase = bitIdx * 2u;
+                                    $if(!isCutout) {
+                                        accumHeights.atomic(slotBase + 0u).fetch_max(quantY);
+                                    };
+                                    accumHeights.atomic(slotBase + 1u).fetch_max(quantY);
+                                };
+                            }
+                        }
+                    };
+                };
+
+                // Level 0: 1.0 m/cell relative to AnchorBlock[0, 2].
+                $int relOrig0X = params.OriginCell[0] - params.AnchorBlock[0];
+                $int relOrig0Z = params.OriginCell[1] - params.AnchorBlock[2];
+                $int c0MinX = relOriginX + cast<int32_t>(floor(minLocalX));
+                $int c0MaxX = relOriginX + cast<int32_t>(floor(maxLocalX));
+                $int c0MinZ = relOriginZ + cast<int32_t>(floor(minLocalZ));
+                $int c0MaxZ = relOriginZ + cast<int32_t>(floor(maxLocalZ));
+                splatLevel(0u, params.AnchorBlock[0], params.AnchorBlock[2],
+                           relOrig0X, relOrig0Z, c0MinX, c0MinZ, c0MaxX, c0MaxZ);
+
+                // Level 1: 2.0 m/cell. AnchorBlock[0, 2] are always even so integer division by 2 is exact floor division.
+                $int anchorCell1X = params.AnchorBlock[0] / 2;
+                $int anchorCell1Z = params.AnchorBlock[2] / 2;
+                $int relOrig1X = params.OriginCell[2] - anchorCell1X;
+                $int relOrig1Z = params.OriginCell[3] - anchorCell1Z;
+                $int c1MinX = cast<int32_t>(floor((cast<float>(relOriginX) + minLocalX) * 0.5f));
+                $int c1MaxX = cast<int32_t>(floor((cast<float>(relOriginX) + maxLocalX) * 0.5f));
+                $int c1MinZ = cast<int32_t>(floor((cast<float>(relOriginZ) + minLocalZ) * 0.5f));
+                $int c1MaxZ = cast<int32_t>(floor((cast<float>(relOriginZ) + maxLocalZ) * 0.5f));
+                splatLevel(1u, anchorCell1X, anchorCell1Z,
+                           relOrig1X, relOrig1Z, c1MinX, c1MinZ, c1MaxX, c1MaxZ);
+            };
+        };
+    };
+    return compiler::CompileLuisaComputeKernel<TitanHmapSplatSignature>(target, kernel, out, error);
+}
+
+bool CompileTitanHmapResolve(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
+    Kernel2D kernel = [](const Var<TitanHmapParams>& params,
+                         BufferVar<uint32_t> dirtyBitset,
+                         BufferVar<uint32_t> accumHeights,
+                         ImageVar<float> heightClipmap) {
+        set_block_size(8u, 8u, 1u);
+        $uint2 px = dispatch_id().xy();
+        $if((px.x < kTitanHmapAtlasWidth) & (px.y < kTitanHmapAtlasHeight)) {
+            $uint level = px.x >> 9u;
+            $uint tx = px.x & (kTitanHmapGridDim - 1u);
+            $uint ty = px.y;
+            $uint bitIdx = level * kTitanHmapCellsPerLevel + ty * kTitanHmapGridDim + tx;
+            $bool dirty = (params.FullRebuild != 0u) |
+                          ((dirtyBitset.read(bitIdx >> 5u) & (1u << (bitIdx & 31u))) != 0u);
+            $if(dirty) {
+                $uint slotBase = bitIdx * 2u;
+                $uint qSolid = accumHeights.read(slotBase + 0u);
+                $uint qCanopy = accumHeights.read(slotBase + 1u);
+                $float solidRelY = select(
+                    kTitanHmapEmptyHeight,
+                    clamp(cast<float>(qSolid) * kTitanHmapHeightInvScale - kTitanHmapHeightBias,
+                          kTitanHmapEmptyHeight, 32768.f),
+                    qSolid != 0u);
+                $float canopyRelY = select(
+                    kTitanHmapEmptyHeight,
+                    clamp(cast<float>(qCanopy) * kTitanHmapHeightInvScale - kTitanHmapHeightBias,
+                          kTitanHmapEmptyHeight, 32768.f),
+                    qCanopy != 0u);
+                heightClipmap.write(px, make_float4(solidRelY, canopyRelY, 0.f, 1.f));
+            };
+        };
+    };
+    return compiler::CompileLuisaComputeKernel<TitanHmapResolveSignature>(target, kernel, out, error);
+}
+
+// 16-step exponential height-cone march over the dual-cascade toroidal RG16_FLOAT height clipmap.
+// Uses exact integer toroidal cell reads so wrap seams never bleed across opposite edges.
+Float EvaluateHorizonShadows(const Var<TitanVsmParams>& vsmParams,
+                             const Var<TitanShadowResolveParams>& resolveParams,
+                             const Float3& camRelPos,
+                             const Float3& anchorRelPos,
+                             const Float3& lightDir,
+                             const Float& ign,
+                             const Bool& vsmCovered,
+                             const ImageVar<float>& heightClipmap) {
+    constexpr uint32_t kSteps = 16u;
+    constexpr float kTEnd = 640.0f;
+    // tan(0.53 deg / 2) = tan(0.265 deg) = 0.004625.
+    constexpr float kSunHalfAngleTan = 0.004625f;
+
+    $float vis = 1.f;
+    $uint2 hmapSize = heightClipmap.size();
+    $float2 horizVec = make_float2(lightDir.x, lightDir.z);
+    $float horizLen = length(horizVec);
+    $if((hmapSize.x >= kTitanHmapAtlasWidth) & (hmapSize.y >= kTitanHmapAtlasHeight) &
+        (horizLen >= 0.05f) & (lightDir.y > -0.02f)) {
+        $float tanElev = lightDir.y / luisa::compute::max(horizLen, 1e-4f);
+        $float tStart = 16.0f;
+        $if(vsmCovered & (vsmParams.CascadeCount > 0u)) {
+            $float3 fwd = make_float3(vsmParams.LightForward[0], vsmParams.LightForward[1], vsmParams.LightForward[2]);
+            $uint outer = luisa::compute::min(vsmParams.CascadeCount, kTitanVsmMaxCascades) - 1u;
+            $float outerPageSize = 2.f;
+            $float outerInvPageSize = 0.5f;
+            $float outerRadius = resolveParams.VsmOuterRadius;
+            $float outerZOrigin = 0.f;
+            ReadCascadeBounds(vsmParams, outer, outerPageSize, outerInvPageSize, outerRadius, outerZOrigin);
+            // Moving +s along lightDir (-fwd) decreases dot(p, fwd) by s; project remaining rear-slab
+            // 3D reach onto horizontal march distance t = s * horizLen.
+            $float sSlabRemain = luisa::compute::max(
+                0.f, (dot(anchorRelPos, fwd) - outerZOrigin) + vsmParams.ZHalfExtent - 16.f);
+            $float vsmSlabHorizReach = sSlabRemain * horizLen;
+            tStart = luisa::compute::max(48.0f, luisa::compute::min(resolveParams.VsmOuterRadius * 0.80f, vsmSlabHorizReach));
+        };
+        tStart = clamp(tStart, 16.0f, kTEnd - 1.f);
+
+        $float3 relPos = camRelPos + make_float3(resolveParams.HmapCameraRel[0],
+                                                 resolveParams.HmapCameraRel[1],
+                                                 resolveParams.HmapCameraRel[2]);
+        $if(relPos.y + tStart * (tanElev - 0.01f) <= 2048.f) {
+            $float2 horizDir = horizVec / horizLen;
+            $float tRatio = kTEnd / tStart;
+            $int relOrig0X = resolveParams.HmapOriginCell[0] - resolveParams.HmapAnchorBlock[0];
+            $int relOrig0Z = resolveParams.HmapOriginCell[1] - resolveParams.HmapAnchorBlock[2];
+            $int anchorCell1X = resolveParams.HmapAnchorBlock[0] / 2;
+            $int anchorCell1Z = resolveParams.HmapAnchorBlock[2] / 2;
+            $int relOrig1X = resolveParams.HmapOriginCell[2] - anchorCell1X;
+            $int relOrig1Z = resolveParams.HmapOriginCell[3] - anchorCell1Z;
+            $float baseY = relPos.y + 0.35f;
+
+            for (uint32_t step = 0u; step < kSteps; ++step) {
+                $float u = (static_cast<float>(step) + ign) * (1.f / static_cast<float>(kSteps));
+                $float t = tStart * pow(tRatio, u);
+                $float sx = relPos.x + horizDir.x * t;
+                $float sz = relPos.z + horizDir.y * t;
+
+                $float2 hSample = make_float2(kTitanHmapEmptyHeight, kTitanHmapEmptyHeight);
+                $int c0X = cast<int32_t>(floor(sx));
+                $int c0Z = cast<int32_t>(floor(sz));
+                $bool inL0 = (c0X >= relOrig0X + 1) & (c0X < relOrig0X + static_cast<int32_t>(kTitanHmapGridDim - 1u)) &
+                             (c0Z >= relOrig0Z + 1) & (c0Z < relOrig0Z + static_cast<int32_t>(kTitanHmapGridDim - 1u));
+                $if(inL0) {
+                    $uint tx = (as<uint32_t>(resolveParams.HmapAnchorBlock[0]) + as<uint32_t>(c0X)) & (kTitanHmapGridDim - 1u);
+                    $uint ty = (as<uint32_t>(resolveParams.HmapAnchorBlock[2]) + as<uint32_t>(c0Z)) & (kTitanHmapGridDim - 1u);
+                    hSample = heightClipmap.read(make_uint2(tx, ty)).xy();
+                }
+                $else {
+                    $int c1X = cast<int32_t>(floor(sx * 0.5f));
+                    $int c1Z = cast<int32_t>(floor(sz * 0.5f));
+                    $bool inL1 = (c1X >= relOrig1X + 1) & (c1X < relOrig1X + static_cast<int32_t>(kTitanHmapGridDim - 1u)) &
+                                 (c1Z >= relOrig1Z + 1) & (c1Z < relOrig1Z + static_cast<int32_t>(kTitanHmapGridDim - 1u));
+                    $if(inL1) {
+                        $uint tx = kTitanHmapGridDim +
+                                   ((as<uint32_t>(anchorCell1X) + as<uint32_t>(c1X)) & (kTitanHmapGridDim - 1u));
+                        $uint ty = (as<uint32_t>(anchorCell1Z) + as<uint32_t>(c1Z)) & (kTitanHmapGridDim - 1u);
+                        hSample = heightClipmap.read(make_uint2(tx, ty)).xy();
+                    };
+                };
+
+                $float solidH = hSample.x;
+                $float canopyH = hSample.y;
+                $if(solidH > -16000.f) {
+                    $float slopeSolid = (solidH - baseY) / t;
+                    $float visSolid = 1.f - smoothstep(tanElev - kSunHalfAngleTan, tanElev + kSunHalfAngleTan, slopeSolid);
+                    vis = luisa::compute::min(vis, visSolid);
+                };
+                $if(canopyH > solidH + 0.01f) {
+                    $float slopeCanopy = (canopyH - baseY) / t;
+                    $float visCanopy = lerp(0.15f, 1.f, 1.f - smoothstep(tanElev - kSunHalfAngleTan, tanElev + kSunHalfAngleTan, slopeCanopy));
+                    vis = luisa::compute::min(vis, visCanopy);
+                };
+            }
+        };
+    };
+    return vis;
+}
+
 bool CompileTitanShadowResolve(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     Kernel2D kernel = [](const Var<TitanVsmParams>& vsmParams,
                          const Var<TitanShadowResolveParams>& resolveParams,
@@ -1629,6 +1892,7 @@ bool CompileTitanShadowResolve(const compiler::LuisaTargetConfig& target, compil
                          BufferVar<uint32_t> pageTable,
                          ImageVar<float> staticAtlas,
                          ImageVar<float> dynamicAtlas,
+                         ImageVar<float> heightClipmap,
                          ImageVar<float> outShadowMask) {
         set_block_size(8u, 8u, 1u);
         auto loadMat4 = MakeLoadMat4Callable();
@@ -1671,10 +1935,13 @@ bool CompileTitanShadowResolve(const compiler::LuisaTargetConfig& target, compil
                         $float phi = ign * (2.f * kPi);
 
                         $float vsmVis = 1.f;
+                        $bool hasStatic360 = (resolveParams.HmapAnchorBlock[3] & 1) != 0;
+                        $bool vsmCovered = false;
                         $if(resolveParams.EnableVsm != 0u) {
                             $float sampled = SampleVsmShadowPcss(
                                 vsmParams, anchorRelPos, nGeom, lightDir, phi, resolveParams.EnablePcss,
                                 pageTable, staticAtlas, dynamicAtlas);
+                            vsmCovered = hasStatic360 & (sampled >= 0.f);
                             vsmVis = select(sampled, 1.f, sampled < 0.f);
                         };
 
@@ -1695,7 +1962,13 @@ bool CompileTitanShadowResolve(const compiler::LuisaTargetConfig& target, compil
                                 vsmParams.ScreenWidth, vsmParams.ScreenHeight, mainDepth);
                         };
 
-                        $float combinedVis = luisa::compute::min(vsmVis, contactVis);
+                        $float horizonVis = 1.f;
+                        $if(resolveParams.EnableHorizonShadows != 0u) {
+                            horizonVis = EvaluateHorizonShadows(
+                                vsmParams, resolveParams, camRelPos, anchorRelPos, lightDir, ign, vsmCovered, heightClipmap);
+                        };
+
+                        $float combinedVis = luisa::compute::min(luisa::compute::min(vsmVis, contactVis), horizonVis);
                         outShadowMask.write(px, make_float4(combinedVis, contactVis, 0.f, 1.f));
                     };
                 };
@@ -1765,6 +2038,18 @@ compiler::LuisaComputeShaderDesc<TitanVsmClampUintSignature> TitanVsmClampUintSh
 
 compiler::LuisaComputeShaderDesc<TitanVsmProbeSignature> TitanVsmProbeShaderDesc() noexcept {
     return {"luciora:titan/vsm_probe", &CompileTitanVsmProbe};
+}
+
+compiler::LuisaComputeShaderDesc<TitanHmapClearSignature> TitanHmapClearShaderDesc() noexcept {
+    return {"luciora:titan/hmap_clear", &CompileTitanHmapClear};
+}
+
+compiler::LuisaComputeShaderDesc<TitanHmapSplatSignature> TitanHmapSplatShaderDesc() noexcept {
+    return {"luciora:titan/hmap_splat", &CompileTitanHmapSplat};
+}
+
+compiler::LuisaComputeShaderDesc<TitanHmapResolveSignature> TitanHmapResolveShaderDesc() noexcept {
+    return {"luciora:titan/hmap_resolve", &CompileTitanHmapResolve};
 }
 
 compiler::LuisaComputeShaderDesc<TitanShadowResolveSignature> TitanShadowResolveShaderDesc() noexcept {

@@ -2,6 +2,7 @@
 
 #include "program/luisa_program.h"
 #include "shader/titan_shadow_shaders.h"
+#include "world/titan_heightmap.h"
 #include "world/world_pipeline.h"
 
 #include <radray/runtime/gpu_resource.h>
@@ -36,6 +37,7 @@ struct TitanShadowResolveSettings {
     bool EnableVsm{true};
     bool EnablePcss{true};
     bool EnableContactShadows{true};
+    bool EnableHorizonShadows{true};
     bool AllowReadback{false};
 };
 
@@ -54,6 +56,11 @@ struct TitanVsmOutputs {
 };
 
 [[nodiscard]] bool IsVsmReplaceableRigidNode(const WorldNode& node) noexcept;
+[[nodiscard]] bool SelectTitanShadowLight(
+    const luciora_environment_desc& env,
+    float (&outDir)[3],
+    bool& outTrackingSun,
+    bool& outTrackingMoon) noexcept;
 
 class TitanVsm final {
 public:
@@ -91,7 +98,8 @@ public:
         uint32_t width,
         uint32_t height,
         const TitanShadowResolveSettings& settings,
-        radray::RDGTextureHandle& outDirectShadowMask);
+        radray::RDGTextureHandle& outDirectShadowMask,
+        const TitanHeightmapOutputs& hmapOut = {});
 
     // Advance cached epoch, dirty generation, quantized light direction, anchor, and frame index
     // only after SetupGraph succeeds.

@@ -20,6 +20,19 @@ inline constexpr uint32_t kTitanVsmDynAtlasDim = 2048u;
 inline constexpr float kTitanVsmZHalfExtent = 384.0f;
 inline constexpr float kTitanVsmZSnapStep = 64.0f;
 
+// Dual-cascade toroidal 2D terrain height clipmap (Level 0: 1 m/cell, Level 1: 2 m/cell).
+inline constexpr uint32_t kTitanHmapGridDim = 512u;
+inline constexpr uint32_t kTitanHmapLevels = 2u;
+inline constexpr uint32_t kTitanHmapCellsPerLevel = kTitanHmapGridDim * kTitanHmapGridDim;
+inline constexpr uint32_t kTitanHmapTotalCells = kTitanHmapLevels * kTitanHmapCellsPerLevel;
+inline constexpr uint32_t kTitanHmapAtlasWidth = kTitanHmapGridDim * kTitanHmapLevels;
+inline constexpr uint32_t kTitanHmapAtlasHeight = kTitanHmapGridDim;
+inline constexpr uint32_t kTitanHmapDirtyBitsetWords = kTitanHmapTotalCells / 32u;
+inline constexpr float kTitanHmapEmptyHeight = -16384.0f;
+inline constexpr float kTitanHmapHeightBias = 2048.0f;
+inline constexpr float kTitanHmapHeightScale = 256.0f;
+inline constexpr float kTitanHmapHeightInvScale = 1.0f / kTitanHmapHeightScale;
+
 // PageTable uint32_t bit layout.
 inline constexpr uint32_t kTitanVsmPageResidentClean = 1u << 0u;
 inline constexpr uint32_t kTitanVsmPageDirty = 1u << 1u;
@@ -129,15 +142,29 @@ struct alignas(16) TitanVsmProbePoint {
 };
 static_assert(sizeof(TitanVsmProbePoint) == 16);
 
+struct alignas(16) TitanHmapParams {
+    int32_t OriginCell[4];   // L0_X, L0_Z, L1_X, L1_Z (world integer cell coordinates)
+    int32_t AnchorBlock[4];  // AnchorX (even), AnchorY, AnchorZ (even), 0
+    uint32_t SolidCandidateCount;
+    uint32_t CutoutCandidateCount;
+    uint32_t FullRebuild;
+    uint32_t Pad;
+};
+static_assert(sizeof(TitanHmapParams) == 48);
+
 struct alignas(16) TitanShadowResolveParams {
     float Proj[16];
     float LightDirCam[3];
     uint32_t EnableVsm;
     uint32_t EnablePcss;
     uint32_t EnableContactShadows;
-    uint32_t Pad[2];
+    uint32_t EnableHorizonShadows;
+    float VsmOuterRadius;
+    int32_t HmapOriginCell[4];   // L0_X, L0_Z, L1_X, L1_Z
+    int32_t HmapAnchorBlock[4];  // AnchorX (even), AnchorY, AnchorZ (even), Flags (bit 0: HasStatic360)
+    float HmapCameraRel[4];      // camera_block - hmap_anchor_block + camera_fraction, 0
 };
-static_assert(sizeof(TitanShadowResolveParams) == 96);
+static_assert(sizeof(TitanShadowResolveParams) == 144);
 
 using TitanVsmInvalidateSignature = compiler::LuisaComputeSignature<
     TitanVsmParams,
@@ -231,6 +258,24 @@ using TitanVsmProbeSignature = compiler::LuisaComputeSignature<
     compiler::LuisaImage2DTag<float>,             // DynamicAtlas
     compiler::LuisaRWBufferTag<float>>;           // OutVisibility (1=lit, 0=shadow, -1=unmapped)
 
+using TitanHmapClearSignature = compiler::LuisaComputeSignature<
+    TitanHmapParams,
+    compiler::LuisaBufferTag<uint32_t>,     // DirtyCellBitset[16384]
+    compiler::LuisaRWBufferTag<uint32_t>>;  // AccumHeights[2 * 512 * 512 * 2]
+
+using TitanHmapSplatSignature = compiler::LuisaComputeSignature<
+    TitanHmapParams,
+    compiler::LuisaBindlessArrayTag,                     // Bindless terrain pages
+    compiler::LuisaBufferTag<TitanClusterInstanceData>,  // 360 candidate clusters (solid then cutout)
+    compiler::LuisaBufferTag<uint32_t>,                  // DirtyCellBitset[16384]
+    compiler::LuisaRWBufferTag<uint32_t>>;               // AccumHeights[2 * 512 * 512 * 2]
+
+using TitanHmapResolveSignature = compiler::LuisaComputeSignature<
+    TitanHmapParams,
+    compiler::LuisaBufferTag<uint32_t>,    // DirtyCellBitset[16384]
+    compiler::LuisaBufferTag<uint32_t>,    // AccumHeights[2 * 512 * 512 * 2]
+    compiler::LuisaRWImage2DTag<float>>;   // HeightClipmap (1024x512 RG16_FLOAT)
+
 using TitanShadowResolveSignature = compiler::LuisaComputeSignature<
     TitanVsmParams,
     TitanShadowResolveParams,
@@ -241,6 +286,7 @@ using TitanShadowResolveSignature = compiler::LuisaComputeSignature<
     compiler::LuisaBufferTag<uint32_t>,           // PageTable[1024]
     compiler::LuisaImage2DTag<float>,             // StaticAtlas (depth aspect SRV)
     compiler::LuisaImage2DTag<float>,             // DynamicAtlas (depth aspect SRV)
+    compiler::LuisaImage2DTag<float>,             // HeightClipmap (1024x512 RG16_FLOAT or 1x1 sentinel)
     compiler::LuisaRWImage2DTag<float>>;          // DirectShadowMask (RG8_UNORM: .x=combined, .y=contact)
 
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVsmInvalidateSignature> TitanVsmInvalidateShaderDesc() noexcept;
@@ -256,6 +302,9 @@ using TitanShadowResolveSignature = compiler::LuisaComputeSignature<
 [[nodiscard]] compiler::LuisaRasterShaderDesc<TitanVsmDynamicCutoutSignature> TitanVsmDynamicCutoutShaderDesc(bool linear = false) noexcept;
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVsmClampUintSignature> TitanVsmClampUintShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVsmProbeSignature> TitanVsmProbeShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaComputeShaderDesc<TitanHmapClearSignature> TitanHmapClearShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaComputeShaderDesc<TitanHmapSplatSignature> TitanHmapSplatShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaComputeShaderDesc<TitanHmapResolveSignature> TitanHmapResolveShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanShadowResolveSignature> TitanShadowResolveShaderDesc() noexcept;
 
 }  // namespace luciora::shaders

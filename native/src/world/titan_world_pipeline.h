@@ -5,6 +5,7 @@
 #include "shader/titan_pipeline_shaders.h"
 #include "world/titan_atmosphere.h"
 #include "world/titan_cull.h"
+#include "world/titan_heightmap.h"
 #include "world/titan_post_process.h"
 #include "world/titan_vsm.h"
 #include "world/world_pipeline.h"
@@ -60,6 +61,7 @@ private:
 
     TitanAtmosphere _atmosphere;
     TitanCull _cull;
+    TitanHeightmap _heightmap;
     TitanVsm _vsm;
     TitanPostProcess _postProcess;
 
