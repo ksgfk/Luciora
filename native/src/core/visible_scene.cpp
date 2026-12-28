@@ -67,6 +67,14 @@ bool LiveSectionResources(const luciora_terrain_section_desc& section, const Ter
     }
     return true;
 }
+
+DirtySectionBox MakeDirtyBox(const luciora_terrain_section_desc& desc, uint32_t flags) noexcept {
+    return {
+        {desc.origin[0], desc.origin[1], desc.origin[2]},
+        flags,
+        {std::min(0.0f, desc.min_xyz[0]), std::min(0.0f, desc.min_xyz[1]), std::min(0.0f, desc.min_xyz[2])},
+        {std::max(16.0f, desc.max_xyz[0]), std::max(16.0f, desc.max_xyz[1]), std::max(16.0f, desc.max_xyz[2])}};
+}
 }  // namespace
 
 luciora_world_view_desc DepthView(luciora_world_view_desc view, uint32_t quarterTurns) noexcept {
@@ -186,6 +194,7 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
     _dirtySections.clear();
     if (!sameEpoch) {
         _epoch = epoch;
+        _dirtyGeneration = 0u;
         _sections.clear();
     }
     if (_sections.size() <= maxId) {
@@ -194,7 +203,7 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
     for (const auto id : removed) {
         auto& resident = _sections[id];
         if (sameEpoch && resident.Desc.layer_count) {
-            _dirtySections.push_back({{resident.Desc.origin[0], resident.Desc.origin[1], resident.Desc.origin[2]}, kDirtySectionRemoved});
+            _dirtySections.push_back(MakeDirtyBox(resident.Desc, kDirtySectionRemoved));
         }
         resident.Desc.layer_count = 0;
     }
@@ -202,9 +211,9 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
         auto& resident = _sections[section.section_id];
         if (sameEpoch) {
             if (resident.Desc.layer_count) {
-                _dirtySections.push_back({{resident.Desc.origin[0], resident.Desc.origin[1], resident.Desc.origin[2]}, kDirtySectionRemoved});
+                _dirtySections.push_back(MakeDirtyBox(resident.Desc, kDirtySectionRemoved));
             }
-            _dirtySections.push_back({{section.origin[0], section.origin[1], section.origin[2]}, kDirtySectionUpdated});
+            _dirtySections.push_back(MakeDirtyBox(section, kDirtySectionUpdated));
         }
         for (uint32_t i = 0; i < section.layer_count; ++i) {
             resident.Orders[i] = PhysicalOrder(section.layers[i]);
@@ -224,11 +233,18 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
             auto& dst = _dirtySections[write];
             if (dst.Origin[0] == cur.Origin[0] && dst.Origin[1] == cur.Origin[1] && dst.Origin[2] == cur.Origin[2]) {
                 dst.Flags |= cur.Flags;
+                for (unsigned axis = 0u; axis < 3u; ++axis) {
+                    dst.MinLocal[axis] = std::min(dst.MinLocal[axis], cur.MinLocal[axis]);
+                    dst.MaxLocal[axis] = std::max(dst.MaxLocal[axis], cur.MaxLocal[axis]);
+                }
             } else {
                 _dirtySections[++write] = cur;
             }
         }
         _dirtySections.resize(write + 1u);
+    }
+    if (sameEpoch && !_dirtySections.empty()) {
+        ++_dirtyGeneration;
     }
     _visible.clear();
     _visible.reserve(visible.size() * LUCIORA_LAYER_COUNT);
@@ -247,6 +263,10 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
 std::span<const VisibleLayer> VisibleScene::Layers() const noexcept { return _visible; }
 
 bool VisibleScene::EpochChanged() const noexcept { return _epochChanged; }
+
+uint64_t VisibleScene::Epoch() const noexcept { return _epoch; }
+
+uint64_t VisibleScene::DirtyGeneration() const noexcept { return _dirtyGeneration; }
 
 std::span<const DirtySectionBox> VisibleScene::DirtySections() const noexcept { return _dirtySections; }
 

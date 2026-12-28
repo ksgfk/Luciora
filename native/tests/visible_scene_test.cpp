@@ -707,9 +707,16 @@ int luciora::TestVisibleScene() {
         dirty.CollectResidentAabb(farMin, farMax, 0x2Au, LUCIORA_SOLID, aabbOut);
         CHECK(aabbOut.size() == 1 && aabbOut[0].Section->section_id == 3 && aabbOut[0].Mask == 0x2Au);
 
-        // Boundary 1: same-frame removed + updates reusing the same section_id with unchanged origin merges to 1 entry.
+        // Boundary 1: same-frame removed + updates reusing the same section_id with unchanged origin merges to 1 entry
+        // and preserves out-of-[0,16] min_xyz/max_xyz bounds via per-axis min/max union.
         {
-            const auto sameId = makeSec(2, 0, 0, -1);
+            auto sameId = makeSec(2, 0, 0, -1);
+            sameId.min_xyz[0] = -4.0f;
+            sameId.min_xyz[1] = -2.0f;
+            sameId.min_xyz[2] = 0.0f;
+            sameId.max_xyz[0] = 20.0f;
+            sameId.max_xyz[1] = 18.0f;
+            sameId.max_xyz[2] = 16.0f;
             const uint32_t remSame[]{2};
             const uint32_t visSame[]{2};
             CHECK(dirty.Apply(102, originView, remSame, {&sameId, 1}, visSame));
@@ -718,6 +725,38 @@ int luciora::TestVisibleScene() {
             CHECK(merged.size() == 1u);
             CHECK(merged[0].Origin[0] == 0 && merged[0].Origin[1] == 0 && merged[0].Origin[2] == -1);
             CHECK(merged[0].Flags == (kDirtySectionRemoved | kDirtySectionUpdated));
+            CHECK(merged[0].MinLocal[0] == -4.0f && merged[0].MinLocal[1] == -2.0f && merged[0].MinLocal[2] == -0.2f);
+            CHECK(merged[0].MaxLocal[0] == 20.0f && merged[0].MaxLocal[1] == 18.0f && merged[0].MaxLocal[2] == 16.0f);
+
+            // Two sections sharing origin (0, 0, -1) with asymmetric out-of-[0,16] overhangs merge component-wise.
+            auto sExtra = makeSec(5, 0, 0, -1);
+            sExtra.min_xyz[0] = 0.0f;
+            sExtra.min_xyz[1] = 0.0f;
+            sExtra.min_xyz[2] = -3.0f;
+            sExtra.max_xyz[0] = 16.0f;
+            sExtra.max_xyz[1] = 16.0f;
+            sExtra.max_xyz[2] = 22.0f;
+            const uint32_t visBoth[]{2, 5};
+            CHECK(dirty.Apply(102, originView, {}, {&sExtra, 1}, visBoth));
+            const auto m1 = dirty.DirtySections();
+            CHECK(m1.size() == 1u);
+            CHECK(m1[0].MinLocal[2] == -3.0f && m1[0].MaxLocal[2] == 22.0f);
+
+            auto sTrim = makeSec(2, 0, 0, -1);
+            sTrim.min_xyz[0] = 1.0f;
+            sTrim.min_xyz[1] = 1.0f;
+            sTrim.min_xyz[2] = 1.0f;
+            sTrim.max_xyz[0] = 5.0f;
+            sTrim.max_xyz[1] = 5.0f;
+            sTrim.max_xyz[2] = 5.0f;
+            const uint32_t remExtra[]{5};
+            const uint32_t visTrim[]{2};
+            CHECK(dirty.Apply(102, originView, remExtra, {&sTrim, 1}, visTrim));
+            const auto m2 = dirty.DirtySections();
+            CHECK(m2.size() == 1u);
+            CHECK(m2[0].Flags == (kDirtySectionRemoved | kDirtySectionUpdated));
+            CHECK(m2[0].MinLocal[0] == -4.0f && m2[0].MinLocal[1] == -2.0f && m2[0].MinLocal[2] == -3.0f);
+            CHECK(m2[0].MaxLocal[0] == 20.0f && m2[0].MaxLocal[1] == 18.0f && m2[0].MaxLocal[2] == 22.0f);
         }
 
         // Boundary 2: MC extreme coordinates (+/-29,999,984) under CollectResidentOrtho & CollectResidentAabb without overflow.

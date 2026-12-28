@@ -83,6 +83,7 @@ void TitanCull::Reset() noexcept {
     _historyWriteSlot = 0u;
     _historyAllowReadback = false;
     _hasValidHistory = false;
+    _historyEpoch = 0u;
     std::fill(std::begin(_prevProjection), std::end(_prevProjection), 0.0f);
     std::fill(std::begin(_prevViewRotation), std::end(_prevViewRotation), 0.0f);
     std::fill(std::begin(_prevCameraBlock), std::end(_prevCameraBlock), 0);
@@ -150,7 +151,11 @@ bool TitanCull::CanUsePrevHiZ(const WorldRenderer& scene, uint32_t width, uint32
         _historyWidth != width || _historyHeight != height || _historyMipLevels == 0u) {
         return false;
     }
-    if (scene.RawScene() && scene.RawScene()->EpochChanged()) {
+    if (scene.RawScene()) {
+        if (scene.RawScene()->EpochChanged() || scene.RawScene()->Epoch() != _historyEpoch) {
+            return false;
+        }
+    } else if (_historyEpoch != 0u) {
         return false;
     }
     if (scene.HasEnvironment() && scene.Environment().has_temporal_history == 0u) {
@@ -559,6 +564,7 @@ void TitanCull::CommitHistory(const WorldRenderer& scene, uint32_t width, uint32
     std::copy_n(view.camera_block, 3u, _prevCameraBlock);
     std::copy_n(view.camera_fraction, 3u, _prevCameraFraction);
     _historyWriteSlot ^= 1u;
+    _historyEpoch = scene.RawScene() ? scene.RawScene()->Epoch() : 0u;
     _hasValidHistory = true;
 }
 

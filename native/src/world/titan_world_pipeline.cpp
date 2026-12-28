@@ -67,7 +67,7 @@ radray::RDGTextureHandle MakeSolidTexture(WorldGraph& graph, uint32_t color, rad
 }
 
 radray::RDGTextureHandle CompanionOrFallback(WorldGraph& graph, const luciora_gpu_texture* texture, uint32_t color) {
-    if (texture) return graph.Imports.ImportSample(*texture);
+    if (texture) return graph.Imports.Import(texture);
     return MakeSolidTexture(graph, color, radray::gpu::TextureFormat::RGBA8_UNORM, 4u);
 }
 
@@ -469,6 +469,7 @@ bool TitanWorldPipeline::EnsurePrograms(LuisaShaderRuntime& luisa) {
 void TitanWorldPipeline::OnDeactivate() noexcept {
     _atmosphere.Reset();
     _cull.Reset();
+    _vsm.Reset();
     _postProcess.Reset();
 }
 
@@ -570,13 +571,18 @@ CanvasMode TitanWorldPipeline::Mode() const noexcept {
 bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) {
     bool historyCommitted = false;
     bool builtFinalHiZ = false;
+    bool vsmCommitted = false;
+    bool builtVsm = false;
     struct HistoryGuard {
         TitanCull& Cull;
-        bool& Committed;
+        TitanVsm& Vsm;
+        bool& CullCommitted;
+        bool& VsmCommitted;
         ~HistoryGuard() noexcept {
-            if (!Committed) Cull.InvalidateHistory();
+            if (!CullCommitted) Cull.InvalidateHistory();
+            if (!VsmCommitted) Vsm.InvalidateCache();
         }
-    } historyGuard{_cull, historyCommitted};
+    } historyGuard{_cull, _vsm, historyCommitted, vsmCommitted};
 
     for (const auto& node : frame.Nodes) {
         if (node.Terrain && !frame.Scene->SetupGraph(graph.Graph, graph.Imports, *node.Terrain)) return false;
@@ -855,7 +861,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                 std::copy_n(env.prev_camera_delta, 3, rp.PrevCameraDelta);
                 rp.HasTemporalHistory = env.has_temporal_history;
             }
-            const auto blockAtlas = graph.Imports.ImportSample(*ctx.Block);
+            const auto blockAtlas = graph.Imports.Import(ctx.Block);
             const auto normalAtlas = CompanionOrFallback(graph, ctx.Normal, 0xFFFF8080u);
             const auto specularAtlas = CompanionOrFallback(graph, ctx.Specular, 0x000A00D9u);
 
@@ -972,12 +978,19 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     }
 
     // Build final conservative Reverse-Z min Hi-Z pyramid into persistent double-buffered history
-    // after all opaque depth writes (VisBuffer P1/P2 + RigidGBuffer + Prelit0A) complete.
+    // and update the 360-degree Virtual Shadow Map after opaque depth writes complete.
     radray::RDGTextureHandle finalHiZ{};
-    if (!_cull.BuildFinalHiZ(graph, mainDepth, canvas.Width, canvas.Height, finalHiZ)) {
-        return false;
+    TitanVsmOutputs vsmOut{};
+    if (!ranOrderedForward && frame.Scene) {
+        if (!_cull.BuildFinalHiZ(graph, mainDepth, canvas.Width, canvas.Height, finalHiZ)) {
+            return false;
+        }
+        builtFinalHiZ = true;
+        if (!_vsm.Build(graph, frame, opaqueWorldNodes, mainDepth, canvas.Width, canvas.Height, TitanVsmSettings{}, vsmOut)) {
+            return false;
+        }
+        builtVsm = vsmOut.Active;
     }
-    builtFinalHiZ = true;
 
     const radray::RDGTextureViewDescriptor depthSrv{
         .Dim = TextureDimension::Dim2D,
@@ -1113,6 +1126,10 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     if (builtFinalHiZ && frame.Scene) {
         _cull.CommitHistory(*frame.Scene, canvas.Width, canvas.Height);
         historyCommitted = true;
+    }
+    if (builtVsm) {
+        _vsm.CommitState();
+        vsmCommitted = true;
     }
     return true;
 }

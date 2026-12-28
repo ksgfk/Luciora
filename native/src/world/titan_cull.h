@@ -100,6 +100,7 @@ private:
     uint32_t _historyWriteSlot{0u};
     bool _historyAllowReadback{false};
     bool _hasValidHistory{false};
+    uint64_t _historyEpoch{0u};
     float _prevProjection[16]{};
     float _prevViewRotation[16]{};
     int32_t _prevCameraBlock[3]{};

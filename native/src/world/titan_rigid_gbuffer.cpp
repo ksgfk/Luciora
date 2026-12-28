@@ -130,11 +130,11 @@ bool AddTitanRigidGBufferPass(
         e.MeshPage = graph.Graph.ImportPersistentOwned(radray::IntrusivePtr<radray::GpuBuffer>(batch->Mesh));
         e.AlbedoRaw = albedoInfo.Texture;
         e.AlbedoSampling = albedoInfo.Sampling;
-        e.Albedo = graph.Imports.ImportSample(*albedoInfo.Texture);
+        e.Albedo = graph.Imports.Import(albedoInfo.Texture);
         if (hasOverlay) {
             e.OverlayRaw = overlayInfo.Texture;
             e.OverlaySampling = overlayInfo.Sampling;
-            e.Overlay = graph.Imports.ImportSample(*overlayInfo.Texture);
+            e.Overlay = graph.Imports.Import(overlayInfo.Texture);
             e.HasOverlay = true;
         } else {
             e.Overlay = targets.FallbackWhite;

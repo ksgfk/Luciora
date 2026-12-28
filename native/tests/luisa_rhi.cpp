@@ -11,6 +11,7 @@
 #include "shader/titan_lighting_shaders.h"
 #include "shader/titan_pipeline_shaders.h"
 #include "shader/titan_post_shaders.h"
+#include "shader/titan_shadow_shaders.h"
 
 #include <luisa/dsl/sugar.h>
 
@@ -251,7 +252,7 @@ bool TestAllBuiltinShaders() {
         {sh::TitanAdaptExposureShaderDesc().Id, sh::TitanAdaptExposureShaderDesc().Compile, 0u},
         {sh::TitanBloomDownsampleShaderDesc().Id, sh::TitanBloomDownsampleShaderDesc().Compile, 0u},
     }};
-    const std::array<Entry, 19> extraPostShaders{{
+    const std::array<Entry, 36> extraPostShaders{{
         {sh::TerrainCutoutDepthShaderDesc().Id, sh::TerrainCutoutDepthShaderDesc().Compile, 0u},
         {sh::TerrainSlimCutoutDepthShaderDesc().Id, sh::TerrainSlimCutoutDepthShaderDesc().Compile, 0u},
         {sh::TerrainBindlessCutoutDepthShaderDesc().Id, sh::TerrainBindlessCutoutDepthShaderDesc().Compile, 0u},
@@ -271,6 +272,23 @@ bool TestAllBuiltinShaders() {
         {sh::TitanClusterCullP2ShaderDesc().Id, sh::TitanClusterCullP2ShaderDesc().Compile, 0u},
         {sh::TitanHiZMip0ShaderDesc().Id, sh::TitanHiZMip0ShaderDesc().Compile, 0u},
         {sh::TitanHiZMipShaderDesc().Id, sh::TitanHiZMipShaderDesc().Compile, 0u},
+        {sh::TitanVsmInvalidateShaderDesc().Id, sh::TitanVsmInvalidateShaderDesc().Compile, 0u},
+        {sh::TitanVsmMarkPagesShaderDesc().Id, sh::TitanVsmMarkPagesShaderDesc().Compile, 0u},
+        {sh::TitanVsmMarkRigidShaderDesc().Id, sh::TitanVsmMarkRigidShaderDesc().Compile, 0u},
+        {sh::TitanVsmAllocShaderDesc().Id, sh::TitanVsmAllocShaderDesc().Compile, 0u},
+        {sh::TitanVsmClearShaderDesc().Id, sh::TitanVsmClearShaderDesc().Compile, 0u},
+        {sh::TitanVsmCull360ShaderDesc().Id, sh::TitanVsmCull360ShaderDesc().Compile, 0u},
+        {sh::TitanVsmStaticSolidShaderDesc().Id, sh::TitanVsmStaticSolidShaderDesc().Compile, 0u},
+        {sh::TitanVsmStaticCutoutShaderDesc(0u).Id, sh::TitanVsmStaticCutoutShaderDesc(0u).Compile, 0u},
+        {sh::TitanVsmStaticCutoutShaderDesc(1u).Id, sh::TitanVsmStaticCutoutShaderDesc(1u).Compile, 0u},
+        {sh::TitanVsmStaticCutoutShaderDesc(2u).Id, sh::TitanVsmStaticCutoutShaderDesc(2u).Compile, 0u},
+        {sh::TitanVsmStaticCutoutShaderDesc(3u).Id, sh::TitanVsmStaticCutoutShaderDesc(3u).Compile, 0u},
+        {sh::TitanVsmCullDynamicShaderDesc().Id, sh::TitanVsmCullDynamicShaderDesc().Compile, 0u},
+        {sh::TitanVsmDynamicSolidShaderDesc().Id, sh::TitanVsmDynamicSolidShaderDesc().Compile, 0u},
+        {sh::TitanVsmDynamicCutoutShaderDesc(false).Id, sh::TitanVsmDynamicCutoutShaderDesc(false).Compile, 0u},
+        {sh::TitanVsmDynamicCutoutShaderDesc(true).Id, sh::TitanVsmDynamicCutoutShaderDesc(true).Compile, 0u},
+        {sh::TitanVsmClampUintShaderDesc().Id, sh::TitanVsmClampUintShaderDesc().Compile, 0u},
+        {sh::TitanVsmProbeShaderDesc().Id, sh::TitanVsmProbeShaderDesc().Compile, 0u},
     }};
     std::vector<Entry> allShaders(shaders.begin(), shaders.end());
     allShaders.insert(allShaders.end(), extraPostShaders.begin(), extraPostShaders.end());
@@ -397,6 +415,105 @@ bool TestAllBuiltinShaders() {
                                  artifact.Params[1].Kind == comp::LuisaParamKind::Image2D &&
                                  artifact.Params[2].Kind == comp::LuisaParamKind::RWImage2D,
                              "TitanHiZ signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanVsmInvalidateShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 7u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanVsmParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::RWBuffer &&
+                                 artifact.Params[3].Kind == comp::LuisaParamKind::RWBuffer &&
+                                 artifact.Params[4].Kind == comp::LuisaParamKind::RWBuffer &&
+                                 artifact.Params[5].Kind == comp::LuisaParamKind::RWBuffer &&
+                                 artifact.Params[6].Kind == comp::LuisaParamKind::RWBuffer,
+                             "TitanVsmInvalidate signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanVsmMarkPagesShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 3u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanVsmParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::RWBuffer,
+                             "TitanVsmMarkPages signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanVsmMarkRigidShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 4u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanVsmParams) &&
+                                 artifact.Params[1].ByteSize == sizeof(sh::TitanVsmDynamicBatchParams) &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::ByteBuffer &&
+                                 artifact.Params[3].Kind == comp::LuisaParamKind::RWBuffer,
+                             "TitanVsmMarkRigid signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanVsmAllocShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 9u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanVsmParams) &&
+                                 artifact.BlockSize == std::array<uint32_t, 3>{256u, 1u, 1u},
+                             "TitanVsmAlloc signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanVsmClearShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 2u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanVsmParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::Buffer,
+                             "TitanVsmClear signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanVsmCull360ShaderDesc().Id) {
+                const uint32_t expectedSpace = target.D3D12 ? 1u : 2u;
+                if (!Require(artifact.Params.size() == 9u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanVsmParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::BindlessArray &&
+                                 artifact.BindlessBufferHeapSpace == expectedSpace,
+                             "TitanVsmCull360 signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanVsmStaticSolidShaderDesc().Id ||
+                       shader.Id.starts_with("luciora:titan/vsm_static_cutout")) {
+                const uint32_t expectedSpace = target.D3D12 ? 1u : 2u;
+                if (!Require(artifact.Params[0].ByteSize == sizeof(sh::TitanVsmParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::BindlessArray &&
+                                 artifact.BindlessBufferHeapSpace == expectedSpace,
+                             "TitanVsmStatic signature layout")) {
+                    return false;
+                }
+                if (!target.D3D12 && !Require(SpirvHasDiscard(artifact.SecondaryCode),
+                                              "TitanVsmStatic emits SPIR-V tile discard")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanVsmCullDynamicShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 7u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanVsmParams) &&
+                                 artifact.Params[1].ByteSize == sizeof(sh::TitanVsmDynamicBatchParams),
+                             "TitanVsmCullDynamic signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanVsmDynamicSolidShaderDesc().Id ||
+                       shader.Id.starts_with("luciora:titan/vsm_dynamic_cutout")) {
+                if (!Require(artifact.Params[0].ByteSize == sizeof(sh::TitanVsmParams) &&
+                                 artifact.Params[1].ByteSize == sizeof(sh::TitanVsmDynamicBatchParams),
+                             "TitanVsmDynamic signature layout")) {
+                    return false;
+                }
+                if (!target.D3D12 && !Require(SpirvHasDiscard(artifact.SecondaryCode),
+                                              "TitanVsmDynamic emits SPIR-V tile discard")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanVsmClampUintShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 2u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanVsmClampParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::RWBuffer &&
+                                 artifact.BlockSize == std::array<uint32_t, 3>{32u, 1u, 1u},
+                             "TitanVsmClampUint signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanVsmProbeShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 7u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanVsmParams) &&
+                                 artifact.Params[1].ByteSize == sizeof(sh::TitanVsmProbeParams) &&
+                                 artifact.Params[6].Kind == comp::LuisaParamKind::RWBuffer,
+                             "TitanVsmProbe signature layout")) {
                     return false;
                 }
             }

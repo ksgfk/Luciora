@@ -2,6 +2,7 @@
 #include <luciora/platform.h>
 #include <luciora/bridge.h>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory_resource>
 #include <span>
@@ -41,10 +42,12 @@ inline constexpr uint32_t kDirtySectionUpdated = 1u << 1u;
 struct DirtySectionBox {
     int32_t Origin[3]{};
     uint32_t Flags{};
+    float MinLocal[3]{0.0f, 0.0f, 0.0f};
+    float MaxLocal[3]{16.0f, 16.0f, 16.0f};
 
     friend bool operator==(const DirtySectionBox&, const DirtySectionBox&) = default;
 };
-static_assert(sizeof(DirtySectionBox) == 16);
+static_assert(sizeof(DirtySectionBox) == 40);
 
 // Terrain and rigid geometry share the same camera at each additional depth target.
 luciora_world_view_desc DepthView(luciora_world_view_desc view, uint32_t quarterTurns) noexcept;
@@ -72,6 +75,8 @@ public:
                const TerrainResourceValidator* resources = nullptr);
     std::span<const VisibleLayer> Layers() const noexcept;
     [[nodiscard]] bool EpochChanged() const noexcept;
+    [[nodiscard]] uint64_t Epoch() const noexcept;
+    [[nodiscard]] uint64_t DirtyGeneration() const noexcept;
     [[nodiscard]] std::span<const DirtySectionBox> DirtySections() const noexcept;
     void CollectResident(const luciora_world_view_desc& view, luciora_terrain_layer layer,
                          std::pmr::vector<VisibleLayer>& output) const;
@@ -90,6 +95,7 @@ public:
 
 private:
     uint64_t _epoch{};
+    uint64_t _dirtyGeneration{};
     uint64_t _visit{};
     bool _epochChanged{};
     struct Resident {
