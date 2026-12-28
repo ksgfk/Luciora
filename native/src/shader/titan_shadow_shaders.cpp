@@ -4,6 +4,8 @@
 #include "compiler/luisa_dsl_compile.h"
 
 #include <array>
+#include <cmath>
+#include <numbers>
 
 namespace luciora::shaders {
 namespace {
@@ -82,6 +84,8 @@ LUISA_STRUCT(luciora::shaders::TitanVsmClampParams, Index0, Cap0, Index1, Cap1){
 LUISA_STRUCT(luciora::shaders::TitanVsmDynamicBatchParams, InstanceCount, MaxDynPairs, IndexCount, AlphaCutoff){};
 LUISA_STRUCT(luciora::shaders::TitanVsmProbeParams, PointCount, Bias, Pad){};
 LUISA_STRUCT(luciora::shaders::TitanVsmProbePoint, X, Y, Z, Pad){};
+LUISA_STRUCT(luciora::shaders::TitanShadowResolveParams,
+             Proj, LightDirCam, EnableVsm, EnablePcss, EnableContactShadows, Pad){};
 LUISA_STRUCT(luciora::shaders::VsmClearVertexIn, VertexId, InstanceId){};
 LUISA_STRUCT(luciora::shaders::VsmStaticSolidVertexIn, Origin, Packed, WorldPage, VertexId){};
 LUISA_STRUCT(luciora::shaders::VsmDepthVarying, Position, TileLocalUv){};
@@ -97,6 +101,15 @@ using namespace luisa::compute;  // NOLINT(google-build-using-namespace)
 constexpr float kClusterQuantPad = 1.0f / 1024.0f;
 constexpr uint32_t kInvalidOwner = 0xFFFFFFFFu;
 constexpr uint32_t kDynBitsMask = kTitanVsmPageDynamicMask << kTitanVsmPageDynamicShift;
+constexpr float kPi = std::numbers::pi_v<float>;
+constexpr float kGoldenAngle = 2.39996322972865332f;
+constexpr float kCascadeBlendStart = 0.85f;
+constexpr float kCascadeBlendInvSpan = 1.0f / (1.0f - kCascadeBlendStart);
+constexpr float kCascadeMarkMargin = 0.04f;
+constexpr float kHaloPageMargin = 0.43f;  // Covers max 0.40 page PCSS radius + normal bias across borders.
+// Physical 0.53 deg full solar angular diameter: 2 * tan(0.53 deg / 2) = 0.00925.
+constexpr float kSunAngularDiameterRatio = 0.00925f;
+constexpr float kOct8NormalQuantMargin = 0.006f;
 
 Var<TitanVsmUint4> MakeVsmUint4(const UInt& x, const UInt& y, const UInt& z, const UInt& w) {
     Var<TitanVsmUint4> v;
@@ -360,6 +373,52 @@ bool CompileTitanVsmInvalidate(const compiler::LuisaTargetConfig& target, compil
     return compiler::CompileLuisaComputeKernel<TitanVsmInvalidateSignature>(target, kernel, out, error);
 }
 
+void MarkPageWithHalo(const UInt& c,
+                      const Int& originX,
+                      const Int& originY,
+                      const Float& fx,
+                      const Float& fy,
+                      const Int& wx,
+                      const Int& wy,
+                      BufferVar<uint32_t>& pageRequestFlags) {
+    $uint tx = as<uint32_t>(wx) & 15u;
+    $uint ty = as<uint32_t>(wy) & 15u;
+    $uint vPage = c * kTitanVsmPagesPerCascade + ty * kTitanVsmGridDim + tx;
+    pageRequestFlags.atomic(vPage).fetch_or(kTitanVsmReqPrimaryStatic);
+
+    $float localU = fx - cast<float>(wx);
+    $float localV = fy - cast<float>(wy);
+    $int dx = select(select(0, 1, localU > (1.f - kHaloPageMargin)), -1, localU < kHaloPageMargin);
+    $int dy = select(select(0, 1, localV > (1.f - kHaloPageMargin)), -1, localV < kHaloPageMargin);
+
+    $if(dx != 0) {
+        $int nx = wx + dx;
+        $if((nx >= originX) & (nx < originX + 16)) {
+            $uint ntx = as<uint32_t>(nx) & 15u;
+            $uint nv = c * kTitanVsmPagesPerCascade + ty * kTitanVsmGridDim + ntx;
+            pageRequestFlags.atomic(nv).fetch_or(kTitanVsmReqHaloStatic);
+        };
+    };
+    $if(dy != 0) {
+        $int ny = wy + dy;
+        $if((ny >= originY) & (ny < originY + 16)) {
+            $uint nty = as<uint32_t>(ny) & 15u;
+            $uint nv = c * kTitanVsmPagesPerCascade + nty * kTitanVsmGridDim + tx;
+            pageRequestFlags.atomic(nv).fetch_or(kTitanVsmReqHaloStatic);
+        };
+    };
+    $if((dx != 0) & (dy != 0)) {
+        $int nx = wx + dx;
+        $int ny = wy + dy;
+        $if((nx >= originX) & (nx < originX + 16) & (ny >= originY) & (ny < originY + 16)) {
+            $uint ntx = as<uint32_t>(nx) & 15u;
+            $uint nty = as<uint32_t>(ny) & 15u;
+            $uint nv = c * kTitanVsmPagesPerCascade + nty * kTitanVsmGridDim + ntx;
+            pageRequestFlags.atomic(nv).fetch_or(kTitanVsmReqHaloStatic);
+        };
+    };
+}
+
 bool CompileTitanVsmMarkPages(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     Kernel2D kernel = [](const Var<TitanVsmParams>& params,
                          ImageVar<float> mainDepth,
@@ -402,15 +461,11 @@ bool CompileTitanVsmMarkPages(const compiler::LuisaTargetConfig& target, compile
                                            (wy >= originY) & (wy < originY + 16) &
                                            (abs(lz - zOrigin) <= params.ZHalfExtent);
                             $if(inside) {
-                                $uint tx = as<uint32_t>(wx) & 15u;
-                                $uint ty = as<uint32_t>(wy) & 15u;
-                                $uint vPage = c * kTitanVsmPagesPerCascade + ty * kTitanVsmGridDim + tx;
-                                pageRequestFlags.atomic(vPage).fetch_or(1u);
+                                MarkPageWithHalo(c, originX, originY, fx, fy, wx, wy, pageRequestFlags);
                                 $float u = (fx - cast<float>(originX)) * (1.f / 16.f);
                                 $float v = (fy - cast<float>(originY)) * (1.f / 16.f);
-                                $float edgeDist = luisa::compute::min(luisa::compute::min(u, 1.f - u),
-                                                                      luisa::compute::min(v, 1.f - v));
-                                markNext = (edgeDist < 0.15f) & (c + 1u < params.CascadeCount);
+                                $float normDist = luisa::compute::max(abs(u - 0.5f), abs(v - 0.5f)) * 2.f;
+                                markNext = (normDist > (kCascadeBlendStart - kCascadeMarkMargin)) & (c + 1u < params.CascadeCount);
                                 nextCascade = c + 1u;
                                 found = true;
                             };
@@ -426,16 +481,15 @@ bool CompileTitanVsmMarkPages(const compiler::LuisaTargetConfig& target, compile
                         $float radius = 16.f;
                         $float zOrigin = 0.f;
                         ReadCascadeBounds(params, nextCascade, pageSize, invPageSize, radius, zOrigin);
-                        $int wx = SafePageFloor(lx * invPageSize, originX);
-                        $int wy = SafePageFloor(ly * invPageSize, originY);
+                        $float fx = lx * invPageSize;
+                        $float fy = ly * invPageSize;
+                        $int wx = SafePageFloor(fx, originX);
+                        $int wy = SafePageFloor(fy, originY);
                         $bool insideNext = (wx >= originX) & (wx < originX + 16) &
                                            (wy >= originY) & (wy < originY + 16) &
                                            (abs(lz - zOrigin) <= params.ZHalfExtent);
                         $if(insideNext) {
-                            $uint tx = as<uint32_t>(wx) & 15u;
-                            $uint ty = as<uint32_t>(wy) & 15u;
-                            $uint vPage = nextCascade * kTitanVsmPagesPerCascade + ty * kTitanVsmGridDim + tx;
-                            pageRequestFlags.atomic(vPage).fetch_or(1u);
+                            MarkPageWithHalo(nextCascade, originX, originY, fx, fy, wx, wy, pageRequestFlags);
                         };
                     };
                 };
@@ -513,11 +567,13 @@ bool CompileTitanVsmAlloc(const compiler::LuisaTargetConfig& target, compiler::L
                          BufferVar<uint32_t> vsmStats) {
         set_block_size(256u, 1u, 1u);
         Shared<uint32_t> freeList{kTitanVsmMaxVirtualPages};
-        // [0]=freeCount, [1]=freeHead, [2]=dirtyCount, [3]=dynCount, [4]=reqCount, [5]=hitCount
-        Shared<uint32_t> counters{6u};
+        Shared<uint32_t> haloEvictList{kTitanVsmMaxVirtualPages};
+        // [0]=freeCount, [1]=freeHead, [2]=dirtyCount, [3]=dynCount,
+        // [4]=reqCount, [5]=hitCount, [6]=haloEvictCount, [7]=haloEvictHead
+        Shared<uint32_t> counters{8u};
 
         $uint tid = thread_id().x;
-        $if(tid < 6u) {
+        $if(tid < 8u) {
             counters[tid] = 0u;
         };
         sync_block();
@@ -534,28 +590,106 @@ bool CompileTitanVsmAlloc(const compiler::LuisaTargetConfig& target, compiler::L
         }
         sync_block();
 
-        // Round 2: cached physical pages whose owning virtual page is not requested this frame.
+        // Round 2: cached physical pages. Completely unrequested pages go to freeList;
+        // halo-only cached pages go to haloEvictList so primary pages can steal them strictly
+        // after freeList is exhausted without racing against Pass B.
         for (uint32_t k = 0u; k < 4u; ++k) {
             $uint phys = tid + k * 256u;
             $if(phys < params.StaticPhysPageCount) {
                 $uint owner = physMeta.read(phys).X;
                 $if(owner != kInvalidOwner) {
                     $uint reqFlags = select(0u, pageRequestFlags.read(owner), owner < kTitanVsmMaxVirtualPages);
-                    $if((reqFlags & 1u) == 0u) {
+                    $if((reqFlags & (kTitanVsmReqPrimaryStatic | kTitanVsmReqHaloStatic)) == 0u) {
                         $uint dst = counters.atomic(0u).fetch_add(1u);
                         freeList[dst] = phys;
+                    }
+                    $elif((reqFlags & kTitanVsmReqPrimaryStatic) == 0u) {
+                        $uint dst = counters.atomic(6u).fetch_add(1u);
+                        haloEvictList[dst] = phys;
                     };
                 };
             };
         }
         sync_block();
 
-        // Assign/reuse static physical pages and dynamic overlay pages for every requested virtual page.
         $uint totalFree = counters[0u];
+        $uint totalHaloEvict = counters[6u];
+
+        // Pass A: assign/reuse static physical pages for PRIMARY requested pages first.
         for (uint32_t k = 0u; k < 4u; ++k) {
             $uint vPage = tid + k * 256u;
             $uint reqFlags = pageRequestFlags.read(vPage);
-            $if((reqFlags & 1u) != 0u) {
+            $if((reqFlags & kTitanVsmReqPrimaryStatic) != 0u) {
+                counters.atomic(4u).fetch_add(1u);
+                $uint entry = pageTable.read(vPage);
+                $bool hasStatic = false;
+                $uint phys = 0u;
+                $bool isNewOrDirty = false;
+                $if((entry & kTitanVsmPageHasStatic) != 0u) {
+                    hasStatic = true;
+                    phys = (entry >> kTitanVsmPageStaticShift) & kTitanVsmPageStaticMask;
+                    isNewOrDirty = (entry & kTitanVsmPageDirty) != 0u;
+                }
+                $else {
+                    $uint head = counters.atomic(1u).fetch_add(1u);
+                    $if(head < totalFree) {
+                        hasStatic = true;
+                        phys = freeList[head];
+                        $uint oldOwner = physMeta.read(phys).X;
+                        $if((oldOwner != kInvalidOwner) & (oldOwner < kTitanVsmMaxVirtualPages)) {
+                            pageTable.write(oldOwner, 0u);
+                        };
+                        isNewOrDirty = true;
+                    }
+                    $else {
+                        $uint eHead = counters.atomic(7u).fetch_add(1u);
+                        $if(eHead < totalHaloEvict) {
+                            hasStatic = true;
+                            phys = haloEvictList[eHead];
+                            $uint oldOwner = physMeta.read(phys).X;
+                            $if((oldOwner != kInvalidOwner) & (oldOwner < kTitanVsmMaxVirtualPages)) {
+                                pageTable.write(oldOwner, 0u);
+                            };
+                            isNewOrDirty = true;
+                        };
+                    };
+                };
+
+                $if(hasStatic) {
+                    $uint dynBits = 0u;
+                    $if((reqFlags & kTitanVsmReqDynamic) != 0u) {
+                        $uint dynSlot = counters.atomic(3u).fetch_add(1u);
+                        $if(dynSlot < kTitanVsmMaxDynamicPages) {
+                            activeDynamicPages.write(dynSlot, vPage);
+                            dynBits = (dynSlot + 1u) << kTitanVsmPageDynamicShift;
+                        };
+                    };
+                    $if(isNewOrDirty) {
+                        $uint dSlot = counters.atomic(2u).fetch_add(1u);
+                        dirtyStaticPages.write(dSlot, phys);
+                        dirtyPageBitset.atomic(vPage >> 5u).fetch_or(1u << (vPage & 31u));
+                    }
+                    $else {
+                        counters.atomic(5u).fetch_add(1u);
+                    };
+                    physMeta.write(phys, MakeVsmUint4(vPage, params.FrameIndex, 0u, 0u));
+                    pageTable.write(vPage, kTitanVsmPageHasStatic | kTitanVsmPageResidentClean |
+                                               (phys << kTitanVsmPageStaticShift) | dynBits);
+                }
+                $else {
+                    pageTable.write(vPage, 0u);
+                };
+            };
+        }
+        sync_block();
+
+        // Pass B: allocate/keep HALO-ONLY pages strictly from remaining freeList slots.
+        // Any halo page stolen in Pass A already had its pageTable entry cleared before sync_block().
+        for (uint32_t k = 0u; k < 4u; ++k) {
+            $uint vPage = tid + k * 256u;
+            $uint reqFlags = pageRequestFlags.read(vPage);
+            $if(((reqFlags & kTitanVsmReqPrimaryStatic) == 0u) &
+                ((reqFlags & kTitanVsmReqHaloStatic) != 0u)) {
                 counters.atomic(4u).fetch_add(1u);
                 $uint entry = pageTable.read(vPage);
                 $bool hasStatic = false;
@@ -579,10 +713,9 @@ bool CompileTitanVsmAlloc(const compiler::LuisaTargetConfig& target, compiler::L
                     };
                 };
 
-                // Allocate a dynamic overlay slot only after confirming a static physical page exists.
                 $if(hasStatic) {
                     $uint dynBits = 0u;
-                    $if((reqFlags & 2u) != 0u) {
+                    $if((reqFlags & kTitanVsmReqDynamic) != 0u) {
                         $uint dynSlot = counters.atomic(3u).fetch_add(1u);
                         $if(dynSlot < kTitanVsmMaxDynamicPages) {
                             activeDynamicPages.write(dynSlot, vPage);
@@ -1134,6 +1267,444 @@ bool CompileTitanVsmProbe(const compiler::LuisaTargetConfig& target, compiler::L
     return compiler::CompileLuisaComputeKernel<TitanVsmProbeSignature>(target, kernel, out, error);
 }
 
+Float3 DecodeOct8Packed(const UInt& packed) {
+    $float ox = (cast<float>(packed & 255u) / 255.f) * 2.f - 1.f;
+    $float oy = (cast<float>((packed >> 8u) & 255u) / 255.f) * 2.f - 1.f;
+    $float3 v = make_float3(ox, oy, 1.f - abs(ox) - abs(oy));
+    $float t = luisa::compute::max(-v.z, 0.f);
+    return normalize(make_float3(
+        v.x + select(t, -t, v.x >= 0.f),
+        v.y + select(t, -t, v.y >= 0.f),
+        v.z));
+}
+
+Float InterleavedGradientNoise(const UInt2& px) {
+    $float2 p = make_float2(px);
+    return fract(52.9829189f * fract(dot(p, make_float2(0.06711056f, 0.00583715f))));
+}
+
+Float2 VogelDiskSample(uint32_t sampleIdx, uint32_t sampleCount, const Float& phi) {
+    const float r = std::sqrt((static_cast<float>(sampleIdx) + 0.5f) / static_cast<float>(sampleCount));
+    $float theta = static_cast<float>(sampleIdx) * kGoldenAngle + phi;
+    return make_float2(cos(theta), sin(theta)) * r;
+}
+
+// Samples max(staticDepth, dynamicDepth) at arbitrary light-space (lx, ly) inside cascade c.
+// Resolves each tap's virtual page independently so penumbras crossing 128x128 page boundaries stay seamless.
+// Returns >= 0.0f (0.0f = empty sky depth), or -1.0f if outside cascade c or unmapped.
+Float SampleVsmDepthAtLightXY(const Var<TitanVsmParams>& params,
+                              const UInt& c,
+                              const Int& originX,
+                              const Int& originY,
+                              const Float& pageSize,
+                              const Float& invPageSize,
+                              const Float& lx,
+                              const Float& ly,
+                              const BufferVar<uint32_t>& pageTable,
+                              const ImageVar<float>& staticAtlas,
+                              const ImageVar<float>& dynamicAtlas) {
+    $int wx = SafePageFloor(lx * invPageSize, originX);
+    $int wy = SafePageFloor(ly * invPageSize, originY);
+    $float outDepth = -1.f;
+    $bool inside = (wx >= originX) & (wx < originX + 16) &
+                   (wy >= originY) & (wy < originY + 16);
+    $if(inside) {
+        $uint tx = as<uint32_t>(wx) & 15u;
+        $uint ty = as<uint32_t>(wy) & 15u;
+        $uint vPage = c * kTitanVsmPagesPerCascade + ty * kTitanVsmGridDim + tx;
+        $uint entry = pageTable.read(vPage);
+        $if((entry & kTitanVsmPageResidentClean) != 0u) {
+            $float tileU = (lx - cast<float>(wx) * pageSize) * invPageSize;
+            $float tileV = (ly - cast<float>(wy) * pageSize) * invPageSize;
+            $uint texX = clamp(cast<uint32_t>(floor(tileU * float(kTitanVsmPageTexels))), 0u, kTitanVsmPageTexels - 1u);
+            $uint texY = clamp(cast<uint32_t>(floor(tileV * float(kTitanVsmPageTexels))), 0u, kTitanVsmPageTexels - 1u);
+            $uint phys = (entry >> kTitanVsmPageStaticShift) & kTitanVsmPageStaticMask;
+            $uint px = phys & (params.StaticPagesPerAxis - 1u);
+            $uint py = phys / params.StaticPagesPerAxis;
+            $float staticZ = staticAtlas.read(make_uint2(px * kTitanVsmPageTexels + texX,
+                                                         py * kTitanVsmPageTexels + texY))
+                                 .x;
+            $float dynZ = 0.f;
+            $uint dynPlusOne = (entry >> kTitanVsmPageDynamicShift) & kTitanVsmPageDynamicMask;
+            $if(dynPlusOne != 0u) {
+                $uint dynSlot = dynPlusOne - 1u;
+                $uint dpx = dynSlot & (kTitanVsmDynAtlasPagesX - 1u);
+                $uint dpy = dynSlot / kTitanVsmDynAtlasPagesX;
+                dynZ = dynamicAtlas.read(make_uint2(dpx * kTitanVsmPageTexels + texX,
+                                                    dpy * kTitanVsmPageTexels + texY))
+                           .x;
+            };
+            outDepth = luisa::compute::max(staticZ, dynZ);
+        };
+    };
+    return outDepth;
+}
+
+// Evaluates physical 0.53 deg PCSS (or 4-tap fixed-radius hard PCF when enablePcss == 0) inside a single cascade.
+// Returns visibility in [0, 1], or -1.0f if the center page itself is out of bounds or not resident.
+Float EvaluateCascadePcss(const Var<TitanVsmParams>& params,
+                          const UInt& c,
+                          const Int& originX,
+                          const Int& originY,
+                          const Float& pageSize,
+                          const Float& invPageSize,
+                          const Float& zOrigin,
+                          const Float3& anchorRelPos,
+                          const Float3& nGeom,
+                          const Float3& lightDir,
+                          const Float& phi,
+                          const UInt& enablePcss,
+                          const BufferVar<uint32_t>& pageTable,
+                          const ImageVar<float>& staticAtlas,
+                          const ImageVar<float>& dynamicAtlas,
+                          Float& outNormDist) {
+    $float3 right = make_float3(params.LightRight[0], params.LightRight[1], params.LightRight[2]);
+    $float3 up = make_float3(params.LightUp[0], params.LightUp[1], params.LightUp[2]);
+    $float3 fwd = make_float3(params.LightForward[0], params.LightForward[1], params.LightForward[2]);
+
+    $float texelSize = pageSize * (1.f / float(kTitanVsmPageTexels));
+    $float rawNL = dot(nGeom, lightDir);
+    $float cosNL = saturate(rawNL);
+    $float sinNL = sqrt(saturate(1.f - cosNL * cosNL));
+    $float3 pBiased = anchorRelPos +
+                       nGeom * (texelSize * (0.75f + 1.35f * sinNL)) +
+                       lightDir * (texelSize * 0.5f);
+    $float lx = dot(pBiased, right);
+    $float ly = dot(pBiased, up);
+    $float lz = dot(pBiased, fwd);
+
+    $float fx = lx * invPageSize;
+    $float fy = ly * invPageSize;
+    $float u = (fx - cast<float>(originX)) * (1.f / 16.f);
+    $float v = (fy - cast<float>(originY)) * (1.f / 16.f);
+    outNormDist = luisa::compute::max(abs(u - 0.5f), abs(v - 0.5f)) * 2.f;
+
+    $float result = -1.f;
+    $int wx = SafePageFloor(fx, originX);
+    $int wy = SafePageFloor(fy, originY);
+    $bool inside = (wx >= originX) & (wx < originX + 16) &
+                   (wy >= originY) & (wy < originY + 16) &
+                   (abs(lz - zOrigin) <= params.ZHalfExtent);
+    $if(inside) {
+        $uint tx = as<uint32_t>(wx) & 15u;
+        $uint ty = as<uint32_t>(wy) & 15u;
+        $uint vPage = c * kTitanVsmPagesPerCascade + ty * kTitanVsmGridDim + tx;
+        $uint entry = pageTable.read(vPage);
+        $if((entry & kTitanVsmPageResidentClean) != 0u) {
+            $float receiverZ = 0.5f - (lz - zOrigin) * params.InvZSpan;
+            $float depthBias = luisa::compute::max(1.5f * texelSize * params.InvZSpan, 2.5e-4f);
+
+            // Analytical receiver-plane depth gradient keeps wide blocker/PCF disks free of
+            // self-shadowing acne on 45 deg slopes and grazing sunrise/sunset planes (down to ~0.6 deg)
+            // without inflating base depthBias.
+            $float2 horizG = make_float2(0.f, 0.f);
+            $float2 gradZ = make_float2(0.f, 0.f);
+            $float diffInvCos = 0.f;
+            $if(rawNL > 0.01f) {
+                horizG = make_float2(dot(right, nGeom), dot(up, nGeom));
+                constexpr float kInvCosClamp = 1.f / 0.15f;
+                $float invCos = 1.f / luisa::compute::max(cosNL, 0.15f);
+                gradZ = horizG * invCos;
+                // Account for both the 0.15 slope clamp and worst-case PackOct8 normal tilt (~0.006 rad)
+                // along the uphill direction only, so flat sunrise ground stays acne-free while real
+                // vertical blockers still cast shadows and back-facing foliage stays unskipped.
+                $float invCosFull = 1.f / luisa::compute::max(cosNL - kOct8NormalQuantMargin, 0.02f);
+                diffInvCos = select(0.f, luisa::compute::max(invCosFull - kInvCosClamp, 0.f), cosNL < 0.15f);
+            };
+
+            auto evalTapPlaneAndBias = [&](const Float2& offset, Float& outPlaneZ, Float& outBias) {
+                $float maxPlaneDeltaM = luisa::compute::min(6.75f * length(offset) + 2.f * texelSize, 24.f);
+                $float dzM = clamp(dot(offset, gradZ), -maxPlaneDeltaM, maxPlaneDeltaM);
+                outPlaneZ = clamp(receiverZ - dzM * params.InvZSpan, 0.f, 1.f);
+                $float residualErrorM = luisa::compute::max(0.f, -dot(offset, horizG) * diffInvCos);
+                outBias = depthBias + residualErrorM * params.InvZSpan;
+            };
+
+            $if(enablePcss == 0u) {
+                // Hard-edge 4-tap PCF at fixed 1.0 texel radius for "pcss": false parity.
+                $float pcfRadius = texelSize;
+                $float litSum = 0.f;
+                $uint validTaps = 0u;
+                for (uint32_t i = 0u; i < 4u; ++i) {
+                    $float2 offset = VogelDiskSample(i, 4u, phi) * pcfRadius;
+                    $float dTap = SampleVsmDepthAtLightXY(
+                        params, c, originX, originY, pageSize, invPageSize,
+                        lx + offset.x, ly + offset.y, pageTable, staticAtlas, dynamicAtlas);
+                    $if(dTap >= 0.f) {
+                        $float tapPlaneZ = 0.f;
+                        $float tapBias = 0.f;
+                        evalTapPlaneAndBias(offset, tapPlaneZ, tapBias);
+                        litSum += select(0.f, 1.f, (dTap <= 0.f) | (tapPlaneZ + tapBias >= dTap));
+                        validTaps += 1u;
+                    };
+                }
+                result = select(1.f, litSum / cast<float>(luisa::compute::max(validTaps, 1u)), validTaps != 0u);
+            }
+            $else {
+                $float searchRadiusM = clamp(0.35f + 0.10f * cast<float>(c),
+                                             2.f * texelSize,
+                                             0.40f * pageSize);
+                $float blockerDeltaSum = 0.f;
+                $uint blockerCount = 0u;
+                for (uint32_t i = 0u; i < 8u; ++i) {
+                    $float2 offset = VogelDiskSample(i, 8u, phi) * searchRadiusM;
+                    $float dTap = SampleVsmDepthAtLightXY(
+                        params, c, originX, originY, pageSize, invPageSize,
+                        lx + offset.x, ly + offset.y, pageTable, staticAtlas, dynamicAtlas);
+                    $if(dTap > 0.f) {
+                        $float tapPlaneZ = 0.f;
+                        $float tapBias = 0.f;
+                        evalTapPlaneAndBias(offset, tapPlaneZ, tapBias);
+                        $if(dTap > tapPlaneZ + tapBias) {
+                            blockerDeltaSum += (dTap - tapPlaneZ);
+                            blockerCount += 1u;
+                        };
+                    };
+                }
+                // Full-lit early exit: skip 12-tap PCF when zero blockers were found.
+                $if(blockerCount == 0u) {
+                    result = 1.f;
+                }
+                $else {
+                    $float avgDeltaZ = blockerDeltaSum / cast<float>(blockerCount);
+                    $float blockerDistM = luisa::compute::max(0.f, avgDeltaZ * (2.f * params.ZHalfExtent));
+                    $float penumbraRadiusM = clamp(blockerDistM * kSunAngularDiameterRatio,
+                                                   0.65f * texelSize,
+                                                   0.40f * pageSize);
+                    $float pcfPhi = phi + 0.5f * kPi;
+                    $float litSum = 0.f;
+                    $uint validTaps = 0u;
+                    for (uint32_t j = 0u; j < 12u; ++j) {
+                        $float2 offset = VogelDiskSample(j, 12u, pcfPhi) * penumbraRadiusM;
+                        $float dTap = SampleVsmDepthAtLightXY(
+                            params, c, originX, originY, pageSize, invPageSize,
+                            lx + offset.x, ly + offset.y, pageTable, staticAtlas, dynamicAtlas);
+                        $if(dTap >= 0.f) {
+                            $float tapPlaneZ = 0.f;
+                            $float tapBias = 0.f;
+                            evalTapPlaneAndBias(offset, tapPlaneZ, tapBias);
+                            litSum += select(0.f, 1.f, (dTap <= 0.f) | (tapPlaneZ + tapBias >= dTap));
+                            validTaps += 1u;
+                        };
+                    }
+                    result = select(1.f, litSum / cast<float>(luisa::compute::max(validTaps, 1u)), validTaps != 0u);
+                };
+            };
+        };
+    };
+    return result;
+}
+
+Float SampleVsmShadowPcss(const Var<TitanVsmParams>& params,
+                          const Float3& anchorRelPos,
+                          const Float3& nGeom,
+                          const Float3& lightDir,
+                          const Float& phi,
+                          const UInt& enablePcss,
+                          const BufferVar<uint32_t>& pageTable,
+                          const ImageVar<float>& staticAtlas,
+                          const ImageVar<float>& dynamicAtlas) {
+    $float result = -1.f;
+    $bool resolved = false;
+    $bool wantBlend = false;
+    $uint blendNext = 0u;
+    $float blendFactor = 0.f;
+
+    for (uint32_t c = 0u; c < kTitanVsmMaxCascades; ++c) {
+        $if((!resolved) & (c < params.CascadeCount)) {
+            $int originX = params.CascadeOriginSnap[c * 4u + 0u];
+            $int originY = params.CascadeOriginSnap[c * 4u + 1u];
+            $float pageSize = params.CascadeBounds[c * 4u + 0u];
+            $float invPageSize = params.CascadeBounds[c * 4u + 1u];
+            $float zOrigin = params.CascadeBounds[c * 4u + 3u];
+            $float normDist = 0.f;
+            $float visC = EvaluateCascadePcss(
+                params, c, originX, originY, pageSize, invPageSize, zOrigin,
+                anchorRelPos, nGeom, lightDir, phi, enablePcss,
+                pageTable, staticAtlas, dynamicAtlas, normDist);
+            $if(visC >= 0.f) {
+                result = visC;
+                resolved = true;
+                $if((normDist > kCascadeBlendStart) & (c + 1u < params.CascadeCount)) {
+                    wantBlend = true;
+                    blendNext = c + 1u;
+                    blendFactor = saturate((normDist - kCascadeBlendStart) * kCascadeBlendInvSpan);
+                };
+            };
+        };
+    }
+
+    $if(wantBlend) {
+        $int originX = 0;
+        $int originY = 0;
+        $int zSnap = 0;
+        ReadCascadeOriginAndSnap(params, blendNext, originX, originY, zSnap);
+        $float pageSize = 2.f;
+        $float invPageSize = 0.5f;
+        $float radius = 16.f;
+        $float zOrigin = 0.f;
+        ReadCascadeBounds(params, blendNext, pageSize, invPageSize, radius, zOrigin);
+        $float nextNormDist = 0.f;
+        $float visNext = EvaluateCascadePcss(
+            params, blendNext, originX, originY, pageSize, invPageSize, zOrigin,
+            anchorRelPos, nGeom, lightDir, phi, enablePcss,
+            pageTable, staticAtlas, dynamicAtlas, nextNormDist);
+        $if(visNext >= 0.f) {
+            result = lerp(result, visNext, blendFactor);
+        };
+    };
+    return result;
+}
+
+Float EvaluateContactShadows(const Float4x4& proj,
+                             const Float4x4& invProj,
+                             const Float3& viewPos,
+                             const Float3& nGeomCam,
+                             const Float3& lightDirCam,
+                             const Float& jitter,
+                             const UInt& screenWidth,
+                             const UInt& screenHeight,
+                             const ImageVar<float>& mainDepth) {
+    constexpr uint32_t kSteps = 20u;
+    constexpr float kMinDistM = 0.03f;
+    constexpr float kMaxDistM = 0.55f;
+    constexpr float kStepLenM = (kMaxDistM - kMinDistM) / static_cast<float>(kSteps);
+
+    $float vis = 1.f;
+    $if(dot(nGeomCam, lightDirCam) > 0.f) {
+        $float startDist = length(viewPos);
+        $float3 startPos = viewPos + nGeomCam * luisa::compute::max(0.015f, 0.0012f * startDist);
+        $float2 screenF = make_float2(cast<float>(screenWidth), cast<float>(screenHeight));
+        $float2 invScreen = 1.f / screenF;
+        $int maxX = cast<int32_t>(screenWidth) - 1;
+        $int maxY = cast<int32_t>(screenHeight) - 1;
+
+        for (uint32_t i = 0u; i < kSteps; ++i) {
+            $float stepDistM = kMinDistM + (static_cast<float>(i) + jitter) * kStepLenM;
+            $float3 rayViewPos = startPos + lightDirCam * stepDistM;
+            $float4 clip = proj * make_float4(rayViewPos, 1.f);
+            $if((clip.w > 1e-5f) & (rayViewPos.z < -1e-5f)) {
+                $float2 rayUv = (clip.xy() / clip.w) * 0.5f + 0.5f;
+                $if((rayUv.x >= 0.f) & (rayUv.x < 1.f) & (rayUv.y >= 0.f) & (rayUv.y < 1.f)) {
+                    $uint2 samplePx = make_uint2(
+                        cast<uint32_t>(clamp(cast<int32_t>(floor(rayUv.x * screenF.x)), 0, maxX)),
+                        cast<uint32_t>(clamp(cast<int32_t>(floor(rayUv.y * screenF.y)), 0, maxY)));
+                    $float zScene = mainDepth.read(samplePx).x;
+                    $if(zScene > 0.f) {
+                        $float2 sampleUv = (make_float2(samplePx) + 0.5f) * invScreen;
+                        $float2 sampleNdc = sampleUv * 2.f - 1.f;
+                        $float4 sceneViewH = invProj * make_float4(sampleNdc.x, sampleNdc.y, zScene, 1.f);
+                        $if(abs(sceneViewH.w) > 1e-6f) {
+                            $float3 sceneViewPos = sceneViewH.xyz() / sceneViewH.w;
+                            // Right-handed view space looks down -Z, so linear forward depth is -z.
+                            $float dRay = -rayViewPos.z;
+                            $float dScene = -sceneViewPos.z;
+                            $float depthDiff = dRay - dScene;
+                            $float thickness = 0.06f + 0.30f * stepDistM;
+                            // Reject integer-pixel-snap self-intersections along the receiver's own plane at grazing angles.
+                            $float heightAboveStart = dot(sceneViewPos - startPos, nGeomCam);
+                            $if((depthDiff > 0.004f) & (depthDiff < thickness) & (heightAboveStart > 0.004f)) {
+                                $float edge = luisa::compute::min(
+                                    luisa::compute::min(rayUv.x, 1.f - rayUv.x),
+                                    luisa::compute::min(rayUv.y, 1.f - rayUv.y));
+                                $float edgeFade = saturate(edge * 20.f);
+                                vis = luisa::compute::min(vis, 1.f - edgeFade);
+                            };
+                        };
+                    };
+                };
+            };
+        }
+    };
+    return vis;
+}
+
+bool CompileTitanShadowResolve(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
+    Kernel2D kernel = [](const Var<TitanVsmParams>& vsmParams,
+                         const Var<TitanShadowResolveParams>& resolveParams,
+                         ImageVar<uint32_t> gbufferB,
+                         ImageVar<uint32_t> gbufferC,
+                         ImageVar<float> mainDepth,
+                         ImageVar<uint32_t> tileMaskTex,
+                         BufferVar<uint32_t> pageTable,
+                         ImageVar<float> staticAtlas,
+                         ImageVar<float> dynamicAtlas,
+                         ImageVar<float> outShadowMask) {
+        set_block_size(8u, 8u, 1u);
+        auto loadMat4 = MakeLoadMat4Callable();
+        $uint2 px = dispatch_id().xy();
+        $if((px.x < vsmParams.ScreenWidth) & (px.y < vsmParams.ScreenHeight)) {
+            $uint2 tileCoord = px >> 3u;
+            $uint2 tileSz = tileMaskTex.size();
+            $uint tileMask = tileMaskTex.read(make_uint2(
+                luisa::compute::min(tileCoord.x, luisa::compute::max(tileSz.x, 1u) - 1u),
+                luisa::compute::min(tileCoord.y, luisa::compute::max(tileSz.y, 1u) - 1u))).x;
+
+            $float depth = mainDepth.read(px).x;
+            $bool hasLight = vsmParams.Active != 0u;
+            $bool tileHasSurface = (tileMask & (~kTitanTileSky)) != 0u;
+            $if((!tileHasSurface) | (depth <= 0.f) | (!hasLight)) {
+                outShadowMask.write(px, make_float4(1.f, 1.f, 0.f, 1.f));
+            }
+            $else {
+                $uint flags = (gbufferC.read(px).y >> 4u) & 0xFu;
+                $if((flags & kTitanSurfaceValid) == 0u) {
+                    outShadowMask.write(px, make_float4(1.f, 1.f, 0.f, 1.f));
+                }
+                $else {
+                    $float4x4 invProj = loadMat4(vsmParams.InvProj);
+                    $float4x4 invRot = loadMat4(vsmParams.InvViewRot);
+                    $float2 uv = (make_float2(px) + 0.5f) /
+                                 make_float2(cast<float>(vsmParams.ScreenWidth), cast<float>(vsmParams.ScreenHeight));
+                    $float2 ndc = uv * 2.f - 1.f;
+                    $float4 viewH = invProj * make_float4(ndc.x, ndc.y, depth, 1.f);
+                    $if(abs(viewH.w) <= 1e-6f) {
+                        outShadowMask.write(px, make_float4(1.f, 1.f, 0.f, 1.f));
+                    }
+                    $else {
+                        $float3 viewPos = viewH.xyz() / viewH.w;
+                        $float3 camRelPos = (invRot * make_float4(viewPos, 0.f)).xyz();
+                        $float3 anchorRelPos = camRelPos + make_float3(vsmParams.CameraRel[0], vsmParams.CameraRel[1], vsmParams.CameraRel[2]);
+                        $float3 nGeom = DecodeOct8Packed(gbufferB.read(px).z);
+                        $float3 lightDir = -make_float3(vsmParams.LightForward[0], vsmParams.LightForward[1], vsmParams.LightForward[2]);
+                        $float ign = InterleavedGradientNoise(px);
+                        $float phi = ign * (2.f * kPi);
+
+                        $float vsmVis = 1.f;
+                        $if(resolveParams.EnableVsm != 0u) {
+                            $float sampled = SampleVsmShadowPcss(
+                                vsmParams, anchorRelPos, nGeom, lightDir, phi, resolveParams.EnablePcss,
+                                pageTable, staticAtlas, dynamicAtlas);
+                            vsmVis = select(sampled, 1.f, sampled < 0.f);
+                        };
+
+                        $float contactVis = 1.f;
+                        $if(resolveParams.EnableContactShadows != 0u) {
+                            $float4x4 proj = loadMat4(resolveParams.Proj);
+                            $float3 lightDirCam = make_float3(
+                                resolveParams.LightDirCam[0],
+                                resolveParams.LightDirCam[1],
+                                resolveParams.LightDirCam[2]);
+                            // invRot is orthonormal (viewRot^T), so transpose-transform nGeom to view space cleanly.
+                            $float3 nGeomCam = normalize(make_float3(
+                                dot(invRot[0].xyz(), nGeom),
+                                dot(invRot[1].xyz(), nGeom),
+                                dot(invRot[2].xyz(), nGeom)));
+                            contactVis = EvaluateContactShadows(
+                                proj, invProj, viewPos, nGeomCam, lightDirCam, ign,
+                                vsmParams.ScreenWidth, vsmParams.ScreenHeight, mainDepth);
+                        };
+
+                        $float combinedVis = luisa::compute::min(vsmVis, contactVis);
+                        outShadowMask.write(px, make_float4(combinedVis, contactVis, 0.f, 1.f));
+                    };
+                };
+            };
+        };
+    };
+    return compiler::CompileLuisaComputeKernel<TitanShadowResolveSignature>(target, kernel, out, error);
+}
+
 }  // namespace
 
 compiler::LuisaComputeShaderDesc<TitanVsmInvalidateSignature> TitanVsmInvalidateShaderDesc() noexcept {
@@ -1194,6 +1765,10 @@ compiler::LuisaComputeShaderDesc<TitanVsmClampUintSignature> TitanVsmClampUintSh
 
 compiler::LuisaComputeShaderDesc<TitanVsmProbeSignature> TitanVsmProbeShaderDesc() noexcept {
     return {"luciora:titan/vsm_probe", &CompileTitanVsmProbe};
+}
+
+compiler::LuisaComputeShaderDesc<TitanShadowResolveSignature> TitanShadowResolveShaderDesc() noexcept {
+    return {"luciora:titan/shadow_resolve", &CompileTitanShadowResolve};
 }
 
 }  // namespace luciora::shaders

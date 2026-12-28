@@ -252,7 +252,7 @@ bool TestAllBuiltinShaders() {
         {sh::TitanAdaptExposureShaderDesc().Id, sh::TitanAdaptExposureShaderDesc().Compile, 0u},
         {sh::TitanBloomDownsampleShaderDesc().Id, sh::TitanBloomDownsampleShaderDesc().Compile, 0u},
     }};
-    const std::array<Entry, 36> extraPostShaders{{
+    const std::array<Entry, 37> extraPostShaders{{
         {sh::TerrainCutoutDepthShaderDesc().Id, sh::TerrainCutoutDepthShaderDesc().Compile, 0u},
         {sh::TerrainSlimCutoutDepthShaderDesc().Id, sh::TerrainSlimCutoutDepthShaderDesc().Compile, 0u},
         {sh::TerrainBindlessCutoutDepthShaderDesc().Id, sh::TerrainBindlessCutoutDepthShaderDesc().Compile, 0u},
@@ -289,6 +289,7 @@ bool TestAllBuiltinShaders() {
         {sh::TitanVsmDynamicCutoutShaderDesc(true).Id, sh::TitanVsmDynamicCutoutShaderDesc(true).Compile, 0u},
         {sh::TitanVsmClampUintShaderDesc().Id, sh::TitanVsmClampUintShaderDesc().Compile, 0u},
         {sh::TitanVsmProbeShaderDesc().Id, sh::TitanVsmProbeShaderDesc().Compile, 0u},
+        {sh::TitanShadowResolveShaderDesc().Id, sh::TitanShadowResolveShaderDesc().Compile, 0u},
     }};
     std::vector<Entry> allShaders(shaders.begin(), shaders.end());
     allShaders.insert(allShaders.end(), extraPostShaders.begin(), extraPostShaders.end());
@@ -514,6 +515,24 @@ bool TestAllBuiltinShaders() {
                                  artifact.Params[1].ByteSize == sizeof(sh::TitanVsmProbeParams) &&
                                  artifact.Params[6].Kind == comp::LuisaParamKind::RWBuffer,
                              "TitanVsmProbe signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanShadowResolveShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 10u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanVsmParams) &&
+                                 artifact.Params[1].ByteSize == sizeof(sh::TitanShadowResolveParams) &&
+                                 artifact.Params[6].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[9].Kind == comp::LuisaParamKind::RWImage2D &&
+                                 artifact.BlockSize == std::array<uint32_t, 3>{8u, 8u, 1u},
+                             "TitanShadowResolve signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanDeferredLightingShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 13u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanLightingParams) &&
+                                 artifact.Params[11].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[12].Kind == comp::LuisaParamKind::RWImage2D,
+                             "TitanDeferredLighting signature layout")) {
                     return false;
                 }
             }

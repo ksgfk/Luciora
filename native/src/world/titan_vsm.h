@@ -32,6 +32,13 @@ struct TitanVsmSettings {
     bool ForceIndirectFallback{false};
 };
 
+struct TitanShadowResolveSettings {
+    bool EnableVsm{true};
+    bool EnablePcss{true};
+    bool EnableContactShadows{true};
+    bool AllowReadback{false};
+};
+
 struct TitanVsmOutputs {
     radray::RDGTextureHandle StaticAtlas{};
     radray::RDGTextureHandle DynamicAtlas{};
@@ -39,6 +46,10 @@ struct TitanVsmOutputs {
     radray::RDGBufferHandle CascadeParamsBuffer{};
     radray::RDGBufferHandle StatsBuffer{};
     shaders::TitanVsmParams Params{};
+    float ActiveLightDir[3]{};
+    bool TrackingSun{false};
+    bool TrackingMoon{false};
+    bool HasStatic360{false};
     bool Active{false};
 };
 
@@ -69,6 +80,19 @@ public:
         const TitanVsmSettings& settings,
         TitanVsmOutputs& out);
 
+    [[nodiscard]] bool ResolveScreenShadows(
+        WorldGraph& graph,
+        const CompiledWorldFrame& frame,
+        const TitanVsmOutputs& vsmOut,
+        radray::RDGTextureHandle gbufferB,
+        radray::RDGTextureHandle gbufferC,
+        radray::RDGTextureHandle mainDepth,
+        radray::RDGTextureHandle tileMask,
+        uint32_t width,
+        uint32_t height,
+        const TitanShadowResolveSettings& settings,
+        radray::RDGTextureHandle& outDirectShadowMask);
+
     // Advance cached epoch, dirty generation, quantized light direction, anchor, and frame index
     // only after SetupGraph succeeds.
     void CommitState() noexcept;
@@ -77,6 +101,7 @@ private:
     struct PendingState {
         bool Valid{false};
         bool UploadedQuadIndices{false};
+        bool HasStatic360{false};
         uint64_t Epoch{0u};
         uint64_t DirtyGen{0u};
         int32_t AnchorBlock[3]{};
@@ -101,6 +126,7 @@ private:
     bool _quadIndicesNeedUpload{true};
 
     bool _hasState{false};
+    bool _cachedHasStatic360{false};
     uint64_t _cachedEpoch{0u};
     uint64_t _cachedDirtyGen{0u};
     int32_t _anchorBlock[3]{};
@@ -121,6 +147,7 @@ private:
     LuisaRasterProgram<shaders::TitanVsmDynamicSolidSignature> _dynamicSolidProgram;
     LuisaRasterProgram<shaders::TitanVsmDynamicCutoutSignature> _dynamicCutoutNearestProgram;
     LuisaRasterProgram<shaders::TitanVsmDynamicCutoutSignature> _dynamicCutoutLinearProgram;
+    LuisaComputeProgram<shaders::TitanShadowResolveSignature> _shadowResolveProgram;
 };
 
 }  // namespace luciora

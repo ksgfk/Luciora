@@ -10,7 +10,8 @@ LUISA_STRUCT(luciora::shaders::TitanLightingParams,
              InvProj, InvViewRot, SunDir, SunIntensity, MoonDir, MoonIntensity,
              SkyBaseColor, RainLevel, ThunderLevel, Turbidity, AerialMaxDistM,
              TimeSeconds, ScreenWidth, ScreenHeight, DimensionFlags, CameraMedium,
-             PlanetRadiusKm, AtmosphereRadiusKm, CameraAltitudeKm, HasEnv){};
+             PlanetRadiusKm, AtmosphereRadiusKm, CameraAltitudeKm, HasEnv,
+             VsmLightRight, VsmLightUp, VsmOuterRadius, VsmFlags, VsmCamRelZOrigin, VsmZHalfExtent){};
 
 namespace luciora::shaders {
 namespace {
@@ -209,6 +210,7 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                          ImageVar<float> skyViewLut,
                          ImageVar<float> turquinLut,
                          VolumeVar<float> aerialVol,
+                         ImageVar<float> directShadowMask,
                          ImageVar<float> hdrOut) {
         set_block_size(8u, 8u, 1u);
         auto loadMat4 = MakeLoadMat4Callable();
@@ -290,6 +292,43 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                 $float skyVis = pow(saturate(skyLight), 1.35f);
                 $float weatherDim = 1.f - 0.65f * params.RainLevel - 0.25f * params.ThunderLevel;
 
+                $uint2 shadowSz = directShadowMask.size();
+                $float directShadow = directShadowMask.read(make_uint2(
+                    luisa::compute::min(px.x, luisa::compute::max(shadowSz.x, 1u) - 1u),
+                    luisa::compute::min(px.y, luisa::compute::max(shadowSz.y, 1u) - 1u))).x;
+
+                $float4 viewPos = invProj * make_float4(ndcX, ndcY, luisa::compute::max(depth, 1e-6f), 1.f);
+                $float3 viewPos3 = viewPos.xyz() / luisa::compute::max(abs(viewPos.w), 1e-6f);
+                $float distM = length(viewPos3);
+
+                $uint vsmFlags = params.VsmFlags;
+                $bool vsmActive = (vsmFlags & 8u) != 0u;
+                $bool hasStatic360 = vsmActive & ((vsmFlags & 1u) != 0u);
+                $bool trackingSun = vsmActive & ((vsmFlags & 2u) != 0u);
+                $bool trackingMoon = vsmActive & ((vsmFlags & 4u) != 0u);
+
+                $float caveT = saturate(skyLight / (2.f / 15.f));
+                $float caveGate = caveT * caveT * (3.f - 2.f * caveT);
+                $float fallbackShadow = luisa::compute::min(directShadow, skyVis);
+                $float trackedShadow = fallbackShadow;
+                $if(hasStatic360) {
+                    $float3 vsmR = make_float3(params.VsmLightRight[0], params.VsmLightRight[1], params.VsmLightRight[2]);
+                    $float3 vsmU = make_float3(params.VsmLightUp[0], params.VsmLightUp[1], params.VsmLightUp[2]);
+                    $float3 vsmF = cross(vsmR, vsmU);
+                    $float3 camRelPos = (invRot * make_float4(viewPos3, 0.f)).xyz();
+                    $float dlx = dot(camRelPos, vsmR) - params.VsmLightRight[3];
+                    $float dly = dot(camRelPos, vsmU) - params.VsmLightUp[3];
+                    $float dlz = dot(camRelPos, vsmF) - params.VsmCamRelZOrigin;
+                    $float outerDistXY = luisa::compute::max(abs(dlx), abs(dly)) / luisa::compute::max(params.VsmOuterRadius, 1.f);
+                    $float outerDistZ = abs(dlz) / luisa::compute::max(params.VsmZHalfExtent, 1.f);
+                    $float outerDist = luisa::compute::max(outerDistXY, outerDistZ);
+                    $float cascadeFade = saturate((outerDist - 0.90f) / 0.10f);
+                    trackedShadow = lerp(directShadow * caveGate, fallbackShadow, cascadeFade);
+                };
+                // Untracked celestial bodies must never inherit the tracked body's shadow mask.
+                $float sunShadow = select(skyVis, trackedShadow, trackingSun);
+                $float moonShadow = select(skyVis, trackedShadow, trackingMoon);
+
                 $float3 direct = make_float3(0.f);
                 $if((params.DimensionFlags & kDimOverworld) != 0u) {
                     $float3 rawSun = make_float3(params.SunDir[0], params.SunDir[1], params.SunDir[2]);
@@ -301,7 +340,7 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                     $if(sunActive & (sunDir.y > -0.05f)) {
                         $float3 tSun = SampleTransmittanceAtMu(transLut, sunDir.y, params);
                         $float horizonFade = saturate((sunDir.y + 0.05f) * 8.f);
-                        $float3 sunRad = tSun * (params.SunIntensity * weatherDim * horizonFade * skyVis);
+                        $float3 sunRad = tSun * (params.SunIntensity * weatherDim * horizonFade * sunShadow);
                         direct += EvaluateDirectLight(N, V, sunDir, sunRad, albedo, roughness, metallic, F0, eMs, subsurface, false);
                         $if(isFoliage) {
                             $float backLit = pow(saturate(dot(V, -sunDir)), 4.f);
@@ -314,7 +353,7 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                         $float3 tMoon = SampleTransmittanceAtMu(transLut, moonDir.y, params);
                         $float horizonFade = saturate((moonDir.y + 0.05f) * 8.f);
                         $float3 moonRad = tMoon * make_float3(0.55f, 0.68f, 0.95f) *
-                                          (params.MoonIntensity * (1.f - 0.5f * params.RainLevel) * horizonFade * skyVis);
+                                          (params.MoonIntensity * (1.f - 0.5f * params.RainLevel) * horizonFade * moonShadow);
                         direct += EvaluateDirectLight(N, V, moonDir, moonRad, albedo, roughness, metallic, F0, eMs, subsurface, false);
                     };
                 };
@@ -350,8 +389,6 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                 $float3 lit = direct + ambientDiff + ambientSpec + blockLit + emissiveCol;
 
                 // Apply Hillaire 32^3 Aerial Perspective volume using reconstructed camera distance.
-                $float4 viewPos = invProj * make_float4(ndcX, ndcY, luisa::compute::max(depth, 1e-6f), 1.f);
-                $float distM = length(viewPos.xyz() / luisa::compute::max(abs(viewPos.w), 1e-6f));
                 $float zNorm = saturate(sqrt(saturate(distM / luisa::compute::max(params.AerialMaxDistM, 1.f))));
                 $float zUv = (zNorm * 31.f + 0.5f) / 32.f;
                 $float4 ap = aerialVol.sample(make_float3(uv.x, uv.y, zUv), SamplerFilter::LINEAR_POINT, SamplerAddress::EDGE);

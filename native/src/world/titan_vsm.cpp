@@ -52,7 +52,12 @@ bool Normalize3(float (&v)[3]) noexcept {
     return true;
 }
 
-bool SelectActiveLightDirection(const luciora_environment_desc& env, float (&outDir)[3]) noexcept {
+bool SelectActiveLightDirection(const luciora_environment_desc& env,
+                                float (&outDir)[3],
+                                bool& outTrackingSun,
+                                bool& outTrackingMoon) noexcept {
+    outTrackingSun = false;
+    outTrackingMoon = false;
     if ((env.dimension_flags & (LUCIORA_DIM_NETHER | LUCIORA_DIM_END)) != 0u) {
         return false;
     }
@@ -64,7 +69,15 @@ bool SelectActiveLightDirection(const luciora_environment_desc& env, float (&out
         outDir[2] = dir[2];
         return Normalize3(outDir);
     };
-    return checkDir(env.sun_direction) || checkDir(env.moon_direction);
+    if (checkDir(env.sun_direction)) {
+        outTrackingSun = true;
+        return true;
+    }
+    if (checkDir(env.moon_direction)) {
+        outTrackingMoon = true;
+        return true;
+    }
+    return false;
 }
 
 shaders::TitanVsmLightBox ProjectWorldBoxToLightSpace(
@@ -231,6 +244,7 @@ void TitanVsm::Reset() noexcept {
     _staticAtlasNeedsClear = true;
     _quadIndicesNeedUpload = true;
     _hasState = false;
+    _cachedHasStatic360 = false;
     _cachedEpoch = 0u;
     _cachedDirtyGen = 0u;
     std::fill(std::begin(_anchorBlock), std::end(_anchorBlock), 0);
@@ -250,6 +264,7 @@ void TitanVsm::Reset() noexcept {
     _dynamicSolidProgram = {};
     _dynamicCutoutNearestProgram = {};
     _dynamicCutoutLinearProgram = {};
+    _shadowResolveProgram = {};
 }
 
 void TitanVsm::InvalidateCache() noexcept {
@@ -261,6 +276,7 @@ void TitanVsm::InvalidateCache() noexcept {
 void TitanVsm::CommitState() noexcept {
     if (!_pending.Valid) return;
     _hasState = true;
+    _cachedHasStatic360 = _pending.HasStatic360;
     _cachedEpoch = _pending.Epoch;
     _cachedDirtyGen = _pending.DirtyGen;
     std::copy_n(_pending.AnchorBlock, 3u, _anchorBlock);
@@ -287,11 +303,12 @@ bool TitanVsm::EnsurePrograms(LuisaShaderRuntime& luisa) {
     if (!_dynamicSolidProgram) _dynamicSolidProgram = luisa.Acquire(shaders::TitanVsmDynamicSolidShaderDesc());
     if (!_dynamicCutoutNearestProgram) _dynamicCutoutNearestProgram = luisa.Acquire(shaders::TitanVsmDynamicCutoutShaderDesc(false));
     if (!_dynamicCutoutLinearProgram) _dynamicCutoutLinearProgram = luisa.Acquire(shaders::TitanVsmDynamicCutoutShaderDesc(true));
+    if (!_shadowResolveProgram) _shadowResolveProgram = luisa.Acquire(shaders::TitanShadowResolveShaderDesc());
     return bool(_invalidateProgram) && bool(_markPagesProgram) && bool(_markRigidProgram) &&
            bool(_allocProgram) && bool(_clearProgram) && bool(_cull360Program) &&
            bool(_clampUintProgram) && bool(_staticSolidProgram) && bool(_cullDynamicProgram) &&
            bool(_dynamicSolidProgram) && bool(_dynamicCutoutNearestProgram) &&
-           bool(_dynamicCutoutLinearProgram);
+           bool(_dynamicCutoutLinearProgram) && bool(_shadowResolveProgram);
 }
 
 bool TitanVsm::EnsurePersistentResources(radray::gpu::Device& device, uint32_t maxTexture2DDim, bool allowReadback) {
@@ -423,7 +440,9 @@ bool TitanVsm::BuildForRigids(
     }
 
     float rawLightDir[3]{};
-    if (!SelectActiveLightDirection(frame.Scene->Environment(), rawLightDir)) {
+    bool trackingSun = false;
+    bool trackingMoon = false;
+    if (!SelectActiveLightDirection(frame.Scene->Environment(), rawLightDir, trackingSun, trackingMoon)) {
         return true;
     }
 
@@ -470,9 +489,13 @@ bool TitanVsm::BuildForRigids(
         }
     }
 
+    const bool bindlessReady = frame.Scene->BindlessEnabled() && frame.Scene->UploadBindless(graph.Graph);
+    const bool hasStatic360 = bindlessReady && frame.Scene->HasResident360();
+
     const uint64_t sceneEpoch = rawScene->Epoch();
     const uint64_t sceneDirtyGen = rawScene->DirtyGeneration();
     const bool epochMismatch = !_hasState || rawScene->EpochChanged() || sceneEpoch != _cachedEpoch;
+    const bool static360Changed = !_hasState || hasStatic360 != _cachedHasStatic360;
     const bool lightChanged = !_hasState ||
                               quantLightDir[0] != _cachedQuantLightDir[0] ||
                               quantLightDir[1] != _cachedQuantLightDir[1] ||
@@ -481,7 +504,7 @@ bool TitanVsm::BuildForRigids(
     const bool dirtyGenOverflow = !_hasState || sceneDirtyGen < _cachedDirtyGen ||
                                   (sceneDirtyGen - _cachedDirtyGen) > 1u;
     const bool fullInvalidate = _staticAtlasNeedsClear || reanchored || epochMismatch ||
-                                lightChanged || cascadeChanged || dirtyGenOverflow;
+                                static360Changed || lightChanged || cascadeChanged || dirtyGenOverflow;
 
     // Build stable right-handed orthonormal light basis (Right, Up, Forward = -L_q).
     const float fwd[3]{-lightDir[0], -lightDir[1], -lightDir[2]};
@@ -568,11 +591,10 @@ bool TitanVsm::BuildForRigids(
     params.DirtyBoxCount = static_cast<uint32_t>(dirtyBoxes.size());
 
     // Collect 360-degree resident SOLID + CUTOUT TITAN_CLUSTER_SOA clusters covering the page-aligned outer cascade.
-    const bool bindlessReady = frame.Scene->BindlessEnabled() && frame.Scene->UploadBindless(graph.Graph);
     std::span<shaders::TitanClusterInstanceData> solidClusters{};
     std::span<shaders::TitanClusterInstanceData> cutoutClusters{};
     const bool extendedColor = (frame.Scene->Context().TerrainFlags & 1u) != 0u;
-    if (bindlessReady && frame.Scene->HasResident360()) {
+    if (hasStatic360) {
         const uint32_t outer = cascadeCount - 1u;
         const double outerOriginX = double(params.CascadeOriginSnap[outer * 4u + 0u]);
         const double outerOriginY = double(params.CascadeOriginSnap[outer * 4u + 1u]);
@@ -1384,6 +1406,7 @@ bool TitanVsm::BuildForRigids(
 
     _pending.Valid = true;
     _pending.UploadedQuadIndices = uploadedQuadIndices;
+    _pending.HasStatic360 = hasStatic360;
     _pending.Epoch = sceneEpoch;
     _pending.DirtyGen = sceneDirtyGen;
     std::copy_n(anchorBlock, 3u, _pending.AnchorBlock);
@@ -1397,8 +1420,99 @@ bool TitanVsm::BuildForRigids(
     out.CascadeParamsBuffer = paramsBuf;
     out.StatsBuffer = statsBuf;
     out.Params = params;
+    std::copy_n(lightDir, 3u, out.ActiveLightDir);
+    out.TrackingSun = trackingSun;
+    out.TrackingMoon = trackingMoon;
+    out.HasStatic360 = hasStatic360;
     out.Active = true;
     failGuard.Ok = true;
+    return true;
+}
+
+bool TitanVsm::ResolveScreenShadows(
+    WorldGraph& graph,
+    const CompiledWorldFrame& frame,
+    const TitanVsmOutputs& vsmOut,
+    radray::RDGTextureHandle gbufferB,
+    radray::RDGTextureHandle gbufferC,
+    radray::RDGTextureHandle mainDepth,
+    radray::RDGTextureHandle tileMask,
+    uint32_t width,
+    uint32_t height,
+    const TitanShadowResolveSettings& settings,
+    radray::RDGTextureHandle& outDirectShadowMask) {
+    outDirectShadowMask = {};
+    if (!vsmOut.Active || !frame.Scene || !gbufferB.IsValid() || !gbufferC.IsValid() ||
+        !mainDepth.IsValid() || !tileMask.IsValid() || !vsmOut.StaticAtlas.IsValid() ||
+        !vsmOut.DynamicAtlas.IsValid() || !vsmOut.PageTable.IsValid() ||
+        width == 0u || height == 0u ||
+        width != vsmOut.Params.ScreenWidth || height != vsmOut.Params.ScreenHeight) {
+        return false;
+    }
+    if (!_shadowResolveProgram) {
+        _shadowResolveProgram = graph.Luisa.Acquire(shaders::TitanShadowResolveShaderDesc());
+        if (!_shadowResolveProgram) {
+            RADRAY_ERR_LOG("Failed acquiring TitanShadowResolve shader");
+            return false;
+        }
+    }
+
+    using radray::gpu::TextureAspect;
+    using radray::gpu::TextureDimension;
+    using radray::gpu::TextureFormat;
+    using radray::gpu::TextureUse;
+    using radray::gpu::TextureViewUsage;
+
+    const auto maskUsage = settings.AllowReadback
+                               ? (TextureUse::Resource | TextureUse::UnorderedAccess | TextureUse::CopySource)
+                               : (TextureUse::Resource | TextureUse::UnorderedAccess);
+    const auto shadowMask = graph.Graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                       .Width = width,
+                                                       .Height = height,
+                                                       .DepthOrArraySize = 1u,
+                                                       .MipLevels = 1u,
+                                                       .SampleCount = 1u,
+                                                       .Format = TextureFormat::RG8_UNORM,
+                                                       .Usage = maskUsage});
+
+    const auto& view = frame.Scene->View();
+    shaders::TitanShadowResolveParams resolveParams{};
+    std::copy_n(view.projection, 16u, resolveParams.Proj);
+    const auto& vr = view.view_rotation;
+    const auto& lw = vsmOut.ActiveLightDir;
+    resolveParams.LightDirCam[0] = vr[0] * lw[0] + vr[4] * lw[1] + vr[8] * lw[2];
+    resolveParams.LightDirCam[1] = vr[1] * lw[0] + vr[5] * lw[1] + vr[9] * lw[2];
+    resolveParams.LightDirCam[2] = vr[2] * lw[0] + vr[6] * lw[1] + vr[10] * lw[2];
+    (void)Normalize3(resolveParams.LightDirCam);
+    resolveParams.EnableVsm = settings.EnableVsm ? 1u : 0u;
+    resolveParams.EnablePcss = settings.EnablePcss ? 1u : 0u;
+    resolveParams.EnableContactShadows = settings.EnableContactShadows ? 1u : 0u;
+
+    const radray::RDGTextureViewDescriptor depthSrv{
+        .Dim = TextureDimension::Dim2D,
+        .Range = {.BaseArrayLayer = 0u, .ArrayLayerCount = 1u, .BaseMipLevel = 0u, .MipLevelCount = 1u, .Aspects = TextureAspect::Depth},
+        .Usage = TextureViewUsage::Resource};
+    if (!AddLuisaComputePass(
+            graph.Graph,
+            "Titan.ShadowResolve",
+            BindLuisaArgs(
+                _shadowResolveProgram,
+                vsmOut.Params,
+                resolveParams,
+                LuisaTextureInput{.Texture = gbufferB},
+                LuisaTextureInput{.Texture = gbufferC},
+                LuisaTextureInput{.Texture = mainDepth, .View = depthSrv},
+                LuisaTextureInput{.Texture = tileMask},
+                LuisaBufferInput{.Buffer = vsmOut.PageTable},
+                LuisaTextureInput{.Texture = vsmOut.StaticAtlas, .View = depthSrv},
+                LuisaTextureInput{.Texture = vsmOut.DynamicAtlas, .View = depthSrv},
+                LuisaTextureInput{.Texture = shadowMask}),
+            width, height, 1u)) {
+        RADRAY_ERR_LOG("Failed building Titan.ShadowResolve pass");
+        return false;
+    }
+
+    outDirectShadowMask = shadowMask;
     return true;
 }
 

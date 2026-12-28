@@ -27,8 +27,14 @@ struct alignas(16) TitanLightingParams {
     float AtmosphereRadiusKm;
     float CameraAltitudeKm;
     uint32_t HasEnv;
+    float VsmLightRight[4];  // xyz: light Right axis, w: outerCenterLightX - camLightX
+    float VsmLightUp[4];     // xyz: light Up axis, w: outerCenterLightY - camLightY
+    float VsmOuterRadius;
+    uint32_t VsmFlags;       // bit 0: HasStatic360, bit 1: TrackingSun, bit 2: TrackingMoon, bit 3: Active
+    float VsmCamRelZOrigin;  // outer zOrigin - dot(CameraRel, LightForward)
+    float VsmZHalfExtent;
 };
-static_assert(sizeof(TitanLightingParams) == 224);
+static_assert(sizeof(TitanLightingParams) == 272);
 
 using TitanDeferredLightingSignature = compiler::LuisaComputeSignature<
     TitanLightingParams,
@@ -42,6 +48,7 @@ using TitanDeferredLightingSignature = compiler::LuisaComputeSignature<
     compiler::LuisaImage2DTag<float>,     // SkyViewLut
     compiler::LuisaImage2DTag<float>,     // TurquinLut
     compiler::LuisaVolume3DTag<float>,    // AerialPerspective3D
+    compiler::LuisaImage2DTag<float>,     // DirectShadowMask (RG8_UNORM or 1x1 white)
     compiler::LuisaRWImage2DTag<float>>;  // HdrOut
 
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanDeferredLightingSignature> TitanDeferredLightingShaderDesc() noexcept;

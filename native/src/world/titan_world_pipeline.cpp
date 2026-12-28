@@ -1017,7 +1017,17 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         return false;
     }
 
-    // Compute: Titan.DeferredLighting (Slab PBR + Sky/Sun/Moon/Stars + 3D Aerial Perspective -> HdrColor).
+    // Compute: Titan.ShadowResolve (physical 0.53 deg VSM PCSS + screen-space contact shadows -> RG8_UNORM DirectShadowMask).
+    radray::RDGTextureHandle directShadowMask = fallbackWhite;
+    if (vsmOut.Active) {
+        if (!_vsm.ResolveScreenShadows(
+                graph, frame, vsmOut, gbufferB, gbufferC, mainDepth, tileMask,
+                canvas.Width, canvas.Height, TitanShadowResolveSettings{}, directShadowMask)) {
+            return false;
+        }
+    }
+
+    // Compute: Titan.DeferredLighting (Slab PBR + real VSM/contact shadows + Sky/Sun/Moon/Stars + 3D Aerial Perspective -> HdrColor).
     shaders::TitanLightingParams lightParams{};
     lightParams.ScreenWidth = canvas.Width;
     lightParams.ScreenHeight = canvas.Height;
@@ -1034,6 +1044,36 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     lightParams.CameraAltitudeKm = atmoOut.Params.CameraAltitudeKm;
     lightParams.InvProj[0] = lightParams.InvProj[5] = lightParams.InvProj[10] = lightParams.InvProj[15] = 1.0f;
     lightParams.InvViewRot[0] = lightParams.InvViewRot[5] = lightParams.InvViewRot[10] = lightParams.InvViewRot[15] = 1.0f;
+    if (vsmOut.Active) {
+        const uint32_t outer = std::clamp(vsmOut.Params.CascadeCount, 1u, shaders::kTitanVsmMaxCascades) - 1u;
+        const float outerPageSize = vsmOut.Params.CascadeBounds[outer * 4u + 0u];
+        const float outerRadius = vsmOut.Params.CascadeBounds[outer * 4u + 2u];
+        const float outerZOrigin = vsmOut.Params.CascadeBounds[outer * 4u + 3u];
+        const float outerCenterX = (static_cast<float>(vsmOut.Params.CascadeOriginSnap[outer * 4u + 0u]) + 8.0f) * outerPageSize;
+        const float outerCenterY = (static_cast<float>(vsmOut.Params.CascadeOriginSnap[outer * 4u + 1u]) + 8.0f) * outerPageSize;
+        const auto& r = vsmOut.Params.LightRight;
+        const auto& u = vsmOut.Params.LightUp;
+        const auto& f = vsmOut.Params.LightForward;
+        const auto& cam = vsmOut.Params.CameraRel;
+        const float camLx = cam[0] * r[0] + cam[1] * r[1] + cam[2] * r[2];
+        const float camLy = cam[0] * u[0] + cam[1] * u[1] + cam[2] * u[2];
+        const float camLz = cam[0] * f[0] + cam[1] * f[1] + cam[2] * f[2];
+        lightParams.VsmLightRight[0] = r[0];
+        lightParams.VsmLightRight[1] = r[1];
+        lightParams.VsmLightRight[2] = r[2];
+        lightParams.VsmLightRight[3] = outerCenterX - camLx;
+        lightParams.VsmLightUp[0] = u[0];
+        lightParams.VsmLightUp[1] = u[1];
+        lightParams.VsmLightUp[2] = u[2];
+        lightParams.VsmLightUp[3] = outerCenterY - camLy;
+        lightParams.VsmOuterRadius = outerRadius;
+        lightParams.VsmFlags = (vsmOut.HasStatic360 ? 1u : 0u) |
+                               (vsmOut.TrackingSun ? 2u : 0u) |
+                               (vsmOut.TrackingMoon ? 4u : 0u) |
+                               8u;
+        lightParams.VsmCamRelZOrigin = outerZOrigin - camLz;
+        lightParams.VsmZHalfExtent = vsmOut.Params.ZHalfExtent;
+    }
     if (frame.Scene) {
         const auto& view = frame.Scene->View();
         (void)InvertMatrix4x4(view.projection, lightParams.InvProj);
@@ -1069,6 +1109,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                 LuisaTextureInput{.Texture = atmoOut.SkyViewLut},
                 LuisaTextureInput{.Texture = atmoOut.TurquinLut},
                 aerialIn,
+                LuisaTextureInput{.Texture = directShadowMask},
                 LuisaTextureInput{.Texture = hdrColor}),
             canvas.Width, canvas.Height, 1u)) {
         RADRAY_ERR_LOG("Failed building Titan.DeferredLighting pass");

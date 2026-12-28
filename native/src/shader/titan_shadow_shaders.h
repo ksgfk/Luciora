@@ -29,6 +29,11 @@ inline constexpr uint32_t kTitanVsmPageDynamicShift = 12u;
 inline constexpr uint32_t kTitanVsmPageDynamicMask = 0x1FFu;
 inline constexpr uint32_t kTitanVsmPageHasStatic = 1u << 21u;
 
+// PageRequestFlags uint32_t bit layout.
+inline constexpr uint32_t kTitanVsmReqPrimaryStatic = 1u << 0u;
+inline constexpr uint32_t kTitanVsmReqDynamic = 1u << 1u;
+inline constexpr uint32_t kTitanVsmReqHaloStatic = 1u << 2u;
+
 struct alignas(16) TitanVsmUint4 {
     uint32_t X;
     uint32_t Y;
@@ -124,6 +129,16 @@ struct alignas(16) TitanVsmProbePoint {
 };
 static_assert(sizeof(TitanVsmProbePoint) == 16);
 
+struct alignas(16) TitanShadowResolveParams {
+    float Proj[16];
+    float LightDirCam[3];
+    uint32_t EnableVsm;
+    uint32_t EnablePcss;
+    uint32_t EnableContactShadows;
+    uint32_t Pad[2];
+};
+static_assert(sizeof(TitanShadowResolveParams) == 96);
+
 using TitanVsmInvalidateSignature = compiler::LuisaComputeSignature<
     TitanVsmParams,
     compiler::LuisaBufferTag<TitanVsmLightBox>,   // DirtyBoxes (1 dummy element when DirtyBoxCount == 0)
@@ -216,6 +231,18 @@ using TitanVsmProbeSignature = compiler::LuisaComputeSignature<
     compiler::LuisaImage2DTag<float>,             // DynamicAtlas
     compiler::LuisaRWBufferTag<float>>;           // OutVisibility (1=lit, 0=shadow, -1=unmapped)
 
+using TitanShadowResolveSignature = compiler::LuisaComputeSignature<
+    TitanVsmParams,
+    TitanShadowResolveParams,
+    compiler::LuisaImage2DTag<uint32_t>,          // GBufferB (oct8 geometric normal in .z)
+    compiler::LuisaImage2DTag<uint32_t>,          // GBufferC (surface flags in .y bits 4..7)
+    compiler::LuisaImage2DTag<float>,             // MainDepth (depth aspect SRV)
+    compiler::LuisaImage2DTag<uint32_t>,          // TileMaterialMask
+    compiler::LuisaBufferTag<uint32_t>,           // PageTable[1024]
+    compiler::LuisaImage2DTag<float>,             // StaticAtlas (depth aspect SRV)
+    compiler::LuisaImage2DTag<float>,             // DynamicAtlas (depth aspect SRV)
+    compiler::LuisaRWImage2DTag<float>>;          // DirectShadowMask (RG8_UNORM: .x=combined, .y=contact)
+
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVsmInvalidateSignature> TitanVsmInvalidateShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVsmMarkPagesSignature> TitanVsmMarkPagesShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVsmMarkRigidSignature> TitanVsmMarkRigidShaderDesc() noexcept;
@@ -229,5 +256,6 @@ using TitanVsmProbeSignature = compiler::LuisaComputeSignature<
 [[nodiscard]] compiler::LuisaRasterShaderDesc<TitanVsmDynamicCutoutSignature> TitanVsmDynamicCutoutShaderDesc(bool linear = false) noexcept;
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVsmClampUintSignature> TitanVsmClampUintShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVsmProbeSignature> TitanVsmProbeShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaComputeShaderDesc<TitanShadowResolveSignature> TitanShadowResolveShaderDesc() noexcept;
 
 }  // namespace luciora::shaders
