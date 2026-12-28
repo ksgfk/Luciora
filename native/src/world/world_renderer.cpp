@@ -142,6 +142,63 @@ luciora_gpu_texture_sampling ClampedAtlasSampling(const ManagedTerrain::Image& i
     sampling.mip_count = std::max(1u, mips);
     return sampling;
 }
+
+bool EmitTitanClustersForLayer(
+    const VisibleLayer& item,
+    uint32_t pageSlot,
+    float visibility,
+    bool cutout,
+    bool extendedColor,
+    std::span<shaders::TitanClusterInstanceData> outClusters,
+    std::span<TerrainArgument> outArgs,
+    uint32_t& count) noexcept {
+    const auto& desc = *item.Layer;
+    uint32_t totalLayerClusters = 0u;
+    for (uint32_t b = 0u; b < LUCIORA_BUCKET_COUNT; ++b) {
+        totalLayerClusters += (desc.buckets[b].quad_count + 63u) / 64u;
+    }
+    const uint64_t endTexel = (desc.byte_offset + desc.byte_size) / 16u;
+    if (endTexel < totalLayerClusters || endTexel > UINT32_MAX) return false;
+    const uint32_t clusterTableBaseTexel = static_cast<uint32_t>(endTexel - totalLayerClusters);
+
+    uint32_t clusterIdxInLayer = 0u;
+    for (uint32_t b = 0u; b < LUCIORA_BUCKET_COUNT; ++b) {
+        const auto range = desc.buckets[b];
+        const uint32_t bucketClusters = (range.quad_count + 63u) / 64u;
+        if (!(item.Mask & (1u << b))) {
+            clusterIdxInLayer += bucketClusters;
+            continue;
+        }
+        uint32_t offset = 0u;
+        while (offset < range.quad_count) {
+            if (count >= outClusters.size()) return false;
+            const uint32_t qCount = std::min(64u, range.quad_count - offset);
+            const uint32_t startQuad = range.start_quad + offset;
+            if (!outArgs.empty()) {
+                if (count >= outArgs.size()) return false;
+                outArgs[count] = {qCount * 6u, 1u, 0u, 0u, count};
+            }
+            auto& cl = outClusters[count];
+            cl = {};
+            std::copy_n(item.Section->origin, 3, cl.Origin);
+            cl.ClusterIdPlusOne = count + 1u;
+            cl.HotTexelOffset = desc.face_texel_offset + startQuad * 2u;
+            cl.ColdTexelOffset = desc.face_texel_offset + desc.face_count * 2u + startQuad;
+            cl.DictTexelOffset = desc.baked_texel_offset;
+            cl.PageSlot = pageSlot;
+            cl.Visibility = visibility;
+            cl.Flags = (qCount & 0xFFFFu) |
+                       (cutout ? (1u << 16u) : 0u) |
+                       (extendedColor ? (1u << 17u) : 0u) |
+                       ((b & 0x3Fu) << 24u);
+            cl.ClusterTexelOffset = clusterTableBaseTexel + clusterIdxInLayer;
+            ++clusterIdxInLayer;
+            ++count;
+            offset += qCount;
+        }
+    }
+    return true;
+}
 }  // namespace
 
 bool WorldFrameContext::Resolve(luciora_gpu_renderer* owner) {
@@ -182,6 +239,7 @@ const luciora_world_view_desc& WorldRenderer::View() const noexcept { return _vi
 const luciora_environment_desc& WorldRenderer::Environment() const noexcept { return _environment; }
 bool WorldRenderer::HasEnvironment() const noexcept { return _hasEnvironment; }
 std::span<const VisibleLayer> WorldRenderer::Layers() const noexcept { return _layers; }
+const VisibleScene* WorldRenderer::RawScene() const noexcept { return _scene; }
 uint32_t WorldRenderer::DepthViews() const noexcept { return _views; }
 bool WorldRenderer::Ordered() const noexcept { return _ordered; }
 
@@ -347,6 +405,88 @@ bool WorldRenderer::HasResident360() const noexcept {
     return _scene != nullptr && (_context.Capabilities & LUCIORA_CAP_RESIDENT_360_SCENE) != 0u;
 }
 
+bool WorldRenderer::PackResidentClusters(
+    std::pmr::memory_resource& memory,
+    std::span<const VisibleLayer> sourceLayers,
+    bool extendedColor,
+    std::span<shaders::TitanClusterInstanceData>& outClusters) {
+    outClusters = {};
+    if (sourceLayers.empty()) return true;
+
+    struct Entry {
+        const VisibleLayer* Item;
+        uint32_t ArenaId;
+        uint32_t PageSlot;
+    };
+    auto entries = Scratch<Entry>(memory, sourceLayers.size());
+    auto seenNewPages = _bindless ? FrameArray<uint8_t>(memory, _terrainPageSlots.size()) : std::span<uint8_t>{};
+    size_t entryCount = 0u;
+    size_t totalClusters = 0u;
+    uint32_t pendingNewPages = 0u;
+    for (const auto& item : sourceLayers) {
+        if (!item.Section || !item.Layer) return false;
+        const auto& desc = *item.Layer;
+        if (desc.layer == LUCIORA_TRANSLUCENT || desc.format != LUCIORA_TERRAIN_TITAN_CLUSTER_SOA) {
+            return false;
+        }
+        size_t layerClusters = 0u;
+        uint32_t totalLayerClusters = 0u;
+        for (uint32_t b = 0u; b < LUCIORA_BUCKET_COUNT; ++b) {
+            const uint32_t qCount = desc.buckets[b].quad_count;
+            const uint32_t bClusters = (qCount + 63u) / 64u;
+            totalLayerClusters += bClusters;
+            if ((item.Mask & (1u << b)) && qCount) layerClusters += bClusters;
+        }
+        if (!layerClusters) continue;
+
+        const auto arenaId = ResourceIndex(desc.heap_resource_id);
+        auto* arena = arenaId ? _resources[arenaId - 1].Buffer : nullptr;
+        if (!arena || !(arena->Usage & LUCIORA_GPU_BUFFER_TEXEL) ||
+            !BufferContainsRange(*arena, desc.byte_offset, desc.byte_size)) {
+            return false;
+        }
+        const uint64_t endTexel = (desc.byte_offset + desc.byte_size) / 16u;
+        if (endTexel < totalLayerClusters || endTexel > UINT32_MAX) return false;
+
+        if (_bindless && !_terrainPageSlots[arenaId - 1]) {
+            if (_bindlessUploaded) {
+                RADRAY_ERR_LOG("Cannot register new terrain page after UploadBindless");
+                return false;
+            }
+            if (!seenNewPages[arenaId - 1]) {
+                seenNewPages[arenaId - 1] = 1u;
+                ++pendingNewPages;
+            }
+        }
+        entries[entryCount++] = {&item, arenaId, 0u};
+        totalClusters += layerClusters;
+    }
+    if (!totalClusters) return true;
+    if (_bindless && uint64_t(_terrainPageCount) + pendingNewPages > LuisaShaderRuntime::kMaxBindlessDescriptors) {
+        return false;
+    }
+
+    // All inputs, bounds, and bindless page slots are validated; commit without partial state.
+    for (auto& entry : entries.first(entryCount)) {
+        if (_bindless) {
+            entry.PageSlot = RegisterTerrainPage(entry.ArenaId);
+            if (entry.PageSlot == UINT32_MAX) return false;
+        }
+    }
+    auto clusters = Scratch<shaders::TitanClusterInstanceData>(memory, totalClusters);
+    uint32_t count = 0u;
+    for (const auto& entry : entries.first(entryCount)) {
+        const auto& item = *entry.Item;
+        const bool cutout = item.Layer->layer == LUCIORA_CUTOUT;
+        const float vis = VisibleScene::Visibility(item.Section->fade_start_ms, _now, _fade);
+        if (!EmitTitanClustersForLayer(item, entry.PageSlot, vis, cutout, extendedColor, clusters, {}, count)) {
+            return false;
+        }
+    }
+    outClusters = clusters.first(count);
+    return true;
+}
+
 bool WorldRenderer::ValidateResourceSlice(void* userData, luciora_resource_id id, uint64_t offset, uint64_t size, bool indexBuffer) noexcept {
     const auto* self = static_cast<const WorldRenderer*>(userData);
     const auto idx = self->ResourceIndex(id);
@@ -366,6 +506,7 @@ bool WorldRenderer::ValidateResourceLive(void* userData, luciora_resource_id id,
 }
 
 uint32_t WorldRenderer::ResourceIndex(uint64_t id) const noexcept {
+    if (_resourceSlots.empty()) return 0u;
     const size_t mask = _resourceSlots.size() - 1;
     size_t slot = id & mask;
     while (const auto value = _resourceSlots[slot]) {
@@ -379,6 +520,10 @@ uint32_t WorldRenderer::RegisterTerrainPage(uint32_t resourceIndex) noexcept {
     if (!resourceIndex || resourceIndex > _terrainPageSlots.size()) return UINT32_MAX;
     auto& slot = _terrainPageSlots[resourceIndex - 1];
     if (!slot) {
+        if (_bindlessUploaded) {
+            RADRAY_ERR_LOG("Cannot register new terrain page after UploadBindless");
+            return UINT32_MAX;
+        }
         if (_terrainPageCount >= LuisaShaderRuntime::kMaxBindlessDescriptors) return UINT32_MAX;
         _terrainPages[_terrainPageCount] = _resources[resourceIndex - 1].Buffer;
         slot = ++_terrainPageCount;
@@ -387,7 +532,24 @@ uint32_t WorldRenderer::RegisterTerrainPage(uint32_t resourceIndex) noexcept {
 }
 
 bool WorldRenderer::UploadBindless(radray::RDGBuilder& graph) {
-    if (!_bindless || _bindlessUploaded || !_terrainPageCount) return true;
+    if (!_bindless || _bindlessUploaded) return true;
+    if (_scene && HasResident360()) {
+        const bool ok = _scene->VisitResidentLayerHeaps(
+            this,
+            +[](void* userData, const luciora_terrain_layer_desc& desc) noexcept {
+                auto* self = static_cast<WorldRenderer*>(userData);
+                if (desc.layer == LUCIORA_TRANSLUCENT || desc.format != LUCIORA_TERRAIN_TITAN_CLUSTER_SOA) {
+                    return true;
+                }
+                const auto arenaId = self->ResourceIndex(desc.heap_resource_id);
+                if (!arenaId) return true;
+                const auto* arena = self->_resources[arenaId - 1].Buffer;
+                if (!arena || !(arena->Usage & LUCIORA_GPU_BUFFER_TEXEL)) return true;
+                return self->RegisterTerrainPage(arenaId) != UINT32_MAX;
+            });
+        if (!ok) return false;
+    }
+    if (!_terrainPageCount) return true;
     _bindlessUploaded = true;
     for (uint32_t i = 0; i < _terrainPageCount; ++i) {
         _terrainPageHandles[i] = ImportBuffer(*_terrainPages[i], graph);
@@ -765,7 +927,6 @@ bool ManagedTerrain::PackLayers(
         uint32_t row = group.Start;
         for (const auto& entry : items) {
             auto* item = entry.Item;
-            const auto& desc = *item->Layer;
             if (titanClustered) {
                 const uint32_t rowStart = count;
                 if (!_ranges.empty()) {
@@ -778,29 +939,8 @@ bool ManagedTerrain::PackLayers(
                     }
                 }
                 const float vis = VisibleScene::Visibility(item->Section->fade_start_ms, world._now, world._fade);
-                for (uint32_t b = 0u; b < LUCIORA_BUCKET_COUNT; ++b) {
-                    if (!(item->Mask & (1u << b))) continue;
-                    const auto range = desc.buckets[b];
-                    uint32_t offset = 0u;
-                    while (offset < range.quad_count) {
-                        const uint32_t qCount = std::min(64u, range.quad_count - offset);
-                        const uint32_t startQuad = range.start_quad + offset;
-                        args[count] = {qCount * 6u, 1u, 0u, 0u, count};
-                        auto& cl = clusters[count];
-                        std::copy_n(item->Section->origin, 3, cl.Origin);
-                        cl.ClusterIdPlusOne = count + 1u;
-                        cl.HotTexelOffset = desc.face_texel_offset + startQuad * 2u;
-                        cl.ColdTexelOffset = desc.face_texel_offset + desc.face_count * 2u + startQuad;
-                        cl.DictTexelOffset = desc.baked_texel_offset;
-                        cl.PageSlot = entry.PageSlot;
-                        cl.Visibility = vis;
-                        cl.Flags = (qCount & 0xFFFFu) |
-                                   (_cutout ? (1u << 16u) : 0u) |
-                                   (_vertexParams.ExtendedColor ? (1u << 17u) : 0u) |
-                                   ((b & 0x3Fu) << 24u);
-                        ++count;
-                        offset += qCount;
-                    }
+                if (!EmitTitanClustersForLayer(*item, entry.PageSlot, vis, _cutout, _vertexParams.ExtendedColor != 0u, clusters, args, count)) {
+                    return false;
                 }
                 if (!_ranges.empty()) {
                     auto& range = _ranges[row++];

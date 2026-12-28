@@ -563,6 +563,326 @@ int luciora::TestVisibleScene() {
         const uint32_t th0c1y = getU32(titanDst, 12u);
         CHECK(((th0c0y >> 16u) | (th0c1y & 0xFFFF0000u)) == 0u);
     }
+
+    // CP-0A: Dirty section extraction, atomic failure preservation, ortho/AABB 360-degree collection,
+    // and multi-bucket TITAN_CLUSTER_SOA ClusterTexelOffset verification.
+    {
+        VisibleScene dirty;
+        luciora_world_view_desc originView{};
+        originView.struct_size = sizeof(originView);
+        for (int i = 0; i < 16; i += 5) {
+            originView.projection[i] = originView.view_rotation[i] = originView.inv_view_rotation[i] = 1.0f;
+        }
+        auto makeSec = [](uint32_t id, int32_t ox, int32_t oy, int32_t oz) {
+            luciora_terrain_section_desc s{};
+            s.struct_size = sizeof(s);
+            s.section_id = id;
+            s.origin[0] = ox;
+            s.origin[1] = oy;
+            s.origin[2] = oz;
+            for (int a = 0; a < 3; ++a) {
+                s.min_xyz[a] = 0.0f;
+                s.max_xyz[a] = 1.0f;
+            }
+            s.layer_count = 1;
+            auto& l = s.layers[0];
+            l.struct_size = sizeof(l);
+            l.heap_resource_id = 10;
+            l.layer = LUCIORA_SOLID;
+            l.format = LUCIORA_TERRAIN_VANILLA_PACKED;
+            l.face_count = 1;
+            l.index_count = 6;
+            l.byte_offset = 0;
+            l.byte_size = 160;
+            l.face_texel_offset = 0;
+            l.baked_texel_offset = 2;
+            l.buckets[6] = {0, 1};
+            return s;
+        };
+
+        const auto s1 = makeSec(1, 10, 0, 0);
+        const auto s2 = makeSec(2, 0, 0, 0);
+        const auto s3 = makeSec(3, -5, 2, 1);
+        const auto s4 = makeSec(4, 0, 0, 0);  // shares origin with s2
+        const luciora_terrain_section_desc initial[]{s1, s2, s3, s4};
+        const uint32_t visAll[]{1, 2, 3, 4};
+
+        // (2) First Apply: EpochChanged == true and DirtySections empty.
+        CHECK(dirty.Apply(100, originView, {}, initial, visAll));
+        CHECK(dirty.EpochChanged());
+        CHECK(dirty.DirtySections().empty());
+
+        // (1a) Rejected delta must preserve EpochChanged() == true and empty DirtySections().
+        const uint32_t missingVis[]{99};
+        CHECK(!dirty.Apply(100, originView, {}, {}, missingVis));
+        CHECK(dirty.EpochChanged());
+        CHECK(dirty.DirtySections().empty());
+
+        // (3) Same-epoch remove, in-place update, remove+reuse move, silent move, and origin deduplication/merge.
+        const uint32_t remIds[]{1, 3};
+        const auto s2InPlace = makeSec(2, 0, 0, 0);
+        const auto s3Moved = makeSec(3, 20, 0, 0);
+        const auto s4Moved = makeSec(4, 30, 0, 0);
+        const luciora_terrain_section_desc deltaUpdates[]{s2InPlace, s3Moved, s4Moved};
+        const uint32_t visAfter[]{2, 3, 4};
+        CHECK(dirty.Apply(100, originView, remIds, deltaUpdates, visAfter));
+        CHECK(!dirty.EpochChanged());
+        const auto boxes = dirty.DirtySections();
+        const std::array<DirtySectionBox, 5> expected{{
+            {{-5, 2, 1}, kDirtySectionRemoved},
+            {{0, 0, 0}, kDirtySectionRemoved | kDirtySectionUpdated},
+            {{10, 0, 0}, kDirtySectionRemoved},
+            {{20, 0, 0}, kDirtySectionUpdated},
+            {{30, 0, 0}, kDirtySectionUpdated},
+        }};
+        CHECK(boxes.size() == expected.size());
+        CHECK(std::ranges::equal(boxes, expected));
+
+        // (1b) Rejected delta must not pollute previous frame's EpochChanged() == false or DirtySections().
+        const uint32_t dupVis[]{2, 2};
+        CHECK(!dirty.Apply(100, originView, {}, {}, dupVis));
+        CHECK(!dirty.EpochChanged());
+        CHECK(dirty.DirtySections().size() == expected.size());
+        CHECK(std::ranges::equal(dirty.DirtySections(), expected));
+
+        // Rejected epoch change must also preserve previous state.
+        CHECK(!dirty.Apply(101, originView, {}, {}, missingVis));
+        CHECK(!dirty.EpochChanged());
+        CHECK(std::ranges::equal(dirty.DirtySections(), expected));
+
+        // Same-epoch view-only update clears DirtySections().
+        CHECK(dirty.Apply(100, originView, {}, {}, visAfter));
+        CHECK(!dirty.EpochChanged());
+        CHECK(dirty.DirtySections().empty());
+
+        // (2b) Valid epoch change sets EpochChanged() == true and clears DirtySections().
+        CHECK(dirty.Apply(101, originView, {}, {&s1, 1}, {&s1.section_id, 1}));
+        CHECK(dirty.EpochChanged());
+        CHECK(dirty.DirtySections().empty());
+
+        // (4) CollectResidentOrtho and CollectResidentAabb collect sections behind main camera without Mask culling.
+        auto front = makeSec(1, 0, 0, 1);
+        front.min_xyz[0] = -0.2f;
+        front.min_xyz[1] = -0.2f;
+        front.min_xyz[2] = -0.2f;
+        front.max_xyz[0] = 0.2f;
+        front.max_xyz[1] = 0.2f;
+        front.max_xyz[2] = 0.2f;
+        auto behind = front;
+        behind.section_id = 2;
+        behind.origin[2] = -1;
+        behind.layer_count = 2;
+        behind.layers[1] = behind.layers[0];
+        behind.layers[1].layer = LUCIORA_CUTOUT;
+        auto farSec = front;
+        farSec.section_id = 3;
+        farSec.origin[0] = 20000000;
+        farSec.origin[2] = -5;
+        const luciora_terrain_section_desc orthoSections[]{front, behind, farSec};
+        const uint32_t mainVis[]{1};
+        CHECK(dirty.Apply(102, originView, {}, orthoSections, mainVis));
+        CHECK(VisibleScene::Mask(behind, originView) != 0x7Fu);
+
+        std::pmr::vector<VisibleLayer> orthoOut;
+        dirty.CollectResidentOrtho(DepthView(originView, 2), 0xFFu, LUCIORA_SOLID, orthoOut);
+        CHECK(orthoOut.size() == 1 && orthoOut[0].Section->section_id == 2 && orthoOut[0].Mask == 0x7Fu);
+        dirty.CollectResidentOrtho(DepthView(originView, 2), 0x05u, LUCIORA_CUTOUT, orthoOut);
+        CHECK(orthoOut.size() == 1 && orthoOut[0].Section->section_id == 2 && orthoOut[0].Mask == 0x05u);
+
+        std::pmr::vector<VisibleLayer> aabbOut;
+        const int32_t boxMin[]{-2, -2, -2};
+        const int32_t boxMax[]{2, 2, 2};
+        dirty.CollectResidentAabb(boxMin, boxMax, 0xFFu, LUCIORA_SOLID, aabbOut);
+        CHECK(aabbOut.size() == 2);
+        CHECK(aabbOut[0].Section->section_id == 1 && aabbOut[0].Mask == 0x7Fu);
+        CHECK(aabbOut[1].Section->section_id == 2 && aabbOut[1].Mask == 0x7Fu);
+
+        const int32_t invMin[]{5, 0, 0};
+        const int32_t invMax[]{-5, 0, 0};
+        dirty.CollectResidentAabb(invMin, invMax, 0x7Fu, LUCIORA_SOLID, aabbOut);
+        CHECK(aabbOut.empty());
+
+        const int32_t farMin[]{19999999, -1, -6};
+        const int32_t farMax[]{20000001, 1, -4};
+        dirty.CollectResidentAabb(farMin, farMax, 0x2Au, LUCIORA_SOLID, aabbOut);
+        CHECK(aabbOut.size() == 1 && aabbOut[0].Section->section_id == 3 && aabbOut[0].Mask == 0x2Au);
+
+        // Boundary 1: same-frame removed + updates reusing the same section_id with unchanged origin merges to 1 entry.
+        {
+            const auto sameId = makeSec(2, 0, 0, -1);
+            const uint32_t remSame[]{2};
+            const uint32_t visSame[]{2};
+            CHECK(dirty.Apply(102, originView, remSame, {&sameId, 1}, visSame));
+            CHECK(!dirty.EpochChanged());
+            const auto merged = dirty.DirtySections();
+            CHECK(merged.size() == 1u);
+            CHECK(merged[0].Origin[0] == 0 && merged[0].Origin[1] == 0 && merged[0].Origin[2] == -1);
+            CHECK(merged[0].Flags == (kDirtySectionRemoved | kDirtySectionUpdated));
+        }
+
+        // Boundary 2: MC extreme coordinates (+/-29,999,984) under CollectResidentOrtho & CollectResidentAabb without overflow.
+        {
+            constexpr int32_t kWorldLimit = 29999984;
+            auto posBorder = makeSec(1, kWorldLimit, 64, -kWorldLimit);
+            auto negBorder = makeSec(2, -kWorldLimit, -64, kWorldLimit);
+            const luciora_terrain_section_desc borders[]{posBorder, negBorder};
+            CHECK(dirty.Apply(103, originView, {}, borders, {&posBorder.section_id, 1}));
+
+            auto posOrthoView = originView;
+            posOrthoView.camera_block[0] = kWorldLimit;
+            posOrthoView.camera_block[1] = 64;
+            posOrthoView.camera_block[2] = -kWorldLimit;
+            dirty.CollectResidentOrtho(posOrthoView, 0x3Fu, LUCIORA_SOLID, orthoOut);
+            CHECK(orthoOut.size() == 1u && orthoOut[0].Section->section_id == 1u && orthoOut[0].Mask == 0x3Fu);
+
+            auto negOrthoView = originView;
+            negOrthoView.camera_block[0] = -kWorldLimit;
+            negOrthoView.camera_block[1] = -64;
+            negOrthoView.camera_block[2] = kWorldLimit;
+            dirty.CollectResidentOrtho(negOrthoView, 0x15u, LUCIORA_SOLID, orthoOut);
+            CHECK(orthoOut.size() == 1u && orthoOut[0].Section->section_id == 2u && orthoOut[0].Mask == 0x15u);
+
+            const int32_t posMin[]{kWorldLimit - 1, 63, -kWorldLimit - 1};
+            const int32_t posMax[]{kWorldLimit + 2, 66, -kWorldLimit + 2};
+            dirty.CollectResidentAabb(posMin, posMax, 0x22u, LUCIORA_SOLID, aabbOut);
+            CHECK(aabbOut.size() == 1u && aabbOut[0].Section->section_id == 1u && aabbOut[0].Mask == 0x22u);
+
+            const int32_t negMin[]{-kWorldLimit - 1, -65, kWorldLimit - 1};
+            const int32_t negMax[]{-kWorldLimit + 2, -62, kWorldLimit + 2};
+            dirty.CollectResidentAabb(negMin, negMax, 0x41u, LUCIORA_SOLID, aabbOut);
+            CHECK(aabbOut.size() == 1u && aabbOut[0].Section->section_id == 2u && aabbOut[0].Mask == 0x41u);
+        }
+
+        // Boundary 3: layer isolation and LUCIORA_TRANSLUCENT forcing Mask == 0x7Fu in CollectResidentOrtho / CollectResidentAabb.
+        {
+            auto transSec = makeSec(1, 0, 0, 0);
+            transSec.layer_count = 1;
+            auto& tl = transSec.layers[0];
+            tl.layer = LUCIORA_TRANSLUCENT;
+            tl.index_resource_id = 11;
+            tl.index_byte_offset = 0;
+            tl.index_byte_size = 24;
+            CHECK(dirty.Apply(104, originView, {}, {&transSec, 1}, {&transSec.section_id, 1}));
+
+            dirty.CollectResidentOrtho(originView, 0x05u, LUCIORA_SOLID, orthoOut);
+            CHECK(orthoOut.empty());
+            dirty.CollectResidentOrtho(originView, 0x05u, LUCIORA_CUTOUT, orthoOut);
+            CHECK(orthoOut.empty());
+            dirty.CollectResidentOrtho(originView, 0x05u, LUCIORA_TRANSLUCENT, orthoOut);
+            CHECK(orthoOut.size() == 1u && orthoOut[0].Mask == 0x7Fu);
+
+            const int32_t tMin[]{-1, -1, -1};
+            const int32_t tMax[]{2, 2, 2};
+            dirty.CollectResidentAabb(tMin, tMax, 0x05u, LUCIORA_SOLID, aabbOut);
+            CHECK(aabbOut.empty());
+            dirty.CollectResidentAabb(tMin, tMax, 0x05u, LUCIORA_TRANSLUCENT, aabbOut);
+            CHECK(aabbOut.size() == 1u && aabbOut[0].Mask == 0x7Fu);
+        }
+
+        // (5) Multi-bucket TITAN_CLUSTER_SOA ClusterTable lookup via clusterTableBaseTexel + bucketClusterOffset.
+        auto quantize = [](float c) -> uint16_t {
+            const float scaled = (c - kVanillaSlimOriginBias) * kVanillaSlimPosScale;
+            return static_cast<uint16_t>(std::lround(scaled));
+        };
+        auto packGrid = [](int block) -> uint32_t { return static_cast<uint32_t>((block * 15 + 7) & 255); };
+        const uint32_t topFaceCount = 65u;
+        const uint32_t totalFaces = topFaceCount + 1u;
+        std::vector<uint8_t> mbSrc(totalFaces * 32u + 2u * 128u, 0u);
+        const uint32_t white = 0xFFFFFFFFu;
+        for (uint32_t f = 0u; f < topFaceCount; ++f) {
+            const uint32_t off = f * 32u;
+            const uint32_t g = packGrid(static_cast<int>(f % 4u)) | (packGrid(0) << 8u) | (packGrid(0) << 16u);
+            std::memcpy(mbSrc.data() + off + 0u, &g, 4u);
+            std::memcpy(mbSrc.data() + off + 4u, &white, 4u);
+            std::memcpy(mbSrc.data() + off + 8u, &white, 4u);
+            const uint32_t bakedIdx = 0u;
+            std::memcpy(mbSrc.data() + off + 20u, &bakedIdx, 4u);
+        }
+        {
+            const uint32_t off = topFaceCount * 32u;
+            const uint32_t g = packGrid(2) | (packGrid(1) << 8u) | (packGrid(0) << 16u);
+            std::memcpy(mbSrc.data() + off + 0u, &g, 4u);
+            std::memcpy(mbSrc.data() + off + 4u, &white, 4u);
+            std::memcpy(mbSrc.data() + off + 8u, &white, 4u);
+            const uint32_t bakedIdx = 1u;
+            std::memcpy(mbSrc.data() + off + 20u, &bakedIdx, 4u);
+        }
+        const std::array<std::array<float, 5>, 4> topQuad{{
+            {0.0625f, 1.0f, 0.0625f, 0.1f, 0.2f},
+            {0.0625f, 1.0f, 0.9375f, 0.1f, 0.3f},
+            {0.9375f, 1.0f, 0.9375f, 0.2f, 0.3f},
+            {0.9375f, 1.0f, 0.0625f, 0.2f, 0.2f},
+        }};
+        const std::array<std::array<float, 5>, 4> slopedQuad{{
+            {0.0f, 0.0f, 0.0f, 0.4f, 0.5f},
+            {1.0f, 0.5f, 0.0f, 0.5f, 0.5f},
+            {1.0f, 1.0f, 1.0f, 0.5f, 0.6f},
+            {0.0f, 0.5f, 1.0f, 0.4f, 0.6f},
+        }};
+        for (uint32_t c = 0u; c < 4u; ++c) {
+            const size_t b0 = totalFaces * 32u + c * 32u;
+            const size_t b1 = totalFaces * 32u + 128u + c * 32u;
+            for (uint32_t k = 0u; k < 5u; ++k) {
+                std::memcpy(mbSrc.data() + b0 + k * 4u, &topQuad[c][k], 4u);
+                std::memcpy(mbSrc.data() + b1 + k * 4u, &slopedQuad[c][k], 4u);
+            }
+        }
+        uint64_t mbMax = 0u;
+        CHECK(MeasureTerrainLayer(LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, LUCIORA_SOLID, mbSrc.size(), totalFaces, mbMax));
+        std::vector<uint8_t> mbDst(mbMax, 0u);
+        luciora_gpu_pack_terrain_result mbRes{};
+        CHECK(PackTerrainLayer(LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, LUCIORA_SOLID, LUCIORA_GPU_PACK_NONE,
+                               mbSrc.data(), mbSrc.size(), totalFaces, mbDst.data(), mbDst.size(), mbRes));
+        CHECK(mbRes.buckets[2].start_quad == 0u && mbRes.buckets[2].quad_count == 65u);
+        CHECK(mbRes.buckets[6].start_quad == 65u && mbRes.buckets[6].quad_count == 1u);
+
+        constexpr uint64_t kByteOffset = 64u;
+        uint32_t totalLayerClusters = 0u;
+        for (uint32_t b = 0u; b < LUCIORA_BUCKET_COUNT; ++b) {
+            totalLayerClusters += (mbRes.buckets[b].quad_count + 63u) / 64u;
+        }
+        CHECK(totalLayerClusters == 3u);
+        const uint32_t clusterTableBaseTexel =
+            static_cast<uint32_t>((kByteOffset + mbRes.packed_bytes) / 16u - totalLayerClusters);
+
+        auto readWordAtTexel = [&](uint32_t texelOffset) -> std::array<uint32_t, 4> {
+            const uint64_t localByte = uint64_t(texelOffset) * 16u - kByteOffset;
+            std::array<uint32_t, 4> w{};
+            std::memcpy(w.data(), mbDst.data() + localByte, sizeof(w));
+            return w;
+        };
+        auto checkEntry = [&](uint32_t clusterIdx,
+                              const std::array<uint16_t, 3>& expMin,
+                              const std::array<uint16_t, 3>& expMax,
+                              uint32_t startQuad,
+                              uint32_t qCount,
+                              uint32_t bucket) -> bool {
+            const auto w = readWordAtTexel(clusterTableBaseTexel + clusterIdx);
+            const uint32_t expW0 = uint32_t(expMin[0]) | (uint32_t(expMin[1]) << 16u);
+            const uint32_t expW1 = uint32_t(expMin[2]) | (uint32_t(expMax[0]) << 16u);
+            const uint32_t expW2 = uint32_t(expMax[1]) | (uint32_t(expMax[2]) << 16u);
+            const uint32_t expW3 = (startQuad & 0xFFFFFu) | (((qCount - 1u) & 0x3Fu) << 20u) | ((bucket & 0x3Fu) << 26u);
+            return w[0] == expW0 && w[1] == expW1 && w[2] == expW2 && w[3] == expW3;
+        };
+
+        // Cluster 0: bucket 2, quads 0..63 (grid x spans 0..3 -> x in [0.0625, 3.9375], y=1.0, z in [0.0625, 0.9375])
+        CHECK(checkEntry(0u,
+                         {quantize(0.0625f), quantize(1.0f), quantize(0.0625f)},
+                         {quantize(3.9375f), quantize(1.0f), quantize(0.9375f)},
+                         0u, 64u, 2u));
+        // Cluster 1: bucket 2, quad 64 (grid x = 64 % 4 = 0)
+        CHECK(checkEntry(1u,
+                         {quantize(0.0625f), quantize(1.0f), quantize(0.0625f)},
+                         {quantize(0.9375f), quantize(1.0f), quantize(0.9375f)},
+                         64u, 1u, 2u));
+        // Cluster 2: bucket 6, quad 65 (sloped at grid x=2, y=1, z=0)
+        const uint32_t skipBucket2 = (mbRes.buckets[2].quad_count + 63u) / 64u;
+        CHECK(skipBucket2 == 2u);
+        CHECK(checkEntry(skipBucket2,
+                         {quantize(2.0f), quantize(1.0f), quantize(0.0f)},
+                         {quantize(3.0f), quantize(2.0f), quantize(1.0f)},
+                         65u, 1u, 6u));
+    }
     return 0;
 }
 

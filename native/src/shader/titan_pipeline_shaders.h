@@ -28,7 +28,8 @@ struct alignas(16) TitanClusterInstanceData {
     uint32_t PageSlot;
     float Visibility;
     uint32_t Flags;  // bits 0..15: quadCount, bit 16: cutout, bit 17: extendedColor, bits 24..29: bucketNormalCone
-    uint32_t Pad[6];
+    uint32_t ClusterTexelOffset;
+    uint32_t Pad[5];
 };
 static_assert(sizeof(TitanClusterInstanceData) == 64);
 

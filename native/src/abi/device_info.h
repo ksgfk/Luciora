@@ -29,6 +29,7 @@ struct DeviceCaps {
     bool SamplerAnisotropy{false};
     bool NarrowQuadrilateralLines{false};
     bool IndirectDraw{false};
+    bool IndirectDrawCount{false};
     bool IndirectFirstInstance{false};
     bool TimestampQueries{false};
     bool DescriptorIndexing{false};

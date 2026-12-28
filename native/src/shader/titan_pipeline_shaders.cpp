@@ -116,7 +116,7 @@ struct TitanTranslucentVertexIn {
 
 LUISA_STRUCT(luciora::shaders::TitanClusterInstanceData,
              Origin, ClusterIdPlusOne, HotTexelOffset, ColdTexelOffset,
-             DictTexelOffset, PageSlot, Visibility, Flags, Pad){};
+             DictTexelOffset, PageSlot, Visibility, Flags, ClusterTexelOffset, Pad){};
 LUISA_STRUCT(luciora::shaders::TitanVisBufferParams,
              Projection, Rotation, Camera, ExtendedColor, Fraction, UseRgss,
              PixelSize, Cutoff, Pad){};

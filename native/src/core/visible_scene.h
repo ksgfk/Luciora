@@ -35,6 +35,17 @@ struct VisibleLayer {
     uint32_t Order;
 };
 
+inline constexpr uint32_t kDirtySectionRemoved = 1u << 0u;
+inline constexpr uint32_t kDirtySectionUpdated = 1u << 1u;
+
+struct DirtySectionBox {
+    int32_t Origin[3]{};
+    uint32_t Flags{};
+
+    friend bool operator==(const DirtySectionBox&, const DirtySectionBox&) = default;
+};
+static_assert(sizeof(DirtySectionBox) == 16);
+
 // Terrain and rigid geometry share the same camera at each additional depth target.
 luciora_world_view_desc DepthView(luciora_world_view_desc view, uint32_t quarterTurns) noexcept;
 
@@ -60,8 +71,18 @@ public:
                std::span<const luciora_terrain_section_desc> updates, std::span<const uint32_t> visible,
                const TerrainResourceValidator* resources = nullptr);
     std::span<const VisibleLayer> Layers() const noexcept;
+    [[nodiscard]] bool EpochChanged() const noexcept;
+    [[nodiscard]] std::span<const DirtySectionBox> DirtySections() const noexcept;
     void CollectResident(const luciora_world_view_desc& view, luciora_terrain_layer layer,
                          std::pmr::vector<VisibleLayer>& output) const;
+    void CollectResidentOrtho(const luciora_world_view_desc& orthoView, uint32_t bucketMask,
+                              luciora_terrain_layer layer, std::pmr::vector<VisibleLayer>& output) const;
+    void CollectResidentAabb(const int32_t (&minBlock)[3], const int32_t (&maxBlock)[3],
+                             uint32_t bucketMask, luciora_terrain_layer layer,
+                             std::pmr::vector<VisibleLayer>& output) const;
+    bool VisitResidentLayerHeaps(
+        void* userData,
+        bool (*visitor)(void* userData, const luciora_terrain_layer_desc& layer) noexcept) const noexcept;
     static uint32_t Mask(const luciora_terrain_section_desc& section, const luciora_world_view_desc& view) noexcept;
     static size_t Emit(const VisibleLayer& item, uint32_t firstInstance, std::span<TerrainArgument, LUCIORA_BUCKET_COUNT> output) noexcept;
     static float Visibility(int64_t start, int64_t now, int64_t duration) noexcept;
@@ -70,12 +91,14 @@ public:
 private:
     uint64_t _epoch{};
     uint64_t _visit{};
+    bool _epochChanged{};
     struct Resident {
         luciora_terrain_section_desc Desc;
         uint32_t Orders[LUCIORA_LAYER_COUNT];
     };
     std::vector<Resident> _sections;
     std::vector<VisibleLayer> _visible;
+    std::vector<DirtySectionBox> _dirtySections;
     std::vector<uint64_t> _removeStamp;
     std::vector<uint64_t> _upsertStamp;
     std::vector<uint64_t> _visibleStamp;

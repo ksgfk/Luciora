@@ -182,6 +182,8 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
     }
 
     // All inputs are validated; commit atomically without risking partial state.
+    _epochChanged = !sameEpoch;
+    _dirtySections.clear();
     if (!sameEpoch) {
         _epoch = epoch;
         _sections.clear();
@@ -190,14 +192,43 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
         _sections.resize(maxId + 1u);
     }
     for (const auto id : removed) {
-        _sections[id].Desc.layer_count = 0;
+        auto& resident = _sections[id];
+        if (sameEpoch && resident.Desc.layer_count) {
+            _dirtySections.push_back({{resident.Desc.origin[0], resident.Desc.origin[1], resident.Desc.origin[2]}, kDirtySectionRemoved});
+        }
+        resident.Desc.layer_count = 0;
     }
     for (const auto& section : updates) {
         auto& resident = _sections[section.section_id];
+        if (sameEpoch) {
+            if (resident.Desc.layer_count) {
+                _dirtySections.push_back({{resident.Desc.origin[0], resident.Desc.origin[1], resident.Desc.origin[2]}, kDirtySectionRemoved});
+            }
+            _dirtySections.push_back({{section.origin[0], section.origin[1], section.origin[2]}, kDirtySectionUpdated});
+        }
         for (uint32_t i = 0; i < section.layer_count; ++i) {
             resident.Orders[i] = PhysicalOrder(section.layers[i]);
         }
         resident.Desc = section;
+    }
+    if (sameEpoch && _dirtySections.size() > 1u) {
+        std::sort(_dirtySections.begin(), _dirtySections.end(), [](const DirtySectionBox& a, const DirtySectionBox& b) noexcept {
+            for (unsigned axis = 0u; axis < 3u; ++axis) {
+                if (a.Origin[axis] != b.Origin[axis]) return a.Origin[axis] < b.Origin[axis];
+            }
+            return false;
+        });
+        size_t write = 0u;
+        for (size_t read = 1u; read < _dirtySections.size(); ++read) {
+            const auto& cur = _dirtySections[read];
+            auto& dst = _dirtySections[write];
+            if (dst.Origin[0] == cur.Origin[0] && dst.Origin[1] == cur.Origin[1] && dst.Origin[2] == cur.Origin[2]) {
+                dst.Flags |= cur.Flags;
+            } else {
+                _dirtySections[++write] = cur;
+            }
+        }
+        _dirtySections.resize(write + 1u);
     }
     _visible.clear();
     _visible.reserve(visible.size() * LUCIORA_LAYER_COUNT);
@@ -215,6 +246,10 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
 
 std::span<const VisibleLayer> VisibleScene::Layers() const noexcept { return _visible; }
 
+bool VisibleScene::EpochChanged() const noexcept { return _epochChanged; }
+
+std::span<const DirtySectionBox> VisibleScene::DirtySections() const noexcept { return _dirtySections; }
+
 void VisibleScene::CollectResident(const luciora_world_view_desc& view, luciora_terrain_layer layer,
                                    std::pmr::vector<VisibleLayer>& output) const {
     output.clear();
@@ -231,6 +266,67 @@ void VisibleScene::CollectResident(const luciora_world_view_desc& view, luciora_
             break;
         }
     }
+}
+
+void VisibleScene::CollectResidentOrtho(const luciora_world_view_desc& orthoView, uint32_t bucketMask,
+                                        luciora_terrain_layer layer, std::pmr::vector<VisibleLayer>& output) const {
+    output.clear();
+    const auto frustum = Frustum::From(orthoView);
+    const uint32_t clampedMask = bucketMask & 0x7Fu;
+    for (size_t id = 1; id < _sections.size(); ++id) {
+        const auto& resident = _sections[id];
+        if (!resident.Desc.layer_count || !frustum.Intersects(resident.Desc, orthoView)) continue;
+        for (uint32_t i = 0; i < resident.Desc.layer_count; ++i) {
+            const auto& desc = resident.Desc.layers[i];
+            if (desc.layer != layer) continue;
+            const uint32_t effectiveMask = (desc.layer != LUCIORA_TRANSLUCENT) ? clampedMask : 0x7Fu;
+            output.push_back({&resident.Desc, &desc, effectiveMask, resident.Orders[i]});
+            break;
+        }
+    }
+}
+
+void VisibleScene::CollectResidentAabb(const int32_t (&minBlock)[3], const int32_t (&maxBlock)[3],
+                                       uint32_t bucketMask, luciora_terrain_layer layer,
+                                       std::pmr::vector<VisibleLayer>& output) const {
+    output.clear();
+    if (minBlock[0] > maxBlock[0] || minBlock[1] > maxBlock[1] || minBlock[2] > maxBlock[2]) return;
+    const uint32_t clampedMask = bucketMask & 0x7Fu;
+    for (size_t id = 1; id < _sections.size(); ++id) {
+        const auto& resident = _sections[id];
+        if (!resident.Desc.layer_count) continue;
+        bool intersects = true;
+        for (unsigned axis = 0u; axis < 3u; ++axis) {
+            const double secMin = double(resident.Desc.origin[axis]) + double(resident.Desc.min_xyz[axis]);
+            const double secMax = double(resident.Desc.origin[axis]) + double(resident.Desc.max_xyz[axis]);
+            if (secMax < double(minBlock[axis]) || secMin > double(maxBlock[axis])) {
+                intersects = false;
+                break;
+            }
+        }
+        if (!intersects) continue;
+        for (uint32_t i = 0; i < resident.Desc.layer_count; ++i) {
+            const auto& desc = resident.Desc.layers[i];
+            if (desc.layer != layer) continue;
+            const uint32_t effectiveMask = (desc.layer != LUCIORA_TRANSLUCENT) ? clampedMask : 0x7Fu;
+            output.push_back({&resident.Desc, &desc, effectiveMask, resident.Orders[i]});
+            break;
+        }
+    }
+}
+
+bool VisibleScene::VisitResidentLayerHeaps(
+    void* userData,
+    bool (*visitor)(void* userData, const luciora_terrain_layer_desc& layer) noexcept) const noexcept {
+    if (!visitor) return true;
+    for (size_t id = 1; id < _sections.size(); ++id) {
+        const auto& resident = _sections[id];
+        if (!resident.Desc.layer_count) continue;
+        for (uint32_t i = 0; i < resident.Desc.layer_count; ++i) {
+            if (!visitor(userData, resident.Desc.layers[i])) return false;
+        }
+    }
+    return true;
 }
 
 size_t VisibleScene::Emit(const VisibleLayer& item, uint32_t firstInstance, std::span<TerrainArgument, LUCIORA_BUCKET_COUNT> output) noexcept {

@@ -32,6 +32,7 @@ DeviceCaps QueryDeviceCaps(const radray::gpu::Device& device) noexcept {
     caps.SamplerAnisotropy = device.GetCapability(radray::gpu::capabilities::SamplerAnisotropy);
     caps.NarrowQuadrilateralLines = device.GetCapability(radray::gpu::capabilities::NarrowQuadrilateralLines);
     caps.IndirectDraw = device.GetCapability(radray::gpu::capabilities::IndirectDraw);
+    caps.IndirectDrawCount = device.GetCapability(radray::gpu::capabilities::IndirectDrawCount);
     caps.IndirectFirstInstance = device.GetCapability(radray::gpu::capabilities::IndirectFirstInstance);
     caps.TimestampQueries = device.GetCapability(radray::gpu::capabilities::TimestampQueries);
     caps.DescriptorIndexing = device.GetCapability(radray::gpu::capabilities::DescriptorIndexing);

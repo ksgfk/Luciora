@@ -310,6 +310,8 @@ public:
         uint32_t ExtraWidth{};
         uint32_t ExtraHeight{};
         bool Ok{};
+        bool (*SetupHook)(void* userData, radray::RDGBuilder& graph, radray::FrameSlot& slot){};
+        void* HookData{};
     };
 
     RunParams* Active{};
@@ -319,6 +321,10 @@ public:
 
     void SetupGraph(radray::RDGBuilder& graph, radray::FrameSlot& slot) noexcept override {
         auto& params = *Active;
+        if (params.SetupHook) {
+            params.Ok = params.SetupHook(params.HookData, graph, slot);
+            return;
+        }
         params.Timestamps->Reset(graph);
         FrameTextureImports imports{graph, slot, _luisa->Caps()};
         params.Ok = params.Tape->Replay(
@@ -1055,6 +1061,233 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
     CHECK(runCutoutParity(*vanilla, LUCIORA_GPU_TERRAIN_LAYOUT_NATIVE_RAW, false, 30u));
     if (hasBindless) {
         CHECK(runCutoutParity(*titan, LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, true, 40u));
+
+        // ---------------------------------------------------------------------
+        // Suite 4: [P2-3] Bindless 360-degree resident page pre-registration + PackResidentClusters
+        // Page A holds the front visible section; Page B holds a behind-camera resident section
+        // (omitted from main visible list) with non-zero byte_offset, >64-quad multi-bucket layout,
+        // and skipped non-empty bucket verification.
+        // ---------------------------------------------------------------------
+        {
+            luciora_gpu_buffer rearHeapBuf{};
+            rearHeapBuf.Owner = h->FakeOwner;
+            rearHeapBuf.Live = true;
+            rearHeapBuf.Usage = LUCIORA_GPU_BUFFER_TEXEL | LUCIORA_GPU_BUFFER_COPY_DST;
+            rearHeapBuf.Size = 65536u;
+            rearHeapBuf.Gpu = radray::GpuBuffer::Create(
+                                  h->DeviceCtx->GetDevice(),
+                                  {.Size = rearHeapBuf.Size,
+                                   .Usage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopyDestination})
+                                  .Release();
+            CHECK(rearHeapBuf.Gpu);
+
+            luciora_gpu_buffer unregHeapBuf{};
+            unregHeapBuf.Owner = h->FakeOwner;
+            unregHeapBuf.Live = true;
+            unregHeapBuf.Usage = LUCIORA_GPU_BUFFER_TEXEL | LUCIORA_GPU_BUFFER_COPY_DST;
+            unregHeapBuf.Size = 65536u;
+            unregHeapBuf.Gpu = radray::GpuBuffer::Create(
+                                   h->DeviceCtx->GetDevice(),
+                                   {.Size = unregHeapBuf.Size,
+                                    .Usage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopyDestination})
+                                   .Release();
+            CHECK(unregHeapBuf.Gpu);
+
+            // Page A: 1 front quad at z = -2.
+            std::vector<uint8_t> pageA;
+            luciora_terrain_section_desc frontSec{};
+            const QuadSpec frontQuad = MakeFrontQuad(2.0f, 0.0f, 0.0f, 16.0f, 16.0f);
+            CHECK(AppendSectionToHeap(pageA, 1u, {0, 0, -2}, LUCIORA_SOLID,
+                                      LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, false,
+                                      {&frontQuad, 1u}, 1u, frontSec));
+
+            // Page B: 64-byte leading padding (non-zero byte_offset) + 65 +Y quads (bucket 2) + 1 sloped quad (bucket 6).
+            std::vector<uint8_t> pageB(64u, 0u);
+            std::vector<QuadSpec> rearQuads;
+            rearQuads.reserve(66u);
+            for (uint32_t i = 0u; i < 65u; ++i) {
+                const float ox = float(i % 8u);
+                const float oz = 4.0f + float(i / 8u);
+                QuadSpec q{};
+                // +Y axial quad (facing +Y, CW winding check matches FaceBuckets bucket 2).
+                q.Pos[0] = {ox + 0.0625f, 1.0f, oz + 0.0625f};
+                q.Pos[1] = {ox + 0.0625f, 1.0f, oz + 0.9375f};
+                q.Pos[2] = {ox + 0.9375f, 1.0f, oz + 0.9375f};
+                q.Pos[3] = {ox + 0.9375f, 1.0f, oz + 0.0625f};
+                q.Uv[0] = {0.0f, 0.0f};
+                q.Uv[1] = {0.0f, 1.0f};
+                q.Uv[2] = {1.0f, 1.0f};
+                q.Uv[3] = {1.0f, 0.0f};
+                rearQuads.push_back(q);
+            }
+            {
+                QuadSpec sloped{};
+                sloped.Pos[0] = {0.0f, 0.0f, 4.0f};
+                sloped.Pos[1] = {1.0f, 0.5f, 4.0f};
+                sloped.Pos[2] = {1.0f, 1.0f, 5.0f};
+                sloped.Pos[3] = {0.0f, 0.5f, 5.0f};
+                sloped.Uv[0] = {0.0f, 0.0f};
+                sloped.Uv[1] = {1.0f, 0.0f};
+                sloped.Uv[2] = {1.0f, 1.0f};
+                sloped.Uv[3] = {0.0f, 1.0f};
+                rearQuads.push_back(sloped);
+            }
+            luciora_terrain_section_desc rearSec{};
+            CHECK(AppendSectionToHeap(pageB, 2u, {0, 0, 4}, LUCIORA_SOLID,
+                                      LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, false,
+                                      rearQuads, 2u, rearSec));
+            CHECK(rearSec.layers[0].byte_offset == 64u);
+            CHECK(rearSec.layers[0].buckets[2].quad_count == 65u);
+            CHECK(rearSec.layers[0].buckets[6].quad_count == 1u);
+
+            // Build Scene TLV referencing both Page A (id=1) and Page B (id=2); only front section (1) is visible.
+            const luciora_world_view_desc view = MakeBaseView();
+            WorldFrameContext ctx{};
+            ctx.Block = &h->AtlasTex;
+            ctx.Lightmap = &h->LightTex;
+            ctx.MainDepth = &h->DepthTex;
+            ctx.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+            ctx.Takeover = LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT;
+            ctx.AtlasSamplerFormat = 28u;
+            ctx.AtlasSampling = {0u, kAtlasMips, 1000.0f, 4u};
+
+            std::vector<radray::byte> corePayload;
+            AppendPod(corePayload, view);
+            Pad8(corePayload);
+            AppendPod(corePayload, ctx);
+
+            struct ResEntry {
+                uint64_t Id;
+                luciora_gpu_buffer* Buf;
+            };
+            std::vector<radray::byte> resPayload;
+            AppendPod(resPayload, ResEntry{1u, &h->HeapBuf});
+            AppendPod(resPayload, ResEntry{2u, &rearHeapBuf});
+            AppendPod(resPayload, ResEntry{3u, &unregHeapBuf});
+
+            const luciora_terrain_section_desc updates[]{frontSec, rearSec};
+            const uint32_t visible[]{1u};
+            std::vector<radray::byte> deltaPayload;
+            const uint32_t updatedBytes = static_cast<uint32_t>(sizeof(updates));
+            const uint32_t visibleBytes = static_cast<uint32_t>(sizeof(visible));
+            const uint32_t zero = 0u;
+            AppendPod(deltaPayload, updatedBytes);
+            AppendPod(deltaPayload, visibleBytes);
+            AppendPod(deltaPayload, zero);
+            AppendPod(deltaPayload, zero);
+            AppendBytes(deltaPayload, updates, updatedBytes);
+            AppendBytes(deltaPayload, visible, visibleBytes);
+
+            std::vector<radray::byte> sceneBody;
+            auto appendChunk = [&](uint32_t tag, const std::vector<radray::byte>& payload) {
+                struct ChunkHdr {
+                    uint32_t Tag, PayloadBytes;
+                } hdr{tag, static_cast<uint32_t>(payload.size())};
+                AppendPod(sceneBody, hdr);
+                sceneBody.insert(sceneBody.end(), payload.begin(), payload.end());
+                Pad8(sceneBody);
+            };
+            appendChunk(1u, corePayload);
+            appendChunk(2u, resPayload);
+            appendChunk(3u, deltaPayload);
+
+            struct SceneEnvelope {
+                uint32_t Op, TotalSize;
+                uint64_t Epoch;
+                uint32_t Options, ChunkCount;
+                int64_t Now, Fade;
+            } env{26u, static_cast<uint32_t>(sizeof(SceneEnvelope) + sceneBody.size()), 77u, 0u, 3u, 1000, 0};
+            std::vector<radray::byte> sceneBytes;
+            AppendPod(sceneBytes, env);
+            sceneBytes.insert(sceneBytes.end(), sceneBody.begin(), sceneBody.end());
+
+            struct HookState {
+                TestHarness* Harness{};
+                std::span<const radray::byte> SceneBytes;
+                std::span<const uint8_t> PageB;
+                luciora_terrain_section_desc FrontSec{};
+                luciora_terrain_section_desc RearSec{};
+                luciora_gpu_buffer* UnregBuf{};
+            } hook{h.get(), sceneBytes, pageB, frontSec, rearSec, &unregHeapBuf};
+
+            TestFramePipeline::RunParams params{};
+            params.HookData = &hook;
+            params.SetupHook = +[](void* ud, radray::RDGBuilder& graph, radray::FrameSlot& slot) -> bool {
+                auto* st = static_cast<HookState*>(ud);
+                auto& memory = slot.GetMemoryResource();
+                VisibleScene localScene;
+                WorldRenderer world;
+                if (!world.Capture(memory, st->SceneBytes, localScene, st->Harness->FakeOwner, st->Harness->Pipeline->Luisa())) {
+                    return false;
+                }
+                // UploadBindless must pre-register Page B from the 360-degree resident scene even though only Page A is visible.
+                if (!world.UploadBindless(graph)) return false;
+                if (world.TerrainPageCount() != 2u) {
+                    std::fprintf(stderr, "world_depth_test: expected 2 pre-registered bindless pages, got %u\n", world.TerrainPageCount());
+                    return false;
+                }
+
+                // Collect behind-camera section skipping non-empty bucket 2 (only bucket 6 enabled).
+                std::pmr::vector<VisibleLayer> rearLayers(&memory);
+                const int32_t bMin[]{-1, -1, 3};
+                const int32_t bMax[]{10, 4, 14};
+                world.RawScene()->CollectResidentAabb(bMin, bMax, 1u << 6u, LUCIORA_SOLID, rearLayers);
+                if (rearLayers.size() != 1u || rearLayers[0].Section->section_id != 2u) return false;
+
+                std::span<shaders::TitanClusterInstanceData> outClusters;
+                if (!world.PackResidentClusters(memory, rearLayers, false, outClusters)) return false;
+                if (outClusters.size() != 1u) return false;
+                if (outClusters[0].PageSlot >= world.TerrainPageCount()) return false;
+
+                // Confirm front Page A and behind-camera Page B got distinct pre-registered slots.
+                std::span<shaders::TitanClusterInstanceData> frontClusters;
+                VisibleLayer frontLayer{&st->FrontSec, &st->FrontSec.layers[0], 0x7Fu, 0u};
+                if (!world.PackResidentClusters(memory, {&frontLayer, 1u}, false, frontClusters)) return false;
+                if (frontClusters.size() != 1u || frontClusters[0].PageSlot == outClusters[0].PageSlot) return false;
+
+                // Read the real 16B ClusterTable word directly from Page B using ClusterTexelOffset.
+                const uint64_t bytePos = uint64_t(outClusters[0].ClusterTexelOffset) * 16u;
+                if (bytePos + 16u > st->PageB.size()) return false;
+                uint32_t word[4]{};
+                std::memcpy(word, st->PageB.data() + bytePos, sizeof(word));
+                const uint32_t expectedMeta = (65u & 0xFFFFFu) | (0u << 20u) | (6u << 26u);
+                if (word[3] != expectedMeta) {
+                    std::fprintf(stderr, "world_depth_test: unexpected ClusterTable meta 0x%08x != 0x%08x\n", word[3], expectedMeta);
+                    return false;
+                }
+
+                // 0-cluster early exit when only empty bucket 0 is selected.
+                world.RawScene()->CollectResidentAabb(bMin, bMax, 1u << 0u, LUCIORA_SOLID, rearLayers);
+                if (rearLayers.size() != 1u) return false;
+                if (!world.PackResidentClusters(memory, rearLayers, false, outClusters) || !outClusters.empty()) {
+                    return false;
+                }
+
+                // Verify unregistered known resource (id=3) is rejected by _bindlessUploaded guard after UploadBindless.
+                auto unregSec = st->RearSec;
+                unregSec.layers[0].heap_resource_id = 3u;
+                VisibleLayer unregLayer{&unregSec, &unregSec.layers[0], 0x7Fu, 0u};
+                if (world.PackResidentClusters(memory, {&unregLayer, 1u}, false, outClusters) || !outClusters.empty()) {
+                    return false;
+                }
+
+                // Verify unknown resource (id=999) is also rejected atomically.
+                auto badSec = st->RearSec;
+                badSec.layers[0].heap_resource_id = 999u;
+                VisibleLayer badLayer{&badSec, &badSec.layers[0], 0x7Fu, 0u};
+                if (world.PackResidentClusters(memory, {&badLayer, 1u}, false, outClusters) || !outClusters.empty()) {
+                    return false;
+                }
+                return true;
+            };
+
+            h->Scheduler->BeginFrame();
+            h->Pipeline->Active = &params;
+            const auto run = h->Scheduler->RunFrame();
+            h->Scheduler->WaitIdle();
+            h->Pipeline->Active = nullptr;
+            CHECK(run != radray::FrameRunResult::DeviceLost && params.Ok);
+        }
     }
 
     std::printf("world_depth_test: %s PASSED (bindless=%d)\n", backendName, hasBindless ? 1 : 0);

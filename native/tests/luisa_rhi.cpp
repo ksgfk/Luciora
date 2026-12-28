@@ -56,6 +56,13 @@ struct ComputeParams {
     uint32_t Bias;
 };
 
+struct TestParams {
+    uint32_t Width;
+    uint32_t Height;
+    uint32_t Slice;
+    uint32_t Mask;
+};
+
 }  // namespace
 }  // namespace luciora::test
 
@@ -63,6 +70,7 @@ LUISA_STRUCT(luciora::test::TestVertexIn, Position, VertexId){};
 LUISA_STRUCT(luciora::test::LayoutBlockA, Scale, Mode){};
 LUISA_STRUCT(luciora::test::LayoutBlockB, Tint, Flags, Pad){};
 LUISA_STRUCT(luciora::test::ComputeParams, Width, Height, Mode, Bias){};
+LUISA_STRUCT(luciora::test::TestParams, Width, Height, Slice, Mask){};
 
 namespace luciora::test {
 namespace {
@@ -888,6 +896,256 @@ bool TestVolume3DCompute() {
     return true;
 }
 
+bool TestVolume3DUintLutAndBitOps() {
+    using Sig = comp::LuisaComputeSignature<
+        TestParams,
+        comp::LuisaVolume3DTag<uint32_t>,
+        comp::LuisaImage2DTag<uint32_t>,
+        comp::LuisaRWImage2DTag<float>>;
+
+    lc::Kernel2D kernel = [](const lc::Var<TestParams>& params,
+                             lc::VolumeVar<uint32_t> lut3d,
+                             lc::ImageVar<uint32_t> maskImg,
+                             lc::ImageVar<float> outAo) {
+        using namespace luisa::compute;  // NOLINT(google-build-using-namespace)
+        set_block_size(8u, 8u, 1u);
+        $uint2 px = dispatch_id().xy();
+        $if((px.x < params.Width) & (px.y < params.Height)) {
+            $uint3 coord3 = make_uint3(px.x & 7u, px.y & 7u, params.Slice & 7u);
+            $uint lutBits = lut3d.read(coord3).x;
+            $uint texBits = maskImg.read(px).x;
+            $uint combined = (lutBits & params.Mask) | texBits;
+            $uint ones = popcount(combined);
+            $uint leadZeros = clz(combined | 1u);
+            $float ao = 1.f - cast<float>(ones) / 32.f;
+            $uint aoBits = as<uint32_t>(ao);
+            $uint mixedBits = aoBits ^ (leadZeros << 1u) ^ (combined & 1u);
+            $float mixedFloat = as<float>(mixedBits);
+            $float normLz = cast<float>(leadZeros) / 32.f;
+            outAo.write(px, make_float4(ao, normLz, mixedFloat, cast<float>(aoBits & 0xffu) / 255.f));
+        };
+    };
+
+    for (const auto& target : {MakeD3D12Target(), MakeVulkanTarget()}) {
+        comp::LuisaCompiledArtifact artifact{};
+        std::string err;
+        if (!Require(comp::CompileLuisaComputeKernel<Sig>(target, kernel, artifact, err),
+                     "compile Volume3D uint32 LUT + bit-ops compute kernel")) {
+            std::cerr << "Error (" << (target.D3D12 ? "D3D12" : "Vulkan") << "): " << err << '\n';
+            return false;
+        }
+        std::string layoutErr;
+        if (!Require(artifact.ValidateLayout(&layoutErr), "Volume3D uint32 LUT layout valid")) {
+            std::cerr << "Layout (" << (target.D3D12 ? "D3D12" : "Vulkan") << "): " << layoutErr << '\n';
+            return false;
+        }
+        if (!Require(artifact.Params.size() == 4u &&
+                         artifact.Params[0].Kind == comp::LuisaParamKind::Value &&
+                         artifact.Params[0].ByteSize == sizeof(TestParams) &&
+                         artifact.Params[1].Kind == comp::LuisaParamKind::Volume3D &&
+                         artifact.Params[1].Channel == comp::LuisaChannelKind::Uint &&
+                         artifact.Params[1].ShaderReads && !artifact.Params[1].ShaderWrites &&
+                         artifact.Params[2].Kind == comp::LuisaParamKind::Image2D &&
+                         artifact.Params[2].Channel == comp::LuisaChannelKind::Uint &&
+                         artifact.Params[2].ShaderReads && !artifact.Params[2].ShaderWrites &&
+                         artifact.Params[3].Kind == comp::LuisaParamKind::RWImage2D &&
+                         artifact.Params[3].Channel == comp::LuisaChannelKind::Float &&
+                         !artifact.Params[3].ShaderReads && artifact.Params[3].ShaderWrites &&
+                         artifact.Group0Bindings[artifact.Params[1].ReadBindingId].Role == comp::LuisaBindingRole::Texture3D &&
+                         artifact.Group0Bindings[artifact.Params[2].ReadBindingId].Role == comp::LuisaBindingRole::Texture2D &&
+                         artifact.Group0Bindings[artifact.Params[3].WriteBindingId].Role == comp::LuisaBindingRole::RWTexture2D,
+                     "Volume3D uint32 LUT param placement and binding roles")) {
+            return false;
+        }
+        if (!ValidateBytecode(artifact, target.D3D12 ? "test:tier2_volume3d_uint_lut.dxil"
+                                                     : "test:tier2_volume3d_uint_lut.spirv")) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool TestMipChainUintAndBufferAtomics() {
+    using Sig = comp::LuisaComputeSignature<
+        uint32_t,
+        comp::LuisaImage2DTag<uint32_t>,
+        comp::LuisaRWImage2DTag<uint32_t>,
+        comp::LuisaRWBufferTag<uint32_t>>;
+
+    lc::Kernel2D kernel = [](const lc::UInt& width,
+                             lc::ImageVar<uint32_t> srcMip,
+                             lc::ImageVar<uint32_t> dstMip,
+                             lc::BufferVar<uint32_t> stats) {
+        using namespace luisa::compute;  // NOLINT(google-build-using-namespace)
+        set_block_size(8u, 8u, 1u);
+        $uint2 px = dispatch_id().xy();
+        $uint2 srcBase = px * 2u;
+        $uint d00 = srcMip.read(srcBase).x;
+        $uint d10 = srcMip.read(srcBase + make_uint2(1u, 0u)).x;
+        $uint d01 = srcMip.read(srcBase + make_uint2(0u, 1u)).x;
+        $uint d11 = srcMip.read(srcBase + make_uint2(1u, 1u)).x;
+        $uint minD = min(min(d00, d10), min(d01, d11));
+        $uint maxD = max(max(d00, d10), max(d01, d11));
+        $uint reduced = minD ^ (maxD & 0xffu);
+        $if(px.x < width) {
+            dstMip.write(px, make_uint4(reduced, maxD, minD, 0u));
+        };
+
+        $uint prevAdd = stats.atomic(0u).fetch_add(1u);
+        $uint prevOr = stats.atomic(1u).fetch_or(1u << (px.x & 31u));
+        $uint prevMax = stats.atomic(2u).fetch_max(maxD);
+        $uint prevMin = stats.atomic(3u).fetch_min(minD);
+        $uint prevCas = stats.atomic(4u).compare_exchange(0u, prevAdd + 1u);
+        $if((prevOr == 0u) & (prevMax == 0u) & (prevMin == 0xffffffffu) & (prevCas == 0u)) {
+            dstMip.write(px, make_uint4(reduced | 1u, maxD, minD, 1u));
+        };
+    };
+
+    for (const auto& target : {MakeD3D12Target(), MakeVulkanTarget()}) {
+        comp::LuisaCompiledArtifact artifact{};
+        std::string err;
+        if (!Require(comp::CompileLuisaComputeKernel<Sig>(target, kernel, artifact, err),
+                     "compile R32_UINT mip chain + buffer atomics compute kernel")) {
+            std::cerr << "Error (" << (target.D3D12 ? "D3D12" : "Vulkan") << "): " << err << '\n';
+            return false;
+        }
+        std::string layoutErr;
+        if (!Require(artifact.ValidateLayout(&layoutErr), "R32_UINT mip chain + atomics layout valid")) {
+            std::cerr << "Layout (" << (target.D3D12 ? "D3D12" : "Vulkan") << "): " << layoutErr << '\n';
+            return false;
+        }
+        if (!Require(artifact.Params.size() == 4u &&
+                         artifact.Params[0].Kind == comp::LuisaParamKind::Value &&
+                         artifact.Params[0].ByteSize == sizeof(uint32_t) &&
+                         artifact.Params[1].Kind == comp::LuisaParamKind::Image2D &&
+                         artifact.Params[1].Channel == comp::LuisaChannelKind::Uint &&
+                         artifact.Params[1].ShaderReads && !artifact.Params[1].ShaderWrites &&
+                         artifact.Params[2].Kind == comp::LuisaParamKind::RWImage2D &&
+                         artifact.Params[2].Channel == comp::LuisaChannelKind::Uint &&
+                         !artifact.Params[2].ShaderReads && artifact.Params[2].ShaderWrites &&
+                         artifact.Params[3].Kind == comp::LuisaParamKind::RWBuffer &&
+                         artifact.Params[3].ShaderWrites &&
+                         artifact.Group0Bindings[artifact.Params[1].ReadBindingId].Role == comp::LuisaBindingRole::Texture2D &&
+                         artifact.Group0Bindings[artifact.Params[2].WriteBindingId].Role == comp::LuisaBindingRole::RWTexture2D,
+                     "R32_UINT mip chain subresource read/write separation and buffer atomic placement")) {
+            return false;
+        }
+        if (!ValidateBytecode(artifact, target.D3D12 ? "test:tier2_mip_atomics.dxil"
+                                                     : "test:tier2_mip_atomics.spirv")) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool TestWaveStreamCompactionAndSharedFallback() {
+    using Sig = comp::LuisaComputeSignature<
+        uint32_t,
+        comp::LuisaBufferTag<uint32_t>,
+        comp::LuisaRWBufferTag<uint32_t>,
+        comp::LuisaRWBufferTag<uint32_t>>;
+
+    auto makeNoWaveTarget = [](comp::LuisaTargetConfig cfg) noexcept {
+        cfg.WaveOps = false;
+        cfg.SubgroupBasic = false;
+        cfg.SubgroupVote = false;
+        cfg.SubgroupArithmetic = false;
+        cfg.SubgroupBallot = false;
+        cfg.SubgroupShuffle = false;
+        return cfg;
+    };
+
+    auto compileVariant = [](const comp::LuisaTargetConfig& target, bool expectWave, const char* id) -> bool {
+        const bool useWave = target.WaveOps && target.SubgroupBallot && target.SubgroupArithmetic;
+        if (!Require(useWave == expectWave, "wave compaction branch matches target capabilities")) {
+            return false;
+        }
+        lc::Kernel1D kernel = [useWave](const lc::UInt& count,
+                                        lc::BufferVar<uint32_t> visibilityFlags,
+                                        lc::BufferVar<uint32_t> compactedOut,
+                                        lc::BufferVar<uint32_t> globalCounter) {
+            using namespace luisa::compute;  // NOLINT(google-build-using-namespace)
+            set_block_size(64u);
+            $uint tid = thread_id().x;
+            $uint gid = dispatch_id().x;
+            $bool alive = (gid < count) & (visibilityFlags.read(gid) != 0u);
+
+            if (useWave) {
+                $uint activeCount = warp_active_count_bits(alive);
+                $uint laneOffset = warp_prefix_count_bits(alive);
+                $uint waveBase = 0u;
+                $if(activeCount > 0u) {
+                    $if(warp_is_first_active_lane()) {
+                        waveBase = globalCounter.atomic(0u).fetch_add(activeCount);
+                    };
+                    waveBase = warp_read_first_active_lane(waveBase);
+                    $if(alive) {
+                        compactedOut.write(waveBase + laneOffset, gid);
+                    };
+                };
+            } else {
+                Shared<uint32_t> groupCount{1u};
+                Shared<uint32_t> groupBase{1u};
+                $if(tid == 0u) {
+                    groupCount[0u] = 0u;
+                    groupBase[0u] = 0u;
+                };
+                sync_block();
+                $uint localOffset = 0u;
+                $if(alive) {
+                    localOffset = groupCount.atomic(0u).fetch_add(1u);
+                };
+                sync_block();
+                $if(tid == 0u) {
+                    $uint total = groupCount[0u];
+                    $if(total > 0u) {
+                        groupBase[0u] = globalCounter.atomic(0u).fetch_add(total);
+                    };
+                };
+                sync_block();
+                $if(alive) {
+                    compactedOut.write(groupBase[0u] + localOffset, gid);
+                };
+            }
+        };
+
+        comp::LuisaCompiledArtifact artifact{};
+        std::string err;
+        if (!Require(comp::CompileLuisaComputeKernel<Sig>(target, kernel, artifact, err),
+                     "compile stream compaction compute kernel")) {
+            std::cerr << "Error (" << id << "): " << err << '\n';
+            return false;
+        }
+        std::string layoutErr;
+        if (!Require(artifact.ValidateLayout(&layoutErr), "stream compaction layout valid")) {
+            std::cerr << "Layout (" << id << "): " << layoutErr << '\n';
+            return false;
+        }
+        if (!Require(artifact.Params.size() == 4u &&
+                         artifact.Params[1].Kind == comp::LuisaParamKind::Buffer &&
+                         artifact.Params[1].ShaderReads && !artifact.Params[1].ShaderWrites &&
+                         artifact.Params[2].Kind == comp::LuisaParamKind::RWBuffer &&
+                         !artifact.Params[2].ShaderReads && artifact.Params[2].ShaderWrites &&
+                         artifact.Params[3].Kind == comp::LuisaParamKind::RWBuffer &&
+                         artifact.Params[3].ShaderWrites,
+                     "stream compaction buffer read/write placement")) {
+            return false;
+        }
+        return ValidateBytecode(artifact, id);
+    };
+
+    const auto dxWave = MakeD3D12Target();
+    const auto vkWave = MakeVulkanTarget();
+    const auto dxFallback = makeNoWaveTarget(dxWave);
+    const auto vkFallback = makeNoWaveTarget(vkWave);
+
+    if (!compileVariant(dxWave, true, "test:tier2_compact_wave.dxil")) return false;
+    if (!compileVariant(vkWave, true, "test:tier2_compact_wave.spirv")) return false;
+    if (!compileVariant(dxFallback, false, "test:tier2_compact_shared.dxil")) return false;
+    if (!compileVariant(vkFallback, false, "test:tier2_compact_shared.spirv")) return false;
+    return true;
+}
+
 }  // namespace
 
 int RunLuisaRhiTests() {
@@ -897,6 +1155,9 @@ int RunLuisaRhiTests() {
     if (!TestAllBuiltinShaders()) return 1;
     if (!TestBindlessComputeBufferAndTex2D()) return 1;
     if (!TestVolume3DCompute()) return 1;
+    if (!TestVolume3DUintLutAndBitOps()) return 1;
+    if (!TestMipChainUintAndBufferAtomics()) return 1;
+    if (!TestWaveStreamCompactionAndSharedFallback()) return 1;
     if (!TestRasterInterfaceAndExplicitReadView()) return 1;
     if (!TestTerrainFilterVariantsAndNoAnisoFallback()) return 1;
     if (!TestGlobalAndTrailerLayout()) return 1;

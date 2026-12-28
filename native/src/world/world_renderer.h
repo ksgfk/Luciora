@@ -164,10 +164,15 @@ public:
     const luciora_environment_desc& Environment() const noexcept;
     bool HasEnvironment() const noexcept;
     std::span<const VisibleLayer> Layers() const noexcept;
+    [[nodiscard]] const VisibleScene* RawScene() const noexcept;
     uint32_t DepthViews() const noexcept;
     bool Ordered() const noexcept;
     bool Complete() const noexcept;
     [[nodiscard]] bool HasResident360() const noexcept;
+    bool PackResidentClusters(std::pmr::memory_resource& memory,
+                              std::span<const VisibleLayer> sourceLayers,
+                              bool extendedColor,
+                              std::span<shaders::TitanClusterInstanceData>& outClusters);
     void RequireQuads(uint32_t count) noexcept;
     radray::RDGBufferHandle Indices() const noexcept;
     radray::RDGTextureHandle DepthTarget(radray::RDGBuilder& graph, uint32_t view, uint32_t width, uint32_t height);
