@@ -283,12 +283,8 @@ bool TitanCull::CullMainFrustum(
         params.PrevHiZMipCount = _historyMipLevels;
     }
 
-    const auto pagesSpan = scene.TerrainPageHandles();
-    const LuisaBindlessInput pagesInput{
-        .SlotTable = scene.BindlessSlotTable(),
-        .BufferMetadata = scene.BindlessBufferMeta(),
-        .SlotCount = scene.TerrainPageCount(),
-        .Buffers = pagesSpan};
+    const auto pagesInput = scene.TerrainBindlessInput();
+    const uint64_t candidateBytes = uint64_t{totalCandidates} * sizeof(shaders::TitanClusterInstanceData);
 
     if (!AddLuisaComputePass(
             graph.Graph,
@@ -297,7 +293,7 @@ bool TitanCull::CullMainFrustum(
                 _cullP1Program,
                 params,
                 pagesInput,
-                LuisaBufferInput{.Buffer = candidateClusters},
+                LuisaBufferInput{.Buffer = candidateClusters, .Offset = 0u, .Size = candidateBytes},
                 LuisaTextureInput{.Texture = prevHiZHandle, .View = prevHiZView},
                 LuisaBufferInput{.Buffer = outClusters},
                 LuisaBufferInput{.Buffer = outIndirect},
@@ -394,12 +390,8 @@ bool TitanCull::CullPhase2(
     params.HiZMipCount = mipLevels;
     params.Flags = cullFlags;
 
-    const auto pagesSpan = scene.TerrainPageHandles();
-    const LuisaBindlessInput pagesInput{
-        .SlotTable = scene.BindlessSlotTable(),
-        .BufferMetadata = scene.BindlessBufferMeta(),
-        .SlotCount = scene.TerrainPageCount(),
-        .Buffers = pagesSpan};
+    const auto pagesInput = scene.TerrainBindlessInput();
+    const uint64_t candidateBytes = uint64_t{totalCandidates} * sizeof(shaders::TitanClusterInstanceData);
 
     if (!AddLuisaComputePass(
             graph.Graph,
@@ -408,7 +400,7 @@ bool TitanCull::CullPhase2(
                 _cullP2Program,
                 params,
                 pagesInput,
-                LuisaBufferInput{.Buffer = candidateClusters},
+                LuisaBufferInput{.Buffer = candidateClusters, .Offset = 0u, .Size = candidateBytes},
                 LuisaTextureInput{.Texture = earlyHiZ, .View = earlyHiZView},
                 LuisaBufferInput{.Buffer = phase1.IndirectCounts},
                 LuisaBufferInput{.Buffer = phase1.Phase2Queue},

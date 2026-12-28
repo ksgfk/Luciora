@@ -922,6 +922,164 @@ int luciora::TestVisibleScene() {
                          {quantize(3.0f), quantize(2.0f), quantize(1.0f)},
                          65u, 1u, 6u));
     }
+
+    // Verify VisibleScene::CollectResidentRects2D single-pass multi-rect query equivalence with CollectResidentAabb.
+    {
+        VisibleScene multi;
+        luciora_world_view_desc mv{};
+        mv.struct_size = sizeof(mv);
+        for (int i = 0; i < 16; i += 5) {
+            mv.projection[i] = mv.view_rotation[i] = mv.inv_view_rotation[i] = 1.0f;
+        }
+        auto makeLayer = [](luciora_terrain_layer layerKind, uint32_t heapId) {
+            luciora_terrain_layer_desc l{};
+            l.struct_size = sizeof(l);
+            l.layer = layerKind;
+            l.heap_resource_id = heapId;
+            l.face_count = 1u;
+            l.byte_size = 160u;
+            l.baked_texel_offset = 2u;
+            l.index_count = 6u;
+            l.buckets[6] = {0u, 1u};
+            if (layerKind == LUCIORA_TRANSLUCENT) {
+                l.index_resource_id = 100u;
+                l.index_byte_size = 12u;
+            }
+            return l;
+        };
+        auto makeSec = [&](uint32_t id, int32_t ox, int32_t oy, int32_t oz,
+                           float minX, float minY, float minZ, float maxX, float maxY, float maxZ,
+                           bool hasSolid, bool hasCutout, bool hasTranslucent) {
+            luciora_terrain_section_desc s{};
+            s.struct_size = sizeof(s);
+            s.section_id = id;
+            s.origin[0] = ox;
+            s.origin[1] = oy;
+            s.origin[2] = oz;
+            s.min_xyz[0] = minX;
+            s.min_xyz[1] = minY;
+            s.min_xyz[2] = minZ;
+            s.max_xyz[0] = maxX;
+            s.max_xyz[1] = maxY;
+            s.max_xyz[2] = maxZ;
+            if (hasSolid) s.layers[s.layer_count++] = makeLayer(LUCIORA_SOLID, 1u);
+            if (hasCutout) s.layers[s.layer_count++] = makeLayer(LUCIORA_CUTOUT, 2u);
+            if (hasTranslucent) s.layers[s.layer_count++] = makeLayer(LUCIORA_TRANSLUCENT, 3u);
+            return s;
+        };
+
+        std::vector<luciora_terrain_section_desc> secs;
+        // Grid of sections across negative and positive coordinates with mixed layers.
+        uint32_t nextId = 1u;
+        for (int32_t gz = -48; gz <= 48; gz += 16) {
+            for (int32_t gx = -48; gx <= 48; gx += 16) {
+                const bool s = ((nextId % 3u) != 0u);
+                const bool c = ((nextId % 2u) == 0u);
+                const bool t = (!s && !c) || ((nextId % 5u) == 0u);
+                secs.push_back(makeSec(nextId++, gx, 0, gz, 0.0f, 0.0f, 0.0f, 16.0f, 16.0f, 16.0f, s, c, t));
+            }
+        }
+        // Fractional gap section strictly inside (10.2, 10.8) in X to verify non-touching integer rects
+        // [0, 10] and [11, 20] are never falsely bridged across the (10, 11) gap.
+        secs.push_back(makeSec(nextId++, 10, 0, 0, 0.2f, 0.0f, 0.2f, 0.8f, 4.0f, 0.8f, true, true, false));
+        // Out-of-Y-range sections (below minY and above maxY).
+        secs.push_back(makeSec(nextId++, 0, -200, 0, 0.0f, 0.0f, 0.0f, 16.0f, 16.0f, 16.0f, true, true, false));
+        secs.push_back(makeSec(nextId++, 0, 200, 0, 0.0f, 0.0f, 0.0f, 16.0f, 16.0f, 16.0f, true, true, false));
+        // Translucent-only section at origin (must never appear in solid or cutout).
+        secs.push_back(makeSec(nextId++, 0, 0, 0, 0.0f, 0.0f, 0.0f, 8.0f, 8.0f, 8.0f, false, false, true));
+
+        CHECK(multi.Apply(1u, mv, {}, secs, {}));
+
+        std::pmr::unsynchronized_pool_resource scratchPool;
+        auto verifyAgainstAabb = [&](std::span<const BlockRect2D> rects, int32_t minY, int32_t maxY, uint32_t mask) -> bool {
+            std::pmr::vector<VisibleLayer> gotSolid(&scratchPool);
+            std::pmr::vector<VisibleLayer> gotCutout(&scratchPool);
+            // Pre-populate to ensure CollectResidentRects2D clears existing contents even on early exit.
+            gotSolid.push_back({nullptr, nullptr, 0u, 0u});
+            gotCutout.push_back({nullptr, nullptr, 0u, 0u});
+            multi.CollectResidentRects2D(rects, minY, maxY, mask, gotSolid, gotCutout, &scratchPool);
+
+            std::pmr::vector<VisibleLayer> expSolid(&scratchPool);
+            std::pmr::vector<VisibleLayer> expCutout(&scratchPool);
+            std::pmr::vector<VisibleLayer> tmp(&scratchPool);
+            auto dedup = [](std::pmr::vector<VisibleLayer>& v) {
+                std::sort(v.begin(), v.end(), [](const VisibleLayer& a, const VisibleLayer& b) noexcept {
+                    return a.Section->section_id < b.Section->section_id;
+                });
+                v.erase(std::unique(v.begin(), v.end(), [](const VisibleLayer& a, const VisibleLayer& b) noexcept {
+                            return a.Section->section_id == b.Section->section_id;
+                        }),
+                        v.end());
+            };
+            for (const auto& r : rects) {
+                const int32_t bMin[3]{r.MinX, minY, r.MinZ};
+                const int32_t bMax[3]{r.MaxX, maxY, r.MaxZ};
+                multi.CollectResidentAabb(bMin, bMax, mask, LUCIORA_SOLID, tmp);
+                expSolid.insert(expSolid.end(), tmp.begin(), tmp.end());
+                multi.CollectResidentAabb(bMin, bMax, mask, LUCIORA_CUTOUT, tmp);
+                expCutout.insert(expCutout.end(), tmp.begin(), tmp.end());
+            }
+            dedup(expSolid);
+            dedup(expCutout);
+
+            if (gotSolid.size() != expSolid.size() || gotCutout.size() != expCutout.size()) return false;
+            for (size_t i = 0u; i < gotSolid.size(); ++i) {
+                if (gotSolid[i].Section != expSolid[i].Section ||
+                    gotSolid[i].Layer != expSolid[i].Layer ||
+                    gotSolid[i].Mask != expSolid[i].Mask ||
+                    gotSolid[i].Order != expSolid[i].Order) {
+                    return false;
+                }
+                if (i > 0u && gotSolid[i - 1u].Section->section_id >= gotSolid[i].Section->section_id) return false;
+            }
+            for (size_t i = 0u; i < gotCutout.size(); ++i) {
+                if (gotCutout[i].Section != expCutout[i].Section ||
+                    gotCutout[i].Layer != expCutout[i].Layer ||
+                    gotCutout[i].Mask != expCutout[i].Mask ||
+                    gotCutout[i].Order != expCutout[i].Order) {
+                    return false;
+                }
+                if (i > 0u && gotCutout[i - 1u].Section->section_id >= gotCutout[i].Section->section_id) return false;
+            }
+            return true;
+        };
+
+        // 1. Empty rects and inverted Y / inverted rects.
+        CHECK(verifyAgainstAabb({}, -64, 64, 0x7Fu));
+        const BlockRect2D invalidRects[]{{10, 0, 5, 10}, {0, 20, 10, 15}};
+        CHECK(verifyAgainstAabb(invalidRects, -64, 64, 0x7Fu));
+        const BlockRect2D singleRect[]{{-32, -32, 32, 32}};
+        CHECK(verifyAgainstAabb(singleRect, 64, -64, 0x7Fu));
+
+        // 2. Single valid rect fast path + mask clamping.
+        CHECK(verifyAgainstAabb(singleRect, -32, 32, 0x155u));
+
+        // 3. Overlapping, duplicate, touching-edge, contained, negative, and invalid mixed rects.
+        const BlockRect2D complexRects[]{
+            {-40, -40, -10, -10},
+            {-40, -40, -10, -10},  // exact duplicate
+            {-10, -40, 12, -10},   // touches previous on X=-10 with identical Z span
+            {-35, -35, -20, -20},  // strictly contained
+            {20, 5, 10, 20},       // inverted X (ignored)
+            {0, 24, 16, 40},       // disjoint positive
+            {0, 40, 16, 56},       // touches previous on Z=40 with identical X span
+            {-48, 30, -32, 48},    // negative X, positive Z
+        };
+        CHECK(verifyAgainstAabb(complexRects, -16, 32, 0x7Fu));
+
+        // 4. Fractional gap test: [0, 10] and [11, 20] must NOT hit the section inside (10.2, 10.8).
+        const BlockRect2D gapRects[]{
+            {0, 0, 10, 10},
+            {11, 0, 20, 10},
+        };
+        CHECK(verifyAgainstAabb(gapRects, -16, 32, 0x7Fu));
+        std::pmr::vector<VisibleLayer> gapSolid(&scratchPool);
+        std::pmr::vector<VisibleLayer> gapCutout(&scratchPool);
+        multi.CollectResidentRects2D(gapRects, -16, 32, 0x7Fu, gapSolid, gapCutout, &scratchPool);
+        const uint32_t gapSecId = nextId - 4u;
+        for (const auto& l : gapSolid) CHECK(l.Section->section_id != gapSecId);
+        for (const auto& l : gapCutout) CHECK(l.Section->section_id != gapSecId);
+    }
     return 0;
 }
 

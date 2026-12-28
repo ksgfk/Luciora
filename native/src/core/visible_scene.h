@@ -49,6 +49,15 @@ struct DirtySectionBox {
 };
 static_assert(sizeof(DirtySectionBox) == 40);
 
+struct BlockRect2D {
+    int32_t MinX{};
+    int32_t MinZ{};
+    int32_t MaxX{};
+    int32_t MaxZ{};
+
+    friend bool operator==(const BlockRect2D&, const BlockRect2D&) = default;
+};
+
 // Terrain and rigid geometry share the same camera at each additional depth target.
 luciora_world_view_desc DepthView(luciora_world_view_desc view, uint32_t quarterTurns) noexcept;
 
@@ -85,6 +94,15 @@ public:
     void CollectResidentAabb(const int32_t (&minBlock)[3], const int32_t (&maxBlock)[3],
                              uint32_t bucketMask, luciora_terrain_layer layer,
                              std::pmr::vector<VisibleLayer>& output) const;
+    // Single-pass query over resident sections intersecting [minY, maxY] and any valid 2D rect in rects.
+    // Emits each matching section at most once per output vector in ascending section_id order.
+    void CollectResidentRects2D(std::span<const BlockRect2D> rects,
+                                int32_t minY,
+                                int32_t maxY,
+                                uint32_t bucketMask,
+                                std::pmr::vector<VisibleLayer>& outSolid,
+                                std::pmr::vector<VisibleLayer>& outCutout,
+                                std::pmr::memory_resource* scratch = nullptr) const;
     bool VisitResidentLayerHeaps(
         void* userData,
         bool (*visitor)(void* userData, const luciora_terrain_layer_desc& layer) noexcept) const noexcept;

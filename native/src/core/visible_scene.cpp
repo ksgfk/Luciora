@@ -335,6 +335,128 @@ void VisibleScene::CollectResidentAabb(const int32_t (&minBlock)[3], const int32
     }
 }
 
+void VisibleScene::CollectResidentRects2D(std::span<const BlockRect2D> rects,
+                                          int32_t minY,
+                                          int32_t maxY,
+                                          uint32_t bucketMask,
+                                          std::pmr::vector<VisibleLayer>& outSolid,
+                                          std::pmr::vector<VisibleLayer>& outCutout,
+                                          std::pmr::memory_resource* scratch) const {
+    outSolid.clear();
+    outCutout.clear();
+    if (rects.empty() || minY > maxY || _sections.size() <= 1u) return;
+
+    auto* tempMem = scratch ? scratch : outSolid.get_allocator().resource();
+    std::pmr::vector<BlockRect2D> validRects(tempMem);
+    validRects.reserve(rects.size());
+    for (const auto& r : rects) {
+        if (r.MinX <= r.MaxX && r.MinZ <= r.MaxZ) {
+            validRects.push_back(r);
+        }
+    }
+    if (validRects.empty()) return;
+
+    // Sort by (MinZ, MaxZ, MinX, MaxX) first to merge overlapping/touching horizontal strips
+    // with identical Z spans (exact interval union without introducing integer gaps).
+    if (validRects.size() > 1u) {
+        std::sort(validRects.begin(), validRects.end(), [](const BlockRect2D& a, const BlockRect2D& b) noexcept {
+            if (a.MinZ != b.MinZ) return a.MinZ < b.MinZ;
+            if (a.MaxZ != b.MaxZ) return a.MaxZ < b.MaxZ;
+            if (a.MinX != b.MinX) return a.MinX < b.MinX;
+            return a.MaxX < b.MaxX;
+        });
+        size_t write = 0u;
+        for (size_t read = 1u; read < validRects.size(); ++read) {
+            const auto& cur = validRects[read];
+            auto& dst = validRects[write];
+            if (cur.MinZ == dst.MinZ && cur.MaxZ == dst.MaxZ && cur.MinX <= dst.MaxX) {
+                dst.MaxX = std::max(dst.MaxX, cur.MaxX);
+            } else {
+                validRects[++write] = cur;
+            }
+        }
+        validRects.resize(write + 1u);
+
+        // Sort by (MinX, MaxX, MinZ, MaxZ) to merge overlapping/touching vertical strips with
+        // identical X spans and enable early break on r.MinX > secMaxX during scanning.
+        std::sort(validRects.begin(), validRects.end(), [](const BlockRect2D& a, const BlockRect2D& b) noexcept {
+            if (a.MinX != b.MinX) return a.MinX < b.MinX;
+            if (a.MaxX != b.MaxX) return a.MaxX < b.MaxX;
+            if (a.MinZ != b.MinZ) return a.MinZ < b.MinZ;
+            return a.MaxZ < b.MaxZ;
+        });
+        write = 0u;
+        for (size_t read = 1u; read < validRects.size(); ++read) {
+            const auto& cur = validRects[read];
+            auto& dst = validRects[write];
+            if (cur.MinX == dst.MinX && cur.MaxX == dst.MaxX && cur.MinZ <= dst.MaxZ) {
+                dst.MaxZ = std::max(dst.MaxZ, cur.MaxZ);
+            } else {
+                validRects[++write] = cur;
+            }
+        }
+        validRects.resize(write + 1u);
+    }
+
+    int32_t unionMinX = validRects[0].MinX;
+    int32_t unionMaxX = validRects[0].MaxX;
+    int32_t unionMinZ = validRects[0].MinZ;
+    int32_t unionMaxZ = validRects[0].MaxZ;
+    for (size_t i = 1u; i < validRects.size(); ++i) {
+        unionMinX = std::min(unionMinX, validRects[i].MinX);
+        unionMaxX = std::max(unionMaxX, validRects[i].MaxX);
+        unionMinZ = std::min(unionMinZ, validRects[i].MinZ);
+        unionMaxZ = std::max(unionMaxZ, validRects[i].MaxZ);
+    }
+
+    const double uMinX = double(unionMinX);
+    const double uMaxX = double(unionMaxX);
+    const double uMinY = double(minY);
+    const double uMaxY = double(maxY);
+    const double uMinZ = double(unionMinZ);
+    const double uMaxZ = double(unionMaxZ);
+    const bool singleRect = validRects.size() == 1u;
+    const uint32_t clampedMask = bucketMask & 0x7Fu;
+
+    for (size_t id = 1u; id < _sections.size(); ++id) {
+        const auto& resident = _sections[id];
+        if (!resident.Desc.layer_count) continue;
+
+        const double secMinX = double(resident.Desc.origin[0]) + double(resident.Desc.min_xyz[0]);
+        const double secMaxX = double(resident.Desc.origin[0]) + double(resident.Desc.max_xyz[0]);
+        if (secMaxX < uMinX || secMinX > uMaxX) continue;
+
+        const double secMinZ = double(resident.Desc.origin[2]) + double(resident.Desc.min_xyz[2]);
+        const double secMaxZ = double(resident.Desc.origin[2]) + double(resident.Desc.max_xyz[2]);
+        if (secMaxZ < uMinZ || secMinZ > uMaxZ) continue;
+
+        const double secMinY = double(resident.Desc.origin[1]) + double(resident.Desc.min_xyz[1]);
+        const double secMaxY = double(resident.Desc.origin[1]) + double(resident.Desc.max_xyz[1]);
+        if (secMaxY < uMinY || secMinY > uMaxY) continue;
+
+        bool hit = singleRect;
+        if (!hit) {
+            for (const auto& r : validRects) {
+                if (double(r.MinX) > secMaxX) break;
+                if (secMinX <= double(r.MaxX) && secMaxZ >= double(r.MinZ) && secMinZ <= double(r.MaxZ)) {
+                    hit = true;
+                    break;
+                }
+            }
+        }
+        if (!hit) continue;
+
+        for (uint32_t i = 0u; i < resident.Desc.layer_count; ++i) {
+            const auto& desc = resident.Desc.layers[i];
+            if (desc.layer == LUCIORA_SOLID) {
+                outSolid.push_back({&resident.Desc, &desc, clampedMask, resident.Orders[i]});
+            } else if (desc.layer == LUCIORA_CUTOUT) {
+                outCutout.push_back({&resident.Desc, &desc, clampedMask, resident.Orders[i]});
+            }
+        }
+    }
+}
+
 bool VisibleScene::VisitResidentLayerHeaps(
     void* userData,
     bool (*visitor)(void* userData, const luciora_terrain_layer_desc& layer) noexcept) const noexcept {

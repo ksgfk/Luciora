@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace luciora {
 
@@ -106,17 +107,38 @@ public:
     // only after SetupGraph succeeds.
     void CommitState() noexcept;
 
+    [[nodiscard]] uint64_t StaticClusterRebuildCount() const noexcept;
+    [[nodiscard]] bool WasStaticClusterCacheHitThisFrame() const noexcept;
+    [[nodiscard]] uint64_t StaticClusterCapacity() const noexcept;
+
 private:
+    struct TerrainPageKey {
+        const radray::GpuBuffer* Buffer{};
+        uint64_t Size{};
+
+        friend bool operator==(const TerrainPageKey&, const TerrainPageKey&) = default;
+    };
+
     struct PendingState {
         bool Valid{false};
         bool UploadedQuadIndices{false};
         bool HasStatic360{false};
+        bool StaticClustersValid{false};
+        bool StaticRebuilt{false};
+        bool StaticCacheHit{false};
+        bool StaticExtendedColor{false};
         uint64_t Epoch{0u};
         uint64_t DirtyGen{0u};
         int32_t AnchorBlock[3]{};
         int32_t QuantLightDir[3]{};
         uint32_t CascadeCount{0u};
         uint32_t NextFrameIndex{0u};
+        uint64_t StaticEpoch{0u};
+        uint64_t StaticDirtyGen{0u};
+        int32_t StaticMinBlock[3]{};
+        int32_t StaticMaxBlock[3]{};
+        uint32_t StaticSolidCount{0u};
+        uint32_t StaticTotalCount{0u};
     };
 
     bool EnsurePrograms(LuisaShaderRuntime& luisa);
@@ -127,6 +149,8 @@ private:
     radray::IntrusivePtr<radray::GpuBuffer> _pageMeta;
     radray::IntrusivePtr<radray::GpuBuffer> _physMeta;
     radray::IntrusivePtr<radray::GpuBuffer> _quadIndices64;
+    radray::IntrusivePtr<radray::GpuBuffer> _staticClusterBuffer;
+    uint64_t _staticClusterCapacity{0u};
     uint32_t _staticAtlasDim{0u};
     uint32_t _staticPagesPerAxis{0u};
     uint32_t _staticPhysPageCount{0u};
@@ -142,6 +166,19 @@ private:
     int32_t _cachedQuantLightDir[3]{};
     uint32_t _cachedCascadeCount{0u};
     uint32_t _frameIndex{0u};
+
+    bool _hasCachedStaticClusters{false};
+    bool _cachedStaticExtendedColor{false};
+    uint64_t _cachedStaticEpoch{0u};
+    uint64_t _cachedStaticDirtyGen{0u};
+    int32_t _cachedStaticMinBlock[3]{};
+    int32_t _cachedStaticMaxBlock[3]{};
+    uint32_t _cachedStaticSolidCount{0u};
+    uint32_t _cachedStaticTotalCount{0u};
+    std::vector<TerrainPageKey> _cachedStaticPages;
+    std::vector<TerrainPageKey> _pendingStaticPages;
+    uint64_t _staticClusterRebuildCount{0u};
+    bool _wasStaticClusterCacheHit{false};
     PendingState _pending{};
 
     LuisaComputeProgram<shaders::TitanVsmInvalidateSignature> _invalidateProgram;

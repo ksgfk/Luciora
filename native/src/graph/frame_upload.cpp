@@ -1,12 +1,48 @@
 #include "graph/frame_upload.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 #include <radray/logger.h>
 #include "graph/frame_plan.h"
 
 namespace luciora {
+bool EnsurePersistentDeviceBuffer(
+    radray::FrameSlot& slot,
+    radray::gpu::Device& device,
+    radray::IntrusivePtr<radray::GpuBuffer>& buffer,
+    uint64_t& capacity,
+    uint64_t requiredBytes,
+    radray::gpu::BufferUses usage,
+    std::string_view debugName,
+    uint64_t minBytes) {
+    if (requiredBytes == 0u) return true;
+    if (buffer && capacity >= requiredBytes) return true;
+    constexpr uint64_t kMaxPowerOfTwoBytes = uint64_t{1} << 62;
+    if (requiredBytes > kMaxPowerOfTwoBytes || minBytes > kMaxPowerOfTwoBytes) {
+        RADRAY_ERR_LOG("Persistent device buffer '{}' request overflow ({} bytes)", debugName, requiredBytes);
+        return false;
+    }
+    const uint64_t targetBytes = std::bit_ceil(std::max(std::max<uint64_t>(256u, minBytes), requiredBytes));
+    auto created = radray::GpuBuffer::Create(device, {.Size = targetBytes,
+                                                      .Usage = usage | radray::gpu::BufferUse::CopyDestination,
+                                                      .Memory = radray::GpuBufferMemory::DeviceLocal});
+    if (!created) {
+        RADRAY_ERR_LOG("Failed allocating persistent device buffer '{}' ({} bytes)", debugName, targetBytes);
+        return false;
+    }
+    if (buffer) {
+        slot.Emplace<radray::IntrusivePtr<radray::GpuBuffer>>(std::move(buffer));
+    }
+    buffer = created.Release();
+    if (!debugName.empty()) {
+        buffer->GetBuffer()->SetDebugName(debugName);
+    }
+    capacity = targetBytes;
+    return true;
+}
+
 radray::RDGBufferHandle FrameConstantBuffer(radray::RDGBuilder& graph, std::span<const radray::byte> bytes,
                                             radray::DynamicBufferResidency residency, uint64_t alignment) {
     const auto size = bytes.size() + (alignment - bytes.size() % alignment) % alignment;

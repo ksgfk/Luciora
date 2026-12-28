@@ -169,10 +169,13 @@ public:
     bool Ordered() const noexcept;
     bool Complete() const noexcept;
     [[nodiscard]] bool HasResident360() const noexcept;
-    bool PackResidentClusters(std::pmr::memory_resource& memory,
+    // Appends packed TITAN_CLUSTER_SOA clusters into outClusters without clearing prior entries.
+    // All internal temporaries use RAII containers on scratch; fails atomically without mutating outClusters.
+    bool PackResidentClusters(std::pmr::memory_resource& scratch,
                               std::span<const VisibleLayer> sourceLayers,
                               bool extendedColor,
-                              std::span<shaders::TitanClusterInstanceData>& outClusters);
+                              std::pmr::vector<shaders::TitanClusterInstanceData>& outClusters);
+    [[nodiscard]] bool IsSectionFullyVisible(const luciora_terrain_section_desc& section) const noexcept;
     void RequireQuads(uint32_t count) noexcept;
     radray::RDGBufferHandle Indices() const noexcept;
     radray::RDGTextureHandle DepthTarget(radray::RDGBuilder& graph, uint32_t view, uint32_t width, uint32_t height);
@@ -180,7 +183,7 @@ public:
     bool Capture(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, VisibleScene& scene, luciora_gpu_renderer* owner, LuisaShaderRuntime& luisa);
     bool Terrain(std::pmr::memory_resource& memory, const WorldDraw& mark, std::span<const radray::byte> bytes, luciora_gpu_renderer* owner, const RasterPassTargets& targets, radray::Rect area, ManagedTerrain*& result);
     bool ExtraDepthOnly(std::pmr::memory_resource& memory, uint32_t layer, const RasterPassTargets& targets, radray::Rect area, ManagedTerrain*& result);
-    bool SetupGraph(radray::RDGBuilder& graph, FrameTextureImports& imports, ManagedTerrain& terrain);
+    bool SetupGraph(radray::RDGBuilder& graph, FrameTextureImports& imports, ManagedTerrain& terrain, bool skipMainUpload = false);
     bool ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device& device, radray::IntrusivePtr<radray::GpuBuffer>& resident, uint64_t& uploaded);
     [[nodiscard]] bool BindlessEnabled() const noexcept;
     [[nodiscard]] bool RgssEnabled() const noexcept;
@@ -189,10 +192,12 @@ public:
     [[nodiscard]] radray::RDGBufferHandle BindlessSlotTable() const noexcept;
     [[nodiscard]] radray::RDGBufferHandle BindlessBufferMeta() const noexcept;
     [[nodiscard]] uint32_t TerrainPageCount() const noexcept;
+    [[nodiscard]] std::span<luciora_gpu_buffer* const> TerrainPageBuffers() const noexcept;
     [[nodiscard]] std::span<const radray::RDGBufferHandle> TerrainPageHandles() const noexcept;
+    [[nodiscard]] LuisaBindlessInput TerrainBindlessInput() const noexcept;
     [[nodiscard]] radray::gpu::ShaderParameterSet* PrepareBindlessHeap(
         radray::RDGPrepareContext& ctx,
-        radray::gpu::BindingGroupLayout* layout) noexcept;
+        radray::gpu::BindingGroupLayout* layout) const noexcept;
 
 private:
     friend class ManagedTerrain;
@@ -200,10 +205,15 @@ private:
         uint64_t Id;
         luciora_gpu_buffer* Buffer;
     };
+    struct BindlessHeapCacheEntry {
+        radray::gpu::BindingGroupLayout* Layout{};
+        radray::gpu::ShaderParameterSet* Set{};
+    };
     static bool ValidateResourceSlice(void* userData, luciora_resource_id id, uint64_t offset, uint64_t size, bool indexBuffer) noexcept;
     static bool ValidateResourceLive(void* userData, luciora_resource_id id, bool indexBuffer) noexcept;
     uint32_t ResourceIndex(uint64_t id) const noexcept;
     uint32_t RegisterTerrainPage(uint32_t resourceIndex) noexcept;
+    bool RegisterResident360Pages() noexcept;
     const VisibleScene* _scene{};
     std::span<uint32_t> _resourceSlots;
     std::span<const Resource> _resources;
@@ -213,9 +223,9 @@ private:
     uint32_t _terrainPageCount{};
     radray::RDGBufferHandle _bindlessSlotTable{};
     radray::RDGBufferHandle _bindlessBufferMeta{};
-    mutable radray::gpu::BindingGroupLayout* _bindlessHeapLayout{};
-    mutable radray::gpu::ShaderParameterSet* _bindlessHeapSet{};
-    bool _bindless{}, _bindlessUploaded{};
+    mutable std::array<BindlessHeapCacheEntry, 4> _bindlessHeapCache{};
+    mutable uint32_t _bindlessHeapCacheCount{};
+    bool _bindless{}, _bindlessUploaded{}, _residentPagesRegistered{};
     std::span<const VisibleLayer> _layers;
     luciora_world_view_desc _view{};
     luciora_environment_desc _environment{};
@@ -229,4 +239,12 @@ private:
     bool _ordered{}, _rgss{}, _wireframe{};
     uint32_t _drawn{}, _views{};
 };
+
+// Moves packed clusters into RDG upload passes chunked at <= 2 MiB so StagingBufferPool
+// never allocates exact-size oversized buffers and temporary scratch memory is freed during FillUploads.
+void UploadClusterBufferChunked(
+    radray::RDGBuilder& graph,
+    std::pmr::memory_resource& scratch,
+    radray::RDGBufferHandle dst,
+    std::pmr::vector<shaders::TitanClusterInstanceData>&& clusters);
 }  // namespace luciora

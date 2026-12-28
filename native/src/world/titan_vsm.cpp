@@ -270,6 +270,8 @@ void TitanVsm::Reset() noexcept {
     _pageMeta = {};
     _physMeta = {};
     _quadIndices64 = {};
+    _staticClusterBuffer = {};
+    _staticClusterCapacity = 0u;
     _staticAtlasDim = 0u;
     _staticPagesPerAxis = 0u;
     _staticPhysPageCount = 0u;
@@ -284,6 +286,18 @@ void TitanVsm::Reset() noexcept {
     std::fill(std::begin(_cachedQuantLightDir), std::end(_cachedQuantLightDir), 0);
     _cachedCascadeCount = 0u;
     _frameIndex = 0u;
+    _hasCachedStaticClusters = false;
+    _cachedStaticExtendedColor = false;
+    _cachedStaticEpoch = 0u;
+    _cachedStaticDirtyGen = 0u;
+    std::fill(std::begin(_cachedStaticMinBlock), std::end(_cachedStaticMinBlock), 0);
+    std::fill(std::begin(_cachedStaticMaxBlock), std::end(_cachedStaticMaxBlock), 0);
+    _cachedStaticSolidCount = 0u;
+    _cachedStaticTotalCount = 0u;
+    _cachedStaticPages.clear();
+    _pendingStaticPages.clear();
+    _staticClusterRebuildCount = 0u;
+    _wasStaticClusterCacheHit = false;
     _pending = {};
     _invalidateProgram = {};
     _markPagesProgram = {};
@@ -302,7 +316,10 @@ void TitanVsm::Reset() noexcept {
 
 void TitanVsm::InvalidateCache() noexcept {
     _hasState = false;
+    _hasCachedStaticClusters = false;
+    _wasStaticClusterCacheHit = false;
     _pending = {};
+    _pendingStaticPages.clear();
     _staticAtlasNeedsClear = true;
 }
 
@@ -320,7 +337,37 @@ void TitanVsm::CommitState() noexcept {
     if (_pending.UploadedQuadIndices) {
         _quadIndicesNeedUpload = false;
     }
+    _hasCachedStaticClusters = _pending.StaticClustersValid;
+    _wasStaticClusterCacheHit = _pending.StaticCacheHit;
+    if (_pending.StaticClustersValid) {
+        _cachedStaticEpoch = _pending.StaticEpoch;
+        _cachedStaticDirtyGen = _pending.StaticDirtyGen;
+        _cachedStaticExtendedColor = _pending.StaticExtendedColor;
+        std::copy_n(_pending.StaticMinBlock, 3u, _cachedStaticMinBlock);
+        std::copy_n(_pending.StaticMaxBlock, 3u, _cachedStaticMaxBlock);
+        _cachedStaticSolidCount = _pending.StaticSolidCount;
+        _cachedStaticTotalCount = _pending.StaticTotalCount;
+        if (_pending.StaticRebuilt) {
+            _cachedStaticPages.swap(_pendingStaticPages);
+            ++_staticClusterRebuildCount;
+        }
+    } else {
+        _cachedStaticPages.clear();
+    }
+    _pendingStaticPages.clear();
     _pending = {};
+}
+
+uint64_t TitanVsm::StaticClusterRebuildCount() const noexcept {
+    return _staticClusterRebuildCount;
+}
+
+bool TitanVsm::WasStaticClusterCacheHitThisFrame() const noexcept {
+    return _wasStaticClusterCacheHit;
+}
+
+uint64_t TitanVsm::StaticClusterCapacity() const noexcept {
+    return _staticClusterCapacity;
 }
 
 bool TitanVsm::EnsurePrograms(LuisaShaderRuntime& luisa) {
@@ -366,32 +413,27 @@ bool TitanVsm::EnsurePersistentResources(radray::gpu::Device& device, uint32_t m
                               ? (BufferUse::Resource | BufferUse::UnorderedAccess | BufferUse::CopyDestination | BufferUse::CopySource)
                               : (BufferUse::Resource | BufferUse::UnorderedAccess | BufferUse::CopyDestination);
 
-    auto atlas = radray::GpuTexture::Create(device, {
-                                                        .Dim = TextureDimension::Dim2D,
-                                                        .Width = desiredDim,
-                                                        .Height = desiredDim,
-                                                        .ArrayLayers = 1u,
-                                                        .MipLevels = 1u,
-                                                        .Format = TextureFormat::D32_FLOAT,
-                                                        .Usage = texUsage});
-    auto pageTable = radray::GpuBuffer::Create(device, {
-                                                           .Size = uint64_t{shaders::kTitanVsmMaxVirtualPages} * sizeof(uint32_t),
-                                                           .Usage = bufUsage,
-                                                           .Memory = radray::GpuBufferMemory::DeviceLocal});
-    auto pageMeta = radray::GpuBuffer::Create(device, {
-                                                          .Size = uint64_t{shaders::kTitanVsmMaxVirtualPages} * sizeof(shaders::TitanVsmUint4),
-                                                          .Usage = bufUsage,
-                                                          .Memory = radray::GpuBufferMemory::DeviceLocal});
-    auto physMeta = radray::GpuBuffer::Create(device, {
-                                                          .Size = uint64_t{shaders::kTitanVsmMaxVirtualPages} * sizeof(shaders::TitanVsmUint4),
-                                                          .Usage = bufUsage,
-                                                          .Memory = radray::GpuBufferMemory::DeviceLocal});
+    auto atlas = radray::GpuTexture::Create(device, {.Dim = TextureDimension::Dim2D,
+                                                     .Width = desiredDim,
+                                                     .Height = desiredDim,
+                                                     .ArrayLayers = 1u,
+                                                     .MipLevels = 1u,
+                                                     .Format = TextureFormat::D32_FLOAT,
+                                                     .Usage = texUsage});
+    auto pageTable = radray::GpuBuffer::Create(device, {.Size = uint64_t{shaders::kTitanVsmMaxVirtualPages} * sizeof(uint32_t),
+                                                        .Usage = bufUsage,
+                                                        .Memory = radray::GpuBufferMemory::DeviceLocal});
+    auto pageMeta = radray::GpuBuffer::Create(device, {.Size = uint64_t{shaders::kTitanVsmMaxVirtualPages} * sizeof(shaders::TitanVsmUint4),
+                                                       .Usage = bufUsage,
+                                                       .Memory = radray::GpuBufferMemory::DeviceLocal});
+    auto physMeta = radray::GpuBuffer::Create(device, {.Size = uint64_t{shaders::kTitanVsmMaxVirtualPages} * sizeof(shaders::TitanVsmUint4),
+                                                       .Usage = bufUsage,
+                                                       .Memory = radray::GpuBufferMemory::DeviceLocal});
     auto quadIndices = _quadIndices64
                            ? radray::IntrusivePtr<radray::GpuBuffer>{}
-                           : radray::GpuBuffer::Create(device, {
-                                                                   .Size = uint64_t{kFallbackIndexCount} * sizeof(uint32_t),
-                                                                   .Usage = BufferUse::Index | BufferUse::CopyDestination,
-                                                                   .Memory = radray::GpuBufferMemory::DeviceLocal});
+                           : radray::GpuBuffer::Create(device, {.Size = uint64_t{kFallbackIndexCount} * sizeof(uint32_t),
+                                                                .Usage = BufferUse::Index | BufferUse::CopyDestination,
+                                                                .Memory = radray::GpuBufferMemory::DeviceLocal});
     if (!atlas || !pageTable || !pageMeta || !physMeta || (!_quadIndices64 && !quadIndices)) {
         RADRAY_ERR_LOG("Failed creating persistent Titan VSM resources (atlas={}x{})", desiredDim, desiredDim);
         return false;
@@ -410,7 +452,9 @@ bool TitanVsm::EnsurePersistentResources(radray::gpu::Device& device, uint32_t m
     _allowReadback = rb;
     _staticAtlasNeedsClear = true;
     _hasState = false;
+    _hasCachedStaticClusters = false;
     _pending = {};
+    _pendingStaticPages.clear();
     return true;
 }
 
@@ -431,19 +475,18 @@ bool TitanVsm::Build(
         if (!batch->Mesh || !batch->Count || !batch->IndexCount) continue;
         ImmediateDraw::TextureRouteInfo albedoInfo{};
         if (!node.Draw->FindTextureRoute(node.AtlasRoute, albedoInfo) || !albedoInfo.Texture) continue;
-        rigids.push_back({
-            .Mesh = batch->Mesh,
-            .MeshOffset = batch->MeshOffset,
-            .MeshBytes = batch->MeshBytes,
-            .InstanceOffset = batch->InstanceOffset,
-            .InstanceBytes = batch->InstanceBytes,
-            .IndexCount = batch->IndexCount,
-            .InstanceCount = batch->Count,
-            .Albedo = albedoInfo.Texture,
-            .AlbedoSampling = albedoInfo.Sampling,
-            .Cutout = (node.AlphaMode == 1u),
-            .LinearFilter = (albedoInfo.Format & 12u) != 0u,
-            .AlphaCutoff = node.AlphaCutoff});
+        rigids.push_back({.Mesh = batch->Mesh,
+                          .MeshOffset = batch->MeshOffset,
+                          .MeshBytes = batch->MeshBytes,
+                          .InstanceOffset = batch->InstanceOffset,
+                          .InstanceBytes = batch->InstanceBytes,
+                          .IndexCount = batch->IndexCount,
+                          .InstanceCount = batch->Count,
+                          .Albedo = albedoInfo.Texture,
+                          .AlbedoSampling = albedoInfo.Sampling,
+                          .Cutout = (node.AlphaMode == 1u),
+                          .LinearFilter = (albedoInfo.Format & 12u) != 0u,
+                          .AlphaCutoff = node.AlphaCutoff});
     }
     return BuildForRigids(graph, frame, rigids, mainDepth, width, height, settings, out);
 }
@@ -459,6 +502,7 @@ bool TitanVsm::BuildForRigids(
     TitanVsmOutputs& out) {
     out = {};
     _pending = {};
+    _pendingStaticPages.clear();
     struct FailGuard {
         TitanVsm* Self{};
         bool Ok{false};
@@ -623,9 +667,16 @@ bool TitanVsm::BuildForRigids(
     }
     params.DirtyBoxCount = static_cast<uint32_t>(dirtyBoxes.size());
 
-    // Collect 360-degree resident SOLID + CUTOUT TITAN_CLUSTER_SOA clusters covering the page-aligned outer cascade.
-    std::span<shaders::TitanClusterInstanceData> solidClusters{};
-    std::span<shaders::TitanClusterInstanceData> cutoutClusters{};
+    // Collect or reuse persistent 360-degree resident SOLID + CUTOUT TITAN_CLUSTER_SOA clusters
+    // covering the page-aligned outer cascade.
+    radray::RDGBufferHandle staticClusterBuf{};
+    uint32_t solidCount = 0u;
+    uint32_t cutoutCount = 0u;
+    uint32_t totalClusters = 0u;
+    int32_t staticMinBlock[3]{};
+    int32_t staticMaxBlock[3]{};
+    bool staticCacheHit = false;
+    bool staticRebuilt = false;
     const bool extendedColor = (frame.Scene->Context().TerrainFlags & 1u) != 0u;
     if (hasStatic360) {
         const uint32_t outer = cascadeCount - 1u;
@@ -653,36 +704,92 @@ bool TitanVsm::BuildForRigids(
         const auto clampBlock = [](double v) noexcept {
             return static_cast<int32_t>(std::clamp(v, double(INT32_MIN + 1), double(INT32_MAX - 1)));
         };
-        const int32_t minBlock[3]{clampBlock(std::floor(wMin[0])), clampBlock(std::floor(wMin[1])), clampBlock(std::floor(wMin[2]))};
-        const int32_t maxBlock[3]{clampBlock(std::ceil(wMax[0])), clampBlock(std::ceil(wMax[1])), clampBlock(std::ceil(wMax[2]))};
+        staticMinBlock[0] = clampBlock(std::floor(wMin[0]));
+        staticMinBlock[1] = clampBlock(std::floor(wMin[1]));
+        staticMinBlock[2] = clampBlock(std::floor(wMin[2]));
+        staticMaxBlock[0] = clampBlock(std::ceil(wMax[0]));
+        staticMaxBlock[1] = clampBlock(std::ceil(wMax[1]));
+        staticMaxBlock[2] = clampBlock(std::ceil(wMax[2]));
 
-        std::pmr::vector<VisibleLayer> solidLayers(&scratch);
-        std::pmr::vector<VisibleLayer> cutoutLayers(&scratch);
-        rawScene->CollectResidentAabb(minBlock, maxBlock, 0x7Fu, LUCIORA_SOLID, solidLayers);
-        rawScene->CollectResidentAabb(minBlock, maxBlock, 0x7Fu, LUCIORA_CUTOUT, cutoutLayers);
-        const auto notTitan = [](const VisibleLayer& l) noexcept {
-            return !l.Layer || l.Layer->format != LUCIORA_TERRAIN_TITAN_CLUSTER_SOA;
-        };
-        std::erase_if(solidLayers, notTitan);
-        std::erase_if(cutoutLayers, notTitan);
-        if (!solidLayers.empty() && !frame.Scene->PackResidentClusters(scratch, solidLayers, extendedColor, solidClusters)) {
-            RADRAY_ERR_LOG("TitanVsm: failed packing 360 resident SOLID clusters");
-            return false;
-        }
-        if (!cutoutLayers.empty() && !frame.Scene->PackResidentClusters(scratch, cutoutLayers, extendedColor, cutoutClusters)) {
-            RADRAY_ERR_LOG("TitanVsm: failed packing 360 resident CUTOUT clusters");
-            return false;
+        const auto currentPages = frame.Scene->TerrainPageBuffers();
+        const bool pagesMatch = [&]() noexcept {
+            if (currentPages.size() != _cachedStaticPages.size()) return false;
+            for (size_t i = 0u; i < currentPages.size(); ++i) {
+                const auto* buf = currentPages[i];
+                const TerrainPageKey key{buf ? buf->Gpu.Get() : nullptr, buf ? buf->Size : 0u};
+                if (key != _cachedStaticPages[i]) return false;
+            }
+            return true;
+        }();
+        staticCacheHit =
+            _hasCachedStaticClusters &&
+            !rawScene->EpochChanged() &&
+            sceneEpoch == _cachedStaticEpoch &&
+            sceneDirtyGen == _cachedStaticDirtyGen &&
+            extendedColor == _cachedStaticExtendedColor &&
+            std::equal(std::begin(staticMinBlock), std::end(staticMinBlock), std::begin(_cachedStaticMinBlock)) &&
+            std::equal(std::begin(staticMaxBlock), std::end(staticMaxBlock), std::begin(_cachedStaticMaxBlock)) &&
+            pagesMatch &&
+            (_cachedStaticTotalCount == 0u || _staticClusterBuffer != nullptr);
+
+        if (staticCacheHit) {
+            solidCount = _cachedStaticSolidCount;
+            totalClusters = _cachedStaticTotalCount;
+            cutoutCount = totalClusters - solidCount;
+            if (totalClusters > 0u) {
+                staticClusterBuf = graph.Graph.ImportPersistentOwned(_staticClusterBuffer);
+            }
+        } else {
+            staticRebuilt = true;
+            std::pmr::vector<VisibleLayer> solidLayers(&scratch);
+            std::pmr::vector<VisibleLayer> cutoutLayers(&scratch);
+            rawScene->CollectResidentAabb(staticMinBlock, staticMaxBlock, 0x7Fu, LUCIORA_SOLID, solidLayers);
+            rawScene->CollectResidentAabb(staticMinBlock, staticMaxBlock, 0x7Fu, LUCIORA_CUTOUT, cutoutLayers);
+            const auto notTitan = [](const VisibleLayer& l) noexcept {
+                return !l.Layer || l.Layer->format != LUCIORA_TERRAIN_TITAN_CLUSTER_SOA;
+            };
+            std::erase_if(solidLayers, notTitan);
+            std::erase_if(cutoutLayers, notTitan);
+
+            std::pmr::vector<shaders::TitanClusterInstanceData> packedClusters(&scratch);
+            if (!solidLayers.empty() && !frame.Scene->PackResidentClusters(scratch, solidLayers, extendedColor, packedClusters)) {
+                RADRAY_ERR_LOG("TitanVsm: failed packing 360 resident SOLID clusters");
+                return false;
+            }
+            solidCount = static_cast<uint32_t>(packedClusters.size());
+            if (!cutoutLayers.empty() && !frame.Scene->PackResidentClusters(scratch, cutoutLayers, extendedColor, packedClusters)) {
+                RADRAY_ERR_LOG("TitanVsm: failed packing 360 resident CUTOUT clusters");
+                return false;
+            }
+            const uint64_t totalClusters64 = packedClusters.size();
+            if (totalClusters64 > UINT32_MAX) {
+                RADRAY_ERR_LOG("TitanVsm: resident cluster count overflow ({})", totalClusters64);
+                return false;
+            }
+            totalClusters = static_cast<uint32_t>(totalClusters64);
+            cutoutCount = totalClusters - solidCount;
+            if (totalClusters > 0u) {
+                const uint64_t requiredBytes = totalClusters64 * sizeof(shaders::TitanClusterInstanceData);
+                if (!EnsurePersistentDeviceBuffer(
+                        graph.Imports.Slot(),
+                        graph.Luisa.Device(),
+                        _staticClusterBuffer,
+                        _staticClusterCapacity,
+                        requiredBytes,
+                        radray::gpu::BufferUse::Resource,
+                        "TitanVsm.StaticClusters360")) {
+                    return false;
+                }
+                staticClusterBuf = graph.Graph.ImportPersistentOwned(_staticClusterBuffer);
+                UploadClusterBufferChunked(graph.Graph, scratch, staticClusterBuf, std::move(packedClusters));
+                graph.Graph.MarkOutput(staticClusterBuf);
+            }
+            _pendingStaticPages.reserve(currentPages.size());
+            for (const auto* buf : currentPages) {
+                _pendingStaticPages.push_back({buf ? buf->Gpu.Get() : nullptr, buf ? buf->Size : 0u});
+            }
         }
     }
-
-    const uint32_t solidCount = static_cast<uint32_t>(solidClusters.size());
-    const uint32_t cutoutCount = static_cast<uint32_t>(cutoutClusters.size());
-    const uint64_t totalClusters64 = uint64_t{solidCount} + uint64_t{cutoutCount};
-    if (totalClusters64 > UINT32_MAX) {
-        RADRAY_ERR_LOG("TitanVsm: resident cluster count overflow ({} + {})", solidCount, cutoutCount);
-        return false;
-    }
-    const uint32_t totalClusters = static_cast<uint32_t>(totalClusters64);
     const uint32_t maxIndirect = std::max(1u, caps.MaxDrawIndirectCount);
 
     uint32_t solidDrawCap = 0u;
@@ -734,24 +841,18 @@ bool TitanVsm::BuildForRigids(
         graph.Graph.AddClearDepthStencil(staticAtlas, {0.0f, 0u}, true, false);
     }
 
-    const auto pageRequestFlags = graph.Graph.CreateBuffer({
-        .Size = uint64_t{shaders::kTitanVsmMaxVirtualPages} * sizeof(uint32_t),
-        .Usage = BufferUse::Resource | BufferUse::UnorderedAccess});
-    const auto dirtyPageBitset = graph.Graph.CreateBuffer({
-        .Size = uint64_t{shaders::kTitanVsmDirtyBitsetWords} * sizeof(uint32_t),
-        .Usage = BufferUse::Resource | BufferUse::UnorderedAccess});
-    const auto dirtyStaticPages = graph.Graph.CreateBuffer({
-        .Size = uint64_t{shaders::kTitanVsmMaxVirtualPages} * sizeof(uint32_t),
-        .Usage = BufferUse::Resource | BufferUse::UnorderedAccess});
-    const auto activeDynamicPages = graph.Graph.CreateBuffer({
-        .Size = uint64_t{shaders::kTitanVsmMaxDynamicPages} * sizeof(uint32_t),
-        .Usage = BufferUse::Resource | BufferUse::UnorderedAccess});
-    const auto clearIndirectArgs = graph.Graph.CreateBuffer({
-        .Size = uint64_t{kIndirectWordsPerDraw} * sizeof(uint32_t),
-        .Usage = BufferUse::Resource | BufferUse::UnorderedAccess | BufferUse::Indirect});
-    const auto statsBuf = graph.Graph.CreateBuffer({
-        .Size = uint64_t{kCountBufferWords} * sizeof(uint32_t),
-        .Usage = BufferUse::Resource | BufferUse::UnorderedAccess | BufferUse::CopyDestination | statsExtra});
+    const auto pageRequestFlags = graph.Graph.CreateBuffer({.Size = uint64_t{shaders::kTitanVsmMaxVirtualPages} * sizeof(uint32_t),
+                                                            .Usage = BufferUse::Resource | BufferUse::UnorderedAccess});
+    const auto dirtyPageBitset = graph.Graph.CreateBuffer({.Size = uint64_t{shaders::kTitanVsmDirtyBitsetWords} * sizeof(uint32_t),
+                                                           .Usage = BufferUse::Resource | BufferUse::UnorderedAccess});
+    const auto dirtyStaticPages = graph.Graph.CreateBuffer({.Size = uint64_t{shaders::kTitanVsmMaxVirtualPages} * sizeof(uint32_t),
+                                                            .Usage = BufferUse::Resource | BufferUse::UnorderedAccess});
+    const auto activeDynamicPages = graph.Graph.CreateBuffer({.Size = uint64_t{shaders::kTitanVsmMaxDynamicPages} * sizeof(uint32_t),
+                                                              .Usage = BufferUse::Resource | BufferUse::UnorderedAccess});
+    const auto clearIndirectArgs = graph.Graph.CreateBuffer({.Size = uint64_t{kIndirectWordsPerDraw} * sizeof(uint32_t),
+                                                             .Usage = BufferUse::Resource | BufferUse::UnorderedAccess | BufferUse::Indirect});
+    const auto statsBuf = graph.Graph.CreateBuffer({.Size = uint64_t{kCountBufferWords} * sizeof(uint32_t),
+                                                    .Usage = BufferUse::Resource | BufferUse::UnorderedAccess | BufferUse::CopyDestination | statsExtra});
 
     const auto paramsBuf = graph.Graph.CreateDynamicBuffer(
         {.MaxSize = sizeof(params),
@@ -938,46 +1039,26 @@ bool TitanVsm::BuildForRigids(
 
     // 4b & 4c. Titan.VsmCull360 + Titan.VsmStatic
     if (hasStaticDraws) {
-        auto combinedClusters = FrameArray<shaders::TitanClusterInstanceData>(memory, totalClusters);
-        if (solidCount > 0u) {
-            std::copy(solidClusters.begin(), solidClusters.end(), combinedClusters.begin());
-        }
-        if (cutoutCount > 0u) {
-            std::copy(cutoutClusters.begin(), cutoutClusters.end(), combinedClusters.begin() + solidCount);
-        }
-        const auto clusterBuf = graph.Graph.CreateDynamicBuffer(
-            {.MaxSize = combinedClusters.size_bytes(),
-             .Usage = BufferUse::Resource,
-             .Alignment = sizeof(shaders::TitanClusterInstanceData)},
-            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(combinedClusters)));
-
         const uint32_t totalDrawCap = solidDrawCap + cutoutDrawCap;
         const bool useIndirectCount = !settings.ForceIndirectFallback &&
                                       caps.IndirectDrawCount &&
                                       solidDrawCap <= maxIndirect &&
                                       cutoutDrawCap <= maxIndirect;
-        const auto outDraws = graph.Graph.CreateBuffer({
-            .Size = uint64_t{totalDrawCap} * sizeof(shaders::TitanVsmDrawInstance),
-            .Usage = BufferUse::Vertex | BufferUse::UnorderedAccess | BufferUse::Resource});
+        const auto outDraws = graph.Graph.CreateBuffer({.Size = uint64_t{totalDrawCap} * sizeof(shaders::TitanVsmDrawInstance),
+                                                        .Usage = BufferUse::Vertex | BufferUse::UnorderedAccess | BufferUse::Resource});
         const uint64_t indirectBytes = uint64_t{totalDrawCap} * kIndirectWordsPerDraw * sizeof(uint32_t);
-        const auto outIndirect = graph.Graph.CreateBuffer({
-            .Size = indirectBytes,
-            .Usage = BufferUse::UnorderedAccess | BufferUse::Indirect | BufferUse::Resource | BufferUse::CopyDestination});
-        const auto outCounts = graph.Graph.CreateBuffer({
-            .Size = uint64_t{kCountBufferWords} * sizeof(uint32_t),
-            .Usage = BufferUse::UnorderedAccess | BufferUse::Indirect | BufferUse::Resource | BufferUse::CopyDestination});
+        const auto outIndirect = graph.Graph.CreateBuffer({.Size = indirectBytes,
+                                                           .Usage = BufferUse::UnorderedAccess | BufferUse::Indirect | BufferUse::Resource | BufferUse::CopyDestination});
+        const auto outCounts = graph.Graph.CreateBuffer({.Size = uint64_t{kCountBufferWords} * sizeof(uint32_t),
+                                                         .Usage = BufferUse::UnorderedAccess | BufferUse::Indirect | BufferUse::Resource | BufferUse::CopyDestination});
 
         UploadZeroBytes(graph.Graph, outCounts, uint64_t{kCountBufferWords} * sizeof(uint32_t));
         if (!useIndirectCount) {
             UploadZeroBytes(graph.Graph, outIndirect, indirectBytes);
         }
 
-        const auto pagesSpan = frame.Scene->TerrainPageHandles();
-        const LuisaBindlessInput pagesInput{
-            .SlotTable = frame.Scene->BindlessSlotTable(),
-            .BufferMetadata = frame.Scene->BindlessBufferMeta(),
-            .SlotCount = frame.Scene->TerrainPageCount(),
-            .Buffers = pagesSpan};
+        const auto pagesInput = frame.Scene->TerrainBindlessInput();
+        const uint64_t activeClusterBytes = uint64_t{totalClusters} * sizeof(shaders::TitanClusterInstanceData);
 
         if (!AddLuisaComputePass(
                 graph.Graph,
@@ -986,7 +1067,7 @@ bool TitanVsm::BuildForRigids(
                     _cull360Program,
                     params,
                     pagesInput,
-                    LuisaBufferInput{.Buffer = clusterBuf},
+                    LuisaBufferInput{.Buffer = staticClusterBuf, .Offset = 0u, .Size = activeClusterBytes},
                     LuisaBufferInput{.Buffer = pageTable},
                     LuisaBufferInput{.Buffer = dirtyPageBitset},
                     LuisaBufferInput{.Buffer = statsBuf},
@@ -1235,12 +1316,10 @@ bool TitanVsm::BuildForRigids(
             if (!rigid.Mesh || !rigid.InstanceCount || !rigid.IndexCount || (rigid.Cutout && !rigid.Albedo)) continue;
             const uint32_t maxPairs = static_cast<uint32_t>(
                 std::min<uint64_t>(std::max<uint64_t>(uint64_t{rigid.InstanceCount} * 64u, 4096u), kMaxDynPairsPerBatch));
-            const auto dynPairs = graph.Graph.CreateBuffer({
-                .Size = uint64_t{maxPairs} * sizeof(shaders::TitanVsmUint4),
-                .Usage = BufferUse::Resource | BufferUse::UnorderedAccess});
-            const auto dynIndirect = graph.Graph.CreateBuffer({
-                .Size = uint64_t{kIndirectWordsPerDraw} * sizeof(uint32_t),
-                .Usage = BufferUse::Resource | BufferUse::UnorderedAccess | BufferUse::Indirect | BufferUse::CopyDestination});
+            const auto dynPairs = graph.Graph.CreateBuffer({.Size = uint64_t{maxPairs} * sizeof(shaders::TitanVsmUint4),
+                                                            .Usage = BufferUse::Resource | BufferUse::UnorderedAccess});
+            const auto dynIndirect = graph.Graph.CreateBuffer({.Size = uint64_t{kIndirectWordsPerDraw} * sizeof(uint32_t),
+                                                               .Usage = BufferUse::Resource | BufferUse::UnorderedAccess | BufferUse::Indirect | BufferUse::CopyDestination});
             const std::array<uint32_t, kIndirectWordsPerDraw> initArgs{rigid.IndexCount, 0u, 0u, 0u, 0u};
             UploadValue(graph.Graph, dynIndirect, initArgs);
 
@@ -1440,12 +1519,22 @@ bool TitanVsm::BuildForRigids(
     _pending.Valid = true;
     _pending.UploadedQuadIndices = uploadedQuadIndices;
     _pending.HasStatic360 = hasStatic360;
+    _pending.StaticClustersValid = hasStatic360;
+    _pending.StaticRebuilt = staticRebuilt;
+    _pending.StaticCacheHit = staticCacheHit;
+    _pending.StaticExtendedColor = extendedColor;
     _pending.Epoch = sceneEpoch;
     _pending.DirtyGen = sceneDirtyGen;
     std::copy_n(anchorBlock, 3u, _pending.AnchorBlock);
     std::copy_n(quantLightDir, 3u, _pending.QuantLightDir);
     _pending.CascadeCount = cascadeCount;
     _pending.NextFrameIndex = _frameIndex + 1u;
+    _pending.StaticEpoch = sceneEpoch;
+    _pending.StaticDirtyGen = sceneDirtyGen;
+    std::copy_n(staticMinBlock, 3u, _pending.StaticMinBlock);
+    std::copy_n(staticMaxBlock, 3u, _pending.StaticMaxBlock);
+    _pending.StaticSolidCount = solidCount;
+    _pending.StaticTotalCount = totalClusters;
 
     out.StaticAtlas = staticAtlas;
     out.DynamicAtlas = dynamicAtlas;

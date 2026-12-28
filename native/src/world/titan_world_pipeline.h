@@ -11,7 +11,10 @@
 #include "world/titan_vsm.h"
 #include "world/world_pipeline.h"
 
+#include <radray/runtime/gpu_resource.h>
+
 #include <cstdint>
+#include <vector>
 
 namespace luciora {
 
@@ -64,8 +67,27 @@ public:
     CanvasMode Mode() const noexcept override;
     bool SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) override;
 
+    [[nodiscard]] const TitanVsm& Vsm() const noexcept;
+    [[nodiscard]] const TitanHeightmap& Heightmap() const noexcept;
+    [[nodiscard]] uint64_t VisibleClusterCapacity() const noexcept;
+    [[nodiscard]] uint64_t VisibleClusterUploadCount() const noexcept;
+
 private:
+    struct VisiblePageKey {
+        const radray::GpuBuffer* Buffer{};
+        uint64_t Size{};
+
+        friend bool operator==(const VisiblePageKey&, const VisiblePageKey&) = default;
+    };
+    struct VisibleLayerKey {
+        uint32_t SectionId{};
+        uint32_t LayerAndMask{};
+
+        friend bool operator==(const VisibleLayerKey&, const VisibleLayerKey&) = default;
+    };
+
     bool EnsurePrograms(LuisaShaderRuntime& luisa);
+    void InvalidateVisibleClusterCache() noexcept;
 
     ViewTransform _viewTransform{ViewTransform::Agx};
     DebugView _debugView{DebugView::None};
@@ -90,6 +112,19 @@ private:
     TitanHeightmap _heightmap;
     TitanVsm _vsm;
     TitanPostProcess _postProcess;
+
+    radray::IntrusivePtr<radray::GpuBuffer> _visibleClusterBuffer;
+    uint64_t _visibleClusterCapacity{0u};
+    bool _hasCachedVisibleClusters{false};
+    bool _cachedVisibleSolidExtended{false};
+    bool _cachedVisibleCutoutExtended{false};
+    uint64_t _cachedVisibleEpoch{0u};
+    uint64_t _cachedVisibleDirtyGen{0u};
+    uint32_t _cachedVisibleSolidCount{0u};
+    uint32_t _cachedVisibleCutoutCount{0u};
+    std::vector<VisiblePageKey> _cachedVisiblePages;
+    std::vector<VisibleLayerKey> _cachedVisibleLayers;
+    uint64_t _visibleClusterUploadCount{0u};
 
     LuisaRasterProgram<shaders::WorldCanvasSignature> _canvasProgram;
     LuisaRasterProgram<shaders::TitanVisBufferSolidSignature> _visSolidProgram;

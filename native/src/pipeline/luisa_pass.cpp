@@ -322,6 +322,10 @@ bool PrepareLuisaBinding(
             if (artifact.BindlessBufferHeapSpace != compiler::kLuisaInvalidIndex) {
                 if (slot.Bindless.BufferHeapSet) {
                     out.Group2 = slot.Bindless.BufferHeapSet;
+                } else if (slot.Bindless.PrepareBufferHeapSet) {
+                    out.Group2 = slot.Bindless.PrepareBufferHeapSet(
+                        slot.Bindless.PrepareBufferHeapUserData, ctx, program.BindlessBufferLayout());
+                    if (!out.Group2) return false;
                 } else {
                     if (slot.BindlessBufferCount == 0u ||
                         uint64_t{slot.BindlessBufferOffset} + slot.BindlessBufferCount > args.BindlessBuffers.size()) {

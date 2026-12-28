@@ -4,8 +4,10 @@
 #include <cstdint>
 #include <memory_resource>
 #include <span>
+#include <string_view>
 
 #include <radray/runtime/frame_slot.h>
+#include <radray/runtime/gpu_resource.h>
 #include <radray/runtime/rdg.h>
 #include <radray/runtime/transient_parameter_pool.h>
 #include <radray/types.h>
@@ -14,6 +16,18 @@ namespace luciora {
 radray::DynamicBufferResidency StreamResidency(size_t bytes) noexcept;
 radray::RDGBufferHandle FrameConstantBuffer(radray::RDGBuilder& graph, std::span<const radray::byte> bytes,
                                             radray::DynamicBufferResidency residency = radray::DynamicBufferResidency::PreferDevice, uint64_t alignment = 256);
+
+// Ensures a persistent grow-only power-of-2 DeviceLocal GpuBuffer with at least requiredBytes capacity.
+// On growth, the old buffer owner is retired onto the current FrameSlot so in-flight GPU work stays valid.
+[[nodiscard]] bool EnsurePersistentDeviceBuffer(
+    radray::FrameSlot& slot,
+    radray::gpu::Device& device,
+    radray::IntrusivePtr<radray::GpuBuffer>& buffer,
+    uint64_t& capacity,
+    uint64_t requiredBytes,
+    radray::gpu::BufferUses usage,
+    std::string_view debugName = {},
+    uint64_t minBytes = 64u << 10);
 
 std::span<const radray::byte> FramePushConstants(
     std::pmr::memory_resource& memory,

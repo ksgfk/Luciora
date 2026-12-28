@@ -23,13 +23,6 @@ constexpr int64_t kReanchorDistanceXZ = 16384;
 constexpr int64_t kReanchorDistanceY = 1024;
 constexpr double kCollectHalfSpanY = 65536.0;
 
-struct BlockRect2D {
-    int32_t MinX{};
-    int32_t MinZ{};
-    int32_t MaxX{};
-    int32_t MaxZ{};
-};
-
 constexpr int32_t FloorDiv(int32_t value, int32_t divisor) noexcept {
     const int32_t q = value / divisor;
     const int32_t r = value % divisor;
@@ -110,11 +103,10 @@ void MarkToroidalScrollStrips(std::span<uint32_t> bits,
     const int64_t newMaxBlockZ = int64_t(newOrigZ + kDim) * cellBlocks;
     const int64_t newMinBlockZ = int64_t(newOrigZ) * cellBlocks;
     const auto pushPaddedRect = [&](int64_t minX, int64_t minZ, int64_t maxX, int64_t maxZ) {
-        outRects.push_back({
-            ClampBlockCoord(static_cast<double>(minX) - 1.0),
-            ClampBlockCoord(static_cast<double>(minZ) - 1.0),
-            ClampBlockCoord(static_cast<double>(maxX) + 1.0),
-            ClampBlockCoord(static_cast<double>(maxZ) + 1.0)});
+        outRects.push_back({ClampBlockCoord(static_cast<double>(minX) - 1.0),
+                            ClampBlockCoord(static_cast<double>(minZ) - 1.0),
+                            ClampBlockCoord(static_cast<double>(maxX) + 1.0),
+                            ClampBlockCoord(static_cast<double>(maxZ) + 1.0)});
     };
 
     if (dx > 0) {
@@ -146,22 +138,13 @@ void MarkToroidalScrollStrips(std::span<uint32_t> bits,
     }
 }
 
-void DeduplicateLayers(std::pmr::vector<VisibleLayer>& layers) {
-    if (layers.size() <= 1u) return;
-    std::sort(layers.begin(), layers.end(), [](const VisibleLayer& a, const VisibleLayer& b) noexcept {
-        return a.Section->section_id < b.Section->section_id;
-    });
-    const auto last = std::unique(layers.begin(), layers.end(), [](const VisibleLayer& a, const VisibleLayer& b) noexcept {
-        return a.Section->section_id == b.Section->section_id;
-    });
-    layers.erase(last, layers.end());
-}
-
 }  // namespace
 
 void TitanHeightmap::Reset() noexcept {
     _accumBuffer = {};
     _clipmapTexture = {};
+    _splatClusterBuffer = {};
+    _splatClusterCapacity = 0u;
     _allowReadback = false;
     _hasState = false;
     _cachedEpoch = 0u;
@@ -203,6 +186,10 @@ bool TitanHeightmap::WasUpdatedThisFrame() const noexcept {
     return _updatedThisFrame;
 }
 
+uint64_t TitanHeightmap::SplatClusterCapacity() const noexcept {
+    return _splatClusterCapacity;
+}
+
 bool TitanHeightmap::EnsurePrograms(LuisaShaderRuntime& luisa) {
     if (!_clearProgram) _clearProgram = luisa.Acquire(shaders::TitanHmapClearShaderDesc());
     if (!_splatProgram) _splatProgram = luisa.Acquire(shaders::TitanHmapSplatShaderDesc());
@@ -230,18 +217,16 @@ bool TitanHeightmap::EnsurePersistentResources(radray::gpu::Device& device, bool
 
     // 2 levels x 512 x 512 cells x 2 independent uint32_t height channels (solid, canopy) = 4.0 MiB.
     const uint64_t accumBytes = uint64_t{shaders::kTitanHmapTotalCells} * 2u * sizeof(uint32_t);
-    auto accumBuf = radray::GpuBuffer::Create(device, {
-                                                          .Size = accumBytes,
-                                                          .Usage = bufUsage,
-                                                          .Memory = radray::GpuBufferMemory::DeviceLocal});
-    auto clipmapTex = radray::GpuTexture::Create(device, {
-                                                             .Dim = TextureDimension::Dim2D,
-                                                             .Width = shaders::kTitanHmapAtlasWidth,
-                                                             .Height = shaders::kTitanHmapAtlasHeight,
-                                                             .ArrayLayers = 1u,
-                                                             .MipLevels = 1u,
-                                                             .Format = TextureFormat::RG16_FLOAT,
-                                                             .Usage = texUsage});
+    auto accumBuf = radray::GpuBuffer::Create(device, {.Size = accumBytes,
+                                                       .Usage = bufUsage,
+                                                       .Memory = radray::GpuBufferMemory::DeviceLocal});
+    auto clipmapTex = radray::GpuTexture::Create(device, {.Dim = TextureDimension::Dim2D,
+                                                          .Width = shaders::kTitanHmapAtlasWidth,
+                                                          .Height = shaders::kTitanHmapAtlasHeight,
+                                                          .ArrayLayers = 1u,
+                                                          .MipLevels = 1u,
+                                                          .Format = TextureFormat::RG16_FLOAT,
+                                                          .Usage = texUsage});
     if (!accumBuf || !clipmapTex) {
         RADRAY_ERR_LOG("Failed creating persistent Titan heightmap clipmap resources");
         return false;
@@ -328,52 +313,61 @@ bool TitanHeightmap::Build(
 
     auto& scratch = graph.Imports.Slot().GetScratchMemoryResource();
     auto& memory = graph.Imports.Slot().GetMemoryResource();
-    auto dirtyBits = FrameArray<uint32_t>(memory, shaders::kTitanHmapDirtyBitsetWords);
-    std::fill(dirtyBits.begin(), dirtyBits.end(), 0u);
+    const bool scrolled = (dx0 != 0) || (dz0 != 0) || (dx1 != 0) || (dz1 != 0);
+    const bool hasIncrementalDirty =
+        !fullRebuild && (sceneDirtyGen - _cachedDirtyGen) == 1u && !rawScene->EpochChanged() && !rawScene->DirtySections().empty();
+    const bool mayHaveDirtyCells = fullRebuild || scrolled || hasIncrementalDirty;
+
+    std::span<uint32_t> dirtyBits{};
     std::pmr::vector<BlockRect2D> dirtyRects(&scratch);
-    bool hasDirtyCells = fullRebuild;
-    uint32_t updatedCells = fullRebuild ? shaders::kTitanHmapTotalCells : 0u;
+    bool hasDirtyCells = false;
+    uint32_t updatedCells = 0u;
 
-    if (!fullRebuild) {
-        MarkToroidalScrollStrips(dirtyBits, 0u, 1, _originCell[0], _originCell[1], origin0X, origin0Z, dirtyRects);
-        MarkToroidalScrollStrips(dirtyBits, 1u, 2, _originCell[2], _originCell[3], origin1X, origin1Z, dirtyRects);
-        if ((sceneDirtyGen - _cachedDirtyGen) == 1u && !rawScene->EpochChanged()) {
-            for (const auto& sec : rawScene->DirtySections()) {
-                const double wMinX = double(sec.Origin[0]) + double(sec.MinLocal[0]) - kDirtyCellMargin;
-                const double wMaxX = double(sec.Origin[0]) + double(sec.MaxLocal[0]) + kDirtyCellMargin;
-                const double wMinZ = double(sec.Origin[2]) + double(sec.MinLocal[2]) - kDirtyCellMargin;
-                const double wMaxZ = double(sec.Origin[2]) + double(sec.MaxLocal[2]) + kDirtyCellMargin;
+    if (mayHaveDirtyCells) {
+        dirtyBits = FrameArray<uint32_t>(memory, shaders::kTitanHmapDirtyBitsetWords);
+        std::fill(dirtyBits.begin(), dirtyBits.end(), 0u);
+        hasDirtyCells = fullRebuild;
+        updatedCells = fullRebuild ? shaders::kTitanHmapTotalCells : 0u;
 
-                const int32_t l0MinX = ClampBlockCoord(std::floor(wMinX));
-                const int32_t l0MinZ = ClampBlockCoord(std::floor(wMinZ));
-                const int32_t l0MaxX = ClampBlockCoord(std::floor(wMaxX));
-                const int32_t l0MaxZ = ClampBlockCoord(std::floor(wMaxZ));
-                const int32_t l1MinX = ClampBlockCoord(std::floor(wMinX * 0.5));
-                const int32_t l1MinZ = ClampBlockCoord(std::floor(wMinZ * 0.5));
-                const int32_t l1MaxX = ClampBlockCoord(std::floor(wMaxX * 0.5));
-                const int32_t l1MaxZ = ClampBlockCoord(std::floor(wMaxZ * 0.5));
+        if (!fullRebuild) {
+            MarkToroidalScrollStrips(dirtyBits, 0u, 1, _originCell[0], _originCell[1], origin0X, origin0Z, dirtyRects);
+            MarkToroidalScrollStrips(dirtyBits, 1u, 2, _originCell[2], _originCell[3], origin1X, origin1Z, dirtyRects);
+            if (hasIncrementalDirty) {
+                for (const auto& sec : rawScene->DirtySections()) {
+                    const double wMinX = double(sec.Origin[0]) + double(sec.MinLocal[0]) - kDirtyCellMargin;
+                    const double wMaxX = double(sec.Origin[0]) + double(sec.MaxLocal[0]) + kDirtyCellMargin;
+                    const double wMinZ = double(sec.Origin[2]) + double(sec.MinLocal[2]) - kDirtyCellMargin;
+                    const double wMaxZ = double(sec.Origin[2]) + double(sec.MaxLocal[2]) + kDirtyCellMargin;
 
-                MarkDirtyCellRect(dirtyBits, 0u, origin0X, origin0Z, l0MinX, l0MinZ, l0MaxX, l0MaxZ);
-                MarkDirtyCellRect(dirtyBits, 1u, origin1X, origin1Z, l1MinX, l1MinZ, l1MaxX, l1MaxZ);
-                dirtyRects.push_back({
-                    ClampBlockCoord(std::min(double(l0MinX), double(l1MinX) * 2.0) - 1.0),
-                    ClampBlockCoord(std::min(double(l0MinZ), double(l1MinZ) * 2.0) - 1.0),
-                    ClampBlockCoord(std::max(double(l0MaxX) + 1.0, (double(l1MaxX) + 1.0) * 2.0) + 1.0),
-                    ClampBlockCoord(std::max(double(l0MaxZ) + 1.0, (double(l1MaxZ) + 1.0) * 2.0) + 1.0)});
+                    const int32_t l0MinX = ClampBlockCoord(std::floor(wMinX));
+                    const int32_t l0MinZ = ClampBlockCoord(std::floor(wMinZ));
+                    const int32_t l0MaxX = ClampBlockCoord(std::floor(wMaxX));
+                    const int32_t l0MaxZ = ClampBlockCoord(std::floor(wMaxZ));
+                    const int32_t l1MinX = ClampBlockCoord(std::floor(wMinX * 0.5));
+                    const int32_t l1MinZ = ClampBlockCoord(std::floor(wMinZ * 0.5));
+                    const int32_t l1MaxX = ClampBlockCoord(std::floor(wMaxX * 0.5));
+                    const int32_t l1MaxZ = ClampBlockCoord(std::floor(wMaxZ * 0.5));
+
+                    MarkDirtyCellRect(dirtyBits, 0u, origin0X, origin0Z, l0MinX, l0MinZ, l0MaxX, l0MaxZ);
+                    MarkDirtyCellRect(dirtyBits, 1u, origin1X, origin1Z, l1MinX, l1MinZ, l1MaxX, l1MaxZ);
+                    dirtyRects.push_back({ClampBlockCoord(std::min(double(l0MinX), double(l1MinX) * 2.0) - 1.0),
+                                          ClampBlockCoord(std::min(double(l0MinZ), double(l1MinZ) * 2.0) - 1.0),
+                                          ClampBlockCoord(std::max(double(l0MaxX) + 1.0, (double(l1MaxX) + 1.0) * 2.0) + 1.0),
+                                          ClampBlockCoord(std::max(double(l0MaxZ) + 1.0, (double(l1MaxZ) + 1.0) * 2.0) + 1.0)});
+                }
             }
+            updatedCells = 0u;
+            for (const uint32_t word : dirtyBits) {
+                updatedCells += static_cast<uint32_t>(std::popcount(word));
+            }
+            hasDirtyCells = updatedCells > 0u;
+        } else {
+            constexpr int32_t kDim = static_cast<int32_t>(shaders::kTitanHmapGridDim);
+            dirtyRects.push_back({ClampBlockCoord(double(origin1X) * 2.0 - 1.0),
+                                  ClampBlockCoord(double(origin1Z) * 2.0 - 1.0),
+                                  ClampBlockCoord(double(origin1X + kDim) * 2.0 + 1.0),
+                                  ClampBlockCoord(double(origin1Z + kDim) * 2.0 + 1.0)});
         }
-        updatedCells = 0u;
-        for (const uint32_t word : dirtyBits) {
-            updatedCells += static_cast<uint32_t>(std::popcount(word));
-        }
-        hasDirtyCells = updatedCells > 0u;
-    } else {
-        constexpr int32_t kDim = static_cast<int32_t>(shaders::kTitanHmapGridDim);
-        dirtyRects.push_back({
-            ClampBlockCoord(double(origin1X) * 2.0 - 1.0),
-            ClampBlockCoord(double(origin1Z) * 2.0 - 1.0),
-            ClampBlockCoord(double(origin1X + kDim) * 2.0 + 1.0),
-            ClampBlockCoord(double(origin1Z + kDim) * 2.0 + 1.0)});
     }
 
     const auto clipmapHandle = graph.Graph.ImportPersistentOwned(_clipmapTexture);
@@ -391,59 +385,49 @@ bool TitanHeightmap::Build(
             const bool extendedColor = (frame.Scene->Context().TerrainFlags & 1u) != 0u;
             std::pmr::vector<VisibleLayer> solidLayers(&scratch);
             std::pmr::vector<VisibleLayer> cutoutLayers(&scratch);
-            std::pmr::vector<VisibleLayer> tmpLayers(&scratch);
+            const int32_t collectMinY = ClampBlockCoord(double(anchorBlock[1]) - kCollectHalfSpanY);
+            const int32_t collectMaxY = ClampBlockCoord(double(anchorBlock[1]) + kCollectHalfSpanY);
+            rawScene->CollectResidentRects2D(
+                dirtyRects, collectMinY, collectMaxY, 0x7Fu, solidLayers, cutoutLayers, &scratch);
             const auto notTitan = [](const VisibleLayer& l) noexcept {
                 return !l.Layer || l.Layer->format != LUCIORA_TERRAIN_TITAN_CLUSTER_SOA;
             };
-            const int32_t collectMinY = ClampBlockCoord(double(anchorBlock[1]) - kCollectHalfSpanY);
-            const int32_t collectMaxY = ClampBlockCoord(double(anchorBlock[1]) + kCollectHalfSpanY);
-            for (const auto& rect : dirtyRects) {
-                const int32_t minBlock[3]{rect.MinX, collectMinY, rect.MinZ};
-                const int32_t maxBlock[3]{rect.MaxX, collectMaxY, rect.MaxZ};
-                rawScene->CollectResidentAabb(minBlock, maxBlock, 0x7Fu, LUCIORA_SOLID, tmpLayers);
-                for (const auto& l : tmpLayers) {
-                    if (!notTitan(l)) solidLayers.push_back(l);
-                }
-                rawScene->CollectResidentAabb(minBlock, maxBlock, 0x7Fu, LUCIORA_CUTOUT, tmpLayers);
-                for (const auto& l : tmpLayers) {
-                    if (!notTitan(l)) cutoutLayers.push_back(l);
-                }
-            }
-            DeduplicateLayers(solidLayers);
-            DeduplicateLayers(cutoutLayers);
+            std::erase_if(solidLayers, notTitan);
+            std::erase_if(cutoutLayers, notTitan);
 
-            std::span<shaders::TitanClusterInstanceData> solidClusters{};
-            std::span<shaders::TitanClusterInstanceData> cutoutClusters{};
+            std::pmr::vector<shaders::TitanClusterInstanceData> packedClusters(&scratch);
             if (!solidLayers.empty() &&
-                !frame.Scene->PackResidentClusters(scratch, solidLayers, extendedColor, solidClusters)) {
+                !frame.Scene->PackResidentClusters(scratch, solidLayers, extendedColor, packedClusters)) {
                 RADRAY_ERR_LOG("TitanHeightmap: failed packing resident SOLID clusters");
                 return false;
             }
+            solidCount = static_cast<uint32_t>(packedClusters.size());
             if (!cutoutLayers.empty() &&
-                !frame.Scene->PackResidentClusters(scratch, cutoutLayers, extendedColor, cutoutClusters)) {
+                !frame.Scene->PackResidentClusters(scratch, cutoutLayers, extendedColor, packedClusters)) {
                 RADRAY_ERR_LOG("TitanHeightmap: failed packing resident CUTOUT clusters");
                 return false;
             }
-            solidCount = static_cast<uint32_t>(solidClusters.size());
-            cutoutCount = static_cast<uint32_t>(cutoutClusters.size());
-            const uint64_t total64 = uint64_t{solidCount} + uint64_t{cutoutCount};
+            const uint64_t total64 = packedClusters.size();
             if (total64 > UINT32_MAX) {
-                RADRAY_ERR_LOG("TitanHeightmap: resident cluster count overflow ({} + {})", solidCount, cutoutCount);
+                RADRAY_ERR_LOG("TitanHeightmap: resident cluster count overflow ({})", total64);
                 return false;
             }
+            cutoutCount = static_cast<uint32_t>(total64) - solidCount;
             if (total64 > 0u) {
-                auto combined = FrameArray<shaders::TitanClusterInstanceData>(memory, static_cast<size_t>(total64));
-                if (solidCount > 0u) {
-                    std::copy(solidClusters.begin(), solidClusters.end(), combined.begin());
+                const uint64_t requiredBytes = total64 * sizeof(shaders::TitanClusterInstanceData);
+                if (!EnsurePersistentDeviceBuffer(
+                        graph.Imports.Slot(),
+                        graph.Luisa.Device(),
+                        _splatClusterBuffer,
+                        _splatClusterCapacity,
+                        requiredBytes,
+                        radray::gpu::BufferUse::Resource,
+                        "TitanHeightmap.SplatClusters")) {
+                    return false;
                 }
-                if (cutoutCount > 0u) {
-                    std::copy(cutoutClusters.begin(), cutoutClusters.end(), combined.begin() + solidCount);
-                }
-                clusterBuf = graph.Graph.CreateDynamicBuffer(
-                    {.MaxSize = combined.size_bytes(),
-                     .Usage = radray::gpu::BufferUse::Resource,
-                     .Alignment = sizeof(shaders::TitanClusterInstanceData)},
-                    radray::RDGUploadSource::BorrowedBytes(std::as_bytes(combined)));
+                clusterBuf = graph.Graph.ImportPersistentOwned(_splatClusterBuffer);
+                UploadClusterBufferChunked(graph.Graph, scratch, clusterBuf, std::move(packedClusters));
+                graph.Graph.MarkOutput(clusterBuf);
             }
         }
 
@@ -497,11 +481,8 @@ bool TitanHeightmap::Build(
         }
 
         if (totalCandidates > 0u) {
-            const LuisaBindlessInput pagesInput{
-                .SlotTable = frame.Scene->BindlessSlotTable(),
-                .BufferMetadata = frame.Scene->BindlessBufferMeta(),
-                .SlotCount = frame.Scene->TerrainPageCount(),
-                .Buffers = frame.Scene->TerrainPageHandles()};
+            const auto pagesInput = frame.Scene->TerrainBindlessInput();
+            const uint64_t clusterBytes = uint64_t{totalCandidates} * sizeof(shaders::TitanClusterInstanceData);
             if (!AddLuisaComputePass(
                     graph.Graph,
                     "Titan.HmapSplat",
@@ -509,7 +490,7 @@ bool TitanHeightmap::Build(
                         _splatProgram,
                         params,
                         pagesInput,
-                        LuisaBufferInput{.Buffer = clusterBuf},
+                        LuisaBufferInput{.Buffer = clusterBuf, .Offset = 0u, .Size = clusterBytes},
                         LuisaBufferInput{.Buffer = dirtyBitsetBuf},
                         LuisaBufferInput{.Buffer = accumHandle}),
                     totalCandidates,

@@ -41,6 +41,11 @@ struct LuisaBindlessInput {
     std::span<const radray::RDGBufferHandle> Buffers{};
     std::span<const LuisaTextureInput> Tex2Ds{};
     radray::gpu::ShaderParameterSet* BufferHeapSet{nullptr};
+    radray::gpu::ShaderParameterSet* (*PrepareBufferHeapSet)(
+        void* userData,
+        radray::RDGPrepareContext& ctx,
+        radray::gpu::BindingGroupLayout* layout) noexcept {nullptr};
+    void* PrepareBufferHeapUserData{nullptr};
     radray::gpu::ShaderParameterSet* Tex2DHeapSet{nullptr};
     radray::gpu::ShaderParameterSet* Tex3DHeapSet{nullptr};
 };

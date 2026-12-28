@@ -374,68 +374,68 @@ bool AddVisBufferPass(
         },
         +[](VisPassData& data, radray::RDGPrepareContext& ctx) noexcept {
             try {
-            LuisaGraphicsKey key{};
-            key.Primitive.FaceClockwise = radray::gpu::FrontFace::CW;
-            key.Primitive.Cull = radray::gpu::CullMode::Back;
-            SetPolygonMode(key.Primitive, data.NarrowQuadrilateralLines, data.Scene->WireframeEnabled());
-            key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::R32_UINT));
-            key.DepthStencil = radray::gpu::DepthStencilState{
-                .Format = data.DepthFormat,
-                .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
-            key.DepthStencil->DepthTestEnable = true;
-            key.DepthStencil->DepthWriteEnable = true;
-            ManagedTerrain::MakeClusterVertexInput(key.VertexLayouts, key.VertexAttributes, ManagedTerrain::ClusterVertexInputMode::VisBuffer);
+                LuisaGraphicsKey key{};
+                key.Primitive.FaceClockwise = radray::gpu::FrontFace::CW;
+                key.Primitive.Cull = radray::gpu::CullMode::Back;
+                SetPolygonMode(key.Primitive, data.NarrowQuadrilateralLines, data.Scene->WireframeEnabled());
+                key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::R32_UINT));
+                key.DepthStencil = radray::gpu::DepthStencilState{
+                    .Format = data.DepthFormat,
+                    .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
+                key.DepthStencil->DepthTestEnable = true;
+                key.DepthStencil->DepthWriteEnable = true;
+                ManagedTerrain::MakeClusterVertexInput(key.VertexLayouts, key.VertexAttributes, ManagedTerrain::ClusterVertexInputMode::VisBuffer);
 
-            data.IndexView = FrameIndexView(ctx.ResolveBuffer(data.Scene->Indices()));
-            // Both SOLID ([0..SolidCount-1]) and CUTOUT ([SolidCount..Total-1]) FirstInstance values
-            // index into the full surviving cluster buffer from offset 0.
-            data.ClusterVbv = {0u, FrameVertexView(ctx.ResolveBuffer(data.Clusters))};
-            data.IndirectArgsSlice = ctx.ResolveBuffer(data.IndirectArgs);
-            if (data.UseIndirectCount) {
-                data.IndirectCountsSlice = ctx.ResolveBuffer(data.IndirectCounts);
-            }
+                data.IndexView = FrameIndexView(ctx.ResolveBuffer(data.Scene->Indices()));
+                // Both SOLID ([0..SolidCount-1]) and CUTOUT ([SolidCount..Total-1]) FirstInstance values
+                // index into the full surviving cluster buffer from offset 0.
+                data.ClusterVbv = {0u, FrameVertexView(ctx.ResolveBuffer(data.Clusters))};
+                data.IndirectArgsSlice = ctx.ResolveBuffer(data.IndirectArgs);
+                if (data.UseIndirectCount) {
+                    data.IndirectCountsSlice = ctx.ResolveBuffer(data.IndirectCounts);
+                }
 
-            if (data.SolidCount) {
-                data.SolidPso = data.SolidProgram.Graphics(key);
-                if (!data.SolidPso) return false;
-                auto* heapSet = data.Scene->PrepareBindlessHeap(ctx, data.SolidProgram.Object()->BindlessBufferLayout());
-                if (!heapSet) return false;
-                const LuisaBindlessInput pages{
-                    .SlotTable = data.Scene->BindlessSlotTable(),
-                    .BufferMetadata = data.Scene->BindlessBufferMeta(),
-                    .SlotCount = data.Scene->TerrainPageCount(),
-                    .BufferHeapSet = heapSet};
-                if (!PrepareLuisaBinding(ctx, BindLuisaArgs(data.SolidProgram, data.Params, pages), data.SolidGlobals, 0u, data.SolidPrepared)) {
-                    return false;
+                if (data.SolidCount) {
+                    data.SolidPso = data.SolidProgram.Graphics(key);
+                    if (!data.SolidPso) return false;
+                    auto* heapSet = data.Scene->PrepareBindlessHeap(ctx, data.SolidProgram.Object()->BindlessBufferLayout());
+                    if (!heapSet) return false;
+                    const LuisaBindlessInput pages{
+                        .SlotTable = data.Scene->BindlessSlotTable(),
+                        .BufferMetadata = data.Scene->BindlessBufferMeta(),
+                        .SlotCount = data.Scene->TerrainPageCount(),
+                        .BufferHeapSet = heapSet};
+                    if (!PrepareLuisaBinding(ctx, BindLuisaArgs(data.SolidProgram, data.Params, pages), data.SolidGlobals, 0u, data.SolidPrepared)) {
+                        return false;
+                    }
                 }
-            }
-            if (data.CutoutCount && data.CutoutTerrain) {
-                data.CutoutPso = data.CutoutProgram.Graphics(key);
-                if (!data.CutoutPso) return false;
-                auto* heapSet = data.Scene->PrepareBindlessHeap(ctx, data.CutoutProgram.Object()->BindlessBufferLayout());
-                if (!heapSet) return false;
-                const auto& atlasImg = data.CutoutTerrain->AtlasImage();
-                const auto clampedSampling = data.CutoutTerrain->AtlasSampling();
-                auto* atlasView = GetSamplingView(ctx, *atlasImg.Texture, data.CutoutAtlas, clampedSampling);
-                if (!atlasView) return false;
-                const LuisaBindlessInput pages{
-                    .SlotTable = data.Scene->BindlessSlotTable(),
-                    .BufferMetadata = data.Scene->BindlessBufferMeta(),
-                    .SlotCount = data.Scene->TerrainPageCount(),
-                    .BufferHeapSet = heapSet};
-                const shaders::TitanVisCutoutPixelParams cutoutPx{
-                    {data.Params.PixelSize[0], data.Params.PixelSize[1]},
-                    data.Params.Cutoff,
-                    data.Params.UseRgss};
-                const LuisaTextureInput atlasIn{
-                    .Texture = data.CutoutAtlas,
-                    .MaxAnisotropy = std::max(1u, clampedSampling.max_anisotropy),
-                    .ExplicitReadView = atlasView};
-                if (!PrepareLuisaBinding(ctx, BindLuisaArgs(data.CutoutProgram, data.Params, pages, cutoutPx, atlasIn), data.CutoutGlobals, 0u, data.CutoutPrepared)) {
-                    return false;
+                if (data.CutoutCount && data.CutoutTerrain) {
+                    data.CutoutPso = data.CutoutProgram.Graphics(key);
+                    if (!data.CutoutPso) return false;
+                    auto* heapSet = data.Scene->PrepareBindlessHeap(ctx, data.CutoutProgram.Object()->BindlessBufferLayout());
+                    if (!heapSet) return false;
+                    const auto& atlasImg = data.CutoutTerrain->AtlasImage();
+                    const auto clampedSampling = data.CutoutTerrain->AtlasSampling();
+                    auto* atlasView = GetSamplingView(ctx, *atlasImg.Texture, data.CutoutAtlas, clampedSampling);
+                    if (!atlasView) return false;
+                    const LuisaBindlessInput pages{
+                        .SlotTable = data.Scene->BindlessSlotTable(),
+                        .BufferMetadata = data.Scene->BindlessBufferMeta(),
+                        .SlotCount = data.Scene->TerrainPageCount(),
+                        .BufferHeapSet = heapSet};
+                    const shaders::TitanVisCutoutPixelParams cutoutPx{
+                        {data.Params.PixelSize[0], data.Params.PixelSize[1]},
+                        data.Params.Cutoff,
+                        data.Params.UseRgss};
+                    const LuisaTextureInput atlasIn{
+                        .Texture = data.CutoutAtlas,
+                        .MaxAnisotropy = std::max(1u, clampedSampling.max_anisotropy),
+                        .ExplicitReadView = atlasView};
+                    if (!PrepareLuisaBinding(ctx, BindLuisaArgs(data.CutoutProgram, data.Params, pages, cutoutPx, atlasIn), data.CutoutGlobals, 0u, data.CutoutPrepared)) {
+                        return false;
+                    }
                 }
-            }
-            return true;
+                return true;
             } catch (...) {
                 AbortUnexpectedException("TitanVisBuffer::Prepare");
             }
@@ -466,6 +466,26 @@ bool TitanWorldPipeline::EnsurePrograms(LuisaShaderRuntime& luisa) {
            bool(_tileClassifyProgram) && bool(_deferredLightingProgram);
 }
 
+void TitanWorldPipeline::InvalidateVisibleClusterCache() noexcept {
+    _hasCachedVisibleClusters = false;
+}
+
+const TitanVsm& TitanWorldPipeline::Vsm() const noexcept {
+    return _vsm;
+}
+
+const TitanHeightmap& TitanWorldPipeline::Heightmap() const noexcept {
+    return _heightmap;
+}
+
+uint64_t TitanWorldPipeline::VisibleClusterCapacity() const noexcept {
+    return _visibleClusterCapacity;
+}
+
+uint64_t TitanWorldPipeline::VisibleClusterUploadCount() const noexcept {
+    return _visibleClusterUploadCount;
+}
+
 void TitanWorldPipeline::OnDeactivate() noexcept {
     _ao.Reset();
     _atmosphere.Reset();
@@ -473,6 +493,18 @@ void TitanWorldPipeline::OnDeactivate() noexcept {
     _heightmap.Reset();
     _vsm.Reset();
     _postProcess.Reset();
+    _visibleClusterBuffer = {};
+    _visibleClusterCapacity = 0u;
+    _hasCachedVisibleClusters = false;
+    _cachedVisibleSolidExtended = false;
+    _cachedVisibleCutoutExtended = false;
+    _cachedVisibleEpoch = 0u;
+    _cachedVisibleDirtyGen = 0u;
+    _cachedVisibleSolidCount = 0u;
+    _cachedVisibleCutoutCount = 0u;
+    _cachedVisiblePages.clear();
+    _cachedVisibleLayers.clear();
+    _visibleClusterUploadCount = 0u;
 }
 
 bool TitanWorldPipeline::Configure(std::string_view json) {
@@ -641,7 +673,9 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     bool builtVsm = false;
     bool aoCommitted = false;
     bool builtAo = false;
+    bool visibleCommitted = false;
     struct HistoryGuard {
+        TitanWorldPipeline& Pipeline;
         TitanCull& Cull;
         TitanHeightmap& Heightmap;
         TitanVsm& Vsm;
@@ -650,16 +684,101 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         bool& HmapCommitted;
         bool& VsmCommitted;
         bool& AoCommitted;
+        bool& VisibleCommitted;
         ~HistoryGuard() noexcept {
             if (!CullCommitted) Cull.InvalidateHistory();
             if (!HmapCommitted) Heightmap.Invalidate();
             if (!VsmCommitted) Vsm.InvalidateCache();
             if (!AoCommitted) Ao.InvalidateHistory();
+            if (!VisibleCommitted) Pipeline.InvalidateVisibleClusterCache();
         }
-    } historyGuard{_cull, _heightmap, _vsm, _ao, historyCommitted, hmapCommitted, vsmCommitted, aoCommitted};
+    } historyGuard{*this, _cull, _heightmap, _vsm, _ao, historyCommitted, hmapCommitted, vsmCommitted, aoCommitted, visibleCommitted};
+
+    if (!frame.HasClaimableCanvas()) {
+        for (const auto& node : frame.Nodes) {
+            if (node.Terrain && !frame.Scene->SetupGraph(graph.Graph, graph.Imports, *node.Terrain)) return false;
+        }
+        for (uint32_t layer = 0u; layer < LUCIORA_LAYER_COUNT; ++layer) {
+            if ((frame.SynthesizedTerrainMask & (1u << layer)) != 0u && frame.Terrain[layer] &&
+                !frame.Scene->SetupGraph(graph.Graph, graph.Imports, *frame.Terrain[layer])) {
+                return false;
+            }
+        }
+        if (frame.Scene && frame.Scene->DepthViews() && !frame.Rigid.empty() && !AddRigidDepth(graph, frame)) return false;
+        return graph.Emit(frame.Begin, frame.End);
+    }
+
+    const auto& canvas = frame.Canvas;
+    auto& scratch = graph.Imports.Slot().GetScratchMemoryResource();
+    std::pmr::vector<WorldNode> claimedWorldNodes(&scratch);
+    std::pmr::vector<size_t> cmdIndices(&scratch);
+    size_t afterLastClaimed = canvas.First;
+    size_t split = 0u;
+    bool foundSplit = false;
+    for (const auto& node : frame.Nodes) {
+        if (!node.ClaimedCanvas || (!node.Terrain && !node.Draw && !node.HasViewport && node.TimestampIndex == UINT32_MAX)) continue;
+        if (!foundSplit && IsTranslucentBoundary(node)) {
+            split = claimedWorldNodes.size();
+            foundSplit = true;
+        }
+        claimedWorldNodes.push_back(node);
+        cmdIndices.push_back(node.CommandIndex);
+        afterLastClaimed = std::max(afterLastClaimed, node.CommandIndex + 1u);
+    }
+    if (!foundSplit) split = claimedWorldNodes.size();
+    afterLastClaimed = std::min(afterLastClaimed, frame.End);
+
+    const size_t splitCmd = split < cmdIndices.size() ? std::clamp(cmdIndices[split], canvas.First, afterLastClaimed) : afterLastClaimed;
+
+    const auto opaqueWorldNodes = std::span<const WorldNode>(claimedWorldNodes.data(), split);
+    const auto translucentWorldNodes = std::span<const WorldNode>(claimedWorldNodes.data() + split, claimedWorldNodes.size() - split);
+
+    // Verify draw sequence safety before splitting into Deferred VisBuffer + Translucent overlay:
+    // if an opaque terrain layer appears after a translucent/additive/particle boundary, or multiple
+    // layers of the same opaque kind appear, preserve exact original draw order via forward 0A.
+    bool safeDeferredOrder = true;
+    for (const auto& node : translucentWorldNodes) {
+        if (node.Terrain && !node.Terrain->IsTranslucent()) {
+            safeDeferredOrder = false;
+            break;
+        }
+    }
+    uint32_t solidTerrainNodes = 0u;
+    uint32_t cutoutTerrainNodes = 0u;
+    for (const auto& node : opaqueWorldNodes) {
+        if (node.Terrain && node.Terrain->IsTitan() && !node.Terrain->IsTranslucent()) {
+            if (node.Terrain->IsCutout()) {
+                ++cutoutTerrainNodes;
+            } else {
+                ++solidTerrainNodes;
+            }
+        }
+    }
+    if (solidTerrainNodes > 1u || cutoutTerrainNodes > 1u) {
+        safeDeferredOrder = false;
+    }
+
+    std::pmr::vector<bool> visHandled(split, false, &scratch);
+    ManagedTerrain* solidTerrain = nullptr;
+    ManagedTerrain* cutoutTerrain = nullptr;
+    if (safeDeferredOrder && frame.Scene && frame.Scene->BindlessEnabled()) {
+        for (size_t i = 0; i < split; ++i) {
+            auto* t = opaqueWorldNodes[i].Terrain;
+            if (t && t->IsTitan() && !t->IsTranslucent()) {
+                if (t->IsCutout()) {
+                    cutoutTerrain = t;
+                } else {
+                    solidTerrain = t;
+                }
+                visHandled[i] = true;
+            }
+        }
+    }
 
     for (const auto& node : frame.Nodes) {
-        if (node.Terrain && !frame.Scene->SetupGraph(graph.Graph, graph.Imports, *node.Terrain)) return false;
+        if (!node.Terrain) continue;
+        const bool skipMainUpload = safeDeferredOrder && (node.Terrain == solidTerrain || node.Terrain == cutoutTerrain);
+        if (!frame.Scene->SetupGraph(graph.Graph, graph.Imports, *node.Terrain, skipMainUpload)) return false;
     }
     for (uint32_t layer = 0u; layer < LUCIORA_LAYER_COUNT; ++layer) {
         if ((frame.SynthesizedTerrainMask & (1u << layer)) != 0u && frame.Terrain[layer] &&
@@ -668,13 +787,11 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         }
     }
     if (frame.Scene && frame.Scene->DepthViews() && !frame.Rigid.empty() && !AddRigidDepth(graph, frame)) return false;
-    if (!frame.HasClaimableCanvas()) return graph.Emit(frame.Begin, frame.End);
     if (!EnsurePrograms(graph.Luisa)) {
         RADRAY_ERR_LOG("Failed acquiring luciora:titan Luisa programs");
         return false;
     }
 
-    const auto& canvas = frame.Canvas;
     const radray::Rect area{0, 0, canvas.Width, canvas.Height};
     using radray::gpu::TextureDimension;
     using radray::gpu::TextureFormat;
@@ -731,55 +848,6 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     }
     if (!ready) return false;
 
-    auto& scratch = graph.Imports.Slot().GetScratchMemoryResource();
-    std::pmr::vector<WorldNode> claimedWorldNodes(&scratch);
-    std::pmr::vector<size_t> cmdIndices(&scratch);
-    size_t afterLastClaimed = canvas.First;
-    size_t split = 0u;
-    bool foundSplit = false;
-    for (const auto& node : frame.Nodes) {
-        if (!node.ClaimedCanvas || (!node.Terrain && !node.Draw && !node.HasViewport && node.TimestampIndex == UINT32_MAX)) continue;
-        if (!foundSplit && IsTranslucentBoundary(node)) {
-            split = claimedWorldNodes.size();
-            foundSplit = true;
-        }
-        claimedWorldNodes.push_back(node);
-        cmdIndices.push_back(node.CommandIndex);
-        afterLastClaimed = std::max(afterLastClaimed, node.CommandIndex + 1u);
-    }
-    if (!foundSplit) split = claimedWorldNodes.size();
-    afterLastClaimed = std::min(afterLastClaimed, frame.End);
-
-    const size_t splitCmd = split < cmdIndices.size() ? std::clamp(cmdIndices[split], canvas.First, afterLastClaimed) : afterLastClaimed;
-
-    const auto opaqueWorldNodes = std::span<const WorldNode>(claimedWorldNodes.data(), split);
-    const auto translucentWorldNodes = std::span<const WorldNode>(claimedWorldNodes.data() + split, claimedWorldNodes.size() - split);
-
-    // Verify draw sequence safety before splitting into Deferred VisBuffer + Translucent overlay:
-    // if an opaque terrain layer appears after a translucent/additive/particle boundary, or multiple
-    // layers of the same opaque kind appear, preserve exact original draw order via forward 0A.
-    bool safeDeferredOrder = true;
-    for (const auto& node : translucentWorldNodes) {
-        if (node.Terrain && !node.Terrain->IsTranslucent()) {
-            safeDeferredOrder = false;
-            break;
-        }
-    }
-    uint32_t solidTerrainNodes = 0u;
-    uint32_t cutoutTerrainNodes = 0u;
-    for (const auto& node : opaqueWorldNodes) {
-        if (node.Terrain && node.Terrain->IsTitan() && !node.Terrain->IsTranslucent()) {
-            if (node.Terrain->IsCutout()) {
-                ++cutoutTerrainNodes;
-            } else {
-                ++solidTerrainNodes;
-            }
-        }
-    }
-    if (solidTerrainNodes > 1u || cutoutTerrainNodes > 1u) {
-        safeDeferredOrder = false;
-    }
-
     // Build fallback textures and material table buffer.
     const auto fallbackWhite = MakeSolidTexture(graph, 0xFFFFFFFFu, TextureFormat::RGBA8_UNORM, 4u);
     const auto fallbackBlack = MakeSolidTexture(graph, 0u, TextureFormat::RGBA16_FLOAT, 8u);
@@ -796,6 +864,17 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     radray::Rect nextViewport = area;
     bool ranOrderedForward = false;
 
+    bool pendingVisibleCacheValid = false;
+    bool pendingVisibleUploaded = false;
+    bool pendingVisibleSolidExt = false;
+    bool pendingVisibleCutoutExt = false;
+    uint64_t pendingVisibleEpoch = 0u;
+    uint64_t pendingVisibleDirtyGen = 0u;
+    uint32_t pendingVisibleSolidCount = 0u;
+    uint32_t pendingVisibleCutoutCount = 0u;
+    std::pmr::vector<VisiblePageKey> pendingVisiblePages(&scratch);
+    std::pmr::vector<VisibleLayerKey> pendingVisibleLayers(&scratch);
+
     if (!safeDeferredOrder) {
         if (graph.EmitSideEffects && !graph.EmitSideEffects(canvas.First, afterLastClaimed)) return false;
         if (!claimedWorldNodes.empty()) {
@@ -811,22 +890,6 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         if (graph.EmitSideEffects && !graph.EmitSideEffects(canvas.First, splitCmd)) return false;
 
         // Path 1: L3 TITAN_CLUSTER_SOA SOLID/CUTOUT -> R32_UINT VisBuffer + MainDepth.
-        std::pmr::vector<bool> visHandled(split, false, &scratch);
-        ManagedTerrain* solidTerrain = nullptr;
-        ManagedTerrain* cutoutTerrain = nullptr;
-        if (frame.Scene && frame.Scene->BindlessEnabled()) {
-            for (size_t i = 0; i < split; ++i) {
-                auto* t = opaqueWorldNodes[i].Terrain;
-                if (t && t->IsTitan() && !t->IsTranslucent()) {
-                    if (t->IsCutout()) {
-                        cutoutTerrain = t;
-                    } else {
-                        solidTerrain = t;
-                    }
-                    visHandled[i] = true;
-                }
-            }
-        }
         const uint32_t solidClusterCount = solidTerrain ? static_cast<uint32_t>(solidTerrain->TitanClusters().size()) : 0u;
         const uint32_t cutoutClusterCount = cutoutTerrain ? static_cast<uint32_t>(cutoutTerrain->TitanClusters().size()) : 0u;
         const uint64_t totalClusters64 = uint64_t{solidClusterCount} + uint64_t{cutoutClusterCount};
@@ -837,27 +900,138 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         const uint32_t totalClusters = static_cast<uint32_t>(totalClusters64);
         radray::RDGBufferHandle combinedClusters{};
         if (totalClusters > 0u && frame.Scene) {
-            auto& memory = graph.Imports.Slot().GetMemoryResource();
-            auto clusterArray = FrameArray<shaders::TitanClusterInstanceData>(memory, totalClusters);
-            if (solidClusterCount) {
-                const auto src = solidTerrain->TitanClusters();
-                for (uint32_t i = 0; i < solidClusterCount; ++i) {
-                    clusterArray[i] = src[i];
-                    clusterArray[i].ClusterIdPlusOne = i + 1u;
+            const auto* rawScene = frame.Scene->RawScene();
+            const bool solidExt = solidTerrain != nullptr && solidTerrain->IsExtendedColor();
+            const bool cutoutExt = cutoutTerrain != nullptr && cutoutTerrain->IsExtendedColor();
+            const auto currentPages = frame.Scene->TerrainPageBuffers();
+            bool allFullyVisible = true;
+            if (rawScene != nullptr) {
+                const auto sceneLayers = frame.Scene->Layers();
+                pendingVisibleLayers.reserve(sceneLayers.size());
+                for (const auto& item : sceneLayers) {
+                    if (!item.Section || !item.Layer) continue;
+                    const auto& desc = *item.Layer;
+                    if (desc.format != LUCIORA_TERRAIN_TITAN_CLUSTER_SOA) continue;
+                    if (desc.layer == LUCIORA_SOLID && solidTerrain == nullptr) continue;
+                    if (desc.layer == LUCIORA_CUTOUT && cutoutTerrain == nullptr) continue;
+                    if (desc.layer != LUCIORA_SOLID && desc.layer != LUCIORA_CUTOUT) continue;
+                    if (!frame.Scene->IsSectionFullyVisible(*item.Section)) {
+                        allFullyVisible = false;
+                    }
+                    pendingVisibleLayers.push_back({item.Section->section_id,
+                                                    (static_cast<uint32_t>(desc.layer) << 8u) | (item.Mask & 0x7Fu)});
+                }
+            } else {
+                allFullyVisible = false;
+            }
+            const bool pagesMatch = [&]() noexcept {
+                if (currentPages.size() != _cachedVisiblePages.size()) return false;
+                for (size_t i = 0u; i < currentPages.size(); ++i) {
+                    const auto* buf = currentPages[i];
+                    const VisiblePageKey key{buf ? buf->Gpu.Get() : nullptr, buf ? buf->Size : 0u};
+                    if (key != _cachedVisiblePages[i]) return false;
+                }
+                return true;
+            }();
+            const uint64_t requiredBytes = totalClusters64 * sizeof(shaders::TitanClusterInstanceData);
+            const bool visibleCacheHit =
+                _hasCachedVisibleClusters &&
+                allFullyVisible &&
+                rawScene != nullptr &&
+                !rawScene->EpochChanged() &&
+                rawScene->Epoch() == _cachedVisibleEpoch &&
+                rawScene->DirtyGeneration() == _cachedVisibleDirtyGen &&
+                solidClusterCount == _cachedVisibleSolidCount &&
+                cutoutClusterCount == _cachedVisibleCutoutCount &&
+                solidExt == _cachedVisibleSolidExtended &&
+                cutoutExt == _cachedVisibleCutoutExtended &&
+                _visibleClusterBuffer != nullptr &&
+                _visibleClusterCapacity >= requiredBytes &&
+                pagesMatch &&
+                pendingVisibleLayers.size() == _cachedVisibleLayers.size() &&
+                std::equal(pendingVisibleLayers.begin(), pendingVisibleLayers.end(), _cachedVisibleLayers.begin());
+
+            if (visibleCacheHit) {
+                combinedClusters = graph.Graph.ImportPersistentOwned(_visibleClusterBuffer);
+                pendingVisibleCacheValid = true;
+            } else {
+                if (!EnsurePersistentDeviceBuffer(
+                        graph.Imports.Slot(),
+                        graph.Luisa.Device(),
+                        _visibleClusterBuffer,
+                        _visibleClusterCapacity,
+                        requiredBytes,
+                        radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::Resource,
+                        "TitanWorld.VisibleClusters")) {
+                    return false;
+                }
+                combinedClusters = graph.Graph.ImportPersistentOwned(_visibleClusterBuffer);
+                struct VisibleClusterChunk {
+                    std::span<const shaders::TitanClusterInstanceData> Solid;
+                    std::span<const shaders::TitanClusterInstanceData> Cutout;
+                    uint32_t StartCluster{};
+                    uint32_t ClusterCount{};
+                };
+                const auto solidSpan = solidTerrain ? solidTerrain->TitanClusters() : std::span<const shaders::TitanClusterInstanceData>{};
+                const auto cutoutSpan = cutoutTerrain ? cutoutTerrain->TitanClusters() : std::span<const shaders::TitanClusterInstanceData>{};
+                constexpr uint32_t kChunkClusters = (2u << 20) / static_cast<uint32_t>(sizeof(shaders::TitanClusterInstanceData));
+                for (uint32_t start = 0u; start < totalClusters; start += kChunkClusters) {
+                    const uint32_t count = std::min(kChunkClusters, totalClusters - start);
+                    const uint64_t dstOffset = uint64_t{start} * sizeof(shaders::TitanClusterInstanceData);
+                    const uint64_t chunkBytes = uint64_t{count} * sizeof(shaders::TitanClusterInstanceData);
+                    graph.Graph.UploadBuffer(
+                        combinedClusters,
+                        dstOffset,
+                        radray::RDGUploadSource::Generated(
+                            chunkBytes,
+                            VisibleClusterChunk{solidSpan, cutoutSpan, start, count},
+                            +[](const VisibleClusterChunk& chunk, radray::RDGUploadWriteContext& ctx) noexcept {
+                                const uint64_t bytes = uint64_t{chunk.ClusterCount} * sizeof(shaders::TitanClusterInstanceData);
+                                if (ctx.Bytes.size() < bytes) return false;
+                                auto* dstBytes = ctx.Bytes.data();
+                                const uint32_t solidEnd = static_cast<uint32_t>(chunk.Solid.size());
+                                uint32_t written = 0u;
+                                if (chunk.StartCluster < solidEnd) {
+                                    const uint32_t solidTake = std::min(chunk.ClusterCount, solidEnd - chunk.StartCluster);
+                                    for (uint32_t i = 0u; i < solidTake; ++i) {
+                                        const uint32_t idx = chunk.StartCluster + i;
+                                        shaders::TitanClusterInstanceData item = chunk.Solid[idx];
+                                        item.ClusterIdPlusOne = idx + 1u;
+                                        std::memcpy(dstBytes + size_t{written} * sizeof(item), &item, sizeof(item));
+                                        ++written;
+                                    }
+                                }
+                                if (written < chunk.ClusterCount) {
+                                    const uint32_t cutoutStart = (chunk.StartCluster + written) - solidEnd;
+                                    const uint32_t cutoutTake = chunk.ClusterCount - written;
+                                    if (uint64_t{cutoutStart} + cutoutTake > chunk.Cutout.size()) return false;
+                                    for (uint32_t i = 0u; i < cutoutTake; ++i) {
+                                        const uint32_t globalIdx = chunk.StartCluster + written;
+                                        shaders::TitanClusterInstanceData item = chunk.Cutout[cutoutStart + i];
+                                        item.ClusterIdPlusOne = globalIdx + 1u;
+                                        std::memcpy(dstBytes + size_t{written} * sizeof(item), &item, sizeof(item));
+                                        ++written;
+                                    }
+                                }
+                                return true;
+                            }));
+                }
+                graph.Graph.MarkOutput(combinedClusters);
+                pendingVisibleUploaded = true;
+                if (allFullyVisible && rawScene != nullptr) {
+                    pendingVisibleCacheValid = true;
+                    pendingVisibleSolidExt = solidExt;
+                    pendingVisibleCutoutExt = cutoutExt;
+                    pendingVisibleEpoch = rawScene->Epoch();
+                    pendingVisibleDirtyGen = rawScene->DirtyGeneration();
+                    pendingVisibleSolidCount = solidClusterCount;
+                    pendingVisibleCutoutCount = cutoutClusterCount;
+                    pendingVisiblePages.reserve(currentPages.size());
+                    for (const auto* buf : currentPages) {
+                        pendingVisiblePages.push_back({buf ? buf->Gpu.Get() : nullptr, buf ? buf->Size : 0u});
+                    }
                 }
             }
-            if (cutoutClusterCount) {
-                const auto src = cutoutTerrain->TitanClusters();
-                for (uint32_t i = 0; i < cutoutClusterCount; ++i) {
-                    clusterArray[solidClusterCount + i] = src[i];
-                    clusterArray[solidClusterCount + i].ClusterIdPlusOne = solidClusterCount + i + 1u;
-                }
-            }
-            combinedClusters = graph.Graph.CreateDynamicBuffer(
-                {.MaxSize = clusterArray.size_bytes(),
-                 .Usage = radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::Resource,
-                 .Alignment = sizeof(shaders::TitanClusterInstanceData)},
-                radray::RDGUploadSource::BorrowedBytes(std::as_bytes(clusterArray)));
             TitanCullOutputs cullOut{};
             if (!_cull.CullMainFrustum(
                     graph, *frame.Scene, combinedClusters,
@@ -972,12 +1146,8 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                          .Usage = radray::gpu::TextureViewUsage::Resource},
                 .MaxAnisotropy = atlasAniso};
 
-            const auto pagesSpan = frame.Scene->TerrainPageHandles();
-            const LuisaBindlessInput pagesInput{
-                .SlotTable = frame.Scene->BindlessSlotTable(),
-                .BufferMetadata = frame.Scene->BindlessBufferMeta(),
-                .SlotCount = frame.Scene->TerrainPageCount(),
-                .Buffers = pagesSpan};
+            const auto pagesInput = frame.Scene->TerrainBindlessInput();
+            const uint64_t activeClusterBytes = uint64_t{totalClusters} * sizeof(shaders::TitanClusterInstanceData);
             if (!AddLuisaComputePass(
                     graph.Graph,
                     "Titan.VisBufferResolve",
@@ -985,7 +1155,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                         resolveProgram, rp,
                         LuisaTextureInput{.Texture = visBuffer},
                         pagesInput,
-                        LuisaBufferInput{.Buffer = combinedClusters},
+                        LuisaBufferInput{.Buffer = combinedClusters, .Offset = 0u, .Size = activeClusterBytes},
                         LuisaBufferInput{.Buffer = materialBuffer},
                         blockIn,
                         normalIn,
@@ -1107,7 +1277,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     radray::RDGTextureHandle cortaoTex = fallbackWhite;
     if (!ranOrderedForward && _aoMode == AoMode::Cortao) {
         const uint32_t aoSamples = (_aoQuality == AoQuality::Low)    ? 8u
-                                 : (_aoQuality == AoQuality::High)   ? 16u
+                                   : (_aoQuality == AoQuality::High) ? 16u
                                                                      : 12u;
         if (!_ao.Build(
                 graph, frame, gbufferB, gbufferC, mainDepth, velocity,
@@ -1337,6 +1507,23 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     if (builtAo) {
         _ao.CommitState();
         aoCommitted = true;
+    }
+    if (pendingVisibleUploaded) {
+        ++_visibleClusterUploadCount;
+    }
+    if (pendingVisibleCacheValid) {
+        if (pendingVisibleUploaded) {
+            _cachedVisibleEpoch = pendingVisibleEpoch;
+            _cachedVisibleDirtyGen = pendingVisibleDirtyGen;
+            _cachedVisibleSolidCount = pendingVisibleSolidCount;
+            _cachedVisibleCutoutCount = pendingVisibleCutoutCount;
+            _cachedVisibleSolidExtended = pendingVisibleSolidExt;
+            _cachedVisibleCutoutExtended = pendingVisibleCutoutExt;
+            _cachedVisiblePages.assign(pendingVisiblePages.begin(), pendingVisiblePages.end());
+            _cachedVisibleLayers.assign(pendingVisibleLayers.begin(), pendingVisibleLayers.end());
+        }
+        _hasCachedVisibleClusters = true;
+        visibleCommitted = true;
     }
     return true;
 }

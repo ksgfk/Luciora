@@ -46,6 +46,7 @@ public:
 
     [[nodiscard]] uint32_t LastUpdatedCells() const noexcept;
     [[nodiscard]] bool WasUpdatedThisFrame() const noexcept;
+    [[nodiscard]] uint64_t SplatClusterCapacity() const noexcept;
 
 private:
     struct PendingState {
@@ -63,6 +64,8 @@ private:
 
     radray::IntrusivePtr<radray::GpuBuffer> _accumBuffer;
     radray::IntrusivePtr<radray::GpuTexture> _clipmapTexture;
+    radray::IntrusivePtr<radray::GpuBuffer> _splatClusterBuffer;
+    uint64_t _splatClusterCapacity{0u};
     bool _allowReadback{false};
 
     bool _hasState{false};

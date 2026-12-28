@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <memory>
 
 namespace luciora {
 namespace {
@@ -256,8 +257,27 @@ bool WorldRenderer::WireframeEnabled() const noexcept { return _wireframe; }
 radray::RDGBufferHandle WorldRenderer::BindlessSlotTable() const noexcept { return _bindlessSlotTable; }
 radray::RDGBufferHandle WorldRenderer::BindlessBufferMeta() const noexcept { return _bindlessBufferMeta; }
 uint32_t WorldRenderer::TerrainPageCount() const noexcept { return _terrainPageCount; }
+std::span<luciora_gpu_buffer* const> WorldRenderer::TerrainPageBuffers() const noexcept {
+    return _terrainPages.first(_terrainPageCount);
+}
 std::span<const radray::RDGBufferHandle> WorldRenderer::TerrainPageHandles() const noexcept {
     return _terrainPageHandles.first(_terrainPageCount);
+}
+bool WorldRenderer::IsSectionFullyVisible(const luciora_terrain_section_desc& section) const noexcept {
+    return VisibleScene::Visibility(section.fade_start_ms, _now, _fade) >= 1.0f;
+}
+LuisaBindlessInput WorldRenderer::TerrainBindlessInput() const noexcept {
+    return LuisaBindlessInput{
+        .SlotTable = _bindlessSlotTable,
+        .BufferMetadata = _bindlessBufferMeta,
+        .SlotCount = _terrainPageCount,
+        .Buffers = TerrainPageHandles(),
+        .PrepareBufferHeapSet = +[](void* userData,
+                                    radray::RDGPrepareContext& ctx,
+                                    radray::gpu::BindingGroupLayout* layout) noexcept {
+            return static_cast<const WorldRenderer*>(userData)->PrepareBindlessHeap(ctx, layout);
+        },
+        .PrepareBufferHeapUserData = const_cast<WorldRenderer*>(this)};
 }
 
 bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const radray::byte> bytes, VisibleScene& scene, luciora_gpu_renderer* owner, LuisaShaderRuntime& luisa) {
@@ -291,8 +311,9 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
     _luisa = &luisa;
     _bindless = luisa.Caps().DescriptorIndexing;
     _bindlessUploaded = false;
-    _bindlessHeapLayout = nullptr;
-    _bindlessHeapSet = nullptr;
+    _residentPagesRegistered = false;
+    _bindlessHeapCache = {};
+    _bindlessHeapCacheCount = 0u;
     _bindlessSlotTable = {};
     _bindlessBufferMeta = {};
     _terrainPageCount = 0u;
@@ -398,6 +419,9 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
     }
     _scene = &scene;
     _layers = scene.Layers();
+    if (_bindless && HasResident360() && !RegisterResident360Pages()) {
+        return false;
+    }
     return true;
 }
 
@@ -406,11 +430,10 @@ bool WorldRenderer::HasResident360() const noexcept {
 }
 
 bool WorldRenderer::PackResidentClusters(
-    std::pmr::memory_resource& memory,
+    std::pmr::memory_resource& scratch,
     std::span<const VisibleLayer> sourceLayers,
     bool extendedColor,
-    std::span<shaders::TitanClusterInstanceData>& outClusters) {
-    outClusters = {};
+    std::pmr::vector<shaders::TitanClusterInstanceData>& outClusters) {
     if (sourceLayers.empty()) return true;
 
     struct Entry {
@@ -418,9 +441,12 @@ bool WorldRenderer::PackResidentClusters(
         uint32_t ArenaId;
         uint32_t PageSlot;
     };
-    auto entries = Scratch<Entry>(memory, sourceLayers.size());
-    auto seenNewPages = _bindless ? FrameArray<uint8_t>(memory, _terrainPageSlots.size()) : std::span<uint8_t>{};
-    size_t entryCount = 0u;
+    std::pmr::vector<Entry> entries(&scratch);
+    entries.reserve(sourceLayers.size());
+    std::pmr::vector<uint8_t> seenNewPages(&scratch);
+    if (_bindless) {
+        seenNewPages.assign(_terrainPageSlots.size(), 0u);
+    }
     size_t totalClusters = 0u;
     uint32_t pendingNewPages = 0u;
     for (const auto& item : sourceLayers) {
@@ -458,32 +484,38 @@ bool WorldRenderer::PackResidentClusters(
                 ++pendingNewPages;
             }
         }
-        entries[entryCount++] = {&item, arenaId, 0u};
+        entries.push_back({&item, arenaId, 0u});
         totalClusters += layerClusters;
     }
     if (!totalClusters) return true;
     if (_bindless && uint64_t(_terrainPageCount) + pendingNewPages > LuisaShaderRuntime::kMaxBindlessDescriptors) {
         return false;
     }
+    const size_t baseCount = outClusters.size();
+    if (uint64_t(baseCount) + uint64_t(totalClusters) > UINT32_MAX) {
+        return false;
+    }
 
     // All inputs, bounds, and bindless page slots are validated; commit without partial state.
-    for (auto& entry : entries.first(entryCount)) {
+    for (auto& entry : entries) {
         if (_bindless) {
             entry.PageSlot = RegisterTerrainPage(entry.ArenaId);
             if (entry.PageSlot == UINT32_MAX) return false;
         }
     }
-    auto clusters = Scratch<shaders::TitanClusterInstanceData>(memory, totalClusters);
-    uint32_t count = 0u;
-    for (const auto& entry : entries.first(entryCount)) {
+    outClusters.resize(baseCount + totalClusters);
+    uint32_t count = static_cast<uint32_t>(baseCount);
+    const std::span<shaders::TitanClusterInstanceData> outSpan{outClusters};
+    for (const auto& entry : entries) {
         const auto& item = *entry.Item;
         const bool cutout = item.Layer->layer == LUCIORA_CUTOUT;
         const float vis = VisibleScene::Visibility(item.Section->fade_start_ms, _now, _fade);
-        if (!EmitTitanClustersForLayer(item, entry.PageSlot, vis, cutout, extendedColor, clusters, {}, count)) {
+        if (!EmitTitanClustersForLayer(item, entry.PageSlot, vis, cutout, extendedColor, outSpan, {}, count)) {
+            outClusters.resize(baseCount);
             return false;
         }
     }
-    outClusters = clusters.first(count);
+    outClusters.resize(count);
     return true;
 }
 
@@ -531,24 +563,29 @@ uint32_t WorldRenderer::RegisterTerrainPage(uint32_t resourceIndex) noexcept {
     return slot - 1u;
 }
 
+bool WorldRenderer::RegisterResident360Pages() noexcept {
+    if (_residentPagesRegistered) return true;
+    if (!_scene || !HasResident360()) return true;
+    const bool ok = _scene->VisitResidentLayerHeaps(
+        this,
+        +[](void* userData, const luciora_terrain_layer_desc& desc) noexcept {
+            auto* self = static_cast<WorldRenderer*>(userData);
+            if (desc.layer == LUCIORA_TRANSLUCENT || desc.format != LUCIORA_TERRAIN_TITAN_CLUSTER_SOA) {
+                return true;
+            }
+            const auto arenaId = self->ResourceIndex(desc.heap_resource_id);
+            if (!arenaId) return true;
+            const auto* arena = self->_resources[arenaId - 1].Buffer;
+            if (!arena || !(arena->Usage & LUCIORA_GPU_BUFFER_TEXEL)) return true;
+            return self->RegisterTerrainPage(arenaId) != UINT32_MAX;
+        });
+    if (ok) _residentPagesRegistered = true;
+    return ok;
+}
+
 bool WorldRenderer::UploadBindless(radray::RDGBuilder& graph) {
     if (!_bindless || _bindlessUploaded) return true;
-    if (_scene && HasResident360()) {
-        const bool ok = _scene->VisitResidentLayerHeaps(
-            this,
-            +[](void* userData, const luciora_terrain_layer_desc& desc) noexcept {
-                auto* self = static_cast<WorldRenderer*>(userData);
-                if (desc.layer == LUCIORA_TRANSLUCENT || desc.format != LUCIORA_TERRAIN_TITAN_CLUSTER_SOA) {
-                    return true;
-                }
-                const auto arenaId = self->ResourceIndex(desc.heap_resource_id);
-                if (!arenaId) return true;
-                const auto* arena = self->_resources[arenaId - 1].Buffer;
-                if (!arena || !(arena->Usage & LUCIORA_GPU_BUFFER_TEXEL)) return true;
-                return self->RegisterTerrainPage(arenaId) != UINT32_MAX;
-            });
-        if (!ok) return false;
-    }
+    if (!RegisterResident360Pages()) return false;
     if (!_terrainPageCount) return true;
     _bindlessUploaded = true;
     for (uint32_t i = 0; i < _terrainPageCount; ++i) {
@@ -600,9 +637,11 @@ bool WorldRenderer::UploadBindless(radray::RDGBuilder& graph) {
 
 radray::gpu::ShaderParameterSet* WorldRenderer::PrepareBindlessHeap(
     radray::RDGPrepareContext& ctx,
-    radray::gpu::BindingGroupLayout* layout) noexcept try {
-    if (_bindlessHeapSet && _bindlessHeapLayout == layout) return _bindlessHeapSet;
+    radray::gpu::BindingGroupLayout* layout) const noexcept try {
     if (!layout || !_terrainPageCount) return nullptr;
+    for (uint32_t i = 0u; i < _bindlessHeapCacheCount; ++i) {
+        if (_bindlessHeapCache[i].Layout == layout) return _bindlessHeapCache[i].Set;
+    }
     auto* set = _luisa->AcquireBindlessSet(ctx.GetSlot(), layout, _terrainPageCount);
     if (!set) return nullptr;
     for (uint32_t i = 0; i < _terrainPageCount; ++i) {
@@ -617,8 +656,10 @@ radray::gpu::ShaderParameterSet* WorldRenderer::PrepareBindlessHeap(
         RADRAY_ERR_LOG("Failed flushing bindless terrain page parameter set");
         return nullptr;
     }
-    _bindlessHeapLayout = layout;
-    _bindlessHeapSet = set;
+    const uint32_t cacheSlot = (_bindlessHeapCacheCount < _bindlessHeapCache.size())
+                                   ? _bindlessHeapCacheCount++
+                                   : 0u;
+    _bindlessHeapCache[cacheSlot] = {layout, set};
     return set;
 } catch (...) {
     AbortUnexpectedException("WorldRenderer::PrepareBindlessHeap");
@@ -1169,10 +1210,23 @@ bool WorldRenderer::ImportIndices(radray::RDGBuilder& graph, radray::gpu::Device
     return true;
 }
 
-bool WorldRenderer::SetupGraph(radray::RDGBuilder& graph, FrameTextureImports& imports, ManagedTerrain& terrain) {
+bool WorldRenderer::SetupGraph(radray::RDGBuilder& graph, FrameTextureImports& imports, ManagedTerrain& terrain, bool skipMainUpload) {
     if (terrain._graphSetup) return true;
     terrain._graphSetup = true;
-    if (!terrain.Upload(graph)) return false;
+    bool needMainUpload = !skipMainUpload;
+    if (skipMainUpload) {
+        for (const auto& pass : terrain._extra) {
+            if (!pass._args.empty() && !pass._ownsData) {
+                needMainUpload = true;
+                break;
+            }
+        }
+    }
+    if (needMainUpload) {
+        if (!terrain.Upload(graph)) return false;
+    } else if (_bindless && !UploadBindless(graph)) {
+        return false;
+    }
     uint32_t view = 0;
     for (auto& pass : terrain._extra) {
         auto index = view++;
@@ -1194,6 +1248,57 @@ bool WorldRenderer::SetupGraph(radray::RDGBuilder& graph, FrameTextureImports& i
         pass._planNs += Elapsed(start);
     }
     return true;
+}
+
+void UploadClusterBufferChunked(
+    radray::RDGBuilder& graph,
+    std::pmr::memory_resource& scratch,
+    radray::RDGBufferHandle dst,
+    std::pmr::vector<shaders::TitanClusterInstanceData>&& clusters) {
+    const uint64_t totalBytes = uint64_t{clusters.size()} * sizeof(shaders::TitanClusterInstanceData);
+    if (totalBytes == 0u) return;
+    constexpr uint64_t kChunkBytes = 2u << 20;
+    if (totalBytes <= kChunkBytes) {
+        graph.UploadBuffer(
+            dst,
+            0u,
+            radray::RDGUploadSource::Generated(
+                totalBytes,
+                std::move(clusters),
+                +[](const std::pmr::vector<shaders::TitanClusterInstanceData>& src, radray::RDGUploadWriteContext& ctx) noexcept {
+                    const uint64_t bytes = uint64_t{src.size()} * sizeof(shaders::TitanClusterInstanceData);
+                    if (ctx.Bytes.size() < bytes) return false;
+                    std::memcpy(ctx.Bytes.data(), src.data(), static_cast<size_t>(bytes));
+                    return true;
+                }));
+        return;
+    }
+    struct SharedClusterPayload {
+        std::pmr::vector<shaders::TitanClusterInstanceData> Data;
+    };
+    struct ClusterChunkRef {
+        std::shared_ptr<SharedClusterPayload> Payload;
+        uint64_t Offset{};
+        uint64_t Size{};
+    };
+    auto shared = std::allocate_shared<SharedClusterPayload>(
+        std::pmr::polymorphic_allocator<SharedClusterPayload>{&scratch},
+        SharedClusterPayload{std::move(clusters)});
+    for (uint64_t offset = 0u; offset < totalBytes; offset += kChunkBytes) {
+        const uint64_t chunk = std::min(kChunkBytes, totalBytes - offset);
+        graph.UploadBuffer(
+            dst,
+            offset,
+            radray::RDGUploadSource::Generated(
+                chunk,
+                ClusterChunkRef{shared, offset, chunk},
+                +[](const ClusterChunkRef& ref, radray::RDGUploadWriteContext& ctx) noexcept {
+                    if (!ref.Payload || ctx.Bytes.size() < ref.Size) return false;
+                    const auto* srcBytes = reinterpret_cast<const std::byte*>(ref.Payload->Data.data());
+                    std::memcpy(ctx.Bytes.data(), srcBytes + ref.Offset, static_cast<size_t>(ref.Size));
+                    return true;
+                }));
+    }
 }
 
 void ManagedTerrain::Import(radray::RDGBuilder&, FrameTextureImports& imports) {
