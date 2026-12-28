@@ -2019,6 +2019,615 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
             CHECK(runHiZTest(100u, 1u, true));
             CHECK(runHiZTest(1u, 1u, true));
         }
+
+        // ---------------------------------------------------------------------
+        // Suite 6: [CP-2] Two-Phase Hi-Z double-buffered occlusion culling
+        // (Frame 0 no history, Frame 1 steady occlusion, Frame 2 sudden disocclusion
+        // with SOLID + CUTOUT Phase 2 redraw, Frame 3 camera-translation reprojection,
+        // Frame 4 epoch jump reset, Frame 5 has_temporal_history=0 reset,
+        // Frame 6 InvalidateHistory reset, + fallback parity)
+        // ---------------------------------------------------------------------
+        {
+            std::vector<uint8_t> pageBytes;
+            luciora_terrain_section_desc secW{}, secB1{}, secB2{}, secS{};
+            const QuadSpec qWall = MakeFrontQuad(2.0f, 8.0f, 8.0f, 56.0f, 56.0f);   // z = -2, depth = 0.05
+            const QuadSpec qBack1 = MakeFrontQuad(8.0f, 18.0f, 24.0f, 25.0f, 31.0f);  // z = -8, depth = 0.0125 (7x7 px SOLID behind W)
+            const QuadSpec qBack2 = MakeFrontQuad(8.0f, 34.0f, 24.0f, 41.0f, 31.0f);  // z = -8, depth = 0.0125 (7x7 px CUTOUT behind W)
+            const QuadSpec qSide = MakeFrontQuad(4.0f, 0.0f, 16.0f, 6.0f, 48.0f);     // z = -4, depth = 0.025 (unoccluded)
+
+            CHECK(AppendSectionToHeap(pageBytes, 1u, {0, 0, -2}, LUCIORA_SOLID,
+                                      LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, false,
+                                      {&qWall, 1u}, 1u, secW));
+            CHECK(AppendSectionToHeap(pageBytes, 2u, {0, 0, -8}, LUCIORA_SOLID,
+                                      LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, false,
+                                      {&qBack1, 1u}, 1u, secB1));
+            CHECK(AppendSectionToHeap(pageBytes, 3u, {0, 0, -8}, LUCIORA_CUTOUT,
+                                      LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, false,
+                                      {&qBack2, 1u}, 1u, secB2));
+            CHECK(AppendSectionToHeap(pageBytes, 4u, {0, 0, -4}, LUCIORA_SOLID,
+                                      LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, false,
+                                      {&qSide, 1u}, 1u, secS));
+
+            auto& device = h->DeviceCtx->GetDevice();
+            luciora_gpu_buffer pageBuf{};
+            pageBuf.Owner = h->FakeOwner;
+            pageBuf.Live = true;
+            pageBuf.Usage = LUCIORA_GPU_BUFFER_TEXEL | LUCIORA_GPU_BUFFER_COPY_DST;
+            pageBuf.Size = std::max<uint64_t>(256u, (pageBytes.size() + 15u) & ~uint64_t{15u});
+            pageBuf.Gpu = radray::GpuBuffer::Create(
+                              device,
+                              {.Size = pageBuf.Size,
+                               .Usage = radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopyDestination})
+                              .Release();
+            CHECK(pageBuf.Gpu);
+
+            auto makeSceneBytes = [&](uint64_t epoch, bool includeUpdates, std::span<const uint32_t> visIds,
+                                      bool withEnv, uint32_t hasTemporalHistory,
+                                      std::array<int32_t, 3> camBlock = {0, 0, 0},
+                                      std::array<float, 3> camFrac = {0.0f, 0.0f, 0.0f}) {
+                luciora_world_view_desc view = MakeBaseView();
+                std::copy_n(camBlock.data(), 3u, view.camera_block);
+                std::copy_n(camFrac.data(), 3u, view.camera_fraction);
+                WorldFrameContext ctx{};
+                ctx.Block = &h->AtlasTex;
+                ctx.Lightmap = &h->LightTex;
+                ctx.MainDepth = &h->DepthTex;
+                ctx.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                ctx.Takeover = LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT;
+                ctx.AtlasSamplerFormat = 28u;
+                ctx.AtlasSampling = {0u, kAtlasMips, 1000.0f, 4u};
+
+                std::vector<radray::byte> corePayload;
+                AppendPod(corePayload, view);
+                Pad8(corePayload);
+                AppendPod(corePayload, ctx);
+
+                struct ResEntry {
+                    uint64_t Id;
+                    luciora_gpu_buffer* Buf;
+                };
+                std::vector<radray::byte> resPayload;
+                AppendPod(resPayload, ResEntry{1u, &pageBuf});
+
+                const luciora_terrain_section_desc allSecs[]{secW, secB1, secB2, secS};
+                const uint32_t updatedBytes = includeUpdates ? static_cast<uint32_t>(sizeof(allSecs)) : 0u;
+                const uint32_t visibleBytes = static_cast<uint32_t>(visIds.size() * sizeof(uint32_t));
+                const uint32_t zero = 0u;
+                std::vector<radray::byte> deltaPayload;
+                AppendPod(deltaPayload, updatedBytes);
+                AppendPod(deltaPayload, visibleBytes);
+                AppendPod(deltaPayload, zero);
+                AppendPod(deltaPayload, zero);
+                if (includeUpdates) {
+                    AppendBytes(deltaPayload, allSecs, updatedBytes);
+                }
+                AppendBytes(deltaPayload, visIds.data(), visibleBytes);
+
+                std::vector<radray::byte> sceneBody;
+                auto appendChunk = [&](uint32_t tag, const std::vector<radray::byte>& payload) {
+                    struct ChunkHdr {
+                        uint32_t Tag, PayloadBytes;
+                    } hdr{tag, static_cast<uint32_t>(payload.size())};
+                    AppendPod(sceneBody, hdr);
+                    sceneBody.insert(sceneBody.end(), payload.begin(), payload.end());
+                    Pad8(sceneBody);
+                };
+                appendChunk(1u, corePayload);
+                appendChunk(2u, resPayload);
+                appendChunk(3u, deltaPayload);
+                uint32_t chunkCount = 3u;
+                if (withEnv) {
+                    luciora_environment_desc envDesc{};
+                    envDesc.struct_size = sizeof(envDesc);
+                    envDesc.has_temporal_history = hasTemporalHistory;
+                    std::vector<radray::byte> envPayload;
+                    AppendPod(envPayload, envDesc);
+                    appendChunk(4u, envPayload);
+                    ++chunkCount;
+                }
+
+                struct SceneEnvelope {
+                    uint32_t Op, TotalSize;
+                    uint64_t Epoch;
+                    uint32_t Options, ChunkCount;
+                    int64_t Now, Fade;
+                } env{26u, static_cast<uint32_t>(sizeof(SceneEnvelope) + sceneBody.size()), epoch, 0u, chunkCount, 1000, 0};
+                std::vector<radray::byte> out;
+                AppendPod(out, env);
+                out.insert(out.end(), sceneBody.begin(), sceneBody.end());
+                return out;
+            };
+
+            const uint64_t countsBytes = 16u;
+            const uint64_t imgReadbackBytes = uint64_t(h->ReadbackPitch) * kHeight;
+            auto makeRb = [&](uint64_t size) {
+                return device
+                    .CreateBuffer({.Size = size,
+                                   .Memory = radray::gpu::MemoryType::HostReadBack,
+                                   .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                    .Release();
+            };
+
+            auto runSequence = [&](bool forceFallback) -> bool {
+                TitanCull seqCull;
+                VisibleScene seqScene;
+                auto rbP1Counts = makeRb(countsBytes);
+                auto rbP2Counts = makeRb(countsBytes);
+                auto rbVisOut = makeRb(imgReadbackBytes);
+                auto rbVisRef = makeRb(imgReadbackBytes);
+                auto rbDepthOut = makeRb(imgReadbackBytes);
+                auto rbDepthRef = makeRb(imgReadbackBytes);
+                if (!rbP1Counts || !rbP2Counts || !rbVisOut || !rbVisRef || !rbDepthOut || !rbDepthRef) return false;
+
+                struct StepResult {
+                    bool HasPhase2{};
+                    bool UsedIndirectCount{};
+                    std::array<uint32_t, 4> P1Counts{};
+                    std::array<uint32_t, 4> P2Counts{};
+                    std::vector<uint32_t> VisOut;
+                    std::vector<uint32_t> VisRef;
+                    std::vector<uint32_t> DepthOut;
+                    std::vector<uint32_t> DepthRef;
+                };
+
+                auto runStep = [&](const std::vector<radray::byte>& sceneBytes, bool uploadPage, StepResult& res) -> bool {
+                    struct StepState {
+                        TestHarness* Harness{};
+                        TitanCull* Cull{};
+                        VisibleScene* Scene{};
+                        WorldRenderer World{};
+                        std::span<const radray::byte> SceneBytes;
+                        std::span<const uint8_t> PageBytes;
+                        luciora_gpu_buffer* PageBuf{};
+                        bool UploadPage{};
+                        bool ForceFallback{};
+                        bool HasPhase2{};
+                        bool UsedIndirectCount{};
+                        radray::gpu::Buffer* RbP1Counts{};
+                        radray::gpu::Buffer* RbP2Counts{};
+                        radray::gpu::Buffer* RbVisOut{};
+                        radray::gpu::Buffer* RbVisRef{};
+                        radray::gpu::Buffer* RbDepthOut{};
+                        radray::gpu::Buffer* RbDepthRef{};
+                    } state{
+                        h.get(), &seqCull, &seqScene, {}, sceneBytes, pageBytes, &pageBuf,
+                        uploadPage, forceFallback, false, false,
+                        rbP1Counts.get(), rbP2Counts.get(),
+                        rbVisOut.get(), rbVisRef.get(), rbDepthOut.get(), rbDepthRef.get()};
+
+                    TestFramePipeline::RunParams rp{};
+                    rp.HookData = &state;
+                    rp.SetupHook = +[](void* ud, radray::RDGBuilder& graph, radray::FrameSlot& slot) -> bool {
+                        auto* st = static_cast<StepState*>(ud);
+                        auto& memory = slot.GetMemoryResource();
+                        auto& luisa = st->Harness->Pipeline->Luisa();
+
+                        if (st->UploadPage) {
+                            const auto pageHandle = graph.ImportPersistentOwned(st->PageBuf->Gpu);
+                            graph.UploadBuffer(pageHandle, 0u, radray::RDGUploadSource::BorrowedBytes(std::as_bytes(st->PageBytes)));
+                        }
+                        if (!st->World.Capture(memory, st->SceneBytes, *st->Scene, st->Harness->FakeOwner, luisa)) return false;
+                        if (!st->World.UploadBindless(graph)) return false;
+
+                        std::pmr::vector<VisibleLayer> solidLayers(&memory);
+                        std::pmr::vector<VisibleLayer> cutoutLayers(&memory);
+                        for (const auto& l : st->World.Layers()) {
+                            if (l.Layer->layer == LUCIORA_SOLID) {
+                                solidLayers.push_back(l);
+                            } else if (l.Layer->layer == LUCIORA_CUTOUT) {
+                                cutoutLayers.push_back(l);
+                            }
+                        }
+                        // Force full bucket mask so GPU cull receives every candidate cluster regardless of camera translation.
+                        for (auto& l : solidLayers) l.Mask = 0x7Fu;
+                        for (auto& l : cutoutLayers) l.Mask = 0x7Fu;
+
+                        std::span<shaders::TitanClusterInstanceData> solidClusters;
+                        std::span<shaders::TitanClusterInstanceData> cutoutClusters;
+                        if (!st->World.PackResidentClusters(memory, solidLayers, false, solidClusters)) return false;
+                        if (!st->World.PackResidentClusters(memory, cutoutLayers, false, cutoutClusters)) return false;
+                        const uint32_t solidCount = static_cast<uint32_t>(solidClusters.size());
+                        const uint32_t cutoutCount = static_cast<uint32_t>(cutoutClusters.size());
+                        const uint32_t totalCount = solidCount + cutoutCount;
+                        if (totalCount == 0u) return false;
+
+                        auto* combinedMem = static_cast<shaders::TitanClusterInstanceData*>(
+                            memory.allocate(totalCount * sizeof(shaders::TitanClusterInstanceData), alignof(shaders::TitanClusterInstanceData)));
+                        std::span<shaders::TitanClusterInstanceData> combined(combinedMem, totalCount);
+                        for (uint32_t i = 0u; i < solidCount; ++i) {
+                            combined[i] = solidClusters[i];
+                            combined[i].ClusterIdPlusOne = i + 1u;
+                        }
+                        for (uint32_t i = 0u; i < cutoutCount; ++i) {
+                            combined[solidCount + i] = cutoutClusters[i];
+                            combined[solidCount + i].ClusterIdPlusOne = solidCount + i + 1u;
+                        }
+
+                        const auto candidateBuf = graph.CreateDynamicBuffer(
+                            {.MaxSize = combined.size_bytes(),
+                             .Usage = radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::Resource,
+                             .Alignment = sizeof(shaders::TitanClusterInstanceData)},
+                            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(combined)));
+
+                        const auto indexBuf = graph.CreateBuffer({
+                            .Size = 6u * sizeof(uint16_t),
+                            .Usage = radray::gpu::BufferUse::Index | radray::gpu::BufferUse::CopyDestination});
+                        static constexpr std::array<uint16_t, 6> kQuadIdx{0u, 1u, 2u, 2u, 3u, 0u};
+                        graph.UploadBuffer(
+                            indexBuf, 0u,
+                            radray::RDGUploadSource::Generated(
+                                sizeof(kQuadIdx), kQuadIdx,
+                                +[](const std::array<uint16_t, 6>& val, radray::RDGUploadWriteContext& c) noexcept {
+                                    std::memcpy(c.Bytes.data(), val.data(), sizeof(val));
+                                    return true;
+                                }));
+
+                        auto visSolidProg = luisa.Acquire(shaders::TitanVisBufferSolidShaderDesc());
+                        auto visCutoutProg = luisa.Acquire(shaders::TitanVisBufferCutoutShaderDesc(0u));
+                        if (!visSolidProg || !visCutoutProg) return false;
+
+                        FrameTextureImports imports{graph, slot, luisa.Caps()};
+                        const auto atlasHandle = imports.Import(&st->Harness->AtlasTex);
+                        WorldGraph wg{graph, imports, luisa, {}, {}, {}, {}, nullptr};
+
+                        auto drawVis = [&](const char* name, const TitanCullOutputs& cullOut,
+                                           radray::RDGTextureHandle vis, radray::RDGTextureHandle depth) {
+                            shaders::TitanVisBufferParams vp{};
+                            const auto& v = st->World.View();
+                            std::copy_n(v.projection, 16, vp.Projection);
+                            std::copy_n(v.view_rotation, 16, vp.Rotation);
+                            std::copy_n(v.camera_block, 3, vp.Camera);
+                            std::copy_n(v.camera_fraction, 3, vp.Fraction);
+                            vp.PixelSize[0] = 1.0f / float(kAtlasSize);
+                            vp.PixelSize[1] = 1.0f / float(kAtlasSize);
+                            vp.Cutoff = 0.5f;
+
+                            struct PassData {
+                                WorldRenderer* World{};
+                                LuisaRasterProgram<shaders::TitanVisBufferSolidSignature> SolidProg;
+                                LuisaRasterProgram<shaders::TitanVisBufferCutoutSignature> CutoutProg;
+                                LuisaGlobalAllocation SolidGlobals, CutoutGlobals;
+                                radray::RDGBufferHandle Clusters, Args, Counts, Indices;
+                                radray::RDGTextureHandle CutoutAtlas;
+                                uint32_t SolidCount{}, CutoutCount{};
+                                bool UseIndirectCount{};
+                                shaders::TitanVisBufferParams Params{};
+                                radray::gpu::GraphicsPipelineState* SolidPso{};
+                                radray::gpu::GraphicsPipelineState* CutoutPso{};
+                                LuisaPreparedBinding SolidPrepared{}, CutoutPrepared{};
+                                radray::gpu::IndexBufferView IndexView{};
+                                radray::gpu::VertexBufferBinding Vbv{};
+                                radray::RDGBufferSlice ArgsSlice{}, CountsSlice{};
+                            };
+                            const auto solidGlobals = solidCount ? AllocateLuisaGlobalBuffer(graph, *visSolidProg.Object(), 1u) : LuisaGlobalAllocation{};
+                            const auto cutoutGlobals = cutoutCount ? AllocateLuisaGlobalBuffer(graph, *visCutoutProg.Object(), 1u) : LuisaGlobalAllocation{};
+                            auto pass = graph.AddRasterPass(
+                                name,
+                                PassData{&st->World, visSolidProg, visCutoutProg, solidGlobals, cutoutGlobals,
+                                         cullOut.SurvivingClusters, cullOut.IndirectArgs, cullOut.IndirectCounts, indexBuf,
+                                         atlasHandle, solidCount, cutoutCount, cullOut.UseIndirectCount, vp},
+                                +[](radray::RDGRasterPassBuilder& builder, PassData& d) {
+                                    using radray::gpu::BufferSyncState;
+                                    builder.ReadBuffer(d.Clusters, BufferSyncState::Vertex());
+                                    builder.ReadBuffer(d.Indices, BufferSyncState::Index());
+                                    if (d.UseIndirectCount) {
+                                        builder.ReadIndexedIndirectCount(d.Args, d.Counts);
+                                    } else {
+                                        builder.ReadBuffer(d.Args, BufferSyncState::Indirect());
+                                    }
+                                    if (d.SolidGlobals.IsValid()) builder.ReadBuffer(d.SolidGlobals.Buffer, BufferSyncState::ShaderRead());
+                                    if (d.CutoutCount) {
+                                        if (d.CutoutGlobals.IsValid()) builder.ReadBuffer(d.CutoutGlobals.Buffer, BufferSyncState::ShaderRead());
+                                        builder.ReadTexture(
+                                            d.CutoutAtlas,
+                                            radray::gpu::SubresourceRange::AllSub(),
+                                            radray::gpu::TextureSyncState::ShaderRead(
+                                                radray::gpu::PipelineStage::VertexShader | radray::gpu::PipelineStage::PixelShader));
+                                    }
+                                    if (d.World->BindlessSlotTable().IsValid()) builder.ReadBuffer(d.World->BindlessSlotTable(), BufferSyncState::ShaderRead());
+                                    if (d.World->BindlessBufferMeta().IsValid()) builder.ReadBuffer(d.World->BindlessBufferMeta(), BufferSyncState::ShaderRead());
+                                    for (const auto& ph : d.World->TerrainPageHandles()) {
+                                        builder.ReadBuffer(ph, BufferSyncState::ShaderRead());
+                                    }
+                                },
+                                +[](const PassData& d, radray::RDGRasterPassContext& c) noexcept {
+                                    auto& enc = c.GetEncoder();
+                                    enc.SetViewport({0.0f, 0.0f, float(kWidth), float(kHeight), 0.0f, 1.0f});
+                                    enc.SetScissor({0, 0, kWidth, kHeight});
+                                    enc.BindIndexBuffer(d.IndexView);
+                                    if (d.SolidCount) {
+                                        enc.BindGraphicsPipelineState(d.SolidPso);
+                                        if (!BindPreparedLuisa(enc, d.SolidPrepared)) return false;
+                                        enc.BindVertexBuffers({&d.Vbv, 1u});
+                                        if (d.UseIndirectCount) {
+                                            enc.DrawIndexedIndirectCount(d.ArgsSlice.Buffer.Get(), d.ArgsSlice.Offset,
+                                                                         d.CountsSlice.Buffer.Get(), d.CountsSlice.Offset, d.SolidCount);
+                                        } else {
+                                            enc.DrawIndexedIndirect(d.ArgsSlice.Buffer.Get(), d.ArgsSlice.Offset, d.SolidCount);
+                                        }
+                                    }
+                                    if (d.CutoutCount) {
+                                        enc.BindGraphicsPipelineState(d.CutoutPso);
+                                        if (!BindPreparedLuisa(enc, d.CutoutPrepared)) return false;
+                                        enc.BindVertexBuffers({&d.Vbv, 1u});
+                                        const uint64_t cutoutArgOff = d.ArgsSlice.Offset + uint64_t{d.SolidCount} * 20ull;
+                                        if (d.UseIndirectCount) {
+                                            enc.DrawIndexedIndirectCount(d.ArgsSlice.Buffer.Get(), cutoutArgOff,
+                                                                         d.CountsSlice.Buffer.Get(), d.CountsSlice.Offset + 4u, d.CutoutCount);
+                                        } else {
+                                            enc.DrawIndexedIndirect(d.ArgsSlice.Buffer.Get(), cutoutArgOff, d.CutoutCount);
+                                        }
+                                    }
+                                    return enc.IsValid();
+                                },
+                                +[](PassData& d, radray::RDGPrepareContext& c) noexcept {
+                                    LuisaGraphicsKey key{};
+                                    key.Primitive.FaceClockwise = radray::gpu::FrontFace::CW;
+                                    key.Primitive.Cull = radray::gpu::CullMode::Back;
+                                    key.ColorTargets.push_back(radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::R32_UINT));
+                                    key.DepthStencil = radray::gpu::DepthStencilState{
+                                        .Format = radray::gpu::TextureFormat::D32_FLOAT,
+                                        .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
+                                    key.DepthStencil->DepthTestEnable = true;
+                                    key.DepthStencil->DepthWriteEnable = true;
+                                    ManagedTerrain::MakeClusterVertexInput(key.VertexLayouts, key.VertexAttributes, ManagedTerrain::ClusterVertexInputMode::VisBuffer);
+                                    const auto idxSlice = c.ResolveBuffer(d.Indices);
+                                    d.IndexView.Target = idxSlice.Buffer.Get();
+                                    d.IndexView.Offset = static_cast<uint32_t>(idxSlice.Offset);
+                                    d.IndexView.Stride = sizeof(uint16_t);
+                                    d.Vbv = {0u, FrameVertexView(c.ResolveBuffer(d.Clusters))};
+                                    d.ArgsSlice = c.ResolveBuffer(d.Args);
+                                    if (d.UseIndirectCount) d.CountsSlice = c.ResolveBuffer(d.Counts);
+                                    if (d.SolidCount) {
+                                        d.SolidPso = d.SolidProg.Graphics(key);
+                                        if (!d.SolidPso) return false;
+                                        auto* heapSet = d.World->PrepareBindlessHeap(c, d.SolidProg.Object()->BindlessBufferLayout());
+                                        if (!heapSet) return false;
+                                        const LuisaBindlessInput pages{
+                                            .SlotTable = d.World->BindlessSlotTable(),
+                                            .BufferMetadata = d.World->BindlessBufferMeta(),
+                                            .SlotCount = d.World->TerrainPageCount(),
+                                            .BufferHeapSet = heapSet};
+                                        if (!PrepareLuisaBinding(c, BindLuisaArgs(d.SolidProg, d.Params, pages), d.SolidGlobals, 0u, d.SolidPrepared)) return false;
+                                    }
+                                    if (d.CutoutCount) {
+                                        d.CutoutPso = d.CutoutProg.Graphics(key);
+                                        if (!d.CutoutPso) return false;
+                                        auto* heapSet = d.World->PrepareBindlessHeap(c, d.CutoutProg.Object()->BindlessBufferLayout());
+                                        if (!heapSet) return false;
+                                        const LuisaBindlessInput pages{
+                                            .SlotTable = d.World->BindlessSlotTable(),
+                                            .BufferMetadata = d.World->BindlessBufferMeta(),
+                                            .SlotCount = d.World->TerrainPageCount(),
+                                            .BufferHeapSet = heapSet};
+                                        const shaders::TitanVisCutoutPixelParams cutoutPx{
+                                            {d.Params.PixelSize[0], d.Params.PixelSize[1]}, d.Params.Cutoff, 0u};
+                                        const LuisaTextureInput atlasIn{
+                                            .Texture = d.CutoutAtlas,
+                                            .View = {.Dim = radray::gpu::TextureDimension::Dim2D,
+                                                     .Range = {0u, 1u, 0u, 1u, radray::gpu::TextureAspect::Color},
+                                                     .Usage = radray::gpu::TextureViewUsage::Resource}};
+                                        if (!PrepareLuisaBinding(c, BindLuisaArgs(d.CutoutProg, d.Params, pages, cutoutPx, atlasIn), d.CutoutGlobals, 0u, d.CutoutPrepared)) return false;
+                                    }
+                                    return true;
+                                });
+                            pass.SetRenderArea({0, 0, kWidth, kHeight});
+                            pass.WriteColor(0u, vis, radray::gpu::LoadAction::Load, radray::gpu::StoreAction::Store);
+                            pass.SetDepthStencil(depth, radray::gpu::TextureSyncState::DepthStencilWrite(),
+                                                 radray::gpu::LoadAction::Load, radray::gpu::StoreAction::Store,
+                                                 radray::gpu::LoadAction::DontCare, radray::gpu::StoreAction::Discard, {0.0f, 0u});
+                        };
+
+                        using radray::gpu::TextureDimension;
+                        using radray::gpu::TextureFormat;
+                        using radray::gpu::TextureUse;
+                        const auto makeTargets = [&](radray::RDGTextureHandle& vis, radray::RDGTextureHandle& depth) {
+                            vis = graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                       .Width = kWidth,
+                                                       .Height = kHeight,
+                                                       .DepthOrArraySize = 1u,
+                                                       .MipLevels = 1u,
+                                                       .SampleCount = 1u,
+                                                       .Format = TextureFormat::R32_UINT,
+                                                       .Usage = TextureUse::RenderTarget | TextureUse::CopySource});
+                            depth = graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                         .Width = kWidth,
+                                                         .Height = kHeight,
+                                                         .DepthOrArraySize = 1u,
+                                                         .MipLevels = 1u,
+                                                         .SampleCount = 1u,
+                                                         .Format = TextureFormat::D32_FLOAT,
+                                                         .Usage = TextureUse::DepthStencilWrite | TextureUse::Resource | TextureUse::CopySource});
+                            graph.AddClearColor(vis, {}, radray::RDGAttachmentSlice{0u, 0u, 1u});
+                            graph.AddClearDepthStencil(depth, {0.0f, 0u}, true, false);
+                        };
+
+                        // Two-phase run.
+                        radray::RDGTextureHandle visOut{}, depthOut{};
+                        makeTargets(visOut, depthOut);
+                        TitanCullOutputs p1Out{}, p2Out{};
+                        if (!st->Cull->CullMainFrustum(wg, st->World, candidateBuf, solidCount, cutoutCount, kWidth, kHeight,
+                                                       shaders::kTitanCullAllTwoPhase, p1Out, true, st->ForceFallback)) {
+                            return false;
+                        }
+                        st->HasPhase2 = p1Out.HasPhase2;
+                        st->UsedIndirectCount = p1Out.UseIndirectCount;
+                        drawVis("Suite6.VisP1", p1Out, visOut, depthOut);
+
+                        radray::RDGBufferHandle p2CountsBuf{};
+                        if (p1Out.HasPhase2) {
+                            radray::RDGTextureHandle earlyHiZ{};
+                            if (!st->Cull->BuildHiZ(wg, depthOut, kWidth, kHeight, earlyHiZ)) return false;
+                            if (!st->Cull->CullPhase2(wg, st->World, candidateBuf, p1Out, earlyHiZ, solidCount, cutoutCount,
+                                                      kWidth, kHeight, shaders::kTitanCullAllTwoPhase, p2Out, true, st->ForceFallback)) {
+                                return false;
+                            }
+                            drawVis("Suite6.VisP2", p2Out, visOut, depthOut);
+                            p2CountsBuf = p2Out.IndirectCounts;
+                        }
+
+                        radray::RDGTextureHandle finalHiZ{};
+                        if (!st->Cull->BuildFinalHiZ(wg, depthOut, kWidth, kHeight, finalHiZ)) return false;
+                        st->Cull->CommitHistory(st->World, kWidth, kHeight);
+
+                        // Unculled reference (Flags = 0).
+                        radray::RDGTextureHandle visRef{}, depthRef{};
+                        makeTargets(visRef, depthRef);
+                        TitanCullOutputs refOut{};
+                        if (!st->Cull->CullMainFrustum(wg, st->World, candidateBuf, solidCount, cutoutCount, kWidth, kHeight,
+                                                       0u, refOut, false, st->ForceFallback)) {
+                            return false;
+                        }
+                        drawVis("Suite6.VisRef", refOut, visRef, depthRef);
+
+                        auto copyBuf = [&](radray::RDGBufferHandle src, radray::gpu::Buffer* dstBuf, uint64_t bytes) {
+                            const auto dst = graph.ImportBuffer(dstBuf, radray::gpu::BufferSyncState::Undefined(), radray::gpu::BufferSyncState::HostRead());
+                            struct Cpy {
+                                radray::RDGBufferHandle Src, Dst;
+                                uint64_t Bytes;
+                            };
+                            auto p = graph.AddCopyPass(
+                                "Suite6.CopyBuf", Cpy{src, dst, bytes},
+                                +[](const Cpy& d, radray::RDGCopyPassContext& c) noexcept {
+                                    const auto s = c.ResolveBuffer(d.Src);
+                                    const auto t = c.ResolveBuffer(d.Dst);
+                                    auto& cmd = c.GetCommandBuffer();
+                                    cmd.CopyBufferToBuffer(t.Buffer.Get(), t.Offset, s.Buffer.Get(), s.Offset, d.Bytes);
+                                    return cmd.IsValid();
+                                });
+                            p.ReadBuffer(src).WriteBuffer(dst);
+                            graph.MarkOutput(dst);
+                        };
+                        auto copyImg = [&](radray::RDGTextureHandle src, radray::gpu::Buffer* dstBuf, bool depth) {
+                            const auto dst = graph.ImportBuffer(dstBuf, radray::gpu::BufferSyncState::Undefined(), radray::gpu::BufferSyncState::HostRead());
+                            struct Cpy {
+                                radray::RDGTextureHandle Tex;
+                                radray::RDGBufferHandle Buf;
+                                bool Depth;
+                                radray::gpu::Texture* Image{};
+                            };
+                            auto p = graph.AddCopyPass(
+                                "Suite6.CopyImg", Cpy{src, dst, depth},
+                                +[](const Cpy& d, radray::RDGCopyPassContext& c) noexcept {
+                                    const auto t = c.ResolveBuffer(d.Buf);
+                                    auto& cmd = c.GetCommandBuffer();
+                                    const auto aspect = d.Depth ? radray::gpu::TextureAspect::Depth : radray::gpu::TextureAspect::Color;
+                                    cmd.CopyTextureToBuffer(t.Buffer.Get(), t.Offset, d.Image, {0u, 1u, 0u, 1u, aspect});
+                                    return cmd.IsValid();
+                                },
+                                +[](Cpy& d, radray::RDGPrepareContext& c) noexcept {
+                                    d.Image = &c.Resolve(d.Tex);
+                                    return true;
+                                });
+                            p.ReadTexture(src, {0u, 1u, 0u, 1u}).WriteBuffer(dst);
+                            graph.MarkOutput(dst);
+                        };
+
+                        copyBuf(p1Out.IndirectCounts, st->RbP1Counts, 16u);
+                        if (p2CountsBuf.IsValid()) {
+                            copyBuf(p2CountsBuf, st->RbP2Counts, 16u);
+                        }
+                        copyImg(visOut, st->RbVisOut, false);
+                        copyImg(visRef, st->RbVisRef, false);
+                        copyImg(depthOut, st->RbDepthOut, true);
+                        copyImg(depthRef, st->RbDepthRef, true);
+                        return true;
+                    };
+
+                    h->Scheduler->BeginFrame();
+                    h->Pipeline->Active = &rp;
+                    const auto run = h->Scheduler->RunFrame();
+                    h->Scheduler->WaitIdle();
+                    h->Pipeline->Active = nullptr;
+                    CHECK(run != radray::FrameRunResult::DeviceLost && rp.Ok);
+
+                    res.HasPhase2 = state.HasPhase2;
+                    res.UsedIndirectCount = state.UsedIndirectCount;
+                    CHECK(rbP1Counts->InvalidateMappedRange({0u, countsBytes}));
+                    std::memcpy(res.P1Counts.data(), rbP1Counts->GetMappedData().Get(), sizeof(res.P1Counts));
+                    if (res.HasPhase2) {
+                        CHECK(rbP2Counts->InvalidateMappedRange({0u, countsBytes}));
+                        std::memcpy(res.P2Counts.data(), rbP2Counts->GetMappedData().Get(), sizeof(res.P2Counts));
+                    }
+                    auto readImg = [&](radray::gpu::Buffer* buf, std::vector<uint32_t>& dst) {
+                        dst.assign(size_t(kWidth) * kHeight, 0u);
+                        if (!buf->InvalidateMappedRange({0u, imgReadbackBytes})) return false;
+                        const auto* src = static_cast<const uint8_t*>(buf->GetMappedData().Get());
+                        for (uint32_t y = 0u; y < kHeight; ++y) {
+                            std::memcpy(dst.data() + size_t(y) * kWidth, src + size_t(y) * h->ReadbackPitch, size_t(kWidth) * 4u);
+                        }
+                        return true;
+                    };
+                    CHECK(readImg(rbVisOut.get(), res.VisOut));
+                    CHECK(readImg(rbVisRef.get(), res.VisRef));
+                    CHECK(readImg(rbDepthOut.get(), res.DepthOut));
+                    CHECK(readImg(rbDepthRef.get(), res.DepthRef));
+                    CHECK(res.VisOut == res.VisRef);
+                    CHECK(res.DepthOut == res.DepthRef);
+                    return true;
+                };
+
+                const uint32_t visAll[]{1u, 2u, 3u, 4u};
+                const uint32_t visDisoccluded[]{2u, 3u, 4u};
+
+                // Frame 0: cold start, no history -> P1 draws all 3 solid + 1 cutout, deferred == 0.
+                StepResult f0{};
+                CHECK(runStep(makeSceneBytes(100u, true, visAll, false, 0u), true, f0));
+                CHECK(!f0.HasPhase2);
+                CHECK(f0.P1Counts[0] == 3u && f0.P1Counts[1] == 1u && f0.P1Counts[2] == 0u);
+                if (forceFallback) CHECK(!f0.UsedIndirectCount);
+
+                // Frame 1: steady-state occlusion -> W & S in P1, B1 (SOLID) & B2 (CUTOUT) deferred and confirmed occluded (P2 == 0).
+                StepResult f1{};
+                CHECK(runStep(makeSceneBytes(100u, false, visAll, false, 0u), false, f1));
+                CHECK(f1.HasPhase2);
+                CHECK(f1.P1Counts[0] == 2u && f1.P1Counts[1] == 0u && f1.P1Counts[2] == 2u);
+                CHECK(f1.P2Counts[0] == 0u && f1.P2Counts[1] == 0u);
+
+                // Frame 2: sudden disocclusion (remove wall W) -> PrevHiZ defers B1 & B2, CullP2 redraws BOTH SOLID & CUTOUT.
+                StepResult f2{};
+                CHECK(runStep(makeSceneBytes(100u, false, visDisoccluded, false, 0u), false, f2));
+                CHECK(f2.HasPhase2);
+                CHECK(f2.P1Counts[0] == 1u && f2.P1Counts[1] == 0u && f2.P1Counts[2] == 2u);
+                CHECK(f2.P2Counts[0] == 1u && f2.P2Counts[1] == 1u);
+                CHECK(f2.VisOut[28u * kWidth + 20u] == (1u << 6u));  // B1 SOLID (srcIdx 0 -> id 1)
+                CHECK(f2.VisOut[28u * kWidth + 36u] == (3u << 6u));  // B2 CUTOUT left opaque half (srcIdx 2 -> id 3)
+                CHECK(f2.VisOut[28u * kWidth + 40u] == 0u);          // B2 CUTOUT right transparent half discarded
+
+                // Frame 3a/3b: moving camera reprojection (PrevCameraOffset = -1.25f via both camera_block and camera_fraction).
+                // Frame 3a establishes occlusion at origin (0,0,0); Frame 3b translates camera left so B1 peeks out past W's left edge.
+                StepResult f3a{};
+                CHECK(runStep(makeSceneBytes(100u, false, visAll, false, 0u), false, f3a));
+                StepResult f3b{};
+                CHECK(runStep(makeSceneBytes(100u, false, visAll, false, 0u, {-1, 0, 0}, {-0.25f, 0.0f, 0.0f}), false, f3b));
+                CHECK(f3b.HasPhase2);
+                CHECK(f3b.P1Counts[2] >= 1u);
+                CHECK(f3b.P2Counts[0] >= 1u);
+
+                // Frame 4: epoch jump -> history immediately invalidated (deferred == 0).
+                StepResult f4{};
+                CHECK(runStep(makeSceneBytes(200u, true, visAll, false, 0u), false, f4));
+                CHECK(!f4.HasPhase2);
+                CHECK(f4.P1Counts[0] == 3u && f4.P1Counts[1] == 1u && f4.P1Counts[2] == 0u);
+
+                // Frame 5: same epoch (200) but has_temporal_history = 0 -> history immediately invalidated (deferred == 0).
+                StepResult f5{};
+                CHECK(runStep(makeSceneBytes(200u, false, visAll, true, 0u), false, f5));
+                CHECK(!f5.HasPhase2);
+                CHECK(f5.P1Counts[0] == 3u && f5.P1Counts[1] == 1u && f5.P1Counts[2] == 0u);
+
+                // Frame 6: simulate 0B fallback / failed SetupGraph via InvalidateHistory() -> next frame skips PrevHiZ.
+                seqCull.InvalidateHistory();
+                StepResult f6{};
+                CHECK(runStep(makeSceneBytes(200u, false, visAll, false, 0u), false, f6));
+                CHECK(!f6.HasPhase2);
+                CHECK(f6.P1Counts[0] == 3u && f6.P1Counts[1] == 1u && f6.P1Counts[2] == 0u);
+                return true;
+            };
+
+            CHECK(runSequence(false));
+            CHECK(runSequence(true));
+        }
     }
 
     std::printf("world_depth_test: %s PASSED (bindless=%d)\n", backendName, hasBindless ? 1 : 0);

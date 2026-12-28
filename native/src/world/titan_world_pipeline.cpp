@@ -219,6 +219,7 @@ radray::Rect AddGeometryPass(
 }
 
 bool AddVisBufferPass(
+    std::string_view passName,
     WorldGraph& graph,
     WorldRenderer& scene,
     LuisaRasterProgram<shaders::TitanVisBufferSolidSignature> solidProgram,
@@ -296,7 +297,7 @@ bool AddVisBufferPass(
     const radray::Rect solidScissor = solidClusterCount && solidTerrain ? solidTerrain->Scissor() : area;
     const radray::Rect cutoutScissor = cutoutClusterCount && cutoutTerrain ? cutoutTerrain->Scissor() : area;
     auto pass = graph.Graph.AddRasterPass(
-        "Titan.VisBuffer",
+        passName,
         VisPassData{
             &scene, narrowQuadLines, cullOut.UseIndirectCount, solidProgram, cutoutProgram, solidGlobals, cutoutGlobals,
             cullOut.SurvivingClusters, cullOut.IndirectArgs, cullOut.IndirectCounts,
@@ -567,6 +568,16 @@ CanvasMode TitanWorldPipeline::Mode() const noexcept {
 }
 
 bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) {
+    bool historyCommitted = false;
+    bool builtFinalHiZ = false;
+    struct HistoryGuard {
+        TitanCull& Cull;
+        bool& Committed;
+        ~HistoryGuard() noexcept {
+            if (!Committed) Cull.InvalidateHistory();
+        }
+    } historyGuard{_cull, historyCommitted};
+
     for (const auto& node : frame.Nodes) {
         if (node.Terrain && !frame.Scene->SetupGraph(graph.Graph, graph.Imports, *node.Terrain)) return false;
     }
@@ -772,7 +783,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                     graph, *frame.Scene, combinedClusters,
                     solidClusterCount, cutoutClusterCount,
                     canvas.Width, canvas.Height,
-                    shaders::kTitanCullAllMain, cullOut)) {
+                    shaders::kTitanCullAllTwoPhase, cullOut)) {
                 return false;
             }
             LuisaRasterProgram<shaders::TitanVisBufferCutoutSignature> cutoutProgram{};
@@ -782,10 +793,32 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                 if (!cutoutProgram) return false;
             }
             if (!AddVisBufferPass(
+                    "Titan.VisBuffer",
                     graph, *frame.Scene, _visSolidProgram, cutoutProgram,
                     solidTerrain, cutoutTerrain, cullOut,
                     solidClusterCount, cutoutClusterCount, visBuffer, mainDepth, area)) {
                 return false;
+            }
+            if (cullOut.HasPhase2) {
+                radray::RDGTextureHandle earlyHiZ{};
+                if (!_cull.BuildHiZ(graph, mainDepth, canvas.Width, canvas.Height, earlyHiZ)) {
+                    return false;
+                }
+                TitanCullOutputs p2Out{};
+                if (!_cull.CullPhase2(
+                        graph, *frame.Scene, combinedClusters, cullOut, earlyHiZ,
+                        solidClusterCount, cutoutClusterCount,
+                        canvas.Width, canvas.Height,
+                        shaders::kTitanCullAllTwoPhase, p2Out)) {
+                    return false;
+                }
+                if (!AddVisBufferPass(
+                        "Titan.VisBufferP2",
+                        graph, *frame.Scene, _visSolidProgram, cutoutProgram,
+                        solidTerrain, cutoutTerrain, p2Out,
+                        solidClusterCount, cutoutClusterCount, visBuffer, mainDepth, area)) {
+                    return false;
+                }
             }
         }
 
@@ -938,11 +971,13 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         }
     }
 
-    // Build conservative Reverse-Z min Hi-Z pyramid after all opaque depth writes complete.
-    radray::RDGTextureHandle hiZPyramid{};
-    if (!_cull.BuildHiZ(graph, mainDepth, canvas.Width, canvas.Height, hiZPyramid)) {
+    // Build final conservative Reverse-Z min Hi-Z pyramid into persistent double-buffered history
+    // after all opaque depth writes (VisBuffer P1/P2 + RigidGBuffer + Prelit0A) complete.
+    radray::RDGTextureHandle finalHiZ{};
+    if (!_cull.BuildFinalHiZ(graph, mainDepth, canvas.Width, canvas.Height, finalHiZ)) {
         return false;
     }
+    builtFinalHiZ = true;
 
     const radray::RDGTextureViewDescriptor depthSrv{
         .Dim = TextureDimension::Dim2D,
@@ -1073,7 +1108,13 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     graph.Graph.MarkOutput(mirror);
     if (canvas.Depth->Texture) graph.Graph.MarkOutput(mainDepth);
     graph.Display = {};
-    return afterLastClaimed == frame.End || graph.Emit(afterLastClaimed, frame.End);
+    const bool tailOk = (afterLastClaimed == frame.End) || graph.Emit(afterLastClaimed, frame.End);
+    if (!tailOk) return false;
+    if (builtFinalHiZ && frame.Scene) {
+        _cull.CommitHistory(*frame.Scene, canvas.Width, canvas.Height);
+        historyCommitted = true;
+    }
+    return true;
 }
 
 }  // namespace luciora
