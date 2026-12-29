@@ -18,7 +18,7 @@ struct TitanAoSettings {
 };
 
 struct TitanAoOutputs {
-    radray::RDGTextureHandle Cortao{};          // RGBA8_UNORM: RG=oct bentWorld, B=AO, A=frames/12
+    radray::RDGTextureHandle Cortao{};          // RGBA16_FLOAT: RG=oct bentWorld, B=AO, A=frames/12
     radray::RDGTextureHandle CortaoRaw{};       // RGBA8_UNORM pre-filter output
     radray::RDGTextureHandle CortaoFiltered{};  // RGBA8_UNORM LDS bilateral output
     radray::RDGTextureHandle PackedMip0{};      // R32_UINT mip 0 (22b viewZ + 10b oct normal)
@@ -52,9 +52,11 @@ private:
         uint64_t Epoch{0u};
         uint32_t NextWriteSlot{0u};
         uint32_t NextFrameIndex{0u};
+        float InvProj[16]{};
         float ViewRot[16]{};
         int32_t CameraBlock[3]{};
         float CameraFraction[3]{};
+        float JitterNdc[2]{};
     };
 
     [[nodiscard]] bool EnsurePrograms(LuisaShaderRuntime& luisa, uint32_t sampleCount);
@@ -72,9 +74,11 @@ private:
     uint32_t _historyWriteSlot{0u};
     uint64_t _cachedEpoch{0u};
     uint32_t _frameIndex{0u};
+    float _prevInvProj[16]{};
     float _prevViewRot[16]{};
     int32_t _prevCameraBlock[3]{};
     float _prevCameraFraction[3]{};
+    float _prevJitterNdc[2]{};
     PendingState _pending{};
 
     LuisaComputeProgram<shaders::TitanCortaoLutSignature> _lutProgram;

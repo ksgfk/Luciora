@@ -55,15 +55,18 @@ static_assert(sizeof(TitanCortaoFilterParams) == 16);
 
 struct alignas(16) TitanCortaoTemporalParams {
     float InvProj[16];
+    float PrevInvProj[16];
     float InvViewRot[16];
     float PrevViewRot[16];
     float PrevCameraDelta[4];
+    float JitterUvDelta[2];
+    float RadiusM;
     uint32_t ScreenWidth;
     uint32_t ScreenHeight;
     uint32_t HasTemporalHistory;
-    uint32_t Pad;
+    uint32_t Pad[2];
 };
-static_assert(sizeof(TitanCortaoTemporalParams) == 224);
+static_assert(sizeof(TitanCortaoTemporalParams) == 304);
 
 using TitanCortaoLutSignature = compiler::LuisaComputeSignature<
     compiler::LuisaRWVolume3DTag<uint32_t>>;  // OccluderLut (24x24x16 R32_UINT)
@@ -82,17 +85,17 @@ using TitanCortaoMipSignature = compiler::LuisaComputeSignature<
 
 using TitanCortaoMainSignature = compiler::LuisaComputeSignature<
     TitanCortaoMainParams,
-    compiler::LuisaImage2DTag<uint32_t>,  // PackedMip0
-    compiler::LuisaImage2DTag<uint32_t>,  // PackedMip1
-    compiler::LuisaImage2DTag<uint32_t>,  // PackedMip2
-    compiler::LuisaImage2DTag<uint32_t>,  // PackedMip3
-    compiler::LuisaImage2DTag<uint32_t>,  // PackedMip4
-    compiler::LuisaImage2DTag<uint32_t>,  // PackedMip5
-    compiler::LuisaImage2DTag<uint32_t>,  // GBufferB
-    compiler::LuisaImage2DTag<uint32_t>,  // GBufferC
-    compiler::LuisaImage2DTag<float>,     // MainDepth
-    compiler::LuisaVolume3DTag<uint32_t>, // OccluderLut (24x24x16 R32_UINT)
-    compiler::LuisaRWImage2DTag<float>>;  // CortaoRaw (RGBA8_UNORM)
+    compiler::LuisaImage2DTag<uint32_t>,   // PackedMip0
+    compiler::LuisaImage2DTag<uint32_t>,   // PackedMip1
+    compiler::LuisaImage2DTag<uint32_t>,   // PackedMip2
+    compiler::LuisaImage2DTag<uint32_t>,   // PackedMip3
+    compiler::LuisaImage2DTag<uint32_t>,   // PackedMip4
+    compiler::LuisaImage2DTag<uint32_t>,   // PackedMip5
+    compiler::LuisaImage2DTag<uint32_t>,   // GBufferB
+    compiler::LuisaImage2DTag<uint32_t>,   // GBufferC
+    compiler::LuisaImage2DTag<float>,      // MainDepth
+    compiler::LuisaVolume3DTag<uint32_t>,  // OccluderLut (24x24x16 R32_UINT)
+    compiler::LuisaRWImage2DTag<float>>;   // CortaoRaw (RGBA8_UNORM)
 
 using TitanCortaoFilterSignature = compiler::LuisaComputeSignature<
     TitanCortaoFilterParams,

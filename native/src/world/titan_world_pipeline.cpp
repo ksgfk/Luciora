@@ -1304,7 +1304,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     // CORTAO: 2D-hemisphere surflet ray-traced AO + LDS bilateral prefilter + temporal accumulator.
     TitanAoOutputs aoOut{};
     radray::RDGTextureHandle cortaoTex = fallbackWhite;
-    if (!ranOrderedForward && _aoMode == AoMode::Cortao) {
+    if (!ranOrderedForward && _aoMode == AoMode::Cortao && !(frame.Scene && frame.Scene->WireframeEnabled())) {
         const uint32_t aoSamples = (_aoQuality == AoQuality::Low)    ? 8u
                                    : (_aoQuality == AoQuality::High) ? 16u
                                                                      : 12u;

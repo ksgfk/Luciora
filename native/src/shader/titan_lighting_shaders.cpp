@@ -221,7 +221,8 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
             $uint2 tileCoord = px >> 3u;
             $uint2 tileSz = tileMaskTex.size();
             $uint tileMask = tileMaskTex.read(make_uint2(luisa::compute::min(tileCoord.x, luisa::compute::max(tileSz.x, 1u) - 1u),
-                                                          luisa::compute::min(tileCoord.y, luisa::compute::max(tileSz.y, 1u) - 1u))).x;
+                                                         luisa::compute::min(tileCoord.y, luisa::compute::max(tileSz.y, 1u) - 1u)))
+                                 .x;
 
             // Reconstruct camera-relative world ray direction (Vulkan Y-down clip space).
             $float ndcX = uv.x * 2.f - 1.f;
@@ -229,8 +230,11 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
             $float depth = mainDepth.read(px).x;
             $float4x4 invProj = loadMat4(params.InvProj);
             $float4x4 invRot = loadMat4(params.InvViewRot);
-            $float4 viewFar = invProj * make_float4(ndcX, ndcY, 0.5f, 1.f);
-            $float3 viewDir = normalize(viewFar.xyz() / luisa::compute::max(abs(viewFar.w), 1e-6f));
+            $float4 rayNearH = invProj * make_float4(ndcX, ndcY, 1.f, 1.f);
+            $float4 rayFarH = invProj * make_float4(ndcX, ndcY, 0.05f, 1.f);
+            $float nearW = select(rayNearH.w, select(-1e-6f, 1e-6f, rayNearH.w >= 0.f), abs(rayNearH.w) < 1e-6f);
+            $float farW = select(rayFarH.w, select(-1e-6f, 1e-6f, rayFarH.w >= 0.f), abs(rayFarH.w) < 1e-6f);
+            $float3 viewDir = normalize(rayFarH.xyz() / farW - rayNearH.xyz() / nearW);
             $float3 worldRd = normalize((invRot * make_float4(viewDir, 0.f)).xyz());
 
             $uint4 gc = gbufferC.read(px);
@@ -269,11 +273,12 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                 $float3 albedo = ga.xyz();
                 $float microAo = ga.w;
                 $float2 octN = make_float2((cast<float>(gb.x) / 65535.f) * 2.f - 1.f,
-                                            (cast<float>(gb.y) / 65535.f) * 2.f - 1.f);
+                                           (cast<float>(gb.y) / 65535.f) * 2.f - 1.f);
                 $float3 N = UnpackOctNormal(octN);
                 $float3 V = -worldRd;
                 $float cortaoAo = 1.f;
                 $float3 bentNormal = N;
+                $bool hasValidCortao = false;
                 $if((params.VsmFlags & kTitanLightingFlagHasCortao) != 0u) {
                     $uint2 aoSz = cortaoTex.size();
                     $float4 cortaoSample = cortaoTex.read(make_uint2(
@@ -282,6 +287,7 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                     $if(cortaoSample.w > 0.01f) {
                         cortaoAo = cortaoSample.z;
                         bentNormal = UnpackOctNormal(cortaoSample.xy() * 2.f - 1.f);
+                        hasValidCortao = true;
                     };
                 };
                 $float roughness = clamp(cast<float>(gb.w & 255u) / 255.f, 0.04f, 1.f);
@@ -307,8 +313,9 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
 
                 $uint2 shadowSz = directShadowMask.size();
                 $float directShadow = directShadowMask.read(make_uint2(
-                    luisa::compute::min(px.x, luisa::compute::max(shadowSz.x, 1u) - 1u),
-                    luisa::compute::min(px.y, luisa::compute::max(shadowSz.y, 1u) - 1u))).x;
+                                                                luisa::compute::min(px.x, luisa::compute::max(shadowSz.x, 1u) - 1u),
+                                                                luisa::compute::min(px.y, luisa::compute::max(shadowSz.y, 1u) - 1u)))
+                                          .x;
 
                 $float4 viewPos = invProj * make_float4(ndcX, ndcY, luisa::compute::max(depth, 1e-6f), 1.f);
                 $float3 viewPos3 = viewPos.xyz() / luisa::compute::max(abs(viewPos.w), 1e-6f);
@@ -404,16 +411,27 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                 $float3 mbC = 2.7552f * albedo + make_float3(0.6903f);
                 $float3 aoMultiBounce = saturate(luisa::compute::max(make_float3(aoV), ((mbA * aoV + mbB) * aoV + mbC) * aoV));
 
-                $float alphaR = clamp(roughness * (0.25f + 0.75f * roughness) * (0.5f * kPi), 0.03f, 0.5f * kPi);
-                $float alphaV = acos(clamp(1.f - cortaoAo, 0.f, 1.f));
-                $float beta = acos(clamp(dot(reflDir, bentNormal), -1.f, 1.f));
-                $float minDiff = abs(alphaR - alphaV);
-                $float maxSum = alphaR + alphaV;
-                $float fullCap = 1.f - luisa::compute::max(cos(alphaR), cos(alphaV));
-                $float reflCap = luisa::compute::max(1.f - cos(alphaR), 1e-4f);
-                $float tOverlap = saturate((beta - minDiff) / luisa::compute::max(maxSum - minDiff, 1e-4f));
-                $float smoothOverlap = 1.f - tOverlap * tOverlap * (3.f - 2.f * tOverlap);
-                $float gtso = select(saturate((fullCap / reflCap) * smoothOverlap), 0.f, beta >= maxSum);
+                auto evalConeOverlap = [](const Float& aR, const Float& aV, const Float& b) {
+                    $float minDiff = abs(aR - aV);
+                    $float maxSum = aR + aV;
+                    $float fullCap = 1.f - luisa::compute::max(cos(aR), cos(aV));
+                    $float reflCap = luisa::compute::max(1.f - cos(aR), 1e-4f);
+                    $float tOverlap = saturate((b - minDiff) / luisa::compute::max(maxSum - minDiff, 1e-4f));
+                    $float smoothOverlap = 1.f - tOverlap * tOverlap * (3.f - 2.f * tOverlap);
+                    return select(saturate((fullCap / reflCap) * smoothOverlap), 0.f, b >= maxSum);
+                };
+                $float gtso = 1.f;
+                $if(hasValidCortao & (cortaoAo < 1.f)) {
+                    $float alphaR = clamp(roughness * (0.25f + 0.75f * roughness) * (0.5f * kPi), 0.03f, 0.5f * kPi);
+                    $float alphaV = acos(clamp(1.f - cortaoAo, 0.f, 1.f));
+                    $float beta = acos(clamp(dot(reflDir, bentNormal), -1.f, 1.f));
+                    $float betaHemi = acos(clamp(dot(reflDir, N), -1.f, 1.f));
+                    $float rawCone = evalConeOverlap(alphaR, alphaV, beta);
+                    $float hemiCone = luisa::compute::max(evalConeOverlap(alphaR, 0.5f * kPi, betaHemi), 1e-2f);
+                    $float fadeT = saturate((1.f - cortaoAo) * (1.f / 0.06f));
+                    $float occFade = fadeT * fadeT * (3.f - 2.f * fadeT);
+                    gtso = lerp(1.f, saturate(rawCone / hemiCone), occFade);
+                };
                 $float microSpecAo = saturate(pow(noV + microAo, exp2(-16.f * roughness - 1.f)) - 1.f + microAo);
                 $float specAo = gtso * microSpecAo;
 

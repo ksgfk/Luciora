@@ -17,8 +17,8 @@ LUISA_STRUCT(luciora::shaders::TitanCortaoMainParams,
 LUISA_STRUCT(luciora::shaders::TitanCortaoFilterParams,
              ScreenWidth, ScreenHeight, Pad){};
 LUISA_STRUCT(luciora::shaders::TitanCortaoTemporalParams,
-             InvProj, InvViewRot, PrevViewRot, PrevCameraDelta,
-             ScreenWidth, ScreenHeight, HasTemporalHistory, Pad){};
+             InvProj, PrevInvProj, InvViewRot, PrevViewRot, PrevCameraDelta,
+             JitterUvDelta, RadiusM, ScreenWidth, ScreenHeight, HasTemporalHistory, Pad){};
 
 namespace luciora::shaders {
 namespace {
@@ -92,12 +92,32 @@ UInt PackViewZN55(const Float& viewZ, const Float3& nView) {
     return (zBits << 10u) | nx5 | (ny5 << 5u);
 }
 
-// Reconstructs view-space position along the pixel ray for right-handed perspective projections (-Z forward).
+// Reconstructs view-space position along the pixel ray by intersecting the inverse-projected
+// homogeneous pixel ray with the z = -viewZ plane (exact under view-bobbing translation/rotation and jitter).
 Float3 ReconstructViewPos(const Float4x4& invProj, const Float2& uv, const Float& viewZ) {
     $float2 ndc = uv * 2.f - 1.f;
-    $float4 rayH = invProj * make_float4(ndc.x, ndc.y, 0.5f, 1.f);
-    $float3 ray = rayH.xyz() / luisa::compute::max(abs(rayH.w), 1e-6f);
-    return ray * (viewZ / luisa::compute::max(-ray.z, 1e-4f));
+    $float4 a = invProj[0] * ndc.x + invProj[1] * ndc.y + invProj[3];
+    $float4 b = invProj[2];
+    $float denom = b.z + viewZ * b.w;
+    $float safeDenom = select(denom, select(-1e-6f, 1e-6f, denom >= 0.f), abs(denom) < 1e-6f);
+    $float zNdc = -(a.z + viewZ * a.w) / safeDenom;
+    $float4 pH = a + b * zNdc;
+    $float safeW = select(pH.w, select(-1e-6f, 1e-6f, pH.w >= 0.f), abs(pH.w) < 1e-6f);
+    return pH.xyz() / safeW;
+}
+
+// Reconstructs the unit forward view-space ray direction through uv by differencing two finite
+// NDC depths along the inverse-projected pixel ray (exact under view-bobbing translation/rotation,
+// subpixel jitter, and orthographic projections).
+Float3 ReconstructViewRayDir(const Float4x4& invProj, const Float2& uv) {
+    $float2 ndc = uv * 2.f - 1.f;
+    $float4 a = invProj[0] * ndc.x + invProj[1] * ndc.y + invProj[3];
+    $float4 b = invProj[2];
+    $float4 hNear = a + b;
+    $float4 hFar = a + b * 0.05f;
+    $float wNear = select(hNear.w, select(-1e-6f, 1e-6f, hNear.w >= 0.f), abs(hNear.w) < 1e-6f);
+    $float wFar = select(hFar.w, select(-1e-6f, 1e-6f, hFar.w >= 0.f), abs(hFar.w) < 1e-6f);
+    return normalize(hFar.xyz() / wFar - hNear.xyz() / wNear);
 }
 
 Float InterleavedGradientNoise(const UInt2& px) {
@@ -407,7 +427,7 @@ bool CompileTitanCortaoMain(const compiler::LuisaTargetConfig& target, compiler:
                                     $float effRhoPx = select(rhoPx, luisa::compute::min(rhoPx, 1.5f), fellBack & (facingReceiver < -0.1f));
 
                                     $float pxSizeAtQ = sampleViewZ * metersPerPxFactor;
-                                    $float3 viewQ = normalize(-Q);
+                                    $float3 viewQ = -ReconstructViewRayDir(invProj, sampleCenterUv);
                                     $float slopeComp = luisa::compute::min(
                                         1.f / sqrt(luisa::compute::max(abs(dot(sampleNView, viewQ)), 0.16f)),
                                         2.5f);
@@ -617,14 +637,17 @@ bool CompileTitanCortaoTemporal(const compiler::LuisaTargetConfig& target, compi
 
                 $if(params.HasTemporalHistory != 0u) {
                     $float2 screenF = make_float2(cast<float>(params.ScreenWidth), cast<float>(params.ScreenHeight));
-                    $float2 curUv = (make_float2(px) + 0.5f) / screenF;
+                    $float2 invScreen = 1.f / screenF;
+                    $float2 curUv = (make_float2(px) + 0.5f) * invScreen;
                     $float2 vel = velocityBuf.read(px).xy();
-                    $float2 prevUv = curUv - vel;
+                    $float2 jitterUvDelta = make_float2(params.JitterUvDelta[0], params.JitterUvDelta[1]);
+                    $float2 prevUv = curUv - vel + jitterUvDelta;
                     $bool prevInBounds = (prevUv.x >= 0.f) & (prevUv.x < 1.f) &
                                          (prevUv.y >= 0.f) & (prevUv.y < 1.f);
                     $if(prevInBounds) {
                         // Project current pixel depth & normal into previous frame's view space to compensate camera motion.
                         $float4x4 invProj = loadMat4(params.InvProj);
+                        $float4x4 prevInvProj = loadMat4(params.PrevInvProj);
                         $float4x4 invRot = loadMat4(params.InvViewRot);
                         $float4x4 prevViewRot = loadMat4(params.PrevViewRot);
                         $float3 prevDelta = make_float3(params.PrevCameraDelta[0], params.PrevCameraDelta[1], params.PrevCameraDelta[2]);
@@ -634,6 +657,10 @@ bool CompileTitanCortaoTemporal(const compiler::LuisaTargetConfig& target, compi
                         $float expectedPrevZ = clamp(-expectedPrevViewPos.z, 1e-3f, 65536.f);
                         $float3 curNWorld = (invRot * make_float4(curN, 0.f)).xyz();
                         $float3 expectedPrevN = normalize((prevViewRot * make_float4(curNWorld, 0.f)).xyz());
+                        $float radiusM = luisa::compute::max(params.RadiusM, 0.25f);
+                        $float maxPlaneErr = clamp(0.025f * expectedPrevZ, 1e-3f, 0.35f * radiusM);
+                        $float maxDepthErr = clamp(0.06f * expectedPrevZ, 2e-3f, 0.85f * radiusM);
+                        $float baseSpatialLimit = clamp(0.12f * expectedPrevZ, 5e-3f, 0.95f * radiusM);
 
                         $float2 prevCoordF = luisa::compute::max(prevUv * screenF - 0.5f, make_float2(0.f));
                         $uint2 p0 = make_uint2(
@@ -656,13 +683,28 @@ bool CompileTitanCortaoTemporal(const compiler::LuisaTargetConfig& target, compi
                             $if((pPacked != 0u) & (pSample.w > 0.01f)) {
                                 $float pZ = UnpackViewZ(pPacked);
                                 $float3 pN = UnpackNormal55(pPacked);
-                                $float relDepthErr = abs(pZ - expectedPrevZ) / luisa::compute::max(expectedPrevZ, 0.1f);
-                                $if((relDepthErr < 0.06f) & (dot(pN, expectedPrevN) > 0.7f)) {
-                                    $float w = wBilin * exp(-relDepthErr * 24.f);
+                                $float2 tapUv = (make_float2(tapPx) + 0.5f) * invScreen;
+                                $float3 pViewPos = ReconstructViewPos(prevInvProj, tapUv, pZ);
+                                $float3 tapAtExpZ = ReconstructViewPos(prevInvProj, tapUv, expectedPrevZ);
+                                $float3 tapRayDir = ReconstructViewRayDir(prevInvProj, tapUv);
+                                $float rayDotN = dot(tapRayDir, expectedPrevN);
+                                $float safeRayDotN = select(rayDotN, select(-0.2f, 0.2f, rayDotN >= 0.f), abs(rayDotN) < 0.2f);
+                                $float3 tapScreenOffset = tapAtExpZ - expectedPrevViewPos;
+                                $float rayPlaneStep = -dot(tapScreenOffset, expectedPrevN) / safeRayDotN;
+                                $float expectedTapZ = luisa::compute::max(1e-3f, expectedPrevZ - rayPlaneStep * tapRayDir.z);
+                                $float predDepthErr = abs(pZ - expectedTapZ);
+                                $float3 spatialDelta = pViewPos - expectedPrevViewPos;
+                                $float planeErr = abs(dot(spatialDelta, expectedPrevN));
+                                $float maxSpatialDist = baseSpatialLimit + 3.2f * length(tapScreenOffset);
+                                $if((predDepthErr < maxDepthErr) & (planeErr < maxPlaneErr) &
+                                    (length(spatialDelta) < maxSpatialDist) & (dot(pN, expectedPrevN) > 0.7f)) {
+                                    $float depthRatio = predDepthErr / maxDepthErr;
+                                    $float planeRatio = planeErr / maxPlaneErr;
+                                    $float w = wBilin * exp(-planeRatio * planeRatio * 3.f - depthRatio * depthRatio * 2.f);
                                     validWSum += w;
                                     histAoSum += pSample.z * w;
                                     histBentSum += UnpackOctNormal(pSample.xy() * 2.f - 1.f) * w;
-                                    histFramesSum += clamp(floor(pSample.w * kMaxHistoryFramesF + 0.5f), 1.f, kMaxHistoryFramesF) * w;
+                                    histFramesSum += clamp(pSample.w * kMaxHistoryFramesF, 1.f, kMaxHistoryFramesF) * w;
                                 };
                             };
                         };
@@ -673,9 +715,10 @@ bool CompileTitanCortaoTemporal(const compiler::LuisaTargetConfig& target, compi
 
                         $if(validWSum > 1e-3f) {
                             $float invW = 1.f / validWSum;
+                            $float histConfidence = saturate(validWSum);
                             $float prevAoVal = histAoSum * invW;
                             $float3 prevBent = normalize(histBentSum + curBent * 1e-4f);
-                            $float prevFrames = clamp(histFramesSum * invW, 1.f, kMaxHistoryFramesF);
+                            $float prevFrames = (histFramesSum * invW) * histConfidence;
 
                             $float boxMin = curAo;
                             $float boxMax = curAo;
@@ -698,11 +741,23 @@ bool CompileTitanCortaoTemporal(const compiler::LuisaTargetConfig& target, compi
                             $float histAo = clamp(prevAoVal,
                                                   luisa::compute::max(0.f, boxMin - margin),
                                                   luisa::compute::min(1.f, boxMax + margin));
-                            frameCount = luisa::compute::min(prevFrames + 1.f, kMaxHistoryFramesF);
+                            frameCount = clamp(prevFrames + 1.f, 1.f, kMaxHistoryFramesF);
                             $float alpha = 1.f / frameCount;
-                            aoOut = lerp(histAo, curAo, alpha);
-                            $float3 blendedBent = lerp(prevBent, curBent, alpha) + curBent * 1e-4f;
-                            bentOut = normalize(blendedBent);
+                            constexpr float kMinHalfStep = 1.0f / 1024.0f;
+                            // Global min L_inf Jacobian of OctEncode01 on S^2 is 1/(6*sqrt(2)) ~= 0.11785 at
+                            // |n| = (1,1,1)/sqrt(3), while max binary16 half-ULP on [0,1] is 1/4096; 1/320 > 6*sqrt(2)/4096
+                            // guarantees >= 1 fp16 octahedral ULP progress per frame without seam/fold special cases.
+                            constexpr float kMinBentStep = 1.0f / 320.0f;
+                            $float aoDiff = curAo - histAo;
+                            $float aoStep = aoDiff * alpha;
+                            aoOut = histAo + select(aoStep, clamp(aoDiff, -kMinHalfStep, kMinHalfStep), abs(aoStep) < kMinHalfStep);
+                            $float3 bentDiff = curBent - prevBent;
+                            $float bentDiffLen = length(bentDiff);
+                            $float3 bentStep = select(
+                                bentDiff * alpha,
+                                bentDiff * (kMinBentStep / luisa::compute::max(bentDiffLen, 1e-6f)),
+                                (bentDiffLen * alpha) < kMinBentStep);
+                            bentOut = select(normalize(prevBent + bentStep), curBent, bentDiffLen <= kMinBentStep);
                         };
                     };
                 };

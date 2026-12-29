@@ -51,7 +51,7 @@ using TitanDeferredLightingSignature = compiler::LuisaComputeSignature<
     compiler::LuisaImage2DTag<float>,     // TurquinLut
     compiler::LuisaVolume3DTag<float>,    // AerialPerspective3D
     compiler::LuisaImage2DTag<float>,     // DirectShadowMask (RG8_UNORM or 1x1 white)
-    compiler::LuisaImage2DTag<float>,     // CortaoTex (RGBA8_UNORM: RG=oct bentWorld, B=AO, A=conf)
+    compiler::LuisaImage2DTag<float>,     // CortaoTex (RGBA16_FLOAT: RG=oct bentWorld, B=AO, A=conf)
     compiler::LuisaRWImage2DTag<float>>;  // HdrOut
 
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanDeferredLightingSignature> TitanDeferredLightingShaderDesc() noexcept;

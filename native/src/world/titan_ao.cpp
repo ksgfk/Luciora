@@ -24,7 +24,7 @@ uint32_t ComputeMipLevels(uint32_t width, uint32_t height) noexcept {
     return levels;
 }
 
-radray::RDGTextureHandle MakeZeroDummyTexture(radray::RDGBuilder& graph, radray::gpu::TextureFormat format) {
+radray::RDGTextureHandle MakeZeroDummyTexture(radray::RDGBuilder& graph, radray::gpu::TextureFormat format, uint32_t byteSize) {
     using radray::gpu::TextureDimension;
     using radray::gpu::TextureUse;
     const auto tex = graph.CreateTexture({.Dim = TextureDimension::Dim2D,
@@ -35,16 +35,16 @@ radray::RDGTextureHandle MakeZeroDummyTexture(radray::RDGBuilder& graph, radray:
                                           .SampleCount = 1u,
                                           .Format = format,
                                           .Usage = TextureUse::Resource | TextureUse::CopyDestination});
-    constexpr uint32_t kZero = 0u;
+    constexpr std::array<uint32_t, 2> kZero{0u, 0u};
     graph.UploadTexture(
         tex,
         {0u, 0u, 0u, 0u, 1u, 1u},
         radray::RDGTextureUploadSource::Generated(
-            sizeof(kZero),
+            byteSize,
             kZero,
-            +[](const uint32_t& val, radray::RDGUploadWriteContext& ctx) noexcept {
-                if (ctx.Bytes.size() != sizeof(val)) return false;
-                std::memcpy(ctx.Bytes.data(), &val, sizeof(val));
+            +[](const std::array<uint32_t, 2>& val, radray::RDGUploadWriteContext& ctx) noexcept {
+                if (ctx.Bytes.size() > sizeof(val)) return false;
+                std::memcpy(ctx.Bytes.data(), val.data(), ctx.Bytes.size());
                 return true;
             }));
     return tex;
@@ -64,9 +64,11 @@ void TitanAo::Reset() noexcept {
     _historyWriteSlot = 0u;
     _cachedEpoch = 0u;
     _frameIndex = 0u;
+    std::fill_n(_prevInvProj, 16u, 0.0f);
     std::fill_n(_prevViewRot, 16u, 0.0f);
     std::fill_n(_prevCameraBlock, 3u, 0);
     std::fill_n(_prevCameraFraction, 3u, 0.0f);
+    std::fill_n(_prevJitterNdc, 2u, 0.0f);
     _pending = {};
     _lutProgram = {};
     _prepassProgram = {};
@@ -80,6 +82,7 @@ void TitanAo::Reset() noexcept {
 
 void TitanAo::InvalidateHistory() noexcept {
     _hasHistory = false;
+    std::fill_n(_prevJitterNdc, 2u, 0.0f);
     _pending = {};
 }
 
@@ -145,7 +148,7 @@ bool TitanAo::EnsureHistoryTextures(radray::gpu::Device& device, uint32_t width,
         .Height = height,
         .ArrayLayers = 1u,
         .MipLevels = 1u,
-        .Format = TextureFormat::RGBA8_UNORM,
+        .Format = TextureFormat::RGBA16_FLOAT,
         .Usage = usage};
     const radray::GpuTextureDescriptor depthDesc{
         .Dim = TextureDimension::Dim2D,
@@ -191,6 +194,10 @@ bool TitanAo::Build(
     if (!gbufferB.IsValid() || !gbufferC.IsValid() || !mainDepth.IsValid() || !velocity.IsValid() ||
         width == 0u || height == 0u) {
         return false;
+    }
+    if (frame.Scene && frame.Scene->WireframeEnabled()) {
+        InvalidateHistory();
+        return true;
     }
     if (!EnsurePrograms(graph.Luisa, settings.SampleCount) ||
         !EnsureLut(graph.Luisa.Device()) ||
@@ -393,23 +400,28 @@ bool TitanAo::Build(
     const uint64_t sceneEpoch = (frame.Scene && frame.Scene->RawScene()) ? frame.Scene->RawScene()->Epoch() : 0u;
     const bool epochChanged = (frame.Scene && frame.Scene->RawScene() && frame.Scene->RawScene()->EpochChanged()) ||
                               (sceneEpoch != _cachedEpoch);
-    const bool envAllowsHistory = !frame.Scene || !frame.Scene->HasEnvironment() ||
+    const bool envAllowsHistory = frame.Scene != nullptr && frame.Scene->HasEnvironment() &&
                                   (frame.Scene->Environment().has_temporal_history != 0u);
     const bool useHistory = _hasHistory && !epochChanged && envAllowsHistory;
+    float curJitterNdc[2]{};
+    if (frame.Scene && frame.Scene->HasEnvironment()) {
+        std::copy_n(frame.Scene->Environment().jitter_ndc, 2u, curJitterNdc);
+    }
 
     const uint32_t currSlot = _historyWriteSlot;
     const uint32_t prevSlot = currSlot ^ 1u;
     const auto currAoHist = graph.Graph.ImportPersistentOwned(_aoHistory[currSlot]);
     const auto currDepthHist = graph.Graph.ImportPersistentOwned(_depthHistory[currSlot]);
     const auto prevAoHist = useHistory ? graph.Graph.ImportPersistentOwned(_aoHistory[prevSlot])
-                                       : MakeZeroDummyTexture(graph.Graph, TextureFormat::RGBA8_UNORM);
+                                       : MakeZeroDummyTexture(graph.Graph, TextureFormat::RGBA16_FLOAT, 8u);
     const auto prevDepthHist = useHistory ? graph.Graph.ImportPersistentOwned(_depthHistory[prevSlot])
-                                          : MakeZeroDummyTexture(graph.Graph, TextureFormat::R32_UINT);
+                                          : MakeZeroDummyTexture(graph.Graph, TextureFormat::R32_UINT, 4u);
 
     shaders::TitanCortaoTemporalParams temporalParams{};
     std::copy_n(invProj, 16u, temporalParams.InvProj);
     std::copy_n(invViewRot, 16u, temporalParams.InvViewRot);
     if (useHistory) {
+        std::copy_n(_prevInvProj, 16u, temporalParams.PrevInvProj);
         std::copy_n(_prevViewRot, 16u, temporalParams.PrevViewRot);
         for (int a = 0; a < 3; ++a) {
             const double delta =
@@ -417,10 +429,14 @@ bool TitanAo::Build(
                 (static_cast<double>(_prevCameraFraction[a]) - static_cast<double>(camFraction[a]));
             temporalParams.PrevCameraDelta[a] = static_cast<float>(delta);
         }
+        temporalParams.JitterUvDelta[0] = 0.5f * (_prevJitterNdc[0] - curJitterNdc[0]);
+        temporalParams.JitterUvDelta[1] = 0.5f * (_prevJitterNdc[1] - curJitterNdc[1]);
     } else {
+        std::copy_n(invProj, 16u, temporalParams.PrevInvProj);
         temporalParams.PrevViewRot[0] = temporalParams.PrevViewRot[5] =
             temporalParams.PrevViewRot[10] = temporalParams.PrevViewRot[15] = 1.0f;
     }
+    temporalParams.RadiusM = mainParams.RadiusM;
     temporalParams.ScreenWidth = width;
     temporalParams.ScreenHeight = height;
     temporalParams.HasTemporalHistory = useHistory ? 1u : 0u;
@@ -449,9 +465,11 @@ bool TitanAo::Build(
     _pending.Epoch = sceneEpoch;
     _pending.NextWriteSlot = prevSlot;
     _pending.NextFrameIndex = _frameIndex + 1u;
+    std::copy_n(invProj, 16u, _pending.InvProj);
     std::copy_n(viewRot, 16u, _pending.ViewRot);
     std::copy_n(camBlock, 3u, _pending.CameraBlock);
     std::copy_n(camFraction, 3u, _pending.CameraFraction);
+    std::copy_n(curJitterNdc, 2u, _pending.JitterNdc);
 
     out.Cortao = currAoHist;
     out.CortaoRaw = cortaoRaw;
@@ -469,9 +487,11 @@ void TitanAo::CommitState() noexcept {
     _cachedEpoch = _pending.Epoch;
     _historyWriteSlot = _pending.NextWriteSlot;
     _frameIndex = _pending.NextFrameIndex;
+    std::copy_n(_pending.InvProj, 16u, _prevInvProj);
     std::copy_n(_pending.ViewRot, 16u, _prevViewRot);
     std::copy_n(_pending.CameraBlock, 3u, _prevCameraBlock);
     std::copy_n(_pending.CameraFraction, 3u, _prevCameraFraction);
+    std::copy_n(_pending.JitterNdc, 2u, _prevJitterNdc);
     _hasHistory = true;
     _pending = {};
 }

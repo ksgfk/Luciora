@@ -215,7 +215,7 @@ bool CompileLuminanceHistogram(const compiler::LuisaTargetConfig& target, compil
             };
             // Subtle center-weighted metering (1x border, 2x center).
             $float2 uv = (make_float2(px) + 0.5f) / make_float2(cast<float>(luisa::compute::max(params.Width, 1u)),
-                                                                  cast<float>(luisa::compute::max(params.Height, 1u)));
+                                                                cast<float>(luisa::compute::max(params.Height, 1u)));
             $float2 centered = uv - 0.5f;
             $uint weight = select(1u, 2u, dot(centered, centered) < 0.09f);
             localBins.atomic(bin).fetch_add(weight);
@@ -478,7 +478,8 @@ bool CompileDisplayResolve(const compiler::LuisaTargetConfig& target, compiler::
                     $uint2 tileCoord = p >> 3u;
                     $uint2 tileSz = tileMask.size();
                     $uint mask = tileMask.read(make_uint2(luisa::compute::min(tileCoord.x, luisa::compute::max(tileSz.x, 1u) - 1u),
-                                                          luisa::compute::min(tileCoord.y, luisa::compute::max(tileSz.y, 1u) - 1u))).x;
+                                                          luisa::compute::min(tileCoord.y, luisa::compute::max(tileSz.y, 1u) - 1u)))
+                                     .x;
                     $float3 tint = make_float3(0.f);
                     $if((mask & 1u) != 0u) { tint += make_float3(0.05f, 0.15f, 0.35f); };   // SKY
                     $if((mask & 2u) != 0u) { tint += make_float3(0.50f, 0.45f, 0.05f); };   // PRELIT_0A
@@ -762,7 +763,7 @@ bool CompileDisplayResolve(const compiler::LuisaTargetConfig& target, compiler::
                     };
                 };
                 $case(16u) {
-                    // cortao: RGBA8_UNORM Cortao.z ambient occlusion on valid geometry, distinct dark background on sky.
+                    // cortao: RGBA16_FLOAT Cortao.z ambient occlusion on valid geometry, distinct dark background on sky.
                     $if(depth > 0.f) {
                         $float ao = 1.f;
                         $if(hasCortao) {
