@@ -1,5 +1,6 @@
 #pragma once
 
+#include "abi/device_info.h"
 #include "program/luisa_program.h"
 #include "shader/titan_shadow_shaders.h"
 #include "world/world_pipeline.h"
@@ -12,6 +13,7 @@ namespace luciora {
 
 struct TitanHeightmapSettings {
     bool AllowReadback{false};
+    uint32_t MaxClustersPerSplatBatch{0u};
 };
 
 struct TitanHeightmapClusterInput {
@@ -22,9 +24,9 @@ struct TitanHeightmapClusterInput {
 
 struct TitanHeightmapOutputs {
     radray::RDGTextureHandle Clipmap{};
-    int32_t OriginCell[4]{};   // L0_X, L0_Z, L1_X, L1_Z
-    int32_t AnchorBlock[4]{};  // AnchorX (even), AnchorY, AnchorZ (even), 0
-    float CameraRel[4]{};      // camera_block - anchor_block + camera_fraction, 0
+    int32_t OriginCell[4]{};                      // L0_X, L0_Z, L1_X, L1_Z
+    int32_t AnchorBlock[4]{};                     // AnchorX (even), AnchorY, AnchorZ (even), 0
+    float CameraRel[4]{0.0f, 0.0f, 0.0f, -2.0f};  // xyz: camera_block - anchor_block + camera_fraction; w: raw lightDir.y (-2 if none)
     bool Active{false};
 };
 
@@ -43,6 +45,8 @@ public:
         const TitanHeightmapClusterInput* prepackedClusters = nullptr);
 
     void CommitState() noexcept;
+
+    [[nodiscard]] static uint32_t MaxClustersPerSplatDispatch(const DeviceCaps& caps) noexcept;
 
     [[nodiscard]] uint32_t LastUpdatedCells() const noexcept;
     [[nodiscard]] bool WasUpdatedThisFrame() const noexcept;

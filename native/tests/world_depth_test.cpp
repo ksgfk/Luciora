@@ -7302,7 +7302,13 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                                         luciora_gpu_buffer* pageBufPtr,
                                         std::span<const luciora_terrain_section_desc> updates,
                                         std::span<const uint32_t> removed,
-                                        std::span<const uint32_t> visible) {
+                                        std::span<const uint32_t> visible) -> std::vector<radray::byte> {
+                for (float f : camFrac) {
+                    if (!(std::isfinite(f) && f >= 0.0f && f < 1.0f)) {
+                        std::fprintf(stderr, "world_depth_test: Suite 9 invalid camera_fraction %.6f (must be in [0, 1))\n", double(f));
+                        return {};
+                    }
+                }
                 luciora_world_view_desc view = MakeBaseView();
                 std::copy_n(camBlock.data(), 3u, view.camera_block);
                 std::copy_n(camFrac.data(), 3u, view.camera_fraction);
@@ -7732,10 +7738,13 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 CHECK(makeS9Section(bytes, 4u, {16, 0, -28}, {&qG3, 1u}, sGround3));
 
                 // 32 m deep ridges at z in [-496, -464] (distance 444..476 m from z = -20; strictly beyond
-                // VSM's snapped rear slab zOrigin - ZHalfExtent = -64 - 384 = -448 m, yet inside Level 1 [-510, +510)).
+                // VSM's snapped rear slab zOrigin - ZHalfExtent = 0 - 384 = -384 m, yet inside Level 1 [-510, +510)).
+                // Step front crest tier qCrest0 (y = 63.6 at t = 444..460 m, 8.11..7.83 deg) up to qCrest1
+                // (y = 65.2 at t = 460..476 m, 8.025..7.76 deg) so both tiers lie physically inside the
+                // 8.0 +- 0.265 deg solar penumbra disk even at full L1-window march resolution.
                 const auto qPeak0 = makeFlatQuad(-20.0f, -8.0f, -480.0f, -464.0f, 85.0f, 180u);
                 const auto qPeak1 = makeFlatQuad(-20.0f, -8.0f, -496.0f, -480.0f, 85.0f, 180u);
-                const auto qCrest0 = makeFlatQuad(-4.0f, 4.0f, -480.0f, -464.0f, 65.2f, 180u);
+                const auto qCrest0 = makeFlatQuad(-4.0f, 4.0f, -480.0f, -464.0f, 63.6f, 180u);
                 const auto qCrest1 = makeFlatQuad(-4.0f, 4.0f, -496.0f, -480.0f, 65.2f, 180u);
                 const auto qHill0 = makeFlatQuad(8.0f, 20.0f, -480.0f, -464.0f, 35.0f, 180u);
                 const auto qHill1 = makeFlatQuad(8.0f, 20.0f, -496.0f, -480.0f, 35.0f, 180u);
@@ -7755,7 +7764,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
 
                 S9Context ctx{};
                 std::vector<uint8_t> rg0, rg1;
-                const auto f0Bytes = makeS9SceneBytes(910u, {0, 0, 0}, {0.0f, 6.0f, 0.0f}, sun8, &pageBuf, allSecs, {}, visGround);
+                const auto f0Bytes = makeS9SceneBytes(910u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, allSecs, {}, visGround);
                 CHECK(runHorizonStep(ctx, bytes, &pageBuf, f0Bytes, true, true, rg0));
                 CHECK(ctx.Heightmap.WasUpdatedThisFrame());
                 CHECK(ctx.Heightmap.LastUpdatedCells() == shaders::kTitanHmapTotalCells);
@@ -7783,7 +7792,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 CHECK(crestSoftCount > 0u);
 
                 // Stationary Frame 2: zero heightmap updates, identical shadow mask.
-                const auto f1Bytes = makeS9SceneBytes(910u, {0, 0, 0}, {0.0f, 6.0f, 0.0f}, sun8, &pageBuf, {}, {}, visGround);
+                const auto f1Bytes = makeS9SceneBytes(910u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, {}, {}, visGround);
                 CHECK(runHorizonStep(ctx, bytes, &pageBuf, f1Bytes, false, true, rg1));
                 CHECK(!ctx.Heightmap.WasUpdatedThisFrame());
                 CHECK(ctx.Heightmap.LastUpdatedCells() == 0u);
@@ -7813,7 +7822,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     CHECK(page320.Gpu);
                     S9Context ctx320{};
                     std::vector<uint8_t> rg320;
-                    const auto s320Bytes = makeS9SceneBytes(911u, {0, 0, 0}, {0.0f, 6.0f, 0.0f}, sun8, &page320, secs320, {}, visGround);
+                    const auto s320Bytes = makeS9SceneBytes(911u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &page320, secs320, {}, visGround);
                     CHECK(runHorizonStep(ctx320, bytes320, &page320, s320Bytes, true, false, rg320));
                     const float p320Vis = sampleWorldVis(rg320, camPos, -14.0f, 0.0f, -20.0f);
                     const float h320Vis = sampleWorldVis(rg320, camPos, 14.0f, 0.0f, -20.0f);
@@ -7848,7 +7857,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                         uint32_t Op, Size, Phase, Reserved;
                     } p{25u, sizeof(PhaseCmd), 1u, 0u};
                     AppendPod(cmds, p);
-                    auto pipeSceneBytes = makeS9SceneBytes(912u, {0, 0, 0}, {0.0f, 6.0f, 0.0f}, sun8, &h->HeapBuf, allSecs, {}, visGround);
+                    auto pipeSceneBytes = makeS9SceneBytes(912u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &h->HeapBuf, allSecs, {}, visGround);
                     cmds.insert(cmds.end(), pipeSceneBytes.begin(), pipeSceneBytes.end());
 
                     wire::Pass pass{};
@@ -7940,7 +7949,150 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 }
             }
 
-            // 9.2: Toroidal camera scroll (+32 blocks) + mountain peak section removal.
+            auto decodeS9Half = [](uint16_t bits) noexcept -> float {
+                const uint32_t sign = (uint32_t(bits) & 0x8000u) << 16u;
+                const uint32_t exp = (uint32_t(bits) >> 10u) & 0x1Fu;
+                const uint32_t mant = uint32_t(bits) & 0x03FFu;
+                uint32_t fBits = 0u;
+                if (exp == 0u) {
+                    if (mant == 0u) {
+                        fBits = sign;
+                    } else {
+                        const float val = std::ldexp(static_cast<float>(mant), -24);
+                        return sign ? -val : val;
+                    }
+                } else if (exp == 31u) {
+                    fBits = sign | 0x7F800000u | (mant << 13u);
+                } else {
+                    fBits = sign | ((exp + 112u) << 23u) | (mant << 13u);
+                }
+                float out = 0.0f;
+                std::memcpy(&out, &fBits, sizeof(out));
+                return out;
+            };
+
+            constexpr uint32_t kS9HmW = shaders::kTitanHmapAtlasWidth;
+            constexpr uint32_t kS9HmH = shaders::kTitanHmapAtlasHeight;
+            const uint64_t s9HmRowBytes = uint64_t{kS9HmW} * 4u;  // RG16_FLOAT
+            const uint64_t s9HmPitchAlign = std::lcm(uint64_t{4u}, std::max<uint64_t>(4u, h->Pipeline->Luisa().Caps().TextureDataPitchAlignment));
+            const uint64_t s9HmPitch = (s9HmRowBytes + s9HmPitchAlign - 1u) / s9HmPitchAlign * s9HmPitchAlign;
+            const uint64_t s9HmRbBytes = s9HmPitch * kS9HmH;
+            auto rbS9Hmap = device
+                                .CreateBuffer({.Size = s9HmRbBytes,
+                                               .Memory = radray::gpu::MemoryType::HostReadBack,
+                                               .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                                .Release();
+            CHECK(rbS9Hmap);
+
+            auto runHmapReadbackStep = [&](S9Context& ctx,
+                                           const std::vector<uint8_t>& pageBytes,
+                                           luciora_gpu_buffer* pageBufPtr,
+                                           const std::vector<radray::byte>& sceneBytes,
+                                           bool uploadPage,
+                                           uint32_t maxSplatBatch,
+                                           std::vector<uint16_t>& outRg16,
+                                           std::array<int32_t, 4>& outAnchor) -> bool {
+                struct Step {
+                    TestHarness* Harness{};
+                    S9Context* Ctx{};
+                    luciora_gpu_buffer* PageBuf{};
+                    std::span<const uint8_t> PageBytes;
+                    std::span<const radray::byte> SceneBytes;
+                    bool UploadPage{};
+                    uint32_t MaxSplatBatch{};
+                    radray::gpu::Buffer* Rb{};
+                    WorldRenderer World{};
+                    std::array<int32_t, 4> Anchor{};
+                } step{h.get(), &ctx, pageBufPtr, pageBytes, sceneBytes, uploadPage, maxSplatBatch, rbS9Hmap.get(), {}, {}};
+
+                TestFramePipeline::RunParams rp{};
+                rp.HookData = &step;
+                rp.SetupHook = +[](void* ud, radray::RDGBuilder& graph, radray::FrameSlot& slot) -> bool {
+                    auto* st = static_cast<Step*>(ud);
+                    auto& luisa = st->Harness->Pipeline->Luisa();
+                    if (st->UploadPage) {
+                        const auto ph = graph.ImportPersistentOwned(st->PageBuf->Gpu);
+                        graph.UploadBuffer(ph, 0u, radray::RDGUploadSource::BorrowedBytes(std::as_bytes(st->PageBytes)));
+                        graph.MarkOutput(ph);
+                    }
+                    if (!st->World.Capture(slot.GetMemoryResource(), st->SceneBytes, st->Ctx->Scene, st->Harness->FakeOwner, luisa)) {
+                        return false;
+                    }
+                    FrameTextureImports imports{graph, slot, luisa.Caps()};
+                    WorldGraph wg{graph, imports, luisa, {}, {}, {}, {}, nullptr};
+                    CompiledWorldFrame frame{};
+                    frame.Scene = &st->World;
+                    TitanHeightmapOutputs hmOut{};
+                    if (!st->Ctx->Heightmap.Build(
+                            wg,
+                            frame,
+                            TitanHeightmapSettings{.AllowReadback = true, .MaxClustersPerSplatBatch = st->MaxSplatBatch},
+                            hmOut) ||
+                        !hmOut.Active) {
+                        return false;
+                    }
+                    st->Ctx->Heightmap.CommitState();
+                    std::copy_n(hmOut.AnchorBlock, 4u, st->Anchor.data());
+                    const auto dst = graph.ImportBuffer(st->Rb, radray::gpu::BufferSyncState::Undefined(), radray::gpu::BufferSyncState::HostRead());
+                    struct Cpy {
+                        radray::RDGTextureHandle Src;
+                        radray::RDGBufferHandle Dst;
+                        radray::gpu::Texture* Img{};
+                    };
+                    auto cp = graph.AddCopyPass(
+                        "Suite9.CopyHmap",
+                        Cpy{hmOut.Clipmap, dst},
+                        +[](const Cpy& d, radray::RDGCopyPassContext& c) noexcept {
+                            const auto sl = c.ResolveBuffer(d.Dst);
+                            auto& cmd = c.GetCommandBuffer();
+                            cmd.CopyTextureToBuffer(sl.Buffer.Get(), sl.Offset, d.Img,
+                                                    {0u, 1u, 0u, 1u, radray::gpu::TextureAspect::Color});
+                            return cmd.IsValid();
+                        },
+                        +[](Cpy& d, radray::RDGPrepareContext& c) noexcept {
+                            d.Img = &c.Resolve(d.Src);
+                            return true;
+                        });
+                    cp.ReadTexture(hmOut.Clipmap, {0u, 1u, 0u, 1u}).WriteBuffer(dst);
+                    graph.MarkOutput(dst);
+                    return true;
+                };
+
+                h->Scheduler->BeginFrame();
+                h->Pipeline->Active = &rp;
+                const auto run = h->Scheduler->RunFrame();
+                h->Scheduler->WaitIdle();
+                h->Pipeline->Active = nullptr;
+                if (run == radray::FrameRunResult::DeviceLost || !rp.Ok) return false;
+                if (!rbS9Hmap->InvalidateMappedRange({0u, s9HmRbBytes})) return false;
+                outRg16.assign(size_t{kS9HmW} * kS9HmH * 2u, 0u);
+                const auto* src = static_cast<const uint8_t*>(rbS9Hmap->GetMappedData().Get());
+                for (uint32_t y = 0u; y < kS9HmH; ++y) {
+                    std::memcpy(reinterpret_cast<uint8_t*>(outRg16.data()) + size_t{y} * s9HmRowBytes,
+                                src + size_t{y} * s9HmPitch, s9HmRowBytes);
+                }
+                outAnchor = step.Anchor;
+                return true;
+            };
+
+            auto sampleS9CellWorldY = [&](const std::vector<uint16_t>& rg16,
+                                          int32_t anchorY,
+                                          uint32_t level,
+                                          int32_t cellX,
+                                          int32_t cellZ) -> std::pair<float, float> {
+                const uint32_t tx = static_cast<uint32_t>(cellX) & (shaders::kTitanHmapGridDim - 1u);
+                const uint32_t ty = static_cast<uint32_t>(cellZ) & (shaders::kTitanHmapGridDim - 1u);
+                const uint32_t px = level * shaders::kTitanHmapGridDim + tx;
+                const size_t idx = (size_t{ty} * kS9HmW + px) * 2u;
+                const float relSolid = decodeS9Half(rg16[idx + 0u]);
+                const float relCanopy = decodeS9Half(rg16[idx + 1u]);
+                const float worldSolid = (relSolid <= -16000.0f) ? relSolid : (float(anchorY) + relSolid);
+                const float worldCanopy = (relCanopy <= -16000.0f) ? relCanopy : (float(anchorY) + relCanopy);
+                return {worldSolid, worldCanopy};
+            };
+
+            // 9.2: Toroidal camera scroll (+32 X strip + diagonal -32 X/-32 Z corner) with direct
+            // reused-slot height replacement & empty-slot clearing readback, plus section removal.
             {
                 const float elev8 = 8.0f * 3.14159265f / 180.0f;
                 const float sun8[3]{0.0f, std::sin(elev8), -std::cos(elev8)};
@@ -7964,45 +8116,101 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 secs.push_back(sPeakB0);
                 secs.push_back(sPeakB1);
 
+                // Pre-populate resident geometry in evicted vs newly-scrolled-in toroidal slots for L0 & L1:
+                // +32 X scroll (0,6,0)->(32,6,0) wraps L0 [-256,-224) -> [256,288) and L1 [-512,-480) -> [512,544).
+                auto addScrollSec = [&](uint32_t id, int32_t ox, int32_t oy, int32_t oz,
+                                        float x0, float x1, float z0, float z1, float y) -> bool {
+                    const auto q = makeFlatQuad(x0, x1, z0, z1, y, 180u);
+                    luciora_terrain_section_desc s{};
+                    if (!makeS9Section(bytes, id, {ox, oy, oz}, {&q, 1u}, s)) return false;
+                    secs.push_back(s);
+                    return true;
+                };
+                CHECK(addScrollSec(20u, -248, 88, -20, -248.0f, -244.0f, -20.0f, -16.0f, 92.0f));  // L0 evicted -> overwritten by id 21
+                CHECK(addScrollSec(21u, 264, 32, -20, 264.0f, 268.0f, -20.0f, -16.0f, 38.0f));     // L0 new [256,288), same texel as id 20
+                CHECK(addScrollSec(22u, -236, 88, -20, -236.0f, -232.0f, -20.0f, -16.0f, 92.0f));  // L0 evicted -> becomes empty at +278
+                CHECK(addScrollSec(23u, -504, 88, -40, -504.0f, -496.0f, -40.0f, -32.0f, 96.0f));  // L1 evicted -> overwritten by id 24
+                CHECK(addScrollSec(24u, 520, 40, -40, 520.0f, 528.0f, -40.0f, -32.0f, 44.0f));     // L1 new [512,544), same texel as id 23
+                CHECK(addScrollSec(25u, -492, 88, -40, -492.0f, -484.0f, -40.0f, -32.0f, 96.0f));  // L1 evicted -> becomes empty at cell 267
+                // Diagonal (-32 X, -32 Z) scroll (32,6,0)->(0,6,-32) wraps (+X,+Z) corner into (-X,-Z) corner:
+                CHECK(addScrollSec(26u, 264, 72, 234, 264.0f, 268.0f, 234.0f, 238.0f, 77.0f));  // L0 old (+266,+236) -> overwritten by id 27
+                CHECK(addScrollSec(27u, -248, 48, -278, -248.0f, -244.0f, -278.0f, -274.0f, 51.0f));
+                CHECK(addScrollSec(28u, 520, 80, 488, 520.0f, 528.0f, 488.0f, 496.0f, 88.0f));  // L1 old (261,245) -> overwritten by id 29
+                CHECK(addScrollSec(29u, -504, 56, -536, -504.0f, -496.0f, -536.0f, -528.0f, 63.0f));
+                CHECK(addScrollSec(30u, 532, 80, 488, 532.0f, 540.0f, 488.0f, 496.0f, 88.0f));  // L1 old (267,245) -> cleared at (-245,-267)
+
                 auto pageBuf = makePageBuf(bytes);
                 CHECK(pageBuf.Gpu);
                 S9Context ctx{};
                 std::vector<uint8_t> rg;
+                std::vector<uint16_t> hmRg16;
+                std::array<int32_t, 4> hmAnchor{};
 
                 // Frame 0: initial build at (0, 6, 0).
                 CHECK(runHorizonStep(ctx, bytes, &pageBuf,
-                                     makeS9SceneBytes(920u, {0, 0, 0}, {0.0f, 6.0f, 0.0f}, sun8, &pageBuf, secs, {}, visGround),
+                                     makeS9SceneBytes(920u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, secs, {}, visGround),
                                      true, true, rg));
                 CHECK(ctx.Heightmap.LastUpdatedCells() == shaders::kTitanHmapTotalCells);
 
-                // Frame 1: stationary -> 0 updated cells.
-                CHECK(runHorizonStep(ctx, bytes, &pageBuf,
-                                     makeS9SceneBytes(920u, {0, 0, 0}, {0.0f, 6.0f, 0.0f}, sun8, &pageBuf, {}, {}, visGround),
-                                     false, true, rg));
+                // Frame 1: stationary -> 0 updated cells, verify initial evicted-slot heights are resident.
+                CHECK(runHmapReadbackStep(ctx, bytes, &pageBuf,
+                                          makeS9SceneBytes(920u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, {}, {}, visGround),
+                                          false, 0u, hmRg16, hmAnchor));
                 CHECK(!ctx.Heightmap.WasUpdatedThisFrame() && ctx.Heightmap.LastUpdatedCells() == 0u);
+                CHECK(hmAnchor[1] == 6);
+                CHECK(std::abs(sampleS9CellWorldY(hmRg16, hmAnchor[1], 0u, -246, -18).first - 92.0f) <= 0.1f);
+                CHECK(std::abs(sampleS9CellWorldY(hmRg16, hmAnchor[1], 0u, -234, -18).first - 92.0f) <= 0.1f);
+                CHECK(std::abs(sampleS9CellWorldY(hmRg16, hmAnchor[1], 1u, -251, -18).first - 96.0f) <= 0.1f);
+                CHECK(std::abs(sampleS9CellWorldY(hmRg16, hmAnchor[1], 1u, -245, -18).first - 96.0f) <= 0.1f);
 
-                // Frame 2: scroll +32 blocks in X -> partial toroidal strip update.
+                // Frame 2: scroll +32 blocks in X -> exact (32 + 16) * 512 = 24576 toroidal strip update.
                 CHECK(runHorizonStep(ctx, bytes, &pageBuf,
-                                     makeS9SceneBytes(920u, {32, 0, 0}, {0.0f, 6.0f, 0.0f}, sun8, &pageBuf, {}, {}, visGround),
+                                     makeS9SceneBytes(920u, {32, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, {}, {}, visGround),
                                      false, true, rg));
                 const uint32_t scrollCells = ctx.Heightmap.LastUpdatedCells();
-                CHECK(ctx.Heightmap.WasUpdatedThisFrame() && scrollCells > 0u && scrollCells < shaders::kTitanHmapTotalCells);
+                CHECK(ctx.Heightmap.WasUpdatedThisFrame() && scrollCells == (32u + 16u) * shaders::kTitanHmapGridDim);
                 const float scrollShadowVis = sampleWorldVis(rg, {32.0f, 6.0f, 0.0f}, 20.0f, 0.0f, -20.0f);
                 const float scrollLitVis = sampleWorldVis(rg, {32.0f, 6.0f, 0.0f}, 40.0f, 0.0f, -20.0f);
                 CHECK(scrollShadowVis < 0.10f);
                 CHECK(scrollLitVis > 0.95f);
 
+                // Stationary readback at (32, 6, 0): verify reused toroidal slots hold newly scrolled-in heights / empty sentinel.
+                CHECK(runHmapReadbackStep(ctx, bytes, &pageBuf,
+                                          makeS9SceneBytes(920u, {32, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, {}, {}, visGround),
+                                          false, 0u, hmRg16, hmAnchor));
+                CHECK(!ctx.Heightmap.WasUpdatedThisFrame() && ctx.Heightmap.LastUpdatedCells() == 0u);
+                CHECK(std::abs(sampleS9CellWorldY(hmRg16, hmAnchor[1], 0u, 266, -18).first - 38.0f) <= 0.1f);
+                CHECK(sampleS9CellWorldY(hmRg16, hmAnchor[1], 0u, 278, -18).first <= -16000.0f);
+                CHECK(std::abs(sampleS9CellWorldY(hmRg16, hmAnchor[1], 1u, 261, -18).first - 44.0f) <= 0.1f);
+                CHECK(sampleS9CellWorldY(hmRg16, hmAnchor[1], 1u, 267, -18).first <= -16000.0f);
+                // Also verify (+X, +Z) corner slots prior to negative diagonal scroll.
+                CHECK(std::abs(sampleS9CellWorldY(hmRg16, hmAnchor[1], 0u, 266, 236).first - 77.0f) <= 0.1f);
+                CHECK(std::abs(sampleS9CellWorldY(hmRg16, hmAnchor[1], 1u, 261, 245).first - 88.0f) <= 0.1f);
+                CHECK(std::abs(sampleS9CellWorldY(hmRg16, hmAnchor[1], 1u, 267, 245).first - 88.0f) <= 0.1f);
+
                 // Frame 3: remove mountain peak sections (10, 11) -> dirty-column clear restores visibility to 1.0.
                 const uint32_t removePeak[]{10u, 11u};
                 CHECK(runHorizonStep(ctx, bytes, &pageBuf,
-                                     makeS9SceneBytes(920u, {32, 0, 0}, {0.0f, 6.0f, 0.0f}, sun8, &pageBuf, {}, removePeak, visGround),
+                                     makeS9SceneBytes(920u, {32, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, {}, removePeak, visGround),
                                      false, true, rg));
                 const uint32_t removeCells = ctx.Heightmap.LastUpdatedCells();
                 const float afterRemoveVis = sampleWorldVis(rg, {32.0f, 6.0f, 0.0f}, 20.0f, 0.0f, -20.0f);
-                std::printf("world_depth_test: %s Suite9.2 scrollCells=%u shadow=%.3f lit=%.3f removeCells=%u afterRemove=%.3f\n",
-                            backendName, scrollCells, scrollShadowVis, scrollLitVis, removeCells, afterRemoveVis);
                 CHECK(ctx.Heightmap.WasUpdatedThisFrame() && removeCells > 0u && removeCells < 2048u);
                 CHECK(afterRemoveVis > 0.95f);
+
+                // Frame 4: negative two-axis diagonal scroll (32, 6, 0) -> (0, 6, -32) -> exact union cell count + (-X,-Z) corner rebuild.
+                CHECK(runHmapReadbackStep(ctx, bytes, &pageBuf,
+                                          makeS9SceneBytes(920u, {0, 6, -32}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, {}, {}, visGround),
+                                          false, 0u, hmRg16, hmAnchor));
+                const uint32_t diagCells = ctx.Heightmap.LastUpdatedCells();
+                constexpr uint32_t kExpectedDiagCells =
+                    (32u * 512u + 32u * 512u - 32u * 32u) + (16u * 512u + 16u * 512u - 16u * 16u);
+                std::printf("world_depth_test: %s Suite9.2 scrollCells=%u diagCells=%u shadow=%.3f lit=%.3f removeCells=%u afterRemove=%.3f\n",
+                            backendName, scrollCells, diagCells, scrollShadowVis, scrollLitVis, removeCells, afterRemoveVis);
+                CHECK(ctx.Heightmap.WasUpdatedThisFrame() && diagCells == kExpectedDiagCells);
+                CHECK(std::abs(sampleS9CellWorldY(hmRg16, hmAnchor[1], 0u, -246, -276).first - 51.0f) <= 0.1f);
+                CHECK(std::abs(sampleS9CellWorldY(hmRg16, hmAnchor[1], 1u, -251, -267).first - 63.0f) <= 0.1f);
+                CHECK(sampleS9CellWorldY(hmRg16, hmAnchor[1], 1u, -245, -267).first <= -16000.0f);
             }
 
             // 9.3: Near-field arch / roof (y = 12 at z = -10) must NOT falsely self-shadow courtyard floor (y = 0).
@@ -8022,7 +8230,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 CHECK(pageBuf.Gpu);
                 const luciora_terrain_section_desc allSecs[]{sFloorL, sFloorR, sRoof};
                 const uint32_t visFloor[]{1u, 2u};
-                const auto sceneBytes = makeS9SceneBytes(930u, {0, 0, 0}, {0.0f, 2.5f, 0.0f}, sun25, &pageBuf, allSecs, {}, visFloor);
+                const auto sceneBytes = makeS9SceneBytes(930u, {0, 2, 0}, {0.0f, 0.5f, 0.0f}, sun25, &pageBuf, allSecs, {}, visFloor);
 
                 S9Context ctxVsm{}, ctxNoVsm{};
                 std::vector<uint8_t> rgVsm, rgNoVsm;
@@ -8080,7 +8288,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 std::vector<uint8_t> rg0, rg1;
                 const std::array<float, 3> camPos{0.0f, 6.0f, 0.0f};
                 CHECK(runHorizonStep(ctx, bytes, &pageBuf,
-                                     makeS9SceneBytes(940u, {0, 0, 0}, {0.0f, 6.0f, 0.0f}, sun8, &pageBuf, secs, {}, visGround),
+                                     makeS9SceneBytes(940u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, secs, {}, visGround),
                                      true, true, rg0));
                 const float posF0 = sampleWorldVis(rg0, camPos, 14.5f, 0.0f, -20.0f);
                 const float negF0 = sampleWorldVis(rg0, camPos, -15.5f, 0.0f, -20.0f);
@@ -8088,7 +8296,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
 
                 const uint32_t removeNeighbors[]{12u, 13u, 22u, 23u};
                 CHECK(runHorizonStep(ctx, bytes, &pageBuf,
-                                     makeS9SceneBytes(940u, {0, 0, 0}, {0.0f, 6.0f, 0.0f}, sun8, &pageBuf, {}, removeNeighbors, visGround),
+                                     makeS9SceneBytes(940u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, {}, removeNeighbors, visGround),
                                      false, true, rg1));
                 const float posF1 = sampleWorldVis(rg1, camPos, 14.5f, 0.0f, -20.0f);
                 const float negF1 = sampleWorldVis(rg1, camPos, -15.5f, 0.0f, -20.0f);
@@ -8132,7 +8340,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 std::vector<uint8_t> rg;
                 const std::array<float, 3> camPos{0.0f, 6.0f, 0.0f};
                 CHECK(runHorizonStep(ctx, bytes, &pageBuf,
-                                     makeS9SceneBytes(950u, {0, 0, 0}, {0.0f, 6.0f, 0.0f}, sun8, &pageBuf, secs, {}, visGround),
+                                     makeS9SceneBytes(950u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, secs, {}, visGround),
                                      true, true, rg));
                 const float solidVis = sampleWorldVis(rg, camPos, -14.0f, 0.0f, -20.0f);
                 const float canopyVis = sampleWorldVis(rg, camPos, 14.0f, 0.0f, -20.0f);
@@ -8143,7 +8351,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
 
                 // [P2-1]: Night/no-light standalone ResolveScreenShadows returns true with empty handle.
                 const float noLightDir[3]{0.0f, -1.0f, 0.0f};
-                const auto nightBytes = makeS9SceneBytes(951u, {0, 0, 0}, {0.0f, 6.0f, 0.0f}, noLightDir, &pageBuf, secs, {}, visGround);
+                const auto nightBytes = makeS9SceneBytes(951u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, noLightDir, &pageBuf, secs, {}, visGround);
                 struct NightState {
                     TestHarness* Harness{};
                     VisibleScene Scene;
@@ -8198,6 +8406,829 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 h->Scheduler->WaitIdle();
                 h->Pipeline->Active = nullptr;
                 CHECK(run != radray::FrameRunResult::DeviceLost && rp.Ok && nst.Ok && nst.EmptyMask);
+            }
+
+            // 9.6: Regressions for skipped-Heightmap dirty generation loss (ISSUE-1), multi-batch
+            // SOLID/CUTOUT HmapSplat & exact half-open integer boundaries (ISSUE-2 & ISSUE-4),
+            // VSM Z-slab exit handoff & floating bridge preservation (ISSUE-3), below-horizon
+            // neutral 1.0 gate (ISSUE-5), and steep-elevation 0.53 deg penumbra bounds (ISSUE-6).
+            {
+                // 9.6a [ISSUE-1]: 3-submission skipped-Heightmap dirty-box loss regression.
+                {
+                    const float elev8 = 8.0f * 3.14159265f / 180.0f;
+                    const float sun8[3]{0.0f, std::sin(elev8), -std::cos(elev8)};
+                    std::vector<uint8_t> bytes;
+                    std::vector<luciora_terrain_section_desc> secs;
+                    std::vector<uint32_t> visGround;
+                    for (int32_t xi = 0; xi < 4; ++xi) {
+                        const float x0 = -32.0f + float(xi) * 16.0f;
+                        const auto qg = makeFlatQuad(x0, x0 + 16.0f, -28.0f, -12.0f, 0.0f);
+                        luciora_terrain_section_desc sg{};
+                        const uint32_t id = uint32_t(1 + xi);
+                        CHECK(makeS9Section(bytes, id, {static_cast<int32_t>(x0), 0, -28}, {&qg, 1u}, sg));
+                        secs.push_back(sg);
+                        visGround.push_back(id);
+                    }
+                    const auto qPeak0 = makeFlatQuad(-20.0f, -8.0f, -480.0f, -464.0f, 85.0f, 180u);
+                    const auto qPeak1 = makeFlatQuad(-20.0f, -8.0f, -496.0f, -480.0f, 85.0f, 180u);
+                    luciora_terrain_section_desc sP0{}, sP1{};
+                    CHECK(makeS9Section(bytes, 10u, {-20, 72, -480}, {&qPeak0, 1u}, sP0));
+                    CHECK(makeS9Section(bytes, 11u, {-20, 72, -496}, {&qPeak1, 1u}, sP1));
+                    secs.push_back(sP0);
+                    secs.push_back(sP1);
+
+                    auto pageBuf = makePageBuf(bytes);
+                    CHECK(pageBuf.Gpu);
+                    S9Context ctx{};
+                    std::vector<uint8_t> rg0, rg2, rg3;
+                    const std::array<float, 3> camPos{0.0f, 6.0f, 0.0f};
+
+                    // Sub 1: cache peak at generation G.
+                    CHECK(runHorizonStep(ctx, bytes, &pageBuf,
+                                         makeS9SceneBytes(960u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, secs, {}, visGround),
+                                         true, true, rg0));
+                    CHECK(sampleWorldVis(rg0, camPos, -14.0f, 0.0f, -20.0f) < 0.10f);
+
+                    // Sub 2: pure Scene capture removes peak without running Heightmap (gen advances to G+1).
+                    const uint32_t removePeak[]{10u, 11u};
+                    {
+                        WorldRenderer skippedWorld{};
+                        std::pmr::monotonic_buffer_resource scratchMem;
+                        const auto skipBytes = makeS9SceneBytes(960u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, {}, removePeak, visGround);
+                        CHECK(skippedWorld.Capture(scratchMem, skipBytes, ctx.Scene, h->FakeOwner, h->Pipeline->Luisa()));
+                    }
+
+                    // Sub 3: empty-delta submission clears DirtySections at gen G+1 -> must trigger fullRebuild and clear peak.
+                    CHECK(runHorizonStep(ctx, bytes, &pageBuf,
+                                         makeS9SceneBytes(960u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, {}, {}, visGround),
+                                         false, true, rg2));
+                    const float recoveredVis = sampleWorldVis(rg2, camPos, -14.0f, 0.0f, -20.0f);
+                    CHECK(ctx.Heightmap.WasUpdatedThisFrame() && ctx.Heightmap.LastUpdatedCells() == shaders::kTitanHmapTotalCells);
+                    CHECK(recoveredVis > 0.95f);
+
+                    // Sub 4: stationary follow-up frame hits 0-cell cache cleanly.
+                    CHECK(runHorizonStep(ctx, bytes, &pageBuf,
+                                         makeS9SceneBytes(960u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, {}, {}, visGround),
+                                         false, true, rg3));
+                    CHECK(!ctx.Heightmap.WasUpdatedThisFrame() && ctx.Heightmap.LastUpdatedCells() == 0u);
+                    std::printf("world_depth_test: %s Suite9.6a skipped-gen recoveredVis=%.3f PASS\n", backendName, recoveredVis);
+                }
+
+                // 9.6b [ISSUE-2 & ISSUE-4]: MaxClustersPerSplatDispatch limits, multi-batch SOLID/CUTOUT splat
+                // parity, and exact integer-boundary half-open projection (zero neighbor bleed on 6-face cubes).
+                {
+                    DeviceCaps caps128{};
+                    caps128.MaxStorageBufferRange = uint64_t{128} << 20;
+                    caps128.StorageBufferOffsetAlignment = 256u;
+                    const uint32_t max128 = TitanHeightmap::MaxClustersPerSplatDispatch(caps128);
+                    CHECK(max128 > 0u && max128 <= 2097152u && (max128 % 64u) == 0u);
+                    CHECK(uint64_t{max128} * sizeof(shaders::TitanClusterInstanceData) + 260u <= caps128.MaxStorageBufferRange);
+
+                    DeviceCaps capsD3d{};
+                    capsD3d.MaxStorageBufferRange = 0u;
+                    const uint32_t maxD3d = TitanHeightmap::MaxClustersPerSplatDispatch(capsD3d);
+                    CHECK(maxD3d == 65535u * 64u);
+
+                    auto makeBoxQuads = [](float x0, float y0, float z0, float x1, float y1, float z1) {
+                        const std::array<std::array<float, 2>, 4> uv{{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}};
+                        return std::array<QuadSpec, 6>{
+                            QuadSpec{.Pos = {{{x1, y1, z1}, {x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}}}, .Uv = uv},   // +X (bucket 0)
+                            QuadSpec{.Pos = {{{x0, y1, z0}, {x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}}}, .Uv = uv},   // -X (bucket 1)
+                            QuadSpec{.Pos = {{{x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, {x0, y1, z0}}}, .Uv = uv},   // +Y (bucket 2)
+                            QuadSpec{.Pos = {{{x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}}}, .Uv = uv},   // -Y (bucket 3)
+                            QuadSpec{.Pos = {{{x0, y1, z1}, {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}}}, .Uv = uv},   // +Z (bucket 4)
+                            QuadSpec{.Pos = {{{x1, y1, z0}, {x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}}}, .Uv = uv}};  // -Z (bucket 5)
+                    };
+
+                    std::vector<uint8_t> bytes;
+                    std::vector<luciora_terrain_section_desc> secs;
+                    // Unit 6-face cube [0, 1] x [10, 11] x [0, 1] (6 clusters across buckets 0..5).
+                    const auto cube1 = makeBoxQuads(0.0f, 10.0f, 0.0f, 1.0f, 11.0f, 1.0f);
+                    luciora_terrain_section_desc sCube1{};
+                    CHECK(makeS9Section(bytes, 1u, {0, 0, 0}, cube1, sCube1, LUCIORA_SOLID));
+                    for (uint32_t b = 0u; b < 6u; ++b) {
+                        CHECK(sCube1.layers[0].buckets[b].quad_count == 1u);
+                    }
+                    secs.push_back(sCube1);
+
+                    // Even-aligned 2x2 6-face block [4, 6] x [18, 20] x [4, 6] (exact 1 Level-1 cell (2, 2)).
+                    const auto cube2 = makeBoxQuads(4.0f, 18.0f, 4.0f, 6.0f, 20.0f, 6.0f);
+                    luciora_terrain_section_desc sCube2{};
+                    CHECK(makeS9Section(bytes, 2u, {0, 16, 0}, cube2, sCube2, LUCIORA_SOLID));
+                    secs.push_back(sCube2);
+
+                    // Zero-width vertical panel inside cell (8, 8) at x = 8.25, z in [8, 9], y in [10, 15].
+                    const std::array<std::array<float, 2>, 4> defUv{{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}};
+                    const QuadSpec qPanel{.Pos = {{{8.25f, 15.0f, 9.0f}, {8.25f, 10.0f, 9.0f}, {8.25f, 10.0f, 8.0f}, {8.25f, 15.0f, 8.0f}}}, .Uv = defUv};
+                    luciora_terrain_section_desc sPanel{};
+                    CHECK(makeS9Section(bytes, 3u, {0, 0, 0}, {&qPanel, 1u}, sPanel, LUCIORA_SOLID));
+                    secs.push_back(sPanel);
+
+                    // Multiple CUTOUT canopy sections (including 6-face cutout leaves [12, 13] x [24, 25] x [12, 13])
+                    // so maxSplatBatch = 3u splits across SOLID, across the SOLID/CUTOUT boundary, and across CUTOUT.
+                    const auto cutLeaves = makeBoxQuads(12.0f, 24.0f, 12.0f, 13.0f, 25.0f, 13.0f);
+                    luciora_terrain_section_desc sCutLeaves{}, sCutOverlap{};
+                    CHECK(makeS9Section(bytes, 4u, {0, 16, 0}, cutLeaves, sCutLeaves, LUCIORA_CUTOUT));
+                    const auto qCutOver = makeFlatQuad(4.0f, 6.0f, 4.0f, 6.0f, 31.0f, 180u);
+                    CHECK(makeS9Section(bytes, 5u, {0, 16, 0}, {&qCutOver, 1u}, sCutOverlap, LUCIORA_CUTOUT));
+                    secs.push_back(sCutLeaves);
+                    secs.push_back(sCutOverlap);
+
+                    // Same-section, same-bucket multi-plane vertical panels across positive (+X/-X) and negative (+Z/-Z)
+                    // integer planes so qMin != qMax inside one cluster never drops outer boundary columns in L0 or L1.
+                    const QuadSpec multiPosQuads[]{
+                        {.Pos = {{{18.0f, 17.0f, 18.0f}, {18.0f, 10.0f, 18.0f}, {18.0f, 10.0f, 16.0f}, {18.0f, 17.0f, 16.0f}}}, .Uv = defUv},   // +X at x=18
+                        {.Pos = {{{20.0f, 17.0f, 18.0f}, {20.0f, 10.0f, 18.0f}, {20.0f, 10.0f, 16.0f}, {20.0f, 17.0f, 16.0f}}}, .Uv = defUv},   // +X at x=20
+                        {.Pos = {{{18.0f, 19.0f, 20.0f}, {18.0f, 10.0f, 20.0f}, {18.0f, 10.0f, 22.0f}, {18.0f, 19.0f, 22.0f}}}, .Uv = defUv},   // -X at x=18
+                        {.Pos = {{{20.0f, 19.0f, 20.0f}, {20.0f, 10.0f, 20.0f}, {20.0f, 10.0f, 22.0f}, {20.0f, 19.0f, 22.0f}}}, .Uv = defUv}};  // -X at x=20
+                    luciora_terrain_section_desc sMultiPos{};
+                    CHECK(makeS9Section(bytes, 6u, {16, 8, 16}, multiPosQuads, sMultiPos, LUCIORA_SOLID));
+                    CHECK(sMultiPos.layers[0].buckets[0].quad_count == 2u && sMultiPos.layers[0].buckets[1].quad_count == 2u);
+                    secs.push_back(sMultiPos);
+
+                    const QuadSpec multiNegQuads[]{
+                        {.Pos = {{{-24.0f, 21.0f, -20.0f}, {-24.0f, 10.0f, -20.0f}, {-22.0f, 10.0f, -20.0f}, {-22.0f, 21.0f, -20.0f}}}, .Uv = defUv},   // +Z at z=-20
+                        {.Pos = {{{-24.0f, 21.0f, -18.0f}, {-24.0f, 10.0f, -18.0f}, {-22.0f, 10.0f, -18.0f}, {-22.0f, 21.0f, -18.0f}}}, .Uv = defUv},   // +Z at z=-18
+                        {.Pos = {{{-18.0f, 23.0f, -20.0f}, {-18.0f, 10.0f, -20.0f}, {-20.0f, 10.0f, -20.0f}, {-20.0f, 23.0f, -20.0f}}}, .Uv = defUv},   // -Z at z=-20
+                        {.Pos = {{{-18.0f, 23.0f, -18.0f}, {-18.0f, 10.0f, -18.0f}, {-20.0f, 10.0f, -18.0f}, {-20.0f, 23.0f, -18.0f}}}, .Uv = defUv}};  // -Z at z=-18
+                    luciora_terrain_section_desc sMultiNeg{};
+                    CHECK(makeS9Section(bytes, 7u, {-24, 8, -24}, multiNegQuads, sMultiNeg, LUCIORA_SOLID));
+                    CHECK(sMultiNeg.layers[0].buckets[4].quad_count == 2u && sMultiNeg.layers[0].buckets[5].quad_count == 2u);
+                    secs.push_back(sMultiNeg);
+
+                    auto pageBuf = makePageBuf(bytes);
+                    CHECK(pageBuf.Gpu);
+                    const float sunNoon[3]{0.0f, 1.0f, 0.0f};
+                    const auto sBytes = makeS9SceneBytes(961u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sunNoon, &pageBuf, secs, {}, {});
+
+                    S9Context ctxUnbatched{}, ctxBatched{};
+                    std::vector<uint16_t> rgUnbatched, rgBatched;
+                    std::array<int32_t, 4> ancU{}, ancB{};
+                    CHECK(runHmapReadbackStep(ctxUnbatched, bytes, &pageBuf, sBytes, true, 0u, rgUnbatched, ancU));
+                    CHECK(runHmapReadbackStep(ctxBatched, bytes, &pageBuf, sBytes, false, 3u, rgBatched, ancB));
+                    CHECK(ancU == ancB && rgUnbatched == rgBatched);
+
+                    // Unit cube [0, 1] x [0, 1] -> L0 (0, 0) = 11.0, all 8 surrounding L0 cells = empty.
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 0u, 0, 0).first - 11.0f) <= 0.05f);
+                    for (int32_t dz = -1; dz <= 1; ++dz) {
+                        for (int32_t dx = -1; dx <= 1; ++dx) {
+                            if (dx == 0 && dz == 0) continue;
+                            const auto [sN, cN] = sampleS9CellWorldY(rgBatched, ancB[1], 0u, dx, dz);
+                            CHECK(sN <= -16000.0f && cN <= -16000.0f);
+                        }
+                    }
+
+                    // 2x2 block [4, 6] x [4, 6] -> L1 (2, 2) solid=20.0, canopy=31.0; all 8 surrounding L1 cells = empty.
+                    const auto [l1Solid, l1Canopy] = sampleS9CellWorldY(rgBatched, ancB[1], 1u, 2, 2);
+                    CHECK(std::abs(l1Solid - 20.0f) <= 0.05f && std::abs(l1Canopy - 31.0f) <= 0.05f);
+                    for (int32_t dz = 1; dz <= 3; ++dz) {
+                        for (int32_t dx = 1; dx <= 3; ++dx) {
+                            if (dx == 2 && dz == 2) continue;
+                            const auto [sN, cN] = sampleS9CellWorldY(rgBatched, ancB[1], 1u, dx, dz);
+                            CHECK(sN <= -16000.0f && cN <= -16000.0f);
+                        }
+                    }
+
+                    // Zero-width vertical panel at x = 8.25, z in [8, 9] -> L0 (8, 8) = 15.0, neighbors (7, 8) & (9, 8) empty.
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 0u, 8, 8).first - 15.0f) <= 0.05f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 0u, 7, 8).first <= -16000.0f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 0u, 9, 8).first <= -16000.0f);
+
+                    // Cutout 6-face leaves [12, 13] x [12, 13] -> L0 (12, 12) solid=empty, canopy=25.0, neighbors empty.
+                    const auto [cutS, cutC] = sampleS9CellWorldY(rgBatched, ancB[1], 0u, 12, 12);
+                    CHECK(cutS <= -16000.0f && std::abs(cutC - 25.0f) <= 0.05f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 0u, 13, 12).second <= -16000.0f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 0u, 12, 13).second <= -16000.0f);
+
+                    // Multi-plane +X (x=18,20, z in [16,18]) -> L0 x={17,19} & L1 x={8,9} = 17.0, outer x=16,20 / L1 x=7,10 empty.
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 0u, 17, 16).first - 17.0f) <= 0.05f);
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 0u, 19, 16).first - 17.0f) <= 0.05f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 0u, 16, 16).first <= -16000.0f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 0u, 20, 16).first <= -16000.0f);
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 1u, 8, 8).first - 17.0f) <= 0.05f);
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 1u, 9, 8).first - 17.0f) <= 0.05f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 1u, 7, 8).first <= -16000.0f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 1u, 10, 8).first <= -16000.0f);
+
+                    // Multi-plane -X (x=18,20, z in [20,22]) -> L0 x={18,20} & L1 x={9,10} = 19.0, outer x=17,21 / L1 x=8,11 empty.
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 0u, 18, 20).first - 19.0f) <= 0.05f);
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 0u, 20, 20).first - 19.0f) <= 0.05f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 0u, 17, 20).first <= -16000.0f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 0u, 21, 20).first <= -16000.0f);
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 1u, 9, 10).first - 19.0f) <= 0.05f);
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 1u, 10, 10).first - 19.0f) <= 0.05f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 1u, 8, 10).first <= -16000.0f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 1u, 11, 10).first <= -16000.0f);
+
+                    // Negative-coord multi-plane +Z (z=-20,-18, x in [-24,-22]) -> L0 z={-21,-19} & L1 z={-11,-10} = 21.0.
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 0u, -24, -21).first - 21.0f) <= 0.05f);
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 0u, -24, -19).first - 21.0f) <= 0.05f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 0u, -24, -22).first <= -16000.0f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 0u, -24, -18).first <= -16000.0f);
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 1u, -12, -11).first - 21.0f) <= 0.05f);
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 1u, -12, -10).first - 21.0f) <= 0.05f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 1u, -12, -12).first <= -16000.0f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 1u, -12, -9).first <= -16000.0f);
+
+                    // Negative-coord multi-plane -Z (z=-20,-18, x in [-20,-18]) -> L0 z={-20,-18} & L1 z={-10,-9} = 23.0.
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 0u, -20, -20).first - 23.0f) <= 0.05f);
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 0u, -20, -18).first - 23.0f) <= 0.05f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 0u, -20, -21).first <= -16000.0f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 0u, -20, -17).first <= -16000.0f);
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 1u, -10, -10).first - 23.0f) <= 0.05f);
+                    CHECK(std::abs(sampleS9CellWorldY(rgBatched, ancB[1], 1u, -10, -9).first - 23.0f) <= 0.05f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 1u, -10, -11).first <= -16000.0f);
+                    CHECK(sampleS9CellWorldY(rgBatched, ancB[1], 1u, -10, -8).first <= -16000.0f);
+                    std::printf("world_depth_test: %s Suite9.6b splat-batch3 & multi-plane exact-bounds PASS (max128=%u)\n", backendName, max128);
+                }
+
+                // 9.6c [ISSUE-3]: VSM Z-slab exit handoff (far slab-edge ridge at 32..44 m beyond receiver,
+                // plus 240..288 m floating bridge at y = 104 inside VSM coverage preserved unshadowed).
+                {
+                    const float elev5 = 5.0f * 3.14159265f / 180.0f;
+                    const float sun5[3]{0.0f, std::sin(elev5), -std::cos(elev5)};
+                    const std::array<float, 3> cam70{0.0f, 70.0f, 0.0f};
+
+                    // Part 1: Receiver at z = -368, y = 34 (inside VSM C2, ~20.5 m horizontal slab reach remaining)
+                    // + 10 m ridge (y = 44) at z in [-412, -396] (28..44 m past receiver: outside VSM yet < old 48 m floor).
+                    {
+                        std::vector<uint8_t> bytes;
+                        std::vector<luciora_terrain_section_desc> secs;
+                        std::vector<uint32_t> visIds;
+                        uint32_t nextId = 1u;
+                        for (int32_t xi = -2; xi < 2; ++xi) {
+                            for (int32_t zi = 0; zi < 3; ++zi) {
+                                const float x0 = float(xi * 16);
+                                const float z0 = -384.0f + float(zi * 16);
+                                const auto qg = makeFlatQuad(x0, x0 + 16.0f, z0, z0 + 16.0f, 34.0f);
+                                luciora_terrain_section_desc sg{};
+                                const uint32_t id = nextId++;
+                                CHECK(makeS9Section(bytes, id, {xi * 16, 32, -384 + zi * 16}, {&qg, 1u}, sg));
+                                secs.push_back(sg);
+                                visIds.push_back(id);
+                            }
+                        }
+                        const auto qRidgeL = makeFlatQuad(-28.0f, -16.0f, -412.0f, -396.0f, 44.0f, 180u);
+                        const auto qRidgeR = makeFlatQuad(-16.0f, -4.0f, -412.0f, -396.0f, 44.0f, 180u);
+                        luciora_terrain_section_desc sRL{}, sRR{};
+                        CHECK(makeS9Section(bytes, 20u, {-32, 32, -412}, {&qRidgeL, 1u}, sRL));
+                        CHECK(makeS9Section(bytes, 21u, {-16, 32, -412}, {&qRidgeR, 1u}, sRR));
+                        secs.push_back(sRL);
+                        secs.push_back(sRR);
+
+                        auto pageBuf = makePageBuf(bytes);
+                        CHECK(pageBuf.Gpu);
+                        S9Context ctx{};
+                        std::vector<uint8_t> rg;
+                        CHECK(runHorizonStep(ctx, bytes, &pageBuf,
+                                             makeS9SceneBytes(962u, {0, 70, 0}, {0.0f, 0.0f, 0.0f}, sun5, &pageBuf, secs, {}, visIds),
+                                             true, true, rg));
+                        const float slabEdgeShadow = sampleWorldVis(rg, cam70, -16.0f, 34.0f, -368.0f);
+                        const float slabEdgeLit = sampleWorldVis(rg, cam70, 16.0f, 34.0f, -368.0f);
+                        CHECK(slabEdgeShadow < 0.10f);
+                        CHECK(slabEdgeLit > 0.95f);
+
+                        // Part 2: Near-camera ground z in [-28, -12] at y = 64 + floating bridge deck at z in [-308, -260] (240..288 m away)
+                        // at y = 104 (5 deg ray passes underneath at y ~= 85..89 -> VSM lit, Horizon must NOT truncate at 230.4 m and crush it),
+                        // paired with a distant mountain beyond VSM's -384 slab on x in [6, 20], z in [-464, -432] at y = 120.
+                        std::vector<uint8_t> bytesB;
+                        std::vector<luciora_terrain_section_desc> secsB;
+                        std::vector<uint32_t> visB;
+                        uint32_t idB = 1u;
+                        for (int32_t xi = -2; xi < 2; ++xi) {
+                            const float x0 = float(xi * 16);
+                            const auto qg = makeFlatQuad(x0, x0 + 16.0f, -28.0f, -12.0f, 64.0f);
+                            luciora_terrain_section_desc sg{};
+                            const uint32_t id = idB++;
+                            CHECK(makeS9Section(bytesB, id, {xi * 16, 64, -28}, {&qg, 1u}, sg));
+                            secsB.push_back(sg);
+                            visB.push_back(id);
+                        }
+                        for (int32_t zi = 0; zi < 3; ++zi) {
+                            const float z0 = -308.0f + float(zi * 16);
+                            const auto qBrL = makeFlatQuad(-20.0f, -4.0f, z0, z0 + 16.0f, 104.0f, 180u);
+                            luciora_terrain_section_desc sBr{};
+                            CHECK(makeS9Section(bytesB, uint32_t(20 + zi), {-20, 96, static_cast<int32_t>(z0)}, {&qBrL, 1u}, sBr));
+                            secsB.push_back(sBr);
+                        }
+                        const auto qFarMtn0 = makeFlatQuad(6.0f, 20.0f, -448.0f, -432.0f, 120.0f, 180u);
+                        const auto qFarMtn1 = makeFlatQuad(6.0f, 20.0f, -464.0f, -448.0f, 120.0f, 180u);
+                        luciora_terrain_section_desc sFM0{}, sFM1{};
+                        CHECK(makeS9Section(bytesB, 30u, {6, 112, -448}, {&qFarMtn0, 1u}, sFM0));
+                        CHECK(makeS9Section(bytesB, 31u, {6, 112, -464}, {&qFarMtn1, 1u}, sFM1));
+                        secsB.push_back(sFM0);
+                        secsB.push_back(sFM1);
+
+                        auto pageB = makePageBuf(bytesB);
+                        CHECK(pageB.Gpu);
+                        S9Context ctxB{};
+                        std::vector<uint8_t> rgB;
+                        CHECK(runHorizonStep(ctxB, bytesB, &pageB,
+                                             makeS9SceneBytes(963u, {0, 70, 0}, {0.0f, 0.0f, 0.0f}, sun5, &pageB, secsB, {}, visB),
+                                             true, true, rgB));
+                        const float underBridgeVis = sampleWorldVis(rgB, cam70, -12.0f, 64.0f, -20.0f);
+                        const float farMtnVis = sampleWorldVis(rgB, cam70, 13.0f, 64.0f, -20.0f);
+                        CHECK(underBridgeVis > 0.95f);
+                        CHECK(farMtnVis < 0.10f);
+
+                        // Part 3: Floating bridge deck right against VSM Z-slab exit at z in [-382, -366], y = 104
+                        // (still inside |lz| < 384 while 5 deg ray passes underneath at y ~= 95.8) must remain unshadowed
+                        // across IGN phases without blocking the distant mountain at z in [-464, -432].
+                        std::vector<uint8_t> bytesC;
+                        std::vector<luciora_terrain_section_desc> secsC;
+                        std::vector<uint32_t> visC;
+                        uint32_t idC = 1u;
+                        for (int32_t xi = -2; xi < 2; ++xi) {
+                            const float x0 = float(xi * 16);
+                            const auto qg = makeFlatQuad(x0, x0 + 16.0f, -28.0f, -12.0f, 64.0f);
+                            luciora_terrain_section_desc sg{};
+                            const uint32_t id = idC++;
+                            CHECK(makeS9Section(bytesC, id, {xi * 16, 64, -28}, {&qg, 1u}, sg));
+                            secsC.push_back(sg);
+                            visC.push_back(id);
+                        }
+                        const auto qEdgeBridge = makeFlatQuad(-20.0f, -4.0f, -382.0f, -366.0f, 104.0f, 180u);
+                        luciora_terrain_section_desc sEdgeBridge{}, sFM0C{}, sFM1C{};
+                        CHECK(makeS9Section(bytesC, 20u, {-20, 96, -382}, {&qEdgeBridge, 1u}, sEdgeBridge));
+                        CHECK(makeS9Section(bytesC, 30u, {6, 112, -448}, {&qFarMtn0, 1u}, sFM0C));
+                        CHECK(makeS9Section(bytesC, 31u, {6, 112, -464}, {&qFarMtn1, 1u}, sFM1C));
+                        secsC.push_back(sEdgeBridge);
+                        secsC.push_back(sFM0C);
+                        secsC.push_back(sFM1C);
+
+                        auto pageC = makePageBuf(bytesC);
+                        CHECK(pageC.Gpu);
+                        S9Context ctxC{};
+                        std::vector<uint8_t> rgC;
+                        CHECK(runHorizonStep(ctxC, bytesC, &pageC,
+                                             makeS9SceneBytes(9630u, {0, 70, 0}, {0.0f, 0.0f, 0.0f}, sun5, &pageC, secsC, {}, visC),
+                                             true, true, rgC));
+                        float minEdgeBridgeVis = 1.0f;
+                        for (float dx = -2.0f; dx <= 2.0f; dx += 0.5f) {
+                            for (float dz = -1.5f; dz <= 1.5f; dz += 0.5f) {
+                                minEdgeBridgeVis = std::min(minEdgeBridgeVis, sampleWorldVis(rgC, cam70, -12.0f + dx, 64.0f, -20.0f + dz));
+                            }
+                        }
+                        const float edgeFarMtnVis = sampleWorldVis(rgC, cam70, 13.0f, 64.0f, -20.0f);
+                        CHECK(minEdgeBridgeVis > 0.95f);
+                        CHECK(edgeFarMtnVis < 0.10f);
+
+                        // Part 4: Extreme VSM Z-slab edge receiver at y = 16.75 (pixel (122, 110) -> z ~= -389.486,
+                        // ~0.674 m remaining slab reach, ign ~= 0.9533) with a 1 m tall wall at z in [-392, -391]
+                        // immediately outside the slab (L1 cell -196).
+                        const auto makeWallQuads = [](float x0, float y0, float z0, float x1, float y1, float z1) {
+                            const std::array<std::array<float, 2>, 4> uv{{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}};
+                            return std::array<QuadSpec, 6>{
+                                QuadSpec{.Pos = {{{x1, y1, z1}, {x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}}}, .Uv = uv},
+                                QuadSpec{.Pos = {{{x0, y1, z0}, {x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}}}, .Uv = uv},
+                                QuadSpec{.Pos = {{{x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, {x0, y1, z0}}}, .Uv = uv},
+                                QuadSpec{.Pos = {{{x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}}}, .Uv = uv},
+                                QuadSpec{.Pos = {{{x0, y1, z1}, {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}}}, .Uv = uv},
+                                QuadSpec{.Pos = {{{x1, y1, z0}, {x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}}}, .Uv = uv}};
+                        };
+                        std::vector<uint8_t> bytesD;
+                        std::vector<luciora_terrain_section_desc> secsD;
+                        std::vector<uint32_t> visD;
+                        uint32_t idD = 1u;
+                        for (int32_t xi = -2; xi < 2; ++xi) {
+                            const float x0 = float(xi * 16);
+                            const auto qg = makeFlatQuad(x0, x0 + 16.0f, -391.0f, -375.0f, 16.75f);
+                            luciora_terrain_section_desc sg{};
+                            const uint32_t id = idD++;
+                            CHECK(makeS9Section(bytesD, id, {xi * 16, 16, -391}, {&qg, 1u}, sg));
+                            secsD.push_back(sg);
+                            visD.push_back(id);
+                        }
+                        const auto wallL = makeWallQuads(-28.0f, 16.75f, -392.0f, -16.0f, 32.0f, -391.0f);
+                        const auto wallR = makeWallQuads(-16.0f, 16.75f, -392.0f, -4.0f, 32.0f, -391.0f);
+                        luciora_terrain_section_desc sWallL{}, sWallR{};
+                        CHECK(makeS9Section(bytesD, 20u, {-28, 16, -392}, wallL, sWallL));
+                        CHECK(makeS9Section(bytesD, 21u, {-16, 16, -392}, wallR, sWallR));
+                        secsD.push_back(sWallL);
+                        secsD.push_back(sWallR);
+
+                        auto pageD = makePageBuf(bytesD);
+                        CHECK(pageD.Gpu);
+                        S9Context ctxD{};
+                        std::vector<uint8_t> rgD;
+                        CHECK(runHorizonStep(ctxD, bytesD, &pageD,
+                                             makeS9SceneBytes(9631u, {0, 70, 0}, {0.0f, 0.0f, 0.0f}, sun5, &pageD, secsD, {}, visD),
+                                             true, true, rgD));
+                        const float px122_110Vis = static_cast<float>(rgD[(size_t{110u} * kS9W + 122u) * 2u]) / 255.0f;
+                        float maxExtremeEdgeShadow = 0.0f;
+                        for (uint32_t px = 119u; px <= 125u; ++px) {
+                            const float v = static_cast<float>(rgD[(size_t{110u} * kS9W + px) * 2u]) / 255.0f;
+                            maxExtremeEdgeShadow = std::max(maxExtremeEdgeShadow, v);
+                        }
+                        const float extremeEdgeLit = static_cast<float>(rgD[(size_t{110u} * kS9W + 134u) * 2u]) / 255.0f;
+                        CHECK(px122_110Vis < 0.10f);
+                        CHECK(maxExtremeEdgeShadow < 0.10f);
+                        CHECK(extremeEdgeLit > 0.95f);
+
+                        // Part 5: [ISSUE-3-r3-1] 3.4 deg sun with floating bridge z in [-383, -367], y = 94
+                        // (|lz| <= 383.75 < 384 inside VSM, ray passes underneath at y ~= 85.8, while L1 cell -192
+                        // [-384, -382) straddles the slab exit): pixels (51, 89) and (51, 97) and the entire lit
+                        // ground patch must stay seamlessly unshadowed (> 0.95) while the far mountain still shadows.
+                        const float elev34 = 3.4f * 3.14159265f / 180.0f;
+                        const float sun34[3]{0.0f, std::sin(elev34), -std::cos(elev34)};
+                        std::vector<uint8_t> bytesE;
+                        std::vector<luciora_terrain_section_desc> secsE;
+                        std::vector<uint32_t> visE;
+                        uint32_t idE = 1u;
+                        for (int32_t xi = -2; xi < 2; ++xi) {
+                            for (int32_t zi = -2; zi < 0; ++zi) {
+                                const float x0 = float(xi * 16);
+                                const float z0 = float(zi * 16);
+                                const auto qg = makeFlatQuad(x0, x0 + 16.0f, z0, z0 + 16.0f, 64.0f);
+                                luciora_terrain_section_desc sg{};
+                                const uint32_t id = idE++;
+                                CHECK(makeS9Section(bytesE, id, {xi * 16, 64, zi * 16}, {&qg, 1u}, sg));
+                                secsE.push_back(sg);
+                                visE.push_back(id);
+                            }
+                        }
+                        const auto qMixedBridge = makeFlatQuad(-20.0f, -4.0f, -383.0f, -367.0f, 94.0f, 180u);
+                        luciora_terrain_section_desc sMixedBridge{}, sFM0E{}, sFM1E{};
+                        CHECK(makeS9Section(bytesE, 20u, {-20, 88, -383}, {&qMixedBridge, 1u}, sMixedBridge));
+                        CHECK(makeS9Section(bytesE, 30u, {6, 112, -448}, {&qFarMtn0, 1u}, sFM0E));
+                        CHECK(makeS9Section(bytesE, 31u, {6, 112, -464}, {&qFarMtn1, 1u}, sFM1E));
+                        secsE.push_back(sMixedBridge);
+                        secsE.push_back(sFM0E);
+                        secsE.push_back(sFM1E);
+
+                        auto pageE = makePageBuf(bytesE);
+                        CHECK(pageE.Gpu);
+                        S9Context ctxE{};
+                        std::vector<uint8_t> rgE;
+                        CHECK(runHorizonStep(ctxE, bytesE, &pageE,
+                                             makeS9SceneBytes(9632u, {0, 70, 0}, {0.0f, 0.0f, 0.0f}, sun34, &pageE, secsE, {}, visE),
+                                             true, true, rgE));
+                        const float px51_89Bridge34 = static_cast<float>(rgE[(size_t{89u} * kS9W + 51u) * 2u]) / 255.0f;
+                        const float px51_97Bridge34 = static_cast<float>(rgE[(size_t{97u} * kS9W + 51u) * 2u]) / 255.0f;
+                        float minMixedBridge34 = 1.0f;
+                        for (uint32_t py = 87u; py <= 99u; ++py) {
+                            for (uint32_t px = 47u; px <= 55u; ++px) {
+                                const float v = static_cast<float>(rgE[(size_t{py} * kS9W + px) * 2u]) / 255.0f;
+                                minMixedBridge34 = std::min(minMixedBridge34, v);
+                            }
+                        }
+                        const float mtn34Vis = sampleWorldVis(rgE, cam70, 13.0f, 64.0f, -20.0f);
+                        CHECK(px51_89Bridge34 > 0.95f && px51_97Bridge34 > 0.95f);
+                        CHECK(minMixedBridge34 > 0.95f);
+                        CHECK(mtn34Vis < 0.10f);
+
+                        // Part 6: [ISSUE-3-r3-2 & ISSUE-10] Extreme slab-edge receiver at y = 29 (pixel (123, 114) ~= (-13.667, 29, -388.741)
+                        // in L1 cell (-7, -195)) with:
+                        // (a) lateral 29.5 m half-slab at x in [-13, -12), z in [-389, -388) inside the same L1 cell;
+                        // (b) lateral 44.0 m narrow pillar at the same horizontal position (maxCellTopLz ~= -384.228 < -384.02,
+                        //     which passes isHeightOutsideVsmSlab and casts real +Z shadow, independently exercising receiver
+                        //     self-cell exclusion while remaining horizontally separated from the true -Z sun ray).
+                        std::vector<uint8_t> bytesF;
+                        std::vector<luciora_terrain_section_desc> secsF;
+                        std::vector<uint32_t> visF;
+                        uint32_t idF = 1u;
+                        for (int32_t xi = -2; xi < 2; ++xi) {
+                            const float x0 = float(xi * 16);
+                            const auto qg = makeFlatQuad(x0, x0 + 16.0f, -396.0f, -380.0f, 29.0f);
+                            luciora_terrain_section_desc sg{};
+                            const uint32_t id = idF++;
+                            CHECK(makeS9Section(bytesF, id, {xi * 16, 28, -396}, {&qg, 1u}, sg));
+                            secsF.push_back(sg);
+                            visF.push_back(id);
+                        }
+                        std::vector<uint8_t> bytesF2 = bytesF;
+                        std::vector<luciora_terrain_section_desc> secsF2 = secsF;
+
+                        const auto sideSlab = makeWallQuads(-13.0f, 29.0f, -389.0f, -12.0f, 29.5f, -388.0f);
+                        luciora_terrain_section_desc sSideSlab{};
+                        CHECK(makeS9Section(bytesF, 20u, {-16, 28, -392}, sideSlab, sSideSlab));
+                        secsF.push_back(sSideSlab);
+
+                        auto pageF = makePageBuf(bytesF);
+                        CHECK(pageF.Gpu);
+                        S9Context ctxF{};
+                        std::vector<uint8_t> rgF;
+                        CHECK(runHorizonStep(ctxF, bytesF, &pageF,
+                                             makeS9SceneBytes(9633u, {0, 70, 0}, {0.0f, 0.0f, 0.0f}, sun5, &pageF, secsF, {}, visF),
+                                             true, true, rgF));
+                        const float px123_114SelfCellVis = static_cast<float>(rgF[(size_t{114u} * kS9W + 123u) * 2u]) / 255.0f;
+                        const float px122_114SelfCellVis = static_cast<float>(rgF[(size_t{114u} * kS9W + 122u) * 2u]) / 255.0f;
+                        CHECK(px123_114SelfCellVis > 0.95f && px122_114SelfCellVis > 0.95f);
+
+                        const auto sidePillar = makeWallQuads(-13.0f, 29.0f, -389.0f, -12.0f, 44.0f, -388.0f);
+                        luciora_terrain_section_desc sSidePillar{};
+                        CHECK(makeS9Section(bytesF2, 20u, {-16, 28, -392}, sidePillar, sSidePillar));
+                        secsF2.push_back(sSidePillar);
+
+                        auto pageF2 = makePageBuf(bytesF2);
+                        CHECK(pageF2.Gpu);
+                        S9Context ctxF2{};
+                        std::vector<uint8_t> rgF2;
+                        CHECK(runHorizonStep(ctxF2, bytesF2, &pageF2,
+                                             makeS9SceneBytes(9635u, {0, 70, 0}, {0.0f, 0.0f, 0.0f}, sun5, &pageF2, secsF2, {}, visF),
+                                             true, true, rgF2));
+                        const float px123_114SelfPillarVis = static_cast<float>(rgF2[(size_t{114u} * kS9W + 123u) * 2u]) / 255.0f;
+                        const float px122_114SelfPillarVis = static_cast<float>(rgF2[(size_t{114u} * kS9W + 122u) * 2u]) / 255.0f;
+                        std::vector<uint16_t> hmF2;
+                        std::array<int32_t, 4> ancF2{};
+                        CHECK(runHmapReadbackStep(ctxF2, bytesF2, &pageF2,
+                                                  makeS9SceneBytes(9635u, {0, 70, 0}, {0.0f, 0.0f, 0.0f}, sun5, &pageF2, {}, {}, visF),
+                                                  false, 0u, hmF2, ancF2));
+                        CHECK(std::abs(sampleS9CellWorldY(hmF2, ancF2[1], 1u, -7, -195).first - 44.0f) <= 0.05f);
+                        CHECK(px123_114SelfPillarVis > 0.95f && px122_114SelfPillarVis > 0.95f);
+
+                        // Part 7: [ISSUE-3-r3-3] 5 deg sun with 12 m solid mountain ridge z in [-396, -384], y in [90, 105]
+                        // immediately outside VSM's -384 Z-slab (|lz| >= 384.276): probe pixel (51, 89) (ign ~= 0.9176) and
+                        // surrounding patch across all IGN phases must deterministically hit the outer L1 cells (< 0.05).
+                        std::vector<uint8_t> bytesG;
+                        std::vector<luciora_terrain_section_desc> secsG;
+                        std::vector<uint32_t> visG;
+                        uint32_t idG = 1u;
+                        for (int32_t xi = -2; xi < 2; ++xi) {
+                            const float x0 = float(xi * 16);
+                            const auto qg = makeFlatQuad(x0, x0 + 16.0f, -28.0f, -12.0f, 64.0f);
+                            luciora_terrain_section_desc sg{};
+                            const uint32_t id = idG++;
+                            CHECK(makeS9Section(bytesG, id, {xi * 16, 64, -28}, {&qg, 1u}, sg));
+                            secsG.push_back(sg);
+                            visG.push_back(id);
+                        }
+                        const auto outerRidge = makeWallQuads(-20.0f, 90.0f, -396.0f, -4.0f, 105.0f, -384.0f);
+                        luciora_terrain_section_desc sOuterRidge{};
+                        CHECK(makeS9Section(bytesG, 20u, {-20, 88, -396}, outerRidge, sOuterRidge));
+                        secsG.push_back(sOuterRidge);
+
+                        auto pageG = makePageBuf(bytesG);
+                        CHECK(pageG.Gpu);
+                        S9Context ctxG{};
+                        std::vector<uint8_t> rgG;
+                        CHECK(runHorizonStep(ctxG, bytesG, &pageG,
+                                             makeS9SceneBytes(9634u, {0, 70, 0}, {0.0f, 0.0f, 0.0f}, sun5, &pageG, secsG, {}, visG),
+                                             true, true, rgG));
+                        const float px51_89OuterRidge = static_cast<float>(rgG[(size_t{89u} * kS9W + 51u) * 2u]) / 255.0f;
+                        float maxOuterRidgeVis = 0.0f;
+                        for (uint32_t py = 86u; py <= 94u; ++py) {
+                            for (uint32_t px = 47u; px <= 55u; ++px) {
+                                const float v = static_cast<float>(rgG[(size_t{py} * kS9W + px) * 2u]) / 255.0f;
+                                maxOuterRidgeVis = std::max(maxOuterRidgeVis, v);
+                            }
+                        }
+                        const float outerRidgeLitRight = sampleWorldVis(rgG, cam70, 12.0f, 64.0f, -20.0f);
+                        CHECK(px51_89OuterRidge < 0.05f);
+                        CHECK(maxOuterRidgeVis < 0.05f);
+                        CHECK(outerRidgeLitRight > 0.95f);
+
+                        // Part 8: [ISSUE-9] Extreme slab-edge receiver at y = 16.75 (pixels (122..125, 110), z ~= -389.486,
+                        // ~120.5 m remaining L1 window reach) with a 16 m continuous solid ridge z in [-432, -416], y in [16.75, 32]
+                        // (26.5..42.5 m beyond receiver): tightening tEnd to the L1 window exit must hit all IGN phases cleanly.
+                        std::vector<uint8_t> bytesH;
+                        std::vector<luciora_terrain_section_desc> secsH;
+                        std::vector<uint32_t> visH;
+                        uint32_t idH = 1u;
+                        for (int32_t xi = -2; xi < 2; ++xi) {
+                            const float x0 = float(xi * 16);
+                            const auto qg = makeFlatQuad(x0, x0 + 16.0f, -391.0f, -375.0f, 16.75f);
+                            luciora_terrain_section_desc sg{};
+                            const uint32_t id = idH++;
+                            CHECK(makeS9Section(bytesH, id, {xi * 16, 16, -391}, {&qg, 1u}, sg));
+                            secsH.push_back(sg);
+                            visH.push_back(id);
+                        }
+                        const auto ridge16L = makeWallQuads(-28.0f, 16.75f, -432.0f, -16.0f, 32.0f, -416.0f);
+                        const auto ridge16R = makeWallQuads(-16.0f, 16.75f, -432.0f, -4.0f, 32.0f, -416.0f);
+                        luciora_terrain_section_desc sRidge16L{}, sRidge16R{};
+                        CHECK(makeS9Section(bytesH, 20u, {-28, 16, -432}, ridge16L, sRidge16L));
+                        CHECK(makeS9Section(bytesH, 21u, {-16, 16, -432}, ridge16R, sRidge16R));
+                        secsH.push_back(sRidge16L);
+                        secsH.push_back(sRidge16R);
+
+                        auto pageH = makePageBuf(bytesH);
+                        CHECK(pageH.Gpu);
+                        S9Context ctxH{};
+                        std::vector<uint8_t> rgH;
+                        CHECK(runHorizonStep(ctxH, bytesH, &pageH,
+                                             makeS9SceneBytes(9636u, {0, 70, 0}, {0.0f, 0.0f, 0.0f}, sun5, &pageH, secsH, {}, visH),
+                                             true, true, rgH));
+                        float maxEdge16mRidgeVis = 0.0f;
+                        for (uint32_t px = 119u; px <= 125u; ++px) {
+                            const float v = static_cast<float>(rgH[(size_t{110u} * kS9W + px) * 2u]) / 255.0f;
+                            maxEdge16mRidgeVis = std::max(maxEdge16mRidgeVis, v);
+                        }
+                        const float edge16mRidgeLit = static_cast<float>(rgH[(size_t{110u} * kS9W + 134u) * 2u]) / 255.0f;
+                        CHECK(maxEdge16mRidgeVis < 0.05f);
+                        CHECK(edge16mRidgeLit > 0.95f);
+
+                        // Part 9: [ISSUE-3-r4] L0->L1 cascade-boundary handoff at +-255 m:
+                        // Camera (0, 6, 0), ground y = 0, 50 deg sun along +X (pixel (177, 89) -> t0 in empty L0 cell 254,
+                        // t1 in L1 cell 127 covering solid wall x in [255, 256], y in [294, 303]) and mirror -X (pixel (78, 89)
+                        // -> t0 in empty L0 cell -255, t1 in L1 cell -128 covering solid wall x in [-256, -255], y in [294, 303]).
+                        const float elev50 = 50.0f * 3.14159265f / 180.0f;
+                        const float sunPosX50[3]{std::cos(elev50), std::sin(elev50), 0.0f};
+                        const float sunNegX50[3]{-std::cos(elev50), std::sin(elev50), 0.0f};
+                        std::vector<uint8_t> bytesI;
+                        std::vector<luciora_terrain_section_desc> secsI;
+                        std::vector<uint32_t> visI;
+                        uint32_t idI = 1u;
+                        for (int32_t xi = -2; xi < 2; ++xi) {
+                            const float x0 = float(xi * 16);
+                            const auto qg = makeFlatQuad(x0, x0 + 16.0f, -32.0f, -16.0f, 0.0f);
+                            luciora_terrain_section_desc sg{};
+                            const uint32_t id = idI++;
+                            CHECK(makeS9Section(bytesI, id, {xi * 16, 0, -32}, {&qg, 1u}, sg));
+                            secsI.push_back(sg);
+                            visI.push_back(id);
+                        }
+                        const auto pos255Wall = makeWallQuads(255.0f, 294.0f, -32.0f, 256.0f, 303.0f, -16.0f);
+                        const auto neg255Wall = makeWallQuads(-256.0f, 294.0f, -32.0f, -255.0f, 303.0f, -16.0f);
+                        luciora_terrain_section_desc sPos255Wall{}, sNeg255Wall{};
+                        CHECK(makeS9Section(bytesI, 20u, {240, 288, -32}, pos255Wall, sPos255Wall));
+                        CHECK(makeS9Section(bytesI, 21u, {-256, 288, -32}, neg255Wall, sNeg255Wall));
+                        secsI.push_back(sPos255Wall);
+                        secsI.push_back(sNeg255Wall);
+
+                        auto pageI = makePageBuf(bytesI);
+                        CHECK(pageI.Gpu);
+                        S9Context ctxI{};
+                        std::vector<uint8_t> rgIPos, rgINeg;
+                        CHECK(runHorizonStep(ctxI, bytesI, &pageI,
+                                             makeS9SceneBytes(9637u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sunPosX50, &pageI, secsI, {}, visI),
+                                             true, true, rgIPos));
+                        CHECK(runHorizonStep(ctxI, bytesI, &pageI,
+                                             makeS9SceneBytes(9637u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sunNegX50, &pageI, {}, {}, visI),
+                                             false, true, rgINeg));
+                        const float pos255HandoffShadow = static_cast<float>(rgIPos[(size_t{89u} * kS9W + 177u) * 2u]) / 255.0f;
+                        const float pos255HandoffLit = static_cast<float>(rgIPos[(size_t{89u} * kS9W + 78u) * 2u]) / 255.0f;
+                        const float neg255HandoffShadow = static_cast<float>(rgINeg[(size_t{89u} * kS9W + 78u) * 2u]) / 255.0f;
+                        const float neg255HandoffLit = static_cast<float>(rgINeg[(size_t{89u} * kS9W + 177u) * 2u]) / 255.0f;
+
+                        std::printf("world_depth_test: %s Suite9.6c slabEdgeShadow=%.3f slabEdgeLit=%.3f underBridge=%.3f edgeBridgeMin=%.3f extremePx122=%.3f extremeLit=%.3f br34Min=%.3f selfSlab=%.3f selfPillar=%.3f outerRidgeMax=%.3f edge16mMax=%.3f pos255=%.3f neg255=%.3f farMtn=%.3f\n",
+                                    backendName, slabEdgeShadow, slabEdgeLit, underBridgeVis, minEdgeBridgeVis, px122_110Vis, extremeEdgeLit, minMixedBridge34, px123_114SelfCellVis, px123_114SelfPillarVis, maxOuterRidgeVis, maxEdge16mRidgeVis, pos255HandoffShadow, neg255HandoffShadow, farMtnVis);
+                        CHECK(pos255HandoffShadow < 0.05f && pos255HandoffLit > 0.95f);
+                        CHECK(neg255HandoffShadow < 0.05f && neg255HandoffLit > 0.95f);
+                    }
+                }
+
+                // 9.6d [ISSUE-5 & ISSUE-6]: Below-horizon solar disk (lightDir.y = -0.01) returns neutral 1.0
+                // instead of darkening flat 400 m ground, and steep 60 deg sun uses exact tan(60 deg +- 0.265 deg).
+                {
+                    // ISSUE-5: lightDir.y = -0.01 (~-0.573 deg, full 0.53 deg disk below horizon, still > -0.02 VSM gate).
+                    const float sunBelowY = -0.01f;
+                    const float sunBelowZ = -std::sqrt(1.0f - sunBelowY * sunBelowY);
+                    const float sunBelow[3]{0.0f, sunBelowY, sunBelowZ};
+                    std::vector<uint8_t> bytes5;
+                    std::vector<luciora_terrain_section_desc> secs5;
+                    std::vector<uint32_t> vis5;
+                    for (int32_t xi = -2; xi < 2; ++xi) {
+                        const float x0 = float(xi * 16);
+                        const auto qg = makeFlatQuad(x0, x0 + 16.0f, -28.0f, -12.0f, 64.0f);
+                        luciora_terrain_section_desc sg{};
+                        const uint32_t id = uint32_t(3 + xi);
+                        CHECK(makeS9Section(bytes5, id, {xi * 16, 64, -28}, {&qg, 1u}, sg));
+                        secs5.push_back(sg);
+                        vis5.push_back(id);
+                    }
+                    // Same-height distant terrain at z in [-464, -384] (364..444 m away, y = 64.0) + tall mountain at y = 120.
+                    for (int32_t zi = 0; zi < 5; ++zi) {
+                        const float z0 = -464.0f + float(zi * 16);
+                        const auto qFlat = makeFlatQuad(-20.0f, -4.0f, z0, z0 + 16.0f, 64.0f);
+                        const auto qMtn = makeFlatQuad(4.0f, 20.0f, z0, z0 + 16.0f, 120.0f);
+                        luciora_terrain_section_desc sf{}, sm{};
+                        CHECK(makeS9Section(bytes5, uint32_t(20 + zi), {-20, 64, static_cast<int32_t>(z0)}, {&qFlat, 1u}, sf));
+                        CHECK(makeS9Section(bytes5, uint32_t(30 + zi), {4, 112, static_cast<int32_t>(z0)}, {&qMtn, 1u}, sm));
+                        secs5.push_back(sf);
+                        secs5.push_back(sm);
+                    }
+                    auto page5 = makePageBuf(bytes5);
+                    CHECK(page5.Gpu);
+                    S9Context ctxBelow{};
+                    std::vector<uint8_t> rgBelow;
+                    const std::array<float, 3> cam70{0.0f, 70.0f, 0.0f};
+                    CHECK(runHorizonStep(ctxBelow, bytes5, &page5,
+                                         makeS9SceneBytes(964u, {0, 70, 0}, {0.0f, 0.0f, 0.0f}, sunBelow, &page5, secs5, {}, vis5),
+                                         true, false, rgBelow));
+                    const float belowFlatVis = sampleWorldVis(rgBelow, cam70, -12.0f, 64.0f, -20.0f);
+                    const float belowMtnVis = sampleWorldVis(rgBelow, cam70, 12.0f, 64.0f, -20.0f);
+                    CHECK(belowFlatVis == 1.0f && belowMtnVis == 1.0f);
+
+                    // VSM-enabled sunset hillside facing -Z (y=64 at z=-12 sloping to y=60 at z=-28, N ~= (0, 0.970, -0.243),
+                    // front-facing to setting sun with y=-20 at wy=62) + distant y=62 plain and y=120 mountain outside VSM slab:
+                    // - sunDir.y = -0.01 (full disk below horizon): neutral 1.0 on both plain and mountain;
+                    // - sunDir.y = -0.004 (+0.036 deg upper crescent above horizon despite VSM quantizing LightForward.y to +0.005):
+                    //   plain stays unshadowed (> 0.98) while distant mountain occludes the remaining solar crescent (< 0.05).
+                    std::vector<uint8_t> bytes5Vsm;
+                    std::vector<luciora_terrain_section_desc> secs5Vsm;
+                    std::vector<uint32_t> vis5Vsm;
+                    for (int32_t xi = -2; xi < 2; ++xi) {
+                        const float x0 = float(xi * 16);
+                        const QuadSpec qSlope{
+                            .Pos = {{{x0, 64.0f, -12.0f}, {x0 + 16.0f, 64.0f, -12.0f}, {x0 + 16.0f, 60.0f, -28.0f}, {x0, 60.0f, -28.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}}};
+                        luciora_terrain_section_desc sg{};
+                        const uint32_t id = uint32_t(3 + xi);
+                        CHECK(makeS9Section(bytes5Vsm, id, {xi * 16, 56, -28}, {&qSlope, 1u}, sg));
+                        secs5Vsm.push_back(sg);
+                        vis5Vsm.push_back(id);
+                    }
+                    for (int32_t zi = 0; zi < 5; ++zi) {
+                        const float z0 = -464.0f + float(zi * 16);
+                        const auto qFlat = makeFlatQuad(-20.0f, -4.0f, z0, z0 + 16.0f, 62.0f);
+                        const auto qMtn = makeFlatQuad(4.0f, 20.0f, z0, z0 + 16.0f, 120.0f);
+                        luciora_terrain_section_desc sf{}, sm{};
+                        CHECK(makeS9Section(bytes5Vsm, uint32_t(20 + zi), {-20, 56, static_cast<int32_t>(z0)}, {&qFlat, 1u}, sf));
+                        CHECK(makeS9Section(bytes5Vsm, uint32_t(30 + zi), {4, 112, static_cast<int32_t>(z0)}, {&qMtn, 1u}, sm));
+                        secs5Vsm.push_back(sf);
+                        secs5Vsm.push_back(sm);
+                    }
+                    auto page5Vsm = makePageBuf(bytes5Vsm);
+                    CHECK(page5Vsm.Gpu);
+                    S9Context ctxBelowVsm{};
+                    std::vector<uint8_t> rgBelowVsm;
+                    CHECK(runHorizonStep(ctxBelowVsm, bytes5Vsm, &page5Vsm,
+                                         makeS9SceneBytes(9640u, {0, 70, 0}, {0.0f, 0.0f, 0.0f}, sunBelow, &page5Vsm, secs5Vsm, {}, vis5Vsm),
+                                         true, true, rgBelowVsm));
+                    CHECK(sampleWorldVis(rgBelowVsm, cam70, -12.0f, 62.0f, -20.0f) == 1.0f);
+                    CHECK(sampleWorldVis(rgBelowVsm, cam70, 12.0f, 62.0f, -20.0f) == 1.0f);
+
+                    const float sunCrescentY = -0.004f;
+                    const float sunCrescent[3]{0.0f, sunCrescentY, -std::sqrt(1.0f - sunCrescentY * sunCrescentY)};
+                    S9Context ctxCrescent{};
+                    std::vector<uint8_t> rgCrescent;
+                    CHECK(runHorizonStep(ctxCrescent, bytes5Vsm, &page5Vsm,
+                                         makeS9SceneBytes(9641u, {0, 70, 0}, {0.0f, 0.0f, 0.0f}, sunCrescent, &page5Vsm, secs5Vsm, {}, vis5Vsm),
+                                         false, true, rgCrescent));
+                    const float crescentFlatVis = sampleWorldVis(rgCrescent, cam70, -12.0f, 62.0f, -20.0f);
+                    const float crescentMtnVis = sampleWorldVis(rgCrescent, cam70, 12.0f, 62.0f, -20.0f);
+                    CHECK(crescentFlatVis > 0.98f && crescentMtnVis < 0.05f);
+
+                    // Half-set sun straddling horizon standalone (lightDir.y = -0.002, ~-0.115 deg): flat ground stays 1.0, tall mountain still occludes.
+                    const float sunHalfY = -0.002f;
+                    const float sunHalf[3]{0.0f, sunHalfY, -std::sqrt(1.0f - sunHalfY * sunHalfY)};
+                    S9Context ctxHalf{};
+                    std::vector<uint8_t> rgHalf;
+                    CHECK(runHorizonStep(ctxHalf, bytes5, &page5,
+                                         makeS9SceneBytes(965u, {0, 70, 0}, {0.0f, 0.0f, 0.0f}, sunHalf, &page5, secs5, {}, vis5),
+                                         false, false, rgHalf));
+                    const float halfFlatVis = sampleWorldVis(rgHalf, cam70, -12.0f, 64.0f, -20.0f);
+                    const float halfMtnVis = sampleWorldVis(rgHalf, cam70, 12.0f, 64.0f, -20.0f);
+                    CHECK(halfFlatVis > 0.98f && halfMtnVis < 0.05f);
+
+                    // ISSUE-6: Steep 60 deg sun (tan = 1.73205, physical [tan(59.735), tan(60.265)] = [1.7136, 1.7509];
+                    // old tanElev +- 0.004625 gave [1.7274, 1.7367], which misclassifies slopes 1.721 as 1.0 and 1.743 as 0.0).
+                    const float elev60 = 60.0f * 3.14159265f / 180.0f;
+                    const float sun60[3]{0.0f, std::sin(elev60), -std::cos(elev60)};
+                    std::vector<uint8_t> bytes6;
+                    std::vector<luciora_terrain_section_desc> secs6;
+                    std::vector<uint32_t> vis6;
+                    for (int32_t xi = -2; xi < 2; ++xi) {
+                        const float x0 = float(xi * 16);
+                        const auto qg = makeFlatQuad(x0, x0 + 16.0f, -28.0f, -12.0f, 0.0f);
+                        luciora_terrain_section_desc sg{};
+                        const uint32_t id = uint32_t(3 + xi);
+                        CHECK(makeS9Section(bytes6, id, {xi * 16, 0, -28}, {&qg, 1u}, sg));
+                        secs6.push_back(sg);
+                        vis6.push_back(id);
+                    }
+                    // 48 m deep 2m-stepped constant-slope ramps (one section/cluster per 2 m L1 cell) spanning
+                    // z in [-468, -420] (t = 400..448 m from z = -20; VSM 60 deg slab reach ~190 m -> ~36 m step):
+                    // Left ramp S_lo = 1.7220 (max slope <= 1.7263 < old 1.7274 -> old bug gave 1.000 on every pixel);
+                    // Right ramp S_hi = 1.7420 (min slope >= 1.7376 > old 1.7367 -> old bug gave 0.000 on every pixel).
+                    uint32_t rampId = 20u;
+                    for (int32_t c = 0; c < 24; ++c) {
+                        const int32_t zCell = -468 + c * 2;
+                        const float z0 = float(zCell);
+                        const float tCenter = -20.0f - (z0 + 1.0f);
+                        const float yLo = 0.35f + tCenter * 1.7220f;
+                        const float yHi = 0.35f + tCenter * 1.7420f;
+                        const auto qLo = makeFlatQuad(-20.0f, -4.0f, z0, z0 + 2.0f, yLo, 180u);
+                        const auto qHi = makeFlatQuad(4.0f, 20.0f, z0, z0 + 2.0f, yHi, 180u);
+                        luciora_terrain_section_desc sLo{}, sHi{};
+                        CHECK(makeS9Section(bytes6, rampId++, {-20, static_cast<int32_t>(std::floor(yLo)), zCell}, {&qLo, 1u}, sLo));
+                        CHECK(makeS9Section(bytes6, rampId++, {4, static_cast<int32_t>(std::floor(yHi)), zCell}, {&qHi, 1u}, sHi));
+                        secs6.push_back(sLo);
+                        secs6.push_back(sHi);
+                    }
+                    auto page6 = makePageBuf(bytes6);
+                    CHECK(page6.Gpu);
+                    S9Context ctx60{};
+                    std::vector<uint8_t> rg60;
+                    const std::array<float, 3> cam6{0.0f, 6.0f, 0.0f};
+                    CHECK(runHorizonStep(ctx60, bytes6, &page6,
+                                         makeS9SceneBytes(966u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun60, &page6, secs6, {}, vis6),
+                                         true, true, rg60));
+                    float loSum = 0.0f, hiSum = 0.0f;
+                    uint32_t patchCount = 0u;
+                    for (float dx = -3.0f; dx <= 3.0f; dx += 0.25f) {
+                        loSum += sampleWorldVis(rg60, cam6, -12.0f + dx, 0.0f, -20.0f);
+                        hiSum += sampleWorldVis(rg60, cam6, 12.0f + dx, 0.0f, -20.0f);
+                        ++patchCount;
+                    }
+                    const float penumbraLoVis = loSum / float(patchCount);
+                    const float penumbraHiVis = hiSum / float(patchCount);
+                    std::printf("world_depth_test: %s Suite9.6d belowFlat=%.3f crescentFlat=%.3f crescentMtn=%.3f halfMtn=%.3f 60degLo=%.3f 60degHi=%.3f\n",
+                                backendName, belowFlatVis, crescentFlatVis, crescentMtnVis, halfMtnVis, penumbraLoVis, penumbraHiVis);
+                    CHECK(penumbraLoVis > 0.72f && penumbraLoVis < 0.96f);
+                    CHECK(penumbraHiVis > 0.04f && penumbraHiVis < 0.28f);
+                }
             }
         }
 

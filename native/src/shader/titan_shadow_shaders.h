@@ -169,9 +169,11 @@ struct alignas(16) TitanHmapParams {
     uint32_t SolidCandidateCount;
     uint32_t CutoutCandidateCount;
     uint32_t FullRebuild;
-    uint32_t Pad;
+    uint32_t BatchClusterOffset;
+    uint32_t BatchClusterCount;
+    uint32_t Pad[3];
 };
-static_assert(sizeof(TitanHmapParams) == 48);
+static_assert(sizeof(TitanHmapParams) == 64);
 
 struct alignas(16) TitanShadowResolveParams {
     float Proj[16];
@@ -183,7 +185,7 @@ struct alignas(16) TitanShadowResolveParams {
     float VsmOuterRadius;
     int32_t HmapOriginCell[4];   // L0_X, L0_Z, L1_X, L1_Z
     int32_t HmapAnchorBlock[4];  // AnchorX (even), AnchorY, AnchorZ (even), Flags (bit 0: HasStatic360)
-    float HmapCameraRel[4];      // camera_block - hmap_anchor_block + camera_fraction, 0
+    float HmapCameraRel[4];      // xyz: camera_block - hmap_anchor_block + camera_fraction; w: raw lightDir.y (-2 if unset)
 };
 static_assert(sizeof(TitanShadowResolveParams) == 144);
 

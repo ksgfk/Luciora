@@ -3,6 +3,7 @@
 #include "core/visible_scene.h"
 #include "graph/frame_upload.h"
 #include "pipeline/luisa_pass.h"
+#include "world/titan_vsm.h"
 #include "world/world_renderer.h"
 
 #include <radray/logger.h>
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <vector>
 
 namespace luciora {
@@ -22,6 +24,8 @@ constexpr double kDirtyCellMargin = 0.1;
 constexpr int64_t kReanchorDistanceXZ = 16384;
 constexpr int64_t kReanchorDistanceY = 1024;
 constexpr double kCollectHalfSpanY = 65536.0;
+constexpr uint32_t kMaxComputeGroupsPerDim = 65535u;
+constexpr uint32_t kSplatComputeBlockSize = 64u;
 
 constexpr int32_t FloorDiv(int32_t value, int32_t divisor) noexcept {
     const int32_t q = value / divisor;
@@ -178,6 +182,27 @@ void TitanHeightmap::CommitState() noexcept {
     _pending = {};
 }
 
+uint32_t TitanHeightmap::MaxClustersPerSplatDispatch(const DeviceCaps& caps) noexcept {
+    constexpr uint64_t kElementBytes = sizeof(shaders::TitanClusterInstanceData);
+    const uint64_t safeBlock = kSplatComputeBlockSize;
+    uint64_t maxElems = uint64_t{kMaxComputeGroupsPerDim} * safeBlock;
+    if (caps.MaxStorageBufferRange > 0u) {
+        const uint64_t storageAlign = std::max<uint64_t>(4u, caps.StorageBufferOffsetAlignment);
+        const uint64_t baseAlign = std::lcm(storageAlign, kElementBytes);
+        const uint64_t headroom = baseAlign + 4u;
+        if (caps.MaxStorageBufferRange > headroom + kElementBytes) {
+            const uint64_t maxByStorage = (caps.MaxStorageBufferRange - headroom) / kElementBytes;
+            maxElems = std::min(maxElems, maxByStorage);
+        } else {
+            maxElems = 1u;
+        }
+    }
+    if (maxElems > safeBlock) {
+        maxElems = (maxElems / safeBlock) * safeBlock;
+    }
+    return static_cast<uint32_t>(std::clamp<uint64_t>(maxElems, 1u, UINT32_MAX));
+}
+
 uint32_t TitanHeightmap::LastUpdatedCells() const noexcept {
     return _lastUpdatedCells;
 }
@@ -299,8 +324,13 @@ bool TitanHeightmap::Build(
     const uint64_t sceneEpoch = rawScene->Epoch();
     const uint64_t sceneDirtyGen = rawScene->DirtyGeneration();
     const bool epochMismatch = !_hasState || rawScene->EpochChanged() || sceneEpoch != _cachedEpoch;
-    const bool dirtyGenOverflow = !_hasState || sceneDirtyGen < _cachedDirtyGen ||
-                                  (sceneDirtyGen - _cachedDirtyGen) > 1u;
+    const uint64_t dirtyGenDelta = (_hasState && sceneDirtyGen >= _cachedDirtyGen)
+                                       ? (sceneDirtyGen - _cachedDirtyGen)
+                                       : UINT64_MAX;
+    // If an intermediate pure-Scene submission mutated residency without executing Heightmap,
+    // a following stationary empty-delta submission sees dirtyGenDelta == 1 with DirtySections() cleared.
+    const bool lostSkippedDirtyBoxes = (dirtyGenDelta == 1u) && rawScene->DirtySections().empty();
+    const bool dirtyGenOverflow = !_hasState || dirtyGenDelta > 1u || lostSkippedDirtyBoxes;
     const int64_t dx0 = int64_t(origin0X) - int64_t(_originCell[0]);
     const int64_t dz0 = int64_t(origin0Z) - int64_t(_originCell[1]);
     const int64_t dx1 = int64_t(origin1X) - int64_t(_originCell[2]);
@@ -463,7 +493,6 @@ bool TitanHeightmap::Build(
         params.SolidCandidateCount = solidCount;
         params.CutoutCandidateCount = cutoutCount;
         params.FullRebuild = fullRebuild ? 1u : 0u;
-        params.Pad = 0u;
 
         if (!AddLuisaComputePass(
                 graph.Graph,
@@ -482,22 +511,33 @@ bool TitanHeightmap::Build(
 
         if (totalCandidates > 0u) {
             const auto pagesInput = frame.Scene->TerrainBindlessInput();
-            const uint64_t clusterBytes = uint64_t{totalCandidates} * sizeof(shaders::TitanClusterInstanceData);
-            if (!AddLuisaComputePass(
-                    graph.Graph,
-                    "Titan.HmapSplat",
-                    BindLuisaArgs(
-                        _splatProgram,
-                        params,
-                        pagesInput,
-                        LuisaBufferInput{.Buffer = clusterBuf, .Offset = 0u, .Size = clusterBytes},
-                        LuisaBufferInput{.Buffer = dirtyBitsetBuf},
-                        LuisaBufferInput{.Buffer = accumHandle}),
-                    totalCandidates,
-                    1u,
-                    1u)) {
-                RADRAY_ERR_LOG("Failed building Titan.HmapSplat pass");
-                return false;
+            uint32_t maxPerDispatch = MaxClustersPerSplatDispatch(graph.Luisa.Caps());
+            if (settings.MaxClustersPerSplatBatch > 0u) {
+                maxPerDispatch = std::min(maxPerDispatch, settings.MaxClustersPerSplatBatch);
+            }
+            for (uint32_t subOff = 0u; subOff < totalCandidates; subOff += maxPerDispatch) {
+                const uint32_t subCount = std::min(maxPerDispatch, totalCandidates - subOff);
+                const uint64_t sliceOffset = uint64_t{subOff} * sizeof(shaders::TitanClusterInstanceData);
+                const uint64_t sliceBytes = uint64_t{subCount} * sizeof(shaders::TitanClusterInstanceData);
+                shaders::TitanHmapParams batchParams = params;
+                batchParams.BatchClusterOffset = subOff;
+                batchParams.BatchClusterCount = subCount;
+                if (!AddLuisaComputePass(
+                        graph.Graph,
+                        "Titan.HmapSplat",
+                        BindLuisaArgs(
+                            _splatProgram,
+                            batchParams,
+                            pagesInput,
+                            LuisaBufferInput{.Buffer = clusterBuf, .Offset = sliceOffset, .Size = sliceBytes},
+                            LuisaBufferInput{.Buffer = dirtyBitsetBuf},
+                            LuisaBufferInput{.Buffer = accumHandle}),
+                        subCount,
+                        1u,
+                        1u)) {
+                    RADRAY_ERR_LOG("Failed building Titan.HmapSplat pass");
+                    return false;
+                }
             }
         }
 
@@ -540,7 +580,15 @@ bool TitanHeightmap::Build(
             double(int64_t(view.camera_block[a]) - int64_t(anchorBlock[a])) +
             double(view.camera_fraction[a]));
     }
-    out.CameraRel[3] = 0.0f;
+    out.CameraRel[3] = -2.0f;
+    if (frame.Scene->HasEnvironment()) {
+        float activeLightDir[3]{};
+        bool trackingSun = false;
+        bool trackingMoon = false;
+        if (SelectTitanShadowLight(frame.Scene->Environment(), activeLightDir, trackingSun, trackingMoon)) {
+            out.CameraRel[3] = activeLightDir[1];
+        }
+    }
     out.Active = true;
     failGuard.Ok = true;
     return true;

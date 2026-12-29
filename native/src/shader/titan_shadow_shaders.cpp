@@ -87,7 +87,8 @@ LUISA_STRUCT(luciora::shaders::TitanVsmDynamicBatchParams, InstanceCount, MaxDyn
 LUISA_STRUCT(luciora::shaders::TitanVsmProbeParams, PointCount, Bias, Pad){};
 LUISA_STRUCT(luciora::shaders::TitanVsmProbePoint, X, Y, Z, Pad){};
 LUISA_STRUCT(luciora::shaders::TitanHmapParams,
-             OriginCell, AnchorBlock, SolidCandidateCount, CutoutCandidateCount, FullRebuild, Pad){};
+             OriginCell, AnchorBlock, SolidCandidateCount, CutoutCandidateCount, FullRebuild,
+             BatchClusterOffset, BatchClusterCount, Pad){};
 LUISA_STRUCT(luciora::shaders::TitanShadowResolveParams,
              Proj, LightDirCam, EnableVsm, EnablePcss, EnableContactShadows,
              EnableHorizonShadows, VsmOuterRadius,
@@ -1713,11 +1714,12 @@ bool CompileTitanHmapSplat(const compiler::LuisaTargetConfig& target, compiler::
                          BufferVar<uint32_t> dirtyBitset,
                          BufferVar<uint32_t> accumHeights) {
         set_block_size(64u);
-        $uint srcIdx = dispatch_id().x;
+        $uint localIdx = dispatch_id().x;
+        $uint globalIdx = params.BatchClusterOffset + localIdx;
         $uint totalCandidates = params.SolidCandidateCount + params.CutoutCandidateCount;
-        $if(srcIdx < totalCandidates) {
-            $bool isCutout = srcIdx >= params.SolidCandidateCount;
-            Var<TitanClusterInstanceData> cl = candidateClusters.read(srcIdx);
+        $if((localIdx < params.BatchClusterCount) & (globalIdx < totalCandidates)) {
+            $bool isCutout = globalIdx >= params.SolidCandidateCount;
+            Var<TitanClusterInstanceData> cl = candidateClusters.read(localIdx);
             $int relOriginX = cl.Origin[0] - params.AnchorBlock[0];
             $int relOriginY = cl.Origin[1] - params.AnchorBlock[1];
             $int relOriginZ = cl.Origin[2] - params.AnchorBlock[2];
@@ -1729,13 +1731,9 @@ bool CompileTitanHmapSplat(const compiler::LuisaTargetConfig& target, compiler::
                 $uint maxQX = entry.y >> 16u;
                 $uint maxQY = entry.z & 0xFFFFu;
                 $uint maxQZ = entry.z >> 16u;
+                $uint bucket = (entry.w >> 26u) & 0x3Fu;
 
-                $float minLocalX = clamp(cast<float>(minQX) * (1.f / 2048.f) - 8.f - kClusterQuantPad, -64.f, 64.f);
-                $float minLocalZ = clamp(cast<float>(minQZ) * (1.f / 2048.f) - 8.f - kClusterQuantPad, -64.f, 64.f);
-                $float maxLocalX = clamp(cast<float>(maxQX) * (1.f / 2048.f) - 8.f + kClusterQuantPad, -64.f, 64.f);
-                $float maxLocalY = cast<float>(maxQY) * (1.f / 2048.f) - 8.f + kClusterQuantPad;
-                $float maxLocalZ = clamp(cast<float>(maxQZ) * (1.f / 2048.f) - 8.f + kClusterQuantPad, -64.f, 64.f);
-
+                $float maxLocalY = cast<float>(maxQY) * (1.f / 2048.f) - 8.f;
                 // Quantize top elevation into strictly positive uint32_t; 0u is reserved for empty columns.
                 $float relY = cast<float>(relOriginY) + maxLocalY;
                 $float scaled = (relY + kTitanHmapHeightBias) * kTitanHmapHeightScale;
@@ -1779,25 +1777,49 @@ bool CompileTitanHmapSplat(const compiler::LuisaTargetConfig& target, compiler::
                     };
                 };
 
-                // Level 0: 1.0 m/cell relative to AnchorBlock[0, 2].
+                // Exact 1/2048-block fixed-point bounds relative to even AnchorBlock[0, 2].
+                // Every quad in buckets 0..5 is strictly planar along its normal axis:
+                // +X/+Z buckets (0, 4) step 1 quantum inward ([qMin - 1, qMax - 1]), -X/-Z buckets
+                // (1, 5) keep [qMin, qMax], and tangential/non-axial extents use half-open
+                // [qMin, max(qMin, qMax - 1)] so multi-plane vertical clusters never drop outer
+                // planes or bleed across integer block boundaries.
+                $int qMinX = relOriginX * 2048 + (cast<int32_t>(minQX) - 16384);
+                $int qMaxX = relOriginX * 2048 + (cast<int32_t>(maxQX) - 16384);
+                $int qMinZ = relOriginZ * 2048 + (cast<int32_t>(minQZ) - 16384);
+                $int qMaxZ = relOriginZ * 2048 + (cast<int32_t>(maxQZ) - 16384);
+                $int effMinQX = select(qMinX, qMinX - 1, bucket == 0u);
+                $int effMaxQX = select(luisa::compute::max(qMinX, qMaxX - 1),
+                                       select(qMaxX, qMaxX - 1, bucket == 0u),
+                                       (bucket == 0u) | (bucket == 1u));
+                $int effMinQZ = select(qMinZ, qMinZ - 1, bucket == 4u);
+                $int effMaxQZ = select(luisa::compute::max(qMinZ, qMaxZ - 1),
+                                       select(qMaxZ, qMaxZ - 1, bucket == 4u),
+                                       (bucket == 4u) | (bucket == 5u));
+
+                auto floorDivQ = [](const Int& q, uint32_t shift) {
+                    constexpr int32_t kFloorBiasQ = 1 << 29;
+                    return cast<int32_t>((as<uint32_t>(q + kFloorBiasQ)) >> shift) - (kFloorBiasQ >> shift);
+                };
+
+                // Level 0: 1.0 m/cell (2048 quanta) relative to AnchorBlock[0, 2].
                 $int relOrig0X = params.OriginCell[0] - params.AnchorBlock[0];
                 $int relOrig0Z = params.OriginCell[1] - params.AnchorBlock[2];
-                $int c0MinX = relOriginX + cast<int32_t>(floor(minLocalX));
-                $int c0MaxX = relOriginX + cast<int32_t>(floor(maxLocalX));
-                $int c0MinZ = relOriginZ + cast<int32_t>(floor(minLocalZ));
-                $int c0MaxZ = relOriginZ + cast<int32_t>(floor(maxLocalZ));
+                $int c0MinX = floorDivQ(effMinQX, 11u);
+                $int c0MaxX = floorDivQ(effMaxQX, 11u);
+                $int c0MinZ = floorDivQ(effMinQZ, 11u);
+                $int c0MaxZ = floorDivQ(effMaxQZ, 11u);
                 splatLevel(0u, params.AnchorBlock[0], params.AnchorBlock[2],
                            relOrig0X, relOrig0Z, c0MinX, c0MinZ, c0MaxX, c0MaxZ);
 
-                // Level 1: 2.0 m/cell. AnchorBlock[0, 2] are always even so integer division by 2 is exact floor division.
+                // Level 1: 2.0 m/cell (4096 quanta). AnchorBlock[0, 2] are always even so / 2 is exact.
                 $int anchorCell1X = params.AnchorBlock[0] / 2;
                 $int anchorCell1Z = params.AnchorBlock[2] / 2;
                 $int relOrig1X = params.OriginCell[2] - anchorCell1X;
                 $int relOrig1Z = params.OriginCell[3] - anchorCell1Z;
-                $int c1MinX = cast<int32_t>(floor((cast<float>(relOriginX) + minLocalX) * 0.5f));
-                $int c1MaxX = cast<int32_t>(floor((cast<float>(relOriginX) + maxLocalX) * 0.5f));
-                $int c1MinZ = cast<int32_t>(floor((cast<float>(relOriginZ) + minLocalZ) * 0.5f));
-                $int c1MaxZ = cast<int32_t>(floor((cast<float>(relOriginZ) + maxLocalZ) * 0.5f));
+                $int c1MinX = floorDivQ(effMinQX, 12u);
+                $int c1MaxX = floorDivQ(effMaxQX, 12u);
+                $int c1MinZ = floorDivQ(effMinQZ, 12u);
+                $int c1MaxZ = floorDivQ(effMaxQZ, 12u);
                 splatLevel(1u, anchorCell1X, anchorCell1Z,
                            relOrig1X, relOrig1Z, c1MinX, c1MinZ, c1MaxX, c1MaxZ);
             };
@@ -1841,8 +1863,10 @@ bool CompileTitanHmapResolve(const compiler::LuisaTargetConfig& target, compiler
     return compiler::CompileLuisaComputeKernel<TitanHmapResolveSignature>(target, kernel, out, error);
 }
 
-// 16-step exponential height-cone march over the dual-cascade toroidal RG16_FLOAT height clipmap.
-// Uses exact integer toroidal cell reads so wrap seams never bleed across opposite edges.
+// 16-step height-cone march over the dual-cascade toroidal RG16_FLOAT height clipmap.
+// Uses exact integer toroidal cell reads, receiver self-cell exclusion, 3D Z-slab straddling-cell
+// top-height coverage checks, deterministic exit-cell / next-cell handoff, and relative linear+quadratic
+// marching so mixed VSM-boundary cells never crush under-bridge receivers or skip outer ridges.
 Float EvaluateHorizonShadows(const Var<TitanVsmParams>& vsmParams,
                              const Var<TitanShadowResolveParams>& resolveParams,
                              const Float3& camRelPos,
@@ -1852,89 +1876,269 @@ Float EvaluateHorizonShadows(const Var<TitanVsmParams>& vsmParams,
                              const Bool& vsmCovered,
                              const ImageVar<float>& heightClipmap) {
     constexpr uint32_t kSteps = 16u;
-    constexpr float kTEnd = 640.0f;
-    // tan(0.53 deg / 2) = tan(0.265 deg) = 0.004625.
-    constexpr float kSunHalfAngleTan = 0.004625f;
+    constexpr float kMaxTEnd = 640.0f;
+    constexpr float kStandaloneStart = 16.0f;
+    constexpr float kLinearMarchSpan = 5.0f;
+    constexpr float kCellCrossEps = 0.04f;
+    constexpr float kAxisCrossEps = 2.5e-4f;
+    // Physical 0.53 deg solar/lunar disk half-angle (0.265 deg = 0.0046251225 rad).
+    constexpr float kSunHalfAngleTan = 0.0046251555f;
+    constexpr float kSunHalfAngleSin = 0.0046251060f;
+    constexpr float kInvStandaloneSteps = 1.0f / static_cast<float>(kSteps);
+    constexpr float kInvHandoffMarchSteps = 1.0f / static_cast<float>(kSteps - 2u);
 
     $float vis = 1.f;
     $uint2 hmapSize = heightClipmap.size();
     $float2 horizVec = make_float2(lightDir.x, lightDir.z);
     $float horizLen = length(horizVec);
+    $float rawLightY = select(lightDir.y,
+                              resolveParams.HmapCameraRel[3],
+                              abs(resolveParams.HmapCameraRel[3]) <= 1.05f);
+    $float rawHorizLen = sqrt(luisa::compute::max(1.f - rawLightY * rawLightY, 0.f));
     $if((hmapSize.x >= kTitanHmapAtlasWidth) & (hmapSize.y >= kTitanHmapAtlasHeight) &
-        (horizLen >= 0.05f) & (lightDir.y > -0.02f)) {
-        $float tanElev = lightDir.y / luisa::compute::max(horizLen, 1e-4f);
-        $float tStart = 16.0f;
-        $if(vsmCovered & (vsmParams.CascadeCount > 0u)) {
-            $float3 fwd = make_float3(vsmParams.LightForward[0], vsmParams.LightForward[1], vsmParams.LightForward[2]);
+        (horizLen >= 0.05f) & (rawHorizLen >= 0.05f) & (rawLightY > -kSunHalfAngleSin)) {
+        $float tanElev = rawLightY / luisa::compute::max(rawHorizLen, 1e-4f);
+        // Exact tangent sum/difference bounds tan(elev +- 0.265 deg) preserve physical 0.53 deg
+        // penumbra width at steep angles; clamping tanLo >= 0 restricts occlusion to the
+        // above-horizon solar crescent so flat ground never self-darkens near sunset.
+        $float rawTanLo = (tanElev - kSunHalfAngleTan) /
+                          luisa::compute::max(1.f + tanElev * kSunHalfAngleTan, 1e-3f);
+        $float rawTanHi = (tanElev + kSunHalfAngleTan) /
+                          luisa::compute::max(1.f - tanElev * kSunHalfAngleTan, 1e-3f);
+        $float tanLo = luisa::compute::max(rawTanLo, 0.f);
+        $float tanHi = luisa::compute::max(rawTanHi, tanLo + 1e-5f);
+
+        $float3 relPos = camRelPos + make_float3(resolveParams.HmapCameraRel[0],
+                                                 resolveParams.HmapCameraRel[1],
+                                                 resolveParams.HmapCameraRel[2]);
+        $float3 hmapToVsm = make_float3(vsmParams.CameraRel[0] - resolveParams.HmapCameraRel[0],
+                                        vsmParams.CameraRel[1] - resolveParams.HmapCameraRel[1],
+                                        vsmParams.CameraRel[2] - resolveParams.HmapCameraRel[2]);
+        $float2 horizDir = horizVec / horizLen;
+        $float safeDx = select(select(-1e-6f, 1e-6f, horizDir.x >= 0.f), horizDir.x, abs(horizDir.x) > 1e-6f);
+        $float safeDz = select(select(-1e-6f, 1e-6f, horizDir.y >= 0.f), horizDir.y, abs(horizDir.y) > 1e-6f);
+        $int relOrig0X = resolveParams.HmapOriginCell[0] - resolveParams.HmapAnchorBlock[0];
+        $int relOrig0Z = resolveParams.HmapOriginCell[1] - resolveParams.HmapAnchorBlock[2];
+        $int anchorCell1X = resolveParams.HmapAnchorBlock[0] / 2;
+        $int anchorCell1Z = resolveParams.HmapAnchorBlock[2] / 2;
+        $int relOrig1X = resolveParams.HmapOriginCell[2] - anchorCell1X;
+        $int relOrig1Z = resolveParams.HmapOriginCell[3] - anchorCell1Z;
+        $int rec0X = cast<int32_t>(floor(relPos.x));
+        $int rec0Z = cast<int32_t>(floor(relPos.z));
+        $int rec1X = cast<int32_t>(floor(relPos.x * 0.5f));
+        $int rec1Z = cast<int32_t>(floor(relPos.z * 0.5f));
+
+        auto isCellInL0 = [&](const Int& c0X, const Int& c0Z) {
+            return (c0X >= relOrig0X + 1) & (c0X < relOrig0X + static_cast<int32_t>(kTitanHmapGridDim - 1u)) &
+                   (c0Z >= relOrig0Z + 1) & (c0Z < relOrig0Z + static_cast<int32_t>(kTitanHmapGridDim - 1u));
+        };
+
+        auto advancePastActiveCell = [&](const Float& tCur) {
+            $float px = relPos.x + horizDir.x * tCur;
+            $float pz = relPos.z + horizDir.y * tCur;
+            $int c0X = cast<int32_t>(floor(px));
+            $int c0Z = cast<int32_t>(floor(pz));
+            $bool inL0 = isCellInL0(c0X, c0Z);
+            $int cx = select(cast<int32_t>(floor(px * 0.5f)), c0X, inL0);
+            $int cz = select(cast<int32_t>(floor(pz * 0.5f)), c0Z, inL0);
+            $float cellSize = select(2.f, 1.f, inL0);
+            $float minX = cast<float>(cx) * cellSize;
+            $float minZ = cast<float>(cz) * cellSize;
+            $float maxX = minX + cellSize;
+            $float maxZ = minZ + cellSize;
+            $float dtX = select(1e30f,
+                                (select(minX - kAxisCrossEps, maxX + kAxisCrossEps, horizDir.x > 0.f) - px) / safeDx,
+                                abs(horizDir.x) > 1e-6f);
+            $float dtZ = select(1e30f,
+                                (select(minZ - kAxisCrossEps, maxZ + kAxisCrossEps, horizDir.y > 0.f) - pz) / safeDz,
+                                abs(horizDir.y) > 1e-6f);
+            return tCur + luisa::compute::max(0.f, luisa::compute::min(dtX, dtZ)) + kCellCrossEps;
+        };
+
+        $float l1MinX = cast<float>((relOrig1X + 1) * 2);
+        $float l1MaxX = cast<float>((relOrig1X + static_cast<int32_t>(kTitanHmapGridDim - 1u)) * 2) - 1e-2f;
+        $float l1MinZ = cast<float>((relOrig1Z + 1) * 2);
+        $float l1MaxZ = cast<float>((relOrig1Z + static_cast<int32_t>(kTitanHmapGridDim - 1u)) * 2) - 1e-2f;
+        $float tx0 = (l1MinX - relPos.x) / safeDx;
+        $float tx1 = (l1MaxX - relPos.x) / safeDx;
+        $float tz0 = (l1MinZ - relPos.z) / safeDz;
+        $float tz1 = (l1MaxZ - relPos.z) / safeDz;
+        $bool xParallelInside = (relPos.x >= l1MinX) & (relPos.x <= l1MaxX);
+        $bool zParallelInside = (relPos.z >= l1MinZ) & (relPos.z <= l1MaxZ);
+        $float tEnterX = select(select(1e30f, -1e30f, xParallelInside),
+                                luisa::compute::min(tx0, tx1),
+                                abs(horizDir.x) > 1e-6f);
+        $float tExitX = select(select(-1e30f, 1e30f, xParallelInside),
+                               luisa::compute::max(tx0, tx1),
+                               abs(horizDir.x) > 1e-6f);
+        $float tEnterZ = select(select(1e30f, -1e30f, zParallelInside),
+                                luisa::compute::min(tz0, tz1),
+                                abs(horizDir.y) > 1e-6f);
+        $float tExitZ = select(select(-1e30f, 1e30f, zParallelInside),
+                               luisa::compute::max(tz0, tz1),
+                               abs(horizDir.y) > 1e-6f);
+        $float tBoxEnter = luisa::compute::max(tEnterX, tEnterZ);
+        $float tBoxExit = luisa::compute::min(tExitX, tExitZ);
+        $float tEnd = luisa::compute::min(kMaxTEnd, luisa::compute::max(tBoxExit, 0.f));
+
+        $float3 fwd = make_float3(vsmParams.LightForward[0], vsmParams.LightForward[1], vsmParams.LightForward[2]);
+        $float slabMinLz = 0.f;
+        $float t0 = kStandaloneStart;
+        $float t1 = kStandaloneStart;
+        $bool useVsmHandoff = vsmCovered & (vsmParams.CascadeCount > 0u);
+        $if(useVsmHandoff) {
             $uint outer = luisa::compute::min(vsmParams.CascadeCount, kTitanVsmMaxCascades) - 1u;
             $float outerPageSize = 2.f;
             $float outerInvPageSize = 0.5f;
             $float outerRadius = resolveParams.VsmOuterRadius;
             $float outerZOrigin = 0.f;
             ReadCascadeBounds(vsmParams, outer, outerPageSize, outerInvPageSize, outerRadius, outerZOrigin);
-            // Moving +s along lightDir (-fwd) decreases dot(p, fwd) by s; project remaining rear-slab
-            // 3D reach onto horizontal march distance t = s * horizLen.
-            $float sSlabRemain = luisa::compute::max(
-                0.f, (dot(anchorRelPos, fwd) - outerZOrigin) + vsmParams.ZHalfExtent - 16.f);
-            $float vsmSlabHorizReach = sSlabRemain * horizLen;
-            tStart = luisa::compute::max(48.0f, luisa::compute::min(resolveParams.VsmOuterRadius * 0.80f, vsmSlabHorizReach));
+            // Along +lightDir (-fwd), orthographic VSM (lx, ly) is invariant; static 3D coverage
+            // terminates at the sun-side Z slab (lz = outerZOrigin - ZHalfExtent). Advance step 0
+            // past both the slab exit and the receiver's own height cell, anchor deterministic step 1
+            // in the immediately following unsampled cell, and distribute steps 2..15 across the
+            // remaining active L1 clipmap span [t1, tEnd] with linear+quadratic increments.
+            slabMinLz = outerZOrigin - vsmParams.ZHalfExtent;
+            $float sSlabExit = luisa::compute::max(0.f, dot(anchorRelPos, fwd) - slabMinLz);
+            $float vsmSlabHorizReach = sSlabExit * horizLen;
+            t0 = vsmSlabHorizReach + kCellCrossEps;
+            for (uint32_t adv = 0u; adv < 2u; ++adv) {
+                $float px0 = relPos.x + horizDir.x * t0;
+                $float pz0 = relPos.z + horizDir.y * t0;
+                $int c0X0 = cast<int32_t>(floor(px0));
+                $int c0Z0 = cast<int32_t>(floor(pz0));
+                $bool inL0_0 = isCellInL0(c0X0, c0Z0);
+                $int c1X0 = cast<int32_t>(floor(px0 * 0.5f));
+                $int c1Z0 = cast<int32_t>(floor(pz0 * 0.5f));
+                $bool isRecCell = select((c1X0 == rec1X) & (c1Z0 == rec1Z),
+                                         (c0X0 == rec0X) & (c0Z0 == rec0Z),
+                                         inL0_0);
+                $if(isRecCell) {
+                    t0 = advancePastActiveCell(t0);
+                };
+            }
+            $float px0Final = relPos.x + horizDir.x * t0;
+            $float pz0Final = relPos.z + horizDir.y * t0;
+            $int t0C0X = cast<int32_t>(floor(px0Final));
+            $int t0C0Z = cast<int32_t>(floor(pz0Final));
+            $bool t0InL0 = isCellInL0(t0C0X, t0C0Z);
+            $int t0C1X = cast<int32_t>(floor(px0Final * 0.5f));
+            $int t0C1Z = cast<int32_t>(floor(pz0Final * 0.5f));
+            t1 = advancePastActiveCell(t0);
+            $float px1 = relPos.x + horizDir.x * t1;
+            $float pz1 = relPos.z + horizDir.y * t1;
+            $int c0X1 = cast<int32_t>(floor(px1));
+            $int c0Z1 = cast<int32_t>(floor(pz1));
+            $bool inL0_1 = isCellInL0(c0X1, c0Z1);
+            $int c1X1 = cast<int32_t>(floor(px1 * 0.5f));
+            $int c1Z1 = cast<int32_t>(floor(pz1 * 0.5f));
+            $bool sameActiveCell = (inL0_1 == t0InL0) &
+                                   select((c1X1 == t0C1X) & (c1Z1 == t0C1Z),
+                                          (c0X1 == t0C0X) & (c0Z1 == t0C0Z),
+                                          inL0_1);
+            $if(sameActiveCell) {
+                t1 = advancePastActiveCell(t1);
+            };
         };
-        tStart = clamp(tStart, 16.0f, kTEnd - 1.f);
 
-        $float3 relPos = camRelPos + make_float3(resolveParams.HmapCameraRel[0],
-                                                 resolveParams.HmapCameraRel[1],
-                                                 resolveParams.HmapCameraRel[2]);
-        $if(relPos.y + tStart * (tanElev - 0.01f) <= 2048.f) {
-            $float2 horizDir = horizVec / horizLen;
-            $float tRatio = kTEnd / tStart;
-            $int relOrig0X = resolveParams.HmapOriginCell[0] - resolveParams.HmapAnchorBlock[0];
-            $int relOrig0Z = resolveParams.HmapOriginCell[1] - resolveParams.HmapAnchorBlock[2];
-            $int anchorCell1X = resolveParams.HmapAnchorBlock[0] / 2;
-            $int anchorCell1Z = resolveParams.HmapAnchorBlock[2] / 2;
-            $int relOrig1X = resolveParams.HmapOriginCell[2] - anchorCell1X;
-            $int relOrig1Z = resolveParams.HmapOriginCell[3] - anchorCell1Z;
+        auto isHeightOutsideVsmSlab = [&](const Float& minX, const Float& minZ,
+                                          const Float& maxX, const Float& maxZ,
+                                          const Float& hRel) {
+            $float hErr = abs(hRel) * (1.f / 2048.f) + 0.02f;
+            $float hConservative = select(hRel + hErr, hRel - hErr, fwd.y < 0.f);
+            $float nearX = select(minX, maxX, fwd.x >= 0.f) + hmapToVsm.x;
+            $float nearZ = select(minZ, maxZ, fwd.z >= 0.f) + hmapToVsm.z;
+            $float maxCellTopLz = nearX * fwd.x + (hConservative + hmapToVsm.y) * fwd.y + nearZ * fwd.z;
+            return maxCellTopLz < (slabMinLz - 0.02f);
+        };
+
+        $bool needMarch = (tBoxExit >= tBoxEnter) & (tBoxEnter <= tEnd) & (tBoxExit >= t0) & (t0 <= tEnd);
+        $if(needMarch & (relPos.y + t0 * tanLo <= 32768.f)) {
+            $float tMarchStart = select(kStandaloneStart, t1, useVsmHandoff);
+            $float marchSpan = luisa::compute::max(tEnd - tMarchStart, 0.f);
+            $float linearSpan = luisa::compute::min(kLinearMarchSpan, marchSpan);
+            $float quadSpan = marchSpan - linearSpan;
             $float baseY = relPos.y + 0.35f;
 
             for (uint32_t step = 0u; step < kSteps; ++step) {
-                $float u = (static_cast<float>(step) + ign) * (1.f / static_cast<float>(kSteps));
-                $float t = tStart * pow(tRatio, u);
-                $float sx = relPos.x + horizDir.x * t;
-                $float sz = relPos.z + horizDir.y * t;
-
-                $float2 hSample = make_float2(kTitanHmapEmptyHeight, kTitanHmapEmptyHeight);
-                $int c0X = cast<int32_t>(floor(sx));
-                $int c0Z = cast<int32_t>(floor(sz));
-                $bool inL0 = (c0X >= relOrig0X + 1) & (c0X < relOrig0X + static_cast<int32_t>(kTitanHmapGridDim - 1u)) &
-                             (c0Z >= relOrig0Z + 1) & (c0Z < relOrig0Z + static_cast<int32_t>(kTitanHmapGridDim - 1u));
-                $if(inL0) {
-                    $uint tx = (as<uint32_t>(resolveParams.HmapAnchorBlock[0]) + as<uint32_t>(c0X)) & (kTitanHmapGridDim - 1u);
-                    $uint ty = (as<uint32_t>(resolveParams.HmapAnchorBlock[2]) + as<uint32_t>(c0Z)) & (kTitanHmapGridDim - 1u);
-                    hSample = heightClipmap.read(make_uint2(tx, ty)).xy();
-                }
-                $else {
-                    $int c1X = cast<int32_t>(floor(sx * 0.5f));
-                    $int c1Z = cast<int32_t>(floor(sz * 0.5f));
-                    $bool inL1 = (c1X >= relOrig1X + 1) & (c1X < relOrig1X + static_cast<int32_t>(kTitanHmapGridDim - 1u)) &
-                                 (c1Z >= relOrig1Z + 1) & (c1Z < relOrig1Z + static_cast<int32_t>(kTitanHmapGridDim - 1u));
-                    $if(inL1) {
-                        $uint tx = kTitanHmapGridDim +
-                                   ((as<uint32_t>(anchorCell1X) + as<uint32_t>(c1X)) & (kTitanHmapGridDim - 1u));
-                        $uint ty = (as<uint32_t>(anchorCell1Z) + as<uint32_t>(c1Z)) & (kTitanHmapGridDim - 1u);
-                        hSample = heightClipmap.read(make_uint2(tx, ty)).xy();
+                $float t = t0;
+                if (step == 0u) {
+                    $if(!useVsmHandoff) {
+                        $float u0 = ign * kInvStandaloneSteps;
+                        t = tMarchStart + linearSpan * u0 + quadSpan * (u0 * u0);
                     };
-                };
+                } else if (step == 1u) {
+                    $if(useVsmHandoff) {
+                        t = t1;
+                    }
+                    $else {
+                        $float u1 = (1.f + ign) * kInvStandaloneSteps;
+                        t = tMarchStart + linearSpan * u1 + quadSpan * (u1 * u1);
+                    };
+                } else {
+                    $float u = select(
+                        (static_cast<float>(step) + ign) * kInvStandaloneSteps,
+                        (static_cast<float>(step - 2u) + ign) * kInvHandoffMarchSteps,
+                        useVsmHandoff);
+                    t = tMarchStart + linearSpan * u + quadSpan * (u * u);
+                }
 
-                $float solidH = hSample.x;
-                $float canopyH = hSample.y;
-                $if(solidH > -16000.f) {
-                    $float slopeSolid = (solidH - baseY) / t;
-                    $float visSolid = 1.f - smoothstep(tanElev - kSunHalfAngleTan, tanElev + kSunHalfAngleTan, slopeSolid);
-                    vis = luisa::compute::min(vis, visSolid);
-                };
-                $if(canopyH > solidH + 0.01f) {
-                    $float slopeCanopy = (canopyH - baseY) / t;
-                    $float visCanopy = lerp(0.15f, 1.f, 1.f - smoothstep(tanElev - kSunHalfAngleTan, tanElev + kSunHalfAngleTan, slopeCanopy));
-                    vis = luisa::compute::min(vis, visCanopy);
+                $if(t <= tEnd) {
+                    $float sx = relPos.x + horizDir.x * t;
+                    $float sz = relPos.z + horizDir.y * t;
+
+                    $float2 hSample = make_float2(kTitanHmapEmptyHeight, kTitanHmapEmptyHeight);
+                    $int c0X = cast<int32_t>(floor(sx));
+                    $int c0Z = cast<int32_t>(floor(sz));
+                    $bool inL0 = isCellInL0(c0X, c0Z);
+                    $float cellMinX = 0.f;
+                    $float cellMinZ = 0.f;
+                    $float cellMaxX = 0.f;
+                    $float cellMaxZ = 0.f;
+                    $if(inL0) {
+                        cellMinX = cast<float>(c0X);
+                        cellMinZ = cast<float>(c0Z);
+                        cellMaxX = cellMinX + 1.f;
+                        cellMaxZ = cellMinZ + 1.f;
+                        $if((c0X != rec0X) | (c0Z != rec0Z)) {
+                            $uint tx = (as<uint32_t>(resolveParams.HmapAnchorBlock[0]) + as<uint32_t>(c0X)) & (kTitanHmapGridDim - 1u);
+                            $uint ty = (as<uint32_t>(resolveParams.HmapAnchorBlock[2]) + as<uint32_t>(c0Z)) & (kTitanHmapGridDim - 1u);
+                            hSample = heightClipmap.read(make_uint2(tx, ty)).xy();
+                        };
+                    }
+                    $else {
+                        $int c1X = cast<int32_t>(floor(sx * 0.5f));
+                        $int c1Z = cast<int32_t>(floor(sz * 0.5f));
+                        cellMinX = cast<float>(c1X) * 2.f;
+                        cellMinZ = cast<float>(c1Z) * 2.f;
+                        cellMaxX = cellMinX + 2.f;
+                        cellMaxZ = cellMinZ + 2.f;
+                        $bool inL1 = (c1X >= relOrig1X + 1) & (c1X < relOrig1X + static_cast<int32_t>(kTitanHmapGridDim - 1u)) &
+                                     (c1Z >= relOrig1Z + 1) & (c1Z < relOrig1Z + static_cast<int32_t>(kTitanHmapGridDim - 1u));
+                        $if(inL1 & ((c1X != rec1X) | (c1Z != rec1Z))) {
+                            $uint tx = kTitanHmapGridDim +
+                                       ((as<uint32_t>(anchorCell1X) + as<uint32_t>(c1X)) & (kTitanHmapGridDim - 1u));
+                            $uint ty = (as<uint32_t>(anchorCell1Z) + as<uint32_t>(c1Z)) & (kTitanHmapGridDim - 1u);
+                            hSample = heightClipmap.read(make_uint2(tx, ty)).xy();
+                        };
+                    };
+
+                    $float solidH = hSample.x;
+                    $float canopyH = hSample.y;
+                    $if(solidH > -16000.f) {
+                        $if((!useVsmHandoff) | isHeightOutsideVsmSlab(cellMinX, cellMinZ, cellMaxX, cellMaxZ, solidH)) {
+                            $float slopeSolid = (solidH - baseY) / t;
+                            $float visSolid = 1.f - smoothstep(tanLo, tanHi, slopeSolid);
+                            vis = luisa::compute::min(vis, visSolid);
+                        };
+                    };
+                    $if(canopyH > solidH + 0.01f) {
+                        $if((!useVsmHandoff) | isHeightOutsideVsmSlab(cellMinX, cellMinZ, cellMaxX, cellMaxZ, canopyH)) {
+                            $float slopeCanopy = (canopyH - baseY) / t;
+                            $float visCanopy = lerp(0.15f, 1.f, 1.f - smoothstep(tanLo, tanHi, slopeCanopy));
+                            vis = luisa::compute::min(vis, visCanopy);
+                        };
+                    };
                 };
             }
         };
