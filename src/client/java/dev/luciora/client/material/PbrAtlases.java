@@ -42,7 +42,7 @@ public final class PbrAtlases {
         materials = profile.materialLut() ? new AtlasMaterialLut(layout.regions().values(), block.getWidth(0), block.getHeight(0)) : null;
         try {
             if (profile.pbrAtlases()) {
-                boolean oldPbr = "oldpbr".equalsIgnoreCase(LucioraConfig.current().pbrFormat());
+                boolean oldPbr = "oldpbr".equalsIgnoreCase(LucioraConfig.livePbrFormat());
                 var files = resources.listResources("textures", id -> id.getPath().endsWith(PbrMap.NORMAL.suffix) || id.getPath().endsWith(PbrMap.SPECULAR.suffix));
                 for (var entry : files.entrySet()) {
                     Identifier file = entry.getKey();

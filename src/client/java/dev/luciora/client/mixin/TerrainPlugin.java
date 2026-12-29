@@ -40,6 +40,9 @@ public final class TerrainPlugin implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         String name = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
+        if (name.equals("PreferredGraphicsApiMixin")) {
+            return LucioraConfig.runtimeAvailability().available();
+        }
         if (name.equals("ManagedLayersMixin")) {
             return vanillaReady && LucioraConfig.current().managedWorld();
         }

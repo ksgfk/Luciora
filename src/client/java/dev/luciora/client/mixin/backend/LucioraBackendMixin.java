@@ -3,6 +3,7 @@ package dev.luciora.client.mixin.backend;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.renderpearl.api.device.GpuBackend;
+import dev.luciora.client.config.GraphicsApiSelection;
 import dev.luciora.client.config.LucioraConfig;
 import dev.luciora.client.renderpearl.LucioraGpuBackend;
 import dev.luciora.client.rhi.NativeEnvironment;
@@ -20,7 +21,10 @@ abstract class LucioraBackendMixin {
     private GpuBackend[] luciora$backends(PreferredGraphicsApi preference, Operation<GpuBackend[]> original) {
         String selected = LucioraConfig.current().backend();
         if ("mojang".equals(selected)) {
-            return original.call(preference);
+            PreferredGraphicsApi vanilla = GraphicsApiSelection.decode(preference.getSerializedName()) != null
+                ? PreferredGraphicsApi.DEFAULT
+                : preference;
+            return original.call(vanilla);
         }
         var backend = NativeEnvironment.Backend.valueOf(selected.toUpperCase(Locale.ROOT));
         boolean improvedTransparency = ((Minecraft) (Object) this).options.improvedTransparency().get();

@@ -4,18 +4,27 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.gson.JsonParser;
+import dev.luciora.client.rhi.NativeEnvironment;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Properties;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class LucioraConfigTest {
     @TempDir
     Path root;
+
+    @AfterEach
+    void resetLive() {
+        LucioraConfig.resetLiveForTests();
+    }
 
     @Test
     void overridesAndDeviceDefaults() throws IOException {
@@ -41,6 +50,10 @@ class LucioraConfigTest {
         assertEquals(LucioraConfig.PresentationLatency.REFLEX_BOOST, overridden.presentationLatency());
         props.setProperty("luciora.world.pipeline", "acme:custom/pbr_v1");
         assertEquals("acme:custom/pbr_v1", LucioraConfig.load(path, props, warnings::add).worldPipeline());
+        props.setProperty(LucioraConfig.PROPERTY_BACK_BUFFER_COUNT, "2");
+        assertEquals(2, LucioraConfig.load(path, props, warnings::add).backBufferCount());
+        props.setProperty(LucioraConfig.PROPERTY_BACK_BUFFER_COUNT, "auto");
+        assertEquals(0, LucioraConfig.load(path, props, warnings::add).backBufferCount());
         assertTrue(warnings.isEmpty());
     }
 
@@ -66,5 +79,53 @@ class LucioraConfigTest {
         Files.writeString(path, "{");
         assertEquals("mojang", LucioraConfig.load(path, new Properties(), warnings::add).backend());
         assertEquals(9, warnings.size());
+    }
+
+    @Test
+    void resolvesGraphicsApiPrecedenceAndPersistsSettingsAtomically() throws IOException {
+        Path configPath = LucioraConfig.configPath(root);
+        var props = new Properties();
+        var warnings = new ArrayList<String>();
+
+        // Minecraft options.txt selects Luciora backend when luciora.json omits backend.
+        var optionsD3d12 = new GraphicsApiSelection.Selection(GraphicsApiSelection.Source.OPTIONS_LUCIORA, NativeEnvironment.Backend.D3D12);
+        var fromOptions = LucioraConfig.load(configPath, props, optionsD3d12, warnings::add);
+        assertEquals("d3d12", fromOptions.backend());
+        assertTrue(fromOptions.managedWorld());
+
+        // --graphicsBackend CLI Luciora selection overrides legacy luciora.json.
+        Files.createDirectories(configPath.getParent());
+        Files.writeString(configPath, """
+            {"backend":"vulkan","rhiValidation":true,"singleThread":true,"managedWorld":false}
+            """);
+        var cliD3d12 = new GraphicsApiSelection.Selection(GraphicsApiSelection.Source.CLI_LUCIORA, NativeEnvironment.Backend.D3D12);
+        assertEquals("d3d12", LucioraConfig.load(configPath, props, cliD3d12, warnings::add).backend());
+
+        // Saving user settings preserves dev flags (rhiValidation, singleThread, managedWorld) and updates target fields.
+        LucioraConfig.saveWorldPipeline(root, "luciora:titan");
+        LucioraConfig.savePresentationLatency(root, LucioraConfig.PresentationLatency.REFLEX_BOOST);
+        LucioraConfig.saveBackBufferCount(root, 2);
+        LucioraConfig.savePbrFormat(root, "oldpbr");
+        LucioraConfig.saveMaterialLut(root, "gcd");
+
+        var reloaded = LucioraConfig.load(configPath, props, GraphicsApiSelection.Selection.UNSPECIFIED, warnings::add);
+        assertEquals("vulkan", reloaded.backend());
+        assertEquals("luciora:titan", reloaded.worldPipeline());
+        assertEquals(LucioraConfig.PresentationLatency.REFLEX_BOOST, reloaded.presentationLatency());
+        assertEquals(2, reloaded.backBufferCount());
+        assertEquals("oldpbr", reloaded.pbrFormat());
+        assertEquals("gcd", reloaded.materialLut());
+        assertTrue(reloaded.rhiValidation());
+        assertTrue(reloaded.singleThread());
+        assertFalse(reloaded.managedWorld());
+
+        // Clearing legacy backend removes only the "backend" field.
+        LucioraConfig.clearLegacyBackend(root);
+        var savedJson = JsonParser.parseString(Files.readString(configPath)).getAsJsonObject();
+        assertFalse(savedJson.has("backend"));
+        assertEquals("luciora:titan", savedJson.get("worldPipeline").getAsString());
+        assertTrue(savedJson.get("rhiValidation").getAsBoolean());
+        assertEquals("mojang", LucioraConfig.load(configPath, props, GraphicsApiSelection.Selection.OPTIONS_VANILLA, warnings::add).backend());
+        assertTrue(warnings.isEmpty());
     }
 }

@@ -23,6 +23,7 @@
   },
   "suggests": { "sodium": ">=0.9.4" },
   "entrypoints": {
-    "client": ["dev.luciora.client.LucioraClientMod"]
+    "client": ["dev.luciora.client.LucioraClientMod"],
+    "sodium:config_api_user": ["dev.luciora.client.gui.SodiumConfigIntegration"]
   }
 }

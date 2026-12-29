@@ -65,7 +65,7 @@ public final class LucioraClientMod implements ClientModInitializer {
                 .append(" (layout=").append(entry.profile().terrainLayoutName())
                 .append(", streams=").append(entry.profile().streamSummary()).append(')');
         }
-        lines.append("\nChanging worldPipeline in config/luciora.json requires restarting the game.");
+        lines.append("\nChanging the render pipeline in Video Settings or config/luciora.json requires restarting the game.");
         source.sendFeedback(Component.literal(lines.toString()));
         return 1;
     }

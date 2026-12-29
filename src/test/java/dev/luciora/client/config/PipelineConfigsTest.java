@@ -199,4 +199,25 @@ final class PipelineConfigsTest {
             PipelineConfigs.mergeJson("{\"contactShadows\":false}", "{\"ao\":null}"));
         assertEquals("{}", PipelineConfigs.mergeJson("{\"contactShadows\":false}", "{}"));
     }
+
+    @Test
+    void savesPipelineAtomicallyWhilePreservingOtherPipelinesAndNulls() throws IOException {
+        var first = PipelineConfigs.savePipeline(gameDir, "luciora:titan", "{\"shadows\":false,\"vsmCascades\":3}");
+        assertEquals("{\"shadows\":false,\"vsmCascades\":3}", first.jsonFor("luciora:titan"));
+
+        var second = PipelineConfigs.savePipeline(gameDir, "acme:custom", "{\"preset\":null}");
+        assertEquals("{\"shadows\":false,\"vsmCascades\":3}", second.jsonFor("luciora:titan"));
+        assertEquals("{\"preset\":null}", second.jsonFor("acme:custom"));
+
+        var reset = PipelineConfigs.savePipeline(gameDir, "luciora:titan", "{}");
+        assertEquals("{}", reset.jsonFor("luciora:titan"));
+        assertEquals("{\"preset\":null}", reset.jsonFor("acme:custom"));
+
+        var reloaded = PipelineConfigs.loadStrict(gameDir);
+        assertEquals("{}", reloaded.jsonFor("luciora:titan"));
+        assertEquals("{\"preset\":null}", reloaded.jsonFor("acme:custom"));
+
+        assertThrows(IllegalArgumentException.class, () -> PipelineConfigs.savePipeline(gameDir, "luciora:titan", "[]"));
+        assertThrows(IllegalArgumentException.class, () -> PipelineConfigs.savePipeline(gameDir, " ", "{}"));
+    }
 }

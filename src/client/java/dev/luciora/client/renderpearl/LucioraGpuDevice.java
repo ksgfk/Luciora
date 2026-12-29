@@ -108,6 +108,19 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
         return true;
     }
 
+    public String activePipelineConfig(String id) {
+        return activePipelineConfigs.getOrDefault(id, pipelineConfigs.jsonFor(id));
+    }
+
+    public void saveWorldPipelineConfig(String id, String json) throws IOException {
+        encoder.submit();
+        if (!backend.renderer.tryConfigureWorldRenderer(id, json)) {
+            throw new IllegalArgumentException("Pipeline " + id + " rejected configuration");
+        }
+        pipelineConfigs = PipelineConfigs.savePipeline(gameDirectory, id, json);
+        activePipelineConfigs.put(id, pipelineConfigs.jsonFor(id));
+    }
+
     private void applyPipelineConfig(NativeRenderer renderer, String id) {
         String json = pipelineConfigs.jsonFor(id);
         if (renderer.tryConfigureWorldRenderer(id, json)) {
@@ -261,6 +274,57 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
 
     public LucioraConfig.PresentationLatency presentationLatency() {
         return backend.latency;
+    }
+
+    public void setPresentationLatency(LucioraConfig.PresentationLatency latency) {
+        backend.renderer.checkOpen();
+        try {
+            LucioraConfig.savePresentationLatency(gameDirectory, latency);
+        } catch (IOException | JsonParseException | IllegalArgumentException failure) {
+            LoggerFactory.getLogger("luciora").warn("Cannot save presentation latency; applying it for this session", failure);
+        }
+        backend.latency = latency;
+        if (backend.activeSurface != null) {
+            backend.activeSurface.updatePresentationPolicy();
+        }
+    }
+
+    public int backBufferCount() {
+        return backend.backBufferCount;
+    }
+
+    public void setBackBufferCount(int count) {
+        if (count != 0 && count != 2 && count != 3) {
+            throw new IllegalArgumentException("Invalid backBufferCount " + count + " (expected 0, 2, or 3)");
+        }
+        backend.renderer.checkOpen();
+        try {
+            LucioraConfig.saveBackBufferCount(gameDirectory, count);
+        } catch (IOException | JsonParseException | IllegalArgumentException failure) {
+            LoggerFactory.getLogger("luciora").warn("Cannot save back buffer count; applying it for this session", failure);
+        }
+        if (backend.backBufferCount != count) {
+            backend.backBufferCount = count;
+            if (backend.activeSurface != null) {
+                backend.activeSurface.recreateForPresentationChange();
+            }
+        }
+    }
+
+    public String savedWorldPipeline() {
+        return LucioraConfig.savedWorldPipeline();
+    }
+
+    public void saveWorldPipeline(String pipelineId) throws IOException {
+        LucioraConfig.saveWorldPipeline(gameDirectory, pipelineId);
+    }
+
+    public void savePbrFormat(String format) throws IOException {
+        LucioraConfig.savePbrFormat(gameDirectory, format);
+    }
+
+    public void saveMaterialLut(String mode) throws IOException {
+        LucioraConfig.saveMaterialLut(gameDirectory, mode);
     }
 
     public NativeRenderer nativeRenderer() {

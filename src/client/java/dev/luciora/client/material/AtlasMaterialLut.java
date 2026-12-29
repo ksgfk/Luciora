@@ -68,7 +68,7 @@ final class AtlasMaterialLut implements AutoCloseable {
             regions.put(sprite, new Rect(x, y, w + 2 * padX, h + 2 * padY));
             grid = gcd(gcd(gcd(grid, x), y), gcd(gcd(w, h), gcd(padX, padY)));
         }
-        step = "gcd".equals(LucioraConfig.current().materialLut()) ? grid : 1;
+        step = "gcd".equals(LucioraConfig.liveMaterialLut()) ? grid : 1;
     }
 
     static int gcd(int x, int y) {

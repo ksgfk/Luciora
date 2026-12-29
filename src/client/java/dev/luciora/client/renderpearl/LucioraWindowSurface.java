@@ -47,6 +47,8 @@ final class LucioraWindowSurface implements GpuSurface, GpuSurfaceBackend {
     }
 
     void updatePresentationPolicy() {
+        if (config == null)
+            return;
         int flags = SurfaceState.VISIBLE | device.latency.surfaceFlags | switch (config.presentMode()) {
             case FIFO -> SurfaceState.VSYNC;
             case IMMEDIATE -> SurfaceState.ALLOW_TEARING;
@@ -54,6 +56,11 @@ final class LucioraWindowSurface implements GpuSurface, GpuSurfaceBackend {
         };
         configuredState = new SurfaceState(config.width(), config.height(), flags, device.backBufferCount);
         pacingState = configuredState;
+    }
+
+    void recreateForPresentationChange() {
+        recreate = true;
+        updatePresentationPolicy();
     }
 
     @Override
@@ -125,7 +132,7 @@ final class LucioraWindowSurface implements GpuSurface, GpuSurfaceBackend {
             recreate = true;
         }
         int options = pacingState.flags() | (recreate ? SurfaceState.RECREATE : 0) | (displayChanged ? SurfaceState.DISPLAY_CHANGED : 0);
-        if (state == null || state.width() != size.width() || state.height() != size.height() || state.flags() != options || state.minimumIntervalUs() != pacingState.minimumIntervalUs())
+        if (state == null || state.width() != size.width() || state.height() != size.height() || state.flags() != options || state.backBufferCount() != device.backBufferCount || state.minimumIntervalUs() != pacingState.minimumIntervalUs())
             state = new SurfaceState(size.width(), size.height(), options, device.backBufferCount, pacingState.minimumIntervalUs());
         acquired = true;
     }

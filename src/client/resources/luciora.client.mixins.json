@@ -5,6 +5,9 @@
   "compatibilityLevel": "JAVA_25",
   "mixins": [],
   "client": [
+    "option.PreferredGraphicsApiMixin",
+    "option.GraphicsOptionsMixin",
+    "option.VideoSettingsMixin",
     "backend.LucioraBackendMixin",
     "backend.MappableRingBufferMixin",
     "backend.PipelineBuilderMixin",

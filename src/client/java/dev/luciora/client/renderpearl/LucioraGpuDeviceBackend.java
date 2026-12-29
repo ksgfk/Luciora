@@ -40,7 +40,7 @@ final class LucioraGpuDeviceBackend implements GpuDeviceBackend {
     private final int maxArrayLayers;
     private final boolean debug;
     final boolean supportsLowLatency;
-    final int backBufferCount;
+    int backBufferCount;
     LucioraConfig.PresentationLatency latency;
 
     LucioraGpuDeviceBackend(NativeRuntime runtime, NativeRenderer renderer, boolean debug, LucioraConfig config) {

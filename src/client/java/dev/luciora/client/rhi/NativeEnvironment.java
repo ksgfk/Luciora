@@ -2,6 +2,7 @@ package dev.luciora.client.rhi;
 
 import dev.luciora.bridge.NativeLibraryLocator;
 import dev.luciora.bridge.NativeManifest;
+import dev.luciora.bridge.NativePlatform;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -36,6 +37,16 @@ public final class NativeEnvironment implements AutoCloseable {
 
         public String propertyValue() {
             return propertyValue;
+        }
+
+        public boolean supportedOn(NativePlatform platform) {
+            Objects.requireNonNull(platform, "platform");
+            return this == VULKAN || platform == NativePlatform.WINDOWS;
+        }
+
+        public static List<Backend> supported(NativePlatform platform) {
+            Objects.requireNonNull(platform, "platform");
+            return platform == NativePlatform.WINDOWS ? List.of(D3D12, VULKAN) : List.of(VULKAN);
         }
     }
 
