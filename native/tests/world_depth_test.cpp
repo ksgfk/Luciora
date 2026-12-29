@@ -8,6 +8,7 @@
 #include "core/visible_scene.h"
 #include "geometry/static_geometry_registry.h"
 #include "graph/frame_readbacks.h"
+#include "graph/frame_upload.h"
 #include "graph/resource_uploads.h"
 #include "graph/timestamp_queries.h"
 #include "pipeline/luisa_pass.h"
@@ -2889,9 +2890,8 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                         manyCand[idx] = frontProto;
                         manyCand[idx].ClusterIdPlusOne = idx + 1u;
                     }
-                    const auto manyCandBuf = graph.CreateBuffer({
-                        .Size = uint64_t{st->MultiGroupCount} * sizeof(shaders::TitanClusterInstanceData),
-                        .Usage = radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopyDestination});
+                    const auto manyCandBuf = graph.CreateBuffer({.Size = uint64_t{st->MultiGroupCount} * sizeof(shaders::TitanClusterInstanceData),
+                                                                 .Usage = radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::Resource | radray::gpu::BufferUse::CopyDestination});
                     UploadClusterBufferChunked(graph, memory, manyCandBuf, std::move(manyCand));
 
                     const auto manyArgsBuf = graph.CreateDynamicBuffer(
@@ -3073,11 +3073,11 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
         {
             std::vector<uint8_t> pageBytes;
             luciora_terrain_section_desc secW{}, secB1{}, secB2{}, secS{}, secCoplanarP1{};
-            const QuadSpec qWall = MakeFrontQuad(2.0f, 8.0f, 8.0f, 56.0f, 56.0f);            // z = -2, depth = 0.05
-            const QuadSpec qBack1 = MakeFrontQuad(8.0f, 18.0f, 24.0f, 25.0f, 31.0f);         // z = -8, depth = 0.0125 (7x7 px SOLID behind W)
-            const QuadSpec qBack2 = MakeFrontQuad(8.0f, 34.0f, 24.0f, 41.0f, 31.0f);         // z = -8, depth = 0.0125 (7x7 px CUTOUT behind W)
-            const QuadSpec qSide = MakeFrontQuad(4.0f, 0.0f, 16.0f, 6.0f, 48.0f);            // z = -4, depth = 0.025 (unoccluded)
-            const QuadSpec qCoplanarP1 = MakeFrontQuad(8.0f, 20.0f, 2.0f, 42.0f, 48.0f);     // z = -8, depth = 0.0125 (extends above W into y=[2..7] so P1 keeps it)
+            const QuadSpec qWall = MakeFrontQuad(2.0f, 8.0f, 8.0f, 56.0f, 56.0f);         // z = -2, depth = 0.05
+            const QuadSpec qBack1 = MakeFrontQuad(8.0f, 18.0f, 24.0f, 25.0f, 31.0f);      // z = -8, depth = 0.0125 (7x7 px SOLID behind W)
+            const QuadSpec qBack2 = MakeFrontQuad(8.0f, 34.0f, 24.0f, 41.0f, 31.0f);      // z = -8, depth = 0.0125 (7x7 px CUTOUT behind W)
+            const QuadSpec qSide = MakeFrontQuad(4.0f, 0.0f, 16.0f, 6.0f, 48.0f);         // z = -4, depth = 0.025 (unoccluded)
+            const QuadSpec qCoplanarP1 = MakeFrontQuad(8.0f, 20.0f, 2.0f, 42.0f, 48.0f);  // z = -8, depth = 0.0125 (extends above W into y=[2..7] so P1 keeps it)
 
             CHECK(AppendSectionToHeap(pageBytes, 1u, {0, 0, -2}, LUCIORA_SOLID,
                                       LUCIORA_GPU_TERRAIN_LAYOUT_TITAN_CLUSTER_SOA, false,
@@ -9583,18 +9583,23 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 CHECK(h->UploadHeap(pipe, s12Heap));
                 const char* shadowCfg =
                     R"({"debugView":"direct_shadow","shadows":true,"vsmCascades":4,"pcss":true,"contactShadows":true,"horizonShadows":true,"ao":"cortao","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})";
+                const char* motionVectorsCfg =
+                    R"({"debugView":"motion_vectors","shadows":true,"vsmCascades":4,"pcss":true,"contactShadows":true,"horizonShadows":true,"ao":"cortao","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})";
                 const char* shadowsOffCfg =
                     R"({"debugView":"direct_shadow","shadows":false,"ao":"cortao","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})";
                 CHECK(pipe.Configure(shadowCfg));
 
                 const float sun45[3]{0.0f, 0.70710678f, 0.70710678f};
+                bool hasPrevTemporal = false;
+                std::array<double, 3> prevCamPos{};
+                luciora_world_view_desc lastView{};
+                luciora_environment_desc lastEnv{};
                 auto runS12Frame = [&](uint64_t epoch,
-                                       std::array<int32_t, 3> camBlock,
+                                       std::array<double, 3> camPos,
                                        std::span<const luciora_terrain_section_desc> updates,
                                        std::span<const uint32_t> removed,
                                        std::span<const uint32_t> visible,
                                        bool includeCutoutDraw,
-                                       uint32_t hasHistory,
                                        FrameReadout& outRo) -> bool {
                     std::vector<radray::byte> cmds;
                     struct PhaseCmd {
@@ -9603,8 +9608,16 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     AppendPod(cmds, p);
 
                     luciora_world_view_desc view = MakeBaseView();
-                    std::copy_n(camBlock.data(), 3u, view.camera_block);
-                    view.camera_fraction[1] = 1.5f;
+                    for (uint32_t a = 0u; a < 3u; ++a) {
+                        const int32_t block = static_cast<int32_t>(std::floor(camPos[a]));
+                        view.camera_block[a] = block;
+                        view.camera_fraction[a] = std::min(static_cast<float>(camPos[a] - double(block)),
+                                                           std::nextafter(1.0f, 0.0f));
+                        if (!(view.camera_fraction[a] >= 0.0f && view.camera_fraction[a] < 1.0f)) {
+                            return false;
+                        }
+                    }
+                    lastView = view;
                     WorldFrameContext ctx{};
                     ctx.Block = &whiteTex;
                     ctx.Lightmap = &h->LightTex;
@@ -9646,7 +9659,19 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     std::copy_n(view.projection, 16u, envDesc.unjittered_projection);
                     std::copy_n(view.projection, 16u, envDesc.prev_unjittered_projection);
                     std::copy_n(view.view_rotation, 16u, envDesc.prev_view_rotation);
-                    envDesc.has_temporal_history = hasHistory;
+                    const double dx = prevCamPos[0] - camPos[0];
+                    const double dy = prevCamPos[1] - camPos[1];
+                    const double dz = prevCamPos[2] - camPos[2];
+                    const bool temporal = hasPrevTemporal && (dx * dx + dy * dy + dz * dz) < 1024.0;
+                    if (temporal) {
+                        envDesc.prev_camera_delta[0] = static_cast<float>(dx);
+                        envDesc.prev_camera_delta[1] = static_cast<float>(dy);
+                        envDesc.prev_camera_delta[2] = static_cast<float>(dz);
+                    }
+                    envDesc.has_temporal_history = temporal ? 1u : 0u;
+                    prevCamPos = camPos;
+                    hasPrevTemporal = true;
+                    lastEnv = envDesc;
                     std::vector<radray::byte> envPayload;
                     AppendPod(envPayload, envDesc);
 
@@ -9765,16 +9790,21 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 FrameReadout roStationaryRef{};
                 for (uint32_t f = 0u; f < 5u; ++f) {
                     FrameReadout ro{};
-                    CHECK(runS12Frame(1200u, {0, 0, 0},
+                    CHECK(runS12Frame(1200u, {0.0, 1.5, 0.0},
                                       f == 0u ? std::span<const luciora_terrain_section_desc>(baseSecs) : std::span<const luciora_terrain_section_desc>{},
-                                      {}, baseVis, false, f > 0u ? 1u : 0u, ro));
+                                      {}, baseVis, false, ro));
+                    CHECK(lastView.camera_block[0] == 0 && lastView.camera_block[1] == 1 && lastView.camera_block[2] == 0);
+                    CHECK(lastView.camera_fraction[0] == 0.0f && lastView.camera_fraction[1] == 0.5f && lastView.camera_fraction[2] == 0.0f);
                     if (f == 0u) {
                         roStationaryRef = ro;
+                        CHECK(lastEnv.has_temporal_history == 0u);
                         CHECK(pipe.Vsm().StaticClusterRebuildCount() == 1u);
                         CHECK(!pipe.Vsm().WasStaticClusterCacheHitThisFrame());
                         CHECK(pipe.VisibleClusterUploadCount() == 1u);
                         CHECK(rgbAt(ro, probeX, probeY)[0] > 220u);
                     } else {
+                        CHECK(lastEnv.has_temporal_history == 1u);
+                        CHECK(lastEnv.prev_camera_delta[0] == 0.0f && lastEnv.prev_camera_delta[1] == 0.0f && lastEnv.prev_camera_delta[2] == 0.0f);
                         CHECK(pipe.Vsm().StaticClusterRebuildCount() == 1u);
                         CHECK(pipe.Vsm().WasStaticClusterCacheHitThisFrame());
                         CHECK(pipe.VisibleClusterUploadCount() == 1u);
@@ -9788,9 +9818,9 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 FrameReadout roShadowRef{};
                 for (uint32_t f = 5u; f < 8u; ++f) {
                     FrameReadout ro{};
-                    CHECK(runS12Frame(1200u, {0, 0, 0},
+                    CHECK(runS12Frame(1200u, {0.0, 1.5, 0.0},
                                       f == 5u ? std::span<const luciora_terrain_section_desc>(addTowers) : std::span<const luciora_terrain_section_desc>{},
-                                      {}, visWithCutout, true, 1u, ro));
+                                      {}, visWithCutout, true, ro));
                     const auto cProbe = rgbAt(ro, probeX, probeY);
                     const auto cOpen = rgbAt(ro, openX, openY);
                     CHECK(cProbe[0] < 40u);
@@ -9812,9 +9842,9 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 const std::array<uint32_t, 1> removeSolidTower{3u};
                 for (uint32_t f = 8u; f < 10u; ++f) {
                     FrameReadout ro{};
-                    CHECK(runS12Frame(1200u, {0, 0, 0}, {},
+                    CHECK(runS12Frame(1200u, {0.0, 1.5, 0.0}, {},
                                       f == 8u ? std::span<const uint32_t>(removeSolidTower) : std::span<const uint32_t>{},
-                                      visWithCutout, true, 1u, ro));
+                                      visWithCutout, true, ro));
                     CHECK(rgbAt(ro, probeX, probeY)[0] > 220u);
                     if (f == 8u) {
                         CHECK(pipe.Vsm().StaticClusterRebuildCount() == 3u);
@@ -9844,7 +9874,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 CHECK(capBeforeVis == (64u << 10) && capBeforeVsm == (64u << 10));
                 {
                     FrameReadout ro10{}, ro11{};
-                    CHECK(runS12Frame(1200u, {0, 0, 0}, burstSecs, {}, burstVis, true, 1u, ro10));
+                    CHECK(runS12Frame(1200u, {0.0, 1.5, 0.0}, burstSecs, {}, burstVis, true, ro10));
                     CHECK(pipe.VisibleClusterCapacity() >= (128u << 10) && std::has_single_bit(pipe.VisibleClusterCapacity()));
                     CHECK(pipe.Vsm().StaticClusterCapacity() >= (128u << 10) && std::has_single_bit(pipe.Vsm().StaticClusterCapacity()));
                     CHECK(pipe.Heightmap().SplatClusterCapacity() >= (128u << 10) && std::has_single_bit(pipe.Heightmap().SplatClusterCapacity()));
@@ -9852,14 +9882,16 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     const uint64_t uploadsAfterBurst = pipe.VisibleClusterUploadCount();
                     CHECK(rebuildsAfterBurst == 4u);
 
-                    CHECK(runS12Frame(1200u, {0, 0, 0}, {}, {}, burstVis, true, 1u, ro11));
+                    CHECK(runS12Frame(1200u, {0.0, 1.5, 0.0}, {}, {}, burstVis, true, ro11));
                     CHECK(pipe.Vsm().StaticClusterRebuildCount() == rebuildsAfterBurst);
                     CHECK(pipe.Vsm().WasStaticClusterCacheHitThisFrame());
                     CHECK(pipe.VisibleClusterUploadCount() == uploadsAfterBurst);
                 }
 
                 // Frames 12..17: camera translation crossing outer-cascade boundary (+8 m/frame = +48 m)
-                // combined with multi-dirty-section updates and removals each frame.
+                // combined with multi-dirty-section updates and removals each frame. Verify floor-split
+                // camera coords, prev_camera_delta == -8 m, and GPU terrain motion vectors on step 0.
+                CHECK(pipe.Configure(motionVectorsCfg));
                 const uint64_t rebuildsBeforeFlight = pipe.Vsm().StaticClusterRebuildCount();
                 for (uint32_t step = 0u; step < 6u; ++step) {
                     const int32_t camX = static_cast<int32_t>((step + 1u) * 8u);
@@ -9871,25 +9903,41 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                         flightRemoved.push_back(2000u + (step - 1u) * 2u);
                     }
                     FrameReadout ro{};
-                    CHECK(runS12Frame(1200u, {camX, 0, 0}, flightUpdates, flightRemoved, baseVis, false, 1u, ro));
+                    CHECK(runS12Frame(1200u, {double(camX), 1.5, 0.0}, flightUpdates, flightRemoved, baseVis, false, ro));
+                    CHECK(lastView.camera_block[0] == camX && lastView.camera_block[1] == 1 && lastView.camera_block[2] == 0);
+                    CHECK(lastView.camera_fraction[0] == 0.0f && lastView.camera_fraction[1] == 0.5f && lastView.camera_fraction[2] == 0.0f);
+                    CHECK(lastEnv.has_temporal_history == 1u);
+                    CHECK(lastEnv.prev_camera_delta[0] == -8.0f && lastEnv.prev_camera_delta[1] == 0.0f && lastEnv.prev_camera_delta[2] == 0.0f);
+                    if (step == 0u) {
+                        const auto mv0 = rgbAt(ro, probeX, probeY);
+                        CHECK(mv0[0] < 16u && mv0[1] >= 124u && mv0[1] <= 132u);
+                    }
                 }
                 CHECK(pipe.Vsm().StaticClusterRebuildCount() > rebuildsBeforeFlight);
 
-                // Frames 18..20: shadows=false for 2 frames (invalidating VSM cache), then shadows=true
-                // recovery back at origin with towerSolid restored.
+                // Frames 18..20: shadows=false for 2 frames (invalidating VSM cache; frame 18's 48 m
+                // jump back to origin disables temporal history per WorldScene 32 m threshold), then
+                // shadows=true recovery back at origin with towerSolid restored.
                 CHECK(pipe.Configure(shadowsOffCfg));
                 for (uint32_t f = 18u; f < 20u; ++f) {
                     FrameReadout ro{};
-                    CHECK(runS12Frame(1200u, {0, 0, 0},
+                    CHECK(runS12Frame(1200u, {0.0, 1.5, 0.0},
                                       f == 18u ? std::span<const luciora_terrain_section_desc>(&towerSolid, 1u) : std::span<const luciora_terrain_section_desc>{},
-                                      {}, visWithCutout, true, 1u, ro));
+                                      {}, visWithCutout, true, ro));
+                    if (f == 18u) {
+                        CHECK(lastEnv.has_temporal_history == 0u);
+                        CHECK(lastEnv.prev_camera_delta[0] == 0.0f && lastEnv.prev_camera_delta[1] == 0.0f && lastEnv.prev_camera_delta[2] == 0.0f);
+                    } else {
+                        CHECK(lastEnv.has_temporal_history == 1u);
+                        CHECK(lastEnv.prev_camera_delta[0] == 0.0f && lastEnv.prev_camera_delta[1] == 0.0f && lastEnv.prev_camera_delta[2] == 0.0f);
+                    }
                     const auto cOff = rgbAt(ro, probeX, probeY);
                     CHECK(cOff[0] == 255u && cOff[1] == 255u && cOff[2] == 255u);
                 }
                 CHECK(pipe.Configure(shadowCfg));
                 const uint64_t rebuildsBeforeRecovery = pipe.Vsm().StaticClusterRebuildCount();
                 FrameReadout roRecover{};
-                CHECK(runS12Frame(1200u, {0, 0, 0}, {}, {}, visWithCutout, true, 1u, roRecover));
+                CHECK(runS12Frame(1200u, {0.0, 1.5, 0.0}, {}, {}, visWithCutout, true, roRecover));
                 CHECK(pipe.Vsm().StaticClusterRebuildCount() == rebuildsBeforeRecovery + 1u);
                 CHECK(!pipe.Vsm().WasStaticClusterCacheHitThisFrame());
                 CHECK(rgbAt(roRecover, probeX, probeY)[0] < 40u);
@@ -9899,7 +9947,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 const uint64_t uploadsAfterRecovery = pipe.VisibleClusterUploadCount();
                 for (uint32_t f = 21u; f < 24u; ++f) {
                     FrameReadout ro{};
-                    CHECK(runS12Frame(1200u, {0, 0, 0}, {}, {}, visWithCutout, true, 1u, ro));
+                    CHECK(runS12Frame(1200u, {0.0, 1.5, 0.0}, {}, {}, visWithCutout, true, ro));
                     CHECK(pipe.Vsm().StaticClusterRebuildCount() == rebuildsBeforeRecovery + 1u);
                     CHECK(pipe.Vsm().WasStaticClusterCacheHitThisFrame());
                     CHECK(pipe.VisibleClusterUploadCount() == uploadsAfterRecovery);
@@ -10203,6 +10251,145 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 std::printf("world_depth_test: %s Suite12.2 multi-rect heightmap readback PASS (cap=%llu)\n",
                             backendName, static_cast<unsigned long long>(hmCtx.Hmap.SplatClusterCapacity()));
                 hmCtx.Hmap.Reset();
+            }
+
+            // 12.3: Persistent device buffer capacity math + live GPU allocation under non-power-of-2
+            // MaxBufferSize ceilings (e.g. D3D12 768 MiB VRAM -> 192 MiB cap, Vulkan 4 GiB - 1 cap)
+            // and 64-bit std::bit_ceil overflow guards.
+            {
+                constexpr uint64_t kDefaultMin = 64u << 10;
+                constexpr uint64_t k192MiB = uint64_t{192} << 20;
+                constexpr uint64_t k144MiB = uint64_t{144} << 20;
+                constexpr uint64_t k128MiB = uint64_t{128} << 20;
+                constexpr uint64_t k96MiB = uint64_t{96} << 20;
+                constexpr uint64_t kVkMax32 = 0xFFFFFFFFULL;
+                constexpr uint64_t kMaxPow2 = uint64_t{1} << 62;
+
+                CHECK(ComputePersistentBufferCapacity(0u, kDefaultMin, 0u) == 0u);
+                CHECK(ComputePersistentBufferCapacity(0u, kDefaultMin, k192MiB) == 0u);
+                CHECK(ComputePersistentBufferCapacity(1u, 16u, 0u) == 256u);
+                CHECK(ComputePersistentBufferCapacity(1u, kDefaultMin, 0u) == kDefaultMin);
+                CHECK(ComputePersistentBufferCapacity(kDefaultMin + 1u, kDefaultMin, 0u) == (128u << 10));
+
+                // Non-power-of-2 D3D12 ceiling (192 MiB): power-of-2 below 128 MiB, exact fallback in (128 MiB, 192 MiB].
+                CHECK(ComputePersistentBufferCapacity(k96MiB, kDefaultMin, k192MiB) == k128MiB);
+                CHECK(ComputePersistentBufferCapacity(k128MiB, kDefaultMin, k192MiB) == k128MiB);
+                CHECK(ComputePersistentBufferCapacity(k144MiB, kDefaultMin, k192MiB) == k144MiB);
+                CHECK(ComputePersistentBufferCapacity(k192MiB, kDefaultMin, k192MiB) == k192MiB);
+                CHECK(ComputePersistentBufferCapacity(k192MiB + 64u, kDefaultMin, k192MiB) == 0u);
+
+                // Non-power-of-2 Vulkan ceiling (4 GiB - 1): requests in (2 GiB, 4 GiB - 1] fall back to exact demand.
+                CHECK(ComputePersistentBufferCapacity(uint64_t{2048} << 20, kDefaultMin, kVkMax32) == (uint64_t{2048} << 20));
+                CHECK(ComputePersistentBufferCapacity(uint64_t{2500} << 20, kDefaultMin, kVkMax32) == (uint64_t{2500} << 20));
+                CHECK(ComputePersistentBufferCapacity(kVkMax32, kDefaultMin, kVkMax32) == kVkMax32);
+                CHECK(ComputePersistentBufferCapacity(kVkMax32 + 1u, kDefaultMin, kVkMax32) == 0u);
+
+                // Non-power-of-2 ceiling smaller than minBytes clamps floor without rejecting valid demand.
+                CHECK(ComputePersistentBufferCapacity(16u << 10, kDefaultMin, 48u << 10) == (48u << 10));
+
+                // 64-bit std::bit_ceil overflow guards (including UINT64_MAX device capability ceiling).
+                CHECK(ComputePersistentBufferCapacity(kMaxPow2, kDefaultMin, 0u) == kMaxPow2);
+                CHECK(ComputePersistentBufferCapacity(kMaxPow2, kDefaultMin, UINT64_MAX) == kMaxPow2);
+                CHECK(ComputePersistentBufferCapacity(kMaxPow2 + 1u, kDefaultMin, 0u) == 0u);
+                CHECK(ComputePersistentBufferCapacity(kMaxPow2 + 1u, kDefaultMin, UINT64_MAX) == 0u);
+                CHECK(ComputePersistentBufferCapacity(UINT64_MAX, kDefaultMin, 0u) == 0u);
+                CHECK(ComputePersistentBufferCapacity(UINT64_MAX, kDefaultMin, UINT64_MAX) == 0u);
+                CHECK(ComputePersistentBufferCapacity(1024u, kMaxPow2 + 1u, 0u) == 0u);
+                CHECK(ComputePersistentBufferCapacity(1024u, UINT64_MAX, UINT64_MAX) == 0u);
+
+                // Live GPU EnsurePersistentDeviceBuffer + FrameSlot retirement under 192 KiB non-power-of-2 cap.
+                struct CapStep {
+                    TestHarness* Harness{};
+                    bool Passed{};
+                } capStep{h.get(), false};
+
+                TestFramePipeline::RunParams rp{};
+                rp.HookData = &capStep;
+                rp.SetupHook = +[](void* ud, radray::RDGBuilder&, radray::FrameSlot& slot) -> bool {
+                    auto* st = static_cast<CapStep*>(ud);
+                    auto& dev = st->Harness->DeviceCtx->GetDevice();
+                    constexpr uint64_t kCap192KiB = 192u << 10;
+                    radray::IntrusivePtr<radray::GpuBuffer> buf;
+                    uint64_t cap = 0u;
+
+                    if (!EnsurePersistentDeviceBuffer(slot, dev, buf, cap, 0u,
+                                                      radray::gpu::BufferUse::Resource,
+                                                      "Suite12.3.CapTest", kDefaultMin, kCap192KiB)) {
+                        return false;
+                    }
+                    if (buf != nullptr || cap != 0u) return false;
+
+                    // 48 KiB -> 64 KiB power-of-2 floor.
+                    if (!EnsurePersistentDeviceBuffer(slot, dev, buf, cap, 48u << 10,
+                                                      radray::gpu::BufferUse::Resource,
+                                                      "Suite12.3.CapTest", kDefaultMin, kCap192KiB)) {
+                        return false;
+                    }
+                    if (!buf || cap != (64u << 10) || buf->GetDesc().Size != (64u << 10)) return false;
+                    const radray::GpuBuffer* ptr64 = buf.Get();
+
+                    // 96 KiB -> 128 KiB power-of-2 growth + FrameSlot retirement of ptr64.
+                    if (!EnsurePersistentDeviceBuffer(slot, dev, buf, cap, 96u << 10,
+                                                      radray::gpu::BufferUse::Resource,
+                                                      "Suite12.3.CapTest", kDefaultMin, kCap192KiB)) {
+                        return false;
+                    }
+                    if (!buf || buf.Get() == ptr64 || cap != (128u << 10) || buf->GetDesc().Size != (128u << 10)) {
+                        return false;
+                    }
+
+                    // 144 KiB (bit_ceil = 256 KiB > 192 KiB) -> exact 144 KiB fallback instead of failing.
+                    if (!EnsurePersistentDeviceBuffer(slot, dev, buf, cap, 144u << 10,
+                                                      radray::gpu::BufferUse::Resource,
+                                                      "Suite12.3.CapTest", kDefaultMin, kCap192KiB)) {
+                        return false;
+                    }
+                    if (!buf || cap != (144u << 10) || std::has_single_bit(cap) || buf->GetDesc().Size != (144u << 10)) {
+                        return false;
+                    }
+                    const radray::GpuBuffer* ptr144 = buf.Get();
+
+                    // Repeat 144 KiB -> zero reallocation.
+                    if (!EnsurePersistentDeviceBuffer(slot, dev, buf, cap, 144u << 10,
+                                                      radray::gpu::BufferUse::Resource,
+                                                      "Suite12.3.CapTest", kDefaultMin, kCap192KiB)) {
+                        return false;
+                    }
+                    if (buf.Get() != ptr144 || cap != (144u << 10)) return false;
+
+                    // Grow to exact 192 KiB ceiling.
+                    if (!EnsurePersistentDeviceBuffer(slot, dev, buf, cap, kCap192KiB,
+                                                      radray::gpu::BufferUse::Resource,
+                                                      "Suite12.3.CapTest", kDefaultMin, kCap192KiB)) {
+                        return false;
+                    }
+                    if (!buf || cap != kCap192KiB || buf->GetDesc().Size != kCap192KiB) return false;
+                    const radray::GpuBuffer* ptr192 = buf.Get();
+
+                    // Request above ceiling (192 KiB + 64) and UINT64_MAX must fail cleanly and preserve existing buffer.
+                    if (EnsurePersistentDeviceBuffer(slot, dev, buf, cap, kCap192KiB + 64u,
+                                                     radray::gpu::BufferUse::Resource,
+                                                     "Suite12.3.CapTest", kDefaultMin, kCap192KiB)) {
+                        return false;
+                    }
+                    if (EnsurePersistentDeviceBuffer(slot, dev, buf, cap, UINT64_MAX,
+                                                     radray::gpu::BufferUse::Resource,
+                                                     "Suite12.3.CapTest", kDefaultMin, kCap192KiB)) {
+                        return false;
+                    }
+                    if (buf.Get() != ptr192 || cap != kCap192KiB) return false;
+
+                    st->Passed = true;
+                    return true;
+                };
+
+                h->Scheduler->BeginFrame();
+                h->Pipeline->Active = &rp;
+                const auto run = h->Scheduler->RunFrame();
+                h->Scheduler->WaitIdle();
+                h->Pipeline->Active = nullptr;
+                CHECK(run != radray::FrameRunResult::DeviceLost && rp.Ok && capStep.Passed);
+                std::printf("world_depth_test: %s Suite12.3 non-pow2 MaxBufferSize fallback & overflow guard PASS\n", backendName);
             }
         }
     }

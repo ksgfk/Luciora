@@ -4,10 +4,35 @@
 #include <bit>
 #include <cstring>
 
+#include <radray/gpu/capabilities.h>
 #include <radray/logger.h>
 #include "graph/frame_plan.h"
 
 namespace luciora {
+uint64_t ComputePersistentBufferCapacity(
+    uint64_t requiredBytes,
+    uint64_t minBytes,
+    uint64_t maxBufferSize) noexcept {
+    if (requiredBytes == 0u) return 0u;
+    constexpr uint64_t kMaxPowerOfTwoBytes = uint64_t{1} << 62;
+    if (requiredBytes > kMaxPowerOfTwoBytes || minBytes > kMaxPowerOfTwoBytes) {
+        return 0u;
+    }
+    if (maxBufferSize != 0u && requiredBytes > maxBufferSize) {
+        return 0u;
+    }
+    uint64_t floorBytes = std::max<uint64_t>(256u, minBytes);
+    if (maxBufferSize != 0u) {
+        floorBytes = std::min(floorBytes, maxBufferSize);
+    }
+    const uint64_t baseBytes = std::max(floorBytes, requiredBytes);
+    const uint64_t roundedBytes = std::bit_ceil(baseBytes);
+    if (maxBufferSize != 0u && roundedBytes > maxBufferSize) {
+        return baseBytes;
+    }
+    return roundedBytes;
+}
+
 bool EnsurePersistentDeviceBuffer(
     radray::FrameSlot& slot,
     radray::gpu::Device& device,
@@ -16,15 +41,21 @@ bool EnsurePersistentDeviceBuffer(
     uint64_t requiredBytes,
     radray::gpu::BufferUses usage,
     std::string_view debugName,
-    uint64_t minBytes) {
+    uint64_t minBytes,
+    uint64_t maxBufferSize) {
     if (requiredBytes == 0u) return true;
     if (buffer && capacity >= requiredBytes) return true;
-    constexpr uint64_t kMaxPowerOfTwoBytes = uint64_t{1} << 62;
-    if (requiredBytes > kMaxPowerOfTwoBytes || minBytes > kMaxPowerOfTwoBytes) {
-        RADRAY_ERR_LOG("Persistent device buffer '{}' request overflow ({} bytes)", debugName, requiredBytes);
+    const uint64_t deviceMaxBytes = device.GetCapability(radray::gpu::capabilities::MaxBufferSize);
+    const uint64_t effectiveMaxBytes =
+        (maxBufferSize != 0u && deviceMaxBytes != 0u) ? std::min(maxBufferSize, deviceMaxBytes)
+        : (maxBufferSize != 0u)                       ? maxBufferSize
+                                                      : deviceMaxBytes;
+    const uint64_t targetBytes = ComputePersistentBufferCapacity(requiredBytes, minBytes, effectiveMaxBytes);
+    if (targetBytes == 0u) {
+        RADRAY_ERR_LOG("Persistent device buffer '{}' request exceeds limit ({} bytes, max {} bytes)",
+                       debugName, requiredBytes, effectiveMaxBytes);
         return false;
     }
-    const uint64_t targetBytes = std::bit_ceil(std::max(std::max<uint64_t>(256u, minBytes), requiredBytes));
     auto created = radray::GpuBuffer::Create(device, {.Size = targetBytes,
                                                       .Usage = usage | radray::gpu::BufferUse::CopyDestination,
                                                       .Memory = radray::GpuBufferMemory::DeviceLocal});
