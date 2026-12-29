@@ -36,6 +36,8 @@ public:
     radray::RDGTextureHandle Import(const radray::IntrusivePtr<radray::GpuTexture>& texture, bool overwritesWholeSubresource = false);
     radray::RDGTextureHandle Import(const luciora_gpu_texture* texture, bool overwrite = false);
     void RegisterTextureWrite(const radray::GpuTexture* texture);
+    void NotifyTextureMutated(const radray::GpuTexture* texture) noexcept;
+    [[nodiscard]] uint64_t TextureWriteVersion(const radray::GpuTexture* texture) const noexcept;
     radray::RDGTextureHandle ImportSample(const luciora_gpu_texture& texture);
     uint64_t PointBufferAlignment() const noexcept;
     radray::RDGBufferHandle EmptyPointIndices();

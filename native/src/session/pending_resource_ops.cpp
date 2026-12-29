@@ -19,6 +19,7 @@ void PendingResourceOps::AddUploads(radray::RDGBuilder& graph, FrameTextureImpor
     }
     for (auto& upload : TextureUploads) {
         imports.RegisterTextureWrite(upload.Target.Get());
+        imports.NotifyTextureMutated(upload.Target.Get());
         const auto& desc = upload.Target->GetDesc();
         const auto target = imports.Import(upload.Target, upload.Desc.width == desc.Width && upload.Desc.height == desc.Height);
         const radray::gpu::TextureRegion2D region{upload.Desc.mip_level, upload.Desc.array_layer, upload.Desc.x, upload.Desc.y, upload.Desc.width, upload.Desc.height};

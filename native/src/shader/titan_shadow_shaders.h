@@ -41,6 +41,11 @@ inline constexpr uint32_t kTitanVsmPageStaticMask = 0x3FFu;
 inline constexpr uint32_t kTitanVsmPageDynamicShift = 12u;
 inline constexpr uint32_t kTitanVsmPageDynamicMask = 0x1FFu;
 inline constexpr uint32_t kTitanVsmPageHasStatic = 1u << 21u;
+inline constexpr uint32_t kTitanVsmPageHasCutout = 1u << 22u;
+
+// TitanVsmParams::FullInvalidate bit flags.
+inline constexpr uint32_t kTitanVsmInvalidateFull = 1u << 0u;
+inline constexpr uint32_t kTitanVsmInvalidateCutout = 1u << 1u;
 
 // PageRequestFlags uint32_t bit layout.
 inline constexpr uint32_t kTitanVsmReqPrimaryStatic = 1u << 0u;
@@ -119,6 +124,22 @@ struct alignas(16) TitanVsmClampParams {
 };
 static_assert(sizeof(TitanVsmClampParams) == 16);
 
+struct alignas(16) TitanVsmCullBatchParams {
+    uint32_t ClusterOffset;
+    uint32_t ClusterCount;
+    uint32_t SolidDrawCap;
+    uint32_t CutoutDrawCap;
+};
+static_assert(sizeof(TitanVsmCullBatchParams) == 16);
+
+struct alignas(16) TitanVsmZeroIndirectParams {
+    uint32_t SolidDrawCap;
+    uint32_t CutoutDrawCap;
+    uint32_t Unconditional;
+    uint32_t Pad;
+};
+static_assert(sizeof(TitanVsmZeroIndirectParams) == 16);
+
 struct alignas(16) TitanVsmDynamicBatchParams {
     uint32_t InstanceCount;
     uint32_t MaxDynPairs;
@@ -168,44 +189,45 @@ static_assert(sizeof(TitanShadowResolveParams) == 144);
 
 using TitanVsmInvalidateSignature = compiler::LuisaComputeSignature<
     TitanVsmParams,
-    compiler::LuisaBufferTag<TitanVsmLightBox>,   // DirtyBoxes (1 dummy element when DirtyBoxCount == 0)
-    compiler::LuisaRWBufferTag<uint32_t>,         // PageTable[1024]
-    compiler::LuisaRWBufferTag<TitanVsmUint4>,    // PageMeta[1024]
-    compiler::LuisaRWBufferTag<TitanVsmUint4>,    // PhysMeta[1024]
-    compiler::LuisaRWBufferTag<uint32_t>,         // PageRequestFlags[1024]
-    compiler::LuisaRWBufferTag<uint32_t>>;        // DirtyPageBitset[32]
+    compiler::LuisaBufferTag<TitanVsmLightBox>,  // DirtyBoxes (1 dummy element when DirtyBoxCount == 0)
+    compiler::LuisaRWBufferTag<uint32_t>,        // PageTable[1024]
+    compiler::LuisaRWBufferTag<TitanVsmUint4>,   // PageMeta[1024]
+    compiler::LuisaRWBufferTag<TitanVsmUint4>,   // PhysMeta[1024]
+    compiler::LuisaRWBufferTag<uint32_t>,        // PageRequestFlags[1024]
+    compiler::LuisaRWBufferTag<uint32_t>>;       // DirtyPageBitset[32]
 
 using TitanVsmMarkPagesSignature = compiler::LuisaComputeSignature<
     TitanVsmParams,
-    compiler::LuisaImage2DTag<float>,             // MainDepth (depth aspect SRV)
-    compiler::LuisaRWBufferTag<uint32_t>>;        // PageRequestFlags[1024]
+    compiler::LuisaImage2DTag<float>,       // MainDepth (depth aspect SRV)
+    compiler::LuisaRWBufferTag<uint32_t>>;  // PageRequestFlags[1024]
 
 using TitanVsmMarkRigidSignature = compiler::LuisaComputeSignature<
     TitanVsmParams,
     TitanVsmDynamicBatchParams,
-    compiler::LuisaByteBufferTag,                 // luciora_rigid_instance_desc[]
-    compiler::LuisaRWBufferTag<uint32_t>>;        // PageRequestFlags[1024]
+    compiler::LuisaByteBufferTag,           // luciora_rigid_instance_desc[]
+    compiler::LuisaRWBufferTag<uint32_t>>;  // PageRequestFlags[1024]
 
 using TitanVsmAllocSignature = compiler::LuisaComputeSignature<
     TitanVsmParams,
-    compiler::LuisaBufferTag<uint32_t>,           // PageRequestFlags[1024]
-    compiler::LuisaRWBufferTag<uint32_t>,         // PageTable[1024]
-    compiler::LuisaRWBufferTag<TitanVsmUint4>,    // PhysMeta[1024]
-    compiler::LuisaRWBufferTag<uint32_t>,         // DirtyPageBitset[32]
-    compiler::LuisaRWBufferTag<uint32_t>,         // DirtyStaticPages[1024]
-    compiler::LuisaRWBufferTag<uint32_t>,         // ActiveDynamicPages[256]
-    compiler::LuisaRWBufferTag<uint32_t>,         // ClearStaticIndirectArgs[5]
-    compiler::LuisaRWBufferTag<uint32_t>>;        // VsmStats[4]: req, hit, dirty, dyn
+    compiler::LuisaBufferTag<uint32_t>,         // PageRequestFlags[1024]
+    compiler::LuisaRWBufferTag<uint32_t>,       // PageTable[1024]
+    compiler::LuisaRWBufferTag<TitanVsmUint4>,  // PhysMeta[1024]
+    compiler::LuisaRWBufferTag<uint32_t>,       // DirtyPageBitset[32]
+    compiler::LuisaRWBufferTag<uint32_t>,       // DirtyStaticPages[1024]
+    compiler::LuisaRWBufferTag<uint32_t>,       // ActiveDynamicPages[256]
+    compiler::LuisaRWBufferTag<uint32_t>,       // ClearStaticIndirectArgs[5]
+    compiler::LuisaRWBufferTag<uint32_t>>;      // VsmStats[4]: req, hit, dirty, dyn
 
 using TitanVsmClearSignature = compiler::LuisaRasterSignature<
     TitanVsmParams,
-    compiler::LuisaBufferTag<uint32_t>>;          // DirtyStaticPages[1024]
+    compiler::LuisaBufferTag<uint32_t>>;  // DirtyStaticPages[1024]
 
 using TitanVsmCull360Signature = compiler::LuisaComputeSignature<
     TitanVsmParams,
+    TitanVsmCullBatchParams,
     compiler::LuisaBindlessArrayTag,                     // Bindless terrain pages
-    compiler::LuisaBufferTag<TitanClusterInstanceData>,  // 360 candidate clusters (solid then cutout)
-    compiler::LuisaBufferTag<uint32_t>,                  // PageTable[1024]
+    compiler::LuisaBufferTag<TitanClusterInstanceData>,  // 360 candidate cluster sub-slice
+    compiler::LuisaRWBufferTag<uint32_t>,                // PageTable[1024]
     compiler::LuisaBufferTag<uint32_t>,                  // DirtyPageBitset[32]
     compiler::LuisaBufferTag<uint32_t>,                  // VsmStats[4]
     compiler::LuisaRWBufferTag<TitanVsmDrawInstance>,    // OutDraws
@@ -225,38 +247,44 @@ using TitanVsmStaticCutoutSignature = compiler::LuisaRasterSignature<
 using TitanVsmCullDynamicSignature = compiler::LuisaComputeSignature<
     TitanVsmParams,
     TitanVsmDynamicBatchParams,
-    compiler::LuisaByteBufferTag,                 // luciora_rigid_instance_desc[]
-    compiler::LuisaBufferTag<uint32_t>,           // ActiveDynamicPages[256]
-    compiler::LuisaBufferTag<uint32_t>,           // VsmStats[4]
-    compiler::LuisaRWBufferTag<TitanVsmUint4>,    // DynPairs
-    compiler::LuisaRWBufferTag<uint32_t>>;        // DynIndirectArgs[5]
+    compiler::LuisaByteBufferTag,               // luciora_rigid_instance_desc[]
+    compiler::LuisaBufferTag<uint32_t>,         // ActiveDynamicPages[256]
+    compiler::LuisaBufferTag<uint32_t>,         // VsmStats[4]
+    compiler::LuisaRWBufferTag<TitanVsmUint4>,  // DynPairs
+    compiler::LuisaRWBufferTag<uint32_t>>;      // DynIndirectArgs[5]
 
 using TitanVsmDynamicSolidSignature = compiler::LuisaRasterSignature<
     TitanVsmParams,
     TitanVsmDynamicBatchParams,
-    compiler::LuisaByteBufferTag,                 // luciora_rigid_instance_desc[]
-    compiler::LuisaBufferTag<TitanVsmUint4>>;     // DynPairs
+    compiler::LuisaByteBufferTag,              // luciora_rigid_instance_desc[]
+    compiler::LuisaBufferTag<TitanVsmUint4>>;  // DynPairs
 
 using TitanVsmDynamicCutoutSignature = compiler::LuisaRasterSignature<
     TitanVsmParams,
     TitanVsmDynamicBatchParams,
-    compiler::LuisaByteBufferTag,                 // luciora_rigid_instance_desc[]
-    compiler::LuisaBufferTag<TitanVsmUint4>,      // DynPairs
+    compiler::LuisaByteBufferTag,             // luciora_rigid_instance_desc[]
+    compiler::LuisaBufferTag<TitanVsmUint4>,  // DynPairs
     TitanVsmDynamicBatchParams,
-    compiler::LuisaImage2DTag<float>>;            // Albedo texture
+    compiler::LuisaImage2DTag<float>>;  // Albedo texture
 
 using TitanVsmClampUintSignature = compiler::LuisaComputeSignature<
     TitanVsmClampParams,
     compiler::LuisaRWBufferTag<uint32_t>>;
 
+using TitanVsmZeroIndirectSignature = compiler::LuisaComputeSignature<
+    TitanVsmZeroIndirectParams,
+    compiler::LuisaBufferTag<uint32_t>,     // VsmStats[4]
+    compiler::LuisaBufferTag<uint32_t>,     // OutCounts[4]
+    compiler::LuisaRWBufferTag<uint32_t>>;  // OutIndirectWords
+
 using TitanVsmProbeSignature = compiler::LuisaComputeSignature<
     TitanVsmParams,
     TitanVsmProbeParams,
     compiler::LuisaBufferTag<TitanVsmProbePoint>,
-    compiler::LuisaBufferTag<uint32_t>,           // PageTable[1024]
-    compiler::LuisaImage2DTag<float>,             // StaticAtlas
-    compiler::LuisaImage2DTag<float>,             // DynamicAtlas
-    compiler::LuisaRWBufferTag<float>>;           // OutVisibility (1=lit, 0=shadow, -1=unmapped)
+    compiler::LuisaBufferTag<uint32_t>,  // PageTable[1024]
+    compiler::LuisaImage2DTag<float>,    // StaticAtlas
+    compiler::LuisaImage2DTag<float>,    // DynamicAtlas
+    compiler::LuisaRWBufferTag<float>>;  // OutVisibility (1=lit, 0=shadow, -1=unmapped)
 
 using TitanHmapClearSignature = compiler::LuisaComputeSignature<
     TitanHmapParams,
@@ -272,22 +300,22 @@ using TitanHmapSplatSignature = compiler::LuisaComputeSignature<
 
 using TitanHmapResolveSignature = compiler::LuisaComputeSignature<
     TitanHmapParams,
-    compiler::LuisaBufferTag<uint32_t>,    // DirtyCellBitset[16384]
-    compiler::LuisaBufferTag<uint32_t>,    // AccumHeights[2 * 512 * 512 * 2]
-    compiler::LuisaRWImage2DTag<float>>;   // HeightClipmap (1024x512 RG16_FLOAT)
+    compiler::LuisaBufferTag<uint32_t>,   // DirtyCellBitset[16384]
+    compiler::LuisaBufferTag<uint32_t>,   // AccumHeights[2 * 512 * 512 * 2]
+    compiler::LuisaRWImage2DTag<float>>;  // HeightClipmap (1024x512 RG16_FLOAT)
 
 using TitanShadowResolveSignature = compiler::LuisaComputeSignature<
     TitanVsmParams,
     TitanShadowResolveParams,
-    compiler::LuisaImage2DTag<uint32_t>,          // GBufferB (oct8 geometric normal in .z)
-    compiler::LuisaImage2DTag<uint32_t>,          // GBufferC (surface flags in .y bits 4..7)
-    compiler::LuisaImage2DTag<float>,             // MainDepth (depth aspect SRV)
-    compiler::LuisaImage2DTag<uint32_t>,          // TileMaterialMask
-    compiler::LuisaBufferTag<uint32_t>,           // PageTable[1024]
-    compiler::LuisaImage2DTag<float>,             // StaticAtlas (depth aspect SRV)
-    compiler::LuisaImage2DTag<float>,             // DynamicAtlas (depth aspect SRV)
-    compiler::LuisaImage2DTag<float>,             // HeightClipmap (1024x512 RG16_FLOAT or 1x1 sentinel)
-    compiler::LuisaRWImage2DTag<float>>;          // DirectShadowMask (RG8_UNORM: .x=combined, .y=contact)
+    compiler::LuisaImage2DTag<uint32_t>,  // GBufferB (oct8 geometric normal in .z)
+    compiler::LuisaImage2DTag<uint32_t>,  // GBufferC (surface flags in .y bits 4..7)
+    compiler::LuisaImage2DTag<float>,     // MainDepth (depth aspect SRV)
+    compiler::LuisaImage2DTag<uint32_t>,  // TileMaterialMask
+    compiler::LuisaBufferTag<uint32_t>,   // PageTable[1024]
+    compiler::LuisaImage2DTag<float>,     // StaticAtlas (depth aspect SRV)
+    compiler::LuisaImage2DTag<float>,     // DynamicAtlas (depth aspect SRV)
+    compiler::LuisaImage2DTag<float>,     // HeightClipmap (1024x512 RG16_FLOAT or 1x1 sentinel)
+    compiler::LuisaRWImage2DTag<float>>;  // DirectShadowMask (RG8_UNORM: .x=combined, .y=contact)
 
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVsmInvalidateSignature> TitanVsmInvalidateShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVsmMarkPagesSignature> TitanVsmMarkPagesShaderDesc() noexcept;
@@ -301,6 +329,7 @@ using TitanShadowResolveSignature = compiler::LuisaComputeSignature<
 [[nodiscard]] compiler::LuisaRasterShaderDesc<TitanVsmDynamicSolidSignature> TitanVsmDynamicSolidShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaRasterShaderDesc<TitanVsmDynamicCutoutSignature> TitanVsmDynamicCutoutShaderDesc(bool linear = false) noexcept;
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVsmClampUintSignature> TitanVsmClampUintShaderDesc() noexcept;
+[[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVsmZeroIndirectSignature> TitanVsmZeroIndirectShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanVsmProbeSignature> TitanVsmProbeShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanHmapClearSignature> TitanHmapClearShaderDesc() noexcept;
 [[nodiscard]] compiler::LuisaComputeShaderDesc<TitanHmapSplatSignature> TitanHmapSplatShaderDesc() noexcept;

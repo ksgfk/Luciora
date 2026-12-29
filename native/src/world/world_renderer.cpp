@@ -130,15 +130,18 @@ luciora_gpu_texture_sampling ClampedAtlasSampling(const ManagedTerrain::Image& i
     auto sampling = image.Binding.Sampling;
     const uint32_t bits = image.Binding.Format & 63u;
     if (!image.Texture) return sampling;
-    const uint32_t totalMips = image.Texture->Desc.MipLevels;
+    constexpr uint32_t kMaxReasonableMips = 64u;
+    const uint32_t totalMips = std::min(image.Texture->Desc.MipLevels, kMaxReasonableMips);
     if (totalMips == 0u || sampling.base_mip >= totalMips) return sampling;
     const uint32_t avail = totalMips - sampling.base_mip;
     uint32_t mips = sampling.mip_count ? std::min(sampling.mip_count, avail) : avail;
     if ((bits & 32u) != 0u || !std::isfinite(sampling.max_lod) || sampling.max_lod < 0.5f) {
         mips = 1u;
     } else {
-        const uint32_t maxLevels = static_cast<uint32_t>(std::floor(sampling.max_lod)) + 1u;
-        mips = std::min(mips, std::max(1u, maxLevels));
+        const float maxLevelsF = std::floor(sampling.max_lod) + 1.0f;
+        if (maxLevelsF < static_cast<float>(mips)) {
+            mips = std::max(1u, static_cast<uint32_t>(maxLevelsF));
+        }
     }
     sampling.mip_count = std::max(1u, mips);
     return sampling;
@@ -236,6 +239,9 @@ bool WorldFrameContext::Resolve(luciora_gpu_renderer* owner) {
 }
 
 const WorldFrameContext& WorldRenderer::Context() const noexcept { return _context; }
+const TerrainLayerAtlasState& WorldRenderer::LayerAtlasState(uint32_t layer) const noexcept {
+    return _layerAtlasState[layer < LUCIORA_LAYER_COUNT ? layer : 0u];
+}
 const luciora_world_view_desc& WorldRenderer::View() const noexcept { return _view; }
 const luciora_environment_desc& WorldRenderer::Environment() const noexcept { return _environment; }
 bool WorldRenderer::HasEnvironment() const noexcept { return _hasEnvironment; }
@@ -324,6 +330,7 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
     _terrainPageHandles = {};
     _hasEnvironment = false;
     _environment = {};
+    _layerAtlasState = {};
 
     bytes = bytes.subspan(sizeof(envelope));
     bool hasCore = false;
@@ -349,6 +356,10 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
                     return false;
                 }
                 if (_ordered && _context.Takeover != LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT) return false;
+                _layerAtlasState.fill({_context.Block,
+                                       _context.AtlasSampling,
+                                       _context.AtlasSamplerFormat & 63u,
+                                       (_context.TerrainFlags & 1u) != 0u});
                 hasCore = true;
                 break;
             }
@@ -708,9 +719,11 @@ bool WorldRenderer::Terrain(std::pmr::memory_resource& memory, const WorldDraw& 
         (mark.Clouds != UINT32_MAX && mark.Sky == UINT32_MAX)) return false;
     _drawn |= 1u << layer;
     if (firstForLayer) {
-        _context.AtlasSampling = pass._atlas.Binding.Sampling;
-        _context.AtlasSamplerFormat = pass._atlas.Binding.Format & 63u;
-        _context.TerrainFlags = pass._vertexParams.ExtendedColor ? 1u : 0u;
+        _layerAtlasState[layer] = {
+            pass._atlas.Texture,
+            pass._atlas.Binding.Sampling,
+            uint32_t(pass._atlas.Binding.Format & 63u),
+            pass._vertexParams.ExtendedColor != 0u};
     }
     if (!pass.Create(memory, *this, layer)) return false;
     const bool attachExtra = firstForLayer && layer != LUCIORA_TRANSLUCENT && _views;
@@ -754,11 +767,12 @@ bool WorldRenderer::ExtraDepthOnly(
     pass._area = area;
     pass._scissor = area;
     pass._targets = &targets;
+    const auto& layerState = _layerAtlasState[layer];
     pass._cutout = layer == LUCIORA_CUTOUT;
-    pass._vertexParams.ExtendedColor = (_context.TerrainFlags & 1u) != 0u ? 1u : 0u;
-    pass._atlas.Texture = _context.Block;
-    pass._atlas.Binding.Sampling = _context.AtlasSampling;
-    pass._atlas.Binding.Format = static_cast<uint8_t>(_context.AtlasSamplerFormat & 63u);
+    pass._vertexParams.ExtendedColor = layerState.ExtendedColor ? 1u : 0u;
+    pass._atlas.Texture = layerState.Atlas;
+    pass._atlas.Binding.Sampling = layerState.Sampling;
+    pass._atlas.Binding.Format = static_cast<uint8_t>(layerState.SamplerFormat & 63u);
     pass._extra = FrameArray<ManagedTerrain>(memory, _views);
     uint32_t rotation = 0u;
     bool any = false;

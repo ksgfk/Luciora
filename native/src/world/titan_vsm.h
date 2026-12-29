@@ -110,6 +110,8 @@ public:
     [[nodiscard]] uint64_t StaticClusterRebuildCount() const noexcept;
     [[nodiscard]] bool WasStaticClusterCacheHitThisFrame() const noexcept;
     [[nodiscard]] uint64_t StaticClusterCapacity() const noexcept;
+    [[nodiscard]] uint32_t CommittedFrameCount() const noexcept;
+    [[nodiscard]] radray::RDGBufferHandle LastStatsBuffer() const noexcept;
 
 private:
     struct TerrainPageKey {
@@ -117,6 +119,24 @@ private:
         uint64_t Size{};
 
         friend bool operator==(const TerrainPageKey&, const TerrainPageKey&) = default;
+    };
+
+    struct StaticOriginRun {
+        int32_t Origin[3]{};
+        uint32_t Count{0u};
+        bool Cutout{false};
+    };
+
+    struct CutoutStateKey {
+        const radray::GpuTexture* Texture{};
+        uint64_t WriteVersion{0u};
+        uint32_t FilterMode{0u};
+        uint32_t BaseMip{0u};
+        uint32_t MipCount{1u};
+        uint32_t MaxAnisotropy{1u};
+        bool ExtendedColor{false};
+
+        friend bool operator==(const CutoutStateKey&, const CutoutStateKey&) = default;
     };
 
     struct PendingState {
@@ -131,8 +151,10 @@ private:
         uint64_t DirtyGen{0u};
         int32_t AnchorBlock[3]{};
         int32_t QuantLightDir[3]{};
+        int32_t ZSnapStep{0};
         uint32_t CascadeCount{0u};
         uint32_t NextFrameIndex{0u};
+        CutoutStateKey CutoutState{};
         uint64_t StaticEpoch{0u};
         uint64_t StaticDirtyGen{0u};
         int32_t StaticMinBlock[3]{};
@@ -164,8 +186,11 @@ private:
     uint64_t _cachedDirtyGen{0u};
     int32_t _anchorBlock[3]{};
     int32_t _cachedQuantLightDir[3]{};
+    int32_t _cachedZSnapStep{0};
     uint32_t _cachedCascadeCount{0u};
     uint32_t _frameIndex{0u};
+    CutoutStateKey _cachedCutoutState{};
+    radray::RDGBufferHandle _lastStatsBuffer{};
 
     bool _hasCachedStaticClusters{false};
     bool _cachedStaticExtendedColor{false};
@@ -177,6 +202,8 @@ private:
     uint32_t _cachedStaticTotalCount{0u};
     std::vector<TerrainPageKey> _cachedStaticPages;
     std::vector<TerrainPageKey> _pendingStaticPages;
+    std::vector<StaticOriginRun> _cachedStaticRuns;
+    std::vector<StaticOriginRun> _pendingStaticRuns;
     uint64_t _staticClusterRebuildCount{0u};
     bool _wasStaticClusterCacheHit{false};
     PendingState _pending{};
@@ -188,6 +215,7 @@ private:
     LuisaRasterProgram<shaders::TitanVsmClearSignature> _clearProgram;
     LuisaComputeProgram<shaders::TitanVsmCull360Signature> _cull360Program;
     LuisaComputeProgram<shaders::TitanVsmClampUintSignature> _clampUintProgram;
+    LuisaComputeProgram<shaders::TitanVsmZeroIndirectSignature> _zeroIndirectProgram;
     LuisaRasterProgram<shaders::TitanVsmStaticSolidSignature> _staticSolidProgram;
     LuisaComputeProgram<shaders::TitanVsmCullDynamicSignature> _cullDynamicProgram;
     LuisaRasterProgram<shaders::TitanVsmDynamicSolidSignature> _dynamicSolidProgram;
