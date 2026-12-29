@@ -7,6 +7,7 @@ import dev.luciora.client.config.PipelineConfigs;
 import dev.luciora.client.material.MaterialTable;
 import dev.luciora.client.material.MaterialTemplates;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
+import dev.luciora.diagnostics.LucioraDiagnostics;
 import dev.luciora.diagnostics.SceneTelemetry;
 
 import java.io.IOException;
@@ -18,10 +19,31 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.minecraft.network.chat.Component;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public final class LucioraClientMod implements ClientModInitializer {
+    private static final Logger LOGGER = LoggerFactory.getLogger("Luciora");
+
+    public static void registerDiagnosticsSink() {
+        LucioraDiagnostics.register((warning, message, cause) -> {
+            if (warning) {
+                if (cause != null) {
+                    LOGGER.warn(message, cause);
+                } else {
+                    LOGGER.warn(message);
+                }
+            } else if (cause != null) {
+                LOGGER.info(message, cause);
+            } else {
+                LOGGER.info(message);
+            }
+        });
+    }
+
     @Override
     public void onInitializeClient() {
+        registerDiagnosticsSink();
         SceneResources.start();
         SceneTelemetry.contract(WorldScene::status);
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> SceneResources.stop());

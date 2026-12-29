@@ -3,6 +3,7 @@ package dev.luciora.client;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import dev.luciora.bridge.Capabilities;
@@ -10,6 +11,8 @@ import dev.luciora.bridge.SceneFrameWriter;
 import dev.luciora.bridge.SceneFrameWriter.TerrainUploadPhase;
 import dev.luciora.client.config.LucioraConfig;
 import dev.luciora.client.material.PbrAtlases;
+import dev.luciora.client.renderpearl.CanvasPolicy;
+import dev.luciora.client.renderpearl.CanvasPolicy.CanvasVetoReason;
 import dev.luciora.client.renderpearl.CommandTape;
 import dev.luciora.client.renderpearl.LucioraGpuDevice;
 import dev.luciora.client.rhi.NativeRenderer.TransparencyModel;
@@ -175,16 +178,67 @@ public final class WorldScene {
         report = true;
     }
 
-    private static String canvas = "LDR passthrough";
+    private static final int CANVAS_LOG_BURST = 8;
+    private static final long CANVAS_LOG_REFILL_FRAMES = 60L;
+
+    private static boolean canvasLinearEnabled;
+    private static boolean canvasObserved;
     private static boolean linearFrame;
+    private static CanvasVetoReason canvasVetoReason = CanvasVetoReason.NONE;
+    private static String canvasVetoPipeline;
+    private static String canvasVetoDetail;
+    private static boolean canvasHasAttachmentDetails;
+    private static int canvasAttachmentColors;
+    private static int canvasAttachmentDepth;
+    private static boolean canvasAttachmentPaired;
+    private static boolean canvasAttachmentLoad;
+    private static boolean canvasAttachmentClear;
+    private static boolean canvasAttachmentStore;
+    private static boolean canvasAttachmentTiled;
+    private static GpuFormat canvasAttachmentFormat;
+    private static int canvasAttachmentMips;
+    private static int canvasProjectionMatches;
+    private static long consecutiveFallbackFrames;
+    private static long canvasObservations;
+    private static int canvasLogTokens = CANVAS_LOG_BURST;
+    private static long canvasLogLastRefill;
+    private static int suppressedCanvasLogs;
+    private static CanvasVetoReason pendingPreviousReason = CanvasVetoReason.NONE;
+    private static long pendingPreviousFallbackFrames;
 
     public static void canvasMode(boolean linear) {
+        canvasLinearEnabled = linear;
+        canvasObserved = false;
         linearFrame = false;
-        canvas = linear ? "0B observation" : "LDR passthrough";
+        canvasVetoReason = CanvasVetoReason.NONE;
+        canvasVetoPipeline = null;
+        canvasVetoDetail = null;
+        canvasHasAttachmentDetails = false;
+        canvasAttachmentFormat = null;
+        canvasProjectionMatches = 0;
+        consecutiveFallbackFrames = 0L;
+        canvasObservations = 0L;
+        canvasLogTokens = CANVAS_LOG_BURST;
+        canvasLogLastRefill = 0L;
+        suppressedCanvasLogs = 0;
+        pendingPreviousReason = CanvasVetoReason.NONE;
+        pendingPreviousFallbackFrames = 0L;
     }
 
     public static boolean linearFrame() {
         return linearFrame;
+    }
+
+    public static CanvasVetoReason canvasVetoReason() {
+        return canvasVetoReason;
+    }
+
+    public static String canvasVetoPipeline() {
+        return canvasVetoPipeline;
+    }
+
+    public static long consecutiveFallbackFrames() {
+        return consecutiveFallbackFrames;
     }
 
     private static String pipeline() {
@@ -206,13 +260,163 @@ public final class WorldScene {
         return instanced ? WRITER.draws().semanticCapabilities() : Capabilities.DRAW_PASSTHROUGH;
     }
 
-    public static void canvas(String reason, int matched) {
-        String value = reason == null ? "0A linear projectionMatches=" + matched : "0B LDR " + reason;
-        if (!value.equals(canvas) && (canvas.equals("0B observation") || canvas.startsWith("0A") != value.startsWith("0A"))) {
-            LucioraDiagnostics.info("World canvas " + value);
+    public static void canvas(CanvasVetoReason reason, String pipelineLocation, String detail, int matched) {
+        canvasHasAttachmentDetails = false;
+        canvasAttachmentFormat = null;
+        recordCanvas(reason, pipelineLocation, detail, matched);
+    }
+
+    public static void canvasIncompatibleAttachment(String pipelineLocation, int colors, int depth, boolean paired, boolean load, boolean clear, boolean store, boolean tiled, GpuFormat format, int mips, int matched) {
+        canvasHasAttachmentDetails = true;
+        canvasAttachmentColors = colors;
+        canvasAttachmentDepth = depth;
+        canvasAttachmentPaired = paired;
+        canvasAttachmentLoad = load;
+        canvasAttachmentClear = clear;
+        canvasAttachmentStore = store;
+        canvasAttachmentTiled = tiled;
+        canvasAttachmentFormat = format;
+        canvasAttachmentMips = mips;
+        recordCanvas(CanvasVetoReason.INCOMPATIBLE_ATTACHMENT, pipelineLocation, null, matched);
+    }
+
+    private static void recordCanvas(CanvasVetoReason reason, String pipelineLocation, String detail, int matched) {
+        CanvasVetoReason effective = reason == null ? CanvasVetoReason.NONE : reason;
+        boolean isLinear = effective == CanvasVetoReason.NONE;
+        boolean wasObserved = canvasObserved;
+        boolean wasLinear = linearFrame;
+        CanvasVetoReason previousReason = canvasVetoReason;
+        long priorFallbackFrames = consecutiveFallbackFrames;
+
+        boolean transition = !wasObserved
+            || isLinear != wasLinear
+            || (!isLinear && effective != previousReason);
+
+        canvasObserved = true;
+        linearFrame = isLinear;
+        canvasProjectionMatches = matched;
+        if (isLinear) {
+            canvasVetoReason = CanvasVetoReason.NONE;
+            canvasVetoPipeline = null;
+            canvasVetoDetail = null;
+            canvasHasAttachmentDetails = false;
+            canvasAttachmentFormat = null;
+            consecutiveFallbackFrames = 0L;
+        } else {
+            canvasVetoReason = effective;
+            canvasVetoPipeline = pipelineLocation;
+            canvasVetoDetail = detail;
+            consecutiveFallbackFrames = priorFallbackFrames + 1L;
         }
-        canvas = value;
-        linearFrame = reason == null;
+
+        long observation = ++canvasObservations;
+        if (!transition && suppressedCanvasLogs == 0) {
+            return;
+        }
+
+        if (canvasLogTokens < CANVAS_LOG_BURST) {
+            long elapsed = observation - canvasLogLastRefill;
+            if (elapsed >= CANVAS_LOG_REFILL_FRAMES) {
+                long gained = elapsed / CANVAS_LOG_REFILL_FRAMES;
+                canvasLogTokens = (int) Math.min(CANVAS_LOG_BURST, canvasLogTokens + gained);
+                canvasLogLastRefill += gained * CANVAS_LOG_REFILL_FRAMES;
+            }
+        }
+
+        if (canvasLogTokens == 0) {
+            if (transition) {
+                suppressedCanvasLogs++;
+                pendingPreviousReason = wasObserved && !wasLinear ? previousReason : CanvasVetoReason.NONE;
+                pendingPreviousFallbackFrames = isLinear ? priorFallbackFrames : 0L;
+            }
+            return;
+        }
+
+        if (canvasLogTokens == CANVAS_LOG_BURST) {
+            canvasLogLastRefill = observation;
+        }
+        canvasLogTokens--;
+
+        int suppressed = suppressedCanvasLogs;
+        suppressedCanvasLogs = 0;
+
+        CanvasVetoReason logPreviousReason;
+        long logPriorFallback;
+        if (transition) {
+            logPreviousReason = wasObserved && !wasLinear ? previousReason : CanvasVetoReason.NONE;
+            logPriorFallback = isLinear ? priorFallbackFrames : 0L;
+        } else {
+            logPreviousReason = pendingPreviousReason;
+            logPriorFallback = pendingPreviousFallbackFrames;
+        }
+        pendingPreviousReason = CanvasVetoReason.NONE;
+        pendingPreviousFallbackFrames = 0L;
+
+        emitCanvasLog(isLinear, effective, logPreviousReason, logPriorFallback, suppressed);
+    }
+
+    private static void emitCanvasLog(boolean isLinear, CanvasVetoReason reason, CanvasVetoReason previousReason, long priorFallbackFrames, int suppressed) {
+        var message = new StringBuilder(128);
+        if (isLinear) {
+            message.append("World canvas 0A linear projectionMatches=").append(canvasProjectionMatches)
+                .append(" frame=").append(frame)
+                .append(" epoch=").append(TerrainResidency.WORLD.epoch())
+                .append(" pipeline=none")
+                .append(" consecutive0B=0");
+            if (priorFallbackFrames > 0L) {
+                message.append(" previous0B=").append(priorFallbackFrames);
+            }
+            if (previousReason != CanvasVetoReason.NONE) {
+                message.append(" previousReason=").append(previousReason.name());
+            }
+        } else {
+            message.append("World canvas 0B LDR reason=").append(reason.name());
+            if (previousReason != CanvasVetoReason.NONE && previousReason != reason) {
+                message.append(" previousReason=").append(previousReason.name());
+            }
+            message.append(" frame=").append(frame)
+                .append(" epoch=").append(TerrainResidency.WORLD.epoch())
+                .append(" pipeline=").append(canvasVetoPipeline != null ? canvasVetoPipeline : "none")
+                .append(" consecutive0B=").append(consecutiveFallbackFrames);
+            if (canvasVetoDetail != null && !canvasVetoDetail.isEmpty()) {
+                message.append(" detail=").append(canvasVetoDetail);
+            } else if (canvasHasAttachmentDetails) {
+                message.append(" detail=");
+                CanvasPolicy.appendAttachmentDetails(message, canvasAttachmentColors, canvasAttachmentDepth, canvasAttachmentPaired, canvasAttachmentLoad, canvasAttachmentClear, canvasAttachmentStore, canvasAttachmentTiled, canvasAttachmentFormat, canvasAttachmentMips);
+            }
+        }
+        if (suppressed > 0) {
+            message.append(" suppressed=").append(suppressed);
+        }
+        LucioraDiagnostics.info(message.toString());
+    }
+
+    public static String canvasStatus() {
+        if (!canvasObserved) {
+            return canvasLinearEnabled ? "0B observation" : "LDR passthrough";
+        }
+        if (linearFrame) {
+            return "0A linear projectionMatches=" + canvasProjectionMatches;
+        }
+        var reason = canvasVetoReason;
+        if (reason == CanvasVetoReason.TILED_OIT) {
+            return "0B LDR Tiled OIT";
+        }
+        var pipeline = canvasVetoPipeline;
+        var detail = canvasVetoDetail;
+        var status = new StringBuilder("0B LDR ");
+        if (pipeline != null) {
+            status.append(pipeline).append(' ');
+        }
+        status.append(reason.name());
+        if (detail != null && !detail.isEmpty()) {
+            status.append(" (").append(detail).append(')');
+        } else if (canvasHasAttachmentDetails) {
+            status.append(" (");
+            CanvasPolicy.appendAttachmentDetails(status, canvasAttachmentColors, canvasAttachmentDepth, canvasAttachmentPaired, canvasAttachmentLoad, canvasAttachmentClear, canvasAttachmentStore, canvasAttachmentTiled, canvasAttachmentFormat, canvasAttachmentMips);
+            status.append(')');
+        }
+        return status.toString();
     }
 
     private static String domain(int id) {
@@ -221,7 +425,7 @@ public final class WorldScene {
 
     public static String status() {
         int level = GpuWorldScene.current() != null ? 3 : MANAGED && TerrainGate.allowElision() && previousLayers != 0 ? 2 : 1;
-        return "backend=" + LucioraConfig.current().backend() + " pipeline=" + pipeline() + " layout=" + ExtractionProfile.current().terrainLayoutName() + " terrain=" + TERRAIN.getClass().getSimpleName() + " L" + level + " capabilities=0x" + Integer.toHexString(capabilities) + " lit=" + domain(DrawPolicy.LIT) + " vfx=" + domain(DrawPolicy.VFX) + " ui=" + domain(DrawPolicy.UI) + " hand=" + domain(DrawPolicy.VIEW_MODEL) + " " + LucioraGpuDevice.registrationStats() + " canvas=" + canvas + " " + ModelCapture.bakeStats() + " veto=" + TerrainGate.evidence();
+        return "backend=" + LucioraConfig.current().backend() + " pipeline=" + pipeline() + " layout=" + ExtractionProfile.current().terrainLayoutName() + " terrain=" + TERRAIN.getClass().getSimpleName() + " L" + level + " capabilities=0x" + Integer.toHexString(capabilities) + " lit=" + domain(DrawPolicy.LIT) + " vfx=" + domain(DrawPolicy.VFX) + " ui=" + domain(DrawPolicy.UI) + " hand=" + domain(DrawPolicy.VIEW_MODEL) + " " + LucioraGpuDevice.registrationStats() + " canvas=" + canvasStatus() + " " + ModelCapture.bakeStats() + " veto=" + TerrainGate.evidence();
     }
 
     public static void terrainLayer(int layer) {

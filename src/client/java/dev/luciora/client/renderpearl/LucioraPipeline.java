@@ -12,6 +12,7 @@ import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.luciora.client.SceneResources;
 import dev.luciora.client.WorldScene;
+import dev.luciora.client.renderpearl.CanvasPolicy.CanvasVetoReason;
 import dev.luciora.client.rhi.NativeRenderer;
 import dev.luciora.client.rhi.NativeTexture;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
@@ -25,7 +26,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import org.slf4j.LoggerFactory;
 
-final class LucioraPipeline implements BackendRenderPipeline {
+final class LucioraPipeline implements BackendRenderPipeline, CanvasPolicy.PipelineHandle {
     final NativeRenderer owner;
     final long handle;
     final long instancedHandle;
@@ -51,6 +52,7 @@ final class LucioraPipeline implements BackendRenderPipeline {
     private final Consumer<LucioraPipeline> onClose;
     final String location;
     final boolean uiBlend;
+    private final CanvasVetoReason canvasVeto;
     private final LucioraPrograms.Preparation prepared;
     private final LucioraPipeline zeroBase;
     private CompletableFuture<ShaderProgramCache.Artifact> derived;
@@ -64,6 +66,7 @@ final class LucioraPipeline implements BackendRenderPipeline {
         var baseIndices = layout.indices;
         this.owner = owner;
         this.location = pipeline.getLocation().toString();
+        this.canvasVeto = CanvasPolicy.evaluate(pipeline);
         this.prepared = layout.prepared;
         uiBlend = layout.uiBlend;
         this.topology = pipeline.getPrimitiveTopology();
@@ -253,14 +256,29 @@ final class LucioraPipeline implements BackendRenderPipeline {
     }
 
     boolean canWrap() {
-        return prepared.canvas() != null;
+        return wrapVeto() == CanvasVetoReason.NONE;
     }
 
-    String canvasFailure() {
+    @Override
+    public String pipelineLocation() {
+        return location;
+    }
+
+    @Override
+    public CanvasVetoReason wrapVeto() {
+        if (canvasVeto != CanvasVetoReason.NONE) {
+            return canvasVeto;
+        }
+        return prepared.canvas() != null ? CanvasVetoReason.NONE : CanvasVetoReason.SHADER_FAILED;
+    }
+
+    @Override
+    public String canvasFailure() {
         return canvasFailure;
     }
 
-    long linear(boolean instanced) {
+    @Override
+    public long linear(boolean instanced) {
         int slot = instanced ? 1 : 0;
         if (linear[slot] != 0 || canvasFailure != null) {
             return linear[slot];

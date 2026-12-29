@@ -25,7 +25,7 @@ final class LayeringTest {
     @Test
     void enforcesCompiledLayerBoundaries() throws Exception {
         Path production = classes(NativeBindings.class);
-        check(production.resolve("diagnostics"), List.of("dev/luciora/bridge/", "dev/luciora/client/", "net/minecraft/", "com/mojang/", "net/fabricmc/", "net/caffeinemc/", "renderpearl/"));
+        check(production.resolve("diagnostics"), List.of("dev/luciora/bridge/", "dev/luciora/client/", "net/minecraft/", "com/mojang/", "net/fabricmc/", "net/caffeinemc/", "renderpearl/", "org/slf4j/", "org/apache/logging/"));
         check(production.resolve("bridge"), List.of("dev/luciora/client/", "net/minecraft/", "net/caffeinemc/", "renderpearl/"));
         check(production.resolve("client/renderpearl"), List.of("dev/luciora/client/terrain/", "dev/luciora/client/world/", "net/minecraft/client/model/geom/ModelPart"));
         check(production.resolve("client/rhi"), List.of("dev/luciora/client/renderpearl/", "dev/luciora/client/terrain/", "dev/luciora/client/world/", "net/minecraft/", "net/caffeinemc/"));

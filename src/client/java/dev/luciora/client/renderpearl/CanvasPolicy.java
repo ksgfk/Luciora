@@ -20,22 +20,58 @@ import java.util.Arrays;
 /**
  * Record original commands first. A veto discards only the patch list, including all earlier draws.
  */
-final class CanvasPolicy {
+public final class CanvasPolicy {
+    public enum CanvasVetoReason {
+        NONE,
+        NO_COLOR_DEPTH_PAIR,
+        INCOMPATIBLE_ATTACHMENT,
+        UNSUPPORTED_BLEND,
+        UNSUPPORTED_WRITE_MASK,
+        MAIN_TEXTURE_HAZARD,
+        DISCARDED_DRAW_GROUP,
+        SHADER_COMPILING,
+        SHADER_FAILED,
+        MID_WORLD_SUBMIT,
+        TILED_OIT
+    }
+
+    interface PipelineHandle {
+        String pipelineLocation();
+
+        CanvasVetoReason wrapVeto();
+
+        long linear(boolean instanced);
+
+        String canvasFailure();
+    }
+
     private final GpuTexture color;
     private final GpuTexture depth;
     private final GpuBufferSlice projection;
     private final LongArrayList passes = new LongArrayList();
-    private final ArrayList<LucioraPipeline> pipelines = new ArrayList<>();
+    private final ArrayList<PipelineHandle> pipelines = new ArrayList<>();
     private final LongArrayList draws = new LongArrayList();
     private final LongArrayList capOffsets = new LongArrayList();
     private final LongArrayList handles = new LongArrayList();
     private final LongArrayList descriptors = new LongArrayList();
     private boolean main;
     private boolean compatible;
-    private String reason;
-    private String details;
+    private boolean reported;
+    private CanvasVetoReason vetoReason = CanvasVetoReason.NONE;
+    private String vetoPipeline;
+    private String vetoDetail;
+    private boolean hasAttachmentDetails;
+    private int attachmentColors;
+    private int attachmentDepth;
+    private boolean attachmentPaired;
+    private boolean attachmentLoad;
+    private boolean attachmentClear;
+    private boolean attachmentStore;
+    private boolean attachmentTiled;
+    private GpuFormat attachmentFormat;
+    private int attachmentMips;
     private int matched;
-    private long worldProjection = -1;
+    private long worldProjection = -1L;
     private long shiftedBuffer;
     private float[] shiftedMatrix;
     private LongArrayList redirects;
@@ -66,12 +102,23 @@ final class CanvasPolicy {
         this.projection = projection;
     }
 
-    static boolean accepts(RenderPipeline pipeline) {
+    static CanvasVetoReason evaluate(RenderPipeline pipeline) {
         var colors = pipeline.getColorTargetStates();
-        if (colors.size() != 1 || colors.getFirst() == null || (colors.getFirst().writeMask() & 15) != 15) {
-            return false;
+        if (colors.size() != 1 || colors.getFirst() == null) {
+            return CanvasVetoReason.INCOMPATIBLE_ATTACHMENT;
         }
-        return blend(colors.getFirst().blendFunction().orElse(null));
+        var target = colors.getFirst();
+        if ((target.writeMask() & 15) != 15) {
+            return CanvasVetoReason.UNSUPPORTED_WRITE_MASK;
+        }
+        if (!blend(target.blendFunction().orElse(null))) {
+            return CanvasVetoReason.UNSUPPORTED_BLEND;
+        }
+        return CanvasVetoReason.NONE;
+    }
+
+    static boolean accepts(RenderPipeline pipeline) {
+        return evaluate(pipeline) == CanvasVetoReason.NONE;
     }
 
     static boolean blend(BlendFunction function) {
@@ -82,62 +129,126 @@ final class CanvasPolicy {
         return projection != null && slice != null && slice.buffer() == projection.buffer() && slice.offset() == projection.offset() && slice.length() == projection.length();
     }
 
+    CanvasVetoReason vetoReason() {
+        return vetoReason;
+    }
+
+    String vetoPipeline() {
+        return vetoPipeline;
+    }
+
+    String vetoDetail() {
+        if (vetoDetail == null && vetoReason == CanvasVetoReason.INCOMPATIBLE_ATTACHMENT && hasAttachmentDetails) {
+            var details = new StringBuilder(96);
+            appendAttachmentDetails(details, attachmentColors, attachmentDepth, attachmentPaired, attachmentLoad, attachmentClear, attachmentStore, attachmentTiled, attachmentFormat, attachmentMips);
+            return details.toString();
+        }
+        return vetoDetail;
+    }
+
+    private void veto(CanvasVetoReason reason, String pipelineLocation, String detail) {
+        vetoReason = reason;
+        vetoPipeline = pipelineLocation;
+        vetoDetail = detail;
+    }
+
     void hazard(GpuTexture texture, String operation) {
-        if (texture == color && !passes.isEmpty() && reason == null) {
-            reason = operation;
+        hazard(texture, operation, null);
+    }
+
+    void hazard(GpuTexture texture, String operation, String pipelineLocation) {
+        if (texture == color && !passes.isEmpty() && vetoReason == CanvasVetoReason.NONE) {
+            veto(CanvasVetoReason.MAIN_TEXTURE_HAZARD, pipelineLocation, operation);
         }
     }
 
     void discardDrawGroup() {
+        discardDrawGroup(null);
+    }
+
+    void discardDrawGroup(String pipelineLocation) {
         // A failed group can leave partially recorded patches at offsets the next command will reuse.
-        if (reason == null) {
-            reason = "draw group discarded";
+        if (vetoReason == CanvasVetoReason.NONE) {
+            veto(CanvasVetoReason.DISCARDED_DRAW_GROUP, pipelineLocation, "draw group discarded");
         }
     }
 
     void begin(RenderPassDescriptor desc, long offset, boolean tiled) {
         main = false;
         compatible = false;
-        if (reason != null) {
+        if (vetoReason != CanvasVetoReason.NONE) {
             return;
         }
         var attachments = desc.attachments();
-        for (var attachment : attachments) {
-            main |= attachment.textureView().texture() == color;
+        int count = attachments.size();
+        for (int i = 0; i < count; ++i) {
+            if (attachments.get(i).textureView().texture() == color) {
+                main = true;
+                break;
+            }
         }
         if (!main) {
             return;
         }
         var sub = desc.layout().subpass(0);
-        int slot = sub.colorAttachments().size() == 1 ? sub.colorAttachments().getByte(0) : -1;
+        int colorCount = sub.colorAttachments().size();
+        int slot = colorCount == 1 ? sub.colorAttachments().getByte(0) : -1;
         int z = sub.depthStencilAttachment();
         // A color-only sky prepass is the initial gamma image, before any depth-coupled geometry.
-        if (z < 0 && passes.isEmpty() && !tiled && attachments.size() == 1) {
+        if (z < 0 && passes.isEmpty() && !tiled && count == 1) {
             main = false;
             return;
         }
-        compatible = !tiled && slot >= 0 && z >= 0 && attachments.size() == 2 && attachments.get(slot).load() && attachments.get(slot).store() && attachments.get(slot).textureView().texture() == color && attachments.get(slot).textureView().baseMipLevel() == 0 && attachments.get(z).textureView().texture() == depth && attachments.get(z).textureView().baseMipLevel() == 0 && color.getFormat() == GpuFormat.RGBA8_UNORM && color.getMipLevels() == 1;
-        if (!compatible) {
-            details = " colors=" + sub.colorAttachments().size() + " depth=" + z + " paired=" + (z >= 0 && attachments.get(z).textureView().texture() == depth) + " load=" + (slot >= 0 && attachments.get(slot).load()) + " clear=" + (slot >= 0 && attachments.get(slot).clearValue() != null) + " store=" + (slot >= 0 && attachments.get(slot).store()) + " tiled=" + tiled + " format=" + color.getFormat() + " mips=" + color.getMipLevels();
-        }
+        boolean paired = z >= 0 && attachments.get(z).textureView().texture() == depth;
+        boolean load = slot >= 0 && attachments.get(slot).load();
+        boolean store = slot >= 0 && attachments.get(slot).store();
+        boolean clear = slot >= 0 && attachments.get(slot).clearValue() != null;
+        compatible = !tiled && slot >= 0 && z >= 0 && count == 2
+            && load && store
+            && attachments.get(slot).textureView().texture() == color
+            && attachments.get(slot).textureView().baseMipLevel() == 0
+            && paired
+            && attachments.get(z).textureView().baseMipLevel() == 0
+            && color.getFormat() == GpuFormat.RGBA8_UNORM
+            && color.getMipLevels() == 1;
         if (compatible) {
+            hasAttachmentDetails = false;
             passes.add(offset);
-        } else if (!passes.isEmpty() && attachments.stream().anyMatch(a -> a.textureView().texture() == color && a.clearValue() != null)) {
-            reason = "main color cleared during world";
+            return;
+        }
+        hasAttachmentDetails = true;
+        attachmentColors = colorCount;
+        attachmentDepth = z;
+        attachmentPaired = paired;
+        attachmentLoad = load;
+        attachmentClear = clear;
+        attachmentStore = store;
+        attachmentTiled = tiled;
+        attachmentFormat = color.getFormat();
+        attachmentMips = color.getMipLevels();
+        if (!passes.isEmpty()) {
+            for (int i = 0; i < count; ++i) {
+                var attachment = attachments.get(i);
+                if (attachment.textureView().texture() == color && attachment.clearValue() != null) {
+                    veto(CanvasVetoReason.MAIN_TEXTURE_HAZARD, null, "main color cleared during world");
+                    return;
+                }
+            }
         }
     }
 
-    void draw(LucioraPipeline pipeline, long offset, long capOffset, boolean instanced, boolean managed) {
-        if (!main || reason != null) {
+    void draw(PipelineHandle pipeline, long offset, long capOffset, boolean instanced, boolean managed) {
+        if (!main || vetoReason != CanvasVetoReason.NONE) {
             return;
         }
         if (!compatible) {
-            reason = pipeline.location + " main attachment layout" + details;
+            veto(CanvasVetoReason.INCOMPATIBLE_ATTACHMENT, pipeline.pipelineLocation(), null);
             return;
         }
         if (!managed) {
-            if (!pipeline.canWrap()) {
-                reason = pipeline.location + " blend or write mask";
+            CanvasVetoReason wrapVeto = pipeline.wrapVeto();
+            if (wrapVeto != CanvasVetoReason.NONE) {
+                veto(wrapVeto, pipeline.pipelineLocation(), null);
                 return;
             }
             pipelines.add(pipeline);
@@ -148,7 +259,7 @@ final class CanvasPolicy {
     }
 
     void uniform(GpuBufferSlice slot, long address) {
-        if (reason == null && main && compatible && matches(slot, projection)) {
+        if (vetoReason == CanvasVetoReason.NONE && main && compatible && matches(slot, projection)) {
             matched++;
             if (redirects != null) {
                 redirects.add(address);
@@ -157,30 +268,63 @@ final class CanvasPolicy {
     }
 
     void finish(MemorySegment commands) {
-        if (reason == null && passes.isEmpty()) {
-            reason = "no main color and depth pair";
+        if (vetoReason == CanvasVetoReason.NONE && passes.isEmpty()) {
+            veto(CanvasVetoReason.NO_COLOR_DEPTH_PAIR, null, "no main color and depth pair");
         }
-        if (reason == null) {
+        if (vetoReason == CanvasVetoReason.NONE) {
             for (int i = 0; i < draws.size(); ++i) {
                 var pipeline = pipelines.get(i);
-                long handle = pipeline.linear(draws.getLong(i) < 0);
-                if (handle == 0 && reason == null) {
-                    reason = pipeline.location + " " + (pipeline.canvasFailure() == null ? "compiling" : pipeline.canvasFailure());
+                long handle = pipeline.linear(draws.getLong(i) < 0L);
+                if (handle == 0L && vetoReason == CanvasVetoReason.NONE) {
+                    String failure = pipeline.canvasFailure();
+                    if (failure == null) {
+                        veto(CanvasVetoReason.SHADER_COMPILING, pipeline.pipelineLocation(), null);
+                    } else {
+                        veto(CanvasVetoReason.SHADER_FAILED, pipeline.pipelineLocation(), failure);
+                    }
                 }
                 handles.add(handle);
             }
         }
-        if (reason == null) {
+        if (vetoReason == CanvasVetoReason.NONE) {
             applyPatches(commands);
         }
-        WorldScene.canvas(reason, matched);
+        report();
     }
 
     void abort(String abortReason) {
-        if (reason == null) {
-            reason = abortReason;
+        abort(CanvasVetoReason.MID_WORLD_SUBMIT, abortReason);
+    }
+
+    void abort(CanvasVetoReason reason, String abortDetail) {
+        if (vetoReason == CanvasVetoReason.NONE) {
+            veto(reason == null ? CanvasVetoReason.MID_WORLD_SUBMIT : reason, null, abortDetail);
         }
-        WorldScene.canvas(reason, matched);
+        report();
+    }
+
+    private void report() {
+        if (reported) {
+            return;
+        }
+        reported = true;
+        if (vetoDetail == null && vetoReason == CanvasVetoReason.INCOMPATIBLE_ATTACHMENT && hasAttachmentDetails) {
+            WorldScene.canvasIncompatibleAttachment(vetoPipeline, attachmentColors, attachmentDepth, attachmentPaired, attachmentLoad, attachmentClear, attachmentStore, attachmentTiled, attachmentFormat, attachmentMips, matched);
+            return;
+        }
+        WorldScene.canvas(vetoReason, vetoPipeline, vetoDetail, matched);
+    }
+
+    public static void appendAttachmentDetails(StringBuilder out, int colors, int depth, boolean paired, boolean load, boolean clear, boolean store, boolean tiled, GpuFormat format, int mips) {
+        out.append("colors=").append(colors)
+            .append(" depth=").append(depth)
+            .append(" paired=").append(paired)
+            .append(" load=").append(load)
+            .append(" clear=").append(clear)
+            .append(" store=").append(store)
+            .append(" tiled=").append(tiled)
+            .append(" format=").append(format)
+            .append(" mips=").append(mips);
     }
 
     void applyPatches(MemorySegment commands) {
@@ -188,20 +332,20 @@ final class CanvasPolicy {
             for (int i = 0; i < redirects.size(); i++) {
                 long address = redirects.getLong(i);
                 commands.set(JAVA_LONG, address, shiftedBuffer);
-                commands.set(JAVA_LONG, address + 8, 0);
+                commands.set(JAVA_LONG, address + 8L, 0L);
             }
-            if (worldProjection >= 0) {
-                commands.asSlice(worldProjection, 64).copyFrom(MemorySegment.ofArray(shiftedMatrix));
+            if (worldProjection >= 0L) {
+                commands.asSlice(worldProjection, 64L).copyFrom(MemorySegment.ofArray(shiftedMatrix));
             }
         }
         for (int i = 0; i < passes.size(); ++i) {
             commands.set(JAVA_INT, passes.getLong(i), 28);
         }
         for (int i = 0; i < draws.size(); ++i) {
-            commands.set(JAVA_LONG, Math.abs(draws.getLong(i)) + 8, handles.getLong(i));
+            commands.set(JAVA_LONG, Math.abs(draws.getLong(i)) + 8L, handles.getLong(i));
             int flags = WorldScene.wrapped(descriptors.getLong(i));
             long capOffset = capOffsets.getLong(i);
-            if (WorldScene.MANAGED && capOffset >= 0) {
+            if (WorldScene.MANAGED && capOffset >= 0L) {
                 commands.set(JAVA_INT, capOffset, (commands.get(JAVA_INT, capOffset) & ~Capabilities.DRAW_PASSTHROUGH) | flags);
             }
         }

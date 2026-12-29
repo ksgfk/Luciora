@@ -207,7 +207,7 @@ public final class LucioraGpuDevice implements GpuDevice, AutoCloseable {
                 outJitterNdc[1] = 0.0F;
             }
             if (backend.renderer.linearCanvas()) {
-                WorldScene.canvas("Tiled OIT", 0);
+                WorldScene.canvas(CanvasPolicy.CanvasVetoReason.TILED_OIT, null, "Tiled OIT", 0);
             } else {
                 WorldScene.canvasMode(false);
             }

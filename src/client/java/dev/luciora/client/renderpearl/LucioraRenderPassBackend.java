@@ -205,7 +205,7 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
                         throw new IllegalArgumentException("Invalid input attachment");
                     if (!(view.texture() instanceof NativeTexture image))
                         throw new IllegalArgumentException("Invalid input texture");
-                    tape.validateTexture(image);
+                    tape.validateTexture(image, pipeline.location);
                     tape.retain(image);
                     binding(entry, at, 0, 6, route.binding(), route.inputAttachment(), 0, 0);
                     entry.set(JAVA_INT, at + 32, view.baseMipLevel());
@@ -219,7 +219,7 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
                     var sampler = pair.sampler();
                     if (view.isClosed() || sampler.isClosed() || !(view.texture() instanceof NativeTexture image) || ((route.dimension() & 2) != 0) != ((image.flags() & NativeTexture.CUBE) != 0) || (route.dimension() & 1) == 0 && image.arrayLayers() != (route.dimension() == 2 ? 6 : 1))
                         throw new IllegalArgumentException("Invalid sampled texture " + view.texture().getLabel() + " format=" + view.texture().getFormat() + " layers=" + view.texture().getDepthOrLayers() + " closed=" + view.isClosed() + " samplerClosed=" + sampler.isClosed() + " route=" + route);
-                    tape.validateTexture(image);
+                    tape.validateTexture(image, pipeline.location);
                     tape.retain(image);
                     int flags = LucioraSampler.flags(sampler);
                     char sampleType = image.format().sampleType();
@@ -287,7 +287,7 @@ final class LucioraRenderPassBackend implements RenderPassBackend {
                 WorldScene.unmanagedTerrainLayer(pipeline.terrainLayer(), kind == 3 ? count : 1);
             }
         } catch (RuntimeException | Error failure) {
-            tape.discardDrawGroup(checkpoint);
+            tape.discardDrawGroup(checkpoint, pipeline.location);
             throw failure;
         }
     }

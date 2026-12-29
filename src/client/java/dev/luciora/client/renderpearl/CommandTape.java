@@ -622,7 +622,7 @@ public final class CommandTape implements AutoCloseable {
     WorldContinuation prepareMidWorldSubmit() {
         checkRecording();
         if (canvas != null) {
-            canvas.abort("mid-world submit");
+            canvas.abort(CanvasPolicy.CanvasVetoReason.MID_WORLD_SUBMIT, "mid-world submit");
             canvas = null;
         }
         if (!managedWorld || worldSceneOffset < 0) {
@@ -851,10 +851,10 @@ public final class CommandTape implements AutoCloseable {
         return storage.commands.used;
     }
 
-    void discardDrawGroup(long checkpoint) {
+    void discardDrawGroup(long checkpoint, String pipelineLocation) {
         storage.zeroBase.discard(checkpoint);
         if (canvas != null)
-            canvas.discardDrawGroup();
+            canvas.discardDrawGroup(pipelineLocation);
         storage.commands.truncate(checkpoint);
     }
 
@@ -1036,11 +1036,11 @@ public final class CommandTape implements AutoCloseable {
     void validateBuffer(NativeBuffer buffer, long offset, long length, int uses) {
         buffer.checkRange(renderer, offset, length, uses);
     }
-    void validateTexture(NativeTexture image) {
+    void validateTexture(NativeTexture image, String pipelineLocation) {
         if (ui != null && image == ui.mirror().texture())
             ui = null;
         if (canvas != null)
-            canvas.hazard(image, "main texture sampled");
+            canvas.hazard(image, "main texture sampled", pipelineLocation);
         image.checkViewOwner(renderer);
     }
     void retain(NativeTexture image) {
