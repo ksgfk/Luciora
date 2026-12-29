@@ -57,6 +57,18 @@ public:
         bool allowReadback = false,
         bool forceIndirectFallback = false);
 
+    // Resolves Phase 1 and Phase 2 VisBuffer winners into dstVisBuffer so equal-depth coplanar overlaps
+    // across phases match exact single-phase candidate draw order (lexicographic max of (depth, PackedVis)).
+    [[nodiscard]] bool MergePhase2VisBuffer(
+        WorldGraph& graph,
+        radray::RDGTextureHandle visP1,
+        radray::RDGTextureHandle visP2,
+        radray::RDGTextureHandle earlyHiZ,
+        radray::RDGTextureHandle mainDepth,
+        radray::RDGTextureHandle dstVisBuffer,
+        uint32_t width,
+        uint32_t height);
+
     // Builds transient R32_FLOAT conservative min Hi-Z pyramid (e.g. EarlyHiZ between Phase 1 and Phase 2).
     [[nodiscard]] bool BuildHiZ(
         WorldGraph& graph,
@@ -92,6 +104,21 @@ private:
         uint32_t mipLevels,
         const char* mip0Name,
         const char* mipName);
+    bool RecordPrefixScanAndScatter(
+        WorldGraph& graph,
+        radray::RDGBufferHandle candidateClusters,
+        uint64_t candidateBytes,
+        radray::RDGBufferHandle decisionBuf,
+        radray::RDGBufferHandle blockSums,
+        radray::RDGBufferHandle inPhase2Queue,
+        radray::RDGBufferHandle outClusters,
+        radray::RDGBufferHandle outIndirect,
+        radray::RDGBufferHandle outCounts,
+        radray::RDGBufferHandle outPhase2Queue,
+        uint32_t totalCandidates,
+        uint32_t solidCandidateCount,
+        bool isPhase2,
+        bool useIndirectCount);
 
     std::array<radray::IntrusivePtr<radray::GpuTexture>, 2> _hiZHistory{};
     uint32_t _historyWidth{0u};
@@ -108,8 +135,12 @@ private:
 
     LuisaComputeProgram<shaders::TitanClusterCullP1Signature> _cullP1Program;
     LuisaComputeProgram<shaders::TitanClusterCullP2Signature> _cullP2Program;
+    LuisaComputeProgram<shaders::TitanCullScanBlocksSignature> _cullScanBlocksProgram;
+    LuisaComputeProgram<shaders::TitanCullScanAddSignature> _cullScanAddProgram;
+    LuisaComputeProgram<shaders::TitanClusterCullScatterSignature> _cullScatterProgram;
     LuisaComputeProgram<shaders::TitanHiZMip0Signature> _hiZMip0Program;
     LuisaComputeProgram<shaders::TitanHiZMipSignature> _hiZMipProgram;
+    LuisaComputeProgram<shaders::TitanVisBufferMergeP2Signature> _visMergeP2Program;
 };
 
 }  // namespace luciora

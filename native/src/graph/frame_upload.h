@@ -17,8 +17,19 @@ radray::DynamicBufferResidency StreamResidency(size_t bytes) noexcept;
 radray::RDGBufferHandle FrameConstantBuffer(radray::RDGBuilder& graph, std::span<const radray::byte> bytes,
                                             radray::DynamicBufferResidency residency = radray::DynamicBufferResidency::PreferDevice, uint64_t alignment = 256);
 
-// Ensures a persistent grow-only power-of-2 DeviceLocal GpuBuffer with at least requiredBytes capacity.
-// On growth, the old buffer owner is retired onto the current FrameSlot so in-flight GPU work stays valid.
+// Computes the target allocation size for a persistent grow-only DeviceLocal GpuBuffer:
+// rounds max(256, minBytes, requiredBytes) up to the next power of two, falling back to the unrounded
+// demand when power-of-2 rounding would exceed a non-zero maxBufferSize ceiling. Returns 0 on overflow
+// or when requiredBytes is 0 or exceeds maxBufferSize.
+[[nodiscard]] uint64_t ComputePersistentBufferCapacity(
+    uint64_t requiredBytes,
+    uint64_t minBytes = 64u << 10,
+    uint64_t maxBufferSize = 0u) noexcept;
+
+// Ensures a persistent grow-only DeviceLocal GpuBuffer with at least requiredBytes capacity, growing by
+// powers of two up to the device MaxBufferSize (and optional maxBufferSize cap) or falling back to exact
+// demand when the rounded power-of-2 size would exceed that ceiling. On growth, the old buffer owner is
+// retired onto the current FrameSlot so in-flight GPU work stays valid.
 [[nodiscard]] bool EnsurePersistentDeviceBuffer(
     radray::FrameSlot& slot,
     radray::gpu::Device& device,
@@ -27,7 +38,8 @@ radray::RDGBufferHandle FrameConstantBuffer(radray::RDGBuilder& graph, std::span
     uint64_t requiredBytes,
     radray::gpu::BufferUses usage,
     std::string_view debugName = {},
-    uint64_t minBytes = 64u << 10);
+    uint64_t minBytes = 64u << 10,
+    uint64_t maxBufferSize = 0u);
 
 std::span<const radray::byte> FramePushConstants(
     std::pmr::memory_resource& memory,

@@ -253,7 +253,7 @@ bool TestAllBuiltinShaders() {
         {sh::TitanAdaptExposureShaderDesc().Id, sh::TitanAdaptExposureShaderDesc().Compile, 0u},
         {sh::TitanBloomDownsampleShaderDesc().Id, sh::TitanBloomDownsampleShaderDesc().Compile, 0u},
     }};
-    const std::array<Entry, 49> extraPostShaders{{
+    const std::array<Entry, 53> extraPostShaders{{
         {sh::TerrainCutoutDepthShaderDesc().Id, sh::TerrainCutoutDepthShaderDesc().Compile, 0u},
         {sh::TerrainSlimCutoutDepthShaderDesc().Id, sh::TerrainSlimCutoutDepthShaderDesc().Compile, 0u},
         {sh::TerrainBindlessCutoutDepthShaderDesc().Id, sh::TerrainBindlessCutoutDepthShaderDesc().Compile, 0u},
@@ -271,8 +271,12 @@ bool TestAllBuiltinShaders() {
         {sh::TitanDisplayResolveShaderDesc().Id, sh::TitanDisplayResolveShaderDesc().Compile, 1u},
         {sh::TitanClusterCullP1ShaderDesc().Id, sh::TitanClusterCullP1ShaderDesc().Compile, 0u},
         {sh::TitanClusterCullP2ShaderDesc().Id, sh::TitanClusterCullP2ShaderDesc().Compile, 0u},
+        {sh::TitanCullScanBlocksShaderDesc().Id, sh::TitanCullScanBlocksShaderDesc().Compile, 0u},
+        {sh::TitanCullScanAddShaderDesc().Id, sh::TitanCullScanAddShaderDesc().Compile, 0u},
+        {sh::TitanClusterCullScatterShaderDesc().Id, sh::TitanClusterCullScatterShaderDesc().Compile, 0u},
         {sh::TitanHiZMip0ShaderDesc().Id, sh::TitanHiZMip0ShaderDesc().Compile, 0u},
         {sh::TitanHiZMipShaderDesc().Id, sh::TitanHiZMipShaderDesc().Compile, 0u},
+        {sh::TitanVisBufferMergeP2ShaderDesc().Id, sh::TitanVisBufferMergeP2ShaderDesc().Compile, 0u},
         {sh::TitanVsmInvalidateShaderDesc().Id, sh::TitanVsmInvalidateShaderDesc().Compile, 0u},
         {sh::TitanVsmMarkPagesShaderDesc().Id, sh::TitanVsmMarkPagesShaderDesc().Compile, 0u},
         {sh::TitanVsmMarkRigidShaderDesc().Id, sh::TitanVsmMarkRigidShaderDesc().Compile, 0u},
@@ -393,22 +397,20 @@ bool TestAllBuiltinShaders() {
                 }
             } else if (shader.Id == sh::TitanClusterCullP1ShaderDesc().Id) {
                 const uint32_t expectedSpace = target.D3D12 ? 1u : 2u;
-                if (!Require(artifact.Params.size() == 8u &&
+                if (!Require(artifact.Params.size() == 6u &&
                                  artifact.Params[0].ByteSize == sizeof(sh::TitanClusterCullParams) &&
                                  artifact.Params[1].Kind == comp::LuisaParamKind::BindlessArray &&
                                  artifact.Params[2].Kind == comp::LuisaParamKind::Buffer &&
                                  artifact.Params[3].Kind == comp::LuisaParamKind::Image2D &&
                                  artifact.Params[4].Kind == comp::LuisaParamKind::RWBuffer &&
                                  artifact.Params[5].Kind == comp::LuisaParamKind::RWBuffer &&
-                                 artifact.Params[6].Kind == comp::LuisaParamKind::RWBuffer &&
-                                 artifact.Params[7].Kind == comp::LuisaParamKind::RWBuffer &&
                                  artifact.BindlessBufferHeapSpace == expectedSpace,
                              "TitanClusterCullP1 signature layout and bindless buffer heap space")) {
                     return false;
                 }
             } else if (shader.Id == sh::TitanClusterCullP2ShaderDesc().Id) {
                 const uint32_t expectedSpace = target.D3D12 ? 1u : 2u;
-                if (!Require(artifact.Params.size() == 9u &&
+                if (!Require(artifact.Params.size() == 8u &&
                                  artifact.Params[0].ByteSize == sizeof(sh::TitanClusterCullP2Params) &&
                                  artifact.Params[1].Kind == comp::LuisaParamKind::BindlessArray &&
                                  artifact.Params[2].Kind == comp::LuisaParamKind::Buffer &&
@@ -417,9 +419,40 @@ bool TestAllBuiltinShaders() {
                                  artifact.Params[5].Kind == comp::LuisaParamKind::Buffer &&
                                  artifact.Params[6].Kind == comp::LuisaParamKind::RWBuffer &&
                                  artifact.Params[7].Kind == comp::LuisaParamKind::RWBuffer &&
-                                 artifact.Params[8].Kind == comp::LuisaParamKind::RWBuffer &&
                                  artifact.BindlessBufferHeapSpace == expectedSpace,
                              "TitanClusterCullP2 signature layout and bindless buffer heap space")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanCullScanBlocksShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 5u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanCullScanParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::RWBuffer &&
+                                 artifact.Params[3].Kind == comp::LuisaParamKind::RWBuffer &&
+                                 artifact.Params[4].Kind == comp::LuisaParamKind::RWBuffer,
+                             "TitanCullScanBlocks signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanCullScanAddShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 3u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanCullScanParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::RWBuffer,
+                             "TitanCullScanAdd signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanClusterCullScatterShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 9u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanCullScatterParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[3].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[4].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[5].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[6].Kind == comp::LuisaParamKind::RWBuffer &&
+                                 artifact.Params[7].Kind == comp::LuisaParamKind::RWBuffer &&
+                                 artifact.Params[8].Kind == comp::LuisaParamKind::RWBuffer,
+                             "TitanClusterCullScatter signature layout")) {
                     return false;
                 }
             } else if (shader.Id == sh::TitanHiZMip0ShaderDesc().Id ||
@@ -429,6 +462,17 @@ bool TestAllBuiltinShaders() {
                                  artifact.Params[1].Kind == comp::LuisaParamKind::Image2D &&
                                  artifact.Params[2].Kind == comp::LuisaParamKind::RWImage2D,
                              "TitanHiZ signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanVisBufferMergeP2ShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 6u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanHiZMip0Params) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[3].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[4].Kind == comp::LuisaParamKind::Image2D &&
+                                 artifact.Params[5].Kind == comp::LuisaParamKind::RWImage2D,
+                             "TitanVisBufferMergeP2 signature layout")) {
                     return false;
                 }
             } else if (shader.Id == sh::TitanVsmInvalidateShaderDesc().Id) {

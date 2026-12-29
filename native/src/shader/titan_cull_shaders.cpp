@@ -3,6 +3,7 @@
 #include "builtin_shader_common.h"
 #include "compiler/luisa_dsl_compile.h"
 
+LUISA_STRUCT(luciora::shaders::TitanCullUint4, X, Y, Z, W){};
 LUISA_STRUCT(luciora::shaders::TitanClusterCullParams,
              Projection, ViewRotation, PrevProjection, PrevViewRotation,
              FrustumPlanes,
@@ -10,12 +11,16 @@ LUISA_STRUCT(luciora::shaders::TitanClusterCullParams,
              CameraFraction, CutoutCandidateCount,
              PrevCameraOffset, HasPrevHiZ,
              ScreenWidth, ScreenHeight, PrevWidth, PrevHeight,
-             PrevHiZMipCount, Flags, Pad){};
+             PrevHiZMipCount, Flags, GridGroupsX, Pad0,
+             BackfaceEyeOffset, Pad1){};
 LUISA_STRUCT(luciora::shaders::TitanClusterCullP2Params,
              Projection, ViewRotation,
              CameraBlock, SolidCandidateCount,
              CameraFraction, CutoutCandidateCount,
-             ScreenWidth, ScreenHeight, HiZMipCount, Flags){};
+             ScreenWidth, ScreenHeight, HiZMipCount, Flags,
+             GridGroupsX, Pad){};
+LUISA_STRUCT(luciora::shaders::TitanCullScanParams, Count, GridGroupsX, WriteTotalCounts, Pad){};
+LUISA_STRUCT(luciora::shaders::TitanCullScatterParams, TotalItems, SolidCandidateCount, GridGroupsX, Flags){};
 LUISA_STRUCT(luciora::shaders::TitanHiZMip0Params, Width, Height, Pad){};
 LUISA_STRUCT(luciora::shaders::TitanHiZMipParams, SrcWidth, SrcHeight, DstWidth, DstHeight){};
 
@@ -27,6 +32,16 @@ using namespace luisa::compute;  // NOLINT(google-build-using-namespace)
 constexpr float kClusterQuantPad = 1.0f / 1024.0f;
 constexpr float kSubpixelSnapEps = 1.0f / 256.0f;
 constexpr float kHiZDepthBias = 1.0e-5f;
+constexpr float kBackfaceEyeEps = 1.0e-4f;
+
+Var<TitanCullUint4> MakeCullUint4(const UInt& x, const UInt& y, const UInt& z, const UInt& w) {
+    Var<TitanCullUint4> v;
+    v.X = x;
+    v.Y = y;
+    v.Z = z;
+    v.W = w;
+    return v;
+}
 
 // Returns true only when the projected box lies strictly inside the frustum [0,1]^2 UV bounds
 // and its closest Reverse-Z corner is strictly behind all 4 covering texels of the conservative min Hi-Z.
@@ -88,38 +103,69 @@ Bool TestBoxOccludedByHiZ(const Float3& bMin,
     return occluded;
 }
 
-void EmitSurvivingCluster(const UInt& isCutoutU,
-                          const UInt& solidCandidateCount,
-                          const UInt& quadCount,
-                          const Var<TitanClusterInstanceData>& cl,
-                          BufferVar<TitanClusterInstanceData>& outClusters,
-                          BufferVar<uint32_t>& outIndirectWords,
-                          BufferVar<uint32_t>& outCounts) {
-    $uint localSlot = outCounts.atomic(isCutoutU).fetch_add(1u);
-    $uint dstSlot = select(localSlot, solidCandidateCount + localSlot, isCutoutU != 0u);
-    // Preserve original ClusterIdPlusOne (= srcIdx + 1u) so VisBufferResolve indexes CandidateClusters directly.
-    outClusters.write(dstSlot, cl);
-    $uint argBase = dstSlot * 5u;
-    outIndirectWords.write(argBase + 0u, quadCount * 6u);
-    outIndirectWords.write(argBase + 1u, 1u);
-    outIndirectWords.write(argBase + 2u, 0u);
-    outIndirectWords.write(argBase + 3u, 0u);
-    outIndirectWords.write(argBase + 4u, dstSlot);
+void RecordIntraBlockDecisionScan(const UInt& lid,
+                                  const UInt& groupIdx,
+                                  const UInt& itemIdx,
+                                  const UInt& totalItems,
+                                  const UInt& outcome,
+                                  const UInt& quadCount,
+                                  Shared<uint32_t>& sdata,
+                                  BufferVar<uint32_t>& outDecisionBuf,
+                                  BufferVar<TitanCullUint4>& outBlockSums) {
+    // Pack 3 counts in [0..64] into 10-bit lanes (max sum 64 < 1024, zero carry bleed across lanes).
+    $uint contrib = select(0u, 1u, outcome == 1u) |
+                    (select(0u, 1u, outcome == 2u) << 10u) |
+                    (select(0u, 1u, outcome == 3u) << 20u);
+    sdata[lid] = contrib;
+    sync_block();
+    for (uint32_t stride = 1u; stride < 64u; stride <<= 1u) {
+        $uint addend = 0u;
+        $if(lid >= stride) {
+            addend = sdata[lid - stride];
+        };
+        sync_block();
+        sdata[lid] = sdata[lid] + addend;
+        sync_block();
+    }
+    $uint incl = sdata[lid];
+    $uint excl = incl - contrib;
+    $uint localExcl = select(
+        0u,
+        select(excl & 0x3FFu,
+               select((excl >> 10u) & 0x3FFu, (excl >> 20u) & 0x3FFu, outcome == 3u),
+               outcome != 1u),
+        outcome != 0u);
+    $if(itemIdx < totalItems) {
+        $uint packed = (outcome & 3u) | ((quadCount & 0x7Fu) << 2u) | ((localExcl & 0x3Fu) << 9u);
+        outDecisionBuf.write(itemIdx, packed);
+    };
+    $uint numGroups = (totalItems + 63u) >> 6u;
+    $if((lid == 63u) & (groupIdx < numGroups)) {
+        outBlockSums.write(groupIdx, MakeCullUint4(
+                                         incl & 0x3FFu,
+                                         (incl >> 10u) & 0x3FFu,
+                                         (incl >> 20u) & 0x3FFu,
+                                         0u));
+    };
 }
 
 bool CompileTitanClusterCullP1(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
-    Kernel1D kernel = [](const Var<TitanClusterCullParams>& params,
+    Kernel2D kernel = [](const Var<TitanClusterCullParams>& params,
                          BindlessVar heap,
                          BufferVar<TitanClusterInstanceData> candidateClusters,
                          ImageVar<float> prevHiZ,
-                         BufferVar<TitanClusterInstanceData> outClusters,
-                         BufferVar<uint32_t> outIndirectWords,
-                         BufferVar<uint32_t> outCounts,
-                         BufferVar<uint32_t> phase2Queue) {
-        set_block_size(64u);
+                         BufferVar<uint32_t> outDecisionBuf,
+                         BufferVar<TitanCullUint4> outBlockSums) {
+        set_block_size(64u, 1u, 1u);
+        Shared<uint32_t> sdata{64u};
         auto loadMat4 = MakeLoadMat4Callable();
-        $uint srcIdx = dispatch_id().x;
+        $uint lid = thread_id().x;
+        $uint groupIdx = block_id().y * params.GridGroupsX + block_id().x;
+        $uint srcIdx = groupIdx * 64u + lid;
         $uint totalCandidates = params.SolidCandidateCount + params.CutoutCandidateCount;
+        $uint outcome = 0u;
+        $uint quadCount = 0u;
+
         $if(srcIdx < totalCandidates) {
             $bool isCutout = srcIdx >= params.SolidCandidateCount;
             Var<TitanClusterInstanceData> cl = candidateClusters.read(srcIdx);
@@ -131,7 +177,7 @@ bool CompileTitanClusterCullP1(const compiler::LuisaTargetConfig& target, compil
             $uint maxQX = entry.y >> 16u;
             $uint maxQY = entry.z & 0xFFFFu;
             $uint maxQZ = entry.z >> 16u;
-            $uint quadCount = ((entry.w >> 20u) & 0x3Fu) + 1u;
+            quadCount = ((entry.w >> 20u) & 0x3Fu) + 1u;
             $uint bucket = (entry.w >> 26u) & 0x3Fu;
 
             $float3 minLocal = make_float3(cast<float>(minQX), cast<float>(minQY), cast<float>(minQZ)) * (1.f / 2048.f) - 8.f - kClusterQuantPad;
@@ -145,16 +191,20 @@ bool CompileTitanClusterCullP1(const compiler::LuisaTargetConfig& target, compil
 
             $bool culled = false;
 
-            // 1. Exact 6-axis backface culling matching VisibleScene::Mask and FaceBuckets.direction.
+            // 1. Exact 6-axis backface culling around the effective projective optical center.
             $if(((params.Flags & kTitanCullBackface) != 0u) & (bucket < 6u)) {
+                $float3 eye = make_float3(
+                    params.BackfaceEyeOffset[0],
+                    params.BackfaceEyeOffset[1],
+                    params.BackfaceEyeOffset[2]);
                 $bool back = false;
                 switch_(bucket)
-                    .case_(0u, [&] { back = bMin.x > 0.f; })
-                    .case_(1u, [&] { back = bMax.x < 0.f; })
-                    .case_(2u, [&] { back = bMin.y > 0.f; })
-                    .case_(3u, [&] { back = bMax.y < 0.f; })
-                    .case_(4u, [&] { back = bMin.z > 0.f; })
-                    .case_(5u, [&] { back = bMax.z < 0.f; });
+                    .case_(0u, [&] { back = bMin.x > eye.x + kBackfaceEyeEps; })
+                    .case_(1u, [&] { back = bMax.x < eye.x - kBackfaceEyeEps; })
+                    .case_(2u, [&] { back = bMin.y > eye.y + kBackfaceEyeEps; })
+                    .case_(3u, [&] { back = bMax.y < eye.y - kBackfaceEyeEps; })
+                    .case_(4u, [&] { back = bMin.z > eye.z + kBackfaceEyeEps; })
+                    .case_(5u, [&] { back = bMax.z < eye.z - kBackfaceEyeEps; });
                 culled = culled | back;
             };
 
@@ -213,37 +263,38 @@ bool CompileTitanClusterCullP1(const compiler::LuisaTargetConfig& target, compil
                         bMin + prevOff, bMax + prevOff, prevProj, prevViewRot,
                         prevHiZ, params.PrevWidth, params.PrevHeight, params.PrevHiZMipCount);
                 };
-                $if(deferToP2) {
-                    $uint qSlot = outCounts.atomic(2u).fetch_add(1u);
-                    phase2Queue.write(qSlot, srcIdx);
-                }
-                $else {
-                    EmitSurvivingCluster(
-                        select(0u, 1u, isCutout), params.SolidCandidateCount, quadCount, cl,
-                        outClusters, outIndirectWords, outCounts);
-                };
+                outcome = select(select(1u, 2u, isCutout), 3u, deferToP2);
             };
         };
+
+        RecordIntraBlockDecisionScan(
+            lid, groupIdx, srcIdx, totalCandidates, outcome, quadCount,
+            sdata, outDecisionBuf, outBlockSums);
     };
     return compiler::CompileLuisaComputeKernel<TitanClusterCullP1Signature>(target, kernel, out, error);
 }
 
 bool CompileTitanClusterCullP2(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
-    Kernel1D kernel = [](const Var<TitanClusterCullP2Params>& params,
+    Kernel2D kernel = [](const Var<TitanClusterCullP2Params>& params,
                          BindlessVar heap,
                          BufferVar<TitanClusterInstanceData> candidateClusters,
                          ImageVar<float> earlyHiZ,
                          BufferVar<uint32_t> p1Counts,
                          BufferVar<uint32_t> phase2Queue,
-                         BufferVar<TitanClusterInstanceData> phase2OutClusters,
-                         BufferVar<uint32_t> phase2IndirectWords,
-                         BufferVar<uint32_t> phase2Counts) {
-        set_block_size(64u);
+                         BufferVar<uint32_t> outDecisionBuf,
+                         BufferVar<TitanCullUint4> outBlockSums) {
+        set_block_size(64u, 1u, 1u);
+        Shared<uint32_t> sdata{64u};
         auto loadMat4 = MakeLoadMat4Callable();
-        $uint tid = dispatch_id().x;
+        $uint lid = thread_id().x;
+        $uint groupIdx = block_id().y * params.GridGroupsX + block_id().x;
+        $uint tid = groupIdx * 64u + lid;
         $uint deferredCount = p1Counts.read(2u);
         $uint totalCandidates = params.SolidCandidateCount + params.CutoutCandidateCount;
-        $if(tid < deferredCount) {
+        $uint outcome = 0u;
+        $uint quadCount = 0u;
+
+        $if((tid < deferredCount) & (tid < totalCandidates)) {
             $uint srcIdx = phase2Queue.read(tid);
             $if(srcIdx < totalCandidates) {
                 $bool isCutout = srcIdx >= params.SolidCandidateCount;
@@ -256,7 +307,7 @@ bool CompileTitanClusterCullP2(const compiler::LuisaTargetConfig& target, compil
                 $uint maxQX = entry.y >> 16u;
                 $uint maxQY = entry.z & 0xFFFFu;
                 $uint maxQZ = entry.z >> 16u;
-                $uint quadCount = ((entry.w >> 20u) & 0x3Fu) + 1u;
+                quadCount = ((entry.w >> 20u) & 0x3Fu) + 1u;
 
                 $float3 minLocal = make_float3(cast<float>(minQX), cast<float>(minQY), cast<float>(minQZ)) * (1.f / 2048.f) - 8.f - kClusterQuantPad;
                 $float3 maxLocal = make_float3(cast<float>(maxQX), cast<float>(maxQY), cast<float>(maxQZ)) * (1.f / 2048.f) - 8.f + kClusterQuantPad;
@@ -273,14 +324,164 @@ bool CompileTitanClusterCullP2(const compiler::LuisaTargetConfig& target, compil
                     bMin, bMax, proj, viewRot,
                     earlyHiZ, params.ScreenWidth, params.ScreenHeight, params.HiZMipCount);
                 $if(!stillOccluded) {
-                    EmitSurvivingCluster(
-                        select(0u, 1u, isCutout), params.SolidCandidateCount, quadCount, cl,
-                        phase2OutClusters, phase2IndirectWords, phase2Counts);
+                    outcome = select(1u, 2u, isCutout);
+                };
+            };
+        };
+
+        RecordIntraBlockDecisionScan(
+            lid, groupIdx, tid, totalCandidates, outcome, quadCount,
+            sdata, outDecisionBuf, outBlockSums);
+    };
+    return compiler::CompileLuisaComputeKernel<TitanClusterCullP2Signature>(target, kernel, out, error);
+}
+
+bool CompileTitanCullScanBlocks(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
+    Kernel2D kernel = [](const Var<TitanCullScanParams>& params,
+                         BufferVar<TitanCullUint4> inValues,
+                         BufferVar<TitanCullUint4> outExcl,
+                         BufferVar<TitanCullUint4> outSuperSums,
+                         BufferVar<uint32_t> outCounts) {
+        set_block_size(256u, 1u, 1u);
+        Shared<uint32_t> sx{256u};
+        Shared<uint32_t> sy{256u};
+        Shared<uint32_t> sz{256u};
+        $uint lid = thread_id().x;
+        $uint groupIdx = block_id().y * params.GridGroupsX + block_id().x;
+        $uint idx = groupIdx * 256u + lid;
+        $uint vx = 0u;
+        $uint vy = 0u;
+        $uint vz = 0u;
+        $if(idx < params.Count) {
+            Var<TitanCullUint4> v = inValues.read(idx);
+            vx = v.X;
+            vy = v.Y;
+            vz = v.Z;
+        };
+        sx[lid] = vx;
+        sy[lid] = vy;
+        sz[lid] = vz;
+        sync_block();
+        for (uint32_t stride = 1u; stride < 256u; stride <<= 1u) {
+            $uint ax = 0u;
+            $uint ay = 0u;
+            $uint az = 0u;
+            $if(lid >= stride) {
+                ax = sx[lid - stride];
+                ay = sy[lid - stride];
+                az = sz[lid - stride];
+            };
+            sync_block();
+            sx[lid] = sx[lid] + ax;
+            sy[lid] = sy[lid] + ay;
+            sz[lid] = sz[lid] + az;
+            sync_block();
+        }
+        $uint ix = sx[lid];
+        $uint iy = sy[lid];
+        $uint iz = sz[lid];
+        $if(idx < params.Count) {
+            outExcl.write(idx, MakeCullUint4(ix - vx, iy - vy, iz - vz, 0u));
+        };
+        $uint numSuper = (params.Count + 255u) >> 8u;
+        $if((lid == 255u) & (groupIdx < numSuper)) {
+            $if(params.WriteTotalCounts != 0u) {
+                outCounts.write(0u, ix);
+                outCounts.write(1u, iy);
+                outCounts.write(2u, iz);
+                outCounts.write(3u, 0u);
+            }
+            $else {
+                outSuperSums.write(groupIdx, MakeCullUint4(ix, iy, iz, 0u));
+            };
+        };
+    };
+    return compiler::CompileLuisaComputeKernel<TitanCullScanBlocksSignature>(target, kernel, out, error);
+}
+
+bool CompileTitanCullScanAdd(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
+    Kernel2D kernel = [](const Var<TitanCullScanParams>& params,
+                         BufferVar<TitanCullUint4> parentExcl,
+                         BufferVar<TitanCullUint4> childExcl) {
+        set_block_size(256u, 1u, 1u);
+        $uint lid = thread_id().x;
+        $uint groupIdx = block_id().y * params.GridGroupsX + block_id().x;
+        $uint idx = groupIdx * 256u + lid;
+        $if(idx < params.Count) {
+            Var<TitanCullUint4> p = parentExcl.read(idx >> 8u);
+            Var<TitanCullUint4> c = childExcl.read(idx);
+            childExcl.write(idx, MakeCullUint4(c.X + p.X, c.Y + p.Y, c.Z + p.Z, 0u));
+        };
+    };
+    return compiler::CompileLuisaComputeKernel<TitanCullScanAddSignature>(target, kernel, out, error);
+}
+
+bool CompileTitanClusterCullScatter(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
+    Kernel2D kernel = [](const Var<TitanCullScatterParams>& params,
+                         BufferVar<TitanClusterInstanceData> candidateClusters,
+                         BufferVar<uint32_t> decisionBuf,
+                         BufferVar<TitanCullUint4> blockExcl,
+                         BufferVar<uint32_t> inCounts,
+                         BufferVar<uint32_t> inPhase2Queue,
+                         BufferVar<TitanClusterInstanceData> outClusters,
+                         BufferVar<uint32_t> outIndirectWords,
+                         BufferVar<uint32_t> outPhase2Queue) {
+        set_block_size(64u, 1u, 1u);
+        $uint lid = thread_id().x;
+        $uint groupIdx = block_id().y * params.GridGroupsX + block_id().x;
+        $uint tid = groupIdx * 64u + lid;
+        $if(tid < params.TotalItems) {
+            $uint decision = decisionBuf.read(tid);
+            $uint outcome = decision & 3u;
+            $if(outcome != 0u) {
+                $uint quadCount = (decision >> 2u) & 0x7Fu;
+                $uint localExcl = (decision >> 9u) & 0x3Fu;
+                Var<TitanCullUint4> blkBase = blockExcl.read(groupIdx);
+                $uint srcIdx = tid;
+                $if((params.Flags & kTitanCullScatterIsPhase2) != 0u) {
+                    srcIdx = inPhase2Queue.read(tid);
+                };
+                $if(outcome == 3u) {
+                    $uint qSlot = blkBase.Z + localExcl;
+                    outPhase2Queue.write(qSlot, srcIdx);
+                }
+                $else {
+                    $bool isCutout = outcome == 2u;
+                    $uint localSlot = select(blkBase.X, blkBase.Y, isCutout) + localExcl;
+                    $uint dstSlot = select(localSlot, params.SolidCandidateCount + localSlot, isCutout);
+                    Var<TitanClusterInstanceData> cl = candidateClusters.read(srcIdx);
+                    // Preserve original ClusterIdPlusOne (= srcIdx + 1u) in monotonic candidate order.
+                    outClusters.write(dstSlot, cl);
+                    $uint argBase = dstSlot * 5u;
+                    outIndirectWords.write(argBase + 0u, quadCount * 6u);
+                    outIndirectWords.write(argBase + 1u, 1u);
+                    outIndirectWords.write(argBase + 2u, 0u);
+                    outIndirectWords.write(argBase + 3u, 0u);
+                    outIndirectWords.write(argBase + 4u, dstSlot);
+                };
+            };
+
+            // Zero unused tail indirect slots on GPU when DrawIndexedIndirectCount is unavailable.
+            $if((params.Flags & kTitanCullScatterZeroTailIndirect) != 0u) {
+                $bool isTail = false;
+                $if(tid < params.SolidCandidateCount) {
+                    isTail = tid >= inCounts.read(0u);
+                }
+                $else {
+                    isTail = (tid - params.SolidCandidateCount) >= inCounts.read(1u);
+                };
+                $if(isTail) {
+                    $uint zeroBase = tid * 5u;
+                    outIndirectWords.write(zeroBase + 0u, 0u);
+                    outIndirectWords.write(zeroBase + 1u, 0u);
+                    outIndirectWords.write(zeroBase + 2u, 0u);
+                    outIndirectWords.write(zeroBase + 3u, 0u);
+                    outIndirectWords.write(zeroBase + 4u, 0u);
                 };
             };
         };
     };
-    return compiler::CompileLuisaComputeKernel<TitanClusterCullP2Signature>(target, kernel, out, error);
+    return compiler::CompileLuisaComputeKernel<TitanClusterCullScatterSignature>(target, kernel, out, error);
 }
 
 bool CompileTitanHiZMip0(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
@@ -339,6 +540,32 @@ bool CompileTitanHiZMip(const compiler::LuisaTargetConfig& target, compiler::Lui
     return compiler::CompileLuisaComputeKernel<TitanHiZMipSignature>(target, kernel, out, error);
 }
 
+bool CompileTitanVisBufferMergeP2(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
+    Kernel2D kernel = [](const Var<TitanHiZMip0Params>& params,
+                         ImageVar<uint32_t> visP1,
+                         ImageVar<uint32_t> visP2,
+                         ImageVar<float> earlyHiZMip0,
+                         ImageVar<float> mainDepth,
+                         ImageVar<uint32_t> outVisBuffer) {
+        set_block_size(8u, 8u, 1u);
+        $uint2 px = dispatch_id().xy();
+        $if((px.x < params.Width) & (px.y < params.Height)) {
+            $uint v1 = visP1.read(px).x;
+            $uint v2 = visP2.read(px).x;
+            $uint resolved = v1;
+            $if(v2 != 0u) {
+                $float d1 = earlyHiZMip0.read(px).x;
+                $float dFinal = mainDepth.read(px).x;
+                // Preserve exact original single-phase GreaterEqual draw order across P1 and P2:
+                // P2 wins iff it strictly beat P1's depth, or tied P1's depth with a later original ClusterIdPlusOne.
+                resolved = select(v1, v2, (dFinal > d1) | (v2 > v1));
+            };
+            outVisBuffer.write(px, make_uint4(resolved, 0u, 0u, 0u));
+        };
+    };
+    return compiler::CompileLuisaComputeKernel<TitanVisBufferMergeP2Signature>(target, kernel, out, error);
+}
+
 }  // namespace
 
 compiler::LuisaComputeShaderDesc<TitanClusterCullP1Signature> TitanClusterCullP1ShaderDesc() noexcept {
@@ -349,12 +576,28 @@ compiler::LuisaComputeShaderDesc<TitanClusterCullP2Signature> TitanClusterCullP2
     return {"luciora:titan/cluster_cull_p2", &CompileTitanClusterCullP2};
 }
 
+compiler::LuisaComputeShaderDesc<TitanCullScanBlocksSignature> TitanCullScanBlocksShaderDesc() noexcept {
+    return {"luciora:titan/cull_scan_blocks", &CompileTitanCullScanBlocks};
+}
+
+compiler::LuisaComputeShaderDesc<TitanCullScanAddSignature> TitanCullScanAddShaderDesc() noexcept {
+    return {"luciora:titan/cull_scan_add", &CompileTitanCullScanAdd};
+}
+
+compiler::LuisaComputeShaderDesc<TitanClusterCullScatterSignature> TitanClusterCullScatterShaderDesc() noexcept {
+    return {"luciora:titan/cluster_cull_scatter", &CompileTitanClusterCullScatter};
+}
+
 compiler::LuisaComputeShaderDesc<TitanHiZMip0Signature> TitanHiZMip0ShaderDesc() noexcept {
     return {"luciora:titan/hiz_mip0", &CompileTitanHiZMip0};
 }
 
 compiler::LuisaComputeShaderDesc<TitanHiZMipSignature> TitanHiZMipShaderDesc() noexcept {
     return {"luciora:titan/hiz_mip", &CompileTitanHiZMip};
+}
+
+compiler::LuisaComputeShaderDesc<TitanVisBufferMergeP2Signature> TitanVisBufferMergeP2ShaderDesc() noexcept {
+    return {"luciora:titan/vis_buffer_merge_p2", &CompileTitanVisBufferMergeP2};
 }
 
 }  // namespace luciora::shaders
