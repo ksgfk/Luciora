@@ -481,7 +481,8 @@ bool TitanHeightmap::Build(
         const auto dirtyBitsetBuf = graph.Graph.CreateDynamicBuffer(
             {.MaxSize = dirtyBits.size_bytes(),
              .Usage = radray::gpu::BufferUse::Resource,
-             .Alignment = sizeof(uint32_t)},
+             .Alignment = sizeof(uint32_t),
+             .Residency = ResolveDynamicBufferResidency()},
             radray::RDGUploadSource::BorrowedBytes(std::as_bytes(dirtyBits)));
 
         shaders::TitanHmapParams params{};

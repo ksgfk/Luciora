@@ -12,6 +12,7 @@
 #include <radray/types.h>
 #include "abi/exception.h"
 #include "graph/frame_upload.h"
+#include "platform/capture_probe.h"
 
 namespace luciora {
 uint64_t ModularFramePipeline::QueueEndNs() const noexcept { return _queueEndNs; }
@@ -145,6 +146,12 @@ void ModularFramePipeline::ExtractFrameData(radray::FrameSlot&) noexcept {
 }
 
 void ModularFramePipeline::SetupGraph(radray::RDGBuilder& graph, radray::FrameSlot& slot) noexcept {
+    bool transitioned = false;
+    const auto disableReason = platform::RefreshCaptureProbeIfEnabled(&transitioned);
+    if (transitioned) {
+        RADRAY_INFO_LOG("GPU upload heap disabled at runtime ({}); falling back to HostUpload/HostOnly",
+                        platform::GpuUploadDisableReasonName(disableReason));
+    }
     auto& resources = _slots[slot.GetIndex()];
     resources.Timestamps.Reset(graph);
     FrameTextureImports imports{graph, slot, _luisa->Caps()};

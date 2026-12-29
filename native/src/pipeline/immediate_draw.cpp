@@ -5,8 +5,9 @@
 #include <cstring>
 #include <iterator>
 
-#include "pipeline/raster_records.h"
 #include "geometry/static_geometry_registry.h"
+#include "graph/frame_upload.h"
+#include "pipeline/raster_records.h"
 
 namespace luciora {
 ImmediateDraw::Binding ImmediateDraw::ReadBinding(const radray::byte* base, size_t index) noexcept {
@@ -266,7 +267,7 @@ void ImmediateDraw::Import(radray::RDGBuilder& graph, FrameTextureImports& impor
     if (_kind == 4) {
         const uint64_t bytes = uint64_t(_count - 2) * 3 * sizeof(uint32_t);
         _fan = graph.CreateDynamicBuffer(
-            {.MaxSize = bytes, .Usage = radray::gpu::BufferUse::Index},
+            {.MaxSize = bytes, .Usage = radray::gpu::BufferUse::Index, .Residency = ResolveDynamicBufferResidency()},
             radray::RDGUploadSource::Generated(
                 bytes,
                 _count,

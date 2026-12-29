@@ -4,15 +4,53 @@
 #include <climits>
 #include <cstring>
 
+#include <radray/logger.h>
 #include <radray/profiler.h>
 
+#include "platform/capture_probe.h"
+
 namespace luciora {
+namespace {
+constexpr uint64_t kMaxPooledBuffer = 16u << 20;
+constexpr uint64_t kPoolBudget = 64u << 20;
+constexpr uint64_t kIdleSubmissions = 120;
+
+uint64_t PoolKey(uint32_t usage, uint64_t size) {
+    return (uint64_t(usage & ~(LUCIORA_GPU_BUFFER_COPY_DST | LUCIORA_GPU_BUFFER_MAP_WRITE)) << 32) | size;
+}
+
+bool IsHostUploadEntry(const luciora_gpu_buffer& entry) noexcept {
+    if (!entry.Gpu) return false;
+    const auto* nativeBuf = entry.Gpu->GetBuffer();
+    return entry.Gpu->GetDesc().Memory == radray::GpuBufferMemory::HostUpload &&
+           nativeBuf != nullptr &&
+           nativeBuf->GetDesc().Memory == radray::gpu::MemoryType::HostUpload;
+}
+
+bool RefreshAndCheckGpuUploadDisabled() noexcept {
+    bool transitioned = false;
+    const auto reason = platform::RefreshCaptureProbeIfEnabled(&transitioned);
+    if (transitioned) {
+        RADRAY_INFO_LOG("GPU upload heap disabled at runtime ({}); falling back to HostUpload/HostOnly",
+                        platform::GpuUploadDisableReasonName(reason));
+    }
+    return reason != platform::GpuUploadDisableReason::None;
+}
+}  // namespace
+
 bool BufferPool::Valid(const luciora_gpu_buffer_desc& desc, uint64_t maxSize) {
     const uint32_t uses = desc.usage & ~LUCIORA_GPU_BUFFER_CLIENT_STORAGE;
     return desc.struct_size == sizeof(desc) && uses && !(uses & ~2047u) && desc.size &&
            (!(uses & LUCIORA_GPU_BUFFER_FENCE_ROTATED) || ((uses & LUCIORA_GPU_BUFFER_MAP_WRITE) && !(uses & LUCIORA_GPU_BUFFER_COPY_DST))) &&
            desc.size <= maxSize && desc.size <= PTRDIFF_MAX &&
            (!(uses & LUCIORA_GPU_BUFFER_MAP_READ) || !(uses & ~(LUCIORA_GPU_BUFFER_MAP_READ | LUCIORA_GPU_BUFFER_COPY_DST)));
+}
+
+radray::GpuBufferMemory BufferPool::SelectFenceRotatedMemory(radray::gpu::BufferUses gpuUses) noexcept {
+    if (gpuUses == radray::gpu::BufferUse::CopySource || platform::IsGpuUploadHeapDisabled()) {
+        return radray::GpuBufferMemory::HostUpload;
+    }
+    return radray::GpuBufferMemory::DeviceUploadWithFallback;
 }
 
 radray::unique_ptr<luciora_gpu_buffer> BufferPool::Allocate(radray::gpu::Device& gpu, uint32_t uses, uint64_t size) {
@@ -32,9 +70,10 @@ radray::unique_ptr<luciora_gpu_buffer> BufferPool::Allocate(radray::gpu::Device&
     if (uses & LUCIORA_GPU_BUFFER_FENCE_ROTATED) {
         // A map-only allocation still needs a valid upload-buffer binding.
         if (!gpuUses) gpuUses = radray::gpu::BufferUse::CopySource;
-        const auto memory = gpuUses == radray::gpu::BufferUse::CopySource
-                                ? radray::GpuBufferMemory::HostUpload
-                                : radray::GpuBufferMemory::DeviceUploadWithFallback;
+        if (gpuUses != radray::gpu::BufferUse::CopySource) {
+            (void)RefreshAndCheckGpuUploadDisabled();
+        }
+        const auto memory = SelectFenceRotatedMemory(gpuUses);
         entry->Gpu = radray::GpuBuffer::Create(gpu, {size, gpuUses, memory}).Release();
         if (!entry->Gpu) return {};
         entry->Mapped = entry->Gpu->GetMappedData().Get();
@@ -46,17 +85,12 @@ radray::unique_ptr<luciora_gpu_buffer> BufferPool::Allocate(radray::gpu::Device&
     return entry;
 }
 
-namespace {
-constexpr uint64_t kMaxPooledBuffer = 16u << 20;
-constexpr uint64_t kPoolBudget = 64u << 20;
-constexpr uint64_t kIdleSubmissions = 120;
-
-uint64_t PoolKey(uint32_t usage, uint64_t size) {
-    return (uint64_t(usage & ~(LUCIORA_GPU_BUFFER_COPY_DST | LUCIORA_GPU_BUFFER_MAP_WRITE)) << 32) | size;
-}
-}  // namespace
-
 bool BufferPool::Prewarm(radray::gpu::Device& gpu) {
+    const auto disableReason = platform::RefreshCaptureProbe();
+    if (disableReason != platform::GpuUploadDisableReason::None) {
+        RADRAY_INFO_LOG("GPU upload heap disabled ({}); falling back to HostUpload/HostOnly",
+                        platform::GpuUploadDisableReasonName(disableReason));
+    }
     constexpr uint64_t kPrewarmSize = 512u << 10;
     for (uint32_t binding : {LUCIORA_GPU_BUFFER_UNIFORM, LUCIORA_GPU_BUFFER_COPY_SRC}) {
         const uint32_t usage = LUCIORA_GPU_BUFFER_FENCE_ROTATED | LUCIORA_GPU_BUFFER_MAP_WRITE | binding;
@@ -85,10 +119,19 @@ radray::unique_ptr<luciora_gpu_buffer> BufferPool::Take(uint32_t uses, uint64_t 
 #endif
         return {};
     }
+    const bool disableGpuUpload =
+        (uses & LUCIORA_GPU_BUFFER_FENCE_ROTATED) != 0u && RefreshAndCheckGpuUploadDisabled();
     auto& bucket = found->second;
     for (size_t i = bucket.size(); i > 0; --i) {
         auto& retired = bucket[i - 1];
         if (retired.Sequence > completed || retired.Entry->Gpu->UseCount() != 1) continue;
+        if (disableGpuUpload && !IsHostUploadEntry(*retired.Entry)) {
+            // Fence completed and no GPU owner remains; evict incompatible DeviceUpload entry.
+            _poolBytes -= retired.Entry->Size;
+            if (i != bucket.size()) retired = std::move(bucket.back());
+            bucket.pop_back();
+            continue;
+        }
         auto entry = std::move(retired.Entry);
         if (i != bucket.size()) retired = std::move(bucket.back());
         bucket.pop_back();
@@ -101,6 +144,7 @@ radray::unique_ptr<luciora_gpu_buffer> BufferPool::Take(uint32_t uses, uint64_t 
 #endif
         return entry;
     }
+    if (bucket.empty()) _pool.erase(found);
 #ifdef RADRAY_ENABLE_PROFILER
     static uint64_t unavailable = 0;
     RADRAY_PROFILE_PLOT("Luciora.BufferPool.TakeUnavailable", double(++unavailable));
@@ -130,6 +174,11 @@ void BufferPool::Retire(radray::unique_ptr<luciora_gpu_buffer> entry, uint64_t s
 #endif
         return;
     }
+    if ((entry->Usage & LUCIORA_GPU_BUFFER_FENCE_ROTATED) != 0u &&
+        platform::IsGpuUploadHeapDisabled() &&
+        !IsHostUploadEntry(*entry)) {
+        return;
+    }
     radray::vector<radray::byte>().swap(entry->ShadowHost);
     entry->Mapped = entry->Gpu->GetMappedData().Get();
     const auto key = PoolKey(entry->Usage, entry->Size);
@@ -143,6 +192,7 @@ void BufferPool::Retire(radray::unique_ptr<luciora_gpu_buffer> entry, uint64_t s
 }
 
 void BufferPool::Advance(uint64_t submitted) {
+    (void)RefreshAndCheckGpuUploadDisabled();
     if (submitted < _nextExpiry) {
 #ifdef RADRAY_ENABLE_PROFILER
         uint64_t entries = 0;

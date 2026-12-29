@@ -1,9 +1,18 @@
 #include "luisa_rhi.h"
 
+#include <luciora/platform.h>
+
+#include "abi/device_info.h"
 #include "compiler/luisa_compiler.h"
 #include "compiler/luisa_dsl_compile.h"
 #include "compiler/spirv_dxil_translator.h"
 #include "compiler/spirv_reflection.h"
+#include "graph/buffer_pool.h"
+#include "graph/frame_upload.h"
+#include "pipeline/luisa_pass.h"
+#include "platform/capture_probe.h"
+#include "program/luisa_program.h"
+#include "session/renderer.h"
 #include "shader/builtin_output_shaders.h"
 #include "shader/builtin_terrain_shaders.h"
 #include "shader/titan_ao_shaders.h"
@@ -14,7 +23,21 @@
 #include "shader/titan_post_shaders.h"
 #include "shader/titan_shadow_shaders.h"
 
+#include <radray/logger.h>
+#include <radray/runtime/frame_scheduler.h>
+#include <radray/runtime/gpu_device.h>
+#include <radray/runtime/gpu_env.h>
+#include <radray/runtime/gpu_resource.h>
+#include <radray/runtime/rdg.h>
+#include <radray/runtime/render_graph_pipeline.h>
+
 #include <luisa/dsl/sugar.h>
+
+#if defined(LUCIORA_PLATFORM_WINDOWS)
+#include <radray/win32_headers.h>
+#else
+#include <cstdlib>
+#endif
 
 #include <array>
 #include <chrono>
@@ -25,8 +48,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace luciora::test {
@@ -1512,10 +1537,1073 @@ bool TestWaveStreamCompactionAndSharedFallback() {
     return true;
 }
 
+class ScopedDisableGpuUploadEnv final {
+public:
+    ScopedDisableGpuUploadEnv() {
+#if defined(LUCIORA_PLATFORM_WINDOWS)
+        const DWORD needed = ::GetEnvironmentVariableW(L"LUCIORA_DISABLE_GPU_UPLOAD", nullptr, 0u);
+        if (needed > 0u) {
+            _hadOriginal = true;
+            _original.resize(needed);
+            const DWORD copied = ::GetEnvironmentVariableW(
+                L"LUCIORA_DISABLE_GPU_UPLOAD",
+                _original.data(),
+                static_cast<DWORD>(_original.size()));
+            _original.resize(copied);
+        } else if (::GetLastError() != ERROR_ENVVAR_NOT_FOUND) {
+            _hadOriginal = true;
+            _original.clear();
+        }
+#else
+        const char* prev = std::getenv("LUCIORA_DISABLE_GPU_UPLOAD");  // NOLINT(concurrency-mt-unsafe)
+        if (prev != nullptr) {
+            _hadOriginal = true;
+            _original = prev;
+        }
+#endif
+    }
+
+    ~ScopedDisableGpuUploadEnv() {
+#if defined(LUCIORA_PLATFORM_WINDOWS)
+        if (_hadOriginal) {
+            ::SetEnvironmentVariableW(L"LUCIORA_DISABLE_GPU_UPLOAD", _original.c_str());
+        } else {
+            ::SetEnvironmentVariableW(L"LUCIORA_DISABLE_GPU_UPLOAD", nullptr);
+        }
+#else
+        if (_hadOriginal) {
+            ::setenv("LUCIORA_DISABLE_GPU_UPLOAD", _original.c_str(), 1);  // NOLINT(concurrency-mt-unsafe)
+        } else {
+            ::unsetenv("LUCIORA_DISABLE_GPU_UPLOAD");  // NOLINT(concurrency-mt-unsafe)
+        }
+#endif
+        (void)luciora::platform::RefreshCaptureProbe();
+    }
+
+    ScopedDisableGpuUploadEnv(const ScopedDisableGpuUploadEnv&) = delete;
+    ScopedDisableGpuUploadEnv& operator=(const ScopedDisableGpuUploadEnv&) = delete;
+
+    void SetWithoutRefresh(std::string_view value) const {
+#if defined(LUCIORA_PLATFORM_WINDOWS)
+        std::wstring wide(value.begin(), value.end());
+        ::SetEnvironmentVariableW(L"LUCIORA_DISABLE_GPU_UPLOAD", wide.c_str());
+#else
+        std::string owned{value};
+        ::setenv("LUCIORA_DISABLE_GPU_UPLOAD", owned.c_str(), 1);  // NOLINT(concurrency-mt-unsafe)
+#endif
+    }
+
+    void UnsetWithoutRefresh() const {
+#if defined(LUCIORA_PLATFORM_WINDOWS)
+        ::SetEnvironmentVariableW(L"LUCIORA_DISABLE_GPU_UPLOAD", nullptr);
+#else
+        ::unsetenv("LUCIORA_DISABLE_GPU_UPLOAD");  // NOLINT(concurrency-mt-unsafe)
+#endif
+    }
+
+    void Set(std::string_view value) const {
+        SetWithoutRefresh(value);
+        (void)luciora::platform::RefreshCaptureProbe();
+    }
+
+    void Unset() const {
+        UnsetWithoutRefresh();
+        (void)luciora::platform::RefreshCaptureProbe();
+    }
+
+private:
+    bool _hadOriginal{false};
+#if defined(LUCIORA_PLATFORM_WINDOWS)
+    std::wstring _original;
+#else
+    std::string _original;
+#endif
+};
+
+bool TestCaptureProbeEnvAndPolicySelection() {
+    using luciora::BufferPool;
+    using luciora::ResolveDynamicBufferResidency;
+    using luciora::StreamResidency;
+    using luciora::platform::CachedGpuUploadDisableReason;
+    using luciora::platform::GpuUploadDisableReason;
+    using luciora::platform::GpuUploadDisableReasonName;
+    using luciora::platform::IsGpuUploadDisabledByEnv;
+    using luciora::platform::IsGpuUploadHeapDisabled;
+    using luciora::platform::ProbeGpuUploadDisableReason;
+    using luciora::platform::ProbeGraphicsCaptureLayer;
+    using luciora::platform::RefreshCaptureProbe;
+    using luciora::platform::RefreshCaptureProbeIfEnabled;
+    using radray::DynamicBufferResidency;
+    using radray::GpuBufferMemory;
+    using radray::gpu::BufferUse;
+
+    if (!Require(!GpuUploadDisableReasonName(GpuUploadDisableReason::None).empty() &&
+                     GpuUploadDisableReasonName(GpuUploadDisableReason::EnvOverride) == "LUCIORA_DISABLE_GPU_UPLOAD" &&
+                     GpuUploadDisableReasonName(GpuUploadDisableReason::NsightInterception) == "Nvda.Graphics.Interception.dll" &&
+                     GpuUploadDisableReasonName(GpuUploadDisableReason::RenderDoc) == "renderdoc.dll" &&
+                     GpuUploadDisableReasonName(GpuUploadDisableReason::WinPixGpuCapturer) == "WinPixGpuCapturer.dll",
+                 "capture probe reason diagnostic names")) {
+        return false;
+    }
+
+    ScopedDisableGpuUploadEnv envGuard;
+
+    // 1. Validate env parser independently of any loaded capture DLL.
+    envGuard.Unset();
+    if (!Require(!IsGpuUploadDisabledByEnv(), "unset LUCIORA_DISABLE_GPU_UPLOAD is false")) return false;
+
+    const std::string longPaddedZero = std::string(80u, ' ') + "0" + std::string(8u, '\t');
+    const std::string longPaddedOne = std::string(80u, ' ') + "1" + std::string(8u, ' ');
+    for (std::string_view falsy : {
+             std::string_view{""},
+             std::string_view{"   \t\r\n "},
+             std::string_view{"0"},
+             std::string_view{"false"},
+             std::string_view{"FALSE"},
+             std::string_view{"False"},
+             std::string_view{"no"},
+             std::string_view{"NO"},
+             std::string_view{"off"},
+             std::string_view{"OFF"},
+             std::string_view{"2"},
+             std::string_view{"flase"},
+             std::string_view{"10"},
+             std::string_view{longPaddedZero},
+         }) {
+        envGuard.Set(falsy);
+        if (!Require(!IsGpuUploadDisabledByEnv(), "falsy LUCIORA_DISABLE_GPU_UPLOAD token")) {
+            std::cerr << "  token='" << falsy << "'\n";
+            return false;
+        }
+    }
+
+    for (std::string_view truthy : {
+             std::string_view{"1"},
+             std::string_view{"true"},
+             std::string_view{"TRUE"},
+             std::string_view{"True"},
+             std::string_view{"yes"},
+             std::string_view{"YES"},
+             std::string_view{"on"},
+             std::string_view{"ON"},
+             std::string_view{"  1  "},
+             std::string_view{"\tTrUe\r\n"},
+             std::string_view{" Yes "},
+             std::string_view{longPaddedOne},
+         }) {
+        envGuard.Set(truthy);
+        if (!Require(IsGpuUploadDisabledByEnv(), "truthy LUCIORA_DISABLE_GPU_UPLOAD token")) {
+            std::cerr << "  token='" << truthy << "'\n";
+            return false;
+        }
+    }
+
+    constexpr size_t kStreamLimit = 64u << 10;
+    const auto liveCapture = ProbeGraphicsCaptureLayer();
+    if (liveCapture == GpuUploadDisableReason::None) {
+        // 2. Normal path (env unset and "0"): DeviceUploadWithFallback + PreferDevice active.
+        for (const bool setZero : {false, true}) {
+            if (setZero) {
+                envGuard.Set("0");
+            } else {
+                envGuard.Unset();
+            }
+            if (!Require(ProbeGpuUploadDisableReason() == GpuUploadDisableReason::None &&
+                             RefreshCaptureProbe() == GpuUploadDisableReason::None &&
+                             !IsGpuUploadHeapDisabled(),
+                         "normal path reports GPU upload enabled")) {
+                return false;
+            }
+            if (!Require(BufferPool::SelectFenceRotatedMemory(BufferUse::CopySource) == GpuBufferMemory::HostUpload &&
+                             BufferPool::SelectFenceRotatedMemory(BufferUse::CBuffer) == GpuBufferMemory::DeviceUploadWithFallback &&
+                             BufferPool::SelectFenceRotatedMemory(BufferUse::Vertex) == GpuBufferMemory::DeviceUploadWithFallback &&
+                             BufferPool::SelectFenceRotatedMemory(BufferUse::Index) == GpuBufferMemory::DeviceUploadWithFallback &&
+                             BufferPool::SelectFenceRotatedMemory(BufferUse::Indirect | BufferUse::CopySource) == GpuBufferMemory::DeviceUploadWithFallback,
+                         "normal path BufferPool::SelectFenceRotatedMemory")) {
+                return false;
+            }
+            if (!Require(StreamResidency(0u) == DynamicBufferResidency::PreferDevice &&
+                             StreamResidency(kStreamLimit) == DynamicBufferResidency::PreferDevice &&
+                             StreamResidency(kStreamLimit + 1u) == DynamicBufferResidency::HostOnly &&
+                             ResolveDynamicBufferResidency(DynamicBufferResidency::PreferDevice) == DynamicBufferResidency::PreferDevice &&
+                             ResolveDynamicBufferResidency(DynamicBufferResidency::HostOnly) == DynamicBufferResidency::HostOnly,
+                         "normal path StreamResidency and ResolveDynamicBufferResidency")) {
+                return false;
+            }
+        }
+
+        // 3. Env override path ("1" and "true"): automatic fallback to HostUpload + HostOnly everywhere.
+        for (std::string_view token : {std::string_view{"1"}, std::string_view{"true"}}) {
+            envGuard.Set(token);
+            if (!Require(ProbeGpuUploadDisableReason() == GpuUploadDisableReason::EnvOverride &&
+                             RefreshCaptureProbe() == GpuUploadDisableReason::EnvOverride &&
+                             IsGpuUploadHeapDisabled(),
+                         "env override reports GPU upload disabled")) {
+                return false;
+            }
+            if (!Require(BufferPool::SelectFenceRotatedMemory(BufferUse::CopySource) == GpuBufferMemory::HostUpload &&
+                             BufferPool::SelectFenceRotatedMemory(BufferUse::CBuffer) == GpuBufferMemory::HostUpload &&
+                             BufferPool::SelectFenceRotatedMemory(BufferUse::Vertex) == GpuBufferMemory::HostUpload &&
+                             BufferPool::SelectFenceRotatedMemory(BufferUse::Index) == GpuBufferMemory::HostUpload &&
+                             BufferPool::SelectFenceRotatedMemory(BufferUse::Indirect | BufferUse::CopySource) == GpuBufferMemory::HostUpload,
+                         "fallback path BufferPool::SelectFenceRotatedMemory forces HostUpload")) {
+                return false;
+            }
+            if (!Require(StreamResidency(0u) == DynamicBufferResidency::HostOnly &&
+                             StreamResidency(1024u) == DynamicBufferResidency::HostOnly &&
+                             StreamResidency(kStreamLimit) == DynamicBufferResidency::HostOnly &&
+                             StreamResidency(kStreamLimit + 1u) == DynamicBufferResidency::HostOnly &&
+                             ResolveDynamicBufferResidency(DynamicBufferResidency::PreferDevice) == DynamicBufferResidency::HostOnly &&
+                             ResolveDynamicBufferResidency(DynamicBufferResidency::HostOnly) == DynamicBufferResidency::HostOnly,
+                         "fallback path StreamResidency and ResolveDynamicBufferResidency force HostOnly")) {
+                return false;
+            }
+        }
+
+        // 4. RefreshCaptureProbeIfEnabled: refreshes None -> disabled once, remains sticky once disabled.
+        envGuard.Unset();
+        bool transitioned = true;
+        if (!Require(RefreshCaptureProbeIfEnabled(&transitioned) == GpuUploadDisableReason::None && !transitioned,
+                     "RefreshCaptureProbeIfEnabled stays None when enabled")) {
+            return false;
+        }
+        envGuard.SetWithoutRefresh("1");
+        if (!Require(CachedGpuUploadDisableReason() == GpuUploadDisableReason::None,
+                     "cached policy stays stale None before runtime boundary refresh")) {
+            return false;
+        }
+        if (!Require(RefreshCaptureProbeIfEnabled(&transitioned) == GpuUploadDisableReason::EnvOverride &&
+                         transitioned && IsGpuUploadHeapDisabled(),
+                     "RefreshCaptureProbeIfEnabled transitions None -> EnvOverride")) {
+            return false;
+        }
+        if (!Require(RefreshCaptureProbeIfEnabled(&transitioned) == GpuUploadDisableReason::EnvOverride && !transitioned,
+                     "RefreshCaptureProbeIfEnabled does not re-trigger transition once disabled")) {
+            return false;
+        }
+        envGuard.UnsetWithoutRefresh();
+        if (!Require(RefreshCaptureProbeIfEnabled(&transitioned) == GpuUploadDisableReason::EnvOverride && !transitioned,
+                     "RefreshCaptureProbeIfEnabled keeps cached disabled state without repeating OS queries")) {
+            return false;
+        }
+        if (!Require(RefreshCaptureProbe() == GpuUploadDisableReason::None && !IsGpuUploadHeapDisabled(),
+                     "explicit RefreshCaptureProbe resets disabled state when env unset")) {
+            return false;
+        }
+    } else {
+        // Running inside an actual capture layer: capture DLL must keep GPU upload disabled even if env="0".
+        envGuard.Set("0");
+        if (!Require(ProbeGpuUploadDisableReason() == liveCapture &&
+                         IsGpuUploadHeapDisabled() &&
+                         BufferPool::SelectFenceRotatedMemory(BufferUse::CBuffer) == GpuBufferMemory::HostUpload &&
+                         StreamResidency(1024u) == DynamicBufferResidency::HostOnly &&
+                         ResolveDynamicBufferResidency(DynamicBufferResidency::PreferDevice) == DynamicBufferResidency::HostOnly,
+                     "capture DLL forces HostUpload/HostOnly even with LUCIORA_DISABLE_GPU_UPLOAD=0")) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+#if defined(LUCIORA_PLATFORM_WINDOWS)
+struct D3D12ValidationAudit {
+    std::mutex Mutex;
+    uint32_t Errors{0u};
+    uint32_t Criticals{0u};
+    uint32_t UnexpectedWarnings{0u};
+    std::string FirstIssue;
+
+    static void Callback(radray::LogLevel level, std::string_view message, void* userData) {
+        auto* self = static_cast<D3D12ValidationAudit*>(userData);
+        if (self == nullptr) return;
+        std::lock_guard lock(self->Mutex);
+        if (level == radray::LogLevel::Critical) {
+            ++self->Criticals;
+            if (self->FirstIssue.empty()) self->FirstIssue = std::string{message};
+        } else if (level == radray::LogLevel::Err) {
+            ++self->Errors;
+            if (self->FirstIssue.empty()) self->FirstIssue = std::string{message};
+        } else if (level == radray::LogLevel::Warn) {
+            const bool isGraphicsValidation =
+                message.find("d3d12") != std::string_view::npos ||
+                message.find("dxgi") != std::string_view::npos;
+            const bool isBenignWarning =
+                message.find("id:971") != std::string_view::npos ||
+                message.find("id:821") != std::string_view::npos;
+            if (isGraphicsValidation && !isBenignWarning) {
+                ++self->UnexpectedWarnings;
+                if (self->FirstIssue.empty()) self->FirstIssue = std::string{message};
+            }
+        }
+    }
+};
+
+class ScopedLogAudit final {
+public:
+    explicit ScopedLogAudit(D3D12ValidationAudit& audit) noexcept {
+        radray::SetLogCallback(&D3D12ValidationAudit::Callback, &audit);
+    }
+    ~ScopedLogAudit() {
+        radray::FlushLog();
+        radray::ClearLogCallback();
+    }
+    ScopedLogAudit(const ScopedLogAudit&) = delete;
+    ScopedLogAudit& operator=(const ScopedLogAudit&) = delete;
+};
+
+using CaptureProbeComputeSig = comp::LuisaComputeSignature<
+    ComputeParams,
+    comp::LuisaBufferTag<uint32_t>,
+    comp::LuisaRWBufferTag<uint32_t>>;
+
+class CaptureProbeFramePipeline final : public radray::RenderGraphFramePipeline {
+public:
+    struct FrameState {
+        ComputeParams Params{16u, 1u, 0x5A3C19E7u, 0x11u};
+        std::array<uint32_t, 16u> CbPattern{};
+        std::array<uint32_t, 16u> ComputeSrcPattern{};
+        std::array<uint32_t, 16u> StreamPattern{};
+        std::array<uint32_t, 16u> IndirectPattern{};
+        luciora::LuisaComputeProgram<CaptureProbeComputeSig> ComputeProgram{};
+        radray::gpu::Buffer* ComputeDstBuffer{};
+        radray::gpu::Buffer* ComputeReadback{};
+        radray::gpu::Buffer* StreamReadback{};
+        radray::gpu::Buffer* IndirectReadback{};
+        radray::gpu::BufferMemoryProperties CbMem{};
+        radray::gpu::BufferMemoryProperties ComputeSrcMem{};
+        radray::gpu::BufferMemoryProperties StreamMem{};
+        radray::gpu::BufferMemoryProperties IndirectMem{};
+        radray::gpu::MemoryType CbMemType{radray::gpu::MemoryType::DeviceLocal};
+        radray::gpu::MemoryType ComputeSrcMemType{radray::gpu::MemoryType::DeviceLocal};
+        radray::gpu::MemoryType StreamMemType{radray::gpu::MemoryType::DeviceLocal};
+        radray::gpu::MemoryType IndirectMemType{radray::gpu::MemoryType::DeviceLocal};
+        bool ComputePrepared{false};
+        bool ComputeDispatched{false};
+        bool CopyPrepared{false};
+    };
+
+    explicit CaptureProbeFramePipeline(radray::DeviceContext& device)
+        : radray::RenderGraphFramePipeline(device, 1u, 1u << 20) {}
+
+    FrameState* Active{};
+
+    void Wait(radray::FrameSlot& slot) noexcept override { slot.WaitCompletion(); }
+    void ExtractFrameData(radray::FrameSlot&) noexcept override {}
+
+    void SetupGraph(radray::RDGBuilder& graph, radray::FrameSlot&) noexcept override try {
+        (void)luciora::platform::RefreshCaptureProbeIfEnabled();
+        auto& st = *Active;
+        st.ComputePrepared = false;
+        st.ComputeDispatched = false;
+        st.CopyPrepared = false;
+
+        const auto cbHandle = luciora::FrameConstantBuffer(
+            graph,
+            std::as_bytes(std::span<const uint32_t>{st.CbPattern}));
+        const auto computeSrcHandle = graph.CreateDynamicBuffer(
+            {.MaxSize = st.ComputeSrcPattern.size() * sizeof(uint32_t),
+             .Usage = radray::gpu::BufferUse::Resource,
+             .Residency = luciora::ResolveDynamicBufferResidency()},
+            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(std::span<const uint32_t>{st.ComputeSrcPattern})));
+        const auto streamHandle = graph.CreateDynamicBuffer(
+            {.MaxSize = st.StreamPattern.size() * sizeof(uint32_t),
+             .Usage = radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::CopySource,
+             .Residency = luciora::StreamResidency(st.StreamPattern.size() * sizeof(uint32_t))},
+            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(std::span<const uint32_t>{st.StreamPattern})));
+        const auto indirectHandle = graph.CreateDynamicBuffer(
+            {.MaxSize = st.IndirectPattern.size() * sizeof(uint32_t),
+             .Usage = radray::gpu::BufferUse::Indirect | radray::gpu::BufferUse::CopySource,
+             .Residency = luciora::ResolveDynamicBufferResidency()},
+            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(std::span<const uint32_t>{st.IndirectPattern})));
+
+        const auto computeDstHandle = graph.ImportBuffer(
+            st.ComputeDstBuffer,
+            radray::gpu::BufferSyncState::Undefined(),
+            radray::gpu::BufferSyncState::CopySource());
+        const auto dstCompute = graph.ImportBuffer(
+            st.ComputeReadback,
+            radray::gpu::BufferSyncState::Undefined(),
+            radray::gpu::BufferSyncState::HostRead());
+        const auto dstStream = graph.ImportBuffer(
+            st.StreamReadback,
+            radray::gpu::BufferSyncState::Undefined(),
+            radray::gpu::BufferSyncState::HostRead());
+        const auto dstIndirect = graph.ImportBuffer(
+            st.IndirectReadback,
+            radray::gpu::BufferSyncState::Undefined(),
+            radray::gpu::BufferSyncState::HostRead());
+
+        auto* pso = st.ComputeProgram.Compute();
+        if (pso == nullptr) return;
+        auto boundArgs = luciora::BindLuisaArgs(
+            st.ComputeProgram,
+            st.Params,
+            luciora::LuisaBufferInput{computeSrcHandle},
+            luciora::LuisaBufferInput{computeDstHandle});
+        const auto globals = luciora::AllocateLuisaGlobalBuffer(graph, *st.ComputeProgram.Object(), 1u);
+
+        struct ComputeVerifyPass {
+            luciora::LuisaBoundArgs Args;
+            luciora::LuisaGlobalAllocation Globals;
+            radray::RDGBufferHandle Cb;
+            radray::RDGBufferHandle Src;
+            radray::gpu::ComputePipelineState* Pso;
+            luciora::LuisaPreparedBinding Prepared{};
+            FrameState* State;
+        };
+        graph.AddComputePass(
+                 "CaptureProbe.ComputeVerify",
+                 ComputeVerifyPass{std::move(boundArgs), globals, cbHandle, computeSrcHandle, pso, {}, &st},
+                 +[](radray::RDGComputePassBuilder& builder, ComputeVerifyPass& data) {
+                     luciora::DeclareLuisaComputeResources(builder, data.Args, data.Globals);
+                     builder.ReadBuffer(
+                         data.Cb,
+                         radray::gpu::BufferSyncState::CBuffer(radray::gpu::PipelineStage::ComputeShader));
+                 },
+                 +[](const ComputeVerifyPass& data, radray::RDGComputePassContext& ctx) noexcept {
+                     auto& encoder = ctx.GetEncoder();
+                     encoder.BindComputePipelineState(data.Pso);
+                     if (!luciora::BindPreparedLuisa(encoder, data.Prepared)) return false;
+                     encoder.Dispatch(1u, 1u, 1u);
+                     if (!encoder.IsValid()) return false;
+                     data.State->ComputeDispatched = true;
+                     return true;
+                 },
+                 +[](ComputeVerifyPass& data, radray::RDGPrepareContext& ctx) noexcept {
+                     if (!luciora::PrepareLuisaBinding(
+                             ctx, data.Args, data.Globals, 0u, data.Prepared, {16u, 1u, 1u, 0u})) {
+                         return false;
+                     }
+                     const auto cbSlice = ctx.ResolveBuffer(data.Cb);
+                     const auto srcSlice = ctx.ResolveBuffer(data.Src);
+                     if (!cbSlice.Buffer || !srcSlice.Buffer) return false;
+                     data.State->CbMem = cbSlice.Buffer.Get()->GetMemoryProperties();
+                     data.State->CbMemType = cbSlice.Buffer.Get()->GetDesc().Memory;
+                     data.State->ComputeSrcMem = srcSlice.Buffer.Get()->GetMemoryProperties();
+                     data.State->ComputeSrcMemType = srcSlice.Buffer.Get()->GetDesc().Memory;
+                     data.State->ComputePrepared = true;
+                     return true;
+                 })
+            .NeverCull();
+
+        struct CopyDynamic {
+            radray::RDGBufferHandle ComputeSrc;
+            radray::RDGBufferHandle StreamSrc;
+            radray::RDGBufferHandle IndirectSrc;
+            radray::RDGBufferHandle ComputeDst;
+            radray::RDGBufferHandle StreamDst;
+            radray::RDGBufferHandle IndirectDst;
+            FrameState* State;
+        };
+        graph.AddCopyPass(
+                 "CaptureProbe.CopyDynamicToReadback",
+                 CopyDynamic{computeDstHandle, streamHandle, indirectHandle, dstCompute, dstStream, dstIndirect, &st},
+                 +[](const CopyDynamic& op, radray::RDGCopyPassContext& ctx) noexcept {
+                     const auto cSrc = ctx.ResolveBuffer(op.ComputeSrc);
+                     const auto sSrc = ctx.ResolveBuffer(op.StreamSrc);
+                     const auto iSrc = ctx.ResolveBuffer(op.IndirectSrc);
+                     const auto cDst = ctx.ResolveBuffer(op.ComputeDst);
+                     const auto sDst = ctx.ResolveBuffer(op.StreamDst);
+                     const auto iDst = ctx.ResolveBuffer(op.IndirectDst);
+                     auto& cmd = ctx.GetCommandBuffer();
+                     cmd.CopyBufferToBuffer(cDst.Buffer.Get(), cDst.Offset, cSrc.Buffer.Get(), cSrc.Offset, cSrc.Size);
+                     cmd.CopyBufferToBuffer(sDst.Buffer.Get(), sDst.Offset, sSrc.Buffer.Get(), sSrc.Offset, sSrc.Size);
+                     cmd.CopyBufferToBuffer(iDst.Buffer.Get(), iDst.Offset, iSrc.Buffer.Get(), iSrc.Offset, iSrc.Size);
+                     return cmd.IsValid();
+                 },
+                 +[](CopyDynamic& op, radray::RDGPrepareContext& ctx) noexcept {
+                     const auto sSrc = ctx.ResolveBuffer(op.StreamSrc);
+                     const auto iSrc = ctx.ResolveBuffer(op.IndirectSrc);
+                     if (!sSrc.Buffer || !iSrc.Buffer) return false;
+                     op.State->StreamMem = sSrc.Buffer.Get()->GetMemoryProperties();
+                     op.State->IndirectMem = iSrc.Buffer.Get()->GetMemoryProperties();
+                     op.State->StreamMemType = sSrc.Buffer.Get()->GetDesc().Memory;
+                     op.State->IndirectMemType = iSrc.Buffer.Get()->GetDesc().Memory;
+                     op.State->CopyPrepared = true;
+                     return true;
+                 })
+            .ReadBuffer(computeDstHandle)
+            .ReadBuffer(streamHandle)
+            .ReadBuffer(indirectHandle)
+            .WriteBuffer(dstCompute)
+            .WriteBuffer(dstStream)
+            .WriteBuffer(dstIndirect);
+        graph.MarkOutput(dstCompute);
+        graph.MarkOutput(dstStream);
+        graph.MarkOutput(dstIndirect);
+    } catch (...) {
+        if (Active != nullptr) {
+            Active->ComputePrepared = false;
+            Active->ComputeDispatched = false;
+            Active->CopyPrepared = false;
+        }
+    }
+
+    bool SubmitFrame(radray::FrameSlot& slot, radray::RDGSubmitPlan& plan) noexcept override {
+        const auto signal = slot.ReserveCompletionSignal();
+        if (!signal) return false;
+        plan.AddSignalFence(signal->Target, signal->Value);
+        return plan.Submit(slot.GetQueue());
+    }
+};
+
+bool ValidateUploadResidency(
+    const char* label,
+    radray::gpu::MemoryType memType,
+    const radray::gpu::BufferMemoryProperties& props,
+    bool expectDisabled,
+    bool discreteGpu,
+    bool hwDeviceUpload,
+    bool& observedDeviceUpload) {
+    if (!Require(props.IsHostVisible, label)) return false;
+    if (expectDisabled) {
+        if (!Require(memType == radray::gpu::MemoryType::HostUpload, label)) return false;
+        if (discreteGpu && !Require(!props.IsDeviceLocal, label)) return false;
+        return true;
+    }
+    const bool validType =
+        memType == radray::gpu::MemoryType::HostUpload ||
+        (hwDeviceUpload && memType == radray::gpu::MemoryType::DeviceUpload);
+    if (!Require(validType, label)) return false;
+    if (memType == radray::gpu::MemoryType::DeviceUpload) {
+        observedDeviceUpload = true;
+        if (discreteGpu && !Require(props.IsDeviceLocal, label)) return false;
+    } else if (discreteGpu) {
+        if (!Require(!props.IsDeviceLocal, label)) return false;
+    }
+    return true;
+}
+
+bool TestGpuUploadFallbackLiveD3D12Validation() {
+    using luciora::BufferPool;
+    using luciora::platform::CachedGpuUploadDisableReason;
+    using luciora::platform::GpuUploadDisableReason;
+    using luciora::platform::IsGpuUploadHeapDisabled;
+    using luciora::platform::ProbeGraphicsCaptureLayer;
+    using luciora::platform::RefreshCaptureProbe;
+    using radray::GpuBufferMemory;
+
+    ScopedDisableGpuUploadEnv envGuard;
+    D3D12ValidationAudit audit{};
+    bool gbvEnabled = true;
+    bool observedDiscrete = false;
+    bool observedHwDeviceUpload = false;
+    bool observedDeviceUploadPool = false;
+    bool observedDeviceUploadDynamic = false;
+    uint32_t computeDispatches = 0u;
+
+    {
+        ScopedLogAudit logScope{audit};
+        auto env = radray::Environment::Create(
+                       radray::gpu::GpuBackend::D3D12,
+                       true,
+                       "LucioraCaptureProbeD3D12GBV",
+                       true)
+                       .Release();
+        if (!env) {
+            // Fall back to standard D3D12 debug layer if GBV is unavailable on the host OS SDK.
+            gbvEnabled = false;
+            {
+                std::lock_guard lock(audit.Mutex);
+                audit.Errors = 0u;
+                audit.Criticals = 0u;
+                audit.UnexpectedWarnings = 0u;
+                audit.FirstIssue.clear();
+            }
+            env = radray::Environment::Create(
+                      radray::gpu::GpuBackend::D3D12,
+                      true,
+                      "LucioraCaptureProbeD3D12Debug",
+                      false)
+                      .Release();
+        }
+        if (!Require(env != nullptr, "create D3D12 validation environment")) return false;
+
+        auto deviceCtx = radray::DeviceContext::Create(*env, radray::gpu::NativeSurfaceHandle{}).Release();
+        if (!Require(deviceCtx != nullptr, "create D3D12 device context")) return false;
+        auto& device = deviceCtx->GetDevice();
+        const auto caps = luciora::QueryDeviceCaps(device);
+
+        // Compile a real descriptor-backed DXIL compute kernel to exercise GBV shader descriptor access.
+        auto luisaRuntime = luciora::LuisaShaderRuntime::Create(*deviceCtx, caps, "");
+        if (!Require(luisaRuntime != nullptr, "create LuisaShaderRuntime for GBV compute dispatch")) return false;
+
+        lc::Kernel1D probeKernel = [](lc::Var<ComputeParams> params,
+                                      lc::BufferVar<uint32_t> srcBuf,
+                                      lc::BufferVar<uint32_t> dstBuf) {
+            lc::set_block_size(32u, 1u, 1u);
+            const auto idx = lc::dispatch_id().x;
+            lc::if_(idx < params.Width, [&] {
+                dstBuf.write(idx, (srcBuf.read(idx) ^ params.Mode) + params.Bias);
+            });
+        };
+        comp::LuisaCompiledArtifact computeArtifact{};
+        std::string compileErr;
+        if (!Require(comp::CompileLuisaComputeKernel<CaptureProbeComputeSig>(
+                         luisaRuntime->TargetConfig(), probeKernel, computeArtifact, compileErr),
+                     "compile DXIL compute kernel for GBV validation")) {
+            std::cerr << "  compile error: " << compileErr << '\n';
+            return false;
+        }
+        auto computeObj = luciora::LuisaProgramObject::Create(
+            *luisaRuntime, "test.capture_probe.compute", std::move(computeArtifact));
+        if (!Require(computeObj != nullptr && computeObj->Compute() != nullptr,
+                     "create D3D12 ComputePipelineState for GBV validation")) {
+            return false;
+        }
+        const luciora::LuisaComputeProgram<CaptureProbeComputeSig> computeProgram{computeObj.get()};
+
+        // Reference HostUpload buffer distinguishes discrete GPUs from UMA where HostUpload is DeviceLocal.
+        auto refHost = radray::GpuBuffer::Create(
+                           device,
+                           {.Size = 4096u, .Usage = radray::gpu::BufferUse::CopySource, .Memory = GpuBufferMemory::HostUpload})
+                           .Release();
+        if (!Require(refHost != nullptr, "create reference HostUpload buffer")) return false;
+        const bool discreteGpu = !refHost->GetMemoryProperties().IsDeviceLocal;
+        const bool hwDeviceUpload = device.GetCapabilities().Memory.HostVisibleDeviceLocalBytes != 0u;
+
+        constexpr uint64_t kRbBytes = 16u * sizeof(uint32_t);
+        auto executeFrame = [&](radray::FrameScheduler& scheduler,
+                                CaptureProbeFramePipeline::FrameState& st,
+                                radray::gpu::Buffer& computeRb,
+                                radray::gpu::Buffer& streamRb,
+                                radray::gpu::Buffer& indirectRb,
+                                uint32_t frameIdx,
+                                bool expectDisabled,
+                                const char* label) -> bool {
+            st.Params = {16u, 1u, 0x5A3C0000u | (frameIdx << 8u), 0x17u + frameIdx};
+            for (uint32_t i = 0u; i < 16u; ++i) {
+                st.CbPattern[i] = 0xA5000000u | (frameIdx << 8u) | i;
+                st.ComputeSrcPattern[i] = 0x3C910000u | (frameIdx << 8u) | i;
+                st.StreamPattern[i] = 0x13570000u | (frameIdx << 8u) | i;
+                st.IndirectPattern[i] = 0x24680000u | (frameIdx << 8u) | i;
+            }
+            scheduler.BeginFrame();
+            const auto run = scheduler.RunFrame();
+            scheduler.WaitIdle();
+            if (!Require(run != radray::FrameRunResult::DeviceLost &&
+                             st.ComputePrepared && st.ComputeDispatched && st.CopyPrepared,
+                         "RDG frame with compute dispatch and dynamic buffers executes without device loss")) {
+                std::cerr << "  mode=" << label << " frame=" << frameIdx << '\n';
+                return false;
+            }
+            ++computeDispatches;
+
+            if (!ValidateUploadResidency("FrameConstantBuffer dynamic residency",
+                                         st.CbMemType, st.CbMem, expectDisabled, discreteGpu, hwDeviceUpload,
+                                         observedDeviceUploadDynamic) ||
+                !ValidateUploadResidency("ComputeSrc dynamic residency",
+                                         st.ComputeSrcMemType, st.ComputeSrcMem, expectDisabled, discreteGpu, hwDeviceUpload,
+                                         observedDeviceUploadDynamic) ||
+                !ValidateUploadResidency("StreamResidency dynamic residency",
+                                         st.StreamMemType, st.StreamMem, expectDisabled, discreteGpu, hwDeviceUpload,
+                                         observedDeviceUploadDynamic) ||
+                !ValidateUploadResidency("Indirect dynamic residency",
+                                         st.IndirectMemType, st.IndirectMem, expectDisabled, discreteGpu, hwDeviceUpload,
+                                         observedDeviceUploadDynamic)) {
+                std::cerr << "  mode=" << label << " frame=" << frameIdx << '\n';
+                return false;
+            }
+
+            const auto* cMapped = static_cast<const uint32_t*>(computeRb.GetMappedData().Get());
+            const auto* sMapped = static_cast<const uint32_t*>(streamRb.GetMappedData().Get());
+            const auto* iMapped = static_cast<const uint32_t*>(indirectRb.GetMappedData().Get());
+            if (!Require(cMapped != nullptr && sMapped != nullptr && iMapped != nullptr &&
+                             std::memcmp(sMapped, st.StreamPattern.data(), kRbBytes) == 0 &&
+                             std::memcmp(iMapped, st.IndirectPattern.data(), kRbBytes) == 0,
+                         "GPU readback matches dynamic buffer upload payloads")) {
+                return false;
+            }
+            for (uint32_t i = 0u; i < 16u; ++i) {
+                const uint32_t expected = (st.ComputeSrcPattern[i] ^ st.Params.Mode) + st.Params.Bias;
+                if (!Require(cMapped[i] == expected, "GBV compute shader readback matches expected output")) {
+                    std::cerr << "  mode=" << label << " frame=" << frameIdx << " idx=" << i
+                              << " got=" << cMapped[i] << " expected=" << expected << '\n';
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        auto runMode = [&](bool forceDisable, const char* label) -> bool {
+            if (forceDisable) {
+                envGuard.Set("1");
+            } else {
+                envGuard.Unset();
+            }
+            const bool expectDisabled = forceDisable || (ProbeGraphicsCaptureLayer() != GpuUploadDisableReason::None);
+
+            BufferPool pool;
+            if (!Require(pool.Prewarm(device), "BufferPool::Prewarm succeeds under D3D12 validation")) return false;
+
+            const auto uniformBuf = BufferPool::Allocate(
+                device,
+                LUCIORA_GPU_BUFFER_FENCE_ROTATED | LUCIORA_GPU_BUFFER_MAP_WRITE | LUCIORA_GPU_BUFFER_UNIFORM,
+                4096u);
+            const auto vertexBuf = BufferPool::Allocate(
+                device,
+                LUCIORA_GPU_BUFFER_FENCE_ROTATED | LUCIORA_GPU_BUFFER_MAP_WRITE | LUCIORA_GPU_BUFFER_VERTEX,
+                4096u);
+            const auto copyBuf = BufferPool::Allocate(
+                device,
+                LUCIORA_GPU_BUFFER_FENCE_ROTATED | LUCIORA_GPU_BUFFER_MAP_WRITE | LUCIORA_GPU_BUFFER_COPY_SRC,
+                4096u);
+            if (!Require(uniformBuf && uniformBuf->Gpu && uniformBuf->Mapped &&
+                             vertexBuf && vertexBuf->Gpu && vertexBuf->Mapped &&
+                             copyBuf && copyBuf->Gpu && copyBuf->Mapped,
+                         "BufferPool::Allocate produces mapped GPU buffers")) {
+                return false;
+            }
+
+            const auto expectedMem = expectDisabled ? GpuBufferMemory::HostUpload : GpuBufferMemory::DeviceUploadWithFallback;
+            if (!Require(uniformBuf->Gpu->GetDesc().Memory == expectedMem &&
+                             vertexBuf->Gpu->GetDesc().Memory == expectedMem &&
+                             copyBuf->Gpu->GetDesc().Memory == GpuBufferMemory::HostUpload &&
+                             copyBuf->Gpu->GetBuffer()->GetDesc().Memory == radray::gpu::MemoryType::HostUpload,
+                         "BufferPool::Allocate selects expected GpuBufferMemory policy")) {
+                std::cerr << "  mode=" << label << '\n';
+                return false;
+            }
+
+            bool unusedCopyDeviceUpload = false;
+            if (!ValidateUploadResidency("BufferPool uniform residency",
+                                         uniformBuf->Gpu->GetBuffer()->GetDesc().Memory,
+                                         uniformBuf->Gpu->GetMemoryProperties(),
+                                         expectDisabled, discreteGpu, hwDeviceUpload, observedDeviceUploadPool) ||
+                !ValidateUploadResidency("BufferPool vertex residency",
+                                         vertexBuf->Gpu->GetBuffer()->GetDesc().Memory,
+                                         vertexBuf->Gpu->GetMemoryProperties(),
+                                         expectDisabled, discreteGpu, hwDeviceUpload, observedDeviceUploadPool) ||
+                !ValidateUploadResidency("BufferPool CopySource staging residency",
+                                         copyBuf->Gpu->GetBuffer()->GetDesc().Memory,
+                                         copyBuf->Gpu->GetMemoryProperties(),
+                                         true, discreteGpu, hwDeviceUpload, unusedCopyDeviceUpload)) {
+                std::cerr << "  mode=" << label << '\n';
+                return false;
+            }
+
+            auto pipe = radray::make_unique<CaptureProbeFramePipeline>(*deviceCtx);
+            auto* pipePtr = pipe.get();
+            auto scheduler = radray::FrameScheduler::Create(*deviceCtx, std::move(pipe), 1u).Release();
+            if (!Require(scheduler != nullptr, "create FrameScheduler for capture probe test")) return false;
+
+            auto computeDst = device
+                                  .CreateBuffer({.Size = kRbBytes,
+                                                 .Memory = radray::gpu::MemoryType::DeviceLocal,
+                                                 .Usage = radray::gpu::BufferUse::UnorderedAccess | radray::gpu::BufferUse::CopySource})
+                                  .Release();
+            auto computeRb = device
+                                 .CreateBuffer({.Size = kRbBytes,
+                                                .Memory = radray::gpu::MemoryType::HostReadBack,
+                                                .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                                 .Release();
+            auto streamRb = device
+                                .CreateBuffer({.Size = kRbBytes,
+                                               .Memory = radray::gpu::MemoryType::HostReadBack,
+                                               .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                                .Release();
+            auto indirectRb = device
+                                  .CreateBuffer({.Size = kRbBytes,
+                                                 .Memory = radray::gpu::MemoryType::HostReadBack,
+                                                 .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                                  .Release();
+            if (!Require(computeDst != nullptr && computeRb != nullptr &&
+                             streamRb != nullptr && indirectRb != nullptr,
+                         "create compute output and readback buffers")) {
+                return false;
+            }
+
+            CaptureProbeFramePipeline::FrameState st{};
+            st.ComputeProgram = computeProgram;
+            st.ComputeDstBuffer = computeDst.get();
+            st.ComputeReadback = computeRb.get();
+            st.StreamReadback = streamRb.get();
+            st.IndirectReadback = indirectRb.get();
+            pipePtr->Active = &st;
+
+            for (uint32_t frameIdx = 0u; frameIdx < 2u; ++frameIdx) {
+                if (!executeFrame(*scheduler, st, *computeRb, *streamRb, *indirectRb, frameIdx, expectDisabled, label)) {
+                    pipePtr->Active = nullptr;
+                    return false;
+                }
+            }
+
+            pipePtr->Active = nullptr;
+            scheduler->WaitIdle();
+            return true;
+        };
+
+        auto runRuntimeTransition = [&]() -> bool {
+            if (ProbeGraphicsCaptureLayer() != GpuUploadDisableReason::None) {
+                return true;
+            }
+
+            // 1. Single Renderer + ModularFramePipeline + BufferPool lifetime: enabled -> disabled without manual refresh.
+            envGuard.Unset();
+            radray::unique_ptr<luciora::Renderer> renderer;
+            if (!Require(luciora::Renderer::Create(*deviceCtx, caps, "", 0u, renderer) && renderer != nullptr,
+                         "Renderer::Create succeeds for enabled->disabled transition test")) {
+                return false;
+            }
+            luciora_gpu_extraction_profile profile{};
+            if (!Require(renderer->LockWorldRenderer("luciora:vanilla", profile),
+                         "Renderer::LockWorldRenderer(luciora:vanilla) succeeds")) {
+                return false;
+            }
+            if (!Require(!IsGpuUploadHeapDisabled(), "Renderer starts with GPU upload enabled")) return false;
+
+            auto uploadTarget = radray::GpuBuffer::Create(
+                                    device,
+                                    {.Size = 64u,
+                                     .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::Resource,
+                                     .Memory = GpuBufferMemory::DeviceLocal})
+                                    .Release();
+            if (!Require(uploadTarget != nullptr, "create upload target buffer for Renderer transition test")) return false;
+
+            const auto submitUploadFrame = [&](uint64_t seq) -> bool {
+                luciora::BatchEnvelope envelope{};
+                envelope.Batch.struct_size = sizeof(envelope.Batch);
+                envelope.Sequence = seq;
+                radray::vector<radray::byte> payload(64u, radray::byte{static_cast<uint8_t>(seq & 0xFFu)});
+                envelope.Resources.BufferUploads.push_back({uploadTarget, std::move(payload), 0u});
+                luciora::FrameExecution execution{};
+                const bool ok = renderer->SubmitFrame(
+                    nullptr, envelope, execution, [] { return true; }, [] {});
+                renderer->Finish();
+                return ok;
+            };
+
+            if (!Require(submitUploadFrame(1u) && !IsGpuUploadHeapDisabled(),
+                         "Renderer frame 1 runs with GPU upload enabled")) {
+                return false;
+            }
+
+            constexpr uint32_t kUniformUsage =
+                LUCIORA_GPU_BUFFER_FENCE_ROTATED | LUCIORA_GPU_BUFFER_MAP_WRITE | LUCIORA_GPU_BUFFER_UNIFORM;
+            constexpr uint32_t kVertexUsage =
+                LUCIORA_GPU_BUFFER_FENCE_ROTATED | LUCIORA_GPU_BUFFER_MAP_WRITE | LUCIORA_GPU_BUFFER_VERTEX;
+            constexpr uint32_t kCopyUsage =
+                LUCIORA_GPU_BUFFER_FENCE_ROTATED | LUCIORA_GPU_BUFFER_MAP_WRITE | LUCIORA_GPU_BUFFER_COPY_SRC;
+
+            // Populate renderer's BufferPool with enabled-mode DeviceUploadWithFallback entries covering
+            // completed, future-fence, in-flight refcounted, and live-across-transition cases.
+            auto completedUniform = BufferPool::Allocate(device, kUniformUsage, 4096u);
+            auto futureUniform = BufferPool::Allocate(device, kUniformUsage, 4096u);
+            auto inFlightVertex = BufferPool::Allocate(device, kVertexUsage, 4096u);
+            auto liveDeviceUniform = BufferPool::Allocate(device, kUniformUsage, 4096u);
+            if (!Require(completedUniform && futureUniform && inFlightVertex && liveDeviceUniform &&
+                             completedUniform->Gpu->GetDesc().Memory == GpuBufferMemory::DeviceUploadWithFallback &&
+                             futureUniform->Gpu->GetDesc().Memory == GpuBufferMemory::DeviceUploadWithFallback &&
+                             inFlightVertex->Gpu->GetDesc().Memory == GpuBufferMemory::DeviceUploadWithFallback &&
+                             liveDeviceUniform->Gpu->GetDesc().Memory == GpuBufferMemory::DeviceUploadWithFallback,
+                         "allocate enabled-mode BufferPool entries before transition")) {
+                return false;
+            }
+            auto inFlightOwner = inFlightVertex->Gpu;
+            renderer->Buffers().Retire(std::move(completedUniform), 1u);
+            renderer->Buffers().Retire(std::move(futureUniform), 5u);
+            renderer->Buffers().Retire(std::move(inFlightVertex), 2u);
+
+            // Simulate late-loaded capture layer / runtime disable without manually refreshing the cache.
+            envGuard.SetWithoutRefresh("1");
+            if (!Require(CachedGpuUploadDisableReason() == GpuUploadDisableReason::None,
+                         "cache remains None prior to Renderer frame 2 boundary")) {
+                return false;
+            }
+            if (!Require(submitUploadFrame(2u) &&
+                             CachedGpuUploadDisableReason() == GpuUploadDisableReason::EnvOverride &&
+                             IsGpuUploadHeapDisabled(),
+                         "Renderer frame 2 ModularFramePipeline::SetupGraph detects runtime disable")) {
+                return false;
+            }
+
+            // Prewarmed 512 KiB UNIFORM DeviceUpload entry must not be reused; prewarmed COPY_SRC HostUpload remains reusable.
+            if (!Require(renderer->Buffers().Take(kUniformUsage, 512u << 10, 3u) == nullptr,
+                         "BufferPool::Take refuses and evicts prewarmed DeviceUpload uniform entry after disable")) {
+                return false;
+            }
+            auto prewarmedCopy = renderer->Buffers().Take(kCopyUsage, 512u << 10, 3u);
+            if (!Require(prewarmedCopy != nullptr &&
+                             prewarmedCopy->Gpu->GetDesc().Memory == GpuBufferMemory::HostUpload &&
+                             prewarmedCopy->Gpu->GetBuffer()->GetDesc().Memory == radray::gpu::MemoryType::HostUpload,
+                         "BufferPool::Take keeps reusing HostUpload CopySource entry after disable")) {
+                return false;
+            }
+
+            // Completed DeviceUpload entry (seq 1 <= 3) is evicted; future-fence (seq 5 > 3) and refcounted (UseCount 2) stay alive.
+            if (!Require(renderer->Buffers().Take(kUniformUsage, 4096u, 3u) == nullptr,
+                         "BufferPool::Take rejects DeviceUpload 4 KiB uniform entries at completed=3")) {
+                return false;
+            }
+            if (!Require(renderer->Buffers().Take(kVertexUsage, 4096u, 3u) == nullptr &&
+                             inFlightOwner->UseCount() == 2,
+                         "BufferPool::Take preserves in-flight refcounted pooled entry without premature drop")) {
+                return false;
+            }
+            inFlightOwner.Reset();
+            if (!Require(renderer->Buffers().Take(kUniformUsage, 4096u, 5u) == nullptr &&
+                             renderer->Buffers().Take(kVertexUsage, 4096u, 5u) == nullptr,
+                         "BufferPool::Take evicts remaining DeviceUpload entries once fence completes and UseCount==1")) {
+                return false;
+            }
+
+            // Retiring a previously-live DeviceUpload entry while disabled must not re-pool it.
+            renderer->Buffers().Retire(std::move(liveDeviceUniform), 6u);
+            if (!Require(renderer->Buffers().Take(kUniformUsage, 4096u, 6u) == nullptr,
+                         "BufferPool::Retire does not re-pool DeviceUpload entry while disabled")) {
+                return false;
+            }
+
+            // Fresh allocation after transition lands in HostUpload and pools/reuses cleanly.
+            auto freshHost = BufferPool::Allocate(device, kUniformUsage, 4096u);
+            if (!Require(freshHost != nullptr &&
+                             freshHost->Gpu->GetDesc().Memory == GpuBufferMemory::HostUpload &&
+                             freshHost->Gpu->GetBuffer()->GetDesc().Memory == radray::gpu::MemoryType::HostUpload,
+                         "BufferPool::Allocate produces HostUpload after transition")) {
+                return false;
+            }
+            auto* expectedRawBuf = freshHost->Gpu->GetBuffer();
+            renderer->Buffers().Retire(std::move(freshHost), 7u);
+            auto reusedHost = renderer->Buffers().Take(kUniformUsage, 4096u, 7u);
+            if (!Require(reusedHost != nullptr && reusedHost->Gpu->GetBuffer() == expectedRawBuf,
+                         "BufferPool reuses HostUpload entry cleanly while disabled")) {
+                return false;
+            }
+            renderer->Finish();
+            renderer.reset();
+
+            // 2. Direct BufferPool::Take, BufferPool::Allocate, and BufferPool::Advance stale-None refresh checks.
+            envGuard.Unset();
+            BufferPool directPool;
+            if (!Require(directPool.Prewarm(device) && !IsGpuUploadHeapDisabled(),
+                         "direct BufferPool::Prewarm starts enabled")) {
+                return false;
+            }
+            envGuard.SetWithoutRefresh("1");
+            if (!Require(directPool.Take(kUniformUsage, 512u << 10, 0u) == nullptr && IsGpuUploadHeapDisabled(),
+                         "BufferPool::Take independently refreshes stale None cache and refuses DeviceUpload entry")) {
+                return false;
+            }
+
+            envGuard.Unset();
+            envGuard.SetWithoutRefresh("1");
+            auto directAlloc = BufferPool::Allocate(device, kUniformUsage, 4096u);
+            if (!Require(directAlloc != nullptr && IsGpuUploadHeapDisabled() &&
+                             directAlloc->Gpu->GetDesc().Memory == GpuBufferMemory::HostUpload &&
+                             directAlloc->Gpu->GetBuffer()->GetDesc().Memory == radray::gpu::MemoryType::HostUpload,
+                         "BufferPool::Allocate independently refreshes stale None cache and allocates HostUpload")) {
+                return false;
+            }
+
+            envGuard.Unset();
+            envGuard.SetWithoutRefresh("1");
+            directPool.Advance(1u);
+            if (!Require(IsGpuUploadHeapDisabled(),
+                         "BufferPool::Advance independently refreshes stale None cache")) {
+                return false;
+            }
+
+            // 3. Single FrameScheduler / DynamicBufferArena lifetime: enabled frame 0 -> disabled frame 1 under GBV.
+            envGuard.Unset();
+            auto pipe = radray::make_unique<CaptureProbeFramePipeline>(*deviceCtx);
+            auto* pipePtr = pipe.get();
+            auto scheduler = radray::FrameScheduler::Create(*deviceCtx, std::move(pipe), 1u).Release();
+            if (!Require(scheduler != nullptr, "create FrameScheduler for runtime transition test")) return false;
+
+            auto computeDst = device
+                                  .CreateBuffer({.Size = kRbBytes,
+                                                 .Memory = radray::gpu::MemoryType::DeviceLocal,
+                                                 .Usage = radray::gpu::BufferUse::UnorderedAccess | radray::gpu::BufferUse::CopySource})
+                                  .Release();
+            auto computeRb = device
+                                 .CreateBuffer({.Size = kRbBytes,
+                                                .Memory = radray::gpu::MemoryType::HostReadBack,
+                                                .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                                 .Release();
+            auto streamRb = device
+                                .CreateBuffer({.Size = kRbBytes,
+                                               .Memory = radray::gpu::MemoryType::HostReadBack,
+                                               .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                                .Release();
+            auto indirectRb = device
+                                  .CreateBuffer({.Size = kRbBytes,
+                                                 .Memory = radray::gpu::MemoryType::HostReadBack,
+                                                 .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                                  .Release();
+            if (!Require(computeDst != nullptr && computeRb != nullptr &&
+                             streamRb != nullptr && indirectRb != nullptr,
+                         "create buffers for FrameScheduler transition test")) {
+                return false;
+            }
+
+            CaptureProbeFramePipeline::FrameState st{};
+            st.ComputeProgram = computeProgram;
+            st.ComputeDstBuffer = computeDst.get();
+            st.ComputeReadback = computeRb.get();
+            st.StreamReadback = streamRb.get();
+            st.IndirectReadback = indirectRb.get();
+            pipePtr->Active = &st;
+
+            if (!executeFrame(*scheduler, st, *computeRb, *streamRb, *indirectRb, 0u, false, "transition-before")) {
+                pipePtr->Active = nullptr;
+                return false;
+            }
+            envGuard.SetWithoutRefresh("1");
+            if (!Require(CachedGpuUploadDisableReason() == GpuUploadDisableReason::None,
+                         "cache stays None prior to FrameScheduler transition frame")) {
+                pipePtr->Active = nullptr;
+                return false;
+            }
+            if (!executeFrame(*scheduler, st, *computeRb, *streamRb, *indirectRb, 1u, true, "transition-after")) {
+                pipePtr->Active = nullptr;
+                return false;
+            }
+            if (!Require(IsGpuUploadHeapDisabled(),
+                         "FrameScheduler transition frame updated cached disable policy")) {
+                pipePtr->Active = nullptr;
+                return false;
+            }
+
+            pipePtr->Active = nullptr;
+            scheduler->WaitIdle();
+            return true;
+        };
+
+        if (!runMode(false, "normal")) return false;
+        if (!runMode(true, "LUCIORA_DISABLE_GPU_UPLOAD=1")) return false;
+        if (!runRuntimeTransition()) return false;
+        observedDiscrete = discreteGpu;
+        observedHwDeviceUpload = hwDeviceUpload;
+    }
+
+    std::cout << "gpu.luisa_rhi: D3D12 live validation passed (gbv=" << (gbvEnabled ? 1 : 0)
+              << ", discrete=" << (observedDiscrete ? 1 : 0)
+              << ", hwDeviceUpload=" << (observedHwDeviceUpload ? 1 : 0)
+              << ", observedDeviceUploadPool=" << (observedDeviceUploadPool ? 1 : 0)
+              << ", observedDeviceUploadDynamic=" << (observedDeviceUploadDynamic ? 1 : 0)
+              << ", computeDispatches=" << computeDispatches
+              << ", errors=" << audit.Errors
+              << ", criticals=" << audit.Criticals
+              << ", unexpectedWarnings=" << audit.UnexpectedWarnings << ")\n";
+
+    if (!Require(audit.Errors == 0u && audit.Criticals == 0u && audit.UnexpectedWarnings == 0u,
+                 "zero D3D12 Debug/GBV errors, criticals, or unexpected warnings")) {
+        std::cerr << "  first validation issue: " << audit.FirstIssue << '\n';
+        return false;
+    }
+    return true;
+}
+#endif
+
 }  // namespace
 
 int RunLuisaRhiTests() {
     comp::SetLuisaLogLevel(comp::LuisaLogLevel::Warn);
+    if (!TestCaptureProbeEnvAndPolicySelection()) return 1;
+#if defined(LUCIORA_PLATFORM_WINDOWS)
+    if (!TestGpuUploadFallbackLiveD3D12Validation()) return 1;
+#endif
     if (!TestSamplerHeapSlotOrder()) return 1;
     if (!TestBufferBindingRangePlanning()) return 1;
     if (!TestAllBuiltinShaders()) return 1;

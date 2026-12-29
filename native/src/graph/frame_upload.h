@@ -13,6 +13,8 @@
 #include <radray/types.h>
 
 namespace luciora {
+[[nodiscard]] radray::DynamicBufferResidency ResolveDynamicBufferResidency(
+    radray::DynamicBufferResidency requested = radray::DynamicBufferResidency::PreferDevice) noexcept;
 radray::DynamicBufferResidency StreamResidency(size_t bytes) noexcept;
 radray::RDGBufferHandle FrameConstantBuffer(radray::RDGBuilder& graph, std::span<const radray::byte> bytes,
                                             radray::DynamicBufferResidency residency = radray::DynamicBufferResidency::PreferDevice, uint64_t alignment = 256);

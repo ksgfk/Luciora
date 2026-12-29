@@ -7,6 +7,7 @@
 
 #include <radray/logger.h>
 
+#include "graph/frame_upload.h"
 #include "pipeline/luisa_pass.h"
 
 namespace luciora {
@@ -217,7 +218,8 @@ bool TitanPostProcess::Build(
         const auto dummyBuf = graph.Graph.CreateDynamicBuffer(
             {.MaxSize = sizeof(zeros),
              .Usage = radray::gpu::BufferUse::Resource,
-             .Alignment = 16u},
+             .Alignment = 16u,
+             .Residency = ResolveDynamicBufferResidency()},
             radray::RDGUploadSource::Generated(
                 sizeof(zeros), zeros,
                 +[](const std::array<uint32_t, 4>& val, radray::RDGUploadWriteContext& ctx) noexcept {

@@ -3,6 +3,7 @@
 #include "abi/exception.h"
 #include "core/quad_indices.h"
 #include "graph/frame_plan.h"
+#include "graph/frame_upload.h"
 #include "pipeline/luisa_pass.h"
 #include "pipeline/raster_records.h"
 #include "program/luisa_program.h"
@@ -1181,14 +1182,14 @@ bool ManagedTerrain::Upload(radray::RDGBuilder& graph) {
         }
         if (_program) _globals = AllocateLuisaGlobalBuffer(graph, *_program, globalCount);
     }
-    _arguments = graph.CreateDynamicBuffer({.MaxSize = _args.size_bytes(), .Usage = radray::gpu::BufferUse::Indirect},
+    _arguments = graph.CreateDynamicBuffer({.MaxSize = _args.size_bytes(), .Usage = radray::gpu::BufferUse::Indirect, .Residency = ResolveDynamicBufferResidency()},
                                            radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_args)));
     if (!_ownsData) return true;
     if (_titan && !_translucent) {
-        _instances = graph.CreateDynamicBuffer({.MaxSize = _titanClusters.size_bytes(), .Usage = radray::gpu::BufferUse::Vertex},
+        _instances = graph.CreateDynamicBuffer({.MaxSize = _titanClusters.size_bytes(), .Usage = radray::gpu::BufferUse::Vertex, .Residency = ResolveDynamicBufferResidency()},
                                                radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_titanClusters)));
     } else {
-        _instances = graph.CreateDynamicBuffer({.MaxSize = _headers.size_bytes(), .Usage = radray::gpu::BufferUse::Vertex},
+        _instances = graph.CreateDynamicBuffer({.MaxSize = _headers.size_bytes(), .Usage = radray::gpu::BufferUse::Vertex, .Residency = ResolveDynamicBufferResidency()},
                                                radray::RDGUploadSource::BorrowedBytes(std::as_bytes(_headers)));
     }
     for (auto& batch : _batches) {

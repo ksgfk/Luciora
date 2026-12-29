@@ -83,7 +83,8 @@ radray::RDGBufferHandle MakeDefaultMaterialBuffer(radray::RDGBuilder& graph) {
     return graph.CreateDynamicBuffer(
         {.MaxSize = padded.size(),
          .Usage = radray::gpu::BufferUse::Resource,
-         .Alignment = sizeof(shaders::TitanMaterialWord)},
+         .Alignment = sizeof(shaders::TitanMaterialWord),
+         .Residency = ResolveDynamicBufferResidency()},
         radray::RDGUploadSource::Generated(
             padded.size(), padded, +[](const std::array<uint8_t, 64>& val, radray::RDGUploadWriteContext& ctx) noexcept {
                 if (ctx.Bytes.size() != val.size()) return false;

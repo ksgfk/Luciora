@@ -1136,7 +1136,8 @@ bool TitanVsm::BuildForRigids(
     const auto paramsBuf = graph.Graph.CreateDynamicBuffer(
         {.MaxSize = sizeof(params),
          .Usage = BufferUse::Resource,
-         .Alignment = 16u},
+         .Alignment = 16u,
+         .Residency = ResolveDynamicBufferResidency()},
         radray::RDGUploadSource::Generated(
             sizeof(params), params,
             +[](const shaders::TitanVsmParams& val, radray::RDGUploadWriteContext& ctx) noexcept {
@@ -1152,14 +1153,16 @@ bool TitanVsm::BuildForRigids(
         dirtyBoxesBuf = graph.Graph.CreateDynamicBuffer(
             {.MaxSize = copied.size_bytes(),
              .Usage = BufferUse::Resource,
-             .Alignment = sizeof(shaders::TitanVsmLightBox)},
+             .Alignment = sizeof(shaders::TitanVsmLightBox),
+             .Residency = ResolveDynamicBufferResidency()},
             radray::RDGUploadSource::BorrowedBytes(std::as_bytes(copied)));
     } else {
         const shaders::TitanVsmLightBox dummy{};
         dirtyBoxesBuf = graph.Graph.CreateDynamicBuffer(
             {.MaxSize = sizeof(dummy),
              .Usage = BufferUse::Resource,
-             .Alignment = sizeof(shaders::TitanVsmLightBox)},
+             .Alignment = sizeof(shaders::TitanVsmLightBox),
+             .Residency = ResolveDynamicBufferResidency()},
             radray::RDGUploadSource::Generated(
                 sizeof(dummy), dummy,
                 +[](const shaders::TitanVsmLightBox& val, radray::RDGUploadWriteContext& ctx) noexcept {
@@ -2010,7 +2013,8 @@ bool TitanVsm::ResolveScreenShadows(
         pageTable = graph.Graph.CreateDynamicBuffer(
             {.MaxSize = sizeof(zeroWord),
              .Usage = radray::gpu::BufferUse::Resource,
-             .Alignment = sizeof(uint32_t)},
+             .Alignment = sizeof(uint32_t),
+             .Residency = ResolveDynamicBufferResidency()},
             radray::RDGUploadSource::Generated(
                 sizeof(zeroWord), zeroWord,
                 +[](const uint32_t& val, radray::RDGUploadWriteContext& ctx) noexcept {

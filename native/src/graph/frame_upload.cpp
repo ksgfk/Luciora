@@ -7,6 +7,7 @@
 #include <radray/gpu/capabilities.h>
 #include <radray/logger.h>
 #include "graph/frame_plan.h"
+#include "platform/capture_probe.h"
 
 namespace luciora {
 uint64_t ComputePersistentBufferCapacity(
@@ -74,10 +75,20 @@ bool EnsurePersistentDeviceBuffer(
     return true;
 }
 
+radray::DynamicBufferResidency ResolveDynamicBufferResidency(radray::DynamicBufferResidency requested) noexcept {
+    if (requested == radray::DynamicBufferResidency::HostOnly) {
+        return radray::DynamicBufferResidency::HostOnly;
+    }
+    return platform::IsGpuUploadHeapDisabled()
+               ? radray::DynamicBufferResidency::HostOnly
+               : requested;
+}
+
 radray::RDGBufferHandle FrameConstantBuffer(radray::RDGBuilder& graph, std::span<const radray::byte> bytes,
                                             radray::DynamicBufferResidency residency, uint64_t alignment) {
     const auto size = bytes.size() + (alignment - bytes.size() % alignment) % alignment;
-    return graph.CreateDynamicBuffer({.MaxSize = size, .Usage = radray::gpu::BufferUse::CBuffer, .Residency = residency},
+    const auto effectiveResidency = ResolveDynamicBufferResidency(residency);
+    return graph.CreateDynamicBuffer({.MaxSize = size, .Usage = radray::gpu::BufferUse::CBuffer, .Residency = effectiveResidency},
                                      radray::RDGUploadSource::Generated(size, bytes, +[](const std::span<const radray::byte>& source, radray::RDGUploadWriteContext& ctx) noexcept {
             std::memcpy(ctx.Bytes.data(), source.data(), source.size());
             std::fill(ctx.Bytes.begin() + source.size(), ctx.Bytes.end(), radray::byte{});
@@ -86,7 +97,10 @@ radray::RDGBufferHandle FrameConstantBuffer(radray::RDGBuilder& graph, std::span
 
 radray::DynamicBufferResidency StreamResidency(size_t bytes) noexcept {
     constexpr size_t kDeviceResidencyLimit = 64u << 10;
-    return bytes > kDeviceResidencyLimit ? radray::DynamicBufferResidency::HostOnly : radray::DynamicBufferResidency::PreferDevice;
+    if (bytes > kDeviceResidencyLimit) {
+        return radray::DynamicBufferResidency::HostOnly;
+    }
+    return ResolveDynamicBufferResidency(radray::DynamicBufferResidency::PreferDevice);
 }
 
 std::span<const radray::byte> FramePushConstants(

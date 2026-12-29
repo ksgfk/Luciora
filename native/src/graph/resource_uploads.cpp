@@ -10,6 +10,8 @@
 #include <radray/logger.h>
 #include <radray/types.h>
 
+#include "graph/frame_upload.h"
+
 namespace luciora {
 namespace {
 
@@ -317,7 +319,7 @@ FrameTextureImports::DrawBaseBinding FrameTextureImports::DrawBaseBuffer(uint32_
         _drawBaseValues = _slot.Emplace<std::pmr::vector<uint64_t>>(&_slot.GetMemoryResource());
         _drawBaseValues->reserve(kPageEntries);
         _packedDrawBases = _graph.CreateDynamicBuffer(
-            {.MaxSize = kStride * kPageEntries, .Usage = radray::gpu::BufferUse::CBuffer},
+            {.MaxSize = kStride * kPageEntries, .Usage = radray::gpu::BufferUse::CBuffer, .Residency = ResolveDynamicBufferResidency()},
             radray::RDGUploadSource::Generated(
                 kStride * kPageEntries, _drawBaseValues,
                 +[](std::pmr::vector<uint64_t>* const& values, radray::RDGUploadWriteContext& ctx) noexcept {
@@ -368,7 +370,10 @@ radray::RDGTextureHandle FrameTextureImports::Import(
                 const uint64_t align = std::max(4u, _caps.TextureDataPitchAlignment);
                 const uint64_t size = ((bytes + align - 1) / align) * align * height;
                 auto src = _graph.CreateDynamicBuffer(
-                    {.MaxSize = size, .Usage = radray::gpu::BufferUse::CopySource, .Alignment = std::max<uint64_t>(4, _caps.TextureDataPlacementAlignment)},
+                    {.MaxSize = size,
+                     .Usage = radray::gpu::BufferUse::CopySource,
+                     .Alignment = std::max<uint64_t>(4, _caps.TextureDataPlacementAlignment),
+                     .Residency = radray::DynamicBufferResidency::HostOnly},
                     radray::RDGUploadSource::Generated(size, 0, zero));
                 struct Fill {
                     radray::RDGTextureHandle Dst;

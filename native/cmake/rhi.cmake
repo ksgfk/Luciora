@@ -220,7 +220,7 @@ foreach(test luisa_rhi spirv_dxil)
     target_include_directories(luciora_${test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(luciora_${test} PRIVATE luciora_core luciora-luisa-rt-adapter LuisaCompiler::SPIRV-Tools)
     if(test STREQUAL "luisa_rhi")
-        target_link_libraries(luciora_luisa_rhi PRIVATE luciora_shaders LuisaCompiler::luisa-compute-dsl)
+        target_link_libraries(luciora_luisa_rhi PRIVATE luciora_rhi luciora_shaders RadRay::runtime LuisaCompiler::luisa-compute-dsl)
         target_compile_options(luciora_luisa_rhi PRIVATE ${luciora_warnings}
             $<$<CXX_COMPILER_ID:GNU,Clang>:-Wno-dollar-in-identifier-extension>)
     else()
