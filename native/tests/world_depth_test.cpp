@@ -3668,15 +3668,17 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 CHECK(f2.VisOut[28u * kWidth + 36u] == (3u << 6u));  // B2 CUTOUT left opaque half (srcIdx 2 -> id 3)
                 CHECK(f2.VisOut[28u * kWidth + 40u] == 0u);          // B2 CUTOUT right transparent half discarded
 
-                // Frame 3a/3b: moving camera reprojection (PrevCameraOffset = -1.25f via both camera_block and camera_fraction).
-                // Frame 3a establishes occlusion at origin (0,0,0); Frame 3b translates camera left so B1 peeks out past W's left edge.
+                // Frame 3a/3b: moving camera reprojection (PrevCameraOffset = -4.25f via floor-encoded block + nonnegative fraction).
+                // Frame 3a at +2.375 places W over x=[0,18) and occludes B1 at [8.5,15.5] (mip 3 tx=1) while leaving B2 outside W;
+                // Frame 3b moves camera to -1.875 so only B1 is deferred by reprojected PrevHiZ and disoccluded at x=[25.5,32.5] in P2.
                 StepResult f3a{};
-                CHECK(runStep(makeSceneBytes(100u, false, visAll, false, 0u), false, f3a));
+                CHECK(runStep(makeSceneBytes(100u, false, visAll, false, 0u, {2, 0, 0}, {0.375f, 0.0f, 0.0f}), false, f3a));
                 StepResult f3b{};
-                CHECK(runStep(makeSceneBytes(100u, false, visAll, false, 0u, {-1, 0, 0}, {-0.25f, 0.0f, 0.0f}), false, f3b));
+                CHECK(runStep(makeSceneBytes(100u, false, visAll, false, 0u, {-2, 0, 0}, {0.125f, 0.0f, 0.0f}), false, f3b));
                 CHECK(f3b.HasPhase2);
-                CHECK(f3b.P1Counts[2] >= 1u);
-                CHECK(f3b.P2Counts[0] >= 1u);
+                CHECK(f3b.P1Counts[0] == 2u && f3b.P1Counts[1] == 1u && f3b.P1Counts[2] == 1u);
+                CHECK(f3b.P2Counts[0] == 1u && f3b.P2Counts[1] == 0u);
+                CHECK(f3b.VisOut[28u * kWidth + 29u] == (2u << 6u));  // Disoccluded B1 SOLID redrawn in P2 (srcIdx 1 -> id 2)
 
                 // Frame 4: epoch jump -> history immediately invalidated (deferred == 0).
                 StepResult f4{};
