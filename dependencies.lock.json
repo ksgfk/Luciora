@@ -3,7 +3,7 @@
   "dependencies": {
     "radray": {
       "repository": "https://github.com/ksgfk/RadRay.git",
-      "commit": "1f98ddbc39603e7c7fbf1976d3232bba15f4803d"
+      "commit": "4c451af8e2ece76f42b6107691f53a78e012c2d4"
     },
     "luisa": {
       "repository": "https://github.com/ksgfk/LuisaCompute.git",
