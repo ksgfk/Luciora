@@ -329,19 +329,16 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                     $float3 vsmU = make_float3(params.VsmLightUp[0], params.VsmLightUp[1], params.VsmLightUp[2]);
                     $float3 vsmF = cross(vsmR, vsmU);
                     $float3 camRelPos = (invRot * make_float4(viewPos3, 0.f)).xyz();
-                    $float dlx = dot(camRelPos, vsmR) - params.VsmLightRight[3];
-                    $float dly = dot(camRelPos, vsmU) - params.VsmLightUp[3];
-                    $float dlz = dot(camRelPos, vsmF) - params.VsmCamRelZOrigin;
-                    $float outerDistXY = luisa::compute::max(abs(dlx), abs(dly)) / luisa::compute::max(params.VsmOuterRadius, 1.f);
-                    $float outerDistZ = abs(dlz) / luisa::compute::max(params.VsmZHalfExtent, 1.f);
+                    // Measure fade continuously from the camera inside the guaranteed page/slab-safe extent
+                    // (7 * outerPageSize - 2 * outerTexelSize; ZHalfExtent - 82 m) so page snaps never pop shadows.
+                    $float safeOuterXY = luisa::compute::max(params.VsmOuterRadius * (447.f / 512.f), 1.f);
+                    $float safeOuterZ = luisa::compute::max(params.VsmZHalfExtent - 82.f, 1.f);
+                    $float outerDistXY = luisa::compute::max(abs(dot(camRelPos, vsmR)), abs(dot(camRelPos, vsmU))) / safeOuterXY;
+                    $float outerDistZ = abs(dot(camRelPos, vsmF)) / safeOuterZ;
                     $float outerDist = luisa::compute::max(outerDistXY, outerDistZ);
-                    $float cascadeFade = saturate((outerDist - 0.90f) / 0.10f);
+                    $float cascadeFade = saturate((outerDist - 0.90f) * 10.f);
                     trackedShadow = lerp(directShadow * caveGate, fallbackShadow, cascadeFade);
                 };
-                // Untracked celestial bodies must never inherit the tracked body's shadow mask.
-                $float sunShadow = select(skyVis, trackedShadow, trackingSun);
-                $float moonShadow = select(skyVis, trackedShadow, trackingMoon);
-
                 $float3 direct = make_float3(0.f);
                 $if((params.DimensionFlags & kDimOverworld) != 0u) {
                     $float3 rawSun = make_float3(params.SunDir[0], params.SunDir[1], params.SunDir[2]);
@@ -350,11 +347,18 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                     $bool moonActive = dot(rawMoon, rawMoon) > 0.25f;
                     $float3 sunDir = normalize(rawSun + make_float3(0.f, 1e-6f, 0.f));
                     $float3 moonDir = normalize(rawMoon + make_float3(0.f, -1e-6f, 0.f));
+                    // Align direct-light horizon cutoff (-0.02) with VSM tracking handoff and smoothly
+                    // blend tracked vs skyVis shadows across dawn/dusk while keeping sun/moon masks isolated.
+                    $float sunTrackWeight = saturate((sunDir.y + 0.02f) * 25.f);
+                    $float moonHandoff = select(1.f, saturate((-0.02f - sunDir.y) * 25.f), sunActive);
+                    $float moonTrackWeight = moonHandoff * saturate((moonDir.y + 0.02f) * 25.f);
+                    $float sunShadow = select(skyVis, lerp(skyVis, trackedShadow, sunTrackWeight), trackingSun);
+                    $float moonShadow = select(skyVis, lerp(skyVis, trackedShadow, moonTrackWeight), trackingMoon);
                     $float cosThetaAo = sqrt(saturate(1.f - microAo));
                     $float microStrength = saturate((1.f - microAo) * 4.f);
-                    $if(sunActive & (sunDir.y > -0.05f)) {
+                    $if(sunActive & (sunDir.y > -0.02f)) {
                         $float3 tSun = SampleTransmittanceAtMu(transLut, sunDir.y, params);
-                        $float horizonFade = saturate((sunDir.y + 0.05f) * 8.f);
+                        $float horizonFade = saturate((sunDir.y + 0.02f) * 10.f);
                         $float sunMicroVis = lerp(
                             1.f,
                             saturate((dot(N, sunDir) - cosThetaAo + 0.12f) * (1.f / 0.24f)),
@@ -368,9 +372,9 @@ bool CompileTitanDeferredLighting(const compiler::LuisaTargetConfig& target, com
                             direct += sssTint * (sunRad * 0.65f) * (subsurface * (backLit * 0.85f + wrap));
                         };
                     };
-                    $if(moonActive & (moonDir.y > -0.05f)) {
+                    $if(moonActive & (moonDir.y > -0.02f)) {
                         $float3 tMoon = SampleTransmittanceAtMu(transLut, moonDir.y, params);
-                        $float horizonFade = saturate((moonDir.y + 0.05f) * 8.f);
+                        $float horizonFade = saturate((moonDir.y + 0.02f) * 10.f);
                         $float moonMicroVis = lerp(
                             1.f,
                             saturate((dot(N, moonDir) - cosThetaAo + 0.12f) * (1.f / 0.24f)),
