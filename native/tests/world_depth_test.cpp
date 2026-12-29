@@ -10214,7 +10214,11 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                                      bool includeCutoutDraw,
                                      uint32_t hasTemporalHistory,
                                      const RigidDrawSpec* rigidSpec,
-                                     FrameReadout& outRo) -> bool {
+                                     FrameReadout& outRo,
+                                     bool resident360 = true,
+                                     luciora_gpu_buffer* transIdxBuf = nullptr,
+                                     bool includeTranslucentDraw = false,
+                                     uint32_t extraOptions = 0u) -> bool {
                 std::vector<radray::byte> cmds;
                 struct PhaseCmd {
                     uint32_t Op, Size, Phase, Reserved;
@@ -10222,13 +10226,17 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 AppendPod(cmds, p);
 
                 luciora_world_view_desc view = MakeBaseView();
-                view.camera_fraction[1] = 1.5f;
+                view.camera_block[1] = 1;
+                view.camera_fraction[1] = 0.5f;
+                const uint32_t terrainCaps = resident360
+                                                 ? uint32_t{LUCIORA_CAP_RESIDENT_360_SCENE}
+                                                 : uint32_t{LUCIORA_CAP_SHADER_REPLACEABLE | LUCIORA_CAP_VERTEX_POSITION_KNOWN};
                 WorldFrameContext ctx{};
                 ctx.Block = &whiteTex;
                 ctx.Lightmap = &h->LightTex;
                 ctx.MainDepth = &h->DepthTex;
-                ctx.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
-                ctx.Takeover = LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT;
+                ctx.Capabilities = terrainCaps;
+                ctx.Takeover = resident360 ? LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT : LUCIORA_TAKEOVER_L2_PREP_ELISION;
                 ctx.AtlasSamplerFormat = 0u;
                 ctx.AtlasSampling = {0u, 1u, 0.0f, 1u};
 
@@ -10243,6 +10251,9 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 };
                 std::vector<radray::byte> resPayload;
                 AppendPod(resPayload, ResEntry{1u, &h->HeapBuf});
+                if (transIdxBuf != nullptr) {
+                    AppendPod(resPayload, ResEntry{2u, transIdxBuf});
+                }
 
                 const uint32_t updatedBytes = static_cast<uint32_t>(updates.size() * sizeof(luciora_terrain_section_desc));
                 const uint32_t visibleBytes = static_cast<uint32_t>(visible.size() * sizeof(uint32_t));
@@ -10280,12 +10291,13 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 appendChunk(3u, deltaPayload);
                 appendChunk(4u, envPayload);
 
+                const uint32_t sceneOptions = (includeTranslucentDraw ? 512u : 0u) | extraOptions;
                 struct SceneEnvelope {
                     uint32_t Op, TotalSize;
                     uint64_t Epoch;
                     uint32_t Options, ChunkCount;
                     int64_t Now, Fade;
-                } env{26u, static_cast<uint32_t>(sizeof(SceneEnvelope) + sceneBody.size()), epoch, 0u, 4u, 1000, 0};
+                } env{26u, static_cast<uint32_t>(sizeof(SceneEnvelope) + sceneBody.size()), epoch, sceneOptions, 4u, 1000, 0};
                 AppendPod(cmds, env);
                 cmds.insert(cmds.end(), sceneBody.begin(), sceneBody.end());
 
@@ -10317,7 +10329,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     domain.Layer = layerCode;
                     domain.Atlas = 0u;
                     domain.Light = 1u;
-                    domain.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                    domain.Capabilities = terrainCaps;
                     domain.Semantic = static_cast<uint32_t>(SemanticKind::ManagedTerrain);
                     domain.Sky = UINT32_MAX;
                     domain.Clouds = UINT32_MAX;
@@ -10422,6 +10434,10 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     AppendPod(cmds, bAlb);
                 }
 
+                if (includeTranslucentDraw) {
+                    appendTerrainLayer(3u);
+                }
+
                 struct EndPassCmd {
                     uint32_t Op, Size;
                 } endPass{13u, sizeof(EndPassCmd)};
@@ -10439,7 +10455,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
             constexpr float kInvSqrt2 = 0.70710678f;
             const float sun45[3]{0.0f, kInvSqrt2, kInvSqrt2};
             std::vector<uint8_t> sceneHeap;
-            luciora_terrain_section_desc secGroundW{}, secGroundE{}, secTower{}, secWall{};
+            luciora_terrain_section_desc secGroundW{}, secGroundE{}, secTower{}, secWall{}, secTowerMoved{};
             {
                 const QuadSpec qGroundW{
                     .Pos = {{{-16.0f, 0.0f, -2.0f}, {0.0f, 0.0f, -2.0f}, {0.0f, 0.0f, -16.0f}, {-16.0f, 0.0f, -16.0f}}},
@@ -10463,6 +10479,14 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     .G = 160u,
                     .B = 160u,
                     .Alpha = 255u};
+                // Shifted behind-camera tower (same section_id=3) casting shadow onto x in [-5.0, -2.0], z in [-8, +4].
+                const QuadSpec qTowerMoved{
+                    .Pos = {{{-5.0f, 0.0f, 4.0f}, {-5.0f, 12.0f, 4.0f}, {-2.0f, 12.0f, 4.0f}, {-2.0f, 0.0f, 4.0f}}},
+                    .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                    .R = 160u,
+                    .G = 160u,
+                    .B = 160u,
+                    .Alpha = 255u};
                 // Right vertical wall at x = +3.0 facing -X (parallel to sun YZ plane -> zero direct sun shadow onto x < 3).
                 const QuadSpec qWall{
                     .Pos = {{{3.0f, 0.0f, -8.0f}, {3.0f, 0.0f, -2.0f}, {3.0f, 5.0f, -2.0f}, {3.0f, 5.0f, -8.0f}}},
@@ -10475,6 +10499,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 CHECK(makeS11Section(sceneHeap, 2u, {0, 0, -16}, {&qGroundE, 1u}, secGroundE));
                 CHECK(makeS11Section(sceneHeap, 3u, {-2, 0, 4}, {&qTower, 1u}, secTower));
                 CHECK(makeS11Section(sceneHeap, 4u, {3, 0, -8}, {&qWall, 1u}, secWall));
+                CHECK(makeS11Section(sceneHeap, 3u, {-5, 0, 4}, {&qTowerMoved, 1u}, secTowerMoved));
             }
             const luciora_terrain_section_desc commonSecs[]{secGroundW, secGroundE, secTower, secWall};
             const uint32_t commonVis[]{1u, 2u, 4u};
@@ -10535,8 +10560,9 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 cfgPipe.OnDeactivate();
             }
 
-            // 11.2: End-to-end shadows false -> true hot-toggle preserving CORTAO bit 4,
-            // plus pcss=false and standalone contactShadows path with 0 validation warnings.
+            // 11.2: End-to-end shadows true -> false (with behind-camera tower move + temporal AO continuity) -> true
+            // cache-invalidation proof, independent pcss / vsmCascades / horizonShadows proofs, and full-SetupGraph
+            // non-L3 standalone contactShadows + dynamic rigid VSM regressions with 0 validation warnings.
             {
                 TitanWorldPipeline pipe;
                 CHECK(h->UploadHeap(pipe, sceneHeap));
@@ -10545,56 +10571,210 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 const auto [litX, litY] = pixelAtWorld(-3.5f, 0.0f, -5.0f);
                 const auto [crX, crY] = pixelAtWorld(2.85f, 0.0f, -5.0f);
 
-                // Frame 1: shadows=true, ao=cortao -> tower casts strong shadow at (0, 0, -5).
+                // Frame 1 & 1b (hasTemporalHistory=1): shadows=true, ao=cortao -> tower casts shadow at (0, 0, -5), (-3.5, 0, -5) is lit.
                 CHECK(pipe.Configure(
                     R"({"shadows":true,"vsmCascades":4,"pcss":true,"contactShadows":true,"horizonShadows":true,"ao":"cortao","aoQuality":"medium","aoRadius":2.5,"autoExposure":false,"exposureEv":-1.5,"bloomStrength":0.0})"));
-                FrameReadout roOn1{};
+                FrameReadout roOn1{}, roOn1Hist{};
                 CHECK(runTitanFrame(pipe, 1120u, sun45, commonSecs, commonVis, false, 0u, nullptr, roOn1));
-                const float shOn1 = lumaAt(roOn1, shX, shY);
-                const float litOn1 = lumaAt(roOn1, litX, litY);
+                CHECK(runTitanFrame(pipe, 1120u, sun45, {}, commonVis, false, 1u, nullptr, roOn1Hist));
+                const float shOn1 = lumaAt(roOn1Hist, shX, shY);
+                const float litOn1 = lumaAt(roOn1Hist, litX, litY);
 
-                // Frame 2: hot-toggle shadows=false while keeping ao=cortao -> shadow disappears, CORTAO stays active.
+                // Frame 2 (hasTemporalHistory=1): hot-toggle shadows=false while moving behind-camera tower to [-5, -2].
+                // Both ground probes become unshadowed while temporal CORTAO remains active on the wall crease.
                 CHECK(pipe.Configure(
                     R"({"shadows":false,"ao":"cortao","aoQuality":"medium","aoRadius":2.5,"autoExposure":false,"exposureEv":-1.5,"bloomStrength":0.0})"));
                 FrameReadout roOffAoOn{};
-                CHECK(runTitanFrame(pipe, 1120u, sun45, {}, commonVis, false, 0u, nullptr, roOffAoOn));
+                const luciora_terrain_section_desc movedUpdate[]{secTowerMoved};
+                CHECK(runTitanFrame(pipe, 1120u, sun45, movedUpdate, commonVis, false, 1u, nullptr, roOffAoOn));
                 const float shOff = lumaAt(roOffAoOn, shX, shY);
                 const float litOff = lumaAt(roOffAoOn, litX, litY);
                 const float crOffAoOn = lumaAt(roOffAoOn, crX, crY);
 
-                // Frame 2b: shadows=false, ao=off -> crease brightens, proving CORTAO bit 4 was not clobbered in Frame 2.
+                // Frame 2b (hasTemporalHistory=1, empty delta clears rawScene->DirtySections while VSM is still disabled):
+                // ao=off brightens the crease, proving CORTAO bit 4 remained active in Frame 2.
                 CHECK(pipe.Configure(
                     R"({"shadows":false,"ao":"off","autoExposure":false,"exposureEv":-1.5,"bloomStrength":0.0})"));
                 FrameReadout roOffAoOff{};
-                CHECK(runTitanFrame(pipe, 1120u, sun45, {}, commonVis, false, 0u, nullptr, roOffAoOff));
+                CHECK(runTitanFrame(pipe, 1120u, sun45, {}, commonVis, false, 1u, nullptr, roOffAoOff));
                 const float crOffAoOff = lumaAt(roOffAoOff, crX, crY);
 
-                // Frame 3: hot-toggle shadows=true + ao=cortao back on -> shadow cleanly recovers after VSM cache invalidation.
+                // Frame 3 & 3b (hasTemporalHistory=1, empty delta): hot-toggle shadows=true + ao=cortao back on.
+                // Stale VSM pages from Frame 1 MUST have been invalidated: (0, 0, -5) is now LIT and (-3.5, 0, -5) is SHADOWED,
+                // while temporal CORTAO cleanly recovers without stale history corruption.
                 CHECK(pipe.Configure(
                     R"({"shadows":true,"vsmCascades":4,"pcss":true,"contactShadows":true,"horizonShadows":true,"ao":"cortao","aoQuality":"medium","aoRadius":2.5,"autoExposure":false,"exposureEv":-1.5,"bloomStrength":0.0})"));
-                FrameReadout roOn2{};
-                CHECK(runTitanFrame(pipe, 1120u, sun45, {}, commonVis, false, 0u, nullptr, roOn2));
-                const float shOn2 = lumaAt(roOn2, shX, shY);
-                const float litOn2 = lumaAt(roOn2, litX, litY);
+                FrameReadout roOn2{}, roOn2Hist{};
+                CHECK(runTitanFrame(pipe, 1120u, sun45, {}, commonVis, false, 1u, nullptr, roOn2));
+                CHECK(runTitanFrame(pipe, 1120u, sun45, {}, commonVis, false, 1u, nullptr, roOn2Hist));
+                const float oldSpotLit = lumaAt(roOn2Hist, shX, shY);
+                const float newSpotShadow = lumaAt(roOn2Hist, litX, litY);
+                const float crReOnAo = lumaAt(roOn2Hist, crX, crY);
 
-                // Frame 4: pcss=false + vsmCascades=2 + horizonShadows=false -> hard-PCF shadow still active, 0 validation errors.
+                // Direct vsm_pages proof across shadows=false -> shadows=true: re-enable Frame A is Red (dirty redraw),
+                // stationary Frame B is Green (static cache hit).
+                const auto [vpToggleX, vpToggleY] = pixelAtWorld(-1.0f, 0.0f, -5.25f);
                 CHECK(pipe.Configure(
-                    R"({"shadows":true,"vsmCascades":2,"pcss":false,"contactShadows":true,"horizonShadows":false,"ao":"cortao","autoExposure":false,"exposureEv":-1.5,"bloomStrength":0.0})"));
-                FrameReadout roHardPcf{};
-                CHECK(runTitanFrame(pipe, 1120u, sun45, {}, commonVis, false, 0u, nullptr, roHardPcf));
-                const float shHard = lumaAt(roHardPcf, shX, shY);
-                const float litHard = lumaAt(roHardPcf, litX, litY);
+                    R"({"shadows":false,"debugView":"vsm_pages","ao":"off","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})"));
+                FrameReadout roVpOff{}, roVpReOn1{}, roVpReOn2{};
+                CHECK(runTitanFrame(pipe, 1120u, sun45, {}, commonVis, false, 1u, nullptr, roVpOff));
+                CHECK(pipe.Configure(
+                    R"({"shadows":true,"debugView":"vsm_pages","ao":"off","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})"));
+                CHECK(runTitanFrame(pipe, 1120u, sun45, {}, commonVis, false, 1u, nullptr, roVpReOn1));
+                CHECK(runTitanFrame(pipe, 1120u, sun45, {}, commonVis, false, 1u, nullptr, roVpReOn2));
+                const auto vpOffRgb = rgbAt(roVpOff, vpToggleX, vpToggleY);
+                const auto vpReOn1Rgb = rgbAt(roVpReOn1, vpToggleX, vpToggleY);
+                const auto vpReOn2Rgb = rgbAt(roVpReOn2, vpToggleX, vpToggleY);
 
-                std::printf("world_depth_test: %s Suite11.2 toggle sh(on1=%.3f,off=%.3f,on2=%.3f,hard=%.3f) lit(on1=%.3f,off=%.3f) crease(aoOn=%.3f,aoOff=%.3f)\n",
-                            backendName, shOn1, shOff, shOn2, shHard, litOn1, litOff, crOffAoOn, crOffAoOff);
+                std::printf("world_depth_test: %s Suite11.2 toggle shOn1=%.3f litOn1=%.3f shOff=%.3f litOff=%.3f oldSpotLit=%.3f newSpotSh=%.3f crease(aoOn=%.3f,aoOff=%.3f,reAo=%.3f) vp(re1=%u,%u,%u re2=%u,%u,%u)\n",
+                            backendName, shOn1, litOn1, shOff, litOff, oldSpotLit, newSpotShadow,
+                            crOffAoOn, crOffAoOff, crReOnAo,
+                            vpReOn1Rgb[0], vpReOn1Rgb[1], vpReOn1Rgb[2],
+                            vpReOn2Rgb[0], vpReOn2Rgb[1], vpReOn2Rgb[2]);
                 CHECK(litOn1 > shOn1 * 1.20f);
                 CHECK(shOff > shOn1 * 1.20f);
                 CHECK(std::abs(shOff - litOff) < 0.06f);
                 CHECK(crOffAoOff > crOffAoOn + 0.01f);
-                CHECK(litOn2 > shOn2 * 1.20f);
-                CHECK(std::abs(shOn2 - shOn1) < 0.04f);
-                CHECK(litHard > shHard * 1.20f);
+                CHECK(crOffAoOff > crReOnAo + 0.01f);
+                CHECK(oldSpotLit > newSpotShadow * 1.20f);
+                CHECK(std::abs(oldSpotLit - litOn1) < 0.05f);
+                CHECK(std::abs(newSpotShadow - shOn1) < 0.05f);
+                CHECK(std::abs(int(vpOffRgb[0]) - 71) <= 2 &&
+                      std::abs(int(vpOffRgb[1]) - 31) <= 2 &&
+                      std::abs(int(vpOffRgb[2]) - 71) <= 2);
+                CHECK(vpReOn1Rgb[0] > vpReOn1Rgb[1] + 80u && vpReOn1Rgb[0] > vpReOn1Rgb[2] + 80u);
+                CHECK(vpReOn2Rgb[1] > vpReOn2Rgb[0] + 80u && vpReOn2Rgb[1] > vpReOn2Rgb[2] + 80u);
                 pipe.OnDeactivate();
+
+                // Independent config-key proofs for pcss (soft penumbra vs sharp PCF),
+                // vsmCascades (4 vs 2 outer radius at z=-96 m), and horizonShadows (180 m distant mountain).
+                {
+                    std::vector<uint8_t> cfgKeyHeap;
+                    std::vector<luciora_terrain_section_desc> cfgSecs;
+                    std::vector<uint32_t> cfgVis;
+                    uint32_t nextCfgSec = 1u;
+                    for (int32_t gz = -112; gz < 0; gz += 16) {
+                        for (int32_t gx = -16; gx < 16; gx += 16) {
+                            const float zMax = std::min(float(gz + 16), -2.0f);
+                            const QuadSpec qg{
+                                .Pos = {{{float(gx), 0.0f, zMax}, {float(gx + 16), 0.0f, zMax}, {float(gx + 16), 0.0f, float(gz)}, {float(gx), 0.0f, float(gz)}}},
+                                .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                                .R = 220u,
+                                .G = 220u,
+                                .B = 220u,
+                                .Alpha = 255u};
+                            luciora_terrain_section_desc sg{};
+                            CHECK(makeS11Section(cfgKeyHeap, nextCfgSec, {gx, 0, gz}, {&qg, 1u}, sg));
+                            cfgSecs.push_back(sg);
+                            cfgVis.push_back(nextCfgSec);
+                            ++nextCfgSec;
+                        }
+                    }
+                    // High behind-camera blocker at x in [-6, 0], y in [26, 36], z = +25 casts shadow edge at x = 0 on z = -5
+                    // with ~44 m blocker distance (~0.41 m PCSS penumbra straddling px=31 and px=32).
+                    {
+                        const QuadSpec qHighBlocker{
+                            .Pos = {{{-6.0f, 26.0f, 25.0f}, {-6.0f, 36.0f, 25.0f}, {0.0f, 36.0f, 25.0f}, {0.0f, 26.0f, 25.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        luciora_terrain_section_desc sb{};
+                        CHECK(makeS11Section(cfgKeyHeap, nextCfgSec++, {-6, 26, 25}, {&qHighBlocker, 1u}, sb));
+                        cfgSecs.push_back(sb);
+                    }
+                    // Far blocker at z = -88, y in [0, 16], x in [-8, 8] casts shadow onto ground z in [-104, -88]
+                    // (probed at py=31 -> wz=-96 m, lightY=+67.2 m: inside cascade 2 [128 m], outside cascade 1 [48 m]).
+                    {
+                        const QuadSpec qFarBlocker{
+                            .Pos = {{{-8.0f, 0.0f, -88.0f}, {-8.0f, 16.0f, -88.0f}, {8.0f, 16.0f, -88.0f}, {8.0f, 0.0f, -88.0f}}},
+                            .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                            .R = 180u,
+                            .G = 180u,
+                            .B = 180u,
+                            .Alpha = 255u};
+                        luciora_terrain_section_desc sf{};
+                        CHECK(makeS11Section(cfgKeyHeap, nextCfgSec++, {-8, 0, -88}, {&qFarBlocker, 1u}, sf));
+                        cfgSecs.push_back(sf);
+                    }
+                    // Distant resident mountain plateau at x in [320, 448], z in [-32, 32], y = 110
+                    // (strictly beyond VSM's 256 m ZHalfExtent slab, inside Heightmap L1's +-512 m range,
+                    // and 128 m wide so every exponential horizon-march step phase lands on the plateau).
+                    for (int32_t gz = -32; gz < 32; gz += 16) {
+                        for (int32_t gx = 320; gx < 448; gx += 16) {
+                            const QuadSpec qMtn{
+                                .Pos = {{{float(gx), 110.0f, float(gz + 16)}, {float(gx + 16), 110.0f, float(gz + 16)}, {float(gx + 16), 110.0f, float(gz)}, {float(gx), 110.0f, float(gz)}}},
+                                .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                                .R = 180u,
+                                .G = 180u,
+                                .B = 180u,
+                                .Alpha = 255u};
+                            luciora_terrain_section_desc sm{};
+                            CHECK(makeS11Section(cfgKeyHeap, nextCfgSec++, {gx, 110, gz}, {&qMtn, 1u}, sm));
+                            cfgSecs.push_back(sm);
+                        }
+                    }
+                    CHECK(cfgKeyHeap.size() <= h->HeapBuf.Size);
+
+                    TitanWorldPipeline keyPipe;
+                    CHECK(h->UploadHeap(keyPipe, cfgKeyHeap));
+
+                    // (a) pcss=true vs pcss=false across symmetric penumbra pixels (31, 22) and (32, 22) at z = -5.05 m.
+                    CHECK(keyPipe.Configure(
+                        R"({"debugView":"direct_shadow","shadows":true,"vsmCascades":4,"pcss":true,"contactShadows":false,"horizonShadows":false,"ao":"off","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})"));
+                    FrameReadout roPcssOn{}, roPcssOff{};
+                    CHECK(runTitanFrame(keyPipe, 1121u, sun45, cfgSecs, cfgVis, false, 0u, nullptr, roPcssOn));
+                    CHECK(keyPipe.Configure(
+                        R"({"debugView":"direct_shadow","shadows":true,"vsmCascades":4,"pcss":false,"contactShadows":false,"horizonShadows":false,"ao":"off","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})"));
+                    CHECK(runTitanFrame(keyPipe, 1121u, sun45, {}, cfgVis, false, 1u, nullptr, roPcssOff));
+                    const uint8_t pcssInOn = rgbAt(roPcssOn, 31u, 22u)[0];
+                    const uint8_t pcssOutOn = rgbAt(roPcssOn, 32u, 22u)[0];
+                    const uint8_t pcssInOff = rgbAt(roPcssOff, 31u, 22u)[0];
+                    const uint8_t pcssOutOff = rgbAt(roPcssOff, 32u, 22u)[0];
+
+                    // (b) vsmCascades=4 vs vsmCascades=2 at far cascade-2 receiver (32, 31) -> wz = -96.0 m.
+                    const uint8_t casc4FarShadow = rgbAt(roPcssOff, 32u, 31u)[0];
+                    const uint8_t casc4NearShadow = rgbAt(roPcssOff, 26u, 22u)[0];
+                    CHECK(keyPipe.Configure(
+                        R"({"debugView":"direct_shadow","shadows":true,"vsmCascades":2,"pcss":false,"contactShadows":false,"horizonShadows":false,"ao":"off","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})"));
+                    FrameReadout roCasc2Sh{}, roCasc2Vp{};
+                    CHECK(runTitanFrame(keyPipe, 1121u, sun45, {}, cfgVis, false, 1u, nullptr, roCasc2Sh));
+                    const uint8_t casc2FarShadow = rgbAt(roCasc2Sh, 32u, 31u)[0];
+                    const uint8_t casc2NearShadow = rgbAt(roCasc2Sh, 26u, 22u)[0];
+                    CHECK(keyPipe.Configure(
+                        R"({"debugView":"vsm_pages","shadows":true,"vsmCascades":2,"pcss":false,"contactShadows":false,"horizonShadows":false,"ao":"off","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})"));
+                    CHECK(runTitanFrame(keyPipe, 1121u, sun45, {}, cfgVis, false, 1u, nullptr, roCasc2Vp));
+                    const auto casc2FarVp = rgbAt(roCasc2Vp, 32u, 31u);
+
+                    // (c) horizonShadows=true vs horizonShadows=false under 10 deg sun from +X occluded by [320, 448] m mountain.
+                    const float sunLowEast[3]{0.98480775f, 0.17364818f, 0.0f};
+                    CHECK(keyPipe.Configure(
+                        R"({"debugView":"direct_shadow","shadows":true,"vsmCascades":2,"pcss":false,"contactShadows":false,"horizonShadows":true,"ao":"off","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})"));
+                    FrameReadout roHorizOn{}, roHorizOff{};
+                    CHECK(runTitanFrame(keyPipe, 1121u, sunLowEast, {}, cfgVis, false, 1u, nullptr, roHorizOn));
+                    CHECK(keyPipe.Configure(
+                        R"({"debugView":"direct_shadow","shadows":true,"vsmCascades":2,"pcss":false,"contactShadows":false,"horizonShadows":false,"ao":"off","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})"));
+                    CHECK(runTitanFrame(keyPipe, 1121u, sunLowEast, {}, cfgVis, false, 1u, nullptr, roHorizOff));
+                    const uint8_t horizOnVis = rgbAt(roHorizOn, 32u, 27u)[0];
+                    const uint8_t horizOffVis = rgbAt(roHorizOff, 32u, 27u)[0];
+
+                    std::printf("world_depth_test: %s Suite11.2 keys pcss(on=%u/%u,off=%u/%u) casc(far4=%u,far2=%u,near4=%u,near2=%u,vp2=%u,%u,%u) horiz(on=%u,off=%u)\n",
+                                backendName, pcssInOn, pcssOutOn, pcssInOff, pcssOutOff,
+                                casc4FarShadow, casc2FarShadow, casc4NearShadow, casc2NearShadow,
+                                casc2FarVp[0], casc2FarVp[1], casc2FarVp[2],
+                                horizOnVis, horizOffVis);
+                    CHECK(pcssInOn > 45u && pcssInOn < 210u);
+                    CHECK(pcssOutOn > 60u && pcssOutOn < 235u);
+                    CHECK(pcssInOff < 20u && pcssOutOff > 240u);
+                    CHECK(casc4FarShadow < 40u && casc4NearShadow < 40u);
+                    CHECK(casc2FarShadow == 255u && casc2NearShadow < 40u);
+                    CHECK(std::abs(int(casc2FarVp[0]) - 71) <= 2 &&
+                          std::abs(int(casc2FarVp[1]) - 31) <= 2 &&
+                          std::abs(int(casc2FarVp[2]) - 71) <= 2);
+                    CHECK(horizOnVis < 40u && horizOffVis == 255u);
+                    keyPipe.OnDeactivate();
+                }
 
                 // Standalone contact-shadows-only path (vsmOut.Active == false && hmapOut.Active == false && EnableContactShadows == true)
                 // plus Nether early-return parity.
@@ -10641,7 +10821,8 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
 
                     auto makeContactScene = [&](uint64_t ep, uint32_t dimFlags) {
                         luciora_world_view_desc view = MakeBaseView();
-                        view.camera_fraction[1] = 1.5f;
+                        view.camera_block[1] = 1;
+                        view.camera_fraction[1] = 0.5f;
                         WorldFrameContext ctx{};
                         ctx.Block = &whiteTex;
                         ctx.Lightmap = &h->LightTex;
@@ -11027,6 +11208,139 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     std::vector<uint8_t> netherRg;
                     CHECK(runStandaloneContact(makeContactScene(1126u, LUCIORA_DIM_NETHER), false, validNether, netherRg));
                     CHECK(!validNether);
+
+                    // End-to-end TitanWorldPipeline::SetupGraph() non-L3 regression (resident360 == false):
+                    // 1) Without dynamic rigids, VSM skips persistent atlas allocation and enters standalone contact shadows.
+                    // 2) With a valid dynamic rigid caster, non-L3 activates VSM and renders dynamic rigid shadow.
+                    // 3) Removing the rigid returns non-L3 to standalone contact shadows and invalidates VSM cache.
+                    TitanWorldPipeline nonL3Pipe;
+                    CHECK(h->UploadHeap(nonL3Pipe, contactHeap));
+                    const float sunContact[3]{0.81373347f, 0.58123819f, 0.0f};
+                    const luciora_terrain_section_desc nonL3Secs[]{sFloor, sLipSide, sLipTop};
+                    const uint32_t nonL3Vis[]{1u, 2u, 3u};
+
+                    CHECK(nonL3Pipe.Configure(
+                        R"({"debugView":"direct_shadow","shadows":true,"contactShadows":true,"horizonShadows":true,"ao":"off","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})"));
+                    FrameReadout roNonL3Contact{}, roNonL3Vp{};
+                    CHECK(runTitanFrame(nonL3Pipe, 1127u, sunContact, nonL3Secs, nonL3Vis, false, 0u, nullptr, roNonL3Contact, false));
+                    CHECK(!nonL3Pipe.Vsm().HasStaticAtlas());
+                    CHECK(nonL3Pipe.Vsm().CommittedFrameCount() == 0u);
+                    const uint8_t nonL3Sh = rgbAt(roNonL3Contact, cShX, cShY)[0];
+                    const uint8_t nonL3Lit = rgbAt(roNonL3Contact, cLitX, cLitY)[0];
+                    CHECK(nonL3Pipe.Configure(
+                        R"({"debugView":"vsm_pages","shadows":true,"contactShadows":true,"horizonShadows":true,"ao":"off","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})"));
+                    CHECK(runTitanFrame(nonL3Pipe, 1127u, sunContact, {}, nonL3Vis, false, 1u, nullptr, roNonL3Vp, false));
+                    CHECK(!nonL3Pipe.Vsm().HasStaticAtlas());
+                    const auto nonL3VpRgb = rgbAt(roNonL3Vp, cLitX, cLitY);
+
+                    struct NonL3RigidVert {
+                        float Pos[3];
+                        float Uv[2];
+                        int8_t Norm[4];
+                    };
+                    const std::array<NonL3RigidVert, 4> nonL3RigidVerts{{
+                        {{-1.2f, 0.0f, 1.2f}, {0.0f, 1.0f}, {0, 127, 0, 0}},
+                        {{-1.2f, 0.0f, -1.2f}, {0.0f, 0.0f}, {0, 127, 0, 0}},
+                        {{1.2f, 0.0f, -1.2f}, {1.0f, 0.0f}, {0, 127, 0, 0}},
+                        {{1.2f, 0.0f, 1.2f}, {1.0f, 1.0f}, {0, 127, 0, 0}},
+                    }};
+                    constexpr int32_t kNonL3RigidMeshId = StaticGeometryRegistry::kFirstUserId + 1;
+                    uint32_t nonL3RigidPage = 0u;
+                    CHECK(h->Pipeline->StaticGeometryMut().Upsert(
+                        kNonL3RigidMeshId, std::as_bytes(std::span(nonL3RigidVerts)), 4u, 6u, nonL3RigidPage));
+                    luciora_gpu_buffer nonL3IdxBuf{};
+                    nonL3IdxBuf.Owner = h->FakeOwner;
+                    nonL3IdxBuf.Live = true;
+                    nonL3IdxBuf.Usage = LUCIORA_GPU_BUFFER_INDEX | LUCIORA_GPU_BUFFER_COPY_DST;
+                    nonL3IdxBuf.Size = 24u;
+                    nonL3IdxBuf.Gpu = radray::GpuBuffer::Create(
+                                          device,
+                                          {.Size = 24u,
+                                           .Usage = radray::gpu::BufferUse::Index | radray::gpu::BufferUse::CopyDestination})
+                                          .Release();
+                    CHECK(nonL3IdxBuf.Gpu);
+                    {
+                        const uint32_t quadIdx[6]{0u, 1u, 2u, 2u, 3u, 0u};
+                        std::vector<radray::byte> idxCmds, idxUpload;
+                        AppendBytes(idxUpload, quadIdx, sizeof(quadIdx));
+                        struct WireWriteBufferCmd {
+                            uint32_t Op, Size;
+                            luciora_gpu_buffer* Id;
+                            uint64_t Offset, ByteSize, UploadOffset;
+                        } wcmd{8u, sizeof(WireWriteBufferCmd), &nonL3IdxBuf, 0u, sizeof(quadIdx), 0u};
+                        AppendPod(idxCmds, wcmd);
+                        CHECK(h->ExecuteBatch(nonL3Pipe, idxCmds, idxUpload, false, false, UINT32_MAX, nullptr));
+                    }
+                    RasterProgram nonL3DummyProg{};
+                    luciora_gpu_pipeline nonL3RigidPipe{};
+                    nonL3RigidPipe.Owner = h->FakeOwner;
+                    nonL3RigidPipe.Live = true;
+                    nonL3RigidPipe.Impl = radray::make_unique<ImmediatePipeline>();
+                    nonL3RigidPipe.Impl->Program = &nonL3DummyProg;
+                    nonL3RigidPipe.Impl->State.Colors = {
+                        radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::RGBA16_FLOAT),
+                        radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::R8_UNORM)};
+                    nonL3RigidPipe.Impl->State.Primitive.Topology = radray::gpu::PrimitiveTopology::TriangleList;
+                    nonL3RigidPipe.Impl->State.Primitive.Poly = radray::gpu::PolygonMode::Fill;
+                    nonL3RigidPipe.Impl->State.Primitive.Cull = radray::gpu::CullMode::None;
+                    nonL3RigidPipe.Impl->State.Primitive.FaceClockwise = radray::gpu::FrontFace::CCW;
+                    nonL3RigidPipe.Impl->State.Depth = radray::gpu::DepthStencilState{
+                        .Format = radray::gpu::TextureFormat::D32_FLOAT,
+                        .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
+                    nonL3RigidPipe.Impl->State.Depth->DepthTestEnable = true;
+                    nonL3RigidPipe.Impl->State.Depth->DepthWriteEnable = true;
+
+                    // Rigid at world (-2.0, 2.0, -3.0) casts dynamic VSM shadow along sun45 onto (-2.0, 0.0, -5.0).
+                    luciora_rigid_instance_desc nonL3RigidInst{};
+                    nonL3RigidInst.mesh_id = static_cast<uint32_t>(kNonL3RigidMeshId);
+                    nonL3RigidInst.color_argb = 0xFFFFFFFFu;
+                    nonL3RigidInst.world_rel_matrix[0] = 1.0f;
+                    nonL3RigidInst.world_rel_matrix[5] = 1.0f;
+                    nonL3RigidInst.world_rel_matrix[10] = 1.0f;
+                    nonL3RigidInst.world_rel_matrix[12] = -2.0f;
+                    nonL3RigidInst.world_rel_matrix[13] = 0.5f;
+                    nonL3RigidInst.world_rel_matrix[14] = -3.0f;
+                    nonL3RigidInst.world_rel_matrix[15] = 1.0f;
+                    std::copy_n(nonL3RigidInst.world_rel_matrix, 16u, nonL3RigidInst.prev_world_rel_matrix);
+                    nonL3RigidInst.aabb_min[0] = -3.2f;
+                    nonL3RigidInst.aabb_min[1] = 0.4f;
+                    nonL3RigidInst.aabb_min[2] = -4.2f;
+                    nonL3RigidInst.aabb_max[0] = -0.8f;
+                    nonL3RigidInst.aabb_max[1] = 0.6f;
+                    nonL3RigidInst.aabb_max[2] = -1.8f;
+                    nonL3RigidInst.uv_rect[1] = 1.0f;
+                    nonL3RigidInst.uv_rect[3] = 1.0f;
+                    const RigidDrawSpec nonL3RigidSpec{&nonL3RigidPipe, &nonL3IdxBuf, kNonL3RigidMeshId, nonL3RigidInst};
+
+                    CHECK(nonL3Pipe.Configure(
+                        R"({"debugView":"direct_shadow","shadows":true,"contactShadows":true,"ao":"off","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})"));
+                    FrameReadout roNonL3Dyn{}, roNonL3AfterDyn{};
+                    CHECK(runTitanFrame(nonL3Pipe, 1127u, sun45, {}, nonL3Vis, false, 1u, &nonL3RigidSpec, roNonL3Dyn, false));
+                    CHECK(nonL3Pipe.Vsm().HasStaticAtlas());
+                    CHECK(nonL3Pipe.Vsm().CommittedFrameCount() == 1u);
+                    const auto [dynLitX, dynLitY] = pixelAtWorld(-4.5f, 0.0f, -5.0f);
+                    const uint8_t nonL3DynSh = rgbAt(roNonL3Dyn, cLitX, cLitY)[0];
+                    const uint8_t nonL3DynLit = rgbAt(roNonL3Dyn, dynLitX, dynLitY)[0];
+
+                    CHECK(nonL3Pipe.Configure(
+                        R"({"debugView":"vsm_pages","shadows":true,"contactShadows":true,"ao":"off","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})"));
+                    CHECK(runTitanFrame(nonL3Pipe, 1127u, sun45, {}, nonL3Vis, false, 1u, nullptr, roNonL3AfterDyn, false));
+                    CHECK(nonL3Pipe.Vsm().CommittedFrameCount() == 1u);
+                    const auto nonL3AfterVp = rgbAt(roNonL3AfterDyn, cLitX, cLitY);
+
+                    std::printf("world_depth_test: %s Suite11.2 nonL3 contact=(%u vs %u) dyn=(%u vs %u) vp=(%u,%u,%u -> %u,%u,%u)\n",
+                                backendName, nonL3Sh, nonL3Lit, nonL3DynSh, nonL3DynLit,
+                                nonL3VpRgb[0], nonL3VpRgb[1], nonL3VpRgb[2],
+                                nonL3AfterVp[0], nonL3AfterVp[1], nonL3AfterVp[2]);
+                    CHECK(nonL3Sh < 128u && nonL3Lit == 255u);
+                    CHECK(std::abs(int(nonL3VpRgb[0]) - 71) <= 2 &&
+                          std::abs(int(nonL3VpRgb[1]) - 31) <= 2 &&
+                          std::abs(int(nonL3VpRgb[2]) - 71) <= 2);
+                    CHECK(nonL3DynSh < 40u && nonL3DynLit == 255u);
+                    CHECK(std::abs(int(nonL3AfterVp[0]) - 71) <= 2 &&
+                          std::abs(int(nonL3AfterVp[1]) - 31) <= 2 &&
+                          std::abs(int(nonL3AfterVp[2]) - 71) <= 2);
+                    nonL3Pipe.OnDeactivate();
                 }
             }
 
@@ -11137,8 +11451,9 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     rigidPipe.Impl->State.Depth->DepthTestEnable = true;
                     rigidPipe.Impl->State.Depth->DepthWriteEnable = true;
 
-                    // Ground probe at (-1.0, 0.0, -4.25) sits at (tileU=0.5, tileV=0.5) inside cascade 0 page.
-                    // Rigid placed at world (-1.0, 2.0, -2.25) projects along sun45 onto the exact same VSM page
+                    // With ABI-valid camera_block=(0, 1, 0), camera_fraction=(0, 0.5, 0), ground probe at (-1.0, 0.0, -5.25)
+                    // sits at (tileU=0.500, tileV=0.503) inside cascade 0 page (wx=0, wy=1).
+                    // Rigid placed at world (-1.0, 2.0, -3.25) projects along sun45 onto the exact same VSM page
                     // without occluding the ground pixel from camera eye (0, 1.5, 0).
                     luciora_rigid_instance_desc rigidInst{};
                     rigidInst.mesh_id = static_cast<uint32_t>(kRigidMeshId);
@@ -11148,15 +11463,15 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                     rigidInst.world_rel_matrix[10] = 1.0f;
                     rigidInst.world_rel_matrix[12] = -1.0f;
                     rigidInst.world_rel_matrix[13] = 0.5f;  // world y=2.0 minus cam y=1.5
-                    rigidInst.world_rel_matrix[14] = -2.25f;
+                    rigidInst.world_rel_matrix[14] = -3.25f;
                     rigidInst.world_rel_matrix[15] = 1.0f;
                     std::copy_n(rigidInst.world_rel_matrix, 16u, rigidInst.prev_world_rel_matrix);
                     rigidInst.aabb_min[0] = -2.0f;
                     rigidInst.aabb_min[1] = 0.4f;
-                    rigidInst.aabb_min[2] = -3.25f;
+                    rigidInst.aabb_min[2] = -4.25f;
                     rigidInst.aabb_max[0] = 0.0f;
                     rigidInst.aabb_max[1] = 0.6f;
-                    rigidInst.aabb_max[2] = -1.25f;
+                    rigidInst.aabb_max[2] = -2.25f;
                     rigidInst.uv_rect[0] = 0.0f;
                     rigidInst.uv_rect[1] = 1.0f;
                     rigidInst.uv_rect[2] = 0.0f;
@@ -11168,8 +11483,8 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                         R"({"debugView":"vsm_pages","shadows":true,"vsmCascades":4,"ao":"cortao","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})"));
                     CHECK(h->UploadHeap(vsmPipe, sceneHeap));
 
-                    const auto [vpX, vpY] = pixelAtWorld(-1.0f, 0.0f, -4.25f);
-                    const auto [farX, farY] = pixelAtWorld(2.2f, 0.0f, -4.25f);
+                    const auto [vpX, vpY] = pixelAtWorld(-1.0f, 0.0f, -5.25f);
+                    const auto [farX, farY] = pixelAtWorld(2.5f, 0.0f, -5.25f);
 
                     FrameReadout roF1{}, roF2{}, roF3{};
                     CHECK(runTitanFrame(vsmPipe, 1135u, sun45, commonSecs, commonVis, false, 0u, nullptr, roF1));
@@ -11343,13 +11658,18 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                                             commonVis, false, 0u, nullptr, ro));
                         const auto gRgb = rgbAt(ro, gx, gy);
                         const auto skyRgb = rgbAt(ro, 32u, 58u);
-                        CHECK(skyRgb[0] < 30u && skyRgb[2] > skyRgb[0]);
+                        CHECK(std::abs(int(skyRgb[0]) - 15) <= 2 &&
+                              std::abs(int(skyRgb[1]) - 20) <= 2 &&
+                              std::abs(int(skyRgb[2]) - 28) <= 2);
                         if (i == 0u || i == 3u) {
                             // direct_shadow and cortao fall back to white (1.0) on geometry.
                             CHECK(gRgb[0] == 255u && gRgb[1] == 255u && gRgb[2] == 255u);
                         } else if (i == 1u) {
-                            // vsm_pages falls back to dark magenta/gray when VSM is inactive.
-                            CHECK(gRgb[0] < 100u && gRgb[1] < 50u && gRgb[2] < 100u);
+                            // vsm_pages falls back to exact unallocated dark magenta (0.28, 0.12, 0.28) ~= (71, 31, 71),
+                            // distinct from both pure black (0, 0, 0) and skyBg (15, 20, 28).
+                            CHECK(std::abs(int(gRgb[0]) - 71) <= 2 &&
+                                  std::abs(int(gRgb[1]) - 31) <= 2 &&
+                                  std::abs(int(gRgb[2]) - 71) <= 2);
                         } else if (i == 4u) {
                             // bent_normal falls back to neutral gray (0.5).
                             CHECK(std::abs(int(gRgb[0]) - 128) <= 2 &&
@@ -11361,6 +11681,149 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                         }
                     }
                     offPipe.OnDeactivate();
+                }
+
+                // 11.3e: Translucent depth-write isolation across all 5 Tier 2 AOVs (+ wireframe snapshot path).
+                // Managed LUCIORA_TRANSLUCENT glass at z=-2.2 writes mainDepth over both sky (py=46) and shadowed
+                // distant opaque ground z in [-16, -8] (probed at (0, 0, -10.5)); all 5 diagnostic AOVs must read
+                // post-opaque depth so translucent-over-sky stays skyBg and translucent-over-ground matches opaque data.
+                {
+                    std::vector<uint8_t> transHeap;
+                    luciora_terrain_section_desc tGroundW{}, tGroundE{}, tTower{}, tGlass{};
+                    const QuadSpec qFarGroundW{
+                        .Pos = {{{-16.0f, 0.0f, -8.0f}, {0.0f, 0.0f, -8.0f}, {0.0f, 0.0f, -16.0f}, {-16.0f, 0.0f, -16.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 180u,
+                        .G = 180u,
+                        .B = 180u,
+                        .Alpha = 255u};
+                    const QuadSpec qFarGroundE{
+                        .Pos = {{{0.0f, 0.0f, -8.0f}, {16.0f, 0.0f, -8.0f}, {16.0f, 0.0f, -16.0f}, {0.0f, 0.0f, -16.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+                        .R = 180u,
+                        .G = 180u,
+                        .B = 180u,
+                        .Alpha = 255u};
+                    const QuadSpec qFarTower{
+                        .Pos = {{{-2.0f, 0.0f, -4.0f}, {-2.0f, 10.0f, -4.0f}, {2.0f, 10.0f, -4.0f}, {2.0f, 0.0f, -4.0f}}},
+                        .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                        .R = 180u,
+                        .G = 180u,
+                        .B = 180u,
+                        .Alpha = 255u};
+                    // Front-facing CW translucent pane at z=-2.2 spanning x in [-4, 4], y in [0.2, 3.2]:
+                    // covers glass-over-sky (32, 46) and glass-over-ground (0, 0, -10.5), while leaving bare sky (32, 58) clear.
+                    // In VSM light space, the glass hit along the ground ray lands at wy_page=0 (unallocated because opaque ground
+                    // starts at z=-8 -> wy_page>=2), whereas opaque ground at (0, 0, -10.5) lands in resident wy_page=3.
+                    const QuadSpec qGlassPane{
+                        .Pos = {{{-4.0f, 3.2f, -2.2f}, {-4.0f, 0.2f, -2.2f}, {4.0f, 0.2f, -2.2f}, {4.0f, 3.2f, -2.2f}}},
+                        .Uv = {{{0.0f, 0.0f}, {0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}}},
+                        .R = 40u,
+                        .G = 230u,
+                        .B = 255u,
+                        .Alpha = 180u};
+                    CHECK(makeS11Section(transHeap, 1u, {-16, 0, -16}, {&qFarGroundW, 1u}, tGroundW, LUCIORA_SOLID));
+                    CHECK(makeS11Section(transHeap, 2u, {0, 0, -16}, {&qFarGroundE, 1u}, tGroundE, LUCIORA_SOLID));
+                    CHECK(makeS11Section(transHeap, 3u, {-2, 0, -4}, {&qFarTower, 1u}, tTower, LUCIORA_SOLID));
+                    CHECK(makeS11Section(transHeap, 4u, {-4, 0, -3}, {&qGlassPane, 1u}, tGlass, LUCIORA_TRANSLUCENT));
+                    tGlass.layers[0].index_resource_id = 2u;
+                    tGlass.layers[0].index_byte_offset = 0u;
+                    tGlass.layers[0].index_byte_size = 24u;
+
+                    luciora_gpu_buffer transIdxBuf{};
+                    transIdxBuf.Owner = h->FakeOwner;
+                    transIdxBuf.Live = true;
+                    transIdxBuf.Usage = LUCIORA_GPU_BUFFER_INDEX | LUCIORA_GPU_BUFFER_COPY_DST;
+                    transIdxBuf.Size = 24u;
+                    transIdxBuf.Gpu = radray::GpuBuffer::Create(
+                                          device,
+                                          {.Size = 24u,
+                                           .Usage = radray::gpu::BufferUse::Index | radray::gpu::BufferUse::CopyDestination})
+                                          .Release();
+                    CHECK(transIdxBuf.Gpu);
+
+                    TitanWorldPipeline transPipe;
+                    CHECK(h->UploadHeap(transPipe, transHeap));
+                    {
+                        const uint32_t quadIdx[6]{0u, 1u, 2u, 2u, 3u, 0u};
+                        std::vector<radray::byte> idxCmds, idxUpload;
+                        AppendBytes(idxUpload, quadIdx, sizeof(quadIdx));
+                        struct WireWriteBufferCmd {
+                            uint32_t Op, Size;
+                            luciora_gpu_buffer* Id;
+                            uint64_t Offset, ByteSize, UploadOffset;
+                        } wcmd{8u, sizeof(WireWriteBufferCmd), &transIdxBuf, 0u, sizeof(quadIdx), 0u};
+                        AppendPod(idxCmds, wcmd);
+                        CHECK(h->ExecuteBatch(transPipe, idxCmds, idxUpload, false, false, UINT32_MAX, nullptr));
+                    }
+
+                    const luciora_terrain_section_desc transSecs[]{tGroundW, tGroundE, tTower, tGlass};
+                    const uint32_t transVis[]{1u, 2u, 4u};
+                    const auto [tgX, tgY] = pixelAtWorld(-1.0f, 0.0f, -10.5f);
+
+                    // Confirm Titan.Translucent actually renders and writes depth over sky (32, 46) in normal view.
+                    CHECK(transPipe.Configure(
+                        R"({"debugView":"none","shadows":true,"ao":"cortao","autoExposure":false,"exposureEv":0.0,"bloomStrength":0.0})"));
+                    FrameReadout roTransMain{};
+                    CHECK(runTitanFrame(transPipe, 1155u, sun45, transSecs, transVis, false, 0u, nullptr, roTransMain, true, &transIdxBuf, true));
+                    const auto glassMainRgb = rgbAt(roTransMain, 32u, 46u);
+                    const auto bareSkyMainRgb = rgbAt(roTransMain, 32u, 58u);
+                    CHECK(int(glassMainRgb[1]) > int(bareSkyMainRgb[1]) + 25);
+
+                    constexpr std::array<const char*, 5> kTier2Views{{"direct_shadow", "vsm_pages", "height_clipmap", "cortao", "bent_normal"}};
+                    for (size_t i = 0u; i < kTier2Views.size(); ++i) {
+                        const std::string cfg = std::string(R"({"shadows":true,"ao":"cortao","debugView":")") +
+                                                kTier2Views[i] +
+                                                R"(","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})";
+                        CHECK(transPipe.Configure(cfg));
+                        FrameReadout ro{};
+                        CHECK(runTitanFrame(transPipe, 1155u, sun45, {}, transVis, false, 1u, nullptr, ro, true, &transIdxBuf, true));
+                        const auto overSkyRgb = rgbAt(ro, 32u, 46u);
+                        const auto overGroundRgb = rgbAt(ro, tgX, tgY);
+                        CHECK(std::abs(int(overSkyRgb[0]) - 15) <= 2 &&
+                              std::abs(int(overSkyRgb[1]) - 20) <= 2 &&
+                              std::abs(int(overSkyRgb[2]) - 28) <= 2);
+                        if (i == 0u) {
+                            CHECK(overGroundRgb[0] < 40u && overGroundRgb[0] == overGroundRgb[1] && overGroundRgb[1] == overGroundRgb[2]);
+                        } else if (i == 1u) {
+                            CHECK(overGroundRgb[1] > overGroundRgb[0] + 80u && overGroundRgb[1] > overGroundRgb[2] + 80u);
+                        } else if (i == 2u) {
+                            CHECK(overGroundRgb[0] + overGroundRgb[1] + overGroundRgb[2] > 100u);
+                        } else if (i == 3u) {
+                            CHECK(overGroundRgb[0] > 200u && overGroundRgb[0] == overGroundRgb[1] && overGroundRgb[1] == overGroundRgb[2]);
+                        } else {
+                            CHECK(float(overGroundRgb[1]) / 255.0f > 0.75f);
+                        }
+                    }
+
+                    const bool supportsWireframe =
+                        device.GetBackend() == radray::gpu::GpuBackend::D3D12 ||
+                        h->Pipeline->Luisa().SupportsWireframe();
+                    if (supportsWireframe) {
+                        CHECK(transPipe.Configure(
+                            R"({"debugView":"none","shadows":true,"ao":"cortao","autoExposure":false,"exposureEv":0.0,"bloomStrength":0.0})"));
+                        FrameReadout roWireNone{};
+                        CHECK(runTitanFrame(transPipe, 1156u, sun45, transSecs, transVis, false, 0u, nullptr, roWireNone, true, &transIdxBuf, true, 1024u));
+                        bool sawWireGlassEdge = false;
+                        for (uint32_t py = 54u; py <= 57u; ++py) {
+                            if (int(rgbAt(roWireNone, 32u, py)[1]) > int(rgbAt(roWireNone, 32u, 58u)[1]) + 20) {
+                                sawWireGlassEdge = true;
+                            }
+                        }
+                        CHECK(sawWireGlassEdge);
+
+                        CHECK(transPipe.Configure(
+                            R"({"debugView":"direct_shadow","shadows":true,"ao":"cortao","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})"));
+                        FrameReadout roWire{};
+                        CHECK(runTitanFrame(transPipe, 1156u, sun45, {}, transVis, false, 1u, nullptr, roWire, true, &transIdxBuf, true, 1024u));
+                        for (uint32_t py = 44u; py <= 57u; ++py) {
+                            const auto wireSkyRgb = rgbAt(roWire, 32u, py);
+                            CHECK(std::abs(int(wireSkyRgb[0]) - 15) <= 2 &&
+                                  std::abs(int(wireSkyRgb[1]) - 20) <= 2 &&
+                                  std::abs(int(wireSkyRgb[2]) - 28) <= 2);
+                        }
+                    }
+                    transPipe.OnDeactivate();
                 }
             }
         }

@@ -231,18 +231,15 @@ bool TitanCull::RecordPrefixScanAndScatter(
     uint32_t curCount = static_cast<uint32_t>((uint64_t{totalCandidates} + kCullBlockSize - 1u) / kCullBlockSize);
     radray::RDGBufferHandle curIn = blockSums;
 
-    const auto dummySuperUav = graph.Graph.CreateBuffer({
-        .Size = sizeof(shaders::TitanCullUint4),
-        .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
-    const auto dummyCountsUav = graph.Graph.CreateBuffer({
-        .Size = kCountBufferWords * sizeof(uint32_t),
-        .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
+    const auto dummySuperUav = graph.Graph.CreateBuffer({.Size = sizeof(shaders::TitanCullUint4),
+                                                         .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
+    const auto dummyCountsUav = graph.Graph.CreateBuffer({.Size = kCountBufferWords * sizeof(uint32_t),
+                                                          .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
 
     while (true) {
         if (numLevels >= levels.size()) return false;
-        const auto exclBuf = graph.Graph.CreateBuffer({
-            .Size = uint64_t{curCount} * sizeof(shaders::TitanCullUint4),
-            .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
+        const auto exclBuf = graph.Graph.CreateBuffer({.Size = uint64_t{curCount} * sizeof(shaders::TitanCullUint4),
+                                                       .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
         levels[numLevels] = {curCount, curIn, exclBuf};
         ++numLevels;
 
@@ -250,9 +247,8 @@ bool TitanCull::RecordPrefixScanAndScatter(
         const uint32_t superCount = static_cast<uint32_t>((uint64_t{curCount} + kScanBlockSize - 1u) / kScanBlockSize);
         const auto superBuf = isTop
                                   ? dummySuperUav
-                                  : graph.Graph.CreateBuffer({
-                                        .Size = uint64_t{superCount} * sizeof(shaders::TitanCullUint4),
-                                        .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
+                                  : graph.Graph.CreateBuffer({.Size = uint64_t{superCount} * sizeof(shaders::TitanCullUint4),
+                                                              .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
         const auto targetCounts = isTop ? outCounts : dummyCountsUav;
         const auto grid = Compute2DGrid(curCount, kScanBlockSize);
         const shaders::TitanCullScanParams scanParams{curCount, grid.GroupsX, isTop ? 1u : 0u, 0u};
@@ -385,12 +381,10 @@ bool TitanCull::CullMainFrustum(
     });
 
     const uint32_t numGroups = static_cast<uint32_t>((uint64_t{totalCandidates} + kCullBlockSize - 1u) / kCullBlockSize);
-    const auto decisionBuf = graph.Graph.CreateBuffer({
-        .Size = uint64_t{totalCandidates} * sizeof(uint32_t),
-        .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
-    const auto blockSums = graph.Graph.CreateBuffer({
-        .Size = uint64_t{numGroups} * sizeof(shaders::TitanCullUint4),
-        .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
+    const auto decisionBuf = graph.Graph.CreateBuffer({.Size = uint64_t{totalCandidates} * sizeof(uint32_t),
+                                                       .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
+    const auto blockSums = graph.Graph.CreateBuffer({.Size = uint64_t{numGroups} * sizeof(shaders::TitanCullUint4),
+                                                     .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
 
     uint32_t effectiveFlags = cullFlags;
     if (scene.WireframeEnabled()) {
@@ -554,15 +548,12 @@ bool TitanCull::CullPhase2(
     });
 
     const uint32_t numGroups = static_cast<uint32_t>((uint64_t{totalCandidates} + kCullBlockSize - 1u) / kCullBlockSize);
-    const auto decisionBuf = graph.Graph.CreateBuffer({
-        .Size = uint64_t{totalCandidates} * sizeof(uint32_t),
-        .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
-    const auto blockSums = graph.Graph.CreateBuffer({
-        .Size = uint64_t{numGroups} * sizeof(shaders::TitanCullUint4),
-        .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
-    const auto dummyOutQueue = graph.Graph.CreateBuffer({
-        .Size = sizeof(shaders::TitanCullUint4),
-        .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
+    const auto decisionBuf = graph.Graph.CreateBuffer({.Size = uint64_t{totalCandidates} * sizeof(uint32_t),
+                                                       .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
+    const auto blockSums = graph.Graph.CreateBuffer({.Size = uint64_t{numGroups} * sizeof(shaders::TitanCullUint4),
+                                                     .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
+    const auto dummyOutQueue = graph.Graph.CreateBuffer({.Size = sizeof(shaders::TitanCullUint4),
+                                                         .Usage = BufferUse::UnorderedAccess | BufferUse::Resource});
 
     const uint32_t mipLevels = ComputeHiZMipLevels(width, height);
     const radray::RDGTextureViewDescriptor earlyHiZView{
@@ -778,6 +769,38 @@ bool TitanCull::BuildHiZ(
         return false;
     }
     outHiZ = hiZ;
+    return true;
+}
+
+bool TitanCull::BuildOpaqueDepthSnapshot(
+    WorldGraph& graph,
+    radray::RDGTextureHandle mainDepth,
+    uint32_t width,
+    uint32_t height,
+    radray::RDGTextureHandle& outDepth) {
+    outDepth = {};
+    if (!mainDepth.IsValid() || width == 0u || height == 0u) return false;
+    if (!EnsurePrograms(graph.Luisa)) {
+        RADRAY_ERR_LOG("Failed acquiring Titan Hi-Z Luisa programs");
+        return false;
+    }
+
+    using radray::gpu::TextureDimension;
+    using radray::gpu::TextureFormat;
+    using radray::gpu::TextureUse;
+
+    const auto snap = graph.Graph.CreateTexture({.Dim = TextureDimension::Dim2D,
+                                                 .Width = width,
+                                                 .Height = height,
+                                                 .DepthOrArraySize = 1u,
+                                                 .MipLevels = 1u,
+                                                 .SampleCount = 1u,
+                                                 .Format = TextureFormat::R32_FLOAT,
+                                                 .Usage = TextureUse::Resource | TextureUse::UnorderedAccess});
+    if (!RecordHiZPasses(graph, mainDepth, snap, width, height, 1u, "Titan.OpaqueDepthSnap", "Titan.OpaqueDepthSnap")) {
+        return false;
+    }
+    outDepth = snap;
     return true;
 }
 

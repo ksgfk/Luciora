@@ -78,6 +78,14 @@ public:
         radray::RDGTextureHandle& outHiZ,
         bool allowReadback = false);
 
+    // Captures a 1-mip R32_FLOAT snapshot of post-opaque mainDepth when BuildFinalHiZ was skipped (e.g. wireframe).
+    [[nodiscard]] bool BuildOpaqueDepthSnapshot(
+        WorldGraph& graph,
+        radray::RDGTextureHandle mainDepth,
+        uint32_t width,
+        uint32_t height,
+        radray::RDGTextureHandle& outDepth);
+
     // Builds final R32_FLOAT conservative min Hi-Z pyramid into the double-buffered persistent history slot
     // and marks it as an RDG output so RDG never culls it. Call CommitHistory after SetupGraph succeeds.
     [[nodiscard]] bool BuildFinalHiZ(

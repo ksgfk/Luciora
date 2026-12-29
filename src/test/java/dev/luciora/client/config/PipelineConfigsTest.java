@@ -171,4 +171,32 @@ final class PipelineConfigsTest {
             assertEquals("cortao", parsed.get("ao").getAsString());
         }
     }
+
+    @Test
+    void preservesExplicitNullsInLoadAndPatchWithoutSynthesizingOmittedKeys() throws IOException {
+        var configDir = Files.createDirectory(gameDir.resolve("config"));
+        Path configFile = configDir.resolve(PipelineConfigs.FILE_NAME);
+        Files.writeString(configFile, """
+            {
+              "luciora:titan": {
+                "shadows": true,
+                "contactShadows": null
+              }
+            }
+            """);
+
+        var loaded = PipelineConfigs.loadStrict(gameDir);
+        assertEquals("{\"shadows\":true,\"contactShadows\":null}", loaded.jsonFor("luciora:titan"));
+
+        Files.writeString(configFile, "{\"luciora:titan\":{\"contactShadows\":null}}");
+        assertEquals("{\"contactShadows\":null}", PipelineConfigs.loadStrict(gameDir).jsonFor("luciora:titan"));
+
+        assertEquals(
+            "{\"contactShadows\":null}",
+            PipelineConfigs.mergeJson("{\"contactShadows\":false}", "{\"contactShadows\":null}"));
+        assertEquals(
+            "{\"contactShadows\":false,\"ao\":null}",
+            PipelineConfigs.mergeJson("{\"contactShadows\":false}", "{\"ao\":null}"));
+        assertEquals("{}", PipelineConfigs.mergeJson("{\"contactShadows\":false}", "{}"));
+    }
 }

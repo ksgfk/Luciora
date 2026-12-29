@@ -21,7 +21,7 @@ import org.slf4j.LoggerFactory;
  */
 public final class PipelineConfigs {
     public static final String FILE_NAME = "luciora-pipelines.json";
-    private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
+    private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).serializeNulls().create();
     private static final PipelineConfigs EMPTY = new PipelineConfigs(Map.of());
 
     private final Map<String, String> entries;

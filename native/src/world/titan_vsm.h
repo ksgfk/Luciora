@@ -110,6 +110,7 @@ public:
     [[nodiscard]] uint64_t StaticClusterRebuildCount() const noexcept;
     [[nodiscard]] bool WasStaticClusterCacheHitThisFrame() const noexcept;
     [[nodiscard]] uint64_t StaticClusterCapacity() const noexcept;
+    [[nodiscard]] bool HasStaticAtlas() const noexcept;
     [[nodiscard]] uint32_t CommittedFrameCount() const noexcept;
     [[nodiscard]] radray::RDGBufferHandle LastStatsBuffer() const noexcept;
 

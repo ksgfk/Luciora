@@ -468,6 +468,10 @@ uint64_t TitanVsm::StaticClusterCapacity() const noexcept {
     return _staticClusterCapacity;
 }
 
+bool TitanVsm::HasStaticAtlas() const noexcept {
+    return bool(_staticAtlas);
+}
+
 uint32_t TitanVsm::CommittedFrameCount() const noexcept {
     return _frameIndex;
 }
@@ -635,6 +639,23 @@ bool TitanVsm::BuildForRigids(
     }
 
     const auto& caps = graph.Luisa.Caps();
+    const bool hasStatic360 = frame.Scene->BindlessEnabled() && frame.Scene->HasResident360() &&
+                              frame.Scene->UploadBindless(graph.Graph);
+    bool hasRigidSupport = false;
+    if (!rigids.empty() && graph.Instances.IsValid() && frame.Scene->Indices().IsValid() &&
+        caps.MaxTexture2DDimension >= shaders::kTitanVsmDynAtlasDim) {
+        for (const auto& rigid : rigids) {
+            if (!rigid.Mesh || !rigid.InstanceCount || !rigid.IndexCount || (rigid.Cutout && !rigid.Albedo)) continue;
+            if (rigid.InstanceBytes >= sizeof(luciora_rigid_instance_desc)) {
+                hasRigidSupport = true;
+                break;
+            }
+        }
+    }
+    if (!hasStatic360 && !hasRigidSupport) {
+        return true;
+    }
+
     if (!EnsurePrograms(graph.Luisa) ||
         !EnsurePersistentResources(graph.Luisa.Device(), caps.MaxTexture2DDimension, settings.AllowReadback)) {
         return false;
@@ -676,9 +697,6 @@ bool TitanVsm::BuildForRigids(
             }
         }
     }
-
-    const bool bindlessReady = frame.Scene->BindlessEnabled() && frame.Scene->UploadBindless(graph.Graph);
-    const bool hasStatic360 = bindlessReady && frame.Scene->HasResident360();
 
     const uint64_t sceneEpoch = rawScene->Epoch();
     const uint64_t sceneDirtyGen = rawScene->DirtyGeneration();
@@ -1077,10 +1095,6 @@ bool TitanVsm::BuildForRigids(
     params.CutoutCandidateCount = cutoutCount;
     params.SolidDrawCap = static_cast<uint32_t>(std::min<uint64_t>(totalSolidDrawCap64, UINT32_MAX));
     params.CutoutDrawCap = static_cast<uint32_t>(std::min<uint64_t>(totalCutoutDrawCap64, UINT32_MAX));
-
-    const bool hasRigidSupport = !rigids.empty() && graph.Instances.IsValid() &&
-                                 frame.Scene->Indices().IsValid() &&
-                                 caps.MaxTexture2DDimension >= shaders::kTitanVsmDynAtlasDim;
 
     using radray::gpu::BufferUse;
     using radray::gpu::TextureAspect;

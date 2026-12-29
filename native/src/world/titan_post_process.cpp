@@ -275,7 +275,9 @@ bool TitanPostProcess::Build(
                                      .ArrayLayerCount = 1u,
                                      .BaseMipLevel = 0u,
                                      .MipLevelCount = 1u,
-                                     .Aspects = radray::gpu::TextureAspect::Depth},
+                                     .Aspects = inputs.MainDepthIsColor
+                                                    ? radray::gpu::TextureAspect::Color
+                                                    : radray::gpu::TextureAspect::Depth},
                            .Usage = radray::gpu::TextureViewUsage::Resource}}
             : LuisaTextureInput{.Texture = inputs.FallbackBlack};
     const LuisaTarget resolveTarget{.Texture = inputs.Mirror, .Load = radray::gpu::LoadAction::Clear};

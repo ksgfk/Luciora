@@ -44,6 +44,7 @@ struct TitanPostInputs {
     uint32_t Width{0u};
     uint32_t Height{0u};
     bool ResetHistory{false};
+    bool MainDepthIsColor{false};
     bool HasDirectShadow{false};
     bool HasVsm{false};
     bool HasHeightmap{false};

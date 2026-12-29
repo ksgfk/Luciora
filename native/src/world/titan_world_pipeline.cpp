@@ -1445,6 +1445,22 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         return false;
     }
 
+    const bool isOpaqueDepthDebugView =
+        _debugView == DebugView::DirectShadow || _debugView == DebugView::VsmPages ||
+        _debugView == DebugView::HeightClipmap || _debugView == DebugView::Cortao ||
+        _debugView == DebugView::BentNormal;
+    radray::RDGTextureHandle postOpaqueDepth = mainDepth;
+    bool postOpaqueDepthIsColor = false;
+    if (finalHiZ.IsValid()) {
+        postOpaqueDepth = finalHiZ;
+        postOpaqueDepthIsColor = true;
+    } else if (!ranOrderedForward && !translucentWorldNodes.empty() && isOpaqueDepthDebugView) {
+        if (!_cull.BuildOpaqueDepthSnapshot(graph, mainDepth, canvas.Width, canvas.Height, postOpaqueDepth)) {
+            return false;
+        }
+        postOpaqueDepthIsColor = true;
+    }
+
     // Forward translucent overlay (ordered water/glass/particles) on (HdrColor, Reactive, MainDepth).
     if (!ranOrderedForward) {
         if (graph.EmitSideEffects && !graph.EmitSideEffects(splitCmd, afterLastClaimed)) return false;
@@ -1480,7 +1496,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         .SkyViewLut = atmoOut.SkyViewLut,
         .TransmittanceLut = atmoOut.TransmittanceLut,
         .AerialPerspective3D = atmoOut.AerialPerspective3D,
-        .MainDepth = mainDepth,
+        .MainDepth = postOpaqueDepth,
         .DirectShadowMask = directShadowMask,
         .HeightClipmap = hmapOut.Active ? hmapOut.Clipmap : fallbackBlack,
         .Cortao = cortaoTex,
@@ -1491,6 +1507,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         .Width = canvas.Width,
         .Height = canvas.Height,
         .ResetHistory = resetHistory,
+        .MainDepthIsColor = postOpaqueDepthIsColor,
         .HasDirectShadow = hasResolvedShadowMask,
         .HasVsm = vsmOut.Active,
         .HasHeightmap = hmapOut.Active,
