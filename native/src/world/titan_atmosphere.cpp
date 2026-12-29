@@ -67,6 +67,26 @@ void TitanAtmosphere::Reset() noexcept {
     _cachedRain = -1.0f;
     _cachedThunder = -1.0f;
     _cachedDimensionFlags = UINT32_MAX;
+    _pending = {};
+}
+
+void TitanAtmosphere::CommitState() noexcept {
+    if (!_pending.Valid) return;
+    if (_pending.BuiltTurquin) {
+        _turquinReady = true;
+    }
+    if (_pending.BuiltStaticLuts) {
+        _staticLutsReady = true;
+        _cachedTurbidity = _pending.Turbidity;
+        _cachedRain = _pending.Rain;
+        _cachedThunder = _pending.Thunder;
+        _cachedDimensionFlags = _pending.DimensionFlags;
+    }
+    _pending = {};
+}
+
+void TitanAtmosphere::RollbackState() noexcept {
+    _pending = {};
 }
 
 bool TitanAtmosphere::EnsurePrograms(LuisaShaderRuntime& luisa) {
@@ -109,6 +129,7 @@ bool TitanAtmosphere::Build(
     float turbidity,
     TitanAtmosphereOutputs& out) {
     out = {};
+    _pending = {};
     if (!EnsurePrograms(graph.Luisa) || !EnsurePersistentTextures(graph.Luisa.Device())) {
         RADRAY_ERR_LOG("Failed initializing Titan atmosphere shaders or persistent LUTs");
         return false;
@@ -245,16 +266,13 @@ bool TitanAtmosphere::Build(
         return false;
     }
 
-    if (buildTurquin) {
-        _turquinReady = true;
-    }
-    if (staticChanged) {
-        _staticLutsReady = true;
-        _cachedTurbidity = atmo.Turbidity;
-        _cachedRain = atmo.RainLevel;
-        _cachedThunder = atmo.ThunderLevel;
-        _cachedDimensionFlags = atmo.DimensionFlags;
-    }
+    _pending.Valid = true;
+    _pending.BuiltTurquin = buildTurquin;
+    _pending.BuiltStaticLuts = staticChanged;
+    _pending.Turbidity = atmo.Turbidity;
+    _pending.Rain = atmo.RainLevel;
+    _pending.Thunder = atmo.ThunderLevel;
+    _pending.DimensionFlags = atmo.DimensionFlags;
 
     out.TurquinLut = turquin;
     out.TransmittanceLut = transmittance;

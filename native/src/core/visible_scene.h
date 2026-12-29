@@ -51,6 +51,29 @@ struct DirtySectionBox {
 };
 static_assert(sizeof(DirtySectionBox) == 40);
 
+enum class JournalStatus : uint8_t {
+    UpToDate = 0,
+    HasDelta = 1,
+    OverflowMustRebuild = 2
+};
+
+struct DirtyJournalEntry {
+    uint64_t Generation{};
+    DirtySectionBox Box{};
+
+    friend bool operator==(const DirtyJournalEntry&, const DirtyJournalEntry&) = default;
+};
+static_assert(sizeof(DirtyJournalEntry) == 48);
+
+struct DirtyJournalCursor {
+    uint64_t SceneId{};
+    uint64_t Epoch{};
+    uint64_t EpochSerial{};
+    uint64_t DirtyGeneration{};
+
+    friend bool operator==(const DirtyJournalCursor&, const DirtyJournalCursor&) = default;
+};
+
 struct BlockRect2D {
     int32_t MinX{};
     int32_t MinZ{};
@@ -86,14 +109,35 @@ struct Frustum {
 // Apply validates all inputs before committing so a rejected delta never mutates state.
 class VisibleScene final {
 public:
+    static constexpr size_t kDirtyJournalCapacity = 16384u;
+
+    VisibleScene() noexcept;
+    VisibleScene(const VisibleScene&) = delete;
+    VisibleScene& operator=(const VisibleScene&) = delete;
+    VisibleScene(VisibleScene&&) = delete;
+    VisibleScene& operator=(VisibleScene&&) = delete;
+
     bool Apply(uint64_t epoch, const luciora_world_view_desc& view, std::span<const uint32_t> removed,
                std::span<const luciora_terrain_section_desc> updates, std::span<const uint32_t> visible,
                const TerrainResourceValidator* resources = nullptr);
     std::span<const VisibleLayer> Layers() const noexcept;
     [[nodiscard]] bool EpochChanged() const noexcept;
     [[nodiscard]] uint64_t Epoch() const noexcept;
+    [[nodiscard]] uint64_t EpochSerial() const noexcept;
     [[nodiscard]] uint64_t DirtyGeneration() const noexcept;
+    [[nodiscard]] DirtyJournalCursor CurrentDirtyCursor() const noexcept;
     [[nodiscard]] std::span<const DirtySectionBox> DirtySections() const noexcept;
+    [[nodiscard]] uint64_t OldestJournalGeneration() const noexcept;
+    [[nodiscard]] uint64_t MinResumableDirtyGeneration() const noexcept;
+    [[nodiscard]] size_t DirtyJournalSize() const noexcept;
+    [[nodiscard]] bool DirtyJournalOverflowed() const noexcept;
+    // Queries deduplicated/merged dirty boxes covering (cursor.DirtyGeneration, DirtyGeneration()].
+    // Clears outBoxes before populating. Returns OverflowMustRebuild whenever the scene is uninitialized,
+    // scene/epoch/epochSerial mismatches, cursor.DirtyGeneration > DirtyGeneration(), or required
+    // generations were evicted/overflowed from the bounded ring journal.
+    [[nodiscard]] JournalStatus QueryDirtyJournal(
+        const DirtyJournalCursor& cursor,
+        std::pmr::vector<DirtySectionBox>& outBoxes) const;
     void CollectResident(const luciora_world_view_desc& view, luciora_terrain_layer layer,
                          std::pmr::vector<VisibleLayer>& output) const;
     void CollectResidentOrtho(const luciora_world_view_desc& orthoView, uint32_t bucketMask,
@@ -117,7 +161,11 @@ public:
     static bool Subdraw(const VisibleLayer& item, int32_t baseVertex, TerrainHeader& header) noexcept;
 
 private:
+    void RecordDirtyJournal(uint64_t generation, std::span<const DirtySectionBox> boxes) noexcept;
+
+    uint64_t _sceneId{};
     uint64_t _epoch{};
+    uint64_t _epochSerial{};
     uint64_t _dirtyGeneration{};
     uint64_t _visit{};
     bool _epochChanged{};
@@ -132,6 +180,10 @@ private:
     std::vector<Resident> _sections;
     std::vector<VisibleLayer> _visible;
     std::vector<DirtySectionBox> _dirtySections;
+    std::vector<DirtyJournalEntry> _dirtyJournal;
+    size_t _journalHead{};
+    size_t _journalCount{};
+    uint64_t _journalEvictedMaxGen{};
     std::vector<ResidentResourceRef> _residentTexelHeaps;
     std::vector<ResidentResourceRef> _residentIndexHeaps;
     std::vector<ResidentResourceRef> _residentTitanHeaps;

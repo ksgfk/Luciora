@@ -59,6 +59,11 @@ void ModularFramePipeline::OnFramePrepared(radray::FrameSlot&) noexcept {
 }
 
 void ModularFramePipeline::ClearInput() noexcept {
+    _pendingTerrainIndices = {};
+    _hasPendingTerrainIndices = false;
+    if (_tape && _tape->Pipeline) {
+        _tape->Pipeline->RollbackFrameState();
+    }
     _surface = nullptr;
     _consumed = nullptr;
     _pending = nullptr;
@@ -157,19 +162,51 @@ void ModularFramePipeline::SetupGraph(radray::RDGBuilder& graph, radray::FrameSl
     FrameTextureImports imports{graph, slot, _luisa->Caps()};
     _pending->Resources.AddUploads(graph, imports, _pending->Shadows);
     const auto backBuffer = _surface->HasImage() ? _surface->ImportToGraph(graph) : radray::RDGTextureHandle{};
-    _recorded = _tape->Replay(graph, imports, *_luisa, resources.Timestamps, resources.Readbacks, backBuffer, _terrainIndices);
+    _pendingTerrainIndices = _terrainIndices;
+    _hasPendingTerrainIndices = true;
+    _recorded = _tape->Replay(graph, imports, *_luisa, resources.Timestamps, resources.Readbacks, backBuffer, _pendingTerrainIndices);
+    if (!_recorded) {
+        _pendingTerrainIndices = {};
+        _hasPendingTerrainIndices = false;
+        if (_tape->Pipeline) {
+            _tape->Pipeline->RollbackFrameState();
+        }
+    }
     resources.Timestamps.Resolve(graph);
 }
 
 bool ModularFramePipeline::SubmitFrame(radray::FrameSlot& slot, radray::RDGSubmitPlan& plan) noexcept {
-    if (!_recorded) return false;
+    const auto rollback = [&]() noexcept {
+        _pendingTerrainIndices = {};
+        _hasPendingTerrainIndices = false;
+        if (_tape && _tape->Pipeline) {
+            _tape->Pipeline->RollbackFrameState();
+        }
+    };
+    if (!_recorded) {
+        rollback();
+        return false;
+    }
     const auto signal = slot.ReserveCompletionSignal();
-    if (!signal) return false;
+    if (!signal) {
+        rollback();
+        return false;
+    }
     if (_latencyId) plan.SetLatencyFrameId(_latencyId);
     plan.AddSignalFence(signal->Target, signal->Value);
     {
         RADRAY_PROFILE_SCOPE_N("Luciora.Frame.QueueSubmit");
-        if (!plan.Submit(slot.GetQueue())) return false;
+        if (!plan.Submit(slot.GetQueue())) {
+            rollback();
+            return false;
+        }
+    }
+    if (_hasPendingTerrainIndices) {
+        _terrainIndices = std::move(_pendingTerrainIndices);
+        _hasPendingTerrainIndices = false;
+    }
+    if (_tape && _tape->Pipeline) {
+        _tape->Pipeline->CommitFrameState();
     }
     if (!_submitted) _submissionFence.store(signal->Target, std::memory_order_release);
     _submitted = signal->Value;

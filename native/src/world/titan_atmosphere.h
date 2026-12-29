@@ -28,8 +28,20 @@ public:
         const CompiledWorldFrame& frame,
         float turbidity,
         TitanAtmosphereOutputs& out);
+    void CommitState() noexcept;
+    void RollbackState() noexcept;
 
 private:
+    struct PendingState {
+        bool Valid{false};
+        bool BuiltTurquin{false};
+        bool BuiltStaticLuts{false};
+        float Turbidity{-1.0f};
+        float Rain{-1.0f};
+        float Thunder{-1.0f};
+        uint32_t DimensionFlags{UINT32_MAX};
+    };
+
     bool EnsurePrograms(LuisaShaderRuntime& luisa);
     bool EnsurePersistentTextures(radray::gpu::Device& device);
 
@@ -42,6 +54,7 @@ private:
     float _cachedRain{-1.0f};
     float _cachedThunder{-1.0f};
     uint32_t _cachedDimensionFlags{UINT32_MAX};
+    PendingState _pending{};
 
     LuisaComputeProgram<shaders::TurquinLutSignature> _turquinProgram;
     LuisaComputeProgram<shaders::AtmosphereTransmittanceSignature> _transmittanceProgram;

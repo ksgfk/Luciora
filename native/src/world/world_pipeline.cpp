@@ -18,4 +18,8 @@ bool WorldPipeline::Configure(std::string_view json) {
 void WorldPipeline::OnActivate() noexcept {}
 
 void WorldPipeline::OnDeactivate() noexcept {}
+
+void WorldPipeline::CommitFrameState() noexcept {}
+
+void WorldPipeline::RollbackFrameState() noexcept {}
 }  // namespace luciora

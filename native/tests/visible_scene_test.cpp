@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory_resource>
+#include <type_traits>
 #include <vector>
 
 #define CHECK(expr)                                                          \
@@ -1312,6 +1313,202 @@ int luciora::TestVisibleScene() {
         CHECK(bobSceneTest.Apply(300u, rv, {}, {}, bobVisIds));
         CHECK(bobSceneTest.Layers()[0].Mask == 0x7Fu);
         CHECK(bobSceneTest.Layers()[1].Mask == 0x7Fu);
+    }
+
+    // CP-05: Bounded ring DirtySectionJournal (capacity 16384), multi-generation replay & deduplication,
+    // atomic rejection preservation, exact boundary fill, partial-gen eviction stripping, single-gen
+    // overflow, ABA epoch reuse via EpochSerial, and cross-instance SceneId isolation.
+    {
+        VisibleScene js;
+        luciora_world_view_desc jv{};
+        jv.struct_size = sizeof(jv);
+        for (int i = 0; i < 16; i += 5) {
+            jv.projection[i] = jv.view_rotation[i] = jv.inv_view_rotation[i] = 1.0f;
+        }
+        auto makeJournalSec = [](uint32_t id, int32_t ox, int32_t oy, int32_t oz,
+                                 float minX = 0.0f, float maxX = 16.0f) {
+            luciora_terrain_section_desc s{};
+            s.struct_size = sizeof(s);
+            s.section_id = id;
+            s.origin[0] = ox;
+            s.origin[1] = oy;
+            s.origin[2] = oz;
+            s.min_xyz[0] = minX;
+            s.min_xyz[1] = 0.0f;
+            s.min_xyz[2] = 0.0f;
+            s.max_xyz[0] = maxX;
+            s.max_xyz[1] = 16.0f;
+            s.max_xyz[2] = 16.0f;
+            s.layer_count = 1u;
+            auto& l = s.layers[0];
+            l.struct_size = sizeof(l);
+            l.heap_resource_id = 10u;
+            l.layer = LUCIORA_SOLID;
+            l.format = LUCIORA_TERRAIN_VANILLA_PACKED;
+            l.face_count = 1u;
+            l.index_count = 6u;
+            l.byte_offset = 0u;
+            l.byte_size = 160u;
+            l.face_texel_offset = 0u;
+            l.baked_texel_offset = 2u;
+            l.buckets[6] = {0u, 1u};
+            return s;
+        };
+
+        std::pmr::vector<DirtySectionBox> queried;
+        // 1. Uninitialized scene must always return OverflowMustRebuild and clear pre-populated output.
+        queried.push_back(DirtySectionBox{{1, 2, 3}, kDirtySectionUpdated});
+        CHECK(js.QueryDirtyJournal(DirtyJournalCursor{}, queried) == JournalStatus::OverflowMustRebuild);
+        CHECK(queried.empty());
+        CHECK(js.EpochSerial() == 0u && js.DirtyJournalSize() == 0u && !js.DirtyJournalOverflowed());
+
+        // 2. Initial Apply establishes epoch 400, serial 1, gen 0.
+        const auto sA = makeJournalSec(1u, 0, 0, 0, -1.0f, 16.0f);
+        const auto sB = makeJournalSec(2u, 16, 0, 0, 0.0f, 16.0f);
+        const luciora_terrain_section_desc initAB[]{sA, sB};
+        CHECK(js.Apply(400u, jv, {}, initAB, {}));
+        CHECK(js.EpochSerial() == 1u && js.DirtyGeneration() == 0u && js.DirtyJournalSize() == 0u);
+        CHECK(js.OldestJournalGeneration() == 0u && js.MinResumableDirtyGeneration() == 0u);
+        const auto cur0 = js.CurrentDirtyCursor();
+        CHECK(js.QueryDirtyJournal(cur0, queried) == JournalStatus::UpToDate && queried.empty());
+
+        // Future cursor generation or wrong epoch/serial/sceneId returns OverflowMustRebuild.
+        auto badCur = cur0;
+        badCur.DirtyGeneration = 1u;
+        CHECK(js.QueryDirtyJournal(badCur, queried) == JournalStatus::OverflowMustRebuild);
+        badCur = cur0;
+        badCur.Epoch = 399u;
+        CHECK(js.QueryDirtyJournal(badCur, queried) == JournalStatus::OverflowMustRebuild);
+        badCur = cur0;
+        badCur.EpochSerial = 2u;
+        CHECK(js.QueryDirtyJournal(badCur, queried) == JournalStatus::OverflowMustRebuild);
+
+        // 3. Multi-generation replay across empty deltas + overlapping origin min/max & flag merge.
+        const auto sA2 = makeJournalSec(1u, 0, 0, 0, -3.0f, 18.0f);
+        CHECK(js.Apply(400u, jv, {}, {&sA2, 1u}, {}));  // gen 1: origin (0,0,0) Removed|Updated, X in [-3, 18]
+        const auto cur1 = js.CurrentDirtyCursor();
+        CHECK(cur1.DirtyGeneration == 1u && js.DirtyJournalSize() == 1u && js.OldestJournalGeneration() == 1u);
+
+        const auto sA3 = makeJournalSec(1u, 0, 0, 0, 0.0f, 22.0f);
+        const auto sC = makeJournalSec(3u, -16, 0, 0, -2.0f, 16.0f);
+        const luciora_terrain_section_desc gen2Updates[]{sA3, sC};
+        CHECK(js.Apply(400u, jv, {}, gen2Updates, {}));  // gen 2: origins (-16,0,0) and (0,0,0)
+        const auto cur2 = js.CurrentDirtyCursor();
+        CHECK(cur2.DirtyGeneration == 2u && js.DirtyJournalSize() == 3u);
+
+        // Empty delta clears DirtySections() while journal preserves all prior generations.
+        CHECK(js.Apply(400u, jv, {}, {}, {}));
+        CHECK(js.DirtySections().empty() && js.DirtyGeneration() == 2u);
+
+        // Remove section B at gen 3, followed by another empty delta.
+        const uint32_t remB[]{2u};
+        CHECK(js.Apply(400u, jv, remB, {}, {}));
+        const auto cur3 = js.CurrentDirtyCursor();
+        CHECK(cur3.DirtyGeneration == 3u && js.DirtyJournalSize() == 4u);
+        CHECK(js.Apply(400u, jv, {}, {}, {}));
+        CHECK(js.DirtySections().empty());
+
+        // Atomic rejection must not mutate journal or generation.
+        const uint32_t badVis[]{999u};
+        CHECK(!js.Apply(400u, jv, {}, {&sB, 1u}, badVis));
+        CHECK(js.DirtyGeneration() == 3u && js.DirtyJournalSize() == 4u && js.EpochSerial() == 1u);
+
+        // Replay (0, 3]: merged union across gen 1 + gen 2 + gen 3 -> (-16,0,0), (0,0,0), (16,0,0).
+        CHECK(js.QueryDirtyJournal(cur0, queried) == JournalStatus::HasDelta);
+        CHECK(queried.size() == 3u);
+        CHECK(queried[0].Origin[0] == -16 && queried[0].Flags == kDirtySectionUpdated && queried[0].MinLocal[0] == -2.0f);
+        CHECK(queried[1].Origin[0] == 0 && queried[1].Flags == (kDirtySectionRemoved | kDirtySectionUpdated) &&
+              queried[1].MinLocal[0] == -3.0f && queried[1].MaxLocal[0] == 22.0f);
+        CHECK(queried[2].Origin[0] == 16 && queried[2].Flags == kDirtySectionRemoved);
+
+        // Replay (1, 3]: gen 2 + gen 3 only.
+        CHECK(js.QueryDirtyJournal(cur1, queried) == JournalStatus::HasDelta);
+        CHECK(queried.size() == 3u);
+        CHECK(queried[1].Origin[0] == 0 && queried[1].MinLocal[0] == -3.0f && queried[1].MaxLocal[0] == 22.0f);
+
+        // Replay (2, 3]: gen 3 only (origin 16 removed).
+        CHECK(js.QueryDirtyJournal(cur2, queried) == JournalStatus::HasDelta);
+        CHECK(queried.size() == 1u && queried[0].Origin[0] == 16 && queried[0].Flags == kDirtySectionRemoved);
+        CHECK(js.QueryDirtyJournal(cur3, queried) == JournalStatus::UpToDate && queried.empty());
+
+        // 4. Exact capacity fill (64 generations x 256 unique origins = 16,384) -> ZERO overflow.
+        CHECK(js.Apply(401u, jv, {}, {&sA, 1u}, {}));
+        const auto capCur0 = js.CurrentDirtyCursor();
+        CHECK(capCur0.EpochSerial == 2u && capCur0.DirtyGeneration == 0u);
+        constexpr uint32_t kBatchSize = 256u;
+        constexpr uint32_t kFullBatches = static_cast<uint32_t>(VisibleScene::kDirtyJournalCapacity / kBatchSize);
+        static_assert(kFullBatches * kBatchSize == VisibleScene::kDirtyJournalCapacity);
+        std::vector<luciora_terrain_section_desc> batchSecs;
+        batchSecs.reserve(kBatchSize);
+        DirtyJournalCursor capCur1{};
+        for (uint32_t g = 0u; g < kFullBatches; ++g) {
+            batchSecs.clear();
+            for (uint32_t i = 0u; i < kBatchSize; ++i) {
+                const uint32_t secId = 10u + g * kBatchSize + i;
+                batchSecs.push_back(makeJournalSec(secId, static_cast<int32_t>(i) * 16, static_cast<int32_t>(g) * 16, 0));
+            }
+            CHECK(js.Apply(401u, jv, {}, batchSecs, {}));
+            if (g == 0u) capCur1 = js.CurrentDirtyCursor();
+        }
+        CHECK(js.DirtyJournalSize() == VisibleScene::kDirtyJournalCapacity);
+        CHECK(!js.DirtyJournalOverflowed());
+        CHECK(js.OldestJournalGeneration() == 1u && js.MinResumableDirtyGeneration() == 0u);
+        CHECK(js.QueryDirtyJournal(capCur0, queried) == JournalStatus::HasDelta);
+        CHECK(queried.size() == VisibleScene::kDirtyJournalCapacity);
+
+        // 5. Eviction & partial-generation stripping: 1 more box evicts 1 entry of gen 1 and strips all 256 entries of gen 1.
+        const auto sOverflowOne = makeJournalSec(50000u, -1024, 0, -1024);
+        CHECK(js.Apply(401u, jv, {}, {&sOverflowOne, 1u}, {}));
+        CHECK(js.DirtyJournalOverflowed());
+        CHECK(js.OldestJournalGeneration() == 2u && js.MinResumableDirtyGeneration() == 1u);
+        CHECK(js.DirtyJournalSize() == VisibleScene::kDirtyJournalCapacity - kBatchSize + 1u);
+        CHECK(js.QueryDirtyJournal(capCur0, queried) == JournalStatus::OverflowMustRebuild && queried.empty());
+        CHECK(js.QueryDirtyJournal(capCur1, queried) == JournalStatus::HasDelta);
+        CHECK(queried.size() == VisibleScene::kDirtyJournalCapacity - kBatchSize + 1u);
+
+        // 6. Single-generation burst > kDirtyJournalCapacity (16,385 unique dirty boxes in one Apply).
+        const auto preBurstCur = js.CurrentDirtyCursor();
+        std::vector<luciora_terrain_section_desc> hugeBurst;
+        hugeBurst.reserve(VisibleScene::kDirtyJournalCapacity + 1u);
+        for (uint32_t i = 0u; i <= VisibleScene::kDirtyJournalCapacity; ++i) {
+            hugeBurst.push_back(makeJournalSec(
+                100000u + i,
+                static_cast<int32_t>(i & 255u) * 16,
+                static_cast<int32_t>((i >> 8u) & 255u) * 16,
+                160));
+        }
+        CHECK(js.Apply(401u, jv, {}, hugeBurst, {}));
+        const auto postBurstCur = js.CurrentDirtyCursor();
+        CHECK(js.DirtyJournalSize() == 0u && js.OldestJournalGeneration() == 0u);
+        CHECK(js.MinResumableDirtyGeneration() == postBurstCur.DirtyGeneration);
+        CHECK(js.QueryDirtyJournal(preBurstCur, queried) == JournalStatus::OverflowMustRebuild && queried.empty());
+        CHECK(js.QueryDirtyJournal(postBurstCur, queried) == JournalStatus::UpToDate && queried.empty());
+
+        // Subsequent normal update after a huge burst recovers incrementally for consumers at postBurstCur.
+        const auto sAfterBurst = makeJournalSec(200000u, 32, 64, 96);
+        CHECK(js.Apply(401u, jv, {}, {&sAfterBurst, 1u}, {}));
+        CHECK(js.DirtyJournalSize() == 1u && js.OldestJournalGeneration() == postBurstCur.DirtyGeneration + 1u);
+        CHECK(js.QueryDirtyJournal(preBurstCur, queried) == JournalStatus::OverflowMustRebuild);
+        CHECK(js.QueryDirtyJournal(postBurstCur, queried) == JournalStatus::HasDelta);
+        CHECK(queried.size() == 1u && queried[0].Origin[0] == 32 && queried[0].Origin[1] == 64 && queried[0].Origin[2] == 96);
+
+        // 7. ABA epoch reuse (400 -> 401 -> 400 + empty delta so EpochChanged() == false) caught via EpochSerial.
+        CHECK(js.Apply(400u, jv, {}, {&sA, 1u}, {}));
+        CHECK(js.EpochChanged() && js.EpochSerial() == 3u);
+        CHECK(js.Apply(400u, jv, {}, {}, {}));
+        CHECK(!js.EpochChanged() && js.Epoch() == 400u && js.EpochSerial() == 3u);
+        CHECK(js.QueryDirtyJournal(cur0, queried) == JournalStatus::OverflowMustRebuild && queried.empty());
+
+        // 8. Cross-instance SceneId isolation (separate VisibleScene with identical epoch/serial/gen)
+        //    and compile-time enforcement against implicit copy/move aliasing.
+        static_assert(!std::is_copy_constructible_v<VisibleScene>);
+        static_assert(!std::is_copy_assignable_v<VisibleScene>);
+        static_assert(!std::is_move_constructible_v<VisibleScene>);
+        static_assert(!std::is_move_assignable_v<VisibleScene>);
+        VisibleScene jsOther;
+        CHECK(jsOther.Apply(400u, jv, {}, {&sA, 1u}, {}));
+        CHECK(jsOther.Epoch() == 400u && jsOther.EpochSerial() == 1u && jsOther.DirtyGeneration() == 0u);
+        CHECK(jsOther.QueryDirtyJournal(cur0, queried) == JournalStatus::OverflowMustRebuild && queried.empty());
     }
     return 0;
 }

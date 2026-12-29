@@ -151,12 +151,14 @@ void TitanHeightmap::Reset() noexcept {
     _splatClusterCapacity = 0u;
     _allowReadback = false;
     _hasState = false;
-    _cachedEpoch = 0u;
-    _cachedDirtyGen = 0u;
+    _cachedDirtyCursor = {};
+    _cachedDimensionFlags = 0u;
     std::fill(std::begin(_anchorBlock), std::end(_anchorBlock), 0);
     std::fill(std::begin(_originCell), std::end(_originCell), 0);
     _lastUpdatedCells = 0u;
     _updatedThisFrame = false;
+    _wasFullRebuildThisFrame = false;
+    _lastReplayedDirtyBoxCount = 0u;
     _pending = {};
     _clearProgram = {};
     _splatProgram = {};
@@ -165,20 +167,34 @@ void TitanHeightmap::Reset() noexcept {
 
 void TitanHeightmap::Invalidate() noexcept {
     _hasState = false;
+    _cachedDirtyCursor = {};
+    _cachedDimensionFlags = 0u;
     _lastUpdatedCells = 0u;
     _updatedThisFrame = false;
+    _wasFullRebuildThisFrame = false;
+    _lastReplayedDirtyBoxCount = 0u;
     _pending = {};
 }
 
 void TitanHeightmap::CommitState() noexcept {
     if (!_pending.Valid) return;
+    if (_pending.InvalidateOnCommit) {
+        Invalidate();
+        return;
+    }
     _hasState = true;
-    _cachedEpoch = _pending.Epoch;
-    _cachedDirtyGen = _pending.DirtyGen;
+    _cachedDirtyCursor = _pending.Cursor;
+    _cachedDimensionFlags = _pending.DimensionFlags;
     std::copy_n(_pending.AnchorBlock, 3u, _anchorBlock);
     std::copy_n(_pending.OriginCell, 4u, _originCell);
     _lastUpdatedCells = _pending.UpdatedCells;
     _updatedThisFrame = _pending.Updated;
+    _wasFullRebuildThisFrame = _pending.FullRebuild;
+    _lastReplayedDirtyBoxCount = _pending.ReplayedDirtyBoxCount;
+    _pending = {};
+}
+
+void TitanHeightmap::RollbackState() noexcept {
     _pending = {};
 }
 
@@ -203,12 +219,28 @@ uint32_t TitanHeightmap::MaxClustersPerSplatDispatch(const DeviceCaps& caps) noe
     return static_cast<uint32_t>(std::clamp<uint64_t>(maxElems, 1u, UINT32_MAX));
 }
 
+bool TitanHeightmap::HasCommittedState() const noexcept {
+    return _hasState;
+}
+
 uint32_t TitanHeightmap::LastUpdatedCells() const noexcept {
     return _lastUpdatedCells;
 }
 
 bool TitanHeightmap::WasUpdatedThisFrame() const noexcept {
     return _updatedThisFrame;
+}
+
+bool TitanHeightmap::WasFullRebuildThisFrame() const noexcept {
+    return _wasFullRebuildThisFrame;
+}
+
+uint32_t TitanHeightmap::LastReplayedDirtyBoxCount() const noexcept {
+    return _lastReplayedDirtyBoxCount;
+}
+
+DirtyJournalCursor TitanHeightmap::LastCommittedCursor() const noexcept {
+    return _hasState ? _cachedDirtyCursor : DirtyJournalCursor{};
 }
 
 uint64_t TitanHeightmap::SplatClusterCapacity() const noexcept {
@@ -260,6 +292,8 @@ bool TitanHeightmap::EnsurePersistentResources(radray::gpu::Device& device, bool
     _clipmapTexture = clipmapTex.Release();
     _allowReadback = rb;
     _hasState = false;
+    _cachedDirtyCursor = {};
+    _cachedDimensionFlags = 0u;
     _pending = {};
     return true;
 }
@@ -276,11 +310,14 @@ bool TitanHeightmap::Build(
         TitanHeightmap* Self{};
         bool Ok{false};
         ~FailGuard() noexcept {
-            if (!Ok && Self) Self->Invalidate();
+            if (!Ok && Self) Self->RollbackState();
         }
     } failGuard{this, false};
 
     if (!frame.Scene || !frame.Scene->RawScene()) {
+        _pending.Valid = true;
+        _pending.InvalidateOnCommit = true;
+        failGuard.Ok = true;
         return true;
     }
 
@@ -321,16 +358,17 @@ bool TitanHeightmap::Build(
         reanchored = true;
     }
 
-    const uint64_t sceneEpoch = rawScene->Epoch();
-    const uint64_t sceneDirtyGen = rawScene->DirtyGeneration();
-    const bool epochMismatch = !_hasState || rawScene->EpochChanged() || sceneEpoch != _cachedEpoch;
-    const uint64_t dirtyGenDelta = (_hasState && sceneDirtyGen >= _cachedDirtyGen)
-                                       ? (sceneDirtyGen - _cachedDirtyGen)
-                                       : UINT64_MAX;
-    // If an intermediate pure-Scene submission mutated residency without executing Heightmap,
-    // a following stationary empty-delta submission sees dirtyGenDelta == 1 with DirtySections() cleared.
-    const bool lostSkippedDirtyBoxes = (dirtyGenDelta == 1u) && rawScene->DirtySections().empty();
-    const bool dirtyGenOverflow = !_hasState || dirtyGenDelta > 1u || lostSkippedDirtyBoxes;
+    auto& scratch = graph.Imports.Slot().GetScratchMemoryResource();
+    auto& memory = graph.Imports.Slot().GetMemoryResource();
+    const auto sceneCursor = rawScene->CurrentDirtyCursor();
+    const uint32_t dimFlags = frame.Scene->HasEnvironment() ? frame.Scene->Environment().dimension_flags : 0u;
+    std::pmr::vector<DirtySectionBox> journalBoxes(&scratch);
+    const JournalStatus journalStatus =
+        _hasState ? rawScene->QueryDirtyJournal(_cachedDirtyCursor, journalBoxes)
+                  : JournalStatus::OverflowMustRebuild;
+    const bool journalOverflow = (journalStatus == JournalStatus::OverflowMustRebuild);
+    const bool dimChanged = !_hasState || dimFlags != _cachedDimensionFlags;
+
     const int64_t dx0 = int64_t(origin0X) - int64_t(_originCell[0]);
     const int64_t dz0 = int64_t(origin0Z) - int64_t(_originCell[1]);
     const int64_t dx1 = int64_t(origin1X) - int64_t(_originCell[2]);
@@ -339,13 +377,12 @@ bool TitanHeightmap::Build(
     const bool scrollOverflow = !_hasState ||
                                 std::abs(dx0) >= kDim64 || std::abs(dz0) >= kDim64 ||
                                 std::abs(dx1) >= kDim64 || std::abs(dz1) >= kDim64;
-    const bool fullRebuild = reanchored || epochMismatch || dirtyGenOverflow || scrollOverflow;
+    const bool fullRebuild = reanchored || journalOverflow || dimChanged || scrollOverflow;
 
-    auto& scratch = graph.Imports.Slot().GetScratchMemoryResource();
-    auto& memory = graph.Imports.Slot().GetMemoryResource();
     const bool scrolled = (dx0 != 0) || (dz0 != 0) || (dx1 != 0) || (dz1 != 0);
     const bool hasIncrementalDirty =
-        !fullRebuild && (sceneDirtyGen - _cachedDirtyGen) == 1u && !rawScene->EpochChanged() && !rawScene->DirtySections().empty();
+        !fullRebuild && journalStatus == JournalStatus::HasDelta && !journalBoxes.empty();
+    const uint32_t replayedDirtyBoxes = hasIncrementalDirty ? static_cast<uint32_t>(journalBoxes.size()) : 0u;
     const bool mayHaveDirtyCells = fullRebuild || scrolled || hasIncrementalDirty;
 
     std::span<uint32_t> dirtyBits{};
@@ -363,7 +400,7 @@ bool TitanHeightmap::Build(
             MarkToroidalScrollStrips(dirtyBits, 0u, 1, _originCell[0], _originCell[1], origin0X, origin0Z, dirtyRects);
             MarkToroidalScrollStrips(dirtyBits, 1u, 2, _originCell[2], _originCell[3], origin1X, origin1Z, dirtyRects);
             if (hasIncrementalDirty) {
-                for (const auto& sec : rawScene->DirtySections()) {
+                for (const auto& sec : journalBoxes) {
                     const double wMinX = double(sec.Origin[0]) + double(sec.MinLocal[0]) - kDirtyCellMargin;
                     const double wMaxX = double(sec.Origin[0]) + double(sec.MaxLocal[0]) + kDirtyCellMargin;
                     const double wMinZ = double(sec.Origin[2]) + double(sec.MinLocal[2]) - kDirtyCellMargin;
@@ -563,12 +600,15 @@ bool TitanHeightmap::Build(
     }
 
     _pending.Valid = true;
+    _pending.InvalidateOnCommit = false;
     _pending.Updated = hasDirtyCells;
-    _pending.Epoch = sceneEpoch;
-    _pending.DirtyGen = sceneDirtyGen;
+    _pending.FullRebuild = fullRebuild;
+    _pending.Cursor = sceneCursor;
+    _pending.DimensionFlags = dimFlags;
     std::copy_n(anchorBlock, 3u, _pending.AnchorBlock);
     std::copy_n(newOrigin, 4u, _pending.OriginCell);
     _pending.UpdatedCells = updatedCells;
+    _pending.ReplayedDirtyBoxCount = replayedDirtyBoxes;
 
     out.Clipmap = clipmapHandle;
     std::copy_n(newOrigin, 4u, out.OriginCell);

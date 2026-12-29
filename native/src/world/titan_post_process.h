@@ -67,18 +67,28 @@ struct TitanPostInputs {
 class TitanPostProcess final {
 public:
     void Reset() noexcept;
+    void InvalidateHistory() noexcept;
     [[nodiscard]] bool Build(
         WorldGraph& graph,
         const TitanPostSettings& settings,
         const TitanPostInputs& inputs);
+    void CommitState() noexcept;
+    void RollbackState() noexcept;
+    [[nodiscard]] bool HasHistory() const noexcept;
 
 private:
+    struct PendingState {
+        bool Valid{false};
+        std::chrono::steady_clock::time_point FrameTime{};
+    };
+
     bool EnsurePrograms(LuisaShaderRuntime& luisa);
     bool EnsureExposureBuffer(radray::gpu::Device& device);
 
     radray::IntrusivePtr<radray::GpuBuffer> _exposureState;
     bool _hasHistory{};
     std::chrono::steady_clock::time_point _lastFrameTime{};
+    PendingState _pending{};
 
     LuisaComputeProgram<shaders::TitanHistogramSignature> _histogramProgram;
     LuisaComputeProgram<shaders::TitanAdaptExposureSignature> _adaptProgram;

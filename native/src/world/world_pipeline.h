@@ -97,5 +97,9 @@ public:
     virtual TranslucencyRequirements Translucency() const noexcept;
     virtual CanvasMode Mode() const noexcept = 0;
     virtual bool SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) = 0;
+    // Invoked after RDG compile/prepare/record/submit succeeds to commit pending history cursors.
+    virtual void CommitFrameState() noexcept;
+    // Invoked when SetupGraph/prepare/record/submit fails or aborts before GPU submission.
+    virtual void RollbackFrameState() noexcept;
 };
 }  // namespace luciora

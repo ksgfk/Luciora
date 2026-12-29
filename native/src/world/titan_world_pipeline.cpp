@@ -470,6 +470,39 @@ bool TitanWorldPipeline::EnsurePrograms(LuisaShaderRuntime& luisa) {
 
 void TitanWorldPipeline::InvalidateVisibleClusterCache() noexcept {
     _hasCachedVisibleClusters = false;
+    _cachedVisibleCursor = {};
+    _cachedVisibleBufferPtr = nullptr;
+    _cachedVisiblePages.clear();
+    _cachedVisibleLayers.clear();
+}
+
+void TitanWorldPipeline::ClearPendingFrameState() noexcept {
+    _pendingFrame.Active = false;
+    _pendingFrame.CullAction = HistoryAction::Invalidate;
+    _pendingFrame.CullScene = nullptr;
+    _pendingFrame.CullWidth = 0u;
+    _pendingFrame.CullHeight = 0u;
+    _pendingFrame.AoAction = HistoryAction::Invalidate;
+    _pendingFrame.PostAction = HistoryAction::Invalidate;
+    _pendingFrame.AtmosphereAction = HistoryAction::KeepFrozen;
+    _pendingFrame.HeightmapAction = HistoryAction::KeepFrozen;
+    _pendingFrame.VsmAction = HistoryAction::KeepFrozen;
+    _pendingFrame.VisibleTouched = false;
+    _pendingFrame.VisibleUploaded = false;
+    _pendingFrame.VisibleBufferReallocated = false;
+    _pendingFrame.VisibleCacheValid = false;
+    _pendingFrame.VisibleSolidExtended = false;
+    _pendingFrame.VisibleCutoutExtended = false;
+    _pendingFrame.VisibleCursor = {};
+    _pendingFrame.VisibleBufferPtr = nullptr;
+    _pendingFrame.VisibleSolidCount = 0u;
+    _pendingFrame.VisibleCutoutCount = 0u;
+    _pendingFrame.VisiblePages.clear();
+    _pendingFrame.VisibleLayers.clear();
+}
+
+const TitanCull& TitanWorldPipeline::Cull() const noexcept {
+    return _cull;
 }
 
 const TitanVsm& TitanWorldPipeline::Vsm() const noexcept {
@@ -478,6 +511,18 @@ const TitanVsm& TitanWorldPipeline::Vsm() const noexcept {
 
 const TitanHeightmap& TitanWorldPipeline::Heightmap() const noexcept {
     return _heightmap;
+}
+
+const TitanPostProcess& TitanWorldPipeline::PostProcess() const noexcept {
+    return _postProcess;
+}
+
+bool TitanWorldPipeline::HasCachedVisibleClusters() const noexcept {
+    return _hasCachedVisibleClusters;
+}
+
+bool TitanWorldPipeline::HasPendingFrameState() const noexcept {
+    return _pendingFrame.Active;
 }
 
 uint64_t TitanWorldPipeline::VisibleClusterCapacity() const noexcept {
@@ -489,6 +534,7 @@ uint64_t TitanWorldPipeline::VisibleClusterUploadCount() const noexcept {
 }
 
 void TitanWorldPipeline::OnDeactivate() noexcept {
+    ClearPendingFrameState();
     _ao.Reset();
     _atmosphere.Reset();
     _cull.Reset();
@@ -500,13 +546,101 @@ void TitanWorldPipeline::OnDeactivate() noexcept {
     _hasCachedVisibleClusters = false;
     _cachedVisibleSolidExtended = false;
     _cachedVisibleCutoutExtended = false;
-    _cachedVisibleEpoch = 0u;
-    _cachedVisibleDirtyGen = 0u;
+    _cachedVisibleCursor = {};
+    _cachedVisibleBufferPtr = nullptr;
     _cachedVisibleSolidCount = 0u;
     _cachedVisibleCutoutCount = 0u;
     _cachedVisiblePages.clear();
     _cachedVisibleLayers.clear();
     _visibleClusterUploadCount = 0u;
+}
+
+void TitanWorldPipeline::CommitFrameState() noexcept {
+    if (!_pendingFrame.Active) return;
+
+    // Tier 1: Temporal screen caches (Prev Hi-Z, CORTAO temporal history, Post auto-exposure).
+    if (_pendingFrame.CullAction == HistoryAction::Commit && _pendingFrame.CullScene != nullptr) {
+        _cull.CommitHistory(*_pendingFrame.CullScene, _pendingFrame.CullWidth, _pendingFrame.CullHeight);
+    } else if (_pendingFrame.CullAction == HistoryAction::Invalidate) {
+        _cull.InvalidateHistory();
+    }
+
+    if (_pendingFrame.AoAction == HistoryAction::Commit) {
+        _ao.CommitState();
+    } else if (_pendingFrame.AoAction == HistoryAction::Invalidate) {
+        _ao.InvalidateHistory();
+    }
+
+    if (_pendingFrame.PostAction == HistoryAction::Commit) {
+        _postProcess.CommitState();
+    } else if (_pendingFrame.PostAction == HistoryAction::Invalidate) {
+        _postProcess.InvalidateHistory();
+    }
+
+    // Tier 2: Static world caches (Atmosphere LUTs, Heightmap clipmap, VSM 4096^2 atlas/clusters).
+    if (_pendingFrame.AtmosphereAction == HistoryAction::Commit) {
+        _atmosphere.CommitState();
+    }
+
+    if (_pendingFrame.HeightmapAction == HistoryAction::Commit) {
+        _heightmap.CommitState();
+    } else if (_pendingFrame.HeightmapAction == HistoryAction::Invalidate) {
+        _heightmap.Invalidate();
+    }
+
+    if (_pendingFrame.VsmAction == HistoryAction::Commit) {
+        _vsm.CommitState();
+    } else if (_pendingFrame.VsmAction == HistoryAction::Invalidate) {
+        _vsm.InvalidateCache();
+    } else {
+        _vsm.ClearTransientState();
+    }
+
+    // Tier 3: Visible cluster cache.
+    if (_pendingFrame.VisibleTouched) {
+        if (_pendingFrame.VisibleUploaded) {
+            ++_visibleClusterUploadCount;
+        }
+        if (_pendingFrame.VisibleCacheValid) {
+            if (_pendingFrame.VisibleUploaded) {
+                _cachedVisibleCursor = _pendingFrame.VisibleCursor;
+                _cachedVisibleBufferPtr = _pendingFrame.VisibleBufferPtr;
+                _cachedVisibleSolidCount = _pendingFrame.VisibleSolidCount;
+                _cachedVisibleCutoutCount = _pendingFrame.VisibleCutoutCount;
+                _cachedVisibleSolidExtended = _pendingFrame.VisibleSolidExtended;
+                _cachedVisibleCutoutExtended = _pendingFrame.VisibleCutoutExtended;
+                _cachedVisiblePages.swap(_pendingFrame.VisiblePages);
+                _cachedVisibleLayers.swap(_pendingFrame.VisibleLayers);
+            }
+            _hasCachedVisibleClusters = true;
+        } else if (_pendingFrame.VisibleUploaded || _pendingFrame.VisibleBufferReallocated) {
+            InvalidateVisibleClusterCache();
+        }
+    }
+
+    ClearPendingFrameState();
+}
+
+void TitanWorldPipeline::RollbackFrameState() noexcept {
+    if (!_pendingFrame.Active) return;
+
+    // Tier 1: Temporal screen caches always invalidate on failed/non-contiguous frames.
+    _cull.InvalidateHistory();
+    _ao.InvalidateHistory();
+    _postProcess.RollbackState();
+
+    // Tier 2: Static world caches roll back pending cursors without corrupting previously committed GPU state.
+    _atmosphere.RollbackState();
+    _heightmap.RollbackState();
+    _vsm.RollbackState();
+
+    // Tier 3: Visible cluster cache rolls back upload count and metadata; only invalidate if the GPU buffer
+    // itself was reallocated (new buffer contains uninitialized GPU bytes).
+    if (_pendingFrame.VisibleBufferReallocated) {
+        InvalidateVisibleClusterCache();
+    }
+
+    ClearPendingFrameState();
 }
 
 bool TitanWorldPipeline::Configure(std::string_view json) {
@@ -667,34 +801,23 @@ CanvasMode TitanWorldPipeline::Mode() const noexcept {
 }
 
 bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) {
-    bool historyCommitted = false;
-    bool builtFinalHiZ = false;
-    bool hmapCommitted = false;
-    bool builtHeightmap = false;
-    bool vsmCommitted = false;
-    bool builtVsm = false;
-    bool aoCommitted = false;
-    bool builtAo = false;
-    bool visibleCommitted = false;
-    struct HistoryGuard {
-        TitanWorldPipeline& Pipeline;
-        TitanCull& Cull;
-        TitanHeightmap& Heightmap;
-        TitanVsm& Vsm;
-        TitanAo& Ao;
-        bool& CullCommitted;
-        bool& HmapCommitted;
-        bool& VsmCommitted;
-        bool& AoCommitted;
-        bool& VisibleCommitted;
-        ~HistoryGuard() noexcept {
-            if (!CullCommitted) Cull.InvalidateHistory();
-            if (!HmapCommitted) Heightmap.Invalidate();
-            if (!VsmCommitted) Vsm.InvalidateCache();
-            if (!AoCommitted) Ao.InvalidateHistory();
-            if (!VisibleCommitted) Pipeline.InvalidateVisibleClusterCache();
+    if (_pendingFrame.Active) {
+        RollbackFrameState();
+    }
+    ClearPendingFrameState();
+    _pendingFrame.Active = true;
+    bool setupSucceeded = false;
+    struct SetupFailGuard {
+        TitanWorldPipeline& Self;
+        bool& Succeeded;
+        ~SetupFailGuard() noexcept {
+            if (!Succeeded) {
+                Self.RollbackFrameState();
+            }
         }
-    } historyGuard{*this, _cull, _heightmap, _vsm, _ao, historyCommitted, hmapCommitted, vsmCommitted, aoCommitted, visibleCommitted};
+    } setupGuard{*this, setupSucceeded};
+
+    const bool heightmapEnabled = (_shadows && _horizonShadows) || _debugView == DebugView::HeightClipmap;
 
     if (!frame.HasClaimableCanvas()) {
         for (const auto& node : frame.Nodes) {
@@ -707,7 +830,19 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
             }
         }
         if (frame.Scene && frame.Scene->DepthViews() && !frame.Rigid.empty() && !AddRigidDepth(graph, frame)) return false;
-        return graph.Emit(frame.Begin, frame.End);
+        if (!graph.Emit(frame.Begin, frame.End)) return false;
+
+        // Temporary 0B frame: immediately invalidate Tier 1 temporal screen caches while freezing
+        // Tier 2 static world caches (VSM / Heightmap / Atmosphere) and Tier 3 visible cluster cache
+        // so 0A recovery replays DirtySectionJournal instead of wiping persistent world state.
+        _pendingFrame.CullAction = HistoryAction::Invalidate;
+        _pendingFrame.AoAction = HistoryAction::Invalidate;
+        _pendingFrame.PostAction = HistoryAction::Invalidate;
+        _pendingFrame.AtmosphereAction = HistoryAction::KeepFrozen;
+        _pendingFrame.HeightmapAction = heightmapEnabled ? HistoryAction::KeepFrozen : HistoryAction::Invalidate;
+        _pendingFrame.VsmAction = _shadows ? HistoryAction::KeepFrozen : HistoryAction::Invalidate;
+        setupSucceeded = true;
+        return true;
     }
 
     const auto& canvas = frame.Canvas;
@@ -873,17 +1008,6 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     radray::Rect nextViewport = area;
     bool ranOrderedForward = false;
 
-    bool pendingVisibleCacheValid = false;
-    bool pendingVisibleUploaded = false;
-    bool pendingVisibleSolidExt = false;
-    bool pendingVisibleCutoutExt = false;
-    uint64_t pendingVisibleEpoch = 0u;
-    uint64_t pendingVisibleDirtyGen = 0u;
-    uint32_t pendingVisibleSolidCount = 0u;
-    uint32_t pendingVisibleCutoutCount = 0u;
-    std::pmr::vector<VisiblePageKey> pendingVisiblePages(&scratch);
-    std::pmr::vector<VisibleLayerKey> pendingVisibleLayers(&scratch);
-
     if (!safeDeferredOrder) {
         if (graph.EmitSideEffects && !graph.EmitSideEffects(canvas.First, afterLastClaimed)) return false;
         if (!claimedWorldNodes.empty()) {
@@ -914,9 +1038,10 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
             const bool cutoutExt = cutoutTerrain != nullptr && cutoutTerrain->IsExtendedColor();
             const auto currentPages = frame.Scene->TerrainPageBuffers();
             bool allFullyVisible = true;
+            _pendingFrame.VisibleLayers.clear();
             if (rawScene != nullptr) {
                 const auto sceneLayers = frame.Scene->Layers();
-                pendingVisibleLayers.reserve(sceneLayers.size());
+                _pendingFrame.VisibleLayers.reserve(sceneLayers.size());
                 for (const auto& item : sceneLayers) {
                     if (!item.Section || !item.Layer) continue;
                     const auto& desc = *item.Layer;
@@ -927,8 +1052,8 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                     if (!frame.Scene->IsSectionFullyVisible(*item.Section)) {
                         allFullyVisible = false;
                     }
-                    pendingVisibleLayers.push_back({item.Section->section_id,
-                                                    (static_cast<uint32_t>(desc.layer) << 8u) | (item.Mask & 0x7Fu)});
+                    _pendingFrame.VisibleLayers.push_back({item.Section->section_id,
+                                                           (static_cast<uint32_t>(desc.layer) << 8u) | (item.Mask & 0x7Fu)});
                 }
             } else {
                 allFullyVisible = false;
@@ -937,33 +1062,38 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                 if (currentPages.size() != _cachedVisiblePages.size()) return false;
                 for (size_t i = 0u; i < currentPages.size(); ++i) {
                     const auto* buf = currentPages[i];
-                    const VisiblePageKey key{buf ? buf->Gpu.Get() : nullptr, buf ? buf->Size : 0u};
+                    const VisiblePageKey key{
+                        buf ? buf->Gpu.Get() : nullptr,
+                        buf ? buf->Size : 0u,
+                        (buf && buf->Gpu) ? buf->Gpu->GetDesc().Size : 0u};
                     if (key != _cachedVisiblePages[i]) return false;
                 }
                 return true;
             }();
             const uint64_t requiredBytes = totalClusters64 * sizeof(shaders::TitanClusterInstanceData);
+            const DirtyJournalCursor sceneCursor = rawScene ? rawScene->CurrentDirtyCursor() : DirtyJournalCursor{};
             const bool visibleCacheHit =
                 _hasCachedVisibleClusters &&
                 allFullyVisible &&
                 rawScene != nullptr &&
-                !rawScene->EpochChanged() &&
-                rawScene->Epoch() == _cachedVisibleEpoch &&
-                rawScene->DirtyGeneration() == _cachedVisibleDirtyGen &&
+                sceneCursor == _cachedVisibleCursor &&
                 solidClusterCount == _cachedVisibleSolidCount &&
                 cutoutClusterCount == _cachedVisibleCutoutCount &&
                 solidExt == _cachedVisibleSolidExtended &&
                 cutoutExt == _cachedVisibleCutoutExtended &&
                 _visibleClusterBuffer != nullptr &&
+                _visibleClusterBuffer.Get() == _cachedVisibleBufferPtr &&
                 _visibleClusterCapacity >= requiredBytes &&
                 pagesMatch &&
-                pendingVisibleLayers.size() == _cachedVisibleLayers.size() &&
-                std::equal(pendingVisibleLayers.begin(), pendingVisibleLayers.end(), _cachedVisibleLayers.begin());
+                _pendingFrame.VisibleLayers.size() == _cachedVisibleLayers.size() &&
+                std::equal(_pendingFrame.VisibleLayers.begin(), _pendingFrame.VisibleLayers.end(), _cachedVisibleLayers.begin());
 
+            _pendingFrame.VisibleTouched = true;
             if (visibleCacheHit) {
                 combinedClusters = graph.Graph.ImportPersistentOwned(_visibleClusterBuffer);
-                pendingVisibleCacheValid = true;
+                _pendingFrame.VisibleCacheValid = true;
             } else {
+                const radray::GpuBuffer* prevVisibleBuf = _visibleClusterBuffer.Get();
                 if (!EnsurePersistentDeviceBuffer(
                         graph.Imports.Slot(),
                         graph.Luisa.Device(),
@@ -974,6 +1104,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                         "TitanWorld.VisibleClusters")) {
                     return false;
                 }
+                _pendingFrame.VisibleBufferReallocated = (_visibleClusterBuffer.Get() != prevVisibleBuf);
                 combinedClusters = graph.Graph.ImportPersistentOwned(_visibleClusterBuffer);
                 struct VisibleClusterChunk {
                     std::span<const shaders::TitanClusterInstanceData> Solid;
@@ -1026,18 +1157,21 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
                             }));
                 }
                 graph.Graph.MarkOutput(combinedClusters);
-                pendingVisibleUploaded = true;
+                _pendingFrame.VisibleUploaded = true;
                 if (allFullyVisible && rawScene != nullptr) {
-                    pendingVisibleCacheValid = true;
-                    pendingVisibleSolidExt = solidExt;
-                    pendingVisibleCutoutExt = cutoutExt;
-                    pendingVisibleEpoch = rawScene->Epoch();
-                    pendingVisibleDirtyGen = rawScene->DirtyGeneration();
-                    pendingVisibleSolidCount = solidClusterCount;
-                    pendingVisibleCutoutCount = cutoutClusterCount;
-                    pendingVisiblePages.reserve(currentPages.size());
+                    _pendingFrame.VisibleCacheValid = true;
+                    _pendingFrame.VisibleSolidExtended = solidExt;
+                    _pendingFrame.VisibleCutoutExtended = cutoutExt;
+                    _pendingFrame.VisibleCursor = sceneCursor;
+                    _pendingFrame.VisibleBufferPtr = _visibleClusterBuffer.Get();
+                    _pendingFrame.VisibleSolidCount = solidClusterCount;
+                    _pendingFrame.VisibleCutoutCount = cutoutClusterCount;
+                    _pendingFrame.VisiblePages.clear();
+                    _pendingFrame.VisiblePages.reserve(currentPages.size());
                     for (const auto* buf : currentPages) {
-                        pendingVisiblePages.push_back({buf ? buf->Gpu.Get() : nullptr, buf ? buf->Size : 0u});
+                        _pendingFrame.VisiblePages.push_back({buf ? buf->Gpu.Get() : nullptr,
+                                                              buf ? buf->Size : 0u,
+                                                              (buf && buf->Gpu) ? buf->Gpu->GetDesc().Size : 0u});
                     }
                 }
             }
@@ -1252,29 +1386,40 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     radray::RDGTextureHandle finalHiZ{};
     TitanHeightmapOutputs hmapOut{};
     TitanVsmOutputs vsmOut{};
+    bool builtAo = false;
     if (!ranOrderedForward && frame.Scene) {
-        if (frame.Scene->WireframeEnabled()) {
-            _cull.InvalidateHistory();
-        } else {
+        if (!frame.Scene->WireframeEnabled()) {
             if (!_cull.BuildFinalHiZ(graph, mainDepth, canvas.Width, canvas.Height, finalHiZ)) {
                 return false;
             }
-            builtFinalHiZ = true;
+            _pendingFrame.CullAction = HistoryAction::Commit;
+            _pendingFrame.CullScene = frame.Scene;
+            _pendingFrame.CullWidth = canvas.Width;
+            _pendingFrame.CullHeight = canvas.Height;
+        } else {
+            _pendingFrame.CullAction = HistoryAction::Invalidate;
         }
-        if (frame.Scene->HasResident360() && frame.Scene->BindlessEnabled() &&
-            ((_shadows && _horizonShadows) || _debugView == DebugView::HeightClipmap)) {
+        if (frame.Scene->HasResident360() && frame.Scene->BindlessEnabled() && heightmapEnabled) {
             if (!_heightmap.Build(graph, frame, TitanHeightmapSettings{}, hmapOut)) {
                 return false;
             }
-            builtHeightmap = hmapOut.Active;
+            _pendingFrame.HeightmapAction = HistoryAction::Commit;
+        } else {
+            _pendingFrame.HeightmapAction = HistoryAction::Invalidate;
         }
         if (_shadows) {
             if (!_vsm.Build(graph, frame, opaqueWorldNodes, mainDepth, canvas.Width, canvas.Height,
                             TitanVsmSettings{.CascadeCount = _vsmCascades}, vsmOut)) {
                 return false;
             }
-            builtVsm = vsmOut.Active;
+            _pendingFrame.VsmAction = HistoryAction::Commit;
+        } else {
+            _pendingFrame.VsmAction = HistoryAction::Invalidate;
         }
+    } else {
+        _pendingFrame.CullAction = HistoryAction::Invalidate;
+        _pendingFrame.HeightmapAction = heightmapEnabled ? HistoryAction::KeepFrozen : HistoryAction::Invalidate;
+        _pendingFrame.VsmAction = _shadows ? HistoryAction::KeepFrozen : HistoryAction::Invalidate;
     }
 
     const radray::RDGTextureViewDescriptor depthSrv{
@@ -1301,6 +1446,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     if (!_atmosphere.Build(graph, frame, _atmosphereTurbidity, atmoOut)) {
         return false;
     }
+    _pendingFrame.AtmosphereAction = HistoryAction::Commit;
 
     // CORTAO: 2D-hemisphere surflet ray-traced AO + LDS bilateral prefilter + temporal accumulator.
     TitanAoOutputs aoOut{};
@@ -1317,7 +1463,12 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
         if (aoOut.Active && aoOut.Cortao.IsValid()) {
             cortaoTex = aoOut.Cortao;
             builtAo = true;
+            _pendingFrame.AoAction = HistoryAction::Commit;
+        } else {
+            _pendingFrame.AoAction = HistoryAction::Invalidate;
         }
+    } else {
+        _pendingFrame.AoAction = HistoryAction::Invalidate;
     }
 
     // Compute: Titan.ShadowResolve (physical 0.53 deg VSM PCSS + contact + distant horizon shadows -> RG8_UNORM DirectShadowMask).
@@ -1476,7 +1627,11 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     }
 
     // Post-process: histogram auto-exposure, Dual-Filter physical bloom, 6 view transforms & 18 world AOVs.
-    const bool resetHistory = !frame.Scene || !frame.Scene->HasEnvironment() || frame.Scene->Environment().has_temporal_history == 0u;
+    const bool wireframe = frame.Scene && frame.Scene->WireframeEnabled();
+    const bool resetHistory = !frame.Scene || !frame.Scene->HasEnvironment() ||
+                              frame.Scene->Environment().has_temporal_history == 0u ||
+                              wireframe ||
+                              (frame.Scene->RawScene() && frame.Scene->RawScene()->EpochChanged());
     const TitanPostSettings postSettings{
         .ViewTransform = static_cast<uint32_t>(_viewTransform),
         .DebugView = static_cast<uint32_t>(_debugView),
@@ -1533,6 +1688,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     if (!_postProcess.Build(graph, postSettings, postInputs)) {
         return false;
     }
+    _pendingFrame.PostAction = wireframe ? HistoryAction::Invalidate : HistoryAction::Commit;
     if (canvas.Mirror && canvas.Mirror->Texture) {
         graph.Imports.NotifyTextureMutated(canvas.Mirror->Texture.Get());
     }
@@ -1542,39 +1698,7 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     graph.Display = {};
     const bool tailOk = (afterLastClaimed == frame.End) || graph.Emit(afterLastClaimed, frame.End);
     if (!tailOk) return false;
-    if (builtFinalHiZ && frame.Scene) {
-        _cull.CommitHistory(*frame.Scene, canvas.Width, canvas.Height);
-        historyCommitted = true;
-    }
-    if (builtHeightmap) {
-        _heightmap.CommitState();
-        hmapCommitted = true;
-    }
-    if (builtVsm) {
-        _vsm.CommitState();
-        vsmCommitted = true;
-    }
-    if (builtAo) {
-        _ao.CommitState();
-        aoCommitted = true;
-    }
-    if (pendingVisibleUploaded) {
-        ++_visibleClusterUploadCount;
-    }
-    if (pendingVisibleCacheValid) {
-        if (pendingVisibleUploaded) {
-            _cachedVisibleEpoch = pendingVisibleEpoch;
-            _cachedVisibleDirtyGen = pendingVisibleDirtyGen;
-            _cachedVisibleSolidCount = pendingVisibleSolidCount;
-            _cachedVisibleCutoutCount = pendingVisibleCutoutCount;
-            _cachedVisibleSolidExtended = pendingVisibleSolidExt;
-            _cachedVisibleCutoutExtended = pendingVisibleCutoutExt;
-            _cachedVisiblePages.assign(pendingVisiblePages.begin(), pendingVisiblePages.end());
-            _cachedVisibleLayers.assign(pendingVisibleLayers.begin(), pendingVisibleLayers.end());
-        }
-        _hasCachedVisibleClusters = true;
-        visibleCommitted = true;
-    }
+    setupSucceeded = true;
     return true;
 }
 

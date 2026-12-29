@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/visible_scene.h"
 #include "program/luisa_program.h"
 #include "shader/titan_shadow_shaders.h"
 #include "world/titan_heightmap.h"
@@ -103,12 +104,20 @@ public:
         radray::RDGTextureHandle& outDirectShadowMask,
         const TitanHeightmapOutputs& hmapOut = {});
 
-    // Advance cached epoch, dirty generation, quantized light direction, anchor, and frame index
-    // only after SetupGraph succeeds.
+    // Advance cached cursor, quantized light direction, anchor, and frame index
+    // only after RDG build/prepare/record/submit succeeds.
     void CommitState() noexcept;
+    // Discard pending state on failure without corrupting previously committed GPU state.
+    void RollbackState() noexcept;
+    // Clear transient per-frame RDG handles while keeping static shadow caches frozen across 0B frames.
+    void ClearTransientState() noexcept;
 
+    [[nodiscard]] bool HasCommittedState() const noexcept;
     [[nodiscard]] uint64_t StaticClusterRebuildCount() const noexcept;
     [[nodiscard]] bool WasStaticClusterCacheHitThisFrame() const noexcept;
+    [[nodiscard]] bool WasFullInvalidateThisFrame() const noexcept;
+    [[nodiscard]] uint32_t LastReplayedDirtyBoxCount() const noexcept;
+    [[nodiscard]] DirtyJournalCursor LastCommittedCursor() const noexcept;
     [[nodiscard]] uint64_t StaticClusterCapacity() const noexcept;
     [[nodiscard]] bool HasStaticAtlas() const noexcept;
     [[nodiscard]] uint32_t CommittedFrameCount() const noexcept;
@@ -118,6 +127,7 @@ private:
     struct TerrainPageKey {
         const radray::GpuBuffer* Buffer{};
         uint64_t Size{};
+        uint64_t Capacity{};
 
         friend bool operator==(const TerrainPageKey&, const TerrainPageKey&) = default;
     };
@@ -142,22 +152,26 @@ private:
 
     struct PendingState {
         bool Valid{false};
+        bool InvalidateOnCommit{false};
         bool UploadedQuadIndices{false};
         bool HasStatic360{false};
+        bool FullInvalidate{false};
         bool StaticClustersValid{false};
         bool StaticRebuilt{false};
         bool StaticCacheHit{false};
+        bool StaticBufferReallocated{false};
         bool StaticExtendedColor{false};
-        uint64_t Epoch{0u};
-        uint64_t DirtyGen{0u};
+        DirtyJournalCursor Cursor{};
+        uint32_t DimensionFlags{0u};
+        uint32_t ReplayedDirtyBoxCount{0u};
         int32_t AnchorBlock[3]{};
         int32_t QuantLightDir[3]{};
         int32_t ZSnapStep{0};
         uint32_t CascadeCount{0u};
         uint32_t NextFrameIndex{0u};
         CutoutStateKey CutoutState{};
-        uint64_t StaticEpoch{0u};
-        uint64_t StaticDirtyGen{0u};
+        DirtyJournalCursor StaticCursor{};
+        const radray::GpuBuffer* StaticClusterBufferPtr{};
         int32_t StaticMinBlock[3]{};
         int32_t StaticMaxBlock[3]{};
         uint32_t StaticSolidCount{0u};
@@ -183,8 +197,8 @@ private:
 
     bool _hasState{false};
     bool _cachedHasStatic360{false};
-    uint64_t _cachedEpoch{0u};
-    uint64_t _cachedDirtyGen{0u};
+    DirtyJournalCursor _cachedDirtyCursor{};
+    uint32_t _cachedDimensionFlags{0u};
     int32_t _anchorBlock[3]{};
     int32_t _cachedQuantLightDir[3]{};
     int32_t _cachedZSnapStep{0};
@@ -195,8 +209,8 @@ private:
 
     bool _hasCachedStaticClusters{false};
     bool _cachedStaticExtendedColor{false};
-    uint64_t _cachedStaticEpoch{0u};
-    uint64_t _cachedStaticDirtyGen{0u};
+    DirtyJournalCursor _cachedStaticCursor{};
+    const radray::GpuBuffer* _cachedStaticClusterBufferPtr{};
     int32_t _cachedStaticMinBlock[3]{};
     int32_t _cachedStaticMaxBlock[3]{};
     uint32_t _cachedStaticSolidCount{0u};
@@ -207,6 +221,8 @@ private:
     std::vector<StaticOriginRun> _pendingStaticRuns;
     uint64_t _staticClusterRebuildCount{0u};
     bool _wasStaticClusterCacheHit{false};
+    bool _wasFullInvalidateThisFrame{false};
+    uint32_t _lastReplayedDirtyBoxCount{0u};
     PendingState _pending{};
 
     LuisaComputeProgram<shaders::TitanVsmInvalidateSignature> _invalidateProgram;

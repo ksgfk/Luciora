@@ -24,6 +24,28 @@ void TitanPostProcess::Reset() noexcept {
     _exposureState = {};
     _hasHistory = false;
     _lastFrameTime = {};
+    _pending = {};
+}
+
+void TitanPostProcess::InvalidateHistory() noexcept {
+    _hasHistory = false;
+    _lastFrameTime = {};
+    _pending = {};
+}
+
+void TitanPostProcess::CommitState() noexcept {
+    if (!_pending.Valid) return;
+    _hasHistory = true;
+    _lastFrameTime = _pending.FrameTime;
+    _pending = {};
+}
+
+void TitanPostProcess::RollbackState() noexcept {
+    InvalidateHistory();
+}
+
+bool TitanPostProcess::HasHistory() const noexcept {
+    return _hasHistory;
 }
 
 bool TitanPostProcess::EnsurePrograms(LuisaShaderRuntime& luisa) {
@@ -54,6 +76,7 @@ bool TitanPostProcess::Build(
     WorldGraph& graph,
     const TitanPostSettings& settings,
     const TitanPostInputs& inputs) {
+    _pending = {};
     if (!EnsurePrograms(graph.Luisa) || !EnsureExposureBuffer(graph.Luisa.Device())) {
         RADRAY_ERR_LOG("Failed initializing Titan post-process shaders or exposure buffer");
         return false;
@@ -64,9 +87,7 @@ bool TitanPostProcess::Build(
     if (_hasHistory) {
         dtSec = std::clamp(std::chrono::duration<float>(now - _lastFrameTime).count(), 0.0001f, 0.5f);
     }
-    _lastFrameTime = now;
     const bool resetHistory = inputs.ResetHistory || !_hasHistory;
-    _hasHistory = true;
 
     const auto histogram = graph.Graph.CreateBuffer({
         .Size = kHistogramBytes,
@@ -313,6 +334,8 @@ bool TitanPostProcess::Build(
         RADRAY_ERR_LOG("Failed building Titan.DisplayResolve pass");
         return false;
     }
+    _pending.Valid = true;
+    _pending.FrameTime = now;
     return true;
 }
 

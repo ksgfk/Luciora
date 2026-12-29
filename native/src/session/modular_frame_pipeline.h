@@ -81,6 +81,8 @@ private:
     radray::unique_ptr<RhiPipelineLibrary> _shaders;
     radray::unique_ptr<LuisaShaderRuntime> _luisa;
     radray::IntrusivePtr<radray::GpuBuffer> _terrainIndices;
+    radray::IntrusivePtr<radray::GpuBuffer> _pendingTerrainIndices;
+    bool _hasPendingTerrainIndices{};
     bool _recorded{};
     radray::array<SlotResources, 2> _slots;
     // Published once, owned by the scheduler through frontend shutdown.

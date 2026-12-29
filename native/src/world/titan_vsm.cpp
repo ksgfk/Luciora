@@ -366,8 +366,8 @@ void TitanVsm::Reset() noexcept {
     _quadIndicesNeedUpload = true;
     _hasState = false;
     _cachedHasStatic360 = false;
-    _cachedEpoch = 0u;
-    _cachedDirtyGen = 0u;
+    _cachedDirtyCursor = {};
+    _cachedDimensionFlags = 0u;
     std::fill(std::begin(_anchorBlock), std::end(_anchorBlock), 0);
     std::fill(std::begin(_cachedQuantLightDir), std::end(_cachedQuantLightDir), 0);
     _cachedZSnapStep = 0;
@@ -377,8 +377,8 @@ void TitanVsm::Reset() noexcept {
     _lastStatsBuffer = {};
     _hasCachedStaticClusters = false;
     _cachedStaticExtendedColor = false;
-    _cachedStaticEpoch = 0u;
-    _cachedStaticDirtyGen = 0u;
+    _cachedStaticCursor = {};
+    _cachedStaticClusterBufferPtr = nullptr;
     std::fill(std::begin(_cachedStaticMinBlock), std::end(_cachedStaticMinBlock), 0);
     std::fill(std::begin(_cachedStaticMaxBlock), std::end(_cachedStaticMaxBlock), 0);
     _cachedStaticSolidCount = 0u;
@@ -389,6 +389,8 @@ void TitanVsm::Reset() noexcept {
     _pendingStaticRuns.clear();
     _staticClusterRebuildCount = 0u;
     _wasStaticClusterCacheHit = false;
+    _wasFullInvalidateThisFrame = false;
+    _lastReplayedDirtyBoxCount = 0u;
     _pending = {};
     _invalidateProgram = {};
     _markPagesProgram = {};
@@ -408,8 +410,16 @@ void TitanVsm::Reset() noexcept {
 
 void TitanVsm::InvalidateCache() noexcept {
     _hasState = false;
+    _cachedDirtyCursor = {};
+    _cachedDimensionFlags = 0u;
     _hasCachedStaticClusters = false;
+    _cachedStaticCursor = {};
+    _cachedStaticClusterBufferPtr = nullptr;
+    _cachedStaticPages.clear();
+    _cachedStaticRuns.clear();
     _wasStaticClusterCacheHit = false;
+    _wasFullInvalidateThisFrame = false;
+    _lastReplayedDirtyBoxCount = 0u;
     _cachedCutoutState = {};
     _lastStatsBuffer = {};
     _pending = {};
@@ -420,16 +430,22 @@ void TitanVsm::InvalidateCache() noexcept {
 
 void TitanVsm::CommitState() noexcept {
     if (!_pending.Valid) return;
+    if (_pending.InvalidateOnCommit) {
+        InvalidateCache();
+        return;
+    }
     _hasState = true;
     _cachedHasStatic360 = _pending.HasStatic360;
-    _cachedEpoch = _pending.Epoch;
-    _cachedDirtyGen = _pending.DirtyGen;
+    _cachedDirtyCursor = _pending.Cursor;
+    _cachedDimensionFlags = _pending.DimensionFlags;
     std::copy_n(_pending.AnchorBlock, 3u, _anchorBlock);
     std::copy_n(_pending.QuantLightDir, 3u, _cachedQuantLightDir);
     _cachedZSnapStep = _pending.ZSnapStep;
     _cachedCascadeCount = _pending.CascadeCount;
     _frameIndex = _pending.NextFrameIndex;
     _cachedCutoutState = _pending.CutoutState;
+    _wasFullInvalidateThisFrame = _pending.FullInvalidate;
+    _lastReplayedDirtyBoxCount = _pending.ReplayedDirtyBoxCount;
     _staticAtlasNeedsClear = false;
     if (_pending.UploadedQuadIndices) {
         _quadIndicesNeedUpload = false;
@@ -437,9 +453,9 @@ void TitanVsm::CommitState() noexcept {
     _hasCachedStaticClusters = _pending.StaticClustersValid;
     _wasStaticClusterCacheHit = _pending.StaticCacheHit;
     if (_pending.StaticClustersValid) {
-        _cachedStaticEpoch = _pending.StaticEpoch;
-        _cachedStaticDirtyGen = _pending.StaticDirtyGen;
+        _cachedStaticCursor = _pending.StaticCursor;
         _cachedStaticExtendedColor = _pending.StaticExtendedColor;
+        _cachedStaticClusterBufferPtr = _pending.StaticClusterBufferPtr;
         std::copy_n(_pending.StaticMinBlock, 3u, _cachedStaticMinBlock);
         std::copy_n(_pending.StaticMaxBlock, 3u, _cachedStaticMaxBlock);
         _cachedStaticSolidCount = _pending.StaticSolidCount;
@@ -450,6 +466,8 @@ void TitanVsm::CommitState() noexcept {
             ++_staticClusterRebuildCount;
         }
     } else {
+        _cachedStaticCursor = {};
+        _cachedStaticClusterBufferPtr = nullptr;
         _cachedStaticPages.clear();
         _cachedStaticRuns.clear();
     }
@@ -458,12 +476,49 @@ void TitanVsm::CommitState() noexcept {
     _pending = {};
 }
 
+void TitanVsm::RollbackState() noexcept {
+    if (_pending.StaticBufferReallocated) {
+        _hasCachedStaticClusters = false;
+        _cachedStaticCursor = {};
+        _cachedStaticClusterBufferPtr = nullptr;
+        _cachedStaticPages.clear();
+        _cachedStaticRuns.clear();
+    }
+    _pending = {};
+    _pendingStaticPages.clear();
+    _pendingStaticRuns.clear();
+    _lastStatsBuffer = {};
+}
+
+void TitanVsm::ClearTransientState() noexcept {
+    _pending = {};
+    _pendingStaticPages.clear();
+    _pendingStaticRuns.clear();
+    _lastStatsBuffer = {};
+}
+
+bool TitanVsm::HasCommittedState() const noexcept {
+    return _hasState;
+}
+
 uint64_t TitanVsm::StaticClusterRebuildCount() const noexcept {
     return _staticClusterRebuildCount;
 }
 
 bool TitanVsm::WasStaticClusterCacheHitThisFrame() const noexcept {
     return _wasStaticClusterCacheHit;
+}
+
+bool TitanVsm::WasFullInvalidateThisFrame() const noexcept {
+    return _wasFullInvalidateThisFrame;
+}
+
+uint32_t TitanVsm::LastReplayedDirtyBoxCount() const noexcept {
+    return _lastReplayedDirtyBoxCount;
+}
+
+DirtyJournalCursor TitanVsm::LastCommittedCursor() const noexcept {
+    return _hasState ? _cachedDirtyCursor : DirtyJournalCursor{};
 }
 
 uint64_t TitanVsm::StaticClusterCapacity() const noexcept {
@@ -564,7 +619,12 @@ bool TitanVsm::EnsurePersistentResources(radray::gpu::Device& device, uint32_t m
     _allowReadback = rb;
     _staticAtlasNeedsClear = true;
     _hasState = false;
+    _cachedDirtyCursor = {};
+    _cachedDimensionFlags = 0u;
     _hasCachedStaticClusters = false;
+    _cachedStaticCursor = {};
+    _cachedStaticClusterBufferPtr = nullptr;
+    _cachedStaticPages.clear();
     _cachedCutoutState = {};
     _pending = {};
     _pendingStaticPages.clear();
@@ -623,21 +683,28 @@ bool TitanVsm::BuildForRigids(
     struct FailGuard {
         TitanVsm* Self{};
         bool Ok{false};
-        ~FailGuard() {
-            if (!Ok && Self) Self->InvalidateCache();
+        ~FailGuard() noexcept {
+            if (!Ok && Self) Self->RollbackState();
         }
     } failGuard{this, false};
 
+    const auto finishInactive = [&]() noexcept {
+        _pending.Valid = true;
+        _pending.InvalidateOnCommit = true;
+        failGuard.Ok = true;
+        return true;
+    };
+
     if (!frame.Scene || !frame.Scene->RawScene() || !frame.Scene->HasEnvironment() ||
         !mainDepth.IsValid() || width == 0u || height == 0u) {
-        return true;
+        return finishInactive();
     }
 
     float rawLightDir[3]{};
     bool trackingSun = false;
     bool trackingMoon = false;
     if (!SelectActiveLightDirection(frame.Scene->Environment(), rawLightDir, trackingSun, trackingMoon)) {
-        return true;
+        return finishInactive();
     }
 
     const auto& caps = graph.Luisa.Caps();
@@ -655,7 +722,7 @@ bool TitanVsm::BuildForRigids(
         }
     }
     if (!hasStatic360 && !hasRigidSupport) {
-        return true;
+        return finishInactive();
     }
 
     if (!EnsurePrograms(graph.Luisa) ||
@@ -700,24 +767,33 @@ bool TitanVsm::BuildForRigids(
         }
     }
 
-    const uint64_t sceneEpoch = rawScene->Epoch();
-    const uint64_t sceneDirtyGen = rawScene->DirtyGeneration();
-    const bool epochMismatch = !_hasState || rawScene->EpochChanged() || sceneEpoch != _cachedEpoch;
+    auto& scratch = graph.Imports.Slot().GetScratchMemoryResource();
+    auto& memory = graph.Imports.Slot().GetMemoryResource();
+    const auto sceneCursor = rawScene->CurrentDirtyCursor();
+    const uint32_t dimFlags = frame.Scene->Environment().dimension_flags;
+    std::pmr::vector<DirtySectionBox> journalBoxes(&scratch);
+    const JournalStatus journalStatus =
+        _hasState ? rawScene->QueryDirtyJournal(_cachedDirtyCursor, journalBoxes)
+                  : JournalStatus::OverflowMustRebuild;
+    const bool journalOverflow = (journalStatus == JournalStatus::OverflowMustRebuild);
+    bool dirtyBoxesExceedLimit = false;
+    if (journalStatus == JournalStatus::HasDelta && !journalBoxes.empty()) {
+        const uint64_t dirtyBoxesBytes = uint64_t{journalBoxes.size()} * sizeof(shaders::TitanVsmLightBox);
+        if ((caps.MaxStorageBufferRange > 0u && dirtyBoxesBytes + 64u > caps.MaxStorageBufferRange) ||
+            (caps.MaxBufferSize > 0u && dirtyBoxesBytes > caps.MaxBufferSize)) {
+            dirtyBoxesExceedLimit = true;
+        }
+    }
+    const bool dimChanged = !_hasState || dimFlags != _cachedDimensionFlags;
     const bool static360Changed = !_hasState || hasStatic360 != _cachedHasStatic360;
     const bool lightChanged = !_hasState ||
                               quantLightDir[0] != _cachedQuantLightDir[0] ||
                               quantLightDir[1] != _cachedQuantLightDir[1] ||
                               quantLightDir[2] != _cachedQuantLightDir[2];
     const bool cascadeChanged = !_hasState || cascadeCount != _cachedCascadeCount;
-    const uint64_t dirtyGenDelta = (_hasState && sceneDirtyGen >= _cachedDirtyGen)
-                                       ? (sceneDirtyGen - _cachedDirtyGen)
-                                       : UINT64_MAX;
-    // If a mid-world or empty-canvas submission applied dirty sections without running VSM, the
-    // following stationary submission sees dirtyGenDelta == 1 with an already-cleared DirtySections list.
-    const bool lostSkippedDirtyBoxes = (dirtyGenDelta == 1u) && rawScene->DirtySections().empty();
-    const bool dirtyGenOverflow = !_hasState || dirtyGenDelta > 1u || lostSkippedDirtyBoxes;
-    const bool fullInvalidate = _staticAtlasNeedsClear || reanchored || epochMismatch ||
-                                static360Changed || lightChanged || cascadeChanged || dirtyGenOverflow;
+    const bool fullInvalidate = _staticAtlasNeedsClear || reanchored || journalOverflow ||
+                                dirtyBoxesExceedLimit || dimChanged ||
+                                static360Changed || lightChanged || cascadeChanged;
 
     // Build stable right-handed orthonormal light basis (Right, Up, Forward = -L_q).
     const float fwd[3]{-lightDir[0], -lightDir[1], -lightDir[2]};
@@ -727,8 +803,7 @@ bool TitanVsm::BuildForRigids(
     float right[3]{};
     Cross3(refUp, fwd, right);
     if (!Normalize3(right)) {
-        InvalidateCache();
-        return true;
+        return finishInactive();
     }
     float up[3]{};
     Cross3(fwd, right, up);
@@ -791,12 +866,11 @@ bool TitanVsm::BuildForRigids(
         params.CascadeBounds[c * 4u + 3u] = zOrigin;
     }
 
-    // Collect dirty section boxes when exactly one incremental dirty generation elapsed.
-    auto& scratch = graph.Imports.Slot().GetScratchMemoryResource();
-    auto& memory = graph.Imports.Slot().GetMemoryResource();
+    // Project all missed dirty section boxes from DirtySectionJournal covering (cachedGen, currentGen].
     std::pmr::vector<shaders::TitanVsmLightBox> dirtyBoxes(&scratch);
-    if (!fullInvalidate && (sceneDirtyGen - _cachedDirtyGen) == 1u && !rawScene->EpochChanged()) {
-        for (const auto& sec : rawScene->DirtySections()) {
+    if (!fullInvalidate && journalStatus == JournalStatus::HasDelta && !journalBoxes.empty()) {
+        dirtyBoxes.reserve(journalBoxes.size());
+        for (const auto& sec : journalBoxes) {
             const float bMin[3]{
                 static_cast<float>(double(int64_t(sec.Origin[0]) - int64_t(anchorBlock[0])) + double(sec.MinLocal[0]) - double(kDirtyBoxMargin)),
                 static_cast<float>(double(int64_t(sec.Origin[1]) - int64_t(anchorBlock[1])) + double(sec.MinLocal[1]) - double(kDirtyBoxMargin)),
@@ -860,21 +934,23 @@ bool TitanVsm::BuildForRigids(
             if (currentPages.size() != _cachedStaticPages.size()) return false;
             for (size_t i = 0u; i < currentPages.size(); ++i) {
                 const auto* buf = currentPages[i];
-                const TerrainPageKey key{buf ? buf->Gpu.Get() : nullptr, buf ? buf->Size : 0u};
+                const TerrainPageKey key{
+                    buf ? buf->Gpu.Get() : nullptr,
+                    buf ? buf->Size : 0u,
+                    (buf && buf->Gpu) ? buf->Gpu->GetDesc().Size : 0u};
                 if (key != _cachedStaticPages[i]) return false;
             }
             return true;
         }();
         staticCacheHit =
             _hasCachedStaticClusters &&
-            !rawScene->EpochChanged() &&
-            sceneEpoch == _cachedStaticEpoch &&
-            sceneDirtyGen == _cachedStaticDirtyGen &&
+            sceneCursor == _cachedStaticCursor &&
             extendedColor == _cachedStaticExtendedColor &&
             std::equal(std::begin(staticMinBlock), std::end(staticMinBlock), std::begin(_cachedStaticMinBlock)) &&
             std::equal(std::begin(staticMaxBlock), std::end(staticMaxBlock), std::begin(_cachedStaticMaxBlock)) &&
             pagesMatch &&
-            (_cachedStaticTotalCount == 0u || _staticClusterBuffer != nullptr);
+            (_cachedStaticTotalCount == 0u ||
+             (_staticClusterBuffer != nullptr && _staticClusterBuffer.Get() == _cachedStaticClusterBufferPtr));
 
         if (staticCacheHit) {
             solidCount = _cachedStaticSolidCount;
@@ -930,6 +1006,7 @@ bool TitanVsm::BuildForRigids(
             }
             if (totalClusters > 0u) {
                 const uint64_t requiredBytes = totalClusters64 * sizeof(shaders::TitanClusterInstanceData);
+                const radray::GpuBuffer* prevStaticBuf = _staticClusterBuffer.Get();
                 if (!EnsurePersistentDeviceBuffer(
                         graph.Imports.Slot(),
                         graph.Luisa.Device(),
@@ -940,13 +1017,18 @@ bool TitanVsm::BuildForRigids(
                         "TitanVsm.StaticClusters360")) {
                     return false;
                 }
+                if (_staticClusterBuffer.Get() != prevStaticBuf) {
+                    _pending.StaticBufferReallocated = true;
+                }
                 staticClusterBuf = graph.Graph.ImportPersistentOwned(_staticClusterBuffer);
                 UploadClusterBufferChunked(graph.Graph, scratch, staticClusterBuf, std::move(packedClusters));
                 graph.Graph.MarkOutput(staticClusterBuf);
             }
             _pendingStaticPages.reserve(currentPages.size());
             for (const auto* buf : currentPages) {
-                _pendingStaticPages.push_back({buf ? buf->Gpu.Get() : nullptr, buf ? buf->Size : 0u});
+                _pendingStaticPages.push_back({buf ? buf->Gpu.Get() : nullptr,
+                                               buf ? buf->Size : 0u,
+                                               (buf && buf->Gpu) ? buf->Gpu->GetDesc().Size : 0u});
             }
         }
     }
@@ -1913,22 +1995,25 @@ bool TitanVsm::BuildForRigids(
     graph.Graph.MarkOutput(physMeta);
 
     _pending.Valid = true;
+    _pending.InvalidateOnCommit = false;
     _pending.UploadedQuadIndices = uploadedQuadIndices;
     _pending.HasStatic360 = hasStatic360;
+    _pending.FullInvalidate = fullInvalidate;
     _pending.StaticClustersValid = hasStatic360;
     _pending.StaticRebuilt = staticRebuilt;
     _pending.StaticCacheHit = staticCacheHit;
     _pending.StaticExtendedColor = extendedColor;
-    _pending.Epoch = sceneEpoch;
-    _pending.DirtyGen = sceneDirtyGen;
+    _pending.Cursor = sceneCursor;
+    _pending.DimensionFlags = dimFlags;
+    _pending.ReplayedDirtyBoxCount = params.DirtyBoxCount;
     std::copy_n(anchorBlock, 3u, _pending.AnchorBlock);
     std::copy_n(quantLightDir, 3u, _pending.QuantLightDir);
     _pending.ZSnapStep = zSnapStep;
     _pending.CascadeCount = cascadeCount;
     _pending.NextFrameIndex = _frameIndex + 1u;
     _pending.CutoutState = currentCutoutState;
-    _pending.StaticEpoch = sceneEpoch;
-    _pending.StaticDirtyGen = sceneDirtyGen;
+    _pending.StaticCursor = sceneCursor;
+    _pending.StaticClusterBufferPtr = totalClusters > 0u ? _staticClusterBuffer.Get() : nullptr;
     std::copy_n(staticMinBlock, 3u, _pending.StaticMinBlock);
     std::copy_n(staticMaxBlock, 3u, _pending.StaticMaxBlock);
     _pending.StaticSolidCount = solidCount;

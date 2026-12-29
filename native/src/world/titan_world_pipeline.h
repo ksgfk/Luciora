@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/visible_scene.h"
 #include "program/luisa_program.h"
 #include "shader/titan_lighting_shaders.h"
 #include "shader/titan_pipeline_shaders.h"
@@ -66,16 +67,29 @@ public:
     TranslucencyRequirements Translucency() const noexcept override;
     CanvasMode Mode() const noexcept override;
     bool SetupGraph(WorldGraph& graph, const CompiledWorldFrame& frame) override;
+    void CommitFrameState() noexcept override;
+    void RollbackFrameState() noexcept override;
 
+    [[nodiscard]] const TitanCull& Cull() const noexcept;
     [[nodiscard]] const TitanVsm& Vsm() const noexcept;
     [[nodiscard]] const TitanHeightmap& Heightmap() const noexcept;
+    [[nodiscard]] const TitanPostProcess& PostProcess() const noexcept;
+    [[nodiscard]] bool HasCachedVisibleClusters() const noexcept;
+    [[nodiscard]] bool HasPendingFrameState() const noexcept;
     [[nodiscard]] uint64_t VisibleClusterCapacity() const noexcept;
     [[nodiscard]] uint64_t VisibleClusterUploadCount() const noexcept;
 
 private:
+    enum class HistoryAction : uint8_t {
+        KeepFrozen = 0,
+        Commit = 1,
+        Invalidate = 2
+    };
+
     struct VisiblePageKey {
         const radray::GpuBuffer* Buffer{};
         uint64_t Size{};
+        uint64_t Capacity{};
 
         friend bool operator==(const VisiblePageKey&, const VisiblePageKey&) = default;
     };
@@ -86,8 +100,34 @@ private:
         friend bool operator==(const VisibleLayerKey&, const VisibleLayerKey&) = default;
     };
 
+    struct PendingFrameState {
+        bool Active{false};
+        HistoryAction CullAction{HistoryAction::Invalidate};
+        const WorldRenderer* CullScene{};
+        uint32_t CullWidth{0u};
+        uint32_t CullHeight{0u};
+        HistoryAction AoAction{HistoryAction::Invalidate};
+        HistoryAction PostAction{HistoryAction::Invalidate};
+        HistoryAction AtmosphereAction{HistoryAction::KeepFrozen};
+        HistoryAction HeightmapAction{HistoryAction::KeepFrozen};
+        HistoryAction VsmAction{HistoryAction::KeepFrozen};
+        bool VisibleTouched{false};
+        bool VisibleUploaded{false};
+        bool VisibleBufferReallocated{false};
+        bool VisibleCacheValid{false};
+        bool VisibleSolidExtended{false};
+        bool VisibleCutoutExtended{false};
+        DirtyJournalCursor VisibleCursor{};
+        const radray::GpuBuffer* VisibleBufferPtr{};
+        uint32_t VisibleSolidCount{0u};
+        uint32_t VisibleCutoutCount{0u};
+        std::vector<VisiblePageKey> VisiblePages;
+        std::vector<VisibleLayerKey> VisibleLayers;
+    };
+
     bool EnsurePrograms(LuisaShaderRuntime& luisa);
     void InvalidateVisibleClusterCache() noexcept;
+    void ClearPendingFrameState() noexcept;
 
     ViewTransform _viewTransform{ViewTransform::Agx};
     DebugView _debugView{DebugView::None};
@@ -118,13 +158,14 @@ private:
     bool _hasCachedVisibleClusters{false};
     bool _cachedVisibleSolidExtended{false};
     bool _cachedVisibleCutoutExtended{false};
-    uint64_t _cachedVisibleEpoch{0u};
-    uint64_t _cachedVisibleDirtyGen{0u};
+    DirtyJournalCursor _cachedVisibleCursor{};
+    const radray::GpuBuffer* _cachedVisibleBufferPtr{};
     uint32_t _cachedVisibleSolidCount{0u};
     uint32_t _cachedVisibleCutoutCount{0u};
     std::vector<VisiblePageKey> _cachedVisiblePages;
     std::vector<VisibleLayerKey> _cachedVisibleLayers;
     uint64_t _visibleClusterUploadCount{0u};
+    PendingFrameState _pendingFrame{};
 
     LuisaRasterProgram<shaders::WorldCanvasSignature> _canvasProgram;
     LuisaRasterProgram<shaders::TitanVisBufferSolidSignature> _visSolidProgram;

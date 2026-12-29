@@ -984,7 +984,7 @@ bool FrameTapePlan::Replay(
     auto emit = [&](size_t first, size_t end) { return emitRange(first, end, false); };
     auto emitSideEffects = [&](size_t first, size_t end) { return emitRange(first, end, true); };
     if (!emit(0, _frame.Begin)) return false;
-    if (_frame.Begin != _frame.End) {
+    if (_frame.Begin != _frame.End || _frame.Scene != nullptr) {
         WorldGraph worldGraph{graph, imports, luisa, instanceBuffer, emit, emitSideEffects, {}, &timestamps};
         if (!Pipeline || !Pipeline->SetupGraph(worldGraph, _frame)) return false;
         if (worldGraph.Display.IsValid()) output = {_frame.Canvas.Mirror, worldGraph.Display, {}};

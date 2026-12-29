@@ -1,6 +1,7 @@
 #include "core/visible_scene.h"
 #include "core/terrain_packer.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 
@@ -8,6 +9,37 @@ namespace luciora {
 namespace {
 constexpr uint32_t kMaxId = 1u << 20;
 constexpr auto kMaxOffset = std::numeric_limits<uint32_t>::max();
+
+uint64_t NextVisibleSceneId() noexcept {
+    static std::atomic<uint64_t> nextId{1u};
+    return nextId.fetch_add(1u, std::memory_order_relaxed);
+}
+
+template <class BoxVector>
+void DeduplicateDirtyBoxes(BoxVector& boxes) noexcept {
+    if (boxes.size() <= 1u) return;
+    std::sort(boxes.begin(), boxes.end(), [](const DirtySectionBox& a, const DirtySectionBox& b) noexcept {
+        for (unsigned axis = 0u; axis < 3u; ++axis) {
+            if (a.Origin[axis] != b.Origin[axis]) return a.Origin[axis] < b.Origin[axis];
+        }
+        return false;
+    });
+    size_t write = 0u;
+    for (size_t read = 1u; read < boxes.size(); ++read) {
+        const auto& cur = boxes[read];
+        auto& dst = boxes[write];
+        if (dst.Origin[0] == cur.Origin[0] && dst.Origin[1] == cur.Origin[1] && dst.Origin[2] == cur.Origin[2]) {
+            dst.Flags |= cur.Flags;
+            for (unsigned axis = 0u; axis < 3u; ++axis) {
+                dst.MinLocal[axis] = std::min(dst.MinLocal[axis], cur.MinLocal[axis]);
+                dst.MaxLocal[axis] = std::max(dst.MaxLocal[axis], cur.MaxLocal[axis]);
+            }
+        } else {
+            boxes[++write] = cur;
+        }
+    }
+    boxes.resize(write + 1u);
+}
 
 // Each nonempty physical span contributes a nonzero three-bit facing code.
 uint32_t PhysicalOrder(const luciora_terrain_layer_desc& layer) noexcept {
@@ -278,6 +310,9 @@ bool ComputeBackfaceEyeOffset(const luciora_world_view_desc& view, float (&outEy
     return true;
 }
 
+VisibleScene::VisibleScene() noexcept
+    : _sceneId(NextVisibleSceneId()) {}
+
 uint32_t VisibleScene::Mask(const luciora_terrain_section_desc& section, const luciora_world_view_desc& view) noexcept {
     float eyeOffset[3]{};
     const bool validEye = ComputeBackfaceEyeOffset(view, eyeOffset);
@@ -375,6 +410,11 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
         }
     }
 
+    // Pre-allocate ring storage before commit so journal recording is noexcept.
+    if (sameEpoch && (!removed.empty() || !updates.empty()) && _dirtyJournal.size() < kDirtyJournalCapacity) {
+        _dirtyJournal.resize(kDirtyJournalCapacity);
+    }
+
     // All inputs are validated; commit atomically without risking partial state.
     if (residencyMutated) {
         _residentTexelHeaps.swap(_scratchTexelHeaps);
@@ -386,7 +426,11 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
     _dirtySections.clear();
     if (!sameEpoch) {
         _epoch = epoch;
+        ++_epochSerial;
         _dirtyGeneration = 0u;
+        _journalHead = 0u;
+        _journalCount = 0u;
+        _journalEvictedMaxGen = 0u;
         _sections.clear();
     }
     if (_sections.size() <= maxId) {
@@ -413,30 +457,11 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
         resident.Desc = section;
     }
     if (sameEpoch && _dirtySections.size() > 1u) {
-        std::sort(_dirtySections.begin(), _dirtySections.end(), [](const DirtySectionBox& a, const DirtySectionBox& b) noexcept {
-            for (unsigned axis = 0u; axis < 3u; ++axis) {
-                if (a.Origin[axis] != b.Origin[axis]) return a.Origin[axis] < b.Origin[axis];
-            }
-            return false;
-        });
-        size_t write = 0u;
-        for (size_t read = 1u; read < _dirtySections.size(); ++read) {
-            const auto& cur = _dirtySections[read];
-            auto& dst = _dirtySections[write];
-            if (dst.Origin[0] == cur.Origin[0] && dst.Origin[1] == cur.Origin[1] && dst.Origin[2] == cur.Origin[2]) {
-                dst.Flags |= cur.Flags;
-                for (unsigned axis = 0u; axis < 3u; ++axis) {
-                    dst.MinLocal[axis] = std::min(dst.MinLocal[axis], cur.MinLocal[axis]);
-                    dst.MaxLocal[axis] = std::max(dst.MaxLocal[axis], cur.MaxLocal[axis]);
-                }
-            } else {
-                _dirtySections[++write] = cur;
-            }
-        }
-        _dirtySections.resize(write + 1u);
+        DeduplicateDirtyBoxes(_dirtySections);
     }
     if (sameEpoch && !_dirtySections.empty()) {
         ++_dirtyGeneration;
+        RecordDirtyJournal(_dirtyGeneration, _dirtySections);
     }
     float eyeOffset[3]{};
     const bool validEye = ComputeBackfaceEyeOffset(view, eyeOffset);
@@ -455,15 +480,101 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
     return true;
 }
 
+void VisibleScene::RecordDirtyJournal(uint64_t generation, std::span<const DirtySectionBox> boxes) noexcept {
+    if (boxes.empty()) return;
+    if (boxes.size() > kDirtyJournalCapacity || _dirtyJournal.size() < kDirtyJournalCapacity) {
+        _journalHead = 0u;
+        _journalCount = 0u;
+        _journalEvictedMaxGen = generation;
+        return;
+    }
+    if (_journalCount + boxes.size() > kDirtyJournalCapacity) {
+        const size_t needEvict = (_journalCount + boxes.size()) - kDirtyJournalCapacity;
+        for (size_t i = 0u; i < needEvict; ++i) {
+            const auto& evicted = _dirtyJournal[(_journalHead + i) % kDirtyJournalCapacity];
+            _journalEvictedMaxGen = std::max(_journalEvictedMaxGen, evicted.Generation);
+        }
+        _journalHead = (_journalHead + needEvict) % kDirtyJournalCapacity;
+        _journalCount -= needEvict;
+        // Strip any remaining partial entries of the highest evicted generation so the ring
+        // always starts on a complete generation boundary (_journalEvictedMaxGen + 1).
+        while (_journalCount > 0u && _dirtyJournal[_journalHead].Generation <= _journalEvictedMaxGen) {
+            _journalHead = (_journalHead + 1u) % kDirtyJournalCapacity;
+            --_journalCount;
+        }
+    }
+    for (const auto& box : boxes) {
+        const size_t tail = (_journalHead + _journalCount) % kDirtyJournalCapacity;
+        _dirtyJournal[tail] = {generation, box};
+        ++_journalCount;
+    }
+}
+
 std::span<const VisibleLayer> VisibleScene::Layers() const noexcept { return _visible; }
 
 bool VisibleScene::EpochChanged() const noexcept { return _epochChanged; }
 
 uint64_t VisibleScene::Epoch() const noexcept { return _epoch; }
 
+uint64_t VisibleScene::EpochSerial() const noexcept { return _epochSerial; }
+
 uint64_t VisibleScene::DirtyGeneration() const noexcept { return _dirtyGeneration; }
 
+DirtyJournalCursor VisibleScene::CurrentDirtyCursor() const noexcept {
+    return {_sceneId, _epoch, _epochSerial, _dirtyGeneration};
+}
+
 std::span<const DirtySectionBox> VisibleScene::DirtySections() const noexcept { return _dirtySections; }
+
+uint64_t VisibleScene::OldestJournalGeneration() const noexcept {
+    return _journalCount > 0u ? _dirtyJournal[_journalHead].Generation : 0u;
+}
+
+uint64_t VisibleScene::MinResumableDirtyGeneration() const noexcept { return _journalEvictedMaxGen; }
+
+size_t VisibleScene::DirtyJournalSize() const noexcept { return _journalCount; }
+
+bool VisibleScene::DirtyJournalOverflowed() const noexcept { return _journalEvictedMaxGen > 0u; }
+
+JournalStatus VisibleScene::QueryDirtyJournal(
+    const DirtyJournalCursor& cursor,
+    std::pmr::vector<DirtySectionBox>& outBoxes) const {
+    outBoxes.clear();
+    if (_epoch == 0u || _epochSerial == 0u ||
+        cursor.SceneId != _sceneId || cursor.Epoch == 0u || cursor.Epoch != _epoch ||
+        cursor.EpochSerial != _epochSerial || cursor.DirtyGeneration > _dirtyGeneration) {
+        return JournalStatus::OverflowMustRebuild;
+    }
+    if (cursor.DirtyGeneration == _dirtyGeneration) {
+        return JournalStatus::UpToDate;
+    }
+    if (cursor.DirtyGeneration < _journalEvictedMaxGen || _journalCount == 0u ||
+        _dirtyJournal.size() < kDirtyJournalCapacity) {
+        return JournalStatus::OverflowMustRebuild;
+    }
+    size_t lo = 0u;
+    size_t hi = _journalCount;
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2u;
+        const auto& entry = _dirtyJournal[(_journalHead + mid) % kDirtyJournalCapacity];
+        if (entry.Generation <= cursor.DirtyGeneration) {
+            lo = mid + 1u;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo >= _journalCount) {
+        return JournalStatus::OverflowMustRebuild;
+    }
+    outBoxes.reserve(_journalCount - lo);
+    for (size_t i = lo; i < _journalCount; ++i) {
+        outBoxes.push_back(_dirtyJournal[(_journalHead + i) % kDirtyJournalCapacity].Box);
+    }
+    if (cursor.DirtyGeneration + 1u < _dirtyGeneration && outBoxes.size() > 1u) {
+        DeduplicateDirtyBoxes(outBoxes);
+    }
+    return JournalStatus::HasDelta;
+}
 
 void VisibleScene::CollectResident(const luciora_world_view_desc& view, luciora_terrain_layer layer,
                                    std::pmr::vector<VisibleLayer>& output) const {

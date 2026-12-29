@@ -313,6 +313,17 @@ public:
     LuisaShaderRuntime& Luisa() noexcept { return *_luisa; }
     const StaticGeometryRegistry& StaticGeometry() const noexcept { return *_staticGeometry; }
     StaticGeometryRegistry& StaticGeometryMut() noexcept { return *_staticGeometry; }
+    const radray::GpuBuffer* TerrainIndices() const noexcept { return _terrainIndices.Get(); }
+    const radray::GpuBuffer* PendingTerrainIndices() const noexcept { return _pendingTerrainIndices.Get(); }
+    void RollbackTerrainIndices() noexcept {
+        _pendingTerrainIndices = {};
+        _hasPendingTerrainIndices = false;
+    }
+    void ResetTerrainIndices() noexcept {
+        _terrainIndices = {};
+        _pendingTerrainIndices = {};
+        _hasPendingTerrainIndices = false;
+    }
 
     struct RunParams {
         FrameTapePlan* Tape{};
@@ -327,6 +338,7 @@ public:
         uint32_t ExtraWidth{};
         uint32_t ExtraHeight{};
         bool Ok{};
+        WorldPipeline* HookPipeline{};
         bool (*SetupHook)(void* userData, radray::RDGBuilder& graph, radray::FrameSlot& slot){};
         void* HookData{};
     };
@@ -338,8 +350,14 @@ public:
 
     void SetupGraph(radray::RDGBuilder& graph, radray::FrameSlot& slot) noexcept override {
         auto& params = *Active;
+        WorldPipeline* worldPipe =
+            params.HookPipeline ? params.HookPipeline
+                                : (params.Tape ? params.Tape->Pipeline : nullptr);
         if (params.SetupHook) {
             params.Ok = params.SetupHook(params.HookData, graph, slot);
+            if (!params.Ok && worldPipe) {
+                worldPipe->RollbackFrameState();
+            }
             return;
         }
         params.Timestamps->Reset(graph);
@@ -351,9 +369,15 @@ public:
             graph.MarkOutput(target);
         }
         FrameTextureImports imports{graph, slot, _luisa->Caps()};
+        _pendingTerrainIndices = _terrainIndices;
+        _hasPendingTerrainIndices = true;
         params.Ok = params.Tape->Replay(
-            graph, imports, *_luisa, *params.Timestamps, *params.Readbacks, {}, _terrainIndices);
-        if (!params.Ok) return;
+            graph, imports, *_luisa, *params.Timestamps, *params.Readbacks, {}, _pendingTerrainIndices);
+        if (!params.Ok) {
+            RollbackTerrainIndices();
+            if (worldPipe) worldPipe->RollbackFrameState();
+            return;
+        }
 
         auto copyTex = [&](radray::RDGTextureHandle src, radray::gpu::Buffer* dstBuf, bool depth) {
             if (!src.IsValid() || !dstBuf) return;
@@ -405,17 +429,45 @@ public:
     }
 
     bool SubmitFrame(radray::FrameSlot& slot, radray::RDGSubmitPlan& plan) noexcept override {
-        if (!Active || !Active->Ok) return false;
+        WorldPipeline* worldPipe = nullptr;
+        if (Active) {
+            worldPipe = Active->HookPipeline ? Active->HookPipeline
+                                             : (Active->Tape ? Active->Tape->Pipeline : nullptr);
+        }
+        const auto rollback = [&]() noexcept {
+            RollbackTerrainIndices();
+            if (worldPipe) worldPipe->RollbackFrameState();
+        };
+        if (!Active || !Active->Ok) {
+            rollback();
+            return false;
+        }
         const auto signal = slot.ReserveCompletionSignal();
-        if (!signal) return false;
+        if (!signal) {
+            rollback();
+            return false;
+        }
         plan.AddSignalFence(signal->Target, signal->Value);
-        return plan.Submit(slot.GetQueue());
+        if (!plan.Submit(slot.GetQueue())) {
+            rollback();
+            return false;
+        }
+        if (_hasPendingTerrainIndices) {
+            _terrainIndices = std::move(_pendingTerrainIndices);
+            _hasPendingTerrainIndices = false;
+        }
+        if (worldPipe) {
+            worldPipe->CommitFrameState();
+        }
+        return true;
     }
 
 private:
     radray::unique_ptr<LuisaShaderRuntime> _luisa;
     radray::unique_ptr<StaticGeometryRegistry> _staticGeometry;
     radray::IntrusivePtr<radray::GpuBuffer> _terrainIndices;
+    radray::IntrusivePtr<radray::GpuBuffer> _pendingTerrainIndices;
+    bool _hasPendingTerrainIndices{};
 };
 
 struct TestHarness {
@@ -808,7 +860,9 @@ struct TestHarness {
         bool readMainDepth,
         uint32_t readExtraDepthView,
         FrameReadout* out,
-        std::span<const radray::byte> instanceData = {}) {
+        std::span<const radray::byte> instanceData = {},
+        bool forceFailSubmit = false,
+        const std::function<bool()>& beforeRollback = {}) {
         auto& slot = Scheduler->BeginFrame();
         if (!Tape) {
             Tape = radray::make_unique<TapeCompiler>(slot);
@@ -843,10 +897,37 @@ struct TestHarness {
         params.ExtraDepthReadback = readExtraDepthView < 4u ? ExtraDepthReadback.get() : nullptr;
         Pipeline->Active = &params;
 
-        const auto run = Scheduler->RunFrame();
+        bool preRollbackOk = true;
+        const auto run = [&]() {
+            if (!forceFailSubmit) {
+                return Scheduler->RunFrame();
+            }
+            // Exercise full RDG Extract -> Prepare -> Record while keeping pending state uncommitted,
+            // then abort before queue submit and roll back cleanly without corrupting RDG resource states.
+            Pipeline->Extract(slot);
+            if (params.Ok && !slot.GetDevice().IsDeviceLost()) {
+                Pipeline->Prepare(slot);
+            }
+            if (params.Ok && !slot.GetDevice().IsDeviceLost()) {
+                Pipeline->Record(slot);
+            }
+            if (beforeRollback) {
+                preRollbackOk = params.Ok && beforeRollback();
+            }
+            Pipeline->RollbackTerrainIndices();
+            worldPipe.RollbackFrameState();
+            return radray::FrameRunResult::Submitted;
+        }();
         Scheduler->WaitIdle();
         Pipeline->Active = nullptr;
+        if (forceFailSubmit) {
+            Pipeline->RollbackTerrainIndices();
+            worldPipe.RollbackFrameState();
+            return run != radray::FrameRunResult::DeviceLost && params.Ok && preRollbackOk;
+        }
         if (run == radray::FrameRunResult::DeviceLost || !params.Ok) {
+            Pipeline->RollbackTerrainIndices();
+            worldPipe.RollbackFrameState();
             std::fprintf(stderr, "world_depth_test: FrameScheduler::RunFrame failed\n");
             return false;
         }
@@ -5185,6 +5266,7 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 } sst{h.get(), &titanPipe, &skyScene, {}, &skyIdxResident, &skyIdxUploaded, skyBytes, rbStats.get(), false};
 
                 TestFramePipeline::RunParams rp{};
+                rp.HookPipeline = &titanPipe;
                 rp.HookData = &sst;
                 rp.SetupHook = +[](void* ud, radray::RDGBuilder& graph, radray::FrameSlot& slot) -> bool {
                     auto* st = static_cast<SkyState*>(ud);
@@ -11845,12 +11927,16 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                         CHECK(skippedWorld.Capture(scratchMem, skipBytes, ctx.Scene, h->FakeOwner, h->Pipeline->Luisa()));
                     }
 
-                    // Sub 3: empty-delta submission clears DirtySections at gen G+1 -> must trigger fullRebuild and clear peak.
+                    // Sub 3: empty-delta submission clears DirtySections at gen G+1 -> DirtySectionJournal replays
+                    // Sub 2's 2 missed peak-removal boxes incrementally (without full 524,288-cell rebuild) and clears peak.
                     CHECK(runHorizonStep(ctx, bytes, &pageBuf,
                                          makeS9SceneBytes(960u, {0, 6, 0}, {0.0f, 0.0f, 0.0f}, sun8, &pageBuf, {}, {}, visGround),
                                          false, true, rg2));
                     const float recoveredVis = sampleWorldVis(rg2, camPos, -14.0f, 0.0f, -20.0f);
-                    CHECK(ctx.Heightmap.WasUpdatedThisFrame() && ctx.Heightmap.LastUpdatedCells() == shaders::kTitanHmapTotalCells);
+                    CHECK(ctx.Heightmap.WasUpdatedThisFrame() && !ctx.Heightmap.WasFullRebuildThisFrame());
+                    CHECK(ctx.Heightmap.LastReplayedDirtyBoxCount() == 2u);
+                    CHECK(ctx.Heightmap.LastUpdatedCells() > 0u &&
+                          ctx.Heightmap.LastUpdatedCells() < shaders::kTitanHmapTotalCells);
                     CHECK(recoveredVis > 0.95f);
 
                     // Sub 4: stationary follow-up frame hits 0-cell cache cleanly.
@@ -17173,6 +17259,1094 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
                 h->Pipeline->Active = nullptr;
                 CHECK(run != radray::FrameRunResult::DeviceLost && rp.Ok && capStep.Passed);
                 std::printf("world_depth_test: %s Suite12.3 non-pow2 MaxBufferSize fallback & overflow guard PASS\n", backendName);
+            }
+
+            // 12.4 (CP-05): Categorized 4-tier history management across temporary 0B frames,
+            // DirtySectionJournal incremental replay vs overflow full rebuild, dynamic shadow flag
+            // clearing on 0A recovery, ABA epoch reuse detection, and two-phase post-submit CommitState/Rollback.
+            {
+                std::vector<uint8_t> cp05Heap;
+                luciora_terrain_section_desc groundW{}, groundE{}, towerA{}, towerB{}, towerC{}, dummyTile{};
+                const auto qGroundW = makeFlatQuad(-16.0f, 0.0f, -20.0f, 0.0f, 0.0f, 220u);
+                const auto qGroundE = makeFlatQuad(0.0f, 16.0f, -20.0f, 0.0f, 0.0f, 220u);
+                auto makeBehindWall = [](float x0, float x1, float yMax, float z) {
+                    return QuadSpec{
+                        .Pos = {{{x0, 0.0f, z}, {x0, yMax, z}, {x1, yMax, z}, {x1, 0.0f, z}}},
+                        .Uv = {{{0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}}},
+                        .R = 200u,
+                        .G = 200u,
+                        .B = 200u,
+                        .Alpha = 255u};
+                };
+                // Disjoint section origins so Tower A/C dirty boxes (x in [-20, 2]) never overlap Tower B (x in [4, 20]).
+                const auto qTowerA = makeBehindWall(-7.0f, -5.0f, 18.0f, 2.0f);
+                const auto qTowerB = makeBehindWall(5.0f, 7.0f, 18.0f, 2.0f);
+                const auto qTowerC = makeBehindWall(-1.0f, 1.0f, 18.0f, 2.0f);
+                const auto qDummy = makeFlatQuad(0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 180u);
+
+                CHECK(makeS12Section(cp05Heap, 1u, {-16, 0, -20}, {&qGroundW, 1u}, groundW, LUCIORA_SOLID));
+                CHECK(makeS12Section(cp05Heap, 2u, {0, 0, -20}, {&qGroundE, 1u}, groundE, LUCIORA_SOLID));
+                CHECK(makeS12Section(cp05Heap, 3u, {-20, 0, 2}, {&qTowerA, 1u}, towerA, LUCIORA_SOLID));
+                CHECK(makeS12Section(cp05Heap, 4u, {4, 0, 2}, {&qTowerB, 1u}, towerB, LUCIORA_SOLID));
+                CHECK(makeS12Section(cp05Heap, 5u, {-14, 0, 2}, {&qTowerC, 1u}, towerC, LUCIORA_SOLID));
+                CHECK(makeS12Section(cp05Heap, 6u, {0, 0, 0}, {&qDummy, 1u}, dummyTile, LUCIORA_SOLID));
+                CHECK(cp05Heap.size() <= h->HeapBuf.Size);
+
+                auto makeDummySec = [&](uint32_t id, int32_t ox, int32_t oy, int32_t oz) {
+                    luciora_terrain_section_desc s = dummyTile;
+                    s.section_id = id;
+                    s.origin[0] = ox;
+                    s.origin[1] = oy;
+                    s.origin[2] = oz;
+                    return s;
+                };
+
+                // Dynamic rigid caster D floating above ground at x in [-3.5, -2.0], y=2.0, z in [-7.5, -6.5]
+                // casting dynamic VSM shadow along sun45 onto Probe D (-2.75, 0.0, -9.0).
+                struct Cp05RigidVert {
+                    float Pos[3];
+                    float Uv[2];
+                    int8_t Norm[4];
+                };
+                const std::array<Cp05RigidVert, 4> dynVerts{{
+                    {{-0.85f, 0.0f, 0.85f}, {0.0f, 1.0f}, {0, 127, 0, 0}},
+                    {{-0.85f, 0.0f, -0.85f}, {0.0f, 0.0f}, {0, 127, 0, 0}},
+                    {{0.85f, 0.0f, -0.85f}, {1.0f, 0.0f}, {0, 127, 0, 0}},
+                    {{0.85f, 0.0f, 0.85f}, {1.0f, 1.0f}, {0, 127, 0, 0}},
+                }};
+                constexpr int32_t kCp05RigidMeshId = StaticGeometryRegistry::kFirstUserId + 2;
+                uint32_t cp05RigidPage = 0u;
+                CHECK(h->Pipeline->StaticGeometryMut().Upsert(
+                    kCp05RigidMeshId, std::as_bytes(std::span(dynVerts)), 4u, 6u, cp05RigidPage));
+                luciora_gpu_buffer cp05IdxBuf{};
+                cp05IdxBuf.Owner = h->FakeOwner;
+                cp05IdxBuf.Live = true;
+                cp05IdxBuf.Usage = LUCIORA_GPU_BUFFER_INDEX | LUCIORA_GPU_BUFFER_COPY_DST;
+                cp05IdxBuf.Size = 24u;
+                cp05IdxBuf.Gpu = radray::GpuBuffer::Create(
+                                     device,
+                                     {.Size = 24u,
+                                      .Usage = radray::gpu::BufferUse::Index | radray::gpu::BufferUse::CopyDestination})
+                                     .Release();
+                CHECK(cp05IdxBuf.Gpu);
+                RasterProgram cp05DummyProg{};
+                luciora_gpu_pipeline cp05RigidPipe{};
+                cp05RigidPipe.Owner = h->FakeOwner;
+                cp05RigidPipe.Live = true;
+                cp05RigidPipe.Impl = radray::make_unique<ImmediatePipeline>();
+                cp05RigidPipe.Impl->Program = &cp05DummyProg;
+                cp05RigidPipe.Impl->State.Colors = {
+                    radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::RGBA16_FLOAT),
+                    radray::gpu::ColorTargetState::Default(radray::gpu::TextureFormat::R8_UNORM)};
+                cp05RigidPipe.Impl->State.Primitive.Topology = radray::gpu::PrimitiveTopology::TriangleList;
+                cp05RigidPipe.Impl->State.Primitive.Poly = radray::gpu::PolygonMode::Fill;
+                cp05RigidPipe.Impl->State.Primitive.Cull = radray::gpu::CullMode::None;
+                cp05RigidPipe.Impl->State.Primitive.FaceClockwise = radray::gpu::FrontFace::CCW;
+                cp05RigidPipe.Impl->State.Depth = radray::gpu::DepthStencilState{
+                    .Format = radray::gpu::TextureFormat::D32_FLOAT,
+                    .DepthCompare = radray::gpu::CompareFunction::GreaterEqual};
+                cp05RigidPipe.Impl->State.Depth->DepthTestEnable = true;
+                cp05RigidPipe.Impl->State.Depth->DepthWriteEnable = true;
+
+                luciora_rigid_instance_desc cp05RigidInst{};
+                cp05RigidInst.mesh_id = static_cast<uint32_t>(kCp05RigidMeshId);
+                cp05RigidInst.color_argb = 0xFFFFFFFFu;
+                cp05RigidInst.world_rel_matrix[0] = 1.0f;
+                cp05RigidInst.world_rel_matrix[5] = 1.0f;
+                cp05RigidInst.world_rel_matrix[10] = 1.0f;
+                cp05RigidInst.world_rel_matrix[12] = -2.75f;
+                cp05RigidInst.world_rel_matrix[13] = 0.0f;  // Camera Y=2.0 -> world Y=2.0
+                cp05RigidInst.world_rel_matrix[14] = -7.0f;
+                cp05RigidInst.world_rel_matrix[15] = 1.0f;
+                std::copy_n(cp05RigidInst.world_rel_matrix, 16u, cp05RigidInst.prev_world_rel_matrix);
+                cp05RigidInst.aabb_min[0] = -3.6f;
+                cp05RigidInst.aabb_min[1] = -0.1f;
+                cp05RigidInst.aabb_min[2] = -7.9f;
+                cp05RigidInst.aabb_max[0] = -1.9f;
+                cp05RigidInst.aabb_max[1] = 0.1f;
+                cp05RigidInst.aabb_max[2] = -6.1f;
+                cp05RigidInst.uv_rect[1] = 1.0f;
+                cp05RigidInst.uv_rect[3] = 1.0f;
+
+                TitanWorldPipeline pipe;
+                CHECK(h->UploadHeap(pipe, cp05Heap));
+                constexpr int32_t kCp05GrowRigidMeshId = StaticGeometryRegistry::kFirstUserId + 3;
+                constexpr uint32_t kCp05GrowQuads = 100u;
+                constexpr uint32_t kCp05GrowIndices = kCp05GrowQuads * 6u;
+                {
+                    std::vector<Cp05RigidVert> growVerts;
+                    growVerts.reserve(size_t(kCp05GrowQuads) * 4u);
+                    for (uint32_t q = 0u; q < kCp05GrowQuads; ++q) {
+                        for (const auto& v : dynVerts) growVerts.push_back(v);
+                    }
+                    uint32_t cp05GrowPage = 0u;
+                    CHECK(h->Pipeline->StaticGeometryMut().Upsert(
+                        kCp05GrowRigidMeshId, std::as_bytes(std::span(growVerts)),
+                        kCp05GrowQuads * 4u, kCp05GrowIndices, cp05GrowPage));
+                }
+                luciora_gpu_buffer cp05GrowIdxBuf{};
+                cp05GrowIdxBuf.Owner = h->FakeOwner;
+                cp05GrowIdxBuf.Live = true;
+                cp05GrowIdxBuf.Usage = LUCIORA_GPU_BUFFER_INDEX | LUCIORA_GPU_BUFFER_COPY_DST;
+                cp05GrowIdxBuf.Size = uint64_t(kCp05GrowIndices) * sizeof(uint32_t);
+                cp05GrowIdxBuf.Gpu = radray::GpuBuffer::Create(
+                                         device,
+                                         {.Size = cp05GrowIdxBuf.Size,
+                                          .Usage = radray::gpu::BufferUse::Index | radray::gpu::BufferUse::CopyDestination})
+                                         .Release();
+                CHECK(cp05GrowIdxBuf.Gpu);
+                luciora_rigid_instance_desc cp05GrowInst = cp05RigidInst;
+                cp05GrowInst.mesh_id = static_cast<uint32_t>(kCp05GrowRigidMeshId);
+                {
+                    const uint32_t quadIdx[6]{0u, 1u, 2u, 2u, 3u, 0u};
+                    std::vector<uint32_t> growIdx;
+                    growIdx.reserve(kCp05GrowIndices);
+                    for (uint32_t q = 0u; q < kCp05GrowQuads; ++q) {
+                        const uint32_t base = q * 4u;
+                        growIdx.push_back(base + 0u);
+                        growIdx.push_back(base + 1u);
+                        growIdx.push_back(base + 2u);
+                        growIdx.push_back(base + 2u);
+                        growIdx.push_back(base + 3u);
+                        growIdx.push_back(base + 0u);
+                    }
+                    std::vector<radray::byte> idxCmds, idxUpload;
+                    AppendBytes(idxUpload, quadIdx, sizeof(quadIdx));
+                    const uint64_t growUploadOff = idxUpload.size();
+                    AppendBytes(idxUpload, growIdx.data(), growIdx.size() * sizeof(uint32_t));
+                    struct WireWriteBufferCmd {
+                        uint32_t Op, Size;
+                        luciora_gpu_buffer* Id;
+                        uint64_t Offset, ByteSize, UploadOffset;
+                    };
+                    WireWriteBufferCmd wcmd{8u, sizeof(WireWriteBufferCmd), &cp05IdxBuf, 0u, sizeof(quadIdx), 0u};
+                    AppendPod(idxCmds, wcmd);
+                    WireWriteBufferCmd wcmdGrow{8u, sizeof(WireWriteBufferCmd), &cp05GrowIdxBuf, 0u, cp05GrowIdxBuf.Size, growUploadOff};
+                    AppendPod(idxCmds, wcmdGrow);
+                    CHECK(h->ExecuteBatch(pipe, idxCmds, idxUpload, false, false, UINT32_MAX, nullptr));
+                }
+
+                const char* cp05Cfg =
+                    R"({"debugView":"direct_shadow","shadows":true,"vsmCascades":4,"pcss":false,"contactShadows":false,"horizonShadows":true,"ao":"cortao","autoExposure":false,"exposureEv":1.0,"bloomStrength":0.0})";
+                CHECK(pipe.Configure(cp05Cfg));
+
+                const float sun45[3]{0.0f, 0.70710678f, 0.70710678f};
+                auto runCp05Frame = [&](TitanWorldPipeline& targetPipe,
+                                        uint64_t epoch,
+                                        bool is0B,
+                                        std::span<const luciora_terrain_section_desc> updates,
+                                        std::span<const uint32_t> removed,
+                                        std::span<const uint32_t> visible,
+                                        bool includeRigidD,
+                                        bool forceFailSubmit,
+                                        FrameReadout& outRo,
+                                        const std::function<bool()>& beforeRollback = {},
+                                        bool sceneOnly = false,
+                                        uint32_t sceneOptions = 0u,
+                                        bool useGrowRigid = false) -> bool {
+                    std::vector<radray::byte> cmds;
+                    struct PhaseCmd {
+                        uint32_t Op, Size, Phase, Reserved;
+                    } p{25u, sizeof(PhaseCmd), 1u, 0u};
+                    AppendPod(cmds, p);
+
+                    luciora_world_view_desc view = MakeBaseView();
+                    view.camera_block[1] = 2;
+                    WorldFrameContext ctx{};
+                    ctx.Block = &whiteTex;
+                    ctx.Lightmap = &h->LightTex;
+                    ctx.MainDepth = &h->DepthTex;
+                    ctx.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                    ctx.Takeover = LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT;
+                    ctx.AtlasSamplerFormat = 0u;
+                    ctx.AtlasSampling = {0u, 1u, 0.0f, 1u};
+
+                    std::vector<radray::byte> corePayload;
+                    AppendPod(corePayload, view);
+                    Pad8(corePayload);
+                    AppendPod(corePayload, ctx);
+
+                    struct ResEntry {
+                        uint64_t Id;
+                        luciora_gpu_buffer* Buf;
+                    };
+                    std::vector<radray::byte> resPayload;
+                    AppendPod(resPayload, ResEntry{1u, &h->HeapBuf});
+
+                    const uint32_t updatedBytes = static_cast<uint32_t>(updates.size() * sizeof(luciora_terrain_section_desc));
+                    const uint32_t visibleBytes = static_cast<uint32_t>(visible.size() * sizeof(uint32_t));
+                    const uint32_t removedBytes = static_cast<uint32_t>(removed.size() * sizeof(uint32_t));
+                    const uint32_t zero = 0u;
+                    std::vector<radray::byte> deltaPayload;
+                    AppendPod(deltaPayload, updatedBytes);
+                    AppendPod(deltaPayload, visibleBytes);
+                    AppendPod(deltaPayload, removedBytes);
+                    AppendPod(deltaPayload, zero);
+                    if (updatedBytes) AppendBytes(deltaPayload, updates.data(), updatedBytes);
+                    if (visibleBytes) AppendBytes(deltaPayload, visible.data(), visibleBytes);
+                    if (removedBytes) AppendBytes(deltaPayload, removed.data(), removedBytes);
+
+                    luciora_environment_desc envDesc{};
+                    envDesc.struct_size = sizeof(envDesc);
+                    envDesc.dimension_flags = LUCIORA_DIM_OVERWORLD | LUCIORA_DIM_HAS_SKYLIGHT;
+                    std::copy_n(sun45, 3u, envDesc.sun_direction);
+                    std::copy_n(view.projection, 16u, envDesc.unjittered_projection);
+                    std::copy_n(view.projection, 16u, envDesc.prev_unjittered_projection);
+                    std::copy_n(view.view_rotation, 16u, envDesc.prev_view_rotation);
+                    envDesc.has_temporal_history = 1u;
+                    std::vector<radray::byte> envPayload;
+                    AppendPod(envPayload, envDesc);
+
+                    std::vector<radray::byte> sceneBody;
+                    auto appendChunk = [&](uint32_t tag, const std::vector<radray::byte>& payload) {
+                        struct ChunkHdr {
+                            uint32_t Tag, PayloadBytes;
+                        } hdr{tag, static_cast<uint32_t>(payload.size())};
+                        AppendPod(sceneBody, hdr);
+                        sceneBody.insert(sceneBody.end(), payload.begin(), payload.end());
+                        Pad8(sceneBody);
+                    };
+                    appendChunk(1u, corePayload);
+                    appendChunk(2u, resPayload);
+                    appendChunk(3u, deltaPayload);
+                    appendChunk(4u, envPayload);
+
+                    struct SceneEnvelope {
+                        uint32_t Op, TotalSize;
+                        uint64_t Epoch;
+                        uint32_t Options, ChunkCount;
+                        int64_t Now, Fade;
+                    } env{26u, static_cast<uint32_t>(sizeof(SceneEnvelope) + sceneBody.size()), epoch, sceneOptions, 4u, 1000, 0};
+                    AppendPod(cmds, env);
+                    cmds.insert(cmds.end(), sceneBody.begin(), sceneBody.end());
+
+                    std::vector<radray::byte> instanceBytes;
+                    if (sceneOnly) {
+                        // Scene-only world phase: _frame.Begin == _frame.End and _frame.Scene != nullptr.
+                    } else if (is0B) {
+                        // Standard non-claimable BeginPass (Opcode 12) -> HasClaimableCanvas() == false (0B path).
+                        wire::Pass pass{};
+                        pass.Opcode = 12u;
+                        pass.Size = sizeof(wire::Pass) + 2u * sizeof(wire::Attachment);
+                        pass.Colors = 1u;
+                        pass.Depth = 1u;
+                        pass.Area = {0, 0, kWidth, kHeight};
+                        AppendPod(cmds, pass);
+
+                        wire::Attachment colorAtt{};
+                        colorAtt.View = {&h->ColorTex, 0u, 0u};
+                        colorAtt.Clear = 1u;
+                        colorAtt.Value = {{0.1f, 0.2f, 0.3f, 1.0f}};
+                        AppendPod(cmds, colorAtt);
+
+                        wire::Attachment depthAtt{};
+                        depthAtt.View = {&h->DepthTex, 0u, 0u};
+                        depthAtt.Clear = 1u;
+                        depthAtt.Value = {{0.0f, 0.0f, 0.0f, 0.0f}};
+                        AppendPod(cmds, depthAtt);
+
+                        struct EndPass {
+                            uint32_t Op, Size;
+                        } ep{13u, sizeof(EndPass)};
+                        AppendPod(cmds, ep);
+                    } else {
+                        wire::Pass pass{};
+                        pass.Opcode = 28u;
+                        pass.Size = sizeof(wire::Pass) + 2u * sizeof(wire::Attachment);
+                        pass.Colors = 1u;
+                        pass.Depth = 1u;
+                        pass.Area = {0, 0, kWidth, kHeight};
+                        AppendPod(cmds, pass);
+
+                        wire::Attachment colorAtt{};
+                        colorAtt.View = {&h->ColorTex, 0u, 0u};
+                        colorAtt.Clear = 1u;
+                        colorAtt.Value = {{0.05f, 0.1f, 0.25f, 1.0f}};
+                        AppendPod(cmds, colorAtt);
+
+                        wire::Attachment depthAtt{};
+                        depthAtt.View = {&h->DepthTex, 0u, 0u};
+                        depthAtt.Clear = 1u;
+                        depthAtt.Value = {{0.0f, 0.0f, 0.0f, 0.0f}};
+                        AppendPod(cmds, depthAtt);
+
+                        WorldDraw domain{};
+                        domain.Opcode = 27u;
+                        domain.Size = sizeof(WorldDraw);
+                        domain.Domain = LUCIORA_WORLD_LIT;
+                        domain.Layer = 1u;
+                        domain.Atlas = 0u;
+                        domain.Light = 1u;
+                        domain.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                        domain.Semantic = static_cast<uint32_t>(SemanticKind::ManagedTerrain);
+                        domain.Sky = UINT32_MAX;
+                        domain.Clouds = UINT32_MAX;
+                        domain.CloudsDepth = UINT32_MAX;
+                        domain.Water = UINT32_MAX;
+                        domain.Overlay = UINT32_MAX;
+                        AppendPod(cmds, domain);
+
+                        wire::Draw d{};
+                        d.Opcode = 14u;
+                        d.Size = sizeof(wire::Draw) + 2u * sizeof(wire::Binding);
+                        d.Kind = 3u;
+                        d.Count = 1u;
+                        d.Instances = 1u;
+                        d.Scissor = {0, 0, kWidth, kHeight};
+                        d.Bindings = 2u;
+                        AppendPod(cmds, d);
+
+                        wire::Binding bAtlas{};
+                        bAtlas.Resource = reinterpret_cast<uint64_t>(&whiteTex);
+                        bAtlas.Kind = 5u;
+                        bAtlas.Format = 0u;
+                        bAtlas.Slot = 0u;
+                        bAtlas.Routing = 0u;
+                        bAtlas.Sampling = {0u, 1u, 0.0f, 1u};
+                        AppendPod(cmds, bAtlas);
+
+                        wire::Binding bLight{};
+                        bLight.Resource = reinterpret_cast<uint64_t>(&h->LightTex);
+                        bLight.Kind = 5u;
+                        bLight.Format = 12u;
+                        bLight.Slot = 1u;
+                        bLight.Routing = 0u;
+                        bLight.Sampling = {0u, 1u, 0.0f, 1u};
+                        AppendPod(cmds, bLight);
+
+                        if (includeRigidD) {
+                            AppendPod(instanceBytes, useGrowRigid ? cp05GrowInst : cp05RigidInst);
+                            WorldDraw rdom{};
+                            rdom.Opcode = 27u;
+                            rdom.Size = sizeof(WorldDraw);
+                            rdom.Domain = LUCIORA_WORLD_LIT;
+                            rdom.Layer = 0u;
+                            rdom.Atlas = 0u;
+                            rdom.Light = UINT32_MAX;
+                            rdom.Capabilities = LUCIORA_CAP_SHADER_REPLACEABLE | LUCIORA_CAP_VERTEX_POSITION_KNOWN;
+                            rdom.Semantic = static_cast<uint32_t>(SemanticKind::Rigid);
+                            rdom.Sky = UINT32_MAX;
+                            rdom.Clouds = UINT32_MAX;
+                            rdom.CloudsDepth = UINT32_MAX;
+                            rdom.Water = UINT32_MAX;
+                            rdom.Overlay = UINT32_MAX;
+                            AppendPod(cmds, rdom);
+
+                            wire::Draw rd{};
+                            rd.Opcode = 14u;
+                            rd.Size = sizeof(wire::Draw) + 4u * sizeof(wire::Binding);
+                            rd.Pipeline = &cp05RigidPipe;
+                            rd.Kind = 1u;
+                            rd.Count = useGrowRigid ? kCp05GrowIndices : 6u;
+                            rd.Instances = 1u;
+                            rd.Scissor = {0, 0, kWidth, kHeight};
+                            rd.Bindings = 4u;
+                            AppendPod(cmds, rd);
+
+                            wire::Binding bMesh{};
+                            bMesh.Resource = static_cast<uint64_t>(useGrowRigid ? kCp05GrowRigidMeshId : kCp05RigidMeshId);
+                            bMesh.Kind = 8u;
+                            bMesh.Slot = 0u;
+                            AppendPod(cmds, bMesh);
+
+                            wire::Binding bInst{};
+                            bInst.Offset = 0u;
+                            bInst.Size = sizeof(luciora_rigid_instance_desc);
+                            bInst.Kind = 9u;
+                            bInst.Slot = 1u;
+                            AppendPod(cmds, bInst);
+
+                            wire::Binding bIdx{};
+                            bIdx.Resource = reinterpret_cast<uint64_t>(useGrowRigid ? &cp05GrowIdxBuf : &cp05IdxBuf);
+                            bIdx.Offset = 0u;
+                            bIdx.Size = useGrowRigid ? cp05GrowIdxBuf.Size : 24u;
+                            bIdx.Kind = 1u;
+                            bIdx.Format = 4u;
+                            AppendPod(cmds, bIdx);
+
+                            wire::Binding bAlb{};
+                            bAlb.Resource = reinterpret_cast<uint64_t>(&whiteTex);
+                            bAlb.Kind = 5u;
+                            bAlb.Format = 0u;
+                            bAlb.Slot = 0u;
+                            bAlb.Routing = 0u;
+                            bAlb.Sampling = {0u, 1u, 0.0f, 1u};
+                            AppendPod(cmds, bAlb);
+                        }
+
+                        struct EndPass {
+                            uint32_t Op, Size;
+                        } ep{13u, sizeof(EndPass)};
+                        AppendPod(cmds, ep);
+                    }
+
+                    struct PhaseEnd {
+                        uint32_t Op, Size, Phase, Reserved;
+                    } pe{25u, sizeof(PhaseEnd), 2u, 0u};
+                    AppendPod(cmds, pe);
+
+                    return h->ExecuteBatch(
+                        targetPipe, cmds, {}, !is0B && !sceneOnly && !forceFailSubmit, false, UINT32_MAX,
+                        &outRo, instanceBytes, forceFailSubmit, beforeRollback);
+                };
+
+                const auto [pAX, pAY] = pixelAtWorldCam(-6.0f, 0.0f, -12.0f, 0.0f, 2.0f, 0.0f);
+                const auto [pBX, pBY] = pixelAtWorldCam(6.0f, 0.0f, -12.0f, 0.0f, 2.0f, 0.0f);
+                const auto [pCX, pCY] = pixelAtWorldCam(0.0f, 0.0f, -12.0f, 0.0f, 2.0f, 0.0f);
+                const auto [pDX, pDY] = pixelAtWorldCam(-2.75f, 0.0f, -9.0f, 0.0f, 2.0f, 0.0f);
+                const std::array<luciora_terrain_section_desc, 4> initSecs{groundW, groundE, towerA, towerB};
+                const std::array<uint32_t, 2> groundVis{1u, 2u};
+
+                // 12.4a: Frame 0 & 0b (0A with Tower A + Tower B + Dynamic Rigid D) -> 3 consecutive 0B frames -> 0A recovery.
+                FrameReadout ro0{};
+                CHECK(runCp05Frame(pipe, 1240u, false, initSecs, {}, groundVis, true, false, ro0));
+                CHECK(!pipe.HasPendingFrameState());
+                CHECK(pipe.PostProcess().HasHistory());
+                CHECK(pipe.Vsm().HasCommittedState() && pipe.Vsm().StaticClusterRebuildCount() == 1u);
+                CHECK(pipe.Heightmap().HasCommittedState() && pipe.Heightmap().WasFullRebuildThisFrame());
+                CHECK(pipe.HasCachedVisibleClusters() && pipe.VisibleClusterUploadCount() == 1u);
+                CHECK(rgbAt(ro0, pAX, pAY)[0] < 40u);   // Tower A shadowed
+                CHECK(rgbAt(ro0, pBX, pBY)[0] < 40u);   // Tower B shadowed
+                CHECK(rgbAt(ro0, pCX, pCY)[0] > 220u);  // Spot C lit
+                CHECK(rgbAt(ro0, pDX, pDY)[0] < 40u);   // Dynamic rigid D shadowed
+
+                // Stationary Frame 0b clears EpochChanged() so Prev Hi-Z becomes active before 0B frames.
+                FrameReadout ro0b{};
+                CHECK(runCp05Frame(pipe, 1240u, false, {}, {}, groundVis, true, false, ro0b));
+                CHECK(h->Tape->WorldFrame().Scene != nullptr);
+                CHECK(pipe.Cull().CanUsePrevHiZ(*h->Tape->WorldFrame().Scene, kWidth, kHeight));
+                CHECK(pipe.Vsm().CommittedFrameCount() == 2u && pipe.Vsm().StaticClusterRebuildCount() == 1u);
+                CHECK(pipe.VisibleClusterUploadCount() == 1u);
+
+                // 3 temporary same-world same-epoch 0B frames: Tier 1 invalidates immediately; Tier 2 & 3 freeze intact.
+                for (uint32_t f = 0u; f < 3u; ++f) {
+                    FrameReadout ro0B{};
+                    CHECK(runCp05Frame(pipe, 1240u, true, {}, {}, groundVis, false, false, ro0B));
+                    CHECK(!pipe.HasPendingFrameState());
+                    CHECK(h->Tape->WorldFrame().Scene != nullptr);
+                    CHECK(!pipe.Cull().CanUsePrevHiZ(*h->Tape->WorldFrame().Scene, kWidth, kHeight));
+                    CHECK(!pipe.PostProcess().HasHistory());
+                    CHECK(pipe.Vsm().HasCommittedState() && pipe.Vsm().CommittedFrameCount() == 2u);
+                    CHECK(pipe.Vsm().StaticClusterRebuildCount() == 1u);
+                    CHECK(pipe.Heightmap().HasCommittedState());
+                    CHECK(pipe.HasCachedVisibleClusters() && pipe.VisibleClusterUploadCount() == 1u);
+                }
+
+                // 0A recovery with no dirty changes and NO dynamic rigid:
+                // Static VSM atlas, static clusters, heightmap, and visible clusters hit 100% cache;
+                // dynamic shadow page flags from Frame 0 MUST be cleared so Probe D is now lit!
+                FrameReadout roRecoverStatic{};
+                CHECK(runCp05Frame(pipe, 1240u, false, {}, {}, groundVis, false, false, roRecoverStatic));
+                CHECK(pipe.Vsm().WasStaticClusterCacheHitThisFrame() && !pipe.Vsm().WasFullInvalidateThisFrame());
+                CHECK(pipe.Vsm().StaticClusterRebuildCount() == 1u && pipe.Vsm().LastReplayedDirtyBoxCount() == 0u);
+                CHECK(!pipe.Heightmap().WasUpdatedThisFrame() && pipe.Heightmap().LastUpdatedCells() == 0u);
+                CHECK(pipe.VisibleClusterUploadCount() == 1u);
+                CHECK(rgbAt(roRecoverStatic, pAX, pAY)[0] < 40u);   // Static Tower A preserved
+                CHECK(rgbAt(roRecoverStatic, pBX, pBY)[0] < 40u);   // Static Tower B preserved
+                CHECK(rgbAt(roRecoverStatic, pCX, pCY)[0] > 220u);  // Spot C lit
+                CHECK(rgbAt(roRecoverStatic, pDX, pDY)[0] > 220u);  // Dynamic shadow page flag cleared!
+
+                // 12.4b: Multi-frame 0B skip with multi-gen dirty mutations + trailing empty delta -> DirtySectionJournal replay.
+                {
+                    FrameReadout dummy{};
+                    const std::array<uint32_t, 1> remA{3u};
+                    CHECK(runCp05Frame(pipe, 1240u, true, {}, remA, groundVis, false, false, dummy));           // 0B gen 1: remove Tower A
+                    CHECK(runCp05Frame(pipe, 1240u, true, {&towerC, 1u}, {}, groundVis, false, false, dummy));  // 0B gen 2: add Tower C
+                    CHECK(runCp05Frame(pipe, 1240u, true, {}, {}, groundVis, false, false, dummy));             // 0B gen 2: empty delta clears DirtySections()
+                    CHECK(h->Scene.DirtySections().empty() && h->Scene.DirtyGeneration() == 2u);
+                }
+                FrameReadout roReplay{};
+                CHECK(runCp05Frame(pipe, 1240u, false, {}, {}, groundVis, false, false, roReplay));
+                CHECK(!pipe.Vsm().WasFullInvalidateThisFrame());
+                CHECK(pipe.Vsm().LastReplayedDirtyBoxCount() == 2u);
+                CHECK(pipe.Heightmap().WasUpdatedThisFrame() && !pipe.Heightmap().WasFullRebuildThisFrame());
+                CHECK(pipe.Heightmap().LastReplayedDirtyBoxCount() == 2u);
+                CHECK(pipe.Heightmap().LastUpdatedCells() > 0u &&
+                      pipe.Heightmap().LastUpdatedCells() < shaders::kTitanHmapTotalCells);
+                CHECK(rgbAt(roReplay, pAX, pAY)[0] > 220u);  // Tower A shadow cleared (zero stale shadow!)
+                CHECK(rgbAt(roReplay, pBX, pBY)[0] < 40u);   // Tower B shadow preserved
+                CHECK(rgbAt(roReplay, pCX, pCY)[0] < 40u);   // Tower C shadow newly present
+
+                // 12.4c: DirtySectionJournal overflow (>16,384 entries during 0B frames) -> OverflowMustRebuild full rebuild.
+                {
+                    FrameReadout dummy{};
+                    const std::array<uint32_t, 1> remB{4u};
+                    // First remove Tower B in gen 3 so its box sits at the oldest slot of the journal delta.
+                    CHECK(runCp05Frame(pipe, 1240u, true, {}, remB, groundVis, false, false, dummy));
+                    // Push 65 generations x 260 unique far-away dummy sections (16,900 > 16,384) to evict gen 3.
+                    constexpr uint32_t kBatch = 260u;
+                    std::vector<luciora_terrain_section_desc> churn;
+                    churn.reserve(kBatch);
+                    for (uint32_t g = 0u; g < 65u; ++g) {
+                        churn.clear();
+                        for (uint32_t i = 0u; i < kBatch; ++i) {
+                            const uint32_t id = 500u + g * kBatch + i;
+                            churn.push_back(makeDummySec(
+                                id,
+                                2000 + static_cast<int32_t>(i) * 16,
+                                static_cast<int32_t>(g) * 16,
+                                2000));
+                        }
+                        luciora_world_view_desc ov = MakeBaseView();
+                        ov.camera_block[1] = 2;
+                        CHECK(h->Scene.Apply(1240u, ov, {}, churn, groundVis));
+                    }
+                    CHECK(h->Scene.DirtyJournalOverflowed());
+                    // Trailing 0B empty delta before 0A recovery.
+                    CHECK(runCp05Frame(pipe, 1240u, true, {}, {}, groundVis, false, false, dummy));
+                }
+                FrameReadout roOverflow{};
+                CHECK(runCp05Frame(pipe, 1240u, false, {}, {}, groundVis, false, false, roOverflow));
+                CHECK(pipe.Vsm().WasFullInvalidateThisFrame() && pipe.Vsm().LastReplayedDirtyBoxCount() == 0u);
+                CHECK(pipe.Heightmap().WasFullRebuildThisFrame() &&
+                      pipe.Heightmap().LastUpdatedCells() == shaders::kTitanHmapTotalCells);
+                CHECK(rgbAt(roOverflow, pAX, pAY)[0] > 220u);  // Tower A lit
+                CHECK(rgbAt(roOverflow, pBX, pBY)[0] > 220u);  // Evicted Tower B removal cleanly resolved by full rebuild!
+                CHECK(rgbAt(roOverflow, pCX, pCY)[0] < 40u);   // Tower C still shadowed
+
+                // 12.4d: ABA epoch reuse across 0B frames (1240 -> 0B(1241) -> 0B(1240) -> 0A(1240, !EpochChanged())).
+                {
+                    FrameReadout dummy{};
+                    const uint64_t visUploadsBeforeAba = pipe.VisibleClusterUploadCount();
+                    CHECK(runCp05Frame(pipe, 1241u, true, initSecs, {}, groundVis, false, false, dummy));
+                    CHECK(runCp05Frame(pipe, 1240u, true, initSecs, {}, groundVis, false, false, dummy));
+                    CHECK(runCp05Frame(pipe, 1240u, true, {}, {}, groundVis, false, false, dummy));
+                    CHECK(!h->Scene.EpochChanged() && h->Scene.Epoch() == 1240u);
+                    FrameReadout roAba{};
+                    CHECK(runCp05Frame(pipe, 1240u, false, {}, {}, groundVis, false, false, roAba));
+                    CHECK(pipe.Vsm().WasFullInvalidateThisFrame());
+                    CHECK(pipe.Heightmap().WasFullRebuildThisFrame());
+                    CHECK(pipe.VisibleClusterUploadCount() == visUploadsBeforeAba + 1u);
+                    CHECK(rgbAt(roAba, pAX, pAY)[0] < 40u);
+                    CHECK(rgbAt(roAba, pBX, pBY)[0] < 40u);
+                    CHECK(rgbAt(roAba, pCX, pCY)[0] > 220u);
+                }
+
+                // 12.4e: Two-phase Pending -> Post-Submit CommitState & Rollback on failed submit
+                // (cold start + shared quad-index cold/growth rollback + warm dirty rollback).
+                {
+                    TitanWorldPipeline rbPipe;
+                    CHECK(rbPipe.Configure(cp05Cfg));
+                    // Reset shared managed-terrain quad-index cache so Frame 1 exercises true cold allocation rollback.
+                    h->Pipeline->ResetTerrainIndices();
+                    // Cold-start Frame 1: Extract+Prepare+Record succeed, verify state is STILL pending/uncommitted,
+                    // then abort before submit -> ZERO committed state anywhere (including _terrainIndices).
+                    FrameReadout roFail1{};
+                    CHECK(runCp05Frame(rbPipe, 1245u, false, initSecs, {}, groundVis, false, true, roFail1, [&]() {
+                        return rbPipe.HasPendingFrameState() &&
+                               h->Pipeline->TerrainIndices() == nullptr &&
+                               h->Pipeline->PendingTerrainIndices() != nullptr &&
+                               h->Pipeline->PendingTerrainIndices()->GetDesc().Size == 64u * 24u &&
+                               !rbPipe.Vsm().HasCommittedState() &&
+                               rbPipe.Vsm().CommittedFrameCount() == 0u &&
+                               rbPipe.Vsm().StaticClusterRebuildCount() == 0u &&
+                               !rbPipe.Heightmap().HasCommittedState() &&
+                               !rbPipe.PostProcess().HasHistory() &&
+                               !rbPipe.HasCachedVisibleClusters() &&
+                               rbPipe.VisibleClusterUploadCount() == 0u;
+                    }));
+                    CHECK(!rbPipe.HasPendingFrameState());
+                    CHECK(h->Pipeline->TerrainIndices() == nullptr && h->Pipeline->PendingTerrainIndices() == nullptr);
+                    CHECK(!rbPipe.Vsm().HasCommittedState() && rbPipe.Vsm().CommittedFrameCount() == 0u);
+                    CHECK(rbPipe.Vsm().StaticClusterRebuildCount() == 0u);
+                    CHECK(!rbPipe.Heightmap().HasCommittedState());
+                    CHECK(!rbPipe.PostProcess().HasHistory());
+                    CHECK(!rbPipe.HasCachedVisibleClusters() && rbPipe.VisibleClusterUploadCount() == 0u);
+
+                    // Frame 2 succeeds cleanly from cold start (proves LUTs, atlas clear, quadIndices, exposure buffer all cleanly initialized).
+                    FrameReadout roColdRecover{};
+                    CHECK(runCp05Frame(rbPipe, 1245u, false, {}, {}, groundVis, false, false, roColdRecover));
+                    luciora_gpu_frame_metrics mCold{};
+                    h->Tape->Measure(mCold);
+                    CHECK(mCold.terrain_upload_bytes >= 64u * 24u);
+                    CHECK(h->Pipeline->TerrainIndices() != nullptr &&
+                          h->Pipeline->TerrainIndices()->GetDesc().Size == 64u * 24u);
+                    CHECK(rbPipe.Vsm().HasCommittedState() && rbPipe.Vsm().CommittedFrameCount() == 1u);
+                    CHECK(rbPipe.Vsm().StaticClusterRebuildCount() == 1u);
+                    CHECK(rbPipe.Heightmap().HasCommittedState());
+                    CHECK(rbPipe.Cull().CanUsePrevHiZ(*h->Tape->WorldFrame().Scene, kWidth, kHeight));
+                    CHECK(rbPipe.PostProcess().HasHistory());
+                    CHECK(rbPipe.HasCachedVisibleClusters() && rbPipe.VisibleClusterUploadCount() == 1u);
+                    CHECK(rgbAt(roColdRecover, pAX, pAY)[0] < 40u);
+                    CHECK(rgbAt(roColdRecover, pBX, pBY)[0] < 40u);
+
+                    // Warm-state Frame 3 mutates scene (removes Tower A) and FAILS submit -> cursors & counters MUST stay uncommitted through Record and roll back to Frame 2!
+                    const auto vsmCurBefore = rbPipe.Vsm().LastCommittedCursor();
+                    const auto hmapCurBefore = rbPipe.Heightmap().LastCommittedCursor();
+                    const uint32_t vsmFramesBefore = rbPipe.Vsm().CommittedFrameCount();
+                    const uint64_t vsmRebuildsBefore = rbPipe.Vsm().StaticClusterRebuildCount();
+                    const uint64_t visUploadsBefore = rbPipe.VisibleClusterUploadCount();
+                    const std::array<uint32_t, 1> remA{3u};
+                    FrameReadout roFail3{};
+                    CHECK(runCp05Frame(rbPipe, 1245u, false, {}, remA, groundVis, false, true, roFail3, [&]() {
+                        return rbPipe.HasPendingFrameState() &&
+                               rbPipe.Vsm().LastCommittedCursor() == vsmCurBefore &&
+                               rbPipe.Vsm().CommittedFrameCount() == vsmFramesBefore &&
+                               rbPipe.Vsm().StaticClusterRebuildCount() == vsmRebuildsBefore &&
+                               rbPipe.Heightmap().LastCommittedCursor() == hmapCurBefore &&
+                               rbPipe.VisibleClusterUploadCount() == visUploadsBefore;
+                    }));
+                    CHECK(!rbPipe.HasPendingFrameState());
+                    CHECK(!rbPipe.Cull().CanUsePrevHiZ(*h->Tape->WorldFrame().Scene, kWidth, kHeight));
+                    CHECK(!rbPipe.PostProcess().HasHistory());
+                    CHECK(rbPipe.Vsm().LastCommittedCursor() == vsmCurBefore);
+                    CHECK(rbPipe.Vsm().CommittedFrameCount() == vsmFramesBefore);
+                    CHECK(rbPipe.Vsm().StaticClusterRebuildCount() == vsmRebuildsBefore);
+                    CHECK(rbPipe.Heightmap().LastCommittedCursor() == hmapCurBefore);
+                    CHECK(rbPipe.VisibleClusterUploadCount() == visUploadsBefore);
+
+                    // Frame 4 submits normally with empty delta -> replays rolled-back Frame 3 dirty box via DirtySectionJournal!
+                    FrameReadout roWarmRecover{};
+                    CHECK(runCp05Frame(rbPipe, 1245u, false, {}, {}, groundVis, false, false, roWarmRecover));
+                    CHECK(!rbPipe.Vsm().WasFullInvalidateThisFrame());
+                    CHECK(rbPipe.Vsm().LastReplayedDirtyBoxCount() == 1u);
+                    CHECK(rbPipe.Vsm().CommittedFrameCount() == vsmFramesBefore + 1u);
+                    CHECK(rbPipe.Heightmap().WasUpdatedThisFrame() && !rbPipe.Heightmap().WasFullRebuildThisFrame());
+                    CHECK(rbPipe.Heightmap().LastReplayedDirtyBoxCount() == 1u);
+                    CHECK(rbPipe.Vsm().LastCommittedCursor() == h->Scene.CurrentDirtyCursor());
+                    CHECK(rbPipe.Heightmap().LastCommittedCursor() == h->Scene.CurrentDirtyCursor());
+                    CHECK(rgbAt(roWarmRecover, pAX, pAY)[0] > 220u);  // Rolled-back Tower A removal replayed cleanly!
+                    CHECK(rgbAt(roWarmRecover, pBX, pBY)[0] < 40u);   // Tower B preserved!
+
+                    // Shared quad-index growth rollback: 100-quad rigid grows 64->128 quads (1536->3072 bytes), then aborts before submit.
+                    const auto* idxBeforeGrow = h->Pipeline->TerrainIndices();
+                    CHECK(idxBeforeGrow != nullptr && idxBeforeGrow->GetDesc().Size == 64u * 24u);
+                    FrameReadout roFailGrow{};
+                    CHECK(runCp05Frame(rbPipe, 1245u, false, {}, {}, groundVis, true, true, roFailGrow, [&]() { return h->Pipeline->TerrainIndices() == idxBeforeGrow &&
+                                                                                                                       h->Pipeline->PendingTerrainIndices() != idxBeforeGrow &&
+                                                                                                                       h->Pipeline->PendingTerrainIndices() != nullptr &&
+                                                                                                                       h->Pipeline->PendingTerrainIndices()->GetDesc().Size == 128u * 24u; }, false, 0u, true));
+                    CHECK(h->Pipeline->TerrainIndices() == idxBeforeGrow &&
+                          h->Pipeline->PendingTerrainIndices() == nullptr);
+
+                    // Following 64-quad frame still reuses committed 1536-byte index buffer with zero index upload.
+                    FrameReadout roReuseOldIdx{};
+                    CHECK(runCp05Frame(rbPipe, 1245u, false, {}, {}, groundVis, false, false, roReuseOldIdx));
+                    luciora_gpu_frame_metrics mReuse{};
+                    h->Tape->Measure(mReuse);
+                    CHECK(mCold.terrain_upload_bytes == mReuse.terrain_upload_bytes + 64u * 24u);
+                    CHECK(h->Pipeline->TerrainIndices() == idxBeforeGrow);
+                    CHECK(rgbAt(roReuseOldIdx, pAX, pAY)[0] > 220u);
+                    CHECK(rgbAt(roReuseOldIdx, pBX, pBY)[0] < 40u);
+
+                    // Following 100-quad frame commits the grown 3072-byte buffer cleanly and renders valid shadows.
+                    FrameReadout roGrowCommit{};
+                    CHECK(runCp05Frame(rbPipe, 1245u, false, {}, {}, groundVis, true, false, roGrowCommit, {}, false, 0u, true));
+                    {
+                        luciora_gpu_frame_metrics mGrow{};
+                        h->Tape->Measure(mGrow);
+                        CHECK(mGrow.terrain_upload_bytes == mReuse.terrain_upload_bytes + 128u * 24u);
+                    }
+                    CHECK(h->Pipeline->TerrainIndices() != idxBeforeGrow &&
+                          h->Pipeline->TerrainIndices() != nullptr &&
+                          h->Pipeline->TerrainIndices()->GetDesc().Size == 128u * 24u);
+                    CHECK(rgbAt(roGrowCommit, pAX, pAY)[0] > 220u);
+                    CHECK(rgbAt(roGrowCommit, pBX, pBY)[0] < 40u);
+                    CHECK(rgbAt(roGrowCommit, pDX, pDY)[0] < 40u);
+                    rbPipe.OnDeactivate();
+                }
+
+                // 12.4f: Scene-only world submission (_frame.Begin == _frame.End && _frame.Scene != nullptr)
+                // invalidates Tier 1 temporal history while preserving Tier 2/3 static caches & replaying journal deltas;
+                // unrelated non-world submissions preserve Tier 1 temporal history.
+                {
+                    // Re-establish clean epoch 1240u with Tower A + Tower B and active temporal history on `pipe`.
+                    FrameReadout roS0{};
+                    CHECK(runCp05Frame(pipe, 1240u, false, initSecs, {}, groundVis, false, false, roS0));
+                    FrameReadout roS1{};
+                    CHECK(runCp05Frame(pipe, 1240u, false, {}, {}, groundVis, false, false, roS1));
+                    CHECK(h->Tape->WorldFrame().Scene != nullptr);
+                    CHECK(pipe.Cull().CanUsePrevHiZ(*h->Tape->WorldFrame().Scene, kWidth, kHeight));
+                    CHECK(pipe.PostProcess().HasHistory());
+                    const uint32_t vsmFramesBefore = pipe.Vsm().CommittedFrameCount();
+                    const uint64_t vsmRebuildsBefore = pipe.Vsm().StaticClusterRebuildCount();
+                    const uint64_t visUploadsBefore = pipe.VisibleClusterUploadCount();
+
+                    // Unrelated non-world submission (no world phase, no Opcode::Scene) must NOT touch Tier 1 history.
+                    {
+                        const uint32_t quadIdx[6]{0u, 1u, 2u, 2u, 3u, 0u};
+                        std::vector<radray::byte> nonWorldCmds, nonWorldUpload;
+                        AppendBytes(nonWorldUpload, quadIdx, sizeof(quadIdx));
+                        struct WireWriteBufferCmd {
+                            uint32_t Op, Size;
+                            luciora_gpu_buffer* Id;
+                            uint64_t Offset, ByteSize, UploadOffset;
+                        } wcmd{8u, sizeof(WireWriteBufferCmd), &cp05IdxBuf, 0u, sizeof(quadIdx), 0u};
+                        AppendPod(nonWorldCmds, wcmd);
+                        CHECK(h->ExecuteBatch(pipe, nonWorldCmds, nonWorldUpload, false, false, UINT32_MAX, nullptr));
+                        CHECK(h->Tape->WorldFrame().Begin == h->Tape->WorldFrame().End);
+                        CHECK(h->Tape->WorldFrame().Scene == nullptr);
+                        CHECK(pipe.PostProcess().HasHistory());
+                    }
+
+                    // Scene-only world submission removes Tower B (id 4) without emitting any raster/transfer ops.
+                    const std::array<uint32_t, 1> remB{4u};
+                    FrameReadout roSceneOnly{};
+                    CHECK(runCp05Frame(pipe, 1240u, false, {}, remB, groundVis, false, false, roSceneOnly, {}, true));
+                    CHECK(h->Tape->WorldFrame().Begin == h->Tape->WorldFrame().End);
+                    CHECK(h->Tape->WorldFrame().Scene != nullptr);
+                    CHECK(!pipe.Cull().CanUsePrevHiZ(*h->Tape->WorldFrame().Scene, kWidth, kHeight));
+                    CHECK(!pipe.PostProcess().HasHistory());
+                    CHECK(pipe.Vsm().HasCommittedState() && pipe.Vsm().CommittedFrameCount() == vsmFramesBefore);
+                    CHECK(pipe.Vsm().StaticClusterRebuildCount() == vsmRebuildsBefore);
+                    CHECK(pipe.Heightmap().HasCommittedState());
+                    CHECK(pipe.HasCachedVisibleClusters() && pipe.VisibleClusterUploadCount() == visUploadsBefore);
+
+                    // 0A recovery with empty delta replays Tower B removal incrementally from DirtySectionJournal.
+                    FrameReadout roSceneOnlyRecover{};
+                    CHECK(runCp05Frame(pipe, 1240u, false, {}, {}, groundVis, false, false, roSceneOnlyRecover));
+                    CHECK(!pipe.Vsm().WasFullInvalidateThisFrame() && pipe.Vsm().LastReplayedDirtyBoxCount() == 1u);
+                    CHECK(pipe.Heightmap().WasUpdatedThisFrame() && !pipe.Heightmap().WasFullRebuildThisFrame());
+                    CHECK(pipe.Heightmap().LastReplayedDirtyBoxCount() == 1u);
+                    CHECK(rgbAt(roSceneOnlyRecover, pAX, pAY)[0] < 40u);   // Tower A shadow preserved
+                    CHECK(rgbAt(roSceneOnlyRecover, pBX, pBY)[0] > 220u);  // Tower B removed during Scene-only frame cleared!
+                    CHECK(rgbAt(roSceneOnlyRecover, pCX, pCY)[0] > 220u);  // Spot C lit
+                }
+
+                // 12.4g: Solid -> Wireframe -> Solid with autoExposure enabled:
+                // wireframe must invalidate auto-exposure history so recovered solid frame initializes exposure
+                // cleanly from its own histogram without contamination from sparse wireframe luminance.
+                {
+                    const bool supportsWireframe =
+                        device.GetBackend() == radray::gpu::GpuBackend::D3D12 ||
+                        h->Pipeline->Luisa().SupportsWireframe();
+                    if (supportsWireframe) {
+                        TitanWorldPipeline wirePipe;
+                        CHECK(wirePipe.Configure(
+                            R"({"debugView":"none","shadows":true,"vsmCascades":4,"pcss":false,"contactShadows":false,"horizonShadows":true,"ao":"off","autoExposure":true,"exposureEv":0.0,"minEv":-4.0,"maxEv":8.0,"bloomStrength":0.0})"));
+
+                        // Frame 1 (cold solid): establishes fresh auto-exposure baseline.
+                        FrameReadout roSolidRef{};
+                        CHECK(runCp05Frame(wirePipe, 1246u, false, initSecs, {}, groundVis, false, false, roSolidRef, {}, false, 0u));
+                        CHECK(wirePipe.PostProcess().HasHistory());
+
+                        // Frame 2 (solid stationary): clears EpochChanged() so Prev Hi-Z and exposure history are both live.
+                        FrameReadout roSolidWarm{};
+                        CHECK(runCp05Frame(wirePipe, 1246u, false, {}, {}, groundVis, false, false, roSolidWarm, {}, false, 0u));
+                        CHECK(wirePipe.Cull().CanUsePrevHiZ(*h->Tape->WorldFrame().Scene, kWidth, kHeight));
+                        CHECK(wirePipe.PostProcess().HasHistory());
+
+                        // Frame 3 (wireframe, Options |= 1024u): must invalidate exposure history and Hi-Z history.
+                        FrameReadout roWire{};
+                        CHECK(runCp05Frame(wirePipe, 1246u, false, {}, {}, groundVis, false, false, roWire, {}, false, 1024u));
+                        CHECK(!wirePipe.PostProcess().HasHistory());
+                        CHECK(!wirePipe.Cull().CanUsePrevHiZ(*h->Tape->WorldFrame().Scene, kWidth, kHeight));
+
+                        // Frame 4 (solid recovery with has_temporal_history == 1u): resets exposure from its own histogram
+                        // and matches cold solid baseline without wireframe exposure contamination.
+                        FrameReadout roSolidRecover{};
+                        CHECK(runCp05Frame(wirePipe, 1246u, false, {}, {}, groundVis, false, false, roSolidRecover, {}, false, 0u));
+                        CHECK(wirePipe.PostProcess().HasHistory());
+
+                        const auto refPx = rgbAt(roSolidRef, pCX, pCY);
+                        const auto wirePx = rgbAt(roWire, pCX, pCY);
+                        const auto recPx = rgbAt(roSolidRecover, pCX, pCY);
+                        const auto avgLuma = [](const FrameReadout& ro) {
+                            double sum = 0.0;
+                            const size_t pixels = size_t(kWidth) * kHeight;
+                            for (size_t i = 0u; i < pixels; ++i) {
+                                sum += 0.2126 * double(ro.Color[i * 4u + 0u]) +
+                                       0.7152 * double(ro.Color[i * 4u + 1u]) +
+                                       0.0722 * double(ro.Color[i * 4u + 2u]);
+                            }
+                            return sum / double(pixels);
+                        };
+                        const double refLuma = avgLuma(roSolidRef);
+                        const double wireLuma = avgLuma(roWire);
+                        const double recLuma = avgLuma(roSolidRecover);
+                        // Confirm wireframe actually produced a distinct luminance distribution from solid.
+                        CHECK(std::abs(wireLuma - refLuma) > 5.0 ||
+                              std::abs(int(wirePx[0]) - int(refPx[0])) > 10);
+                        // Recovered solid frame must match fresh solid reference (zero wireframe EV contamination).
+                        CHECK(std::abs(int(recPx[0]) - int(refPx[0])) <= 1);
+                        CHECK(std::abs(int(recPx[1]) - int(refPx[1])) <= 1);
+                        CHECK(std::abs(int(recPx[2]) - int(refPx[2])) <= 1);
+                        CHECK(std::abs(recLuma - refLuma) <= 1.0);
+                        wirePipe.OnDeactivate();
+                    }
+                }
+
+                // 12.4h: VSM PageTable readback proving VsmInvalidate clears kDynBitsMask on unrequested
+                // statically-resident pages (with empty sky depth so VsmAlloc writes zero PageTable entries).
+                {
+                    constexpr uint64_t kPtBytes = uint64_t{shaders::kTitanVsmMaxVirtualPages} * sizeof(uint32_t);
+                    auto rbPt = device
+                                    .CreateBuffer({.Size = kPtBytes,
+                                                   .Memory = radray::gpu::MemoryType::HostReadBack,
+                                                   .Usage = radray::gpu::BufferUse::CopyDestination | radray::gpu::BufferUse::MapRead})
+                                    .Release();
+                    CHECK(rbPt);
+                    auto ptRigidMesh = radray::GpuBuffer::Create(
+                                           device,
+                                           {.Size = sizeof(dynVerts),
+                                            .Usage = radray::gpu::BufferUse::Vertex | radray::gpu::BufferUse::Resource |
+                                                     radray::gpu::BufferUse::CopyDestination})
+                                           .Release();
+                    CHECK(ptRigidMesh);
+
+                    TitanVsm ptVsm;
+                    VisibleScene ptScene;
+                    radray::IntrusivePtr<radray::GpuBuffer> ptIdxResident;
+                    uint64_t ptIdxUploaded = 0u;
+                    bool ptMeshUploaded = false;
+
+                    auto makePtSceneBytes = [&](bool sendInit) {
+                        luciora_world_view_desc view = MakeBaseView();
+                        view.camera_block[1] = 2;
+                        WorldFrameContext ctx{};
+                        ctx.Block = &whiteTex;
+                        ctx.Lightmap = &h->LightTex;
+                        ctx.MainDepth = &h->DepthTex;
+                        ctx.Capabilities = LUCIORA_CAP_RESIDENT_360_SCENE;
+                        ctx.Takeover = LUCIORA_TAKEOVER_L3_EXCLUSIVE_RESIDENT;
+                        ctx.AtlasSamplerFormat = 0u;
+                        ctx.AtlasSampling = {0u, 1u, 0.0f, 1u};
+
+                        std::vector<radray::byte> corePayload;
+                        AppendPod(corePayload, view);
+                        Pad8(corePayload);
+                        AppendPod(corePayload, ctx);
+
+                        struct ResEntry {
+                            uint64_t Id;
+                            luciora_gpu_buffer* Buf;
+                        };
+                        std::vector<radray::byte> resPayload;
+                        AppendPod(resPayload, ResEntry{1u, &h->HeapBuf});
+
+                        const uint32_t updatedBytes = sendInit ? static_cast<uint32_t>(initSecs.size() * sizeof(luciora_terrain_section_desc)) : 0u;
+                        const uint32_t visibleBytes = static_cast<uint32_t>(groundVis.size() * sizeof(uint32_t));
+                        const uint32_t zero = 0u;
+                        std::vector<radray::byte> deltaPayload;
+                        AppendPod(deltaPayload, updatedBytes);
+                        AppendPod(deltaPayload, visibleBytes);
+                        AppendPod(deltaPayload, zero);
+                        AppendPod(deltaPayload, zero);
+                        if (updatedBytes) AppendBytes(deltaPayload, initSecs.data(), updatedBytes);
+                        AppendBytes(deltaPayload, groundVis.data(), visibleBytes);
+
+                        luciora_environment_desc envDesc{};
+                        envDesc.struct_size = sizeof(envDesc);
+                        envDesc.dimension_flags = LUCIORA_DIM_OVERWORLD | LUCIORA_DIM_HAS_SKYLIGHT;
+                        std::copy_n(sun45, 3u, envDesc.sun_direction);
+                        std::copy_n(view.projection, 16u, envDesc.unjittered_projection);
+                        std::copy_n(view.projection, 16u, envDesc.prev_unjittered_projection);
+                        std::copy_n(view.view_rotation, 16u, envDesc.prev_view_rotation);
+                        envDesc.has_temporal_history = 1u;
+                        std::vector<radray::byte> envPayload;
+                        AppendPod(envPayload, envDesc);
+
+                        std::vector<radray::byte> sceneBody;
+                        auto appendChunk = [&](uint32_t tag, const std::vector<radray::byte>& payload) {
+                            struct ChunkHdr {
+                                uint32_t Tag, PayloadBytes;
+                            } hdr{tag, static_cast<uint32_t>(payload.size())};
+                            AppendPod(sceneBody, hdr);
+                            sceneBody.insert(sceneBody.end(), payload.begin(), payload.end());
+                            Pad8(sceneBody);
+                        };
+                        appendChunk(1u, corePayload);
+                        appendChunk(2u, resPayload);
+                        appendChunk(3u, deltaPayload);
+                        appendChunk(4u, envPayload);
+
+                        struct SceneEnvelope {
+                            uint32_t Op, TotalSize;
+                            uint64_t Epoch;
+                            uint32_t Options, ChunkCount;
+                            int64_t Now, Fade;
+                        } env{26u, static_cast<uint32_t>(sizeof(SceneEnvelope) + sceneBody.size()), 1247u, 0u, 4u, 1000, 0};
+                        std::vector<radray::byte> bytes;
+                        AppendPod(bytes, env);
+                        bytes.insert(bytes.end(), sceneBody.begin(), sceneBody.end());
+                        return bytes;
+                    };
+
+                    auto runVsmPtFrame = [&](bool sendInit, bool emptySkyDepth, bool withRigid, std::vector<uint32_t>& outPt) -> bool {
+                        const auto sceneBytes = makePtSceneBytes(sendInit);
+                        struct PtState {
+                            TestHarness* Harness{};
+                            TitanVsm* Vsm{};
+                            VisibleScene* Scene{};
+                            WorldRenderer World{};
+                            radray::IntrusivePtr<radray::GpuBuffer>* IdxResident{};
+                            uint64_t* IdxUploaded{};
+                            radray::IntrusivePtr<radray::GpuBuffer>* RigidMesh{};
+                            bool* MeshUploaded{};
+                            std::span<const Cp05RigidVert> RigidVerts{};
+                            std::span<const radray::byte> SceneBytes{};
+                            const luciora_rigid_instance_desc* RigidInst{};
+                            const luciora_gpu_texture* WhiteTex{};
+                            radray::gpu::Buffer* RbPt{};
+                            bool EmptySkyDepth{};
+                            bool WithRigid{};
+                        } state{h.get(), &ptVsm, &ptScene, {}, &ptIdxResident, &ptIdxUploaded, &ptRigidMesh, &ptMeshUploaded, dynVerts, sceneBytes, &cp05RigidInst, &whiteTex, rbPt.get(), emptySkyDepth, withRigid};
+
+                        TestFramePipeline::RunParams rp{};
+                        rp.HookData = &state;
+                        rp.SetupHook = +[](void* ud, radray::RDGBuilder& graph, radray::FrameSlot& slot) -> bool {
+                            auto* st = static_cast<PtState*>(ud);
+                            auto& memory = slot.GetMemoryResource();
+                            auto& luisa = st->Harness->Pipeline->Luisa();
+                            auto& dev = st->Harness->DeviceCtx->GetDevice();
+
+                            FrameTextureImports imports{graph, slot, luisa.Caps()};
+                            if (!*st->MeshUploaded) {
+                                const auto meshH = graph.ImportPersistentOwned(*st->RigidMesh);
+                                graph.UploadBuffer(meshH, 0u, radray::RDGUploadSource::BorrowedBytes(std::as_bytes(st->RigidVerts)));
+                                graph.MarkOutput(meshH);
+                                *st->MeshUploaded = true;
+                            }
+                            auto& world = st->World;
+                            if (!world.Capture(memory, st->SceneBytes, *st->Scene, st->Harness->FakeOwner, luisa)) return false;
+                            world.RequireQuads(64u);
+                            if (!world.ImportIndices(graph, dev, *st->IdxResident, *st->IdxUploaded)) return false;
+                            if (!world.UploadBindless(graph)) return false;
+
+                            radray::RDGTextureHandle mainDepth{};
+                            if (st->EmptySkyDepth) {
+                                mainDepth = graph.CreateTexture({.Dim = radray::gpu::TextureDimension::Dim2D,
+                                                                 .Width = kWidth,
+                                                                 .Height = kHeight,
+                                                                 .DepthOrArraySize = 1u,
+                                                                 .MipLevels = 1u,
+                                                                 .SampleCount = 1u,
+                                                                 .Format = radray::gpu::TextureFormat::D32_FLOAT,
+                                                                 .Usage = radray::gpu::TextureUse::DepthStencilWrite | radray::gpu::TextureUse::Resource});
+                                graph.AddClearDepthStencil(mainDepth, {0.0f, 0u}, true, false);
+                            } else {
+                                mainDepth = imports.Import(&st->Harness->DepthTex);
+                            }
+
+                            radray::RDGBufferHandle instBuf{};
+                            std::vector<TitanVsmRigidInput> rigidInputs;
+                            if (st->WithRigid) {
+                                const luciora_rigid_instance_desc instCopy = *st->RigidInst;
+                                instBuf = graph.CreateDynamicBuffer(
+                                    {.MaxSize = sizeof(instCopy),
+                                     .Usage = radray::gpu::BufferUse::Resource,
+                                     .Alignment = 16u},
+                                    radray::RDGUploadSource::Generated(
+                                        sizeof(instCopy), instCopy,
+                                        +[](const luciora_rigid_instance_desc& val, radray::RDGUploadWriteContext& ctx) noexcept {
+                                            if (ctx.Bytes.size() != sizeof(val)) return false;
+                                            std::memcpy(ctx.Bytes.data(), &val, sizeof(val));
+                                            return true;
+                                        }));
+                                rigidInputs.push_back({.Mesh = st->RigidMesh->Get(),
+                                                       .MeshOffset = 0u,
+                                                       .MeshBytes = st->RigidVerts.size_bytes(),
+                                                       .InstanceOffset = 0u,
+                                                       .InstanceBytes = sizeof(instCopy),
+                                                       .IndexCount = 6u,
+                                                       .InstanceCount = 1u,
+                                                       .Albedo = st->WhiteTex,
+                                                       .AlbedoSampling = {0u, 1u, 0.0f, 1u},
+                                                       .Cutout = false,
+                                                       .LinearFilter = false,
+                                                       .AlphaCutoff = 0.0f});
+                            }
+
+                            WorldGraph wg{graph, imports, luisa, instBuf, {}, {}, {}, nullptr};
+                            CompiledWorldFrame frame{};
+                            frame.Scene = &world;
+                            TitanVsmOutputs vsmOut{};
+                            if (!st->Vsm->BuildForRigids(
+                                    wg, frame, rigidInputs, mainDepth, kWidth, kHeight,
+                                    TitanVsmSettings{.CascadeCount = 4u, .AllowReadback = true}, vsmOut)) {
+                                return false;
+                            }
+                            if (!vsmOut.Active || !vsmOut.PageTable.IsValid()) return false;
+
+                            const auto dstPt = graph.ImportBuffer(
+                                st->RbPt, radray::gpu::BufferSyncState::Undefined(), radray::gpu::BufferSyncState::HostRead());
+                            struct PtCpy {
+                                radray::RDGBufferHandle Src;
+                                radray::RDGBufferHandle Dst;
+                            };
+                            auto pcp = graph.AddCopyPass(
+                                "Suite12_4h.CopyPageTable", PtCpy{vsmOut.PageTable, dstPt},
+                                +[](const PtCpy& d, radray::RDGCopyPassContext& c) noexcept {
+                                    const auto s = c.ResolveBuffer(d.Src);
+                                    const auto t = c.ResolveBuffer(d.Dst);
+                                    auto& cmd = c.GetCommandBuffer();
+                                    cmd.CopyBufferToBuffer(t.Buffer.Get(), t.Offset, s.Buffer.Get(), s.Offset, kPtBytes);
+                                    return cmd.IsValid();
+                                });
+                            pcp.ReadBuffer(vsmOut.PageTable).WriteBuffer(dstPt);
+                            graph.MarkOutput(dstPt);
+                            return true;
+                        };
+
+                        h->Scheduler->BeginFrame();
+                        h->Pipeline->Active = &rp;
+                        const auto run = h->Scheduler->RunFrame();
+                        h->Scheduler->WaitIdle();
+                        h->Pipeline->Active = nullptr;
+                        if (run == radray::FrameRunResult::DeviceLost || !rp.Ok) {
+                            ptVsm.RollbackState();
+                            return false;
+                        }
+                        ptVsm.CommitState();
+                        outPt.assign(shaders::kTitanVsmMaxVirtualPages, 0u);
+                        if (!rbPt->InvalidateMappedRange({0u, kPtBytes})) return false;
+                        std::memcpy(outPt.data(), rbPt->GetMappedData().Get(), kPtBytes);
+                        return true;
+                    };
+
+                    // Step 1: Render with ground depth + dynamic rigid D -> establish static + dynamic page entries.
+                    std::vector<uint32_t> pt0;
+                    CHECK(runVsmPtFrame(true, false, true, pt0));
+                    std::vector<uint32_t> dynPages;
+                    for (uint32_t v = 0u; v < shaders::kTitanVsmMaxVirtualPages; ++v) {
+                        const uint32_t e = pt0[v];
+                        const uint32_t dynSlot = (e >> shaders::kTitanVsmPageDynamicShift) & shaders::kTitanVsmPageDynamicMask;
+                        if ((e & shaders::kTitanVsmPageHasStatic) != 0u && dynSlot != 0u) {
+                            dynPages.push_back(v);
+                        }
+                    }
+                    CHECK(!dynPages.empty());
+
+                    // Step 2: Simulate 0B interval (VSM frozen, transient state cleared).
+                    ptVsm.ClearTransientState();
+
+                    // Step 3: Recover with empty sky depth (0 requested pages -> VsmAlloc writes 0 PageTable entries)
+                    // and no dynamic casters -> ONLY VsmInvalidate can clear kDynBitsMask!
+                    std::vector<uint32_t> pt1;
+                    CHECK(runVsmPtFrame(false, true, false, pt1));
+                    CHECK(!ptVsm.WasFullInvalidateThisFrame());
+                    for (uint32_t v : dynPages) {
+                        const uint32_t beforePhys = (pt0[v] >> shaders::kTitanVsmPageStaticShift) & shaders::kTitanVsmPageStaticMask;
+                        const uint32_t afterPhys = (pt1[v] >> shaders::kTitanVsmPageStaticShift) & shaders::kTitanVsmPageStaticMask;
+                        const uint32_t afterDyn = (pt1[v] >> shaders::kTitanVsmPageDynamicShift) & shaders::kTitanVsmPageDynamicMask;
+                        CHECK((pt1[v] & shaders::kTitanVsmPageHasStatic) != 0u);
+                        CHECK((pt1[v] & shaders::kTitanVsmPageResidentClean) != 0u);
+                        CHECK((pt1[v] & shaders::kTitanVsmPageDirty) == 0u);
+                        CHECK(afterPhys == beforePhys);
+                        CHECK(afterDyn == 0u);
+                    }
+                    for (uint32_t v = 0u; v < shaders::kTitanVsmMaxVirtualPages; ++v) {
+                        const uint32_t afterDyn = (pt1[v] >> shaders::kTitanVsmPageDynamicShift) & shaders::kTitanVsmPageDynamicMask;
+                        CHECK(afterDyn == 0u);
+                    }
+
+                    // Step 4: Bring ground back into view -> static residency reused without full invalidation.
+                    std::vector<uint32_t> pt2;
+                    CHECK(runVsmPtFrame(false, false, false, pt2));
+                    CHECK(!ptVsm.WasFullInvalidateThisFrame() && ptVsm.WasStaticClusterCacheHitThisFrame());
+                    for (uint32_t v : dynPages) {
+                        const uint32_t beforePhys = (pt0[v] >> shaders::kTitanVsmPageStaticShift) & shaders::kTitanVsmPageStaticMask;
+                        const uint32_t afterPhys = (pt2[v] >> shaders::kTitanVsmPageStaticShift) & shaders::kTitanVsmPageStaticMask;
+                        const uint32_t afterDyn = (pt2[v] >> shaders::kTitanVsmPageDynamicShift) & shaders::kTitanVsmPageDynamicMask;
+                        CHECK((pt2[v] & shaders::kTitanVsmPageResidentClean) != 0u);
+                        CHECK(afterPhys == beforePhys);
+                        CHECK(afterDyn == 0u);
+                    }
+                    ptVsm.Reset();
+                }
+
+                pipe.OnDeactivate();
+                std::printf("world_depth_test: %s Suite12.4 CP-05 0B freeze + DirtySectionJournal + rollback PASS\n", backendName);
             }
         }
     }
