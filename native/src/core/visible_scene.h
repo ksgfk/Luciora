@@ -13,6 +13,8 @@ struct TerrainResourceValidator {
     void* UserData{};
     bool (*CheckSlice)(void* userData, luciora_resource_id id, uint64_t offset, uint64_t size, bool indexBuffer) noexcept {};
     bool (*CheckLive)(void* userData, luciora_resource_id id, bool indexBuffer) noexcept {};
+    bool CheckResident360{};
+    uint32_t MaxTitanClusterPages{UINT32_MAX};
 };
 
 struct TerrainArgument {
@@ -103,9 +105,7 @@ public:
                                 std::pmr::vector<VisibleLayer>& outSolid,
                                 std::pmr::vector<VisibleLayer>& outCutout,
                                 std::pmr::memory_resource* scratch = nullptr) const;
-    bool VisitResidentLayerHeaps(
-        void* userData,
-        bool (*visitor)(void* userData, const luciora_terrain_layer_desc& layer) noexcept) const noexcept;
+    [[nodiscard]] std::span<const luciora_resource_id> TitanResidentClusterHeaps() const noexcept;
     static uint32_t Mask(const luciora_terrain_section_desc& section, const luciora_world_view_desc& view) noexcept;
     static size_t Emit(const VisibleLayer& item, uint32_t firstInstance, std::span<TerrainArgument, LUCIORA_BUCKET_COUNT> output) noexcept;
     static float Visibility(int64_t start, int64_t now, int64_t duration) noexcept;
@@ -120,9 +120,21 @@ private:
         luciora_terrain_section_desc Desc;
         uint32_t Orders[LUCIORA_LAYER_COUNT];
     };
+    struct ResidentResourceRef {
+        luciora_resource_id Id{};
+        uint32_t RefCount{};
+    };
     std::vector<Resident> _sections;
     std::vector<VisibleLayer> _visible;
     std::vector<DirtySectionBox> _dirtySections;
+    std::vector<ResidentResourceRef> _residentTexelHeaps;
+    std::vector<ResidentResourceRef> _residentIndexHeaps;
+    std::vector<ResidentResourceRef> _residentTitanHeaps;
+    std::vector<luciora_resource_id> _titanClusterHeapIds;
+    std::vector<ResidentResourceRef> _scratchTexelHeaps;
+    std::vector<ResidentResourceRef> _scratchIndexHeaps;
+    std::vector<ResidentResourceRef> _scratchTitanHeaps;
+    std::vector<luciora_resource_id> _scratchTitanHeapIds;
     std::vector<uint64_t> _removeStamp;
     std::vector<uint64_t> _upsertStamp;
     std::vector<uint64_t> _visibleStamp;

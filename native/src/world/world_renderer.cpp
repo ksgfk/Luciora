@@ -309,6 +309,8 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
     _ordered = (envelope.Options & 512u) != 0;
     _wireframe = (envelope.Options & 1024u) != 0;
     _luisa = &luisa;
+    _scene = nullptr;
+    _layers = {};
     _bindless = luisa.Caps().DescriptorIndexing;
     _bindlessUploaded = false;
     _residentPagesRegistered = false;
@@ -409,10 +411,13 @@ bool WorldRenderer::Capture(std::pmr::memory_resource& memory, std::span<const r
     auto visible = std::span{reinterpret_cast<const uint32_t*>(cursor), visibleBytes / 4};
     cursor += visibleBytes;
     auto removed = std::span{reinterpret_cast<const uint32_t*>(cursor), removedBytes / 4};
+    const bool resident360 = (_context.Capabilities & LUCIORA_CAP_RESIDENT_360_SCENE) != 0u;
     const TerrainResourceValidator validator{
         this,
         &WorldRenderer::ValidateResourceSlice,
-        &WorldRenderer::ValidateResourceLive};
+        &WorldRenderer::ValidateResourceLive,
+        resident360,
+        (_bindless && resident360) ? LuisaShaderRuntime::kMaxBindlessDescriptors : UINT32_MAX};
     if (!scene.Apply(envelope.Epoch, _view, removed, updates, visible, &validator)) {
         RADRAY_ERR_LOG("Invalid world delta ({} sections, {} visible, {} removed)", updates.size(), visible.size(), removed.size());
         return false;
@@ -566,21 +571,15 @@ uint32_t WorldRenderer::RegisterTerrainPage(uint32_t resourceIndex) noexcept {
 bool WorldRenderer::RegisterResident360Pages() noexcept {
     if (_residentPagesRegistered) return true;
     if (!_scene || !HasResident360()) return true;
-    const bool ok = _scene->VisitResidentLayerHeaps(
-        this,
-        +[](void* userData, const luciora_terrain_layer_desc& desc) noexcept {
-            auto* self = static_cast<WorldRenderer*>(userData);
-            if (desc.layer == LUCIORA_TRANSLUCENT || desc.format != LUCIORA_TERRAIN_TITAN_CLUSTER_SOA) {
-                return true;
-            }
-            const auto arenaId = self->ResourceIndex(desc.heap_resource_id);
-            if (!arenaId) return true;
-            const auto* arena = self->_resources[arenaId - 1].Buffer;
-            if (!arena || !(arena->Usage & LUCIORA_GPU_BUFFER_TEXEL)) return true;
-            return self->RegisterTerrainPage(arenaId) != UINT32_MAX;
-        });
-    if (ok) _residentPagesRegistered = true;
-    return ok;
+    for (const auto heapId : _scene->TitanResidentClusterHeaps()) {
+        const auto arenaId = ResourceIndex(heapId);
+        if (!arenaId) return false;
+        const auto* arena = _resources[arenaId - 1].Buffer;
+        if (!arena || !(arena->Usage & LUCIORA_GPU_BUFFER_TEXEL)) return false;
+        if (RegisterTerrainPage(arenaId) == UINT32_MAX) return false;
+    }
+    _residentPagesRegistered = true;
+    return true;
 }
 
 bool WorldRenderer::UploadBindless(radray::RDGBuilder& graph) {

@@ -75,6 +75,77 @@ DirtySectionBox MakeDirtyBox(const luciora_terrain_section_desc& desc, uint32_t 
         {std::min(0.0f, desc.min_xyz[0]), std::min(0.0f, desc.min_xyz[1]), std::min(0.0f, desc.min_xyz[2])},
         {std::max(16.0f, desc.max_xyz[0]), std::max(16.0f, desc.max_xyz[1]), std::max(16.0f, desc.max_xyz[2])}};
 }
+
+constexpr bool IsTitanClusterLayer(const luciora_terrain_layer_desc& layer) noexcept {
+    return layer.layer != LUCIORA_TRANSLUCENT && layer.format == LUCIORA_TERRAIN_TITAN_CLUSTER_SOA;
+}
+
+template <class RefEntry>
+void AddResourceRef(std::vector<RefEntry>& table, luciora_resource_id id) {
+    if (table.empty() || table.back().Id < id) {
+        table.push_back({id, 1u});
+        return;
+    }
+    auto it = std::lower_bound(
+        table.begin(), table.end(), id,
+        [](const RefEntry& entry, luciora_resource_id key) noexcept { return entry.Id < key; });
+    if (it != table.end() && it->Id == id) {
+        ++it->RefCount;
+    } else {
+        table.insert(it, {id, 1u});
+    }
+}
+
+template <class RefEntry>
+void RemoveResourceRef(std::vector<RefEntry>& table, luciora_resource_id id) noexcept {
+    auto it = std::lower_bound(
+        table.begin(), table.end(), id,
+        [](const RefEntry& entry, luciora_resource_id key) noexcept { return entry.Id < key; });
+    if (it != table.end() && it->Id == id && it->RefCount > 0u) {
+        --it->RefCount;
+    }
+}
+
+template <class RefEntry>
+void AddSectionResources(
+    const luciora_terrain_section_desc& section,
+    std::vector<RefEntry>& texelHeaps,
+    std::vector<RefEntry>& indexHeaps,
+    std::vector<RefEntry>& titanHeaps) {
+    for (uint32_t i = 0u; i < section.layer_count; ++i) {
+        const auto& layer = section.layers[i];
+        AddResourceRef(texelHeaps, layer.heap_resource_id);
+        if (layer.index_resource_id) {
+            AddResourceRef(indexHeaps, layer.index_resource_id);
+        }
+        if (IsTitanClusterLayer(layer)) {
+            AddResourceRef(titanHeaps, layer.heap_resource_id);
+        }
+    }
+}
+
+template <class RefEntry>
+void RemoveSectionResources(
+    const luciora_terrain_section_desc& section,
+    std::vector<RefEntry>& texelHeaps,
+    std::vector<RefEntry>& indexHeaps,
+    std::vector<RefEntry>& titanHeaps) noexcept {
+    for (uint32_t i = 0u; i < section.layer_count; ++i) {
+        const auto& layer = section.layers[i];
+        RemoveResourceRef(texelHeaps, layer.heap_resource_id);
+        if (layer.index_resource_id) {
+            RemoveResourceRef(indexHeaps, layer.index_resource_id);
+        }
+        if (IsTitanClusterLayer(layer)) {
+            RemoveResourceRef(titanHeaps, layer.heap_resource_id);
+        }
+    }
+}
+
+template <class RefEntry>
+void CompactResourceRefs(std::vector<RefEntry>& table) noexcept {
+    std::erase_if(table, [](const RefEntry& entry) noexcept { return entry.RefCount == 0u; });
+}
 }  // namespace
 
 luciora_world_view_desc DepthView(luciora_world_view_desc view, uint32_t quarterTurns) noexcept {
@@ -186,10 +257,66 @@ bool VisibleScene::Apply(uint64_t epoch, const luciora_world_view_desc& view, st
         if (!sameEpoch || id >= _sections.size() || !_sections[id].Desc.layer_count || _removeStamp[id] == visit) {
             return false;
         }
-        if (!LiveSectionResources(_sections[id].Desc, resources)) return false;
+        if ((!resources || !resources->CheckResident360) && !LiveSectionResources(_sections[id].Desc, resources)) {
+            return false;
+        }
+    }
+
+    const bool residencyMutated = !sameEpoch || !removed.empty() || !updates.empty();
+    if (residencyMutated) {
+        if (sameEpoch) {
+            _scratchTexelHeaps = _residentTexelHeaps;
+            _scratchIndexHeaps = _residentIndexHeaps;
+            _scratchTitanHeaps = _residentTitanHeaps;
+            for (const auto id : removed) {
+                RemoveSectionResources(_sections[id].Desc, _scratchTexelHeaps, _scratchIndexHeaps, _scratchTitanHeaps);
+            }
+            for (const auto& section : updates) {
+                if (section.section_id < _sections.size() && _sections[section.section_id].Desc.layer_count &&
+                    _removeStamp[section.section_id] != visit) {
+                    RemoveSectionResources(_sections[section.section_id].Desc, _scratchTexelHeaps, _scratchIndexHeaps, _scratchTitanHeaps);
+                }
+            }
+        } else {
+            _scratchTexelHeaps.clear();
+            _scratchIndexHeaps.clear();
+            _scratchTitanHeaps.clear();
+        }
+        for (const auto& section : updates) {
+            AddSectionResources(section, _scratchTexelHeaps, _scratchIndexHeaps, _scratchTitanHeaps);
+        }
+        CompactResourceRefs(_scratchTexelHeaps);
+        CompactResourceRefs(_scratchIndexHeaps);
+        CompactResourceRefs(_scratchTitanHeaps);
+        _scratchTitanHeapIds.clear();
+        _scratchTitanHeapIds.reserve(_scratchTitanHeaps.size());
+        for (const auto& entry : _scratchTitanHeaps) {
+            _scratchTitanHeapIds.push_back(entry.Id);
+        }
+    }
+
+    const auto& activeTexelHeaps = residencyMutated ? _scratchTexelHeaps : _residentTexelHeaps;
+    const auto& activeIndexHeaps = residencyMutated ? _scratchIndexHeaps : _residentIndexHeaps;
+    const auto& activeTitanHeapIds = residencyMutated ? _scratchTitanHeapIds : _titanClusterHeapIds;
+    if (resources) {
+        if (activeTitanHeapIds.size() > resources->MaxTitanClusterPages) return false;
+        if (resources->CheckResident360 && resources->CheckLive) {
+            for (const auto& entry : activeTexelHeaps) {
+                if (!resources->CheckLive(resources->UserData, entry.Id, false)) return false;
+            }
+            for (const auto& entry : activeIndexHeaps) {
+                if (!resources->CheckLive(resources->UserData, entry.Id, true)) return false;
+            }
+        }
     }
 
     // All inputs are validated; commit atomically without risking partial state.
+    if (residencyMutated) {
+        _residentTexelHeaps.swap(_scratchTexelHeaps);
+        _residentIndexHeaps.swap(_scratchIndexHeaps);
+        _residentTitanHeaps.swap(_scratchTitanHeaps);
+        _titanClusterHeapIds.swap(_scratchTitanHeapIds);
+    }
     _epochChanged = !sameEpoch;
     _dirtySections.clear();
     if (!sameEpoch) {
@@ -457,18 +584,8 @@ void VisibleScene::CollectResidentRects2D(std::span<const BlockRect2D> rects,
     }
 }
 
-bool VisibleScene::VisitResidentLayerHeaps(
-    void* userData,
-    bool (*visitor)(void* userData, const luciora_terrain_layer_desc& layer) noexcept) const noexcept {
-    if (!visitor) return true;
-    for (size_t id = 1; id < _sections.size(); ++id) {
-        const auto& resident = _sections[id];
-        if (!resident.Desc.layer_count) continue;
-        for (uint32_t i = 0; i < resident.Desc.layer_count; ++i) {
-            if (!visitor(userData, resident.Desc.layers[i])) return false;
-        }
-    }
-    return true;
+std::span<const luciora_resource_id> VisibleScene::TitanResidentClusterHeaps() const noexcept {
+    return _titanClusterHeapIds;
 }
 
 size_t VisibleScene::Emit(const VisibleLayer& item, uint32_t firstInstance, std::span<TerrainArgument, LUCIORA_BUCKET_COUNT> output) noexcept {

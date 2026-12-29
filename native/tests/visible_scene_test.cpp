@@ -1080,6 +1080,189 @@ int luciora::TestVisibleScene() {
         for (const auto& l : gapSolid) CHECK(l.Section->section_id != gapSecId);
         for (const auto& l : gapCutout) CHECK(l.Section->section_id != gapSecId);
     }
+
+    // Verify TitanResidentClusterHeaps reference counting (Vanilla L3 O(1) skip) and CheckResident360 atomic liveness.
+    {
+        VisibleScene resScene;
+        luciora_world_view_desc rv{};
+        rv.struct_size = sizeof(rv);
+        for (int i = 0; i < 16; i += 5) {
+            rv.projection[i] = rv.view_rotation[i] = rv.inv_view_rotation[i] = 1.0f;
+        }
+        auto makeVanillaLayer = [](luciora_terrain_layer kind, luciora_terrain_format fmt, uint64_t heapId) {
+            luciora_terrain_layer_desc l{};
+            l.struct_size = sizeof(l);
+            l.layer = kind;
+            l.format = fmt;
+            l.heap_resource_id = heapId;
+            l.face_count = 1u;
+            l.index_count = 6u;
+            l.byte_offset = 0u;
+            l.byte_size = (fmt == LUCIORA_TERRAIN_VANILLA_SLIM) ? 80u : 160u;
+            l.face_texel_offset = 0u;
+            l.baked_texel_offset = (fmt == LUCIORA_TERRAIN_VANILLA_SLIM) ? 0u : 2u;
+            l.buckets[6] = {0u, 1u};
+            if (kind == LUCIORA_TRANSLUCENT) {
+                l.index_resource_id = 90u;
+                l.index_byte_size = 12u;
+            }
+            return l;
+        };
+        auto makeTitanLayer = [](luciora_terrain_layer kind, uint64_t heapId, uint64_t indexId = 0u) {
+            luciora_terrain_layer_desc l{};
+            l.struct_size = sizeof(l);
+            l.layer = kind;
+            l.format = LUCIORA_TERRAIN_TITAN_CLUSTER_SOA;
+            l.heap_resource_id = heapId;
+            l.face_count = 1u;
+            l.index_count = 6u;
+            l.byte_offset = 0u;
+            l.byte_size = TitanMinLayerBytes(1u);
+            l.face_texel_offset = 0u;
+            l.baked_texel_offset = 3u;
+            l.buckets[6] = {0u, 1u};
+            if (kind == LUCIORA_TRANSLUCENT) {
+                l.index_resource_id = indexId;
+                l.index_byte_size = 12u;
+            }
+            return l;
+        };
+        auto wrapSec = [](uint32_t id, int32_t ox, std::initializer_list<luciora_terrain_layer_desc> layers) {
+            luciora_terrain_section_desc s{};
+            s.struct_size = sizeof(s);
+            s.section_id = id;
+            s.origin[0] = ox;
+            for (int a = 0; a < 3; ++a) {
+                s.min_xyz[a] = 0.0f;
+                s.max_xyz[a] = 16.0f;
+            }
+            for (const auto& l : layers) {
+                s.layers[s.layer_count++] = l;
+            }
+            return s;
+        };
+
+        // 1. Vanilla PACKED/SLIM and Titan TRANSLUCENT must keep TitanResidentClusterHeaps empty.
+        const auto vPacked = wrapSec(1u, 0, {makeVanillaLayer(LUCIORA_SOLID, LUCIORA_TERRAIN_VANILLA_PACKED, 10u)});
+        const auto vSlim = wrapSec(2u, 16, {makeVanillaLayer(LUCIORA_CUTOUT, LUCIORA_TERRAIN_VANILLA_SLIM, 11u)});
+        const auto tTrans = wrapSec(3u, 32, {makeTitanLayer(LUCIORA_TRANSLUCENT, 12u, 90u)});
+        const luciora_terrain_section_desc nonClusterSecs[]{vPacked, vSlim, tTrans};
+        const uint32_t vis1[]{1u};
+        CHECK(resScene.Apply(199u, rv, {}, nonClusterSecs, vis1));
+        CHECK(resScene.TitanResidentClusterHeaps().empty());
+
+        // 2. Reference counting across multiple layers/sections, remove+reuse, and epoch reset.
+        const auto tSec1 = wrapSec(1u, 0, {makeTitanLayer(LUCIORA_SOLID, 20u), makeTitanLayer(LUCIORA_CUTOUT, 10u)});
+        const auto tSec2 = wrapSec(2u, -16, {makeTitanLayer(LUCIORA_SOLID, 10u), makeTitanLayer(LUCIORA_TRANSLUCENT, 30u, 40u)});
+        const luciora_terrain_section_desc titanInit[]{tSec1, tSec2};
+        CHECK(resScene.Apply(200u, rv, {}, titanInit, vis1));
+        const luciora_resource_id exp10_20[]{10u, 20u};
+        CHECK(std::ranges::equal(resScene.TitanResidentClusterHeaps(), exp10_20));
+
+        // Removing section 2 drops one ref on heap 10, but section 1 CUTOUT keeps heap 10 alive.
+        const uint32_t rem2[]{2u};
+        CHECK(resScene.Apply(200u, rv, rem2, {}, vis1));
+        CHECK(std::ranges::equal(resScene.TitanResidentClusterHeaps(), exp10_20));
+
+        // Updating section 1 to a single SOLID layer on heap 30 retires both heap 10 and heap 20.
+        const auto tSec1Migrated = wrapSec(1u, 0, {makeTitanLayer(LUCIORA_SOLID, 30u)});
+        CHECK(resScene.Apply(200u, rv, {}, {&tSec1Migrated, 1u}, vis1));
+        const luciora_resource_id exp30[]{30u};
+        CHECK(std::ranges::equal(resScene.TitanResidentClusterHeaps(), exp30));
+
+        // Same-delta remove + update on the same section_id=1 must not double-subtract heap 30.
+        const uint32_t rem1[]{1u};
+        const auto tSec1Reused = wrapSec(1u, 0, {makeTitanLayer(LUCIORA_SOLID, 40u)});
+        CHECK(resScene.Apply(200u, rv, rem1, {&tSec1Reused, 1u}, vis1));
+        const luciora_resource_id exp40[]{40u};
+        CHECK(std::ranges::equal(resScene.TitanResidentClusterHeaps(), exp40));
+
+        // Epoch reset to Vanilla clears TitanResidentClusterHeaps.
+        CHECK(resScene.Apply(201u, rv, {}, {&vPacked, 1u}, vis1));
+        CHECK(resScene.TitanResidentClusterHeaps().empty());
+
+        // 3. CheckResident360 per-frame behind-camera liveness + MaxTitanClusterPages + atomic state preservation.
+        struct LiveTable {
+            std::vector<luciora_resource_id> TexelIds;
+            std::vector<luciora_resource_id> IndexIds;
+            bool HasTexel(luciora_resource_id id) const noexcept {
+                return std::ranges::find(TexelIds, id) != TexelIds.end();
+            }
+            bool HasIndex(luciora_resource_id id) const noexcept {
+                return std::ranges::find(IndexIds, id) != IndexIds.end();
+            }
+        } live{{1u, 2u, 3u, 5u}, {4u}};
+
+        TerrainResourceValidator l3Validator{
+            &live,
+            [](void* ud, luciora_resource_id id, uint64_t, uint64_t, bool indexBuf) noexcept {
+                const auto* t = static_cast<const LiveTable*>(ud);
+                return indexBuf ? t->HasIndex(id) : t->HasTexel(id);
+            },
+            [](void* ud, luciora_resource_id id, bool indexBuf) noexcept {
+                const auto* t = static_cast<const LiveTable*>(ud);
+                return indexBuf ? t->HasIndex(id) : t->HasTexel(id);
+            },
+            true,
+            2u};
+
+        const auto frontA = wrapSec(1u, 0, {makeTitanLayer(LUCIORA_SOLID, 1u)});
+        const auto rearB = wrapSec(2u, -32, {makeTitanLayer(LUCIORA_CUTOUT, 2u), makeTitanLayer(LUCIORA_TRANSLUCENT, 3u, 4u)});
+        const luciora_terrain_section_desc pairAB[]{frontA, rearB};
+        CHECK(resScene.Apply(202u, rv, {}, pairAB, vis1, &l3Validator));
+        const luciora_resource_id exp1_2[]{1u, 2u};
+        CHECK(std::ranges::equal(resScene.TitanResidentClusterHeaps(), exp1_2));
+
+        // Establish non-trivial same-epoch DirtySections and DirtyGeneration == 1 before testing rejected frames.
+        const auto frontAMoved = wrapSec(1u, 16, {makeTitanLayer(LUCIORA_SOLID, 1u)});
+        CHECK(resScene.Apply(202u, rv, {}, {&frontAMoved, 1u}, vis1, &l3Validator));
+        CHECK(!resScene.EpochChanged() && resScene.DirtyGeneration() == 1u && resScene.DirtySections().size() == 2u);
+
+        const auto frontABadDelta = wrapSec(1u, 96, {makeTitanLayer(LUCIORA_SOLID, 1u)});
+        auto assertPreserved = [&]() -> bool {
+            if (resScene.Epoch() != 202u || resScene.EpochChanged() || resScene.DirtyGeneration() != 1u) return false;
+            if (resScene.DirtySections().size() != 2u || resScene.DirtySections()[0].Origin[0] != 0 ||
+                resScene.DirtySections()[1].Origin[0] != 16) {
+                return false;
+            }
+            if (resScene.Layers().size() != 1u || resScene.Layers()[0].Section->origin[0] != 16) return false;
+            if (!std::ranges::equal(resScene.TitanResidentClusterHeaps(), exp1_2)) return false;
+            std::pmr::vector<VisibleLayer> rearCheck;
+            const int32_t bMin[]{-40, -1, -1};
+            const int32_t bMax[]{-10, 17, 17};
+            resScene.CollectResidentAabb(bMin, bMax, 0x7Fu, LUCIORA_CUTOUT, rearCheck);
+            return rearCheck.size() == 1u && rearCheck[0].Section->section_id == 2u;
+        };
+
+        // (a) Behind-camera Titan page (id=2) omitted from ResourceTable -> rejected atomically before commit.
+        live.TexelIds = {1u, 3u, 5u};
+        CHECK(!resScene.Apply(202u, rv, {}, {&frontABadDelta, 1u}, vis1, &l3Validator));
+        CHECK(assertPreserved());
+
+        // (b) Behind-camera Titan page (id=2) present only as INDEX buffer (missing TEXEL usage) -> rejected atomically.
+        live.IndexIds = {2u, 4u};
+        CHECK(!resScene.Apply(202u, rv, {}, {&frontABadDelta, 1u}, vis1, &l3Validator));
+        CHECK(assertPreserved());
+
+        // (c) Behind-camera translucent index buffer (id=4) missing -> rejected atomically.
+        live.TexelIds = {1u, 2u, 3u, 5u};
+        live.IndexIds = {};
+        CHECK(!resScene.Apply(202u, rv, {}, {&frontABadDelta, 1u}, vis1, &l3Validator));
+        CHECK(assertPreserved());
+
+        // (d) Exceeding MaxTitanClusterPages (2 -> 3 distinct Titan pages) -> rejected atomically before commit.
+        live.IndexIds = {4u};
+        const auto extraC = wrapSec(3u, 32, {makeTitanLayer(LUCIORA_SOLID, 5u)});
+        CHECK(!resScene.Apply(202u, rv, {}, {&extraC, 1u}, vis1, &l3Validator));
+        CHECK(assertPreserved());
+
+        // (e) Removing behind-camera section 2 in the SAME frame that its pages (2, 3, 4) retire must succeed.
+        live.TexelIds = {1u};
+        live.IndexIds = {};
+        CHECK(resScene.Apply(202u, rv, rem2, {}, vis1, &l3Validator));
+        const luciora_resource_id exp1[]{1u};
+        CHECK(std::ranges::equal(resScene.TitanResidentClusterHeaps(), exp1));
+    }
     return 0;
 }
 

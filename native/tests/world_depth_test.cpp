@@ -1317,6 +1317,169 @@ bool RunBackendTests(radray::gpu::GpuBackend backend, const char* backendName) {
             h->Scheduler->WaitIdle();
             h->Pipeline->Active = nullptr;
             CHECK(run != radray::FrameRunResult::DeviceLost && params.Ok);
+
+            // Same-epoch multi-frame liveness & Vanilla L3 O(1) skip verification on WorldRenderer::Capture:
+            // (1) Omitting behind-camera resident Page B or binding a non-TEXEL buffer must fail Capture
+            //     atomically without mutating the persistent VisibleScene.
+            // (2) Vanilla L3 (VANILLA_PACKED + RESIDENT_360_SCENE) must keep TitanResidentClusterHeaps empty
+            //     and pre-register 0 Titan pages in Capture.
+            luciora_gpu_buffer indexOnlyBuf{};
+            indexOnlyBuf.Owner = h->FakeOwner;
+            indexOnlyBuf.Live = true;
+            indexOnlyBuf.Usage = LUCIORA_GPU_BUFFER_INDEX | LUCIORA_GPU_BUFFER_COPY_DST;
+            indexOnlyBuf.Size = 65536u;
+            indexOnlyBuf.Gpu = radray::GpuBuffer::Create(
+                                   h->DeviceCtx->GetDevice(),
+                                   {.Size = indexOnlyBuf.Size,
+                                    .Usage = radray::gpu::BufferUse::Index | radray::gpu::BufferUse::CopyDestination})
+                                   .Release();
+            CHECK(indexOnlyBuf.Gpu);
+
+            auto buildSceneTlv = [&](uint64_t epoch,
+                                     std::span<const ResEntry> resEntries,
+                                     std::span<const luciora_terrain_section_desc> upserts,
+                                     std::span<const uint32_t> visIds,
+                                     std::span<const uint32_t> remIds = {}) {
+                std::vector<radray::byte> resChunk;
+                for (const auto& r : resEntries) AppendPod(resChunk, r);
+
+                std::vector<radray::byte> deltaChunk;
+                const uint32_t upBytes = static_cast<uint32_t>(upserts.size_bytes());
+                const uint32_t visB = static_cast<uint32_t>(visIds.size_bytes());
+                const uint32_t remB = static_cast<uint32_t>(remIds.size_bytes());
+                const uint32_t rsv = 0u;
+                AppendPod(deltaChunk, upBytes);
+                AppendPod(deltaChunk, visB);
+                AppendPod(deltaChunk, remB);
+                AppendPod(deltaChunk, rsv);
+                if (upBytes) AppendBytes(deltaChunk, upserts.data(), upBytes);
+                if (visB) AppendBytes(deltaChunk, visIds.data(), visB);
+                if (remB) AppendBytes(deltaChunk, remIds.data(), remB);
+
+                std::vector<radray::byte> body;
+                auto addTlv = [&](uint32_t tag, const std::vector<radray::byte>& payload) {
+                    struct Hdr {
+                        uint32_t Tag, Bytes;
+                    } hdr{tag, static_cast<uint32_t>(payload.size())};
+                    AppendPod(body, hdr);
+                    body.insert(body.end(), payload.begin(), payload.end());
+                    Pad8(body);
+                };
+                addTlv(1u, corePayload);
+                addTlv(2u, resChunk);
+                addTlv(3u, deltaChunk);
+
+                SceneEnvelope envelope{26u, static_cast<uint32_t>(sizeof(SceneEnvelope) + body.size()), epoch, 0u, 3u, 1000, 0};
+                std::vector<radray::byte> outBytes;
+                AppendPod(outBytes, envelope);
+                outBytes.insert(outBytes.end(), body.begin(), body.end());
+                return outBytes;
+            };
+
+            auto frontMoved = frontSec;
+            frontMoved.origin[0] = 4;
+            auto candidateSec3 = frontSec;
+            candidateSec3.section_id = 3u;
+            candidateSec3.origin[0] = 32;
+
+            std::vector<uint8_t> vanillaHeap;
+            luciora_terrain_section_desc vFront{};
+            luciora_terrain_section_desc vRear{};
+            const QuadSpec vRearQuad = MakeRearQuad(2.0f, 0.0f, 0.0f, 16.0f, 16.0f);
+            CHECK(AppendSectionToHeap(vanillaHeap, 1u, {0, 0, -2}, LUCIORA_SOLID,
+                                      LUCIORA_GPU_TERRAIN_LAYOUT_NATIVE_RAW, false,
+                                      {&frontQuad, 1u}, 1u, vFront));
+            CHECK(AppendSectionToHeap(vanillaHeap, 2u, {0, 0, 4}, LUCIORA_SOLID,
+                                      LUCIORA_GPU_TERRAIN_LAYOUT_NATIVE_RAW, false,
+                                      {&vRearQuad, 1u}, 2u, vRear));
+
+            const ResEntry bothValid[]{ResEntry{1u, &h->HeapBuf}, ResEntry{2u, &rearHeapBuf}};
+            const ResEntry missingRear[]{ResEntry{1u, &h->HeapBuf}};
+            const ResEntry badUsageRear[]{ResEntry{1u, &h->HeapBuf}, ResEntry{2u, &indexOnlyBuf}};
+            const luciora_terrain_section_desc vanillaPair[]{vFront, vRear};
+
+            const auto f1Bytes = buildSceneTlv(78u, bothValid, updates, visible);
+            const auto f2Bytes = buildSceneTlv(78u, bothValid, {&frontMoved, 1u}, visible);
+            const auto f3MissingBytes = buildSceneTlv(78u, missingRear, {&candidateSec3, 1u}, visible);
+            const auto f3BadUsageBytes = buildSceneTlv(78u, badUsageRear, {&candidateSec3, 1u}, visible);
+            const auto f3ValidBytes = buildSceneTlv(78u, bothValid, {}, visible);
+            const auto f4VanillaBytes = buildSceneTlv(79u, bothValid, vanillaPair, visible);
+
+            struct LivenessHookState {
+                TestHarness* Harness{};
+                std::span<const radray::byte> F1;
+                std::span<const radray::byte> F2;
+                std::span<const radray::byte> F3Missing;
+                std::span<const radray::byte> F3BadUsage;
+                std::span<const radray::byte> F3Valid;
+                std::span<const radray::byte> F4Vanilla;
+            } liveHook{h.get(), f1Bytes, f2Bytes, f3MissingBytes, f3BadUsageBytes, f3ValidBytes, f4VanillaBytes};
+
+            TestFramePipeline::RunParams liveParams{};
+            liveParams.HookData = &liveHook;
+            liveParams.SetupHook = +[](void* ud, radray::RDGBuilder&, radray::FrameSlot& slot) -> bool {
+                const auto* st = static_cast<const LivenessHookState*>(ud);
+                auto& memory = slot.GetMemoryResource();
+                auto& luisa = st->Harness->Pipeline->Luisa();
+                VisibleScene persistentScene;
+                WorldRenderer world;
+
+                // Frame 1: initial epoch 78 with front visible (Page 1) and rear non-visible (Page 2).
+                if (!world.Capture(memory, st->F1, persistentScene, st->Harness->FakeOwner, luisa)) return false;
+                if (world.TerrainPageCount() != 2u) return false;
+
+                // Frame 2: same-epoch update of front section establishes DirtyGeneration == 1 and origin[0] == 4.
+                if (!world.Capture(memory, st->F2, persistentScene, st->Harness->FakeOwner, luisa)) return false;
+                if (persistentScene.Epoch() != 78u || persistentScene.EpochChanged() ||
+                    persistentScene.DirtyGeneration() != 1u || persistentScene.DirtySections().size() != 2u) {
+                    return false;
+                }
+
+                auto verifySceneIntact = [&]() -> bool {
+                    if (persistentScene.Epoch() != 78u || persistentScene.EpochChanged()) return false;
+                    if (persistentScene.DirtyGeneration() != 1u || persistentScene.DirtySections().size() != 2u) return false;
+                    if (persistentScene.Layers().size() != 1u || persistentScene.Layers()[0].Section->origin[0] != 4) return false;
+                    const luciora_resource_id expectedHeaps[]{1u, 2u};
+                    if (!std::ranges::equal(persistentScene.TitanResidentClusterHeaps(), expectedHeaps)) return false;
+                    std::pmr::vector<VisibleLayer> checkSec3(&memory);
+                    const int32_t cMin[]{30, -1, -4};
+                    const int32_t cMax[]{40, 4, 2};
+                    persistentScene.CollectResidentAabb(cMin, cMax, 0x7Fu, LUCIORA_SOLID, checkSec3);
+                    if (!checkSec3.empty()) return false;
+                    std::pmr::vector<VisibleLayer> checkRear(&memory);
+                    const int32_t bMin[]{-1, -1, 3};
+                    const int32_t bMax[]{10, 4, 14};
+                    persistentScene.CollectResidentAabb(bMin, bMax, 0x7Fu, LUCIORA_SOLID, checkRear);
+                    return checkRear.size() == 1u && checkRear[0].Section->section_id == 2u;
+                };
+
+                // Frame 3a: behind-camera Page 2 omitted from ResourceTable -> must fail atomically.
+                if (world.Capture(memory, st->F3Missing, persistentScene, st->Harness->FakeOwner, luisa)) return false;
+                if (world.RawScene() != nullptr || !world.Layers().empty()) return false;
+                if (!verifySceneIntact()) return false;
+
+                // Frame 3b: behind-camera Page 2 bound without LUCIORA_GPU_BUFFER_TEXEL -> must fail atomically.
+                if (world.Capture(memory, st->F3BadUsage, persistentScene, st->Harness->FakeOwner, luisa)) return false;
+                if (world.RawScene() != nullptr || !world.Layers().empty()) return false;
+                if (!verifySceneIntact()) return false;
+
+                // Frame 3c: valid ResourceTable succeeds and pre-registers both pages.
+                if (!world.Capture(memory, st->F3Valid, persistentScene, st->Harness->FakeOwner, luisa)) return false;
+                if (world.TerrainPageCount() != 2u || !persistentScene.DirtySections().empty()) return false;
+
+                // Frame 4: Vanilla L3 (VANILLA_PACKED + RESIDENT_360_SCENE) leaves TitanResidentClusterHeaps empty
+                // and pre-registers 0 Titan pages during Capture.
+                if (!world.Capture(memory, st->F4Vanilla, persistentScene, st->Harness->FakeOwner, luisa)) return false;
+                if (!persistentScene.TitanResidentClusterHeaps().empty() || world.TerrainPageCount() != 0u) return false;
+                return true;
+            };
+
+            h->Scheduler->BeginFrame();
+            h->Pipeline->Active = &liveParams;
+            const auto runLive = h->Scheduler->RunFrame();
+            h->Scheduler->WaitIdle();
+            h->Pipeline->Active = nullptr;
+            CHECK(runLive != radray::FrameRunResult::DeviceLost && liveParams.Ok);
         }
 
         // ---------------------------------------------------------------------
