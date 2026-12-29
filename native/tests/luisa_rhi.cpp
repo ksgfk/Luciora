@@ -253,7 +253,7 @@ bool TestAllBuiltinShaders() {
         {sh::TitanAdaptExposureShaderDesc().Id, sh::TitanAdaptExposureShaderDesc().Compile, 0u},
         {sh::TitanBloomDownsampleShaderDesc().Id, sh::TitanBloomDownsampleShaderDesc().Compile, 0u},
     }};
-    const std::array<Entry, 52> extraPostShaders{{
+    const std::array<Entry, 53> extraPostShaders{{
         {sh::TerrainCutoutDepthShaderDesc().Id, sh::TerrainCutoutDepthShaderDesc().Compile, 0u},
         {sh::TerrainSlimCutoutDepthShaderDesc().Id, sh::TerrainSlimCutoutDepthShaderDesc().Compile, 0u},
         {sh::TerrainBindlessCutoutDepthShaderDesc().Id, sh::TerrainBindlessCutoutDepthShaderDesc().Compile, 0u},
@@ -293,6 +293,7 @@ bool TestAllBuiltinShaders() {
         {sh::TitanVsmDynamicCutoutShaderDesc(false).Id, sh::TitanVsmDynamicCutoutShaderDesc(false).Compile, 0u},
         {sh::TitanVsmDynamicCutoutShaderDesc(true).Id, sh::TitanVsmDynamicCutoutShaderDesc(true).Compile, 0u},
         {sh::TitanVsmClampUintShaderDesc().Id, sh::TitanVsmClampUintShaderDesc().Compile, 0u},
+        {sh::TitanVsmZeroIndirectShaderDesc().Id, sh::TitanVsmZeroIndirectShaderDesc().Compile, 0u},
         {sh::TitanVsmProbeShaderDesc().Id, sh::TitanVsmProbeShaderDesc().Compile, 0u},
         {sh::TitanHmapClearShaderDesc().Id, sh::TitanHmapClearShaderDesc().Compile, 0u},
         {sh::TitanHmapSplatShaderDesc().Id, sh::TitanHmapSplatShaderDesc().Compile, 0u},
@@ -519,9 +520,11 @@ bool TestAllBuiltinShaders() {
                 }
             } else if (shader.Id == sh::TitanVsmCull360ShaderDesc().Id) {
                 const uint32_t expectedSpace = target.D3D12 ? 1u : 2u;
-                if (!Require(artifact.Params.size() == 9u &&
+                if (!Require(artifact.Params.size() == 10u &&
                                  artifact.Params[0].ByteSize == sizeof(sh::TitanVsmParams) &&
-                                 artifact.Params[1].Kind == comp::LuisaParamKind::BindlessArray &&
+                                 artifact.Params[1].ByteSize == sizeof(sh::TitanVsmCullBatchParams) &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::BindlessArray &&
+                                 artifact.Params[4].Kind == comp::LuisaParamKind::RWBuffer &&
                                  artifact.BindlessBufferHeapSpace == expectedSpace,
                              "TitanVsmCull360 signature layout")) {
                     return false;
@@ -563,6 +566,16 @@ bool TestAllBuiltinShaders() {
                                  artifact.Params[1].Kind == comp::LuisaParamKind::RWBuffer &&
                                  artifact.BlockSize == std::array<uint32_t, 3>{32u, 1u, 1u},
                              "TitanVsmClampUint signature layout")) {
+                    return false;
+                }
+            } else if (shader.Id == sh::TitanVsmZeroIndirectShaderDesc().Id) {
+                if (!Require(artifact.Params.size() == 4u &&
+                                 artifact.Params[0].ByteSize == sizeof(sh::TitanVsmZeroIndirectParams) &&
+                                 artifact.Params[1].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[2].Kind == comp::LuisaParamKind::Buffer &&
+                                 artifact.Params[3].Kind == comp::LuisaParamKind::RWBuffer &&
+                                 artifact.BlockSize == std::array<uint32_t, 3>{64u, 1u, 1u},
+                             "TitanVsmZeroIndirect signature layout")) {
                     return false;
                 }
             } else if (shader.Id == sh::TitanVsmProbeShaderDesc().Id) {

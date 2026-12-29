@@ -1515,6 +1515,9 @@ bool TitanWorldPipeline::SetupGraph(WorldGraph& graph, const CompiledWorldFrame&
     if (!_postProcess.Build(graph, postSettings, postInputs)) {
         return false;
     }
+    if (canvas.Mirror && canvas.Mirror->Texture) {
+        graph.Imports.NotifyTextureMutated(canvas.Mirror->Texture.Get());
+    }
 
     graph.Graph.MarkOutput(mirror);
     if (canvas.Depth->Texture) graph.Graph.MarkOutput(mainDepth);

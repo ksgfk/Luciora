@@ -1,13 +1,88 @@
 #include "graph/resource_uploads.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <mutex>
 
 #include <radray/logger.h>
 #include <radray/types.h>
 
 namespace luciora {
+namespace {
+
+struct TextureVersionSlot {
+    uintptr_t Key{0u};
+    uint64_t Version{0u};
+};
+
+class TextureWriteVersionCache final {
+public:
+    static constexpr size_t kSetCount = 1024u;
+    static constexpr size_t kWays = 4u;
+
+    constexpr TextureWriteVersionCache() noexcept = default;
+
+    void RecordWrite(const radray::GpuTexture* texture) noexcept {
+        if (texture == nullptr) return;
+        const auto key = reinterpret_cast<uintptr_t>(texture);
+        const size_t setBase = HashSet(key) * kWays;
+        std::lock_guard lock(_mutex);
+        const uint64_t ver = ++_nextVersion;
+        size_t victimIdx = setBase;
+        uint64_t victimVer = _slots[setBase].Version;
+        for (size_t w = 0u; w < kWays; ++w) {
+            auto& slot = _slots[setBase + w];
+            if (slot.Key == key) {
+                slot.Version = ver;
+                return;
+            }
+            if (slot.Key == 0u) {
+                slot.Key = key;
+                slot.Version = ver;
+                return;
+            }
+            if (slot.Version < victimVer) {
+                victimVer = slot.Version;
+                victimIdx = setBase + w;
+            }
+        }
+        _floorVersion = std::max(_floorVersion, _slots[victimIdx].Version);
+        _slots[victimIdx] = {key, ver};
+    }
+
+    [[nodiscard]] uint64_t QueryVersion(const radray::GpuTexture* texture) noexcept {
+        if (texture == nullptr) return 0u;
+        const auto key = reinterpret_cast<uintptr_t>(texture);
+        const size_t setBase = HashSet(key) * kWays;
+        std::lock_guard lock(_mutex);
+        for (size_t w = 0u; w < kWays; ++w) {
+            const auto& slot = _slots[setBase + w];
+            if (slot.Key == key) return slot.Version;
+        }
+        return _floorVersion;
+    }
+
+private:
+    static constexpr size_t HashSet(uintptr_t key) noexcept {
+        return static_cast<size_t>(((static_cast<uint64_t>(key) >> 4u) * 0x9E3779B97F4A7C15ull) >> 54u) & (kSetCount - 1u);
+    }
+
+    std::mutex _mutex;
+    uint64_t _nextVersion{1u};
+    uint64_t _floorVersion{1u};
+    std::array<TextureVersionSlot, kSetCount * kWays> _slots{};
+};
+
+TextureWriteVersionCache& GlobalTextureWriteVersions() noexcept {
+    static constinit TextureWriteVersionCache cache{};
+    return cache;
+}
+
+}  // namespace
+
 void CopyRegion(
     radray::RDGBuilder& graph,
     radray::RDGTextureHandle source,
@@ -191,6 +266,14 @@ void FrameTextureImports::RegisterTextureWrite(const radray::GpuTexture* texture
     if (texture) _textureWrites.insert(texture);
 }
 
+void FrameTextureImports::NotifyTextureMutated(const radray::GpuTexture* texture) noexcept {
+    GlobalTextureWriteVersions().RecordWrite(texture);
+}
+
+uint64_t FrameTextureImports::TextureWriteVersion(const radray::GpuTexture* texture) const noexcept {
+    return GlobalTextureWriteVersions().QueryVersion(texture);
+}
+
 radray::RDGTextureHandle FrameTextureImports::ImportSample(const luciora_gpu_texture& texture) {
     auto* owner = texture.Texture.Get();
     if (!owner || (texture.Flags & (LUCIORA_GPU_TEXTURE_ATTACHMENT | LUCIORA_GPU_TEXTURE_READBACK)) ||
@@ -254,10 +337,16 @@ radray::RDGTextureHandle FrameTextureImports::Import(
     bool overwritesWholeSubresource) {
     const auto handle = _graph.ImportPersistentOwned(texture);
     const auto& desc = texture->GetDesc();
-    if (texture->GetSubmittedStates().UniformState() != radray::gpu::TextureSyncState::Undefined() || !_cleared.insert(texture.Get()).second ||
+    const bool firstInit = texture->GetSubmittedStates().UniformState() == radray::gpu::TextureSyncState::Undefined();
+    if (overwritesWholeSubresource) {
+        RegisterTextureWrite(texture.Get());
+        NotifyTextureMutated(texture.Get());
+    }
+    if (!firstInit || !_cleared.insert(texture.Get()).second ||
         (overwritesWholeSubresource && desc.ArrayLayers == 1 && desc.MipLevels == 1)) {
         return handle;
     }
+    NotifyTextureMutated(texture.Get());
     auto zero = +[](const int&, radray::RDGUploadWriteContext& ctx) noexcept {
         std::memset(ctx.Bytes.data(), 0, ctx.Bytes.size());
         return true;

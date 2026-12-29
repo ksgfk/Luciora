@@ -295,13 +295,16 @@ void RasterPassPlan::Replay(
         auto& color = _colors[i];
         if (color.Local)
             color.Handle = color.Local->Handle;
-        else if (color.Texture)
+        else if (color.Texture) {
+            imports.NotifyTextureMutated(color.Texture->Texture.Get());
             color.Handle = imports.Import(color.Texture, color.Clear && full);
+        }
     }
     radray::RDGTextureHandle depth;
     if (_depth.Local)
         depth = _depth.Local->Handle;
     else if (_depth.Texture) {
+        imports.NotifyTextureMutated(_depth.Texture->Texture.Get());
         depth = imports.Import(
             _depth.Texture,
             _depth.Clear && full &&
@@ -467,6 +470,7 @@ void TiledRasterPlan::Replay(radray::RDGBuilder& graph, FrameTextureImports& imp
     const bool full = first._area.Width == first._width && first._area.Height == first._height;
     for (auto& a : _attachments) {
         if (a.Local && !a.Local->Handle.IsValid()) a.Local->Handle = graph.CreateTexture(a.Local->Descriptor);
+        if (!a.Local && a.Texture) imports.NotifyTextureMutated(a.Texture->Texture.Get());
         a.Handle = a.Local ? a.Local->Handle : imports.Import(a.Texture, a.Clear && full);
     }
     bool timed = false;

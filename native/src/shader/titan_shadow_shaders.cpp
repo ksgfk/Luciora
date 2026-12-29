@@ -81,6 +81,8 @@ LUISA_STRUCT(luciora::shaders::TitanVsmParams,
              ZHalfExtent, DynamicAtlasDim, DynamicPagesPerAxis, Active,
              CascadeOriginSnap, CascadeBounds){};
 LUISA_STRUCT(luciora::shaders::TitanVsmClampParams, Index0, Cap0, Index1, Cap1){};
+LUISA_STRUCT(luciora::shaders::TitanVsmCullBatchParams, ClusterOffset, ClusterCount, SolidDrawCap, CutoutDrawCap){};
+LUISA_STRUCT(luciora::shaders::TitanVsmZeroIndirectParams, SolidDrawCap, CutoutDrawCap, Unconditional, Pad){};
 LUISA_STRUCT(luciora::shaders::TitanVsmDynamicBatchParams, InstanceCount, MaxDynPairs, IndexCount, AlphaCutoff){};
 LUISA_STRUCT(luciora::shaders::TitanVsmProbeParams, PointCount, Bias, Pad){};
 LUISA_STRUCT(luciora::shaders::TitanVsmProbePoint, X, Y, Z, Pad){};
@@ -300,7 +302,7 @@ bool CompileTitanVsmInvalidate(const compiler::LuisaTargetConfig& target, compil
             $uint tx = local & 15u;
             $uint ty = local >> 4u;
 
-            $if(params.FullInvalidate != 0u) {
+            $if((params.FullInvalidate & kTitanVsmInvalidateFull) != 0u) {
                 pageTable.write(vPage, 0u);
                 physMeta.write(vPage, MakeVsmUint4(kInvalidOwner, 0u, 0u, 0u));
                 $if(c < params.CascadeCount) {
@@ -349,23 +351,27 @@ bool CompileTitanVsmInvalidate(const compiler::LuisaTargetConfig& target, compil
                         pageMeta.write(vPage, MakeVsmUint4(as<uint32_t>(wx), as<uint32_t>(wy), as<uint32_t>(zSnap), 1u));
                     }
                     $else {
-                        $if((params.DirtyBoxCount != 0u) & ((entry & kTitanVsmPageHasStatic) != 0u)) {
-                            $float pMinX = cast<float>(wx) * pageSize;
-                            $float pMaxX = pMinX + pageSize;
-                            $float pMinY = cast<float>(wy) * pageSize;
-                            $float pMaxY = pMinY + pageSize;
-                            $float pMinZ = zOrigin - params.ZHalfExtent;
-                            $float pMaxZ = zOrigin + params.ZHalfExtent;
-                            $bool hitDirty = false;
-                            for (const auto& i : dynamic_range(params.DirtyBoxCount)) {
-                                Var<TitanVsmLightBox> box = dirtyBoxes.read(i);
-                                $bool ov = (box.MaxX >= pMinX) & (box.MinX <= pMaxX) &
-                                           (box.MaxY >= pMinY) & (box.MinY <= pMaxY) &
-                                           (box.MaxZ >= pMinZ) & (box.MinZ <= pMaxZ);
-                                hitDirty = hitDirty | ov;
-                            }
+                        $if((entry & kTitanVsmPageHasStatic) != 0u) {
+                            $bool hitDirty = ((params.FullInvalidate & kTitanVsmInvalidateCutout) != 0u) &
+                                             ((entry & kTitanVsmPageHasCutout) != 0u);
+                            $if((!hitDirty) & (params.DirtyBoxCount != 0u)) {
+                                $float pMinX = cast<float>(wx) * pageSize;
+                                $float pMaxX = pMinX + pageSize;
+                                $float pMinY = cast<float>(wy) * pageSize;
+                                $float pMaxY = pMinY + pageSize;
+                                $float pMinZ = zOrigin - params.ZHalfExtent;
+                                $float pMaxZ = zOrigin + params.ZHalfExtent;
+                                for (const auto& i : dynamic_range(params.DirtyBoxCount)) {
+                                    Var<TitanVsmLightBox> box = dirtyBoxes.read(i);
+                                    $bool ov = (box.MaxX >= pMinX) & (box.MinX <= pMaxX) &
+                                               (box.MaxY >= pMinY) & (box.MinY <= pMaxY) &
+                                               (box.MaxZ >= pMinZ) & (box.MinZ <= pMaxZ);
+                                    hitDirty = hitDirty | ov;
+                                }
+                            };
                             $if(hitDirty) {
-                                entry = (entry & (~kTitanVsmPageResidentClean)) | kTitanVsmPageDirty;
+                                entry = (entry & (~(kTitanVsmPageResidentClean | kTitanVsmPageHasCutout))) |
+                                        kTitanVsmPageDirty;
                             };
                         };
                         pageTable.write(vPage, entry);
@@ -677,7 +683,8 @@ bool CompileTitanVsmAlloc(const compiler::LuisaTargetConfig& target, compiler::L
                         counters.atomic(5u).fetch_add(1u);
                     };
                     physMeta.write(phys, MakeVsmUint4(vPage, params.FrameIndex, 0u, 0u));
-                    pageTable.write(vPage, kTitanVsmPageHasStatic | kTitanVsmPageResidentClean |
+                    $uint keepCutout = select(entry & kTitanVsmPageHasCutout, 0u, isNewOrDirty);
+                    pageTable.write(vPage, kTitanVsmPageHasStatic | kTitanVsmPageResidentClean | keepCutout |
                                                (phys << kTitanVsmPageStaticShift) | dynBits);
                 }
                 $else {
@@ -735,7 +742,8 @@ bool CompileTitanVsmAlloc(const compiler::LuisaTargetConfig& target, compiler::L
                         counters.atomic(5u).fetch_add(1u);
                     };
                     physMeta.write(phys, MakeVsmUint4(vPage, params.FrameIndex, 0u, 0u));
-                    pageTable.write(vPage, kTitanVsmPageHasStatic | kTitanVsmPageResidentClean |
+                    $uint keepCutout = select(entry & kTitanVsmPageHasCutout, 0u, isNewOrDirty);
+                    pageTable.write(vPage, kTitanVsmPageHasStatic | kTitanVsmPageResidentClean | keepCutout |
                                                (phys << kTitanVsmPageStaticShift) | dynBits);
                 }
                 $else {
@@ -787,6 +795,7 @@ bool CompileTitanVsmClear(const compiler::LuisaTargetConfig& target, compiler::L
 
 bool CompileTitanVsmCull360(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
     Kernel1D kernel = [](const Var<TitanVsmParams>& params,
+                         const Var<TitanVsmCullBatchParams>& batch,
                          BindlessVar heap,
                          BufferVar<TitanClusterInstanceData> candidateClusters,
                          BufferVar<uint32_t> pageTable,
@@ -797,15 +806,16 @@ bool CompileTitanVsmCull360(const compiler::LuisaTargetConfig& target, compiler:
                          BufferVar<uint32_t> outCounts) {
         set_block_size(64u);
         $uint dirtyTotal = vsmStats.read(2u);
-        $uint srcIdx = dispatch_id().x;
+        $uint localIdx = dispatch_id().x;
+        $uint globalIdx = batch.ClusterOffset + localIdx;
         $uint totalCandidates = params.SolidCandidateCount + params.CutoutCandidateCount;
-        $if((dirtyTotal != 0u) & (srcIdx < totalCandidates)) {
-            $bool isCutout = srcIdx >= params.SolidCandidateCount;
+        $if((dirtyTotal != 0u) & (localIdx < batch.ClusterCount) & (globalIdx < totalCandidates)) {
+            $bool isCutout = globalIdx >= params.SolidCandidateCount;
             $uint countIdx = select(0u, 1u, isCutout);
-            $uint baseOff = select(0u, params.SolidDrawCap, isCutout);
-            $uint cap = select(params.SolidDrawCap, params.CutoutDrawCap, isCutout);
+            $uint baseOff = select(0u, batch.SolidDrawCap, isCutout);
+            $uint cap = select(batch.SolidDrawCap, batch.CutoutDrawCap, isCutout);
 
-            Var<TitanClusterInstanceData> cl = candidateClusters.read(srcIdx);
+            Var<TitanClusterInstanceData> cl = candidateClusters.read(localIdx);
             $uint4 entry = heap.buffer<uint4>(cl.PageSlot).read(cl.ClusterTexelOffset);
             $uint minQX = entry.x & 0xFFFFu;
             $uint minQY = entry.x >> 16u;
@@ -854,8 +864,11 @@ bool CompileTitanVsmCull360(const compiler::LuisaTargetConfig& target, compiler:
                                     $uint vPage = c * kTitanVsmPagesPerCascade + ty * kTitanVsmGridDim + tx;
                                     $uint dirtyWord = dirtyPageBitset.read(vPage >> 5u);
                                     $if((dirtyWord & (1u << (vPage & 31u))) != 0u) {
-                                        $uint ptEntry = pageTable.read(vPage);
+                                        $uint ptEntry = pageTable.atomic(vPage).fetch_or(0u);
                                         $if((ptEntry & kTitanVsmPageHasStatic) != 0u) {
+                                            $if(isCutout & ((ptEntry & kTitanVsmPageHasCutout) == 0u)) {
+                                                pageTable.atomic(vPage).fetch_or(kTitanVsmPageHasCutout);
+                                            };
                                             $uint slot = outCounts.atomic(countIdx).fetch_add(1u);
                                             $if(slot < cap) {
                                                 $uint dstSlot = baseOff + slot;
@@ -880,6 +893,11 @@ bool CompileTitanVsmCull360(const compiler::LuisaTargetConfig& target, compiler:
                                                 outIndirectWords.write(argBase + 2u, 0u);
                                                 outIndirectWords.write(argBase + 3u, 0u);
                                                 outIndirectWords.write(argBase + 4u, dstSlot);
+                                            }
+                                            $else {
+                                                // Defense-in-depth: never leave an overflowed page marked ResidentClean.
+                                                pageTable.atomic(vPage).fetch_and(~kTitanVsmPageResidentClean);
+                                                pageTable.atomic(vPage).fetch_or(kTitanVsmPageDirty);
                                             };
                                         };
                                     };
@@ -1240,15 +1258,57 @@ bool CompileTitanVsmClampUint(const compiler::LuisaTargetConfig& target, compile
                          BufferVar<uint32_t> targetBuf) {
         set_block_size(32u);
         $if(dispatch_id().x == 0u) {
-            $uint v0 = targetBuf.read(params.Index0);
-            targetBuf.write(params.Index0, luisa::compute::min(v0, params.Cap0));
+            $if(params.Cap0 == 0u) {
+                targetBuf.write(params.Index0, 0u);
+            }
+            $else {
+                $uint v0 = targetBuf.read(params.Index0);
+                targetBuf.write(params.Index0, luisa::compute::min(v0, params.Cap0));
+            };
             $if(params.Index1 != params.Index0) {
-                $uint v1 = targetBuf.read(params.Index1);
-                targetBuf.write(params.Index1, luisa::compute::min(v1, params.Cap1));
+                $if(params.Cap1 == 0u) {
+                    targetBuf.write(params.Index1, 0u);
+                }
+                $else {
+                    $uint v1 = targetBuf.read(params.Index1);
+                    targetBuf.write(params.Index1, luisa::compute::min(v1, params.Cap1));
+                };
             };
         };
     };
     return compiler::CompileLuisaComputeKernel<TitanVsmClampUintSignature>(target, kernel, out, error);
+}
+
+bool CompileTitanVsmZeroIndirect(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
+    Kernel1D kernel = [](const Var<TitanVsmZeroIndirectParams>& zp,
+                         BufferVar<uint32_t> vsmStats,
+                         BufferVar<uint32_t> outCounts,
+                         BufferVar<uint32_t> outIndirectWords) {
+        set_block_size(64u);
+        $uint idx = dispatch_id().x;
+        $uint totalCap = zp.SolidDrawCap + zp.CutoutDrawCap;
+        $bool active = (zp.Unconditional != 0u) | (vsmStats.read(2u) != 0u);
+        $if(active & (idx < totalCap)) {
+            $bool shouldZero = zp.Unconditional != 0u;
+            $if(!shouldZero) {
+                $if(idx < zp.SolidDrawCap) {
+                    shouldZero = idx >= outCounts.read(0u);
+                }
+                $else {
+                    shouldZero = (idx - zp.SolidDrawCap) >= outCounts.read(1u);
+                };
+            };
+            $if(shouldZero) {
+                $uint argBase = idx * 5u;
+                outIndirectWords.write(argBase + 0u, 0u);
+                outIndirectWords.write(argBase + 1u, 0u);
+                outIndirectWords.write(argBase + 2u, 0u);
+                outIndirectWords.write(argBase + 3u, 0u);
+                outIndirectWords.write(argBase + 4u, 0u);
+            };
+        };
+    };
+    return compiler::CompileLuisaComputeKernel<TitanVsmZeroIndirectSignature>(target, kernel, out, error);
 }
 
 bool CompileTitanVsmProbe(const compiler::LuisaTargetConfig& target, compiler::LuisaCompiledArtifact& out, std::string& error) {
@@ -1371,8 +1431,8 @@ Float EvaluateCascadePcss(const Var<TitanVsmParams>& params,
     $float cosNL = saturate(rawNL);
     $float sinNL = sqrt(saturate(1.f - cosNL * cosNL));
     $float3 pBiased = anchorRelPos +
-                       nGeom * (texelSize * (0.75f + 1.35f * sinNL)) +
-                       lightDir * (texelSize * 0.5f);
+                      nGeom * (texelSize * (0.75f + 1.35f * sinNL)) +
+                      lightDir * (texelSize * 0.5f);
     $float lx = dot(pBiased, right);
     $float ly = dot(pBiased, up);
     $float lz = dot(pBiased, fwd);
@@ -1901,8 +1961,9 @@ bool CompileTitanShadowResolve(const compiler::LuisaTargetConfig& target, compil
             $uint2 tileCoord = px >> 3u;
             $uint2 tileSz = tileMaskTex.size();
             $uint tileMask = tileMaskTex.read(make_uint2(
-                luisa::compute::min(tileCoord.x, luisa::compute::max(tileSz.x, 1u) - 1u),
-                luisa::compute::min(tileCoord.y, luisa::compute::max(tileSz.y, 1u) - 1u))).x;
+                                                  luisa::compute::min(tileCoord.x, luisa::compute::max(tileSz.x, 1u) - 1u),
+                                                  luisa::compute::min(tileCoord.y, luisa::compute::max(tileSz.y, 1u) - 1u)))
+                                 .x;
 
             $float depth = mainDepth.read(px).x;
             $bool hasLight = vsmParams.Active != 0u;
@@ -2034,6 +2095,10 @@ compiler::LuisaRasterShaderDesc<TitanVsmDynamicCutoutSignature> TitanVsmDynamicC
 
 compiler::LuisaComputeShaderDesc<TitanVsmClampUintSignature> TitanVsmClampUintShaderDesc() noexcept {
     return {"luciora:titan/vsm_clamp_uint", &CompileTitanVsmClampUint};
+}
+
+compiler::LuisaComputeShaderDesc<TitanVsmZeroIndirectSignature> TitanVsmZeroIndirectShaderDesc() noexcept {
+    return {"luciora:titan/vsm_zero_indirect", &CompileTitanVsmZeroIndirect};
 }
 
 compiler::LuisaComputeShaderDesc<TitanVsmProbeSignature> TitanVsmProbeShaderDesc() noexcept {

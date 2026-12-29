@@ -627,13 +627,7 @@ bool TapeCompiler::Compile(
                         }
                     }
                     _frame.DomainCapabilities[mark.Domain] |= flags;
-                    nodes.push_back({mark.Domain, flags, raster, managed, draw, ops.size(),
-                                     mark.Kind(), uint8_t(mark.AlphaMode()), raster->IsClaimed(),
-                                     false, {}, UINT32_MAX,
-                                     mark.Opcode ? mark.Atlas : UINT32_MAX,
-                                     mark.Opcode ? mark.Light : UINT32_MAX,
-                                     mark.Opcode ? mark.Overlay : UINT32_MAX,
-                                     mark.Opcode ? mark.AlphaCutoff : 0.0f});
+                    nodes.push_back({mark.Domain, flags, raster, managed, draw, ops.size(), mark.Kind(), uint8_t(mark.AlphaMode()), raster->IsClaimed(), false, {}, UINT32_MAX, mark.Opcode ? mark.Atlas : UINT32_MAX, mark.Opcode ? mark.Light : UINT32_MAX, mark.Opcode ? mark.Overlay : UINT32_MAX, mark.Opcode ? mark.AlphaCutoff : 0.0f});
                 }
                 mark = {};
                 break;
@@ -768,6 +762,9 @@ void FrameTapePlan::ReplayTextureBuffer(
     FrameTextureImports& imports,
     const FrameReadbacks& readbacks,
     const TextureBuffer& op) {
+    if (op.ToImage && op.Image.Texture) {
+        imports.NotifyTextureMutated(op.Image.Texture->Texture.Get());
+    }
     auto texture = imports.Import(op.Image.Texture, op.ToImage && op.Image.Full);
     const auto& region = op.Image.Area;
     const uint64_t row = uint64_t(region.Width) * radray::gpu::GetTextureFormatBytesPerPixel(op.Image.Texture->Desc.Format);
@@ -882,6 +879,7 @@ bool FrameTapePlan::Replay(
                 if (auto* raster = command.Get<RasterPassPlan>(); raster && raster->IsClaimed()) continue;
             }
             if (auto* ui = command.Get<CompositeUi>()) {
+                imports.NotifyTextureMutated(ui->Mirror->Texture.Get());
                 const auto mirror = imports.Import(ui->Mirror);
                 const auto layer = imports.Import(ui->Ui);
                 if (output.Mirror != ui->Mirror || output.Ui.IsValid()) output = {ui->Mirror};
@@ -891,6 +889,7 @@ bool FrameTapePlan::Replay(
             } else if (auto* clear = command.Get<Clear>()) {
                 const auto& target = clear->Target;
                 invalidate(target.Texture);
+                imports.NotifyTextureMutated(target.Texture->Texture.Get());
                 auto handle = imports.Import(
                     target.Texture,
                     target.Full && !(radray::gpu::GetTextureFormatAspects(target.Texture->Desc.Format) & radray::gpu::TextureAspect::Stencil));
@@ -908,6 +907,7 @@ bool FrameTapePlan::Replay(
                 if (target.Texture->Texture) graph.MarkOutput(handle);
             } else if (auto* upload = command.Get<Upload>()) {
                 invalidate(upload->Target.Texture);
+                imports.NotifyTextureMutated(upload->Target.Texture->Texture.Get());
                 auto handle = imports.Import(upload->Target.Texture, upload->Target.Full);
                 graph.UploadTexture(handle, upload->Target.Area, radray::RDGTextureUploadSource::BorrowedBytes(upload->Pixels, upload->Pitch));
                 if (upload->Target.Texture->Texture) graph.MarkOutput(handle);
@@ -954,6 +954,7 @@ bool FrameTapePlan::Replay(
             } else {
                 const auto& imageCopy = *command.Get<Copy>();
                 invalidate(imageCopy.Destination.Texture);
+                imports.NotifyTextureMutated(imageCopy.Destination.Texture->Texture.Get());
                 auto src = imports.Import(imageCopy.Source.Texture);
                 auto dst = imports.Import(imageCopy.Destination.Texture, imageCopy.Destination.Full);
                 const auto& r = imageCopy.Source.Area;

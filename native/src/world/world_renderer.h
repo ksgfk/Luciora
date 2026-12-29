@@ -41,6 +41,13 @@ struct WorldFrameContext {
 };
 static_assert(sizeof(WorldFrameContext) == 104);
 
+struct TerrainLayerAtlasState {
+    luciora_gpu_texture* Atlas{};
+    luciora_gpu_texture_sampling Sampling{};
+    uint32_t SamplerFormat{};
+    bool ExtendedColor{};
+};
+
 class LuisaShaderRuntime;
 class WorldRenderer;
 
@@ -160,6 +167,7 @@ private:
 class WorldRenderer final {
 public:
     const WorldFrameContext& Context() const noexcept;
+    [[nodiscard]] const TerrainLayerAtlasState& LayerAtlasState(uint32_t layer) const noexcept;
     const luciora_world_view_desc& View() const noexcept;
     const luciora_environment_desc& Environment() const noexcept;
     bool HasEnvironment() const noexcept;
@@ -231,6 +239,7 @@ private:
     luciora_environment_desc _environment{};
     bool _hasEnvironment{};
     WorldFrameContext _context{};
+    std::array<TerrainLayerAtlasState, LUCIORA_LAYER_COUNT> _layerAtlasState{};
     radray::RDGTextureHandle _depthTargets[4]{};
     LuisaShaderRuntime* _luisa{};
     radray::RDGBufferHandle _indices;
